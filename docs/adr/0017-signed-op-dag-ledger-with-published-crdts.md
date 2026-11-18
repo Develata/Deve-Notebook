@@ -15,12 +15,12 @@ History must be preserved, and several humans and AI agents must edit the same M
 - The sync layer merges automatically and deterministically. Conflicts are a review-layer concern: agents propose on branches; a stale base is rebased or redone, not resolved hunk by hunk.
 - Loro is used only as a test oracle and, under the report's §6.5 conditions, as a fallback materializer fed from the ledger — never as the authority.
 - Undo of a delete restores the original element (un-delete); a character stays hidden until every concurrent delete of it is undone.
-- External editor saves are ingested as ops from a baseline-anchored diff (actor = external editor; edit base = the frontier last written to disk, with causal parents that also include the capability ops it relies on — `docs/architecture.md` §4); overlaps are flagged for review, and an ambiguous diff falls back to a review branch.
+- External editor saves are ingested as ops from a baseline-anchored diff (actor = external editor; its text parents are the frontier last written to disk, and positions are interpreted there; authorization dependencies are carried separately — `docs/architecture.md` §4); overlaps are flagged for review, and an ambiguous diff falls back to a review branch.
 
 ## Consequences
 
 - In-house work: the ledger format and validation, branches/review/partial adoption (with adoption receipts), persistent per-actor undo, external-file ingestion, compaction (ADR 0019).
-- The op format carries a rules version and is frozen only after the Phase 1b gates pass: spikes 1–3, the format-affecting spike 5 cases, and the format checklist in `docs/architecture.md` §4 (edit base vs causal parents, repository/target binding, canonical encoding, character identity, position units).
+- The op format carries a rules version and is frozen only after the Phase 1b gates pass: spikes 1–3, the format-affecting spike 5 cases, and the format checklist in `docs/architecture.md` §4 (text parents vs authorization dependencies, deterministic validity, signer vs author, repository/target binding, canonical encoding, character identity, position units).
 - Formalization effort goes to compaction equivalence and undo semantics, where no existing proof applies.
 
 ## References

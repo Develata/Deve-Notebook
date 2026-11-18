@@ -1,6 +1,6 @@
 # Deve-Notebook 重建路线图
 
-- 状态：草案 r2，待所有者审阅（2026-11-19；r1 经 GPT-6.2 对抗审查后修订）；本文件随进展持续更新
+- 状态：草案 r3，待所有者审阅（2026-11-19；经 GPT-6.2 两轮对抗审查后修订）；本文件随进展持续更新
 - 架构：[architecture.md](architecture.md)；决定：ADR 0016–0020；依据标记同架构文档（【定】【议】【开】）
 
 ## 原则
@@ -15,12 +15,9 @@
 ### Phase 0 — 地基
 
 - 所有者审阅本路线图、架构文档和 ADR 0016–0020，并决定旧代码去留（文末决定 1）：
-  - **早删**：旧实现保存在 `legacy/v0` 分支，`main` 上分批删除旧 crate、app、`scripts/`、`tools/baseline`、旧 CI（删除前取得明确授权）。Phase 2 之前 `main` 上没有可用应用。
-  - **并存**：旧实现留在 `main` 直到 Phase 5，新 crate 并行建设。旧应用一直可用，但旧 CI 与 baseline 文本门禁持续拖累，且旧文档不能原地改写。
-- 治理换成轻量版（根 `AGENTS.md`、`CLAUDE.md` 改为指向新文档的短文件，新 CI 跑 fmt、clippy、test 和新文档链接检查）。【议 L6】
-- 旧 baseline 中钉住文档文本的规则随旧 CI 退役，此后才能原地改写旧章节；ADR 0004、0006 的状态行同时改为 Superseded。
-- 新建 workspace 骨架，先只有 `deve-model`、`deve-crdt`。
-- **出口**：新骨架在 CI 通过；旧实现可从分支取回。
+  - **早删**：旧实现保存在 `legacy/v0` 分支，`main` 上分批删除旧 crate、app、`scripts/`、`tools/baseline`、旧 CI（删除前取得明确授权）；治理换成轻量版（根 `AGENTS.md`、`CLAUDE.md` 改为指向新文档的短文件，新 CI 跑 fmt、clippy、test 和新文档链接检查）【议 L6】；ADR 0004、0006 状态行改为 Superseded；文档轨道表中标为 Phase 0 的退役随之执行。**出口**：新骨架在新 CI 通过，旧实现可从分支取回；Phase 2 之前 `main` 上没有可用应用。
+  - **并存**：旧实现与旧 CI 留在 `main` 直到 Phase 5。新目录与新文件登记进旧验收矩阵的路径规则，新行为在 `docs/plan/` 中保留锚点，直到文档层迁移获批；Phase 0 的文档退役推迟到旧实现删除时。**出口**：新骨架与旧检查同时通过；旧应用一直可用。
+- 两种选择都新建 workspace 骨架，先只有 `deve-model`、`deve-crdt`。
 
 ### Phase 1a — 纯算法内核（无 IO）
 
@@ -29,31 +26,31 @@
   - **主门**：参考解释器与优化回放在全部测试上输出相同的 `(字符 ID, 值, 作者)` 序列；
   - 小历史的全部交付顺序枚举收敛；
   - 反例集：Fugue 论文表 1、图 6–8、附录 A，反向插行，两 agent 同位整段写入，emoji 与组合字符（spike 1）；
-  - `parents` 多于 `edit_base` 的 Op（因果父中含不影响正文的非文本事件）回放结果与只含 `edit_base` 时相同；
+  - 两组依赖（architecture.md §4）：基线 `ab`，用户在旧缓冲里删除位置 1 的 `b`；另一端先在开头插入 `X`，随后才签发该用户的能力 G。回放删除的必须是旧缓冲中 `b` 的字符 ID，最终正文为 `Xa`；`auth_deps` 不同而 `text_parents` 相同的 Op 回放结果相同；
   - 与 Loro 的差异单独记录，作为 ADR 0017 退路条件的证据，不作为本实现对错的裁决。
 - 并行可选：Lean 规格与 Sal 精化尝试（spike 7）。
 
 ### Phase 1b — 持久化原型与格式冻结
 
-- 一个**可丢弃**的持久化原型：真实 Op 编码与签名、redb 存储、受限内存的进程。
+- 一个**可丢弃**的持久化原型：真实 Op 编码与签名、redb 存储、受限内存的进程；提供一个基准入口（如 `cargo run -p deve-proto-bench -- <场景>`），每次运行输出一份 JSON 工件（负载参数、阈值、结果、是否通过），存入 `docs/research/`，并引用 1a 的通过记录。
 - 验收门（全部通过才冻结 Op v1）：
-  - spike 2：4 人 + 8 agent 持续并发，1 万冷文档 + 8 热文档，768 MB cgroup 下记录整进程峰值、每热文档增量、冷载 p95、合并峰值与按键物化 p95，记录负载参数与阈值（拟：≤ 600 MB，≤ 16 ms）；
+  - spike 2：4 人 + 8 agent 持续并发，1 万冷文档 + 8 热文档，并回放 Eg-walker 论文的长历史轨迹与 automerge-paper 轨迹；768 MB cgroup 下整进程峰值 ≤ 600 MB、按键物化 p95 ≤ 16 ms，超出即失败（调整阈值须所有者同意）；同时记录每热文档增量、冷载 p95、合并峰值；
   - spike 3：回收等价——三写者（一台在旧锚点上持有未发送编辑、一台缺父），在封口、持久化、删段、切根前后注入崩溃；完整档与回收档跑相同的后续操作（包括压缩后新生成的插入、并发删除的逐次撤销），比较正文、树、归属、锚点、撤销结果；
-  - spike 5 中影响格式的部分：同一份旧缓冲以两种到达顺序到达两台节点，两边接纳相同操作、修改相同字符；能力在 `edit_base` 之后签发的情形；跨仓库重放被拒。
+  - spike 5 中影响格式的部分：同一份旧缓冲以两种到达顺序到达两台节点，两边接纳相同操作，且被改字符是旧缓冲中指定的字符 ID（同 1a 的 `Xa` 用例）；迟到重放、并发吊销、到期后才到达的 Op 在两端接纳结果相同；代签样本（signer ≠ author）可验证；跨仓库重放被拒。
   - architecture.md §4 的格式清单逐项定稿。
 - **出口**：冻结 Op v1（带规则版本号）。此前写入的任何数据都可丢弃。
 
 ### Phase 2 — 账本、单机引擎与 host 进程
 
-- `deve-ledger`、`deve-core`：物化、锚点、分支、基本撤销、能力检查、命令目录 v1、事件。
+- `deve-ledger`、`deve-core`：物化、锚点、分支、基本撤销、能力检查、命令接口 v1（是否由单一命令目录生成取决于 L1）、事件。
 - **host 进程**与本机 IPC；CLI 作为 host 的客户端（必要时自动拉起 host）。
 - 身份：所有者根密钥、设备密钥登记、能力签发与吊销。
 - CLI：`init`、文档创建/编辑/查看、历史、锚点、检出。
 - 验收门：
   - A1：重发同一请求返回原确认且只落账一次；基线过期的写入不丢草稿（返回冲突或在新基线重做）；重命名后 `DocId` 不变；
   - A2：解析后目录被同路径新目录替换，旧删除命令不作用于新 `NodeId`；
-  - A3：记录每次追加实际访问的历史条数，随历史增长保持常数级；
-  - A4：错误码在 CLI 与 IPC 两端一致。
+  - A3：固定父数与负载，追加的耗时与访问的历史条数不随文档总历史增长（检测全史扫描）；
+  - A4：错误码在 CLI 与 IPC 两端一致（后续阶段扩展到 MCP、WS）。
 - **可用**：无界面的单机笔记本，通过 CLI 使用。
 
 ### Phase 3 — Markdown 投影与外部编辑
@@ -61,6 +58,8 @@
 - 待投影版本与 Op 同事务提交；后台投影；发布前保全磁盘分歧（architecture.md §6）；watcher + 周期重扫；基线锚定 diff 摄取（spike 6：vim `backupcopy` 两种设置、VS Code）；同名与大小写碰撞的消歧投影；歧义外改存为可持久查看的候选分支（CLI 可列出与查看 diff）。
 - 验收门：
   - A1：漏掉 watcher 通知、截断写、编辑器用旧缓冲回存、确认后立即杀进程——恢复后外部版本与应用内版本都能取回；投影失败后已确认编辑可恢复；
+  - 在投影核对与替换之间插入一次真实的编辑器保存：两份正文都能取回；
+  - 写盘后、推进记录前杀进程：重启后不产生额外 Op，原作者不变；
   - A3：阻塞某文档的投影时，其他文档仍能提交；
   - 两个离线来源各建 `计划.md`，两种交付顺序都能读回两份正文；
   - host 运行期间，CLI 与真实文件保存交错，再重启 host，内容与作者正确。
@@ -72,25 +71,29 @@
 - 验收门：
   - spike 4，用两份独立存储模拟两台设备：agent 写两段，只采纳第二段 → 人改一字 → 全量合并原提案 → 另一"设备"撤销 agent 事务；内容只出现一次、人的修改仍在、原作者与批准者可区分；
   - 人和 agent 基于同一 Frontier 写入，重叠时 agent 收到新基线并重做；
-  - MCP 会话保持期间，CLI 审阅与真实文件保存同时进行。
+  - MCP 会话保持期间，CLI 审阅与真实文件保存同时进行；
+  - A4：错误码在 CLI、IPC、MCP 一致。
 - **可用**：第一个日常可用的里程碑——Claude Code / Codex 通过 MCP 在提案分支上写，人用 CLI 审阅合并，文件可用任意编辑器改。
 
 ### Phase 5 — 服务器、同步与部署
 
 - `deve serve`：客户端 API（WS/HTTP）、HTTP MCP（按 MCP 授权规范）、同步端点；peer 协议（heads + Bloom、按缺失哈希分页续传）；服务器作为归档 peer；Docker Compose；数据卷之外的一致备份。
-- 浏览器第一次触达部署：带认证的**只读 Web 视图**（服务器渲染 Markdown，公式用 RaTeX SVG）。【议，见决定 3】
+- 若决定 3 采纳：浏览器第一次触达部署是带认证的**只读 Web 视图**（服务器渲染 Markdown，公式用 RaTeX SVG）。【议】
 - 验收门：
-  - A5：单一来源超过 16,384 条、16 MiB，中途断开后续传，按缺失哈希精确补齐；纯局域网（静态 peer 列表）与仅经服务器中继两种拓扑都收敛，heads 与原作者一致；
+  - A5：单一来源超过 16,384 条、16 MiB，中途断开后续传，按缺失哈希精确补齐；构造 Bloom 假阳性，确认被误判为已有的操作仍被补齐；纯局域网（静态 peer 列表）与仅经服务器中继两种拓扑都收敛，heads 与原作者一致；
   - spike 5 其余部分：同号异文、缺父、乱序下诚实节点接纳相同集合，缺失依赖在重启后继续补齐；
-  - 从部署网络之外经 HTTPS 反向代理：已授权读取成功、未授权被拒、MCP 令牌越权被拒；
-  - A1：从数据卷之外的备份恢复到空目录，核对 ID、签名历史、锚点、adoption receipt 与未决候选；
+  - spike 4 的部分采纳与跨设备撤销场景经真实同步重跑，逐步核对正文、原作者与批准者；
+  - 从部署网络之外经 HTTPS 反向代理：已授权访问成功（若有只读视图则包括它）、未授权被拒、MCP 令牌越权被拒；
+  - A4：错误码在 CLI、IPC、MCP、WS 一致；
+  - host 启动规则：先由 CLI 拉起 host，再启动 `deve serve`，得到显式移交或可操作的占用错误；
+  - A1：从数据卷之外的备份恢复到空目录，核对 ID、签名历史、锚点、adoption receipt 与未决候选；恢复后重发一个已确认的请求，返回原确认且不重复落账；
   - A6：768 MB 限制下完整服务的冷启动、长历史打开、连续编辑、追赶期间 P50/P99 与峰值 RSS，记录负载参数。
-- **可用**：服务器部署 + 多设备同步 + 外网只读浏览 + agent。
+- **可用**：服务器部署 + 多设备同步 + agent；若采纳决定 3，另有外网只读浏览。
 
 ### Phase 5b — epoch 封口与历史回收
 
 - 成员与租约作为账本操作；屏障签署；所有者签发 epoch 清单；热层回收；离线归队两条路径；按仓库授权的 `forget`。
-- 验收门：spike 3 的场景在真实同步上重跑；同一 epoch 出现两个后继时暂停回收；归档可达时离线设备以原签名精确归队，不可达时生成带来源的审阅提案；所有者缺席时编辑照常、回收暂停。
+- 验收门：spike 3 的场景在真实同步上重跑；签发者崩溃恢复后，迟到的第二份后继清单使删段暂停并保留证据；归档可达时离线设备以原签名精确归队，不可达时生成带来源的审阅提案；所有者缺席时编辑照常、回收暂停。
 
 ### 输入探针（Phase 6a 固定组字接口之前完成，可从现在起并行）
 
@@ -102,7 +105,7 @@
 
 - 6a `deve-editor` + `deve-render`：组字协议、选区、撤销接线、Markdown 与 RaTeX 渲染。
 - 6b 桌面壳：macOS → Windows（TSF 缺口）→ Linux（先 Wayland，X11 XIM 较脆弱）；目录树、审阅界面。
-- 验收门：每个已支持平台上真实拼音组字通过；10 万字文档打字与滚动 p99 ≤ 16.7 ms；应用内 RaTeX 正确渲染测试公式集。
+- 验收门：先由 CLI 拉起 host 再开桌面应用，桌面作为客户端连接；每个已支持平台上真实拼音组字通过；10 万字文档打字与滚动 p99 ≤ 16.7 ms；应用内 RaTeX 正确渲染测试公式集。
 - **可用**：桌面应用，嵌入 host 并与服务器同步。
 
 ### Phase 7 — 浏览器编辑
@@ -123,7 +126,7 @@
 
 ## 文档轨道
 
-每个旧路径只有一个去向；替代文档落地的同一批提交里删除或标注退役旧文档。"design 层"指文末决定 2 的建议（`docs/design/*.md`）。
+每个旧路径只有一个去向；替代文档或测试落地的同一批提交里删除或标注退役旧文档。标为 Phase 0 的退役只在"早删"下执行；"并存"下推迟到旧实现删除时。`registry/` 与各矩阵把计划概念映射到旧代码路径，随旧代码一起失效；要继承的行为清单留在 `features/` 与 `acceptance-cases/`，直到各自阶段的测试替代它们。"design 层"指文末决定 2 的建议（`docs/design/*.md`）。
 
 | 旧路径 | 阶段 | 去向 |
 |---|---|---|
@@ -132,14 +135,14 @@
 | `report/` | 0 | 作为历史证据保留或移入 git 历史（决定 2） |
 | `plan/01_terminology`；`features/01_terminology`；`acceptance-cases/01_terminology` | 1a | `architecture.md` §3 概念表 |
 | `plan/05_diff_logic`、`03_storage/authority`、`03_storage/index`；`features/07_diff_logic`；`acceptance-cases/04_diff` | 1b | design 层 `crdt.md`、`ledger.md` |
-| `plan/04_repository`、`20_operations_catalog`、`22_reliability_observability`（账本与恢复部分）；`features/06_repository`、`04_storage`、`operations/repo_*`、`operations/cli_*`、`operations/doc_*`；`acceptance-cases/07_storage_repo` | 2 | design 层 `core.md`；命令目录；验收门测试 |
+| `plan/04_repository`、`20_operations_catalog`、`22_reliability_observability`（账本与恢复部分）；`features/06_repository`、`04_storage`、`operations/repo_*`、`operations/cli_*`（`cli_server_runtime` 除外）、`operations/doc_*`；`acceptance-cases/07_storage_repo` | 2 | design 层 `core.md`；命令目录；验收门测试 |
 | `plan/03_storage/projection`、`watcher`、`repair`；`06_backup`（投影部分）；`operations/external_*` | 3 | design 层 `projection.md` |
 | `plan/16_ai_agent`、`12_source_control_ui`（审阅语义；其余交互退役）、`14_commands`（命令部分）；`features/10_ai_agent`、`12_commands`、`operations/sc_*`、`operations/trusted_*`、`operations/command_*`；`acceptance-cases/11_commands_settings`（命令部分）；`reference/source-control/` | 4 | design 层 `agents.md`、`review.md`；skill 文档 |
-| `plan/07_network`、`08_auth`、`23_threat_model`、`06_backup`（其余）、`18_release`（服务器/Docker）、`21_perf_budget`、`22_reliability_observability`（运维与遥测）、`09_web_thin_client_ledger`（退役）；`dev-runbook.md`；`features/05_network`、`09_auth`、`15_release`、`16_web_thin_client_ledger`、`operations/net_*`、`auth_*`、`release_*`、`tech_*`；`acceptance-cases/06_network`、`08_auth`、`12_tech_release` | 5 | design 层 `sync.md`、`deploy.md`；运维手册 |
-| `plan/10_rendering`、`11_ui_design/02_desktop`、`11_ui_design/index`、`13_i18n`、`15_settings`、`14_commands`（界面部分）；`features/03_rendering`、`08_ui_design*`（桌面）、`11_i18n`、`13_settings`、`operations/rendering_*`、`settings_*`、`i18n_*`、`locale_*`、`ui_*`；`acceptance-cases/03_rendering`、`05_ui`、`09_i18n`、`11_commands_settings`（设置部分） | 6 | design 层 `editor.md`、`ui.md`；用户指南 |
-| `plan/11_ui_design/01_web`；`features/08_ui_design_01_web` | 7 | design 层 `web.md` |
-| `plan/11_ui_design/03_mobile`、`18_release`（Android 部分）；`features/08_ui_design_03_mobile`；`acceptance-cases/13_ui_mobile_chat_regression`、`17_mobile_surface_switcher` | 8 | design 层 `android.md` |
-| `plan/19_plugins`、`plan/plugins/`、`ai-chat-streaming.md`；`features/17_plugins`、`operations/plugin_*`、`operations/ai_*`、`operations/search_*`；`acceptance-cases/10_plugins`、`16_search` | 9 | design 层 `plugins.md`、`search.md` |
+| `plan/07_network`、`08_auth`、`23_threat_model`、`06_backup`（其余）、`18_release`（服务器、Docker 与 CLI 分发；桌面、Web、Android 分发分别在 6、7、8）、`21_perf_budget`、`22_reliability_observability`（运维与遥测）、`09_web_thin_client_ledger`（退役）；`dev-runbook.md`；`features/05_network`、`09_auth`、`15_release`、`16_web_thin_client_ledger`、`operations/cli_server_runtime`、`net_*`、`auth_*`、`release_*`、`tech_*`；`acceptance-cases/06_network`、`08_auth`、`12_tech_release` | 5 | design 层 `sync.md`、`deploy.md`；运维手册 |
+| `plan/10_rendering`、`11_ui_design/02_desktop`、`18_release`（桌面分发）、`11_ui_design/index`、`13_i18n`、`15_settings`、`14_commands`（界面部分）；`features/03_rendering`、`08_ui_design*`（桌面）、`11_i18n`、`13_settings`、`operations/rendering_*`、`settings_*`、`i18n_*`、`locale_*`、`ui_*`；`acceptance-cases/03_rendering`、`05_ui`、`09_i18n`、`11_commands_settings`（设置部分） | 6 | design 层 `editor.md`、`ui.md`；用户指南 |
+| `plan/11_ui_design/01_web`、`18_release`（Web 部分）；`features/08_ui_design_01_web` | 7 | design 层 `web.md` |
+| `plan/11_ui_design/03_mobile`、`18_release`（Android 部分）；`features/08_ui_design_03_mobile`；`acceptance-cases/13_ui_mobile_chat_regression`（移动壳部分）、`17_mobile_surface_switcher` | 8 | design 层 `android.md` |
+| `plan/19_plugins`、`plan/plugins/`、`ai-chat-streaming.md`；`features/17_plugins`、`operations/plugin_*`、`operations/ai_*`、`operations/search_*`；`acceptance-cases/10_plugins`、`16_search`、`13_ui_mobile_chat_regression`（chat 部分） | 9 | design 层 `plugins.md`、`search.md` |
 
 ## 迭代流程（agent 自迭代）【议 L6】
 
@@ -151,7 +154,7 @@
 
 ## 需要所有者决定的事项（按影响排序）
 
-1. **旧代码去留**：早删还是并存（Phase 0 两个选项；L4 并入此项）。我倾向早删：旧代码在分支上随时可查；而在并存模式下，旧门禁会阻止新文件合入——本分支上 `scripts/plan-coverage.sh --check-reverse-coverage` 因新增的 `experiments/ui-spike/.gitignore` 无法映射到旧验收矩阵的任何模块而失败（`main` 上通过）。
+1. **旧代码去留**：早删还是并存（Phase 0 两个选项；L4 并入此项）。我倾向早删：旧代码在分支上随时可查。并存也可行，但每个新路径都要登记进旧验收矩阵的路径规则，新行为要在旧 `docs/plan/` 里保留锚点——本分支上 `scripts/plan-coverage.sh --check-reverse-coverage` 就因 `experiments/ui-spike/` 尚未登记而失败（`main` 上通过）。
 2. **长期保留哪些文档层**：建议保留 `architecture.md`、`roadmap.md`、`adr/`、`research/`，旧 `plan/` 按模块重写为短的 `docs/design/*.md`；`features/` 与 `acceptance-cases/` 由验收门测试和一份简短用户指南取代。
 3. **浏览器**：Phase 5 先给带认证的只读视图是否可接受；O2 与 O8 在 Phase 7 前定。
 4. **与 StickyMD 共享渲染层（O6）**。
