@@ -1,0 +1,56 @@
+# Deve-Notebook re-architecture — decision log
+
+Status legend: **Decided** (owner confirmed in discussion) · **Leaning** (proposed, not yet confirmed) · **Open**.
+
+## Decided (2026-11-18)
+
+- D1 Treat the re-architecture as its own large project, driven mainly by agent self-iteration. No release exists, so arbitrary breaking refactors and outright deletion of unwanted code are allowed.
+- D2 An append-only, attributed operation log ("ledger") stays the sole authority. Reason: full history must be preserved.
+- D3 Multiple humans and multiple agents edit the same documents concurrently. Sync-layer merge is automatic and deterministic; conflict handling moves to the review layer (agent proposals on branches, human review, stale-base → agent rebases/redoes).
+- D4 Must-have product capabilities: per-change attribution (human / which agent / external editor / plugin), per-actor undo, agent edits on a branch → human review → merge.
+- D5 Topology: peer-symmetric P2P protocol. Deployment is server-first (server = always-on peer with relay/backup/web hosting), but serverless LAN-only P2P must also work; NAT traversal is delegated to existing tools (Tailscale, frp, …).
+- D6 Named commit anchors stay first-class and are the compaction boundaries. Fine-grained ops between old anchors may be compacted to their net change (composition in the edit groupoid), only on causally stable regions; surviving text keeps per-character attribution. A recovery path for long-offline peers is required.
+- D7 Native desktop and mobile apps, without WebView: a self-drawn lightweight shell in the style of StickyMD (winit / softbuffer / tiny-skia / cosmic-text / comrak / ratex). Browser access to a server deployment is still needed.
+- D8 Math rendering: KaTeX → RaTeX.
+- D9 AI chat leaves core and becomes a plugin (user-configured API; chat and agent capabilities).
+- D10 Own internal sync/version-control protocol. Git bridge = import / export / mirror into the Git ecosystem, never authority.
+- D11 Agent access: native MCP server and a CLI, both open to agents, plus a skill document for agents.
+- D12 CRDT foundation: open to a custom design; broad survey running (brief: `2026-11-18-crdt-research-brief.md`).
+- D14 Target platforms: native Windows, macOS, Linux, Android (iOS not targeted — confirmed by owner; Android testing on the owner's physical device, no emulator); a server deployment reachable from the internet via browser; Docker Compose deployment. The owner is fine with building the native client ourselves over time; the UI spike informs the foundation choice, it is not a gate on going self-built.
+- D15 CRDT core accepted as L7, with every recommendation in the report's §6: (6.1) hot-layer compaction + signed raw ops in a cold archive (server by default); physical deletion only as a per-repo "forget" policy; (6.2) offline rejoin both ways — exact rejoin from the archive, else a snapshot-rebuilt proposal for review; (6.3) compaction epochs sealed by the owner key (server executes; owner device on LAN-only; owner absent → editing continues, irreversible reclaim pauses); (6.4) FugueMax; (6.5) in-house engine, Loro only as oracle/fallback under the report's conditions; (6.6) external saves auto-merge with overlap flagged for review, falling back to a review branch when the diff is ambiguous; (6.7) undo of a delete restores the original element (un-delete), concurrent deletes need every delete undone.
+- D16 Native UI: self-drawn stack (StickyMD lineage: winit + softbuffer + tiny-skia + cosmic-text + comrak + ratex). Dioxus Native is not adopted. Aim for an all-Rust Android path (no Java source of our own) — feasibility under investigation. Build incrementally, piece by piece.
+- D17 Documents under `docs/` are updated progressively as the work proceeds (owner, 2026-11-19): each roadmap phase rewrites or retires the legacy chapters it replaces, rather than freezing or discarding `docs/` wholesale. Which doc layers survive long-term is still open.
+- D13 No real user data exists in the old system. The new core replaces the old one directly: no migration layer, no recovery-baseline phase, and no fixes to old-code data-safety bugs — those become acceptance invariants of the new core (A1–A6).
+
+## Leaning (proposed by Claude, awaiting confirmation)
+
+- L1 One typed command catalog in core; protocol clients, MCP server and CLI are thin generated adapters over it (no drift between surfaces). The skill doc is partly generated from the same schema.
+- L2 Agents are authenticated actors (ed25519 identity, capability-scoped token). Agent writes default to a proposal branch; edits are anchor/context-based against a declared base version, core rebases when non-overlapping and otherwise returns fresh content for the agent to redo.
+- L3 Out-of-process plugins are protocol peers/agents (AI chat plugin included; same path as external Claude Code / Codex). In-process scripting only for small hooks/transforms.
+- L4 Build a new core beside the old one (strangler), starting from a separate `protocol` crate; delete old subsystems once replaced.
+- L5 Editor model / view-model as platform-free Rust crates; native apps self-draw, the web client renders the same view-model (form open, see O2).
+- L7 CRDT foundation (report `reports/CRDT 协同历史内核选型.md`, Claude 5-way survey + GPT-6.2 independent survey agree): no CRDT library as authority. Own signed, hash-chained ledger; on it implement Eg-walker-style event-graph replay, FugueMax same-position ordering (Lean 4 certificate in fplaunchpad/sal, semantic audit still open there), and Kleppmann 2021 move-op for the tree. Loro only as a test oracle / fallback materializer fed from the ledger. In-house: ledger + sync protocol, branches/review/partial accept, persistent per-actor undo, P2P compaction + offline rejoin, external-file ingestion. Owner decisions pending: report §6.1–6.7.
+- L6 Replace the docs-first governance machinery with a short architecture doc + ADRs, executable end-to-end acceptance (including human+agent concurrent editing), and size/concept ratchets.
+
+## Audit inputs (GPT-6.2 audit `2026-11-18-gpt62-architecture-audit.md`, written before D3–D12 were known)
+
+Carry into the new core as acceptance invariants (regardless of old-code fixes):
+- A1 A resent request lands exactly once; a stale edit (old base version) keeps the user's draft; rename keeps document identity; unknown on-disk content is always recoverable; an acknowledged edit survives projection failure; a backup restores into an empty directory.
+- A2 Destructive tree commands carry the resolved `NodeId` into the transaction (old code re-resolves by path — static finding, not reproduced).
+- A3 Append path must not re-validate the whole document history per op (old code is O(n²) over a document's ops); projection to Markdown runs as a durable background job, not under the repo write lock.
+- A4 Typed errors across boundaries (old server maps English error substrings to protocol errors).
+- A5 Peer catch-up must page/resume (old FullPeer snapshot fallback caps at 16,384 facts / 16 MiB from fact 1).
+- A6 Measure real P50/P99 latency and peak RSS under 768 MB before tuning (old LowSpec cache preset is not wired to Redb).
+
+Reconciliation with owner decisions: the audit recommends freezing native, mesh, Git bridge, remote import, Rhai, AI. Under D5/D7/D9/D10 the goals stay, but the *current implementations* of those subsystems are replaced by new designs, so freezing/deleting the old code is still consistent.
+
+## Open
+
+- O1 CRDT foundation and build-vs-adopt split (awaiting survey + GPT-6.2 independent survey).
+- O2 Web client form: DOM renderer of a shared view-model vs self-drawn UI compiled to wasm+canvas.
+- O2b Native UI stack (owner suggested Dioxus native, 2026-11-18): Dioxus Native / Blitz (Stylo + Taffy + Parley + Vello, AccessKit; README says beta, Dioxus Native on 0.8.0-alpha; Windows/macOS/Linux/Android listed, iOS and IME unconfirmed) vs the StickyMD self-drawn stack. Dioxus would let one RSX component tree render to browser DOM and natively, with the WebView renderer as a fallback. Settle by a spike: CJK IME in the editor on 4 platforms, 100k-char document edit/scroll latency, idle/working memory, binary size, a11y, RaTeX embedding.
+- O3 Mobile text input (CJK IME, soft keyboard, selection) with a self-drawn UI — needs a spike before committing.
+- O4 Plugin runtime for in-process hooks (Rhai vs WASM vs none).
+- O5 Markdown parser: comrak (StickyMD) vs pulldown-cmark (current web).
+- O6 Shared crates between StickyMD and Deve-Notebook (render / text / math stack).
+- O7 Which existing subsystems to delete outright vs salvage (awaiting GPT-6.2 architecture audit).

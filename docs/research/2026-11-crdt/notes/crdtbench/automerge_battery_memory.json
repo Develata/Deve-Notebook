@@ -1,0 +1,1232 @@
+{
+  "schema": 2,
+  "suite": "benchmark-battery",
+  "commit": "09b19d5080a86548c72721a82747bebe272c6c31",
+  "timestamp_unix_seconds": 1795014601,
+  "rustc": "rustc 1.90.0 (1159e78c4 2025-09-14)",
+  "target": "aarch64-apple-darwin",
+  "profile": "release",
+  "sample_count": 30,
+  "results": [
+    {
+      "kind": "not_run",
+      "name": "apply/single_char_incremental_load",
+      "group": "apply",
+      "unit": "ns/step",
+      "benchmark_kind": "series"
+    },
+    {
+      "kind": "not_run",
+      "name": "bestiary/load/godot-modeled",
+      "group": "bestiary",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "bestiary/reload/godot-modeled",
+      "group": "bestiary",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "bestiary/fork/godot-modeled",
+      "group": "bestiary",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "bestiary/save/godot-modeled",
+      "group": "bestiary",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "bestiary/iter/godot-modeled",
+      "group": "bestiary",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "bestiary/load/godot-thread",
+      "group": "bestiary",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "bestiary/reload/godot-thread",
+      "group": "bestiary",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "bestiary/fork/godot-thread",
+      "group": "bestiary",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "bestiary/save/godot-thread",
+      "group": "bestiary",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "bestiary/iter/godot-thread",
+      "group": "bestiary",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "build/build_typing",
+      "group": "build",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "build/build_big_paste",
+      "group": "build",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "build/build_text_splice_100",
+      "group": "build",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "build/build_maps_in_maps_doc",
+      "group": "build",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "build/build_deep_history_doc",
+      "group": "build",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "diff/diff",
+      "group": "diff",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "edit_trace/edit_trace_single_tx",
+      "group": "edit_trace",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "edit_trace/edit_trace_many_tx",
+      "group": "edit_trace",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "egwalker_paper/load/S1",
+      "group": "egwalker_paper",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "egwalker_paper/get_text/S1",
+      "group": "egwalker_paper",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "egwalker_paper/clone/S1",
+      "group": "egwalker_paper",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "egwalker_paper/apply_fragment_to_clone/S1",
+      "group": "egwalker_paper",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "egwalker_paper/load/S3",
+      "group": "egwalker_paper",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "egwalker_paper/get_text/S3",
+      "group": "egwalker_paper",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "egwalker_paper/clone/S3",
+      "group": "egwalker_paper",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "egwalker_paper/apply_fragment_to_clone/S3",
+      "group": "egwalker_paper",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "egwalker_paper/load/A1",
+      "group": "egwalker_paper",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "egwalker_paper/get_text/A1",
+      "group": "egwalker_paper",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "egwalker_paper/clone/A1",
+      "group": "egwalker_paper",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "egwalker_paper/apply_fragment_to_clone/A1",
+      "group": "egwalker_paper",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "egwalker_paper/load/A2",
+      "group": "egwalker_paper",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "egwalker_paper/get_text/A2",
+      "group": "egwalker_paper",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "egwalker_paper/clone/A2",
+      "group": "egwalker_paper",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "egwalker_paper/apply_fragment_to_clone/A2",
+      "group": "egwalker_paper",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "egwalker_paper/load/C1",
+      "group": "egwalker_paper",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "egwalker_paper/get_text/C1",
+      "group": "egwalker_paper",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "egwalker_paper/clone/C1",
+      "group": "egwalker_paper",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "egwalker_paper/apply_fragment_to_clone/C1",
+      "group": "egwalker_paper",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "egwalker_paper/load/C2",
+      "group": "egwalker_paper",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "egwalker_paper/get_text/C2",
+      "group": "egwalker_paper",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "egwalker_paper/clone/C2",
+      "group": "egwalker_paper",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "egwalker_paper/apply_fragment_to_clone/C2",
+      "group": "egwalker_paper",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "length/text_len_now",
+      "group": "length",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "length/list_len_now",
+      "group": "length",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "length/text_len_at",
+      "group": "length",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "length/map_len_now",
+      "group": "length",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "length/map_len_at",
+      "group": "length",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "list/list_cursor_now",
+      "group": "list",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "list/list_cursor_at",
+      "group": "list",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "list/list_update_at",
+      "group": "list",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "list/list_update_now",
+      "group": "list",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "list/list_splice_index_now",
+      "group": "list",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "list/list_splice_index_at",
+      "group": "list",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "load_save/load_typing",
+      "group": "load_save",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "load_save/save_typing",
+      "group": "load_save",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "load_save/load_big_paste",
+      "group": "load_save",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "load_save/save_big_paste",
+      "group": "load_save",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "load_save/load_deep_history/1000",
+      "group": "load_save",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "load_save/save_deep_history/1000",
+      "group": "load_save",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "load_save/load_text_splice_100",
+      "group": "load_save",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "load_save/save_text_splice_100",
+      "group": "load_save",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "load_save/load_maps_in_maps",
+      "group": "load_save",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "load_save/save_maps_in_maps",
+      "group": "load_save",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "load_save/load_big_random",
+      "group": "load_save",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "load_save/save_big_random",
+      "group": "load_save",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "load_actors/load/10",
+      "group": "load_save",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "load_actors/load_masked_half/10",
+      "group": "load_save",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "load_actors/load/100",
+      "group": "load_save",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "load_actors/load_masked_half/100",
+      "group": "load_save",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "load_actors/load/1000",
+      "group": "load_save",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "load_actors/load_masked_half/1000",
+      "group": "load_save",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/repeated_increment/100",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/save/repeated_increment/100",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/load/repeated_increment/100",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/apply/repeated_increment/100",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/repeated_put/100",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/save/repeated_put/100",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/load/repeated_put/100",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/apply/repeated_put/100",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/increasing_put/100",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/save/increasing_put/100",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/load/increasing_put/100",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/apply/increasing_put/100",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/decreasing_put/100",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/save/decreasing_put/100",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/load/decreasing_put/100",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/apply/decreasing_put/100",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/deep_history/100",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/repeated_increment/1000",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/save/repeated_increment/1000",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/load/repeated_increment/1000",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/apply/repeated_increment/1000",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/repeated_put/1000",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/save/repeated_put/1000",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/load/repeated_put/1000",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/apply/repeated_put/1000",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/increasing_put/1000",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/save/increasing_put/1000",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/load/increasing_put/1000",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/apply/increasing_put/1000",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/decreasing_put/1000",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/save/decreasing_put/1000",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/load/decreasing_put/1000",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/apply/decreasing_put/1000",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/deep_history/1000",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/repeated_increment/10000",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/save/repeated_increment/10000",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/load/repeated_increment/10000",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/apply/repeated_increment/10000",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/repeated_put/10000",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/save/repeated_put/10000",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/load/repeated_put/10000",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/apply/repeated_put/10000",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/increasing_put/10000",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/save/increasing_put/10000",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/load/increasing_put/10000",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/apply/increasing_put/10000",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/decreasing_put/10000",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/save/decreasing_put/10000",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/load/decreasing_put/10000",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/apply/decreasing_put/10000",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "map/deep_history/10000",
+      "group": "map",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "marks/add_mark",
+      "group": "marks",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "marks/get_marks_at_end",
+      "group": "marks",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "marks/splice_with_marks",
+      "group": "marks",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "marks/splice_without_marks",
+      "group": "marks",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "memory",
+      "name": "memory/load/typing",
+      "group": "memory",
+      "unit": "bytes",
+      "setup_duration_ns": 341848041,
+      "peak_bytes": 97108622,
+      "steady_bytes": 13446146
+    },
+    {
+      "kind": "memory",
+      "name": "memory/load/big-paste",
+      "group": "memory",
+      "unit": "bytes",
+      "setup_duration_ns": 23536875,
+      "peak_bytes": 9264615,
+      "steady_bytes": 112174
+    },
+    {
+      "kind": "memory",
+      "name": "memory/load/text-splice-100",
+      "group": "memory",
+      "unit": "bytes",
+      "setup_duration_ns": 23082791,
+      "peak_bytes": 33277645,
+      "steady_bytes": 152643
+    },
+    {
+      "kind": "memory",
+      "name": "memory/load/unsinkable",
+      "group": "memory",
+      "unit": "bytes",
+      "setup_duration_ns": 3153833,
+      "peak_bytes": 3441566850,
+      "steady_bytes": 251004196
+    },
+    {
+      "kind": "memory",
+      "name": "memory/load/moby-dick",
+      "group": "memory",
+      "unit": "bytes",
+      "setup_duration_ns": 331833,
+      "peak_bytes": 114829717,
+      "steady_bytes": 1338618
+    },
+    {
+      "kind": "memory",
+      "name": "memory/load/essay",
+      "group": "memory",
+      "unit": "bytes",
+      "setup_duration_ns": 384833,
+      "peak_bytes": 323344939,
+      "steady_bytes": 82009335
+    },
+    {
+      "kind": "memory",
+      "name": "memory/load/stephen",
+      "group": "memory",
+      "unit": "bytes",
+      "setup_duration_ns": 625708,
+      "peak_bytes": 8097945,
+      "steady_bytes": 1507020
+    },
+    {
+      "kind": "memory",
+      "name": "memory/load/webstraits",
+      "group": "memory",
+      "unit": "bytes",
+      "setup_duration_ns": 304834,
+      "peak_bytes": 88166884,
+      "steady_bytes": 1786376
+    },
+    {
+      "kind": "memory",
+      "name": "memory/load/monday-meeting-notes",
+      "group": "memory",
+      "unit": "bytes",
+      "setup_duration_ns": 381084,
+      "peak_bytes": 21188888,
+      "steady_bytes": 4790207
+    },
+    {
+      "kind": "memory",
+      "name": "memory/load/pathological",
+      "group": "memory",
+      "unit": "bytes",
+      "setup_duration_ns": 4512584,
+      "peak_bytes": 2823926590,
+      "steady_bytes": 1136415790
+    },
+    {
+      "kind": "memory",
+      "name": "memory/load/egwalker_paper/S1",
+      "group": "memory",
+      "unit": "bytes",
+      "setup_duration_ns": 782667,
+      "peak_bytes": 246098596,
+      "steady_bytes": 1445021
+    },
+    {
+      "kind": "memory",
+      "name": "memory/clone/egwalker_paper/S1",
+      "group": "memory",
+      "unit": "bytes",
+      "setup_duration_ns": 173397000,
+      "peak_bytes": 1360352,
+      "steady_bytes": 1360352
+    },
+    {
+      "kind": "memory",
+      "name": "memory/load/egwalker_paper/S3",
+      "group": "memory",
+      "unit": "bytes",
+      "setup_duration_ns": 517750,
+      "peak_bytes": 713167097,
+      "steady_bytes": 2860573
+    },
+    {
+      "kind": "memory",
+      "name": "memory/clone/egwalker_paper/S3",
+      "group": "memory",
+      "unit": "bytes",
+      "setup_duration_ns": 495023417,
+      "peak_bytes": 2718884,
+      "steady_bytes": 2718884
+    },
+    {
+      "kind": "memory",
+      "name": "memory/load/egwalker_paper/A1",
+      "group": "memory",
+      "unit": "bytes",
+      "setup_duration_ns": 491417,
+      "peak_bytes": 95725143,
+      "steady_bytes": 3162056
+    },
+    {
+      "kind": "memory",
+      "name": "memory/clone/egwalker_paper/A1",
+      "group": "memory",
+      "unit": "bytes",
+      "setup_duration_ns": 171624750,
+      "peak_bytes": 2858603,
+      "steady_bytes": 2858603
+    },
+    {
+      "kind": "memory",
+      "name": "memory/load/egwalker_paper/A2",
+      "group": "memory",
+      "unit": "bytes",
+      "setup_duration_ns": 498250,
+      "peak_bytes": 60517150,
+      "steady_bytes": 5708692
+    },
+    {
+      "kind": "memory",
+      "name": "memory/clone/egwalker_paper/A2",
+      "group": "memory",
+      "unit": "bytes",
+      "setup_duration_ns": 122403750,
+      "peak_bytes": 5458229,
+      "steady_bytes": 5458229
+    },
+    {
+      "kind": "memory",
+      "name": "memory/load/egwalker_paper/C1",
+      "group": "memory",
+      "unit": "bytes",
+      "setup_duration_ns": 2587917,
+      "peak_bytes": 189702194,
+      "steady_bytes": 18781242
+    },
+    {
+      "kind": "memory",
+      "name": "memory/clone/egwalker_paper/C1",
+      "group": "memory",
+      "unit": "bytes",
+      "setup_duration_ns": 187589000,
+      "peak_bytes": 15430085,
+      "steady_bytes": 15430085
+    },
+    {
+      "kind": "memory",
+      "name": "memory/load/egwalker_paper/C2",
+      "group": "memory",
+      "unit": "bytes",
+      "setup_duration_ns": 2683167,
+      "peak_bytes": 218172331,
+      "steady_bytes": 31884270
+    },
+    {
+      "kind": "memory",
+      "name": "memory/clone/egwalker_paper/C2",
+      "group": "memory",
+      "unit": "bytes",
+      "setup_duration_ns": 217893625,
+      "peak_bytes": 24491937,
+      "steady_bytes": 24491937
+    },
+    {
+      "kind": "not_run",
+      "name": "range/range/10000",
+      "group": "range",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "range/range_at/10000",
+      "group": "range",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "range/range/100000",
+      "group": "range",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "range/range_at/100000",
+      "group": "range",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "sync/full_many_tx",
+      "group": "sync",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "sync/full_one_tx/100",
+      "group": "sync",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "sync/full_one_tx/1000",
+      "group": "sync",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "sync/full_one_tx",
+      "group": "sync",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "sync/every_change/100",
+      "group": "sync",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "sync/every_change/1000",
+      "group": "sync",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "sync/every_change/10000",
+      "group": "sync",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "sync/tiny_text",
+      "group": "sync",
+      "unit": "ns/step",
+      "benchmark_kind": "series"
+    },
+    {
+      "kind": "not_run",
+      "name": "sync/tiny_list",
+      "group": "sync",
+      "unit": "ns/step",
+      "benchmark_kind": "series"
+    },
+    {
+      "kind": "not_run",
+      "name": "sync/big_chunky_sync_message",
+      "group": "sync",
+      "unit": "ns/iter",
+      "benchmark_kind": "sampled"
+    },
+    {
+      "kind": "not_run",
+      "name": "typing/single_char_sync",
+      "group": "typing",
+      "unit": "ns/step",
+      "benchmark_kind": "series"
+    },
+    {
+      "kind": "not_run",
+      "name": "typing/single_char_apply_change",
+      "group": "typing",
+      "unit": "ns/step",
+      "benchmark_kind": "series"
+    },
+    {
+      "kind": "not_run",
+      "name": "typing/single_char_100_bulk_incremental_load",
+      "group": "typing",
+      "unit": "ns/step",
+      "benchmark_kind": "series"
+    },
+    {
+      "kind": "not_run",
+      "name": "typing/single_char_100_incremental_loads",
+      "group": "typing",
+      "unit": "ns/step",
+      "benchmark_kind": "series"
+    },
+    {
+      "kind": "not_run",
+      "name": "typing/single_char_merge",
+      "group": "typing",
+      "unit": "ns/step",
+      "benchmark_kind": "series"
+    }
+  ]
+}

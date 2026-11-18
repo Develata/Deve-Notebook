@@ -1,0 +1,13 @@
+# Research
+
+Dated research behind the re-architecture (ADR 0016–0020). Evidence, not live contracts: when a finding is adopted, the decision lives in an ADR or `docs/architecture.md`.
+
+| Path | What |
+|---|---|
+| `2026-11-18-decision-log.md` | Discussion-time decision log (D1–D17 decided, L1–L7 leaning, O1–O7 open); superseded by the ADRs for decided items |
+| `2026-11-architecture-audit/` | Two independent audits of the legacy implementation: Claude (`claude-read.md`) and GPT-6.2 (`gpt62-audit.md`) |
+| `2026-11-crdt/` | CRDT / replicated-history survey: brief, synthesized report (`report.md`), GPT-6.2 independent report, five research notes, and a reproducible benchmark harness (`notes/crdtbench/`, standalone crate) |
+
+The native UI spike (Dioxus Native vs. the StickyMD stack, Android IME notes) lives on branch `spike/native-ui` under `experiments/ui-spike/`.
+
+Paths inside these files that point at `.handoff/` or `research_notes/` refer to the working copies these were taken from.

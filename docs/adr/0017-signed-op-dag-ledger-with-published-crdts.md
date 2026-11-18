@@ -1,0 +1,30 @@
+# 0017. Signed op-DAG ledger with published CRDT algorithms
+
+- Status: Accepted
+- Date: 2026-11-18
+
+## Context
+
+History must be preserved, and several humans and AI agents must edit the same Markdown documents concurrently, peer to peer. The legacy ledger serialized writes per repository and merged branches with line-based three-way merge that asks the user to pick hunks; in Markdown a paragraph is usually one line, so the conflict granularity is a paragraph. A survey (Claude, five tracks) and an independent survey (GPT-6.2) reached the same recommendation (`docs/research/2026-11-crdt/`). No Rust CRDT library fits as the authority: Loro merges commit boundaries and its shallow snapshots reject pre-cut forks; Automerge keeps all history and has high load peaks; yrs records no causal parents or deleter; diamond-types is an unmaintained single-author release.
+
+## Decision
+
+- The authority is the project's own append-only ledger: signed (ed25519), hash-linked operations with causal parents, actor, capability reference and group/intent id. Everything else (text, tree, Markdown files, indexes) is derived and rebuildable.
+- Text: Eg-walker-style event-graph replay with FugueMax ordering for concurrent inserts at the same position (the only order proven maximally non-interleaving and unique; a Lean 4 certificate exists in fplaunchpad/sal, semantic audit still open there).
+- File tree: the Kleppmann et al. 2021 move operation.
+- The sync layer merges automatically and deterministically. Conflicts are a review-layer concern: agents propose on branches; a stale base is rebased or redone, not resolved hunk by hunk.
+- Loro is used only as a test oracle and, under the report's §6.5 conditions, as a fallback materializer fed from the ledger — never as the authority.
+- Undo of a delete restores the original element (un-delete); a character stays hidden until every concurrent delete of it is undone.
+- External editor saves are ingested as ops from a baseline-anchored diff (actor = external editor, parents = the frontier last written to disk); overlaps are flagged for review, and an ambiguous diff falls back to a review branch.
+
+## Consequences
+
+- In-house work: the ledger format and validation, branches/review/partial adoption (with adoption receipts), persistent per-actor undo, external-file ingestion, compaction (ADR 0019).
+- The op format carries a rules version and is frozen only after spikes 1–3 pass (`docs/roadmap.md` Phase 1).
+- Formalization effort goes to compaction equivalence and undo semantics, where no existing proof applies.
+
+## References
+
+- docs/research/2026-11-crdt/report.md (§3, §5, §6.4–6.7)
+- docs/architecture.md
+- docs/research/2026-11-18-decision-log.md (D2, D3, D12, D15)

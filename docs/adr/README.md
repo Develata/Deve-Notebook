@@ -60,3 +60,8 @@ blueprint in `docs/plan/`.
 | [0013](./0013-immutable-repo-id-host-local-alias.md) | Immutable RepoId and host-local repo alias | Accepted |
 | [0014](./0014-ownership-aware-local-repo-removal.md) | Ownership-aware local repository removal | Accepted; wire-epoch portion amended by 0015 |
 | [0015](./0015-typed-idempotent-document-create.md) | Typed idempotent Document Create | Accepted |
+| [0016](./0016-rebuild-on-a-new-core.md) | Rebuild on a new core; replace the legacy implementation | Accepted |
+| [0017](./0017-signed-op-dag-ledger-with-published-crdts.md) | Signed op-DAG ledger with published CRDT algorithms | Accepted |
+| [0018](./0018-agents-as-first-class-actors.md) | Agents as first-class actors | Accepted |
+| [0019](./0019-peer-symmetric-sync-and-sealed-compaction.md) | Peer-symmetric sync, sealed compaction epochs, cold archive | Accepted |
+| [0020](./0020-self-drawn-native-clients.md) | Self-drawn native clients, RaTeX, all-Rust Android target | Accepted; supersedes 0004, 0006 |
