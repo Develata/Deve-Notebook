@@ -1,6 +1,6 @@
 # Deve-Notebook 重建路线图
 
-- 状态：草案 r3，待所有者审阅（2026-11-19；经 GPT-6.2 两轮对抗审查后修订）；本文件随进展持续更新
+- 状态：草案 r4，待所有者审阅（2026-11-19；经 GPT-6.2 三轮对抗审查后修订）；本文件随进展持续更新
 - 架构：[architecture.md](architecture.md)；决定：ADR 0016–0020；依据标记同架构文档（【定】【议】【开】）
 
 ## 原则
@@ -16,8 +16,9 @@
 
 - 所有者审阅本路线图、架构文档和 ADR 0016–0020，并决定旧代码去留（文末决定 1）：
   - **早删**：旧实现保存在 `legacy/v0` 分支，`main` 上分批删除旧 crate、app、`scripts/`、`tools/baseline`、旧 CI（删除前取得明确授权）；治理换成轻量版（根 `AGENTS.md`、`CLAUDE.md` 改为指向新文档的短文件，新 CI 跑 fmt、clippy、test 和新文档链接检查）【议 L6】；ADR 0004、0006 状态行改为 Superseded；文档轨道表中标为 Phase 0 的退役随之执行。**出口**：新骨架在新 CI 通过，旧实现可从分支取回；Phase 2 之前 `main` 上没有可用应用。
-  - **并存**：旧实现与旧 CI 留在 `main` 直到 Phase 5。新目录与新文件登记进旧验收矩阵的路径规则，新行为在 `docs/plan/` 中保留锚点，直到文档层迁移获批；Phase 0 的文档退役推迟到旧实现删除时。**出口**：新骨架与旧检查同时通过；旧应用一直可用。
-- 两种选择都新建 workspace 骨架，先只有 `deve-model`、`deve-crdt`。
+  - **并存**：旧实现与旧 CI 留在 `main` 直到 Phase 5。新 crate 作为新增成员加入现有 workspace，新目录与新文件登记进旧验收矩阵的路径规则，新行为在 `docs/plan/` 中保留锚点；凡仍被旧 CI 或旧 baseline 读取的文档（例如 `01_terminology`）都推迟改写，直到旧实现删除。**出口**：新成员与旧检查同时通过；旧应用一直可用。
+- 新骨架先只有 `deve-model`、`deve-crdt`（早删时是新 workspace 的全部成员，并存时是新增成员）。
+- 早删、L6、决定 2 是三个独立的决定：L6 与决定 2 获批前，新行为的规范锚点仍放在 `docs/plan/`，ADR 只记决策历史，`docs/report/` 只放日期证据。
 
 ### Phase 1a — 纯算法内核（无 IO）
 
@@ -26,17 +27,17 @@
   - **主门**：参考解释器与优化回放在全部测试上输出相同的 `(字符 ID, 值, 作者)` 序列；
   - 小历史的全部交付顺序枚举收敛；
   - 反例集：Fugue 论文表 1、图 6–8、附录 A，反向插行，两 agent 同位整段写入，emoji 与组合字符（spike 1）；
-  - 两组依赖（architecture.md §4）：基线 `ab`，用户在旧缓冲里删除位置 1 的 `b`；另一端先在开头插入 `X`，随后才签发该用户的能力 G。回放删除的必须是旧缓冲中 `b` 的字符 ID，最终正文为 `Xa`；`auth_deps` 不同而 `text_parents` 相同的 Op 回放结果相同；
+  - 两组依赖（architecture.md §4）：基线 `ab`，用户在旧缓冲里删除位置 1 的 `b`；另一端先在开头插入 `X`，随后签发该用户的能力 G；夹具先断言 `X ∈ ancestors(G)` 且 `X ∉ ancestors(text_parents)`。回放删除的必须是旧缓冲中 `b` 的字符 ID，最终正文为 `Xa`；编辑意图、目标与有效授权都相同、只有 `auth_deps` 不同的两个删除 Op，删除的是同一字符；
   - 与 Loro 的差异单独记录，作为 ADR 0017 退路条件的证据，不作为本实现对错的裁决。
 - 并行可选：Lean 规格与 Sal 精化尝试（spike 7）。
 
 ### Phase 1b — 持久化原型与格式冻结
 
-- 一个**可丢弃**的持久化原型：真实 Op 编码与签名、redb 存储、受限内存的进程；提供一个基准入口（如 `cargo run -p deve-proto-bench -- <场景>`），每次运行输出一份 JSON 工件（负载参数、阈值、结果、是否通过），存入 `docs/research/`，并引用 1a 的通过记录。
+- 一个**可丢弃**的持久化原型：真实 Op 编码与签名、redb 存储、受限内存的进程；1b 的第一个 work item 是基准入口 `deve-proto-bench`（新 workspace 成员）和一份场景清单：列出 Eg-walker 作者公开的 S1–A2 轨迹（注明原始或预处理版本及来源提交）、automerge-paper 轨迹、并发负载的人数、agent 数与持续时间，以及运行命令。每次运行输出一份 JSON 工件（负载参数、阈值、结果、是否通过），存入 `docs/research/`，并引用 1a 的通过记录。
 - 验收门（全部通过才冻结 Op v1）：
-  - spike 2：4 人 + 8 agent 持续并发，1 万冷文档 + 8 热文档，并回放 Eg-walker 论文的长历史轨迹与 automerge-paper 轨迹；768 MB cgroup 下整进程峰值 ≤ 600 MB、按键物化 p95 ≤ 16 ms，超出即失败（调整阈值须所有者同意）；同时记录每热文档增量、冷载 p95、合并峰值；
+  - spike 2：4 人 + 8 agent 持续并发，1 万冷文档 + 8 热文档，并回放场景清单中的长历史轨迹；768 MB cgroup 下整进程峰值 ≤ 600 MB、按键物化 p95 ≤ 16 ms，超出即失败（调整阈值须所有者同意）；同时记录每热文档增量、冷载 p95、合并峰值；
   - spike 3：回收等价——三写者（一台在旧锚点上持有未发送编辑、一台缺父），在封口、持久化、删段、切根前后注入崩溃；完整档与回收档跑相同的后续操作（包括压缩后新生成的插入、并发删除的逐次撤销），比较正文、树、归属、锚点、撤销结果；
-  - spike 5 中影响格式的部分：同一份旧缓冲以两种到达顺序到达两台节点，两边接纳相同操作，且被改字符是旧缓冲中指定的字符 ID（同 1a 的 `Xa` 用例）；迟到重放、并发吊销、到期后才到达的 Op 在两端接纳结果相同；代签样本（signer ≠ author）可验证；跨仓库重放被拒。
+  - spike 5 中影响格式的部分：同一份旧缓冲以两种到达顺序到达两台节点，两边接纳相同操作，且被改字符是旧缓冲中指定的字符 ID（同 1a 的 `Xa` 用例）；迟到重放、并发吊销、到期后才到达的 Op 在两端接纳结果相同；授权写明 signer、author、仓库、分支与操作范围，各情形的预期为：合法代签被接受；授权给甲却把作者记成乙的 Op 被拒；能力在 Op 的因果过去中已被吊销时被拒；与吊销并发、或到期后才送达的 Op 按 architecture.md §4 的规则被接受（吊销不在其因果过去中）；跨仓库重放被拒。
   - architecture.md §4 的格式清单逐项定稿。
 - **出口**：冻结 Op v1（带规则版本号）。此前写入的任何数据都可丢弃。
 
@@ -49,7 +50,7 @@
 - 验收门：
   - A1：重发同一请求返回原确认且只落账一次；基线过期的写入不丢草稿（返回冲突或在新基线重做）；重命名后 `DocId` 不变；
   - A2：解析后目录被同路径新目录替换，旧删除命令不作用于新 `NodeId`；
-  - A3：固定父数与负载，追加的耗时与访问的历史条数不随文档总历史增长（检测全史扫描）；
+  - A3：统计每次追加实际重新校验的历史 Op 数，它不随文档总历史增长；不同历史长度下的追加耗时只作观测记录；
   - A4：错误码在 CLI 与 IPC 两端一致（后续阶段扩展到 MCP、WS）。
 - **可用**：无界面的单机笔记本，通过 CLI 使用。
 
@@ -58,8 +59,9 @@
 - 待投影版本与 Op 同事务提交；后台投影；发布前保全磁盘分歧（architecture.md §6）；watcher + 周期重扫；基线锚定 diff 摄取（spike 6：vim `backupcopy` 两种设置、VS Code）；同名与大小写碰撞的消歧投影；歧义外改存为可持久查看的候选分支（CLI 可列出与查看 diff）。
 - 验收门：
   - A1：漏掉 watcher 通知、截断写、编辑器用旧缓冲回存、确认后立即杀进程——恢复后外部版本与应用内版本都能取回；投影失败后已确认编辑可恢复；
-  - 在投影核对与替换之间插入一次真实的编辑器保存：两份正文都能取回；
-  - 写盘后、推进记录前杀进程：重启后不产生额外 Op，原作者不变；
+  - 编辑器在交换前一刻保存 `E`，交换完成、`E` 入账前杀进程：重启后 `E` 恰好入账一次，待发布版本 `N` 的作者不变；
+  - 写盘后、推进记录前杀进程（期间无外部保存）：重启后不产生额外 Op；
+  - Windows 上 `ReplaceFileW` 返回 1177（原文件已改名、新文件仍在原名）时可恢复；平台不支持原子交换时走另写路径；
   - A3：阻塞某文档的投影时，其他文档仍能提交；
   - 两个离线来源各建 `计划.md`，两种交付顺序都能读回两份正文；
   - host 运行期间，CLI 与真实文件保存交错，再重启 host，内容与作者正确。
@@ -126,19 +128,19 @@
 
 ## 文档轨道
 
-每个旧路径只有一个去向；替代文档或测试落地的同一批提交里删除或标注退役旧文档。标为 Phase 0 的退役只在"早删"下执行；"并存"下推迟到旧实现删除时。`registry/` 与各矩阵把计划概念映射到旧代码路径，随旧代码一起失效；要继承的行为清单留在 `features/` 与 `acceptance-cases/`，直到各自阶段的测试替代它们。"design 层"指文末决定 2 的建议（`docs/design/*.md`）。
+每个旧路径只有一个去向；替代文档或测试落地的同一批提交里删除或标注退役旧文档。标为 Phase 0 的退役只在"早删"下执行；"并存"下推迟到旧实现删除时。要继承的行为清单（`features/`、`acceptance-cases/`，以及 `registry/` 与各矩阵中的行）保留到各自阶段的测试替代它们为止。"design 层"指文末决定 2 的建议（`docs/design/*.md`）。
 
 | 旧路径 | 阶段 | 去向 |
 |---|---|---|
 | `plan/00_engineering_constitution`、`02_positioning`、`17_tech_stack`、`deve-note plan.md`；`features/02_positioning`、`14_tech_stack`、`deve-note features.md`；`acceptance-cases/02_positioning` | 0 | 由 `architecture.md`、ADR 取代 |
-| `overview/`、`registry/`、`tasks/`、`coverage-matrix.md`、`acceptance-matrix.md`、`features/operation-coverage.md`、`features/operations/00_schema.md`、`features/operations/remote_*`（Remote Import / Remote Projection 在新架构中不存在）、`acceptance-cases/00_index`、`14_operation_flow_refs`、`15_settings_operation_refs`、各目录 `AGENTS.md` | 0 | 退役（随治理更换；逐操作映射由各阶段验收门替代） |
+| `overview/`、`registry/`、`tasks/`、`coverage-matrix.md`、`acceptance-matrix.md`、`features/operation-coverage.md`、`features/operations/00_schema.md`、`features/operations/remote_*`（Remote Import / Remote Projection 在新架构中不存在）、`acceptance-cases/00_index`、`14_operation_flow_refs`、`15_settings_operation_refs`、各目录 `AGENTS.md` | 0 起逐行 | `overview/`、`tasks/`、各目录 `AGENTS.md` 随治理更换退役；`registry/`、各矩阵与覆盖索引逐行退役：某行的行为被新测试接手时删除该行，未接手的行保留到对应阶段（如 `flow.ai.chat` 留到 Phase 9）；Remote Import / Projection 相关行直接退役 |
 | `report/` | 0 | 作为历史证据保留或移入 git 历史（决定 2） |
 | `plan/01_terminology`；`features/01_terminology`；`acceptance-cases/01_terminology` | 1a | `architecture.md` §3 概念表 |
 | `plan/05_diff_logic`、`03_storage/authority`、`03_storage/index`；`features/07_diff_logic`；`acceptance-cases/04_diff` | 1b | design 层 `crdt.md`、`ledger.md` |
-| `plan/04_repository`、`20_operations_catalog`、`22_reliability_observability`（账本与恢复部分）；`features/06_repository`、`04_storage`、`operations/repo_*`、`operations/cli_*`（`cli_server_runtime` 除外）、`operations/doc_*`；`acceptance-cases/07_storage_repo` | 2 | design 层 `core.md`；命令目录；验收门测试 |
+| `plan/04_repository`、`20_operations_catalog`、`22_reliability_observability`（账本与恢复部分）；`features/06_repository`、`04_storage`、`operations/repo_*`、`operations/cli_*`（`cli_server_runtime` 除外）、`operations/doc_*`；`acceptance-cases/07_storage_repo` | 2 | design 层 `core.md`；命令接口（采纳 L1 时为命令目录）；验收门测试 |
 | `plan/03_storage/projection`、`watcher`、`repair`；`06_backup`（投影部分）；`operations/external_*` | 3 | design 层 `projection.md` |
 | `plan/16_ai_agent`、`12_source_control_ui`（审阅语义；其余交互退役）、`14_commands`（命令部分）；`features/10_ai_agent`、`12_commands`、`operations/sc_*`、`operations/trusted_*`、`operations/command_*`；`acceptance-cases/11_commands_settings`（命令部分）；`reference/source-control/` | 4 | design 层 `agents.md`、`review.md`；skill 文档 |
-| `plan/07_network`、`08_auth`、`23_threat_model`、`06_backup`（其余）、`18_release`（服务器、Docker 与 CLI 分发；桌面、Web、Android 分发分别在 6、7、8）、`21_perf_budget`、`22_reliability_observability`（运维与遥测）、`09_web_thin_client_ledger`（退役）；`dev-runbook.md`；`features/05_network`、`09_auth`、`15_release`、`16_web_thin_client_ledger`、`operations/cli_server_runtime`、`net_*`、`auth_*`、`release_*`、`tech_*`；`acceptance-cases/06_network`、`08_auth`、`12_tech_release` | 5 | design 层 `sync.md`、`deploy.md`；运维手册 |
+| `plan/07_network`、`08_auth`、`23_threat_model`、`06_backup`（其余）、`18_release`（服务器、Docker 与 CLI 分发；桌面、Web、Android 分发分别在 6、7、8）、`21_perf_budget`、`22_reliability_observability`（运维与遥测）、`09_web_thin_client_ledger`（退役）；`dev-runbook.md`；`features/05_network`、`09_auth`、`15_release`（服务器与 Docker 部分；桌面、Android 打包与签名部分分别保留到 Phase 6、8）、`16_web_thin_client_ledger`、`operations/cli_server_runtime`、`net_*`、`auth_*`、`release_*`（同上按平台）、`tech_*`；`acceptance-cases/06_network`、`08_auth`、`12_tech_release`（同上按平台） | 5 | design 层 `sync.md`、`deploy.md`；运维手册 |
 | `plan/10_rendering`、`11_ui_design/02_desktop`、`18_release`（桌面分发）、`11_ui_design/index`、`13_i18n`、`15_settings`、`14_commands`（界面部分）；`features/03_rendering`、`08_ui_design*`（桌面）、`11_i18n`、`13_settings`、`operations/rendering_*`、`settings_*`、`i18n_*`、`locale_*`、`ui_*`；`acceptance-cases/03_rendering`、`05_ui`、`09_i18n`、`11_commands_settings`（设置部分） | 6 | design 层 `editor.md`、`ui.md`；用户指南 |
 | `plan/11_ui_design/01_web`、`18_release`（Web 部分）；`features/08_ui_design_01_web` | 7 | design 层 `web.md` |
 | `plan/11_ui_design/03_mobile`、`18_release`（Android 部分）；`features/08_ui_design_03_mobile`；`acceptance-cases/13_ui_mobile_chat_regression`（移动壳部分）、`17_mobile_surface_switcher` | 8 | design 层 `android.md` |

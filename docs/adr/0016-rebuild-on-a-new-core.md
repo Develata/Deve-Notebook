@@ -17,7 +17,7 @@ At commit `85e6554f1` the legacy implementation had about 340k lines of tracked 
 ## Consequences
 
 - Breaking changes and outright deletion of legacy code are allowed; when and how legacy code leaves `main` is decided in roadmap Phase 0 with explicit owner approval.
-- Until the new stack reaches each capability, that capability is unavailable on `main`; `docs/roadmap.md` states what is usable at each phase.
+- Under the early-delete option a capability is unavailable on `main` until the new stack reaches it; under coexistence the legacy app stays usable. `docs/roadmap.md` states what is usable at each phase.
 - Legacy docs (`docs/plan/`, `docs/features/`, `docs/acceptance-cases/`, `docs/registry/`, `docs/overview/`) describe the legacy system until rewritten or retired by the docs track.
 
 ## References
