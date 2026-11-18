@@ -27,7 +27,7 @@
 
 ## 3. 概念表
 
-新系统的一等概念只有下表这些；旧实现中的 pending overlay、`pending_fs_ops`、commit anchor 与 staging 的组合、shadow repo、Remote Import session 不再存在。是否要求"新增概念必须写 ADR"属于治理方案【议 L6】。
+新系统的一等概念只有下表这些；旧实现中的 pending overlay、`pending_fs_ops`、commit anchor 与 staging 的组合、shadow repo、Remote Import session 不再存在。是否要求"新增概念必须写 ADR"属于治理方案【议 L6】。下文出现的所有者根密钥、设备密钥是 Actor 与 Capability 的具体形式；成员、租约、屏障是 Epoch 协议中的账本操作；host 进程是运行时安排。它们都不是独立的一等概念。
 
 | 概念 | 含义 |
 |---|---|
@@ -49,7 +49,7 @@
 
 Op v1 在 roadmap Phase 1b 通过后冻结，冻结前必须定下以下各项。【定方向 ADR 0017；字段细节【议】】
 
-- **编辑基线与因果父分开**：`edit_base`（解释文本位置所依据的 Frontier）与签名的 `parents`（因果父，必须包含 `edit_base`，并包含授权所需的能力操作）。外部编辑器的 Op 以上次写盘的 Frontier 为 `edit_base`，同时把当时有效的能力操作纳入 `parents`；非文本操作不改变回放出的正文。
+- **编辑基线与因果父分开**：`edit_base`（解释文本位置所依据的 Frontier）与签名的 `parents`（因果父，必须包含 `edit_base`，并包含授权所需的能力操作）。外部编辑器的 Op 以上次写盘的 Frontier 为 `edit_base`，同时把当时有效的能力操作纳入 `parents`；非文本操作不改变回放出的正文。这意味着一个 Op 可以因果地跟在它的位置并未考虑的事件之后，回放必须正确处理这种情况，或者把能力类操作放在文本 DAG 之外——两者择一是格式冻结前的未决项，Phase 1a 的测试集须覆盖它。
 - **绑定**：签名覆盖 `RepoId`、目标 `DocId`/`NodeId`、规则版本号，防止跨仓库或跨目标重放。
 - **规范编码**：唯一的字节编码，`OpId = H(编码)`。
 - **字符身份与位置单位**：批内字符的稳定 ID 规则；位置单位（Unicode 标量或 UTF-8 字节）一经选定不变，各平台桥接负责与 UTF-16 等单位换算。
@@ -77,7 +77,7 @@ deve-editor          平台无关的编辑器模型：文本视图、选区、�
 deve-render          Markdown（comrak）+ 数学（RaTeX）→ 显示列表；cosmic-text 排版，tiny-skia 光栅
 ```
 
-**进程模型**：一个仓库同一时刻只由一个 **host 进程**打开（redb 2.6.3 对数据库文件取独占锁，第二个进程打开会失败）。host 负责 watcher、投影任务和同步；CLI、stdio MCP、桌面 UI 都通过本机 IPC（Unix socket / Windows named pipe）连接 host，必要时自动拉起它。桌面应用和 `deve serve` 自身就是 host。【议】
+**进程模型**：一个仓库同一时刻只由一个 **host 进程**打开（redb 2.6.3 在 Unix 上对数据库文件 `flock(LOCK_EX | LOCK_NB)`，第二个进程打开返回 `DatabaseAlreadyOpen`；已核对本地源码 `file_backend/unix.rs`）。host 负责 watcher、投影任务和同步；CLI、stdio MCP、桌面 UI 都通过本机 IPC（Unix socket / Windows named pipe）连接 host，必要时自动拉起它。桌面应用和 `deve serve` 自身就是 host。【议】
 
 - `deve-crdt` 是形式化目标：参考解释器与优化实现并存，两者在相同事件上输出的 `(字符 ID, 值, 作者)` 序列必须一致。【定 ADR 0017】
 - `deve-editor`、`deve-render` 只依赖 `deve-model` 和 core 暴露的 API；是否与 StickyMD 共享这两层【开 O6】。

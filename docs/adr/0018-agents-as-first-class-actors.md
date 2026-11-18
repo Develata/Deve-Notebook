@@ -17,7 +17,7 @@ A primary use case is AI agents and humans editing the same notebook at nearly t
 ## Consequences
 
 - Actor identity and capability scoping are core concerns, not UI features.
-- Two implementation choices remain proposals, not part of this decision: agents writing to a proposal branch by default (L2), and one command catalog generating the MCP, CLI and client-protocol surfaces (L1) (`docs/architecture.md` §6, §8).
+- Two implementation choices remain proposals, not part of this decision: agents writing to a proposal branch by default (L2), and one command catalog generating the MCP, CLI and client-protocol surfaces (L1) (`docs/architecture.md` §6, §8; identity and credentials in §7).
 - The AI chat plugin is an extension delivered after the core and agent surfaces (`docs/roadmap.md` Phase 9).
 
 ## References

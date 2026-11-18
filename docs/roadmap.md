@@ -29,6 +29,7 @@
   - **主门**：参考解释器与优化回放在全部测试上输出相同的 `(字符 ID, 值, 作者)` 序列；
   - 小历史的全部交付顺序枚举收敛；
   - 反例集：Fugue 论文表 1、图 6–8、附录 A，反向插行，两 agent 同位整段写入，emoji 与组合字符（spike 1）；
+  - `parents` 多于 `edit_base` 的 Op（因果父中含不影响正文的非文本事件）回放结果与只含 `edit_base` 时相同；
   - 与 Loro 的差异单独记录，作为 ADR 0017 退路条件的证据，不作为本实现对错的裁决。
 - 并行可选：Lean 规格与 Sal 精化尝试（spike 7）。
 
@@ -127,14 +128,14 @@
 | 旧路径 | 阶段 | 去向 |
 |---|---|---|
 | `plan/00_engineering_constitution`、`02_positioning`、`17_tech_stack`、`deve-note plan.md`；`features/02_positioning`、`14_tech_stack`、`deve-note features.md`；`acceptance-cases/02_positioning` | 0 | 由 `architecture.md`、ADR 取代 |
-| `overview/`、`registry/`、`tasks/`、`coverage-matrix.md`、`acceptance-matrix.md`、`features/operation-coverage.md`、`acceptance-cases/00_index`、`14_operation_flow_refs`、`15_settings_operation_refs`、各目录 `AGENTS.md` | 0 | 退役（随治理更换；逐操作映射由各阶段验收门替代） |
+| `overview/`、`registry/`、`tasks/`、`coverage-matrix.md`、`acceptance-matrix.md`、`features/operation-coverage.md`、`features/operations/00_schema.md`、`features/operations/remote_*`（Remote Import / Remote Projection 在新架构中不存在）、`acceptance-cases/00_index`、`14_operation_flow_refs`、`15_settings_operation_refs`、各目录 `AGENTS.md` | 0 | 退役（随治理更换；逐操作映射由各阶段验收门替代） |
 | `report/` | 0 | 作为历史证据保留或移入 git 历史（决定 2） |
 | `plan/01_terminology`；`features/01_terminology`；`acceptance-cases/01_terminology` | 1a | `architecture.md` §3 概念表 |
 | `plan/05_diff_logic`、`03_storage/authority`、`03_storage/index`；`features/07_diff_logic`；`acceptance-cases/04_diff` | 1b | design 层 `crdt.md`、`ledger.md` |
 | `plan/04_repository`、`20_operations_catalog`、`22_reliability_observability`（账本与恢复部分）；`features/06_repository`、`04_storage`、`operations/repo_*`、`operations/cli_*`、`operations/doc_*`；`acceptance-cases/07_storage_repo` | 2 | design 层 `core.md`；命令目录；验收门测试 |
 | `plan/03_storage/projection`、`watcher`、`repair`；`06_backup`（投影部分）；`operations/external_*` | 3 | design 层 `projection.md` |
 | `plan/16_ai_agent`、`12_source_control_ui`（审阅语义；其余交互退役）、`14_commands`（命令部分）；`features/10_ai_agent`、`12_commands`、`operations/sc_*`、`operations/trusted_*`、`operations/command_*`；`acceptance-cases/11_commands_settings`（命令部分）；`reference/source-control/` | 4 | design 层 `agents.md`、`review.md`；skill 文档 |
-| `plan/07_network`、`08_auth`、`23_threat_model`、`06_backup`（其余）、`18_release`（服务器/Docker）、`21_perf_budget`、`22_reliability_observability`（运维与遥测）、`09_web_thin_client_ledger`（退役）；`dev-runbook.md`；`features/05_network`、`09_auth`、`15_release`、`16_web_thin_client_ledger`、`operations/net_*`、`auth_*`、`remote_*`、`release_*`、`tech_*`；`acceptance-cases/06_network`、`08_auth`、`12_tech_release` | 5 | design 层 `sync.md`、`deploy.md`；运维手册 |
+| `plan/07_network`、`08_auth`、`23_threat_model`、`06_backup`（其余）、`18_release`（服务器/Docker）、`21_perf_budget`、`22_reliability_observability`（运维与遥测）、`09_web_thin_client_ledger`（退役）；`dev-runbook.md`；`features/05_network`、`09_auth`、`15_release`、`16_web_thin_client_ledger`、`operations/net_*`、`auth_*`、`release_*`、`tech_*`；`acceptance-cases/06_network`、`08_auth`、`12_tech_release` | 5 | design 层 `sync.md`、`deploy.md`；运维手册 |
 | `plan/10_rendering`、`11_ui_design/02_desktop`、`11_ui_design/index`、`13_i18n`、`15_settings`、`14_commands`（界面部分）；`features/03_rendering`、`08_ui_design*`（桌面）、`11_i18n`、`13_settings`、`operations/rendering_*`、`settings_*`、`i18n_*`、`locale_*`、`ui_*`；`acceptance-cases/03_rendering`、`05_ui`、`09_i18n`、`11_commands_settings`（设置部分） | 6 | design 层 `editor.md`、`ui.md`；用户指南 |
 | `plan/11_ui_design/01_web`；`features/08_ui_design_01_web` | 7 | design 层 `web.md` |
 | `plan/11_ui_design/03_mobile`、`18_release`（Android 部分）；`features/08_ui_design_03_mobile`；`acceptance-cases/13_ui_mobile_chat_regression`、`17_mobile_surface_switcher` | 8 | design 层 `android.md` |
@@ -150,8 +151,8 @@
 
 ## 需要所有者决定的事项（按影响排序）
 
-1. **旧代码去留**：早删还是并存（Phase 0 两个选项）。我倾向早删：旧代码在分支上随时可查，`main` 上的旧门禁会持续阻碍文档轨道。
+1. **旧代码去留**：早删还是并存（Phase 0 两个选项；L4 并入此项）。我倾向早删：旧代码在分支上随时可查；而在并存模式下，旧门禁会阻止新文件合入——本分支上 `scripts/plan-coverage.sh --check-reverse-coverage` 因新增的 `experiments/ui-spike/.gitignore` 无法映射到旧验收矩阵的任何模块而失败（`main` 上通过）。
 2. **长期保留哪些文档层**：建议保留 `architecture.md`、`roadmap.md`、`adr/`、`research/`，旧 `plan/` 按模块重写为短的 `docs/design/*.md`；`features/` 与 `acceptance-cases/` 由验收门测试和一份简短用户指南取代。
 3. **浏览器**：Phase 5 先给带认证的只读视图是否可接受；O2 与 O8 在 Phase 7 前定。
 4. **与 StickyMD 共享渲染层（O6）**。
-5. **L1–L6 的确认**：命令目录生成各接口、agent 默认进提案、进程外插件、新 core 并行替换、平台无关视图模型、轻量治理。
+5. **L1–L6 的确认**：命令目录生成各接口（L1）、agent 默认进提案（L2）、进程外插件（L3）、平台无关视图模型（L5）、轻量治理（L6）。L4（新 core 与旧实现并行）并入决定 1。

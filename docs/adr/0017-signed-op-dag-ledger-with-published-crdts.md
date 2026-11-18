@@ -15,7 +15,7 @@ History must be preserved, and several humans and AI agents must edit the same M
 - The sync layer merges automatically and deterministically. Conflicts are a review-layer concern: agents propose on branches; a stale base is rebased or redone, not resolved hunk by hunk.
 - Loro is used only as a test oracle and, under the report's §6.5 conditions, as a fallback materializer fed from the ledger — never as the authority.
 - Undo of a delete restores the original element (un-delete); a character stays hidden until every concurrent delete of it is undone.
-- External editor saves are ingested as ops from a baseline-anchored diff (actor = external editor, parents = the frontier last written to disk); overlaps are flagged for review, and an ambiguous diff falls back to a review branch.
+- External editor saves are ingested as ops from a baseline-anchored diff (actor = external editor; edit base = the frontier last written to disk, with causal parents that also include the capability ops it relies on — `docs/architecture.md` §4); overlaps are flagged for review, and an ambiguous diff falls back to a review branch.
 
 ## Consequences
 

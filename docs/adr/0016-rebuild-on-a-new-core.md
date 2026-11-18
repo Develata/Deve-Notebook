@@ -10,7 +10,7 @@ At commit `85e6554f1` the legacy implementation had about 340k lines of tracked 
 ## Decision
 
 - Treat the re-architecture as its own long-running project, driven mainly by agent self-iteration with owner-made skeleton decisions.
-- Build a new core and replace the legacy implementation directly: no migration layer, no recovery-baseline phase, no fixes to legacy data-safety bugs. Those bugs become acceptance invariants of the new core (`docs/architecture.md` §8).
+- Build a new core and replace the legacy implementation directly: no migration layer, no recovery-baseline phase, no fixes to legacy data-safety bugs. Those bugs become acceptance invariants of the new core (`docs/architecture.md` §10).
 - Target platforms: native Windows, macOS, Linux and Android (no iOS); a server deployment reachable from a browser over the internet; Docker Compose deployment.
 - Update the documents under `docs/` progressively as each roadmap phase lands (`docs/roadmap.md`, docs track), instead of freezing or discarding them wholesale.
 
