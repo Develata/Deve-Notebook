@@ -1,6 +1,6 @@
 # 0004. Tauri v2 as the native packaging target
 
-- Status: Accepted
+- Status: Superseded by 0020
 - Date: 2026-05-27
 
 ## Context

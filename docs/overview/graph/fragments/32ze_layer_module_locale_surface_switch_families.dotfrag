@@ -1,6 +1,0 @@
-        subgraph cluster_mod_locale_surface_switch {
-            label="locale surface switch coordination [13_i18n + 14_commands + 15_settings]";
-            style="rounded,filled";
-            fillcolor="#effef3";
-            color="#16a34a";
-        }

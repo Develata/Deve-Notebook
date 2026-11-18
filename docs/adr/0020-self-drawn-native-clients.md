@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-11-18
-- Supersedes: 0004 (Tauri v2 as the native packaging target), 0006 (native Linux GTK3 first-tag route). Their own status lines are updated in roadmap Phase 0, when the legacy baseline gates that pin ADR text are retired.
+- Supersedes: 0004 (Tauri v2 as the native packaging target), 0006 (native Linux GTK3 first-tag route)
 
 ## Context
 

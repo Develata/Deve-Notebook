@@ -23,11 +23,11 @@
 8. **一份命令目录**，UI、CLI、MCP、插件都是它的适配层，适配层不含业务判断。【议 L1】
 9. **逻辑与平台无关**，平台壳只做适配；core 是库，可在每台设备上进程内运行。【议】
 
-不变量的增删由所有者决定；是否要求以 ADR 形式记录属于治理方案【议 L6】。
+增删或修改不变量须所有者批准，并以 ADR 记录。【定 D19】
 
 ## 3. 概念表
 
-新系统的一等概念只有下表这些；旧实现中的 pending overlay、`pending_fs_ops`、commit anchor 与 staging 的组合、shadow repo、Remote Import session 不再存在。是否要求"新增概念必须写 ADR"属于治理方案【议 L6】。下文出现的所有者根密钥、设备密钥是 Actor 与 Capability 的具体形式；成员、租约、屏障是 Epoch 协议中的账本操作；host 进程是运行时安排。它们都不是独立的一等概念。
+新系统的一等概念只有下表这些；旧实现中的 pending overlay、`pending_fs_ops`、commit anchor 与 staging 的组合、shadow repo、Remote Import session 不再存在。新增概念须所有者批准，并以 ADR 记录。【定 D19】下文出现的所有者根密钥、设备密钥是 Actor 与 Capability 的具体形式；成员、租约、屏障是 Epoch 协议中的账本操作；host 进程是运行时安排。它们都不是独立的一等概念。
 
 | 概念 | 含义 |
 |---|---|
@@ -144,4 +144,4 @@ deve-render          Markdown（comrak）+ 数学（RaTeX）→ 显示列表；c
 | O5 | Markdown 解析器 | comrak（与 StickyMD 一致） |
 | O6 | 与 StickyMD 共享 render / text 层 | 抽成独立仓库共享，或复制后各自演化；StickyMD 正由另一会话开发中 |
 | O8 | 浏览器用户的签名方式 | 见 §7 |
-| L1–L6 | 见决策日志 | 待所有者确认 |
+| L1–L3、L5 | 见决策日志 | 待所有者确认（L4 由 D18 取代，L6 由 D19 批准） |

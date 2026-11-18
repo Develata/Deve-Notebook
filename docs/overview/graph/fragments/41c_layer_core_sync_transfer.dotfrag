@@ -1,9 +1,0 @@
-        subgraph cluster_core_sync_transfer {
-            label="repo-scoped sync transfer [07_network]";
-            style="rounded,filled";
-            fillcolor="#fff0f7";
-            color="#be185d";
-
-            core_sync_transfer [label="sync\n(runtime)", fillcolor="#fdf2f8"];
-            core_proto_transfer [label="protocol\n(runtime)", fillcolor="#fdf2f8"];
-        }

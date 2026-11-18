@@ -12,13 +12,15 @@
 
 ## 阶段
 
-### Phase 0 — 地基
+### Phase 0 — 地基（已完成，2026-11-19：选择早删，D18；轻量治理，D19）
 
-- 所有者审阅本路线图、架构文档和 ADR 0016–0020，并决定旧代码去留（文末决定 1）：
+- 已执行：旧实现保存在 `legacy/v0` 分支（`85e6554f1`），`main` 上删除旧代码、旧 CI、部署文件和文档轨道中标为 Phase 0 的文档；新 workspace 只有 `deve-model`、`deve-crdt` 两个骨架；新 CI 跑 fmt、clippy、test；根 `AGENTS.md`、`CLAUDE.md` 换成短版；ADR 0004、0006 标为 Superseded。旧代码按需复用的办法见"旧代码复用"。
+- 新 CI 暂无文档链接检查（旧脚本已随旧代码删除），在第一份新设计文档落地时补上。
+- 以下为当时的两个选项，保留作记录：
   - **早删**：旧实现保存在 `legacy/v0` 分支，`main` 上分批删除旧 crate、app、`scripts/`、`tools/baseline`、旧 CI（删除前取得明确授权）；治理换成轻量版（根 `AGENTS.md`、`CLAUDE.md` 改为指向新文档的短文件，新 CI 跑 fmt、clippy、test 和新文档链接检查）【议 L6】；ADR 0004、0006 状态行改为 Superseded；文档轨道表中标为 Phase 0 的退役随之执行。**出口**：新骨架在新 CI 通过，旧实现可从分支取回；Phase 2 之前 `main` 上没有可用应用。
   - **并存**：旧实现与旧 CI 留在 `main` 直到 Phase 5。新 crate 作为新增成员加入现有 workspace，新目录与新文件登记进旧验收矩阵的路径规则，新行为在 `docs/plan/` 中保留锚点；凡仍被旧 CI 或旧 baseline 读取的文档（例如 `01_terminology`）都推迟改写，直到旧实现删除。**出口**：新成员与旧检查同时通过；旧应用一直可用。
 - 新骨架先只有 `deve-model`、`deve-crdt`（早删时是新 workspace 的全部成员，并存时是新增成员）。
-- 早删、L6、决定 2 是三个独立的决定：L6 与决定 2 获批前，新行为的规范锚点仍放在 `docs/plan/`，ADR 只记决策历史，`docs/report/` 只放日期证据。
+- 决定 2（文档分层）获批前，新设计写进 `architecture.md` 或 ADR，不再扩充旧 `docs/plan/`；`docs/report/` 只放日期证据。
 
 ### Phase 1a — 纯算法内核（无 IO）
 
@@ -126,6 +128,22 @@
 - AI chat 插件、Git 桥（导入、导出、镜像）、搜索索引、局域网发现（mDNS）、Windows TSF。
 - 验收门：插件以自己的 Actor 在提案分支上写入并可被审阅；Git 镜像失败不影响账本回放与导出重试。
 
+## 旧代码复用
+
+旧代码不整体搬运。需要时从 `legacy/v0` 读取（`git show legacy/v0:<路径>`），把逻辑移植进新 crate 并补上测试；旧测试的场景可直接改写成新验收门。
+
+| 旧路径（`legacy/v0`） | 可复用的内容 | 预计阶段 |
+|---|---|---|
+| `crates/core/src/sync/watcher/`、`crates/core/src/watcher_ignore.rs`、`crates/core/tests/watcher_rename_pairing.rs`、`watcher_platform_fs.rs`、`watcher_internal_ignore.rs`、`tools/patches/notify/8.2.0-windows-overflow-rescan.patch` | 各编辑器的保存方式、重命名配对、忽略规则、Windows 通知溢出后的重扫 | 3 |
+| `crates/core/src/ledger/ops/write_generated.rs`、`apps/cli/src/server/tests/edit/edit_idempotency_test.rs` | 事务内的幂等去重键与对应测试场景 | 2 |
+| `crates/core/src/utils/path.rs` | 跨平台路径规范化 | 2–3 |
+| `crates/core/src/security/auth/` | Argon2 口令校验、会话、生产模式缺配置即拒绝启动 | 5 |
+| `crates/core/src/config/` | 配置加载、低配预设 | 5 |
+| `apps/web/src/i18n/` | 中英文界面文案 | 6 |
+| `crates/core/src/sync/projection_io.rs` | 反面参照：直接覆盖写盘（新设计改为原子交换） | 3 |
+
+不复用：账本、同步、Source Control、Remote Import、Leptos 前端、Tauri 壳——它们依附的架构已经改变。
+
 ## 文档轨道
 
 每个旧路径只有一个去向；替代文档或测试落地的同一批提交里删除或标注退役旧文档。标为 Phase 0 的退役只在"早删"下执行；"并存"下推迟到旧实现删除时。要继承的行为清单（`features/`、`acceptance-cases/`，以及 `registry/` 与各矩阵中的行）保留到各自阶段的测试替代它们为止。"design 层"指文末决定 2 的建议（`docs/design/*.md`）。
@@ -146,7 +164,7 @@
 | `plan/11_ui_design/03_mobile`、`18_release`（Android 部分）；`features/08_ui_design_03_mobile`；`acceptance-cases/13_ui_mobile_chat_regression`（移动壳部分）、`17_mobile_surface_switcher` | 8 | design 层 `android.md` |
 | `plan/19_plugins`、`plan/plugins/`、`ai-chat-streaming.md`；`features/17_plugins`、`operations/plugin_*`、`operations/ai_*`、`operations/search_*`；`acceptance-cases/10_plugins`、`16_search`、`13_ui_mobile_chat_regression`（chat 部分） | 9 | design 层 `plugins.md`、`search.md` |
 
-## 迭代流程（agent 自迭代）【议 L6】
+## 迭代流程（agent 自迭代）【定 D19】
 
 - **Work item**：目标、所属阶段、验收命令、改动边界、需要更新的文档。
 - **每个 item**：`cargo fmt --check`、`cargo clippy -- -D warnings`、相关测试；`deve-crdt`、`deve-ledger`、同步、历史相关改动另需性质测试或差分测试，并经跨模型审查。
@@ -156,8 +174,8 @@
 
 ## 需要所有者决定的事项（按影响排序）
 
-1. **旧代码去留**：早删还是并存（Phase 0 两个选项；L4 并入此项）。我倾向早删：旧代码在分支上随时可查。并存也可行，但每个新路径都要登记进旧验收矩阵的路径规则，新行为要在旧 `docs/plan/` 里保留锚点——本分支上 `scripts/plan-coverage.sh --check-reverse-coverage` 就因 `experiments/ui-spike/` 尚未登记而失败（`main` 上通过）。
+1. ~~旧代码去留~~：已决定早删（D18）。
 2. **长期保留哪些文档层**：建议保留 `architecture.md`、`roadmap.md`、`adr/`、`research/`，旧 `plan/` 按模块重写为短的 `docs/design/*.md`；`features/` 与 `acceptance-cases/` 由验收门测试和一份简短用户指南取代。
 3. **浏览器**：Phase 5 先给带认证的只读视图是否可接受；O2 与 O8 在 Phase 7 前定。
 4. **与 StickyMD 共享渲染层（O6）**。
-5. **L1–L6 的确认**：命令目录生成各接口（L1）、agent 默认进提案（L2）、进程外插件（L3）、平台无关视图模型（L5）、轻量治理（L6）。L4（新 core 与旧实现并行）并入决定 1。
+5. **L1–L3、L5 的确认**：命令目录生成各接口（L1）、agent 默认进提案（L2）、进程外插件（L3）、平台无关视图模型（L5）。L4 由 D18 取代，L6 已由 D19 批准。

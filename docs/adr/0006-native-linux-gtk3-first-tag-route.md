@@ -1,6 +1,6 @@
 # 0006. Native Linux GTK3 first-tag route
 
-- Status: Accepted
+- Status: Superseded by 0020
 - Date: 2026-07-07
 
 ## Context
