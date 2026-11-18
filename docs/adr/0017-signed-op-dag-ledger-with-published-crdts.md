@@ -5,7 +5,7 @@
 
 ## Context
 
-History must be preserved, and several humans and AI agents must edit the same Markdown documents concurrently, peer to peer. The legacy ledger serialized writes per repository and merged branches with line-based three-way merge that asks the user to pick hunks; in Markdown a paragraph is usually one line, so the conflict granularity is a paragraph. A survey (Claude, five tracks) and an independent survey (GPT-6.2) reached the same recommendation (`docs/research/2026-11-crdt/`). No Rust CRDT library fits as the authority: Loro merges commit boundaries and its shallow snapshots reject pre-cut forks; Automerge keeps all history and has high load peaks; yrs records no causal parents or deleter; diamond-types is an unmaintained single-author release.
+History must be preserved, and several humans and AI agents must edit the same Markdown documents concurrently, peer to peer. The legacy ledger serialized writes per repository and merged branches with line-based three-way merge that asks the user to pick hunks; in Markdown a paragraph is usually one line, so the conflict granularity is a paragraph. A survey (Claude, five tracks) and an independent survey (GPT-6.2) reached the same recommendation (`docs/research/2026-11-crdt/`). No Rust CRDT library fits as the authority: Loro merges commit boundaries and its shallow snapshots reject pre-cut forks; Automerge keeps all history and has high load peaks; yrs records no causal parents or deleter; diamond-types has a single maintainer, its crates.io release dates from 2022 and its newer `master` is unpublished (still receiving commits in 2026), and it has no tree, undo or compaction support.
 
 ## Decision
 
@@ -20,7 +20,7 @@ History must be preserved, and several humans and AI agents must edit the same M
 ## Consequences
 
 - In-house work: the ledger format and validation, branches/review/partial adoption (with adoption receipts), persistent per-actor undo, external-file ingestion, compaction (ADR 0019).
-- The op format carries a rules version and is frozen only after spikes 1–3 pass (`docs/roadmap.md` Phase 1).
+- The op format carries a rules version and is frozen only after the Phase 1b gates pass: spikes 1–3, the format-affecting spike 5 cases, and the format checklist in `docs/architecture.md` §4 (edit base vs causal parents, repository/target binding, canonical encoding, character identity, position units).
 - Formalization effort goes to compaction equivalence and undo semantics, where no existing proof applies.
 
 ## References

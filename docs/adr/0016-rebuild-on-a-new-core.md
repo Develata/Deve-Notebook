@@ -5,7 +5,7 @@
 
 ## Context
 
-The legacy implementation reached about 340k lines of Rust, 187 scripts, ~630 docs files, ~50 `AGENTS.md` files and 4.3k lines of CI YAML before any release. Two independent audits (Claude and GPT-6.2, `docs/research/2026-11-architecture-audit/`) found the same root causes: product scope far beyond the positioning, a core model that serializes edits instead of merging them, god objects split by line count rather than responsibility, test assembly that differs from production, and a governance layer (baseline TSVs with ~6.5k text-must-appear rules) that pins source text and taxes every refactor. No real user data exists in the legacy system.
+At commit `85e6554f1` the legacy implementation had about 340k lines of tracked Rust, 186 top-level files under `scripts/` (280 including `scripts/lib/`), ~630 files under `docs/`, 97 `AGENTS.md` files and 4.3k lines of CI YAML, before any release. Two independent audits (Claude and GPT-6.2, `docs/research/2026-11-architecture-audit/`) found the same root causes: product scope far beyond the positioning, a core model that serializes edits instead of merging them, god objects split by line count rather than responsibility, test assembly that differs from production, and a governance layer (baseline TSVs with ~6.5k text-must-appear rules) that pins source text and taxes every refactor. No real user data exists in the legacy system.
 
 ## Decision
 

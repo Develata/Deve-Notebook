@@ -29,7 +29,7 @@ Status legend: **Decided** (owner confirmed in discussion) · **Leaning** (propo
 - L3 Out-of-process plugins are protocol peers/agents (AI chat plugin included; same path as external Claude Code / Codex). In-process scripting only for small hooks/transforms.
 - L4 Build a new core beside the old one (strangler), starting from a separate `protocol` crate; delete old subsystems once replaced.
 - L5 Editor model / view-model as platform-free Rust crates; native apps self-draw, the web client renders the same view-model (form open, see O2).
-- L7 CRDT foundation (report `reports/CRDT 协同历史内核选型.md`, Claude 5-way survey + GPT-6.2 independent survey agree): no CRDT library as authority. Own signed, hash-chained ledger; on it implement Eg-walker-style event-graph replay, FugueMax same-position ordering (Lean 4 certificate in fplaunchpad/sal, semantic audit still open there), and Kleppmann 2021 move-op for the tree. Loro only as a test oracle / fallback materializer fed from the ledger. In-house: ledger + sync protocol, branches/review/partial accept, persistent per-actor undo, P2P compaction + offline rejoin, external-file ingestion. Owner decisions pending: report §6.1–6.7.
+- L7 (accepted by D15) CRDT foundation (report `reports/CRDT 协同历史内核选型.md`, Claude 5-way survey + GPT-6.2 independent survey agree): no CRDT library as authority. Own signed, hash-chained ledger; on it implement Eg-walker-style event-graph replay, FugueMax same-position ordering (Lean 4 certificate in fplaunchpad/sal, semantic audit still open there), and Kleppmann 2021 move-op for the tree. Loro only as a test oracle / fallback materializer fed from the ledger. In-house: ledger + sync protocol, branches/review/partial accept, persistent per-actor undo, P2P compaction + offline rejoin, external-file ingestion. Owner decisions pending: report §6.1–6.7.
 - L6 Replace the docs-first governance machinery with a short architecture doc + ADRs, executable end-to-end acceptance (including human+agent concurrent editing), and size/concept ratchets.
 
 ## Audit inputs (GPT-6.2 audit `2026-11-18-gpt62-architecture-audit.md`, written before D3–D12 were known)
@@ -53,4 +53,5 @@ Reconciliation with owner decisions: the audit recommends freezing native, mesh,
 - O4 Plugin runtime for in-process hooks (Rhai vs WASM vs none).
 - O5 Markdown parser: comrak (StickyMD) vs pulldown-cmark (current web).
 - O6 Shared crates between StickyMD and Deve-Notebook (render / text / math stack).
+- O8 Browser user signing: WebCrypto device key registered by the owner vs server-delegated signing recorded as "via session" (architecture §7).
 - O7 Which existing subsystems to delete outright vs salvage (awaiting GPT-6.2 architecture audit).

@@ -16,12 +16,12 @@ A primary use case is AI agents and humans editing the same notebook at nearly t
 
 ## Consequences
 
-- Actor identity, capability scoping and default-to-proposal behaviour for agents are core concerns, not UI features.
-- MCP, CLI and the client protocol must expose the same operations; how they stay in sync is an architecture choice (`docs/architecture.md` §6, proposed: one command catalog).
+- Actor identity and capability scoping are core concerns, not UI features.
+- Two implementation choices remain proposals, not part of this decision: agents writing to a proposal branch by default (L2), and one command catalog generating the MCP, CLI and client-protocol surfaces (L1) (`docs/architecture.md` §6, §8).
 - The AI chat plugin is an extension delivered after the core and agent surfaces (`docs/roadmap.md` Phase 9).
 
 ## References
 
-- docs/architecture.md (§6)
+- docs/architecture.md (§6–§8)
 - docs/research/2026-11-crdt/notes/file_ingest_and_agent_collab.md
 - docs/research/2026-11-18-decision-log.md (D4, D9, D11)

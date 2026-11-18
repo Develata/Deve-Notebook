@@ -48,9 +48,9 @@ blueprint in `docs/plan/`.
 | [0001](./0001-leptos-over-yew.md) | Leptos over Yew for the frontend | Accepted |
 | [0002](./0002-redb-over-sled.md) | redb over sled for embedded storage | Accepted |
 | [0003](./0003-self-i18n-over-fluent.md) | Self-built i18n facade over Fluent | Accepted |
-| [0004](./0004-tauri-v2-as-native-target.md) | Tauri v2 as the native packaging target | Accepted |
+| [0004](./0004-tauri-v2-as-native-target.md) | Tauri v2 as the native packaging target | Accepted (legacy implementation); superseded for the target architecture by 0020 |
 | [0005](./0005-uuid-first-not-path-first.md) | UUID-first identity, not path-first | Accepted |
-| [0006](./0006-native-linux-gtk3-first-tag-route.md) | Native Linux GTK3 first-tag route | Accepted |
+| [0006](./0006-native-linux-gtk3-first-tag-route.md) | Native Linux GTK3 first-tag route | Accepted (legacy implementation); superseded for the target architecture by 0020 |
 | [0007](./0007-projection-backup-first-tag-route.md) | Projection Backup first-tag route | Superseded by 0011 |
 | [0008](./0008-s3-compatible-remote-projection-credential-binding.md) | S3-compatible Remote Projection credential binding | Accepted |
 | [0009](./0009-first-public-websocket-protocol-epoch.md) | First public WebSocket protocol epoch | Superseded by 0014 |
