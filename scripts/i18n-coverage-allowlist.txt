@@ -1,6 +1,0 @@
-# i18n-coverage-allowlist.txt — bootstrap debt for existing CJK literals.
-#
-# Rules:
-#   - Exact grep hit relative to repo root: path:line:text.
-#   - New hardcoded CJK strings under apps/web/src/components are blocking.
-#   - Remove entries by moving copy into apps/web/src/i18n facade modules.

@@ -1,0 +1,12 @@
+[package]
+name = "deve-model"
+description = "Identifiers, operations, frontiers and command/event types shared by every Deve-Notebook crate."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

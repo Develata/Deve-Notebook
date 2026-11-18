@@ -1,84 +1,37 @@
 [workspace]
-members = [
-    "apps/cli",
-    "apps/desktop",
-    "apps/mobile",
-    "apps/web",
-    "crates/core",
-    "tools/baseline",
-]
-resolver = "2"
+members = ["crates/deve-model", "crates/deve-crdt"]
+resolver = "3"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.0.0"
 edition = "2024"
 rust-version = "1.97"
-authors = ["Deve-Note Contributors"]
 license = "MIT"
 repository = "https://github.com/Develata/Deve-Notebook.git"
+publish = false
 
 [workspace.dependencies]
-# Intra-workspace dependencies
-deve_core = { path = "crates/core" }
+deve-model = { path = "crates/deve-model" }
 
-# Common dependencies
-serde = { version = "1.0", features = ["derive", "rc"] }
-serde_json = "1.0"
-thiserror = "1.0"
-anyhow = "1.0"
-tracing = "0.1"
-tracing-subscriber = "0.3"
-tokio = { version = "1.0", features = ["full"] }
-getrandom = { version = "0.3", features = ["wasm_js"] }
-getrandom_02 = { package = "getrandom", version = "0.2", features = ["js"] }
-uuid = { version = "1.0", features = ["v4", "serde", "js"] }
-chrono = { version = "0.4", features = ["serde"] }
-regex = "1.10"
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
 
-# Storage & CRDT
-redb = "2.0"
-smol_str = { version = "0.3", features = ["serde"] }
-smallvec = { version = "1.13", features = ["serde"] }
-# loro = "1.0" # TBD: Add Loro when we start implementing CRDT
-
-# Benchmarking
-criterion = { version = "0.5", features = ["html_reports"] }
-
-# Frontend
-leptos = { version = "0.7", features = ["csr"] }
-leptos_meta = { version = "0.7" }
-leptos_router = { version = "0.7" }
-console_error_panic_hook = "0.1"
-tracing-wasm = "0.2"
-
-# ============================================================================
-# Release Profile 优化配置
-# ============================================================================
-# 注: 由于 Cargo 限制，package-specific profile 只能覆盖以下字段:
-#     opt-level, debug, debug-assertions, overflow-checks, codegen-units, strip
-# panic 和 lto 必须在子 crate 的 Cargo.toml 中配置。
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
 
 [profile.release]
-lto = "thin"              # 薄 LTO，平衡编译速度与优化
-strip = "debuginfo"       # 移除调试信息，保留符号
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"
 
-# WASM 前端专用优化 (仅限 Cargo 允许的字段)
-[profile.release.package.deve_web]
-opt-level = "z"           # 体积优先 (比 "s" 更激进)
-codegen-units = 1         # 单代码生成单元，最大化优化潜力
-strip = true              # 移除所有符号和调试信息
-
-
-# ============================================================================
-# Dev/Test Profile — 降低调试信息以修复 Windows 链接器 OOM (LNK1102)
-# ============================================================================
-# 默认 debug = 2 生成大量 .pdb 文件，Windows MSVC linker 内存不足。
-# debug = 1 仅保留行号信息，大幅减少 .pdb 体积。
-
+# Kept from the legacy workspace: smaller debug info avoids MSVC linker OOM
+# (LNK1102) on Windows, and non-incremental builds avoid artifact corruption
+# when the checkout lives on a WSL2 DrvFS mount.
 [profile.dev]
-debug = 1              # 行号信息 (默认值 2 会导致 LNK1102 OOM)
-incremental = false    # WSL/DrvFS 下增量产物易损坏，优先稳定性
+debug = 1
+incremental = false
 
 [profile.test]
-debug = 1              # 同上，确保测试也不会 OOM
-incremental = false    # 避免 test binary/dep-graph 在 WSL 下损坏
+debug = 1
+incremental = false
