@@ -1,0 +1,13 @@
+[package]
+name = "deve-spike-dioxus-v08"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+dioxus = { version = "=0.8.0-alpha.3", default-features = false, features = ["macro", "html", "signals", "hooks"] }
+dioxus-native = { version = "=0.8.0-alpha.3", default-features = false }
+blitz-shell = "=0.3.0-beta.4"
+blitz-dom = "=0.3.0-beta.4"

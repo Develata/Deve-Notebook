@@ -1,0 +1,6 @@
+\int_0^\infty e^{-x^2}\,dx = \frac{\sqrt{\pi}}{2}
+P(|X_n - \mu| > \varepsilon) \le e^{-n I(\varepsilon)}
+\lim_{n\to\infty} \frac{1}{n}\log P(S_n/n \in A) = -\inf_{x\in A} I(x)
+\begin{pmatrix} a & b \\ c & d \end{pmatrix}^{-1} = \frac{1}{ad-bc}\begin{pmatrix} d & -b \\ -c & a \end{pmatrix}
+\sum_{k=1}^{n} \binom{n}{k} p^k (1-p)^{n-k}
+\mathbb{E}\left[\sum_{v\in V} \mathbf{1}\{\deg v = k\}\right]

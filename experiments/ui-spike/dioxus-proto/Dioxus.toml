@@ -1,0 +1,6 @@
+[application]
+name = "deve-spike-dioxus"
+
+[bundle]
+identifier = "dev.deve.spike.dioxus"
+publisher = "deve-spike"
