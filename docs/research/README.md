@@ -8,6 +8,6 @@ Dated research behind the re-architecture (ADR 0016–0020). Evidence, not live 
 | `2026-11-architecture-audit/` | Two independent audits of the legacy implementation: Claude (`claude-read.md`) and GPT-6.2 (`gpt62-audit.md`) |
 | `2026-11-crdt/` | CRDT / replicated-history survey: brief, synthesized report (`report.md`), GPT-6.2 independent report, five research notes, and a reproducible benchmark harness (`notes/crdtbench/`, standalone crate) |
 
-The native UI spike (Dioxus Native vs. the StickyMD stack, Android IME notes) lives on branch `spike/native-ui` under `experiments/ui-spike/`.
+The native UI spike (Dioxus Native vs. the StickyMD stack, Android IME notes) lives under `experiments/ui-spike/`.
 
 Paths inside these files that point at `.handoff/` or `research_notes/` refer to the working copies these were taken from.

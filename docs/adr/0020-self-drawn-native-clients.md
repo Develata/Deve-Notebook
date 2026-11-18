@@ -6,7 +6,7 @@
 
 ## Context
 
-The native clients should be light on memory and CPU and avoid WebView. A spike (`experiments/ui-spike/`, branch `spike/native-ui`) compared the StickyMD self-drawn stack with Dioxus Native (Blitz) on macOS: StickyMD used 44–52 MB footprint with a 100k-character document and a 9.6 MB binary; Dioxus Native 0.7.10 rendered CJK in its textarea as empty boxes, never placed the IME candidate window at the caret, and used 382 MB footprint (GPU build, single reading) with an 18.2 MB binary. Stock winit delivers no IME composition on Android, so Android CJK input is in-house work for any winit-based stack.
+The native clients should be light on memory and CPU and avoid WebView. A spike (`experiments/ui-spike/`) compared the StickyMD self-drawn stack with Dioxus Native (Blitz) on macOS: StickyMD used 44–52 MB footprint with a 100k-character document and a 9.6 MB binary; Dioxus Native 0.7.10 rendered CJK in its textarea as empty boxes, never placed the IME candidate window at the caret, and used 382 MB footprint (GPU build, single reading) with an 18.2 MB binary. Stock winit delivers no IME composition on Android, so Android CJK input is in-house work for any winit-based stack.
 
 ## Decision
 
@@ -23,6 +23,6 @@ The native clients should be light on memory and CPU and avoid WebView. A spike 
 
 ## References
 
-- experiments/ui-spike/results/RESULTS.md (branch spike/native-ui)
-- experiments/ui-spike/notes/android-ime.md (branch spike/native-ui)
+- experiments/ui-spike/results/RESULTS.md
+- experiments/ui-spike/notes/android-ime.md
 - docs/research/2026-11-18-decision-log.md (D7, D8, D14, D16)
