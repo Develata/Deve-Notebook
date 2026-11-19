@@ -2,7 +2,7 @@
 
 Penpot 参考稿的文字版：每块界面有哪些控件、触发什么动作、属于哪个阶段、依据是什么。按钮名称同时是命令目录（CLI / MCP）的草稿。这是参考，不是契约；依据标记同 `docs/architecture.md`（【定】已决定、【议】提议、【开】未决）。
 
-视觉方向：沿用 StickyMD 的暖白纸面、细线图标、克制配色；文字与底色对比度至少 4.5:1，所以弱化色 ink3（#A39E94）只用于图标、分隔线与禁用态，文字至少用次要色 ink2（#68635A，在侧栏、选中底、状态浅底、公式带上都 ≥ 4.5:1）；警告 / 成功 / 危险色为 #8A5A10 / #346B44 / #A63A28；字号层级见 `00-foundations.png`（桌面界面 14/20、次要 13/18、最小 12；正文无衬线 16/26；标题 26 / 20 / 17；Android 按 Material 3 token）；只用 CPU 光栅能画的元素（纯色、细线、圆角矩形），不用模糊和玻璃材质。Penpot 里的字体是替身：界面与正文 Noto Sans SC，代码 JetBrains Mono；实际使用各平台系统字体。
+视觉方向：沿用 StickyMD 的暖白纸面、细线图标、克制配色；文字与底色对比度至少 4.5:1，所以弱化色 ink3（#A39E94）只用于图标、分隔线与禁用态，文字至少用次要色 ink2（#68635A，在侧栏、选中底、状态浅底、公式带上都 ≥ 4.5:1）；警告 / 成功 / 危险色为 #8A5A10 / #346B44 / #A63A28；字号层级见 `00-foundations.png`（桌面界面 14/20、次要 13/18、最小 12；正文无衬线 16/26；标题 26 / 20 / 17；Android 按 Material 3 token）；常驻界面（侧栏、编辑区、检查器、状态栏）用纯色、细线、圆角矩形；临时浮层（右键菜单、命令面板、下拉与弹出框）参照 Apple 用玻璃材质：背后内容模糊、半透明暖白、圆角 10–12、柔和阴影，模糊在浮层打开时对背后像素算一次并缓存（tiny-skia 没有内置模糊，自己做可分离盒式模糊）。选中与高亮参照 Obsidian 与 macOS：列表选中用暖灰底（#E5E0D6）配正文色，菜单与命令面板的高亮行用实心强调色配白字，被右键的行画强调色描边；菜单里的“删除”不标红，红色只用于确认对话框；冷色浅底不压在暖纸面上。Penpot 里的字体是替身：界面与正文 Noto Sans SC，代码 JetBrains Mono；实际使用各平台系统字体。
 
 ## A. 桌面主窗口（Phase 6，【定 ADR 0020】）
 
@@ -86,6 +86,45 @@ Penpot 参考稿的文字版：每块界面有哪些控件、触发什么动作�
 - **AI chat 插件**（Phase 9）：独立页面，不进核心界面。【定 D9】
 
 不出现在核心界面：stage / commit 面板、Remote Import、聊天侧栏。
+
+## G. 快捷键（按平台，【议 ADR 0023】）
+
+命令只定义一次，默认键位按平台给出；`Mod` 在 macOS 是 ⌘，在 Windows / Linux 是 Ctrl。显示规则：macOS 用符号，按 ⌃⌥⇧⌘ 排序；Windows / Linux 写成 `Ctrl+Alt+Shift+键`。用户可在键位文件里改。界面文案按平台变化（“在访达中显示”“在资源管理器中显示”“在文件管理器中显示”）。
+
+| 动作 | 命令 | macOS | Windows / Linux |
+|---|---|---|---|
+| 统一搜索 / 命令面板 | `palette.open` | ⌘K | Ctrl+K |
+| 全部命令 | `palette.commands` | ⇧⌘P | Ctrl+Shift+P |
+| 全文搜索 | `search.fulltext` | ⇧⌘F | Ctrl+Shift+F |
+| 切换分支 | `branch.switch` | ⇧⌘K | Ctrl+Shift+K |
+| 新建文档 | `doc.create` | ⌘N | Ctrl+N |
+| 在新标签页打开 | `tab.open` | ⌘↵ | Ctrl+Enter |
+| 关闭标签页 | `tab.close` | ⌘W | Ctrl+W |
+| 下一个 / 上一个标签页 | `tab.next`、`tab.prev` | ⌃⇥ / ⌃⇧⇥ | Ctrl+Tab / Ctrl+Shift+Tab |
+| 重命名 | `node.rename` | ↵ | F2 |
+| 创建副本 | `node.duplicate` | ⌘D | Ctrl+D |
+| 删除 | `node.delete` | ⌘⌫ | Delete |
+| 复制相对路径 / 绝对路径 | `path.copy` | ⌥⌘C / ⌥⇧⌘C | Shift+Alt+C / Ctrl+Shift+Alt+C |
+| 在文件管理器中显示 | `node.reveal` | ⌥⌘R | Shift+Alt+R |
+| 撤销 / 重做 | `undo`、`redo` | ⌘Z / ⇧⌘Z | Ctrl+Z / Ctrl+Y（Ctrl+Shift+Z 同效） |
+| 加粗 / 斜体 | `format.bold`、`format.italic` | ⌘B / ⌘I | Ctrl+B / Ctrl+I |
+| 切换到源码模式 | `view.mode source` | ⌘/ | Ctrl+/ |
+| 显示 / 隐藏侧栏 | `view.toggle-sidebar` | ⌃⌘S | Ctrl+\ |
+| 显示 / 隐藏检查器 | `inspector.toggle` | ⌥⌘I | Ctrl+Alt+I |
+| 显示 / 隐藏终端 | `terminal.toggle` | ⌃` | Ctrl+` |
+| 创建锚点 | `anchor.create` | ⇧⌘S | Ctrl+Shift+S |
+| 时间回放上一步 / 下一步 | `history.step prev|next` | ⌥⌘← / ⌥⌘→ | Ctrl+Alt+← / Ctrl+Alt+→ |
+| 审阅：下一块 / 上一块 | `review.next-hunk` | F7 / ⇧F7 | F7 / Shift+F7 |
+| 审阅：采纳 / 拒绝此块（diff 获得焦点时） | `review.accept-hunk`、`review.reject-hunk` | A / R | A / R |
+| 设置 | `settings.open` | ⌘, | Ctrl+, |
+| 新窗口 | `window.new` | ⇧⌘N | Ctrl+Shift+N |
+| 退出 | `app.quit` | ⌘Q | Alt+F4（Linux 另有 Ctrl+Q） |
+
+窗口外框随平台：macOS 红绿灯在标题栏左侧；Windows 的最小化、最大化、关闭在右侧；Linux 跟随桌面环境，默认在右侧。仓库、分支、搜索的顺序在各平台相同。
+
+## H. 多语言（【议 ADR 0023】）
+
+先支持简体中文与英文：每种语言一份词条文件，构建时生成带类型的调用并检查缺失；命令名、错误码、CLI / MCP 字段、文档内容不翻译。英文按比中文宽 1.5–2 倍排版：按钮、胶囊随文字定宽，侧栏、标签、菜单超长时省略并悬停显示全文。语言在“设置 · 通用”里选：跟随系统 / 简体中文 / English。
 
 ## 需要逐个画出的状态
 
