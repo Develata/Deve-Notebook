@@ -2,7 +2,7 @@
 
 - Status: Proposed
 - Date: 2026-11-19
-- Revision: r3. r1 was revised after a GPT-6.2 adversarial review (19 findings). r2 was revised after a GPT-6.2 delta review (12 new findings, verdict BLOCK). Both reviews are preserved in `docs/research/2026-11-19-adr0022-codex-review.md` and `docs/research/2026-11-19-adr0022-codex-delta-review.md`.
+- Revision: r3. r1 was revised after a GPT-6.2 adversarial review (19 findings). r2 was revised after a GPT-6.2 delta review (12 new findings, verdict BLOCK). Both reviews are preserved in `docs/research/2026-11-19-adr0022-codex-review.md` and `docs/research/2026-11-19-adr0022-codex-delta-review.md`. The owner confirmed r3's product rules as decision D23: remote fetch, `mailto`, mid-line display conversion, `$` whitespace, duplicate footnotes, non-activatable targets and non-UTF-8 recovery.
 
 ## Context
 
