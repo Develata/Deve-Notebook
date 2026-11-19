@@ -15,7 +15,7 @@ The native clients inherit StickyMD's three editor modes: source, split, and pre
 
 ## Consequences
 
-- The editor needs incremental parsing and incremental layout, so that live rendering meets the same gates as source mode: real Pinyin composition, and p99 event-to-present ≤ 16.7 ms when typing and scrolling a 100k-character document.
+- The editor needs block-level dirty regions, viewport-only layout, a document-level height index and a formula cache, so that live rendering meets the same gates as source mode (the competitor survey measured a full comrak parse of 100k characters at about 1 ms; the cost is after parsing — `docs/research/2026-11-19-competitor-survey.md` §2.1–2.2): real Pinyin composition, and p99 event-to-present ≤ 16.7 ms when typing and scrolling a 100k-character document.
 - Caret, selection, IME composition range, the attribution gutter and diff overlays all need a mapping between source offsets and rendered positions, including across revealed and hidden syntax.
 - A live-render spike runs before the Phase 6a editor interface is frozen (`docs/roadmap.md` Phase 6). As the default mode, its gates are the primary editor gates, and it is the largest single item of Phase 6 work.
 
@@ -25,3 +25,4 @@ The native clients inherit StickyMD's three editor modes: source, split, and pre
 - docs/plan/10_rendering.md (legacy Hybrid Decoration, behaviour inventory)
 - docs/research/2026-11-ui-reference/inventory.md
 - docs/research/2026-11-18-decision-log.md (D20)
+- docs/research/2026-11-19-competitor-survey.md (§2.1–2.2; its R9 ordering — live preview after the three-mode gates — is superseded by D20, its technique is adopted)
