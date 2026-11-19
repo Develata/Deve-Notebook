@@ -7,6 +7,7 @@ Dated research behind the re-architecture (ADR 0016–0020). Evidence, not live 
 | `2026-11-18-decision-log.md` | Discussion-time decision log (D1–D17 decided, L1–L7 leaning, O1–O7 open); superseded by the ADRs for decided items |
 | `2026-11-architecture-audit/` | Two independent audits of the legacy implementation: Claude (`claude-read.md`) and GPT-6.2 (`gpt62-audit.md`) |
 | `2026-11-19-competitor-survey.md` | Competitor survey (Obsidian, Logseq, SilverBullet, Joplin, Zettlr and others) ranked by format standards, then performance and architecture, then features; proposals R1–R11, a "deliberately not copying" list, and local comrak/RaTeX measurements |
+| `2026-11-19-competitor-bench/` | Standalone crate (not a workspace member) behind the survey's comrak timings and plain-CommonMark degradation cases |
 | `2026-11-crdt/` | CRDT / replicated-history survey: brief, synthesized report (`report.md`), GPT-6.2 independent report, five research notes, and a reproducible benchmark harness (`notes/crdtbench/`, standalone crate) |
 
 The native UI spike (Dioxus Native vs. the StickyMD stack, Android IME notes) lives under `experiments/ui-spike/`.

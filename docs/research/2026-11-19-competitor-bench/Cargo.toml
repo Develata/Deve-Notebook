@@ -1,0 +1,15 @@
+[package]
+name = "competitor-bench"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+comrak = { version = "=0.59.0", default-features = false }
+
+[profile.release]
+debug = 0
+
+# Standalone research harness for docs/research/2026-11-19-competitor-survey.md;
+# not a member of the root workspace.
+[workspace]
