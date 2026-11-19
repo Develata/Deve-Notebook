@@ -8,6 +8,7 @@ Dated research behind the re-architecture (ADR 0016–0020). Evidence, not live 
 | `2026-11-architecture-audit/` | Two independent audits of the legacy implementation: Claude (`claude-read.md`) and GPT-6.2 (`gpt62-audit.md`) |
 | `2026-11-19-competitor-survey.md` | Competitor survey (Obsidian, Logseq, SilverBullet, Joplin, Zettlr and others) ranked by format standards, then performance and architecture, then features; proposals R1–R11, a "deliberately not copying" list, and local comrak/RaTeX measurements |
 | `2026-11-19-stickymd-sharing.md` | O6 module-by-module review of StickyMD for sharing (none qualifies; resolved as D22) and the porting plan for math delimiter rendering and one-click conversion (D21) |
+| `2026-11-19-adr0022-codex-review.md` | GPT-6.2 adversarial review of ADR 0022 r1 (19 findings, all addressed in r2) |
 | `2026-11-19-competitor-bench/` | Standalone crate (not a workspace member) behind the survey's comrak timings and plain-CommonMark degradation cases |
 | `2026-11-crdt/` | CRDT / replicated-history survey: brief, synthesized report (`report.md`), GPT-6.2 independent report, five research notes, and a reproducible benchmark harness (`notes/crdtbench/`, standalone crate) |
 
