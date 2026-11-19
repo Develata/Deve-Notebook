@@ -10,7 +10,8 @@ Dated research behind the re-architecture (ADR 0016–0020). Evidence, not live 
 | `2026-11-19-stickymd-sharing.md` | O6 module-by-module review of StickyMD for sharing (none qualifies; resolved as D22) and the porting plan for math delimiter rendering and one-click conversion (D21) |
 | `2026-11-19-adr0022-codex-review.md` | GPT-6.2 adversarial review of ADR 0022 r1 (19 findings; r2 resolved 6 in full and 13 in part, per the delta review) |
 | `2026-11-19-adr0022-codex-delta-review.md` | GPT-6.2 delta review of ADR 0022 r2 (verdict BLOCK, 12 new findings; per the r3 review, r3 resolved 4 in full and 8 in part) |
-| `2026-11-19-adr0022-r3-codex-review.md` | GPT-6.2 review of ADR 0022 r3 (verdict BLOCK, 13 new findings); r4 moves mechanisms to Phase 3 / 6a must-define lists |
+| `2026-11-19-adr0022-r3-codex-review.md` | GPT-6.2 review of ADR 0022 r3 (verdict BLOCK, 13 new findings; per the r4 review, r4 resolved 8 in full and 5 in part) |
+| `2026-11-19-adr0022-r4-codex-review.md` | GPT-6.2 review of ADR 0022 r4 (verdict BLOCK, 11 new findings); r5 drops r4's recovery mechanism claims and corrects the conformance overrides |
 | `2026-11-19-competitor-bench/` | Standalone crate (not a workspace member) behind the survey's comrak timings and plain-CommonMark degradation cases |
 | `2026-11-crdt/` | CRDT / replicated-history survey: brief, synthesized report (`report.md`), GPT-6.2 independent report, five research notes, and a reproducible benchmark harness (`notes/crdtbench/`, standalone crate) |
 

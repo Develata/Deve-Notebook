@@ -2,10 +2,11 @@
 
 - Status: Proposed
 - Date: 2026-11-19
-- Revision: r4. Three GPT-6.2 adversarial reviews shaped it:
+- Revision: r5. Four GPT-6.2 adversarial reviews shaped it:
   - r1: 19 findings (`docs/research/2026-11-19-adr0022-codex-review.md`);
   - r2: 12 new findings, verdict BLOCK (`docs/research/2026-11-19-adr0022-codex-delta-review.md`);
-  - r3: 13 new findings, verdict BLOCK (`docs/research/2026-11-19-adr0022-r3-codex-review.md`).
+  - r3: 13 new findings, verdict BLOCK (`docs/research/2026-11-19-adr0022-r3-codex-review.md`);
+  - r4: 11 new findings, verdict BLOCK (`docs/research/2026-11-19-adr0022-r4-codex-review.md`).
 - Product rules: the owner confirmed them as decision D23. They cover remote fetch, `mailto`, mid-line display conversion, `$` whitespace, duplicate footnotes, non-activatable targets and non-UTF-8 recovery.
 - Scope: from r4 on, this ADR states decisions and properties a test can falsify. Mechanisms are listed as items the Phase 3 and Phase 6a work must define. The reviewers' counterexamples are required gate cases there.
 
@@ -61,7 +62,8 @@ The ledger is the only authority, and Markdown files are its projection (`docs/a
     - It inserts the first of these that adds exactly one logical line break: the preferred separator, then CRLF, then LF.
     - The preferred separator is the first line break in the command's edit base, or LF if it has none.
     - Example: a preferred CR typed just before an existing LF would merge with it, so CRLF is inserted instead.
-  - **Selections.** With a non-empty selection, Enter deletes the selection and applies the primitive at the deletion point, without snapping. The preferred separator is still read from the edit base. Example: in `\rX\n` with `X` selected, the result is `\r\r\n`.
+  - **Editor Enter.** With an empty caret, Enter calls the primitive at the caret, which is never inside a CRLF. With a non-empty selection, Enter deletes the selection and calls the primitive at the deletion point, without snapping. The preferred separator is still read from the edit base. Example: in `\rX\n` with `X` selected, the result is `\r\r\n`.
+  - **Final caret.** The inserted characters always fall inside a single logical line break. The caret ends right after that break, which is never inside a CRLF. In the example above the caret ends at offset 3.
   - **Structural Enter.** Enter can also run a structural command, such as continuing a list or leaving an empty list item (legacy RENDER-RICH-003). Each is a separate command with its own expected bytes, not this primitive.
   - Pasted and external input keep their own bytes.
 
@@ -76,18 +78,21 @@ The ledger is the only authority, and Markdown files are its projection (`docs/a
   - The check cannot infer the encoding a file was authored in. For example, UTF-16LE without a BOM can decode as valid UTF-8 containing NULs, and is then accepted as text.
 - **Failure path.**
   - **New non-UTF-8 file.** It is not ingested, it stays untouched, and it is reported with a stable error code.
-  - **Tracked file that becomes non-UTF-8.** The bytes may be read at the file's path, or found in the backup path after an atomic publish swapped them out (architecture §6).
-    - **Copy first.** Before the pause is reported, the bytes as first read are copied to a durable recovery file that later writes cannot change. A persistent pause record names that copy, its hash, the file's path and `F_B`. The recovery file is kept until it is explicitly discarded.
-    - **While paused.** No text Op is created from those bytes. The document keeps its DocId. Its projection pauses with a locatable stable error, and other documents are unaffected.
+  - **Tracked file that becomes non-UTF-8.** The bytes may be read at the file's path, or found in the backup path after an atomic publish swapped them out (architecture §6). The ADR fixes properties; Phase 3 designs the mechanism.
+    - **Retrievable.** Every version of the file's bytes that the host observes stays retrievable until it is explicitly discarded, including versions written later through an old file descriptor.
+    - **No Op from invalid bytes.** No text Op is created from non-UTF-8 bytes. The document keeps its DocId. Its projection pauses with a locatable stable error, and other documents are unaffected.
     - **Resume (D23).**
-      - Bytes read at the file's path: the document resumes when that file is valid UTF-8 again, and the valid content `V` is ingested exactly once as an external edit against `F_B`.
+      - Bytes read at the file's path: the document resumes when that file is valid UTF-8 again. The valid content `V` is ingested exactly once as an external edit against the document's last successfully written Frontier.
       - Bytes found in the backup path: only an explicit recovery resumes.
     - The host's own output is never ingested as an external edit.
+    - **Constraints on Phase 3.** Architecture §6's check of the file's path is unchanged. Recovery alone never advances a publish record.
     - **Phase 3 must define:**
-      - how a swap completes when the swapped-out file is not valid UTF-8. Architecture §6 completes a swap only when the old file matches its expected hash or has been ingested; this ADR adds explicit recovery, with the recovery file kept, as a third condition;
-      - how the version that swap wrote (`N`) differs from a later pending version (`N₂`);
-      - a tracked file that turns non-UTF-8 while no publish is pending;
-      - the restart points between copying, ingesting and advancing the record.
+      - **States of the file's path at recovery.** It may hold the version this swap wrote (`N`), the last published version (`B`), a new valid `V`, invalid bytes, or nothing; a later pending version `N₂` may already be queued.
+      - **Windows.** `ReplaceFileW` error 1177.
+      - **Before the first publish.** The path may already be occupied before the document's first successful publish, so there is no last written Frontier. Phase 3 defines the base and the binding, and no `edit_base` may be fabricated.
+      - **No publish pending.** A tracked file that turns non-UTF-8 while no publish is pending.
+      - **Durability.** The point at which a pause is durable, and what may not advance before it.
+      - **Restarts.** The restart points of the design.
 
 ### 4. Dialect v1
 
@@ -118,6 +123,10 @@ The dialect is defined by specifications, not by parser flags; comrak is the cur
     - a closing `$` must be preceded immediately by a non-whitespace character, and must not be followed immediately by an ASCII digit;
     - whitespace means Unicode `White_Space`, so U+00A0 and the ideographic space U+3000 count (D23).
     - The product adapter enforces this. comrak 0.59 tests ASCII bytes only, so the adapter corrects it. The rule is stricter than Pandoc 3.13 at the closing `$`.
+  - **Lone `=` lines (open, owner decision).** Consider a display formula written as five lines: `$$`, `1`, `=`, `2`, `$$`. The readings differ:
+    - comrak 0.59 and 1.0.0-rc.1 read the `=` line as a setext underline, because CommonMark block structure comes first; the result is a heading and a paragraph.
+    - Pandoc 3.13 reads display math.
+    - The dialect's choice is pending. It decides whether the conversion's equals-line join is a remedy or unnecessary.
   - **Code forms.** `` $`…`$ ``, and a `math` fence (see Fenced code).
   - **LaTeX forms.** `\(…\)` and `\[…\]` (D21).
 - **Fenced code.** The first word of the info string decides, matched exactly and case-sensitively:
@@ -141,14 +150,15 @@ The dialect is defined by specifications, not by parser flags; comrak is the cur
 
 **Conformance has three layers.**
 
-- **Base configuration.** With no extensions, every CommonMark 0.31.2 example must match the specification's HTML. comrak 0.59 does so for all 652 examples.
-- **Product configuration.** It runs all 652 examples too:
-  - **645 keep the official HTML.**
-  - **7 have fixed, reviewed expectations**, because the extensions or the front-matter rule change their result:
-    - 12: the escapes `\[\\\]` read as display math;
-    - 602, 608, 611 and 612: extended autolinks;
-    - 96: front matter `Foo`, then a heading `Bar` and a paragraph `Baz`;
+- **Base configuration.** With no extensions, every CommonMark 0.31.2 example must match the specification's HTML. The comparison enables raw HTML output (`render.unsafe` in comrak), only to match the specification; the safe view is checked separately. comrak 0.59 matches all 652 examples this way.
+- **Product configuration.** It runs all 652 examples too. Each override must follow from a rule of the dialect, not from an adapter's output.
+  - **646 keep the official HTML.**
+  - **6 have fixed, reviewed expectations.** The fixture records the complete expected HTML or structure of each.
+    - 12: by D21, `\[\\\]` is display math containing `\\`.
+    - 608, 611 and 612: GFM extended autolinks. The linked targets are `https://foo.bar`, `https://example.com` and `mailto:foo@bar.example.com`, and the surrounding text is unchanged.
+    - 96: front matter `Foo`, then an H2 `Bar` and a paragraph `Baz`.
     - 98: empty front matter and an empty body.
+  - **Example 602 keeps the official HTML.** GFM starts an extended autolink only at the start of a line, after whitespace, or after `*`, `_`, `~` or `(`. comrak 0.59 and 1.0.0-rc.1 link it anyway, so the adapter corrects it. A second implementation agrees with this list: Pandoc 3.13's `commonmark` and `gfm` readers differ on 608, 611 and 612, and not on 602.
   - **Changing the list.** Regenerating the differences after an adapter change only proposes changes. Changing the list or its expectations is a §7 change.
   - **GFM examples.** The named GFM extension examples run separately.
 - **Safe view.** The product's safe view is a third layer. Each place where it deviates from the HTML output is listed case by case; for example, raw HTML is shown as text.
@@ -163,10 +173,12 @@ The dialect is defined by specifications, not by parser flags; comrak is the cur
     - A relative path resolves against the directory of the document that contains it, at activation time, as in other Markdown tools. Binding links to target identity is the survey R3 decision.
     - A fragment-only reference (`#…`) stays in the current document.
     - The resolved target is checked after symbolic links are followed. A target outside the repository is shown but cannot be activated (D23).
+    - The check applies to the object actually opened. If the target changes between the check and the open, activation fails safely.
   - **Network-path references.** A reference of the form `//host/…` is remote, not a relative path. The app has no base scheme to resolve it, so it is shown but cannot be activated (D23). For an image this is read as having no load action either.
   - Any other target is shown but cannot be activated.
 - **No automatic remote fetch (D23).**
   - Remote resources are never fetched automatically. Otherwise any writer could make every viewer's client send requests that carry data out, through tracking images or URLs built from document text. Writers include agents, peers and external tools.
+  - A URL that needs a gesture is not requested before the gesture, by the client or by the server, whatever its host. That includes the deployment's own host. Relative repository attachments load after the repository-boundary and permission checks.
   - A remote `http(s)` image shows its alt text and URL with an explicit load action.
   - Mermaid diagrams load nothing remote.
   - This rule changes legacy behaviour: the legacy image widget loaded `src` on render.
@@ -186,7 +198,14 @@ The dialect is defined by specifications, not by parser flags; comrak is the cur
   - An agent command against a stale base that overlaps other edits is not applied. The agent gets the new base and redoes it (architecture §6).
 - **Delimiter conversion.** It runs two steps, in the order set by the port contract (`docs/research/2026-11-19-stickymd-sharing.md`, from StickyMD's conversion contract): an equals-line join, then delimiter replacement. Its properties:
   - **All or nothing per formula.** A formula is either converted completely or left byte-identical and reported. Example: in `\(a`, `=`, `b\)2` the join alone would succeed, but `$a=b$2` is not math, so the formula keeps its original bytes.
-  - **Meaning preserved.** A step that removes characters inside a formula runs only where it can establish that the formula's meaning is unchanged. Otherwise the formula is left as it is and reported. Example: inside `\text{a`, `=`, `b}` the line breaks are significant.
+  - **Join bound.**
+    - The join removes only the line break and whitespace at the seams on each side of a lone `=` line.
+    - It does so only where it can establish that the formula's meaning is unchanged. Otherwise that join is not applied. Example: inside `\text{a`, `=`, `b}` the line breaks are significant.
+  - **Precedence.**
+    - Whole-command rejection (below) overrides everything.
+    - Otherwise, the candidates are the formulas comrak recognizes after the safe joins.
+    - Each candidate is converted whenever its delimiter replacement passes the re-parse check. Every other candidate is left byte-identical and reported.
+    - Example: an indented `\[\text{a`, `    =`, `b}\]` is recognized without a join; its join is unsafe, so only its delimiters change.
   - **Delimiter bytes only.**
     - Replacement changes only delimiter bytes, and the original delimiter is read from the source bytes. comrak's math node does not record it.
     - A `\(…\)` or `\[…\]` formula is converted whenever the result re-parses, in its original context, as math of the same kind with identical content.
@@ -221,12 +240,13 @@ Ops store text. The dialect governs rendering and generation only. Op v1 carries
 
 - **Parse conformance (Phase 6a).**
   - Base configuration: all 652 CommonMark 0.31.2 examples match the specification's HTML.
-  - Product configuration: all 652 examples, 645 against the official HTML and 7 against their fixed expectations; and the named GFM extension examples.
+  - Product configuration: all 652 examples, 646 against the official HTML (example 602 has no link) and 6 against their fixed expectations; and the named GFM extension examples.
   - `$` boundaries:
     - U+00A0 or U+3000 after an opening `$`, or before a closing `$`, gives text (four inputs);
     - a closing `$` followed by a digit gives text;
     - plain `$x$` is math;
-    - a lone `=` line inside display math.
+    - a lone `=` line inside display math gives the nodes the owner's decision fixes (§4).
+  - Front matter: a block with mixed line endings, an earlier `...` and a later `---` closes at the `...`.
   - The view layer's deviations, listed case by case.
 - **View cases (Phase 6a).**
   - Each row of survey §1.1.
@@ -246,32 +266,44 @@ Ops store text. The dialect governs rendering and generation only. Op v1 carries
   - **Activation.**
     - `javascript:` links are not activatable, including through `\href`.
     - A `#t` fragment stays in the current document.
-    - A same-named target in a sibling directory: the link opens the one relative to the source document.
+    - A same-named target in a sibling directory: `x.md#t` in `notes/index.md` opens `notes/x.md` at `#t`.
     - A target outside the repository, including one reached through a symbolic link, is not activatable.
+    - A target that changes between the check and the open fails safely.
     - `//host` links are not activatable, and `//host` images have no load action.
 - **No automatic remote requests.**
   - When: Phase 6a. If a read-only web view is adopted, Phase 5 runs this gate before the view is first exposed, together with the safe-view, activation and reveal gates.
-  - What is counted: requests to resources outside the deployment, observed in both the client and the server.
+  - What is counted: requests for URLs that need a gesture, whatever their host, observed in both the client and the server.
+  - The four controls:
+    - an absolute HTTPS image on the deployment's own host;
+    - an HTTPS image elsewhere;
+    - a relative image in the repository;
+    - a `//host` image.
   - The checks:
-    - opening, scrolling, hovering, moving the caret into a Mermaid block, and server-side rendering trigger zero such requests from document content;
-    - a remote image shows alt text and URL until its load action, and the load action then works;
+    - opening, scrolling, hovering, moving the caret into a Mermaid block, and server-side rendering trigger zero gesture-needing requests;
+    - the two HTTPS images show alt text and URL until their load action, and the load action then works;
+    - the relative image loads after its checks;
+    - the `//host` image shows alt text and URL, offers no load action, and is never requested;
     - a local Mermaid diagram still previews.
 - **File bytes (Phase 3).** Each check reads the real on-disk bytes.
   - **Arbitrary valid UTF-8.** Covers CR, CRLF, mixed endings, BOM, NFD, NUL, U+2028, U+2029, NEL, tabs, and no trailing newline. After publish, a forced rescan and a host restart: the bytes are equal, zero new Ops are counted from the publish, and the Frontier is unchanged.
   - **Non-UTF-8, the cases.** A new file. A tracked file that turns non-UTF-8 at first scan, at the file's path, in the backup path after a crash following the swap, and through a write to an old file descriptor.
-  - **Non-UTF-8, the recovery file.** It is byte-identical to the bytes first read, also after the file is rewritten in place and after a write through an old file descriptor.
+  - **Non-UTF-8, retrievable.** Every version the host observed reads back byte for byte, also after a restart: the first read, and a later write through an old file descriptor. Phase 5's restore into an empty directory includes the versions not yet discarded.
   - **Non-UTF-8, while paused.** Zero new Ops are counted from the pause.
-  - **Non-UTF-8, after resume.** A valid `V` at the file's path is ingested exactly once. A backup-path case resumes only through explicit recovery.
-  - **Non-UTF-8, restarts.** A restart at each point Phase 3 defines leaves the recovery file, the pending record and the Frontier as that phase specifies.
+  - **Non-UTF-8, after resume.** A valid `V` at the file's path is ingested exactly once. A backup-path case resumes only through explicit recovery, and recovery alone advances no publish record.
+  - **Non-UTF-8, Phase 3's list.** Each state, the before-first-publish case and each restart point that Phase 3 defines has its own gate. Each gate asserts the actual files, the record that advances, the external-edit base and the authors. The existing Phase 3 crash gates keep passing.
 - **Line-ending ingestion (Phase 3).**
   - Conversions between LF, CR and CRLF in every direction, mixed endings, and a trailing newline added or removed.
   - The Ops are exactly the minimal CR or LF insertions and deletions. For example, `a\r\nb` → `a\rb` deletes only the LF, and the surviving CR keeps its identity.
   - Every unchanged character keeps its `(ID, value, author)`, including surviving CR and LF characters.
   - Ambiguous alignment produces a candidate branch.
 - **Enter rule (Phase 6a).**
-  - **Input space.** Every string of length up to 5 over {`a`, CR, LF}, with every selection, empty or not. That is 6,652 cases, and the empty selections include the 142 positions inside a CRLF.
-  - **Assertions.** In every case the result has exactly one more logical line break than the text with the selection removed. The inserted bytes are the first candidate that satisfies the rule.
-  - **Named example.** `\rX\n` with `X` selected gives `\r\r\n`.
+  - **Primitive.**
+    - Input space: every string of length up to 5 over {`a`, CR, LF}, with every range deleted first, empty or not, and the primitive called at the raw deletion point. That is 6,652 cases, including the 142 empty ranges inside a CRLF.
+    - In every case the result has exactly one more logical line break than the text with the range removed.
+    - The inserted bytes are the first candidate that satisfies the rule.
+    - The inserted characters fall inside a single logical line break.
+  - **Editor Enter.** Empty carets snap first, so none is inside a CRLF; selections go to the primitive without snapping. Assert the exact bytes and the final caret, which ends right after the break that holds the inserted characters.
+  - **Named example.** `\rX\n` with `X` selected gives `\r\r\n` with the caret at offset 3.
   - **Separate tests.** List continuation and exit (RENDER-RICH-003) are tested with exact bytes.
 - **Edits (Phase 6a).**
   - For each syntax-changing command:
@@ -281,7 +313,15 @@ Ops store text. The dialect governs rendering and generation only. Op v1 carries
     - **Same intent twice.** A repeated target-state intent emits no edits; two real clicks are two intents.
   - **Concurrency.** Signed `set_checked` Ops from two offline peers merge and are flagged as an overlap. A stale agent `set_checked` that overlaps gets the new base and creates zero new Ops.
   - **Delimiter conversion.**
-    - **Converts:** `\(x\)`; a `\[x\]` on its own lines; a mid-line `\[x\]`; and a `\[…\]` with a lone `=` line, in LF, CR, CRLF and mixed line endings.
+    - **Converts:**
+      - `\(x\)`;
+      - a `\[x\]` on its own lines, and a mid-line `\[x\]`;
+      - a `\[…\]` with a lone `=` line, in LF, CR, CRLF and mixed line endings;
+      - an indented `\[\text{a`, `    =`, `b}\]`, where only the delimiters change.
+    - **Batches:**
+      - `\(ok\)` and `\(x\)2` in separate paragraphs: only the first is converted, and the second is reported.
+      - `\(ok\)` beside a rejection sample: nothing changes.
+      - The same document with only `\(ok\)` selected: only `\(ok\)` is converted.
     - **Keeps byte-identical and reports:**
       - `\(x\)2` and `\( x \)`;
       - `\(a`, `=`, `b\)2`;
@@ -308,6 +348,7 @@ Other consequences:
     - what a relative-link activation opens once identity binding exists.
   - Phase 3: losing candidacy and the non-UTF-8 recovery transitions (§3).
   - Phase 6a: the equals-line join's rules (§6).
+  - Owner decision: how a lone `=` line inside display math is read (§4).
   - The repository macro file for math (survey R4).
   - The exact ignore syntax (Phase 3).
 - **comrak.**
@@ -316,11 +357,12 @@ Other consequences:
 - **On acceptance.**
   - `docs/architecture.md` §2 gains an invariant: "After each successful publish, a projected file contains only the document text at that Frontier, byte for byte; no machine state, no normalization."
   - **Architecture §6.**
-    - It takes the non-UTF-8 failure branch and the line-ending ingestion rule.
-    - Its publish rule gains a third completion condition: explicit recovery with the recovery file kept.
+    - It takes the non-UTF-8 properties and the line-ending ingestion rule.
+    - Its publish rule changes only when Phase 3's recovery design lands. Nothing is published before Phase 3, so the gap is empty.
   - **Roadmap.**
     - The Phase 3 and 6a gates take the checks above.
     - Phase 5 takes the remote-request, safe-view, activation and reveal gates if the read-only web view is adopted.
+    - Phase 5's empty-directory restore also checks the non-UTF-8 versions not yet discarded.
 
 ## References
 
