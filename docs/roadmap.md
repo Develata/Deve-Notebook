@@ -107,6 +107,7 @@
 
 ### Phase 6 — 编辑器内核与桌面客户端（自绘）
 
+- 界面参考稿（Penpot 导出与界面清单）：`docs/research/2026-11-ui-reference/`。
 - 6a `deve-editor` + `deve-render`：组字协议、选区、撤销接线、Markdown 与 RaTeX 渲染。
 - 6b 桌面壳：macOS → Windows（TSF 缺口）→ Linux（先 Wayland，X11 XIM 较脆弱）；目录树、审阅界面。
 - 验收门：先由 CLI 拉起 host 再开桌面应用，桌面作为客户端连接；每个已支持平台上真实拼音组字通过；10 万字文档打字与滚动 p99 ≤ 16.7 ms；应用内 RaTeX 正确渲染测试公式集。
