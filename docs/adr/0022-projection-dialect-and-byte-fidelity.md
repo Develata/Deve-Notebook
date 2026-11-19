@@ -51,8 +51,11 @@ The ledger is the only authority, and Markdown files are its projection (`docs/a
   - Every unchanged character keeps its identity, including surviving CR and LF characters.
   - If alignment is ambiguous (for example, duplicate lines), the change becomes a candidate branch (architecture §6).
 - **Generated line breaks.**
-  - **Caret positions.** The position between the CR and the LF of a CRLF is not a caret or command position; a caret there snaps to before the CR.
-  - **Line-break insertion.** This primitive (a plain Enter) adds exactly one logical line break at every caret position. It inserts the document's preferred separator: the document's first line break, or LF if it has none. If that separator would merge with an adjacent CR or LF into a single break, it inserts CRLF instead. Example: a preferred CR typed just before an existing LF would otherwise merge with it.
+  - **Caret positions.** The position between the CR and the LF of a CRLF is not a caret position; a caret there snaps to before the CR.
+  - **Line-break insertion.** This primitive (a plain Enter) adds exactly one logical line break at any position, including one between a CR and an LF.
+    - It inserts the first of these that adds exactly one logical line break: the document's preferred separator (its first line break, or LF if it has none), then CRLF, then LF.
+    - Example: a preferred CR typed just before an existing LF would merge with it, so CRLF is inserted instead.
+  - **Selections.** With a non-empty selection, Enter deletes the selection and then applies the primitive at the deletion point.
   - **Structural Enter.** Enter can also run a structural command, such as continuing a list or leaving an empty list item (legacy RENDER-RICH-003). Each is a separate command with its own expected bytes, not this primitive.
   - The rule reads the command's edit base. Pasted and external input keep their own bytes.
 
@@ -85,7 +88,7 @@ The dialect is defined by specifications, not by parser flags; comrak is the cur
 - Math: `$…$` inline and `$$…$$` display (D21). Display math the app generates new puts each `$$` on its own line. Delimiter conversion keeps a formula where it is (§6).
 - The five GitHub alerts as a top-level blockquote.
 - YAML front matter, following the rules below.
-- Fenced code with an info string other than `math`.
+- Fenced code whose info string does not start with the word `math`.
 - Links and images by relative path or `http(s)` URL.
 
 **Recognition set R.** This is what the renderer gives meaning to:
@@ -101,9 +104,9 @@ The dialect is defined by specifications, not by parser flags; comrak is the cur
     - a closing `$` must be preceded immediately by a non-whitespace character, and must not be followed immediately by an ASCII digit;
     - whitespace means Unicode `White_Space`, so U+00A0 and the ideographic space U+3000 count.
     - This is stricter than Pandoc 3.13 at the closing `$`. Where the adapter differs, the adapter is corrected or the case is listed. For example, comrak 0.59 tests ASCII bytes only.
-  - **Code forms.** `` $`…`$ ``, and fenced code whose info string is `math` (see Fenced code).
+  - **Code forms.** `` $`…`$ ``, and a `math` fence (see Fenced code).
   - **LaTeX forms.** `\(…\)` and `\[…\]` (D21).
-- **Fenced code.** The first word of the info string, matched exactly:
+- **Fenced code.** The first word of the info string decides, matched exactly and case-sensitively:
   - `math` is display math;
   - `mermaid` gets a diagram preview (ADR 0021);
   - anything else is code.
@@ -126,7 +129,7 @@ The dialect is defined by specifications, not by parser flags; comrak is the cur
 
 - **Base configuration.** With no extensions, every CommonMark 0.31.2 example must match the specification's HTML.
 - **Product configuration.** The product configuration must match the named GFM extension examples. It must also match a listed override for each base example whose result the extensions or the front-matter rule change. With comrak 0.59 the list has 7 of the 652 examples:
-  - 12: `\(` and `\)` read as math;
+  - 12: the escapes `\[\\\]` read as display math;
   - 602, 608, 611 and 612: extended autolinks;
   - 96 and 98: front matter at the start of the document.
   - The list is regenerated whenever the adapter changes.
@@ -139,7 +142,7 @@ The dialect is defined by specifications, not by parser flags; comrak is the cur
 - **One activation policy.** It covers Markdown links, autolinks, images, and math `\href` / `\url`:
   - **What activates.** `http`, `https` and `mailto` targets and relative paths activate, and only on an explicit gesture. Legacy RENDER-LINK-001 covers `http(s)`; `mailto` is added because it only hands an address to the mail client.
   - **Network-path references.** A reference of the form `//host/…` is remote, not a relative path. The app has no base scheme to resolve it, so it is shown but cannot be activated.
-  - **Relative paths.** Until the link-identity decision (survey R3), a relative path resolves against the current file tree at activation time, as in other Markdown tools.
+  - **Relative paths.** Until the link-identity decision (survey R3), a relative path resolves against the current file tree at activation time, as in other Markdown tools. A fragment-only reference (`#…`) stays in the current document. A relative path that resolves outside the repository is shown but cannot be activated.
   - Any other target is shown but cannot be activated.
 - **No automatic remote fetch.**
   - Remote resources are never fetched automatically. Otherwise any writer could make every viewer's client send requests that carry data out, through tracking images or URLs built from document text. Writers include agents, peers and external tools.
@@ -163,7 +166,7 @@ The dialect is defined by specifications, not by parser flags; comrak is the cur
 - **Delimiter conversion.** It runs two steps, in the order set by the port contract (`docs/research/2026-11-19-stickymd-sharing.md`, from StickyMD's conversion contract).
   - **Step 1, equals-line join.**
     - It removes only the line break and whitespace on each side of a lone `=` line inside a formula range. Otherwise comrak reads such a line as a setext underline before math is parsed (kivikakk/comrak#880).
-    - TeX ignores whitespace in math mode, so the rendered formula is unchanged.
+    - A formula is skipped if it contains an unescaped `%`, an explicit line break (`\\`, `\cr`, `\newline` and the like), a backslash followed by whitespace, or `\begin` / `\end` (the port contract's exclusions). In a formula without these, the removed characters are whitespace that TeX ignores in math mode, so the rendered formula is unchanged. A `%` comment is the reason for the exclusion: joining `a % note`, `=`, `b` would move `=b` into the comment.
     - Before the join there is no math node to compare, so this step is checked by its own invariant (only those characters are removed), not by the re-parse check.
   - **Step 2, delimiter replacement.**
     - It replaces only delimiter bytes, and the formula's inner bytes stay as they are. The original delimiter is read from the source bytes, because comrak's math node does not record it.
@@ -206,8 +209,8 @@ Ops store text. The dialect governs rendering and generation only. Op v1 carries
   - Nested and unknown alerts; `[X]`; a footnote reference with a missing definition; duplicate footnote definitions; a wikilink beside a reference definition.
   - Comments: an unclosed comment; a closed comment followed by text on the same line, where the text stays visible.
   - Front matter: unclosed front matter followed by a heading.
-  - Fences: a `math` fence rendered as math.
-  - Hidden content: an overflow table cell visible in diff; NUL distinguishable from a real U+FFFD at the same source offset.
+  - Fences: a `math` fence rendered as math; no command or template emits a `math` fence.
+  - Hidden content: an overflow table cell visible in diff, including on the deleted side; the keyboard reveal in a read-only view; NUL distinguishable from a real U+FFFD at the same source offset.
   - Failing widgets: a failing diagram and malformed math showing their source.
   - Activation: `javascript:` links and `//host` references are not activatable, including through `\href`.
 - **No automatic remote requests (Phase 6a; also Phase 5 before a read-only web view is exposed, if one is adopted).**
@@ -225,9 +228,9 @@ Ops store text. The dialect governs rendering and generation only. Op v1 carries
   - Every unchanged character keeps its `(ID, value, author)`, including surviving CR and LF characters.
   - Ambiguous alignment produces a candidate branch.
 - **Enter rule (Phase 6a).**
-  - The input space: every string of length up to 5 over {`a`, CR, LF}, and every caret position outside a CRLF. That is 1,863 cases.
+  - The input space: every string of length up to 5 over {`a`, CR, LF}, and every insertion position, including the 142 positions inside a CRLF. That is 2,005 cases.
   - In every case, a line-break insertion adds exactly one logical line break.
-  - List continuation and exit are tested separately with exact bytes (RENDER-RICH-003).
+  - Enter with a non-empty selection, and list continuation and exit (RENDER-RICH-003), are tested separately with exact bytes.
 - **Edits (Phase 6a).**
   - For each syntax-changing command:
     - **Exact output.** Assert the exact replaced bytes in each allowed range, the actual Ops, and the published file. Every other character keeps its `(ID, value, author)`.
@@ -237,7 +240,7 @@ Ops store text. The dialect governs rendering and generation only. Op v1 carries
   - **Concurrency.** Signed `set_checked` Ops from two offline peers merge and are flagged as an overlap. A stale agent `set_checked` that overlaps gets the new base and creates zero new Ops.
   - **Delimiter conversion.**
     - Converts `\(x\)`, a `\[x\]` on its own lines, a mid-line `\[x\]`, and a `\[…\]` containing a lone `=` line.
-    - Skips and reports `\(x\)2` and `\( x \)`.
+    - Skips and reports `\(x\)2`, `\( x \)`, and a `\[…\]` with a lone `=` line and a `%` comment.
     - Checks the output bytes, the formula ranges, the inner characters' authors and the surrounding text.
     - A second run emits no edits.
 
