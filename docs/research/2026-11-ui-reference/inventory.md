@@ -14,11 +14,11 @@ Penpot 参考稿的文字版：每块界面有哪些控件、触发什么动作�
 | 标题栏 | 统一搜索：文档；`>` 命令；`@` 分支 | `palette.open` | 吸收旧版 |
 | 编辑区 | 标签页：文档标签、提案 diff 标签 | `tab.open`、`tab.close` | 吸收旧版 |
 | 左栏 | 大纲 | `outline.jump` | 吸收旧版 |
-| 顶栏 | 面包屑：仓库 › 目录 › 文档 | 点击跳转 | 【议】 |
+| 顶栏 | 面包屑：仓库 › 目录 › 文档 | 点击跳转 | 【议】；当前画板未画（标签页与文件树选中已给出位置），Android 顶栏副标题保留 |
 | 顶栏 | 在场者：正在编辑本文档的人与 agent | 悬停显示 actor 与所在分支 | 【定 D3、D4】 |
 | 顶栏 | 同步状态：已同步 / 追赶中 / 离线 | 点击打开同步面板 | 【定 D5】 |
 | 顶栏 | 命令面板入口 | `palette.open` | 【议】 |
-| 左栏 | 仓库切换（显示别名，详情给完整 RepoId） | `repo.switch` | 【定，延续 ADR 0013】 |
+| 标题栏 | 仓库切换：仓库名 ⌄（显示别名，详情给完整 RepoId） | `repo.switch` | 【定，延续 ADR 0013】 |
 | 左栏 | 文件树；“文件”标题右侧有新建文档 / 新建文件夹 | `doc.create`、`dir.create`、`node.rename`、`node.move`、`node.delete` | 【定 A2】 |
 | 左栏 | 文件树右键菜单：在新标签页 / 新窗口打开、重命名、移动到…、复制相对 / 绝对路径、在访达中显示、导出 PDF、删除 | `tab.open`、`window.open`、`node.rename`、`node.move`、`path.copy`、`node.reveal`、`export.pdf`、`node.delete` | 吸收旧版 |
 | 左栏底部 | 设置（⌘,） | `settings.open` | 吸收旧版 |
@@ -29,7 +29,7 @@ Penpot 参考稿的文字版：每块界面有哪些控件、触发什么动作�
 | 编辑区 | 作者栏：段落左侧细竖条，按 actor 着色 | 悬停显示作者与时间；`history.blame` | 【议，签名元素】 |
 | 编辑区 | 输入法组字：预编辑下划线，候选窗贴光标 | — | 【定，编辑器门槛】 |
 | 编辑区 | 重叠标记：外部修改与并发编辑重叠的区域 | `review.open-overlap` | 【定 D15 6.6】 |
-| 右栏 | 检查器标签：审阅 / 历史 / 归属；可收起，收起时编辑区占满 | `inspector.show review|history|blame` | 【议】 |
+| 右栏 | 检查器标签：审阅 / 历史 / 归属；默认收起（D6 为收起态，标签栏右端开关），展开后宽度可拖动 | `inspector.show review|history|blame` | 【议】 |
 | 状态栏 | 保存状态：已入账 / Markdown 文件待写盘 | — | 【定 架构 §6】 |
 | 状态栏 | host：本机 / 服务器；peer 数；归档状态 | 点击打开同步面板 | 【定 架构 §5】 |
 | 状态栏 | 时间回放：最前 / 上一步 / 下一步 / 最新 + 进度条，沿当前文档的账本历史 | `history.step first|prev|next|last` | 吸收旧版 |
