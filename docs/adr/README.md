@@ -67,3 +67,4 @@ significant architecture decisions. ADR 0001–0015 shaped the legacy implementa
 | [0021](./0021-live-render-editor-mode.md) | Live rendering (WYSIWYG) as the default editor mode | Accepted |
 | [0022](./0022-projection-dialect-and-byte-fidelity.md) | Projection dialect: standard Markdown, byte-faithful files | Accepted |
 | [0023](./0023-localization-and-platform-conventions.md) | Localization catalog and platform conventions | Proposed |
+| [0024](./0024-remote-client-mode.md) | Remote client mode for native apps | Proposed |

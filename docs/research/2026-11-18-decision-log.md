@@ -34,6 +34,7 @@ Status legend: **Decided** (owner confirmed in discussion) · **Leaning** (propo
   - Network-path references (`//host/…`) and relative paths that resolve outside the repository are shown but not activatable.
   - Non-UTF-8 recovery: bytes at the file's path resume automatically once the file is valid UTF-8 again; bytes in the backup path resume only through explicit recovery.
 - D24 ADR 0022 accepted at r5 (owner, 2026-11-19), after four GPT-6.2 reviews. The owner also decided how a lone `=` line inside display math is read: CommonMark block structure comes first, so `$$`, `1`, `=`, `2`, `$$` is an H1 and a paragraph, as in comrak. The conversion command's equals-line join repairs such sources; the adapter does not change block structure.
+- D25 Remote client mode for native desktop and Android (owner, 2026-11-19; ADR requested 2026-11-20). Besides the full mode, a native app can skip the local host and connect to `deve serve` with a URL and account credentials, behaving like the normal app. ADR 0024 (Proposed) records the design. Its details are Claude's recommendation awaiting confirmation: one client protocol over IPC and WS, device-key signing on the device, read-only while disconnected with in-memory resend, and no on-disk ledger.
 - D13 No real user data exists in the old system. The new core replaces the old one directly: no migration layer, no recovery-baseline phase, and no fixes to old-code data-safety bugs — those become acceptance invariants of the new core (A1–A6).
 
 ## Leaning (proposed by Claude, awaiting confirmation)
