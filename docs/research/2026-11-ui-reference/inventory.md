@@ -100,7 +100,7 @@ Penpot 参考稿的文字版：每块界面有哪些控件、触发什么动作�
 - `D4-settings-identity.png`：设置 · 身份与访问。所有者密钥与恢复包、设备（吊销）、agent 令牌（范围、到期、编辑范围、续期、吊销、能力已过期）、MCP 接入命令。
 - `D5-settings-sync.png`：设置 · 同步。本机 host、peer（已同步 / 离线 / 追赶中）、添加 peer、历史回收（epoch 已封口 / 等待屏障、回收暂停，签发按钮置灰并说明原因）。
 - `D6-command-palette.png`：命令面板。直接输入搜文档、`>` 命令、`@` 分支；每条命令旁标出 CLI / MCP 命令名草稿。
-- `M1-android-editor.png`：Android 编辑。单栏源码 + 作者栏；组字下划线与光标由我们绘制，候选栏和键盘属于输入法；键盘上方编辑工具条与“待审阅”入口。
+- `M1-android-editor.png`：Android 编辑，默认实时渲染（D20）+ 作者栏；组字下划线与光标由我们绘制，候选栏和键盘属于输入法；键盘上方编辑工具条与“待审阅”入口。
 - `M2-android-review.png`：Android 审阅。上下排列的 diff，逐块采纳 / 拒绝，按钮高 44，底部批量操作。
 - `W1-web-readonly.png`：浏览器只读视图（Phase 5，【议 决定 3】）。带认证、服务器渲染，横幅说明编辑请用原生客户端。
 - `D1a-desktop-editor-first-draft.png`：初版（无标签页、无大纲、文字式模式切换），保留作对比。
