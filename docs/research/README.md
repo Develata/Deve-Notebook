@@ -9,7 +9,8 @@ Dated research behind the re-architecture (ADR 0016–0020). Evidence, not live 
 | `2026-11-19-competitor-survey.md` | Competitor survey (Obsidian, Logseq, SilverBullet, Joplin, Zettlr and others) ranked by format standards, then performance and architecture, then features; proposals R1–R11, a "deliberately not copying" list, and local comrak/RaTeX measurements |
 | `2026-11-19-stickymd-sharing.md` | O6 module-by-module review of StickyMD for sharing (none qualifies; resolved as D22) and the porting plan for math delimiter rendering and one-click conversion (D21) |
 | `2026-11-19-adr0022-codex-review.md` | GPT-6.2 adversarial review of ADR 0022 r1 (19 findings; r2 resolved 6 in full and 13 in part, per the delta review) |
-| `2026-11-19-adr0022-codex-delta-review.md` | GPT-6.2 delta review of ADR 0022 r2 (verdict BLOCK, 12 new findings, adopted in r3; parts of findings 7 and 10 are deferred to the R3 decision and to Phase 3) |
+| `2026-11-19-adr0022-codex-delta-review.md` | GPT-6.2 delta review of ADR 0022 r2 (verdict BLOCK, 12 new findings; per the r3 review, r3 resolved 4 in full and 8 in part) |
+| `2026-11-19-adr0022-r3-codex-review.md` | GPT-6.2 review of ADR 0022 r3 (verdict BLOCK, 13 new findings); r4 moves mechanisms to Phase 3 / 6a must-define lists |
 | `2026-11-19-competitor-bench/` | Standalone crate (not a workspace member) behind the survey's comrak timings and plain-CommonMark degradation cases |
 | `2026-11-crdt/` | CRDT / replicated-history survey: brief, synthesized report (`report.md`), GPT-6.2 independent report, five research notes, and a reproducible benchmark harness (`notes/crdtbench/`, standalone crate) |
 
