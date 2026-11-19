@@ -65,4 +65,4 @@ significant architecture decisions. ADR 0001–0015 shaped the legacy implementa
 | [0019](./0019-peer-symmetric-sync-and-sealed-compaction.md) | Peer-symmetric sync, sealed compaction epochs, cold archive | Accepted |
 | [0020](./0020-self-drawn-native-clients.md) | Self-drawn native clients, RaTeX, all-Rust Android target | Accepted; supersedes 0004, 0006 |
 | [0021](./0021-live-render-editor-mode.md) | Live rendering (WYSIWYG) as the default editor mode | Accepted |
-| [0022](./0022-projection-dialect-and-byte-fidelity.md) | Projection dialect: standard Markdown, byte-faithful files | Proposed |
+| [0022](./0022-projection-dialect-and-byte-fidelity.md) | Projection dialect: standard Markdown, byte-faithful files | Accepted |

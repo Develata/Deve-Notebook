@@ -1,6 +1,6 @@
 # 0022. Projection dialect: standard Markdown, byte-faithful files
 
-- Status: Proposed
+- Status: Accepted (owner, 2026-11-19, at r5; decision D24)
 - Date: 2026-11-19
 - Revision: r5. Four GPT-6.2 adversarial reviews shaped it:
   - r1: 19 findings (`docs/research/2026-11-19-adr0022-codex-review.md`);
@@ -123,10 +123,10 @@ The dialect is defined by specifications, not by parser flags; comrak is the cur
     - a closing `$` must be preceded immediately by a non-whitespace character, and must not be followed immediately by an ASCII digit;
     - whitespace means Unicode `White_Space`, so U+00A0 and the ideographic space U+3000 count (D23).
     - The product adapter enforces this. comrak 0.59 tests ASCII bytes only, so the adapter corrects it. The rule is stricter than Pandoc 3.13 at the closing `$`.
-  - **Lone `=` lines (open, owner decision).** Consider a display formula written as five lines: `$$`, `1`, `=`, `2`, `$$`. The readings differ:
-    - comrak 0.59 and 1.0.0-rc.1 read the `=` line as a setext underline, because CommonMark block structure comes first; the result is a heading and a paragraph.
-    - Pandoc 3.13 reads display math.
-    - The dialect's choice is pending. It decides whether the conversion's equals-line join is a remedy or unnecessary.
+  - **Lone `=` lines (D24).** CommonMark block structure comes first. Consider a display formula written as five lines: `$$`, `1`, `=`, `2`, `$$`.
+    - The `=` line is a setext underline, as in comrak 0.59 and 1.0.0-rc.1, so the lines read as an H1 (`$$`, `1`) and a paragraph (`2`, `$$`).
+    - Pandoc 3.13 reads display math instead.
+    - The conversion's equals-line join (§6) is the remedy: it repairs the source, and the adapter does not change the block structure.
   - **Code forms.** `` $`…`$ ``, and a `math` fence (see Fenced code).
   - **LaTeX forms.** `\(…\)` and `\[…\]` (D21).
 - **Fenced code.** The first word of the info string decides, matched exactly and case-sensitively:
@@ -245,7 +245,7 @@ Ops store text. The dialect governs rendering and generation only. Op v1 carries
     - U+00A0 or U+3000 after an opening `$`, or before a closing `$`, gives text (four inputs);
     - a closing `$` followed by a digit gives text;
     - plain `$x$` is math;
-    - a lone `=` line inside display math gives the nodes the owner's decision fixes (§4).
+    - a lone `=` line inside display math gives an H1 and a paragraph (§4, D24).
   - Front matter: a block with mixed line endings, an earlier `...` and a later `---` closes at the `...`.
   - The view layer's deviations, listed case by case.
 - **View cases (Phase 6a).**
@@ -348,7 +348,6 @@ Other consequences:
     - what a relative-link activation opens once identity binding exists.
   - Phase 3: losing candidacy and the non-UTF-8 recovery transitions (§3).
   - Phase 6a: the equals-line join's rules (§6).
-  - Owner decision: how a lone `=` line inside display math is read (§4).
   - The repository macro file for math (survey R4).
   - The exact ignore syntax (Phase 3).
 - **comrak.**
