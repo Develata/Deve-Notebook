@@ -59,6 +59,9 @@
 - **适配面**：桌面工具栏按钮、命令面板、CLI、MCP 调用同一条命令（L1）。agent 的 skill 文档要求新写的公式用 `$` 形式。
 - **依赖方向** [I]：语义分析需要 comrak，所以在 `deve-render` 一侧算出编辑列表，再经普通编辑命令提交。`deve-core` 不因此依赖 comrak；若实现中发现需要 core 直接依赖 comrak，属于依赖方向变更，需另行批准。
 - **comrak 版本**：StickyMD 记录 comrak 0.59 删除段首链接引用定义后不调整该段的起始行，导致段内行内位置上移，1.0.0-rc.1 起修复 [V，StickyMD 合同文本]。实时渲染依赖源码位置的精确映射，所以 O5 选型时优先考虑 comrak 1.0 稳定版【议】。
+- **StickyMD 等号行连接的两个已知缺陷**：2026-11-19 在 StickyMD `1fb1894` 上核实。方法是在临时 crate 里直接调用 `stickymd_render::math_text::join_math_equals_lines`，未改 StickyMD。Deve-Notebook 是独立项目，移植时按 ADR 0022 §6 只取所需逻辑，不照搬这两处。
+  - **会改变公式含义** [V]：它连接 `\text{…}`、`\mbox{…}` 参数内的等号行，例如 `\[\text{a`、`=`、`b}\]` 变为 `\text{a=b}`。文本模式里的换行是有意义的空白，原公式渲染为"a = b"，连接后变为"a=b"。按 ADR 0022 §6，不能确认含义不变的连接一律不做。
+  - **漏处理纯 CR 换行** [V]：它只按 `\n` 分行。StickyMD 载入时把 CRLF 统一为 LF、保留孤立 CR，所以只有用纯 CR 换行的公式会被跳过；comrak 仍会把其中单独一行的 `=` 读作 setext 下划线。Deve-Notebook 不规范化字节，按 ADR 0022 §2 要识别 LF、CR、CRLF 三种换行。
 
 ## 移植规则
 
