@@ -82,7 +82,8 @@ deve-render          Markdown（comrak）+ 数学（RaTeX）→ 显示列表；c
 **进程模型**：一个仓库同一时刻只由一个 **host 进程**打开（redb 2.6.3 在 Unix 上对数据库文件 `flock(LOCK_EX | LOCK_NB)`，第二个进程打开返回 `DatabaseAlreadyOpen`；已核对本地源码 `file_backend/unix.rs`）。host 负责 watcher、投影任务和同步；CLI、stdio MCP、桌面 UI 都通过本机 IPC（Unix socket / Windows named pipe）连接 host，必要时自动拉起它。启动规则：先探测现有 host 的 IPC 端点；没有则自己担任 host；已有时，桌面作为客户端连接，`deve serve` 请求现有 host 显式移交，不能移交就报出占用者和解决办法。【议】
 
 - `deve-crdt` 是形式化目标：参考解释器与优化实现并存，两者在相同事件上输出的 `(字符 ID, 值, 作者)` 序列必须一致。【定 ADR 0017】
-- `deve-editor`、`deve-render` 只依赖 `deve-model` 和 core 暴露的 API；是否与 StickyMD 共享这两层【开 O6】。
+- `deve-editor`、`deve-render` 只依赖 `deve-model` 和 core 暴露的 API；不与 StickyMD 共享仓库，需要的逻辑带出处与测试逐项移植【定 D22】。
+- 数学渲染识别 `$`、`$$`、`` $`…`$ ``、```` ```math ````，以及 `\(…\)`、`\[…\]`；生成只用 `$` 形式，另有一键命令把后两种转为 `$` 形式【定 D21】。
 - 依赖沿用已有选择：`redb`、`ed25519-dalek`、`sha2`、`ropey`、`similar`；每个新依赖都要说明内存代价（768 MB 目标）。
 
 ## 6. 数据流
@@ -141,7 +142,6 @@ deve-render          Markdown（comrak）+ 数学（RaTeX）→ 显示列表；c
 |---|---|---|
 | O2 | 浏览器客户端：自绘 UI 编译到 wasm + canvas，还是 DOM 渲染同一视图模型 | 浏览器组字探针通过则用同一套自绘 UI，否则 DOM |
 | O4 | 进程内插件运行时 | 暂不做 |
-| O5 | Markdown 解析器 | comrak（与 StickyMD 一致） |
-| O6 | 与 StickyMD 共享 render / text 层 | 抽成独立仓库共享，或复制后各自演化；StickyMD 正由另一会话开发中 |
+| O5 | Markdown 解析器 | comrak；实时渲染依赖精确的源码位置，优先 1.0 稳定版（0.59 有段首引用定义导致的行号偏移） |
 | O8 | 浏览器用户的签名方式 | 见 §7 |
 | L1–L3、L5 | 见决策日志 | 待所有者确认（L4 由 D18 取代，L6 由 D19 批准） |

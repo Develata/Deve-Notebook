@@ -109,7 +109,7 @@
 
 - 界面参考稿（Penpot 导出与界面清单）：`docs/research/2026-11-ui-reference/`。
 - 实时渲染 spike（6a 固定编辑器接口之前完成）：在 10 万字文档上做增量解析与增量排版，光标所在元素显示源码、其余渲染；测光标移动、打字、组字时的 p99，并验证源码偏移与渲染位置之间的映射（光标、选区、组字区间、作者栏、diff 覆盖层）。【定 D20，ADR 0021】
-- 6a `deve-editor` + `deve-render`：组字协议、选区、撤销接线、Markdown 与 RaTeX 渲染；编辑模式以实时渲染为默认和首要模式，源码、分屏、预览为次要模式；起点行为继承旧版 Hybrid Decoration（`docs/plan/10_rendering.md`）。
+- 6a `deve-editor` + `deve-render`：组字协议、选区、撤销接线、Markdown 与 RaTeX 渲染（含 `\(…\)`、`\[…\]`，以及移植自 StickyMD 的一键转 `$` 命令【定 D21】；数学引擎与转换逻辑按 `docs/research/2026-11-19-stickymd-sharing.md` 移植）；编辑模式以实时渲染为默认和首要模式，源码、分屏、预览为次要模式；起点行为继承旧版 Hybrid Decoration（`docs/plan/10_rendering.md`）。
 - 6b 桌面壳：macOS → Windows（TSF 缺口）→ Linux（先 Wayland，X11 XIM 较脆弱）；目录树、审阅界面。
 - 验收门：先由 CLI 拉起 host 再开桌面应用，桌面作为客户端连接；每个已支持平台上真实拼音组字通过（实时渲染模式下也要通过）；10 万字文档在实时渲染与源码两种模式下打字与滚动 p99 ≤ 16.7 ms；应用内 RaTeX 正确渲染测试公式集。
 - **可用**：桌面应用，嵌入 host 并与服务器同步。
@@ -179,5 +179,5 @@
 1. ~~旧代码去留~~：已决定早删（D18）。
 2. **长期保留哪些文档层**：建议保留 `architecture.md`、`roadmap.md`、`adr/`、`research/`，旧 `plan/` 按模块重写为短的 `docs/design/*.md`；`features/` 与 `acceptance-cases/` 由验收门测试和一份简短用户指南取代。
 3. **浏览器**：Phase 5 先给带认证的只读视图是否可接受；O2 与 O8 在 Phase 7 前定。
-4. **与 StickyMD 共享渲染层（O6）**。
+4. ~~与 StickyMD 共享渲染层（O6）~~：已决定不共享，按需移植（D22）。
 5. **L1–L3、L5 的确认**：命令目录生成各接口（L1）、agent 默认进提案（L2）、进程外插件（L3）、平台无关视图模型（L5）。L4 由 D18 取代，L6 已由 D19 批准。
