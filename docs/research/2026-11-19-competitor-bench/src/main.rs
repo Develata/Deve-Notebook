@@ -92,6 +92,12 @@ fn cases() {
         ("See[^1].\n\n[^1]: Dembo", &plain),
         ("See[^1].\n\n[^1]: Dembo and Zeitouni", &plain),
         ("> [!NOTE]\n> hi", &plain),
+        // Byte-level inputs the projection must carry unchanged (ADR 0022).
+        ("\u{feff}# Title after BOM", &dialect),
+        ("# A\r\n\r\npara\r\nline\r\n", &dialect),
+        ("---\r\ntitle: t\r\n---\r\n\r\nBody\r\n", &dialect),
+        ("line one\u{2028}line two", &dialect),
+        ("$x$\r\n\r\n$$\r\ny\r\n$$\r\n", &dialect),
     ];
     for (src, opts) in rows {
         let label = if std::ptr::eq(*opts, &plain) {
