@@ -2,7 +2,7 @@
 
 - Status: Proposed
 - Date: 2026-11-19
-- Revision: r2. The first draft was revised after a GPT-6.2 adversarial review that raised 19 findings; the review is preserved in `docs/research/2026-11-19-adr0022-codex-review.md`.
+- Revision: r3. r1 was revised after a GPT-6.2 adversarial review (19 findings). r2 was revised after a GPT-6.2 delta review (12 new findings, verdict BLOCK). Both reviews are preserved in `docs/research/2026-11-19-adr0022-codex-review.md` and `docs/research/2026-11-19-adr0022-codex-delta-review.md`.
 
 ## Context
 
@@ -47,27 +47,30 @@ The ledger is the only authority, and Markdown files are its projection (`docs/a
 - **NUL.** CommonMark replaces U+0000 with U+FFFD for parsing (§2.3). That replacement exists only in derived views and maps back to the original range. The source view shows control characters distinguishably.
 - **External edits.** An external edit that changes only line endings is a real edit.
   - Ingestion aligns the new bytes against the text at the last successfully written Frontier.
-  - It expresses the change as insertions and deletions of CR and LF characters.
-  - Every unchanged character keeps its identity.
+  - It expresses the change as the minimal insertions and deletions of CR and LF characters.
+  - Every unchanged character keeps its identity, including surviving CR and LF characters.
   - If alignment is ambiguous (for example, duplicate lines), the change becomes a candidate branch (architecture §6).
 - **Generated line breaks.**
-  - An Enter always adds exactly one logical line break. It inserts the document's preferred separator: the document's first line break, or LF if it has none.
-  - If that separator would merge with an adjacent CR or LF into a single break, it inserts CRLF instead. Example: a preferred CR typed just before an existing LF would otherwise merge with it.
+  - **Caret positions.** The position between the CR and the LF of a CRLF is not a caret or command position; a caret there snaps to before the CR.
+  - **Line-break insertion.** This primitive (a plain Enter) adds exactly one logical line break at every caret position. It inserts the document's preferred separator: the document's first line break, or LF if it has none. If that separator would merge with an adjacent CR or LF into a single break, it inserts CRLF instead. Example: a preferred CR typed just before an existing LF would otherwise merge with it.
+  - **Structural Enter.** Enter can also run a structural command, such as continuing a list or leaving an empty list item (legacy RENDER-RICH-003). Each is a separate command with its own expected bytes, not this primitive.
   - The rule reads the command's edit base. Pasted and external input keep their own bytes.
 
 ### 3. Which files are documents
 
 - **Candidates.** A document candidate is a regular file whose extension is `.md` (ASCII case-insensitive) and that is not ignored. Ignore rules are fixed in Phase 3. Other files are not documents; attachments need a separate decision.
+- **Losing candidacy.** A tracked file can stop being a candidate: it is renamed to another extension, or an ignore rule starts covering it. Phase 3 must define what then happens to its DocId, its path binding and its pending publish. Its gate renames `a.md` to `a.txt`, creates a new `a.md`, and asserts that neither file is silently bound to the wrong document.
 - **Encoding.** A candidate must be valid UTF-8 in its entirety.
   - There is no transcoding.
   - The check cannot infer the encoding a file was authored in. For example, UTF-16LE without a BOM can decode as valid UTF-8 containing NULs, and is then accepted as text.
 - **Failure path.**
   - **New non-UTF-8 file.** It is not ingested, it stays untouched, and it is reported with a stable error code.
-  - **Tracked file that becomes non-UTF-8.** This includes bytes swapped out during an atomic publish (architecture §6).
-    - The original bytes are preserved, in place or in the backup path, and zero Ops are created.
-    - The document keeps its DocId and its pending version.
-    - Its projection pauses with a locatable stable error.
-    - Projection resumes when the file changes back to valid UTF-8 or on explicit recovery.
+  - **Tracked file that becomes non-UTF-8.** The non-UTF-8 bytes may be at the file's path, or in the backup path when they were swapped out during an atomic publish (architecture §6).
+    - **Pause record.** A persistent record names the path that holds the non-UTF-8 bytes, their hash, the file's `F_B` and its pending version. Those bytes are never overwritten or deleted while the record exists.
+    - **While paused.** No text Op is created from those bytes. The document keeps its DocId and its pending version. Its projection pauses with a locatable stable error, and other documents are unaffected.
+    - **Resume, bytes at the file's path.** When that file becomes valid UTF-8 `V`, `V` is ingested exactly once as an external edit against `F_B`.
+    - **Resume, bytes in the backup path.** Only an explicit recovery resumes. It keeps the bytes as a retrievable recovery file. The file's path then goes through architecture §6's restart check: if it equals the pending version, only the record advances; anything else is an external edit.
+    - The host's own output is never ingested as an external edit.
 
 ### 4. Dialect v1
 
@@ -79,47 +82,71 @@ The dialect is defined by specifications, not by parser flags; comrak is the cur
 - GFM tables and strikethrough `~~`.
 - Task items `- [ ] ` and `- [x] ` (lowercase `x`).
 - Footnote references `[^label]` with their definitions.
-- Math: `$…$` inline and `$$…$$` display, with `$$` on its own lines (D21).
+- Math: `$…$` inline and `$$…$$` display (D21). Display math the app generates new puts each `$$` on its own line. Delimiter conversion keeps a formula where it is (§6).
 - The five GitHub alerts as a top-level blockquote.
 - YAML front matter, following the rules below.
-- Fenced code with an info string.
+- Fenced code with an info string other than `math`.
 - Links and images by relative path or `http(s)` URL.
 
 **Recognition set R.** This is what the renderer gives meaning to:
 
 - **CommonMark.** All CommonMark 0.31.2 syntax at the parse level.
 - **GFM.** The GFM extensions above. Task markers `[x]` and `[X]` count only when followed by whitespace.
-- **Footnotes.** A footnote reference with no definition stays literal text.
+- **Footnotes.**
+  - A footnote reference with no definition stays literal text.
+  - When a label has several definitions, the first one wins, as with link reference definitions (CommonMark §4.7). Later duplicates are shown as literal source.
 - **Math:**
-  - `$…$` and `$$…$$`, under Pandoc's `tex_math_dollars` rules;
-  - `` $`…`$ `` and ```` ```math ````;
-  - `\(…\)` and `\[…\]` (D21).
+  - **`$…$` and `$$…$$`.** The rules come from Pandoc's `tex_math_dollars`. For `$…$`:
+    - an opening `$` must be followed immediately by a non-whitespace character;
+    - a closing `$` must be preceded immediately by a non-whitespace character, and must not be followed immediately by an ASCII digit;
+    - whitespace means Unicode `White_Space`, so U+00A0 and the ideographic space U+3000 count.
+    - This is stricter than Pandoc 3.13 at the closing `$`. Where the adapter differs, the adapter is corrected or the case is listed. For example, comrak 0.59 tests ASCII bytes only.
+  - **Code forms.** `` $`…`$ ``, and fenced code whose info string is `math` (see Fenced code).
+  - **LaTeX forms.** `\(…\)` and `\[…\]` (D21).
+- **Fenced code.** The first word of the info string, matched exactly:
+  - `math` is display math;
+  - `mermaid` gets a diagram preview (ADR 0021);
+  - anything else is code.
 - **Alerts.** The five types, case-insensitive, recognized only in a top-level blockquote whose first line is the marker. GitHub does not nest alerts. Other types, and nested alerts, render as plain blockquotes.
-- **Mermaid.** ```` ```mermaid ```` fences get a diagram preview (ADR 0021). Fences with other info strings are code.
 - **Front matter.**
   - Opening: an optional BOM, then a first line exactly `---`.
   - Closing: the earliest following line that is exactly `---` or `...`. Lines may end in LF, CR or CRLF, and the block may be empty.
-  - Unclosed: the block is not front matter and is shown as text.
+  - Unclosed: there is no front matter, and the whole document is parsed as ordinary CommonMark. A first `---` line is then a thematic break.
   - Invalid YAML: shown as source.
   - Field edits on ambiguous front matter emit no edits.
   - comrak 0.59's `split_off_front_matter` prefers a later CRLF closing line and does not accept CR, so the adapter recognizes front matter itself.
 - **Raw HTML.**
-  - Only `<br>` (case-insensitive; `<br>`, `<br/>` or `<br />`, with no attributes) and closed HTML comments take effect. Comments are hidden in live and preview views.
+  - Only two forms take effect: `<br>` and closed HTML comments. `<br>` is case-insensitive, in the forms `<br>`, `<br/>` or `<br />`, with no attributes.
+  - A closed comment hides exactly its `<!--`…`-->` span in live and preview views. Other text in the same raw HTML block is shown as literal source.
   - An unclosed comment, and all other HTML, is shown as literal source.
 
 **Everything else** is stored verbatim and shown as literal text. That covers wikilinks, `==highlight==`, `%%comments%%`, block IDs, unknown extensions and the like. Standard CommonMark interpretation still applies inside it: for example, `[[Note]]` next to a `[Note]: x` definition contains a link, as in any CommonMark renderer.
 
-**Parse layer and view layer are separate.** Parse results are checked against the specifications. The product's safe view is a separate layer, and each place where it deviates from the specifications' HTML output is listed case by case. For example, raw HTML is shown as text there.
+**Conformance has three layers.**
+
+- **Base configuration.** With no extensions, every CommonMark 0.31.2 example must match the specification's HTML.
+- **Product configuration.** The product configuration must match the named GFM extension examples. It must also match a listed override for each base example whose result the extensions or the front-matter rule change. With comrak 0.59 the list has 7 of the 652 examples:
+  - 12: `\(` and `\)` read as math;
+  - 602, 608, 611 and 612: extended autolinks;
+  - 96 and 98: front matter at the start of the document.
+  - The list is regenerated whenever the adapter changes.
+- **Safe view.** The product's safe view is a third layer. Each place where it deviates from the HTML output is listed case by case; for example, raw HTML is shown as text.
 
 ### 5. Visibility and activation
 
 - **Review sees hidden content.** Review, history and diff views show the source of every changed range, including content that the rendered view hides or drops: closed comments, table cells beyond the header width, and collapsed content.
-- **Reveal in live views.** Live views offer a keyboard-accessible reveal, including in read-only views.
+- **Reveal in live views.** Live views offer a keyboard-accessible reveal of the source, including in read-only views. Revealing never grants write access.
 - **One activation policy.** It covers Markdown links, autolinks, images, and math `\href` / `\url`:
-  - `http`, `https`, `mailto` and relative paths activate, and only on an explicit gesture (legacy RENDER-LINK-001).
+  - **What activates.** `http`, `https` and `mailto` targets and relative paths activate, and only on an explicit gesture. Legacy RENDER-LINK-001 covers `http(s)`; `mailto` is added because it only hands an address to the mail client.
+  - **Network-path references.** A reference of the form `//host/…` is remote, not a relative path. The app has no base scheme to resolve it, so it is shown but cannot be activated.
+  - **Relative paths.** Until the link-identity decision (survey R3), a relative path resolves against the current file tree at activation time, as in other Markdown tools.
   - Any other target is shown but cannot be activated.
-  - Remote resources are not fetched automatically.
-- **Failing widgets.** A recognized construct that fails to render, such as malformed math or a broken diagram, shows its editable source with an error mark. It creates no text Op, and other blocks render normally.
+- **No automatic remote fetch.**
+  - Remote resources are never fetched automatically. Otherwise any writer could make every viewer's client send requests that carry data out, through tracking images or URLs built from document text. Writers include agents, peers and external tools.
+  - A remote image shows its alt text and URL with an explicit load action.
+  - Mermaid diagrams load nothing remote.
+  - This rule was added in r2. It changes legacy behaviour: the legacy image widget loaded `src` on render.
+- **Failing widgets.** A recognized construct that fails to render, such as malformed math or a broken diagram, shows its source with an error mark. It creates no text Op, and other blocks render normally.
 
 ### 6. App edits are minimal, target-state intents
 
@@ -130,11 +157,21 @@ The dialect is defined by specifications, not by parser flags; comrak is the cur
   - A retried request lands once (A1).
   - Re-issuing the same target-state intent on the resulting text emits no edits.
   - A toggle is two different intents, not one idempotent command.
-- **Concurrency.** Concurrent edits to the same marker merge under the CRDT and are flagged as an overlap for review (D3). One such outcome is `[xx]`. The dialect does not repair it.
-- **Delimiter conversion.**
-  - It converts a formula only if the result re-parses, in its original context, as math of the same kind with identical content. Otherwise the source is left unchanged and the position is reported.
-  - Examples of skipped formulas: `\(x\)2`, because a closing `$` followed by a digit is not math; and `\( x \)`, because of the inner spaces.
-  - The equals-line join step passes the same check, including lone `=` lines that would otherwise become setext underlines (kivikakk/comrak#880).
+- **Concurrency.**
+  - Signed Ops from different peers that change the same marker merge under the CRDT and are flagged as an overlap for review (D3). One such outcome is `[xx]`. The dialect does not repair it.
+  - An agent command against a stale base that overlaps other edits is not applied. The agent gets the new base and redoes it (architecture §6).
+- **Delimiter conversion.** It runs two steps, in the order set by the port contract (`docs/research/2026-11-19-stickymd-sharing.md`, from StickyMD's conversion contract).
+  - **Step 1, equals-line join.**
+    - It removes only the line break and whitespace on each side of a lone `=` line inside a formula range. Otherwise comrak reads such a line as a setext underline before math is parsed (kivikakk/comrak#880).
+    - TeX ignores whitespace in math mode, so the rendered formula is unchanged.
+    - Before the join there is no math node to compare, so this step is checked by its own invariant (only those characters are removed), not by the re-parse check.
+  - **Step 2, delimiter replacement.**
+    - It replaces only delimiter bytes, and the formula's inner bytes stay as they are. The original delimiter is read from the source bytes, because comrak's math node does not record it.
+    - A `\(…\)` or `\[…\]` formula is converted whenever the result re-parses, in its original context, as math of the same kind with identical content. Every other formula is left unchanged and reported. Examples:
+      - `\(x\)2` is skipped, because a closing `$` followed by a digit is not math;
+      - `\( x \)` is skipped, because of the inner spaces.
+    - A mid-line `\[x\]` becomes `$$x$$` in place, which comrak also reads as display math. G's own-line rule applies only to display math the app generates new.
+  - **Whole-command check.** Running the command again on its own result must emit no edits. Otherwise the whole command is rejected and changes nothing (StickyMD's rule).
 
 ### 7. Changing the dialect
 
@@ -147,7 +184,7 @@ The dialect is defined by specifications, not by parser flags; comrak is the cur
   - it stores no machine state in the file.
 - **Exceptions accepted in v1:**
   - `$` math, footnotes and front matter pass these criteria only in part (survey §1.2). They are admitted for their ubiquity.
-  - `\(…\)` recognition reinterprets CommonMark's escaped parenthesis. D21 admits it, and files converge on `$` through the conversion command.
+  - `\(…\)` recognition reinterprets CommonMark's escaped parenthesis. D21 admits it, and convertible formulas converge on `$` through the conversion command.
 - **History and rollback.** History is rendered with the current dialect. Ops are text, so rolling the dialect back is a software rollback, not a data migration.
 
 ### 8. The dialect is independent of the ledger
@@ -156,34 +193,53 @@ Ops store text. The dialect governs rendering and generation only. Op v1 carries
 
 ## Consequences
 
-Gates. Each one is an asserting test that fails with a non-zero exit. The cases in `docs/research/2026-11-19-competitor-bench/` are seed inputs, not gates.
+**Gates.** Each one is an asserting test that fails with a non-zero exit. The cases in `docs/research/2026-11-19-competitor-bench/` are seed inputs, not gates. Syntax-aware commands compute their edits in `deve-render` with comrak, so their gates belong to Phase 6a.
 
 - **Parse conformance (Phase 6a).**
-  - CommonMark 0.31.2 spec examples and the named GFM extension examples, checked at the parse level.
-  - The view layer's deviations listed case by case.
+  - Base configuration: every CommonMark 0.31.2 example matches the specification's HTML.
+  - Product configuration: the named GFM extension examples, plus the listed overrides. With comrak 0.59 the overrides are examples 12, 96, 98, 602, 608, 611 and 612.
+  - `$` boundaries: U+00A0 and U+3000 after an opening `$` or before a closing `$`; a closing `$` followed by a digit; a lone `=` line inside display math.
+  - The view layer's deviations, listed case by case.
 - **View cases (Phase 6a).**
   - Each row of survey §1.1.
-  - The legacy cases RENDER-BLOCK-001, -INLINE-001, -WHITELIST-001, -RICH-001, -RICH-003, -RICH-004, -LINK-001 and -OUTLINE-001, rewritten.
-  - Nested and unknown alerts; `[X]`; a footnote reference with a missing definition; a wikilink beside a reference definition.
-  - An unclosed comment; an overflow table cell visible in diff; NUL distinguishable from a real U+FFFD.
-  - A failing diagram and malformed math showing their source.
-  - `javascript:` links not activatable, including through `\href`.
+  - The legacy cases RENDER-BLOCK-001, -INLINE-001, -WHITELIST-001, -RICH-001, -RICH-003, -RICH-004, -LINK-001, -MERMAID-001 and -OUTLINE-001, rewritten.
+  - Nested and unknown alerts; `[X]`; a footnote reference with a missing definition; duplicate footnote definitions; a wikilink beside a reference definition.
+  - Comments: an unclosed comment; a closed comment followed by text on the same line, where the text stays visible.
+  - Front matter: unclosed front matter followed by a heading.
+  - Fences: a `math` fence rendered as math.
+  - Hidden content: an overflow table cell visible in diff; NUL distinguishable from a real U+FFFD at the same source offset.
+  - Failing widgets: a failing diagram and malformed math showing their source.
+  - Activation: `javascript:` links and `//host` references are not activatable, including through `\href`.
+- **No automatic remote requests (Phase 6a; also Phase 5 before a read-only web view is exposed, if one is adopted).**
+  - Opening, scrolling, hovering, moving the caret into a Mermaid block, and server-side rendering issue zero requests triggered by document content.
+  - A remote image shows alt text and URL until its load action.
+  - A local Mermaid diagram still previews.
 - **File bytes (Phase 3).** Each check reads the real on-disk bytes.
-  - **Arbitrary valid UTF-8.** Covers CR, CRLF, mixed endings, BOM, NFD, NUL, U+2028, U+2029, NEL, tabs, and no trailing newline. After publish and a host restart: the bytes are equal, there are zero Ops, and the Frontier is unchanged.
-  - **Non-UTF-8.** Covers a new file, and a tracked file that turns non-UTF-8 in four ways: at first scan, by a crash after the swap, by a write through an old file descriptor, and by later recovery to UTF-8. The bytes are preserved, there are zero Ops, a stable error is reported, and projection resumes after the fix.
+  - **Arbitrary valid UTF-8.** Covers CR, CRLF, mixed endings, BOM, NFD, NUL, U+2028, U+2029, NEL, tabs, and no trailing newline. After publish, a forced rescan and a host restart: the bytes are equal, zero new Ops are counted from the publish, and the Frontier is unchanged.
+  - **Non-UTF-8, the cases.** A new file. A tracked file that turns non-UTF-8 at first scan, at the file's path, in the backup path after a crash following the swap, and through a write to an old file descriptor.
+  - **Non-UTF-8, while paused.** The original bytes are retrievable, and zero new Ops are counted from the pause.
+  - **Non-UTF-8, after resume.** A valid `V` is ingested exactly once, and the pending record and the Frontier are correct. A host restart is tested both before and after recovery.
 - **Line-ending ingestion (Phase 3).**
   - Conversions between LF, CR and CRLF in every direction, mixed endings, and a trailing newline added or removed.
-  - The resulting Ops are only CR or LF insertions and deletions. Every other character keeps its `(ID, value, author)`.
+  - The Ops are exactly the minimal CR or LF insertions and deletions. For example, `a\r\nb` → `a\rb` deletes only the LF, and the surviving CR keeps its identity.
+  - Every unchanged character keeps its `(ID, value, author)`, including surviving CR and LF characters.
   - Ambiguous alignment produces a candidate branch.
-- **Enter rule (Phase 6a).** In `a\rb\nc`, an Enter between `b` and the LF adds exactly one logical line break.
-- **Edits (Phase 4 for commands, 6a for UI).**
+- **Enter rule (Phase 6a).**
+  - The input space: every string of length up to 5 over {`a`, CR, LF}, and every caret position outside a CRLF. That is 1,863 cases.
+  - In every case, a line-break insertion adds exactly one logical line break.
+  - List continuation and exit are tested separately with exact bytes (RENDER-RICH-003).
+- **Edits (Phase 6a).**
   - For each syntax-changing command:
-    - **Allowed ranges.** The ranges come from the intent, and every other character keeps its `(ID, value, author)`.
+    - **Exact output.** Assert the exact replaced bytes in each allowed range, the actual Ops, and the published file. Every other character keeps its `(ID, value, author)`.
     - **Clients.** Tested with emoji and with a UTF-16 client.
     - **Retries.** A retried request lands once.
-    - **Same intent twice.** A repeated target-state intent emits no edits.
-  - Two actors issuing `set_checked` concurrently are flagged as an overlap.
-  - Delimiter conversion skips `\(x\)2` and `\( x \)` and reports them.
+    - **Same intent twice.** A repeated target-state intent emits no edits; two real clicks are two intents.
+  - **Concurrency.** Signed `set_checked` Ops from two offline peers merge and are flagged as an overlap. A stale agent `set_checked` that overlaps gets the new base and creates zero new Ops.
+  - **Delimiter conversion.**
+    - Converts `\(x\)`, a `\[x\]` on its own lines, a mid-line `\[x\]`, and a `\[…\]` containing a lone `=` line.
+    - Skips and reports `\(x\)2` and `\( x \)`.
+    - Checks the output bytes, the formula ranges, the inner characters' authors and the surrounding text.
+    - A second run emits no edits.
 
 Other consequences:
 
@@ -194,15 +250,22 @@ Other consequences:
   - Raw HTML outside the allowlist is shown as text.
   - The app never generates private schemes.
 - **Follow-ups this ADR does not decide:**
-  - Attachments and images: must be referenced by relative path.
-  - Link-to-ID binding and rewriting links on rename (survey R3). That decision must define what happens when a target is renamed and its old path is reused, when a bound target disappears, when a target is ambiguous, and when two devices disambiguate case collisions differently.
+  - Attachments: repository attachments are referenced by relative path; their storage and naming need a separate decision.
+  - Link-to-ID binding and rewriting links on rename (survey R3). That decision must define:
+    - what happens when a target is renamed and its old path is reused;
+    - what happens when a bound target disappears, or a target is ambiguous;
+    - what happens when two devices disambiguate case collisions differently;
+    - what a relative-link activation opens once identity binding exists.
+  - Losing candidacy for a tracked file (Phase 3, §3).
   - The repository macro file for math (survey R4).
   - The exact ignore syntax (Phase 3).
-- **comrak.** 0.59 shifts source positions after a leading reference definition, and 1.0.0-rc.1 fixes it (`docs/research/2026-11-19-stickymd-sharing.md`). Live rendering needs exact positions, so O5 should move to comrak 1.0 once it is stable.
+- **comrak.**
+  - The adapter is pinned per release, and the conformance override list is regenerated with it.
+  - comrak 0.59 shifts source positions after a leading reference definition; 1.0.0-rc.1 fixes it (`docs/research/2026-11-19-stickymd-sharing.md`). Live rendering needs exact positions, so O5 should move to comrak 1.0 once it is stable.
 - **On acceptance.**
   - `docs/architecture.md` §2 gains an invariant: "After each successful publish, a projected file contains only the document text at that Frontier, byte for byte; no machine state, no normalization."
   - Its §6 takes the non-UTF-8 failure branch and the line-ending ingestion rule.
-  - The roadmap's Phase 3, 4 and 6a gates take the checks above.
+  - The roadmap's Phase 3 and 6a gates take the checks above, and Phase 5 takes the remote-request gate if the read-only web view is adopted.
 
 ## References
 
@@ -213,6 +276,7 @@ Other consequences:
 - docs/research/2026-11-19-stickymd-sharing.md
 - docs/research/2026-11-19-competitor-bench/
 - docs/research/2026-11-19-adr0022-codex-review.md
+- docs/research/2026-11-19-adr0022-codex-delta-review.md
 - docs/research/2026-11-18-decision-log.md (D21)
 - docs/plan/10_rendering.md, docs/plan/03_storage/authority.md (§2.5), docs/acceptance-cases/03_rendering.md, docs/acceptance-cases/12_tech_release.md (legacy behaviour inventory)
 - legacy/v0: docs/plan/00_engineering_constitution.md, docs/plan/02_positioning.md, docs/plan/17_tech_stack.md
