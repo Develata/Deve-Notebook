@@ -299,6 +299,23 @@ pub fn text_fixtures() -> Vec<TextFixture> {
         ids: Some(vec![ch(3, 0), ch(6, 0), ch(7, 0), ch(8, 0)]),
     });
 
+    // [F] §5.3 item 2 with `end` (1a-semantics §2: `end` comes after every
+    // character). x (seen only a) and y (seen a and b) are both right
+    // children of a; x's right origin is end, y's is b. Reverse list order
+    // puts x first: axyb. An implementation that sorts `end` first gives
+    // ayxb.
+    out.push(TextFixture {
+        name: "FugueMax: a right origin of end sorts after every character: axyb",
+        events: vec![
+            ins(1, 1, &[], 0, "a"),
+            ins(2, 2, &[], 0, "b"),
+            ins(3, 1, &[1], 1, "x"),
+            ins(4, 2, &[1, 2], 1, "y"),
+        ],
+        text: "axyb",
+        ids: None,
+    });
+
     // Concurrent deletes of the same character: deleted once, no error.
     out.push(TextFixture {
         name: "concurrent deletes of the same character",

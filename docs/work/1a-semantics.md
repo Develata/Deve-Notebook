@@ -49,6 +49,7 @@ Fixed already:
   - An insert needs `pos ≤ visible length` of its parent version.
   - A delete needs `pos + len ≤ visible length`.
   - Otherwise `apply` returns `OutOfRange`. Empty text or zero length returns `EmptyOperation`.
+  - **Error precedence.** `DuplicateEvent`, then `MissingParent` (smallest missing parent), then `EmptyOperation`, then `OutOfRange`.
 - **Deletes.**
   - A delete hides the visible characters in `[pos, pos + len)` of its parent version.
   - A character deleted by several concurrent deletes is hidden once.
