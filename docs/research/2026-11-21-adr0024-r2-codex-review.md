@@ -2,7 +2,7 @@
 
 - 审查对象：`docs/adr/0024-remote-client-mode.md` 修订版，提交 `49dbfd43d`；对照初稿 `b4a4e3e23` 与首轮 12 项（`2026-11-21-adr0024-codex-review.md`）。D26 的两项所有者决定不再重议。
 - 运行：`codex exec -m gpt-6.2-astra`，`model_reasoning_effort=max`，`-s read-only`，`--search`，macOS 原生，退出码 0，约 13 分钟。
-- 结论：BLOCK。首轮 12 项中 5 项已解决、6 项部分解决、1 项待真机验证。新发现 3 个 BLOCKER、10 个 SHOULD_FIX、1 个 NEEDS_VERIFICATION。
+- 结论：BLOCK。首轮 12 项中 5 项已解决、6 项部分解决、1 项待真机验证。新发现 3 个 BLOCKER、9 个 SHOULD_FIX、1 个 NEEDS_VERIFICATION。
 - Claude 核对：逐条对照修订版 ADR、架构 §4–§7、路线图与 CRDT 报告 §4.4 第 6 步，新发现均成立。
 
 ## 审查原文
