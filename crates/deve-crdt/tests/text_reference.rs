@@ -278,6 +278,37 @@ fn only_right_children_in_the_parent_version_count() {
     }
 }
 
+/// `end` sorts after every character, so among right siblings the one with
+/// right origin `end` comes first. No paper fixture has right siblings with
+/// origins `end` and a character, so this pins it.
+///
+/// Trace: `a` (1) and `b` (2) are both inserted at 0 of the empty version:
+/// right children of the root with origin end, by id "ab". `x` (3, at 1 in
+/// {1}) sees only `a`: a right child of `a` with origin end. `y` (4, at 1
+/// in {1, 2}) sees "ab": `a` has no right child in tree({1, 2}), so `y` is a
+/// right child of `a` with origin `b`. Right children of `a` in reverse
+/// order of right origin: `x` (end) before `y` (`b`). Traversal "axyb":
+/// `ax` and `yb` both stay consecutive ([F] Thm. 4 conditions 1 and 2).
+#[test]
+fn end_sorts_after_every_character() {
+    let events = vec![
+        ins(1, 1, &[], 0, "a"),
+        ins(2, 2, &[], 0, "b"),
+        ins(3, 1, &[1], 1, "x"),
+        ins(4, 2, &[1, 2], 1, "y"),
+    ];
+    for order in common::order::delivery_orders(&events, 1_000) {
+        let mut r = ReferenceText::default();
+        let mut o = OracleText::default();
+        for &i in &order {
+            r.apply(&events[i]).unwrap();
+            o.apply(&events[i]).unwrap();
+        }
+        assert_eq!(text_of(&r), "axyb", "order {order:?}");
+        assert_eq!(r.visible(), o.visible(), "order {order:?}");
+    }
+}
+
 /// A multi-character insert behaves like the same characters inserted one
 /// by one, when no concurrent event competes for the tie-breaks.
 #[test]
