@@ -332,6 +332,31 @@ pub fn text_fixtures() -> Vec<TextFixture> {
         ids: None,
     });
 
+    // Ids compare as full 32-byte strings (1a-semantics §1). Two concurrent
+    // root inserts with right origin `end` tie on the origin, so the CharId
+    // decides: an id whose only non-zero byte is the last sorts before one
+    // whose only non-zero byte is the first. An implementation comparing
+    // only the low 64 bits would order them the other way.
+    let high = OpId({
+        let mut b = [0u8; 32];
+        b[0] = 1;
+        b
+    });
+    let mut first_byte = ins(0, 1, &[], 0, "H");
+    first_byte.id = high;
+    out.push(TextFixture {
+        name: "ids compare on all 32 bytes, not the low 64 bits",
+        events: vec![first_byte, ins(1, 2, &[], 0, "l")],
+        text: "lH",
+        ids: Some(vec![
+            ch(1, 0),
+            CharId {
+                op: high,
+                offset: 0,
+            },
+        ]),
+    });
+
     // Concurrent deletes of the same character: deleted once, no error.
     out.push(TextFixture {
         name: "concurrent deletes of the same character",
