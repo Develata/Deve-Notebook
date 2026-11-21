@@ -21,17 +21,18 @@
 //! by the traversal. The interpreter resolves this the way [F] §5.3 item 2
 //! does: it keeps the current list order and, when new nodes arrive, sorts
 //! right siblings by the position of their right origins in the *previous*
-//! list order. That is sound because of two facts, which `apply` checks with
-//! debug assertions:
+//! list order. That is sound because of two facts:
 //!
 //! - **Origins are older.** A node's parent and right origin belong to the
 //!   version its event was interpreted at, so they were applied before it,
-//!   and are present in the previous order.
+//!   and are present in the previous order. (Enforced by the key lookup in
+//!   `traverse`, which panics on a missing origin.)
 //! - **Stability.** Adding a node as a new leaf of the tree inserts it into
 //!   one sibling list and leaves the relative traversal order of every other
 //!   node unchanged, provided the sibling keys of the old nodes are unchanged.
 //!   They are, by induction: the keys compare old right origins, whose order
-//!   is the previous order.
+//!   is the previous order. `apply` debug-asserts stability and the fixed
+//!   point below after every insert.
 //!
 //! So the list order is the unique fixed point: `order = traverse(keys(order))`,
 //! and it depends only on the set of applied events, not on their delivery
