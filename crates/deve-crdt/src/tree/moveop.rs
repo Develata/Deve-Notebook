@@ -58,8 +58,9 @@ struct LogMove {
 ///    `log[i].ts > log[j].ts`. So `log` read front to back is the paper's
 ///    `log_op list` with the greatest timestamp at its head.
 /// 2. **Log content.** `log` holds exactly one entry per applied event,
-///    skipped moves included ([T] §3.5: a later lower-timestamp move can
-///    make a skipped move valid), and `lamport` has exactly the applied IDs.
+///    skipped moves included (Kleppmann et al. §3.5: a later
+///    lower-timestamp move can make a skipped move valid), and `lamport`
+///    has exactly the applied IDs.
 /// 3. **Sorted replay.** `tree` equals the result of starting from the
 ///    empty tree and running `do_op` over the applied events in increasing
 ///    `ts`; and each `log[i].old` is the child's entry in the tree as it was
@@ -71,7 +72,7 @@ struct LogMove {
 ///
 /// Invariant 3 is the definitional semantics of `docs/work/1a-semantics.md`
 /// §3. Invariant 4 follows from 3, because `do_op` never creates a cycle
-/// ([T] §4, Theorem 1).
+/// (Kleppmann et al. §4, theorem `apply_ops_acyclic`).
 ///
 /// `Clone` and `PartialEq` compare the whole state (tree, log and lamport
 /// map), so tests can check that a failed `apply` changed nothing.
@@ -123,7 +124,8 @@ impl MoveTree {
 }
 
 impl TreeReplica for MoveTree {
-    /// Applies one event by undo–do–redo ([T] Fig. 4 lines 42–49, §3.4).
+    /// Applies one event by undo–do–redo (Kleppmann et al. Fig. 4 lines
+    /// 42–49, §3.4).
     ///
     /// Pre: the state invariants of `MoveTree` hold.
     /// Post on `Ok`: they hold for the applied set plus `event`.
@@ -142,9 +144,10 @@ impl TreeReplica for MoveTree {
     ///    again, so a skipped move may now apply and vice versa);
     /// 4. insert the new record at index `k`, which keeps invariant 1.
     ///
-    /// Cost: O(|parents| log n) to validate, O(k (d + log N)) for undo, do
-    /// and redo (N placed nodes; each `do_op` walks at most `d` ancestors),
-    /// and O(n) to insert into the log. In-order delivery has `k = 0`.
+    /// Cost: O(|parents| log n) to validate, O(k · d · log N) for undo, do
+    /// and redo (N placed nodes; each `do_op` walks at most `d` ancestors
+    /// with one map lookup each), plus O(|name|) per name clone, and O(n)
+    /// to insert into the log. In-order delivery has `k = 0`.
     fn apply(&mut self, event: &TreeEvent) -> Result<(), ReplayError> {
         let lamport = self.validate(event)?;
         let ts = (lamport, event.id);
