@@ -7,9 +7,33 @@
 //! (`tools/loro-diff`) and the Phase 1b benchmark entry can share one
 //! generator. Everything here is deterministic: the same seed gives the
 //! same history on every platform.
+//!
+//! # Platform independence
+//!
+//! Every random choice is drawn with [`Rng::below`] on a `u64` bound, and
+//! the result is converted to `usize` only after the reduction, when it is
+//! already smaller than a length. So the draws, and therefore the
+//! histories, do not depend on the width of `usize`. Config limits are
+//! stated in fixed widths (`u32`), not in `usize`, for the same reason.
+//!
+//! # Generation model
+//!
+//! Both generators simulate `replicas` replicas. Each replica knows a
+//! causally closed set of the events created so far, with its heads (the
+//! known events that are no known event's parent). A step either
+//!
+//! - **edits**: the replica makes one event whose parents are its heads and
+//!   whose operation is valid in its own current version; or
+//! - **merges**: the replica learns every event another replica knows.
+//!
+//! Op IDs come from a pool `1..=steps` shuffled by the generator's [`Rng`],
+//! so ID order is unrelated to creation order. Replica `r` authors its
+//! events as `ActorId::from_u64(r + 1)`.
 
 use crate::Event;
-use deve_model::{TextEvent, TreeEvent};
+use crate::text::{ReferenceText, TextReplica};
+use deve_model::{ActorId, Frontier, NodeId, OpId, TextEvent, TextOp, TreeEvent, TreeMove};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A small deterministic random number generator (xorshift64*), so that
 /// histories do not depend on an external RNG crate or on the platform.
@@ -38,10 +62,11 @@ impl Rng {
         x.wrapping_mul(0x2545_F491_4F6C_DD1D)
     }
 
-    /// A uniform value in `0..n`. Panics if `n == 0`.
+    /// A value in `0..n`, by modulo reduction of [`Rng::next_u64`]: close
+    /// to uniform, with a bias of at most `n / 2^64` per value, which is
+    /// irrelevant for test generation. Panics if `n == 0`.
     pub fn below(&mut self, n: u64) -> u64 {
         assert!(n > 0, "Rng::below(0)");
-        // The modulo bias is irrelevant for test generation.
         self.next_u64() % n
     }
 }
@@ -83,9 +108,91 @@ impl Default for TextHistoryConfig {
 /// its own current version, so its `text_parents` are that replica's heads
 /// and its positions are in range there. Op IDs are unrelated to creation
 /// order. Returns the events in creation order, which is a causal order.
+///
+/// Every choice below is drawn with [`Rng::below`] (near-uniform). Each
+/// step picks a replica. With one replica there are no merges. Otherwise a
+/// step merges with probability `merge_percent`, from one of the other
+/// replicas. An edit deletes with probability `delete_percent` when the
+/// replica's text is non-empty; a delete starts at a visible position and
+/// has a length in `1..=min(max_delete, characters left)`. An insert goes
+/// to a position in `0..=visible`, with a length in `1..=max_insert` and
+/// characters from `alphabet`. So the history has at most `steps` events.
+///
+/// Each replica's visible length comes from its own [`ReferenceText`]: the
+/// generator needs it only to keep positions in range.
+///
+/// # Valid configurations
+///
+/// `replicas`, `max_insert` and `max_delete` are at least 1, `alphabet` is
+/// non-empty, and `steps × max_insert ≤ u32::MAX`, so that every position
+/// and length fits the `u32` of [`TextOp`]. The function panics up front
+/// otherwise. Memory grows with `replicas × steps × max_insert`.
 pub fn text_history(rng: &mut Rng, cfg: &TextHistoryConfig) -> Vec<TextEvent> {
-    let _ = (rng, cfg);
-    todo!("W4")
+    assert!(cfg.replicas >= 1, "text_history: no replicas");
+    assert!(cfg.max_insert >= 1, "text_history: max_insert is 0");
+    assert!(cfg.max_delete >= 1, "text_history: max_delete is 0");
+    assert!(!cfg.alphabet.is_empty(), "text_history: empty alphabet");
+    assert!(
+        cfg.steps
+            .checked_mul(cfg.max_insert)
+            .is_some_and(|n| to_u64(n) <= u64::from(u32::MAX)),
+        "text_history: steps × max_insert exceeds u32::MAX, the longest document positions can address"
+    );
+
+    let ids = shuffled_ids(rng, cfg.steps);
+    let replicas = to_u64(cfg.replicas);
+    let mut know: Vec<Knowledge> = (0..cfg.replicas).map(|_| Knowledge::default()).collect();
+    let mut docs: Vec<ReferenceText> = (0..cfg.replicas)
+        .map(|_| ReferenceText::default())
+        .collect();
+    let mut events: Vec<TextEvent> = Vec::new();
+
+    for _ in 0..cfg.steps {
+        let r = to_index(rng.below(replicas));
+        if replicas > 1 && rng.below(100) < u64::from(cfg.merge_percent) {
+            let from = other_replica(rng, r, replicas);
+            for i in merge(&mut know, r, from) {
+                docs[r]
+                    .apply(&events[i])
+                    .expect("creation order is causal and the event is new here");
+            }
+            continue;
+        }
+
+        let visible = to_u64(docs[r].visible().len());
+        let op = if visible > 0 && rng.below(100) < u64::from(cfg.delete_percent) {
+            let pos = rng.below(visible);
+            let len = 1 + rng.below(to_u64(cfg.max_delete).min(visible - pos));
+            TextOp::Delete {
+                pos: to_u32(pos),
+                len: to_u32(len),
+            }
+        } else {
+            let pos = rng.below(visible + 1);
+            let n = 1 + rng.below(to_u64(cfg.max_insert));
+            let letters = to_u64(cfg.alphabet.len());
+            let text = (0..n)
+                .map(|_| cfg.alphabet[to_index(rng.below(letters))])
+                .collect();
+            TextOp::Insert {
+                pos: to_u32(pos),
+                text,
+            }
+        };
+        let event = TextEvent {
+            id: OpId::from_u64(ids[events.len()]),
+            author: ActorId::from_u64(to_u64(r) + 1),
+            text_parents: know[r].frontier(&events, |e: &TextEvent| e.id),
+            auth_deps: Frontier::root(),
+            op,
+        };
+        docs[r]
+            .apply(&event)
+            .expect("an edit is valid in its own replica's version");
+        know[r].record_own(events.len());
+        events.push(event);
+    }
+    events
 }
 
 /// Shape of a random file-tree history.
@@ -115,23 +222,185 @@ impl Default for TreeHistoryConfig {
     }
 }
 
+/// Percent of tree moves that attempt a cycle (see [`tree_history`]). A
+/// constant rather than a [`TreeHistoryConfig`] field, so that the config's
+/// shape stays as other work items already use it.
+pub const TREE_CYCLE_PERCENT: u8 = 20;
+
+/// Largest node pool [`tree_history`] accepts.
+pub const TREE_MAX_NODES: usize = u32::MAX as usize;
+
+/// The node pool of [`tree_history`]: `NodeId::from_u64(1..=nodes)`.
+/// It starts at 1 because `NodeId::from_u64(0)` is [`NodeId::ROOT`]; it
+/// never reaches [`NodeId::TRASH`], whose leading bytes are not zero.
+///
+/// Panics if `n` is `u64::MAX` (no `n + 1`).
+pub fn tree_node(n: usize) -> NodeId {
+    NodeId::from_u64(
+        to_u64(n)
+            .checked_add(1)
+            .expect("tree_node: n + 1 overflows u64"),
+    )
+}
+
 /// A random, valid tree history, in creation order (a causal order).
+///
+/// Steps pick replicas and merge exactly as in [`text_history`]. A move
+/// takes a child from the pool ([`tree_node`]`(0..nodes)`) and a
+/// new parent chosen by a roll in `0..100`:
+///
+/// - below `trash_percent`: [`NodeId::TRASH`];
+/// - in the next [`TREE_CYCLE_PERCENT`]: a cycle attempt, a node below the
+///   child in the replica's current tree (its sorted replay), or
+///   the child itself (a self-move) when it has no descendant;
+/// - otherwise: one of [`NodeId::ROOT`] and the pool, the child
+///   included (a self-move), and nodes not placed yet included.
+///
+/// Every move is named `n<id>` after its op ID, so names are distinct and a
+/// comparison can tell which move placed a node. Choices are drawn with
+/// [`Rng::below`] (near-uniform).
+///
+/// # Valid configurations
+///
+/// `replicas` is at least 1 and `nodes` is in `1..=`[`TREE_MAX_NODES`]
+/// (`u32::MAX`); the function panics up front otherwise. Memory grows with
+/// `replicas × steps`.
 pub fn tree_history(rng: &mut Rng, cfg: &TreeHistoryConfig) -> Vec<TreeEvent> {
-    let _ = (rng, cfg);
-    todo!("W4")
+    assert!(cfg.replicas >= 1, "tree_history: no replicas");
+    assert!(cfg.nodes >= 1, "tree_history: empty node pool");
+    assert!(
+        to_u64(cfg.nodes) <= to_u64(TREE_MAX_NODES),
+        "tree_history: more than u32::MAX nodes"
+    );
+
+    let ids = shuffled_ids(rng, cfg.steps);
+    let replicas = to_u64(cfg.replicas);
+    let pool = to_u64(cfg.nodes);
+    let mut know: Vec<Knowledge> = (0..cfg.replicas).map(|_| Knowledge::default()).collect();
+    let mut events: Vec<TreeEvent> = Vec::new();
+
+    for _ in 0..cfg.steps {
+        let r = to_index(rng.below(replicas));
+        if replicas > 1 && rng.below(100) < u64::from(cfg.merge_percent) {
+            let from = other_replica(rng, r, replicas);
+            merge(&mut know, r, from);
+            continue;
+        }
+
+        let child = tree_node(to_index(rng.below(pool)));
+        let roll = rng.below(100);
+        let trash = u64::from(cfg.trash_percent);
+        let new_parent = if roll < trash {
+            NodeId::TRASH
+        } else if roll < trash + u64::from(TREE_CYCLE_PERCENT) {
+            let known: Vec<&TreeEvent> = (0..events.len())
+                .filter(|&i| know[r].knows(i))
+                .map(|i| &events[i])
+                .collect();
+            let (view, _) = sorted_do_op(&known);
+            let below: Vec<NodeId> = view
+                .keys()
+                .copied()
+                .filter(|&n| n != child && walks_up_to(&view, n, child))
+                .collect();
+            if below.is_empty() {
+                child
+            } else {
+                below[to_index(rng.below(to_u64(below.len())))]
+            }
+        } else {
+            match rng.below(pool + 1) {
+                0 => NodeId::ROOT,
+                n => tree_node(to_index(n - 1)),
+            }
+        };
+        let id = ids[events.len()];
+        let event = TreeEvent {
+            id: OpId::from_u64(id),
+            author: ActorId::from_u64(to_u64(r) + 1),
+            parents: know[r].frontier(&events, |e: &TreeEvent| e.id),
+            op: TreeMove {
+                child,
+                new_parent,
+                name: format!("n{id}"),
+            },
+        };
+        know[r].record_own(events.len());
+        events.push(event);
+    }
+    events
 }
 
 /// Every causal delivery order of `events` (index sequences), up to
 /// `limit`. Parents outside the set are ignored.
+///
+/// Orders are produced depth first, trying the lowest ready index first, so
+/// the first `limit` orders are always the same ones. The number of orders
+/// is exponential in the number of events: call it on at most about 8
+/// events, or with a small `limit`. The recursion is as deep as the number
+/// of events, even with `limit = 1`.
+///
+/// `limit == 0` returns no orders. Otherwise panics if two events share an
+/// ID; a cyclic set has no orders and returns an empty list.
 pub fn delivery_orders<E: Event>(events: &[E], limit: usize) -> Vec<Vec<usize>> {
-    let _ = (events, limit);
-    todo!("W4")
+    if limit == 0 {
+        return Vec::new();
+    }
+    let dag = Dag::new(events);
+    let mut out = Vec::new();
+    let mut placed = vec![false; events.len()];
+    let mut prefix = Vec::with_capacity(events.len());
+    extend(&dag.parents, &mut placed, &mut prefix, &mut out, limit);
+    out
 }
 
-/// One random causal delivery order of `events`.
+fn extend(
+    parents: &[Vec<usize>],
+    placed: &mut [bool],
+    prefix: &mut Vec<usize>,
+    out: &mut Vec<Vec<usize>>,
+    limit: usize,
+) {
+    if out.len() >= limit {
+        return;
+    }
+    if prefix.len() == parents.len() {
+        out.push(prefix.clone());
+        return;
+    }
+    for i in 0..parents.len() {
+        if !placed[i] && parents[i].iter().all(|&p| placed[p]) {
+            placed[i] = true;
+            prefix.push(i);
+            extend(parents, placed, prefix, out, limit);
+            prefix.pop();
+            placed[i] = false;
+        }
+    }
+}
+
+/// One random causal delivery order of `events`: at every step, an event
+/// chosen with [`Rng::below`] (near-uniform) among those whose parents are
+/// all delivered. Parents outside the set are ignored.
+///
+/// Panics if two events share an ID or the parent links form a cycle.
 pub fn random_delivery_order<E: Event>(events: &[E], rng: &mut Rng) -> Vec<usize> {
-    let _ = (events, rng);
-    todo!("W4")
+    let dag = Dag::new(events);
+    let mut waiting: Vec<usize> = dag.parents.iter().map(Vec::len).collect();
+    let mut ready: Vec<usize> = (0..events.len()).filter(|&i| waiting[i] == 0).collect();
+    let mut order = Vec::with_capacity(events.len());
+    while !ready.is_empty() {
+        let pick = ready.swap_remove(to_index(rng.below(to_u64(ready.len()))));
+        order.push(pick);
+        for &child in &dag.children[pick] {
+            waiting[child] -= 1;
+            if waiting[child] == 0 {
+                ready.push(child);
+            }
+        }
+    }
+    assert_eq!(order.len(), events.len(), "the events contain a cycle");
+    order
 }
 
 /// What a text history exercises, for coverage assertions.
@@ -143,14 +412,341 @@ pub struct TextHistoryStats {
     pub inserts: usize,
     /// Delete events.
     pub deletes: usize,
-    /// Events with more than one parent.
+    /// Events with more than one parent in the set.
     pub merges: usize,
     /// Heads of the whole history.
     pub heads: usize,
+    /// Inserts of more than one character.
+    pub multi_char_inserts: usize,
+    /// Inserts with at least one non-ASCII character.
+    pub non_ascii_inserts: usize,
+    /// Events that share a Lamport level with another event (see
+    /// [`concurrent_events`]). Non-zero exactly when two events are
+    /// concurrent.
+    pub concurrent: usize,
 }
 
-/// Counts what `events` exercise.
+/// Counts what `events` exercise. Parents outside the set are ignored.
+///
+/// Panics if two events share an ID or the parent links form a cycle.
 pub fn text_stats(events: &[TextEvent]) -> TextHistoryStats {
-    let _ = events;
-    todo!("W4")
+    let mut stats = TextHistoryStats {
+        events: events.len(),
+        merges: merges(events),
+        heads: heads(events),
+        concurrent: concurrent_events(events),
+        ..TextHistoryStats::default()
+    };
+    for e in events {
+        match &e.op {
+            TextOp::Insert { text, .. } => {
+                stats.inserts += 1;
+                stats.multi_char_inserts += usize::from(text.chars().nth(1).is_some());
+                stats.non_ascii_inserts += usize::from(!text.is_ascii());
+            }
+            TextOp::Delete { .. } => stats.deletes += 1,
+        }
+    }
+    stats
+}
+
+/// What a tree history exercises, for coverage assertions.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct TreeHistoryStats {
+    /// Events.
+    pub events: usize,
+    /// Events with more than one parent in the set.
+    pub merges: usize,
+    /// Heads of the whole history.
+    pub heads: usize,
+    /// Events that share a Lamport level with another event (see
+    /// [`concurrent_events`]).
+    pub concurrent: usize,
+    /// Moves to [`NodeId::TRASH`].
+    pub trash_moves: usize,
+    /// Moves of a node under itself.
+    pub self_moves: usize,
+    /// Moves that the sorted replay of the whole history skips: self-moves
+    /// and moves under a descendant.
+    pub skipped: usize,
+    /// Skipped moves that are not self-moves: the cycles the move operation
+    /// must refuse.
+    pub cycle_skips: usize,
+}
+
+/// Counts what `events` exercise. Parents outside the set are ignored.
+///
+/// `skipped` and `cycle_skips` come from a sorted replay of the whole set
+/// (`docs/work/1a-semantics.md` §3) written here for statistics only; tests
+/// keep their own oracle.
+///
+/// Panics if two events share an ID or the parent links form a cycle.
+pub fn tree_stats(events: &[TreeEvent]) -> TreeHistoryStats {
+    let order: Vec<&TreeEvent> = topological(events)
+        .into_iter()
+        .map(|i| &events[i])
+        .collect();
+    let (_, skipped) = sorted_do_op(&order);
+    let mut stats = TreeHistoryStats {
+        events: events.len(),
+        merges: merges(events),
+        heads: heads(events),
+        concurrent: concurrent_events(events),
+        ..TreeHistoryStats::default()
+    };
+    for e in events {
+        stats.trash_moves += usize::from(e.op.new_parent == NodeId::TRASH);
+        stats.self_moves += usize::from(e.op.new_parent == e.op.child);
+    }
+    for e in skipped {
+        stats.skipped += 1;
+        stats.cycle_skips += usize::from(e.op.new_parent != e.op.child);
+    }
+    stats
+}
+
+/// Events that share a Lamport level with another event, where
+/// `lamport(e) = 1 + max` over `e`'s parents in the set (0 for none).
+///
+/// Some level holds two events exactly when two events are concurrent: two
+/// events on one level are concurrent, because a parent has a smaller
+/// level; and if `a` and `b` are concurrent with `lamport(a) ≤ lamport(b)`,
+/// the longest parent chain below `b` passes level `lamport(a)` at an event
+/// other than `a` (else `a` would be in `b`'s past).
+///
+/// Parents outside the set are ignored. Panics if two events share an ID
+/// or the parent links form a cycle.
+pub fn concurrent_events<E: Event>(events: &[E]) -> usize {
+    let dag = Dag::new(events);
+    let mut lamport = vec![0u64; events.len()];
+    for i in topological(events) {
+        lamport[i] = 1 + dag.parents[i]
+            .iter()
+            .map(|&p| lamport[p])
+            .max()
+            .unwrap_or(0);
+    }
+    let mut levels: BTreeMap<u64, usize> = BTreeMap::new();
+    for &l in &lamport {
+        *levels.entry(l).or_default() += 1;
+    }
+    levels.values().filter(|&&n| n > 1).sum()
+}
+
+/// Events with more than one parent in the set.
+fn merges<E: Event>(events: &[E]) -> usize {
+    let dag = Dag::new(events);
+    dag.parents.iter().filter(|p| p.len() > 1).count()
+}
+
+/// Events that are no event's parent.
+fn heads<E: Event>(events: &[E]) -> usize {
+    let dag = Dag::new(events);
+    dag.children.iter().filter(|c| c.is_empty()).count()
+}
+
+/// Parent and child links of an event set, by index. Parents outside the
+/// set are dropped.
+struct Dag {
+    parents: Vec<Vec<usize>>,
+    children: Vec<Vec<usize>>,
+}
+
+impl Dag {
+    fn new<E: Event>(events: &[E]) -> Self {
+        let mut index: BTreeMap<OpId, usize> = BTreeMap::new();
+        for (i, e) in events.iter().enumerate() {
+            let previous = index.insert(e.id(), i);
+            assert!(previous.is_none(), "two events share the ID {:?}", e.id());
+        }
+        let parents: Vec<Vec<usize>> = events
+            .iter()
+            .map(|e| {
+                e.parents()
+                    .iter()
+                    .filter_map(|p| index.get(p).copied())
+                    .collect()
+            })
+            .collect();
+        let mut children = vec![Vec::new(); events.len()];
+        for (i, ps) in parents.iter().enumerate() {
+            for &p in ps {
+                children[p].push(i);
+            }
+        }
+        Self { parents, children }
+    }
+}
+
+/// A deterministic topological order (Kahn's algorithm, the lowest ready
+/// index first). Panics on a cycle.
+fn topological<E: Event>(events: &[E]) -> Vec<usize> {
+    let dag = Dag::new(events);
+    let mut waiting: Vec<usize> = dag.parents.iter().map(Vec::len).collect();
+    let mut ready: BTreeSet<usize> = (0..events.len()).filter(|&i| waiting[i] == 0).collect();
+    let mut order = Vec::with_capacity(events.len());
+    while let Some(i) = ready.pop_first() {
+        order.push(i);
+        for &child in &dag.children[i] {
+            waiting[child] -= 1;
+            if waiting[child] == 0 {
+                ready.insert(child);
+            }
+        }
+    }
+    assert_eq!(order.len(), events.len(), "the events contain a cycle");
+    order
+}
+
+/// Sorted replay over `events`, which must be in a causal order: Lamport
+/// numbers over the set, then `do_op` in increasing `(lamport, id)`.
+/// Returns `child ↦ parent` and the skipped moves.
+fn sorted_do_op<'a>(events: &[&'a TreeEvent]) -> (BTreeMap<NodeId, NodeId>, Vec<&'a TreeEvent>) {
+    let mut lamport: BTreeMap<OpId, u64> = BTreeMap::new();
+    for e in events {
+        let l = 1 + e
+            .parents
+            .iter()
+            .filter_map(|p| lamport.get(p))
+            .max()
+            .copied()
+            .unwrap_or(0);
+        lamport.insert(e.id, l);
+    }
+    let mut sorted = events.to_vec();
+    sorted.sort_by_key(|e| (lamport[&e.id], e.id));
+    let mut tree = BTreeMap::new();
+    let mut skipped = Vec::new();
+    for e in sorted {
+        if walks_up_to(&tree, e.op.new_parent, e.op.child) {
+            skipped.push(e);
+        } else {
+            tree.insert(e.op.child, e.op.new_parent);
+        }
+    }
+    (tree, skipped)
+}
+
+/// Whether walking parent links up from `from` (inclusive) reaches
+/// `target`. The tree must be acyclic, which `do_op` guarantees.
+fn walks_up_to(tree: &BTreeMap<NodeId, NodeId>, from: NodeId, target: NodeId) -> bool {
+    let mut cur = from;
+    loop {
+        if cur == target {
+            return true;
+        }
+        match tree.get(&cur) {
+            Some(&parent) => cur = parent,
+            None => return false,
+        }
+    }
+}
+
+/// What one replica knows during generation: a causally closed set of
+/// creation indices and its heads.
+#[derive(Default)]
+struct Knowledge {
+    /// `known[i]`: whether the replica knows event `i`. Shorter than the
+    /// history when the newest events are unknown.
+    known: Vec<bool>,
+    /// The known events that are no known event's parent, ascending.
+    heads: Vec<usize>,
+}
+
+impl Knowledge {
+    fn knows(&self, i: usize) -> bool {
+        self.known.get(i).copied().unwrap_or(false)
+    }
+
+    fn mark(&mut self, i: usize) {
+        if self.known.len() <= i {
+            self.known.resize(i + 1, false);
+        }
+        self.known[i] = true;
+    }
+
+    /// Records an event this replica made against its heads: it becomes the
+    /// only head.
+    fn record_own(&mut self, i: usize) {
+        self.mark(i);
+        self.heads = vec![i];
+    }
+
+    /// The heads as a frontier.
+    fn frontier<E>(&self, events: &[E], id: impl Fn(&E) -> OpId) -> Frontier {
+        self.heads.iter().map(|&i| id(&events[i])).collect()
+    }
+}
+
+/// A replica other than `r`, chosen with [`Rng::below`]; `replicas ≥ 2`.
+/// Computed without overflow for any `replicas`.
+fn other_replica(rng: &mut Rng, r: usize, replicas: u64) -> usize {
+    let r = to_u64(r);
+    let offset = 1 + rng.below(replicas - 1); // in 1..replicas
+    let to_end = replicas - r; // in 1..=replicas
+    to_index(if offset >= to_end {
+        offset - to_end
+    } else {
+        r + offset
+    })
+}
+
+/// Replica `r` learns everything replica `from` knows. Returns the newly
+/// learned indices in ascending order, which is creation order and so a
+/// causal order.
+///
+/// Heads of the union: a head `h` of `r` stays a head unless `from` knows
+/// it without it being a head there (then a known event of `from` has it
+/// as a parent; if `from` does not know `h`, no event of `from`'s closed set
+/// can name it). The same holds the other way round.
+fn merge(know: &mut [Knowledge], r: usize, from: usize) -> Vec<usize> {
+    if r == from {
+        return Vec::new();
+    }
+    let other = std::mem::take(&mut know[from]);
+    let me = &mut know[r];
+    let learned: Vec<usize> = (0..other.known.len())
+        .filter(|&i| other.known[i] && !me.knows(i))
+        .collect();
+    let mut heads: Vec<usize> = me
+        .heads
+        .iter()
+        .copied()
+        .filter(|&h| !other.knows(h) || other.heads.contains(&h))
+        .collect();
+    for &g in &other.heads {
+        if (!me.knows(g) || me.heads.contains(&g)) && !heads.contains(&g) {
+            heads.push(g);
+        }
+    }
+    heads.sort_unstable();
+    for &i in &learned {
+        me.mark(i);
+    }
+    me.heads = heads;
+    know[from] = other;
+    learned
+}
+
+/// The pool `1..=n`, shuffled (Fisher–Yates with [`Rng::below`]).
+fn shuffled_ids(rng: &mut Rng, n: usize) -> Vec<u64> {
+    let mut ids: Vec<u64> = (1..=to_u64(n)).collect();
+    for i in (1..ids.len()).rev() {
+        let j = to_index(rng.below(to_u64(i) + 1));
+        ids.swap(i, j);
+    }
+    ids
+}
+
+fn to_u64(n: usize) -> u64 {
+    u64::try_from(n).expect("usize fits in u64")
+}
+
+/// Converts a value already reduced below some length.
+fn to_index(n: u64) -> usize {
+    usize::try_from(n).expect("a value below a length fits in usize")
+}
+
+fn to_u32(n: u64) -> u32 {
+    u32::try_from(n).expect("generated documents stay below u32::MAX characters")
 }
