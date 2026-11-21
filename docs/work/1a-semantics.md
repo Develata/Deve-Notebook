@@ -20,12 +20,26 @@ Sources:
 
 ## 2. Text
 
-Pending: filled in from [F] and [E] before W1 and W2 start. It will pin:
+**Definitional semantics (FugueMax over the event set, [F] Algorithm 1 with the §5.3 changes).**
 
-- how a visible position at `text_parents` becomes FugueMax origins, including tombstones and characters not yet inserted at that version;
-- how a multi-character insert expands, and what a delete means;
-- the sibling tie-break key;
-- the compared output.
+- **Tree.** Every inserted character is a node of one tree with a virtual root. A node records its parent, its side (left or right), and for right children its right origin (a character or `end`). Traversal is depth-first in-order: left children, the node, right children ([F] Alg. 1 lines 12–20).
+  - Left siblings: ascending `CharId`.
+  - Right siblings: by right origin in *reverse* list order, where `end` comes after every character; ties by ascending `CharId` ([F] Definition 6 and §5.3 item 2).
+  - List order is the traversal including deleted characters (tombstones).
+- **Version view.** `tree(V)` is the tree restricted to characters inserted by events in the version `V`. Its visible characters are those not deleted by any delete in `V`.
+- **Insert** at visible position `i`, interpreted at `V = text_parents` ([F] Alg. 1 lines 21–28):
+  - `leftOrigin` is the `(i−1)`-th visible character of `tree(V)`, or the root when `i = 0`.
+  - `rightOrigin` is the node after `leftOrigin` in the traversal of `tree(V)` including tombstones, or `end`.
+  - If `leftOrigin` has no right child in `tree(V)`, counting tombstones, the new character is a right child of `leftOrigin` with that right origin. Otherwise it is a left child of `rightOrigin`, which then exists.
+- **Multi-character insert.** Character 0 follows the insert rule. Character `k ≥ 1` is the right child of character `k−1`, with the same right origin as computed for character 0. This equals inserting the characters one by one at `i, i+1, …`.
+- **Fugue versus FugueMax.** The fixture "[F] Fig. 7 with Y's id below X's" distinguishes FugueMax from plain Fugue.
+- **Optimized replay (W2).** W2 follows [E] §3.2–3.6. Its output must equal the definitional semantics on every input. Where [E]'s listing and prose disagree, the following holds:
+  - an insert at zero-based `i` skips `i` visible prepare-version records;
+  - a delete whose target is already deleted in the effect version changes nothing visible;
+  - the effect index is taken after integration;
+  - retreat and advance of a delete act on the deleted character's record;
+  - retreats run in reverse topological order;
+  - origins are computed against the prepare version: records with `s_p ≠ NotInsertedYet`, tombstones included.
 
 Fixed already:
 
