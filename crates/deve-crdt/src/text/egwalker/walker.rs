@@ -97,7 +97,11 @@ pub(super) enum Prep {
     /// Inserted and not deleted in the prepare version.
     Ins,
     /// Deleted by `n ≥ 1` delete events of the prepare version.
-    Del(u32),
+    ///
+    /// `usize`, not a narrower type: `n` counts distinct stored delete
+    /// events, so `n ≤ events.len() < usize::MAX` and neither `n + 1` on
+    /// advance nor `n − 1` on retreat (only from `n ≥ 2`) can overflow.
+    Del(usize),
 }
 
 /// Effect state `s_e` of a character ([E] §3.3).
@@ -669,7 +673,9 @@ impl Walker {
 
     /// Checks invariants (I2), (I3) and (I5) against a direct recomputation.
     /// `doc` must be the visible text of the effect version, which must be
-    /// every applied event. Test support only; O(records × events).
+    /// every applied event. Test support only. It walks per character, not
+    /// per run: for `C` characters in the sequence, `D` deletes and `F`
+    /// stored target fragments, `O(C · (|G| + D + F))`.
     pub(super) fn check(&self, events: &[StoredEvent], doc: &[VisibleChar]) -> Result<(), String> {
         // (I5): effect-visible records spell the document.
         let mut at = 0;
@@ -702,14 +708,12 @@ impl Walker {
         for run in &self.runs {
             for k in 0..run.len {
                 let key = run.key(k);
-                let deleters = |set: &dyn Fn(usize) -> bool| -> u32 {
-                    let n = self
-                        .targets
+                let deleters = |set: &dyn Fn(usize) -> bool| -> usize {
+                    self.targets
                         .iter()
                         .filter(|(e, _)| set(*e))
                         .filter(|(_, rs)| rs.iter().any(|r| range_holds(r, key)))
-                        .count();
-                    u32::try_from(n).expect("small")
+                        .count()
                 };
                 let inserted = match key {
                     Key::Base(_) => true,
@@ -775,4 +779,75 @@ pub(super) fn closure_above(
         }
     }
     seen
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use deve_model::ActorId;
+
+    fn event(id: u64, parents: Vec<usize>, kind: EventKind) -> StoredEvent {
+        StoredEvent {
+            id: OpId::from_u64(id),
+            author: ActorId::from_u64(1),
+            parents,
+            kind,
+            text: String::new(),
+        }
+    }
+
+    /// The delete count of one character, set directly to the old `u32`
+    /// bound (reaching it through events would take billions of them).
+    /// Advance and retreat must step across the bound without wrapping,
+    /// and the character must stay hidden from position mapping until the
+    /// last delete is retreated.
+    #[test]
+    fn delete_count_crosses_the_u32_bound() {
+        let insert = OpId::from_u64(1);
+        let events = vec![
+            event(1, vec![], EventKind::Insert { pos: 0, len: 1 }),
+            event(2, vec![0], EventKind::Delete { pos: 0, len: 1 }),
+        ];
+        let start = u32::MAX as usize;
+        let mut w = Walker {
+            base: 0,
+            runs: vec![Run {
+                family: Family::Op(insert),
+                start: 0,
+                len: 1,
+                prep: Prep::Del(start),
+                eff: Eff::Del,
+                parent: Parent::Root,
+                side: Side::Right,
+                right_origin: None,
+            }],
+            prepare: BTreeSet::from([0, 1]),
+            targets: vec![(
+                1,
+                vec![KeyRange {
+                    family: Family::Op(insert),
+                    start: 0,
+                    len: 1,
+                }],
+            )],
+        };
+        w.shift(&events, 1, true);
+        assert_eq!(w.runs[0].prep, Prep::Del(start + 1));
+        assert_eq!(w.prepare_len(), 0);
+        w.shift(&events, 1, true);
+        assert_eq!(w.runs[0].prep, Prep::Del(start + 2));
+        for expected in [start + 1, start, start - 1] {
+            w.shift(&events, 1, false);
+            assert_eq!(w.runs[0].prep, Prep::Del(expected));
+            assert_eq!(w.prepare_len(), 0, "still deleted at {expected}");
+        }
+        // The last retreats: Del 2 -> Del 1 -> Ins.
+        w.runs[0].prep = Prep::Del(2);
+        w.shift(&events, 1, false);
+        assert_eq!(w.runs[0].prep, Prep::Del(1));
+        assert_eq!(w.prepare_len(), 0);
+        w.shift(&events, 1, false);
+        assert_eq!(w.runs[0].prep, Prep::Ins);
+        assert_eq!(w.prepare_len(), 1);
+    }
 }

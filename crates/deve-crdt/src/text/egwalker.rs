@@ -59,17 +59,36 @@
 //!
 //! # Complexity
 //!
-//! With `N` the document length, `D` the number of events after the base of
-//! the internal state, `R ≤ 2D + 1` its records (runs) and `K` the records
-//! between the origins of an insert (concurrent inserts at that place):
+//! Notation: `N` is the document length and `|G|` the number of applied
+//! events. For the internal state, `D` is the number of events after its
+//! base and `P` the parent edges among them. `R` is the number of records
+//! (runs). `F` is the number of stored delete-target fragments over all
+//! deletes, `f_d` the number for delete `d`. `K` is the number of records
+//! strictly between an insert's origins (the concurrent inserts at that
+//! place). Records are not bounded by events: a delete adds one fragment,
+//! and up to two splits, for every run its range crosses.
 //!
-//! - fast path: `O(N + T)` for an insert of `T` characters (vector splice);
-//! - with internal state: `O(D log D)` to move the prepare version, plus
-//!   `O(R)` per retreated or advanced event, `O(R)` to locate the position,
-//!   `O(K²)` to place a concurrent insert, `O(N)` to update the document;
-//! - a rebuild replays `D` events at that cost each, so `O(D² R)` worst case;
-//! - critical prefixes: amortized `O(1)` stack operations per event, each
-//!   check a graph search of `O(|G|)` worst case.
+//! - **Fast path:** `O(N + T)` for an insert of `T` characters (a vector
+//!   splice), `O(N)` for a delete.
+//! - **Moving the prepare version:** `O((D + P) log D)` for the closure.
+//!   Then each retreat or advance searches `runs` from the start for every
+//!   piece it touches:
+//!   - an insert whose characters lie in `s` runs costs `O(s · R)`;
+//!   - a delete costs `O(D)` to find its targets plus `O(f_d · R)`, more if
+//!     its fragments have since split. A delete over `m` single-character
+//!     runs is therefore `Θ(m²)`, not `O(R)`.
+//! - **Applying:** `O(R)` to locate the position and to test for a right
+//!   child, `O(K²)` to place a concurrent insert, `O(R)` to coalesce runs,
+//!   and `O(N)` to update the document.
+//! - **Staging:** a reused state is cloned before it is moved, in
+//!   `O(R + D + F)`. All target fragments are copied, so `k` concurrent
+//!   deletes over `m` fragments each cost `Θ(k · m)` per apply.
+//! - **Rebuild:** `D` replayed events at the costs above.
+//! - **Critical prefixes:** amortized `O(1)` stack operations per event.
+//!   Each check is a graph search of `O(|G|)` events and their parent edges
+//!   in the worst case.
+//! - **`check_invariants`:** walks per character, not per run, and is meant
+//!   for tests only.
 //!
 //! Phase 1a keeps flat vectors; the B-trees of [E] §3.4 that make the
 //! per-event costs logarithmic are a Phase 1b question (measured, not gated).
@@ -107,8 +126,10 @@ pub struct EgWalkerText {
     stats: EgWalkerStats,
 }
 
-/// Counters of what [`EgWalkerText`] did, for tests and diagnostics. Only
-/// successful applies count.
+/// Counters of what [`EgWalkerText`] did: a diagnostic interface for tests
+/// and measurements, not part of the replica's semantics. Only successful
+/// applies count. Every counter saturates at `u64::MAX` instead of
+/// overflowing, so a saturated value means "at least this many".
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct EgWalkerStats {
     /// Events applied by the fast path, without internal state.
@@ -121,9 +142,9 @@ pub struct EgWalkerStats {
     pub replayed: u64,
     /// Times the internal state was discarded at a critical version.
     pub clears: u64,
-    /// Retreat calls ([E] §3.2).
+    /// Retreat calls (Gentle and Kleppmann, §3.2).
     pub retreats: u64,
-    /// Advance calls ([E] §3.2).
+    /// Advance calls (Gentle and Kleppmann, §3.2).
     pub advances: u64,
 }
 
@@ -216,19 +237,30 @@ impl EgWalkerText {
 
     /// Number of records in the internal state, or `None` if it is
     /// currently discarded.
+    ///
+    /// Test probe, not stable API: it exposes an implementation detail and
+    /// may change or disappear without notice.
+    #[doc(hidden)]
     pub fn internal_records(&self) -> Option<usize> {
         self.walker.as_ref().map(Walker::record_count)
     }
 
     /// Number of applied events below the critical version the internal
     /// state was started from, or `None` if it is currently discarded.
+    ///
+    /// Test probe, not stable API: it exposes an implementation detail and
+    /// may change or disappear without notice.
+    #[doc(hidden)]
     pub fn internal_base(&self) -> Option<usize> {
         self.walker.as_ref().map(Walker::base)
     }
 
     /// Checks the internal state against a direct recomputation of every
-    /// record's prepare and effect state, and against the document. Test
-    /// support: slow, and `Err` means a bug.
+    /// record's prepare and effect state, and against the document. Slow,
+    /// and `Err` means a bug.
+    ///
+    /// Test probe, not stable API: it exposes an implementation detail and
+    /// may change or disappear without notice.
     #[doc(hidden)]
     pub fn check_invariants(&self) -> Result<(), String> {
         let mut doc_ids: Vec<CharId> = self.doc.iter().map(|c| c.id).collect();
@@ -343,26 +375,39 @@ impl EgWalkerText {
         let mut stats = EgWalkerStats::default();
         for i in base.len..self.events.len() {
             let (r, a) = w.move_to(&self.events, &self.events[i].parents);
-            stats.retreats += r as u64;
-            stats.advances += a as u64;
+            bump(&mut stats.retreats, r);
+            bump(&mut stats.advances, a);
             w.apply(i, &self.events[i], None);
         }
         stats.rebuilds = 1;
-        stats.replayed = (self.events.len() - base.len) as u64;
+        bump(&mut stats.replayed, self.events.len() - base.len);
         (w, stats)
     }
 }
 
 impl EgWalkerStats {
+    /// Adds `other` field by field, saturating.
     fn add(&mut self, other: &Self) {
-        self.fast_path += other.fast_path;
-        self.walked += other.walked;
-        self.rebuilds += other.rebuilds;
-        self.replayed += other.replayed;
-        self.clears += other.clears;
-        self.retreats += other.retreats;
-        self.advances += other.advances;
+        let pairs = [
+            (&mut self.fast_path, other.fast_path),
+            (&mut self.walked, other.walked),
+            (&mut self.rebuilds, other.rebuilds),
+            (&mut self.replayed, other.replayed),
+            (&mut self.clears, other.clears),
+            (&mut self.retreats, other.retreats),
+            (&mut self.advances, other.advances),
+        ];
+        for (field, n) in pairs {
+            *field = field.saturating_add(n);
+        }
     }
+}
+
+/// Adds `n` to a diagnostic counter, saturating at `u64::MAX`. Counters
+/// are updated during the commit of an `apply`, after the document and the
+/// internal state are installed, so they must never panic there.
+fn bump(counter: &mut u64, n: usize) {
+    *counter = counter.saturating_add(u64::try_from(n).unwrap_or(u64::MAX));
 }
 
 /// `OutOfRange` unless the event's positions fit `visible` characters
@@ -387,8 +432,8 @@ fn check_range(event: &StoredEvent, visible: usize) -> Result<(), ReplayError> {
 
 impl TextReplica for EgWalkerText {
     /// Validates before mutating. Errors are checked in the order
-    /// `DuplicateEvent`, `MissingParent`, `EmptyOperation`, `OutOfRange`
-    /// (semantics doc §2). On error the replica is unchanged, including its
+    /// `DuplicateEvent`, `MissingParent`, `EmptyOperation`, `InsertTooLong`,
+    /// `OutOfRange` (semantics doc §2). On error the replica is unchanged, including its
     /// internal state and [`EgWalkerText::stats`].
     fn apply(&mut self, event: &TextEvent) -> Result<(), ReplayError> {
         let stored = self.prepare_event(event)?;
@@ -407,12 +452,13 @@ impl TextReplica for EgWalkerText {
                     self.doc.drain(pos..pos + len);
                 }
             }
-            self.stats.fast_path += 1;
+            bump(&mut self.stats.fast_path, 1);
         } else {
             // Stage: the work happens on a local state with local counters,
             // installed only after validation succeeds. A kept state is
-            // cloned (O(R + D), within the cost of moving it anyway), since
-            // moving its prepare version is already a mutation.
+            // cloned (O(R + D + F) including every stored target fragment;
+            // module docs, "Complexity"), since moving its prepare version
+            // is already a mutation.
             let usable = self
                 .walker
                 .as_ref()
@@ -425,12 +471,12 @@ impl TextReplica for EgWalkerText {
                 }
             };
             let (r, a) = w.move_to(&self.events, &stored.parents);
-            staged.retreats += r as u64;
-            staged.advances += a as u64;
+            bump(&mut staged.retreats, r);
+            bump(&mut staged.advances, a);
             check_range(&stored, w.prepare_len())?;
             // Validated: nothing below fails.
             w.apply(idx, &stored, Some(&mut self.doc));
-            staged.walked += 1;
+            bump(&mut staged.walked, 1);
             self.walker = Some(w);
             self.stats.add(&staged);
         }
@@ -449,12 +495,56 @@ impl TextReplica for EgWalkerText {
             doc_len: self.doc.len(),
         });
         if self.optimized && self.frontier.len() == 1 && self.walker.take().is_some() {
-            self.stats.clears += 1;
+            bump(&mut self.stats.clears, 1);
         }
         Ok(())
     }
 
     fn visible(&self) -> Vec<VisibleChar> {
         self.doc.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Diagnostic counters saturate instead of overflowing, so the commit
+    /// of an `apply` that bumps them cannot panic.
+    #[test]
+    fn counters_saturate() {
+        let mut c = u64::MAX - 1;
+        bump(&mut c, 5);
+        assert_eq!(c, u64::MAX);
+        bump(&mut c, usize::MAX);
+        assert_eq!(c, u64::MAX);
+
+        let full = EgWalkerStats {
+            fast_path: u64::MAX,
+            walked: u64::MAX - 1,
+            rebuilds: u64::MAX,
+            replayed: u64::MAX,
+            clears: u64::MAX,
+            retreats: u64::MAX,
+            advances: 1,
+        };
+        let mut s = full;
+        s.add(&EgWalkerStats {
+            fast_path: 1,
+            walked: 3,
+            rebuilds: 1,
+            replayed: u64::MAX,
+            clears: 1,
+            retreats: 1,
+            advances: 2,
+        });
+        assert_eq!(
+            s,
+            EgWalkerStats {
+                walked: u64::MAX,
+                advances: 3,
+                ..full
+            }
+        );
     }
 }
