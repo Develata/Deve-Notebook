@@ -12,6 +12,7 @@ Dated research behind the re-architecture (ADR 0016–0020). Evidence, not live 
 | `2026-11-19-adr0022-codex-delta-review.md` | GPT-6.2 delta review of ADR 0022 r2 (verdict BLOCK, 12 new findings; per the r3 review, r3 resolved 4 in full and 8 in part) |
 | `2026-11-19-adr0022-r3-codex-review.md` | GPT-6.2 review of ADR 0022 r3 (verdict BLOCK, 13 new findings; per the r4 review, r4 resolved 8 in full and 5 in part) |
 | `2026-11-19-adr0022-r4-codex-review.md` | GPT-6.2 review of ADR 0022 r4 (verdict BLOCK, 11 new findings); r5 drops r4's recovery mechanism claims and corrects the conformance overrides |
+| `2026-11-22-loro-fuguemax-diff.md` | W5: Loro 1.18.0 against FugueMax on the shared fixtures and 4,500 random histories. Loro orders like plain Fugue, so ADR 0017's fallback condition is not met |
 | `2026-11-19-competitor-bench/` | Standalone crate (not a workspace member) behind the survey's comrak timings and plain-CommonMark degradation cases |
 | `2026-11-crdt/` | CRDT / replicated-history survey: brief, synthesized report (`report.md`), GPT-6.2 independent report, five research notes, and a reproducible benchmark harness (`notes/crdtbench/`, standalone crate) |
 
