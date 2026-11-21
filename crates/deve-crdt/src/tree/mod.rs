@@ -26,7 +26,8 @@ pub trait TreeReplica: Default {
     /// On `Err` the replica is unchanged.
     fn apply(&mut self, event: &TreeEvent) -> Result<(), ReplayError>;
 
-    /// Every node that has ever been placed, with its current position.
+    /// Every node that is currently placed, with its position. A node can
+    /// leave this map when a late move with a lower timestamp arrives.
     /// Reserved nodes are not listed.
     fn nodes(&self) -> BTreeMap<NodeId, TreeEntry>;
 }

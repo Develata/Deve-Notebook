@@ -126,8 +126,8 @@ pub fn tree_fixtures() -> Vec<TreeFixture> {
     });
 
     // §3.6 p. 7: deleting a node can make a previously skipped move with a
-    // greater timestamp take effect. m4: B under A; m5 (concurrent, lower
-    // id) moves B to trash; m6: A under B, skipped without m5, applied
+    // greater timestamp take effect. m3: B under A; m4 (concurrent, lower
+    // id) moves B to trash; m5: A under B, skipped without m5, applied
     // with it.
     out.push(TreeFixture {
         name: "move-op §3.6: a deletion unblocks a skipped move",
