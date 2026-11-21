@@ -225,6 +225,69 @@ fn empty_operations_are_rejected() {
     );
 }
 
+/// Error precedence (semantics doc §2): `DuplicateEvent`, then
+/// `MissingParent`, then `EmptyOperation`, then `OutOfRange`. Each event
+/// below fails every later check too.
+#[test]
+fn error_precedence() {
+    let base = base_history();
+    // Duplicate ID, missing parent, empty, and out of range.
+    assert_rejected_without_effect(
+        &base,
+        &ins(2, 2, &[7], 99, ""),
+        ReplayError::DuplicateEvent(op(2)),
+        &[],
+    );
+    // Missing parent, empty, and out of range.
+    assert_rejected_without_effect(
+        &base,
+        &del(3, 2, &[8, 7], u32::MAX, 0),
+        ReplayError::MissingParent {
+            event: op(3),
+            parent: op(7),
+        },
+        &[],
+    );
+    // Empty and out of range, at the parent version and at the current one.
+    for parents in [&[1u64][..], &[2]] {
+        assert_rejected_without_effect(
+            &base,
+            &ins(3, 2, parents, 99, ""),
+            ReplayError::EmptyOperation(op(3)),
+            &[],
+        );
+        assert_rejected_without_effect(
+            &base,
+            &del(3, 2, parents, u32::MAX, 0),
+            ReplayError::EmptyOperation(op(3)),
+            &[],
+        );
+    }
+}
+
+/// Shared fixture added at integration (coordinator, 2026-11-21): x's right
+/// origin is `end` and y's is `b`; `end` sorts after every character, so
+/// x, as the right sibling with the later origin, comes first.
+#[test]
+fn right_origin_end_sorts_first_among_right_siblings() {
+    let events = vec![
+        ins(1, 1, &[], 0, "a"),
+        ins(2, 2, &[], 0, "b"),
+        ins(3, 1, &[1], 1, "x"),
+        ins(4, 2, &[1, 2], 1, "y"),
+    ];
+    assert_eq!(to_string(&oracle::fugue_max(&events)), "axyb");
+    for order in delivery_orders(&events, 1_000) {
+        for mut r in [EgWalkerText::new(), EgWalkerText::without_optimizations()] {
+            for &i in &order {
+                r.apply(&events[i]).unwrap();
+                r.check_invariants().unwrap();
+            }
+            assert_eq!(to_string(&r.visible()), "axyb", "order {order:?}");
+        }
+    }
+}
+
 /// A rejected event that forced a rebuild of the internal state still
 /// leaves the replica's results unchanged, and its ID stays free.
 #[test]
