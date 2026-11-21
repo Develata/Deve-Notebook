@@ -183,9 +183,10 @@ fn config() -> Config {
     Config {
         cases: 384,
         rng_seed: RngSeed::Fixed(0x1a_d1ff_0001),
-        failure_persistence: Some(Box::new(FileFailurePersistence::WithSource(
-            "proptest-regressions",
-        ))),
+        failure_persistence: Some(Box::new(FileFailurePersistence::Direct(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/proptest-regressions/text_differential.txt"
+        )))),
         ..Config::default()
     }
 }
