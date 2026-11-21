@@ -33,6 +33,10 @@ pub enum ReplayError {
         /// Visible characters in the parent version.
         visible: u32,
     },
+    /// An insert of more than `u32::MAX` characters: character offsets in
+    /// [`deve_model::CharId`] are `u32`.
+    #[error("event {0:?} inserts more than u32::MAX characters")]
+    InsertTooLong(OpId),
     /// An insert with empty text, or a delete of zero characters.
     #[error("event {0:?} inserts no text or deletes no characters")]
     EmptyOperation(OpId),

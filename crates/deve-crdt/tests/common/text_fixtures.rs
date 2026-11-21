@@ -239,8 +239,9 @@ pub fn text_fixtures() -> Vec<TextFixture> {
         ids: None,
     });
     // [F] Fig. 10 / App. A.3 (p. 16): from `a`, P inserts e then d at 1; Q
-    // inserts c at 1, receives e, inserts b at 1. Both outcomes depend only
-    // on which replica's ids are lower.
+    // inserts c at 1, receives e, inserts b at 1. The paper shows an RGA
+    // variant diverging here; the FugueMax results below are derived by
+    // hand from 1a-semantics §2 and depend on how the op ids interleave.
     out.push(TextFixture {
         name: "[F] Fig. 10, Q's ids lower: abcde",
         events: vec![
@@ -263,6 +264,21 @@ pub fn text_fixtures() -> Vec<TextFixture> {
             ins(5, 3, &[4, 2], 1, "b"),
         ],
         text: "adbec",
+        ids: None,
+    });
+    // Third interleaving of the ids (a=1, e=2, c=3, b=4, d=5): e < c, so a's
+    // right children are e then c; b and d are both left children of e,
+    // b < d. Result abdec.
+    out.push(TextFixture {
+        name: "[F] Fig. 10, ids a<e<c<b<d: abdec",
+        events: vec![
+            ins(1, 1, &[], 0, "a"),
+            ins(2, 2, &[1], 1, "e"),
+            ins(5, 2, &[2], 1, "d"),
+            ins(3, 3, &[1], 1, "c"),
+            ins(4, 3, &[3, 2], 1, "b"),
+        ],
+        text: "abdec",
         ids: None,
     });
     // [E] Figs. 1-2 (pp. 2-3): "Helo", then concurrently `l` at 3 and `!`

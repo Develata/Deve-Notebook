@@ -305,12 +305,7 @@ impl EgWalkerText {
                 }
                 if u32::try_from(len).is_err() {
                     // Character offsets are u32 (`CharId`).
-                    return Err(ReplayError::OutOfRange {
-                        event: event.id,
-                        pos: *pos,
-                        len: u32::MAX,
-                        visible: 0,
-                    });
+                    return Err(ReplayError::InsertTooLong(event.id));
                 }
                 let kind = EventKind::Insert {
                     pos: *pos as usize,
