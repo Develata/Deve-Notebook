@@ -10,8 +10,8 @@
 //! |---|---|
 //! | `tree :: (n × m × n) set` with `unique_parent` | `MoveTree::tree`: `child ↦ (parent, name)` |
 //! | `log :: log_op list`, head = greatest `t` | `MoveTree::log`, index 0 = greatest `t` |
-//! | `LogMove t oldp p m c` | `LogMove` |
-//! | `get_parent tree c` | `self.tree.get(&c).cloned()` |
+//! | `LogMove t oldp p m c` | `LogMove`, with `oldp` refined to `Undo` |
+//! | `get_parent tree c` | the entry `tree.insert` displaces in `do_op` |
 //! | `ancestor tree a c` | `is_ancestor` |
 //! | `do_op`, `undo_op`, `redo_op`, `apply_op` | `do_op`, `undo_op`, the redo loop in `MoveTree::apply`, `MoveTree::apply` |
 //!
@@ -21,24 +21,40 @@
 use super::{TreeEntry, TreeReplica};
 use crate::ReplayError;
 use deve_model::{NodeId, OpId, TreeEvent};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 /// A move timestamp `(lamport, op id)`, ordered lexicographically
 /// (`docs/work/1a-semantics.md` §3). Total, because op IDs are unique, and
 /// consistent with causality, because a parent has a smaller `lamport`.
 type Timestamp = (u64, OpId);
 
+/// How to revert one logged move: a refinement of Fig. 4's `oldp`.
+///
+/// The paper records `oldp = get_parent tree c` for every move, skipped or
+/// not, and undo restores it. For a skipped move that restore is a no-op
+/// (the tree was not changed), so `Skipped` records nothing instead of a
+/// copy of the current entry and its name. For an applied move, `Unplaced`
+/// is the paper's `None` and `Was(e)` its `Some e`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum Undo {
+    /// The move was skipped (a self-move or a cycle); the tree is unchanged.
+    Skipped,
+    /// The move was applied and the child was not placed before it.
+    Unplaced,
+    /// The move was applied and the child's entry before it was this.
+    Was(TreeEntry),
+}
+
 /// One entry of the move log: Fig. 4's `LogMove t oldp p m c`.
 ///
-/// `old` is the child's position in the tree *just before* this move was
-/// done (`None` if the child was not placed). It is recorded even when the
-/// move was skipped, so that undo is uniform.
+/// The requested move (`new_parent`, `name`) is kept even when it was
+/// skipped, because redo reruns `do_op` on it and it may apply then.
 #[derive(Clone, PartialEq, Eq, Debug)]
 struct LogMove {
     /// `t`: the move's timestamp.
     ts: Timestamp,
-    /// `oldp`: the child's entry before the move, or `None`.
-    old: Option<TreeEntry>,
+    /// `oldp`, refined: how to revert this move in the current tree.
+    undo: Undo,
     /// `p`: the requested new parent.
     new_parent: NodeId,
     /// `m`: the requested name.
@@ -63,8 +79,9 @@ struct LogMove {
 ///    has exactly the applied IDs.
 /// 3. **Sorted replay.** `tree` equals the result of starting from the
 ///    empty tree and running `do_op` over the applied events in increasing
-///    `ts`; and each `log[i].old` is the child's entry in the tree as it was
-///    just before `log[i]` in that replay.
+///    `ts`; and each `log[i].undo` describes that replay at `log[i]`:
+///    `Skipped` iff the move was skipped there, otherwise `Unplaced` or
+///    `Was(e)` for the child's entry (none, or `e`) just before it.
 /// 4. **Tree shape.** No reserved node is a key of `tree`; there is no
 ///    cycle (walking parent links from any node reaches a node with no
 ///    entry: `ROOT`, `TRASH` or a never-placed ID). One parent per node holds
@@ -80,8 +97,10 @@ struct LogMove {
 pub struct MoveTree {
     /// `child ↦ (parent, name)` for every currently placed node.
     tree: BTreeMap<NodeId, TreeEntry>,
-    /// The move log, strictly descending in `ts` (invariant 1).
-    log: Vec<LogMove>,
+    /// The move log, strictly descending in `ts` (invariant 1). A deque,
+    /// so that the common case, an event newer than every logged one,
+    /// is an O(1) `push_front` rather than an O(n) shift of a `Vec`.
+    log: VecDeque<LogMove>,
     /// The lamport number of every applied event. Doubles as the set of
     /// applied IDs for the duplicate and missing-parent checks.
     lamport: BTreeMap<OpId, u64>,
@@ -140,14 +159,21 @@ impl TreeReplica for MoveTree {
     ///    undo restores the entry the child had before that move);
     /// 2. `do_op` the new event against that tree;
     /// 3. redo `log[k-1]`, …, `log[0]`, smallest first, recomputing each
-    ///    `old` from the tree at that point (Fig. 4 line 39 calls `do_op`
+    ///    `undo` from the tree at that point (Fig. 4 line 39 calls `do_op`
     ///    again, so a skipped move may now apply and vice versa);
     /// 4. insert the new record at index `k`, which keeps invariant 1.
     ///
-    /// Cost: O(|parents| log n) to validate, O(k · d · log N) for undo, do
-    /// and redo (N placed nodes; each `do_op` walks at most `d` ancestors
-    /// with one map lookup each), plus O(|name|) per name clone, and O(n)
-    /// to insert into the log. In-order delivery has `k = 0`.
+    /// Cost, with `N` placed nodes and each `do_op` walking at most `d`
+    /// ancestors at one map lookup each:
+    ///
+    /// - validate: O(|parents| · log n);
+    /// - find `k`: O(log n) (`partition_point` on the sorted log);
+    /// - undo: O(k · log N), plus a name clone per restored entry;
+    /// - do and redo: O((k + 1) · d · log N), plus a name clone per applied
+    ///   move; the new event's own `do_op` costs O(d · log N) even at
+    ///   `k = 0`;
+    /// - insert into the log: O(min(k, n − k)), so O(1) amortized at
+    ///   `k = 0`, the in-order case.
     fn apply(&mut self, event: &TreeEvent) -> Result<(), ReplayError> {
         let lamport = self.validate(event)?;
         let ts = (lamport, event.id);
@@ -156,7 +182,7 @@ impl TreeReplica for MoveTree {
         // not logged (the duplicate check), so no entry equals it.
         let k = self.log.partition_point(|entry| entry.ts > ts);
 
-        for entry in &self.log[..k] {
+        for entry in self.log.range(..k) {
             undo_op(&mut self.tree, entry);
         }
         let record = do_op(
@@ -191,10 +217,11 @@ impl TreeReplica for MoveTree {
 /// record.
 ///
 /// Pre: `tree` is acyclic and `child` is not reserved.
-/// Post: the record's `old` is `child`'s entry before the call. If
-/// `child == new_parent` or `child` is an ancestor of `new_parent`, the tree
-/// is unchanged (the move is skipped); otherwise `child`'s entry becomes
-/// `(new_parent, name)`. Either way the tree stays acyclic: the new edge
+/// Post: if `child == new_parent` or `child` is an ancestor of
+/// `new_parent`, the tree is unchanged and the record's `undo` is
+/// `Skipped`; otherwise `child`'s entry becomes `(new_parent, name)` and
+/// `undo` is `child`'s entry before the call (`Unplaced` or `Was`). Either
+/// way the tree stays acyclic: the new edge
 /// `new_parent → child` closes a cycle only if `new_parent` is `child` or a
 /// descendant of `child`, which is exactly the skipped case.
 fn do_op(
@@ -204,19 +231,24 @@ fn do_op(
     new_parent: NodeId,
     name: String,
 ) -> LogMove {
-    let old = tree.get(&child).cloned();
-    if child != new_parent && !is_ancestor(tree, child, new_parent) {
-        tree.insert(
-            child,
-            TreeEntry {
-                parent: new_parent,
-                name: name.clone(),
-            },
-        );
-    }
+    let undo = if child == new_parent || is_ancestor(tree, child, new_parent) {
+        Undo::Skipped
+    } else {
+        // `insert` hands back the displaced entry by value, so the old
+        // entry moves into the log without a clone. The tree and the log
+        // each own a copy of the name; the log's copy is what redo reuses.
+        let new = TreeEntry {
+            parent: new_parent,
+            name: name.clone(),
+        };
+        match tree.insert(child, new) {
+            None => Undo::Unplaced,
+            Some(old) => Undo::Was(old),
+        }
+    };
     LogMove {
         ts,
-        old,
+        undo,
         new_parent,
         name,
         child,
@@ -226,15 +258,20 @@ fn do_op(
 /// Fig. 4 lines 32–35: reverts one logged move.
 ///
 /// Pre: `tree` is the tree just after `entry` was done (or redone).
-/// Post: `entry.child`'s entry is restored to `entry.old`: removed if it was
-/// `None`, reset otherwise. Every other entry is untouched. For a skipped
-/// move this is a no-op, since `old` is then the current entry.
+/// Post: `Skipped` leaves the tree as is; `Unplaced` removes
+/// `entry.child`'s entry; `Was(e)` resets it to `e`. Every other entry is
+/// untouched.
+///
+/// `entry` is borrowed, so `Was(e)` is cloned into the tree. The redo that
+/// always follows overwrites the record anyway, but keeping the log intact
+/// between the two steps keeps invariant 3 easy to state.
 fn undo_op(tree: &mut BTreeMap<NodeId, TreeEntry>, entry: &LogMove) {
-    match &entry.old {
-        None => {
+    match &entry.undo {
+        Undo::Skipped => {}
+        Undo::Unplaced => {
             tree.remove(&entry.child);
         }
-        Some(old) => {
+        Undo::Was(old) => {
             tree.insert(entry.child, old.clone());
         }
     }
