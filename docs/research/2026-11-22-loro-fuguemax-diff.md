@@ -125,6 +125,23 @@ Random histories (column order: what the history exercises, then the comparison)
 
 "Concurrent insert pairs" counts pairs of insert events where neither is an ancestor of the other, so the histories exercise concurrency heavily. Differences are rare even so: 1.4% of histories. They need a specific shape, described below.
 
+### Rerun with the shared generator (Claude, 2026-11-22)
+
+After W4 landed `testkit::text_history`, `history::source` was switched to it, keeping the same configs and seeds, and `cargo run --release` was rerun (exit 0, 14.7 s). Results:
+
+| config | seeds | events | histories with concurrent inserts | FugueMax ≠ plain Fugue | Loro ≠ FugueMax (order) | Loro ≠ FugueMax (content) | Loro failed | Loro ≠ plain Fugue |
+|---|---|---|---|---|---|---|---|---|
+| default | 1..=1000 | 20,993 | 1000 / 1000 | 25 | 24 | 1 | 0 | 0 |
+| small-ascii | 1..=3000 | 23,242 | 2934 / 3000 | 16 | 15 | 1 | 0 | 0 |
+| wide | 1..=500 | 14,941 | 500 / 500 | 28 | 27 | 1 | 0 | 0 |
+
+The conclusion is unchanged:
+
+- Loro differs from FugueMax on 69 of the 4,500 histories.
+- It never differs from plain Fugue.
+- The differences shrink to the same 9 minimal histories.
+- On the fixtures, 2 of 23 differ from FugueMax and 0 from plain Fugue.
+
 ## Minimal differing histories
 
 The 63 differing histories (61 random, 2 fixtures) shrink to **9 distinct minimal histories**: 6 of kind Order and 3 of kind Content. All 9 are one pattern.

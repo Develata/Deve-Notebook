@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 /// The history source the runner uses. Switch to
 /// `deve_crdt::testkit::text_history` once W4 has landed.
 pub fn source(rng: &mut Rng, cfg: &TextHistoryConfig) -> Vec<TextEvent> {
-    text_history(rng, cfg)
+    deve_crdt::testkit::text_history(rng, cfg)
 }
 
 /// A random, valid text history with the contract of
