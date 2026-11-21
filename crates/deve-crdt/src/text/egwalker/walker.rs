@@ -214,6 +214,17 @@ fn char_id(op: OpId, offset: usize) -> CharId {
 }
 
 /// The internal state of one replay, started at a critical version.
+///
+/// Ownership: the event graph belongs to `EgWalkerText` and outlives every
+/// replay, so methods borrow it as `&[StoredEvent]` per call instead of the
+/// walker holding a reference. That keeps `Walker` free of a lifetime
+/// parameter, so the replica can store it next to the graph without a
+/// self-referential struct. `Clone` is derived because `apply` stages its
+/// work on a copy and installs it only after validation succeeds.
+///
+/// Collections are `BTreeSet`s rather than hash sets: the prepare set's
+/// ascending iteration is the topological order that retreat and advance
+/// need, and ordered iteration keeps runs deterministic.
 #[derive(Clone, Debug)]
 pub(super) struct Walker {
     /// Events `0..base` form the critical version the replay started from.
@@ -342,6 +353,11 @@ impl Walker {
     /// [`Walker::prepare_len`]. If `doc` is given, the transformed operation
     /// is applied to it: `doc` must be the visible text of the effect
     /// version.
+    ///
+    /// `doc` is `None` during a rebuild, which replays without output
+    /// ([E] §3.6 step 2). It is an `Option<&mut _>` rather than a callback,
+    /// so the borrow is plain. The delete loop reborrows it on each pass
+    /// with `as_deref_mut`, which leaves the outer `Option` usable.
     pub(super) fn apply(
         &mut self,
         i: usize,

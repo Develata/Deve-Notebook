@@ -119,9 +119,12 @@ fn assert_rejected_without_effect(
         };
         let mut r = fresh();
         apply_all(&mut r, base);
-        let before = r.visible();
+        // The Debug rendering covers every field: events, document,
+        // critical prefixes, internal state (prepare version included) and
+        // counters.
+        let before = format!("{r:?}");
         assert_eq!(r.apply(bad), Err(expected.clone()), "optimized={optimized}");
-        assert_eq!(r.visible(), before);
+        assert_eq!(format!("{r:?}"), before, "optimized={optimized}");
         r.check_invariants().unwrap();
         let mut control = fresh();
         apply_all(&mut control, base);
@@ -201,6 +204,23 @@ fn positions_are_validated_against_the_parent_version() {
         out(u32::MAX, u32::MAX, 5),
         &rest,
     );
+    // With branches open, a kept internal state (based at {1}) exists. A bad
+    // event that reuses it, or one that needs a rebuild from an earlier
+    // base, must leave it as it was.
+    let open = [base[0].clone(), base[1].clone(), ins(5, 2, &[1], 0, "q")];
+    let mut r = EgWalkerText::new();
+    apply_all(&mut r, &open);
+    assert_eq!(r.internal_base(), Some(1));
+    let out5 = |pos, len, visible| ReplayError::OutOfRange {
+        event: op(3),
+        pos,
+        len,
+        visible,
+    };
+    let rest = [ins(3, 3, &[2, 5], 6, "!")];
+    assert_rejected_without_effect(&open, &ins(3, 3, &[1], 3, "!"), out5(3, 0, 2), &rest);
+    assert_rejected_without_effect(&open, &del(3, 3, &[5], 1, 3), out5(1, 3, 3), &rest);
+    assert_rejected_without_effect(&open, &ins(3, 3, &[], 1, "!"), out5(1, 0, 0), &rest);
     // The boundaries themselves are accepted.
     let mut r = EgWalkerText::new();
     apply_all(&mut r, &base);
@@ -300,9 +320,13 @@ fn rejection_after_a_rebuild_has_no_effect() {
     let mut r = EgWalkerText::new();
     apply_all(&mut r, &base);
     assert_eq!(r.internal_records(), None);
+    let before = format!("{r:?}");
     let bad = ins(4, 2, &[1], 6, "!"); // version {1} has 5 characters
     assert!(matches!(r.apply(&bad), Err(ReplayError::OutOfRange { .. })));
-    assert_eq!(r.stats().rebuilds, 1, "the check needed the internal state");
+    // The check needed a rebuild, but it was staged and dropped.
+    assert_eq!(format!("{r:?}"), before);
+    assert_eq!(r.stats().rebuilds, 0);
+    assert_eq!(r.internal_records(), None);
     assert_eq!(to_string(&r.visible()), ">hello world");
     let good = ins(4, 2, &[1], 5, "!");
     r.apply(&good).unwrap();
@@ -478,6 +502,35 @@ fn run_length_grouping() {
     assert_eq!(r.internal_base(), Some(1));
     assert_eq!(r.internal_records(), Some(4));
     r.check_invariants().unwrap();
+}
+
+/// `text_parents` need not be an antichain (`Frontier` docs): a redundant
+/// ancestor names the same version. At the head that still takes the fast
+/// path; concurrently it interprets positions in the same version.
+#[test]
+fn redundant_parents_name_the_same_version() {
+    let events = vec![
+        ins(1, 1, &[], 0, "ab"),
+        ins(2, 1, &[1], 2, "c"),
+        ins(3, 1, &[1, 2], 0, "<"), // = {2}, the head
+        ins(4, 2, &[1, 2], 3, "!"), // = {2}, concurrent with 3
+        ins(5, 3, &[1, 3], 1, "y"), // = {3}, concurrent with 4
+    ];
+    let mut r = EgWalkerText::new();
+    apply_all(&mut r, &events[..3]);
+    assert_eq!(r.stats().fast_path, 3);
+    assert_eq!(to_string(&r.visible()), "<abc");
+    let expected = oracle::fugue_max(&events);
+    assert_eq!(to_string(&expected), "<yabc!");
+    for order in delivery_orders(&events, 1_000) {
+        for mut r in [EgWalkerText::new(), EgWalkerText::without_optimizations()] {
+            for &i in &order {
+                r.apply(&events[i]).unwrap();
+                r.check_invariants().unwrap();
+            }
+            assert_eq!(r.visible(), expected, "order {order:?}");
+        }
+    }
 }
 
 /// Without optimizations, the internal state is never cleared or rebuilt.

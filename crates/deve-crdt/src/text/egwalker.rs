@@ -107,9 +107,8 @@ pub struct EgWalkerText {
     stats: EgWalkerStats,
 }
 
-/// Counters of what [`EgWalkerText`] did, for tests and diagnostics. They
-/// are not part of the replica's state: an `apply` that fails may still
-/// have counted a rebuild.
+/// Counters of what [`EgWalkerText`] did, for tests and diagnostics. Only
+/// successful applies count.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct EgWalkerStats {
     /// Events applied by the fast path, without internal state.
@@ -339,20 +338,35 @@ impl EgWalkerText {
         })
     }
 
-    /// Rebuilds the internal state from the critical prefix at position
-    /// `at` of `self.critical`, replaying the later events without output.
-    fn rebuild(&mut self, at: usize) {
+    /// Builds the internal state for the critical prefix at position `at`
+    /// of `self.critical`, replaying the later events without output.
+    /// Returns it with the counters it used, without installing either, so
+    /// that a later validation failure can drop both.
+    fn rebuild(&self, at: usize) -> (Walker, EgWalkerStats) {
         let base = &self.critical[at];
         let mut w = Walker::new(base.len, base.doc_len);
+        let mut stats = EgWalkerStats::default();
         for i in base.len..self.events.len() {
             let (r, a) = w.move_to(&self.events, &self.events[i].parents);
-            self.stats.retreats += r as u64;
-            self.stats.advances += a as u64;
+            stats.retreats += r as u64;
+            stats.advances += a as u64;
             w.apply(i, &self.events[i], None);
         }
-        self.stats.rebuilds += 1;
-        self.stats.replayed += (self.events.len() - base.len) as u64;
-        self.walker = Some(w);
+        stats.rebuilds = 1;
+        stats.replayed = (self.events.len() - base.len) as u64;
+        (w, stats)
+    }
+}
+
+impl EgWalkerStats {
+    fn add(&mut self, other: &Self) {
+        self.fast_path += other.fast_path;
+        self.walked += other.walked;
+        self.rebuilds += other.rebuilds;
+        self.replayed += other.replayed;
+        self.clears += other.clears;
+        self.retreats += other.retreats;
+        self.advances += other.advances;
     }
 }
 
@@ -377,10 +391,10 @@ fn check_range(event: &StoredEvent, visible: usize) -> Result<(), ReplayError> {
 }
 
 impl TextReplica for EgWalkerText {
-    /// Validates first; on error nothing observable changes. The internal
-    /// state is a cache: a failed `apply` may have rebuilt it or moved its
-    /// prepare version, which no later result depends on (every `apply`
-    /// positions the prepare version itself).
+    /// Validates before mutating. Errors are checked in the order
+    /// `DuplicateEvent`, `MissingParent`, `EmptyOperation`, `OutOfRange`
+    /// (semantics doc §2). On error the replica is unchanged, including its
+    /// internal state and [`EgWalkerText::stats`].
     fn apply(&mut self, event: &TextEvent) -> Result<(), ReplayError> {
         let stored = self.prepare_event(event)?;
         let idx = self.events.len();
@@ -400,21 +414,30 @@ impl TextReplica for EgWalkerText {
             }
             self.stats.fast_path += 1;
         } else {
+            // Stage: the work happens on a local state with local counters,
+            // installed only after validation succeeds. A kept state is
+            // cloned (O(R + D), within the cost of moving it anyway), since
+            // moving its prepare version is already a mutation.
             let usable = self
                 .walker
                 .as_ref()
-                .is_some_and(|w| w.base() <= self.critical[at].len);
-            if !usable {
-                debug_assert!(self.optimized, "the unoptimized state is rooted at 0");
-                self.rebuild(at);
-            }
-            let w = self.walker.as_mut().expect("present after rebuild");
+                .filter(|w| w.base() <= self.critical[at].len);
+            let (mut w, mut staged) = match usable {
+                Some(w) => (w.clone(), EgWalkerStats::default()),
+                None => {
+                    debug_assert!(self.optimized, "the unoptimized state is rooted at 0");
+                    self.rebuild(at)
+                }
+            };
             let (r, a) = w.move_to(&self.events, &stored.parents);
-            self.stats.retreats += r as u64;
-            self.stats.advances += a as u64;
+            staged.retreats += r as u64;
+            staged.advances += a as u64;
             check_range(&stored, w.prepare_len())?;
+            // Validated: nothing below fails.
             w.apply(idx, &stored, Some(&mut self.doc));
-            self.stats.walked += 1;
+            staged.walked += 1;
+            self.walker = Some(w);
+            self.stats.add(&staged);
         }
 
         // Commit. The new frontier: parents leave it (a frontier element is
