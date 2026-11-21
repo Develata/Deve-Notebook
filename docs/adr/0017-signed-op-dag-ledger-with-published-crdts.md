@@ -13,7 +13,7 @@ History must be preserved, and several humans and AI agents must edit the same M
 - Text: Eg-walker-style event-graph replay with FugueMax ordering for concurrent inserts at the same position (the only order proven maximally non-interleaving and unique; a Lean 4 certificate exists in fplaunchpad/sal, semantic audit still open there).
 - File tree: the Kleppmann et al. 2021 move operation.
 - The sync layer merges automatically and deterministically. Conflicts are a review-layer concern: agents propose on branches; a stale base is rebased or redone, not resolved hunk by hunk.
-- Loro is used only as a test oracle and, under the report's §6.5 conditions, as a fallback materializer fed from the ledger — never as the authority.
+- Loro is used only as a test oracle, never as the authority. The fallback materializer that the report's §6.5 left open is withdrawn (amended 2026-11-22, D28): Loro 1.18.0 orders concurrent inserts like plain Fugue, not FugueMax (`docs/research/2026-11-22-loro-fuguemax-diff.md`). Loro therefore serves as an oracle only on histories where FugueMax and plain Fugue agree.
 - Undo of a delete restores the original element (un-delete); a character stays hidden until every concurrent delete of it is undone.
 - External editor saves are ingested as ops from a baseline-anchored diff (actor = external editor; its text parents are the frontier last written to disk, and positions are interpreted there; authorization dependencies are carried separately — `docs/architecture.md` §4); overlaps are flagged for review, and an ambiguous diff falls back to a review branch.
 
@@ -27,4 +27,5 @@ History must be preserved, and several humans and AI agents must edit the same M
 
 - docs/research/2026-11-crdt/report.md (§3, §5, §6.4–6.7)
 - docs/architecture.md
-- docs/research/2026-11-18-decision-log.md (D2, D3, D12, D15)
+- docs/research/2026-11-18-decision-log.md (D2, D3, D12, D15, D28)
+- docs/research/2026-11-22-loro-fuguemax-diff.md (Loro versus FugueMax, Phase 1a W5)
