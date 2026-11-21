@@ -23,10 +23,14 @@
 //! right siblings by the position of their right origins in the *previous*
 //! list order. That is sound because of two facts:
 //!
-//! - **Origins are older.** A node's parent and right origin belong to the
-//!   version its event was interpreted at, so they were applied before it,
-//!   and are present in the previous order. (Enforced by the key lookup in
-//!   `traverse`, which panics on a missing origin.)
+//! - **Right origins are older.** A new node's right origin belongs to the
+//!   version its event was interpreted at (character `k ≥ 1` of an insert
+//!   reuses character 0's), so it was applied before the event and is in
+//!   the previous order. A node's tree *parent* need not be: character
+//!   `k ≥ 1` hangs under character `k − 1` of the same insert. That is
+//!   harmless, because sort keys use right origins only, never parents.
+//!   (The key lookup in `traverse` panics on a right origin missing from
+//!   the previous order.)
 //! - **Stability.** Adding a node as a new leaf of the tree inserts it into
 //!   one sibling list and leaves the relative traversal order of every other
 //!   node unchanged, provided the sibling keys of the old nodes are unchanged.
@@ -34,9 +38,27 @@
 //!   is the previous order. `apply` debug-asserts stability and the fixed
 //!   point below after every insert.
 //!
-//! So the list order is the unique fixed point: `order = traverse(keys(order))`,
-//! and it depends only on the set of applied events, not on their delivery
-//! order (induction over any causal order of the characters).
+//! So the list order is a fixed point: `order = traverse(keys(order))`.
+//!
+//! **Uniqueness**, by induction on the number of characters. Let `O` be any
+//! fixed point for the tree of an applied event set. Take an event `e` that
+//! no other applied event has in its causal past, and `c` its last
+//! character. Then:
+//!
+//! - `c` is a leaf: a child of `c` would name `c` as its left or right origin,
+//!   so its event would have `e` in its past, or it would be a later
+//!   character of `e`; neither exists.
+//! - no character uses `c` as its right origin: right origins are older than
+//!   their event, and the characters of `e` share character 0's right origin.
+//!
+//! So removing `c` changes no other node's sort key, and `O` without `c` is
+//! a fixed point of the tree without `c`, which holds the characters of an
+//! older applied set (`e`'s first characters count as one-by-one inserts,
+//! `1a-semantics.md` §2). By induction that fixed point is unique, and `c`'s
+//! place in `O` is then determined by keys taken from it alone (its right
+//! origin and its siblings' right origins are older). Hence `O` is unique,
+//! and the order depends only on the set of applied events, not on their
+//! delivery order.
 //!
 //! # Version views
 //!
@@ -240,6 +262,9 @@ impl ReferenceText {
     }
 
     /// Checks `event` and computes its effect without changing `self`.
+    ///
+    /// Precedence (`1a-semantics.md` §2): `DuplicateEvent`, `MissingParent`,
+    /// `EmptyOperation`, `InsertTooLong`, `OutOfRange`.
     fn prepare(&self, event: &TextEvent) -> Result<(BTreeSet<OpId>, Effect), ReplayError> {
         if self.closures.contains_key(&event.id) {
             return Err(ReplayError::DuplicateEvent(event.id));
@@ -262,6 +287,13 @@ impl ReferenceText {
         };
         if empty {
             return Err(ReplayError::EmptyOperation(event.id));
+        }
+        if let TextOp::Insert { text, .. } = &event.op {
+            // `usize` is at most 64 bits on every supported target.
+            let count = u64::try_from(text.chars().count()).unwrap_or(u64::MAX);
+            if insert_too_long(count) {
+                return Err(ReplayError::InsertTooLong(event.id));
+            }
         }
 
         // V = text_parents, the version the event's positions refer to.
@@ -321,7 +353,7 @@ impl ReferenceText {
     ///
     /// Preconditions: `all` is the traversal of `tree(base)` with
     /// tombstones, `visible` its visible part, `pos ≤ visible.len()`, and
-    /// `text` is non-empty.
+    /// `text` is non-empty with at most `u32::MAX` characters.
     fn place(
         &self,
         event: &TextEvent,
@@ -367,7 +399,9 @@ impl ReferenceText {
         for (k, value) in text.chars().enumerate() {
             let id = CharId {
                 op: event.id,
-                offset: u32::try_from(k).expect("an insert holds fewer than 2^32 characters"),
+                // `prepare` rejected inserts of more than u32::MAX
+                // characters, so `k < u32::MAX`.
+                offset: u32::try_from(k).expect("bounded by insert_too_long"),
             };
             let (parent, side) = match nodes.last() {
                 // Character 0 follows the insert rule.
@@ -395,8 +429,10 @@ impl TextReplica for ReferenceText {
     ///
     /// Checks, in this order: [`ReplayError::DuplicateEvent`],
     /// [`ReplayError::MissingParent`] (smallest missing parent),
-    /// [`ReplayError::EmptyOperation`], [`ReplayError::OutOfRange`]. All
-    /// checks run before any mutation, so an error leaves `self` unchanged.
+    /// [`ReplayError::EmptyOperation`], [`ReplayError::InsertTooLong`],
+    /// [`ReplayError::OutOfRange`] (the precedence `1a-semantics.md` §2
+    /// pins). All checks run before any mutation, so an error leaves `self`
+    /// unchanged.
     fn apply(&mut self, event: &TextEvent) -> Result<(), ReplayError> {
         let (closure, effect) = self.prepare(event)?;
 
@@ -451,8 +487,30 @@ impl TextReplica for ReferenceText {
     }
 }
 
+/// Whether an insert of `count` characters exceeds the `CharId` offset
+/// range: offsets are `u32` and the semantics allow at most `u32::MAX`
+/// characters per insert (`1a-semantics.md` §2). A pure function of the
+/// count, so the bound is testable without allocating a huge string.
+fn insert_too_long(count: u64) -> bool {
+    count > u64::from(u32::MAX)
+}
+
 /// Whether `small` is a subsequence of `big` (used by a debug assertion).
 fn is_subsequence(small: &[CharId], big: &[CharId]) -> bool {
     let mut rest = big.iter();
     small.iter().all(|c| rest.any(|b| b == c))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::insert_too_long;
+
+    #[test]
+    fn insert_length_bound() {
+        assert!(!insert_too_long(1));
+        assert!(!insert_too_long(u64::from(u32::MAX) - 1));
+        assert!(!insert_too_long(u64::from(u32::MAX)));
+        assert!(insert_too_long(u64::from(u32::MAX) + 1));
+        assert!(insert_too_long(u64::MAX));
+    }
 }

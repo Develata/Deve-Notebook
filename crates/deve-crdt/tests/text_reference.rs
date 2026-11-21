@@ -188,8 +188,10 @@ fn out_of_range_is_checked_against_the_parent_version() {
 
 #[test]
 fn checks_run_in_the_documented_order() {
-    // Duplicate before everything, then MissingParent, then EmptyOperation,
-    // then OutOfRange (an open detail the semantics doc does not pin).
+    // The precedence `1a-semantics.md` §2 pins: Duplicate, MissingParent,
+    // EmptyOperation, InsertTooLong, OutOfRange. InsertTooLong needs more
+    // than u32::MAX characters, so its bound is unit-tested in
+    // `reference.rs` instead of here.
     let r0 = replica_of(&base());
     let mut r = r0.clone();
     assert_eq!(
@@ -500,8 +502,9 @@ impl OracleText {
     }
 
     /// Checks that the comparator is a strict total order on all elements:
-    /// every pair of the sorted order compares `Less`. A sort alone would
-    /// not notice an inconsistent comparator.
+    /// every pair `i < j` of the sorted order compares `Less` one way and
+    /// `Greater` the other. A sort alone would not notice an inconsistent
+    /// comparator.
     fn assert_total_order(&self) {
         let all: BTreeSet<OpId> = self.closures.keys().copied().collect();
         let order = self.order_in(&all);
@@ -513,6 +516,13 @@ impl OracleText {
                     "oracle comparator is not a total order on {:?}, {:?}",
                     order[i],
                     order[j]
+                );
+                assert_eq!(
+                    self.cmp(order[j], order[i]),
+                    Ordering::Greater,
+                    "oracle comparator is not antisymmetric on {:?}, {:?}",
+                    order[j],
+                    order[i]
                 );
             }
         }
@@ -560,26 +570,35 @@ impl TextReplica for OracleText {
             .flat_map(|p| self.closures[p].iter().copied())
             .collect();
         let (_, visible) = self.visible_in(&v);
-        let visible_len = visible.len() as u32;
+        // Ranges are compared in u64, never truncated; u32 only for the
+        // error payload.
+        let visible_len = u64::try_from(visible.len()).expect("usize fits in u64");
+        let payload_len = u32::try_from(visible.len()).unwrap_or(u32::MAX);
         match &event.op {
             TextOp::Insert { pos, text } => {
                 if text.is_empty() {
                     return Err(ReplayError::EmptyOperation(event.id));
                 }
-                if *pos > visible_len {
+                // Offsets are u32: at most u32::MAX characters per insert.
+                let count = u64::try_from(text.chars().count()).unwrap_or(u64::MAX);
+                if count > u64::from(u32::MAX) {
+                    return Err(ReplayError::InsertTooLong(event.id));
+                }
+                if u64::from(*pos) > visible_len {
                     return Err(ReplayError::OutOfRange {
                         event: event.id,
                         pos: *pos,
                         len: 0,
-                        visible: visible_len,
+                        visible: payload_len,
                     });
                 }
+                let pos = usize::try_from(*pos).expect("pos ≤ visible.len()");
                 // From here on nothing fails. Insert the characters one by
                 // one, each at the version holding the previous ones.
                 v.insert(event.id);
                 for (k, value) in text.chars().enumerate() {
                     let (order, visible) = self.visible_in(&v);
-                    let i = *pos as usize + k;
+                    let i = pos + k;
                     let (left, next) = match i {
                         0 => (LeftOrigin::Start, order.first()),
                         _ => {
@@ -591,7 +610,7 @@ impl TextReplica for OracleText {
                     let right = next.map_or(RightOrigin::End, |&c| RightOrigin::Char(c));
                     let id = CharId {
                         op: event.id,
-                        offset: k as u32,
+                        offset: u32::try_from(k).expect("count ≤ u32::MAX was checked"),
                     };
                     self.elems.insert(
                         id,
@@ -609,16 +628,17 @@ impl TextReplica for OracleText {
                     return Err(ReplayError::EmptyOperation(event.id));
                 }
                 let end = u64::from(*pos) + u64::from(*len);
-                if end > u64::from(visible_len) {
+                if end > visible_len {
                     return Err(ReplayError::OutOfRange {
                         event: event.id,
                         pos: *pos,
                         len: *len,
-                        visible: visible_len,
+                        visible: payload_len,
                     });
                 }
-                self.deletes
-                    .insert(event.id, visible[*pos as usize..end as usize].to_vec());
+                let start = usize::try_from(*pos).expect("pos < end ≤ visible.len()");
+                let end = usize::try_from(end).expect("end ≤ visible.len()");
+                self.deletes.insert(event.id, visible[start..end].to_vec());
                 v.insert(event.id);
             }
         }
@@ -743,17 +763,17 @@ fn splice(before: &[VisibleChar], event: &TextEvent) -> Vec<VisibleChar> {
             let new = text.chars().enumerate().map(|(k, value)| VisibleChar {
                 id: CharId {
                     op: event.id,
-                    offset: k as u32,
+                    offset: u32::try_from(k).unwrap(),
                 },
                 value,
                 author: event.author,
             });
-            let at = *pos as usize;
+            let at = usize::try_from(*pos).unwrap();
             out.splice(at..at, new);
         }
         TextOp::Delete { pos, len } => {
-            let at = *pos as usize;
-            out.drain(at..at + *len as usize);
+            let at = usize::try_from(*pos).unwrap();
+            out.drain(at..at + usize::try_from(*len).unwrap());
         }
     }
     out
@@ -904,9 +924,18 @@ proptest! {
             let order = delivery_order(&events, choices);
             let mut r = ReferenceText::default();
             let mut o = OracleText::default();
-            for &i in &order {
+            for (step, &i) in order.iter().enumerate() {
                 r.apply(&events[i]).unwrap();
                 o.apply(&events[i]).unwrap();
+                // Compare after every step, not only at the end: a wrong
+                // order at a merge can be hidden by a later delete.
+                prop_assert_eq!(
+                    r.visible(),
+                    o.visible(),
+                    "oracle after step {} of order {:?}",
+                    step,
+                    order
+                );
             }
             prop_assert_eq!(&r.visible(), &expected, "order {:?}", order);
             prop_assert_eq!(&o.visible(), &expected, "oracle, order {:?}", order);
