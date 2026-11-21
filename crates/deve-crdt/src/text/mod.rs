@@ -10,7 +10,7 @@
 mod egwalker;
 mod reference;
 
-pub use egwalker::EgWalkerText;
+pub use egwalker::{EgWalkerStats, EgWalkerText};
 pub use reference::ReferenceText;
 
 use crate::{ReplayError, causal_order};
