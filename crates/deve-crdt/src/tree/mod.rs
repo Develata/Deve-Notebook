@@ -1,0 +1,42 @@
+//! The file tree: the Kleppmann et al. (2021) move operation over
+//! [`TreeEvent`]s.
+
+mod moveop;
+
+pub use moveop::MoveTree;
+
+use crate::{ReplayError, causal_order};
+use deve_model::{NodeId, TreeEvent};
+use std::collections::BTreeMap;
+
+/// Where one node currently sits.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct TreeEntry {
+    /// The node's parent ([`NodeId::ROOT`], [`NodeId::TRASH`] or a node).
+    pub parent: NodeId,
+    /// The node's name under that parent.
+    pub name: String,
+}
+
+/// A tree replica that accepts events in any causal order.
+pub trait TreeReplica: Default {
+    /// Applies one event.
+    ///
+    /// Precondition: every op in `event.parents` has been applied.
+    /// On `Err` the replica is unchanged.
+    fn apply(&mut self, event: &TreeEvent) -> Result<(), ReplayError>;
+
+    /// Every node that has ever been placed, with its current position.
+    /// Reserved nodes are not listed.
+    fn nodes(&self) -> BTreeMap<NodeId, TreeEntry>;
+}
+
+/// Builds a replica from an unordered event set by applying the events in
+/// [`causal_order`].
+pub fn replay<R: TreeReplica>(events: &[TreeEvent]) -> Result<R, ReplayError> {
+    let mut replica = R::default();
+    for event in causal_order(events)? {
+        replica.apply(event)?;
+    }
+    Ok(replica)
+}

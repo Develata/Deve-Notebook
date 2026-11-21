@@ -7,3 +7,14 @@
 //! A reference interpreter and an optimized implementation live side by side;
 //! the optimized one must produce the same `(char id, value, author)` sequence
 //! (roadmap Phase 1a). See ADR 0017 and `docs/architecture.md` §4–§5.
+//!
+//! The semantics every implementation follows are pinned in
+//! `docs/work/1a-semantics.md`; the work items are in `docs/work/1a.md`.
+
+mod error;
+mod graph;
+pub mod text;
+pub mod tree;
+
+pub use error::ReplayError;
+pub use graph::{Event, causal_order};

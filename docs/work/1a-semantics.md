@@ -1,0 +1,66 @@
+# Phase 1a semantics
+
+The rules every Phase 1a implementation follows. Implementers read this file and the papers it cites, not each other's code. Rules marked **provisional** are 1a choices that the Phase 1b format freeze may change ([1a.md](1a.md), "Open details").
+
+Sources:
+
+- **[F]** M. Weidner, M. Kleppmann, *The Art of the Fugue: Minimizing Interleaving in Collaborative Text Editing*, arXiv 2305.00583.
+- **[E]** J. Gentle, M. Kleppmann, *Collaborative Text Editing with Eg-walker: Better, Faster, Smaller*, arXiv 2409.14252.
+- **[T]** M. Kleppmann, D. P. Mulligan, V. B. F. Gomes, A. R. Beresford, *A highly-available move operation for replicated trees*, IEEE TPDS 2021, https://martin.kleppmann.com/papers/move-op.pdf.
+
+## 1. Common rules
+
+- **Events and versions.** An event is a `TextEvent` or a `TreeEvent` (`crates/deve-model`). A version is the closure of a `Frontier` under parents. For text, only `text_parents` count; `auth_deps` never order replay or interpret positions (architecture.md §4).
+- **Causal delivery.**
+  - `apply(e)` requires every parent of `e` to be applied already. Otherwise it returns `MissingParent`, naming the smallest missing parent ID.
+  - Applying an ID twice returns `DuplicateEvent`.
+  - An error leaves the replica unchanged.
+- **Convergence.** The state after applying a set of events depends only on the set, never on the delivery order. Every test that compares implementations runs over several causal delivery orders.
+- **IDs and order.** `OpId`, `ActorId` and `NodeId` are compared as byte strings. `CharId` is compared by `(op, offset)`. Phase 1a tests build IDs with `from_u64`, which preserves numeric order.
+
+## 2. Text
+
+Pending: filled in from [F] and [E] before W1 and W2 start. It will pin:
+
+- how a visible position at `text_parents` becomes FugueMax origins, including tombstones and characters not yet inserted at that version;
+- how a multi-character insert expands, and what a delete means;
+- the sibling tie-break key;
+- the compared output.
+
+Fixed already:
+
+- **Position unit (provisional).** Positions and lengths count Unicode scalar values (`char`).
+- **Character IDs (provisional).** Character `i` of an insert op `o` is `CharId { op: o, offset: i }`.
+- **Validation.**
+  - An insert needs `pos ≤ visible length` of its parent version.
+  - A delete needs `pos + len ≤ visible length`.
+  - Otherwise `apply` returns `OutOfRange`. Empty text or zero length returns `EmptyOperation`.
+- **Deletes.**
+  - A delete hides the visible characters in `[pos, pos + len)` of its parent version.
+  - A character deleted by several concurrent deletes is hidden once.
+  - Phase 1a has no undo; un-delete (ADR 0017) comes later.
+- **Compared output.** `visible()` lists the visible characters in document order as `(CharId, value, author)`. `author` is the author of the inserting event.
+
+## 3. File tree (move operation, [T])
+
+- **State.** A map from each placed node to `(parent, name)`, plus the log of applied moves. Reserved nodes `ROOT` and `TRASH` have no parent and are never listed. `nodes()` lists every node that is currently placed.
+- **Timestamps (provisional: derived, not stored).**
+  - For a set of tree events, `lamport(e) = 1 + max{lamport(p) : p ∈ e.parents}`, with the maximum over the empty set being 0.
+  - The timestamp is `ts(e) = (lamport(e), e.id)`, ordered lexicographically.
+  - This order is total, because IDs are unique. It is consistent with causality, because a parent has a smaller `lamport`. It is the order [T] needs: "globally unique and totally ordered" (§3.1, p. 4).
+  - With causal delivery, a later-arriving concurrent event can still have a smaller timestamp than events already applied. That is why the undo–do–redo of [T] §3.4 is needed.
+- **Definitional semantics (sorted replay).** The tree for a set `S` of events is defined as follows: start from the empty tree, take the events of `S` in increasing `ts`, and apply `do_op` to each. For a move of child `c` under `p` with name `m`:
+  - if `c = p`, or `c` is an ancestor of `p` in the current tree, the tree is unchanged (the move is skipped) ([T] Fig. 4 lines 26–30);
+  - otherwise `c`'s entry becomes `(p, m)`, which creates `c` if it was not placed before.
+
+  `c` is an ancestor of `p` if walking parent links up from `p` reaches `c`.
+- **Incremental semantics.**
+  - `apply` must give exactly the tree of sorted replay over the applied set, whatever the causal delivery order.
+  - [T]'s method: keep the log in descending `ts`. To apply an event, undo every logged move with a greater `ts`, `do_op` the new event, then redo the undone moves; redo recomputes each old parent ([T] Fig. 4 lines 32–52, §3.4).
+  - Skipped moves are logged too, because a later lower-`ts` move can make them valid ([T] §3.5, p. 7).
+- **Reserved nodes.**
+  - A move whose `child` is `ROOT` or `TRASH` returns `ReservedNode`.
+  - `new_parent` may be any node. Moving under `TRASH` deletes a node, and its children stay under it ([T] §3.6, p. 7).
+  - Moving under a node that was never placed is applied as is, as in [T]. Whether such a move is valid is a ledger rule for Phase 2.
+- **Names.** The name is the move's metadata. Two nodes with the same name under one parent are both kept. Disambiguating them belongs to Phase 2 materialization ([T] §3.5, p. 7).
+- **Not in 1a:** log truncation at causal stability ([T] §3.7), garbage collection of the trash, and sibling ordering.

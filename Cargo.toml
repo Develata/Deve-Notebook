@@ -12,6 +12,10 @@ publish = false
 
 [workspace.dependencies]
 deve-model = { path = "crates/deve-model" }
+# Library error types (AGENTS.md: thiserror in libraries).
+thiserror = "2"
+# Dev-only: property tests that deve-crdt changes require (AGENTS.md gates).
+proptest = "1"
 
 [workspace.lints.rust]
 unsafe_code = "deny"
