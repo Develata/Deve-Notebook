@@ -22,7 +22,7 @@
 - 新骨架先只有 `deve-model`、`deve-crdt`（早删时是新 workspace 的全部成员，并存时是新增成员）。
 - 决定 2（文档分层）获批前，新设计写进 `architecture.md` 或 ADR，不再扩充旧 `docs/plan/`；`docs/report/` 只放日期证据。
 
-### Phase 1a — 纯算法内核（无 IO）
+### Phase 1a — 纯算法内核（无 IO）（验收门已通过，2026-11-22：见 `docs/work/1a.md`；可选的 spike 7 Lean 规格未做）
 
 - `deve-model`、`deve-crdt`：FugueMax 参考解释器、Eg-walker 式回放、move-op 目录树。
 - 验收门：
