@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc dabf5f003f91e3b6f0126481931fe27ee1fff90e5a79d1b6a0ebd418e4c40f8d # shrinks to replicas = 5, steps = [Step { replica: 7, kind: 0, a: 0, b: 0, text: [0, 0], salt: 26156, other: 0 }, Step { replica: 171, kind: 0, a: 0, b: 0, text: [0], salt: 1383, other: 0 }, Step { replica: 71, kind: 0, a: 0, b: 0, text: [0], salt: 0, other: 0 }, Step { replica: 212, kind: 8, a: 0, b: 0, text: [0], salt: 0, other: 181 }, Step { replica: 118, kind: 0, a: 0, b: 0, text: [0, 0], salt: 0, other: 0 }, Step { replica: 111, kind: 0, a: 8201669, b: 0, text: [0], salt: 55922, other: 0 }, Step { replica: 83, kind: 5, a: 1532204947, b: 0, text: [0], salt: 0, other: 0 }, Step { replica: 53, kind: 8, a: 0, b: 0, text: [0], salt: 0, other: 27 }, Step { replica: 178, kind: 0, a: 2766758649, b: 0, text: [0], salt: 0, other: 0 }], seeds = [1, 1, 1, 1]
