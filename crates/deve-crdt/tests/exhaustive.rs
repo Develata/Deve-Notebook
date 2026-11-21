@@ -75,12 +75,21 @@
 //! renaming of exactly one such history (rename by first appearance; the
 //! scan order depends only on IDs and parents). The semantics
 //! (`1a-semantics.md` §3) use nodes only through equality and parent links,
-//! so the sorted replay of a renamed history is the renamed tree. This
-//! assumes `MoveTree` is equally oblivious to node IDs; histories of up to
-//! 3 moves are checked under every naming, which tests that assumption at
-//! that size. Without it, the 4-move level is 19,845,000 applications
-//! (estimated at about 280 s in a debug build from a timed sample); with
-//! it, 3,323,376.
+//! so the sorted replay of a renamed history is the renamed tree.
+//!
+//! This is a deviation from the `1a.md` bound, which names no
+//! deduplication, and it assumes that `MoveTree` is equally oblivious to
+//! node IDs. That holds by reading `src/tree/moveop.rs` (at 0bacbbc3d): it
+//! uses a `NodeId` only as a key of `get`/`insert`/`remove` on its tree
+//! map, in `==` comparisons and in `is_reserved`, and it never iterates,
+//! ranges over or sorts by node order (`nodes()` returns the map, compared
+//! as a map). Renaming non-reserved nodes therefore commutes with `apply`.
+//! It is also tested: histories of up to 3 moves are checked under every
+//! naming. Re-read `moveop.rs` if it changes. Without the deduplication
+//! the 4-move level is 19,845,000 applications; measured on 2026-11-22 in
+//! a debug build over 12 tree shards, this test binary took 67 s wall
+//! time and 397 s CPU, against 30 s and 184 s with it (3,323,376
+//! applications).
 //!
 //! **Size** (2026-11-22): 60, 4,050 and 256,500 histories of 1, 2 and 3
 //! moves (567,000 orders of the 3-move ones); 1,856,682 name-canonical
