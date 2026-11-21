@@ -67,8 +67,9 @@ fn config() -> Config {
 proptest! {
     #![proptest_config(config())]
 
-    /// `replicas` and `steps` are separate parameters, so a failure
-    /// shrinks towards a smaller history and not only towards another seed.
+    /// Proptest shrinks these parameters, not individual generation steps:
+    /// a shrunk failure has fewer replicas or steps, or other seeds, and the
+    /// generator rebuilds the whole history from them.
     #[test]
     fn reference_and_egwalker_agree(
         replicas in 2usize..=5,
@@ -90,7 +91,10 @@ proptest! {
 #[test]
 fn fixtures_agree() {
     for fixture in common::text_fixtures::text_fixtures() {
-        for order in common::order::delivery_orders(&fixture.events, 2_000) {
+        let orders = common::order::delivery_orders(&fixture.events, 2_000);
+        // A cyclic fixture would have no orders and pass with no comparison.
+        assert!(!orders.is_empty(), "{}: no delivery order", fixture.name);
+        for order in orders {
             compare(&fixture.events, &order);
         }
     }

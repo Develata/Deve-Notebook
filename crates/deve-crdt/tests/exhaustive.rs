@@ -3,26 +3,40 @@
 //!
 //! # Text
 //!
-//! **Bound.** Every history of at most [`TEXT_EVENTS`] = 4 events from 2
-//! replicas such that:
+//! **Bound.** Every history of at most [`TEXT_EVENTS`] = 4 events such
+//! that:
 //!
-//! - each event's `text_parents` are the heads of a causally closed set of
-//!   earlier events (an antichain; every version is reachable this way)
-//!   that contains the author's own previous event, so each replica's
-//!   events form a causal chain;
+//! - each event's `text_parents` are the heads of any causally closed set
+//!   of earlier events (an antichain; every version is reachable this
+//!   way), so every DAG shape of up to 4 events occurs, three or four
+//!   mutually concurrent roots included;
 //! - an insert is `"a"` or `"ab"` at every valid position of its parent
 //!   version, and a delete has length 1 or 2 at every valid position;
 //! - op IDs take the values `1..=4`, in every assignment (so every relative
 //!   op-ID order);
-//! - authors are `ActorId::from_u64(1)` and `ActorId::from_u64(2)`.
+//! - the author is a function of the op ID, `ActorId::from_u64(1 + id % 2)`
+//!   ([`text_author`]).
 //!
-//! This is the `1a.md` proposal with one cut: the proposal's inserts draw
-//! 1–2 characters from a 2-letter alphabet (6 texts), here one text per
-//! length. Character values never order anything in the semantics, and the
-//! compared output still pins `(CharId, value, author)`. Even 4 texts give
-//! 25,613,184 four-event delivery paths, far beyond the 60 s debug budget;
-//! 2 texts give 2,352,960. Non-antichain parent frontiers, which name the
-//! same versions, are not enumerated.
+//! Up to [`TEXT_VALUE_EVENTS`] = 3 events, the inserts are every text of
+//! 1–2 characters over `{a, b}` (6 texts) instead.
+//!
+//! **Cuts against the `1a.md` proposal**, which asks for 4 events from 2
+//! replicas with inserts of 1–2 characters from a 2-letter alphabet:
+//!
+//! - **Texts at 4 events.** One text per length. Character values never
+//!   order characters or interpret positions, so this keeps every ordering
+//!   and position case; it does not vary values at 4 events. Values are
+//!   varied in the 3-event layer, so an implementation that rebuilds values
+//!   from offsets, or mixes up values of equal-length inserts, fails there.
+//! - **Authors.** Fixed per op ID instead of chosen. `text_parents` is the
+//!   edit base and authors never order anything, so the shapes are not
+//!   restricted to two causal chains (an earlier version of this test did
+//!   restrict them, which excluded valid histories such as one author
+//!   editing from an older version). With both author choices per event
+//!   the 4-event level would be 16 times larger: 2,764,352 histories and
+//!   6,989,184 delivery paths. The output check still compares authors.
+//! - **Parents.** Non-antichain frontiers, which name the same versions as
+//!   antichains, are not enumerated.
 //!
 //! **Enumeration.** A depth-first walk over delivery sequences: a node is a
 //! sequence of applied events plus the three replicas after it, and a child
@@ -33,16 +47,23 @@
 //! event in every order". A path counts as a history when its sequence is
 //! `causal_order` of its set (smallest ready ID first), so each event set
 //! is counted once. Nothing else is deduplicated: histories that differ
-//! only by renaming actors or IDs are all checked.
+//! only by renaming IDs are all checked.
 //!
 //! One test walks every history of up to 3 events by increasing event
 //! count, so a failure there has the fewest events. The 4-event level is
 //! split into [`TEXT_SHARDS`] tests by the index of the 2-event prefix.
+//! Every layer and shard asserts its exact size.
 //!
-//! **Size** (2026-11-22): 16, 720 and 37,344 histories of 1, 2 and 3
-//! events; 1,452,960 histories of 4 events with 2,352,960 delivery orders.
-//! A plain-Fugue mutant of the reference (right siblings by `CharId` only)
-//! passes the 3-event level and fails every 4-event shard.
+//! **Size** (2026-11-22): with every text, 24, 1,536 and 133,464 histories
+//! of 1, 2 and 3 events (208,368 delivery paths at 3 events); with
+//! `"a"`/`"ab"`, 172,772 histories of 4 events with 436,824 delivery
+//! paths.
+//!
+//! Mutants, checked in a scratch copy on 2026-11-22: a plain-Fugue
+//! reference (right siblings by `CharId` only) passes the 3-event layer and
+//! fails both 4-event shards; an Eg-walker that rebuilds values from
+//! offsets (`a` at offset 0, `b` after) passes the 4-event shards and
+//! fails the every-text layer at 1 event.
 //!
 //! # Tree
 //!
@@ -149,16 +170,20 @@ fn rank(bytes: &[u8; 32]) -> u64 {
 
 /// Most events in a text history.
 const TEXT_EVENTS: usize = 4;
-/// Replicas (actors) of a text history.
-const TEXT_REPLICAS: usize = 2;
-/// Insert texts: one per length 1–2 (see the module docs).
+/// Insert texts of the full bound: one per length 1–2 (see the module
+/// docs).
 const TEXT_INSERTS: [&str; 2] = ["a", "ab"];
+/// Insert texts of the value-variation layer: every text of 1–2 characters
+/// over `{a, b}`.
+const TEXT_ALL_INSERTS: [&str; 6] = ["a", "b", "aa", "ab", "ba", "bb"];
+/// Most events of the value-variation layer.
+const TEXT_VALUE_EVENTS: usize = 3;
 /// Delete lengths.
 const TEXT_DELETE_LENS: [u32; 2] = [1, 2];
 /// Depth at which the 4-event level is split into shards.
 const TEXT_SPLIT_DEPTH: usize = 2;
 /// Number of 4-event shards.
-const TEXT_SHARDS: usize = 6;
+const TEXT_SHARDS: usize = 2;
 
 /// Coverage flags: kinds of case the enumeration must include.
 const SAME_POS_LOWER_ID_SHORTER: usize = 0;
@@ -196,8 +221,6 @@ struct TextPath {
     events: Vec<TextEvent>,
     /// Closure of each event, itself included, as a mask over positions.
     closure: Vec<u8>,
-    /// Author index of each event.
-    author: Vec<usize>,
     ids: Vec<u64>,
     kind: Vec<Kind>,
     /// Coverage flags of each prefix, as a bit set.
@@ -241,6 +264,8 @@ struct Pass {
     /// `Some((shard, of))`: only below the 2-event prefixes whose index is
     /// `shard` modulo `of`.
     shard: Option<(usize, usize)>,
+    /// The insert texts.
+    texts: &'static [&'static str],
 }
 
 /// Visible characters at the version named by the down-set `down`.
@@ -257,13 +282,13 @@ fn text_visible_at(path: &TextPath, down: u8) -> Vec<VisibleChar> {
 }
 
 /// Every operation in the bound at a parent version of `len` characters.
-fn text_ops(len: u32) -> Vec<TextOp> {
+fn text_ops(len: u32, texts: &[&str]) -> Vec<TextOp> {
     let mut ops = Vec::new();
     for pos in 0..=len {
-        for text in TEXT_INSERTS {
+        for text in texts {
             ops.push(TextOp::Insert {
                 pos,
-                text: text.to_owned(),
+                text: (*text).to_owned(),
             });
         }
     }
@@ -407,6 +432,14 @@ fn text_kind(op: &TextOp, version: &[VisibleChar]) -> Kind {
     }
 }
 
+/// The author of the event with ID `id`: a function of the ID, so that
+/// every delivery order of one event set builds the same events. Authors
+/// never order anything; two actors still let the output check catch an
+/// author mix-up.
+fn text_author(id: u64) -> ActorId {
+    ActorId::from_u64(1 + id % 2)
+}
+
 /// The depth-first walk (see the module docs). `split` counts 2-event
 /// prefixes in walk order, for sharding.
 fn text_walk(
@@ -448,42 +481,34 @@ fn text_walk(
             .filter(|&i| mask & (1 << i) != 0)
             .map(|i| path.events[i].id)
             .collect();
-        for author in 0..TEXT_REPLICAS {
-            // The author's own earlier events must be in the parent version.
-            if (0..k).any(|i| path.author[i] == author && down & (1 << i) == 0) {
-                continue;
-            }
-            for op in text_ops(u32::try_from(version.len()).unwrap()) {
-                let kind = text_kind(&op, &version);
-                for id in 1..=u64::try_from(TEXT_EVENTS).unwrap() {
-                    if path.ids.contains(&id) {
-                        continue;
-                    }
-                    let event = TextEvent {
-                        id: OpId::from_u64(id),
-                        author: ActorId::from_u64(u64::try_from(author).unwrap() + 1),
-                        text_parents: text_parents.clone(),
-                        auth_deps: Frontier::root(),
-                        op: op.clone(),
-                    };
-                    let next = text_step(state, path, &event);
-                    let flags = path.flags.last().copied().unwrap_or(0)
-                        | text_new_flags(path, down, id, mask.count_ones(), &kind);
-                    let child_canonical = canonical && stays_canonical(&path.ids, mask, id);
-                    path.events.push(event);
-                    path.closure.push(down | (1 << k));
-                    path.author.push(author);
-                    path.ids.push(id);
-                    path.kind.push(kind.clone());
-                    path.flags.push(flags);
-                    text_walk(pass, path, &next, child_canonical, split, counts);
-                    path.events.pop();
-                    path.closure.pop();
-                    path.author.pop();
-                    path.ids.pop();
-                    path.kind.pop();
-                    path.flags.pop();
+        for op in text_ops(u32::try_from(version.len()).unwrap(), pass.texts) {
+            let kind = text_kind(&op, &version);
+            for id in 1..=u64::try_from(TEXT_EVENTS).unwrap() {
+                if path.ids.contains(&id) {
+                    continue;
                 }
+                let event = TextEvent {
+                    id: OpId::from_u64(id),
+                    author: text_author(id),
+                    text_parents: text_parents.clone(),
+                    auth_deps: Frontier::root(),
+                    op: op.clone(),
+                };
+                let next = text_step(state, path, &event);
+                let flags = path.flags.last().copied().unwrap_or(0)
+                    | text_new_flags(path, down, id, mask.count_ones(), &kind);
+                let child_canonical = canonical && stays_canonical(&path.ids, mask, id);
+                path.events.push(event);
+                path.closure.push(down | (1 << k));
+                path.ids.push(id);
+                path.kind.push(kind.clone());
+                path.flags.push(flags);
+                text_walk(pass, path, &next, child_canonical, split, counts);
+                path.events.pop();
+                path.closure.pop();
+                path.ids.pop();
+                path.kind.pop();
+                path.flags.pop();
             }
         }
     }
@@ -503,21 +528,38 @@ fn text_pass(pass: Pass) -> TextCounts {
     counts
 }
 
-/// Every text history of at most 3 events in the bound, in every delivery
-/// order, by increasing event count. Also checks that the enumeration
-/// contains each required kind of case.
+/// Pinned sizes of the text enumeration, so that a silently shrinking
+/// enumeration fails: `(histories, delivery paths)` per event count.
+///
+/// Value-variation layer ([`TEXT_ALL_INSERTS`]), 1 to 3 events.
+const TEXT_VALUE_SIZES: [(u64, u64); 3] = [(24, 24), (1_536, 1_752), (133_464, 208_368)];
+/// The 4-event level with [`TEXT_INSERTS`], per shard.
+const TEXT_SHARD_SIZES: [(u64, u64); TEXT_SHARDS] = [(84_570, 218_412), (88_202, 218_412)];
+
+/// Every text history of at most [`TEXT_VALUE_EVENTS`] = 3 events with
+/// every insert text of 1–2 characters over `{a, b}`, in every delivery
+/// order, by increasing event count. This layer varies character values
+/// (so an implementation that rebuilds values from offsets fails here) and
+/// contains the `"a"`/`"ab"` bound up to 3 events. Also checks that the
+/// enumeration contains each required kind of case.
 #[test]
-fn text_every_history_up_to_3_events() {
+fn text_every_history_up_to_3_events_with_every_text() {
     let started = Instant::now();
     let mut flags = [0u64; 6];
-    for target in 1..TEXT_EVENTS {
+    for target in 1..=TEXT_VALUE_EVENTS {
         let counts = text_pass(Pass {
             target,
             shard: None,
+            texts: &TEXT_ALL_INSERTS,
         });
         eprintln!(
-            "text, {target} events: {} histories, {} (history, order) pairs",
+            "text, {target} events, every text: {} histories, {} (history, order) pairs",
             counts.histories, counts.orders
+        );
+        assert_eq!(
+            (counts.histories, counts.orders),
+            TEXT_VALUE_SIZES[target - 1],
+            "the enumeration size changed"
         );
         for (total, n) in flags.iter_mut().zip(counts.flags) {
             *total += n;
@@ -536,6 +578,7 @@ fn text_4_event_shard(shard: usize) {
     let counts = text_pass(Pass {
         target: TEXT_EVENTS,
         shard: Some((shard, TEXT_SHARDS)),
+        texts: &TEXT_INSERTS,
     });
     eprintln!(
         "text, 4 events, shard {shard} of {TEXT_SHARDS}: {} histories, {} (history, order) \
@@ -545,7 +588,11 @@ fn text_4_event_shard(shard: usize) {
         started.elapsed(),
         counts.flags
     );
-    assert!(counts.histories > 0);
+    assert_eq!(
+        (counts.histories, counts.orders),
+        TEXT_SHARD_SIZES[shard],
+        "the enumeration size changed"
+    );
 }
 
 #[test]
@@ -556,26 +603,6 @@ fn text_every_4_event_history_shard_0() {
 #[test]
 fn text_every_4_event_history_shard_1() {
     text_4_event_shard(1);
-}
-
-#[test]
-fn text_every_4_event_history_shard_2() {
-    text_4_event_shard(2);
-}
-
-#[test]
-fn text_every_4_event_history_shard_3() {
-    text_4_event_shard(3);
-}
-
-#[test]
-fn text_every_4_event_history_shard_4() {
-    text_4_event_shard(4);
-}
-
-#[test]
-fn text_every_4_event_history_shard_5() {
-    text_4_event_shard(5);
 }
 
 // ===========================================================================
@@ -908,6 +935,18 @@ fn tree_walk(s: &mut TreeSet, shard: usize, of: usize, index: &mut usize, counts
     }
 }
 
+/// Pinned sizes per shard, so that a silently shrinking enumeration fails:
+/// histories of 1 and 2 moves (shard 0 only), 3-move histories and their
+/// delivery orders, name-canonical 4-move histories and their delivery
+/// orders. These count the semantic objects, not `apply` calls (which
+/// depend on how many replica states compare equal). Totals: 60, 4,050,
+/// 256,500, 567,000, 1,856,682 and 8,138,880.
+const TREE_SHARD_SIZES: [[u64; 6]; TREE_SHARDS] = [
+    [60, 4_050, 85_500, 189_000, 648_459, 2_798_496],
+    [0, 0, 85_500, 189_000, 589_329, 2_627_424],
+    [0, 0, 85_500, 189_000, 618_894, 2_712_960],
+];
+
 fn tree_shard(shard: usize) {
     let started = Instant::now();
     let mut counts = TreeCounts::default();
@@ -923,7 +962,18 @@ fn tree_shard(shard: usize) {
         "tree, shard {shard} of {TREE_SHARDS}: {counts:?}, {:?}",
         started.elapsed()
     );
-    assert!(counts.histories_4 > 0);
+    assert_eq!(
+        [
+            counts.histories_1,
+            counts.histories_2,
+            counts.histories_3,
+            counts.orders_3,
+            counts.histories_4,
+            counts.orders_4,
+        ],
+        TREE_SHARD_SIZES[shard],
+        "the enumeration size changed"
+    );
     assert!(counts.sampled_skipped > 0 && counts.sampled_cycles > 0);
     assert!(counts.sampled_trash > 0 && counts.sampled_concurrent > 0);
 }

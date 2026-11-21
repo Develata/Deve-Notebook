@@ -3,8 +3,8 @@
 //! delivery orders are exactly the causal ones.
 
 use deve_crdt::testkit::{
-    Rng, TextHistoryConfig, TreeHistoryConfig, concurrent_events, delivery_orders,
-    random_delivery_order, text_history, text_stats, tree_history, tree_stats,
+    Rng, TREE_MAX_NODES, TextHistoryConfig, TreeHistoryConfig, concurrent_events, delivery_orders,
+    random_delivery_order, text_history, text_stats, tree_history, tree_node, tree_stats,
 };
 use deve_crdt::text::{ReferenceText, TextReplica};
 use deve_crdt::tree::{MoveTree, TreeReplica};
@@ -435,4 +435,109 @@ fn causal_order_and_generated_histories_agree_on_causality() {
         let order = random_delivery_order(&events, &mut Rng::new(seed));
         assert!(is_causal(&events, &order));
     }
+}
+
+// ---------------------------------------------------------------------------
+// Edges: parents outside the set, duplicate IDs, config limits
+// ---------------------------------------------------------------------------
+
+fn tree_mv(id: u64, parents: &[u64]) -> TreeEvent {
+    TreeEvent {
+        id: OpId::from_u64(id),
+        author: ActorId::from_u64(1),
+        parents: parents.iter().map(|&p| OpId::from_u64(p)).collect(),
+        op: TreeMove {
+            child: NodeId::from_u64(1),
+            new_parent: NodeId::ROOT,
+            name: format!("n{id}"),
+        },
+    }
+}
+
+/// Statistics use the DAG induced on the set: an event whose frontier
+/// names two ops, one of them outside the set, is not a merge.
+#[test]
+fn stats_ignore_parents_outside_the_set() {
+    let text = vec![ins(1, &[]), ins(2, &[1, 99]), ins(3, &[98, 99])];
+    let s = text_stats(&text);
+    assert_eq!((s.merges, s.heads), (0, 2));
+    let both = vec![ins(1, &[]), ins(2, &[]), ins(3, &[1, 2, 99])];
+    assert_eq!(text_stats(&both).merges, 1);
+
+    let tree = vec![tree_mv(1, &[]), tree_mv(2, &[1, 99]), tree_mv(3, &[98, 99])];
+    let s = tree_stats(&tree);
+    assert_eq!((s.merges, s.heads), (0, 2));
+    let both = vec![tree_mv(1, &[]), tree_mv(2, &[]), tree_mv(3, &[1, 2, 99])];
+    assert_eq!(tree_stats(&both).merges, 1);
+}
+
+#[test]
+#[should_panic(expected = "two events share the ID")]
+fn delivery_orders_reject_duplicate_ids() {
+    delivery_orders(&[ins(1, &[]), ins(1, &[])], 10);
+}
+
+#[test]
+#[should_panic(expected = "two events share the ID")]
+fn stats_reject_duplicate_ids() {
+    text_stats(&[ins(1, &[]), ins(2, &[1]), ins(1, &[])]);
+}
+
+#[test]
+fn delivery_orders_with_limit_zero_or_a_cycle_are_empty() {
+    assert!(delivery_orders(&[ins(1, &[])], 0).is_empty());
+    assert!(delivery_orders::<TextEvent>(&[], 0).is_empty());
+    assert!(delivery_orders(&[ins(1, &[2]), ins(2, &[1])], 10).is_empty());
+}
+
+/// The largest valid node pool works at one step, for many seeds (seed 2
+/// reaches the `ROOT`-or-pool draw), and nodes stay in the pool.
+#[test]
+fn tree_history_accepts_the_largest_node_pool() {
+    for seed in 0..64 {
+        let cfg = TreeHistoryConfig {
+            replicas: 1,
+            steps: 1,
+            nodes: TREE_MAX_NODES,
+            ..TreeHistoryConfig::default()
+        };
+        let events = tree_history(&mut Rng::new(seed), &cfg);
+        assert_eq!(events.len(), 1);
+        let child = u64::from_be_bytes(events[0].op.child.0[24..].try_into().unwrap());
+        assert!((1..=u64::from(u32::MAX)).contains(&child));
+        assert!(!events[0].op.child.is_reserved());
+    }
+    assert_eq!(
+        tree_node(TREE_MAX_NODES - 1),
+        NodeId::from_u64(u64::from(u32::MAX))
+    );
+}
+
+#[test]
+#[should_panic(expected = "more than u32::MAX nodes")]
+fn tree_history_rejects_a_node_pool_past_the_limit() {
+    let cfg = TreeHistoryConfig {
+        replicas: 1,
+        steps: 1,
+        nodes: usize::MAX,
+        ..TreeHistoryConfig::default()
+    };
+    tree_history(&mut Rng::new(2), &cfg);
+}
+
+#[test]
+#[should_panic(expected = "tree_node: n + 1 overflows u64")]
+fn tree_node_rejects_the_last_index() {
+    tree_node(usize::try_from(u64::MAX).unwrap());
+}
+
+#[test]
+#[should_panic(expected = "steps × max_insert exceeds u32::MAX")]
+fn text_history_rejects_documents_past_u32() {
+    let cfg = TextHistoryConfig {
+        steps: 2,
+        max_insert: usize::try_from(u32::MAX).unwrap(),
+        ..TextHistoryConfig::default()
+    };
+    text_history(&mut Rng::new(1), &cfg);
 }
