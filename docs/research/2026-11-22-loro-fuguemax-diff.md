@@ -28,7 +28,7 @@ Loro 1.18.0 does not order text like FugueMax. On every history compared, it ord
 
 Events are taken in `deve_crdt::causal_order`. For each event `e`:
 
-1. **Fork at the parents.** `e.text_parents` is reduced to an antichain, because our `Frontier` allows redundant entries and Loro frontiers must not have them. Each parent becomes the Loro ID of its last op, and the accumulated document is forked there with `LoroDoc::fork_at` (`loro/src/lib.rs:180`). An event with no parents uses a fresh `LoroDoc`.
+1. **Fork at the parents.** `e.text_parents` is reduced to an antichain, because our `Frontier` allows redundant entries. This is a precaution: whether Loro accepts a non-antichain frontier was not checked. Each parent becomes the Loro ID of its last op, and the accumulated document is forked there with `LoroDoc::fork_at` (`loro/src/lib.rs:180`). An event with no parents uses a fresh `LoroDoc`.
 2. **Set the peer.** `set_peer_id(1 + rank(e.id))` (`loro/src/lib.rs:1305`). `rank` is the position of `e.id` among all op IDs of the history, in ascending byte order. `u64::MAX` is reserved (`loro-internal/src/loro.rs:263`); peer 0 is avoided only for readability.
 3. **Apply the edit.** `LoroText::insert(pos, text)` or `delete(pos, len)`, both in Unicode scalar positions (`loro/src/lib.rs:2923`, `:2940`). Then `commit`.
 4. **Record the event's frontier.** The fork's oplog frontier must be one ID with peer `1 + rank(e.id)`. Otherwise the run fails, so the ID is read, not assumed.
@@ -232,19 +232,20 @@ The fallback remains possible only if one of these holds, and each one is an own
 - The fixture and random counts above, with fixed seeds.
 - Loro equals the tool's plain-Fugue interpreter on all 4,500 random histories and 23 fixtures and probes.
 - Loro differs from FugueMax on exactly the histories where plain Fugue does.
-- Every difference shrinks to the pattern above, and the swap probe classifies every Order difference as real.
+- Every difference shrinks to the pattern above. The swap probe ran on the six minimal Order histories and classifies all six as real.
+- Arrival order does not explain the differences. `causal_order` imports the smallest ready ID first, so in Orders 2, 4 and 6, `X` reaches the accumulated document before `Y`, and in Orders 1, 3 and 5 after it. In all six, Loro puts the smaller peer first.
 - The peer mapping gives ascending-ID order on same-origin ties; positions are Unicode scalars; counters equal `CharId` offsets.
 - Each event's Loro frontier was a single ID of its own peer, and no import left pending changes.
 
 **Inferred:**
 
 - That Loro implements plain Fugue in general, beyond the 4,523 histories. This rests on the agreement above and on reading `crdt_rope.rs:63–245`, not on a proof.
-- That no peer assignment chosen at the time an op is created can reproduce FugueMax. A sketch:
-  - FugueMax's order of the right siblings `X` and `Y` depends on `Y`'s right origin, which `X`'s creator cannot know;
-  - Loro's order depends only on the two peers.
-
-  A materializer that reassigns peers after seeing the whole event set is not ruled out by this argument.
 - That differences stay rare in real editing. 1.4% of random histories is a property of these generators, not of real workloads.
+
+**Which conclusion rests on which oracle.**
+
+- "Loro differs from FugueMax on 61 random histories and on the Fig. 7 swapped-ID fixture", the minimal histories and the swap probes rest only on `ReferenceText` (W1, reviewed) and Loro.
+- "Loro equals plain Fugue" and the "FugueMax ≠ plain Fugue" column also rest on `fugue.rs`.
 
 **Not verified:**
 
@@ -259,9 +260,9 @@ The fallback remains possible only if one of these holds, and each one is an own
 
 ## Open questions
 
-1. Does a whole-history peer assignment exist that makes Loro match FugueMax?
-   - Pairwise demands such as "X before Y" might be cyclic.
-   - A new event could force existing peers to be renumbered, which means rebuilding the Loro document.
+1. Does any peer assignment make Loro match FugueMax? This is a conjecture in both directions, neither argued to a conclusion here.
+   - **Chosen when an op is created.** Each creator knows its own right origin. `Y`'s creator could therefore encode `Y`'s right origin in `Y`'s peer, so the simple argument "`X`'s creator cannot know `Y`'s right origin" does not rule this out.
+   - **Chosen over the whole history.** Pairwise demands such as "`X` before `Y`" might be cyclic. A new event could also force existing peers to be renumbered, which means rebuilding the Loro document.
    - This decides whether condition (ii) can be repaired without changing semantics.
 2. Should the Phase 1a semantics stay FugueMax (report §6.4) now that the only full-library fallback implements plain Fugue? This is an owner decision.
 3. Rerun this comparison with `testkit::text_history` once W4 lands: switch `history::source`.
