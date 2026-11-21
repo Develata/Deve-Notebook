@@ -150,8 +150,13 @@ fn run_order(events: &[TreeEvent], order: &[usize], inject_errors: bool) -> Tree
     replica.nodes()
 }
 
-/// Tries a duplicate, a not-yet-ready event and a reserved-child event
-/// against `replica`; each must fail with its error and change nothing.
+/// Tries up to three invalid events against `replica`; each must fail with
+/// its error and change nothing:
+///
+/// - a duplicate, only if some event is applied already;
+/// - a not-yet-ready event, only if some unapplied event has an unapplied
+///   parent;
+/// - a reserved child, always (a fresh ID with applied parents).
 fn inject_invalid(
     replica: &mut MoveTree,
     events: &[TreeEvent],
@@ -275,7 +280,8 @@ fn late_lower_move_can_unplace_a_node() {
 }
 
 /// Three replicas, three-way concurrent cycle among A, B, C (all under
-/// ROOT): only the lowest-timestamp move that does not close a cycle wins.
+/// ROOT). In timestamp order, 4 (B under C) and 5 (C under A) are applied,
+/// and only 6 (A under B), which would close the cycle, is skipped.
 #[test]
 fn three_way_cycle_in_every_order() {
     let (a, b, c) = (node(1), node(2), node(3));
@@ -290,6 +296,27 @@ fn three_way_cycle_in_every_order() {
     // Sorted: B under C, then C under A, then A under B (cycle A→B→C→A:
     // A is an ancestor of B, skipped).
     let expected = BTreeMap::from([(a, at(ROOT, "A")), (b, at(c, "B")), (c, at(a, "C"))]);
+    assert_eq!(check_all_orders(&events, 10_000), expected);
+}
+
+/// Late lower-timestamp events must force redo to recompute the undo
+/// record. All three events are concurrent (lamport 1), so the order is by
+/// ID: 1 puts X under A, 2 (A under X) is skipped as a cycle, 3 puts X under
+/// B. A is never placed.
+///
+/// Delivered as 3, 1, 2: event 1 makes redo of 3 record `Was(X under A)`.
+/// If redo kept 3's stale `Unplaced` record instead, applying 2 would undo
+/// 3 by removing X, accept "A under X", and wrongly list A.
+#[test]
+fn redo_recomputes_the_undo_record() {
+    let (x, a, b) = (node(1), node(2), node(3));
+    let events = vec![
+        mv(1, &[], x, a, "X"),
+        mv(2, &[], a, x, "A"),
+        mv(3, &[], x, b, "X"),
+    ];
+    let expected = BTreeMap::from([(x, at(b, "X"))]);
+    assert_eq!(run_order(&events, &[2, 0, 1], true), expected);
     assert_eq!(check_all_orders(&events, 10_000), expected);
 }
 
@@ -477,7 +504,7 @@ fn build_history(replicas: usize, steps: &[Step], ids: &[u64], order_seeds: Vec<
         }
         let r = step.replica % replicas;
         if step.kind >= 7 {
-            let from = known[(step.b as usize) % replicas].clone();
+            let from = known[(step.b % replicas as u64) as usize].clone();
             known[r].extend(from);
             continue;
         }
@@ -493,7 +520,7 @@ fn build_history(replicas: usize, steps: &[Step], ids: &[u64], order_seeds: Vec<
             if below.is_empty() {
                 child
             } else {
-                below[(step.b as usize) % below.len()]
+                below[(step.b % below.len() as u64) as usize]
             }
         } else {
             match step.b % (POOL + 3) {

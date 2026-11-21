@@ -1,0 +1,6 @@
+# Proptest regression seeds for crates/deve-crdt/tests/tree_moveop.rs.
+#
+# The test's Config pins the RNG (RngAlgorithm::ChaCha, RngSeed::Fixed), so
+# every run explores the same cases. When a real failure appears, proptest
+# writes its seed here as a `cc` line; check that line in so the case
+# re-runs before any new ones. This file has no seeds yet.
