@@ -5,6 +5,7 @@
 
 # Rust
 /target
+/tools/*/target
 /debug
 /release
 **/*.rs.bk

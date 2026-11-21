@@ -105,6 +105,7 @@ dependencies = [
 name = "deve-crdt"
 version = "0.0.0"
 dependencies = [
+ "deve-crdt",
  "deve-model",
  "proptest",
  "thiserror",

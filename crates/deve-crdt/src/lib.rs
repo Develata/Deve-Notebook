@@ -13,6 +13,8 @@
 
 mod error;
 mod graph;
+#[cfg(feature = "testkit")]
+pub mod testkit;
 pub mod text;
 pub mod tree;
 

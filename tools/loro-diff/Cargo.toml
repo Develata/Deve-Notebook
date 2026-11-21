@@ -1,0 +1,24 @@
+[package]
+name = "deve-loro-diff"
+description = "Evidence tool for Phase 1a (W5): replays Deve-Notebook text histories in Loro and records where Loro's order differs from FugueMax."
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.97"
+license = "MIT"
+publish = false
+
+# Outside the main workspace on purpose: Loro is a heavy dependency, and this
+# tool produces evidence for ADR 0017's fallback condition; it is not a gate.
+[workspace]
+
+[dependencies]
+deve-model = { path = "../../crates/deve-model" }
+deve-crdt = { path = "../../crates/deve-crdt", features = ["testkit"] }
+loro = "=1.18.0"
+
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

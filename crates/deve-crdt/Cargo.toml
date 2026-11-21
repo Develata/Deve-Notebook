@@ -12,8 +12,15 @@ publish.workspace = true
 deve-model.workspace = true
 thiserror.workspace = true
 
+[features]
+# Shared history generators and delivery orders for tests, the Loro
+# comparison and benchmarks (docs/work/1a.md, W4). Not part of the API.
+testkit = []
+
 [dev-dependencies]
 proptest.workspace = true
+# Enables the testkit for this crate's own integration tests.
+deve-crdt = { path = ".", features = ["testkit"] }
 
 [lints]
 workspace = true

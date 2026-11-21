@@ -1,5 +1,7 @@
 [workspace]
 members = ["crates/deve-model", "crates/deve-crdt"]
+# Evidence tools with heavy dependencies stay out of the workspace gates.
+exclude = ["tools/loro-diff"]
 resolver = "3"
 
 [workspace.package]
