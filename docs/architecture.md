@@ -80,7 +80,7 @@ deve-editor          平台无关的编辑器模型：文本视图、选区、�
 deve-render          Markdown（comrak）+ 数学（RaTeX）→ 显示列表；cosmic-text 排版，tiny-skia 光栅
 ```
 
-**进程模型**：一个仓库同一时刻只由一个 **host 进程**打开（redb 2.6.3 在 Unix 上对数据库文件 `flock(LOCK_EX | LOCK_NB)`，第二个进程打开返回 `DatabaseAlreadyOpen`；已核对本地源码 `file_backend/unix.rs`）。host 负责 watcher、投影任务和同步；CLI、stdio MCP、桌面 UI 都通过本机 IPC（Unix socket / Windows named pipe）连接 host，必要时自动拉起它。启动规则：先探测现有 host 的 IPC 端点；没有则自己担任 host；已有时，桌面作为客户端连接，`deve serve` 请求现有 host 显式移交，不能移交就报出占用者和解决办法。【议】原生客户端另有**远程模式**：不启动本地 host，经 WebSocket 用同一套客户端协议（命令、事件、错误码）连接服务器上的 host；本机不存账本，只在应用私有目录保留已签名、待确认的写入（确认后删除），断线后只读。远程模式信任服务器给出的读取结果，但服务器不能代设备签名。【议 ADR 0024】
+**进程模型**：一个仓库同一时刻只由一个 **host 进程**打开（redb 2.6.3 在 Unix 上对数据库文件 `flock(LOCK_EX | LOCK_NB)`，第二个进程打开返回 `DatabaseAlreadyOpen`；已核对本地源码 `file_backend/unix.rs`）。host 负责 watcher、投影任务和同步；CLI、stdio MCP、桌面 UI 都通过本机 IPC（Unix socket / Windows named pipe）连接 host，必要时自动拉起它。启动规则：先探测现有 host 的 IPC 端点；没有则自己担任 host；已有时，桌面作为客户端连接，`deve serve` 请求现有 host 显式移交，不能移交就报出占用者和解决办法。【议】原生客户端另有**远程模式**：不启动本地 host，经 WebSocket 用同一套客户端协议（命令、事件、错误码）连接服务器上的 host；远程窗口不打开本地账本，只在应用私有目录（不进系统备份）保留已签名、待确认的写入，确认后删除；断线后只读，只有断线瞬间已在进行的组字仍可提交。远程模式信任服务器给出的读取结果与确认，但服务器不能代设备签名或改动已签操作。【议 ADR 0024】
 
 - `deve-crdt` 是形式化目标：参考解释器与优化实现并存，两者在相同事件上输出的 `(字符 ID, 值, 作者)` 序列必须一致。【定 ADR 0017】
 - `deve-editor`、`deve-render` 只依赖 `deve-model` 和 core 暴露的 API；不与 StickyMD 共享仓库，需要的逻辑带出处与测试逐项移植【定 D22】。
@@ -134,7 +134,7 @@ deve-render          Markdown（comrak）+ 数学（RaTeX）→ 显示列表；c
 - **桌面**：自绘壳，输入法经 winit `Ime` 进入组字协议；已知缺口：Windows 只有 IMM32（无 TSF），X11 只有 XIM。【定 ADR 0020】
 - **Android**：NativeActivity + Rust 构建步骤生成的小 dex 输入法桥，`InMemoryDexClassLoader`（API 26+）加载；dex 版本 039 要求 Android 9+，最低 API 与 dex 版本由真机 spike 定。尽量不用 Gradle 打包。真机行为未验证。【定方向 D16】
 - **浏览器**：外网浏览器访问是硬需求；客户端形态【开 O2】，见 roadmap。
-- **远程模式**：桌面与 Android 可按仓库选择只连服务器、不跑本地 host；设备密钥仍在本机签名，账号密码只用于会话与提交登记请求，登记由所有者根密钥批准。【议 ADR 0024】
+- **远程模式**：桌面与 Android 可按仓库选择只连服务器、不跑本地 host；设备密钥仍在本机签名，账号密码只用于登记会话（可读、可提交登记请求，不能写），登记由所有者根密钥批准并核对指纹。【议 ADR 0024】
 - **组字协议**：`deve-editor` 定义一套与平台无关的组字语义（组字区间、提交、取消、设置选区、组字期间的远端修改），语义接近 Android `InputConnection`；各平台只写桥接。接口在三个平台的输入探针完成后才固定。【议】
 
 ## 10. 验收不变量
