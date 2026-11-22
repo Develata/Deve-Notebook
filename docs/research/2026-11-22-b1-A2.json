@@ -1,7 +1,7 @@
 {
   "schema": "deve-proto-bench/b1/v1",
   "generated_utc_date": "2026-11-22",
-  "generated_unix_secs": 1795344638,
+  "generated_unix_secs": 1795346338,
   "host": {
     "hostname": "DevelatadeMacBook-Pro.local",
     "os": "macos",
@@ -10,7 +10,7 @@
     "cpu_model": "Apple M6"
   },
   "build": {
-    "git_commit": "101844c397da9ccf5ed66b6a253c45038575581c",
+    "git_commit": "fd271275ca75157a18d0781f100e0eec8dafb850",
     "git_source_dirty": false,
     "rustc": "rustc 1.97.0 (2d8144b78 2026-07-07)",
     "profile": "release"
@@ -23,6 +23,7 @@
     "format": "concurrent",
     "sha256": "d81efb97c3316c0b8d9555f26be2fcbe57e70f36b2e5fd38256e636a747bfba0",
     "sha256_source": "crates/deve-proto-bench/traces.sha256 (verified with `shasum -a 256 -c`; not recomputed in Rust)",
+    "id_scheme": "trace",
     "convert": {
       "txns": 3210,
       "patches": 31912,
@@ -59,40 +60,40 @@
       "completed": false,
       "stop_reason": "apply_error at event 4578: event op:000011e3: position 27048 with length 0 exceeds the 27027 visible characters of its parent version",
       "cap_secs": 600.0,
-      "total_replay_ns": 876562667,
+      "total_replay_ns": 1018753292,
       "apply_all": {
         "count": 4578,
-        "p50_ns": 163750,
-        "p95_ns": 381625,
-        "p99_ns": 570625,
-        "max_ns": 4485417,
-        "sum_ns": 876048547
+        "p50_ns": 185167,
+        "p95_ns": 520417,
+        "p99_ns": 713583,
+        "max_ns": 4258958,
+        "sum_ns": 1018076217
       },
       "apply_local_like": {
         "count": 14,
-        "p50_ns": 1583,
-        "p95_ns": 4500,
-        "p99_ns": 4500,
-        "max_ns": 4500,
-        "sum_ns": 23876
+        "p50_ns": 1292,
+        "p95_ns": 30291,
+        "p99_ns": 30291,
+        "max_ns": 30291,
+        "sum_ns": 58249
       },
       "apply_merge_like": {
         "count": 4564,
-        "p50_ns": 163875,
-        "p95_ns": 381625,
-        "p99_ns": 570625,
-        "max_ns": 4485417,
-        "sum_ns": 876024671
+        "p50_ns": 185458,
+        "p95_ns": 520417,
+        "p99_ns": 713583,
+        "max_ns": 4258958,
+        "sum_ns": 1018017968
       },
       "baseline": {
-        "live_bytes": 17435976,
-        "peak_bytes": 17435976,
+        "live_bytes": 17435981,
+        "peak_bytes": 17435981,
         "vm_rss_kb": null,
         "vm_hwm_kb": null
       },
       "after_replay": {
-        "live_bytes": 23178333,
-        "peak_bytes": 26169262,
+        "live_bytes": 23178338,
+        "peak_bytes": 26169267,
         "vm_rss_kb": null,
         "vm_hwm_kb": null
       },
@@ -114,6 +115,8 @@
         "expected_chars": 227352,
         "actual_chars": null,
         "first_diff": null,
+        "differing_positions": null,
+        "last_diff_index": null,
         "same_char_multiset": null,
         "unoptimized_agrees": null
       }
@@ -126,39 +129,39 @@
       "stop_reason": "completed",
       "apply_plus_visible": {
         "count": 46,
-        "p50_ns": 160250,
-        "p95_ns": 369917,
-        "p99_ns": 599167,
-        "max_ns": 599167,
-        "sum_ns": 8645917
+        "p50_ns": 212084,
+        "p95_ns": 646958,
+        "p99_ns": 1224334,
+        "max_ns": 1224334,
+        "sum_ns": 11840333
       },
       "visible_alone": {
         "count": 46,
-        "p50_ns": 8750,
-        "p95_ns": 20000,
-        "p99_ns": 20833,
-        "max_ns": 20833,
-        "sum_ns": 465250
+        "p50_ns": 11334,
+        "p95_ns": 40083,
+        "p99_ns": 53500,
+        "max_ns": 53500,
+        "sum_ns": 693663
       },
       "apply_plus_visible_local_like": {
         "count": 1,
-        "p50_ns": 4333,
-        "p95_ns": 4333,
-        "p99_ns": 4333,
-        "max_ns": 4333,
-        "sum_ns": 4333
+        "p50_ns": 10208,
+        "p95_ns": 10208,
+        "p99_ns": 10208,
+        "max_ns": 10208,
+        "sum_ns": 10208
       },
       "apply_plus_visible_merge_like": {
         "count": 45,
-        "p50_ns": 163167,
-        "p95_ns": 369917,
-        "p99_ns": 599167,
-        "max_ns": 599167,
-        "sum_ns": 8641584
+        "p50_ns": 220708,
+        "p95_ns": 646958,
+        "p99_ns": 1224334,
+        "max_ns": 1224334,
+        "sum_ns": 11830125
       },
       "peak_over_baseline_bytes": 8733286
     },
-    "timer_pair_ns": 28
+    "timer_pair_ns": 31
   },
   "reference": {
     "events_total": 31912,
@@ -167,7 +170,7 @@
     "stop_reason": "apply_error at event 4578: event op:000011e3: position 27048 with length 0 exceeds the 27027 visible characters of its parent version",
     "cap_secs": 300.0,
     "mem_cap_bytes": 4096000000,
-    "elapsed_ns": 27502167042,
+    "elapsed_ns": 37164664375,
     "live_over_baseline_bytes": 395415572,
     "peak_over_baseline_bytes": 401280665,
     "compared_events": 4578,
@@ -184,12 +187,12 @@
           "quantity": "p95 of apply, local-like events",
           "unit": "ms",
           "threshold": 4.0,
-          "measured": 0.0045,
-          "fires": false,
-          "note": ""
+          "measured": 0.030291,
+          "fires": null,
+          "note": "run did not finish: percentile over the events reached; only a firing is decisive"
         }
       ],
-      "verdict": "pass"
+      "verdict": "not_evaluated"
     },
     {
       "id": "T1b",
@@ -199,12 +202,12 @@
           "quantity": "p95 of apply + visible(), sampled events",
           "unit": "ms",
           "threshold": 16.0,
-          "measured": 0.369917,
-          "fires": false,
-          "note": "sampled on every k-th event, see visible_pass.sample_every"
+          "measured": 0.646958,
+          "fires": null,
+          "note": "sampled on every k-th event, see visible_pass.sample_every; if the run did not finish, only a firing is decisive"
         }
       ],
-      "verdict": "pass"
+      "verdict": "not_evaluated"
     },
     {
       "id": "T2",
@@ -214,7 +217,7 @@
           "quantity": "full replay time",
           "unit": "s",
           "threshold": 10.0,
-          "measured": 0.8765626670000001,
+          "measured": 1.018753292,
           "fires": null,
           "note": "run did not finish: value is a lower bound"
         },
@@ -222,7 +225,7 @@
           "quantity": "max single apply",
           "unit": "ms",
           "threshold": 250.0,
-          "measured": 4.485417,
+          "measured": 4.258958,
           "fires": null,
           "note": "run did not finish: value is a lower bound"
         }
