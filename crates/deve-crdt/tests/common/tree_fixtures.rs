@@ -2,6 +2,14 @@
 //! operation for replicated trees" (IEEE TPDS 2021), with timestamps derived
 //! as in `docs/work/1a-semantics.md` §3: `(lamport, op id)`, where
 //! lamport = 1 + max over parents.
+//!
+//! Migrated to node creation (V4, `docs/work/1b-undo.md` §5; work item U3)
+//! with the same move shapes: each node's first move is its `New`
+//! creation, so the node's ID is that move's op ID, and every later move
+//! names `Existing(creating op id)`. The paper's nodes are therefore keyed
+//! by the op that creates them: `A`, `B`, `C`, `a1`, `a2`, `a3` are the
+//! nodes of ops 1 to 6 (in Fig. 2 and §3.6 the first ops create `A`, `B`
+//! and `C` in that order, so the same constants apply).
 
 use super::order::delivery_orders;
 use deve_crdt::tree::{TreeEntry, TreeReplica};
@@ -18,7 +26,7 @@ pub struct TreeFixture {
     pub expected: BTreeMap<NodeId, TreeEntry>,
 }
 
-fn mv(id: u64, parents: &[u64], child: NodeId, new_parent: NodeId, name: &str) -> TreeEvent {
+fn event(id: u64, parents: &[u64], child: NodeRef, new_parent: NodeId, name: &str) -> TreeEvent {
     TreeEvent {
         id: OpId::from_u64(id),
         author: ActorId::from_u64(1),
@@ -28,11 +36,21 @@ fn mv(id: u64, parents: &[u64], child: NodeId, new_parent: NodeId, name: &str) -
             .map(|&p| OpId::from_u64(p))
             .collect::<Frontier>(),
         op: TreeOp::Move(TreeMove {
-            child: NodeRef::Existing(child),
+            child,
             new_parent,
             name: name.to_owned(),
         }),
     }
+}
+
+/// The move `id` that creates the node `NodeId::from_u64(id)`.
+fn create(id: u64, parents: &[u64], new_parent: NodeId, name: &str) -> TreeEvent {
+    event(id, parents, NodeRef::New, new_parent, name)
+}
+
+/// A move of the existing node `child`.
+fn mv(id: u64, parents: &[u64], child: NodeId, new_parent: NodeId, name: &str) -> TreeEvent {
+    event(id, parents, NodeRef::Existing(child), new_parent, name)
 }
 
 fn at(parent: NodeId, name: &str) -> TreeEntry {
@@ -44,23 +62,23 @@ fn at(parent: NodeId, name: &str) -> TreeEntry {
 
 const ROOT: NodeId = NodeId::ROOT;
 const TRASH: NodeId = NodeId::TRASH;
-const A: NodeId = NodeId::from_u64(101);
-const B: NodeId = NodeId::from_u64(102);
-const C: NodeId = NodeId::from_u64(103);
-const A1: NodeId = NodeId::from_u64(111);
-const A2: NodeId = NodeId::from_u64(112);
-const A3: NodeId = NodeId::from_u64(113);
+const A: NodeId = NodeId::from_u64(1);
+const B: NodeId = NodeId::from_u64(2);
+const C: NodeId = NodeId::from_u64(3);
+const A1: NodeId = NodeId::from_u64(4);
+const A2: NodeId = NodeId::from_u64(5);
+const A3: NodeId = NodeId::from_u64(6);
 
 /// Fig. 1 setup (p. 3): root -> {A, B, C}, A -> {a1, a2, a3}, as a chain of
-/// moves with lamport 1..=6 (ids 1..=6).
+/// creating moves with lamport 1..=6 (ids 1..=6).
 fn fig1_setup() -> Vec<TreeEvent> {
     vec![
-        mv(1, &[], A, ROOT, "A"),
-        mv(2, &[1], B, ROOT, "B"),
-        mv(3, &[2], C, ROOT, "C"),
-        mv(4, &[3], A1, A, "a1"),
-        mv(5, &[4], A2, A, "a2"),
-        mv(6, &[5], A3, A, "a3"),
+        create(1, &[], ROOT, "A"),
+        create(2, &[1], ROOT, "B"),
+        create(3, &[2], ROOT, "C"),
+        create(4, &[3], A, "a1"),
+        create(5, &[4], A, "a2"),
+        create(6, &[5], A, "a3"),
     ]
 }
 
@@ -78,9 +96,9 @@ fn fig1_expected(a_parent: NodeId) -> BTreeMap<NodeId, TreeEntry> {
 /// Fig. 2 setup (p. 3): root -> {A, B}, A -> C, lamport 1..=3.
 fn fig2_setup() -> Vec<TreeEvent> {
     vec![
-        mv(1, &[], A, ROOT, "A"),
-        mv(2, &[1], B, ROOT, "B"),
-        mv(3, &[2], C, A, "C"),
+        create(1, &[], ROOT, "A"),
+        create(2, &[1], ROOT, "B"),
+        create(3, &[2], A, "C"),
     ]
 }
 
@@ -133,8 +151,8 @@ pub fn tree_fixtures() -> Vec<TreeFixture> {
     out.push(TreeFixture {
         name: "move-op §3.6: a deletion unblocks a skipped move",
         events: vec![
-            mv(1, &[], A, ROOT, "A"),
-            mv(2, &[1], B, ROOT, "B"),
+            create(1, &[], ROOT, "A"),
+            create(2, &[1], ROOT, "B"),
             mv(3, &[2], B, A, "B"),
             mv(4, &[3], B, TRASH, "B"),
             mv(5, &[3], A, B, "A"),
@@ -142,11 +160,12 @@ pub fn tree_fixtures() -> Vec<TreeFixture> {
         expected: BTreeMap::from([(A, at(B, "A")), (B, at(TRASH, "B"))]),
     });
 
-    // §3.3 p. 6: moving a node under itself is a no-op; a new node so
-    // moved is never placed.
+    // §3.3 p. 6: moving a node under itself is a no-op. (The paper's
+    // second case, a new node so moved that is never placed, cannot be
+    // written under V4: a `New` move cannot name its own node as parent.)
     out.push(TreeFixture {
         name: "move-op §3.3: a move under itself is ignored",
-        events: vec![mv(1, &[], A, ROOT, "A"), mv(2, &[1], A, A, "A2")],
+        events: vec![create(1, &[], ROOT, "A"), mv(2, &[1], A, A, "A2")],
         expected: BTreeMap::from([(A, at(ROOT, "A"))]),
     });
 
