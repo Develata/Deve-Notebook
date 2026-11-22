@@ -504,8 +504,11 @@ impl TextReplica for EgWalkerText {
                     // `self.doc` are borrowed separately: disjoint fields.
                     let old = w.prepare().to_vec();
                     let (r, a) = w.move_to(&self.store, &stored.parents);
-                    let checked = check_range(&stored, w.prepare_len())
-                        .and_then(|()| if room { Ok(()) } else { Err(full) });
+                    let checked = check_range(&stored, w.prepare_len()).and(if room {
+                        Ok(())
+                    } else {
+                        Err(full)
+                    });
                     if let Err(e) = checked {
                         w.move_to(&self.store, &old);
                         return Err(e);
