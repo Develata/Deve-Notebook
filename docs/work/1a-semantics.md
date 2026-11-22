@@ -77,6 +77,6 @@ Fixed already:
 - **Reserved nodes.**
   - A move whose `child` is `ROOT` or `TRASH` returns `ReservedNode`.
   - `new_parent` may be any node. Moving under `TRASH` deletes a node, and its children stay under it ([T] §3.6, p. 7).
-  - Moving under a node that was never placed is applied as is, as in [T]. Whether such a move is valid is a ledger rule for Phase 2.
+  - Moving under a node that was never placed is applied as is, as in [T]. Whether such a move is valid is a ledger rule for Phase 2. **Superseded in Phase 1b (B3, V4):** a child or new parent must be reserved or created by a `New` move in the op's past, otherwise `UnknownNode`; a node is created only by `NodeRef::New`, and its ID is the creating move's `OpId` (`1b-undo.md` §5).
 - **Names.** The name is the move's metadata. Two nodes with the same name under one parent are both kept. Disambiguating them belongs to Phase 2 materialization ([T] §3.5, p. 7).
 - **Not in 1a:** log truncation at causal stability ([T] §3.7), garbage collection of the trash, and sibling ordering.

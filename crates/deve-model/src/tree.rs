@@ -50,9 +50,11 @@ pub enum NodeRef {
     Existing(NodeId),
 }
 
-/// Move `child` under `new_parent` with name `name`. Moving a node that is
-/// not yet in the tree creates it; moving it under [`NodeId::TRASH`]
-/// deletes it.
+/// Move `child` under `new_parent` with name `name`. A move with
+/// `child = NodeRef::New` creates a node whose ID is the move's `OpId`; an
+/// `Existing` child and the new parent must be reserved or created by a
+/// move in the op's past (V4, `docs/work/1b-undo.md` §5). Moving a node
+/// under [`NodeId::TRASH`] deletes it.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct TreeMove {
     /// The node being moved or created. Never a reserved node.

@@ -27,8 +27,8 @@ pub trait TreeReplica: Default {
     fn apply(&mut self, event: &TreeEvent) -> Result<(), ReplayError>;
 
     /// Every node that is currently placed, with its position. A node can
-    /// leave this map when a late move with a lower timestamp arrives.
-    /// Reserved nodes are not listed.
+    /// leave this map when an undo filters out the moves that place it
+    /// (`docs/work/1b-undo.md` §4). Reserved nodes are not listed.
     fn nodes(&self) -> BTreeMap<NodeId, TreeEntry>;
 
     /// Every undone move, ascending by op ID (undo spec U9).
