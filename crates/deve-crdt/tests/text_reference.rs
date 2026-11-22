@@ -14,9 +14,11 @@
 mod common;
 
 use common::text_fixtures::{actor, ch, del, ins};
+use common::undo_fixtures as uf;
 use deve_crdt::ReplayError;
+use deve_crdt::testkit::delivery_orders;
 use deve_crdt::text::{ReferenceText, TextReplica, VisibleChar, replay, to_string};
-use deve_model::{ActorId, CharId, Frontier, IntentId, OpId, TextEvent, TextOp};
+use deve_model::{ActorId, CharId, Frontier, IntentId, IntentKey, OpId, TextEvent, TextOp};
 use proptest::prelude::*;
 use proptest::sample::Index;
 use proptest::test_runner::{Config, FileFailurePersistence, RngSeed};
@@ -970,5 +972,710 @@ proptest! {
             let after = replay::<ReferenceText>(&with).unwrap().visible();
             prop_assert_eq!(after, splice(&before, event), "event {:?}", event.id);
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Undo and revert (U1, `docs/work/1b-b3.md`)
+// ---------------------------------------------------------------------------
+
+/// Delivery orders enumerated per undo fixture. Every fixture has fewer
+/// (checked by `undo_fixture_orders_are_exhaustive`), so "up to the limit"
+/// is "every causal delivery order".
+const UNDO_ORDER_LIMIT: usize = 10_000;
+
+/// The three U9 outputs of a replica.
+type UndoOutput = (
+    Vec<VisibleChar>,
+    Vec<deve_crdt::UndoneOp>,
+    Vec<deve_crdt::ControlState>,
+);
+
+fn undo_output<R: TextReplica>(r: &R) -> UndoOutput {
+    (r.visible(), r.undone(), r.control())
+}
+
+#[test]
+fn undo_fixtures_in_every_delivery_order() {
+    uf::check_text_undo_fixtures::<ReferenceText>(UNDO_ORDER_LIMIT);
+}
+
+#[test]
+fn undo_fixture_orders_are_exhaustive() {
+    for f in uf::text_undo_fixtures() {
+        let n = delivery_orders(&f.events, UNDO_ORDER_LIMIT).len();
+        assert!(
+            (1..UNDO_ORDER_LIMIT).contains(&n),
+            "{}: {n} orders, limit {UNDO_ORDER_LIMIT}",
+            f.name
+        );
+    }
+}
+
+#[test]
+fn undo_error_fixtures() {
+    uf::check_text_undo_errors::<ReferenceText>();
+}
+
+/// The fixture helper compares the U9 output only; this compares the whole
+/// replica state.
+#[test]
+fn undo_error_fixtures_leave_the_whole_state_unchanged() {
+    for f in uf::text_undo_errors() {
+        let mut r = replica_of(&f.setup);
+        let before = r.clone();
+        let got = r.apply(&f.probe);
+        assert_eq!(got, f.expected, "{}", f.name);
+        if got.is_err() {
+            assert_eq!(r, before, "{}: state changed", f.name);
+        }
+    }
+}
+
+/// U8 on every reachable version of every fixture: after each step of each
+/// causal delivery order, the replica equals one built from the same event
+/// set applied in the fixture's list order.
+#[test]
+fn every_prefix_of_every_undo_fixture_order_converges() {
+    for f in uf::text_undo_fixtures() {
+        for order in delivery_orders(&f.events, UNDO_ORDER_LIMIT) {
+            let mut r = ReferenceText::default();
+            let mut delivered = BTreeSet::new();
+            for &i in &order {
+                r.apply(&f.events[i]).unwrap();
+                delivered.insert(i);
+                let in_list_order: Vec<TextEvent> = (0..f.events.len())
+                    .filter(|j| delivered.contains(j))
+                    .map(|j| f.events[j].clone())
+                    .collect();
+                let reference = replica_of(&in_list_order);
+                assert_eq!(
+                    undo_output(&r),
+                    undo_output(&reference),
+                    "{}: order {order:?}, after {} events",
+                    f.name,
+                    delivered.len()
+                );
+            }
+        }
+    }
+}
+
+/// Two sequential undos of `(A, 1)` over `ab`.
+fn two_undos() -> Vec<TextEvent> {
+    vec![
+        uf::insert(1, uf::A, 1, &[], 0, "ab"),
+        uf::undo(2, uf::H, 90, &[1], uf::A, 1),
+        uf::undo(3, uf::H, 91, &[2], uf::A, 1),
+    ]
+}
+
+#[test]
+fn empty_undo_is_rejected_and_its_id_stays_free() {
+    let history = vec![uf::insert(1, uf::A, 1, &[], 0, "ab")];
+    check_rejected(
+        &history,
+        &uf::undo(2, uf::H, 90, &[1], uf::A, 2),
+        ReplayError::EmptyUndo(OpId::from_u64(2)),
+        &uf::undo(2, uf::H, 90, &[1], uf::A, 1),
+    );
+    // Covering is author-scoped: (B, 1) has no op although (A, 1) does.
+    check_rejected(
+        &history,
+        &uf::undo(2, uf::H, 90, &[1], uf::B, 1),
+        ReplayError::EmptyUndo(OpId::from_u64(2)),
+        &uf::undo(2, uf::H, 90, &[1], uf::A, 1),
+    );
+}
+
+#[test]
+fn invalid_revert_is_rejected_and_its_id_stays_free() {
+    let fixed = uf::revert(4, uf::H, 92, &[3], &[2, 3]);
+    for targets in [&[][..], &[3, 2], &[2, 2], &[1], &[1, 2], &[99], &[4]] {
+        check_rejected(
+            &two_undos(),
+            &uf::revert(4, uf::H, 92, &[3], targets),
+            ReplayError::InvalidRevert(OpId::from_u64(4)),
+            &fixed,
+        );
+    }
+    // A Revert is a control op, so a later Revert may target it; it may not
+    // target a control op that is only concurrent with it.
+    let mut history = two_undos();
+    history.push(uf::revert(4, uf::H, 92, &[2], &[2]));
+    check_rejected(
+        &history,
+        &uf::revert(5, uf::H, 93, &[3], &[4]),
+        ReplayError::InvalidRevert(OpId::from_u64(5)),
+        &uf::revert(5, uf::H, 93, &[3, 4], &[4]),
+    );
+}
+
+#[test]
+fn control_op_error_precedence() {
+    // DuplicateEvent before InvalidRevert and EmptyUndo.
+    let mut r = replica_of(&two_undos());
+    let before = r.clone();
+    assert_eq!(
+        r.apply(&uf::revert(3, uf::H, 92, &[2], &[])),
+        Err(ReplayError::DuplicateEvent(OpId::from_u64(3)))
+    );
+    assert_eq!(
+        r.apply(&uf::undo(1, uf::H, 92, &[77], uf::B, 9)),
+        Err(ReplayError::DuplicateEvent(OpId::from_u64(1)))
+    );
+    // MissingParent (smallest) before InvalidRevert.
+    assert_eq!(
+        r.apply(&uf::revert(4, uf::H, 92, &[3, 60, 50], &[3, 2])),
+        Err(ReplayError::MissingParent {
+            event: OpId::from_u64(4),
+            parent: OpId::from_u64(50),
+        })
+    );
+    assert_eq!(r, before);
+}
+
+#[test]
+fn positions_are_checked_against_undo_aware_visibility() {
+    // ab, then H undoes it: nothing is visible at {2}.
+    let history = vec![
+        uf::insert(1, uf::A, 1, &[], 0, "ab"),
+        uf::undo(2, uf::H, 90, &[1], uf::A, 1),
+    ];
+    check_rejected(
+        &history,
+        &uf::insert(3, uf::B, 1, &[2], 1, "x"),
+        ReplayError::OutOfRange {
+            event: OpId::from_u64(3),
+            pos: 1,
+            len: 0,
+            visible: 0,
+        },
+        &uf::insert(3, uf::B, 1, &[2], 0, "x"),
+    );
+    check_rejected(
+        &history,
+        &uf::delete(3, uf::B, 1, &[2], 0, 1),
+        ReplayError::OutOfRange {
+            event: OpId::from_u64(3),
+            pos: 0,
+            len: 1,
+            visible: 0,
+        },
+        &uf::insert(3, uf::B, 1, &[2], 0, "x"),
+    );
+    // The same positions are valid at {1}, where the undo is not in the past.
+    let mut r = replica_of(&history);
+    r.apply(&uf::delete(3, uf::B, 1, &[1], 0, 1)).unwrap();
+    // The delete hid a at {1}; the undo hides b and a anyway.
+    assert_eq!(text_of(&r), "");
+}
+
+/// `targets(d)` is fixed at `parents(d)`: a character hidden by an undone
+/// insert there is not targeted, and comes back when the undo is reverted
+/// even though the delete stays active.
+#[test]
+fn delete_targets_are_fixed_by_undo_aware_visibility_at_the_parents() {
+    //  1  A ins "abc" @0                abc
+    //  2  B ins "X" @1 at {1}           aXbc   (X is the left child of b)
+    //  3  H undoes (B, 2) at {2}        abc
+    //  4  B dels @0 len 2 at {3}        c      targets a, b (X is invisible)
+    //  5  H reverts 3 at {4}            Xc     X back; a, b still deleted
+    let events = vec![
+        uf::insert(1, uf::A, 1, &[], 0, "abc"),
+        uf::insert(2, uf::B, 2, &[1], 1, "X"),
+        uf::undo(3, uf::H, 90, &[2], uf::B, 2),
+        uf::delete(4, uf::B, 3, &[3], 0, 2),
+        uf::revert(5, uf::H, 91, &[4], &[3]),
+    ];
+    for order in delivery_orders(&events, UNDO_ORDER_LIMIT) {
+        let mut r = ReferenceText::default();
+        for &i in &order {
+            r.apply(&events[i]).unwrap();
+        }
+        assert_eq!(
+            r.visible(),
+            uf::chars(&[(2, 0, "X", uf::B), (1, 2, "c", uf::A)]),
+            "{order:?}"
+        );
+        assert_eq!(r.undone(), vec![]);
+        assert_eq!(
+            r.control(),
+            uf::control(&[(3, uf::H, &[]), (5, uf::H, &[2])])
+        );
+    }
+    // At {4}: X undone, a and b deleted.
+    let r = replica_of(&events[..4]);
+    assert_eq!(text_of(&r), "c");
+    assert_eq!(r.undone(), uf::undone(&[(2, &[3])]));
+}
+
+/// An undo of a delete inside one intent with its insert (E8 shape) next to
+/// an independent undo of the same delete: `covered_by` lists every
+/// effective `Undo`, and reverting one of them leaves the other.
+#[test]
+fn covered_by_lists_every_effective_undo() {
+    let events = vec![
+        uf::insert(1, uf::A, 1, &[], 0, "ab"),
+        uf::delete(2, uf::A, 1, &[1], 0, 1),
+        uf::undo(3, uf::H, 90, &[2], uf::A, 1),
+        uf::undo(4, uf::B, 91, &[2], uf::A, 1),
+        uf::revert(5, uf::B, 92, &[4], &[4]),
+    ];
+    let r = replica_of(&events[..4]);
+    assert_eq!(r.undone(), uf::undone(&[(1, &[3, 4]), (2, &[3, 4])]));
+    let r = replica_of(&events);
+    assert_eq!(r.undone(), uf::undone(&[(1, &[3]), (2, &[3])]));
+    assert_eq!(text_of(&r), "");
+    assert_eq!(
+        r.control(),
+        uf::control(&[(3, uf::H, &[1, 2]), (4, uf::B, &[]), (5, uf::B, &[1, 2])])
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Random histories with control ops (U8; U4 extends the shared generator)
+// ---------------------------------------------------------------------------
+
+/// One step of a script with control ops. Indices are resolved against the
+/// state when the step runs, so every script yields a valid history.
+/// `intent` picks one of the author's two intents, so intents gather several
+/// ops and control ops share keys with primary ops (which must not make
+/// them coverable).
+#[derive(Clone, Debug)]
+enum CtlStep {
+    Insert {
+        replica: Index,
+        pos: Index,
+        text: Vec<char>,
+        intent: bool,
+    },
+    Delete {
+        replica: Index,
+        pos: Index,
+        len: Index,
+        intent: bool,
+    },
+    /// Undo one of the intent keys of primary ops the replica has.
+    Undo {
+        replica: Index,
+        target: Index,
+        intent: bool,
+    },
+    /// Revert 1–3 of the control ops the replica has (deduplicated).
+    Revert {
+        replica: Index,
+        targets: Vec<Index>,
+        intent: bool,
+    },
+    Merge {
+        into: Index,
+        from: Index,
+    },
+}
+
+#[derive(Clone, Debug)]
+struct CtlScript {
+    replicas: usize,
+    steps: Vec<CtlStep>,
+    ids: Vec<u64>,
+    orders: Vec<Vec<Index>>,
+}
+
+/// Upper bound on the number of events in one history with control ops.
+const MAX_CTL_EVENTS: usize = 24;
+
+fn ctl_step() -> impl Strategy<Value = CtlStep> {
+    let text = prop::collection::vec(prop::sample::select(ALPHABET), 1..=2);
+    prop_oneof![
+        4 => (any::<Index>(), any::<Index>(), text, any::<bool>())
+            .prop_map(|(replica, pos, text, intent)| CtlStep::Insert { replica, pos, text, intent }),
+        2 => (any::<Index>(), any::<Index>(), any::<Index>(), any::<bool>())
+            .prop_map(|(replica, pos, len, intent)| CtlStep::Delete { replica, pos, len, intent }),
+        2 => (any::<Index>(), any::<Index>(), any::<bool>())
+            .prop_map(|(replica, target, intent)| CtlStep::Undo { replica, target, intent }),
+        2 => (any::<Index>(), prop::collection::vec(any::<Index>(), 1..=3), any::<bool>())
+            .prop_map(|(replica, targets, intent)| CtlStep::Revert { replica, targets, intent }),
+        2 => (any::<Index>(), any::<Index>())
+            .prop_map(|(into, from)| CtlStep::Merge { into, from }),
+    ]
+}
+
+fn ctl_script() -> impl Strategy<Value = CtlScript> {
+    (
+        2usize..=4,
+        prop::collection::vec(ctl_step(), 1..=40),
+        Just((1..=64u64).collect::<Vec<_>>()).prop_shuffle(),
+        prop::collection::vec(prop::collection::vec(any::<Index>(), MAX_CTL_EVENTS), 4),
+    )
+        .prop_map(|(replicas, steps, ids, orders)| CtlScript {
+            replicas,
+            steps,
+            ids,
+            orders,
+        })
+}
+
+fn is_primary(event: &TextEvent) -> bool {
+    matches!(event.op, TextOp::Insert { .. } | TextOp::Delete { .. })
+}
+
+/// Runs `script` and returns the events in creation order (a causal order).
+/// Checks inline that every primary event, applied at its author's replica
+/// (whose version is the event's parent version), is a positional splice of
+/// the undo-aware visible text there.
+fn build_with_control(script: &CtlScript) -> Vec<TextEvent> {
+    let mut sims: Vec<Sim> = (0..script.replicas).map(|_| Sim::default()).collect();
+    let mut events: Vec<TextEvent> = Vec::new();
+    let mut by_id: BTreeMap<OpId, TextEvent> = BTreeMap::new();
+
+    for step in &script.steps {
+        if events.len() == MAX_CTL_EVENTS {
+            break;
+        }
+        let (r, op, intent) = match step {
+            CtlStep::Merge { into, from } => {
+                let (into, from) = (into.index(sims.len()), from.index(sims.len()));
+                let missing: Vec<OpId> = events
+                    .iter()
+                    .map(|e| e.id)
+                    .filter(|id| sims[from].known.contains(id) && !sims[into].known.contains(id))
+                    .collect();
+                for id in missing {
+                    sims[into].doc.apply(&by_id[&id]).expect("causal merge");
+                    sims[into].known.push(id);
+                }
+                continue;
+            }
+            CtlStep::Insert {
+                replica,
+                pos,
+                text,
+                intent,
+            } => {
+                let r = replica.index(sims.len());
+                let len = sims[r].doc.visible().len();
+                let op = TextOp::Insert {
+                    pos: pos.index(len + 1) as u32,
+                    text: text.iter().collect(),
+                };
+                (r, op, *intent)
+            }
+            CtlStep::Delete {
+                replica,
+                pos,
+                len,
+                intent,
+            } => {
+                let r = replica.index(sims.len());
+                let visible = sims[r].doc.visible().len();
+                if visible == 0 {
+                    continue;
+                }
+                let p = pos.index(visible);
+                let n = 1 + len.index((visible - p).min(3));
+                let op = TextOp::Delete {
+                    pos: p as u32,
+                    len: n as u32,
+                };
+                (r, op, *intent)
+            }
+            CtlStep::Undo {
+                replica,
+                target,
+                intent,
+            } => {
+                let r = replica.index(sims.len());
+                let keys: BTreeSet<IntentKey> = sims[r]
+                    .known
+                    .iter()
+                    .map(|id| &by_id[id])
+                    .filter(|e| is_primary(e))
+                    .map(|e| IntentKey {
+                        author: e.author,
+                        intent: e.intent,
+                    })
+                    .collect();
+                if keys.is_empty() {
+                    continue;
+                }
+                let keys: Vec<IntentKey> = keys.into_iter().collect();
+                let target = keys[target.index(keys.len())];
+                (r, TextOp::Undo { target }, *intent)
+            }
+            CtlStep::Revert {
+                replica,
+                targets,
+                intent,
+            } => {
+                let r = replica.index(sims.len());
+                let mut controls: Vec<OpId> = sims[r]
+                    .known
+                    .iter()
+                    .copied()
+                    .filter(|id| !is_primary(&by_id[id]))
+                    .collect();
+                if controls.is_empty() {
+                    continue;
+                }
+                controls.sort_unstable();
+                let chosen: BTreeSet<OpId> = targets
+                    .iter()
+                    .map(|t| controls[t.index(controls.len())])
+                    .collect();
+                let targets = chosen.into_iter().collect();
+                (r, TextOp::Revert { targets }, *intent)
+            }
+        };
+        let event = TextEvent {
+            id: OpId::from_u64(script.ids[events.len()]),
+            author: ActorId::from_u64(r as u64 + 1),
+            intent: IntentId::from_u64(u64::from(intent)),
+            text_parents: sims[r].heads(&by_id),
+            auth_deps: Frontier::root(),
+            op,
+        };
+        let before = sims[r].doc.visible();
+        sims[r].doc.apply(&event).expect("generated event is valid");
+        if is_primary(&event) {
+            assert_eq!(
+                sims[r].doc.visible(),
+                splice(&before, &event),
+                "event {:?} at its parent version",
+                event.id
+            );
+        }
+        sims[r].known.push(event.id);
+        by_id.insert(event.id, event.clone());
+        events.push(event);
+    }
+    events
+}
+
+/// The causal closure of `id` over `text_parents`, `id` included.
+fn closure_of(by_id: &BTreeMap<OpId, &TextEvent>, id: OpId) -> BTreeSet<OpId> {
+    let mut seen = BTreeSet::new();
+    let mut stack = vec![id];
+    while let Some(x) = stack.pop() {
+        if seen.insert(x) {
+            stack.extend(by_id[&x].text_parents.iter().copied());
+        }
+    }
+    seen
+}
+
+/// What [`spec_undo_output`] derives: the visible characters as a set (their
+/// order is FugueMax's business), `undone()` and `control()`.
+struct SpecUndo {
+    visible: BTreeSet<CharId>,
+    undone: Vec<deve_crdt::UndoneOp>,
+    control: Vec<deve_crdt::ControlState>,
+}
+
+/// An independent restatement of spec §2–§3.1 over a whole event set, by
+/// plain recursion on the definitions rather than the interpreter's
+/// reverse-topological pass. Delete targets are the one input taken from
+/// the interpreter (a replay of each delete's parent version), so this
+/// checks how undo state composes, not FugueMax placement.
+fn spec_undo_output(events: &[TextEvent]) -> SpecUndo {
+    let by_id: BTreeMap<OpId, &TextEvent> = events.iter().map(|e| (e.id, e)).collect();
+    let key = |e: &TextEvent| IntentKey {
+        author: e.author,
+        intent: e.intent,
+    };
+    let covers = |u: &TextEvent| -> BTreeSet<OpId> {
+        let TextOp::Undo { target } = u.op else {
+            unreachable!()
+        };
+        closure_of(&by_id, u.id)
+            .into_iter()
+            .filter(|o| is_primary(by_id[o]) && key(by_id[o]) == target)
+            .collect()
+    };
+    // effective(c) iff no effective Revert lists c.
+    fn effective(c: OpId, events: &[TextEvent], memo: &mut BTreeMap<OpId, bool>) -> bool {
+        if let Some(&e) = memo.get(&c) {
+            return e;
+        }
+        let listers: Vec<OpId> = events
+            .iter()
+            .filter(|r| matches!(&r.op, TextOp::Revert { targets } if targets.contains(&c)))
+            .map(|r| r.id)
+            .collect();
+        let e = !listers.into_iter().any(|r| effective(r, events, memo));
+        memo.insert(c, e);
+        e
+    }
+    fn reach(
+        c: OpId,
+        by_id: &BTreeMap<OpId, &TextEvent>,
+        covers: &dyn Fn(&TextEvent) -> BTreeSet<OpId>,
+    ) -> BTreeSet<OpId> {
+        match &by_id[&c].op {
+            TextOp::Undo { .. } => covers(by_id[&c]),
+            TextOp::Revert { targets } => targets
+                .iter()
+                .flat_map(|&t| reach(t, by_id, covers))
+                .collect(),
+            _ => unreachable!(),
+        }
+    }
+    let mut memo = BTreeMap::new();
+    let mut undone: BTreeMap<OpId, Vec<OpId>> = BTreeMap::new();
+    let mut control = Vec::new();
+    for e in events.iter().filter(|e| !is_primary(e)) {
+        let eff = effective(e.id, events, &mut memo);
+        if eff && let TextOp::Undo { .. } = e.op {
+            for o in covers(e) {
+                undone.entry(o).or_default().push(e.id);
+            }
+        }
+        control.push(deve_crdt::ControlState {
+            id: e.id,
+            author: e.author,
+            effective_on: if eff {
+                reach(e.id, &by_id, &covers).into_iter().collect()
+            } else {
+                Vec::new()
+            },
+        });
+    }
+    control.sort_by_key(|c| c.id);
+    let undone: Vec<deve_crdt::UndoneOp> = undone
+        .into_iter()
+        .map(|(op, mut by)| {
+            by.sort_unstable();
+            deve_crdt::UndoneOp { op, covered_by: by }
+        })
+        .collect();
+    let undone_ops: BTreeSet<OpId> = undone.iter().map(|u| u.op).collect();
+
+    let mut visible: BTreeSet<CharId> = BTreeSet::new();
+    let mut deleted: BTreeSet<CharId> = BTreeSet::new();
+    for e in events {
+        match &e.op {
+            TextOp::Insert { text, .. } if !undone_ops.contains(&e.id) => {
+                visible.extend((0..text.chars().count()).map(|k| CharId {
+                    op: e.id,
+                    offset: u32::try_from(k).unwrap(),
+                }));
+            }
+            TextOp::Delete { pos, len } if !undone_ops.contains(&e.id) => {
+                let at = replay::<ReferenceText>(&closure_events(events, &e.text_parents))
+                    .unwrap()
+                    .visible();
+                let (pos, len) = (*pos as usize, *len as usize);
+                deleted.extend(at[pos..pos + len].iter().map(|c| c.id));
+            }
+            _ => {}
+        }
+    }
+    SpecUndo {
+        visible: visible.difference(&deleted).copied().collect(),
+        undone,
+        control,
+    }
+}
+
+proptest! {
+    #![proptest_config(Config {
+        cases: 256,
+        rng_seed: RngSeed::Fixed(0x0b3_0001_5eed),
+        failure_persistence: Some(Box::new(FileFailurePersistence::Direct(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/proptest-regressions/text_reference_undo.txt"
+        )))),
+        ..Config::default()
+    })]
+
+    /// U8 on random histories with `Undo` and `Revert`: four random causal
+    /// delivery orders give the same U9 output as creation order, after
+    /// every event of the order as well as at the end; and that output
+    /// agrees with a plain restatement of the spec.
+    #[test]
+    fn random_histories_with_control_ops(script in ctl_script()) {
+        let events = build_with_control(&script);
+        let expected = undo_output(&replay::<ReferenceText>(&events).unwrap());
+
+        let spec = spec_undo_output(&events);
+        let got_visible: BTreeSet<CharId> = expected.0.iter().map(|c| c.id).collect();
+        prop_assert_eq!(got_visible, spec.visible, "visible set");
+        prop_assert_eq!(&expected.1, &spec.undone, "undone()");
+        prop_assert_eq!(&expected.2, &spec.control, "control()");
+
+        for choices in &script.orders {
+            let order = delivery_order(&events, choices);
+            let mut r = ReferenceText::default();
+            let mut delivered = BTreeSet::new();
+            for &i in &order {
+                r.apply(&events[i]).unwrap();
+                delivered.insert(i);
+                let prefix: Vec<TextEvent> = (0..events.len())
+                    .filter(|j| delivered.contains(j))
+                    .map(|j| events[j].clone())
+                    .collect();
+                prop_assert_eq!(
+                    undo_output(&r),
+                    undo_output(&replica_of(&prefix)),
+                    "order {:?}, after {} events",
+                    &order,
+                    delivered.len()
+                );
+            }
+            prop_assert_eq!(undo_output(&r), expected.clone(), "order {:?}", order);
+        }
+    }
+}
+
+/// The control-op generator really produces what the property needs: undos,
+/// reverts, revert chains, control ops concurrent with other ops, and
+/// cancelled control ops. Sampled with a fixed seed.
+#[test]
+fn control_op_generator_covers_the_interesting_shapes() {
+    use proptest::strategy::ValueTree;
+    use proptest::test_runner::TestRunner;
+    let mut runner = TestRunner::new(Config {
+        rng_seed: RngSeed::Fixed(0x0b3_0001_5eed),
+        ..Config::default()
+    });
+    let (mut undos, mut reverts, mut chains, mut concurrent, mut cancelled, mut multi) =
+        (0, 0, 0, 0, 0, 0);
+    let cases = 200;
+    for _ in 0..cases {
+        let script = ctl_script().new_tree(&mut runner).unwrap().current();
+        let events = build_with_control(&script);
+        let by_id: BTreeMap<OpId, &TextEvent> = events.iter().map(|e| (e.id, e)).collect();
+        let r = replay::<ReferenceText>(&events).unwrap();
+        let has = |p: &dyn Fn(&TextEvent) -> bool| events.iter().any(p);
+        undos += usize::from(has(&|e| matches!(e.op, TextOp::Undo { .. })));
+        reverts += usize::from(has(&|e| matches!(e.op, TextOp::Revert { .. })));
+        chains += usize::from(has(&|e| {
+            matches!(&e.op, TextOp::Revert { targets }
+                if targets.iter().any(|t| matches!(by_id[t].op, TextOp::Revert { .. })))
+        }));
+        multi += usize::from(has(
+            &|e| matches!(&e.op, TextOp::Revert { targets } if targets.len() > 1),
+        ));
+        let closures: BTreeMap<OpId, BTreeSet<OpId>> = events
+            .iter()
+            .map(|e| (e.id, closure_of(&by_id, e.id)))
+            .collect();
+        concurrent += usize::from(events.iter().any(|c| {
+            !is_primary(c)
+                && events
+                    .iter()
+                    .any(|o| !closures[&c.id].contains(&o.id) && !closures[&o.id].contains(&c.id))
+        }));
+        cancelled += usize::from(r.control().iter().any(|c| c.effective_on.is_empty()));
+    }
+    for (name, n) in [
+        ("undo", undos),
+        ("revert", reverts),
+        ("revert chain", chains),
+        ("batch revert", multi),
+        ("concurrent control op", concurrent),
+        ("cancelled control op", cancelled),
+    ] {
+        assert!(n * 10 >= cases, "{name}: only {n} of {cases} histories");
     }
 }
