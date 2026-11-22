@@ -19,7 +19,7 @@ Deployment is server-first, but serverless LAN-only peer-to-peer use must also w
 
 - Write membership and leases must be explicit ledger facts; no time-based GC.
 - Catch-up must page and resume.
-- The compaction equivalence property (`docs/research/2026-11-crdt/report.md` §4.4 step 7) is an acceptance gate and a formalization target.
+- The compaction equivalence property (`docs/research/2026-11-crdt/report.md` §4.4 step 7) is an acceptance gate and a formalization target. Since D31 it gates rules version 2, which introduces epochs; rules version 1 keeps every signed original and reclaims nothing.
 
 ## References
 

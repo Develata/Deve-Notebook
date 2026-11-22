@@ -10,6 +10,13 @@ Status: **draft r4, awaiting cross-model re-review and owner sign-off** (`1b.md`
 - The r3 delta review found the semantics well-defined ([record](../research/2026-11-22-undo-spec-r3-codex-review.md)). Its blockers concern how the per-op state is reported and summarized.
 - r4 fixes them. "Changes in r4" at the end maps each r3 finding to its fix.
 
+**Rules v1 and v2 (D31).**
+
+- Under rules v1 no epoch manifest can exist, so `H(c) = ∅` for every control op. The horizon clauses below have no effect.
+- The v1 kernel still takes the resolved horizon as an input, always empty, so rules v2 needs no kernel change.
+- E16 and E17 are rules v2 fixtures.
+- Every other rule here is rules v1.
+
 **Scope:**
 
 - **In scope:** per-actor undo and redo for text and for the file tree, as ledger ops. The spec defines what the replicas compute and what makes these ops valid.

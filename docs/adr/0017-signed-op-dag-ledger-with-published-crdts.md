@@ -20,12 +20,12 @@ History must be preserved, and several humans and AI agents must edit the same M
 ## Consequences
 
 - In-house work: the ledger format and validation, branches/review/partial adoption (with adoption receipts), persistent per-actor undo, external-file ingestion, compaction (ADR 0019).
-- The op format carries a rules version and is frozen only after the Phase 1b gates pass: spikes 1–3, the format-affecting spike 5 cases, and the format checklist in `docs/architecture.md` §4 (text parents vs authorization dependencies, deterministic validity, signer vs author, repository/target binding, canonical encoding, character identity, position units).
+- The op format carries a rules version and is frozen only after the Phase 1b gates pass: spikes 1 and 2, the format-affecting spike 5 cases, and the format checklist in `docs/architecture.md` §4 (text parents vs authorization dependencies, deterministic validity, signer vs author, repository/target binding, canonical encoding, character identity, position units, version-monotonic dependencies). Amended 2026-11-22 (D31): rules version 1 does not contain the epoch protocol; spike 3 (compaction equivalence) gates rules version 2, which introduces it, and must pass before the first release.
 - Formalization effort goes to compaction equivalence and undo semantics, where no existing proof applies.
 
 ## References
 
 - docs/research/2026-11-crdt/report.md (§3, §5, §6.4–6.7)
 - docs/architecture.md
-- docs/research/2026-11-18-decision-log.md (D2, D3, D12, D15, D28)
+- docs/research/2026-11-18-decision-log.md (D2, D3, D12, D15, D28, D31)
 - docs/research/2026-11-22-loro-fuguemax-diff.md (Loro versus FugueMax, Phase 1a W5)

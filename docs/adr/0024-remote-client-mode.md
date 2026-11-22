@@ -5,6 +5,10 @@
   - r2 (2026-11-21): after the first GPT-6.2 review; owner decisions on read trust and the outbox (D26).
   - r3 (2026-11-21): after the second review.
   - r4 (2026-11-22): after the third review, with D30 applied. "Changes in r4" is at the end.
+  - D31 (2026-11-22) moved the epoch protocol to rules v2. Under rules v1:
+    - The barrier, lower-bound, lease-expiry and rejoin parts of decision 4 apply from rules v2, as do the compaction gates.
+    - There are no seals. A revoked device's ops concurrent with its revocation stay accepted, with no bound. This includes ops signed with a stolen key, and is a stated product limit of v1. Rules v2 removes it, and it is a gate before the first release.
+    - The r4 review's blockers 1–3 therefore move to rules v2. Its other findings are fixed in r5.
 
 ## Context
 
