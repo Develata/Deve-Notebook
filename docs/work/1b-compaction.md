@@ -1,315 +1,431 @@
-# Phase 1b anchors, epochs and compaction (B4 spec, draft r1)
+# Phase 1b anchors, epochs and compaction (B4 spec, draft r2)
 
-Status: **draft, awaiting cross-model review and owner sign-off** (`1b.md`, B4). No implementation starts before both.
+Status: **draft r2, awaiting cross-model re-review and owner sign-off** (`1b.md`, B4). No implementation starts before both. The r1 review rejected the draft with 11 blockers ([record](../research/2026-11-22-compaction-spec-r1-codex-review.md)). "Changes in r2" at the end maps every finding to its fix.
 
-- **Scope:**
-  - the ledger ops for anchors, barriers and epoch manifests;
+- **In scope:**
+  - the ledger ops for anchors, barriers, epoch manifests and archive receipts;
   - which ops form the main line after an epoch is sealed;
   - the undo horizon;
   - what a replica may reclaim from its hot layer, and in what crash-safe order;
   - the equivalence obligation that spike 3 tests.
 - **Not in scope:**
-  - the sync protocol, including how a new device bootstraps from a snapshot (Phase 4);
-  - the review UI for rejoin proposals (Phases 4–5);
-  - comments and cursors (later phases; this spec only leaves them a hook);
+  - sync, including snapshot bootstrap (Phase 4);
+  - the rejoin review UI (Phases 4–5);
+  - comments and cursors, which get only a hook here;
   - the on-disk snapshot layout. It is local storage, not an op, so it does not freeze with Op v1.
 
-**Sources.**
+**Sources:**
 
-- ADR 0019: named anchors are the compaction boundaries; hot layer and cold archive; epochs sealed by the owner key; offline rejoin.
-- D6, D15 (6.1–6.3, 6.7).
-- Architecture §6, "回收".
-- CRDT report §4.1–4.4, with step 7 the acceptance theorem.
-- GPT-6.2 report §4, "建议采用的协议", steps 1–6.
-- [1b-undo.md](1b-undo.md): the undo semantics this spec bounds.
+- ADR 0019; D6; D15 (6.1–6.3, 6.7);
+- architecture §4, §6 ("回收") and §7;
+- CRDT report §4.1–4.4, whose step 7 is the acceptance theorem;
+- GPT-6.2 report §4, protocol steps 1–6;
+- [1b-undo.md](1b-undo.md) r2;
+- the ADR 0024 r3 review, findings B1 and B3.
 
-Report §4.4 is marked unproven, and this spec is new design. **Passing spike 3 is test evidence, not a proof.** The equivalence theorem stays a formalization target (ADR 0019).
+Report §4.4 is marked unproven, and this is new design. **Passing spike 3 is test evidence, not a proof.** The equivalence theorem stays a formalization target (ADR 0019).
 
 ## 1. Terms
 
-- **DAGs.** Each document has its own text DAG (F4). The file tree has the tree DAG. Repository-level ops form the authorization chain: capability grants and revocations, anchors, barriers, manifests.
-  - An op's **causal past** is the closure of all its dependencies: `text_parents` or tree parents, plus `auth_deps` (architecture §4).
-  - `past_D(o)` is the closure within o's own DAG alone.
-- **Frontier.** A set of `OpId`s, possibly from several DAGs, that is an antichain of the causal order. `closure(F)` is `F` with its causal past. `F|D` is its restriction to the DAG of document `D`, or to the tree.
-- **Writer.** A **signer** that holds an active write capability in the repository. Writers are signers, not authors. An agent whose ops are signed by its host is covered by that host. An agent that signs with its own key is a writer itself.
-- **Anchor.** A named frontier (§2.1). It is permanent in v1.
-- **Epoch `k`.** It is sealed by manifest `M_k`, with sealed frontier `F_k`. Epoch 0 is the repository before the first manifest.
-- **Hot layer.** What a replica keeps for materialization. **Cold archive:** every signed raw op, kept by one or more designated archive holders, the server by default (ADR 0019).
-- **Retention roots.** Everything that can still need reclaimed content (§6.2).
+- **DAGs and dependencies.** Each document has its own text DAG (F4), and the file tree has the tree DAG. Repository-level ops form the authorization chain: grants, revocations, anchors, barriers, manifests and receipts.
+  - Each op names its **own-DAG parents** (`text_parents` or tree parents; none for repository-level ops) and its `auth_deps`.
+  - `replay_past(o)` is the closure of `o`'s own-DAG parents within its DAG.
+  - `ledger_past(o)` is the closure of all its dependencies (architecture §4).
+- **Versions.** A version is a set of ops closed under all dependencies. A **frontier** is encoded as the set of maximal ops (heads) of a version; `closure(F)` is that version.
+  - Versions are compared by inclusion: `A ≼ B` iff `closure(A) ⊆ closure(B)`. Every "contains", "covers" or "above" in this spec means `≼` on closures, never membership of heads. (`Frontier::contains` checks heads only; the B4 implementation adds the closure test.)
+  - `F_0 = U_0 = ∅`, and there is no `M_0`.
+- **Per-DAG lower bound.** For a version `V` and a DAG `X`, `low_X(V)` is the set of maximal elements of `V ∩ X` under `X`'s own parent edges.
+- **Writer.** A signer that holds at least one active write grant in the repository. Writers are signers, not authors (§2.2).
+- **Hot layer.** What a replica keeps for materialization and validation.
+- **Cold archive.** Every signed raw op, kept by archive holders (ADR 0019).
 
 ## 2. Ledger ops
 
-All are ordinary signed ops with the F11 envelope. Their validity depends only on their causal past.
+All of these are signed ops with the F11 envelope, and their validity depends only on `ledger_past`. Exact field order, tags and canonical examples (positive and negative) are fixed by B5.
 
 ### 2.1 Anchor
 
 - **Payload:** `Anchor { name, message, frontier }`.
-- **Validity:** `frontier ⊆ causal past`, and `frontier` is an antichain.
-- **Meaning:** a permanent named view. Its text and tree at `frontier` remain viewable after any compaction (§6.2). Anchors are identified by their `OpId`. Names need not be unique.
+- **Validity:**
+  - `frontier ≼ ledger_past`.
+  - `frontier ≽ F_j`, where `M_j` is the latest manifest in `ledger_past`; or `frontier` equals the frontier of an existing anchor. This forbids naming a version whose content may already be reclaimed (review finding 5).
+- **Meaning:** a permanent named view. Its text, tree and names at `frontier` stay viewable after every compaction (§6.2). Anchors are identified by `OpId`; names need not be unique.
 
-### 2.2 Write membership and leases
+### 2.2 Write grants, generations and leases
 
-The default (Q2) folds both into capability grants and revocations. That replaces F12's separate "membership" and "lease" kinds.
+The default (Q2) folds membership and leases into capability grants and revocations. That replaces F12's separate "membership" and "lease" kinds.
 
-- **Grant.** A write grant carries a `lease_term`. The owner's host uses it to decide when to suspend a writer it has not heard from. The term never affects validity anywhere else (architecture §4: the wall clock only constrains the issuing host).
-- **Suspension.** Lease expiry is recorded by an owner-signed revocation with reason `lease-expired`. A later grant renews the writer. Ops concurrent with the suspension are valid, as with any revocation (architecture §4). Whether they reach the main line is decided by §3.
-- **The write members at a frontier `F`** are the writers whose grants are active in `closure(F)`.
+- **Grants.** A write grant has an `OpId` (its generation), a scope (signer, authors, branch and op types; architecture §4), and a `lease_term`. The owner's host uses the term to decide when to suspend; it never affects validity elsewhere.
+- **Suspension.** An owner-signed revocation **names one grant**, with reason `lease-expired`. A signer stops being a writer only when none of its write grants is active. A later grant renews it.
+- **Write members at `F`:** the signers with an active write grant in `closure(F)`.
+- **Inherited bound.** A signer whose first write grant lies above `F_k` inherits the lower bounds of `F_k`. Its ops are main-line only under §3, like everyone's.
+- **Hosts and agents.** A host covers the agents whose ops it signs only if every one of those signing paths goes through the host's one signing discipline (§2.3). An agent that signs elsewhere is its own writer.
 
 ### 2.3 Barrier
 
 - **Payload:** `Barrier { epoch: k, candidate: F_k }`, signed by a writer `w`.
 - **Validity:**
-  - `w` is a write member at `F_k`;
-  - the op's dependencies are exactly `F_k` (its causal past is `closure(F_k)`);
-  - every op signed by `w` in that past is in `closure(F_k)`, which holds by construction.
-- **Commitment.** This is honest-client behaviour that the sealer and the members rely on.
-  - `w` signs only after persisting and delivering every op it has signed, and every op it holds but has not applied (parked ops). It also signs only if all of those are in `closure(F_k)`.
-  - After signing, every op `w` signs has `closure(F_k)` in its causal past. For a text op in `D`, its `text_parents` also cover `F_k|D`. A client meets this by putting the barrier, or a later epoch op, in `auth_deps`.
-  - A writer that breaks the commitment loses only its own non-conforming ops, to §3. It cannot corrupt anyone else's state.
-- **Persistent lower bound** (from the ADR 0024 r3 review, B3).
-  - `w` durably records its latest barrier `(k, F_k)`, per `(RepoId, signer key)`, before it sends that barrier. This holds even when `w` keeps no ledger, as in remote mode.
-  - Every signing entry point that uses the key (windows, processes, a local host) reads the same record.
-  - If `w` is given a view whose frontier does not contain `F_k`, it stays read-only. A server may serve an older Frontier (ADR 0024 §5), so this case is real.
-  - A sealer counts a barrier only after it has persisted a copy it received.
-- **Parking.** After signing, `w` parks any received op that is neither in `closure(F_k)` nor above it, until one of these:
-  - `M_k` arrives, and the op is late (§3);
-  - `w` signs a barrier for a new candidate, and re-evaluates against it.
+  - the op's dependencies, of both kinds, are exactly the heads of `F_k`, with nothing else;
+  - `w` is a write member at `F_k`, judged in `closure(F_k)`.
+- **Before signing, `w` ensures all of the following:**
+  - every op it has signed is in `closure(F_k)`;
+  - every valid, main-line-eligible op it holds (§3) is in `closure(F_k)`;
+  - no composition is open (ADR 0024).
+
+  These do not block signing:
+  - ops it holds that are late, or unverified (§3.2); it hands them to an archive holder instead;
+  - barriers for the current candidate.
+- **Persistent lower bound** (ADR 0024 r3 review, B3).
+  - `w` durably records `(k, F_k)` for `(RepoId, signer key)` before it sends the barrier.
+  - Signing a barrier and queueing any other signed op are serialized per `(RepoId, signer key)`, across every window, process and host that uses the key.
+  - A device without a ledger keeps the record with its outbox's control metadata.
+- **Commitment after signing.** Every op `w` signs is main-line-eligible (§3) with respect to `F_k`. `w` meets this by:
+  - putting the barrier, or a later epoch op, in `auth_deps`;
+  - keeping own-DAG parents at or above `low_X(closure(F_k))`.
+
+  If `w` is shown a view below its bound (a server may serve an older Frontier, ADR 0024 §5), it stays read-only.
+- **Parking.** After signing, `w` parks every received op that is neither in `closure(F_k)` nor main-line-eligible, until:
+  - `M_k` arrives and the op is late; or
+  - `w` signs a barrier for a new candidate.
+- **Persisted copy.** A sealer counts a barrier only once it has persisted a copy it received.
 
 ### 2.4 Epoch manifest
 
-- **Payload:** `EpochManifest { epoch: k, predecessor, sealed: F_k, barriers, archive_holders, undo_horizon: U_k }`.
-- **Signer:** the owner key, or a signer holding an owner-granted `seal` capability (ADR 0019: the server executes sealing).
+- **Payload:** `EpochManifest { epoch: k, predecessor, anchor, sealed: F_k, barriers, receipts, undo_horizon: U_k }`.
+- **Signer:** the owner root key (ADR 0019, D15 6.3). The server may collect barriers and prepare and publish the manifest, but it never signs one itself (review finding 9).
 - **Validity:**
-  - `predecessor` is `M_{k−1}`, or empty when `k = 1`. It is in the causal past.
-  - `F_k ⊇ F_{k−1}`, and `M_{k−1} ∈ closure(F_k)`.
-  - `barriers` holds exactly one barrier for `(k, F_k)` from each write member at `F_k`. Each of them is in the causal past.
-  - `archive_holders` is non-empty, and each holder is a signer of one of the listed barriers.
-  - `U_{k−1} ⊆ U_k ⊆ closure(F_k)`.
-- **Uniqueness.** Two valid manifests for the same epoch are **fork evidence**. Both are kept, reclaim pauses (gate G1), and the owner must act. Equivalence (§7) assumes the owner key is honest, so manifests are unique.
-- **Default policy:** `U_k = F_{k−1}`. Every op then stays undoable for at least one full epoch after it is sealed (§4).
+  - `predecessor` is `M_{k−1}`, or empty for `k = 1`.
+  - `anchor` names an `Anchor` op whose frontier is exactly `F_k`. Seals happen only at named anchors (ADR 0019: anchors are the compaction boundaries).
+  - `F_k ≽ F_{k−1} ∪ {M_{k−1}}`.
+  - Every op in `closure(F_k) \ closure(F_{k−1})` is main-line-eligible with respect to epoch `k−1` (§3). Late ops therefore stay late in every later epoch (review finding 3).
+  - `barriers` holds exactly one barrier for `(k, F_k)` from each write member at `F_k`.
+  - `receipts` names one or more archive receipts (§2.5) whose coverage `≽ F_k`.
+  - `U_{k−1} ≼ U_k ≼ F_k`.
+  - Each listed op is in `ledger_past`.
+- **Uniqueness.** Before publishing, the owner's host durably records `(RepoId, predecessor) → manifest`. A crash and retry re-sends the same manifest.
+  - Two valid manifests with the same predecessor are **fork evidence**. They are persisted and checked along the whole predecessor chain (G1). Equivalence (§7) assumes the owner root key is not compromised.
+- **Default policy:** `U_k = F_{k−1}`, so every op stays undoable for at least one full epoch after it is sealed.
 
-## 3. Main line and late ops
+### 2.5 Archive receipt
 
-Let `k` be the highest epoch with a unique valid manifest in a replica's ledger. An op `o` is **late** when both hold:
+- **Payload:** `ArchiveReceipt { covers: F, commitment }`, signed by a holder of the `archive` capability.
+- **What it states:**
+  - every raw op in `closure(F)` is durably stored and verified by the holder;
+  - so is every late or unverified op it was handed.
+- **Commitment:** a hash over the sorted `OpId`s of `closure(F)`. B5 fixes its exact form.
+- **Handover.** A new holder's receipt must cover the whole `closure(F)`, not only the delta. A holder that has only a compacted snapshot cannot issue a receipt.
 
-1. `o ∉ closure(F_k)`;
-2. one of these:
-   - its causal past does not contain `closure(F_k)`;
-   - it is a text op in `D` and `past_D(o) ⊉ closure(F_k)|D`;
-   - one of its dependencies is late.
+## 3. Main line, late and unverified ops
 
-Every other op is on the **main line**.
+### 3.1 Main-line eligibility
 
-- **Late ops are valid ops.** They are archived and listed, never applied to the main line, and never silently dropped. They are surfaced as rejoin work: an exact rejoin from the archive, or a snapshot-rebuilt proposal (ADR 0019, D15 6.2). Turning them into proposals is Phase 4–5 work. In 1b, late ops only have to be retained and reported (`Obs.late`, §7).
-- **Who produces them.** Every write member's ops are either in `closure(F_k)` or above it, by the barrier commitment. Late ops therefore come only from:
-  - writers suspended before the seal, for example after lease expiry;
-  - writers who break the commitment.
-- **Determinism.** The rule is a function of the replica's op set. It applies to full and compacted replicas alike; the equivalence of §7 depends on that.
-- **Stolen keys.** An op signed with a stolen key, on parents that do not include the revocation, is accepted while it is concurrent with the revocation (architecture §4). The ADR 0024 r3 review (B1) points out that no receiver can tell it from an honest op signed earlier. Once the device is suspended and the next epoch is sealed without it, every such op is late. The exposure therefore ends at the next seal.
-- **Monotonicity.** Receiving `M_k` can exclude an op only if it is late. A write member never applies such an op: it parks it (§2.3). Only replicas outside the write membership can see a late op disappear from the main line. These are suspended devices and read-only mirrors, and they rebuild on rejoin.
+Let `k` be the highest epoch whose whole manifest chain `M_1 … M_k` is known and free of fork evidence. An op `o ∉ closure(F_k)` is **main-line-eligible** iff all of these hold:
+
+1. `ledger_past(o) ≽ F_k`;
+2. if `o` is in DAG `X` (a document or the tree), `replay_past(o) ⊇ closure(F_k) ∩ X`, that is, its own-DAG parents are at or above `low_X(closure(F_k))`;
+3. every dependency of `o` is in `closure(F_k)` or main-line-eligible;
+4. it passes the branch rule: proposal-branch ops are not on the main line until adopted (ADR 0018).
+
+Ops in `closure(F_k)` that pass the branch rule are on the main line too. **Late** ops are valid ops in neither class.
+
+- **The same predicate is used** for a writer's commitment, for parking, and for classification after a manifest arrives (review finding 2).
+- **Tree timestamps.** Condition 2 makes every main-line tree op have every sealed tree op in its replay past. Its derived Lamport timestamp is therefore larger than that of every move in `closure(F_k)`, which is what log truncation needs ([T] §3.7; review finding 4).
+- **Critical version.** By conditions 2 and 3, `low_X(closure(F_k))` is a critical version of the main line of `X`. That is where the hot layer can start (§6.1).
+- **Late ops are kept, not applied.** They are archived and listed, never applied to the main line, never dropped. They become rejoin work (ADR 0019, D15 6.2); turning them into proposals is Phase 4–5 work.
+- **Monotone for write members.** A write member parks non-eligible ops (§2.3), so a manifest never takes away text it showed. Replicas outside the write membership (suspended devices, read-only mirrors) can see a late op disappear and rebuild on rejoin.
+
+### 3.2 Unverified ops
+
+An op with a missing dependency cannot be validated (architecture §4: it is parked, neither admitted nor dropped).
+
+- A write member persists such ops and hands them to an archive holder, which lists them in its next receipt. They do not block barriers: a member's own ops never lack a parent.
+- When the missing dependency arrives, the op is validated and classified. An op made before the seal and not in `closure(F_k)` ends up late.
+- Until then its outcome is `parked` everywhere (review finding 8).
+
+### 3.3 Validation in a compacted hot layer
+
+- An incoming op that is not main-line-eligible is classified `late` **before** any validity check. Its own-DAG parent version may be compacted. The archive validates it when it is taken up as rejoin work.
+- Full and compacted replicas both follow this order, so they report the same outcome (review finding 7).
+- Main-line-eligible ops are validated against versions at or above `low_X`, which the hot layer holds (§6.1).
+
+### 3.4 Stolen keys (ADR 0024 r3 review, B1; corrected)
+
+- Ops concurrent with a revocation are valid (architecture §4), including ops signed with a stolen key.
+- Those that reach `closure(F_k)` stay on the main line.
+- Once a seal includes the revocation and the signer is no longer a write member, a valid old-grant op that is not yet in the sealed version cannot cross it. It is late.
+- This bounds the exposure only as far as sealing makes progress. A partition can delay sealing indefinitely.
 
 ## 4. Undo horizon
 
-This replaces the open point Q5 of the undo spec ([1b-undo.md](1b-undo.md) §8, §12).
+- **Covering filter.** This is the last condition of covering in [1b-undo.md](1b-undo.md) §1. An `Undo u` does not cover any op in `closure(U_j)`, for any manifest `M_j` in `ledger_past(u)`. If nothing is left to cover, `u` is invalid (`EmptyUndo`).
+- **Lag.** Compaction for epoch `k` frees undo retention only below `U_{k−1}`. Every main-line op after that compaction is eligible with respect to `F_k`, so `ledger_past ≽ F_k ∋ M_{k−1}`, and the filter applies to it. Ops in `closure(F_k)` were applied before. Late ops never reach the main line, and they stay late (§2.4).
+- **Frozen state is kept, not dropped.** For ops below the horizon, the snapshot keeps their final undo state *as observed*: the undone bit, the effective undos covering the op, and the effective bit of each control op ([1b-undo.md](1b-undo.md) U9). Only the data needed to *recompute* that state is reclaimed (review finding 6).
+- **Unbounded undo is the alternative (Q1).** Every deleted character in an undoable intent would then be retained for ever.
 
-- **Covering filter (extends 1b-undo §1).** An undo op `u` does not cover any op in `closure(U_j)`, for any manifest `M_j` in `u`'s causal past. If nothing is left to cover, `u` is invalid (`EmptyUndo`, V1). This is deterministic.
-- **The lag makes reclaim safe.** Compaction for epoch `k` frees undo retention only below `U_{k−1}`. Every main-line op that arrives after that compaction is above `F_k`, so it has `M_{k−1} ∈ closure(F_k)` in its causal past, and the filter applies to it. Ops inside `closure(F_k)` were applied before the compaction. Late ops never reach the main line.
-- **After reclaim.** Ops below the horizon have a final undo state. The snapshot keeps only their resulting undone bit and drops their covering sets.
-- **Unbounded undo is the alternative (Q1).** Every deleted character whose delete belongs to an undoable intent would stay a retention root for ever, so compaction would mainly save op envelopes.
+## 5. Sealing protocol (epoch `k`)
 
-## 5. Sealing protocol (for epoch `k`)
+1. **Anchor and candidate.** The sealer picks an anchor `A_k` with frontier `F_k ≽ F_{k−1} ∪ {M_{k−1}}`. Every new op in it must be main-line-eligible with respect to `k−1`. The sealer sends the candidate to every write member at `F_k`.
+2. **Barriers.** Each member checks §2.3.
+   - If any of its signed or eligible held ops is outside `closure(F_k)`, it delivers them and declines, and the sealer proposes a larger candidate.
+   - A member missing part of `closure(F_k)` fetches it first.
+3. **Archive receipt.** An archive holder issues a receipt covering `F_k`.
+4. **Waiting.** While a member is silent, editing continues everywhere and only reclaim waits (ADR 0019).
+   - Under the owner's lease policy, the owner may suspend the member's grants (§2.2). The suspension must be inside the next candidate.
+5. **Seal.** The owner root key signs `M_k`, the owner's host records it (§2.4), and it is published.
 
-1. **Candidate.** The sealer chooses a candidate `F_k ⊇ closure(F_{k−1}) ∪ {M_{k−1}}` and sends it to every write member at `F_k`.
-2. **Barriers.** Each member checks the §2.3 conditions. If any of its own ops, or any op it holds, is outside `closure(F_k)`, it delivers them and declines. The sealer then proposes a larger candidate. A member that lacks part of `closure(F_k)`, for example a member that is missing a parent, fetches it first.
-3. **Waiting.** If a member does not answer, the sealer waits. Editing continues everywhere, and only reclaim is postponed (ADR 0019). Under the owner's lease policy, the owner's host may suspend the member (§2.2). The suspension must be inside the next candidate.
-4. **Seal.** With every barrier present and at least one archive holder among their signers, the sealer signs `M_k` and publishes it.
-
-## 6. Compaction `K` at a replica, for epoch `k`
+## 6. Compaction `K_k` at a replica
 
 ### 6.1 What is kept (level 1: every identity survives)
 
-For each document, at `F_k`:
+**For each document `D`, at `low_D(closure(F_k))`:**
 
-- **The FugueMax tree** over every character inserted in `closure(F_k)`: its `CharId`, parent, side and right origin, run-length encoded. Tombstones and characters of undone inserts are included. No character identity is reclaimed, so **τ is the identity** and the three translation obligations of Zawirski et al. hold trivially (report §4.2).
-- **Attribution:** the author and intent key of every insert op, as op runs.
-- **State per character:** the visibility state at `F_k`. For ops that can still be covered (above `U_{k−1}`), the full record state of [1b-undo.md](1b-undo.md) §3.3: delete targets and covering sets.
-- **Content** for every character in a retention root (§6.2). The content of all other characters is reclaimed.
+- **The FugueMax tree** over every character inserted in `closure(F_k) ∩ D`: `CharId`, parent, side, right origin. It is run-length encoded, and tombstones and characters of undone inserts are included.
+  - No character identity is reclaimed, so **τ is the identity**: the ID map is trivially deterministic.
+  - New and old IDs never collide, because `(OpId, offset)` is unique.
+  - Order is preserved only because the full FugueMax structure and comparator are kept.
+- **Per insert op:** its author and intent key.
+- **Per op that can still be covered** (above `U_{k−1}`):
+  - inserts, deletes and their intent keys;
+  - each delete's exact target ranges;
+  - the control ops that cover them and their effective state.
+- **Per character:** its visibility state at the bound.
+- **Frozen undo state as observed** (§4).
+- **Content** of every character in a retention root (§6.2).
 
-For the file tree:
+**For the file tree:**
 
-- the node map at `F_k`;
-- the move log from the smallest timestamp of any move that can still be covered. Every later main-line move has a larger timestamp than every move in `closure(F_k)`, because a derived Lamport timestamp grows along causal chains. Only undo can reach back into the log.
+- the node map at `low_tree(closure(F_k))`;
+- the move log, including skipped moves, from the smallest timestamp of any move that can still be covered;
+- the frozen undo state of moves.
 
-For the repository:
+**For each anchor:** a reloadable view at its frontier:
 
-- the authorization chain, which is not compacted in 1b;
-- every anchor, barrier and manifest;
-- the `OpId` set of `closure(F_k)`, as the dedup index. A re-sent old op must be recognized as already applied, not mistaken for a late one. Its memory cost is measured in spike 2.
-- all raw ops above `F_k`, unchanged.
+- for each document, the set of characters visible there, over the kept tree;
+- the tree's node map with names and parents.
+
+**For the repository:**
+
+- the authorization chain, not compacted in 1b;
+- every anchor, barrier, manifest and receipt;
+- the fork evidence;
+- the `OpId` set of `closure(F_k)`, as the dedup index. A re-sent old op is recognized as already applied. Its memory cost is measured in spike 2.
+
+**Not reclaimed:**
+
+- every raw op outside `closure(F_k)`: the tail, main line or not;
+- every late and unverified op.
 
 **Reclaimed:**
 
-- the raw ops of `closure(F_k)`: envelopes, signatures and payloads, except those kept above. They stay in the cold archive.
+- the raw ops of `closure(F_k)` other than those kept above. The archive keeps them, as its receipt attests.
 - the content of characters outside every retention root;
-- covering sets and delete-target lists of ops below `U_{k−1}`, folded into final bits;
+- recomputation data below `U_{k−1}`;
 - move-log entries below the retained suffix;
-- the fine-grained intermediate states between anchors. The archive still holds them.
+- fine-grained intermediate states between anchors.
 
-This is the "net change between anchors" of D6: the hot layer can show every anchor, and the head, but not every intermediate op.
+This is the "net change between anchors" of D6.
 
-**Level 2 is deferred (Q4).** It would also drop tombstone identities that no retention root needs, as Eg-walker's critical-version clearing does in memory. The 1a gates give test evidence that clearing preserves the order of later inserts: W2 with and without clearing equals the reference. Stored data needs more than that, and Attiya et al. show metadata must grow with deletes in the worst case anyway (report §4.2). v1 keeps every identity.
+**Level 2 is deferred (Q4).** It would drop tombstone identities that no root needs. The 1a gates are evidence only for Eg-walker's in-memory clearing, which can be rebuilt from the event graph. That is a different obligation from durable compaction.
+
+The Attiya et al. lower bound (metadata grows with deletes) holds under their protocol model and replica-count assumptions. Level 1 does not rely on beating it.
 
 ### 6.2 Retention roots
 
-The content of a character is kept if any of the following holds:
+Content is kept for a character if:
 
-- **R1.** It is visible at `F_k`.
-- **R2.** It is visible at the frontier of any anchor.
-- **R3.** An undo op could still make it visible:
-  - a target of a delete above `U_{k−1}`;
-  - a character of an insert above `U_{k−1}`, even if that insert is undone now.
-- **R4.** It is in a later-phase reference: open proposal, comment, cursor. These are empty in 1b, but the gate checks them.
+- **R1:** it is visible at `F_k`;
+- **R2:** it is visible at any anchor's frontier;
+- **R3:** a control op could still make it visible:
+  - it is a target of a delete above `U_{k−1}`;
+  - it belongs to an insert above `U_{k−1}`, even an undone one;
+- **R4:** a later-phase reference holds it (open proposal, comment, cursor; empty in 1b, but the gate checks it).
 
-Under level 1, identities are never reclaimed, so references never dangle. No anchor or comment rewriting is needed (report §4.4 step 5).
+Identities are never reclaimed, so references never dangle.
 
 ### 6.3 Reclaim gate
 
-Every check below uses local evidence only. Any failure pauses reclaim; editing continues.
+Each check below uses local evidence. Any failure pauses reclaim, while editing continues.
 
-- **G1.** No second valid manifest for epoch `k` is known.
-- **G2.** The retention roots R1–R4 are computed from the replica's full current state.
-- **G3.** `M_k` lists an archive holder, and if this replica is the archive holder, its own copy of `closure(F_k)` is persisted and verified.
-- **G4.** This replica signed the barrier in `M_k`, or is not a write member.
-- **G5.** The new snapshot has been reloaded and verified: a fresh replica built from it plus the raw ops above `F_k` has the same `Obs` (§7) as the current replica.
+- **G1.** No fork evidence along the whole predecessor chain of `M_k`. This is checked again before each batch of physical deletion and at recovery.
+- **G2.** Retention roots R1–R4 are computed from the full current state.
+- **G3.** `M_k` lists a receipt from an `archive` holder covering `F_k`, and the replica holds that receipt.
+- **G4.** The replica signed the barrier listed in `M_k`, or it is not a write member.
+- **G5.** The new snapshot has been reloaded and verified. A fresh replica built from it and the tail has the same reloadable `Obs` (§7) as the current replica.
 
 ### 6.4 Crash-safe order
 
 1. Check G1–G4.
-2. Write the snapshot into new storage that the current root does not reference.
-3. Reload and verify it (G5).
-4. **Root switch:** one atomic store transaction that points the root at the new snapshot and marks the old segments as garbage.
-5. Delete the garbage segments. This is idempotent and may be incremental.
+2. Write the snapshot into new storage that the current root does not reference, together with its root generation number.
+3. Make it durable, then reload and verify it (G5).
+4. **Root switch:** one store transaction, which does the following:
+   - it checks that the root generation is still the one the snapshot was built against;
+   - it points the root at the snapshot plus the tail;
+   - it marks as garbage exactly the raw entries of `closure(F_k)` that §6.1 does not keep.
 
-- **Recovery on restart:**
-  - If the root is the old one, unreferenced new storage is dropped.
-  - If the root is the new one, garbage deletion resumes.
-- **Invariant:** at every point, the replica's `Obs` equals that of either the full or the compacted state, never a mix.
+   Appends are store transactions too, so the switch sees every committed append. Every op not in `closure(F_k)` stays in the tail (review finding 11).
+5. Delete garbage in batches. Before each batch, re-check G1. The deletion is idempotent.
+
+- **Recovery:**
+  - if the root is the old one, drop the unreferenced new storage;
+  - if it is the new one, re-check G1, then resume deletion.
+- **Late fork evidence.** If fork evidence arrives after the switch:
+  - deletion stops;
+  - the replica keeps serving its current view and flags that the owner must act;
+  - any deleted raw ops are recoverable from the archive.
+- **Invariant:** at every point, the replica's reloadable `Obs` equals that of either the full or the compacted state, never a mix.
 
 ## 7. Observation and the equivalence obligation
 
-`Obs` of a replica, after every step:
+**Reloadable `Obs`** of a replica:
 
-- for each document: `visible()` and `undone()` ([1b-undo.md](1b-undo.md) U9);
-- the tree: `nodes()`;
-- for each anchor: its text and tree views;
-- `late`: the set of late ops;
-- the outcome of every op offered to the replica: applied, late, parked, or rejected with a stable error.
+- for each document, `visible()` (each `(CharId, value, author)`), `undone()` and `control()` ([1b-undo.md](1b-undo.md) U9);
+- the tree: `nodes()` and its undo state;
+- each anchor's text and tree views;
+- `late` and `unverified`: the sets of such ops, each retrievable as its original signed bytes from the replica or its archive.
 
-**Obligation.** τ is the identity. Let `H` be any sealed history with unique manifests `M_1 … M_k`. Let `Q` be any continuation, delivered in any causal order. Then, after every prefix of `Q`:
+**Delivery outcomes** are checked separately, because they are not part of the reloadable state. Each delivery of an op returns one of `applied`, `late`, `parked`, `duplicate`, or `rejected` with a stable error. A re-delivery returns `duplicate` once the op is known.
 
-`Obs(full(H · Q)) = Obs(K_k(H) · Q)`
+**Obligation.** τ is the identity. Let `H` be a sealed history with a fork-free chain `M_1 … M_k`, and `Q` a continuation, under any receive schedule. Then:
 
-`Q` contains the following:
+- after every prefix of `Q`, `Obs(full(H · Q)) = Obs(K_k(H) · Q)`;
+- each delivery has the same outcome on both replicas.
 
-- main-line ops generated **from either replica's current view**, alternating, so that new ops are positioned against the compacted state too:
-  - inserts in every gap next to tombstones and reclaimed characters;
-  - deletes;
-  - step-by-step undo of concurrent deletes;
-  - undo and redo of intents above the horizon;
-- undo attempts on intents below the horizon, which must be rejected identically;
-- tree moves, including undo of a move;
-- new anchors;
-- late ops from a suspended writer;
-- the next seal and compaction, so that compaction composes: `K_{k+1}(K_k(H) · Q′) ≡ K_{k+1}(H · Q′)`.
+`Q` contains:
 
-This is report §4.4 step 7. Spike 3 checks it on generated and scripted histories. It is not proven.
+- main-line ops generated **from either replica's current view**, alternating. For each such user action, the test also compares across the two replicas the constructed position, the parent version and the `CharId`s it hits. This catches "next insert ordered differently" and "next undo hits the wrong character" directly.
+- inserts in every gap next to tombstones and reclaimed characters; deletes; step-by-step undo of concurrent deletes; undo and revert above the horizon;
+- undo attempts below the horizon, rejected identically;
+- tree moves and their undo;
+- new anchors, including attempts to anchor a reclaimed version, which must be rejected;
+- late ops from a suspended writer, a late undo of a frozen delete, and unverified ops;
+- the next seal and compaction. Compaction must compose: `K_{k+1}(K_k(H) · Q′)` and `K_{k+1}(H · Q′)` give the same `Obs`, and late ops stay late.
+
+This is report §4.4 step 7. Spike 3 checks it; it is not proven.
 
 ## 8. Spike 3 harness
 
 - **Actors:**
-  - the owner as sealer;
-  - the server as archive holder and write member;
-  - three writers: `W1` online; `W2` holding unsent edits made on an old anchor; `W3` holding a parked op whose parent it lacks.
+  - the owner, with the root key, as sealer;
+  - the server, as archive holder and write member;
+  - three writers: `W1` online; `W2` holding unsent edits on an old anchor; `W3` holding an unverified op whose parent it lacks.
 - **Scenarios:**
-  - **S1, normal seal.** W2 delivers, W3 fetches the missing parent, all sign, seal, compact.
-  - **S2, W2 offline past its lease.** The owner suspends W2, and the epoch is sealed without it. W2 returns: its edits are late, archived, listed in `Obs.late`, and absent from the main line on every replica.
-  - **S3, W3's missing parent never arrives.** Its author was suspended. W3 delivers the parked op to the sealer, and the op cannot be in `closure(F_k)`. It ends late, listed, and not lost.
-  - **S4, fork evidence.** A second manifest for epoch `k` triggers G1 on every replica.
-- **S5, restart after the barrier** (ADR 0024 r3 review, B3).
-  1. A writer signs a barrier with an empty outbox and restarts.
-  2. It is given an older snapshot.
-  3. A second entry point with the same key tries to write.
+  - **S1, normal seal.** W2 delivers, W3 hands its op to the archive, everyone signs, the seal happens and the replicas compact.
+  - **S2, W2 offline past its lease.** Its grant is suspended, and the epoch is sealed without it. When it returns, its edits are late, archived and listed. They are absent from the main line everywhere, and they stay late through the next epoch.
+  - **S3, W3's missing parent arrives after the seal.** The op stays `parked` until the parent arrives, then becomes late. It is never lost, and it does not block sealing.
+  - **S4, fork evidence.** A second manifest with the same predecessor is seen. Cases: before reclaim, during deletion, and on an ancestor epoch. G1 stops reclaim in each case.
+  - **S5, restart after the barrier** (ADR 0024 r3 review, B3).
+    1. A writer signs a barrier with an empty outbox, and a second entry point races to queue a write.
+    2. The writer restarts and is given an older snapshot.
 
-  Both entry points must stay read-only until they have a view containing `F_k`.
-- **Crash injection,** at each boundary of §5 and §6.4:
-  - before and after the barrier is persisted;
-  - before and after `M_k` is signed and published;
-  - before and after the snapshot is written (persist);
-  - before and after verification;
-  - before and after the root switch;
-  - during segment deletion.
-
-  After each restart, the invariant of §6.4 holds, and the run continues to the §7 comparison.
-- **Comparison:** a full replica (no compaction) and a compacted replica run the same `Q` (§7). The comparison covers every delivery order on small histories, and fixed-seed `testkit` histories on large ones.
+    Neither entry point writes below the bound.
+  - **S6, appends during compaction.** An op is committed between G5 and the root switch. It is present after the switch and after a crash at any point.
+  - **S7, stolen key.** One old-grant op is inside the cut and one outside. The inside op stays on the main line; the outside op is late.
+- **Crash injection,** before and after each of these points:
+  - the barrier is persisted;
+  - the manifest is recorded and published;
+  - the receipt is issued;
+  - the snapshot is written and made durable;
+  - verification;
+  - the root switch;
+  - each deletion batch.
+- **Schedules.** Receive order is separate from apply order: children may be received before their parents. Small histories run every order; large ones run fixed-seed `testkit` histories.
+- **Mutation witnesses.** Each C10 mutant has its own expected-failure fixture (table in §9).
 
 ## 9. Checkable rules
 
-These are the gate for the B4 implementation and spike 3.
+- **C1.** The validity rules of §2: anchor, barrier, manifest and receipt, deterministic from `ledger_past`. B5 supplies canonical positive and negative examples.
+- **C2.** Main-line eligibility, late, unverified (§3), with the same predicate in every use and on full and compacted replicas.
+- **C3.** Parking and the persistent, serialized lower bound (§2.3).
+- **C4.** The undo-horizon filter and its lag (§4).
+- **C5.** Level 1: every `CharId` and tree structure is kept (τ = identity).
+- **C6.** Retention roots, anchor views and the frozen observable undo state.
+- **C7.** The gate G1–G5 and the crash-safe order of §6.4, including root generations, the tail and late fork evidence.
+- **C8.** The equivalence obligation of §7, including delivery outcomes and composition across epochs.
+- **C9.** Late and unverified ops are retained, retrievable, never applied and never dropped.
+- **C10.** Mutation checks, each with its own witness:
 
-- **C1.** Anchor, barrier and manifest validity as in §2, deterministic from the causal past.
-- **C2.** The main-line and late rule of §3, the same on full and compacted replicas.
-- **C3.** Write members park ops that are neither below nor above a candidate they signed (§2.3).
-- **C4.** The covering filter of the undo horizon (§4). Undo below `U_{k−1}` is rejected after compaction exactly as before it.
-- **C5.** Compaction keeps every `CharId` and its tree structure (level 1, τ = identity).
-- **C6.** Retention roots R1–R4 decide which content is kept. No content of a root is ever missing.
-- **C7.** The gate G1–G5 and the crash-safe order of §6.4, with the restart invariant.
-- **C8.** The equivalence obligation of §7, after every prefix and in every delivery order, including the next epoch.
-- **C9.** Late ops are archived and listed, never applied, never dropped.
-- **C10, mutation checks.** Each of the following must fail at least one test:
-  - content of R3 reclaimed;
-  - the undo filter applied without the one-epoch lag;
-  - the root switched before verification;
-  - segments deleted before the root switch;
-  - late ops applied to the main line;
-  - a barrier accepted with dependencies other than `F_k`.
+| Mutant | Witness |
+|---|---|
+| R3 content reclaimed | A delete target protected only by R3, and an undone insert. Revert or undo them, then compare `CharId`, value and author. |
+| Undo filter without the lag | A target in `closure(U_k) \ closure(U_{k−1})`. An undo whose `ledger_past` passes `F_k` through a barrier but lacks `M_k`, delivered after compaction. The full replica must let it cover. |
+| Root switched before verification | A snapshot that writes but fails reload, with a crash between switch and verification. The old root must still boot. |
+| Segments deleted before the switch | Delete a segment only the old root references, crash, and recover with the archive unreachable. The last committed op must be present. |
+| Late op applied | A late insert that would change the text. The text is unchanged, `late` has its ID, and its signed bytes are retrievable. |
+| Barrier with extra dependencies | A barrier listing an ancestor of the candidate as an extra direct dependency. Its closure is the same, so the fixture checks for the stated error. |
+| Late op re-admitted by the next epoch | A candidate for `k+1` that contains a late op. Its manifest is rejected. |
+| Tree lower bound ignored | A move whose tree parents are older than `low_tree(F_k)`, with a sealed log whose last entry renames the node. The move is late, not applied. |
 
 ## 10. Format consequences (for F11, F12 and B5)
 
-- **Frontier** is encoded as a sorted set of `OpId`s across DAGs. The restriction to one DAG is derived.
+- **Frontier:** encoded as the sorted set of head `OpId`s across DAGs. Comparison is by closure.
 - **Payloads:**
   - `Anchor { name, message, frontier }`;
-  - `Barrier { epoch, candidate }`, whose dependencies must equal `candidate`;
-  - `EpochManifest { epoch, predecessor, sealed, barriers, archive_holders, undo_horizon }`.
-- **F12 change (Q2):** membership and lease become fields of capability grants (`lease_term`) and a revocation reason (`lease-expired`), instead of their own kinds.
-- **Capability op types:** `seal` (owner-granted, for the server) and `archive`.
-- **`auth_deps` must be able to name repository-level ops** (barriers, manifests), so that later ops carry `closure(F_k)` in their causal past (§2.3, §3).
+  - `Barrier { epoch, candidate }`, whose dependencies are exactly the candidate heads;
+  - `EpochManifest { epoch, predecessor, anchor, sealed, barriers, receipts, undo_horizon }`, signed by the owner root key;
+  - `ArchiveReceipt { covers, commitment }`.
+- **F12 change (Q2):** no separate membership or lease kinds. Grants carry `lease_term`, and revocations name one grant with reason `lease-expired`.
+- **Capability op type:** `archive`. There is no `seal` capability; sealing is the owner root key's.
+- **`auth_deps`** can name repository-level ops: barriers, manifests, receipts.
+- **B5 fixes for each repository-level op:**
+  - target, branch and issuing authority;
+  - how its authorization is referenced;
+  - the order of set fields and the rejection of duplicates;
+  - types of the predecessor and horizon fields;
+  - a canonical positive and negative signed example.
 
 ## 11. Invariants for an ADR
 
-These go beyond ADR 0019 and add invariants (AGENTS.md):
+These go beyond ADR 0019:
 
-- the main-line rule and late ops (§3);
-- the barrier commitment and parking (§2.3);
-- the undo horizon and its lag (§4);
-- level 1 compaction with τ the identity (§6.1);
-- the reclaim gate and crash-safe order (§6.3–6.4);
-- permanent anchors.
+- main-line eligibility per DAG, and late ops stay late (§3);
+- unverified ops are parked and archived, never late by assumption;
+- the barrier commitment, the persistent and serialized lower bound, and parking;
+- seals only at named anchors, with the manifest signed by the owner root key;
+- archive receipts before reclaim;
+- the undo horizon with its lag, and frozen observable undo state;
+- level 1 compaction with τ the identity;
+- the gate, root generations and the crash-safe order;
+- anchors are permanent and cannot name a reclaimed version.
 
-Proposed home: a new ADR, "Epochs, main line and reclaim", proposed together with the Op v1 ADR at B7 (Q6).
+Proposed home: a new ADR, "Epochs, main line and reclaim", proposed with the Op v1 ADR at B7 (Q6).
 
 ## 12. Owner questions (with defaults)
 
-- **Q1.** Undo horizon `U_k = F_{k−1}`, giving at least one full epoch of undo (default). The alternative is unbounded undo (§4).
-- **Q2.** Fold membership and lease into capability grants and revocations (default), or keep F12's separate kinds.
-- **Q3.** Anchors are permanent in v1 (default). Retiring one would need a new op kind, which only relaxes retention and can come with a later rules version.
-- **Q4.** Level 1 in v1, keeping every character identity (default). Level 2, which drops tombstones outside every retention root, comes later behind its own equivalence evidence.
-- **Q5.** Ops of a suspended writer that arrive after the seal are never merged automatically. They become rejoin work for review (default, D15 6.2).
+- **Q1.** Undo horizon `U_k = F_{k−1}`: at least one full epoch of undo (default). The alternative is unbounded undo.
+- **Q2.** Fold membership and lease into grants and revocations (default), or keep F12's separate kinds.
+- **Q3.** Anchors are permanent in v1, and cannot name a version below the latest seal unless it is already anchored (default).
+- **Q4.** Level 1 in v1 (default). Level 2 comes later, behind its own evidence.
+- **Q5.** Late ops are never merged automatically; they become rejoin work (default, D15 6.2).
 - **Q6.** Record §11 in a new ADR (default), or in the Op v1 ADR.
+- **Q7 (new).** Every seal needs the owner root key online (ADR 0019 as written). On a server-first deployment, reclaim therefore waits for an owner device. The alternative would amend ADR 0019 to allow a delegated sealing key, and r1 showed that this lets two holders fork epochs without any key being compromised.
 
 ## 13. Rejected or deferred
 
-- **Time-based GC.** Rejected (report §4.2, ADR 0019). Every expiry here is an owner-signed op.
-- **Epochs signed by a majority of writers.** Rejected by D15 (6.3).
-- **Per-document epochs.** Deferred. One repository-wide epoch keeps a single barrier round and a single main-line rule. Per-document sealing would let busy documents compact without waiting for quiet ones, at the cost of a barrier per document.
-- **ID translation (τ ≠ identity).** Deferred with level 2.
-- **Rewriting anchors and references to surviving neighbours** (report §4.4 step 5). Unnecessary under level 1.
+- **Time-based GC** is rejected (report §4.2, ADR 0019).
+- **Majority-signed epochs** are rejected by D15 (6.3).
+- **Per-document epochs** are deferred. A single repository-wide epoch keeps one barrier round and one eligibility rule.
+- **ID translation (τ ≠ identity)** is deferred along with level 2.
+- **Rewriting anchors to surviving neighbours** is unnecessary under level 1.
+
+## Changes in r2 (from the r1 review)
+
+| r1 finding | Fix |
+|---|---|
+| 1 Head inclusion makes a second epoch impossible | Versions compared by closure (`≼`); `F_0`, `U_0` (§1, §2.4) |
+| 2 Lower bound by heads, not per DAG | `low_X`, one eligibility predicate for every use (§1, §3.1) |
+| 3 Late ops re-admitted by a later epoch | New sealed ops must be eligible with respect to `k−1`; late stays late (§2.4); C10 |
+| 4 Tree timestamps not above the truncated log | Per-DAG condition 2 (§3.1); C10 |
+| 5 Anchors created after reclaim; seals not at anchors | Anchor validity (§2.1); seal at a named anchor (§2.4); anchor views (§6.1) |
+| 6 Frozen undo state lost | Observed undo state kept (§4, §6.1) |
+| 7 Hot layer cannot validate old-base ops | Classify before validating (§3.3); coverable delete and move intents kept (§6.1) |
+| 8 Missing-parent ops; barrier livelock | Unverified class, hand-off to the archive, barriers excluded from the hold rule (§2.3, §3.2); S3 |
+| 9 Delegated `seal` contradicts ADR 0019 | Owner root key only, durable uniqueness record (§2.4); Q7 |
+| 10 No archive evidence for the deleting replica | `ArchiveReceipt` (§2.5), G3 |
+| 11 Concurrent appends, late forks, ancestor forks | Root generation, tail, G1 along the chain and per batch (§6.3–6.4); S4, S6 |
+| 12 Stolen-key bound overstated | Corrected (§3.4); S7 |
+| 13 Grant generations, entry-point races, new members | Grant-named suspension, serialized signing, inherited bound (§2.2–2.3) |
+| 14 Branch filter; delivery outcomes vs state | Branch rule in eligibility (§3.1); outcomes separate from reloadable `Obs` (§7) |
+| 15 Mutants not guaranteed to be caught | Witness per mutant, separate receive schedules, per-action comparison (§7–9) |
+| 16 No interoperable examples | B5 canonical examples per op; dependency rules made exact (§2, §10) |
+| 17 Literature claims too broad | Assumptions stated (§6.1) |
+| 18 Durability and space unmeasured | Spike 2 and spike 3 record roots, segments and peaks (§6.1, §8) |
