@@ -146,16 +146,17 @@
 //! above the right origin, `B` the node capacity (each step below scans at
 //! most `B` entries per level).
 //!
-//! - locate, split, merge, effect index: `O(B log R)`;
+//! - locate, split, merge, effect index: `O(B · (H_w + 1))`, where `H_w`
+//!   is the record tree's actual height (S2 bounds no logarithm of `R`);
 //! - retreat or advance of an insert or one delete-target range: one
 //!   keymap lookup plus a split, an update and a merge per record it
 //!   covers;
-//! - moving the prepare version: [`diff`] in `O(P log P)`, where `P` is the
-//!   number of parent edges scanned from the `V` events it visits (the
-//!   symmetric difference, plus shared events until the walk has only shared
-//!   ones left). The heap holds one entry per scanned edge until duplicates
-//!   are popped, so a wide DAG can make it quadratic in `V` (B2 review).
-//!   Then one shift per differing event;
+//! - moving the prepare version: [`diff`] in `O(1 + M log(1 + M))` time and
+//!   `O(1 + M)` extra space, where `M = |from| + |to| +` the parent edges
+//!   scanned. Shared events can be popped and expanded too, and the heap
+//!   holds one entry per push until duplicates are popped, so a wide DAG can
+//!   make `M` quadratic in the events visited (B2 review). Then one shift
+//!   per differing event;
 //! - integrate: `O(K log K)` for the region, `O(h · B log R)` for the right
 //!   child test.
 

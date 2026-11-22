@@ -654,6 +654,28 @@ mod tests {
             );
             assert_eq!(format!("{r:?}"), before);
         }
+
+        // Rebuild path: a single-head replica keeps no walker, so a new
+        // root takes the rebuild branch (B2 delta review).
+        let mut r = EgWalkerText::new();
+        r.store.set_limit(5);
+        r.apply(&ins(1, &[], 0, "ab")).unwrap();
+        let before = (format!("{r:?}"), r.stats());
+        assert!(matches!(
+            r.apply(&ins(2, &[], 1, "ccc")).unwrap_err(),
+            ReplayError::OutOfRange {
+                pos: 1,
+                len: 0,
+                visible: 0,
+                ..
+            }
+        ));
+        assert_eq!((format!("{r:?}"), r.stats()), before);
+        assert_eq!(
+            r.apply(&ins(2, &[], 0, "ccc")).unwrap_err(),
+            ReplayError::CapacityExceeded(OpId::from_u64(2))
+        );
+        assert_eq!((format!("{r:?}"), r.stats()), before);
     }
 
     /// Diagnostic counters saturate instead of overflowing, so the commit
