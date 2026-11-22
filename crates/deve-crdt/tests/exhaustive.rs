@@ -896,7 +896,9 @@ mod text_undo {
             }) {
                 f |= 1 << 1;
             }
-            if (0..n).any(|o| !past(o, u) && !is_control(&ev[o].op) && key_of(&ev[o]) == target) {
+            if (0..n)
+                .any(|o| concurrent(o, u) && !is_control(&ev[o].op) && key_of(&ev[o]) == target)
+            {
                 f |= 1 << 3;
             }
             if covered
