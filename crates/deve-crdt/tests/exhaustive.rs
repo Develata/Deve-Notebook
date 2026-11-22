@@ -1194,7 +1194,6 @@ mod text_undo {
     /// Every replica agrees after every event of every history up to 3
     /// events with a control op, in every delivery order.
     #[test]
-    #[ignore = "needs B3 U1+U2; un-ignored at integration"]
     fn text_undo_every_history_up_to_3_events() {
         up_to_3_events(true);
     }
@@ -1211,7 +1210,6 @@ mod text_undo {
             }
 
             #[test]
-            #[ignore = "needs B3 U1+U2; un-ignored at integration"]
             fn $compare() {
                 shard($n, true);
             }

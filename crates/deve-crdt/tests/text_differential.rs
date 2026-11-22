@@ -290,7 +290,6 @@ proptest! {
 
     /// U10: the replicas agree on random histories with control ops.
     #[test]
-    #[ignore = "needs B3 U1+U2; un-ignored at integration"]
     fn reference_and_egwalker_agree_with_control_ops(
         replicas in 2usize..=5,
         steps in 1usize..=40,
@@ -353,7 +352,6 @@ fn undo_sweep_covers_control_ops() {
 
 /// U10 on the fixed-seed sweep, in 4 causal orders per history.
 #[test]
-#[ignore = "needs B3 U1+U2; un-ignored at integration"]
 fn undo_sweep_agrees() {
     for (seed, events) in undo_sweep() {
         compare_undo_in_4_orders(&events, 0x5eed_1b00_0000_0000 + seed);
@@ -572,7 +570,6 @@ fn attribution_independent_undoer_on_the_model() {
 }
 
 #[test]
-#[ignore = "needs B3 U1+U2; un-ignored at integration"]
 fn attribution_on_the_replicas() {
     attribution_three_authors(ReferenceText::default);
     attribution_three_authors(EgWalkerText::new);
