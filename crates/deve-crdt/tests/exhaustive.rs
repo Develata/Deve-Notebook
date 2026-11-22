@@ -663,11 +663,13 @@ fn text_every_4_event_history_shard_1() {
 ///
 /// **Size** (2026-11-23): 72 and 10,872 histories of 2 and 3 events (72
 /// and 16,416 delivery paths); 1,189,464 histories of 4 events with
-/// 3,067,920 delivery paths, split into `SHARDS` = 8 tests by the index of
-/// the 2-event prefix. Counting from the model alone takes about 9 s per
-/// shard in a debug build (62 s CPU for the 4-event level). The comparison
-/// could not be timed on this branch; if a shard exceeds 60 s once the
-/// replicas implement undo, raise `SHARDS`.
+/// 3,067,920 delivery paths, split into `SHARDS` = 16 tests by the index of
+/// the 2-event prefix. In a debug build, counting from the model alone
+/// takes 3–6 s per shard (60 s CPU for the 4-event level). The comparison
+/// was timed only with model stand-ins for the replicas (scratch, not
+/// committed): about 29 s for one eighth of the level, so about 15 s per
+/// shard here. If a shard exceeds 60 s with the real replicas, raise
+/// `SHARDS`.
 mod text_undo {
     use super::{
         TEXT_EVENTS, TEXT_INSERTS, TEXT_SPLIT_DEPTH, down_set, is_antichain, stays_canonical,
@@ -683,7 +685,7 @@ mod text_undo {
     /// Most control ops in a history.
     const CONTROL_OPS: usize = 2;
     /// Number of 4-event shards.
-    const SHARDS: usize = 8;
+    const SHARDS: usize = 16;
 
     /// Number of coverage flags.
     const FLAGS: usize = 11;
@@ -1041,14 +1043,22 @@ mod text_undo {
     /// The 4-event level, per shard (2026-11-23): 1,189,464 histories and
     /// 3,067,920 delivery paths in all.
     const SHARD_SIZES: [(u64, u64); SHARDS] = [
-        (139_606, 363_542),
-        (156_501, 403_438),
-        (138_170, 363_542),
-        (156_781, 403_438),
-        (140_448, 363_542),
-        (157_863, 403_438),
-        (142_426, 363_542),
-        (157_669, 403_438),
+        (68_149, 182_554),
+        (81_620, 205_882),
+        (71_793, 186_554),
+        (77_580, 206_908),
+        (72_102, 183_578),
+        (75_820, 198_348),
+        (70_126, 179_966),
+        (79_898, 202_772),
+        (71_457, 180_988),
+        (74_881, 197_556),
+        (66_377, 176_988),
+        (79_201, 196_530),
+        (68_346, 179_964),
+        (82_043, 205_090),
+        (72_300, 183_576),
+        (77_771, 200_666),
     ];
 
     fn up_to_3_events(compare: bool) {
@@ -1151,6 +1161,14 @@ mod text_undo {
         5: text_undo_enumeration_4_events_shard_5, text_undo_every_4_event_history_shard_5;
         6: text_undo_enumeration_4_events_shard_6, text_undo_every_4_event_history_shard_6;
         7: text_undo_enumeration_4_events_shard_7, text_undo_every_4_event_history_shard_7;
+        8: text_undo_enumeration_4_events_shard_8, text_undo_every_4_event_history_shard_8;
+        9: text_undo_enumeration_4_events_shard_9, text_undo_every_4_event_history_shard_9;
+        10: text_undo_enumeration_4_events_shard_10, text_undo_every_4_event_history_shard_10;
+        11: text_undo_enumeration_4_events_shard_11, text_undo_every_4_event_history_shard_11;
+        12: text_undo_enumeration_4_events_shard_12, text_undo_every_4_event_history_shard_12;
+        13: text_undo_enumeration_4_events_shard_13, text_undo_every_4_event_history_shard_13;
+        14: text_undo_enumeration_4_events_shard_14, text_undo_every_4_event_history_shard_14;
+        15: text_undo_enumeration_4_events_shard_15, text_undo_every_4_event_history_shard_15;
     }
 }
 

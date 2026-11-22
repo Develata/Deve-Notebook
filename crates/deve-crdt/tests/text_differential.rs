@@ -52,6 +52,12 @@
 //! | Lamport recomputed on the filtered tree DAG | tree vectors (U3) | n/a | not text |
 //! | *(not in U14)* Control ops coverable by an `Undo` of their key | only the V1 fixture "control ops are not coverable", which checks validity alone | **survived** every text undo fixture | exhaustive flag "an Undo of the key of a control op in its past"; generated control ops share keys with primary ops |
 //!
+//! The exhaustive comparison of `tests/exhaustive.rs` was also run with the
+//! correct model as the reference and a mutant model in place of both
+//! Eg-walker modes (scratch, not committed). It killed "coverage ignoring
+//! the replay past", "intents ignoring the author" (covering only) and
+//! "control ops coverable", each on a 3-event history.
+//!
 //! The spec's table marks only the E17 row as rules v2, but E16 is a rules
 //! v2 fixture too (U12); it is listed as such here.
 
