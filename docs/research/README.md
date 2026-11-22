@@ -23,6 +23,7 @@ Dated research behind the re-architecture (ADR 0016–0020). Evidence, not live 
 | `2026-11-22-undo-spec-r3-codex-review.md` | GPT-6.2 delta review of the undo spec r3 (BLOCKER on reporting: effectiveness is per control–primary pair; hot-layer summaries and frozen-target authorization) |
 | `2026-11-22-compaction-tables-codex-review.md` | GPT-6.2 review of the B4 r3 design tables (verdict no, 10 blockers incl. barrier re-signing liveness, manifest eligibility, remote view rollback, adoption content, pending comparison; one walk error by Claude) |
 | `2026-11-22-adr0024-r4-codex-review.md` | GPT-6.2 delta review of ADR 0024 r4 (not ready for acceptance; 7 blockers, three of them in the barrier and rejoin parts that depend on B4) |
+| `2026-11-22-epoch-deferral-codex-review.md` | GPT-6.2 assessment of freezing Op v1 without the epoch protocol: unsound as written (ADR 0017 gate; needs a version-monotonic dependency rule), but v1 ops need no epoch fields if originals are kept |
 | `2026-11-22-loro-fuguemax-diff.md` | W5: Loro 1.18.0 against FugueMax on the shared fixtures and 4,500 random histories. Loro orders like plain Fugue, so ADR 0017's fallback condition is not met |
 | `2026-11-19-competitor-bench/` | Standalone crate (not a workspace member) behind the survey's comrak timings and plain-CommonMark degradation cases |
 | `2026-11-crdt/` | CRDT / replicated-history survey: brief, synthesized report (`report.md`), GPT-6.2 independent report, five research notes, and a reproducible benchmark harness (`notes/crdtbench/`, standalone crate) |
