@@ -6,6 +6,52 @@ use deve_model::{ActorId, Frontier, OpId, TextEvent, TextOp};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+/// How event IDs are assigned. The kernel breaks ties between concurrent
+/// inserts at the same position by `CharId`, that is by `OpId`, so the
+/// scheme decides which side wins. `Trace` is the plan's rule; the others
+/// exist to investigate tie-break differences against the tool that
+/// produced a trace.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum IdScheme {
+    /// `OpId::from_u64(seq)`, `seq` counting from 1 in trace order.
+    #[default]
+    Trace,
+    /// Ordered by agent index first, then by `seq`.
+    AgentAsc,
+    /// Ordered by descending agent index first, then by `seq`.
+    AgentDesc,
+}
+
+impl IdScheme {
+    /// Parses the CLI spelling.
+    pub fn parse(s: &str) -> Result<Self> {
+        match s {
+            "trace" => Ok(Self::Trace),
+            "agent-asc" => Ok(Self::AgentAsc),
+            "agent-desc" => Ok(Self::AgentDesc),
+            other => bail!("unknown id scheme `{other}` (trace | agent-asc | agent-desc)"),
+        }
+    }
+
+    /// The CLI spelling.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Trace => "trace",
+            Self::AgentAsc => "agent-asc",
+            Self::AgentDesc => "agent-desc",
+        }
+    }
+
+    fn id(self, agent: u64, seq: u64) -> OpId {
+        // `seq` stays far below 2^40 and agent indices below 2^24.
+        OpId::from_u64(match self {
+            Self::Trace => seq,
+            Self::AgentAsc => (agent << 40) | seq,
+            Self::AgentDesc => ((0x00FF_FFFF - agent.min(0x00FF_FFFF)) << 40) | seq,
+        })
+    }
+}
+
 /// Counts describing a converted trace.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConvertStats {
@@ -75,6 +121,8 @@ pub fn locality(events: &[TextEvent]) -> Vec<bool> {
 struct TxnEmitter<'a> {
     events: &'a mut Vec<TextEvent>,
     seq: &'a mut u64,
+    scheme: IdScheme,
+    agent: u64,
     author: ActorId,
     /// Parents of the next event of this transaction.
     current: Frontier,
@@ -85,7 +133,7 @@ struct TxnEmitter<'a> {
 impl TxnEmitter<'_> {
     fn push(&mut self, op: TextOp) {
         *self.seq += 1;
-        let id = OpId::from_u64(*self.seq);
+        let id = self.scheme.id(self.agent, *self.seq);
         self.events.push(TextEvent {
             id,
             author: self.author,
@@ -110,6 +158,11 @@ impl TxnEmitter<'_> {
 /// their only parent. IDs count 1, 2, 3, ... in trace order; `author` is
 /// `ActorId::from_u64(agent)`, or agent 0 for the sequential format.
 pub fn convert(trace: &TraceFile) -> Result<Converted> {
+    convert_with(trace, IdScheme::Trace)
+}
+
+/// [`convert`] with an explicit [`IdScheme`].
+pub fn convert_with(trace: &TraceFile, scheme: IdScheme) -> Result<Converted> {
     let format = trace.format()?;
     if !trace.start_content.is_empty() {
         bail!("a non-empty startContent is not supported");
@@ -165,6 +218,8 @@ pub fn convert(trace: &TraceFile) -> Result<Converted> {
         let mut em = TxnEmitter {
             events: &mut events,
             seq: &mut seq,
+            scheme,
+            agent,
             author: ActorId::from_u64(agent),
             current: base.iter().copied().collect(),
             last: None,

@@ -5,7 +5,7 @@
 
 use deve_crdt::text::{EgWalkerText, ReferenceText, TextReplica, to_string};
 use deve_model::{ActorId, Frontier, OpId, TextOp};
-use deve_proto_bench::convert::{Converted, convert};
+use deve_proto_bench::convert::{Converted, IdScheme, convert};
 use deve_proto_bench::measure::ReplayOptions;
 use deve_proto_bench::run::{Mode, REF_1A_PASS, build_artifact, run_text, sha_for};
 use deve_proto_bench::stats::percentiles;
@@ -34,6 +34,7 @@ fn opts() -> ReplayOptions {
         cap: Duration::from_secs(60),
         visible_every: 3,
         mem_cap_bytes: 1 << 30,
+        id_scheme: IdScheme::Trace,
     }
 }
 
@@ -342,6 +343,8 @@ fn mismatch_is_reported_not_worked_around() {
     assert_eq!(d.char_index, 6);
     assert!(d.expected_context.contains("Xdc"));
     assert!(d.actual_context.contains("Xcd"));
+    assert_eq!(ec.differing_positions, Some(2));
+    assert_eq!(ec.last_diff_index, Some(7));
     assert_eq!(ec.same_char_multiset, Some(true));
     assert_eq!(ec.unoptimized_agrees, Some(true));
 }
@@ -412,4 +415,24 @@ fn civil_dates() {
     assert_eq!(civil_date(1_795_305_600 + 86_399), "2026-11-22");
     // A leap day.
     assert_eq!(civil_date(1_709_164_800), "2024-02-29");
+}
+
+#[test]
+fn id_scheme_decides_the_order_of_concurrent_roots() {
+    use deve_proto_bench::convert::convert_with;
+    let trace = TraceFile::parse(CONCURRENT).unwrap();
+    // Agent 0 wrote the first root, agent 1 the second. Ascending agent
+    // order puts agent 0's text first (as the trace order does); descending
+    // order puts agent 1's "root2" first, and the final "#" lands before it.
+    for (scheme, want) in [
+        (IdScheme::Trace, "#>ZabXcd!root2"),
+        (IdScheme::AgentAsc, "#>ZabXcd!root2"),
+        (IdScheme::AgentDesc, "#root2>ZabXcd!"),
+    ] {
+        let c = convert_with(&trace, scheme).unwrap();
+        let eg: EgWalkerText = replay(&c);
+        let rf: ReferenceText = replay(&c);
+        assert_eq!(to_string(&eg.visible()), want, "{scheme:?}");
+        assert_eq!(eg.visible(), rf.visible(), "{scheme:?}");
+    }
 }

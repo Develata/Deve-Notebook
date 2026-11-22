@@ -75,8 +75,14 @@ target/release/deve-proto-bench run --trace crates/deve-proto-bench/traces/S2.js
 target/release/deve-proto-bench artifact \
   --trace-dir crates/deve-proto-bench/traces --out-dir docs/research \
   [--traces S1,S2] [--cap-secs 600] [--ref-cap-secs 300] [--mem-cap-mb 4096] \
-  [--visible-every 100] [--no-reference] [--date YYYY-MM-DD]
+  [--visible-every 100] [--no-reference] [--date YYYY-MM-DD] \
+  [--id-scheme trace|agent-asc|agent-desc]
 ```
+
+`--id-scheme` is for investigations only. The kernel breaks ties between concurrent inserts at
+the same position by `OpId`, so the order in which IDs are assigned decides who wins. The
+plan's rule is `trace` (IDs in trace order). `agent-asc` and `agent-desc` order IDs by agent
+index first; their artifacts get a `-<scheme>` suffix in the file name and are not B1 results.
 
 Defaults: 600 s cap for each `EgWalkerText` pass, 300 s for `ReferenceText`, and a 4096 MB
 cap on `ReferenceText`'s live-heap growth (it keeps a causal closure per event, so memory

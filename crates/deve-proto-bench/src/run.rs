@@ -2,7 +2,7 @@
 //! the runs of a trace.
 
 use crate::alloc_count;
-use crate::convert::{ConvertStats, convert};
+use crate::convert::{ConvertStats, convert_with};
 use crate::host::{BuildInfo, HostInfo, build_info, host_info, now_utc};
 use crate::measure::{
     EgWalkerRun, HeapSample, ReferenceRun, ReplayOptions, heap_sample, run_egwalker, run_reference,
@@ -53,6 +53,8 @@ pub struct TraceInfo {
     pub sha256: Option<String>,
     /// Where `sha256` came from.
     pub sha256_source: String,
+    /// How event IDs were assigned (`trace` unless investigating).
+    pub id_scheme: String,
     /// Conversion counts.
     pub convert: ConvertStats,
     /// Length of `endContent` in scalar values.
@@ -102,7 +104,7 @@ pub fn run_text(
     drop(json);
     let heap_after_parse = heap_sample();
     let format = trace.format()?;
-    let conv = convert(&trace).context("converting the trace to events")?;
+    let conv = convert_with(&trace, opts.id_scheme).context("converting the trace to events")?;
     let heap_after_conversion = heap_sample();
     let end_content = trace.end_content.clone();
     drop(trace);
@@ -115,6 +117,7 @@ pub fn run_text(
         sha256: sha_text.and_then(|t| sha_for(t, file)),
         sha256_source: "crates/deve-proto-bench/traces.sha256 (verified with `shasum -a 256 -c`; not recomputed in Rust)"
             .to_string(),
+        id_scheme: opts.id_scheme.name().to_string(),
         convert: conv.stats.clone(),
         end_content_chars: end_content.chars().count() as u64,
     };

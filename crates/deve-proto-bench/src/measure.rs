@@ -15,6 +15,7 @@
 //!   `endContent` comparison.
 
 use crate::alloc_count;
+use crate::convert::IdScheme;
 use crate::stats::{Percentiles, percentiles, percentiles_where};
 use deve_crdt::text::{EgWalkerStats, EgWalkerText, ReferenceText, TextReplica, VisibleChar};
 use deve_model::TextEvent;
@@ -71,6 +72,8 @@ pub struct ReplayOptions {
     pub visible_every: usize,
     /// Live-heap growth cap for the reference replay.
     pub mem_cap_bytes: u64,
+    /// How event IDs are assigned during conversion.
+    pub id_scheme: IdScheme,
 }
 
 /// A mirror of [`EgWalkerStats`], which is not `Serialize`.
@@ -134,6 +137,13 @@ pub struct EndContentCheck {
     pub actual_chars: Option<u64>,
     /// First difference, on a mismatch.
     pub first_diff: Option<FirstDiff>,
+    /// On a mismatch of two texts of equal length: how many positions
+    /// differ, and the index of the last one.
+    #[serde(default)]
+    pub differing_positions: Option<u64>,
+    /// See `differing_positions`.
+    #[serde(default)]
+    pub last_diff_index: Option<u64>,
     /// On a mismatch: whether both texts have the same multiset of
     /// characters (a pure ordering difference, e.g. a tie-break).
     pub same_char_multiset: Option<bool>,
@@ -164,10 +174,19 @@ pub fn check_end_content(
         expected_chars: expected.len() as u64,
         actual_chars: Some(actual.len() as u64),
         first_diff: None,
+        differing_positions: None,
+        last_diff_index: None,
         same_char_multiset: None,
         unoptimized_agrees: None,
     };
     if expected != actual {
+        if expected.len() == actual.len() {
+            let diffs: Vec<usize> = (0..expected.len())
+                .filter(|&i| expected[i] != actual[i])
+                .collect();
+            check.differing_positions = Some(diffs.len() as u64);
+            check.last_diff_index = diffs.last().map(|&i| i as u64);
+        }
         let at = expected
             .iter()
             .zip(&actual)
@@ -194,6 +213,8 @@ fn not_reached(end_content: &str) -> EndContentCheck {
         expected_chars: end_content.chars().count() as u64,
         actual_chars: None,
         first_diff: None,
+        differing_positions: None,
+        last_diff_index: None,
         same_char_multiset: None,
         unoptimized_agrees: None,
     }

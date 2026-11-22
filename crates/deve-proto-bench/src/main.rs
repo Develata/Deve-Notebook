@@ -3,6 +3,7 @@
 //! ```text
 //! deve-proto-bench run --trace PATH --mode egwalker|reference [--name N]
 //!     [--cap-secs S] [--mem-cap-mb M] [--visible-every K] [--sha-file PATH]
+//!     [--id-scheme trace|agent-asc|agent-desc]
 //!   One trace, one mode, in this process. Prints the run as JSON on stdout.
 //!
 //! deve-proto-bench artifact --trace-dir DIR --out-dir DIR [--traces S1,S2,..]
@@ -16,6 +17,7 @@
 //! One trace per process, because peak figures cover a process's lifetime.
 
 use anyhow::{Context, Result, bail};
+use deve_proto_bench::convert::IdScheme;
 use deve_proto_bench::measure::ReplayOptions;
 use deve_proto_bench::run::{Mode, ModeOutput, build_artifact, run_file};
 use std::collections::HashMap;
@@ -74,6 +76,7 @@ impl Args {
             cap: Duration::from_secs_f64(cap),
             visible_every: self.num("visible-every", 100)?,
             mem_cap_bytes: mem_mb * 1_000_000,
+            id_scheme: IdScheme::parse(self.get("id-scheme").unwrap_or("trace"))?,
         })
     }
 }
@@ -104,7 +107,7 @@ fn child(trace: &Path, name: &str, mode: &str, cap_secs: f64, args: &Args) -> Re
         .arg(trace)
         .args(["--name", name, "--mode", mode, "--cap-secs"])
         .arg(cap_secs.to_string());
-    for k in ["mem-cap-mb", "visible-every", "sha-file"] {
+    for k in ["mem-cap-mb", "visible-every", "sha-file", "id-scheme"] {
         if let Some(v) = args.get(k) {
             cmd.arg(format!("--{k}")).arg(v);
         }
@@ -145,7 +148,13 @@ fn cmd_artifact(args: &Args) -> Result<()> {
             Some(child(&path, &name, "reference", ref_cap, args)?)
         };
         let art = build_artifact(eg, reference, args.get("date"))?;
-        let file = out_dir.join(format!("{}-b1-{name}.json", art.generated_utc_date));
+        // A non-default ID scheme is an investigation, not the B1 run: it
+        // gets its own file name.
+        let suffix = match art.trace.id_scheme.as_str() {
+            "trace" => String::new(),
+            other => format!("-{other}"),
+        };
+        let file = out_dir.join(format!("{}-b1-{name}{suffix}.json", art.generated_utc_date));
         std::fs::write(&file, serde_json::to_string_pretty(&art)? + "\n")?;
         let a = &art.egwalker.apply_pass;
         eprintln!(
