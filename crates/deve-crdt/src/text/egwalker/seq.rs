@@ -19,8 +19,13 @@
 //!   most `cap` children. A non-root leaf holds at least one item and a
 //!   non-root inner node at least one child; an inner root has at least two
 //!   children. There is no minimum fill beyond that: removal deletes empty
-//!   nodes but never rebalances, so the height is bounded by
-//!   `log_{⌈cap/2⌉}` of the largest item count the tree ever had.
+//!   nodes but never rebalances. The height is therefore **not** bounded by
+//!   a logarithm of any item count: alternately appending at the right and
+//!   thinning the side subtrees keeps splitting the right path (B2 review:
+//!   height 11 with a peak of 24 items at `cap = 3`). Every query costs
+//!   `O(B · height)`. On the measured traces the trees stay shallow; a
+//!   minimum fill or periodic rebuild is the fix if a workload needs a
+//!   guarantee.
 //! - **(S3) sums:** `inners[p].sums[k]` is the summary of every item below
 //!   `inners[p].children[k]`, and `total` is the summary of all items.
 //! - **(S4) links:** `parent` is the true parent (`NONE` at the root); the

@@ -102,8 +102,16 @@
 //!   integration and deletion are `O(B log R)` plus the region scan; the
 //!   document update is `O(B log S)`.
 //! - **Rebuild:** `D` replayed events at the costs above, from one base run.
-//! - **`visible()`:** `O(N + S log |G|)`: one binary search per span for its
-//!   first event, then sequential.
+//! - **`visible()`:** `O(N + S log |G| + E_s)`: one binary search per span
+//!   for its first event, then sequential over the events whose character
+//!   numbers the span covers, including delete events in between (`E_s`;
+//!   a long run of deletes between two visible characters is scanned). On
+//!   32-bit targets the output vector limits a document to
+//!   `isize::MAX / size_of::<VisibleChar>()` visible characters.
+//! - **Repeated rebuilds.** A history that alternates a new root with a
+//!   merge of it into a long chain replays the chain each round
+//!   (`Θ(r·n + r²)` replayed events over `r` rounds). The measured traces do
+//!   not hit it; B6's load generator should include it.
 //! - **`check_invariants`:** per character; meant for tests only.
 //!
 //! # Memory
@@ -456,23 +464,31 @@ impl TextReplica for EgWalkerText {
             Kind::Insert => stored.len as usize,
             Kind::Delete => 0,
         };
-        if !self.store.has_room(inserted, stored.parents.len()) {
-            return Err(ReplayError::CapacityExceeded(event.id));
-        }
-        let idx = u32::try_from(self.store.len()).expect("checked by has_room");
+        // Capacity is a replica limit, reported only after every validity
+        // check (including the range check on each path below).
+        let room = self.store.has_room(inserted, stored.parents.len());
+        let full = ReplayError::CapacityExceeded(event.id);
+        // The store keeps fewer than `u32::MAX` events and characters
+        // (every earlier push passed `has_room`), so both fit even when
+        // `room` is false.
+        let idx = u32::try_from(self.store.len()).expect("store invariant: below u32::MAX");
         let at = self.latest_critical(&stored.parents);
         let op = Op {
             id: stored.id,
             kind: stored.kind,
             pos: stored.pos,
             len: stored.len,
-            chars_start: u32::try_from(self.store.chars()).expect("checked by has_room"),
+            chars_start: u32::try_from(self.store.chars())
+                .expect("store invariant: below u32::MAX"),
         };
 
         if self.optimized && self.critical.prefix_len(at) == idx {
             // Fast path: the parent version is the whole current version,
             // so the event is its own transformation.
             check_range(&stored, self.doc.len())?;
+            if !room {
+                return Err(full);
+            }
             match stored.kind {
                 Kind::Insert => self.doc.insert(op.pos as usize, op.chars_start, op.len),
                 Kind::Delete => self.doc.delete(op.pos as usize, op.len as usize),
@@ -488,7 +504,9 @@ impl TextReplica for EgWalkerText {
                     // `self.doc` are borrowed separately: disjoint fields.
                     let old = w.prepare().to_vec();
                     let (r, a) = w.move_to(&self.store, &stored.parents);
-                    if let Err(e) = check_range(&stored, w.prepare_len()) {
+                    let checked = check_range(&stored, w.prepare_len())
+                        .and_then(|()| if room { Ok(()) } else { Err(full) });
+                    if let Err(e) = checked {
                         w.move_to(&self.store, &old);
                         return Err(e);
                     }
@@ -505,6 +523,9 @@ impl TextReplica for EgWalkerText {
                     bump(&mut staged.retreats, r);
                     bump(&mut staged.advances, a);
                     check_range(&stored, w.prepare_len())?;
+                    if !room {
+                        return Err(full);
+                    }
                     // Validated: nothing below fails.
                     w.apply(&self.store, idx, &op, Some(&mut self.doc));
                     bump(&mut staged.walked, 1);
@@ -572,6 +593,65 @@ impl TextReplica for EgWalkerText {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use deve_model::{ActorId, Frontier, OpId};
+
+    fn ins(id: u64, parents: &[u64], pos: u32, text: &str) -> TextEvent {
+        TextEvent {
+            id: OpId::from_u64(id),
+            author: ActorId::from_u64(1),
+            text_parents: parents
+                .iter()
+                .map(|&p| OpId::from_u64(p))
+                .collect::<Frontier>(),
+            auth_deps: Frontier::root(),
+            op: TextOp::Insert {
+                pos,
+                text: text.to_owned(),
+            },
+        }
+    }
+
+    /// `CapacityExceeded` comes after every validity error, on the fast
+    /// path, the kept-state path and the rebuild path, and leaves the
+    /// replica unchanged (B2 review, finding 1). A test-only limit of 5
+    /// inserted characters stands in for `u32::MAX`.
+    #[test]
+    fn capacity_is_reported_after_validity() {
+        for optimized in [true, false] {
+            let mut r = if optimized {
+                EgWalkerText::new()
+            } else {
+                EgWalkerText::without_optimizations()
+            };
+            r.store.set_limit(5);
+            r.apply(&ins(1, &[], 0, "ab")).unwrap();
+            // Fast path (optimized) or kept state (unoptimized).
+            let before = format!("{r:?}");
+            assert!(matches!(
+                r.apply(&ins(2, &[1], 9, "ccc")).unwrap_err(),
+                ReplayError::OutOfRange { .. }
+            ));
+            assert_eq!(
+                r.apply(&ins(2, &[1], 0, "ccc")).unwrap_err(),
+                ReplayError::CapacityExceeded(OpId::from_u64(2))
+            );
+            assert_eq!(format!("{r:?}"), before);
+
+            // A concurrent root: rebuild (optimized) or kept state.
+            r.apply(&ins(3, &[], 0, "x")).unwrap();
+            // Parents {1}: kept-state path after the rebuild.
+            let before = format!("{r:?}");
+            assert!(matches!(
+                r.apply(&ins(4, &[1], 9, "yy")).unwrap_err(),
+                ReplayError::OutOfRange { .. }
+            ));
+            assert_eq!(
+                r.apply(&ins(4, &[1], 0, "yy")).unwrap_err(),
+                ReplayError::CapacityExceeded(OpId::from_u64(4))
+            );
+            assert_eq!(format!("{r:?}"), before);
+        }
+    }
 
     /// Diagnostic counters saturate instead of overflowing, so the commit
     /// of an `apply` that bumps them cannot panic.

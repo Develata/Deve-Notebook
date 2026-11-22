@@ -14,11 +14,12 @@
 //!
 //! Both are `u32` to keep the per-event and per-run records small. A replica
 //! therefore holds fewer than `u32::MAX` events, inserted characters and
-//! stored parent links (`EgWalkerText::apply` panics, before changing
-//! anything, if an event would reach a bound). 1a used `usize`. Four billion
+//! stored parent links. If an event would reach a bound,
+//! `EgWalkerText::apply` returns `ReplayError::CapacityExceeded` after every
+//! validity check and changes nothing. 1a used `usize`. Four billion
 //! characters take 16 GB of text alone, twenty times the server's 768 MB, so
-//! the bound is not reachable in deployment; it is still a limit 1a did not
-//! have, and `ReplayError` has no variant for it.
+//! the bound is not reachable in deployment; it is a replica limit, not a
+//! validity rule.
 //!
 //! # Memory
 //!
@@ -202,6 +203,10 @@ pub(super) struct Store {
     authors: Vec<ActorId>,
     author_index: BTreeMap<ActorId, u32>,
     index: IdIndex,
+    /// Test-only bound below `u32::MAX`, so that `CapacityExceeded` can be
+    /// tested without four billion characters.
+    #[cfg(test)]
+    limit: Option<usize>,
 }
 
 impl Store {
@@ -279,10 +284,20 @@ impl Store {
     /// Whether one more event with `inserted` characters and `parents`
     /// parents fits the `u32` numbering (module docs).
     pub(super) fn has_room(&self, inserted: usize, parents: usize) -> bool {
-        let below = |n: Option<usize>| n.is_some_and(|n| n < u32::MAX as usize);
+        #[cfg(test)]
+        let max = self.limit.unwrap_or(u32::MAX as usize);
+        #[cfg(not(test))]
+        let max = u32::MAX as usize;
+        let below = |n: Option<usize>| n.is_some_and(|n| n < max);
         below(self.len().checked_add(1))
             && below(self.chars().checked_add(inserted))
             && below(self.parents.len().checked_add(parents))
+    }
+
+    /// Sets the test-only capacity bound.
+    #[cfg(test)]
+    pub(super) fn set_limit(&mut self, n: usize) {
+        self.limit = Some(n);
     }
 
     /// Appends a validated event. Precondition: [`Store::has_room`].

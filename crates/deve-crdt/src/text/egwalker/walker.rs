@@ -150,9 +150,12 @@
 //! - retreat or advance of an insert or one delete-target range: one
 //!   keymap lookup plus a split, an update and a merge per record it
 //!   covers;
-//! - moving the prepare version: [`diff`] in `O(V log V)` for the `V` events
-//!   it visits (the symmetric difference, plus shared events until the walk
-//!   has only shared ones left), then one shift per differing event;
+//! - moving the prepare version: [`diff`] in `O(P log P)`, where `P` is the
+//!   number of parent edges scanned from the `V` events it visits (the
+//!   symmetric difference, plus shared events until the walk has only shared
+//!   ones left). The heap holds one entry per scanned edge until duplicates
+//!   are popped, so a wide DAG can make it quadratic in `V` (B2 review).
+//!   Then one shift per differing event;
 //! - integrate: `O(K log K)` for the region, `O(h · B log R)` for the right
 //!   child test.
 
