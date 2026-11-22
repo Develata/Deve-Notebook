@@ -102,9 +102,11 @@ pub fn evaluate(run: &EgWalkerRun) -> Vec<Trigger> {
             "ms",
             4.0,
             a.apply_local_like.as_ref().map(|p| p.p95_ns as f64 / MS),
-            false,
+            !complete,
             if a.apply_local_like.is_none() {
                 "no local-like events measured"
+            } else if !complete {
+                "run did not finish: percentile over the events reached; only a firing is decisive"
             } else {
                 ""
             },
@@ -122,8 +124,8 @@ pub fn evaluate(run: &EgWalkerRun) -> Vec<Trigger> {
                 .as_ref()
                 .and_then(|v| v.apply_plus_visible.as_ref())
                 .map(|p| p.p95_ns as f64 / MS),
-            false,
-            "sampled on every k-th event, see visible_pass.sample_every",
+            !complete || run.visible_pass.as_ref().is_some_and(|v| !v.completed),
+            "sampled on every k-th event, see visible_pass.sample_every; if the run did not finish, only a firing is decisive",
         )],
     );
 

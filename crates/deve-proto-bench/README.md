@@ -19,7 +19,7 @@ no license. All positions and delete lengths count Unicode scalar values (F1).
 | C2 | same, `datasets/C2.json` | raw `clownschool`, **preprocessed** (25x) | 3 | 134,476 | 160,700 | 528,700 |
 | A1 | same, `datasets/A1.json` | raw `node_nodecc` (git import), **preprocessed** (1x) | 204 | 955 | 53,622 | 38,142 |
 | A2 | same, `datasets/A2.json` | raw `git-makefile` (git import), **preprocessed** (2x; 5 root txns) | 375 | 3,210 | 31,912 | 227,352 |
-| automerge-paper | `josephg/editing-traces` @ `762fa6c51605c88a05ebe5c4b9d4540caca30b97`, `sequential_traces/automerge-paper.json.gz` (CC BY 4.0), gunzipped | **raw, undecompressed original** (sequential: a chain) | 1 | 259,778 | see artifact | see artifact |
+| automerge-paper | `josephg/editing-traces` @ `762fa6c51605c88a05ebe5c4b9d4540caca30b97`, `sequential_traces/automerge-paper.json.gz` (CC BY 4.0), gunzipped | **raw, undecompressed original** (sequential: a chain) | 1 | 259,778 | 259,778 | 104,852 |
 
 The eight traces cover: long single-agent histories (S1-S3), two and three agents with many
 small concurrent transactions (C1, C2), git imports with hundreds of agents and merges, which

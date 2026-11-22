@@ -67,8 +67,8 @@ unsafe impl GlobalAlloc for Counting {
         // requires; both are passed on untouched.
         let new_ptr = unsafe { System.realloc(ptr, layout, new_size) };
         if !new_ptr.is_null() {
-            // On failure (null) the old block stays valid and uncounted
-            // changes are correct; on success only the size delta moves.
+            // On failure (null) the old block stays valid, so nothing is
+            // recounted; on success only the size delta moves.
             if new_size >= layout.size() {
                 add(new_size - layout.size());
             } else {
