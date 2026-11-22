@@ -1,6 +1,6 @@
 # Phase 1b undo semantics (B3 spec, draft r5)
 
-Status: **draft r5, awaiting owner sign-off** (`1b.md`, B3). No implementation starts before both.
+Status: **r5, signed off by the owner (2026-11-22, D32)**; implementation in [1b-b3.md](1b-b3.md) (`1b.md`, B3). No implementation starts before both.
 
 **Review history:**
 
@@ -14,7 +14,7 @@ Status: **draft r5, awaiting owner sign-off** (`1b.md`, B3). No implementation s
 **Rules v1 and v2 (D31).**
 
 - Under rules v1 no epoch manifest can exist, so `H(c) = ∅` for every control op. The horizon clauses below have no effect.
-- The v1 kernel still takes the resolved horizon as an input, always empty, so rules v2 needs no kernel change.
+- The v1 kernel takes no horizon input. With an empty horizon a control op is effective for all of its reach or none, so one bit per control op suffices (U9's `effective_on` is then all of `reach` or empty). Rules v2 adds the horizon input and the per-pair relation as a kernel extension. This replaces an earlier sentence promising no kernel change in v2 (B3 skeleton, D32 note).
 - E16 and E17 are rules v2 fixtures.
 - Every other rule here is rules v1.
 
