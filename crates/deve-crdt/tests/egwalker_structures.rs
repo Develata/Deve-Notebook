@@ -1,8 +1,9 @@
 //! Tests aimed at the Phase 1b B2 structures of `EgWalkerText`
 //! (`docs/work/1b.md`, B2): the order-statistic B-trees of the internal state
 //! and of the document, the run-length document spans, retreat and advance
-//! through the keymap, the heap walk between versions, and moving the
-//! internal state back when an event is rejected.
+//! through the keymap, the heap walk between versions, moving the internal
+//! state back when an event is rejected (on every path of `apply`), and
+//! materializing characters across the store's storage chunks.
 //!
 //! `EgWalkerText::new` and `EgWalkerText::without_optimizations` share every
 //! one of these structures, so their agreement says nothing about them.
@@ -18,7 +19,7 @@ use common::text_fixtures::{del, ins};
 use deve_crdt::ReplayError;
 use deve_crdt::testkit::{Rng, TextHistoryConfig, random_delivery_order, text_history};
 use deve_crdt::text::{EgWalkerText, ReferenceText, TextReplica, to_string};
-use deve_model::TextEvent;
+use deve_model::{ActorId, Frontier, OpId, TextEvent, TextOp};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngSeed};
 
@@ -267,6 +268,191 @@ fn rejection_after_a_long_move_leaves_the_state_unchanged() {
                 r.check_invariants().unwrap();
             }
             assert_eq!(r.stats(), control.stats());
+        }
+    }
+}
+
+/// Which way `apply` took (or would take) an event, read from the counters
+/// of a clone that applies an in-range twin of it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Path {
+    /// No internal state needed.
+    Fast,
+    /// The kept state was moved in place (and, for the bad event, back).
+    Reuse,
+    /// A state was built aside while another one was kept.
+    RebuildBesideKept,
+    /// A state was built aside with none kept (cleared or never built).
+    RebuildFromNothing,
+}
+
+fn path_of(r: &EgWalkerText, twin: &TextEvent) -> Path {
+    let before = r.stats();
+    let kept = r.internal_base().is_some();
+    let mut probe = r.clone();
+    probe.apply(twin).expect("the twin is in range");
+    let after = probe.stats();
+    if after.fast_path > before.fast_path {
+        Path::Fast
+    } else if after.rebuilds == before.rebuilds {
+        Path::Reuse
+    } else if kept {
+        Path::RebuildBesideKept
+    } else {
+        Path::RebuildFromNothing
+    }
+}
+
+/// An out-of-range event and its in-range twin (insert at 0), both with
+/// fresh IDs and the given parents.
+fn bad_and_twin(n: u64, parents: &[OpId], delete: bool) -> (TextEvent, TextEvent) {
+    let event = |id: u64, op: TextOp| TextEvent {
+        id: OpId::from_u64(id),
+        author: ActorId::from_u64(9),
+        text_parents: parents.iter().copied().collect(),
+        auth_deps: Frontier::root(),
+        op,
+    };
+    let bad = if delete {
+        TextOp::Delete {
+            pos: 0,
+            len: u32::MAX,
+        }
+    } else {
+        TextOp::Insert {
+            pos: u32::MAX,
+            text: "!".into(),
+        }
+    };
+    let twin = TextOp::Insert {
+        pos: 0,
+        text: "?".into(),
+    };
+    (
+        event((1 << 40) | (2 * n), bad),
+        event((1 << 40) | (2 * n + 1), twin),
+    )
+}
+
+/// Random histories in random causal orders, with an out-of-range event
+/// injected before about a third of the steps. Its parents are one to three
+/// random applied events, so it can take every path of `apply`. Each
+/// variant must reject it with the reference's error (same visible count),
+/// and its rendering (records, prepare version, targets, document,
+/// critical prefixes), counters and invariants must be unchanged; at the
+/// end every variant must still match the reference. Counts the paths the
+/// optimized variants took in `paths`, indexed by [`Path`].
+fn rejections_leave_no_trace(
+    events: &[TextEvent],
+    order: &[usize],
+    cap: usize,
+    rng: &mut Rng,
+    paths: &mut [usize; 4],
+) {
+    let mut reference = ReferenceText::default();
+    let mut kernels = variants(cap);
+    let mut applied: Vec<OpId> = Vec::new();
+    for (step, &i) in order.iter().enumerate() {
+        if !applied.is_empty() && rng.below(3) == 0 {
+            let k = 1 + rng.below(3);
+            let parents: Vec<OpId> = (0..k)
+                .map(|_| applied[usize::try_from(rng.below(applied.len() as u64)).unwrap()])
+                .collect();
+            let (bad, twin) = bad_and_twin(step as u64, &parents, rng.below(2) == 0);
+            let want = reference.apply(&bad).expect_err("out of range");
+            assert!(matches!(want, ReplayError::OutOfRange { .. }), "{want:?}");
+            for (name, k) in &mut kernels {
+                if name.starts_with("optimized") {
+                    let p = path_of(k, &twin);
+                    paths[p as usize] += 1;
+                }
+                let before = format!("{k:?}");
+                let stats = k.stats();
+                let records = k.internal_records();
+                assert_eq!(k.apply(&bad), Err(want.clone()), "{name}, step {step}");
+                assert_eq!(format!("{k:?}"), before, "{name}, step {step}");
+                assert_eq!((k.stats(), k.internal_records()), (stats, records));
+                k.check_invariants()
+                    .unwrap_or_else(|e| panic!("{name}, step {step}: {e}"));
+            }
+        }
+        reference.apply(&events[i]).unwrap();
+        for (name, k) in &mut kernels {
+            k.apply(&events[i])
+                .unwrap_or_else(|e| panic!("{name}, step {step}: {e}"));
+        }
+        applied.push(events[i].id);
+    }
+    let want = reference.visible();
+    for (name, k) in &kernels {
+        assert_eq!(k.visible(), want, "{name}");
+        k.check_invariants()
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+}
+
+/// The rejection test above over random shapes and node capacities 3–6.
+/// It must reach every path of `apply`: the fast path, the kept state moved
+/// and moved back, a state built aside next to a kept one, and a state built
+/// aside with none kept.
+#[test]
+fn random_rejections_leave_the_replica_unchanged() {
+    let mut rng = Rng::new(0xb2_3000_0001);
+    let mut paths = [0usize; 4];
+    for seed in 0..40u64 {
+        let replicas = 2 + usize::try_from(seed % 3).unwrap();
+        let merge_percent = [0u8, 4, 15, 30][usize::try_from(seed % 4).unwrap()];
+        let events = long_branches(
+            replicas,
+            60 + 3 * seed as usize,
+            merge_percent,
+            0xb2_4000 + seed,
+        );
+        let order = random_delivery_order(&events, &mut rng);
+        let cap = 3 + usize::try_from(seed % 4).unwrap();
+        rejections_leave_no_trace(&events, &order, cap, &mut rng, &mut paths);
+    }
+    assert!(paths.iter().all(|&n| n > 0), "paths taken: {paths:?}");
+}
+
+/// More than one storage chunk (4096) of inserted characters from two
+/// authors, with deletes across the chunk boundary, in several delivery
+/// orders: `visible()` reads character values chunk by chunk and skips
+/// delete events between inserts, and must give the reference's identities,
+/// values and authors.
+#[test]
+fn visible_spans_storage_chunks() {
+    let block = |c: char, n: usize| -> String { std::iter::repeat_n(c, n).collect() };
+    let events = vec![
+        ins(1, 1, &[], 0, &block('a', 1_500)),
+        ins(2, 2, &[], 0, &block('b', 1_500)),
+        del(3, 1, &[1], 700, 300),
+        ins(4, 1, &[3], 700, &"xy😀".repeat(400)),
+        del(5, 2, &[2], 10, 5),
+        ins(6, 2, &[1, 2], 1_499, &block('c', 1_000)),
+        del(7, 1, &[4, 6], 1_000, 2_000),
+        ins(8, 2, &[7], 0, &block('d', 600)),
+        ins(9, 1, &[7], 1_200, "é"),
+        del(10, 2, &[8, 9, 5], 3_000, 10),
+    ];
+    let mut orders = vec![(0..events.len()).collect::<Vec<_>>()];
+    let mut rng = Rng::new(0xb2_5000_0001);
+    for _ in 0..4 {
+        orders.push(random_delivery_order(&events, &mut rng));
+    }
+    for order in &orders {
+        let mut reference = ReferenceText::default();
+        for &i in order {
+            reference.apply(&events[i]).unwrap();
+        }
+        let want = reference.visible();
+        assert!(want.len() > 2_000, "{}", want.len());
+        for (name, mut k) in variants(5) {
+            for &i in order {
+                k.apply(&events[i]).unwrap();
+            }
+            assert_eq!(k.visible(), want, "{name}, order {order:?}");
+            k.check_invariants().unwrap();
         }
     }
 }

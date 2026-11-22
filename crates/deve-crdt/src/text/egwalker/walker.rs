@@ -133,7 +133,11 @@
 //! deletes) without changing the tree: the summary only needs the two
 //! visible counts. Delete targets are already exact character ranges, and a
 //! record can be split at any character boundary, so undoing part of a run
-//! needs no other representation.
+//! needs no other representation. The clearing argument above does not
+//! carry over unchanged: it uses that tombstones of a critical version stay
+//! deleted forever, so they are dropped from the base run. An undo after
+//! that version can revive them, so B3 must restate which versions are safe
+//! to clear at (or keep tombstones in the base run).
 //!
 //! # Complexity
 //!
