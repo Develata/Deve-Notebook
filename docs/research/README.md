@@ -16,6 +16,7 @@ Dated research behind the re-architecture (ADR 0016–0020). Evidence, not live 
 | `2026-11-21-adr0024-r2-codex-review.md` | GPT-6.2 review of ADR 0024 r2 (verdict BLOCK; 3 blockers, 9 should-fix) |
 | `2026-11-22-adr0024-r3-codex-review.md` | GPT-6.2 review of ADR 0024 r3, with the F11/F12 format-fit table (verdict BLOCK; 6 blockers, two of them format gaps for B7: enrolment grant contents and adoption receipts) |
 | `2026-11-22-undo-spec-r1-codex-review.md` | GPT-6.2 review of the Phase 1b undo spec r1 (verdict rejected: intent-level redo cannot revert one specific undo; rebuild base; two notions of past; F7 self-reference) |
+| `2026-11-22-compaction-spec-r1-codex-review.md` | GPT-6.2 review of the Phase 1b compaction spec r1 (verdict rejected, 11 blockers: frontier order, per-DAG lower bounds, sticky late ops, tree timestamps, anchors after reclaim, archive receipts, owner-signed manifests) |
 | `2026-11-22-loro-fuguemax-diff.md` | W5: Loro 1.18.0 against FugueMax on the shared fixtures and 4,500 random histories. Loro orders like plain Fugue, so ADR 0017's fallback condition is not met |
 | `2026-11-19-competitor-bench/` | Standalone crate (not a workspace member) behind the survey's comrak timings and plain-CommonMark degradation cases |
 | `2026-11-crdt/` | CRDT / replicated-history survey: brief, synthesized report (`report.md`), GPT-6.2 independent report, five research notes, and a reproducible benchmark harness (`notes/crdtbench/`, standalone crate) |
