@@ -446,21 +446,19 @@ impl TextReplica for EgWalkerText {
     /// `OutOfRange` (semantics doc §2). On error the replica is unchanged,
     /// including its internal state and [`EgWalkerText::stats`].
     ///
-    /// # Panics
-    ///
-    /// If the replica already holds `u32::MAX − 1` events, or the event
-    /// would take the inserted characters to `u32::MAX` (store module docs,
-    /// "Numbering"). The replica is unchanged when it panics.
+    /// After every validity check, returns `CapacityExceeded` if the replica
+    /// already holds `u32::MAX - 1` events, or the event would take the
+    /// inserted characters or parent links to `u32::MAX` (store module docs,
+    /// "Numbering"). That is a replica limit, not a validity rule.
     fn apply(&mut self, event: &TextEvent) -> Result<(), ReplayError> {
         let stored = self.prepare_event(event)?;
         let inserted = match stored.kind {
             Kind::Insert => stored.len as usize,
             Kind::Delete => 0,
         };
-        assert!(
-            self.store.has_room(inserted, stored.parents.len()),
-            "EgWalkerText holds fewer than u32::MAX events and inserted characters"
-        );
+        if !self.store.has_room(inserted, stored.parents.len()) {
+            return Err(ReplayError::CapacityExceeded(event.id));
+        }
         let idx = u32::try_from(self.store.len()).expect("checked by has_room");
         let at = self.latest_critical(&stored.parents);
         let op = Op {

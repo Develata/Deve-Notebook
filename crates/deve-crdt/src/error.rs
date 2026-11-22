@@ -51,4 +51,10 @@ pub enum ReplayError {
     /// The given events contain a cycle, so they have no causal order.
     #[error("the events contain a cycle")]
     Cycle,
+    /// The replica cannot hold the event: it would reach `u32::MAX` events,
+    /// inserted characters or parent links in one document. This is a limit
+    /// of the replica, not a validity rule, so the ledger must not treat it
+    /// as a rejection of the op. It is checked after every validity error.
+    #[error("event {0:?} exceeds the replica's u32 capacity for one document")]
+    CapacityExceeded(OpId),
 }
