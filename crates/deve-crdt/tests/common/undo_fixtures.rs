@@ -846,6 +846,49 @@ pub fn text_undo_fixtures() -> Vec<TextUndoFixture> {
         checkpoints: vec![at(1, out(chars(&[(21, 0, "y", A)]), vec![], vec![]))],
     });
 
+    // E21, a hidden right origin orders concurrent siblings (U1 review).
+    // a (op 1, A) and b (op 2, B) are concurrent roots: right children of
+    // root with right origin end, so a before b by CharId. u (op 3, B)
+    // undoes b. x (op 6) at 1 of {1}: lO = a, rO = end (b is not in that
+    // version), a has no right child: x is a's right child with rO = end.
+    // y (op 5) at 1 of {1, 3}: lO = a, rO = the hidden b, a has no right
+    // child there: y is a's right child with rO = b. Right siblings go by
+    // right origin in reverse list order, end last in the list, so x (end)
+    // precedes y (b): after R (op 7) reverts u, "axyb". The delete (op 8)
+    // at 1 of {7} removes x: "ayb". A replica that skips the hidden right
+    // origin gives y rO = end too, orders y before x by id (5 < 6), and
+    // deletes y instead.
+    v.push(TextUndoFixture {
+        name: "E21: a hidden right origin orders concurrent siblings".into(),
+        events: vec![
+            insert(1, A, 1, &[], 0, "a"),
+            insert(2, B, 1, &[], 0, "b"),
+            undo(3, B, 90, &[2], B, 1),
+            insert(6, A, 2, &[1], 1, "x"),
+            insert(5, A, 3, &[1, 3], 1, "y"),
+            revert(7, B, 91, &[5, 6], &[3]),
+            delete(8, A, 4, &[7], 1, 1),
+        ],
+        expected: out(
+            chars(&[(1, 0, "a", A), (5, 0, "y", A), (2, 0, "b", B)]),
+            vec![],
+            control(&[(3, B, &[]), (7, B, &[2])]),
+        ),
+        checkpoints: vec![at(
+            6,
+            out(
+                chars(&[
+                    (1, 0, "a", A),
+                    (6, 0, "x", A),
+                    (5, 0, "y", A),
+                    (2, 0, "b", B),
+                ]),
+                vec![],
+                control(&[(3, B, &[]), (7, B, &[2])]),
+            ),
+        )],
+    });
+
     v
 }
 
@@ -963,6 +1006,35 @@ pub fn text_undo_errors() -> Vec<TextErrorFixture> {
         two_undos(),
         revert(4, H, 92, &[3], &[2, 3]),
         Ok(()),
+    ));
+    // Control ops reach their targets through text_parents only; auth_deps
+    // never count (U1 review).
+    let mut via_auth = undo(2, A, 90, &[], A, 1);
+    via_auth.auth_deps = parents(&[1]);
+    v.push(fixture(
+        "V1 EmptyUndo: the intent's op is reachable only through auth_deps",
+        vec![ab()],
+        via_auth,
+        Err(ReplayError::EmptyUndo(op(2))),
+    ));
+    let mut via_auth = revert(3, A, 91, &[1], &[2]);
+    via_auth.auth_deps = parents(&[2]);
+    v.push(fixture(
+        "V1 InvalidRevert: the target is reachable only through auth_deps",
+        vec![ab(), undo(2, A, 90, &[1], A, 1)],
+        via_auth,
+        Err(ReplayError::InvalidRevert(op(3))),
+    ));
+    // A valid first target does not excuse an invalid later one.
+    v.push(fixture(
+        "V1 InvalidRevert: a valid control op followed by a primary op",
+        vec![
+            insert(1, A, 1, &[], 0, "x"),
+            undo(2, A, 90, &[1], A, 1),
+            insert(3, A, 2, &[2], 0, "y"),
+        ],
+        revert(4, A, 91, &[3], &[2, 3]),
+        Err(ReplayError::InvalidRevert(op(4))),
     ));
     v
 }
