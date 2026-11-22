@@ -1,6 +1,6 @@
 # Compaction r3 design tables (B4, for review before the r3 prose)
 
-Status: **draft, for cross-model review.** This file fixes the two classes of finding that recurred across both reviews of [1b-compaction.md](1b-compaction.md) ([r1](../research/2026-11-22-compaction-spec-r1-codex-review.md), [r2](../research/2026-11-22-compaction-spec-r2-codex-review.md)):
+Status: **reviewed, verdict no** ([record](../research/2026-11-22-compaction-tables-codex-review.md)): 10 blockers. The walk has an error at step 12: `M1 ∈ auth_deps(u)`, so the heads of `F₂` are `{u}`, and steps 13–15 must be re-signed. Not revised pending the owner's decision on the scope of B4. This file fixes the two classes of finding that recurred across both reviews of [1b-compaction.md](1b-compaction.md) ([r1](../research/2026-11-22-compaction-spec-r1-codex-review.md), [r2](../research/2026-11-22-compaction-spec-r2-codex-review.md)):
 
 - ops that serve the epoch protocol itself, judged by the rule they establish;
 - post-seal ops that reach pre-seal state by an unlisted path.
