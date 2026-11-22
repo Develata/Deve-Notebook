@@ -50,7 +50,7 @@ Fixed already:
   - A delete needs `pos + len ≤ visible length`.
   - Otherwise `apply` returns `OutOfRange`. Empty text or zero length returns `EmptyOperation`.
   - An insert of more than `u32::MAX` characters returns `InsertTooLong`, because `CharId` offsets are `u32`.
-  - **Error precedence.** `DuplicateEvent`, then `MissingParent` (smallest missing parent), then `EmptyOperation`, then `InsertTooLong`, then `OutOfRange`.
+  - **Error precedence.** `DuplicateEvent`, then `MissingParent` (smallest missing parent), then `EmptyOperation`, then `InsertTooLong`, then `OutOfRange`. An implementation may return `CapacityExceeded` after all of these when a document reaches `u32::MAX` events, inserted characters or parent links (B2); that is a replica limit, not a validity rule.
 - **Deletes.**
   - A delete hides the visible characters in `[pos, pos + len)` of its parent version.
   - A character deleted by several concurrent deletes is hidden once.

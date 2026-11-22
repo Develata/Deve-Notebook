@@ -1,0 +1,272 @@
+{
+  "schema": "deve-proto-bench/b1/v1",
+  "generated_utc_date": "2026-11-22",
+  "generated_unix_secs": 1795356732,
+  "host": {
+    "hostname": "DevelatadeMacBook-Pro.local",
+    "os": "macos",
+    "os_version": "Darwin 27.2.0",
+    "arch": "aarch64",
+    "cpu_model": "Apple M6"
+  },
+  "build": {
+    "git_commit": "394750a3c2072ac8e17cc9f1921b8d2e17f1a675",
+    "git_source_dirty": false,
+    "rustc": "rustc 1.97.0 (2d8144b78 2026-07-07)",
+    "profile": "release"
+  },
+  "valid_for_b2": true,
+  "trace": {
+    "name": "C2",
+    "file": "C2.json",
+    "file_bytes": 18956694,
+    "format": "concurrent",
+    "sha256": "130f86013d72b558571d0a41edd9d56024a04b47311210dabeca99217b608154",
+    "sha256_source": "crates/deve-proto-bench/traces.sha256 (verified with `shasum -a 256 -c`; not recomputed in Rust)",
+    "id_scheme": "trace",
+    "convert": {
+      "txns": 134476,
+      "patches": 160700,
+      "noop_patches": 0,
+      "replace_patches": 0,
+      "events": 160700,
+      "inserts": 139375,
+      "deletes": 21325,
+      "root_txns": 1,
+      "merge_txns": 90700,
+      "empty_txns": 0,
+      "agents": 3,
+      "local_like_events": 68200,
+      "merge_like_events": 92500
+    },
+    "end_content_chars": 528700
+  },
+  "heap_after_parse": {
+    "live_bytes": 44215472,
+    "peak_bytes": 63958598,
+    "vm_rss_kb": null,
+    "vm_hwm_kb": null
+  },
+  "heap_after_conversion": {
+    "live_bytes": 141830565,
+    "peak_bytes": 149361589,
+    "vm_rss_kb": null,
+    "vm_hwm_kb": null
+  },
+  "egwalker": {
+    "apply_pass": {
+      "events_total": 160700,
+      "events_reached": 160700,
+      "completed": true,
+      "stop_reason": "completed",
+      "cap_secs": 600.0,
+      "total_replay_ns": 218833625,
+      "apply_all": {
+        "count": 160700,
+        "p50_ns": 375,
+        "p95_ns": 6625,
+        "p99_ns": 15541,
+        "max_ns": 1376667,
+        "sum_ns": 215889086
+      },
+      "apply_local_like": {
+        "count": 68200,
+        "p50_ns": 250,
+        "p95_ns": 458,
+        "p99_ns": 667,
+        "max_ns": 170084,
+        "sum_ns": 19695885
+      },
+      "apply_merge_like": {
+        "count": 92500,
+        "p50_ns": 583,
+        "p95_ns": 9667,
+        "p99_ns": 18958,
+        "max_ns": 1376667,
+        "sum_ns": 196193201
+      },
+      "baseline": {
+        "live_bytes": 99431668,
+        "peak_bytes": 99431668,
+        "vm_rss_kb": null,
+        "vm_hwm_kb": null
+      },
+      "after_replay": {
+        "live_bytes": 114539381,
+        "peak_bytes": 114548464,
+        "vm_rss_kb": null,
+        "vm_hwm_kb": null
+      },
+      "replica_live_bytes": 15107713,
+      "replica_peak_over_baseline_bytes": 15116796,
+      "kernel_stats": {
+        "fast_path": 68200,
+        "walked": 92500,
+        "rebuilds": 31950,
+        "replayed": 708525,
+        "clears": 31950,
+        "retreats": 787500,
+        "advances": 694750,
+        "debug": "EgWalkerStats { fast_path: 68200, walked: 92500, rebuilds: 31950, replayed: 708525, clears: 31950, retreats: 787500, advances: 694750 }"
+      },
+      "end_content": {
+        "reached": true,
+        "matched": true,
+        "expected_chars": 528700,
+        "actual_chars": 528700,
+        "first_diff": null,
+        "differing_positions": null,
+        "last_diff_index": null,
+        "same_char_multiset": null,
+        "unoptimized_agrees": null
+      }
+    },
+    "visible_pass": {
+      "sample_every": 100,
+      "events_limit": 160700,
+      "events_reached": 160700,
+      "completed": true,
+      "stop_reason": "completed",
+      "apply_plus_visible": {
+        "count": 1607,
+        "p50_ns": 2352000,
+        "p95_ns": 4649291,
+        "p99_ns": 4897042,
+        "max_ns": 6696292,
+        "sum_ns": 3816859783
+      },
+      "visible_alone": {
+        "count": 1607,
+        "p50_ns": 2351417,
+        "p95_ns": 4648708,
+        "p99_ns": 4896583,
+        "max_ns": 6695750,
+        "sum_ns": 3814648659
+      },
+      "apply_plus_visible_local_like": {
+        "count": 698,
+        "p50_ns": 2373709,
+        "p95_ns": 4619875,
+        "p99_ns": 4897042,
+        "max_ns": 5944833,
+        "sum_ns": 1658153779
+      },
+      "apply_plus_visible_merge_like": {
+        "count": 909,
+        "p50_ns": 2340250,
+        "p95_ns": 4664333,
+        "p99_ns": 4932333,
+        "max_ns": 6696292,
+        "sum_ns": 2158706004
+      },
+      "peak_over_baseline_bytes": 53116705
+    },
+    "timer_pair_ns": 27
+  },
+  "reference": {
+    "events_total": 160700,
+    "events_reached": 15365,
+    "completed": false,
+    "stop_reason": "heap_cap",
+    "cap_secs": 300.0,
+    "mem_cap_bytes": 4096000000,
+    "elapsed_ns": 117424718500,
+    "live_over_baseline_bytes": 4096472308,
+    "peak_over_baseline_bytes": 4103396329,
+    "compared_events": 15365,
+    "equal_to_egwalker": true,
+    "first_difference_index": null,
+    "end_content": null
+  },
+  "thresholds": [
+    {
+      "id": "T1",
+      "definition": "keystroke: p95 of apply for local-like events > 4 ms",
+      "clauses": [
+        {
+          "quantity": "p95 of apply, local-like events",
+          "unit": "ms",
+          "threshold": 4.0,
+          "measured": 0.000458,
+          "fires": false,
+          "note": ""
+        }
+      ],
+      "verdict": "pass"
+    },
+    {
+      "id": "T1b",
+      "definition": "p95 of apply plus visible() > 16 ms (scope then includes an incremental change output)",
+      "clauses": [
+        {
+          "quantity": "p95 of apply + visible(), sampled events",
+          "unit": "ms",
+          "threshold": 16.0,
+          "measured": 4.649291,
+          "fires": false,
+          "note": "sampled on every k-th event, see visible_pass.sample_every; if the run did not finish, only a firing is decisive"
+        }
+      ],
+      "verdict": "pass"
+    },
+    {
+      "id": "T2",
+      "definition": "merge: full replay takes more than 10 s, or a single event takes more than 250 ms",
+      "clauses": [
+        {
+          "quantity": "full replay time",
+          "unit": "s",
+          "threshold": 10.0,
+          "measured": 0.218833625,
+          "fires": false,
+          "note": ""
+        },
+        {
+          "quantity": "max single apply",
+          "unit": "ms",
+          "threshold": 250.0,
+          "measured": 1.376667,
+          "fires": false,
+          "note": ""
+        }
+      ],
+      "verdict": "pass"
+    },
+    {
+      "id": "T3",
+      "definition": "memory: replica live heap after replay > 40 MB, or peak during replay exceeds the live heap after conversion by > 80 MB",
+      "clauses": [
+        {
+          "quantity": "replica live heap after replay (live after replay minus baseline)",
+          "unit": "MB",
+          "threshold": 40.0,
+          "measured": 15.107713,
+          "fires": false,
+          "note": ""
+        },
+        {
+          "quantity": "peak heap during replay minus baseline (live after conversion, parsed trace dropped)",
+          "unit": "MB",
+          "threshold": 80.0,
+          "measured": 15.116796,
+          "fires": false,
+          "note": ""
+        }
+      ],
+      "verdict": "pass"
+    }
+  ],
+  "b2_triggered_on_this_trace": false,
+  "ref_1a_pass": "docs/work/1a.md Status (commit a475238af)",
+  "notes": [
+    "Numbers from this Mac are indicative; spike 2 reruns on the Debian host (F14).",
+    "Verdicts: `pass` = the trigger does not fire on this trace; `fail` = it fires; `not_evaluated` = undecidable (capped run below the threshold, or no samples).",
+    "Pass 1 (apply_pass) replays with apply only; latency, total time, heap and kernel stats come from it. Pass 2 (visible_pass) replays again and calls visible() after every k-th apply.",
+    "Per-event latency includes one Instant::now()+elapsed() pair (timer_pair_ns). Sample vectors are preallocated before the heap baseline.",
+    "Heap baseline = live bytes after dropping the parsed trace and allocating the sample buffers; the converted events are still alive and are in the baseline. T3 clause 1 = live-after-replay minus baseline; clause 2 = peak-since-baseline minus baseline.",
+    "Decimal megabytes (1 MB = 10^6 bytes) are used for T3.",
+    "vm_rss_kb / vm_hwm_kb are Linux-only (null elsewhere); VmHWM is a process-lifetime peak that includes the JSON parse.",
+    "local-like = the event's text_parents equal the replay frontier before it (pure pre-pass over the events); a second root or an event on a branch while another branch tip is open is merge-like.",
+    "ReferenceText keeps a causal closure per event, so memory grows quadratically; it runs under a time cap and a live-heap growth cap and is compared with EgWalkerText on the prefix it reaches."
+  ]
+}

@@ -1,0 +1,617 @@
+//! Compact storage for the applied event graph, and the critical-prefix
+//! stack.
+//!
+//! # Numbering
+//!
+//! - **Event index** (`u32`): position in application order, a topological
+//!   order since delivery is causal.
+//! - **Character number** (`u32`): every inserted character gets the next
+//!   number when its event is applied, so event `i`'s characters are
+//!   `chars_start(i) .. chars_start(i) + len(i)` and the numbers are
+//!   ascending in application order. `CharId { op: id(i), offset: n −
+//!   chars_start(i) }` is the character's identity; the number is only an
+//!   internal name, never compared for document order.
+//!
+//! Both are `u32` to keep the per-event and per-run records small. A replica
+//! therefore holds fewer than `u32::MAX` events, inserted characters and
+//! stored parent links. If an event would reach a bound,
+//! `EgWalkerText::apply` returns `ReplayError::CapacityExceeded` after every
+//! validity check and changes nothing. 1a used `usize`. Four billion
+//! characters take 16 GB of text alone, twenty times the server's 768 MB, so
+//! the bound is not reachable in deployment; it is a replica limit, not a
+//! validity rule.
+//!
+//! # Memory
+//!
+//! Per event: the 32-byte `OpId`, a 20-byte `EventRec`, a 4-byte character
+//! start, 4 bytes per parent, and 5–11 bytes of [`IdIndex`] slots (4 bytes
+//! each, between 3/8 and 3/4 full). Per inserted character: 4 bytes of text.
+//! Authors are interned, so a 32-byte `ActorId` is stored once per author.
+//! Every growing array is a [`Chunked`] vector, so its unused capacity is at
+//! most one chunk and growing it never copies the elements (a doubling `Vec`
+//! holds up to twice its length, and three times during a reallocation). The
+//! index is the exception: it rehashes into a table of twice the size, a
+//! pause of about 1.4 ms at 100,000 events on the development Mac.
+
+use deve_model::{ActorId, OpId};
+use std::collections::BTreeMap;
+use std::collections::hash_map::RandomState;
+use std::fmt;
+use std::hash::BuildHasher;
+
+/// Elements per chunk of a [`Chunked`] vector.
+const CHUNK: usize = 4096;
+
+/// An append-only vector stored in fixed-size chunks.
+///
+/// Invariant: every chunk but the last holds exactly `CHUNK` elements; the
+/// last holds `1..=CHUNK` (no chunk is empty). The first chunk grows like a
+/// `Vec`, so small replicas (the exhaustive tests clone millions) stay small;
+/// later chunks are allocated with capacity `CHUNK` once.
+#[derive(Clone)]
+pub(super) struct Chunked<T> {
+    chunks: Vec<Vec<T>>,
+    len: usize,
+}
+
+impl<T> Default for Chunked<T> {
+    fn default() -> Self {
+        Self {
+            chunks: Vec::new(),
+            len: 0,
+        }
+    }
+}
+
+impl<T> Chunked<T> {
+    pub(super) fn len(&self) -> usize {
+        self.len
+    }
+
+    pub(super) fn push(&mut self, value: T) {
+        match self.chunks.last_mut() {
+            Some(c) if c.len() < CHUNK => c.push(value),
+            _ => {
+                let mut c = if self.chunks.is_empty() {
+                    Vec::new()
+                } else {
+                    Vec::with_capacity(CHUNK)
+                };
+                c.push(value);
+                self.chunks.push(c);
+            }
+        }
+        self.len += 1;
+    }
+
+    pub(super) fn get(&self, i: usize) -> &T {
+        &self.chunks[i / CHUNK][i % CHUNK]
+    }
+
+    /// The number of leading elements that satisfy `pred`. Precondition:
+    /// `pred` holds on a prefix and fails on the rest. A binary search over
+    /// the chunks' first elements, then inside one chunk.
+    pub(super) fn partition_point(&self, pred: impl Fn(&T) -> bool) -> usize {
+        let k = self.chunks.partition_point(|c| pred(&c[0]));
+        match k {
+            0 => 0,
+            _ => (k - 1) * CHUNK + self.chunks[k - 1].partition_point(&pred),
+        }
+    }
+
+    pub(super) fn last(&self) -> Option<&T> {
+        self.chunks.last().and_then(|c| c.last())
+    }
+
+    /// Drops elements `len..`.
+    pub(super) fn truncate(&mut self, len: usize) {
+        if len >= self.len {
+            return;
+        }
+        let keep = len.div_ceil(CHUNK);
+        self.chunks.truncate(keep);
+        if let Some(c) = self.chunks.last_mut() {
+            c.truncate(len - (keep - 1) * CHUNK);
+        }
+        self.len = len;
+    }
+
+    pub(super) fn iter(&self) -> impl Iterator<Item = &T> + '_ {
+        self.chunks.iter().flatten()
+    }
+
+    /// Elements `start..end`, as one slice per chunk they touch.
+    /// Precondition: `start <= end <= len`.
+    pub(super) fn slices(&self, start: usize, end: usize) -> impl Iterator<Item = &[T]> + '_ {
+        debug_assert!(start <= end && end <= self.len);
+        let (first, last) = (start / CHUNK, end.div_ceil(CHUNK));
+        self.chunks[first..last.max(first)]
+            .iter()
+            .enumerate()
+            .map(move |(k, c)| {
+                let base = (first + k) * CHUNK;
+                let lo = start.saturating_sub(base);
+                let hi = (end - base).min(c.len());
+                &c[lo..hi]
+            })
+    }
+}
+
+impl<T: fmt::Debug> fmt::Debug for Chunked<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.iter()).finish()
+    }
+}
+
+/// What an event does.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Kind {
+    /// Insert `len` characters at prepare-visible position `pos`.
+    Insert,
+    /// Delete `len` characters from prepare-visible position `pos`.
+    Delete,
+}
+
+/// The fixed-size part of a stored event (20 bytes).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct EventRec {
+    /// End of this event's parents in the parent pool; they start at the
+    /// previous event's end. Ascending, deduplicated event indices.
+    parents_end: u32,
+    pos: u32,
+    len: u32,
+    /// Interned author.
+    author: u32,
+    kind: Kind,
+}
+
+/// What an event does, as read from the store.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct EventView {
+    /// Number of the first inserted character (deletes: the count so far).
+    pub(super) chars_start: u32,
+    pub(super) pos: u32,
+    pub(super) len: u32,
+    pub(super) kind: Kind,
+}
+
+/// An event that passed validation, before it is stored.
+#[derive(Clone, Debug)]
+pub(super) struct Pending {
+    pub(super) id: OpId,
+    pub(super) author: ActorId,
+    /// Ascending, deduplicated event indices.
+    pub(super) parents: Vec<u32>,
+    pub(super) kind: Kind,
+    pub(super) pos: u32,
+    pub(super) len: u32,
+    /// The inserted text (empty for deletes).
+    pub(super) text: String,
+}
+
+/// The applied events.
+#[derive(Clone, Default)]
+pub(super) struct Store {
+    ids: Chunked<OpId>,
+    recs: Chunked<EventRec>,
+    /// `chars_start` of every event, ascending: kept apart from `recs` so
+    /// that [`Store::event_of_char`] binary-searches a dense array.
+    starts: Chunked<u32>,
+    parents: Chunked<u32>,
+    /// The value of every inserted character, by character number.
+    text: Chunked<char>,
+    authors: Vec<ActorId>,
+    author_index: BTreeMap<ActorId, u32>,
+    index: IdIndex,
+    /// Test-only bound below `u32::MAX`, so that `CapacityExceeded` can be
+    /// tested without four billion characters.
+    #[cfg(test)]
+    limit: Option<usize>,
+}
+
+impl Store {
+    /// Number of events.
+    pub(super) fn len(&self) -> usize {
+        self.recs.len()
+    }
+
+    /// Number of inserted characters.
+    pub(super) fn chars(&self) -> usize {
+        self.text.len()
+    }
+
+    pub(super) fn id(&self, i: u32) -> OpId {
+        *self.ids.get(i as usize)
+    }
+
+    pub(super) fn rec(&self, i: u32) -> EventView {
+        let r = self.recs.get(i as usize);
+        EventView {
+            chars_start: *self.starts.get(i as usize),
+            pos: r.pos,
+            len: r.len,
+            kind: r.kind,
+        }
+    }
+
+    pub(super) fn author(&self, i: u32) -> ActorId {
+        self.authors[self.recs.get(i as usize).author as usize]
+    }
+
+    /// The value of character `n`.
+    pub(super) fn char_value(&self, n: u32) -> char {
+        *self.text.get(n as usize)
+    }
+
+    /// The values of characters `start..end`, as one slice per storage chunk.
+    pub(super) fn char_slices(&self, start: u32, end: u32) -> impl Iterator<Item = &[char]> + '_ {
+        self.text.slices(start as usize, end as usize)
+    }
+
+    /// The parents of event `i`.
+    pub(super) fn parents(&self, i: u32) -> impl Iterator<Item = u32> + '_ {
+        let start = match i {
+            0 => 0,
+            _ => self.recs.get(i as usize - 1).parents_end,
+        };
+        let end = self.recs.get(i as usize).parents_end;
+        (start..end).map(|k| *self.parents.get(k as usize))
+    }
+
+    /// The parents of event `i`, collected.
+    pub(super) fn parents_vec(&self, i: u32) -> Vec<u32> {
+        self.parents(i).collect()
+    }
+
+    /// The index of the event with ID `id`.
+    pub(super) fn find(&self, id: &OpId) -> Option<u32> {
+        self.index.find(id, &self.ids)
+    }
+
+    /// The insert holding character `n`: the last event whose
+    /// `chars_start ≤ n`. That event is an insert: a delete's
+    /// `chars_start` equals the next event's, so a delete is never the last
+    /// such event unless `n` is past every character.
+    pub(super) fn event_of_char(&self, n: u32) -> u32 {
+        let first_above = self.starts.partition_point(|&start| start <= n);
+        let e = u32::try_from(first_above).expect("event indices fit in u32") - 1;
+        debug_assert!(
+            self.rec(e).kind == Kind::Insert && n - self.rec(e).chars_start < self.rec(e).len
+        );
+        e
+    }
+
+    /// Whether one more event with `inserted` characters and `parents`
+    /// parents fits the `u32` numbering (module docs).
+    pub(super) fn has_room(&self, inserted: usize, parents: usize) -> bool {
+        #[cfg(test)]
+        let max = self.limit.unwrap_or(u32::MAX as usize);
+        #[cfg(not(test))]
+        let max = u32::MAX as usize;
+        let below = |n: Option<usize>| n.is_some_and(|n| n < max);
+        below(self.len().checked_add(1))
+            && below(self.chars().checked_add(inserted))
+            && below(self.parents.len().checked_add(parents))
+    }
+
+    /// Sets the test-only capacity bound.
+    #[cfg(test)]
+    pub(super) fn set_limit(&mut self, n: usize) {
+        self.limit = Some(n);
+    }
+
+    /// Appends a validated event. Precondition: [`Store::has_room`].
+    pub(super) fn push(&mut self, e: &Pending) {
+        let idx = u32::try_from(self.len()).expect("checked by has_room");
+        let next_author = u32::try_from(self.authors.len()).expect("authors ≤ events");
+        let author = *self.author_index.entry(e.author).or_insert(next_author);
+        if author == next_author {
+            self.authors.push(e.author);
+        }
+        for &p in &e.parents {
+            self.parents.push(p);
+        }
+        let chars_start = u32::try_from(self.chars()).expect("checked by has_room");
+        if e.kind == Kind::Insert {
+            for c in e.text.chars() {
+                self.text.push(c);
+            }
+        }
+        self.starts.push(chars_start);
+        self.recs.push(EventRec {
+            parents_end: u32::try_from(self.parents.len()).expect("checked by has_room"),
+            pos: e.pos,
+            len: e.len,
+            author,
+            kind: e.kind,
+        });
+        self.ids.push(e.id);
+        self.index.insert(&e.id, idx, &self.ids);
+    }
+
+    /// Checks that the index finds every event. Test support.
+    pub(super) fn check(&self) -> Result<(), String> {
+        for i in 0..self.len() {
+            let i = u32::try_from(i).expect("event indices fit in u32");
+            if self.find(&self.id(i)) != Some(i) {
+                return Err(format!("index misses event {i}"));
+            }
+        }
+        if self.index.len != self.len() {
+            return Err("index size differs from the event count".into());
+        }
+        Ok(())
+    }
+}
+
+/// Renders the events, not the storage layout or the index.
+impl fmt::Debug for Store {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut list = f.debug_list();
+        for i in 0..self.len() {
+            let i = u32::try_from(i).expect("event indices fit in u32");
+            let r = self.rec(i);
+            let text: String = (r.chars_start..r.chars_start + self.inserted(i))
+                .map(|n| self.char_value(n))
+                .collect();
+            list.entry(&(
+                self.id(i),
+                self.author(i),
+                self.parents_vec(i),
+                r.kind,
+                r.pos,
+                r.len,
+                text,
+            ));
+        }
+        list.finish()
+    }
+}
+
+impl Store {
+    /// Characters event `i` inserted.
+    pub(super) fn inserted(&self, i: u32) -> u32 {
+        let r = self.rec(i);
+        if r.kind == Kind::Insert { r.len } else { 0 }
+    }
+}
+
+/// `OpId → event index`: open addressing with linear probing over `u32`
+/// slots (0 = empty, else index + 1); the IDs themselves stay in the event
+/// store. 4 bytes per slot, at most 3/4 full, instead of the 36-byte entries
+/// plus node overhead of a `BTreeMap<OpId, usize>`.
+///
+/// The hash is std's keyed SipHash ([`RandomState`]): OpIds are content
+/// hashes an author can grind, so an unkeyed hash could be driven into long
+/// probe sequences. Iteration order is never observed, so the random key
+/// cannot change results.
+#[derive(Clone, Default)]
+struct IdIndex {
+    slots: Vec<u32>,
+    len: usize,
+    hasher: RandomState,
+}
+
+impl IdIndex {
+    fn slot_of(&self, id: &OpId) -> usize {
+        // Truncation is the point: the low bits pick the slot.
+        (self.hasher.hash_one(id) as usize) & (self.slots.len() - 1)
+    }
+
+    fn find(&self, id: &OpId, ids: &Chunked<OpId>) -> Option<u32> {
+        if self.slots.is_empty() {
+            return None;
+        }
+        let mask = self.slots.len() - 1;
+        let mut s = self.slot_of(id);
+        loop {
+            match self.slots[s] {
+                0 => return None,
+                v if ids.get(v as usize - 1) == id => return Some(v - 1),
+                _ => s = (s + 1) & mask,
+            }
+        }
+    }
+
+    /// Precondition: `id` is not present and is `ids[idx]`.
+    fn insert(&mut self, id: &OpId, idx: u32, ids: &Chunked<OpId>) {
+        if (self.len + 1) * 4 > self.slots.len() * 3 {
+            let cap = (self.slots.len() * 2).max(16);
+            let old = std::mem::replace(&mut self.slots, vec![0; cap]);
+            for v in old.into_iter().filter(|&v| v != 0) {
+                self.place(ids.get(v as usize - 1), v);
+            }
+        }
+        self.place(id, idx + 1);
+        self.len += 1;
+    }
+
+    fn place(&mut self, id: &OpId, v: u32) {
+        let mask = self.slots.len() - 1;
+        let mut s = self.slot_of(id);
+        while self.slots[s] != 0 {
+            s = (s + 1) & mask;
+        }
+        self.slots[s] = v;
+    }
+}
+
+/// One critical prefix: events `0..len`, with `doc_len` visible
+/// characters; its frontier is `pool[previous frontier_end .. frontier_end]`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct CritEntry {
+    len: u32,
+    doc_len: u32,
+    frontier_end: u32,
+}
+
+/// The critical prefixes of the application order, ascending (module docs
+/// of `egwalker`). A stack: popping an entry pops its frontier from the
+/// shared pool, so a prefix costs 12 bytes plus 4 per frontier element
+/// instead of a heap-allocated `Vec` each.
+#[derive(Clone, Default)]
+pub(super) struct Critical {
+    stack: Chunked<CritEntry>,
+    pool: Chunked<u32>,
+}
+
+impl Critical {
+    /// The stack holding only the empty prefix.
+    pub(super) fn new() -> Self {
+        let mut c = Self::default();
+        c.push(0, &[], 0);
+        c
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.stack.len()
+    }
+
+    /// Prefix length of entry `k`.
+    pub(super) fn prefix_len(&self, k: usize) -> u32 {
+        self.stack.get(k).len
+    }
+
+    /// Visible characters of entry `k`'s version.
+    pub(super) fn doc_len(&self, k: usize) -> u32 {
+        self.stack.get(k).doc_len
+    }
+
+    /// Frontier of entry `k`, ascending.
+    pub(super) fn frontier(&self, k: usize) -> impl Iterator<Item = u32> + '_ {
+        let start = match k {
+            0 => 0,
+            _ => self.stack.get(k - 1).frontier_end,
+        };
+        let end = self.stack.get(k).frontier_end;
+        (start..end).map(|i| *self.pool.get(i as usize))
+    }
+
+    /// Keeps entries `0..=k`.
+    pub(super) fn truncate_after(&mut self, k: usize) {
+        self.stack.truncate(k + 1);
+        let end = self.stack.last().map_or(0, |e| e.frontier_end);
+        self.pool.truncate(end as usize);
+    }
+
+    pub(super) fn push(&mut self, len: u32, frontier: &[u32], doc_len: u32) {
+        for &f in frontier {
+            self.pool.push(f);
+        }
+        self.stack.push(CritEntry {
+            len,
+            doc_len,
+            frontier_end: u32::try_from(self.pool.len()).expect("frontier pool fits in u32"),
+        });
+    }
+}
+
+impl fmt::Debug for Critical {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut list = f.debug_list();
+        for k in 0..self.len() {
+            let fr: Vec<u32> = self.frontier(k).collect();
+            list.entry(&(self.prefix_len(k), fr, self.doc_len(k)));
+        }
+        list.finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The sizes the module docs state.
+    #[test]
+    fn record_sizes() {
+        assert_eq!(std::mem::size_of::<EventRec>(), 20);
+        assert_eq!(std::mem::size_of::<CritEntry>(), 12);
+        assert_eq!(std::mem::size_of::<super::super::doc::Span>(), 8);
+    }
+
+    #[test]
+    fn chunked_push_get_truncate() {
+        let mut c = Chunked::default();
+        for i in 0..(3 * CHUNK + 5) {
+            c.push(i);
+        }
+        assert_eq!(c.len(), 3 * CHUNK + 5);
+        assert!((0..c.len()).all(|i| *c.get(i) == i));
+        for len in [3 * CHUNK + 1, 3 * CHUNK, 2 * CHUNK + 7, CHUNK, 1, 0] {
+            c.truncate(len);
+            assert_eq!(c.len(), len);
+            assert_eq!(c.iter().count(), len);
+            assert!(c.chunks.iter().all(|ch| !ch.is_empty()));
+            assert_eq!(c.last().copied(), len.checked_sub(1));
+        }
+        c.push(9);
+        assert_eq!(*c.get(0), 9);
+        let mut evens = Chunked::default();
+        for i in 0..(2 * CHUNK + 3) {
+            evens.push(2 * i);
+        }
+        for x in [
+            0,
+            1,
+            2,
+            2 * CHUNK - 1,
+            2 * CHUNK,
+            4 * CHUNK + 4,
+            4 * CHUNK + 5,
+            9 * CHUNK,
+        ] {
+            let want = (0..evens.len()).filter(|&i| *evens.get(i) <= x).count();
+            assert_eq!(evens.partition_point(|&v| v <= x), want, "{x}");
+        }
+        let mut c = Chunked::default();
+        for i in 0..(2 * CHUNK + 3) {
+            c.push(i);
+        }
+        for (a, b) in [
+            (0, 0),
+            (0, 5),
+            (CHUNK - 2, CHUNK + 2),
+            (CHUNK, 2 * CHUNK),
+            (3, 2 * CHUNK + 3),
+            (2 * CHUNK + 3, 2 * CHUNK + 3),
+        ] {
+            let got: Vec<usize> = c.slices(a, b).flatten().copied().collect();
+            assert_eq!(got, (a..b).collect::<Vec<_>>(), "{a}..{b}");
+        }
+    }
+
+    #[test]
+    fn index_finds_every_id_across_growth() {
+        let mut ids = Chunked::default();
+        let mut index = IdIndex::default();
+        for i in 0..5_000u32 {
+            let id = OpId::from_u64(u64::from(i) * 7919);
+            ids.push(id);
+            index.insert(&id, i, &ids);
+        }
+        for i in 0..5_000u32 {
+            assert_eq!(
+                index.find(&OpId::from_u64(u64::from(i) * 7919), &ids),
+                Some(i)
+            );
+        }
+        assert_eq!(index.find(&OpId::from_u64(1), &ids), None);
+        assert!(index.len * 4 <= index.slots.len() * 3);
+    }
+
+    #[test]
+    fn critical_stack_pops_frontiers() {
+        let mut c = Critical::new();
+        c.push(1, &[0], 3);
+        c.push(3, &[1, 2], 5);
+        c.push(4, &[3], 6);
+        assert_eq!(c.frontier(2).collect::<Vec<_>>(), vec![1, 2]);
+        c.truncate_after(1);
+        assert_eq!(c.len(), 2);
+        c.push(5, &[4, 0], 1);
+        assert_eq!(c.frontier(1).collect::<Vec<_>>(), vec![0]);
+        assert_eq!(c.frontier(2).collect::<Vec<_>>(), vec![4, 0]);
+        assert_eq!(c.frontier(0).count(), 0);
+        assert_eq!((c.prefix_len(2), c.doc_len(2)), (5, 1));
+    }
+}

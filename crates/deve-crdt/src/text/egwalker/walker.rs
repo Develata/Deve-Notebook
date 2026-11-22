@@ -5,11 +5,13 @@
 //!
 //! # Records
 //!
-//! A record ([`Run`]) is a run of characters with consecutive identities
-//! and identical states. Its characters are either the characters
-//! `offset start..start+len` of one insert op, or the positions
-//! `start..start+len` of the *base document*: the visible text at the
-//! critical version the state was started from ([E] §3.6 placeholders).
+//! A record ([`Rec`]) is a run of characters with consecutive identities
+//! and identical states. Its characters are either characters
+//! `start..start+len` (store module docs, "Numbering") of one insert op, or
+//! the positions `start..start+len` of the *base document*: the visible text
+//! at the critical version the state was started from ([E] §3.6
+//! placeholders). A record never spans two ops, even when their character
+//! numbers are consecutive.
 //!
 //! Per character, the state machine is ([E] §3.3, Fig. 5):
 //!
@@ -38,13 +40,13 @@
 //!   sequence order, are the visible document of `E` (only asserted once
 //!   the effect version equals the replica's whole version).
 //!
-//! The tree structure is stored per run: the first character's parent
+//! The tree structure is stored per record: the first character's parent
 //! (the root, a character, or [`Parent::Opaque`] for base characters), its
-//! side, and the right origin of the insert. Character `k ≥ 1` of a run is
-//! implicitly the right child of character `k − 1` with the same right
+//! side, and the right origin of the insert. Character `k ≥ 1` of a record
+//! is implicitly the right child of character `k − 1` with the same right
 //! origin, which is exactly the shape a multi-character insert has
-//! (`docs/work/1a-semantics.md` §2). Splitting and merging runs keeps that
-//! shape, so they never change what the sequence means.
+//! (`docs/work/1a-semantics.md` §2). Splitting and merging records keeps
+//! that shape, so they never change what the sequence means.
 //!
 //! # Base characters (why clearing at a critical version is safe)
 //!
@@ -83,11 +85,87 @@
 //! full state. This is the FugueMax counterpart of [E] §3.5's observation
 //! that events up to a critical version do not affect how later events are
 //! transformed.
+//!
+//! # Structures (Phase 1b, B2)
+//!
+//! - **`seq`**: the records in an order-statistic B-tree ([`Seq`]) whose
+//!   summary is `(prepare-visible, effect-visible)` characters, so "the
+//!   `v`-th prepare-visible character" and "the effect index of a record"
+//!   are `O(log R)` ([E] §3.4).
+//! - **`keymap`**: `head key → leaf`, for every record. A key names one
+//!   character (`Key::Base(position)` or `Key::Char(number)`); the record
+//!   holding key `k` is the one whose head is the greatest key `≤ k`, found
+//!   with one ordered-map lookup and a scan of one leaf. Retreat and advance
+//!   locate their records this way ([E] §3.4's second B-tree).
+//! - **`prepare`**: the prepare version as a frontier (any set of events
+//!   whose downward closure, together with `prefix(base)`, is `P`). Moving
+//!   it walks only the events that differ ([`diff`]).
+//! - **`targets`/`pool`**: the exact character ranges each applied delete
+//!   targeted, in application order, so a delete's ranges are found by
+//!   binary search and iterated without copying.
+//!
+//! Invariants on top of (I1)–(I5), checked by [`Walker::check`]:
+//!
+//! - **(W1) tree:** the B-tree invariants of `seq` (`seq` module docs) with
+//!   the summary above.
+//! - **(W2) keymap:** `keymap` has exactly one entry per record, from its
+//!   head key to the leaf that holds it.
+//! - **(W3) maximal records:** no record is empty and no two adjacent
+//!   records are [`mergeable`]. Mergeability of two adjacent records is a
+//!   property of their boundary characters alone (consecutive identities in
+//!   one family, equal states, and for ops the implicit-child shape), so the
+//!   maximal decomposition of a character sequence is unique. Every
+//!   operation re-merges the records it touched with their neighbours,
+//!   which keeps (W3); 1a merged globally after every step and so had the
+//!   same records.
+//! - **(W4) targets:** `targets` is ascending by event; entry `j` owns
+//!   `pool[targets[j−1].1 .. targets[j].1]`.
+//!
+//! Because the records are a function of the character-level state (W3),
+//! and that state is a function of `P` and the applied events (I2, I3),
+//! moving the prepare version away and back restores exactly the same
+//! records. `EgWalkerText::apply` relies on this to leave the replica
+//! unchanged when an event fails validation, instead of cloning the state.
+//!
+//! **Room for undo (Phase 1b, B3, not implemented).** The per-character
+//! state lives in [`Rec`]'s `prep` and `eff` fields, which can become
+//! structs carrying more per-version flags (insert undone, count of active
+//! deletes) without changing the tree: the summary only needs the two
+//! visible counts. Delete targets are already exact character ranges, and a
+//! record can be split at any character boundary, so undoing part of a run
+//! needs no other representation. The clearing argument above does not
+//! carry over unchanged: it uses that tombstones of a critical version stay
+//! deleted forever, so they are dropped from the base run. An undo after
+//! that version can revive them, so B3 must restate which versions are safe
+//! to clear at (or keep tombstones in the base run).
+//!
+//! # Complexity
+//!
+//! `R` records, `K` records strictly between an insert's origins (concurrent
+//! inserts at that place), `h` the length of a chain of left-child edges
+//! above the right origin, `B` the node capacity (each step below scans at
+//! most `B` entries per level).
+//!
+//! - locate, split, merge, effect index: `O(B · (H_w + 1))`, where `H_w`
+//!   is the record tree's actual height (S2 bounds no logarithm of `R`);
+//! - retreat or advance of an insert or one delete-target range: one
+//!   keymap lookup plus a split, an update and a merge per record it
+//!   covers;
+//! - moving the prepare version: [`diff`] in `O(1 + M log(1 + M))` time and
+//!   `O(1 + M)` extra space, where `M = |from| + |to| +` the parent edges
+//!   scanned. Shared events can be popped and expanded too, and the heap
+//!   holds one entry per push until duplicates are popped, so a wide DAG can
+//!   make `M` quadratic in the events visited (B2 review). Then one shift
+//!   per differing event;
+//! - integrate: `O(K log K)` for the region, `O(h · B log R)` for the right
+//!   child test.
 
-use super::{EventKind, StoredEvent};
-use crate::text::VisibleChar;
+use super::doc::Doc;
+use super::seq::{Cursor, Item, Seq, Summary};
+use super::store::{Kind, Store};
 use deve_model::{CharId, OpId};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+use std::fmt;
 
 /// Prepare state `s_p` of a character ([E] §3.3).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -113,22 +191,41 @@ pub(super) enum Eff {
     Del,
 }
 
-/// Which characters a run holds.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Family {
-    /// Positions of the base document.
-    Base,
-    /// Offsets of one insert op.
-    Op(OpId),
-}
-
-/// Identity of one character of the internal state.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// Identity of one character of the internal state. Ordered by family,
+/// then position, so the keys of one record are a contiguous range.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub(super) enum Key {
     /// The character at this position of the base document.
-    Base(usize),
-    /// An inserted character.
-    Char(CharId),
+    Base(u32),
+    /// The inserted character with this number.
+    Char(u32),
+}
+
+impl Key {
+    /// The key `n` places later in the same family.
+    fn plus(self, n: u32) -> Key {
+        match self {
+            Key::Base(p) => Key::Base(p + n),
+            Key::Char(c) => Key::Char(c + n),
+        }
+    }
+
+    /// `self − from` within one family. Precondition: same family,
+    /// `from ≤ self`.
+    fn minus(self, from: Key) -> u32 {
+        match (self, from) {
+            (Key::Base(a), Key::Base(b)) | (Key::Char(a), Key::Char(b)) => a - b,
+            _ => unreachable!("keys of different families"),
+        }
+    }
+
+    /// Whether `k` is one of the `len` keys from `self`.
+    fn covers(self, len: u32, k: Key) -> bool {
+        match (self, k) {
+            (Key::Base(a), Key::Base(b)) | (Key::Char(a), Key::Char(b)) => a <= b && b - a < len,
+            _ => false,
+        }
+    }
 }
 
 /// A tree node that can be a parent.
@@ -152,14 +249,19 @@ pub(super) enum Side {
     Right,
 }
 
+/// The `op` of a base record.
+const BASE: u32 = u32::MAX;
+
 /// A record: a run of characters with consecutive identities and equal
 /// states. Character `k ≥ 1` is the right child of character `k − 1`, with
 /// right origin `right_origin` (module docs).
-#[derive(Clone, Debug)]
-pub(super) struct Run {
-    family: Family,
-    start: usize,
-    len: usize,
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct Rec {
+    /// The first character.
+    key: Key,
+    len: u32,
+    /// The insert event holding the characters, or [`BASE`].
+    op: u32,
     prep: Prep,
     eff: Eff,
     /// Parent of the first character.
@@ -170,187 +272,356 @@ pub(super) struct Run {
     right_origin: Option<Key>,
 }
 
-impl Run {
-    fn key(&self, i: usize) -> Key {
-        debug_assert!(i < self.len);
-        match self.family {
-            Family::Base => Key::Base(self.start + i),
-            Family::Op(op) => Key::Char(char_id(op, self.start + i)),
+/// Prepare- and effect-visible characters.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(super) struct Counts {
+    prep: usize,
+    eff: usize,
+}
+
+impl Summary for Counts {
+    fn add(&mut self, o: &Self) {
+        self.prep += o.prep;
+        self.eff += o.eff;
+    }
+    fn sub(&mut self, o: &Self) {
+        self.prep -= o.prep;
+        self.eff -= o.eff;
+    }
+}
+
+impl Item for Rec {
+    type Sum = Counts;
+    fn summary(&self) -> Counts {
+        let n = self.len as usize;
+        Counts {
+            prep: if self.prep == Prep::Ins { n } else { 0 },
+            eff: if self.eff == Eff::Ins { n } else { 0 },
         }
     }
+}
 
-    /// The offset of `key` inside this run, if it holds it.
-    fn offset_of(&self, key: Key) -> Option<usize> {
-        let at = match (self.family, key) {
-            (Family::Base, Key::Base(p)) => p,
-            (Family::Op(op), Key::Char(c)) if c.op == op => c.offset as usize,
-            _ => return None,
-        };
-        (self.start..self.start + self.len)
-            .contains(&at)
-            .then(|| at - self.start)
-    }
+fn prep_metric(c: &Counts) -> usize {
+    c.prep
+}
 
-    fn prep_len(&self) -> usize {
-        if self.prep == Prep::Ins { self.len } else { 0 }
-    }
+fn eff_metric(c: &Counts) -> usize {
+    c.eff
+}
 
-    fn eff_len(&self) -> usize {
-        if self.eff == Eff::Ins { self.len } else { 0 }
-    }
+/// Whether `b`, directly after `a` in the sequence, continues `a` (module
+/// docs, (W3)).
+fn mergeable(a: &Rec, b: &Rec) -> bool {
+    a.op == b.op
+        && a.key.plus(a.len) == b.key
+        && a.prep == b.prep
+        && a.eff == b.eff
+        && (a.op == BASE
+            || (b.parent == Parent::Of(a.key.plus(a.len - 1))
+                && b.side == Side::Right
+                && b.right_origin == a.right_origin))
 }
 
 /// A range of character identities of one family; the target of a delete.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) struct KeyRange {
-    family: Family,
-    start: usize,
-    len: usize,
+    start: Key,
+    len: u32,
 }
 
-fn char_id(op: OpId, offset: usize) -> CharId {
-    CharId {
-        op,
-        // Offsets fit: `EgWalkerText::apply` rejects texts longer than
-        // `u32::MAX` characters.
-        offset: u32::try_from(offset).expect("offsets are validated to fit in u32"),
+/// An operation to apply, from the store or from an event being applied.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Op {
+    pub(super) id: OpId,
+    pub(super) kind: Kind,
+    pub(super) pos: u32,
+    pub(super) len: u32,
+    /// Number of the first inserted character.
+    pub(super) chars_start: u32,
+}
+
+impl Op {
+    /// Stored event `i`.
+    pub(super) fn stored(store: &Store, i: u32) -> Self {
+        let r = store.rec(i);
+        Self {
+            id: store.id(i),
+            kind: r.kind,
+            pos: r.pos,
+            len: r.len,
+            chars_start: r.chars_start,
+        }
     }
 }
 
 /// The internal state of one replay, started at a critical version.
 ///
-/// Ownership: the event graph belongs to `EgWalkerText` and outlives every
-/// replay, so methods borrow it as `&[StoredEvent]` per call instead of the
-/// walker holding a reference. That keeps `Walker` free of a lifetime
-/// parameter, so the replica can store it next to the graph without a
-/// self-referential struct. `Clone` is derived because `apply` stages its
-/// work on a copy and installs it only after validation succeeds.
-///
-/// Collections are `BTreeSet`s rather than hash sets: the prepare set's
-/// ascending iteration is the topological order that retreat and advance
-/// need, and ordered iteration keeps runs deterministic.
-#[derive(Clone, Debug)]
+/// Ownership: the event store belongs to `EgWalkerText` and outlives every
+/// replay, so methods borrow it as `&Store` per call instead of the walker
+/// holding a reference. That keeps `Walker` free of a lifetime parameter, so
+/// the replica can store it next to the store without a self-referential
+/// struct.
+#[derive(Clone)]
 pub(super) struct Walker {
     /// Events `0..base` form the critical version the replay started from.
-    base: usize,
+    base: u32,
     /// The record sequence.
-    runs: Vec<Run>,
-    /// The events `≥ base` of the prepare version. The prepare version is
-    /// always `prefix(base) ∪ prepare`, a version (downward closed).
-    prepare: BTreeSet<usize>,
-    /// For each applied delete event `≥ base`, the characters it targets.
-    /// Retreat and advance of a delete act on these records ([E] §3.4).
-    targets: Vec<(usize, Vec<KeyRange>)>,
+    seq: Seq<Rec>,
+    /// Head key of every record → its leaf (W2).
+    keymap: BTreeMap<Key, u32>,
+    /// The prepare version is `prefix(base) ∪ Events(prepare)`.
+    prepare: Vec<u32>,
+    /// `(delete event, end of its ranges in pool)`, ascending (W4).
+    targets: Vec<(u32, usize)>,
+    pool: Vec<KeyRange>,
 }
 
 impl Walker {
     /// A state at the critical version `prefix(base)`, whose visible text
-    /// has `base_len` characters, represented as one base run.
-    pub(super) fn new(base: usize, base_len: usize) -> Self {
-        let mut runs = Vec::new();
-        if base_len > 0 {
-            runs.push(Run {
-                family: Family::Base,
-                start: 0,
-                len: base_len,
-                prep: Prep::Ins,
-                eff: Eff::Ins,
-                parent: Parent::Opaque,
-                side: Side::Right,
-                right_origin: None,
-            });
-        }
-        Self {
+    /// has `base_len` characters, represented as one base run. Tree nodes
+    /// hold at most `cap` entries.
+    pub(super) fn new(base: u32, base_len: u32, cap: usize) -> Self {
+        let mut w = Self {
             base,
-            runs,
-            prepare: BTreeSet::new(),
+            seq: Seq::new(cap),
+            keymap: BTreeMap::new(),
+            prepare: Vec::new(),
             targets: Vec::new(),
+            pool: Vec::new(),
+        };
+        if base_len > 0 {
+            w.insert_rec(
+                w.seq.end(),
+                Rec {
+                    key: Key::Base(0),
+                    len: base_len,
+                    op: BASE,
+                    prep: Prep::Ins,
+                    eff: Eff::Ins,
+                    parent: Parent::Opaque,
+                    side: Side::Right,
+                    right_origin: None,
+                },
+            );
         }
+        w
     }
 
     /// The first event index not in the base version.
-    pub(super) fn base(&self) -> usize {
+    pub(super) fn base(&self) -> u32 {
         self.base
     }
 
     /// Number of records.
     pub(super) fn record_count(&self) -> usize {
-        self.runs.len()
+        self.seq.len()
     }
 
     /// Number of visible characters in the prepare version.
     pub(super) fn prepare_len(&self) -> usize {
-        self.runs.iter().map(Run::prep_len).sum()
+        self.seq.total().prep
     }
 
-    /// Moves the prepare version to `Events(parents)` ([E] §3.2): retreats
-    /// `old − new` in reverse topological order, then advances `new − old`
-    /// in topological order. Event indices are the application order, which
-    /// is topological.
+    /// The prepare frontier as last set.
+    pub(super) fn prepare(&self) -> &[u32] {
+        &self.prepare
+    }
+
+    // -- Record access, keeping (W2) and (W3) ------------------------------
+
+    /// Inserts `rec` at position `c` and records it in the keymap.
+    fn insert_rec(&mut self, c: Cursor, rec: Rec) -> Cursor {
+        let (at, split) = self.seq.insert(c, rec);
+        self.keymap.insert(rec.key, at.leaf);
+        if let Some(leaf) = split {
+            // The upper half of the old leaf moved; `seq` and `keymap` are
+            // separate fields, so reading one while writing the other is a
+            // plain disjoint borrow.
+            for r in self.seq.leaf_items(leaf) {
+                self.keymap.insert(r.key, leaf);
+            }
+        }
+        at
+    }
+
+    fn remove_rec(&mut self, c: Cursor) -> Rec {
+        let r = self.seq.remove(c);
+        self.keymap.remove(&r.key);
+        r
+    }
+
+    /// The record holding `k`.
+    fn lookup(&self, k: Key) -> Cursor {
+        let (&head, &leaf) = self
+            .keymap
+            .range(..=k)
+            .next_back()
+            .expect("every character of the state has a record");
+        let idx = self
+            .seq
+            .leaf_items(leaf)
+            .iter()
+            .position(|r| r.key == head)
+            .expect("the keymap names the record's leaf (W2)");
+        debug_assert!(head.covers(self.seq.leaf_items(leaf)[idx].len, k));
+        Cursor {
+            leaf,
+            idx: u32::try_from(idx).expect("leaf index fits in u32"),
+        }
+    }
+
+    /// Splits record `c` so that a record starts at its offset `at`, and
+    /// returns that record. Precondition: `at < len`.
+    fn split_before(&mut self, c: Cursor, at: u32) -> Cursor {
+        if at == 0 {
+            return c;
+        }
+        let r = *self.seq.get(c);
+        debug_assert!(at < r.len);
+        self.seq.update(c, |h| h.len = at);
+        let tail = Rec {
+            key: r.key.plus(at),
+            len: r.len - at,
+            parent: if r.op == BASE {
+                Parent::Opaque
+            } else {
+                Parent::Of(r.key.plus(at - 1))
+            },
+            side: Side::Right,
+            ..r
+        };
+        let after = self.seq.next_position(c);
+        self.insert_rec(after, tail)
+    }
+
+    /// Splits record `c` so that it ends after offset `at − 1`, and returns
+    /// it. Precondition: `0 < at`.
+    fn split_after(&mut self, c: Cursor, at: u32) -> Cursor {
+        if at >= self.seq.get(c).len {
+            return c;
+        }
+        let tail = self.split_before(c, at);
+        self.seq.prev(tail).expect("the head precedes the tail")
+    }
+
+    /// Merges record `c` with its neighbours where they continue each other
+    /// (W3), and returns the record now holding `c`'s characters.
+    fn coalesce(&mut self, mut c: Cursor) -> Cursor {
+        if let Some(p) = self.seq.prev(c)
+            && mergeable(self.seq.get(p), self.seq.get(c))
+        {
+            // Removing `c` leaves `p` where it is: `p` is earlier in the
+            // same leaf or in another leaf.
+            let r = self.remove_rec(c);
+            self.seq.update(p, |h| h.len += r.len);
+            c = p;
+        }
+        if let Some(n) = self.seq.next(c)
+            && mergeable(self.seq.get(c), self.seq.get(n))
+        {
+            let r = self.remove_rec(n);
+            self.seq.update(c, |h| h.len += r.len);
+        }
+        c
+    }
+
+    /// Parent and side of character `k`.
+    fn char_parent(&self, k: Key) -> (Parent, Side) {
+        let r = self.seq.get(self.lookup(k));
+        match k {
+            _ if r.key == k => (r.parent, r.side),
+            // Implicit shape inside a record.
+            Key::Base(_) => (Parent::Opaque, Side::Right),
+            Key::Char(n) => (Parent::Of(Key::Char(n - 1)), Side::Right),
+        }
+    }
+
+    // -- Moving the prepare version ----------------------------------------
+
+    /// Moves the prepare version to `prefix(base) ∪ Events(parents)` ([E]
+    /// §3.2): retreats the events only in the old version in reverse
+    /// topological order, then advances the events only in the new one in
+    /// topological order. Event indices are the application order, which is
+    /// topological.
     ///
     /// Precondition: `prefix(base) ⊆ Events(parents)` (the base is critical
     /// for the event about to be applied). Returns the numbers of retreated
-    /// and advanced events.
-    pub(super) fn move_to(&mut self, events: &[StoredEvent], parents: &[usize]) -> (usize, usize) {
-        let target = closure_above(events, parents, self.base);
-        let mut retreat: Vec<usize> = self.prepare.difference(&target).copied().collect();
-        retreat.reverse();
-        let advance: Vec<usize> = target.difference(&self.prepare).copied().collect();
+    /// and advanced events. Moving back to the previous frontier restores
+    /// the records exactly (module docs, "Structures").
+    pub(super) fn move_to(&mut self, store: &Store, parents: &[u32]) -> (usize, usize) {
+        let (retreat, advance) = diff(store, &self.prepare, parents, self.base);
+        // `retreat` and `advance` are descending.
         for &i in &retreat {
-            self.shift(events, i, false);
+            self.shift(store, i, false);
         }
-        for &i in &advance {
-            self.shift(events, i, true);
+        for &i in advance.iter().rev() {
+            self.shift(store, i, true);
         }
-        self.prepare = target;
-        self.coalesce();
+        self.prepare.clear();
+        self.prepare.extend_from_slice(parents);
         (retreat.len(), advance.len())
     }
 
     /// Retreats (`forward = false`) or advances (`forward = true`) event
     /// `i`, which has been applied.
-    fn shift(&mut self, events: &[StoredEvent], i: usize, forward: bool) {
-        match events[i].kind {
-            EventKind::Insert { len, .. } => {
+    fn shift(&mut self, store: &Store, i: u32, forward: bool) {
+        let r = store.rec(i);
+        match r.kind {
+            Kind::Insert => {
                 let range = KeyRange {
-                    family: Family::Op(events[i].id),
-                    start: 0,
-                    len,
+                    start: Key::Char(r.chars_start),
+                    len: r.len,
                 };
-                self.for_each_run_in(range, |run| {
-                    run.prep = match (run.prep, forward) {
-                        (Prep::NotInsertedYet, true) => Prep::Ins,
-                        // A delete of this character in the prepare version
-                        // happened after the insert, so it was retreated
-                        // first (reverse topological order).
-                        (Prep::Ins, false) => Prep::NotInsertedYet,
-                        (state, _) => unreachable!("insert shift from {state:?}"),
-                    };
+                self.for_each_record_in(range, |p| match (p, forward) {
+                    (Prep::NotInsertedYet, true) => Prep::Ins,
+                    // A delete of this character in the prepare version
+                    // happened after the insert, so it was retreated first
+                    // (reverse topological order).
+                    (Prep::Ins, false) => Prep::NotInsertedYet,
+                    (state, _) => unreachable!("insert shift from {state:?}"),
                 });
             }
-            EventKind::Delete { .. } => {
-                let ranges = self
+            Kind::Delete => {
+                let j = self
                     .targets
-                    .iter()
-                    .find(|(e, _)| *e == i)
-                    .map(|(_, r)| r.clone())
+                    .binary_search_by_key(&i, |t| t.0)
                     .expect("every applied delete has recorded targets");
-                for range in ranges {
-                    self.for_each_run_in(range, |run| {
-                        run.prep = match (run.prep, forward) {
-                            (Prep::Ins, true) => Prep::Del(1),
-                            (Prep::Del(n), true) => Prep::Del(n + 1),
-                            (Prep::Del(1), false) => Prep::Ins,
-                            (Prep::Del(n), false) => Prep::Del(n - 1),
-                            // The insert precedes the delete, so it is in the
-                            // prepare version whenever the delete is.
-                            (state, _) => unreachable!("delete shift from {state:?}"),
-                        };
+                let start = if j == 0 { 0 } else { self.targets[j - 1].1 };
+                for t in start..self.targets[j].1 {
+                    let range = self.pool[t];
+                    self.for_each_record_in(range, |p| match (p, forward) {
+                        (Prep::Ins, true) => Prep::Del(1),
+                        (Prep::Del(n), true) => Prep::Del(n + 1),
+                        (Prep::Del(1), false) => Prep::Ins,
+                        (Prep::Del(n), false) => Prep::Del(n - 1),
+                        // The insert precedes the delete, so it is in the
+                        // prepare version whenever the delete is.
+                        (state, _) => unreachable!("delete shift from {state:?}"),
                     });
                 }
             }
         }
     }
+
+    /// Applies `f` to the prepare state of exactly the characters of
+    /// `range`, splitting records at the range's ends and re-merging.
+    fn for_each_record_in(&mut self, range: KeyRange, f: impl Fn(Prep) -> Prep) {
+        let end = range.start.plus(range.len);
+        let mut k = range.start;
+        while k < end {
+            let c = self.lookup(k);
+            let r = *self.seq.get(c);
+            let off = k.minus(r.key);
+            let c = self.split_before(c, off);
+            let take = end.minus(k).min(r.len - off);
+            let c = self.split_after(c, take);
+            self.seq.update(c, |r| r.prep = f(r.prep));
+            self.coalesce(c);
+            k = k.plus(take);
+        }
+    }
+
+    // -- Applying -----------------------------------------------------------
 
     /// Applies event `i` at the current prepare version, which must equal
     /// `Events(event.parents)`; positions must already be validated against
@@ -362,59 +633,56 @@ impl Walker {
     /// ([E] §3.6 step 2). It is an `Option<&mut _>` rather than a callback,
     /// so the borrow is plain. The delete loop reborrows it on each pass
     /// with `as_deref_mut`, which leaves the outer `Option` usable.
-    pub(super) fn apply(
-        &mut self,
-        i: usize,
-        event: &StoredEvent,
-        mut doc: Option<&mut Vec<VisibleChar>>,
-    ) {
-        match &event.kind {
-            EventKind::Insert { pos, len } => {
-                let slot = self.integrate(event.id, *pos, *len);
+    pub(super) fn apply(&mut self, store: &Store, i: u32, op: &Op, mut doc: Option<&mut Doc>) {
+        match op.kind {
+            Kind::Insert => {
+                let c = self.integrate(store, i, op);
                 if let Some(doc) = doc.as_deref_mut() {
                     // The effect index is taken after integration.
-                    let at: usize = self.runs[..slot].iter().map(Run::eff_len).sum();
-                    doc.splice(at..at, event.visible_chars());
+                    let at = self.seq.prefix(c, eff_metric);
+                    doc.insert(at, op.chars_start, op.len);
                 }
             }
-            EventKind::Delete { pos, len } => {
-                let mut ranges: Vec<KeyRange> = Vec::new();
+            Kind::Delete => {
                 let mut done = 0;
-                while done < *len {
+                while done < op.len {
                     // Earlier targets are now `Del 1`, so the next target is
                     // again the `pos`-th visible prepare character.
-                    let (ri, off) = self.locate(*pos);
-                    let ri = self.split(ri, off);
-                    let take = (*len - done).min(self.runs[ri].len);
-                    self.split(ri, take);
-                    let run = &mut self.runs[ri];
-                    debug_assert_eq!(run.prep, Prep::Ins);
-                    run.prep = Prep::Del(1);
-                    ranges.push(KeyRange {
-                        family: run.family,
-                        start: run.start,
-                        len: run.len,
-                    });
-                    if run.eff == Eff::Ins {
-                        run.eff = Eff::Del;
-                        if let Some(doc) = doc.as_deref_mut() {
-                            let at: usize = self.runs[..ri].iter().map(Run::eff_len).sum();
-                            doc.drain(at..at + take);
-                        }
-                    }
+                    let (c, off) = self
+                        .seq
+                        .find(op.pos as usize, prep_metric)
+                        .expect("position validated against the prepare length");
+                    let c = self.split_before(c, to_u32(off));
+                    let take = (op.len - done).min(self.seq.get(c).len);
+                    let c = self.split_after(c, take);
+                    let r = *self.seq.get(c);
+                    debug_assert_eq!(r.prep, Prep::Ins);
                     // Already deleted in the effect version by a concurrent
                     // delete: nothing visible changes.
+                    let effect_at = (r.eff == Eff::Ins).then(|| self.seq.prefix(c, eff_metric));
+                    self.seq.update(c, |r| {
+                        r.prep = Prep::Del(1);
+                        r.eff = Eff::Del;
+                    });
+                    self.pool.push(KeyRange {
+                        start: r.key,
+                        len: take,
+                    });
+                    if let (Some(doc), Some(at)) = (doc.as_deref_mut(), effect_at) {
+                        doc.delete(at, take as usize);
+                    }
+                    self.coalesce(c);
                     done += take;
                 }
-                self.targets.push((i, ranges));
+                self.targets.push((i, self.pool.len()));
             }
         }
-        self.prepare.insert(i);
-        self.coalesce();
+        self.prepare.clear();
+        self.prepare.push(i);
     }
 
-    /// Inserts the run of `len` characters of op `id` at prepare-visible
-    /// position `pos` and returns its index in the sequence.
+    /// Inserts the record of op `i` (`op.len` characters) at prepare-visible
+    /// position `op.pos` and returns its cursor.
     ///
     /// FugueMax ([F] Alg. 1 lines 21–28 with §5.3; semantics doc §2),
     /// evaluated on `tree(P)` where `P` is the prepare version, i.e. the
@@ -455,31 +723,47 @@ impl Walker {
     ///   first `x` that the new node precedes starts that sibling's subtree,
     ///   so inserting just before `x` (or just before `R` if there is no such
     ///   `x`) yields the in-order traversal.
-    fn integrate(&mut self, id: OpId, pos: usize, len: usize) -> usize {
-        // Left origin, and the start of the region (L, R).
-        let (left, region_start) = if pos == 0 {
-            (Parent::Root, 0)
+    fn integrate(&mut self, store: &Store, i: u32, op: &Op) -> Cursor {
+        let pos = op.pos as usize;
+        // Left origin, and the first record of the region (L, R).
+        let (left, mut cur) = if pos == 0 {
+            (Parent::Root, self.seq.first())
         } else {
-            let (ri, off) = self.locate(pos - 1);
-            let left = Parent::Of(self.runs[ri].key(off));
-            // Make `L` the last character of its run, so the region starts
-            // right after it. If the run continues, the rest is `L`'s right
-            // child (or, for base runs, the next base character).
-            self.split(ri, off + 1);
-            (left, ri + 1)
+            let (c, off) = self
+                .seq
+                .find(pos - 1, prep_metric)
+                .expect("position validated against the prepare length");
+            let off = to_u32(off);
+            let left = Parent::Of(self.seq.get(c).key.plus(off));
+            // Make `L` the last character of its record, so the region
+            // starts right after it. If the record continues, the rest is
+            // `L`'s right child (or, for base runs, the next base character).
+            let c = self.split_after(c, off + 1);
+            (left, self.seq.next(c))
         };
-        // Right origin, and the end of the region.
-        let region_end = (region_start..self.runs.len())
-            .find(|&j| self.runs[j].prep != Prep::NotInsertedYet)
-            .unwrap_or(self.runs.len());
-        let right = self.runs.get(region_end).map(|r| r.key(0));
+        // The region and the right origin. Cursors stay valid until the
+        // insertion below, the first structural change.
+        let mut region: Vec<(Cursor, Rec)> = Vec::new();
+        let (right, region_end) = loop {
+            match cur {
+                None => break (None, self.seq.end()),
+                Some(c) => {
+                    let r = *self.seq.get(c);
+                    if r.prep != Prep::NotInsertedYet {
+                        break (Some(r.key), c);
+                    }
+                    region.push((c, r));
+                    cur = self.seq.next(c);
+                }
+            }
+        };
 
-        // Does `L` have a right child in tree(P)? Base characters have none
-        // of their own (module docs, "Emulation").
-        let has_right_child = self
-            .runs
-            .iter()
-            .any(|r| r.parent == left && r.side == Side::Right && r.prep != Prep::NotInsertedYet);
+        let has_right_child = self.has_right_child(left, right);
+        debug_assert_eq!(
+            has_right_child,
+            self.has_right_child_by_scan(left),
+            "right-child test disagrees with the 1a scan"
+        );
         let (parent, side) = if has_right_child {
             let r = right.expect("L has a right child in tree(P), so a next node exists");
             (Parent::Of(r), Side::Left)
@@ -487,266 +771,225 @@ impl Walker {
             (left, Side::Right)
         };
 
-        let me = char_id(id, 0);
-        let region = region_start..region_end;
+        let me = CharId {
+            op: op.id,
+            offset: 0,
+        };
+        let head_id = |x: usize| -> CharId {
+            let r = &region[x].1;
+            let Key::Char(n) = r.key else {
+                unreachable!("region records are inserts")
+            };
+            CharId {
+                op: store.id(r.op),
+                offset: n - store.rec(r.op).chars_start,
+            }
+        };
+        // Region records by head key, to find the one holding a key.
+        let mut by_key: Vec<(Key, u32, usize)> = region
+            .iter()
+            .enumerate()
+            .map(|(x, (_, r))| (r.key, r.len, x))
+            .collect();
+        by_key.sort_unstable();
+        let find_in = |k: Key| -> Option<usize> {
+            let p = by_key.partition_point(|e| e.0 <= k);
+            let e = by_key.get(p.checked_sub(1)?)?;
+            e.0.covers(e.1, k).then_some(e.2)
+        };
+
         let mut slot = region_end;
         // Memo of the climb: region index -> (first P-ancestor, child on path).
         let mut tops: Vec<Option<(Parent, usize)>> = vec![None; region.len()];
-        for x in region.clone() {
-            let (a, c) = self.climb(x, &region, &mut tops);
+        for x in 0..region.len() {
+            let (a, c) = climb(x, &region, &find_in, &mut tops);
             let before = match side {
                 Side::Right if a != parent => true,
                 Side::Right => {
-                    let theirs = self.runs[c].right_origin;
+                    let theirs = region[c].1.right_origin;
                     if theirs == right {
-                        me < self.head_id(c)
+                        me < head_id(c)
                     } else {
                         // `R` is later than `c`'s origin iff that origin
                         // lies in the region.
-                        theirs.is_some_and(|k| self.find_in(k, &region).is_some())
+                        theirs.is_some_and(|k| find_in(k).is_some())
                     }
                 }
-                Side::Left => a == parent && me < self.head_id(c),
+                Side::Left => a == parent && me < head_id(c),
             };
             if before {
-                slot = x;
+                slot = region[x].0;
                 break;
             }
         }
 
-        self.runs.insert(
+        self.insert_rec(
             slot,
-            Run {
-                family: Family::Op(id),
-                start: 0,
-                len,
+            Rec {
+                key: Key::Char(op.chars_start),
+                len: op.len,
+                op: i,
                 prep: Prep::Ins,
                 eff: Eff::Ins,
                 parent,
                 side,
                 right_origin: right,
             },
-        );
-        slot
+        )
     }
 
-    /// For a record `x` of the region (all `NotInsertedYet`), the first
-    /// ancestor of `x` in `tree(P)` and the region record whose first
-    /// character is its child on the path. Memoized in `tops`.
-    fn climb(
-        &self,
-        x: usize,
-        region: &std::ops::Range<usize>,
-        tops: &mut [Option<(Parent, usize)>],
-    ) -> (Parent, usize) {
-        let mut path = Vec::new();
-        let mut cur = x;
-        let top = loop {
-            if let Some(t) = tops[cur - region.start] {
-                break t;
-            }
-            path.push(cur);
-            let parent = self.runs[cur].parent;
-            match parent {
-                // Within a run, the characters before the parent are in the
-                // same (NotInsertedYet) run, so climbing continues from the
-                // run's first character.
-                Parent::Of(k) => match self.find_in(k, region) {
-                    Some(up) => cur = up,
-                    None => break (parent, cur),
-                },
-                Parent::Root | Parent::Opaque => break (parent, cur),
-            }
+    /// Whether `L` (`left`) has a right child in `tree(P)`, where `right` is
+    /// the next node after `L` in the traversal of `tree(P)` (`None` for
+    /// `end`) and `L` is the last character of its record.
+    ///
+    /// In-order traversal visits a node's right subtrees right after the
+    /// node, and the first node of a subtree is reached from its top by
+    /// left-child edges only. So `L` has a right child in `tree(P)` iff
+    /// `right` is in `L`'s right subtree, iff climbing from `right` along
+    /// left-child edges reaches a right child of `L`. The nodes climbed are
+    /// ancestors of `right`, hence in `P` (a parent is an origin of its
+    /// child's insert, so it is in that insert's past). A base character's
+    /// parent is opaque, and it is never a right child of `L` in the
+    /// emulated tree (module docs, "Emulation"), so the climb stops there.
+    /// 1a scanned every record instead ([`Walker::has_right_child_by_scan`],
+    /// kept as a debug oracle).
+    fn has_right_child(&self, left: Parent, right: Option<Key>) -> bool {
+        let Some(mut k) = right else {
+            // A right child would follow `L`, so a next node would exist.
+            return false;
         };
-        for p in path {
-            tops[p - region.start] = Some(top);
-        }
-        top
-    }
-
-    /// The `CharId` of the first character of run `i` (an insert run).
-    fn head_id(&self, i: usize) -> CharId {
-        match self.runs[i].key(0) {
-            Key::Char(c) => c,
-            Key::Base(_) => unreachable!("region records are inserts"),
-        }
-    }
-
-    /// The index of the run in `range` that holds `key`.
-    fn find_in(&self, key: Key, range: &std::ops::Range<usize>) -> Option<usize> {
-        range
-            .clone()
-            .find(|&i| self.runs[i].offset_of(key).is_some())
-    }
-
-    /// The run and offset of the `v`-th visible prepare character.
-    fn locate(&self, mut v: usize) -> (usize, usize) {
-        for (i, run) in self.runs.iter().enumerate() {
-            let n = run.prep_len();
-            if v < n {
-                return (i, v);
+        loop {
+            match self.char_parent(k) {
+                (p, Side::Right) => return p == left,
+                (Parent::Of(up), Side::Left) => k = up,
+                (_, Side::Left) => unreachable!("left children have a character parent"),
             }
-            v -= n;
-        }
-        unreachable!("position validated against the prepare length")
-    }
-
-    /// Splits run `i` so that its first `at` characters stay at `i`, and
-    /// returns the index of the part that starts at offset `at` (which is
-    /// `i` if `at = 0`, and `i + 1` otherwise).
-    fn split(&mut self, i: usize, at: usize) -> usize {
-        let run = &self.runs[i];
-        if at == 0 || at >= run.len {
-            return if at == 0 { i } else { i + 1 };
-        }
-        let tail = Run {
-            family: run.family,
-            start: run.start + at,
-            len: run.len - at,
-            prep: run.prep,
-            eff: run.eff,
-            parent: match run.family {
-                Family::Base => Parent::Opaque,
-                Family::Op(_) => Parent::Of(run.key(at - 1)),
-            },
-            side: Side::Right,
-            right_origin: run.right_origin,
-        };
-        self.runs[i].len = at;
-        self.runs.insert(i + 1, tail);
-        i + 1
-    }
-
-    /// Calls `f` on runs that together hold exactly the characters of
-    /// `range`, splitting runs at the range's ends as needed.
-    fn for_each_run_in(&mut self, range: KeyRange, mut f: impl FnMut(&mut Run)) {
-        let mut start = range.start;
-        let end = range.start + range.len;
-        while start < end {
-            let key = match range.family {
-                Family::Base => Key::Base(start),
-                Family::Op(op) => Key::Char(char_id(op, start)),
-            };
-            let (ri, off) = self
-                .runs
-                .iter()
-                .enumerate()
-                .find_map(|(i, r)| r.offset_of(key).map(|o| (i, o)))
-                .expect("every target character has a record");
-            let ri = self.split(ri, off);
-            let take = (end - start).min(self.runs[ri].len);
-            self.split(ri, take);
-            f(&mut self.runs[ri]);
-            start += take;
         }
     }
 
-    /// Merges adjacent runs that continue each other (run-length grouping,
-    /// [E] §3.3). Merging keeps the meaning: the second run's first
-    /// character must already be the right child of the first run's last
-    /// character with the same right origin, and all states must agree.
-    fn coalesce(&mut self) {
-        let mut out: Vec<Run> = Vec::with_capacity(self.runs.len());
-        for run in self.runs.drain(..) {
-            if let Some(last) = out.last_mut() {
-                let continues = last.family == run.family
-                    && last.start + last.len == run.start
-                    && last.prep == run.prep
-                    && last.eff == run.eff
-                    && match run.family {
-                        Family::Base => true,
-                        Family::Op(_) => {
-                            run.parent == Parent::Of(last.key(last.len - 1))
-                                && run.side == Side::Right
-                                && run.right_origin == last.right_origin
-                        }
-                    };
-                if continues {
-                    last.len += run.len;
-                    continue;
+    /// The 1a test: some record of `P` whose first character is a right
+    /// child of `left`. `O(R)`; debug oracle only.
+    fn has_right_child_by_scan(&self, left: Parent) -> bool {
+        self.seq
+            .iter()
+            .any(|r| r.parent == left && r.side == Side::Right && r.prep != Prep::NotInsertedYet)
+    }
+
+    // -- Checks ---------------------------------------------------------------
+
+    /// Checks (W1)–(W4), and (I2), (I3) and (I5) against a direct
+    /// recomputation. `doc` must be the visible text of the effect version,
+    /// which must be every applied event. Test support only: it walks per
+    /// character.
+    pub(super) fn check(&self, store: &Store, doc: &Doc) -> Result<(), String> {
+        self.seq.check()?;
+        // (W2), (W3), and record sanity.
+        let mut c = self.seq.first();
+        let mut prev: Option<Rec> = None;
+        let mut count = 0;
+        while let Some(at) = c {
+            let r = *self.seq.get(at);
+            count += 1;
+            if self.keymap.get(&r.key) != Some(&at.leaf) {
+                return Err(format!("{:?}: keymap does not name its leaf", r.key));
+            }
+            if r.len == 0 {
+                return Err("empty record".into());
+            }
+            match r.key {
+                Key::Base(_) if r.op != BASE => return Err("base record with an op".into()),
+                Key::Char(n) => {
+                    let e = store.event_of_char(n);
+                    let er = store.rec(e);
+                    if e != r.op || n + r.len > er.chars_start + er.len {
+                        return Err(format!("{:?}: record crosses its op", r.key));
+                    }
                 }
+                Key::Base(_) => {}
             }
-            out.push(run);
+            if let Some(p) = prev
+                && mergeable(&p, &r)
+            {
+                return Err(format!("{:?} and {:?} should be one record", p.key, r.key));
+            }
+            prev = Some(r);
+            c = self.seq.next(at);
         }
-        self.runs = out;
-    }
+        if count != self.keymap.len() {
+            return Err("keymap has entries for no record".into());
+        }
+        if self
+            .targets
+            .windows(2)
+            .any(|w| w[0].0 >= w[1].0 || w[0].1 > w[1].1)
+        {
+            return Err("targets out of order".into());
+        }
 
-    /// Checks invariants (I2), (I3) and (I5) against a direct recomputation.
-    /// `doc` must be the visible text of the effect version, which must be
-    /// every applied event. Test support only. It walks per character, not
-    /// per run: for `C` characters in the sequence, `D` deletes and `F`
-    /// stored target fragments, `O(C · (|G| + D + F))`.
-    pub(super) fn check(&self, events: &[StoredEvent], doc: &[VisibleChar]) -> Result<(), String> {
         // (I5): effect-visible records spell the document.
+        let doc_chars: Vec<u32> = doc.spans().flat_map(|s| s.start..s.start + s.len).collect();
         let mut at = 0;
-        for run in &self.runs {
-            if run.eff != Eff::Ins {
+        for r in self.seq.iter() {
+            if r.eff != Eff::Ins {
                 continue;
             }
-            for k in 0..run.len {
-                let Some(c) = doc.get(at) else {
+            for k in 0..r.len {
+                let Some(&n) = doc_chars.get(at) else {
                     return Err("more effect-visible records than characters".into());
                 };
-                if let Key::Char(id) = run.key(k)
-                    && id != c.id
+                if let Key::Char(m) = r.key.plus(k)
+                    && m != n
                 {
-                    return Err(format!(
-                        "record {id:?} at effect index {at}, doc has {:?}",
-                        c.id
-                    ));
+                    return Err(format!("record {m} at effect index {at}, doc has {n}"));
                 }
                 at += 1;
             }
         }
-        if at != doc.len() {
+        if at != doc_chars.len() {
             return Err(format!(
                 "{at} effect-visible records, {} characters",
-                doc.len()
+                doc_chars.len()
             ));
         }
+
         // (I2), (I3): states agree with the prepare set and the targets.
-        for run in &self.runs {
-            for k in 0..run.len {
-                let key = run.key(k);
-                let deleters = |set: &dyn Fn(usize) -> bool| -> usize {
-                    self.targets
-                        .iter()
-                        .filter(|(e, _)| set(*e))
-                        .filter(|(_, rs)| rs.iter().any(|r| range_holds(r, key)))
-                        .count()
-                };
-                let inserted = match key {
-                    Key::Base(_) => true,
-                    Key::Char(c) => {
-                        let i = events
-                            .iter()
-                            .position(|e| e.id == c.op)
-                            .ok_or("record of an unknown op")?;
-                        i < self.base || self.prepare.contains(&i)
-                    }
-                };
-                let in_prepare = deleters(&|e| self.prepare.contains(&e));
+        let prepare = closure_above(store, &self.prepare, self.base);
+        // key -> (deletes in P targeting it, deletes in E targeting it)
+        let mut dels: BTreeMap<Key, (usize, usize)> = BTreeMap::new();
+        let mut start = 0;
+        for &(e, end) in &self.targets {
+            let in_p = prepare.contains(&e);
+            for range in &self.pool[start..end] {
+                for k in 0..range.len {
+                    let d = dels.entry(range.start.plus(k)).or_default();
+                    d.0 += usize::from(in_p);
+                    d.1 += 1;
+                }
+            }
+            start = end;
+        }
+        for r in self.seq.iter() {
+            let inserted = r.op == BASE || r.op < self.base || prepare.contains(&r.op);
+            for k in 0..r.len {
+                let key = r.key.plus(k);
+                let (in_prepare, all) = dels.get(&key).copied().unwrap_or_default();
                 let expected_prep = match (inserted, in_prepare) {
                     (false, 0) => Prep::NotInsertedYet,
                     (false, _) => return Err(format!("{key:?} deleted but not inserted in P")),
                     (true, 0) => Prep::Ins,
                     (true, n) => Prep::Del(n),
                 };
-                if run.prep != expected_prep {
+                if r.prep != expected_prep {
                     return Err(format!(
                         "{key:?}: s_p {:?}, expected {expected_prep:?}",
-                        run.prep
+                        r.prep
                     ));
                 }
-                let expected_eff = if deleters(&|_| true) > 0 {
-                    Eff::Del
-                } else {
-                    Eff::Ins
-                };
-                if run.eff != expected_eff {
+                let expected_eff = if all > 0 { Eff::Del } else { Eff::Ins };
+                if r.eff != expected_eff {
                     return Err(format!(
                         "{key:?}: s_e {:?}, expected {expected_eff:?}",
-                        run.eff
+                        r.eff
                     ));
                 }
             }
@@ -755,27 +998,128 @@ impl Walker {
     }
 }
 
-fn range_holds(range: &KeyRange, key: Key) -> bool {
-    let at = match (range.family, key) {
-        (Family::Base, Key::Base(p)) => p,
-        (Family::Op(op), Key::Char(c)) if c.op == op => c.offset as usize,
-        _ => return false,
+/// Renders the logical state (records, prepare version, targets), never the
+/// tree layout or the keymap, so that equal states print the same.
+impl fmt::Debug for Walker {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut start = 0;
+        let targets: Vec<(u32, &[KeyRange])> = self
+            .targets
+            .iter()
+            .map(|&(e, end)| {
+                let t = (e, &self.pool[start..end]);
+                start = end;
+                t
+            })
+            .collect();
+        f.debug_struct("Walker")
+            .field("base", &self.base)
+            .field("records", &self.seq)
+            .field("prepare", &self.prepare)
+            .field("targets", &targets)
+            .finish()
+    }
+}
+
+fn to_u32(n: usize) -> u32 {
+    u32::try_from(n).expect("offset inside a u32 record")
+}
+
+/// For region record `x` (all `NotInsertedYet`), the first ancestor of `x`
+/// in `tree(P)` and the region record whose first character is its child on
+/// the path. Memoized in `tops`.
+fn climb(
+    x: usize,
+    region: &[(Cursor, Rec)],
+    find_in: &impl Fn(Key) -> Option<usize>,
+    tops: &mut [Option<(Parent, usize)>],
+) -> (Parent, usize) {
+    let mut path = Vec::new();
+    let mut cur = x;
+    let top = loop {
+        if let Some(t) = tops[cur] {
+            break t;
+        }
+        path.push(cur);
+        let parent = region[cur].1.parent;
+        match parent {
+            // Within a record, the characters before the parent are in the
+            // same (NotInsertedYet) record, so climbing continues from the
+            // record's first character.
+            Parent::Of(k) => match find_in(k) {
+                Some(up) => cur = up,
+                None => break (parent, cur),
+            },
+            Parent::Root | Parent::Opaque => break (parent, cur),
+        }
     };
-    (range.start..range.start + range.len).contains(&at)
+    for p in path {
+        tops[p] = Some(top);
+    }
+    top
+}
+
+/// The events `≥ floor` in exactly one of `Events(from)` and `Events(to)`:
+/// `(only in from, only in to)`, each descending. Precondition: both
+/// versions contain `prefix(floor)`.
+///
+/// A max-heap walk ([E] §3.2, as in diamond-types): every entry carries the
+/// set of sides it was reached from. Popping in descending index order means
+/// all children of an event were popped before it, so its merged flag is
+/// exactly the set of sides whose version contains it; its parents inherit
+/// the flag. Once every entry in the heap is reached from both sides, every
+/// event below them is too, so the walk stops. Events below `floor` are in
+/// both versions and are never pushed.
+pub(super) fn diff(store: &Store, from: &[u32], to: &[u32], floor: u32) -> (Vec<u32>, Vec<u32>) {
+    const FROM: u8 = 1;
+    const TO: u8 = 2;
+    const BOTH: u8 = 3;
+    let mut heap: BinaryHeap<(u32, u8)> = BinaryHeap::new();
+    // Entries in the heap not reached from both sides.
+    let mut open = 0usize;
+    let push = |heap: &mut BinaryHeap<(u32, u8)>, open: &mut usize, i: u32, f: u8| {
+        if i >= floor {
+            heap.push((i, f));
+            *open += usize::from(f != BOTH);
+        }
+    };
+    for &i in from {
+        push(&mut heap, &mut open, i, FROM);
+    }
+    for &i in to {
+        push(&mut heap, &mut open, i, TO);
+    }
+    let (mut only_from, mut only_to) = (Vec::new(), Vec::new());
+    while open > 0 {
+        let (i, mut f) = heap.pop().expect("open entries are in the heap");
+        open -= usize::from(f != BOTH);
+        while let Some(&(j, g)) = heap.peek()
+            && j == i
+        {
+            heap.pop();
+            open -= usize::from(g != BOTH);
+            f |= g;
+        }
+        match f {
+            FROM => only_from.push(i),
+            TO => only_to.push(i),
+            _ => {}
+        }
+        for p in store.parents(i) {
+            push(&mut heap, &mut open, p, f);
+        }
+    }
+    (only_from, only_to)
 }
 
 /// `Events(parents) ∩ [floor, ∞)` as event indices: a depth-first search
 /// that does not descend below `floor`.
-pub(super) fn closure_above(
-    events: &[StoredEvent],
-    parents: &[usize],
-    floor: usize,
-) -> BTreeSet<usize> {
+pub(super) fn closure_above(store: &Store, parents: &[u32], floor: u32) -> BTreeSet<u32> {
     let mut seen = BTreeSet::new();
-    let mut stack: Vec<usize> = parents.iter().copied().filter(|&p| p >= floor).collect();
+    let mut stack: Vec<u32> = parents.iter().copied().filter(|&p| p >= floor).collect();
     while let Some(i) = stack.pop() {
         if seen.insert(i) {
-            stack.extend(events[i].parents.iter().copied().filter(|&p| p >= floor));
+            stack.extend(store.parents(i).filter(|&p| p >= floor));
         }
     }
     seen
@@ -784,15 +1128,18 @@ pub(super) fn closure_above(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::text::egwalker::store::Pending;
     use deve_model::ActorId;
 
-    fn event(id: u64, parents: Vec<usize>, kind: EventKind) -> StoredEvent {
-        StoredEvent {
+    fn pending(id: u64, parents: Vec<u32>, kind: Kind, pos: u32, len: u32, text: &str) -> Pending {
+        Pending {
             id: OpId::from_u64(id),
             author: ActorId::from_u64(1),
             parents,
             kind,
-            text: String::new(),
+            pos,
+            len,
+            text: text.into(),
         }
     }
 
@@ -803,51 +1150,108 @@ mod tests {
     /// last delete is retreated.
     #[test]
     fn delete_count_crosses_the_u32_bound() {
-        let insert = OpId::from_u64(1);
-        let events = vec![
-            event(1, vec![], EventKind::Insert { pos: 0, len: 1 }),
-            event(2, vec![0], EventKind::Delete { pos: 0, len: 1 }),
-        ];
+        let mut store = Store::default();
+        store.push(&pending(1, vec![], Kind::Insert, 0, 1, "x"));
+        store.push(&pending(2, vec![0], Kind::Delete, 0, 1, ""));
         let start = u32::MAX as usize;
-        let mut w = Walker {
-            base: 0,
-            runs: vec![Run {
-                family: Family::Op(insert),
-                start: 0,
+        let mut w = Walker::new(0, 0, 8);
+        let at = w.seq.end();
+        w.insert_rec(
+            at,
+            Rec {
+                key: Key::Char(0),
                 len: 1,
+                op: 0,
                 prep: Prep::Del(start),
                 eff: Eff::Del,
                 parent: Parent::Root,
                 side: Side::Right,
                 right_origin: None,
-            }],
-            prepare: BTreeSet::from([0, 1]),
-            targets: vec![(
-                1,
-                vec![KeyRange {
-                    family: Family::Op(insert),
-                    start: 0,
-                    len: 1,
-                }],
-            )],
-        };
-        w.shift(&events, 1, true);
-        assert_eq!(w.runs[0].prep, Prep::Del(start + 1));
+            },
+        );
+        w.pool.push(KeyRange {
+            start: Key::Char(0),
+            len: 1,
+        });
+        w.targets.push((1, 1));
+        let prep = |w: &Walker| w.seq.iter().next().unwrap().prep;
+        w.shift(&store, 1, true);
+        assert_eq!(prep(&w), Prep::Del(start + 1));
         assert_eq!(w.prepare_len(), 0);
-        w.shift(&events, 1, true);
-        assert_eq!(w.runs[0].prep, Prep::Del(start + 2));
+        w.shift(&store, 1, true);
+        assert_eq!(prep(&w), Prep::Del(start + 2));
         for expected in [start + 1, start, start - 1] {
-            w.shift(&events, 1, false);
-            assert_eq!(w.runs[0].prep, Prep::Del(expected));
+            w.shift(&store, 1, false);
+            assert_eq!(prep(&w), Prep::Del(expected));
             assert_eq!(w.prepare_len(), 0, "still deleted at {expected}");
         }
         // The last retreats: Del 2 -> Del 1 -> Ins.
-        w.runs[0].prep = Prep::Del(2);
-        w.shift(&events, 1, false);
-        assert_eq!(w.runs[0].prep, Prep::Del(1));
+        let c = w.seq.first().unwrap();
+        w.seq.update(c, |r| r.prep = Prep::Del(2));
+        w.shift(&store, 1, false);
+        assert_eq!(prep(&w), Prep::Del(1));
         assert_eq!(w.prepare_len(), 0);
-        w.shift(&events, 1, false);
-        assert_eq!(w.runs[0].prep, Prep::Ins);
+        w.shift(&store, 1, false);
+        assert_eq!(prep(&w), Prep::Ins);
         assert_eq!(w.prepare_len(), 1);
+    }
+
+    /// The record size the module docs state.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn record_size() {
+        assert_eq!(std::mem::size_of::<Rec>(), 56);
+    }
+
+    /// The heap walk against the set difference of two closures, on a
+    /// graph with two long branches, a merge and a redundant parent.
+    #[test]
+    fn diff_matches_closures() {
+        let mut store = Store::default();
+        // 0; branch a: 1..=20 (chain from 0); branch b: 21..=40 (chain
+        // from 0); 41 merges 20 and 40 and names 5 redundantly; 42 after 41.
+        let mut add = |parents: Vec<u32>| {
+            let id = store.len() as u64 + 1;
+            store.push(&pending(id, parents, Kind::Insert, 0, 1, "x"));
+        };
+        add(vec![]);
+        for i in 1..=20 {
+            add(vec![i - 1]);
+        }
+        add(vec![0]);
+        for i in 22..=40 {
+            add(vec![i - 1]);
+        }
+        add(vec![5, 20, 40]);
+        add(vec![41]);
+        let versions: Vec<Vec<u32>> = vec![
+            vec![],
+            vec![0],
+            vec![20],
+            vec![40],
+            vec![10, 30],
+            vec![20, 40],
+            vec![41],
+            vec![42],
+            vec![3, 42],
+        ];
+        for floor in [0, 1, 5] {
+            // Versions that contain prefix(floor), the precondition.
+            let ok: Vec<(&Vec<u32>, BTreeSet<u32>)> = versions
+                .iter()
+                .map(|v| (v, closure_above(&store, v, 0)))
+                .filter(|(_, all)| (0..floor).all(|x| all.contains(&x)))
+                .collect();
+            for (a, ca) in &ok {
+                for (b, cb) in &ok {
+                    let mut want_a: Vec<u32> = ca.difference(cb).copied().collect();
+                    want_a.reverse();
+                    let mut want_b: Vec<u32> = cb.difference(ca).copied().collect();
+                    want_b.reverse();
+                    let got = diff(&store, a, b, floor);
+                    assert_eq!(got, (want_a, want_b), "{a:?} {b:?} floor {floor}");
+                }
+            }
+        }
     }
 }
