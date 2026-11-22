@@ -1,18 +1,33 @@
-//! Tests for the move-op tree (W3, `docs/work/1a.md`). Owned by W3.
+//! Tests for the move-op tree: W3 (`docs/work/1a.md`) and U3
+//! (`docs/work/1b-b3.md`: undo, redo and V4). Owned by U3.
 //!
-//! The oracle is [`sorted_replay`], written here from the definitional
-//! semantics of `docs/work/1a-semantics.md` §3 and independent of
-//! `MoveTree`'s code: sort the events by `(lamport, id)` and run `do_op`
-//! only, with no undo or redo.
+//! The oracle is [`definitional`], written here from the definitional
+//! semantics of `docs/work/1b-undo.md` §2 and §4 and
+//! `docs/work/1a-semantics.md` §3, independent of `MoveTree`'s code:
+//!
+//! - replay pasts as explicit closure sets;
+//! - covering from those sets, effectiveness in reverse topological order
+//!   (rules v1: a control op is effective iff no effective `Revert` lists
+//!   it);
+//! - Lamport numbers on the full tree DAG, control ops and undone moves
+//!   included;
+//! - the moves that are not undone, sorted by `(lamport, id)`, each run
+//!   through `do_op` with no undo or redo.
+//!
+//! It gives all three U9 outputs (`nodes()`, `undone()`, `control()`).
 
 mod common;
 
 use common::order::delivery_orders;
 use common::tree_fixtures::tree_fixtures;
-use deve_crdt::ReplayError;
-use deve_crdt::causal_order;
+use common::tree_undo_fixtures::{
+    create, mv, node, nodes, tree_revert, tree_undo, tree_undo_fixtures,
+};
 use deve_crdt::tree::{MoveTree, TreeEntry, TreeReplica};
-use deve_model::{ActorId, Frontier, IntentId, NodeId, NodeRef, OpId, TreeEvent, TreeMove, TreeOp};
+use deve_crdt::{ControlState, ReplayError, UndoneOp, causal_order};
+use deve_model::{
+    ActorId, Frontier, IntentId, IntentKey, NodeId, NodeRef, OpId, TreeEvent, TreeMove, TreeOp,
+};
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;
 use proptest::test_runner::{Config, FileFailurePersistence, RngAlgorithm, RngSeed, TestRunner};
@@ -22,77 +37,195 @@ type Tree = BTreeMap<NodeId, TreeEntry>;
 
 const ROOT: NodeId = NodeId::ROOT;
 const TRASH: NodeId = NodeId::TRASH;
+/// Author `A` of the undo fixtures.
+const A: u64 = 1;
+/// Author `B` of the undo fixtures.
+const B: u64 = 2;
 
 // ---------------------------------------------------------------------------
-// Helpers
+// The oracle
 // ---------------------------------------------------------------------------
 
-fn mv(id: u64, parents: &[u64], child: NodeId, new_parent: NodeId, name: &str) -> TreeEvent {
-    TreeEvent {
-        id: OpId::from_u64(id),
-        author: ActorId::from_u64(1),
-        intent: IntentId::from_u64(id),
-        parents: parents.iter().map(|&p| OpId::from_u64(p)).collect(),
-        op: TreeOp::Move(TreeMove {
-            child: NodeRef::Existing(child),
-            new_parent,
-            name: name.to_owned(),
-        }),
+/// The U9 output of a tree replica.
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct Output {
+    nodes: Tree,
+    undone: Vec<UndoneOp>,
+    control: Vec<ControlState>,
+}
+
+fn output<R: TreeReplica>(replica: &R) -> Output {
+    Output {
+        nodes: replica.nodes(),
+        undone: replica.undone(),
+        control: replica.control(),
     }
 }
 
-/// `(child, new_parent, name)` of a move event; a creating move's node is
-/// its own `OpId`. The oracle models moves only.
-fn move_parts(e: &TreeEvent) -> (NodeId, NodeId, &str) {
+/// Which DAG the oracle derives Lamport numbers on. Only `Full` is the
+/// spec (§4); the others are the two mutants of U14's Lamport row.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Heights {
+    /// The full tree DAG, control ops and undone moves included.
+    Full,
+    /// The filtered DAG: control ops and undone moves contracted.
+    Filtered,
+    /// Only undone moves contracted; control ops kept.
+    DropUndone,
+}
+
+fn key_of(e: &TreeEvent) -> IntentKey {
+    IntentKey {
+        author: e.author,
+        intent: e.intent,
+    }
+}
+
+/// `(child, new_parent, name)` of a move; a creating move's node is its own
+/// `OpId`. `None` for a control op.
+fn move_parts(e: &TreeEvent) -> Option<(NodeId, NodeId, &str)> {
     match &e.op {
         TreeOp::Move(m) => {
             let child = match m.child {
                 NodeRef::Existing(id) => id,
                 NodeRef::New => NodeId(e.id.0),
             };
-            (child, m.new_parent, m.name.as_str())
+            Some((child, m.new_parent, m.name.as_str()))
         }
-        TreeOp::Undo { .. } | TreeOp::Revert { .. } => {
-            panic!("the oracle models move-only histories")
-        }
+        TreeOp::Undo { .. } | TreeOp::Revert { .. } => None,
     }
 }
 
-fn at(parent: NodeId, name: &str) -> TreeEntry {
-    TreeEntry {
-        parent,
-        name: name.to_owned(),
-    }
+/// The definitional tree output of `events` (spec §2 and §4).
+fn definitional(events: &[TreeEvent]) -> Output {
+    definitional_with(events, Heights::Full)
 }
 
-fn node(n: u64) -> NodeId {
-    NodeId::from_u64(n)
-}
-
-/// The oracle: the sorted-replay tree of `events` (1a-semantics §3).
-///
-/// Lamport numbers are computed over the set (`1 + max` over parents);
-/// events are then taken in increasing `(lamport, id)` and each goes through
-/// `do_op`: skipped if `child == new_parent` or `child` is an ancestor of
-/// `new_parent`, otherwise `child ↦ (new_parent, name)`.
-fn sorted_replay(events: &[TreeEvent]) -> Tree {
+fn definitional_with(events: &[TreeEvent], heights: Heights) -> Output {
     let order = causal_order(events).expect("oracle input is a valid event set");
-    let mut lamport: BTreeMap<OpId, u64> = BTreeMap::new();
-    for e in &order {
-        let l = 1 + e.parents.iter().map(|p| lamport[p]).max().unwrap_or(0);
-        lamport.insert(e.id, l);
-    }
-    let mut sorted = order;
-    sorted.sort_by_key(|e| (lamport[&e.id], e.id));
 
+    // replay_past(e): the closure of e's parents.
+    let mut past: BTreeMap<OpId, BTreeSet<OpId>> = BTreeMap::new();
+    for e in &order {
+        let mut closure = BTreeSet::new();
+        for p in e.parents.iter() {
+            closure.insert(*p);
+            closure.extend(past[p].iter().copied());
+        }
+        past.insert(e.id, closure);
+    }
+
+    // covers(u) = { o move : key(o) = u.target, o ∈ replay_past(u) }.
+    let mut covers: BTreeMap<OpId, BTreeSet<OpId>> = BTreeMap::new();
+    for u in &order {
+        if let TreeOp::Undo { target } = &u.op {
+            let set = order
+                .iter()
+                .filter(|o| move_parts(o).is_some() && key_of(o) == *target)
+                .filter(|o| past[&u.id].contains(&o.id))
+                .map(|o| o.id)
+                .collect();
+            covers.insert(u.id, set);
+        }
+    }
+
+    // Effectiveness, in reverse topological order: every Revert that can
+    // list `c` comes after `c`, so its value is already known.
+    let mut effective: BTreeMap<OpId, bool> = BTreeMap::new();
+    for c in order.iter().rev() {
+        if move_parts(c).is_some() {
+            continue;
+        }
+        let cancelled = order.iter().any(|r| match &r.op {
+            TreeOp::Revert { targets } => targets.contains(&c.id) && effective[&r.id],
+            _ => false,
+        });
+        effective.insert(c.id, !cancelled);
+    }
+
+    // o is undone iff an effective Undo covers it.
+    let mut undone: BTreeMap<OpId, Vec<OpId>> = BTreeMap::new();
+    for (&u, set) in &covers {
+        if effective[&u] {
+            for &o in set {
+                undone.entry(o).or_default().push(u);
+            }
+        }
+    }
+    for by in undone.values_mut() {
+        by.sort_unstable();
+    }
+
+    // reach(Undo) = covers; reach(Revert) = union over its targets.
+    let mut reach: BTreeMap<OpId, BTreeSet<OpId>> = BTreeMap::new();
+    for c in &order {
+        match &c.op {
+            TreeOp::Undo { .. } => {
+                reach.insert(c.id, covers[&c.id].clone());
+            }
+            TreeOp::Revert { targets } => {
+                let set = targets.iter().flat_map(|t| reach[t].clone()).collect();
+                reach.insert(c.id, set);
+            }
+            TreeOp::Move(_) => {}
+        }
+    }
+
+    // Heights: 1 + max over parents for a kept event; a contracted event
+    // passes its parents' maximum through.
+    let mut height: BTreeMap<OpId, u64> = BTreeMap::new();
+    for e in &order {
+        let is_move = move_parts(e).is_some();
+        let is_undone = undone.contains_key(&e.id);
+        let kept = match heights {
+            Heights::Full => true,
+            Heights::Filtered => is_move && !is_undone,
+            Heights::DropUndone => !(is_move && is_undone),
+        };
+        let max = e.parents.iter().map(|p| height[p]).max().unwrap_or(0);
+        height.insert(e.id, max + u64::from(kept));
+    }
+
+    // Sorted replay of the moves that are not undone.
+    let mut moves: Vec<&TreeEvent> = order
+        .iter()
+        .copied()
+        .filter(|e| move_parts(e).is_some() && !undone.contains_key(&e.id))
+        .collect();
+    moves.sort_by_key(|e| (height[&e.id], e.id));
     let mut tree = Tree::new();
-    for e in sorted {
-        let (child, new_parent, name) = move_parts(e);
+    for e in moves {
+        let (child, new_parent, name) = move_parts(e).unwrap();
         if !walks_up_to(&tree, new_parent, child) {
             tree.insert(child, at(new_parent, name));
         }
     }
-    tree
+
+    let mut controls: Vec<&TreeEvent> = order
+        .iter()
+        .copied()
+        .filter(|e| move_parts(e).is_none())
+        .collect();
+    controls.sort_by_key(|e| e.id);
+    Output {
+        nodes: tree,
+        undone: undone
+            .into_iter()
+            .map(|(op, covered_by)| UndoneOp { op, covered_by })
+            .collect(),
+        control: controls
+            .into_iter()
+            .map(|c| ControlState {
+                id: c.id,
+                author: c.author,
+                effective_on: if effective[&c.id] {
+                    reach[&c.id].iter().copied().collect()
+                } else {
+                    Vec::new()
+                },
+            })
+            .collect(),
+    }
 }
 
 /// Whether walking up from `from` (inclusive) reaches `target`.
@@ -111,137 +244,288 @@ fn walks_up_to(tree: &Tree, from: NodeId, target: NodeId) -> bool {
     }
 }
 
-/// The tree invariants of `docs/work/1a.md` W3, checked on `nodes()`:
+fn at(parent: NodeId, name: &str) -> TreeEntry {
+    TreeEntry {
+        parent,
+        name: name.to_owned(),
+    }
+}
+
+/// The tree invariants, checked on `nodes()` against the applied events:
 ///
-/// - one parent per node: holds by the map type, so we check instead that no
-///   reserved node is listed (a reserved node has no parent);
-/// - no cycle, and every parent chain ends at `ROOT`, `TRASH` or an ID that
-///   is not placed (in this state, so never placed by the sorted replay).
-fn check_invariants(tree: &Tree) {
+/// - one parent per node: holds by the map type, so we check instead that
+///   no reserved node is listed (a reserved node has no parent);
+/// - no cycle;
+/// - every parent chain ends at `ROOT`, `TRASH` or a node created by an
+///   applied `New` move that is not placed now.
+fn check_invariants(tree: &Tree, applied: &[TreeEvent]) {
+    let created: BTreeSet<NodeId> = applied
+        .iter()
+        .filter(|e| matches!(&e.op, TreeOp::Move(m) if m.child == NodeRef::New))
+        .map(|e| NodeId(e.id.0))
+        .collect();
     assert!(!tree.contains_key(&ROOT), "ROOT is listed");
     assert!(!tree.contains_key(&TRASH), "TRASH is listed");
     for &start in tree.keys() {
+        assert!(created.contains(&start), "{start:?} was never created");
         let mut seen = BTreeSet::from([start]);
         let mut cur = tree[&start].parent;
         while let Some(entry) = tree.get(&cur) {
             assert!(seen.insert(cur), "cycle through {start:?}");
             cur = entry.parent;
         }
-        // `cur` has no entry: ROOT, TRASH or a never-placed ID.
-        assert!(!tree.contains_key(&cur));
+        assert!(
+            cur == ROOT || cur == TRASH || created.contains(&cur),
+            "chain from {start:?} ends at {cur:?}"
+        );
     }
 }
 
+// ---------------------------------------------------------------------------
+// Running histories
+// ---------------------------------------------------------------------------
+
 /// Applies `events` in `order` to a fresh `MoveTree`, checking after every
-/// prefix that the replica equals the sorted replay of that prefix and that
-/// the invariants hold. With `inject_errors`, also tries three invalid
-/// events at every prefix and checks that each fails with the right error
-/// and leaves the whole replica (tree, log, lamports) unchanged.
-fn run_order(events: &[TreeEvent], order: &[usize], inject_errors: bool) -> Tree {
+/// prefix that its U9 output equals the oracle's for that prefix and that
+/// the invariants hold. With `inject_errors`, also tries invalid events at
+/// every prefix and checks that each fails with the right error and leaves
+/// the whole replica unchanged.
+fn run_order(events: &[TreeEvent], order: &[usize], inject_errors: bool) -> Output {
+    output(&run_order_state(events, order, inject_errors))
+}
+
+/// [`run_order`], returning the whole replica.
+fn run_order_state(events: &[TreeEvent], order: &[usize], inject_errors: bool) -> MoveTree {
     let mut replica = MoveTree::default();
     let mut applied: Vec<TreeEvent> = Vec::new();
-    let mut applied_ids: BTreeSet<OpId> = BTreeSet::new();
     for (step, &i) in order.iter().enumerate() {
         if inject_errors {
-            inject_invalid(&mut replica, events, &applied_ids, step);
+            inject_invalid(&mut replica, events, &applied, step);
         }
         replica
             .apply(&events[i])
             .unwrap_or_else(|e| panic!("order {order:?}, step {step}: {e}"));
         applied.push(events[i].clone());
-        applied_ids.insert(events[i].id);
-        let got = replica.nodes();
+        let got = output(&replica);
         assert_eq!(
             got,
-            sorted_replay(&applied),
+            definitional(&applied),
             "order {order:?}, prefix {step}"
         );
-        check_invariants(&got);
+        check_invariants(&got.nodes, &applied);
     }
     if inject_errors {
-        inject_invalid(&mut replica, events, &applied_ids, order.len());
+        inject_invalid(&mut replica, events, &applied, order.len());
     }
-    replica.nodes()
+    replica
 }
 
-/// Tries up to three invalid events against `replica`; each must fail with
-/// its error and change nothing:
+/// A fresh op ID for an injected event: above every ID tests use.
+fn fresh(step: usize, j: u64) -> OpId {
+    OpId::from_u64(1_000_000 + 16 * step as u64 + j)
+}
+
+fn raw(id: OpId, parents: Frontier, op: TreeOp) -> TreeEvent {
+    TreeEvent {
+        id,
+        author: ActorId::from_u64(9),
+        intent: IntentId::from_u64(9),
+        parents,
+        op,
+    }
+}
+
+fn raw_move(child: NodeRef, new_parent: NodeId) -> TreeOp {
+    TreeOp::Move(TreeMove {
+        child,
+        new_parent,
+        name: "bad".to_owned(),
+    })
+}
+
+/// Tries invalid events against `replica`; each must fail with its error
+/// and change nothing. All have fresh IDs; unless stated, their parents
+/// are every applied event.
 ///
-/// - a duplicate, only if some event is applied already;
-/// - a not-yet-ready event, only if some unapplied event has an unapplied
+/// - a duplicate, if some event is applied;
+/// - a not-yet-ready event, if some unapplied event has an unapplied
 ///   parent;
-/// - a reserved child, always (a fresh ID with applied parents).
+/// - a reserved child (`ROOT` or `TRASH`, by step parity), also with an
+///   unknown new parent, which it precedes;
+/// - an `Existing` child that no move created, also with an unknown new
+///   parent, which the child precedes;
+/// - a `New` move under a node that no move created;
+/// - a created node named at the empty version, where its creation is not
+///   in the past (V4 is relative to the replay past, not to the replica);
+/// - an `Undo` of an intent key with no move, and an `Undo` at the empty
+///   version of the key of an applied move;
+/// - a `Revert` with no targets, of an applied move, of an applied control
+///   op at the empty version, and with two targets in the wrong order.
 fn inject_invalid(
     replica: &mut MoveTree,
     events: &[TreeEvent],
-    applied: &BTreeSet<OpId>,
+    applied: &[TreeEvent],
     step: usize,
 ) {
     let before = replica.clone();
-
-    // Duplicate: re-apply an applied event (the one with the largest ID).
-    if let Some(dup) = events
-        .iter()
-        .filter(|e| applied.contains(&e.id))
-        .max_by_key(|e| e.id)
-    {
-        assert_eq!(replica.apply(dup), Err(ReplayError::DuplicateEvent(dup.id)));
-        assert_eq!(*replica, before, "duplicate changed the replica");
-    }
-
-    // Not ready: an unapplied event with an unapplied parent.
-    if let Some(early) = events
-        .iter()
-        .find(|e| !applied.contains(&e.id) && e.parents.iter().any(|p| !applied.contains(p)))
-    {
-        let smallest = *early.parents.iter().find(|p| !applied.contains(p)).unwrap();
-        assert_eq!(
-            replica.apply(early),
-            Err(ReplayError::MissingParent {
-                event: early.id,
-                parent: smallest
-            })
-        );
-        assert_eq!(*replica, before, "missing parent changed the replica");
-    }
-
-    // Reserved child, with a fresh ID and applied parents.
-    let reserved = if step.is_multiple_of(2) { ROOT } else { TRASH };
-    let bad = TreeEvent {
-        id: OpId::from_u64(1_000_000 + step as u64),
-        author: ActorId::from_u64(9),
-        intent: IntentId::from_u64(1_000_000 + step as u64),
-        parents: applied.iter().copied().collect(),
-        op: TreeOp::Move(TreeMove {
-            child: NodeRef::Existing(reserved),
-            new_parent: node(1),
-            name: "x".to_owned(),
-        }),
+    let applied_ids: BTreeSet<OpId> = applied.iter().map(|e| e.id).collect();
+    let all: Frontier = applied_ids.iter().copied().collect();
+    let ghost = NodeId::from_u64(999_999);
+    let mut expect = |e: TreeEvent, err: ReplayError| {
+        assert_eq!(replica.apply(&e), Err(err.clone()), "{e:?}");
+        assert_eq!(*replica, before, "{err:?} changed the replica");
     };
-    assert_eq!(
-        replica.apply(&bad),
-        Err(ReplayError::ReservedNode {
-            event: bad.id,
-            node: reserved
-        })
+
+    if let Some(dup) = applied.iter().max_by_key(|e| e.id) {
+        expect(dup.clone(), ReplayError::DuplicateEvent(dup.id));
+    }
+    if let Some(early) = events.iter().find(|e| {
+        !applied_ids.contains(&e.id) && e.parents.iter().any(|p| !applied_ids.contains(p))
+    }) {
+        let smallest = *early
+            .parents
+            .iter()
+            .find(|p| !applied_ids.contains(p))
+            .unwrap();
+        expect(
+            early.clone(),
+            ReplayError::MissingParent {
+                event: early.id,
+                parent: smallest,
+            },
+        );
+    }
+
+    let reserved = if step.is_multiple_of(2) { ROOT } else { TRASH };
+    let id = fresh(step, 0);
+    expect(
+        raw(
+            id,
+            all.clone(),
+            raw_move(NodeRef::Existing(reserved), ghost),
+        ),
+        ReplayError::ReservedNode {
+            event: id,
+            node: reserved,
+        },
     );
-    assert_eq!(*replica, before, "reserved child changed the replica");
+    let id = fresh(step, 1);
+    expect(
+        raw(id, all.clone(), raw_move(NodeRef::Existing(ghost), ghost)),
+        ReplayError::UnknownNode {
+            event: id,
+            node: ghost,
+        },
+    );
+    let id = fresh(step, 2);
+    expect(
+        raw(id, all.clone(), raw_move(NodeRef::New, ghost)),
+        ReplayError::UnknownNode {
+            event: id,
+            node: ghost,
+        },
+    );
+    if let Some(c) = applied
+        .iter()
+        .find(|e| matches!(&e.op, TreeOp::Move(m) if m.child == NodeRef::New))
+    {
+        let created = NodeId(c.id.0);
+        let id = fresh(step, 3);
+        expect(
+            raw(
+                id,
+                Frontier::root(),
+                raw_move(NodeRef::Existing(created), ROOT),
+            ),
+            ReplayError::UnknownNode {
+                event: id,
+                node: created,
+            },
+        );
+        let id = fresh(step, 4);
+        expect(
+            raw(id, Frontier::root(), raw_move(NodeRef::New, created)),
+            ReplayError::UnknownNode {
+                event: id,
+                node: created,
+            },
+        );
+    }
+
+    let id = fresh(step, 5);
+    let nobody = IntentKey {
+        author: ActorId::from_u64(77),
+        intent: IntentId::from_u64(77),
+    };
+    expect(
+        raw(id, all.clone(), TreeOp::Undo { target: nobody }),
+        ReplayError::EmptyUndo(id),
+    );
+    if let Some(m) = applied.iter().find(|e| move_parts(e).is_some()) {
+        let id = fresh(step, 6);
+        let target = key_of(m);
+        expect(
+            raw(id, Frontier::root(), TreeOp::Undo { target }),
+            ReplayError::EmptyUndo(id),
+        );
+        let id = fresh(step, 7);
+        let targets = vec![m.id];
+        expect(
+            raw(id, all.clone(), TreeOp::Revert { targets }),
+            ReplayError::InvalidRevert(id),
+        );
+    }
+    let id = fresh(step, 8);
+    let targets = Vec::new();
+    expect(
+        raw(id, all.clone(), TreeOp::Revert { targets }),
+        ReplayError::InvalidRevert(id),
+    );
+    let controls: Vec<OpId> = applied
+        .iter()
+        .filter(|e| move_parts(e).is_none())
+        .map(|e| e.id)
+        .collect();
+    if let Some(&c) = controls.first() {
+        let id = fresh(step, 9);
+        let targets = vec![c];
+        expect(
+            raw(id, Frontier::root(), TreeOp::Revert { targets }),
+            ReplayError::InvalidRevert(id),
+        );
+    }
+    if let [c0, c1, ..] = controls[..] {
+        let id = fresh(step, 10);
+        let targets = vec![c0.max(c1), c0.min(c1)];
+        expect(
+            raw(id, all.clone(), TreeOp::Revert { targets }),
+            ReplayError::InvalidRevert(id),
+        );
+    }
 }
 
 /// Checks `events` in every causal delivery order (up to `limit`), with
-/// error injection, and returns the common final tree.
-fn check_all_orders(events: &[TreeEvent], limit: usize) -> Tree {
-    let expected = sorted_replay(events);
+/// error injection, and returns the common final output. The whole
+/// replica state, not only its output, must be the same in every order:
+/// it is a function of the applied set.
+fn check_all_orders(events: &[TreeEvent], limit: usize) -> Output {
+    let expected = definitional(events);
     let orders = delivery_orders(events, limit);
     assert!(!orders.is_empty());
+    let mut first: Option<MoveTree> = None;
     for order in orders {
-        assert_eq!(run_order(events, &order, true), expected);
+        let replica = run_order_state(events, &order, true);
+        assert_eq!(output(&replica), expected);
+        match &first {
+            None => first = Some(replica),
+            Some(f) => assert_eq!(&replica, f, "state differs in order {order:?}"),
+        }
     }
     expected
 }
 
 // ---------------------------------------------------------------------------
-// Paper fixtures and small exhaustive histories
+// Paper fixtures, undo fixtures and small hand-written histories
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -249,106 +533,276 @@ fn paper_fixtures_in_every_delivery_order() {
     common::tree_fixtures::check_tree_fixtures::<MoveTree>(10_000);
 }
 
+#[test]
+fn undo_fixtures_in_every_delivery_order() {
+    common::tree_undo_fixtures::check_tree_undo_fixtures::<MoveTree>(10_000);
+}
+
+#[test]
+fn undo_error_fixtures() {
+    common::tree_undo_fixtures::check_tree_undo_errors::<MoveTree>();
+}
+
 /// The oracle agrees with the paper's expected trees, and the incremental
 /// replica agrees with the oracle after every prefix of every delivery
 /// order of every fixture (the "every causal delivery order of small
-/// histories" differential of `docs/work/1a.md` W3).
+/// histories" differential of W3).
 #[test]
-fn fixtures_match_sorted_replay_after_every_prefix() {
+fn paper_fixtures_match_the_oracle_after_every_prefix() {
     for fixture in tree_fixtures() {
+        let want = definitional(&fixture.events);
         assert_eq!(
-            sorted_replay(&fixture.events),
-            fixture.expected,
+            want.nodes, fixture.expected,
             "oracle vs paper: {}",
             fixture.name
         );
         assert_eq!(
             check_all_orders(&fixture.events, 10_000),
-            fixture.expected,
+            want,
             "{}",
             fixture.name
         );
     }
 }
 
-/// A node can disappear from `nodes()` when a lower-timestamp move arrives
-/// late: here `C` is created under `P` by m3, but m2 (lower timestamp) moved
-/// `P` under the then never-placed `C`, so m3 is a cycle and is skipped.
+/// The same differential on the undo fixtures (U10, with control ops):
+/// the oracle gives the fixtures' hand-derived outputs, and `MoveTree`
+/// equals the oracle after every prefix of every delivery order.
 #[test]
-fn late_lower_move_can_unplace_a_node() {
-    let (p, c) = (node(1), node(2));
-    let events = vec![
-        mv(1, &[], p, ROOT, "P"),
-        mv(3, &[1], c, p, "C"),
-        mv(2, &[1], p, c, "P"),
-    ];
-    let expected = BTreeMap::from([(p, at(c, "P"))]);
-    assert_eq!(check_all_orders(&events, 10_000), expected);
+fn undo_fixtures_match_the_oracle_after_every_prefix() {
+    for f in tree_undo_fixtures() {
+        let want = definitional(&f.events);
+        assert_eq!(want.nodes, f.expected.nodes, "oracle: {}", f.name);
+        assert_eq!(want.undone, f.expected.undone, "oracle: {}", f.name);
+        assert_eq!(want.control, f.expected.control, "oracle: {}", f.name);
+        assert_eq!(check_all_orders(&f.events, 10_000), want, "{}", f.name);
+    }
+}
 
-    // Delivering m3 before m2 shows C placed, then gone.
+/// U14, Lamport row: both vectors pass with heights on the full DAG, and
+/// each stated mutant gives the other name. Vector 1 kills the filtered
+/// DAG (control ops and undone moves contracted); vector 2 also kills the
+/// mutant that contracts only undone moves and keeps control ops, which
+/// vector 1 cannot see (nothing is undone there at the end).
+#[test]
+fn lamport_vectors_kill_their_mutants() {
+    let fixtures = tree_undo_fixtures();
+    let find = |prefix: &str| {
+        fixtures
+            .iter()
+            .find(|f| f.name.starts_with(prefix))
+            .unwrap_or_else(|| panic!("no fixture {prefix}"))
+    };
+    let c = node(1);
+    let name = |events: &[TreeEvent], h| definitional_with(events, h).nodes[&c].name.clone();
+    let v1 = find("U14 Lamport vector 1");
+    let v2 = find("U14 Lamport vector 2");
+    for v in [v1, v2] {
+        assert_eq!(name(&v.events, Heights::Full), "m", "{}", v.name);
+        assert_eq!(name(&v.events, Heights::Filtered), "n", "{}", v.name);
+    }
+    assert_eq!(name(&v1.events, Heights::DropUndone), "m");
+    assert_eq!(name(&v2.events, Heights::DropUndone), "n");
+    // And the incremental replica sides with the full DAG in every order.
+    for v in [v1, v2] {
+        for order in delivery_orders(&v.events, 10_000) {
+            let mut r = MoveTree::default();
+            for &i in &order {
+                r.apply(&v.events[i]).unwrap();
+            }
+            assert_eq!(r.nodes()[&c].name, "m", "{}: order {order:?}", v.name);
+        }
+    }
+}
+
+/// Before V4 a node could leave `nodes()` when a lower-timestamp move
+/// arrived late (it had been "created" by a move of a never-placed ID).
+/// Under V4 a created node stays placed in a move-only history: no move
+/// with a lower timestamp than its creation can name it. It can now leave
+/// only through undo; here a late `Undo` of its creation unplaces `x`,
+/// and `z` stays listed under it (E12).
+#[test]
+fn a_late_undo_unplaces_a_node() {
+    let (x, z) = (node(1), node(2));
+    let events = vec![
+        create(1, A, 1, &[], ROOT, "x"),
+        create(2, A, 2, &[1], x, "z"),
+        tree_undo(3, B, 90, &[1], A, 1),
+    ];
+    let want = check_all_orders(&events, 10_000);
+    assert_eq!(want.nodes, nodes(&[(z, x, "z")]));
+
     let mut replica = MoveTree::default();
     replica.apply(&events[0]).unwrap();
     replica.apply(&events[1]).unwrap();
-    assert_eq!(replica.nodes()[&c], at(p, "C"));
+    assert_eq!(replica.nodes()[&x], at(ROOT, "x"));
     replica.apply(&events[2]).unwrap();
-    assert_eq!(replica.nodes(), expected);
+    assert_eq!(output(&replica), want);
 }
 
-/// Three replicas, three-way concurrent cycle among A, B, C (all under
-/// ROOT). In timestamp order, 4 (B under C) and 5 (C under A) are applied,
-/// and only 6 (A under B), which would close the cycle, is skipped.
+/// Three replicas, three-way concurrent cycle among a, b, c (all created
+/// under ROOT). In timestamp order, 5 (b under c) and 6 (c under a) are
+/// applied, and only 7 (a under b), which would close the cycle, is
+/// skipped.
 #[test]
 fn three_way_cycle_in_every_order() {
     let (a, b, c) = (node(1), node(2), node(3));
     let events = vec![
-        mv(1, &[], a, ROOT, "A"),
-        mv(2, &[1], b, ROOT, "B"),
-        mv(3, &[2], c, ROOT, "C"),
-        mv(6, &[3], a, b, "A"), // A under B
-        mv(4, &[3], b, c, "B"), // B under C (lowest)
-        mv(5, &[3], c, a, "C"), // C under A
+        create(1, A, 1, &[], ROOT, "A"),
+        create(2, A, 2, &[1], ROOT, "B"),
+        create(3, A, 3, &[2], ROOT, "C"),
+        mv(7, A, 7, &[3], a, b, "A"), // a under b
+        mv(5, A, 5, &[3], b, c, "B"), // b under c (lowest)
+        mv(6, B, 6, &[3], c, a, "C"), // c under a
     ];
-    // Sorted: B under C, then C under A, then A under B (cycle A→B→C→A:
-    // A is an ancestor of B, skipped).
-    let expected = BTreeMap::from([(a, at(ROOT, "A")), (b, at(c, "B")), (c, at(a, "C"))]);
-    assert_eq!(check_all_orders(&events, 10_000), expected);
+    let want = nodes(&[(a, ROOT, "A"), (b, c, "B"), (c, a, "C")]);
+    assert_eq!(check_all_orders(&events, 10_000).nodes, want);
 }
 
 /// Late lower-timestamp events must force redo to recompute the undo
-/// record. All three events are concurrent (lamport 1), so the order is by
-/// ID: 1 puts X under A, 2 (A under X) is skipped as a cycle, 3 puts X under
-/// B. A is never placed.
+/// record. After the creations of x, a and b, three concurrent moves (all
+/// lamport 4) are ordered by ID: 4 puts x under a, 5 (a under x) is
+/// skipped as a cycle, 6 puts x under b.
 ///
-/// Delivered as 3, 1, 2: event 1 makes redo of 3 record `Was(X under A)`.
-/// If redo kept 3's stale `Unplaced` record instead, applying 2 would undo
-/// 3 by removing X, accept "A under X", and wrongly list A.
+/// Delivered as 6, 4, 5: event 4 makes redo of 6 record `Was(x under a)`.
+/// If redo kept 6's stale `Was(x under ROOT)` record instead, applying 5
+/// would undo 6 by putting x back under ROOT, accept "a under x", and
+/// wrongly move a.
 #[test]
 fn redo_recomputes_the_undo_record() {
     let (x, a, b) = (node(1), node(2), node(3));
     let events = vec![
-        mv(1, &[], x, a, "X"),
-        mv(2, &[], a, x, "A"),
-        mv(3, &[], x, b, "X"),
+        create(1, A, 1, &[], ROOT, "X"),
+        create(2, A, 2, &[1], ROOT, "A"),
+        create(3, A, 3, &[2], ROOT, "B"),
+        mv(4, A, 4, &[3], x, a, "X"),
+        mv(5, A, 5, &[3], a, x, "A"),
+        mv(6, A, 6, &[3], x, b, "X"),
     ];
-    let expected = BTreeMap::from([(x, at(b, "X"))]);
-    assert_eq!(run_order(&events, &[2, 0, 1], true), expected);
-    assert_eq!(check_all_orders(&events, 10_000), expected);
+    let want = nodes(&[(x, b, "X"), (a, ROOT, "A"), (b, ROOT, "B")]);
+    assert_eq!(run_order(&events, &[0, 1, 2, 5, 3, 4], true).nodes, want);
+    assert_eq!(check_all_orders(&events, 10_000).nodes, want);
 }
 
-/// Trash and never-placed parents: moving under TRASH keeps the subtree,
-/// and a move under a never-placed node is applied as is.
+/// Trash and unplaced parents: moving under TRASH keeps the subtree; a
+/// move under a created node whose creation is undone is applied as is
+/// (the node stays unplaced, its child listed under it); and a move under
+/// a node that no move created is `UnknownNode` (V4), where 1a applied it.
 #[test]
-fn trash_and_never_placed_parents() {
-    let (a, b, ghost) = (node(1), node(2), node(77));
+fn trash_and_unplaced_parents() {
+    let (a, b, g) = (node(1), node(2), node(3));
     let events = vec![
-        mv(1, &[], a, ROOT, "A"),
-        mv(2, &[1], b, a, "B"),
-        mv(3, &[2], a, TRASH, "A"),
-        mv(4, &[2], b, ghost, "B"),
-        mv(5, &[2], a, a, "self"),
+        create(1, A, 1, &[], ROOT, "A"),
+        create(2, A, 2, &[1], a, "B"),
+        create(3, B, 3, &[1], ROOT, "G"),
+        mv(4, A, 4, &[2, 3], a, TRASH, "A"),
+        tree_undo(5, A, 90, &[3], B, 3),
+        mv(6, A, 6, &[2, 5], b, g, "B"),
+        mv(7, A, 7, &[2], a, a, "self"),
     ];
-    let expected = BTreeMap::from([(a, at(TRASH, "A")), (b, at(ghost, "B"))]);
-    assert_eq!(check_all_orders(&events, 10_000), expected);
+    let want = nodes(&[(a, TRASH, "A"), (b, g, "B")]);
+    assert_eq!(check_all_orders(&events, 10_000).nodes, want);
+
+    let mut r = MoveTree::default();
+    r.apply(&events[0]).unwrap();
+    let before = r.clone();
+    let ghost = NodeId::from_u64(77);
+    assert_eq!(
+        r.apply(&mv(9, A, 9, &[1], a, ghost, "A")),
+        Err(ReplayError::UnknownNode {
+            event: OpId::from_u64(9),
+            node: ghost
+        })
+    );
+    assert_eq!(r, before);
+}
+
+/// A second concurrent `Undo` of an already undone move changes no undone
+/// bit: the tree stays, and only the audit (`undone()`, `control()`)
+/// records the second undoer (spec §4).
+#[test]
+fn a_redundant_undo_changes_only_the_audit() {
+    let x = node(1);
+    let events = vec![
+        create(1, A, 1, &[], ROOT, "x"),
+        create(2, A, 2, &[1], ROOT, "y"),
+        tree_undo(3, A, 90, &[2], A, 1),
+        tree_undo(4, B, 91, &[2], A, 1),
+    ];
+    let mut r = MoveTree::default();
+    for e in &events[..3] {
+        r.apply(e).unwrap();
+    }
+    let tree_before = r.nodes();
+    r.apply(&events[3]).unwrap();
+    assert_eq!(r.nodes(), tree_before);
+    assert!(!r.nodes().contains_key(&x));
+    let undone = r.undone();
+    assert_eq!(undone.len(), 1);
+    assert_eq!(
+        undone[0].covered_by,
+        vec![OpId::from_u64(3), OpId::from_u64(4)]
+    );
+    assert_eq!(check_all_orders(&events, 10_000), output(&r));
+}
+
+/// A `Revert` of one of two concurrent `Undo`s of a move leaves it undone
+/// (E10 on the tree); reverting the other brings it back; reverting that
+/// `Revert` hides it again (a three-level chain, E14 on the tree).
+#[test]
+fn revert_chains_on_the_tree() {
+    let (x, y) = (node(1), node(3));
+    let events = vec![
+        create(1, A, 1, &[], ROOT, "x"),
+        mv(2, A, 2, &[1], x, ROOT, "x2"),
+        create(3, B, 3, &[1], ROOT, "y"),
+        tree_undo(4, A, 90, &[2, 3], A, 2),
+        tree_undo(5, B, 91, &[2, 3], A, 2),
+        tree_revert(6, A, 92, &[4], &[4]),
+        tree_revert(7, B, 93, &[5, 6], &[5]),
+        tree_revert(8, A, 94, &[7], &[7]),
+    ];
+    let mut r = MoveTree::default();
+    let mut names = Vec::new();
+    for e in &events {
+        r.apply(e).unwrap();
+        names.push(r.nodes()[&x].name.clone());
+    }
+    assert_eq!(
+        names,
+        ["x", "x2", "x2", "x", "x", "x", "x2", "x"],
+        "after each event"
+    );
+    assert_eq!(r.nodes()[&y], at(ROOT, "y"));
+    assert_eq!(check_all_orders(&events, 2_000), output(&r));
+}
+
+/// A control op listed by two `Revert`s stays cancelled while either is
+/// effective (E15 and E18 on the tree). `u` undoes `x`'s creation; `r1`
+/// reverts `u`; `r2` reverts `u` and `r1`; `r3` reverts `r2`. Then `r1`
+/// is effective again (its only lister `r2` is cancelled), so `u` is
+/// cancelled and `x` is placed. A replica that let only `u`'s newest
+/// lister decide (`r2`, cancelled) would undo `x` again. Found by that
+/// mutant's proptest shrink (2026-11-23).
+#[test]
+fn a_target_stays_cancelled_while_any_lister_is_effective() {
+    let x = node(1);
+    let events = vec![
+        create(1, A, 1, &[], ROOT, "x"),
+        tree_undo(2, A, 90, &[1], A, 1),
+        tree_revert(3, A, 91, &[2], &[2]),
+        tree_revert(4, A, 92, &[3], &[2, 3]),
+        tree_revert(5, A, 93, &[4], &[4]),
+    ];
+    let out = check_all_orders(&events, 10_000);
+    assert_eq!(out.nodes, nodes(&[(x, ROOT, "x")]));
+    assert!(out.undone.is_empty());
+    let effective: Vec<bool> = out
+        .control
+        .iter()
+        .map(|c| !c.effective_on.is_empty())
+        .collect();
+    assert_eq!(effective, [false, true, false, true]);
 }
 
 // ---------------------------------------------------------------------------
@@ -357,8 +811,8 @@ fn trash_and_never_placed_parents() {
 
 fn seeded() -> MoveTree {
     let mut r = MoveTree::default();
-    r.apply(&mv(1, &[], node(1), ROOT, "A")).unwrap();
-    r.apply(&mv(2, &[1], node(2), node(1), "B")).unwrap();
+    r.apply(&create(1, A, 1, &[], ROOT, "A")).unwrap();
+    r.apply(&create(2, A, 2, &[1], node(1), "B")).unwrap();
     r
 }
 
@@ -367,12 +821,12 @@ fn duplicate_event_is_rejected_and_changes_nothing() {
     let mut r = seeded();
     let before = r.clone();
     assert_eq!(
-        r.apply(&mv(2, &[1], node(2), node(1), "B")),
+        r.apply(&create(2, A, 2, &[1], node(1), "B")),
         Err(ReplayError::DuplicateEvent(OpId::from_u64(2)))
     );
     // Same ID, different content: still a duplicate.
     assert_eq!(
-        r.apply(&mv(1, &[], node(9), ROOT, "other")),
+        r.apply(&tree_undo(1, A, 90, &[], A, 1)),
         Err(ReplayError::DuplicateEvent(OpId::from_u64(1)))
     );
     assert_eq!(r, before);
@@ -383,14 +837,14 @@ fn missing_parent_names_the_smallest_missing_parent() {
     let mut r = seeded();
     let before = r.clone();
     assert_eq!(
-        r.apply(&mv(9, &[5, 3], node(3), ROOT, "C")),
+        r.apply(&create(9, A, 9, &[5, 3], ROOT, "C")),
         Err(ReplayError::MissingParent {
             event: OpId::from_u64(9),
             parent: OpId::from_u64(3)
         })
     );
     assert_eq!(
-        r.apply(&mv(9, &[1, 7, 4, 2], node(3), ROOT, "C")),
+        r.apply(&tree_undo(9, A, 90, &[1, 7, 4, 2], A, 1)),
         Err(ReplayError::MissingParent {
             event: OpId::from_u64(9),
             parent: OpId::from_u64(4)
@@ -398,7 +852,7 @@ fn missing_parent_names_the_smallest_missing_parent() {
     );
     // An event naming itself as a parent.
     assert_eq!(
-        r.apply(&mv(8, &[8], node(3), ROOT, "C")),
+        r.apply(&tree_revert(8, A, 90, &[8], &[8])),
         Err(ReplayError::MissingParent {
             event: OpId::from_u64(8),
             parent: OpId::from_u64(8)
@@ -413,70 +867,133 @@ fn reserved_child_is_rejected_and_changes_nothing() {
     let before = r.clone();
     for reserved in [ROOT, TRASH] {
         assert_eq!(
-            r.apply(&mv(3, &[2], reserved, node(1), "R")),
+            r.apply(&mv(3, A, 3, &[2], reserved, node(1), "R")),
             Err(ReplayError::ReservedNode {
                 event: OpId::from_u64(3),
                 node: reserved
             })
         );
     }
-    assert_eq!(r, before);
-}
-
-#[test]
-fn error_precedence_is_duplicate_then_missing_then_reserved() {
-    let mut r = seeded();
-    let before = r.clone();
-    // Duplicate + missing parent + reserved child.
+    // A `New` move whose ID decodes to a reserved node.
+    let mut bad = create(3, A, 3, &[2], ROOT, "R");
+    bad.id = OpId(TRASH.0);
     assert_eq!(
-        r.apply(&mv(2, &[5], ROOT, node(1), "R")),
-        Err(ReplayError::DuplicateEvent(OpId::from_u64(2)))
-    );
-    // Missing parent + reserved child.
-    assert_eq!(
-        r.apply(&mv(3, &[5], TRASH, node(1), "R")),
-        Err(ReplayError::MissingParent {
-            event: OpId::from_u64(3),
-            parent: OpId::from_u64(5)
+        r.apply(&bad),
+        Err(ReplayError::ReservedNode {
+            event: bad.id,
+            node: TRASH
         })
     );
     assert_eq!(r, before);
 }
 
+/// Precedence (`docs/work/1b-b3.md`, U0): duplicate, missing parent, then
+/// for moves `ReservedNode`, then `UnknownNode` for the child, then for
+/// the new parent; for control ops `EmptyUndo` or `InvalidRevert`.
+#[test]
+fn error_precedence() {
+    let mut r = seeded();
+    let before = r.clone();
+    let ghost = NodeId::from_u64(77);
+    let other = NodeId::from_u64(78);
+    let e = |id| OpId::from_u64(id);
+    let cases = [
+        // Duplicate + missing parent + reserved child.
+        (
+            mv(2, A, 2, &[5], ROOT, ghost, "R"),
+            ReplayError::DuplicateEvent(e(2)),
+        ),
+        // Missing parent + reserved child.
+        (
+            mv(3, A, 3, &[5], TRASH, ghost, "R"),
+            ReplayError::MissingParent {
+                event: e(3),
+                parent: e(5),
+            },
+        ),
+        // Missing parent + empty undo.
+        (
+            tree_undo(3, A, 90, &[5], B, 7),
+            ReplayError::MissingParent {
+                event: e(3),
+                parent: e(5),
+            },
+        ),
+        // Reserved child + unknown new parent.
+        (
+            mv(3, A, 3, &[2], ROOT, ghost, "R"),
+            ReplayError::ReservedNode {
+                event: e(3),
+                node: ROOT,
+            },
+        ),
+        // Unknown child + unknown new parent: the child is reported.
+        (
+            mv(3, A, 3, &[2], other, ghost, "R"),
+            ReplayError::UnknownNode {
+                event: e(3),
+                node: other,
+            },
+        ),
+        // Known child + unknown new parent.
+        (
+            mv(3, A, 3, &[2], node(2), ghost, "R"),
+            ReplayError::UnknownNode {
+                event: e(3),
+                node: ghost,
+            },
+        ),
+        // A `New` move under its own (not yet created) node.
+        (
+            create(3, A, 3, &[2], node(3), "R"),
+            ReplayError::UnknownNode {
+                event: e(3),
+                node: node(3),
+            },
+        ),
+    ];
+    for (event, err) in cases {
+        assert_eq!(r.apply(&event), Err(err), "{event:?}");
+        assert_eq!(r, before);
+    }
+}
+
 #[test]
 fn replica_still_works_after_errors() {
     let mut r = seeded();
-    let _ = r.apply(&mv(2, &[1], node(2), node(1), "B"));
-    let _ = r.apply(&mv(9, &[5], node(3), ROOT, "C"));
-    let _ = r.apply(&mv(3, &[2], ROOT, node(1), "R"));
+    let _ = r.apply(&create(2, A, 2, &[1], node(1), "B"));
+    let _ = r.apply(&create(9, A, 9, &[5], ROOT, "C"));
+    let _ = r.apply(&mv(3, A, 3, &[2], ROOT, node(1), "R"));
+    let _ = r.apply(&mv(3, A, 3, &[2], node(9), node(1), "R"));
+    let _ = r.apply(&tree_undo(3, A, 90, &[2], B, 9));
+    let _ = r.apply(&tree_revert(3, A, 90, &[2], &[1]));
     let tail = [
-        mv(3, &[2], node(1), node(2), "A"),
-        mv(4, &[2], node(3), node(2), "C"),
+        mv(3, A, 3, &[2], node(1), node(2), "A"),
+        create(4, A, 4, &[2], node(2), "C"),
+        tree_undo(5, A, 90, &[3, 4], A, 2),
     ];
     for e in &tail {
         r.apply(e).unwrap();
     }
-    let all = vec![
-        mv(1, &[], node(1), ROOT, "A"),
-        mv(2, &[1], node(2), node(1), "B"),
-        tail[0].clone(),
-        tail[1].clone(),
+    let mut all = vec![
+        create(1, A, 1, &[], ROOT, "A"),
+        create(2, A, 2, &[1], node(1), "B"),
     ];
-    assert_eq!(r.nodes(), sorted_replay(&all));
+    all.extend(tail);
+    assert_eq!(output(&r), definitional(&all));
 }
 
 // ---------------------------------------------------------------------------
-// Randomized multi-replica histories
+// Randomized multi-replica histories with control ops
 // ---------------------------------------------------------------------------
 
-/// Node pool for generated moves. Starts at 1: `from_u64(0)` is ROOT.
-const POOL: u64 = 7;
-/// A parent that no generated move ever places.
-const GHOST: NodeId = NodeId::from_u64(99);
 /// Most events per history.
 const MAX_EVENTS: usize = 40;
 /// Random delivery orders sampled per history (plus the creation order).
 const ORDERS: usize = 4;
+/// Intent keys of generated ops, with the author derived from the key
+/// (U11): `(A, 0)`, `(A, 1)`, `(B, 0)`.
+const KEYS: [(u64, u64); 3] = [(A, 0), (A, 1), (B, 0)];
 
 /// One generator step, read by [`build_history`].
 #[derive(Clone, Debug)]
@@ -495,21 +1012,32 @@ struct History {
     order_seeds: Vec<u64>,
 }
 
-/// Turns generator steps into a multi-replica history.
+fn pick<T: Copy>(items: &[T], r: u64) -> T {
+    items[(r % items.len() as u64) as usize]
+}
+
+/// Turns generator steps into a valid multi-replica history.
 ///
-/// Each replica knows a causally closed set of events. A move step makes an
-/// event whose parents are that replica's heads (its known events that are
-/// no known event's parent; in a closed set these are the maximal ones).
-/// A sync step merges another replica's known set. Move steps choose:
+/// Each replica knows a causally closed set of events. A new event's
+/// parents are that replica's heads; a sync step merges another replica's
+/// known set. With `known` the nodes created by known `New` moves and
+/// `places` = `ROOT`, `TRASH` and `known`, an op step chooses by `kind`:
 ///
-/// - `kind` 0–4: a pool node under a pool node, ROOT, TRASH or GHOST
-///   (self-moves included);
-/// - `kind` 5–6: a cycle attempt: a node under one of its descendants in the
-///   replica's current view, or under itself if it has none;
-/// - `kind` 7–9: sync from replica `b`.
+/// - 0–1: `New` under one of `places`;
+/// - 2–3: `Existing(n)` for `n` in `known`, under one of `places` (`n`
+///   itself included: a self-move);
+/// - 4–5: a cycle attempt: `Existing(n)` under one of its descendants in the
+///   replica's current view (the oracle's tree of its known events), or
+///   under itself if it has none;
+/// - 6: an `Undo` of the intent key of a known move;
+/// - 7: a `Revert` of a non-empty, sorted subset of the known control ops;
+/// - 8–10: sync from replica `b`.
 ///
-/// Op IDs come from `ids`, a permutation, so ID order is unrelated to
-/// creation order.
+/// A step whose choice is empty (no known node, move or control op) falls
+/// back to a `New` move under `ROOT`. Every op takes its intent key, and
+/// so its author, from [`KEYS`]; control ops too, so that some share a key
+/// with moves (control ops are never covered). Op IDs come from `ids`, a
+/// permutation, so ID order is unrelated to creation order.
 fn build_history(replicas: usize, steps: &[Step], ids: &[u64], order_seeds: Vec<u64>) -> History {
     let mut events: Vec<TreeEvent> = Vec::new();
     let mut known: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); replicas];
@@ -518,34 +1046,89 @@ fn build_history(replicas: usize, steps: &[Step], ids: &[u64], order_seeds: Vec<
             break;
         }
         let r = step.replica % replicas;
-        if step.kind >= 7 {
+        if step.kind >= 8 {
             let from = known[(step.b % replicas as u64) as usize].clone();
             known[r].extend(from);
             continue;
         }
-        let child = node(1 + step.a % POOL);
-        let new_parent = if step.kind >= 5 {
-            let view_events: Vec<TreeEvent> = known[r].iter().map(|&i| events[i].clone()).collect();
-            let view = sorted_replay(&view_events);
-            let below: Vec<NodeId> = view
-                .keys()
-                .copied()
-                .filter(|&n| n != child && walks_up_to(&view, n, child))
-                .collect();
-            if below.is_empty() {
-                child
-            } else {
-                below[(step.b % below.len() as u64) as usize]
+        let view: Vec<&TreeEvent> = known[r].iter().map(|&i| &events[i]).collect();
+        let created: Vec<NodeId> = view
+            .iter()
+            .filter(|e| matches!(&e.op, TreeOp::Move(m) if m.child == NodeRef::New))
+            .map(|e| NodeId(e.id.0))
+            .collect();
+        let mut places = vec![ROOT, TRASH];
+        places.extend(&created);
+        let move_keys: Vec<IntentKey> = view
+            .iter()
+            .filter(|e| move_parts(e).is_some())
+            .map(|e| key_of(e))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let controls: Vec<OpId> = view
+            .iter()
+            .filter(|e| move_parts(e).is_none())
+            .map(|e| e.id)
+            .collect();
+        let id = ids[events.len()];
+        let name = format!("n{id}");
+        let fallback = TreeOp::Move(TreeMove {
+            child: NodeRef::New,
+            new_parent: ROOT,
+            name: name.clone(),
+        });
+        let op = match step.kind {
+            0 | 1 => TreeOp::Move(TreeMove {
+                child: NodeRef::New,
+                new_parent: pick(&places, step.b),
+                name,
+            }),
+            2 | 3 if !created.is_empty() => TreeOp::Move(TreeMove {
+                child: NodeRef::Existing(pick(&created, step.a)),
+                new_parent: pick(&places, step.b),
+                name,
+            }),
+            4 | 5 if !created.is_empty() => {
+                let child = pick(&created, step.a);
+                let owned: Vec<TreeEvent> = view.iter().map(|&e| e.clone()).collect();
+                let tree = definitional(&owned).nodes;
+                let below: Vec<NodeId> = tree
+                    .keys()
+                    .copied()
+                    .filter(|&n| n != child && walks_up_to(&tree, n, child))
+                    .collect();
+                let new_parent = if below.is_empty() {
+                    child
+                } else {
+                    pick(&below, step.b)
+                };
+                TreeOp::Move(TreeMove {
+                    child: NodeRef::Existing(child),
+                    new_parent,
+                    name,
+                })
             }
-        } else {
-            match step.b % (POOL + 3) {
-                n if n < POOL => node(1 + n),
-                n if n == POOL => ROOT,
-                n if n == POOL + 1 => TRASH,
-                _ => GHOST,
+            6 if !move_keys.is_empty() => TreeOp::Undo {
+                target: pick(&move_keys, step.b),
+            },
+            7 if !controls.is_empty() => {
+                let mut targets: Vec<OpId> = controls
+                    .iter()
+                    .enumerate()
+                    .filter(|&(i, _)| (step.b >> (i % 64)) & 1 == 1)
+                    .map(|(_, &c)| c)
+                    .collect();
+                if targets.is_empty() {
+                    targets.push(pick(&controls, step.b));
+                }
+                targets.sort_unstable();
+                TreeOp::Revert { targets }
             }
+            _ => fallback,
         };
-        let parent_idx: BTreeSet<usize> = known[r]
+        let (author, intent) = KEYS[(step.a >> 32) as usize % KEYS.len()];
+        let parents: Frontier = known[r]
             .iter()
             .copied()
             .filter(|&i| {
@@ -553,23 +1136,16 @@ fn build_history(replicas: usize, steps: &[Step], ids: &[u64], order_seeds: Vec<
                     .iter()
                     .all(|&j| !events[j].parents.contains(&events[i].id))
             })
+            .map(|i| events[i].id)
             .collect();
-        let id = events.len();
         events.push(TreeEvent {
-            id: OpId::from_u64(ids[id]),
-            author: ActorId::from_u64(r as u64),
-            intent: IntentId::from_u64(ids[id]),
-            parents: parent_idx
-                .iter()
-                .map(|&i| events[i].id)
-                .collect::<Frontier>(),
-            op: TreeOp::Move(TreeMove {
-                child: NodeRef::Existing(child),
-                new_parent,
-                name: format!("n{}", ids[id]),
-            }),
+            id: OpId::from_u64(id),
+            author: ActorId::from_u64(author),
+            intent: IntentId::from_u64(intent),
+            parents,
+            op,
         });
-        known[r].insert(id);
+        known[r].insert(events.len() - 1);
     }
     History {
         events,
@@ -607,7 +1183,7 @@ fn sample_order(events: &[TreeEvent], seed: u64) -> Vec<usize> {
 fn history_strategy() -> impl Strategy<Value = History> {
     (3usize..=6)
         .prop_flat_map(|replicas| {
-            let step = (0..replicas, 0u8..10, any::<u64>(), any::<u64>()).prop_map(
+            let step = (0..replicas, 0u8..11, any::<u64>(), any::<u64>()).prop_map(
                 |(replica, kind, a, b)| Step {
                     replica,
                     kind,
@@ -633,7 +1209,7 @@ fn pinned_config(cases: u32) -> Config {
     Config {
         cases,
         rng_algorithm: RngAlgorithm::ChaCha,
-        rng_seed: RngSeed::Fixed(0x6d6f_7665_6f70_0001),
+        rng_seed: RngSeed::Fixed(0x6d6f_7665_6f70_0002),
         failure_persistence: Some(Box::new(FileFailurePersistence::Direct(
             "proptest-regressions/tree_moveop.txt",
         ))),
@@ -644,13 +1220,14 @@ fn pinned_config(cases: u32) -> Config {
 proptest! {
     #![proptest_config(pinned_config(512))]
 
-    /// Incremental undo–do–redo equals sorted replay after every prefix of
-    /// several causal delivery orders; invariants hold after every prefix;
-    /// invalid events fail and change nothing; all orders converge.
+    /// Incremental undo–do–redo equals the definitional replay after every
+    /// prefix of several causal delivery orders, on histories with control
+    /// ops; invariants hold after every prefix; invalid events fail and
+    /// change nothing; all orders converge (U8, U10).
     #[test]
-    fn incremental_equals_sorted_replay(history in history_strategy()) {
+    fn incremental_equals_definitional_replay(history in history_strategy()) {
         let events = &history.events;
-        let expected = sorted_replay(events);
+        let expected = definitional(events);
         let creation: Vec<usize> = (0..events.len()).collect();
         prop_assert_eq!(run_order(events, &creation, true), expected.clone());
         for &seed in &history.order_seeds {
@@ -661,62 +1238,77 @@ proptest! {
 }
 
 /// The generator reaches the paths that matter: skipped moves (cycles and
-/// self-moves), concurrency, and delivery orders that are not in timestamp
-/// order (so `apply` must undo and redo). Sampled with the pinned seed.
+/// self-moves), concurrency, delivery orders that are not in timestamp
+/// order, undone moves, cancelled undos, and control ops that change the
+/// tree. Sampled with the pinned seed.
 #[test]
-fn generator_covers_skips_concurrency_and_reordering() {
+fn generator_covers_skips_undo_and_reordering() {
     let mut runner = TestRunner::new(pinned_config(1));
     let strategy = history_strategy();
-    let (mut skipped, mut concurrent, mut reordered, mut cycles) = (0, 0, 0, 0);
+    let mut hits: BTreeMap<&str, usize> = BTreeMap::new();
     let samples = 200;
     for _ in 0..samples {
         let history = strategy.new_tree(&mut runner).unwrap().current();
         let events = &history.events;
-
         let order = causal_order(events).unwrap();
         let mut lamport: BTreeMap<OpId, u64> = BTreeMap::new();
         for e in &order {
             let l = 1 + e.parents.iter().map(|p| lamport[p]).max().unwrap_or(0);
             lamport.insert(e.id, l);
         }
-        let mut sorted = order.clone();
-        sorted.sort_by_key(|e| (lamport[&e.id], e.id));
+        let out = definitional(events);
+        let undone: BTreeSet<OpId> = out.undone.iter().map(|u| u.op).collect();
+        let mut moves: Vec<&TreeEvent> = order
+            .iter()
+            .copied()
+            .filter(|e| move_parts(e).is_some() && !undone.contains(&e.id))
+            .collect();
+        moves.sort_by_key(|e| (lamport[&e.id], e.id));
         let mut tree = Tree::new();
-        let (mut any_skip, mut any_cycle) = (false, false);
-        for e in &sorted {
-            let (child, new_parent, name) = move_parts(e);
+        let (mut skip, mut cycle) = (false, false);
+        for e in moves {
+            let (child, new_parent, name) = move_parts(e).unwrap();
             if walks_up_to(&tree, new_parent, child) {
-                any_skip = true;
-                any_cycle |= new_parent != child;
+                skip = true;
+                cycle |= new_parent != child;
             } else {
                 tree.insert(child, at(new_parent, name));
             }
         }
-        skipped += usize::from(any_skip);
-        cycles += usize::from(any_cycle);
-
-        let ts = |i: usize| (lamport[&events[i].id], events[i].id);
-        // Concurrency: some lamport level holds two events.
         let mut levels = BTreeMap::<u64, usize>::new();
         for l in lamport.values() {
             *levels.entry(*l).or_default() += 1;
         }
-        concurrent += usize::from(levels.values().any(|&n| n > 1));
-        // Reordering: a sampled order delivers a greater timestamp first.
+        let ts = |i: usize| (lamport[&events[i].id], events[i].id);
         let o = sample_order(events, history.order_seeds[0]);
-        reordered += usize::from(o.windows(2).any(|w| ts(w[0]) > ts(w[1])));
+        // A control op that changes the tree: compare the output just
+        // before and after it in creation order.
+        let tree_changed_by_control = (0..events.len()).any(|i| {
+            move_parts(&events[i]).is_none()
+                && definitional(&events[..i]).nodes != definitional(&events[..=i]).nodes
+        });
+        for (name, hit) in [
+            ("skipped", skip),
+            ("cycle", cycle),
+            ("concurrent", levels.values().any(|&n| n > 1)),
+            ("reordered", o.windows(2).any(|w| ts(w[0]) > ts(w[1]))),
+            ("undone", !undone.is_empty()),
+            (
+                "cancelled",
+                out.control.iter().any(|c| c.effective_on.is_empty()),
+            ),
+            (
+                "revert",
+                events.iter().any(|e| matches!(e.op, TreeOp::Revert { .. })),
+            ),
+            ("control changes tree", tree_changed_by_control),
+            ("trash", out.nodes.values().any(|e| e.parent == TRASH)),
+        ] {
+            *hits.entry(name).or_default() += usize::from(hit);
+        }
     }
-    eprintln!(
-        "of {samples} histories: skipped {skipped}, cycles {cycles}, concurrent {concurrent}, reordered {reordered}"
-    );
-    assert!(skipped * 2 > samples, "too few skipped moves: {skipped}");
-    assert!(cycles * 4 > samples, "too few cycle skips: {cycles}");
-    assert!(
-        concurrent * 2 > samples,
-        "too little concurrency: {concurrent}"
-    );
-    assert!(
-        reordered * 2 > samples,
-        "too little reordering: {reordered}"
-    );
+    eprintln!("of {samples} histories: {hits:?}");
+    for (name, n) in &hits {
+        assert!(n * 4 > samples, "too few histories with {name}: {n}");
+    }
 }
