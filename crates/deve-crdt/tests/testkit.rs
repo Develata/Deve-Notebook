@@ -3,9 +3,9 @@
 //! delivery orders are exactly the causal ones.
 
 use deve_crdt::testkit::{
-    Rng, TREE_MAX_NODES, TextHistoryConfig, TextUndoConfig, TreeHistoryConfig, UNDO_KEYS,
-    UndoTextModel, concurrent_events, delivery_orders, random_delivery_order, text_history,
-    text_stats, text_undo_history, tree_history, tree_node, tree_stats,
+    Rng, TextHistoryConfig, TextUndoConfig, TreeHistoryConfig, UNDO_KEYS, UndoTextModel,
+    concurrent_events, delivery_orders, random_delivery_order, text_history, text_stats,
+    text_undo_history, tree_history, tree_stats,
 };
 use deve_crdt::text::{ReferenceText, TextReplica};
 use deve_crdt::tree::{MoveTree, TreeReplica};
@@ -85,12 +85,17 @@ fn move_of(e: &TreeEvent) -> &TreeMove {
     }
 }
 
-/// The node a generated move acts on (the generators always name it).
+/// The node a generated move acts on: the created node (the move's own ID)
+/// for a creating move.
 fn child_of(e: &TreeEvent) -> NodeId {
     match move_of(e).child {
         NodeRef::Existing(id) => id,
-        NodeRef::New => panic!("generators never emit creating moves"),
+        NodeRef::New => NodeId(e.id.0),
     }
+}
+
+fn is_creating(e: &TreeEvent) -> bool {
+    move_of(e).child == NodeRef::New
 }
 
 fn tree_fingerprint(events: &[TreeEvent]) -> u64 {
@@ -99,6 +104,7 @@ fn tree_fingerprint(events: &[TreeEvent]) -> u64 {
         h.bytes(&e.id.0);
         h.bytes(&e.author.0);
         fingerprint_frontier(&mut h, &e.parents);
+        h.u64(u64::from(is_creating(e)));
         h.bytes(&child_of(e).0);
         h.bytes(&move_of(e).new_parent.0);
         h.u64(u64::try_from(move_of(e).name.len()).unwrap());
@@ -334,7 +340,7 @@ fn tree_history_is_deterministic_and_pinned() {
     let a = tree_history(&mut Rng::new(1), &cfg);
     assert_eq!(a, tree_history(&mut Rng::new(1), &cfg));
     assert_ne!(a, tree_history(&mut Rng::new(2), &cfg));
-    assert_eq!(tree_fingerprint(&a), 0xd706_f42e_0671_3a46, "{a:#?}");
+    assert_eq!(tree_fingerprint(&a), 0x6005_42cb_4993_e3ba, "{a:#?}");
 }
 
 #[test]
@@ -345,11 +351,38 @@ fn tree_history_is_valid_in_its_generation_model() {
         check_shape(&events, |e| e.author, cfg.steps);
         let names: BTreeSet<&str> = events.iter().map(|e| move_of(e).name.as_str()).collect();
         assert_eq!(names.len(), events.len(), "names are distinct");
-        let pool = u64::try_from(cfg.nodes).unwrap();
+        // V4: a move names only ROOT, TRASH and nodes created by a move in
+        // its causal past; a created node is the creating move's ID.
+        let mut closure: BTreeMap<OpId, BTreeSet<OpId>> = BTreeMap::new();
+        let mut created = 0;
         for e in &events {
-            let child = u64::from_be_bytes(child_of(e).0[24..].try_into().unwrap());
-            assert!(!child_of(e).is_reserved() && (1..=pool).contains(&child));
+            let mut past = BTreeSet::from([e.id]);
+            for p in e.parents.iter() {
+                past.extend(closure[p].iter().copied());
+            }
+            let creator_in_past = |n: NodeId| {
+                events
+                    .iter()
+                    .any(|c| is_creating(c) && NodeId(c.id.0) == n && past.contains(&c.id))
+            };
+            let m = move_of(e);
+            if let NodeRef::Existing(n) = m.child {
+                assert!(
+                    !n.is_reserved() && creator_in_past(n),
+                    "seed {seed}: {:?} moves a node that is not created in its past",
+                    e.id
+                );
+            }
+            let p = m.new_parent;
+            assert!(
+                p == NodeId::ROOT || p == NodeId::TRASH || creator_in_past(p),
+                "seed {seed}: {:?} moves under a node that is not created in its past",
+                e.id
+            );
+            created += usize::from(is_creating(e));
+            closure.insert(e.id, past);
         }
+        assert!(created <= cfg.nodes, "seed {seed}: {created} nodes created");
         // Valid events: MoveTree takes them in creation order and in a
         // random causal order, and converges.
         let mut creation = MoveTree::default();
@@ -424,34 +457,54 @@ fn text_stats_counts_a_hand_built_history() {
 
 #[test]
 fn tree_stats_counts_a_hand_built_history() {
+    // The node a creating move makes is that move's ID.
     let node = NodeId::from_u64;
-    let mv = |id: u64, parents: &[u64], child: NodeId, parent: NodeId| TreeEvent {
+    let mv = |id: u64, parents: &[u64], child: NodeRef, parent: NodeId| TreeEvent {
         id: OpId::from_u64(id),
         author: ActorId::from_u64(1),
         intent: IntentId::from_u64(id),
         parents: parents.iter().map(|&p| OpId::from_u64(p)).collect(),
         op: TreeOp::Move(TreeMove {
-            child: NodeRef::Existing(child),
+            child,
             new_parent: parent,
             name: format!("n{id}"),
         }),
     };
-    let events = vec![
-        mv(1, &[], node(1), NodeId::ROOT),
-        mv(2, &[1], node(2), node(1)),
-        // Concurrent: 1 under 2 (applied first by ID, so 4 is a cycle).
-        mv(3, &[2], node(1), node(2)),
-        mv(4, &[2], node(2), node(1)),
-        mv(5, &[3, 4], node(3), node(3)),
-        mv(6, &[5], node(3), NodeId::TRASH),
+    let old = |n: u64| NodeRef::Existing(node(n));
+    let mut events = vec![
+        // V4-valid: nodes 1 and 2 are created by moves 1 and 2.
+        mv(1, &[], NodeRef::New, NodeId::ROOT),
+        mv(2, &[1], NodeRef::New, node(1)),
+        // Concurrent: 1 under 2 (a cycle, skipped) and 2 under 1.
+        mv(3, &[2], old(1), node(2)),
+        mv(4, &[2], old(2), node(1)),
+        mv(5, &[3, 4], old(2), node(2)),
+        mv(6, &[5], old(2), NodeId::TRASH),
     ];
     let s = tree_stats(&events);
     assert_eq!((s.events, s.merges, s.heads, s.concurrent), (6, 1, 1, 2));
-    assert_eq!((s.trash_moves, s.self_moves), (1, 1));
-    // Sorted: 1, 2, then 3 (node 1 under node 2: node 1 is node 2's parent,
-    // so a cycle, skipped), then 4 (node 2 under node 1: already so,
-    // applied), 5 (self-move, skipped), 6.
+    assert_eq!((s.trash_moves, s.self_moves, s.controls), (1, 1, 0));
+    // Sorted: 1, 2 (creations), then 3 (node 1 under node 2: node 1 is node
+    // 2's parent, so a cycle, skipped), then 4 (node 2 under node 1: already
+    // so, applied), 5 (self-move, skipped), 6.
     assert_eq!((s.skipped, s.cycle_skips), (2, 1));
+
+    // A control op is counted and otherwise ignored.
+    events.push(TreeEvent {
+        id: OpId::from_u64(7),
+        author: ActorId::from_u64(1),
+        intent: IntentId::from_u64(7),
+        parents: Frontier::from_iter([OpId::from_u64(6)]),
+        op: TreeOp::Revert {
+            targets: vec![OpId::from_u64(99)],
+        },
+    });
+    let t = tree_stats(&events);
+    assert_eq!((t.events, t.controls), (7, 1));
+    assert_eq!(
+        (t.skipped, t.cycle_skips, t.trash_moves, t.self_moves),
+        (2, 1, 1, 1)
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -576,45 +629,53 @@ fn delivery_orders_with_limit_zero_or_a_cycle_are_empty() {
     assert!(delivery_orders(&[ins(1, &[2]), ins(2, &[1])], 10).is_empty());
 }
 
-/// The largest valid node pool works at one step, for many seeds (seed 2
-/// reaches the `ROOT`-or-pool draw), and nodes stay in the pool.
+/// The largest node budget works at one step, for many seeds: the first
+/// move is a creating move, as no replica knows a node yet.
 #[test]
-fn tree_history_accepts_the_largest_node_pool() {
+fn tree_history_accepts_the_largest_node_budget() {
     for seed in 0..64 {
         let cfg = TreeHistoryConfig {
             replicas: 1,
             steps: 1,
-            nodes: TREE_MAX_NODES,
+            nodes: usize::MAX,
             ..TreeHistoryConfig::default()
         };
         let events = tree_history(&mut Rng::new(seed), &cfg);
         assert_eq!(events.len(), 1);
-        let child = u64::from_be_bytes(child_of(&events[0]).0[24..].try_into().unwrap());
-        assert!((1..=u64::from(u32::MAX)).contains(&child));
+        assert!(is_creating(&events[0]));
         assert!(!child_of(&events[0]).is_reserved());
     }
-    assert_eq!(
-        tree_node(TREE_MAX_NODES - 1),
-        NodeId::from_u64(u64::from(u32::MAX))
-    );
+}
+
+/// With a budget of one node the history creates it and moves only it (a
+/// replica that has not learned of it produces no event).
+#[test]
+fn tree_history_respects_a_one_node_budget() {
+    for seed in 0..SEEDS {
+        let cfg = TreeHistoryConfig {
+            nodes: 1,
+            ..tree_cfg(seed)
+        };
+        let events = tree_history(&mut Rng::new(seed), &cfg);
+        assert!(events.iter().filter(|e| is_creating(e)).count() <= 1);
+        let creator = events
+            .iter()
+            .find(|e| is_creating(e))
+            .map(|e| NodeId(e.id.0));
+        for e in &events {
+            assert_eq!(Some(child_of(e)), creator, "seed {seed}");
+        }
+    }
 }
 
 #[test]
-#[should_panic(expected = "more than u32::MAX nodes")]
-fn tree_history_rejects_a_node_pool_past_the_limit() {
+#[should_panic(expected = "empty node pool")]
+fn tree_history_rejects_an_empty_node_budget() {
     let cfg = TreeHistoryConfig {
-        replicas: 1,
-        steps: 1,
-        nodes: usize::MAX,
+        nodes: 0,
         ..TreeHistoryConfig::default()
     };
     tree_history(&mut Rng::new(2), &cfg);
-}
-
-#[test]
-#[should_panic(expected = "tree_node: n + 1 overflows u64")]
-fn tree_node_rejects_the_last_index() {
-    tree_node(usize::try_from(u64::MAX).unwrap());
 }
 
 #[test]

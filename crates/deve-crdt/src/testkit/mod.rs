@@ -393,7 +393,9 @@ pub struct TreeHistoryConfig {
     pub replicas: usize,
     /// Number of generation steps (moves and merges).
     pub steps: usize,
-    /// Size of the node pool moves draw from.
+    /// At most this many nodes are created over the whole history (creating
+    /// moves, `NodeRef::New`), at least 1. Fewer are created when the steps
+    /// run out first.
     pub nodes: usize,
     /// Percent of steps that merge another replica's events.
     pub merge_percent: u8,
@@ -418,34 +420,43 @@ impl Default for TreeHistoryConfig {
 /// shape stays as other work items already use it.
 pub const TREE_CYCLE_PERCENT: u8 = 20;
 
-/// Largest node pool [`tree_history`] accepts.
-pub const TREE_MAX_NODES: usize = u32::MAX as usize;
+/// Percent of moves that create a node while the replica knows a node and
+/// [`TreeHistoryConfig::nodes`] is not exhausted (see [`tree_history`]). A
+/// constant for the same reason as [`TREE_CYCLE_PERCENT`].
+pub const TREE_CREATE_PERCENT: u8 = 30;
 
-/// The node pool of [`tree_history`]: `NodeId::from_u64(1..=nodes)`.
-/// It starts at 1 because `NodeId::from_u64(0)` is [`NodeId::ROOT`]; it
-/// never reaches [`NodeId::TRASH`], whose leading bytes are not zero.
-///
-/// Panics if `n` is `u64::MAX` (no `n + 1`).
-pub fn tree_node(n: usize) -> NodeId {
-    NodeId::from_u64(
-        to_u64(n)
-            .checked_add(1)
-            .expect("tree_node: n + 1 overflows u64"),
+/// Whether `e` is a move that creates its node.
+fn creates_node(e: &TreeEvent) -> bool {
+    matches!(
+        &e.op,
+        TreeOp::Move(TreeMove {
+            child: NodeRef::New,
+            ..
+        })
     )
 }
 
-/// A random, valid tree history, in creation order (a causal order).
+/// A random, valid tree history, in creation order (a causal order), valid
+/// under V4 (`docs/work/1b-undo.md` §5): a node's first use is the move
+/// that creates it (`NodeRef::New`, the node's ID is that move's ID), and a
+/// move names only [`NodeId::ROOT`], [`NodeId::TRASH`] and nodes whose
+/// creating move is in the generating replica's causal view.
 ///
 /// Steps pick replicas and merge exactly as in [`text_history`]. A move
-/// takes a child from the pool ([`tree_node`]`(0..nodes)`) and a
-/// new parent chosen by a roll in `0..100`:
+/// then creates a node when the replica knows none (or, with
+/// [`TREE_CREATE_PERCENT`] chance, when it knows some), as long as fewer
+/// than [`TreeHistoryConfig::nodes`] nodes exist; if the budget is spent
+/// and the replica knows no node, the step produces no event. Otherwise it
+/// moves a known node, drawn uniformly. The new parent is chosen by a roll
+/// in `0..100`:
 ///
 /// - below `trash_percent`: [`NodeId::TRASH`];
-/// - in the next [`TREE_CYCLE_PERCENT`]: a cycle attempt, a node below the
-///   child in the replica's current tree (its sorted replay), or
-///   the child itself (a self-move) when it has no descendant;
-/// - otherwise: one of [`NodeId::ROOT`] and the pool, the child
-///   included (a self-move), and nodes not placed yet included.
+/// - for a move of an existing node, in the next [`TREE_CYCLE_PERCENT`]: a
+///   cycle attempt, a node below the child in the replica's current tree
+///   (its sorted replay), or the child itself (a self-move) when it has no
+///   descendant;
+/// - otherwise: one of [`NodeId::ROOT`] and the nodes the replica knows
+///   (for an existing node, the child included: a self-move).
 ///
 /// Every move is named `n<id>` after its op ID, so names are distinct and a
 /// comparison can tell which move placed a node. Choices are drawn with
@@ -453,20 +464,16 @@ pub fn tree_node(n: usize) -> NodeId {
 ///
 /// # Valid configurations
 ///
-/// `replicas` is at least 1 and `nodes` is in `1..=`[`TREE_MAX_NODES`]
-/// (`u32::MAX`); the function panics up front otherwise. Memory grows with
-/// `replicas × steps`.
+/// `replicas` and `nodes` are at least 1; the function panics up front
+/// otherwise. Memory grows with `replicas × steps`.
 pub fn tree_history(rng: &mut Rng, cfg: &TreeHistoryConfig) -> Vec<TreeEvent> {
     assert!(cfg.replicas >= 1, "tree_history: no replicas");
     assert!(cfg.nodes >= 1, "tree_history: empty node pool");
-    assert!(
-        to_u64(cfg.nodes) <= to_u64(TREE_MAX_NODES),
-        "tree_history: more than u32::MAX nodes"
-    );
 
     let ids = shuffled_ids(rng, cfg.steps);
     let replicas = to_u64(cfg.replicas);
-    let pool = to_u64(cfg.nodes);
+    let budget = to_u64(cfg.nodes);
+    let mut made = 0u64;
     let mut know: Vec<Knowledge> = (0..cfg.replicas).map(|_| Knowledge::default()).collect();
     let mut events: Vec<TreeEvent> = Vec::new();
 
@@ -478,45 +485,76 @@ pub fn tree_history(rng: &mut Rng, cfg: &TreeHistoryConfig) -> Vec<TreeEvent> {
             continue;
         }
 
-        let child = tree_node(to_index(rng.below(pool)));
-        let roll = rng.below(100);
-        let trash = u64::from(cfg.trash_percent);
-        let new_parent = if roll < trash {
-            NodeId::TRASH
-        } else if roll < trash + u64::from(TREE_CYCLE_PERCENT) {
-            let known: Vec<&TreeEvent> = (0..events.len())
-                .filter(|&i| know[r].knows(i))
-                .map(|i| &events[i])
-                .collect();
-            let (view, _) = sorted_do_op(&known);
-            let below: Vec<NodeId> = view
-                .keys()
-                .copied()
-                .filter(|&n| n != child && walks_up_to(&view, n, child))
-                .collect();
-            if below.is_empty() {
-                child
-            } else {
-                below[to_index(rng.below(to_u64(below.len())))]
+        // The replica's causal view, in creation order, and the nodes it
+        // knows (each created by a known creating move).
+        let known: Vec<&TreeEvent> = (0..events.len())
+            .filter(|&i| know[r].knows(i))
+            .map(|i| &events[i])
+            .collect();
+        let nodes: Vec<NodeId> = known
+            .iter()
+            .filter(|e| creates_node(e))
+            .map(|e| NodeId(e.id.0))
+            .collect();
+        let may_create = made < budget;
+        let create = if nodes.is_empty() {
+            if !may_create {
+                continue;
             }
+            true
         } else {
-            match rng.below(pool + 1) {
-                0 => NodeId::ROOT,
-                n => tree_node(to_index(n - 1)),
-            }
+            may_create && rng.below(100) < u64::from(TREE_CREATE_PERCENT)
         };
+
+        // ROOT, then the known nodes: the uniform non-special parents.
+        let any_parent = |rng: &mut Rng| match rng.below(to_u64(nodes.len()) + 1) {
+            0 => NodeId::ROOT,
+            n => nodes[to_index(n - 1)],
+        };
+        let trash = u64::from(cfg.trash_percent);
         let id = ids[events.len()];
+        let (child, new_parent) = if create {
+            let roll = rng.below(100);
+            let new_parent = if roll < trash {
+                NodeId::TRASH
+            } else {
+                any_parent(rng)
+            };
+            (NodeRef::New, new_parent)
+        } else {
+            let child = nodes[to_index(rng.below(to_u64(nodes.len())))];
+            let roll = rng.below(100);
+            let new_parent = if roll < trash {
+                NodeId::TRASH
+            } else if roll < trash + u64::from(TREE_CYCLE_PERCENT) {
+                let (view, _) = sorted_do_op(&known);
+                let below: Vec<NodeId> = view
+                    .keys()
+                    .copied()
+                    .filter(|&n| n != child && walks_up_to(&view, n, child))
+                    .collect();
+                if below.is_empty() {
+                    child
+                } else {
+                    below[to_index(rng.below(to_u64(below.len())))]
+                }
+            } else {
+                any_parent(rng)
+            };
+            (NodeRef::Existing(child), new_parent)
+        };
         let event = TreeEvent {
             id: OpId::from_u64(id),
             author: ActorId::from_u64(to_u64(r) + 1),
             intent: IntentId::from_u64(id),
             parents: know[r].frontier(&events, |e: &TreeEvent| e.id),
             op: TreeOp::Move(TreeMove {
-                child: NodeRef::Existing(child),
+                child,
                 new_parent,
                 name: format!("n{id}"),
             }),
         };
+        made += u64::from(create);
         know[r].record_own(events.len());
         events.push(event);
     }
@@ -725,6 +763,10 @@ pub struct TreeHistoryStats {
     /// Events that share a Lamport level with another event (see
     /// [`concurrent_events`]).
     pub concurrent: usize,
+    /// Control ops (`Undo`, `Revert`). The statistics below model moves
+    /// only and ignore them: they place no node here and their effect on
+    /// the tree is not replayed.
+    pub controls: usize,
     /// Moves to [`NodeId::TRASH`].
     pub trash_moves: usize,
     /// Moves of a node under itself.
@@ -741,7 +783,9 @@ pub struct TreeHistoryStats {
 ///
 /// `skipped` and `cycle_skips` come from a sorted replay of the whole set
 /// (`docs/work/1a-semantics.md` §3) written here for statistics only; tests
-/// keep their own oracle.
+/// keep their own oracle. The replay is move-only: control ops are counted
+/// in `controls` and otherwise skipped, so on a history with control ops the
+/// move statistics describe the moves as if nothing were undone.
 ///
 /// Panics if two events share an ID or the parent links form a cycle.
 pub fn tree_stats(events: &[TreeEvent]) -> TreeHistoryStats {
@@ -758,12 +802,15 @@ pub fn tree_stats(events: &[TreeEvent]) -> TreeHistoryStats {
         ..TreeHistoryStats::default()
     };
     for e in events {
-        let (child, new_parent) = move_ends(e);
+        let Some((child, new_parent)) = move_ends(e) else {
+            stats.controls += 1;
+            continue;
+        };
         stats.trash_moves += usize::from(new_parent == NodeId::TRASH);
         stats.self_moves += usize::from(new_parent == child);
     }
     for e in skipped {
-        let (child, new_parent) = move_ends(e);
+        let (child, new_parent) = move_ends(e).expect("only moves are replayed");
         stats.skipped += 1;
         stats.cycle_skips += usize::from(new_parent != child);
     }
@@ -883,7 +930,10 @@ fn sorted_do_op<'a>(events: &[&'a TreeEvent]) -> (BTreeMap<NodeId, NodeId>, Vec<
     let mut tree = BTreeMap::new();
     let mut skipped = Vec::new();
     for e in sorted {
-        let (child, new_parent) = move_ends(e);
+        // Control ops place nothing in this move-only replay.
+        let Some((child, new_parent)) = move_ends(e) else {
+            continue;
+        };
         if walks_up_to(&tree, new_parent, child) {
             skipped.push(e);
         } else {
@@ -893,21 +943,18 @@ fn sorted_do_op<'a>(events: &[&'a TreeEvent]) -> (BTreeMap<NodeId, NodeId>, Vec<
     (tree, skipped)
 }
 
-/// `(child, new_parent)` of a move event; a creating move's node is its
-/// own `OpId`. The testkit models move-only histories, so a control op
-/// panics.
-fn move_ends(e: &TreeEvent) -> (NodeId, NodeId) {
+/// `(child, new_parent)` of a move event, or `None` for a control op; a
+/// creating move's node is its own `OpId`.
+fn move_ends(e: &TreeEvent) -> Option<(NodeId, NodeId)> {
     match &e.op {
         TreeOp::Move(m) => {
             let child = match m.child {
                 NodeRef::Existing(id) => id,
                 NodeRef::New => NodeId(e.id.0),
             };
-            (child, m.new_parent)
+            Some((child, m.new_parent))
         }
-        TreeOp::Undo { .. } | TreeOp::Revert { .. } => {
-            panic!("the testkit models move-only tree histories")
-        }
+        TreeOp::Undo { .. } | TreeOp::Revert { .. } => None,
     }
 }
 
