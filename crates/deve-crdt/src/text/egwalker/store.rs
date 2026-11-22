@@ -13,28 +13,53 @@
 //!   internal name, never compared for document order.
 //!
 //! Both are `u32` to keep the per-event and per-run records small. A replica
-//! therefore holds fewer than `u32::MAX` events, inserted characters and
-//! stored parent links. If an event would reach a bound,
+//! therefore holds fewer than `u32::MAX` events, inserted characters,
+//! stored parent links and control-list entries. If an event would reach a
+//! bound,
 //! `EgWalkerText::apply` returns `ReplayError::CapacityExceeded` after every
 //! validity check and changes nothing. 1a used `usize`. Four billion
 //! characters take 16 GB of text alone, twenty times the server's 768 MB, so
 //! the bound is not reachable in deployment; it is a replica limit, not a
 //! validity rule.
 //!
+//! # Undo records (Phase 1b, B3)
+//!
+//! Every event also stores what undo needs, fixed when it is applied:
+//!
+//! - **Intent chains.** Each insert or delete is linked to the previous
+//!   insert or delete of the same intent key (`docs/work/1b-undo.md` §1),
+//!   and `intent_last` names the newest one per key, so the ops an `Undo`
+//!   may cover are found without a scan of the graph.
+//! - **Control lists** (`ctl_pool`): an `Undo`'s *cover* (the primary ops
+//!   it covers, ascending), or a `Revert`'s targets (control ops, in the
+//!   order the event lists them). Both are event indices.
+//! - **`low`** ([`Store::low`]): a lower bound on the insert index of every
+//!   character whose visibility the event can change once something undoes
+//!   or reverts it. An insert's is its own index. A delete's is at most the
+//!   index of every insert whose characters it targets. An `Undo`'s is the
+//!   minimum over its cover, a `Revert`'s the minimum over its targets. The
+//!   rebuild-base check (`egwalker` module docs, "Undo") uses it; a lower
+//!   value than the exact one is always safe, only slower.
+//!
 //! # Memory
 //!
-//! Per event: the 32-byte `OpId`, a 20-byte `EventRec`, a 4-byte character
-//! start, 4 bytes per parent, and 5–11 bytes of [`IdIndex`] slots (4 bytes
-//! each, between 3/8 and 3/4 full). Per inserted character: 4 bytes of text.
-//! Authors are interned, so a 32-byte `ActorId` is stored once per author.
+//! Per event: the 32-byte `OpId`, a 24-byte `EventRec`, a 4-byte character
+//! start, a 4-byte intent link, 4 bytes per parent, and 5–11 bytes of
+//! [`IdIndex`] slots (4 bytes each, between 3/8 and 3/4 full). Per inserted
+//! character: 4 bytes of text. Authors are interned, so a 32-byte `ActorId`
+//! is stored once per author. Per distinct intent key, one `intent_last`
+//! entry (a 20-byte key and a 4-byte value, about 24–55 bytes with the hash
+//! table's load factor). Per control op, 4 bytes per entry of its control
+//! list and 4 in `controls`.
 //! Every growing array is a [`Chunked`] vector, so its unused capacity is at
 //! most one chunk and growing it never copies the elements (a doubling `Vec`
 //! holds up to twice its length, and three times during a reallocation). The
 //! index is the exception: it rehashes into a table of twice the size, a
 //! pause of about 1.4 ms at 100,000 events on the development Mac.
 
-use deve_model::{ActorId, OpId};
+use deve_model::{ActorId, IntentId, OpId};
 use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::collections::hash_map::RandomState;
 use std::fmt;
 use std::hash::BuildHasher;
@@ -86,6 +111,10 @@ impl<T> Chunked<T> {
 
     pub(super) fn get(&self, i: usize) -> &T {
         &self.chunks[i / CHUNK][i % CHUNK]
+    }
+
+    pub(super) fn get_mut(&mut self, i: usize) -> &mut T {
+        &mut self.chunks[i / CHUNK][i % CHUNK]
     }
 
     /// The number of leading elements that satisfy `pred`. Precondition:
@@ -150,9 +179,27 @@ pub(super) enum Kind {
     Insert,
     /// Delete `len` characters from prepare-visible position `pos`.
     Delete,
+    /// Undo the primary ops of its control list (its cover).
+    Undo,
+    /// Cancel the control ops of its control list.
+    Revert,
 }
 
-/// The fixed-size part of a stored event (20 bytes).
+impl Kind {
+    /// Whether this is an `Undo` or a `Revert`.
+    pub(super) fn is_control(self) -> bool {
+        matches!(self, Kind::Undo | Kind::Revert)
+    }
+}
+
+/// "No event": the end of an intent chain.
+const NONE: u32 = u32::MAX;
+
+/// The fixed-size part of a stored event (24 bytes).
+///
+/// `pos` and `len` are the op's for inserts and deletes. For control ops,
+/// `pos` holds [`Store::low`] and `len` the length of the control list.
+/// `extra` holds a delete's `low`, and a control op's end in `ctl_pool`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct EventRec {
     /// End of this event's parents in the parent pool; they start at the
@@ -162,13 +209,15 @@ struct EventRec {
     len: u32,
     /// Interned author.
     author: u32,
+    extra: u32,
     kind: Kind,
 }
 
 /// What an event does, as read from the store.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) struct EventView {
-    /// Number of the first inserted character (deletes: the count so far).
+    /// Number of the first inserted character (deletes and control ops:
+    /// the count so far).
     pub(super) chars_start: u32,
     pub(super) pos: u32,
     pub(super) len: u32,
@@ -180,13 +229,21 @@ pub(super) struct EventView {
 pub(super) struct Pending {
     pub(super) id: OpId,
     pub(super) author: ActorId,
+    /// The intent; only inserts and deletes are indexed by it.
+    pub(super) intent: IntentId,
     /// Ascending, deduplicated event indices.
     pub(super) parents: Vec<u32>,
     pub(super) kind: Kind,
     pub(super) pos: u32,
     pub(super) len: u32,
-    /// The inserted text (empty for deletes).
+    /// The inserted text (empty for other kinds).
     pub(super) text: String,
+    /// The control list (module docs, "Undo records"); empty for primary
+    /// ops.
+    pub(super) ctl: Vec<u32>,
+    /// [`Store::low`]: set by validation for control ops and by the effect
+    /// of a delete, once its targets are known. Unused for inserts.
+    pub(super) low: u32,
 }
 
 /// The applied events.
@@ -203,6 +260,16 @@ pub(super) struct Store {
     authors: Vec<ActorId>,
     author_index: BTreeMap<ActorId, u32>,
     index: IdIndex,
+    /// Per event, the previous insert or delete of the same intent key, or
+    /// [`NONE`] (also for control ops).
+    intent_prev: Chunked<u32>,
+    /// `(interned author, intent) → newest insert or delete`. Keyed SipHash
+    /// for the same reason as [`IdIndex`]: intents are chosen by authors.
+    intent_last: HashMap<(u32, IntentId), u32>,
+    /// Control lists, concatenated (module docs, "Undo records").
+    ctl_pool: Chunked<u32>,
+    /// Indices of the control ops, ascending.
+    controls: Chunked<u32>,
     /// Test-only bound below `u32::MAX`, so that `CapacityExceeded` can be
     /// tested without four billion characters.
     #[cfg(test)]
@@ -236,6 +303,56 @@ impl Store {
 
     pub(super) fn author(&self, i: u32) -> ActorId {
         self.authors[self.recs.get(i as usize).author as usize]
+    }
+
+    /// The control list of control op `i` (module docs, "Undo records").
+    pub(super) fn ctl(&self, i: u32) -> impl Iterator<Item = u32> + '_ {
+        let r = self.recs.get(i as usize);
+        debug_assert!(r.kind.is_control());
+        let end = r.extra as usize;
+        self.ctl_pool
+            .slices(end - r.len as usize, end)
+            .flatten()
+            .copied()
+    }
+
+    /// The lower bound `low` of event `i` (module docs, "Undo records").
+    pub(super) fn low(&self, i: u32) -> u32 {
+        let r = self.recs.get(i as usize);
+        match r.kind {
+            Kind::Insert => i,
+            Kind::Delete => r.extra,
+            Kind::Undo | Kind::Revert => r.pos,
+        }
+    }
+
+    /// The inserts and deletes with intent key `(author, intent)`, newest
+    /// first.
+    pub(super) fn intent_ops(
+        &self,
+        author: &ActorId,
+        intent: &IntentId,
+    ) -> impl Iterator<Item = u32> + '_ {
+        let last = self
+            .author_index
+            .get(author)
+            .and_then(|&a| self.intent_last.get(&(a, *intent)))
+            .copied()
+            .unwrap_or(NONE);
+        std::iter::successors((last != NONE).then_some(last), |&i| {
+            let p = *self.intent_prev.get(i as usize);
+            (p != NONE).then_some(p)
+        })
+    }
+
+    /// Number of control ops.
+    pub(super) fn control_count(&self) -> usize {
+        self.controls.len()
+    }
+
+    /// Index of the `k`-th control op, in ascending order.
+    pub(super) fn control_at(&self, k: usize) -> u32 {
+        *self.controls.get(k)
     }
 
     /// The value of character `n`.
@@ -281,9 +398,10 @@ impl Store {
         e
     }
 
-    /// Whether one more event with `inserted` characters and `parents`
-    /// parents fits the `u32` numbering (module docs).
-    pub(super) fn has_room(&self, inserted: usize, parents: usize) -> bool {
+    /// Whether one more event with `inserted` characters, `parents`
+    /// parents and a control list of `ctl` entries fits the `u32`
+    /// numbering (module docs).
+    pub(super) fn has_room(&self, inserted: usize, parents: usize, ctl: usize) -> bool {
         #[cfg(test)]
         let max = self.limit.unwrap_or(u32::MAX as usize);
         #[cfg(not(test))]
@@ -292,6 +410,7 @@ impl Store {
         below(self.len().checked_add(1))
             && below(self.chars().checked_add(inserted))
             && below(self.parents.len().checked_add(parents))
+            && below(self.ctl_pool.len().checked_add(ctl))
     }
 
     /// Sets the test-only capacity bound.
@@ -317,12 +436,33 @@ impl Store {
                 self.text.push(c);
             }
         }
+        let (pos, len, extra, prev) = match e.kind {
+            Kind::Insert | Kind::Delete => {
+                let prev = self
+                    .intent_last
+                    .insert((author, e.intent), idx)
+                    .unwrap_or(NONE);
+                let extra = if e.kind == Kind::Delete { e.low } else { 0 };
+                (e.pos, e.len, extra, prev)
+            }
+            Kind::Undo | Kind::Revert => {
+                for &t in &e.ctl {
+                    self.ctl_pool.push(t);
+                }
+                self.controls.push(idx);
+                let count = u32::try_from(e.ctl.len()).expect("checked by has_room");
+                let end = u32::try_from(self.ctl_pool.len()).expect("checked by has_room");
+                (e.low, count, end, NONE)
+            }
+        };
+        self.intent_prev.push(prev);
         self.starts.push(chars_start);
         self.recs.push(EventRec {
             parents_end: u32::try_from(self.parents.len()).expect("checked by has_room"),
-            pos: e.pos,
-            len: e.len,
+            pos,
+            len,
             author,
+            extra,
             kind: e.kind,
         });
         self.ids.push(e.id);
@@ -340,6 +480,40 @@ impl Store {
         if self.index.len != self.len() {
             return Err("index size differs from the event count".into());
         }
+        // Intent chains: every insert and delete is on exactly one chain,
+        // which descends; control ops are on none.
+        let mut on_chain = vec![false; self.len()];
+        for &last in self.intent_last.values() {
+            let mut i = last;
+            loop {
+                let k = self.recs.get(i as usize).kind;
+                if k.is_control() || std::mem::replace(&mut on_chain[i as usize], true) {
+                    return Err(format!(
+                        "event {i} is on an intent chain twice or is control"
+                    ));
+                }
+                let p = *self.intent_prev.get(i as usize);
+                if p == NONE {
+                    break;
+                }
+                if p >= i {
+                    return Err(format!("intent chain does not descend at {i}"));
+                }
+                i = p;
+            }
+        }
+        for (i, (on, r)) in on_chain.iter().zip(self.recs.iter()).enumerate() {
+            if *on == r.kind.is_control() {
+                return Err(format!("event {i}: intent chain membership"));
+            }
+        }
+        let controls: Vec<u32> = self.controls.iter().copied().collect();
+        let expected: Vec<u32> = (0..self.len() as u32)
+            .filter(|&i| self.recs.get(i as usize).kind.is_control())
+            .collect();
+        if controls != expected {
+            return Err("control index differs from the control events".into());
+        }
         Ok(())
     }
 }
@@ -354,6 +528,11 @@ impl fmt::Debug for Store {
             let text: String = (r.chars_start..r.chars_start + self.inserted(i))
                 .map(|n| self.char_value(n))
                 .collect();
+            let ctl: Vec<u32> = if r.kind.is_control() {
+                self.ctl(i).collect()
+            } else {
+                Vec::new()
+            };
             list.entry(&(
                 self.id(i),
                 self.author(i),
@@ -362,6 +541,8 @@ impl fmt::Debug for Store {
                 r.pos,
                 r.len,
                 text,
+                self.low(i),
+                ctl,
             ));
         }
         list.finish()
@@ -524,7 +705,7 @@ mod tests {
     /// The sizes the module docs state.
     #[test]
     fn record_sizes() {
-        assert_eq!(std::mem::size_of::<EventRec>(), 20);
+        assert_eq!(std::mem::size_of::<EventRec>(), 24);
         assert_eq!(std::mem::size_of::<CritEntry>(), 12);
         assert_eq!(std::mem::size_of::<super::super::doc::Span>(), 8);
     }

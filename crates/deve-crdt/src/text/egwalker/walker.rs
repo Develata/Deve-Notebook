@@ -13,30 +13,48 @@
 //! placeholders). A record never spans two ops, even when their character
 //! numbers are consecutive.
 //!
-//! Per character, the state machine is ([E] §3.3, Fig. 5):
+//! Per character, the state is ([E] §3.3, Fig. 5, extended for undo,
+//! `docs/work/1b-undo.md` §3.3):
 //!
 //! ```text
-//!   s_p:  NotInsertedYet --advance(ins)--> Ins --advance(del)--> Del 1 --> Del 2 --> ...
-//!                        <--retreat(ins)--     <--retreat(del)--       <--
-//!   s_e:  Ins --apply(del)--> Del            (never moves back)
+//!   s_p = (ins, undone, dels)   ins: the insert is in P
+//!                               undone: the insert is undone in P
+//!                               dels: deletes in P targeting it, not undone in P
+//!   s_e = (undone, deleted)     undone: the insert is undone in E
+//!                               deleted: some delete in E targeting it is not undone in E
+//!
+//!   prepare-visible  iff  ins ∧ ¬undone ∧ dels = 0
+//!   effect-visible   iff  ¬undone ∧ ¬deleted
 //! ```
+//!
+//! Advancing an insert sets `ins`, a delete adds one to `dels` of its
+//! targets; retreats undo that. Turning a control op on or off in `P` flips
+//! the undone bits of some primary ops (`control` module docs), which sets
+//! `undone` on an insert's characters or moves a delete's contribution to
+//! `dels`. Without control ops, `undone` is always false and this is [E]'s
+//! machine: `ins = false` is `NotInsertedYet`, `dels = n ≥ 1` is `Del n`.
 //!
 //! Invariants, for every character `x` of the sequence (`P` is the prepare
 //! version, `E` the effect version, `P ⊆ E`):
 //!
 //! - **(I1) order:** the sequence is the in-order traversal of the FugueMax
-//!   tree of all characters in `E`, tombstones included, except that
-//!   characters deleted before the base version are absent and the base
-//!   characters stand in for the base tree (see "Base characters" below);
-//! - **(I2) prepare state:** `s_p(x) = NotInsertedYet` iff `x`'s insert is
-//!   not in `P`; otherwise `s_p(x) = Del n` where `n ≥ 1` is the number of
-//!   delete events in `P` that target `x`, or `Ins` if there are none;
-//! - **(I3) effect state:** `s_e(x) = Del` iff some delete in `E` targets `x`;
-//! - **(I4) prepare/effect relationship:** since `P ⊆ E`, `s_p = Del n`
-//!   implies `s_e = Del`. Nothing else is implied: a character whose delete
-//!   is concurrent with `P` has `s_p = Ins, s_e = Del`, and a character
-//!   whose insert is not in `P` has `s_p = NotInsertedYet` and either `s_e`;
-//! - **(I5) materialized document:** the characters with `s_e = Ins`, in
+//!   tree of all characters in `E`, invisible ones included, except that
+//!   characters inserted before the base version and invisible there are
+//!   absent and the base characters stand in for the base tree (see "Base
+//!   characters" below);
+//! - **(I2) prepare state:** `ins` iff `x`'s insert is in `P`; `undone` iff
+//!   that insert is in `P` and undone at `P`; `dels` is the number of
+//!   deletes in `P` that target `x` and are not undone at `P` (spec §2,
+//!   evaluated at `P`);
+//! - **(I3) effect state:** `undone` iff `x`'s insert is undone at `E`;
+//!   `deleted` iff some delete in `E` that targets `x` is not undone at `E`.
+//!   Base characters are never undone (`egwalker` module docs, "Base
+//!   check");
+//! - **(I4) prepare/effect relationship:** none beyond `P ⊆ E`. 1a had
+//!   "deleted in `P` implies deleted in `E`"; it fails now, because `E` can
+//!   hold a `Revert` that `P` lacks (spec §3.3, "Replaced invariant"), and
+//!   "undone in `P`" does not imply "undone in `E`" either;
+//! - **(I5) materialized document:** the effect-visible characters, in
 //!   sequence order, are the visible document of `E` (only asserted once
 //!   the effect version equals the replica's whole version).
 //!
@@ -46,24 +64,42 @@
 //! is implicitly the right child of character `k − 1` with the same right
 //! origin, which is exactly the shape a multi-character insert has
 //! (`docs/work/1a-semantics.md` §2). Splitting and merging records keeps
-//! that shape, so they never change what the sequence means.
+//! that shape, so they never change what the sequence means. Undo never
+//! moves a character (spec §3.1): it changes states, never the tree.
 //!
-//! # Base characters (why clearing at a critical version is safe)
+//! **Origins with hidden characters.** An insert is interpreted at `P`
+//! (spec §3.2): its left origin is the `(i−1)`-th prepare-visible
+//! character, and its right origin the next record with `ins`, which counts
+//! characters that are in `P` but hidden, by a delete or by an undo of
+//! their insert. The right-child test also counts every character with
+//! `ins`. Example (r4 review): `x`, undo `x`, insert `y` at 0, revert the
+//! undo gives `yx`; treating the hidden `x` as not inserted would lose the
+//! origin.
 //!
-//! Let `C` be a critical version and `a_1 … a_m` its visible characters in
+//! # Base characters (why a rebuild from a checked critical version is safe)
+//!
+//! Let `C` be a critical version that passes the base check (`egwalker`
+//! module docs, "Undo": no control op after `C`, nor the event being
+//! applied, can show or hide a character inserted in `C`). Call the
+//! characters of `C` that are invisible at `C`, by a delete or an undone
+//! insert, its *tombstones*. Let `a_1 … a_m` be its visible characters in
 //! list order, `a_0` the root, and `s_q` the node that follows `a_q` in the
 //! traversal of `tree(C)` including tombstones (or `end`). Every event not
 //! in `C` has all of `C` in its past, so for each later insert the prepare
-//! version contains `C`. Then:
+//! version contains `C`. The base check gives, for every version reached
+//! (`egwalker` module docs, points 3 and 4): **tombstones of `C` stay
+//! invisible**, and a visible character of `C` that becomes invisible never
+//! becomes visible again. 1a had this for free (no undo); with undo it is
+//! exactly what the base check is for. Then:
 //!
 //! 1. **Gaps.** Every later character lies strictly between some `a_q` and
 //!    `s_q` in list order. By induction over inserts: the left origin `L`
-//!    is visible, so it is `a_q` or a later character inside gap `q`; the
-//!    right origin is the next node after `L` in a tree that contains `s_q`,
-//!    so it is a gap-`q` character or `s_q`; and Fugue places the new
-//!    character between its origins ([F] proof of Theorem 1). Tombstones of
-//!    `C` are deleted forever (no undo in 1a), so they never become left
-//!    origins and they all sit outside the gaps.
+//!    is visible, so it is `a_q` or a later character inside gap `q`
+//!    (tombstones of `C` are never visible, so they are never left
+//!    origins); the right origin is the next node after `L` in a tree that
+//!    contains `s_q`, so it is a gap-`q` character or `s_q`; and Fugue
+//!    places the new character between its origins ([F] proof of Theorem
+//!    1). So the tombstones of `C` all sit outside the gaps.
 //! 2. **Shape inside a gap.** The parent of a later character is a gap-`q`
 //!    character, `a_q` (as a right child) or `s_q` (as a left child), and its
 //!    right origin is a gap-`q` character or `s_q`. All children of `a_q`
@@ -80,11 +116,24 @@
 //!    order of right origins) is the same as in the true tree, because it
 //!    only involves gap-`q` characters, whose order agrees by induction,
 //!    and the closing node, which follows every gap-`q` character in both.
+//!    A gap-`q` character may be hidden or shown by later control ops; it
+//!    is a real record with its true tree data either way, so this changes
+//!    nothing above.
+//! 4. **States.** A base character's state needs no undo data: it is never
+//!    undone, and only deletes after `C` that no control op reaches hide
+//!    it, so its delete count and deleted bit are exact without knowing its
+//!    insert. Every character a control op of the replay touches is a real
+//!    record (inserted after `C`).
 //!
 //! So the visible characters, and their order, are the same as with the
 //! full state. This is the FugueMax counterpart of [E] §3.5's observation
 //! that events up to a critical version do not affect how later events are
-//! transformed.
+//! transformed, restated for characters that can come back: it holds for
+//! the critical versions that pass the base check, and only those are used
+//! as bases. Clearing itself drops nothing the replica outputs (the
+//! document and the effect counts live outside the state), so clearing is
+//! unrestricted; what is restricted is the choice of base when a state is
+//! built again. The empty version always passes.
 //!
 //! # Structures (Phase 1b, B2)
 //!
@@ -102,7 +151,11 @@
 //!   it walks only the events that differ ([`diff`]).
 //! - **`targets`/`pool`**: the exact character ranges each applied delete
 //!   targeted, in application order, so a delete's ranges are found by
-//!   binary search and iterated without copying.
+//!   binary search and iterated without copying. Records are split along
+//!   them, so undoing a delete touches exactly its targets, across runs
+//!   and inserts.
+//! - **`pc`** (B3): the undo counts of `P` (`control` module docs) for the
+//!   events from the base.
 //!
 //! Invariants on top of (I1)–(I5), checked by [`Walker::check`]:
 //!
@@ -120,24 +173,20 @@
 //!   same records.
 //! - **(W4) targets:** `targets` is ascending by event; entry `j` owns
 //!   `pool[targets[j−1].1 .. targets[j].1]`.
+//! - **(W5) prepare counts:** `pc` has one entry per event the state has
+//!   applied (`base .. base + pc.len()`, all the replica's events after a
+//!   completed apply); entry `i − base` is event `i`'s count at `P` if `i ∈
+//!   P`, else 0. Every op a control op of the state lists is at or after
+//!   the base (`egwalker` module docs, "Base check", point 1), so no other
+//!   count is needed. The effect counts are the replica's, and for events
+//!   from the base they equal the counts computed from those events alone.
 //!
 //! Because the records are a function of the character-level state (W3),
-//! and that state is a function of `P` and the applied events (I2, I3),
-//! moving the prepare version away and back restores exactly the same
-//! records. `EgWalkerText::apply` relies on this to leave the replica
-//! unchanged when an event fails validation, instead of cloning the state.
-//!
-//! **Room for undo (Phase 1b, B3, not implemented).** The per-character
-//! state lives in [`Rec`]'s `prep` and `eff` fields, which can become
-//! structs carrying more per-version flags (insert undone, count of active
-//! deletes) without changing the tree: the summary only needs the two
-//! visible counts. Delete targets are already exact character ranges, and a
-//! record can be split at any character boundary, so undoing part of a run
-//! needs no other representation. The clearing argument above does not
-//! carry over unchanged: it uses that tombstones of a critical version stay
-//! deleted forever, so they are dropped from the base run. An undo after
-//! that version can revive them, so B3 must restate which versions are safe
-//! to clear at (or keep tombstones in the base run).
+//! and that state and `pc` are functions of `P` and the applied events (I2,
+//! I3, W5), moving the prepare version away and back restores exactly the
+//! same records and counts. `EgWalkerText::apply` relies on this to leave
+//! the replica unchanged when an event fails validation, instead of cloning
+//! the state.
 //!
 //! # Complexity
 //!
@@ -151,6 +200,8 @@
 //! - retreat or advance of an insert or one delete-target range: one
 //!   keymap lookup plus a split, an update and a merge per record it
 //!   covers;
+//! - retreat or advance of a control op: its propagation (`control` module
+//!   docs), then one insert range or the delete ranges per net flip;
 //! - moving the prepare version: [`diff`] in `O(1 + M log(1 + M))` time and
 //!   `O(1 + M)` extra space, where `M = |from| + |to| +` the parent edges
 //!   scanned. Shared events can be popped and expanded too, and the heap
@@ -160,6 +211,7 @@
 //! - integrate: `O(K log K)` for the region, `O(h · B log R)` for the right
 //!   child test.
 
+use super::control::{self, Flip};
 use super::doc::Doc;
 use super::seq::{Cursor, Item, Seq, Summary};
 use super::store::{Kind, Store};
@@ -167,28 +219,67 @@ use deve_model::{CharId, OpId};
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::fmt;
 
-/// Prepare state `s_p` of a character ([E] §3.3).
+/// Prepare state `s_p` of a character ([E] §3.3, extended for undo).
+///
+/// `dels` is `usize`, not a narrower type: it counts distinct stored delete
+/// events, so `dels ≤ events.len() < usize::MAX` and neither `+ 1` nor
+/// `− 1` (only from `≥ 1`) can overflow.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Prep {
-    /// The insert is not in the prepare version.
-    NotInsertedYet,
-    /// Inserted and not deleted in the prepare version.
-    Ins,
-    /// Deleted by `n ≥ 1` delete events of the prepare version.
-    ///
-    /// `usize`, not a narrower type: `n` counts distinct stored delete
-    /// events, so `n ≤ events.len() < usize::MAX` and neither `n + 1` on
-    /// advance nor `n − 1` on retreat (only from `n ≥ 2`) can overflow.
-    Del(usize),
+pub(super) struct Prep {
+    /// The insert is in the prepare version ([E]'s `s_p ≠ NotInsertedYet`).
+    ins: bool,
+    /// The insert is undone in the prepare version. Only set when `ins`.
+    undone: bool,
+    /// Deletes in the prepare version that target the character and are
+    /// not undone there. Only non-zero when `ins`.
+    dels: usize,
 }
 
-/// Effect state `s_e` of a character ([E] §3.3).
+impl Prep {
+    /// Not in the prepare version.
+    const ABSENT: Prep = Prep {
+        ins: false,
+        undone: false,
+        dels: 0,
+    };
+    /// Inserted, not undone, not deleted.
+    const VISIBLE: Prep = Prep {
+        ins: true,
+        undone: false,
+        dels: 0,
+    };
+
+    fn visible(self) -> bool {
+        self.ins && !self.undone && self.dels == 0
+    }
+}
+
+/// Effect state `s_e` of a character ([E] §3.3, extended for undo). Every
+/// character of the sequence is inserted in the effect version.
+///
+/// Whether the character is deleted is a bit, not a count as in [`Prep`]:
+/// the effect version only moves forward, and when an undo removes a
+/// delete's contribution the bit is recomputed from the deletes the state
+/// holds ([`Walker::apply_eff_flips`]). A count would split records that
+/// 1a and B2 kept whole (two concurrent deletes of part of a run).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Eff {
-    /// Visible in the effect version.
-    Ins,
-    /// Deleted in the effect version.
-    Del,
+pub(super) struct Eff {
+    /// The insert is undone in the effect version.
+    undone: bool,
+    /// Some delete in the effect version that is not undone there targets
+    /// the character.
+    deleted: bool,
+}
+
+impl Eff {
+    const VISIBLE: Eff = Eff {
+        undone: false,
+        deleted: false,
+    };
+
+    fn visible(self) -> bool {
+        !self.undone && !self.deleted
+    }
 }
 
 /// Identity of one character of the internal state. Ordered by family,
@@ -295,8 +386,8 @@ impl Item for Rec {
     fn summary(&self) -> Counts {
         let n = self.len as usize;
         Counts {
-            prep: if self.prep == Prep::Ins { n } else { 0 },
-            eff: if self.eff == Eff::Ins { n } else { 0 },
+            prep: if self.prep.visible() { n } else { 0 },
+            eff: if self.eff.visible() { n } else { 0 },
         }
     }
 }
@@ -374,6 +465,27 @@ pub(super) struct Walker {
     /// `(delete event, end of its ranges in pool)`, ascending (W4).
     targets: Vec<(u32, usize)>,
     pool: Vec<KeyRange>,
+    /// Undo counts of the prepare version (`control` module docs) for the
+    /// events `base..base + pc.len()` this state has applied (W5).
+    pc: Vec<u32>,
+}
+
+/// The prepare version's counts as [`control::Counts`]: `pc` is indexed by
+/// event index minus `base`. Every op that a control op of the state lists
+/// is at or after `base` (`egwalker` module docs, "Base check", point 1),
+/// so no other index is asked for.
+struct PrepCounts<'a> {
+    base: u32,
+    pc: &'a mut Vec<u32>,
+}
+
+impl control::Counts for PrepCounts<'_> {
+    fn get(&self, i: u32) -> u32 {
+        self.pc[(i - self.base) as usize]
+    }
+    fn set(&mut self, i: u32, value: u32) {
+        self.pc[(i - self.base) as usize] = value;
+    }
 }
 
 impl Walker {
@@ -388,6 +500,7 @@ impl Walker {
             prepare: Vec::new(),
             targets: Vec::new(),
             pool: Vec::new(),
+            pc: Vec::new(),
         };
         if base_len > 0 {
             w.insert_rec(
@@ -396,8 +509,8 @@ impl Walker {
                     key: Key::Base(0),
                     len: base_len,
                     op: BASE,
-                    prep: Prep::Ins,
-                    eff: Eff::Ins,
+                    prep: Prep::VISIBLE,
+                    eff: Eff::VISIBLE,
                     parent: Parent::Opaque,
                     side: Side::Right,
                     right_origin: None,
@@ -564,8 +677,18 @@ impl Walker {
 
     /// Retreats (`forward = false`) or advances (`forward = true`) event
     /// `i`, which has been applied.
+    ///
+    /// A primary op is never undone in the prepare version when it moves:
+    /// the `Undo`s covering it follow it, so they advance after it and
+    /// retreat before it. So an insert moves between [`Prep::ABSENT`] and
+    /// [`Prep::VISIBLE`], and a moving delete always counts on its targets.
+    /// A control op is turned on or off ([`control::propagate`]).
     fn shift(&mut self, store: &Store, i: u32, forward: bool) {
         let r = store.rec(i);
+        debug_assert!(
+            r.kind.is_control() || self.pc[(i - self.base) as usize] == 0,
+            "a moving primary op is not undone in P"
+        );
         match r.kind {
             Kind::Insert => {
                 let range = KeyRange {
@@ -573,32 +696,75 @@ impl Walker {
                     len: r.len,
                 };
                 self.for_each_record_in(range, |p| match (p, forward) {
-                    (Prep::NotInsertedYet, true) => Prep::Ins,
-                    // A delete of this character in the prepare version
-                    // happened after the insert, so it was retreated first
-                    // (reverse topological order).
-                    (Prep::Ins, false) => Prep::NotInsertedYet,
+                    (Prep::ABSENT, true) => Prep::VISIBLE,
+                    // A delete or undo of this character in the prepare
+                    // version happened after the insert, so it was
+                    // retreated first (reverse topological order).
+                    (Prep::VISIBLE, false) => Prep::ABSENT,
                     (state, _) => unreachable!("insert shift from {state:?}"),
                 });
             }
-            Kind::Delete => {
-                let j = self
-                    .targets
-                    .binary_search_by_key(&i, |t| t.0)
-                    .expect("every applied delete has recorded targets");
-                let start = if j == 0 { 0 } else { self.targets[j - 1].1 };
-                for t in start..self.targets[j].1 {
-                    let range = self.pool[t];
-                    self.for_each_record_in(range, |p| match (p, forward) {
-                        (Prep::Ins, true) => Prep::Del(1),
-                        (Prep::Del(n), true) => Prep::Del(n + 1),
-                        (Prep::Del(1), false) => Prep::Ins,
-                        (Prep::Del(n), false) => Prep::Del(n - 1),
-                        // The insert precedes the delete, so it is in the
-                        // prepare version whenever the delete is.
-                        (state, _) => unreachable!("delete shift from {state:?}"),
+            Kind::Delete => self.count_targets(i, forward),
+            Kind::Undo | Kind::Revert => {
+                let list: Vec<u32> = store.ctl(i).collect();
+                let flips = control::propagate(
+                    store,
+                    r.kind,
+                    &list,
+                    forward,
+                    &mut PrepCounts {
+                        base: self.base,
+                        pc: &mut self.pc,
+                    },
+                );
+                self.apply_prep_flips(store, &flips);
+            }
+        }
+    }
+
+    /// Adds (`add`) or removes delete `d`'s contribution to the prepare
+    /// delete count of its targets.
+    fn count_targets(&mut self, d: u32, add: bool) {
+        let j = self
+            .targets
+            .binary_search_by_key(&d, |t| t.0)
+            .expect("every applied delete has recorded targets");
+        let start = if j == 0 { 0 } else { self.targets[j - 1].1 };
+        for t in start..self.targets[j].1 {
+            let range = self.pool[t];
+            self.for_each_record_in(range, |p| {
+                // The insert precedes the delete, so it is in the prepare
+                // version whenever the delete is.
+                assert!(p.ins, "delete counted on a character not in P");
+                let dels = if add { p.dels + 1 } else { p.dels - 1 };
+                Prep { dels, ..p }
+            });
+        }
+    }
+
+    /// Applies net flips of the prepare version's undone bits to the
+    /// characters: an insert's characters take the bit, and a delete's
+    /// targets gain or lose its contribution. The order is irrelevant: each
+    /// flip changes its own characters by a fixed amount.
+    fn apply_prep_flips(&mut self, store: &Store, flips: &[Flip]) {
+        for f in flips {
+            let r = store.rec(f.op);
+            match r.kind {
+                Kind::Insert => {
+                    let range = KeyRange {
+                        start: Key::Char(r.chars_start),
+                        len: r.len,
+                    };
+                    self.for_each_record_in(range, |p| {
+                        assert!(p.ins, "an op undone in P is in P");
+                        Prep {
+                            undone: f.undone,
+                            ..p
+                        }
                     });
                 }
+                Kind::Delete => self.count_targets(f.op, !f.undone),
+                Kind::Undo | Kind::Revert => unreachable!("flips are of primary ops"),
             }
         }
     }
@@ -633,10 +799,33 @@ impl Walker {
     /// ([E] §3.6 step 2). It is an `Option<&mut _>` rather than a callback,
     /// so the borrow is plain. The delete loop reborrows it on each pass
     /// with `as_deref_mut`, which leaves the outer `Option` usable.
-    pub(super) fn apply(&mut self, store: &Store, i: u32, op: &Op, mut doc: Option<&mut Doc>) {
+    ///
+    /// `undone_e` says whether the op is undone in the effect version. Live
+    /// (with `doc`) it is always `false`: nothing can cover a new op yet. A
+    /// rebuild passes the replica's final value instead (`egwalker` module
+    /// docs, "Rebuilds with control ops"), so that the effect state is final
+    /// when the replay ends.
+    ///
+    /// For a delete with `doc`, returns a lower bound on the insert index of
+    /// every character it targets (store module docs, `low`): exact for
+    /// targets that are inserted characters or visible in the effect
+    /// version, whose numbers are known; 0 if a target is a base character
+    /// already hidden in the effect version. Otherwise returns 0.
+    pub(super) fn apply(
+        &mut self,
+        store: &Store,
+        i: u32,
+        op: &Op,
+        undone_e: bool,
+        mut doc: Option<&mut Doc>,
+    ) -> u32 {
+        debug_assert!(doc.is_none() || !undone_e, "a live op is not undone");
+        debug_assert_eq!(self.base as usize + self.pc.len(), i as usize, "(W5)");
+        self.pc.push(0);
+        let mut low = 0;
         match op.kind {
             Kind::Insert => {
-                let c = self.integrate(store, i, op);
+                let c = self.integrate(store, i, op, undone_e);
                 if let Some(doc) = doc.as_deref_mut() {
                     // The effect index is taken after integration.
                     let at = self.seq.prefix(c, eff_metric);
@@ -644,10 +833,13 @@ impl Walker {
                 }
             }
             Kind::Delete => {
+                // Smallest target number, unless one is unknown.
+                let mut min_num: Option<u32> = Some(u32::MAX);
                 let mut done = 0;
                 while done < op.len {
-                    // Earlier targets are now `Del 1`, so the next target is
-                    // again the `pos`-th visible prepare character.
+                    // Earlier targets now have a prepare delete, so the next
+                    // target is again the `pos`-th visible prepare
+                    // character.
                     let (c, off) = self
                         .seq
                         .find(op.pos as usize, prep_metric)
@@ -656,29 +848,230 @@ impl Walker {
                     let take = (op.len - done).min(self.seq.get(c).len);
                     let c = self.split_after(c, take);
                     let r = *self.seq.get(c);
-                    debug_assert_eq!(r.prep, Prep::Ins);
-                    // Already deleted in the effect version by a concurrent
-                    // delete: nothing visible changes.
-                    let effect_at = (r.eff == Eff::Ins).then(|| self.seq.prefix(c, eff_metric));
+                    debug_assert!(r.prep.visible());
+                    // Already hidden in the effect version (a concurrent
+                    // delete, or an undo of the insert): nothing visible
+                    // changes.
+                    let effect_at = r.eff.visible().then(|| self.seq.prefix(c, eff_metric));
                     self.seq.update(c, |r| {
-                        r.prep = Prep::Del(1);
-                        r.eff = Eff::Del;
+                        r.prep.dels = 1;
+                        // An undone delete leaves the effect state alone
+                        // (rebuilds only).
+                        r.eff.deleted |= !undone_e;
                     });
                     self.pool.push(KeyRange {
                         start: r.key,
                         len: take,
                     });
-                    if let (Some(doc), Some(at)) = (doc.as_deref_mut(), effect_at) {
-                        doc.delete(at, take as usize);
-                    }
+                    let removed = match (doc.as_deref_mut(), effect_at) {
+                        (Some(doc), Some(at)) => Some(doc.delete(at, take as usize)),
+                        _ => None,
+                    };
+                    min_num = match (r.key, removed) {
+                        (Key::Char(n), _) => min_num.map(|m| m.min(n)),
+                        (Key::Base(_), Some(n)) => min_num.map(|m| m.min(n)),
+                        (Key::Base(_), None) => None,
+                    };
                     self.coalesce(c);
                     done += take;
                 }
                 self.targets.push((i, self.pool.len()));
+                if doc.is_some()
+                    && let Some(n) = min_num
+                {
+                    low = store.event_of_char(n);
+                }
             }
+            Kind::Undo | Kind::Revert => unreachable!("control ops use apply_control"),
         }
         self.prepare.clear();
         self.prepare.push(i);
+        low
+    }
+
+    /// Applies control op `i` (of `kind`, listing `list`) at the current
+    /// prepare version, which must equal `Events(event.parents)`: turns it
+    /// on in the prepare version, which becomes `parents ∪ {i}`.
+    ///
+    /// With `effect`, the op is live: the replica has already turned it on
+    /// in the effect version, and `effect` holds the net flips that gave,
+    /// the replica's final undone bits and the document to update
+    /// ([`Walker::apply_eff_flips`]). A rebuild passes `None`: its effect
+    /// state is final already.
+    pub(super) fn apply_control(
+        &mut self,
+        store: &Store,
+        i: u32,
+        kind: Kind,
+        list: &[u32],
+        effect: Option<Effect<'_>>,
+    ) -> (usize, usize) {
+        debug_assert_eq!(self.base as usize + self.pc.len(), i as usize, "(W5)");
+        self.pc.push(0);
+        let flips = control::propagate(
+            store,
+            kind,
+            list,
+            true,
+            &mut PrepCounts {
+                base: self.base,
+                pc: &mut self.pc,
+            },
+        );
+        self.apply_prep_flips(store, &flips);
+        let changed = effect.map_or((0, 0), |e| self.apply_eff_flips(store, e));
+        self.prepare.clear();
+        self.prepare.push(i);
+        changed
+    }
+
+    /// Applies the net flips of the effect version's undone bits (one live
+    /// control op) to the characters, and updates the document by the net
+    /// visibility change of each character.
+    ///
+    /// The characters concerned are those of the flipped inserts and the
+    /// targets of the flipped deletes. For each, the new effect state is
+    /// recomputed from the replica's final bits, not changed step by step:
+    ///
+    /// - `undone` is whether its insert is undone now;
+    /// - for a target of a flipped delete, `deleted` is whether some delete
+    ///   the state holds (all deletes since the base) that is not undone
+    ///   now targets it, found by one scan of the target ranges; for any
+    ///   other character it does not change.
+    ///
+    /// So each character changes once, by the net effect of the whole
+    /// event, even when one event flips an insert and a delete of the same
+    /// character (E8: undoing `abc` together with the delete of `b` leaves
+    /// `b` hidden, with no change emitted for it). The document changes only
+    /// where the visibility before and after differ: a delete at the
+    /// character's effect index, or a [`Doc::reinsert`] there. Every step
+    /// updates one record and the document together, so (I5) holds after
+    /// each step and the effect indices stay right.
+    ///
+    /// Every flipped op is at or after `base`, and so is every character
+    /// they touch (`egwalker` module docs, "Base check"), so all keys are
+    /// character numbers.
+    /// Cost: `O(F log F + P log U)` plus the record updates, for `F` flipped
+    /// ranges, `P` target ranges in the state and `U` ranges of flipped
+    /// deletes.
+    fn apply_eff_flips(&mut self, store: &Store, effect: Effect<'_>) -> (usize, usize) {
+        let Effect { flips, undone, doc } = effect;
+        // Characters whose state is recomputed, and among them the targets
+        // of flipped deletes, as `(start, end)` character numbers.
+        let mut touched: Vec<(u32, u32)> = Vec::new();
+        let mut redo: Vec<(u32, u32)> = Vec::new();
+        for f in flips {
+            let r = store.rec(f.op);
+            match r.kind {
+                Kind::Insert => touched.push((r.chars_start, r.chars_start + r.len)),
+                Kind::Delete => {
+                    for range in self.delete_ranges(f.op) {
+                        let n = char_number(range.start);
+                        redo.push((n, n + range.len));
+                    }
+                }
+                Kind::Undo | Kind::Revert => unreachable!("flips are of primary ops"),
+            }
+        }
+        let redo = merge_ranges(redo);
+        touched.extend_from_slice(&redo);
+        let touched = merge_ranges(touched);
+        // Within `redo`, the characters some delete still hides.
+        let mut hidden: Vec<(u32, u32)> = Vec::new();
+        if !redo.is_empty() {
+            let mut start = 0;
+            for &(d, end) in &self.targets {
+                if !undone(d) {
+                    for range in &self.pool[start..end] {
+                        // A base target is never in `redo` (its delete is
+                        // never flipped), so it is skipped.
+                        if let Key::Char(n) = range.start {
+                            intersect(&redo, (n, n + range.len), &mut hidden);
+                        }
+                    }
+                }
+                start = end;
+            }
+        }
+        let hidden = merge_ranges(hidden);
+        // Elementary intervals of `touched`, split where membership in
+        // `redo` or `hidden` changes.
+        let mut cuts: Vec<u32> = Vec::new();
+        for list in [&touched, &redo, &hidden] {
+            for &(a, b) in list {
+                cuts.extend([a, b]);
+            }
+        }
+        cuts.sort_unstable();
+        cuts.dedup();
+        let mut changed = (0, 0);
+        for w in cuts.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            if !contains(&touched, a) {
+                continue;
+            }
+            let deleted = contains(&redo, a).then(|| contains(&hidden, a));
+            let (s, h) = self.change_eff(a, b - a, deleted, undone, doc);
+            changed = (changed.0 + s, changed.1 + h);
+        }
+        changed
+    }
+
+    /// The target ranges of delete `d`, which the state has applied.
+    fn delete_ranges(&self, d: u32) -> &[KeyRange] {
+        let j = self
+            .targets
+            .binary_search_by_key(&d, |t| t.0)
+            .expect("every applied delete has recorded targets");
+        let start = if j == 0 { 0 } else { self.targets[j - 1].1 };
+        &self.pool[start..self.targets[j].1]
+    }
+
+    /// Recomputes the effect state of the characters numbered `start ..
+    /// start + len`: `undone` from their insert, and `deleted` if given.
+    /// Updates `doc` by each record's visibility change.
+    fn change_eff(
+        &mut self,
+        start: u32,
+        len: u32,
+        deleted: Option<bool>,
+        undone: &dyn Fn(u32) -> bool,
+        doc: &mut Doc,
+    ) -> (usize, usize) {
+        let mut changed = (0, 0);
+        let end = Key::Char(start + len);
+        let mut k = Key::Char(start);
+        while k < end {
+            let c = self.lookup(k);
+            let r = *self.seq.get(c);
+            let off = k.minus(r.key);
+            let c = self.split_before(c, off);
+            let take = end.minus(k).min(r.len - off);
+            let c = self.split_after(c, take);
+            let old = r.eff;
+            let new = Eff {
+                undone: undone(r.op),
+                deleted: deleted.unwrap_or(old.deleted),
+            };
+            // The effect index of `c` counts the records before it, so it
+            // is the same before and after `c` changes.
+            let at = self.seq.prefix(c, eff_metric);
+            self.seq.update(c, |r| r.eff = new);
+            match (old.visible(), new.visible()) {
+                (true, false) => {
+                    doc.delete(at, take as usize);
+                    changed.1 += take as usize;
+                }
+                (false, true) => {
+                    doc.reinsert(at, char_number(k), take);
+                    changed.0 += take as usize;
+                }
+                _ => {}
+            }
+            self.coalesce(c);
+            k = k.plus(take);
+        }
+        changed
     }
 
     /// Inserts the record of op `i` (`op.len` characters) at prepare-visible
@@ -723,7 +1116,7 @@ impl Walker {
     ///   first `x` that the new node precedes starts that sibling's subtree,
     ///   so inserting just before `x` (or just before `R` if there is no such
     ///   `x`) yields the in-order traversal.
-    fn integrate(&mut self, store: &Store, i: u32, op: &Op) -> Cursor {
+    fn integrate(&mut self, store: &Store, i: u32, op: &Op, undone_e: bool) -> Cursor {
         let pos = op.pos as usize;
         // Left origin, and the first record of the region (L, R).
         let (left, mut cur) = if pos == 0 {
@@ -749,7 +1142,7 @@ impl Walker {
                 None => break (None, self.seq.end()),
                 Some(c) => {
                     let r = *self.seq.get(c);
-                    if r.prep != Prep::NotInsertedYet {
+                    if r.prep.ins {
                         break (Some(r.key), c);
                     }
                     region.push((c, r));
@@ -829,8 +1222,11 @@ impl Walker {
                 key: Key::Char(op.chars_start),
                 len: op.len,
                 op: i,
-                prep: Prep::Ins,
-                eff: Eff::Ins,
+                prep: Prep::VISIBLE,
+                eff: Eff {
+                    undone: undone_e,
+                    deleted: false,
+                },
                 parent,
                 side,
                 right_origin: right,
@@ -872,16 +1268,22 @@ impl Walker {
     fn has_right_child_by_scan(&self, left: Parent) -> bool {
         self.seq
             .iter()
-            .any(|r| r.parent == left && r.side == Side::Right && r.prep != Prep::NotInsertedYet)
+            .any(|r| r.parent == left && r.side == Side::Right && r.prep.ins)
     }
 
     // -- Checks ---------------------------------------------------------------
 
-    /// Checks (W1)–(W4), and (I2), (I3) and (I5) against a direct
+    /// Checks (W1)–(W5), and (I2), (I3) and (I5) against a direct
     /// recomputation. `doc` must be the visible text of the effect version,
-    /// which must be every applied event. Test support only: it walks per
-    /// character.
-    pub(super) fn check(&self, store: &Store, doc: &Doc) -> Result<(), String> {
+    /// which must be every applied event, and `e_count(i)` the replica's
+    /// effect count of event `i` (`control` module docs). Test support
+    /// only: it walks per character.
+    pub(super) fn check(
+        &self,
+        store: &Store,
+        doc: &Doc,
+        e_count: impl Fn(u32) -> u32,
+    ) -> Result<(), String> {
         self.seq.check()?;
         // (W2), (W3), and record sanity.
         let mut c = self.seq.first();
@@ -903,6 +1305,9 @@ impl Walker {
                     let er = store.rec(e);
                     if e != r.op || n + r.len > er.chars_start + er.len {
                         return Err(format!("{:?}: record crosses its op", r.key));
+                    }
+                    if e < self.base {
+                        return Err(format!("{:?}: inserted before the base", r.key));
                     }
                 }
                 Key::Base(_) => {}
@@ -930,7 +1335,7 @@ impl Walker {
         let doc_chars: Vec<u32> = doc.spans().flat_map(|s| s.start..s.start + s.len).collect();
         let mut at = 0;
         for r in self.seq.iter() {
-            if r.eff != Eff::Ins {
+            if !r.eff.visible() {
                 continue;
             }
             for k in 0..r.len {
@@ -952,32 +1357,67 @@ impl Walker {
             ));
         }
 
-        // (I2), (I3): states agree with the prepare set and the targets.
+        // Undo counts of P and E over the events from the base, by reverse
+        // topological evaluation (`control` module docs); (W5) and the
+        // replica's counts must agree with them.
+        let n = u32::try_from(store.len()).expect("event indices fit in u32");
+        if self.base as usize + self.pc.len() != n as usize {
+            return Err("(W5): prepare counts do not cover the applied events".into());
+        }
         let prepare = closure_above(store, &self.prepare, self.base);
-        // key -> (deletes in P targeting it, deletes in E targeting it)
+        let in_p = |i: u32| prepare.contains(&i);
+        let count_p = counts_from(store, self.base, n, in_p)?;
+        let count_e = counts_from(store, self.base, n, |_| true)?;
+        for i in self.base..n {
+            let k = (i - self.base) as usize;
+            let want = if in_p(i) { count_p[k] } else { 0 };
+            if self.pc[k] != want {
+                return Err(format!(
+                    "(W5): event {i}: count {}, expected {want}",
+                    self.pc[k]
+                ));
+            }
+            if count_e[k] != e_count(i) {
+                return Err(format!(
+                    "event {i}: effect count {} from the base, {} in the replica",
+                    count_e[k],
+                    e_count(i)
+                ));
+            }
+        }
+        let active = |counts: &[u32], d: u32| counts[(d - self.base) as usize] == 0;
+
+        // (I2), (I3): states agree with the prepare set, the counts and the
+        // targets. key -> (active deletes in P, active deletes in E).
         let mut dels: BTreeMap<Key, (usize, usize)> = BTreeMap::new();
         let mut start = 0;
         for &(e, end) in &self.targets {
-            let in_p = prepare.contains(&e);
+            let p = in_p(e) && active(&count_p, e);
+            let a = active(&count_e, e);
             for range in &self.pool[start..end] {
                 for k in 0..range.len {
                     let d = dels.entry(range.start.plus(k)).or_default();
-                    d.0 += usize::from(in_p);
-                    d.1 += 1;
+                    d.0 += usize::from(p);
+                    d.1 += usize::from(a);
                 }
             }
             start = end;
         }
         for r in self.seq.iter() {
-            let inserted = r.op == BASE || r.op < self.base || prepare.contains(&r.op);
+            let real = r.op != BASE;
+            let inserted = !real || in_p(r.op);
+            let undone_p = real && inserted && !active(&count_p, r.op);
+            let undone_e = real && !active(&count_e, r.op);
             for k in 0..r.len {
                 let key = r.key.plus(k);
-                let (in_prepare, all) = dels.get(&key).copied().unwrap_or_default();
-                let expected_prep = match (inserted, in_prepare) {
-                    (false, 0) => Prep::NotInsertedYet,
-                    (false, _) => return Err(format!("{key:?} deleted but not inserted in P")),
-                    (true, 0) => Prep::Ins,
-                    (true, n) => Prep::Del(n),
+                let (dels_p, dels_e) = dels.get(&key).copied().unwrap_or_default();
+                if !inserted && dels_p > 0 {
+                    return Err(format!("{key:?} deleted but not inserted in P"));
+                }
+                let expected_prep = Prep {
+                    ins: inserted,
+                    undone: undone_p,
+                    dels: dels_p,
                 };
                 if r.prep != expected_prep {
                     return Err(format!(
@@ -985,7 +1425,10 @@ impl Walker {
                         r.prep
                     ));
                 }
-                let expected_eff = if all > 0 { Eff::Del } else { Eff::Ins };
+                let expected_eff = Eff {
+                    undone: undone_e,
+                    deleted: dels_e > 0,
+                };
                 if r.eff != expected_eff {
                     return Err(format!(
                         "{key:?}: s_e {:?}, expected {expected_eff:?}",
@@ -996,6 +1439,58 @@ impl Walker {
         }
         Ok(())
     }
+}
+
+impl Walker {
+    /// Checks that every delete the state holds has a `low` (store module
+    /// docs) at most the insert index of each target it knows by number,
+    /// and below the base if it targets a base character, whose insert is
+    /// before the base. Test support.
+    pub(super) fn check_delete_lows(&self, store: &Store) -> Result<(), String> {
+        let mut start = 0;
+        for &(d, end) in &self.targets {
+            let low = store.low(d);
+            for range in &self.pool[start..end] {
+                let bound = match range.start {
+                    Key::Char(n) => store.event_of_char(n),
+                    Key::Base(_) => self.base.saturating_sub(1),
+                };
+                if low > bound {
+                    return Err(format!("delete {d}: low {low} above a target ({bound})"));
+                }
+            }
+            start = end;
+        }
+        Ok(())
+    }
+}
+
+/// The undo counts (`control` module docs) of the version `{i ∈ base..n :
+/// in_version(i)}`, indexed by `i − base`, by reverse topological
+/// evaluation: a control op is effective iff its count is 0 once every
+/// later op has been evaluated. Errs if a control op lists an op below
+/// `base`. Test support.
+pub(super) fn counts_from(
+    store: &Store,
+    base: u32,
+    n: u32,
+    in_version: impl Fn(u32) -> bool,
+) -> Result<Vec<u32>, String> {
+    let mut count = vec![0u32; (n - base) as usize];
+    for i in (base..n).rev() {
+        if !in_version(i) || !store.rec(i).kind.is_control() {
+            continue;
+        }
+        if count[(i - base) as usize] == 0 {
+            for t in store.ctl(i) {
+                if t < base {
+                    return Err(format!("control op {i} lists {t}, below the base {base}"));
+                }
+                count[(t - base) as usize] += 1;
+            }
+        }
+    }
+    Ok(count)
 }
 
 /// Renders the logical state (records, prepare version, targets), never the
@@ -1017,8 +1512,66 @@ impl fmt::Debug for Walker {
             .field("records", &self.seq)
             .field("prepare", &self.prepare)
             .field("targets", &targets)
+            .field("prepare_counts", &self.pc)
             .finish()
     }
+}
+
+/// What a live control op does to the effect version, for
+/// [`Walker::apply_control`].
+///
+/// Ownership: the replica owns the undo counts and the document in separate
+/// fields, so it lends the counts as a shared closure and the document as
+/// `&mut` at once, while the state is borrowed from a third field.
+pub(super) struct Effect<'a> {
+    /// The net flips the replica's propagation returned.
+    pub(super) flips: &'a [Flip],
+    /// Whether op `i` is undone in the effect version, after the op.
+    pub(super) undone: &'a dyn Fn(u32) -> bool,
+    /// The visible text of the effect version, before the op.
+    pub(super) doc: &'a mut Doc,
+}
+
+/// The character number of an inserted character's key.
+fn char_number(k: Key) -> u32 {
+    match k {
+        Key::Char(n) => n,
+        Key::Base(_) => unreachable!(
+            "an undo touches no base character (`egwalker` module docs, \"Base check\")"
+        ),
+    }
+}
+
+/// `ranges` (half-open) sorted by start, with overlapping or touching
+/// ranges merged and empty ones dropped.
+fn merge_ranges(mut ranges: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
+    ranges.sort_unstable();
+    let mut out: Vec<(u32, u32)> = Vec::with_capacity(ranges.len());
+    for (a, b) in ranges {
+        match out.last_mut() {
+            Some(last) if a <= last.1 => last.1 = last.1.max(b),
+            _ if a < b => out.push((a, b)),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Pushes the intersections of `(a, b)` with the merged `list` to `out`.
+fn intersect(list: &[(u32, u32)], (a, b): (u32, u32), out: &mut Vec<(u32, u32)>) {
+    let first = list.partition_point(|r| r.1 <= a);
+    for &(x, y) in &list[first..] {
+        if x >= b {
+            break;
+        }
+        out.push((x.max(a), y.min(b)));
+    }
+}
+
+/// Whether the merged `list` contains `x`.
+fn contains(list: &[(u32, u32)], x: u32) -> bool {
+    let k = list.partition_point(|r| r.1 <= x);
+    list.get(k).is_some_and(|r| r.0 <= x)
 }
 
 fn to_u32(n: usize) -> u32 {
@@ -1129,17 +1682,28 @@ pub(super) fn closure_above(store: &Store, parents: &[u32], floor: u32) -> BTree
 mod tests {
     use super::*;
     use crate::text::egwalker::store::Pending;
-    use deve_model::ActorId;
+    use deve_model::{ActorId, IntentId};
 
     fn pending(id: u64, parents: Vec<u32>, kind: Kind, pos: u32, len: u32, text: &str) -> Pending {
         Pending {
             id: OpId::from_u64(id),
             author: ActorId::from_u64(1),
+            intent: IntentId::from_u64(id),
             parents,
             kind,
             pos,
             len,
             text: text.into(),
+            ctl: Vec::new(),
+            low: 0,
+        }
+    }
+
+    fn deleted(dels: usize) -> Prep {
+        Prep {
+            ins: true,
+            undone: false,
+            dels,
         }
     }
 
@@ -1147,7 +1711,8 @@ mod tests {
     /// bound (reaching it through events would take billions of them).
     /// Advance and retreat must step across the bound without wrapping,
     /// and the character must stay hidden from position mapping until the
-    /// last delete is retreated.
+    /// last delete is retreated. 64-bit only: the count is a `usize`.
+    #[cfg(target_pointer_width = "64")]
     #[test]
     fn delete_count_crosses_the_u32_bound() {
         let mut store = Store::default();
@@ -1155,6 +1720,7 @@ mod tests {
         store.push(&pending(2, vec![0], Kind::Delete, 0, 1, ""));
         let start = u32::MAX as usize;
         let mut w = Walker::new(0, 0, 8);
+        w.pc = vec![0, 0];
         let at = w.seq.end();
         w.insert_rec(
             at,
@@ -1162,8 +1728,11 @@ mod tests {
                 key: Key::Char(0),
                 len: 1,
                 op: 0,
-                prep: Prep::Del(start),
-                eff: Eff::Del,
+                prep: deleted(start),
+                eff: Eff {
+                    undone: false,
+                    deleted: true,
+                },
                 parent: Parent::Root,
                 side: Side::Right,
                 right_origin: None,
@@ -1176,23 +1745,23 @@ mod tests {
         w.targets.push((1, 1));
         let prep = |w: &Walker| w.seq.iter().next().unwrap().prep;
         w.shift(&store, 1, true);
-        assert_eq!(prep(&w), Prep::Del(start + 1));
+        assert_eq!(prep(&w), deleted(start + 1));
         assert_eq!(w.prepare_len(), 0);
         w.shift(&store, 1, true);
-        assert_eq!(prep(&w), Prep::Del(start + 2));
+        assert_eq!(prep(&w), deleted(start + 2));
         for expected in [start + 1, start, start - 1] {
             w.shift(&store, 1, false);
-            assert_eq!(prep(&w), Prep::Del(expected));
+            assert_eq!(prep(&w), deleted(expected));
             assert_eq!(w.prepare_len(), 0, "still deleted at {expected}");
         }
-        // The last retreats: Del 2 -> Del 1 -> Ins.
+        // The last retreats: 2 deletes -> 1 -> visible.
         let c = w.seq.first().unwrap();
-        w.seq.update(c, |r| r.prep = Prep::Del(2));
+        w.seq.update(c, |r| r.prep = deleted(2));
         w.shift(&store, 1, false);
-        assert_eq!(prep(&w), Prep::Del(1));
+        assert_eq!(prep(&w), deleted(1));
         assert_eq!(w.prepare_len(), 0);
         w.shift(&store, 1, false);
-        assert_eq!(prep(&w), Prep::Ins);
+        assert_eq!(prep(&w), Prep::VISIBLE);
         assert_eq!(w.prepare_len(), 1);
     }
 
