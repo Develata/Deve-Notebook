@@ -846,6 +846,35 @@ pub fn text_undo_fixtures() -> Vec<TextUndoFixture> {
         checkpoints: vec![at(1, out(chars(&[(21, 0, "y", A)]), vec![], vec![]))],
     });
 
+    // E22, control ops are not coverable (U4 review). x (op 1) is in
+    // (A, 1). u1 (op 2) undoes (A, 1) with its own intent (A, 5): x
+    // hidden. y (op 3) is a primary op in (A, 5), the same key as u1. u2
+    // (op 4) undoes (A, 5): it covers y only, never u1, so x stays hidden
+    // and y is hidden too. A replica that lets u2 cover u1 cancels u1 and
+    // shows x.
+    v.push(TextUndoFixture {
+        name: "E22: control ops are not coverable".into(),
+        events: vec![
+            insert(1, A, 1, &[], 0, "x"),
+            undo(2, A, 5, &[1], A, 1),
+            insert(3, A, 5, &[2], 0, "y"),
+            undo(4, A, 6, &[3], A, 5),
+        ],
+        expected: out(
+            vec![],
+            undone(&[(1, &[2]), (3, &[4])]),
+            control(&[(2, A, &[1]), (4, A, &[3])]),
+        ),
+        checkpoints: vec![at(
+            3,
+            out(
+                chars(&[(3, 0, "y", A)]),
+                undone(&[(1, &[2])]),
+                control(&[(2, A, &[1])]),
+            ),
+        )],
+    });
+
     // E21, a hidden right origin orders concurrent siblings (U1 review).
     // a (op 1, A) and b (op 2, B) are concurrent roots: right children of
     // root with right origin end, so a before b by CharId. u (op 3, B)

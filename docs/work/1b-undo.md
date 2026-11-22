@@ -349,7 +349,7 @@ These are the gate for the B3 implementation, in `ReferenceText`, `EgWalkerText`
 | `P` and `E` sharing one undo state | E13 |
 | A retreated `Revert` re-enables its targets unconditionally | E15, position probe |
 | Rebuild from a visible-only base | E7 |
-| Horizon not applied to `Revert` | E16 |
+| Horizon not applied to `Revert` | E16 (**rules v2 only**) |
 | One effective bit per control op instead of per pair | E17 (**rules v2 only**: with an empty horizon the two are equivalent, so no v1 history can kill it) |
 | Batch `Revert` toggling targets one by one | E18 |
 | Lamport recomputed on the filtered tree DAG | `c → U(c) → R(U) → m` and `c → n`, where `m` and `n` rename the same node and `id(n) > id(m)`. On the full DAG `m` replays last; on the filtered DAG both have the same height and `n` replays last. A second vector catches a mutant that drops only undone moves and keeps control nodes: `c → d → m` and `c → n`, with `m` and `n` renaming the same node, `id(n) > id(m)`, and only `d` undone at the end. The correct heights are 3 and 2; with `d` contracted they are 2 and 2, and the final names differ. |
