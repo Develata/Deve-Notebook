@@ -1,6 +1,6 @@
-# Phase 1b undo semantics (B3 spec, draft r4)
+# Phase 1b undo semantics (B3 spec, draft r5)
 
-Status: **draft r4, awaiting cross-model re-review and owner sign-off** (`1b.md`, B3). No implementation starts before both.
+Status: **draft r5, awaiting owner sign-off** (`1b.md`, B3). No implementation starts before both.
 
 **Review history:**
 
@@ -8,7 +8,8 @@ Status: **draft r4, awaiting cross-model re-review and owner sign-off** (`1b.md`
 - The r2 delta review kept the `Revert` model and named two remaining blockers ([record](../research/2026-11-22-undo-spec-r2-codex-review.md)).
 - r3 applied the owner's D30: redo is a `Revert` of specific undo ops, and the undo horizon freezes state.
 - The r3 delta review found the semantics well-defined ([record](../research/2026-11-22-undo-spec-r3-codex-review.md)). Its blockers concern how the per-op state is reported and summarized.
-- r4 fixes them. "Changes in r4" at the end maps each r3 finding to its fix.
+- r4 fixed them.
+- The r4 review ([record](../research/2026-11-22-undo-spec-r4-codex-review.md)) passed the rules v1 single-DAG kernel with no blocker, and found two local blockers. r5 fixes both: multi-document scope (V2), and the tree target encoding for F11. "Changes in r5" at the end maps each finding to its fix.
 
 **Rules v1 and v2 (D31).**
 
@@ -150,6 +151,8 @@ The optimized replay must equal §2–3.2 on every input.
 - **Rebuild bases.** A base `B` is usable for replaying a suffix `S` only if, for every control op in `S`, everything that can influence its effect is at or after `B`, or is held by stable ID. That includes:
   - every op it covers or transitively targets;
   - every **competing** `Revert` of those control ops, including ones on other branches of the DAG;
+  - every still-effective `Undo` that covers a primary op the suffix reaches, even one the suffix does not name (r4 review: with `u1 ∥ u2` both covering `i`, reverting `u1` must not re-show `x`, because `u2` still hides it);
+  - each such character's active-delete contributions, as a count or an index;
   - their horizons;
   - every character such an op can restore, with `CharId`, value, author, tree structure and delete targets.
 
@@ -182,7 +185,7 @@ All rules depend only on the op and its past.
     - Either violation of the `Revert` rules returns `InvalidRevert`.
   - Both errors come after `DuplicateEvent` and `MissingParent`. Archive availability never affects them.
 - **V2, scope.** Covering never crosses DAGs.
-  - A multi-document intent is undone by one `Undo` per document, plus one for the tree. They share the undoer's own intent, and each takes effect on its own.
+  - A multi-document intent is undone by one `Undo` per DAG in which the undoer's base holds at least one primary op of that intent, and only those. An intent that touched two documents and no tree move takes two `Undo`s; one that also moved a node takes a third, for the tree (E19). The `Undo`s share the undoer's own intent, and each takes effect on its own.
   - A replica that has received some of them shows them partly applied.
 - **V3, authorization** (ledger rule, B5; `ledger_past`).
   - **Capability level of a control op.**
@@ -290,6 +293,15 @@ All rules depend only on the op and its past.
   5. `control()[u]` is effective for `x` only. `control()[r]` is effective for `y`.
   6. After a further seal and compaction freeze `y` too, full and reloaded replicas give the same output.
   7. Two companion `Revert`s of a frozen-target control op differ only in whether their `auth_deps` reach `M_k`. The one that does not reach `M_k` is accepted, and the one that does is `InvalidRevert`.
+- **E18, a batch `Revert` over a chain** (rules v1).
+  1. `i` inserts `x`, then `u` undoes it, and `r = Revert([u])`.
+  2. `s = Revert([u, r])`.
+  3. `r` is cancelled, but `s` cancels `u` directly, so `x` stays visible.
+  4. Expected: `control()[u] = {}`, `control()[r] = {}`, `control()[s] = {x}`.
+  5. The same history is also encoded with every ID order, and the result must not depend on the order in which targets are visited.
+- **E19, multi-document scope** (rules v1).
+  1. Intent `K` inserts `x` in `D1` and `y` in `D2`, and makes no tree move. Undoing `K` takes exactly two `Undo`s, and a tree `Undo` would be `EmptyUndo`.
+  2. With one tree move in `K` as well, it takes three.
 
 ## 7. Checkable rules
 
@@ -306,7 +318,10 @@ These are the gate for the B3 implementation, in `ReferenceText`, `EgWalkerText`
 - **U9, compared output.**
   - `visible()` as in 1a.
   - `undone()`: each undone primary op, with the effective undos covering it.
-  - `control()`: each control op with its ID, its author, and the set of primary ops it reaches for which it is effective. This is the pair relation of §2, so one op that is effective for some ops and not for others is reported exactly.
+  - `control()`: every control op, including those with an empty set, with its ID, its author and `effective_on(c) = { o ∈ reach(c) ∩ V | c is effective for o }`.
+    - `reach(Undo u)` is the set of primary ops `u` covers.
+    - `reach(Revert r)` is the union of `reach(t)` over its targets `t`.
+    - This is the pair relation of §2 restricted to the pairs that can matter. An `Undo` of `x` alone reports `{x}` even though, by §2, it is also "effective" for an unrelated `y` it does not cover (r4 review).
   - For the tree, `nodes()` as in 1a.
 
   Undoers and redoers are attributed in these, separately from authors. [1b-compaction.md](1b-compaction.md) keeps all three across compaction.
@@ -320,7 +335,7 @@ These are the gate for the B3 implementation, in `ReferenceText`, `EgWalkerText`
   - Intent keys come from `{(A, 0), (A, 1), (B, 0)}`, with the author derived from the key. This argument covers only the covering predicate.
   - Attribution is tested separately: three authors, invariance under renaming, and an independent undoer.
   - Longer control chains are covered by fixtures E14 and E15.
-- **U12, fixtures.** E1–E17.
+- **U12, fixtures.** E1–E15, E18 and E19 are rules v1. E16 and E17 are rules v2 (D31).
 - **U13.** Undo across critical versions (E7), with and without clearing. Statistics show the rebuild path was taken.
 - **U14, mutation checks.** Each of the following must fail at least one test:
 
@@ -335,7 +350,8 @@ These are the gate for the B3 implementation, in `ReferenceText`, `EgWalkerText`
 | A retreated `Revert` re-enables its targets unconditionally | E15, position probe |
 | Rebuild from a visible-only base | E7 |
 | Horizon not applied to `Revert` | E16 |
-| One effective bit per control op instead of per pair | E17 |
+| One effective bit per control op instead of per pair | E17 (**rules v2 only**: with an empty horizon the two are equivalent, so no v1 history can kill it) |
+| Batch `Revert` toggling targets one by one | E18 |
 | Lamport recomputed on the filtered tree DAG | `c → U(c) → R(U) → m` and `c → n`, where `m` and `n` rename the same node and `id(n) > id(m)`. On the full DAG `m` replays last; on the filtered DAG both have the same height and `n` replays last. A second vector catches a mutant that drops only undone moves and keeps control nodes: `c → d → m` and `c → n`, with `m` and `n` renaming the same node, `id(n) > id(m)`, and only `d` undone at the end. The correct heights are 3 and 2; with `d` contracted they are 2 and 2, and the final names differ. |
 
 ## 8. Interplay with compaction
@@ -370,7 +386,11 @@ Under D30, a frozen op's state never changes again, so compaction keeps its obse
 ## 10. Format consequences (for F11, F12 and B5)
 
 - **Envelope:** a mandatory `intent: IntentId` (16 bytes), read with `author`.
-- **Target:** a document (text DAG) or the tree (its own target value, with tree parents).
+- **Target:** `Doc(DocId)` for the text DAG of one document, or `Tree` for the repository's tree DAG.
+  - A tree op's parents are tree ops.
+  - The moved node is in the payload (`child: New | Existing`), never in the envelope target. A creating move cannot name its own ID (F7), and one tree `Undo` can act on moves of several nodes.
+  - So F11's `NodeId` target is replaced by `Tree` (a consequence of D30's F7 amendment).
+  - B5 fixes the tag, the illegal combinations (a text payload with `Tree`, tree parents on a `Doc` op) and signed vectors: a tree `New`, a tree `Undo` over moves of two nodes, and a target–parent mismatch.
 - **Payloads:**
   - `Undo { target_author, target_intent }`;
   - `Revert { targets: [OpId] }`, non-empty, sorted and without duplicates.
@@ -403,8 +423,19 @@ Proposed home: the Op v1 ADR at B7 (Q4).
 
 - **Q1. Decided (D30):** redo reverts specific undo ops, and the horizon freezes state.
 - **Q2.** Undoing another actor's intent, or reverting another actor's control op, needs `undo-any`. The owner holds it, and agents get `undo-own` by default.
-- **Q3.** A multi-document intent is undone by one op per document, plus one for the tree (default).
+- **Q3.** A multi-document intent is undone by one op per DAG it touched (default; V2).
 - **Q4.** Record §11 in the Op v1 ADR (default) or in its own ADR.
+
+## Changes in r5 (from the r4 review)
+
+| r4 finding | Fix |
+|---|---|
+| Multi-document scope demands an impossible tree `Undo` (blocker, v1) | One `Undo` per DAG the intent touched (V2, Q3); E19 |
+| No unique envelope target for tree ops (blocker, F11 only) | `Doc(DocId)` or `Tree`; the node goes in the payload (§10); F11 updated |
+| U9 is not literally the §2 relation | `effective_on` defined over `reach` (U9) |
+| Non-empty rebuild base misses independent covering undos | Added to the condition (§3.3) |
+| No fixed vector for a batch `Revert` | E18 |
+| U12 and U14 rows that cannot hold in v1 | Marked rules v2 (U12, U14) |
 
 ## Changes in r4 (from the r3 delta review)
 

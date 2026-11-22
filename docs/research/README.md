@@ -26,6 +26,7 @@ Dated research behind the re-architecture (ADR 0016–0020). Evidence, not live 
 | `2026-11-22-epoch-deferral-codex-review.md` | GPT-6.2 assessment of freezing Op v1 without the epoch protocol: unsound as written (ADR 0017 gate; needs a version-monotonic dependency rule), but v1 ops need no epoch fields if originals are kept |
 | `2026-11-22-b2-<trace>.json` | Phase 1b B2: the same traces after the kernel rewrite. Every B2 trigger passes; summary in `docs/work/1b.md` (B2 results) |
 | `2026-11-22-b2-codex-review.md` | GPT-6.2 review and delta review of the B2 kernel diff (one blocker, fixed; PASS) |
+| `2026-11-22-undo-spec-r4-codex-review.md` | GPT-6.2 review of the undo spec r4 (rules v1 single-DAG kernel PASS; two local blockers fixed in r5; implementability mapped onto the B2 kernel) |
 | `2026-11-22-loro-fuguemax-diff.md` | W5: Loro 1.18.0 against FugueMax on the shared fixtures and 4,500 random histories. Loro orders like plain Fugue, so ADR 0017's fallback condition is not met |
 | `2026-11-19-competitor-bench/` | Standalone crate (not a workspace member) behind the survey's comrak timings and plain-CommonMark degradation cases |
 | `2026-11-crdt/` | CRDT / replicated-history survey: brief, synthesized report (`report.md`), GPT-6.2 independent report, five research notes, and a reproducible benchmark harness (`notes/crdtbench/`, standalone crate) |
