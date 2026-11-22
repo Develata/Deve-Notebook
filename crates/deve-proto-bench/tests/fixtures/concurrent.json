@@ -1,0 +1,19 @@
+{
+  "kind": "concurrent",
+  "endContent": "#>ZabXcd!root2",
+  "numAgents": 3,
+  "txns": [
+    { "parents": [], "numChildren": 2, "agent": 0, "time": "2026-01-01T00:00:00Z",
+      "patches": [[0, 0, "ab😀cd"]], "_dtSpan": [0, 5] },
+    { "parents": [0], "numChildren": 1, "agent": 1, "time": "2026-01-01T00:00:01Z",
+      "patches": [[2, 1, "X"], [5, 0, "!"]], "_dtSpan": [5, 8] },
+    { "parents": [0], "numChildren": 1, "agent": 2, "time": "2026-01-01T00:00:02Z",
+      "patches": [[0, 0, "Z"]], "_dtSpan": [8, 9] },
+    { "parents": [1, 2], "numChildren": 1, "agent": 0, "time": "2026-01-01T00:00:03Z",
+      "patches": [[0, 0, ">"]], "_dtSpan": [9, 10] },
+    { "parents": [], "numChildren": 1, "agent": 1, "time": "2026-01-01T00:00:04Z",
+      "patches": [[0, 0, "root2"]], "_dtSpan": [10, 15] },
+    { "parents": [3, 4], "numChildren": 0, "agent": 2, "time": "2026-01-01T00:00:05Z",
+      "patches": [[0, 0, "#"]], "_dtSpan": [15, 16] }
+  ]
+}

@@ -1,0 +1,131 @@
+# deve-proto-bench: scenario list
+
+Phase 1b benchmark entry (`docs/work/1b.md`, B1). Not shipped. It replays editing traces
+through the 1a text kernel (`deve_crdt::text::EgWalkerText`), measures latency, memory and
+correctness, evaluates the B2 triggers, and writes one JSON artifact per trace to
+`docs/research/`. Numbers from the Mac are indicative; spike 2 reruns on the Debian host (F14).
+
+## Traces
+
+Traces are fetched, never committed: `traces/` is gitignored, and `egwalker-paper` declares
+no license. All positions and delete lengths count Unicode scalar values (F1).
+
+| Trace | Source | Raw / preprocessed | Agents | Txns | Patches | Final length |
+|---|---|---|---|---|---|---|
+| S1 | `josephg/egwalker-paper` @ `4d9bef55e4f2e3b3b8b0efe8f91cd35d34ed35a8`, `datasets/S1.json` | raw `automerge-paper`, **preprocessed** (duplicated 3x by `dt bench-duplicate`) | 1 | 1 | 166,296 | 314,556 |
+| S2 | same, `datasets/S2.json` | raw `seph-blog1`, **preprocessed** (3x) | 1 | 1 | 67,620 | 170,307 |
+| S3 | same, `datasets/S3.json` | raw `egwalker`, **preprocessed** (1x; contains non-BMP characters) | 1 | 1 | 84,635 | 122,271 |
+| C1 | same, `datasets/C1.json` | raw `friendsforever`, **preprocessed** (25x) | 2 | 93,151 | 146,075 | 534,050 |
+| C2 | same, `datasets/C2.json` | raw `clownschool`, **preprocessed** (25x) | 3 | 134,476 | 160,700 | 528,700 |
+| A1 | same, `datasets/A1.json` | raw `node_nodecc` (git import), **preprocessed** (1x) | 204 | 955 | 53,622 | 38,142 |
+| A2 | same, `datasets/A2.json` | raw `git-makefile` (git import), **preprocessed** (2x; 5 root txns) | 375 | 3,210 | 31,912 | 227,352 |
+| automerge-paper | `josephg/editing-traces` @ `762fa6c51605c88a05ebe5c4b9d4540caca30b97`, `sequential_traces/automerge-paper.json.gz` (CC BY 4.0), gunzipped | **raw, undecompressed original** (sequential: a chain) | 1 | 259,778 | see artifact | see artifact |
+
+The eight traces cover: long single-agent histories (S1-S3), two and three agents with many
+small concurrent transactions (C1, C2), git imports with hundreds of agents and merges, which
+can hold concurrent inserts at the same position (A1, A2), and the original sequential trace.
+
+Formats:
+
+- Concurrent (S1-A2): `{"kind":"concurrent","endContent","numAgents","txns":[{"parents":[idx],"agent","patches":[[pos,del,ins]],..}]}`.
+  Parent indices point to earlier transactions; a transaction with no parents is a root.
+- Sequential (automerge-paper): `{"startContent":"","endContent","txns":[{"patches":[[pos,del,ins]],..}]}`,
+  read as a chain. A patch may carry extra trailing elements; they are ignored.
+
+## Conversion
+
+Each patch becomes one `TextEvent`, or two when it both deletes and inserts (delete first,
+then insert at the same `pos`). A patch with no deletion and no insertion produces no event.
+The first event of a transaction has as `text_parents` the last event of each parent
+transaction (a transaction that produced no event passes its own parents on); later events
+have the previous event. `id = OpId::from_u64(seq)` counting from 1 in trace order;
+`author = ActorId::from_u64(agent)` (agent 0 for the sequential format); `auth_deps` is empty.
+Trace order is a causal order and is the replay order. The replayed text must equal
+`endContent`; a mismatch is reported (first differing position and context, whether it is a
+pure ordering difference, whether the unoptimized replay agrees), never worked around.
+
+## Fetch and verify
+
+From the repository root:
+
+```sh
+cd crates/deve-proto-bench && mkdir -p traces
+for t in S1 S2 S3 C1 C2 A1 A2; do
+  curl -fsSL -o traces/$t.json \
+    https://raw.githubusercontent.com/josephg/egwalker-paper/4d9bef55e4f2e3b3b8b0efe8f91cd35d34ed35a8/datasets/$t.json
+done
+curl -fsSL https://raw.githubusercontent.com/josephg/editing-traces/762fa6c51605c88a05ebe5c4b9d4540caca30b97/sequential_traces/automerge-paper.json.gz \
+  | gunzip > traces/automerge-paper.json
+shasum -a 256 -c traces.sha256      # Linux: sha256sum -c traces.sha256
+```
+
+## Run
+
+Always a release build: one trace per process, because peak figures cover a process's
+lifetime. The driver spawns itself once per trace and mode, strictly one at a time.
+
+```sh
+cargo build --release --locked -p deve-proto-bench
+
+# One trace, one mode; JSON on stdout.
+target/release/deve-proto-bench run --trace crates/deve-proto-bench/traces/S2.json --mode egwalker
+target/release/deve-proto-bench run --trace crates/deve-proto-bench/traces/S2.json --mode reference
+
+# All eight traces, both modes; writes docs/research/<date>-b1-<trace>.json.
+target/release/deve-proto-bench artifact \
+  --trace-dir crates/deve-proto-bench/traces --out-dir docs/research \
+  [--traces S1,S2] [--cap-secs 600] [--ref-cap-secs 300] [--mem-cap-mb 4096] \
+  [--visible-every 100] [--no-reference] [--date YYYY-MM-DD]
+```
+
+Defaults: 600 s cap for each `EgWalkerText` pass, 300 s for `ReferenceText`, and a 4096 MB
+cap on `ReferenceText`'s live-heap growth (it keeps a causal closure per event, so memory
+grows quadratically and the heap cap is expected to bind first). `visible()` is called after
+every 100th event in pass 2.
+
+## What is measured
+
+- **Pass 1, `apply` only:** latency per event (p50, p95, p99, max) over all events, local-like
+  events and merge-like events; total replay time from empty; heap (live and peak from a
+  counting global allocator, `src/alloc_count.rs`, the only `unsafe` in the crate); on Linux
+  `VmRSS` and `VmHWM`; `EgWalkerStats`; the `endContent` check.
+- **Pass 2, `apply` plus `visible()`:** a second replay on a fresh replica, `visible()` after
+  every k-th `apply`, timing both. It is separate because `visible()` copies the document and
+  would inflate pass 1's peak heap. It replays only the prefix pass 1 reached.
+- **Local-like** means the event's `text_parents` equal the frontier of the events before it
+  in replay order; everything else, including a second root, is **merge-like**. It is computed
+  in a pre-pass, outside the timed loop.
+- **Heap sampling points:** after parsing, after conversion (parsed trace still alive), and
+  after dropping the parsed trace and allocating the sample buffers (the baseline, where the
+  peak is reset), then after replay. T3 uses baseline-relative figures.
+- **`ReferenceText` mode:** replays under its own caps, then compares `visible()` (including
+  `CharId` and author) with `EgWalkerText` on the same prefix.
+
+## B2 triggers (fixed before any number existed; `docs/work/1b.md` B2)
+
+B2 runs if any of these fires on any trace (release build). A verdict is `pass` when the
+trigger does not fire. Megabytes are decimal (10^6 bytes).
+
+| Id | Fires when |
+|---|---|
+| T1 | p95 of `apply` over local-like events > 4 ms |
+| T1b | p95 of `apply` + `visible()` > 16 ms |
+| T2 | full replay > 10 s, or a single event > 250 ms |
+| T3 | replica live heap after replay > 40 MB, or peak growth during replay > 80 MB over the live heap after conversion |
+
+Each artifact lists every threshold, the measured value and the verdict.
+
+## Concurrent load shape (for B6; B1 only records it)
+
+- 4 people and 8 agents for 30 minutes after a warm-up, over 8 hot documents and 10,000 cold ones.
+- People type in bursts of about 5 characters per second, with about 10 % deletes.
+- Agents write 1-4 KB blocks every 10-20 s plus small edits, on the same hot documents.
+- Cold documents are 2-50 KB with short histories; one random cold document is opened per second.
+
+## Tests
+
+`cargo test --locked -p deve-proto-bench` needs no fetched traces: `tests/fixtures/` holds a
+hand-written fixture in each format (a merge, two roots, a non-BMP character, a patch that
+both deletes and inserts, multi-patch and empty transactions, a no-op patch, a patch with a
+trailing element). The tests check the conversion, `endContent` equality on both kernels, the
+mismatch diagnostics, the caps, and the artifact's JSON shape.
