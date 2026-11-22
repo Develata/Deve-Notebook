@@ -1,12 +1,14 @@
-# Phase 1b undo semantics (B3 spec, draft r3)
+# Phase 1b undo semantics (B3 spec, draft r4)
 
-Status: **draft r3, awaiting cross-model re-review and owner sign-off** (`1b.md`, B3). No implementation starts before both.
+Status: **draft r4, awaiting cross-model re-review and owner sign-off** (`1b.md`, B3). No implementation starts before both.
 
 **Review history:**
 
 - r1 was rejected ([record](../research/2026-11-22-undo-spec-r1-codex-review.md)).
 - The r2 delta review kept the `Revert` model and named two remaining blockers ([record](../research/2026-11-22-undo-spec-r2-codex-review.md)).
-- r3 applies the owner's D30: redo is a `Revert` of specific undo ops, and the undo horizon freezes state. "Changes in r3" at the end maps each r2 finding to its fix.
+- r3 applied the owner's D30: redo is a `Revert` of specific undo ops, and the undo horizon freezes state.
+- The r3 delta review found the semantics well-defined ([record](../research/2026-11-22-undo-spec-r3-codex-review.md)). Its blockers concern how the per-op state is reported and summarized.
+- r4 fixes them. "Changes in r4" at the end maps each r3 finding to its fix.
 
 **Scope:**
 
@@ -48,6 +50,7 @@ This spec is new design. Stewen and Kleppmann (2024) treat a multi-value registe
   - The ledger resolves `H(c)` once per control op and passes it to the replica together with the op.
   - `P`, `E` and snapshots all use that one resolved value (r2 review, finding 5).
   - A primary op `o ∈ H(c)` is **frozen for `c`**.
+  - This is the one way `auth_deps` affect replay: through the resolved horizon, never through positions. Architecture §4 records it as a consequence of D30.
 - **Covering.** An `Undo u` *covers* a primary op `o` when all of these hold:
   - they are in the same DAG;
   - `key(o) = u.target`;
@@ -64,6 +67,15 @@ For a primary op `o ∈ V`, let `C_o` be the control ops `c ∈ V` for which `o`
 - `o` is **undone at `V`** iff some `Undo u ∈ C_o` covers `o` and is effective for `o`.
 
 Without manifests, `C_o` is every control op, and "effective for `o`" is simply "effective": no effective `Revert` lists it. That is the common case; the per-op filter only matters across the horizon.
+
+**Effectiveness is a relation on pairs `(c, o)`, not a bit per control op.** Across the horizon, one control op can be effective for one primary op and not for another (E17):
+
+1. `u` covers `x` and `y`.
+2. `r = Revert([u])` sees a manifest that freezes `x` only.
+3. `r` cancels `u` for `y` but not for `x`.
+4. The text shows `y`, and `x` stays hidden.
+
+Outputs, propagation and snapshots all use the pair relation (U9, §3.3, §8).
 
 Consequences:
 
@@ -118,10 +130,12 @@ The optimized replay must equal §2–3.2 on every input.
   1. `P` is moved to `parents(e)`, and `e` is interpreted there.
   2. `P` becomes `parents(e) ∪ {e}`, and `E` becomes `E ∪ {e}`.
   3. Output is emitted only from `E`: the net visibility change of each character over the whole event. One control op can flip an insert and a delete of the same character, and only the net result is emitted.
-- **Advance or retreat of a control op `c` in `P`.** Recompute, in `P`, every control op that `c` targets:
-  - each from **all of its incoming `Revert`s that are still effective**;
-  - propagating along `Revert` chains only where a value changed;
-  - then recomputing the undone bits of the primary ops whose effective covering undos changed.
+- **Advance or retreat of a control op `c` in `P`.** For each primary op `o` that `c` reaches, recompute, in `P`, the pairs `(t, o)` for every control op `t` that `c` targets:
+  - each from **all of its incoming `Revert`s that are still effective for `o`**;
+  - propagating along `Revert` chains only where a pair changed;
+  - then recomputing `o`'s undone bit.
+
+  An implementation may share one value across the primary ops whose horizons agree. Without manifests, all of them do.
 
   A retreated `Revert` does not simply re-enable its targets. A target stays cancelled while another effective `Revert` lists it (E15; r2 review, finding 2).
 - **Exact delete ranges.** A delete records the exact `CharId` ranges it targeted. Run-length records split along them.
@@ -144,6 +158,8 @@ The optimized replay must equal §2–3.2 on every input.
   - A node whose parent is unplaced stays listed with that parent (E12).
   - A move skipped as a cycle can become effective once the move causing the cycle is undone, if it then passes the cycle check (E6).
 - **Incremental semantics.** Apply a control op by undo–do–redo from the smallest timestamp among the moves whose undone bit changed.
+  - If no undone bit changed, no replay is needed. This happens, for example, when a second concurrent undo covers an already undone move.
+  - The audit relation (U9) is still updated.
 
 ## 5. Validity
 
@@ -152,19 +168,22 @@ All rules depend only on the op and its past.
 - **V1, shape** (`replay_past`; the horizon from `ledger_past`).
   - **`Undo`.** It must cover at least one primary op. Otherwise `EmptyUndo`.
   - **`Revert`.** Its targets are one or more distinct control ops, each in its `replay_past` and its DAG.
-  - **Reach of a `Revert`.** The primary ops it *reaches* are those covered by the `Undo`s reachable from its targets through `Revert` chains.
-    - If every one of them is frozen for it, it is invalid (D30).
-    - With mixed targets, it acts only on the unfrozen ones (§2).
+  - **Reach of a `Revert`.** The primary ops it *reaches* are those covered by the `Undo`s reachable from **any** of its targets through `Revert` chains.
+    - Freezing is judged against the `Revert`'s own `H(r)`.
+    - If every op in that union is frozen for it, it is invalid (D30; `docs/work/1b.md`, owner checkpoint item 1).
+    - Otherwise it is valid and acts only on the unfrozen ops (§2). A target whose own reach is entirely frozen may still appear in a valid batch.
     - Either violation of the `Revert` rules returns `InvalidRevert`.
   - Both errors come after `DuplicateEvent` and `MissingParent`. Archive availability never affects them.
 - **V2, scope.** Covering never crosses DAGs.
   - A multi-document intent is undone by one `Undo` per document, plus one for the tree. They share the undoer's own intent, and each takes effect on its own.
   - A replica that has received some of them shows them partly applied.
 - **V3, authorization** (ledger rule, B5; `ledger_past`).
-  - `required(author, c)` is defined as follows:
-    - for an `Undo` with `target.author = author`: `undo-own`; otherwise `undo-any`;
-    - for a `Revert` of a control op `c` written by `author`: `required(author, c)`; otherwise `undo-any`.
-  - A `Revert` needs the union of `required` over all its targets, checked once on its own ledger past, target and branch (r2 review, finding 8).
+  - **Capability level of a control op.**
+    - For an `Undo`: `undo-own` if `target.author` is its own author, otherwise `undo-any`.
+    - For a `Revert`: the highest of `edge(author, t)` over its targets `t`.
+  - **Edge rule.** `edge(a, t)` is `level(t)` if `t` was written by `a`, and `undo-any` otherwise.
+  - **Check.** A new `Revert` by author `a` needs the highest `edge(a, t)` over its targets. It is checked once, on its own ledger past, target and branch.
+  - **Retention.** `level(c)` is fixed when `c` is applied. Together with `c`'s author, it is kept for every control op for ever, including after compaction (§8). A later `Revert` that names a frozen control op is then authorized exactly as before compaction (r3 review, finding 3).
   - `undo-any` implies `undo-own`.
   - Signer and author must match the grant (architecture §4).
   - An op with missing authorization dependencies is parked.
@@ -214,7 +233,8 @@ All rules depend only on the op and its past.
   1. A long sequential history has `L w R`: a left neighbour `L`, a word `w` (`ow`) and a right neighbour `R`, each inserted by a different intent.
   2. Another intent deletes `w` (`dw`). No other delete targets `w`, and no op ever undoes `L`, `R` or `ow`, or deletes `L` or `R`. The gaps `L|w` and `w|R` are never edited.
   3. Many unrelated edits elsewhere create several critical versions.
-  4. Undoing `dw`'s intent yields `L w R` again, with `w`'s original `CharId`s. This runs with clearing on and off, and statistics show the rebuild path was taken.
+  4. Undoing `dw`'s intent yields `L w R` again, with `w`'s original `CharId`s. This runs with clearing on and off.
+  5. The fixture fixes a non-empty rebuild base after `dw`, where `w` is not visible. The test checks that this base is either rejected, or used with `w`'s record fetched by stable ID. A rebuild from the empty base does not satisfy it.
 - **E8, insert and delete in one intent.**
   1. `A` inserts `abc`, then deletes `b`, both in `a1`.
   2. Undo `a1`: the text is empty.
@@ -248,13 +268,21 @@ All rules depend only on the op and its past.
   2. `r1 ∥ r2` each revert `u`. With both applied, `x` is visible.
   3. An insert `y` at position 1 with parents `{r2}` is valid.
   4. To reach that insert, the walker must retreat `r1`. After the retreat, `u` must stay cancelled, because `r2` is still effective.
-  5. An unrelated event first merges both branches, so the retreat is really executed.
+  5. A neutral merge comes first: `r3 = Revert([u])` with parents `{r1, r2}`, which changes no text. The probe is applied after it, so the retreat of `r1` is really executed.
   6. Expected result: `xy`.
 - **E16, the horizon freezes state** (with [1b-compaction.md](1b-compaction.md)).
   1. `i` inserts `x`, and `u` undoes it. Both fall below `U_{k−1}`.
   2. Epoch `k` is compacted.
   3. A main-line `Revert([u])` whose ledger past contains `M_{k−1}` is `InvalidRevert`. Full and compacted replicas agree.
   4. Variant: a `Revert` targeting `u` and a newer undo `u′` of an unfrozen op acts only on `u′`'s op.
+- **E17, one undo across the horizon** (r3 review, finding 1).
+  1. One intent inserts `x`, then `y`.
+  2. `u` covers both.
+  3. `x` falls below `U_j`, and `y` does not.
+  4. `r = Revert([u])` sees `M_j`. The text is `y`.
+  5. `control()[u]` is effective for `x` only. `control()[r]` is effective for `y`.
+  6. After a further seal and compaction freeze `y` too, full and reloaded replicas give the same output.
+  7. Two companion `Revert`s of a frozen-target control op differ only in whether their `auth_deps` reach `M_k`. The one that does not reach `M_k` is accepted, and the one that does is `InvalidRevert`.
 
 ## 7. Checkable rules
 
@@ -271,7 +299,8 @@ These are the gate for the B3 implementation, in `ReferenceText`, `EgWalkerText`
 - **U9, compared output.**
   - `visible()` as in 1a.
   - `undone()`: each undone primary op, with the effective undos covering it.
-  - `control()`: each control op with its effective bit.
+  - `control()`: each control op with its ID, its author, and the set of primary ops it reaches for which it is effective. This is the pair relation of §2, so one op that is effective for some ops and not for others is reported exactly.
+  - For the tree, `nodes()` as in 1a.
 
   Undoers and redoers are attributed in these, separately from authors. [1b-compaction.md](1b-compaction.md) keeps all three across compaction.
 - **U10, differential.**
@@ -284,7 +313,7 @@ These are the gate for the B3 implementation, in `ReferenceText`, `EgWalkerText`
   - Intent keys come from `{(A, 0), (A, 1), (B, 0)}`, with the author derived from the key. This argument covers only the covering predicate.
   - Attribution is tested separately: three authors, invariance under renaming, and an independent undoer.
   - Longer control chains are covered by fixtures E14 and E15.
-- **U12, fixtures.** E1–E16.
+- **U12, fixtures.** E1–E17.
 - **U13.** Undo across critical versions (E7), with and without clearing. Statistics show the rebuild path was taken.
 - **U14, mutation checks.** Each of the following must fail at least one test:
 
@@ -299,7 +328,8 @@ These are the gate for the B3 implementation, in `ReferenceText`, `EgWalkerText`
 | A retreated `Revert` re-enables its targets unconditionally | E15, position probe |
 | Rebuild from a visible-only base | E7 |
 | Horizon not applied to `Revert` | E16 |
-| Lamport recomputed on the filtered tree DAG | `c → U(c) → R(U) → m` and `c → n`, where `m` and `n` rename the same node and `id(n) > id(m)`. On the full DAG `m` replays last; on the filtered DAG both have the same height and `n` replays last. |
+| One effective bit per control op instead of per pair | E17 |
+| Lamport recomputed on the filtered tree DAG | `c → U(c) → R(U) → m` and `c → n`, where `m` and `n` rename the same node and `id(n) > id(m)`. On the full DAG `m` replays last; on the filtered DAG both have the same height and `n` replays last. A second vector catches a mutant that drops only undone moves and keeps control nodes: `c → d → m` and `c → n`, with `m` and `n` renaming the same node, `id(n) > id(m)`, and only `d` undone at the end. The correct heights are 3 and 2; with `d` contracted they are 2 and 2, and the final names differ. |
 
 ## 8. Interplay with compaction
 
@@ -308,7 +338,15 @@ These are the gate for the B3 implementation, in `ReferenceText`, `EgWalkerText`
 - where the horizon lies and when it is reclaimed;
 - what a replica keeps:
   - delete targets, restorable characters, the move log including skipped moves, and the creation index of `New` moves;
-  - the frozen state as observed through `undone()` and `control()`.
+  - the frozen state as observed through `undone()` and `control()`, as the pair relation of §2;
+  - for every control op, for ever: its author and `level` (V3), and its reach, with the first horizon that freezes each reached op. A new `Revert` is then judged against its own `H(r)`. A single "entirely frozen" bit is only a shortcut, valid relative to the guaranteed reclaim line;
+  - for every character, the number of frozen active deletes, combined with the deletes that can still change.
+- **The order of checks for an incoming op**, shared with B4 (`1b-compaction-tables.md` §2):
+  1. validity from the op's own past, wherever the hot layer can decide it;
+  2. otherwise `pending` until the archive decides;
+  3. then classification.
+
+  An old-base `Revert` that names a primary op is therefore `InvalidRevert`, never `late` (r3 review, finding 6).
 - the rule that validity never depends on archive availability.
 
 Under D30, a frozen op's state never changes again, so compaction keeps its observed state and drops what would recompute it.
@@ -360,6 +398,19 @@ Proposed home: the Op v1 ADR at B7 (Q4).
 - **Q2.** Undoing another actor's intent, or reverting another actor's control op, needs `undo-any`. The owner holds it, and agents get `undo-own` by default.
 - **Q3.** A multi-document intent is undone by one op per document, plus one for the tree (default).
 - **Q4.** Record §11 in the Op v1 ADR (default) or in its own ADR.
+
+## Changes in r4 (from the r3 delta review)
+
+| r3 finding | Fix |
+|---|---|
+| 1 `control()` cannot express per-op effectiveness (blocker) | Effectiveness as a pair relation (§2); U9 `control()` reports it; propagation per pair (§3.3); E17 |
+| 2 One frozen bit cannot answer different `H(r)` (blocker) | Reach over the union of targets, judged against `H(r)` (V1); reach kept with freeze points; the bit is only a shortcut (§8) |
+| 3 Authorization of frozen targets in a mixed batch (blocker) | One recursive edge rule; `level(c)` and author kept for ever (V3, §8) |
+| 4 Frozen deletes per character | Count of frozen active deletes per character kept (§8) |
+| 5 `auth_deps` affect replay | Stated in §1 and recorded in architecture §4 |
+| 6 Old-base invalid `Revert`: two outcomes | One order of checks, shared with B4 (§8) |
+| 7 Empty tree replay interval; tree missing from U9 | Skip replay, still update audit (§4); `nodes()` in U9 |
+| 8 Witnesses that pass without the fault | E7 fixes the base; E15 neutral merge; second Lamport vector (§6–7) |
 
 ## Changes in r3 (from the r2 delta review)
 
