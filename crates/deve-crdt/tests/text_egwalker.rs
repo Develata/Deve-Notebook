@@ -1004,7 +1004,7 @@ mod oracle {
 mod undo {
     use super::common::order::delivery_orders;
     use super::common::undo_fixtures::{
-        A, B, H, chars, check_text_undo_errors, check_text_undo_fixtures, delete, e7,
+        A, B, C, H, chars, check_text_undo_errors, check_text_undo_fixtures, delete, e7,
         e7_rebuild_base, insert, parents, revert, text_undo_errors, text_undo_fixtures, undo,
     };
     use super::{Unoptimized, apply_all};
@@ -1134,13 +1134,133 @@ mod undo {
             let before = r.stats();
             r.apply(&f.events[5]).unwrap();
             let after = r.stats();
-            assert!(
-                after.retreats >= before.retreats + 2,
-                "r3 and r1 are retreated: {before:?} -> {after:?}"
-            );
+            if after.rebuilds == before.rebuilds {
+                // The kept state (unoptimized) moves from {r3} to {r2}:
+                // exactly r3 and r1 are retreated, nothing is advanced.
+                assert_eq!(
+                    (
+                        after.retreats - before.retreats,
+                        after.advances - before.advances
+                    ),
+                    (2, 0)
+                );
+            } else {
+                // Rebuilt from the empty base (every revert reaches x);
+                // the replay's own moves count too.
+                assert!(after.retreats >= before.retreats + 2, "{after:?}");
+            }
             r.check_invariants().unwrap();
             assert_eq!(to_string(&r.visible()), "xy");
             assert_eq!(r.visible(), f.expected.visible);
+        }
+        // The kept-state case is reached.
+        let mut u = EgWalkerText::without_optimizations();
+        apply_all(&mut u, &f.events);
+        assert_eq!(u.stats().rebuilds, 0);
+    }
+
+    /// Rejections whose prepare-version move crosses control ops, on a kept
+    /// state: `x`, its undo, a revert of it, and `y` concurrent with the
+    /// revert. Probe 1 retreats the undo, probe 2 advances the revert; both
+    /// are out of range, so the state moves back. Every field must be as
+    /// before.
+    #[test]
+    fn rejections_across_control_ops_leave_no_trace() {
+        let setup = [
+            insert(1, A, 1, &[], 0, "x"),
+            undo(2, A, 90, &[1], A, 1),
+            revert(3, A, 91, &[2], &[2]),
+            insert(4, B, 1, &[2], 0, "y"),
+        ];
+        for mut r in modes() {
+            apply_all(&mut r, &setup);
+            assert!(r.internal_records().is_some(), "a kept state");
+            let before = (format!("{r:?}"), r.stats());
+            for (parents, pos) in [(&[1u64][..], 2), (&[3][..], 5)] {
+                let probe = insert(5, B, 2, parents, pos, "!");
+                assert!(matches!(
+                    r.apply(&probe),
+                    Err(deve_crdt::ReplayError::OutOfRange { .. })
+                ));
+                assert_eq!((format!("{r:?}"), r.stats()), before);
+                r.check_invariants().unwrap();
+            }
+            assert_eq!(to_string(&r.visible()), "yx");
+        }
+    }
+
+    /// `low` of a walked delete whose target is a base character: exact
+    /// when the target is still visible (the document gives its number),
+    /// 0 when a concurrent delete already hid it. The rebuild for an undo
+    /// of the delete starts at the base that bound allows.
+    #[test]
+    fn walked_delete_lows() {
+        // Exact: "ab" (1), "c" (2), and at {2} both "x" at 0 (3) and the
+        // delete of c (4, walked from base {2}, where c is a base
+        // character). c was inserted by event index 1, so the undo (5)
+        // rebuilds from prefix {1}, replaying events 2 to 4.
+        let exact = [
+            insert(1, A, 1, &[], 0, "ab"),
+            insert(2, A, 2, &[1], 2, "c"),
+            insert(3, A, 3, &[2], 0, "x"),
+            delete(4, B, 1, &[2], 2, 1),
+            undo(5, B, 90, &[3, 4], B, 1),
+        ];
+        let mut r = EgWalkerText::new();
+        apply_all(&mut r, &exact[..4]);
+        assert_eq!(r.internal_base(), Some(2));
+        let before = r.stats();
+        r.apply(&exact[4]).unwrap();
+        let s = r.stats();
+        assert_eq!(
+            (s.rebuilds - before.rebuilds, s.replayed - before.replayed),
+            (1, 3)
+        );
+        assert_eq!(s.chars_shown - before.chars_shown, 1);
+        r.check_invariants().unwrap();
+        assert_eq!(to_string(&r.visible()), "xabc");
+
+        // Fallback: two concurrent deletes of c at {2}. The first is on the
+        // fast path (exact); the second is walked from base {2} and finds
+        // c already hidden there, so its bound is 0, and undoing it
+        // replays from the empty base, showing nothing: the first delete
+        // still hides c. Undoing the first then shows c.
+        let fallback = [
+            insert(1, A, 1, &[], 0, "ab"),
+            insert(2, A, 2, &[1], 2, "c"),
+            delete(3, B, 1, &[2], 2, 1),
+            delete(4, C, 1, &[2], 2, 1),
+            undo(5, C, 90, &[3, 4], C, 1),
+            undo(6, B, 90, &[5], B, 1),
+        ];
+        let mut r = EgWalkerText::new();
+        apply_all(&mut r, &fallback[..4]);
+        assert_eq!(r.internal_base(), Some(2));
+        let before = r.stats();
+        r.apply(&fallback[4]).unwrap();
+        let s = r.stats();
+        assert_eq!(
+            (s.rebuilds - before.rebuilds, s.replayed - before.replayed),
+            (1, 4)
+        );
+        assert_eq!(s.chars_shown - before.chars_shown, 0);
+        assert_eq!(to_string(&r.visible()), "ab");
+        r.apply(&fallback[5]).unwrap();
+        assert_eq!(r.stats().chars_shown - before.chars_shown, 1);
+        r.check_invariants().unwrap();
+        assert_eq!(to_string(&r.visible()), "abc");
+
+        for events in [&exact[..], &fallback[..]] {
+            let want = super::undo_oracle::replay(events);
+            for order in delivery_orders(events, 100) {
+                for mut r in modes() {
+                    for &i in &order {
+                        r.apply(&events[i]).unwrap();
+                    }
+                    r.check_invariants().unwrap();
+                    assert_eq!((r.visible(), r.undone(), r.control()), want, "{order:?}");
+                }
+            }
         }
     }
 

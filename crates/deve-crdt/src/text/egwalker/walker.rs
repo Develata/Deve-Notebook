@@ -472,8 +472,8 @@ pub(super) struct Walker {
 
 /// The prepare version's counts as [`control::Counts`]: `pc` is indexed by
 /// event index minus `base`. Every op that a control op of the state lists
-/// is at or after `base` (module docs, "Undo"), so no other index is asked
-/// for.
+/// is at or after `base` (`egwalker` module docs, "Base check", point 1),
+/// so no other index is asked for.
 struct PrepCounts<'a> {
     base: u32,
     pc: &'a mut Vec<u32>,
@@ -802,8 +802,9 @@ impl Walker {
     ///
     /// `undone_e` says whether the op is undone in the effect version. Live
     /// (with `doc`) it is always `false`: nothing can cover a new op yet. A
-    /// rebuild passes the replica's final value instead (module docs,
-    /// "Undo"), so that the effect state is final when the replay ends.
+    /// rebuild passes the replica's final value instead (`egwalker` module
+    /// docs, "Rebuilds with control ops"), so that the effect state is final
+    /// when the replay ends.
     ///
     /// For a delete with `doc`, returns a lower bound on the insert index of
     /// every character it targets (store module docs, `low`): exact for
@@ -948,7 +949,8 @@ impl Walker {
     /// each step and the effect indices stay right.
     ///
     /// Every flipped op is at or after `base`, and so is every character
-    /// they touch (module docs, "Undo"), so all keys are character numbers.
+    /// they touch (`egwalker` module docs, "Base check"), so all keys are
+    /// character numbers.
     /// Cost: `O(F log F + P log U)` plus the record updates, for `F` flipped
     /// ranges, `P` target ranges in the state and `U` ranges of flipped
     /// deletes.
@@ -1534,7 +1536,9 @@ pub(super) struct Effect<'a> {
 fn char_number(k: Key) -> u32 {
     match k {
         Key::Char(n) => n,
-        Key::Base(_) => unreachable!("an undo touches no base character (module docs, \"Undo\")"),
+        Key::Base(_) => unreachable!(
+            "an undo touches no base character (`egwalker` module docs, \"Base check\")"
+        ),
     }
 }
 
