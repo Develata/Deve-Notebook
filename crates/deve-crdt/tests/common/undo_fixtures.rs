@@ -661,6 +661,37 @@ pub fn text_undo_fixtures() -> Vec<TextUndoFixture> {
         ],
     });
 
+    // E20, an undone insert still counts for placement (found by U1).
+    // x (op 1, intent (A,1)); U (op 2) undoes (A,1): x hidden. y (op 3,
+    // intent (A,2)) at 0 of {x, U}: nothing visible, lO = root, which has
+    // a right child (x, invisible but inserted), so y is the left child of
+    // rO = x: y precedes x. R (op 4) reverts U: x reappears after y. A
+    // replica that skips undone characters when choosing origins makes y a
+    // right sibling of x under root and, with id(y) > id(x), orders it
+    // after x.
+    v.push(TextUndoFixture {
+        name: "E20: undone inserts count for placement".into(),
+        events: vec![
+            insert(1, A, 1, &[], 0, "x"),
+            undo(2, A, 90, &[1], A, 1),
+            insert(3, A, 2, &[2], 0, "y"),
+            revert(4, A, 91, &[3], &[2]),
+        ],
+        expected: out(
+            chars(&[(3, 0, "y", A), (1, 0, "x", A)]),
+            vec![],
+            control(&[(2, A, &[]), (4, A, &[1])]),
+        ),
+        checkpoints: vec![at(
+            3,
+            out(
+                chars(&[(3, 0, "y", A)]),
+                undone(&[(1, &[2])]),
+                control(&[(2, A, &[1])]),
+            ),
+        )],
+    });
+
     // E10, concurrent undos are distinct. i (op 1) = A inserts x. U1
     // (op 2, H) and U2 (op 3, A) both undo (A, 1) at {i}. R (op 4, H)
     // reverts U1 at {U1}. Listed as i, U1, R, U2. All applied: U2 is
