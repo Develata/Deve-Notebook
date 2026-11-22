@@ -43,6 +43,12 @@ pub trait TextReplica: Default {
 
     /// The visible characters of the current version, in document order.
     fn visible(&self) -> Vec<VisibleChar>;
+
+    /// Every undone insert or delete, ascending by op ID (undo spec U9).
+    fn undone(&self) -> Vec<crate::UndoneOp>;
+
+    /// Every applied control op, ascending by op ID (undo spec U9).
+    fn control(&self) -> Vec<crate::ControlState>;
 }
 
 /// Builds a replica from an unordered event set by applying the events in

@@ -48,6 +48,23 @@ pub enum ReplayError {
         /// The reserved node.
         node: NodeId,
     },
+    /// An `Undo` covers no primary op: its target intent has no insert,
+    /// delete or move in its own-DAG past (`docs/work/1b-undo.md` V1).
+    #[error("event {0:?} undoes an intent with no op in its past")]
+    EmptyUndo(OpId),
+    /// A `Revert` lists no target, an unsorted or repeated target, or a
+    /// target that is not a control op in its own-DAG past (V1).
+    #[error("event {0:?} reverts an invalid target list")]
+    InvalidRevert(OpId),
+    /// A tree move names a node that no move in its past created, or a new
+    /// parent that is neither reserved nor created in its past (V4).
+    #[error("event {event:?} names node {node:?}, which no move in its past created")]
+    UnknownNode {
+        /// The rejected event.
+        event: OpId,
+        /// The node that was not created.
+        node: NodeId,
+    },
     /// The given events contain a cycle, so they have no causal order.
     #[error("the events contain a cycle")]
     Cycle,

@@ -9,7 +9,10 @@ use deve_crdt::testkit::{
 use deve_crdt::text::{ReferenceText, TextReplica};
 use deve_crdt::tree::{MoveTree, TreeReplica};
 use deve_crdt::{Event, causal_order};
-use deve_model::{ActorId, Frontier, NodeId, OpId, TextEvent, TextOp, TreeEvent, TreeMove};
+use deve_model::{
+    ActorId, Frontier, IntentId, NodeId, NodeRef, OpId, TextEvent, TextOp, TreeEvent, TreeMove,
+    TreeOp,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Seeds of the coverage tests.
@@ -63,9 +66,28 @@ fn text_fingerprint(events: &[TextEvent]) -> u64 {
                 h.u64(u64::from(*pos));
                 h.u64(u64::from(*len));
             }
+            TextOp::Undo { .. } | TextOp::Revert { .. } => {
+                panic!("the generators emit no control ops")
+            }
         }
     }
     h.0
+}
+
+/// The move of a generated event (the generators emit only moves).
+fn move_of(e: &TreeEvent) -> &TreeMove {
+    match &e.op {
+        TreeOp::Move(m) => m,
+        other => panic!("generators emit only moves, got {other:?}"),
+    }
+}
+
+/// The node a generated move acts on (the generators always name it).
+fn child_of(e: &TreeEvent) -> NodeId {
+    match move_of(e).child {
+        NodeRef::Existing(id) => id,
+        NodeRef::New => panic!("generators never emit creating moves"),
+    }
 }
 
 fn tree_fingerprint(events: &[TreeEvent]) -> u64 {
@@ -74,10 +96,10 @@ fn tree_fingerprint(events: &[TreeEvent]) -> u64 {
         h.bytes(&e.id.0);
         h.bytes(&e.author.0);
         fingerprint_frontier(&mut h, &e.parents);
-        h.bytes(&e.op.child.0);
-        h.bytes(&e.op.new_parent.0);
-        h.u64(u64::try_from(e.op.name.len()).unwrap());
-        h.bytes(e.op.name.as_bytes());
+        h.bytes(&child_of(e).0);
+        h.bytes(&move_of(e).new_parent.0);
+        h.u64(u64::try_from(move_of(e).name.len()).unwrap());
+        h.bytes(move_of(e).name.as_bytes());
     }
     h.0
 }
@@ -147,6 +169,7 @@ fn ins(id: u64, parents: &[u64]) -> TextEvent {
     TextEvent {
         id: OpId::from_u64(id),
         author: ActorId::from_u64(1),
+        intent: IntentId::from_u64(id),
         text_parents: parents.iter().map(|&p| OpId::from_u64(p)).collect(),
         auth_deps: Frontier::root(),
         op: TextOp::Insert {
@@ -259,12 +282,12 @@ fn tree_history_is_valid_in_its_generation_model() {
         let cfg = tree_cfg(seed);
         let events = tree_history(&mut Rng::new(seed), &cfg);
         check_shape(&events, |e| e.author, cfg.steps);
-        let names: BTreeSet<&str> = events.iter().map(|e| e.op.name.as_str()).collect();
+        let names: BTreeSet<&str> = events.iter().map(|e| move_of(e).name.as_str()).collect();
         assert_eq!(names.len(), events.len(), "names are distinct");
         let pool = u64::try_from(cfg.nodes).unwrap();
         for e in &events {
-            let child = u64::from_be_bytes(e.op.child.0[24..].try_into().unwrap());
-            assert!(!e.op.child.is_reserved() && (1..=pool).contains(&child));
+            let child = u64::from_be_bytes(child_of(e).0[24..].try_into().unwrap());
+            assert!(!child_of(e).is_reserved() && (1..=pool).contains(&child));
         }
         // Valid events: MoveTree takes them in creation order and in a
         // random causal order, and converges.
@@ -344,12 +367,13 @@ fn tree_stats_counts_a_hand_built_history() {
     let mv = |id: u64, parents: &[u64], child: NodeId, parent: NodeId| TreeEvent {
         id: OpId::from_u64(id),
         author: ActorId::from_u64(1),
+        intent: IntentId::from_u64(id),
         parents: parents.iter().map(|&p| OpId::from_u64(p)).collect(),
-        op: TreeMove {
-            child,
+        op: TreeOp::Move(TreeMove {
+            child: NodeRef::Existing(child),
             new_parent: parent,
             name: format!("n{id}"),
-        },
+        }),
     };
     let events = vec![
         mv(1, &[], node(1), NodeId::ROOT),
@@ -445,12 +469,13 @@ fn tree_mv(id: u64, parents: &[u64]) -> TreeEvent {
     TreeEvent {
         id: OpId::from_u64(id),
         author: ActorId::from_u64(1),
+        intent: IntentId::from_u64(id),
         parents: parents.iter().map(|&p| OpId::from_u64(p)).collect(),
-        op: TreeMove {
-            child: NodeId::from_u64(1),
+        op: TreeOp::Move(TreeMove {
+            child: NodeRef::Existing(NodeId::from_u64(1)),
             new_parent: NodeId::ROOT,
             name: format!("n{id}"),
-        },
+        }),
     }
 }
 
@@ -503,9 +528,9 @@ fn tree_history_accepts_the_largest_node_pool() {
         };
         let events = tree_history(&mut Rng::new(seed), &cfg);
         assert_eq!(events.len(), 1);
-        let child = u64::from_be_bytes(events[0].op.child.0[24..].try_into().unwrap());
+        let child = u64::from_be_bytes(child_of(&events[0]).0[24..].try_into().unwrap());
         assert!((1..=u64::from(u32::MAX)).contains(&child));
-        assert!(!events[0].op.child.is_reserved());
+        assert!(!child_of(&events[0]).is_reserved());
     }
     assert_eq!(
         tree_node(TREE_MAX_NODES - 1),

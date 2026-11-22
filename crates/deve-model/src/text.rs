@@ -1,7 +1,7 @@
 //! Text events: one positional edit of one document, interpreted at the
 //! version its `text_parents` name (`docs/architecture.md` §4).
 
-use crate::{ActorId, Frontier, OpId};
+use crate::{ActorId, Frontier, IntentId, IntentKey, OpId};
 
 /// One text edit as the ledger stores it: untransformed, with the version it
 /// was made against.
@@ -11,6 +11,8 @@ pub struct TextEvent {
     pub id: OpId,
     /// The actor the edit is attributed to.
     pub author: ActorId,
+    /// The user action this op belongs to, scoped by `author`.
+    pub intent: IntentId,
     /// The edit base: positions in `op` are interpreted in this version.
     pub text_parents: Frontier,
     /// Authorization dependencies. Part of the op's identity and causal
@@ -39,5 +41,17 @@ pub enum TextOp {
         pos: u32,
         /// Number of deleted characters.
         len: u32,
+    },
+    /// Undo every insert and delete of `target` in this document's
+    /// `text_parents` closure (`docs/work/1b-undo.md` §1–§3).
+    Undo {
+        /// The intent to undo.
+        target: IntentKey,
+    },
+    /// Cancel the listed control ops (`Undo` or `Revert`) of this document;
+    /// a user's redo. `targets` is non-empty, sorted and without duplicates.
+    Revert {
+        /// The control ops to cancel.
+        targets: Vec<OpId>,
     },
 }

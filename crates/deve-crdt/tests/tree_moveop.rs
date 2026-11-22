@@ -12,7 +12,7 @@ use common::tree_fixtures::tree_fixtures;
 use deve_crdt::ReplayError;
 use deve_crdt::causal_order;
 use deve_crdt::tree::{MoveTree, TreeEntry, TreeReplica};
-use deve_model::{ActorId, Frontier, NodeId, OpId, TreeEvent, TreeMove};
+use deve_model::{ActorId, Frontier, IntentId, NodeId, NodeRef, OpId, TreeEvent, TreeMove, TreeOp};
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;
 use proptest::test_runner::{Config, FileFailurePersistence, RngAlgorithm, RngSeed, TestRunner};
@@ -31,12 +31,30 @@ fn mv(id: u64, parents: &[u64], child: NodeId, new_parent: NodeId, name: &str) -
     TreeEvent {
         id: OpId::from_u64(id),
         author: ActorId::from_u64(1),
+        intent: IntentId::from_u64(id),
         parents: parents.iter().map(|&p| OpId::from_u64(p)).collect(),
-        op: TreeMove {
-            child,
+        op: TreeOp::Move(TreeMove {
+            child: NodeRef::Existing(child),
             new_parent,
             name: name.to_owned(),
-        },
+        }),
+    }
+}
+
+/// `(child, new_parent, name)` of a move event; a creating move's node is
+/// its own `OpId`. The oracle models moves only.
+fn move_parts(e: &TreeEvent) -> (NodeId, NodeId, &str) {
+    match &e.op {
+        TreeOp::Move(m) => {
+            let child = match m.child {
+                NodeRef::Existing(id) => id,
+                NodeRef::New => NodeId(e.id.0),
+            };
+            (child, m.new_parent, m.name.as_str())
+        }
+        TreeOp::Undo { .. } | TreeOp::Revert { .. } => {
+            panic!("the oracle models move-only histories")
+        }
     }
 }
 
@@ -69,13 +87,9 @@ fn sorted_replay(events: &[TreeEvent]) -> Tree {
 
     let mut tree = Tree::new();
     for e in sorted {
-        let TreeMove {
-            child,
-            new_parent,
-            name,
-        } = &e.op;
-        if !walks_up_to(&tree, *new_parent, *child) {
-            tree.insert(*child, at(*new_parent, name));
+        let (child, new_parent, name) = move_parts(e);
+        if !walks_up_to(&tree, new_parent, child) {
+            tree.insert(child, at(new_parent, name));
         }
     }
     tree
@@ -196,12 +210,13 @@ fn inject_invalid(
     let bad = TreeEvent {
         id: OpId::from_u64(1_000_000 + step as u64),
         author: ActorId::from_u64(9),
+        intent: IntentId::from_u64(1_000_000 + step as u64),
         parents: applied.iter().copied().collect(),
-        op: TreeMove {
-            child: reserved,
+        op: TreeOp::Move(TreeMove {
+            child: NodeRef::Existing(reserved),
             new_parent: node(1),
             name: "x".to_owned(),
-        },
+        }),
     };
     assert_eq!(
         replica.apply(&bad),
@@ -543,15 +558,16 @@ fn build_history(replicas: usize, steps: &[Step], ids: &[u64], order_seeds: Vec<
         events.push(TreeEvent {
             id: OpId::from_u64(ids[id]),
             author: ActorId::from_u64(r as u64),
+            intent: IntentId::from_u64(ids[id]),
             parents: parent_idx
                 .iter()
                 .map(|&i| events[i].id)
                 .collect::<Frontier>(),
-            op: TreeMove {
-                child,
+            op: TreeOp::Move(TreeMove {
+                child: NodeRef::Existing(child),
                 new_parent,
                 name: format!("n{}", ids[id]),
-            },
+            }),
         });
         known[r].insert(id);
     }
@@ -668,11 +684,12 @@ fn generator_covers_skips_concurrency_and_reordering() {
         let mut tree = Tree::new();
         let (mut any_skip, mut any_cycle) = (false, false);
         for e in &sorted {
-            if walks_up_to(&tree, e.op.new_parent, e.op.child) {
+            let (child, new_parent, name) = move_parts(e);
+            if walks_up_to(&tree, new_parent, child) {
                 any_skip = true;
-                any_cycle |= e.op.new_parent != e.op.child;
+                any_cycle |= new_parent != child;
             } else {
-                tree.insert(e.op.child, at(e.op.new_parent, &e.op.name));
+                tree.insert(child, at(new_parent, name));
             }
         }
         skipped += usize::from(any_skip);

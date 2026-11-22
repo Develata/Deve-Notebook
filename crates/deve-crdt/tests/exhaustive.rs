@@ -123,7 +123,10 @@ use deve_crdt::causal_order;
 use deve_crdt::testkit::tree_stats;
 use deve_crdt::text::{EgWalkerText, ReferenceText, TextReplica, VisibleChar, to_string};
 use deve_crdt::tree::{MoveTree, TreeEntry, TreeReplica};
-use deve_model::{ActorId, CharId, Frontier, NodeId, OpId, TextEvent, TextOp, TreeEvent, TreeMove};
+use deve_model::{
+    ActorId, CharId, Frontier, IntentId, NodeId, NodeRef, OpId, TextEvent, TextOp, TreeEvent,
+    TreeMove, TreeOp,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::time::Instant;
@@ -429,6 +432,9 @@ fn text_kind(op: &TextOp, version: &[VisibleChar]) -> Kind {
                 targets: version[p..p + l].iter().map(|c| c.id).collect(),
             }
         }
+        TextOp::Undo { .. } | TextOp::Revert { .. } => {
+            panic!("the exhaustive enumeration has no control ops")
+        }
     }
 }
 
@@ -490,6 +496,7 @@ fn text_walk(
                 let event = TextEvent {
                     id: OpId::from_u64(id),
                     author: text_author(id),
+                    intent: IntentId::from_u64(id),
                     text_parents: text_parents.clone(),
                     auth_deps: Frontier::root(),
                     op: op.clone(),
@@ -646,13 +653,9 @@ fn sorted_replay(events: &[TreeEvent]) -> Tree {
 
     let mut tree = Tree::new();
     for e in sorted {
-        let TreeMove {
-            child,
-            new_parent,
-            name,
-        } = &e.op;
-        if !walks_up_to(&tree, *new_parent, *child) {
-            tree.insert(*child, at(*new_parent, name));
+        let (child, new_parent, name) = move_parts(e);
+        if !walks_up_to(&tree, new_parent, child) {
+            tree.insert(child, at(new_parent, name));
         }
     }
     tree
@@ -681,16 +684,34 @@ fn tree_event(id: u64, parents: Frontier, m: usize) -> TreeEvent {
     TreeEvent {
         id: OpId::from_u64(id),
         author: ActorId::from_u64(1),
+        intent: IntentId::from_u64(id),
         parents,
-        op: TreeMove {
-            child: NodeId::from_u64(1 + m / 5),
+        op: TreeOp::Move(TreeMove {
+            child: NodeRef::Existing(NodeId::from_u64(1 + m / 5)),
             new_parent: match m % 5 {
                 0 => NodeId::ROOT,
                 1 => NodeId::TRASH,
                 n => NodeId::from_u64(n - 1),
             },
             name: format!("m{id}"),
-        },
+        }),
+    }
+}
+
+/// `(child, new_parent, name)` of a move event; a creating move's node is
+/// its own `OpId`. The oracle models moves only.
+fn move_parts(e: &TreeEvent) -> (NodeId, NodeId, &str) {
+    match &e.op {
+        TreeOp::Move(m) => {
+            let child = match m.child {
+                NodeRef::Existing(id) => id,
+                NodeRef::New => NodeId(e.id.0),
+            };
+            (child, m.new_parent, m.name.as_str())
+        }
+        TreeOp::Undo { .. } | TreeOp::Revert { .. } => {
+            panic!("the oracle models move-only histories")
+        }
     }
 }
 
@@ -736,8 +757,8 @@ fn tree_trace(events: &[&TreeEvent]) -> String {
             out,
             "  id {} (causal position {step}), parents {parents:?}: {:?} under {:?}",
             rank(&e.id.0),
-            e.op.child,
-            e.op.new_parent
+            move_parts(e).0,
+            move_parts(e).1
         );
     }
     out
@@ -765,7 +786,7 @@ fn small_causal_order(closure: &[u8], ids: &[u64]) -> Vec<usize> {
 fn names_canonical(events: &[&TreeEvent], order: &[usize]) -> bool {
     let mut seen = 0u64;
     for &i in order {
-        for node in [events[i].op.child, events[i].op.new_parent] {
+        for node in [move_parts(events[i]).0, move_parts(events[i]).1] {
             if node.is_reserved() {
                 continue;
             }

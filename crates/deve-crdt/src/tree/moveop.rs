@@ -20,7 +20,7 @@
 
 use super::{TreeEntry, TreeReplica};
 use crate::ReplayError;
-use deve_model::{NodeId, OpId, TreeEvent};
+use deve_model::{NodeId, NodeRef, OpId, TreeEvent, TreeMove, TreeOp};
 use std::collections::{BTreeMap, VecDeque};
 
 /// A move timestamp `(lamport, op id)`, ordered lexicographically
@@ -130,10 +130,11 @@ impl MoveTree {
                 }
             }
         }
-        if event.op.child.is_reserved() {
+        let child = child_of(event);
+        if child.is_reserved() {
             return Err(ReplayError::ReservedNode {
                 event: event.id,
-                node: event.op.child,
+                node: child,
             });
         }
         // A lamport number grows by one per causal step, so it is bounded
@@ -175,6 +176,9 @@ impl TreeReplica for MoveTree {
     /// - insert into the log: O(min(k, n − k)), so O(1) amortized at
     ///   `k = 0`, the in-order case.
     fn apply(&mut self, event: &TreeEvent) -> Result<(), ReplayError> {
+        if !matches!(event.op, TreeOp::Move(_)) {
+            todo!("B3: tree undo and revert are implemented by the B3 work items");
+        }
         let lamport = self.validate(event)?;
         let ts = (lamport, event.id);
 
@@ -188,11 +192,11 @@ impl TreeReplica for MoveTree {
         let record = do_op(
             &mut self.tree,
             ts,
-            event.op.child,
-            event.op.new_parent,
+            child_of(event),
+            move_of(event).new_parent,
             // The log owns its copy of the name: the event is only
             // borrowed, and the log outlives it.
-            event.op.name.clone(),
+            move_of(event).name.clone(),
         );
         for i in (0..k).rev() {
             // `do_op` takes the move by value, so move the name out of the
@@ -210,6 +214,36 @@ impl TreeReplica for MoveTree {
 
     fn nodes(&self) -> BTreeMap<NodeId, TreeEntry> {
         self.tree.clone()
+    }
+
+    fn undone(&self) -> Vec<crate::UndoneOp> {
+        // B3 fills this in.
+        Vec::new()
+    }
+
+    fn control(&self) -> Vec<crate::ControlState> {
+        // B3 fills this in.
+        Vec::new()
+    }
+}
+
+/// The move of an event that `apply` has already screened: control ops
+/// stop at the top of `apply`, so only moves reach the callers.
+fn move_of(event: &TreeEvent) -> &TreeMove {
+    match &event.op {
+        TreeOp::Move(m) => m,
+        TreeOp::Undo { .. } | TreeOp::Revert { .. } => {
+            unreachable!("control ops are rejected at the top of apply")
+        }
+    }
+}
+
+/// The node a move acts on: the named node, or, for a creating move, the
+/// move's own `OpId` (same 32 bytes).
+fn child_of(event: &TreeEvent) -> NodeId {
+    match move_of(event).child {
+        NodeRef::Existing(id) => id,
+        NodeRef::New => NodeId(event.id.0),
     }
 }
 

@@ -7,7 +7,7 @@
 
 use super::order::delivery_orders;
 use deve_crdt::text::{TextReplica, to_string};
-use deve_model::{ActorId, CharId, Frontier, OpId, TextEvent, TextOp};
+use deve_model::{ActorId, CharId, Frontier, IntentId, OpId, TextEvent, TextOp};
 
 /// One fixture: an event set and the visible text every replica must reach.
 pub struct TextFixture {
@@ -35,6 +35,7 @@ pub fn ins(id: u64, author: u64, text_parents: &[u64], pos: u32, text: &str) -> 
     TextEvent {
         id: OpId::from_u64(id),
         author: actor(author),
+        intent: IntentId::from_u64(id),
         text_parents: parents(text_parents),
         auth_deps: Frontier::root(),
         op: TextOp::Insert {
@@ -49,6 +50,7 @@ pub fn del(id: u64, author: u64, text_parents: &[u64], pos: u32, len: u32) -> Te
     TextEvent {
         id: OpId::from_u64(id),
         author: actor(author),
+        intent: IntentId::from_u64(id),
         text_parents: parents(text_parents),
         auth_deps: Frontier::root(),
         op: TextOp::Delete { pos, len },

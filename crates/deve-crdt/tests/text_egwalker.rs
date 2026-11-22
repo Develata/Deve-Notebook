@@ -15,7 +15,7 @@ use common::order::delivery_orders;
 use common::text_fixtures::{check_text_fixtures, del, ins, text_fixtures};
 use deve_crdt::ReplayError;
 use deve_crdt::text::{EgWalkerText, TextReplica, VisibleChar, to_string};
-use deve_model::{ActorId, Frontier, OpId, TextEvent, TextOp};
+use deve_model::{ActorId, Frontier, IntentId, OpId, TextEvent, TextOp};
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;
 use proptest::test_runner::{Config, FileFailurePersistence, RngSeed};
@@ -37,6 +37,12 @@ impl TextReplica for Unoptimized {
     }
     fn visible(&self) -> Vec<VisibleChar> {
         self.0.visible()
+    }
+    fn undone(&self) -> Vec<deve_crdt::UndoneOp> {
+        self.0.undone()
+    }
+    fn control(&self) -> Vec<deve_crdt::ControlState> {
+        self.0.control()
     }
 }
 
@@ -649,10 +655,12 @@ fn build_history(replicas: usize, steps: &[Step]) -> (Vec<TextEvent>, Vec<Peer>)
         match new_op {
             Some(op) => {
                 // Unique: the low byte is the step counter (< 256 steps).
-                let id = OpId::from_u64(((s.salt as u64) << 8) | counter as u64);
+                let n = ((s.salt as u64) << 8) | counter as u64;
+                let id = OpId::from_u64(n);
                 let e = TextEvent {
                     id,
                     author: ActorId::from_u64(me as u64 + 1),
+                    intent: IntentId::from_u64(n),
                     text_parents: peers[me].frontier.iter().copied().collect(),
                     auth_deps: Frontier::root(),
                     op,
@@ -974,6 +982,9 @@ mod oracle {
                 TextOp::Delete { pos, len } => {
                     let (pos, len) = (*pos as usize, *len as usize);
                     deletes.push((e.id, visible[pos..pos + len].to_vec()));
+                }
+                TextOp::Undo { .. } | TextOp::Revert { .. } => {
+                    panic!("the oracle models insert and delete only")
                 }
             }
             past.insert(e.id, v);

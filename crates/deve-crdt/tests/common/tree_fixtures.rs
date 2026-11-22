@@ -5,7 +5,7 @@
 
 use super::order::delivery_orders;
 use deve_crdt::tree::{TreeEntry, TreeReplica};
-use deve_model::{ActorId, Frontier, NodeId, OpId, TreeEvent, TreeMove};
+use deve_model::{ActorId, Frontier, IntentId, NodeId, NodeRef, OpId, TreeEvent, TreeMove, TreeOp};
 use std::collections::BTreeMap;
 
 /// One fixture: an event set and the tree every replica must reach.
@@ -22,15 +22,16 @@ fn mv(id: u64, parents: &[u64], child: NodeId, new_parent: NodeId, name: &str) -
     TreeEvent {
         id: OpId::from_u64(id),
         author: ActorId::from_u64(1),
+        intent: IntentId::from_u64(id),
         parents: parents
             .iter()
             .map(|&p| OpId::from_u64(p))
             .collect::<Frontier>(),
-        op: TreeMove {
-            child,
+        op: TreeOp::Move(TreeMove {
+            child: NodeRef::Existing(child),
             new_parent,
             name: name.to_owned(),
-        },
+        }),
     }
 }
 

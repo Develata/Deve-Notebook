@@ -16,7 +16,7 @@ mod common;
 use common::text_fixtures::{actor, ch, del, ins};
 use deve_crdt::ReplayError;
 use deve_crdt::text::{ReferenceText, TextReplica, VisibleChar, replay, to_string};
-use deve_model::{ActorId, CharId, Frontier, OpId, TextEvent, TextOp};
+use deve_model::{ActorId, CharId, Frontier, IntentId, OpId, TextEvent, TextOp};
 use proptest::prelude::*;
 use proptest::sample::Index;
 use proptest::test_runner::{Config, FileFailurePersistence, RngSeed};
@@ -551,6 +551,9 @@ fn common_prefix(a: &[CharId], b: &[CharId]) -> usize {
 
 impl TextReplica for OracleText {
     fn apply(&mut self, event: &TextEvent) -> Result<(), ReplayError> {
+        if !matches!(event.op, TextOp::Insert { .. } | TextOp::Delete { .. }) {
+            todo!("B3: undo and revert are implemented by the B3 work items");
+        }
         if self.closures.contains_key(&event.id) {
             return Err(ReplayError::DuplicateEvent(event.id));
         }
@@ -641,6 +644,7 @@ impl TextReplica for OracleText {
                 self.deletes.insert(event.id, visible[start..end].to_vec());
                 v.insert(event.id);
             }
+            TextOp::Undo { .. } | TextOp::Revert { .. } => unreachable!("rejected above"),
         }
         self.closures.insert(event.id, v);
         Ok(())
@@ -657,6 +661,16 @@ impl TextReplica for OracleText {
                 author: self.elems[&id].author,
             })
             .collect()
+    }
+
+    fn undone(&self) -> Vec<deve_crdt::UndoneOp> {
+        // B3 fills this in.
+        Vec::new()
+    }
+
+    fn control(&self) -> Vec<deve_crdt::ControlState> {
+        // B3 fills this in.
+        Vec::new()
     }
 }
 
@@ -775,6 +789,9 @@ fn splice(before: &[VisibleChar], event: &TextEvent) -> Vec<VisibleChar> {
             let at = usize::try_from(*pos).unwrap();
             out.drain(at..at + usize::try_from(*len).unwrap());
         }
+        TextOp::Undo { .. } | TextOp::Revert { .. } => {
+            panic!("the generator emits no control ops")
+        }
     }
     out
 }
@@ -841,6 +858,7 @@ fn build(script: &Script) -> Vec<TextEvent> {
         let event = TextEvent {
             id: OpId::from_u64(script.ids[events.len()]),
             author: ActorId::from_u64(r as u64 + 1),
+            intent: IntentId::from_u64(script.ids[events.len()]),
             text_parents: sims[r].heads(&by_id),
             auth_deps: Frontier::root(),
             op,

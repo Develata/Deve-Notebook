@@ -17,6 +17,8 @@ mod graph;
 pub mod testkit;
 pub mod text;
 pub mod tree;
+mod undo;
 
 pub use error::ReplayError;
 pub use graph::{Event, causal_order};
+pub use undo::{ControlState, UndoneOp};

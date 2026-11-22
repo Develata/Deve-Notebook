@@ -32,7 +32,10 @@
 
 use crate::Event;
 use crate::text::{ReferenceText, TextReplica};
-use deve_model::{ActorId, Frontier, NodeId, OpId, TextEvent, TextOp, TreeEvent, TreeMove};
+use deve_model::{
+    ActorId, Frontier, IntentId, NodeId, NodeRef, OpId, TextEvent, TextOp, TreeEvent, TreeMove,
+    TreeOp,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A small deterministic random number generator (xorshift64*), so that
@@ -179,9 +182,11 @@ pub fn text_history(rng: &mut Rng, cfg: &TextHistoryConfig) -> Vec<TextEvent> {
                 text,
             }
         };
+        let id = ids[events.len()];
         let event = TextEvent {
-            id: OpId::from_u64(ids[events.len()]),
+            id: OpId::from_u64(id),
             author: ActorId::from_u64(to_u64(r) + 1),
+            intent: IntentId::from_u64(id),
             text_parents: know[r].frontier(&events, |e: &TextEvent| e.id),
             auth_deps: Frontier::root(),
             op,
@@ -318,12 +323,13 @@ pub fn tree_history(rng: &mut Rng, cfg: &TreeHistoryConfig) -> Vec<TreeEvent> {
         let event = TreeEvent {
             id: OpId::from_u64(id),
             author: ActorId::from_u64(to_u64(r) + 1),
+            intent: IntentId::from_u64(id),
             parents: know[r].frontier(&events, |e: &TreeEvent| e.id),
-            op: TreeMove {
-                child,
+            op: TreeOp::Move(TreeMove {
+                child: NodeRef::Existing(child),
                 new_parent,
                 name: format!("n{id}"),
-            },
+            }),
         };
         know[r].record_own(events.len());
         events.push(event);
@@ -445,6 +451,8 @@ pub fn text_stats(events: &[TextEvent]) -> TextHistoryStats {
                 stats.non_ascii_inserts += usize::from(!text.is_ascii());
             }
             TextOp::Delete { .. } => stats.deletes += 1,
+            // The generators emit no control ops; they are not counted.
+            TextOp::Undo { .. } | TextOp::Revert { .. } => {}
         }
     }
     stats
@@ -495,12 +503,14 @@ pub fn tree_stats(events: &[TreeEvent]) -> TreeHistoryStats {
         ..TreeHistoryStats::default()
     };
     for e in events {
-        stats.trash_moves += usize::from(e.op.new_parent == NodeId::TRASH);
-        stats.self_moves += usize::from(e.op.new_parent == e.op.child);
+        let (child, new_parent) = move_ends(e);
+        stats.trash_moves += usize::from(new_parent == NodeId::TRASH);
+        stats.self_moves += usize::from(new_parent == child);
     }
     for e in skipped {
+        let (child, new_parent) = move_ends(e);
         stats.skipped += 1;
-        stats.cycle_skips += usize::from(e.op.new_parent != e.op.child);
+        stats.cycle_skips += usize::from(new_parent != child);
     }
     stats
 }
@@ -618,13 +628,32 @@ fn sorted_do_op<'a>(events: &[&'a TreeEvent]) -> (BTreeMap<NodeId, NodeId>, Vec<
     let mut tree = BTreeMap::new();
     let mut skipped = Vec::new();
     for e in sorted {
-        if walks_up_to(&tree, e.op.new_parent, e.op.child) {
+        let (child, new_parent) = move_ends(e);
+        if walks_up_to(&tree, new_parent, child) {
             skipped.push(e);
         } else {
-            tree.insert(e.op.child, e.op.new_parent);
+            tree.insert(child, new_parent);
         }
     }
     (tree, skipped)
+}
+
+/// `(child, new_parent)` of a move event; a creating move's node is its
+/// own `OpId`. The testkit models move-only histories, so a control op
+/// panics.
+fn move_ends(e: &TreeEvent) -> (NodeId, NodeId) {
+    match &e.op {
+        TreeOp::Move(m) => {
+            let child = match m.child {
+                NodeRef::Existing(id) => id,
+                NodeRef::New => NodeId(e.id.0),
+            };
+            (child, m.new_parent)
+        }
+        TreeOp::Undo { .. } | TreeOp::Revert { .. } => {
+            panic!("the testkit models move-only tree histories")
+        }
+    }
 }
 
 /// Whether walking parent links up from `from` (inclusive) reaches

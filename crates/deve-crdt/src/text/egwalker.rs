@@ -368,6 +368,7 @@ impl EgWalkerText {
                 }
                 (Kind::Delete, *pos, *len, String::new())
             }
+            TextOp::Undo { .. } | TextOp::Revert { .. } => unreachable!("rejected in `apply`"),
         };
         Ok(Pending {
             id: event.id,
@@ -459,6 +460,9 @@ impl TextReplica for EgWalkerText {
     /// inserted characters or parent links to `u32::MAX` (store module docs,
     /// "Numbering"). That is a replica limit, not a validity rule.
     fn apply(&mut self, event: &TextEvent) -> Result<(), ReplayError> {
+        if !matches!(event.op, TextOp::Insert { .. } | TextOp::Delete { .. }) {
+            todo!("B3: undo and revert are implemented by the B3 work items");
+        }
         let stored = self.prepare_event(event)?;
         let inserted = match stored.kind {
             Kind::Insert => stored.len as usize,
@@ -591,17 +595,28 @@ impl TextReplica for EgWalkerText {
         }
         out
     }
+
+    fn undone(&self) -> Vec<crate::UndoneOp> {
+        // B3 fills this in.
+        Vec::new()
+    }
+
+    fn control(&self) -> Vec<crate::ControlState> {
+        // B3 fills this in.
+        Vec::new()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use deve_model::{ActorId, Frontier, OpId};
+    use deve_model::{ActorId, Frontier, IntentId, OpId};
 
     fn ins(id: u64, parents: &[u64], pos: u32, text: &str) -> TextEvent {
         TextEvent {
             id: OpId::from_u64(id),
             author: ActorId::from_u64(1),
+            intent: IntentId::from_u64(id),
             text_parents: parents
                 .iter()
                 .map(|&p| OpId::from_u64(p))

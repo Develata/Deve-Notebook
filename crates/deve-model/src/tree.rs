@@ -1,6 +1,6 @@
 //! File-tree events: the Kleppmann et al. (2021) move operation.
 
-use crate::{ActorId, Frontier, NodeId, OpId};
+use crate::{ActorId, Frontier, IntentId, IntentKey, NodeId, OpId};
 
 /// One move of one node, as the ledger stores it.
 ///
@@ -13,10 +13,41 @@ pub struct TreeEvent {
     pub id: OpId,
     /// The actor the move is attributed to.
     pub author: ActorId,
-    /// The version the move was made against.
+    /// The user action this op belongs to, scoped by `author`.
+    pub intent: IntentId,
+    /// The version the op was made against (tree DAG parents).
     pub parents: Frontier,
-    /// The move itself.
-    pub op: TreeMove,
+    /// The op itself.
+    pub op: TreeOp,
+}
+
+/// A tree op (`docs/work/1b-undo.md` §4, §10).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum TreeOp {
+    /// Move or create a node.
+    Move(TreeMove),
+    /// Undo every move of `target` in this op's parents closure.
+    Undo {
+        /// The intent to undo.
+        target: IntentKey,
+    },
+    /// Cancel the listed tree control ops. Non-empty, sorted, without
+    /// duplicates.
+    Revert {
+        /// The control ops to cancel.
+        targets: Vec<OpId>,
+    },
+}
+
+/// The node a move acts on. A creating move cannot name its own ID, which
+/// is the hash of its encoding (F7 as amended by D30), so it says `New`;
+/// the node's ID is then the move's [`OpId`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NodeRef {
+    /// The node this move creates; its ID is the move's `OpId`.
+    New,
+    /// An existing node, created by a move in this op's parents closure.
+    Existing(NodeId),
 }
 
 /// Move `child` under `new_parent` with name `name`. Moving a node that is
@@ -25,7 +56,7 @@ pub struct TreeEvent {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct TreeMove {
     /// The node being moved or created. Never a reserved node.
-    pub child: NodeId,
+    pub child: NodeRef,
     /// Its new parent.
     pub new_parent: NodeId,
     /// Its name under the new parent (the move-op metadata).

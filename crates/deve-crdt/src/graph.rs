@@ -96,12 +96,13 @@ pub fn causal_order<E: Event>(events: &[E]) -> Result<Vec<&E>, ReplayError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use deve_model::{ActorId, TextOp};
+    use deve_model::{ActorId, IntentId, TextOp};
 
     fn ev(id: u64, parents: &[u64]) -> TextEvent {
         TextEvent {
             id: OpId::from_u64(id),
             author: ActorId::from_u64(1),
+            intent: IntentId::from_u64(id),
             text_parents: parents.iter().map(|&p| OpId::from_u64(p)).collect(),
             auth_deps: Frontier::root(),
             op: TextOp::Insert {

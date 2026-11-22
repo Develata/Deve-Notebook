@@ -284,6 +284,7 @@ impl ReferenceText {
         let empty = match &event.op {
             TextOp::Insert { text, .. } => text.is_empty(),
             TextOp::Delete { len, .. } => *len == 0,
+            TextOp::Undo { .. } | TextOp::Revert { .. } => unreachable!("rejected in `apply`"),
         };
         if empty {
             return Err(ReplayError::EmptyOperation(event.id));
@@ -341,6 +342,7 @@ impl ReferenceText {
                         .collect(),
                 )
             }
+            TextOp::Undo { .. } | TextOp::Revert { .. } => unreachable!("rejected in `apply`"),
         };
         let mut closure = base;
         closure.insert(event.id);
@@ -434,6 +436,9 @@ impl TextReplica for ReferenceText {
     /// pins). All checks run before any mutation, so an error leaves `self`
     /// unchanged.
     fn apply(&mut self, event: &TextEvent) -> Result<(), ReplayError> {
+        if !matches!(event.op, TextOp::Insert { .. } | TextOp::Delete { .. }) {
+            todo!("B3: undo and revert are implemented by the B3 work items");
+        }
         let (closure, effect) = self.prepare(event)?;
 
         // Commit. Nothing below can fail.
@@ -484,6 +489,16 @@ impl TextReplica for ReferenceText {
                 }
             })
             .collect()
+    }
+
+    fn undone(&self) -> Vec<crate::UndoneOp> {
+        // B3 fills this in.
+        Vec::new()
+    }
+
+    fn control(&self) -> Vec<crate::ControlState> {
+        // B3 fills this in.
+        Vec::new()
     }
 }
 

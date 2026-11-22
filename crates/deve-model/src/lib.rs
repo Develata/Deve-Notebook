@@ -16,6 +16,6 @@ mod text;
 mod tree;
 
 pub use frontier::Frontier;
-pub use id::{ActorId, CharId, NodeId, OpId};
+pub use id::{ActorId, CharId, IntentId, IntentKey, NodeId, OpId};
 pub use text::{TextEvent, TextOp};
-pub use tree::{TreeEvent, TreeMove};
+pub use tree::{NodeRef, TreeEvent, TreeMove, TreeOp};

@@ -2,7 +2,7 @@
 
 use crate::trace::{TraceFile, TraceFormat};
 use anyhow::{Context, Result, bail};
-use deve_model::{ActorId, Frontier, OpId, TextEvent, TextOp};
+use deve_model::{ActorId, Frontier, IntentId, OpId, TextEvent, TextOp};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -124,6 +124,9 @@ struct TxnEmitter<'a> {
     scheme: IdScheme,
     agent: u64,
     author: ActorId,
+    /// The intent of every event of this transaction: a transaction is one
+    /// user action, so it is one intent.
+    intent: IntentId,
     /// Parents of the next event of this transaction.
     current: Frontier,
     /// The last event emitted by this transaction, if any.
@@ -137,6 +140,7 @@ impl TxnEmitter<'_> {
         self.events.push(TextEvent {
             id,
             author: self.author,
+            intent: self.intent,
             // `take` moves the parents into the event; the next event's
             // parents are the one event just made.
             text_parents: std::mem::take(&mut self.current),
@@ -221,6 +225,7 @@ pub fn convert_with(trace: &TraceFile, scheme: IdScheme) -> Result<Converted> {
             scheme,
             agent,
             author: ActorId::from_u64(agent),
+            intent: IntentId::from_u64(t as u64),
             current: base.iter().copied().collect(),
             last: None,
         };

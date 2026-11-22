@@ -19,7 +19,7 @@ use common::text_fixtures::{del, ins};
 use deve_crdt::ReplayError;
 use deve_crdt::testkit::{Rng, TextHistoryConfig, random_delivery_order, text_history};
 use deve_crdt::text::{EgWalkerText, ReferenceText, TextReplica, to_string};
-use deve_model::{ActorId, Frontier, OpId, TextEvent, TextOp};
+use deve_model::{ActorId, Frontier, IntentId, OpId, TextEvent, TextOp};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngSeed};
 
@@ -309,6 +309,7 @@ fn bad_and_twin(n: u64, parents: &[OpId], delete: bool) -> (TextEvent, TextEvent
     let event = |id: u64, op: TextOp| TextEvent {
         id: OpId::from_u64(id),
         author: ActorId::from_u64(9),
+        intent: IntentId::from_u64(id),
         text_parents: parents.iter().copied().collect(),
         auth_deps: Frontier::root(),
         op,

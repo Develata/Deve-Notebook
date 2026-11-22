@@ -30,6 +30,12 @@ pub trait TreeReplica: Default {
     /// leave this map when a late move with a lower timestamp arrives.
     /// Reserved nodes are not listed.
     fn nodes(&self) -> BTreeMap<NodeId, TreeEntry>;
+
+    /// Every undone move, ascending by op ID (undo spec U9).
+    fn undone(&self) -> Vec<crate::UndoneOp>;
+
+    /// Every applied tree control op, ascending by op ID (undo spec U9).
+    fn control(&self) -> Vec<crate::ControlState>;
 }
 
 /// Builds a replica from an unordered event set by applying the events in

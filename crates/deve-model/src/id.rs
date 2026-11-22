@@ -79,6 +79,48 @@ byte_id!(OpId, "op");
 byte_id!(ActorId, "actor");
 byte_id!(NodeId, "node");
 
+/// One user action, chosen by its author: a typing burst, a paste, an agent
+/// transaction (`docs/work/1b-undo.md` §1). A client draws a fresh random
+/// value per action. It is meaningful only together with the author, as an
+/// [`IntentKey`].
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct IntentId(pub [u8; 16]);
+
+impl IntentId {
+    /// Builds an ID whose last eight bytes are `n` in big-endian order and
+    /// whose other bytes are zero. Intended for tests.
+    pub const fn from_u64(n: u64) -> Self {
+        let b = n.to_be_bytes();
+        let mut out = [0u8; 16];
+        let mut i = 0;
+        while i < 8 {
+            out[8 + i] = b[i];
+            i += 1;
+        }
+        Self(out)
+    }
+}
+
+impl fmt::Debug for IntentId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "intent:")?;
+        for byte in &self.0[12..] {
+            write!(f, "{byte:02x}")?;
+        }
+        Ok(())
+    }
+}
+
+/// An intent scoped by its author: the target of an `Undo`. Two authors who
+/// pick the same [`IntentId`] have different intents.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct IntentKey {
+    /// The author of the ops in the intent.
+    pub author: ActorId,
+    /// The author's intent ID.
+    pub intent: IntentId,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
