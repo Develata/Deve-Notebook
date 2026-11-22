@@ -66,6 +66,11 @@ The default (Q2) folds both into capability grants and revocations. That replace
   - `w` signs only after persisting and delivering every op it has signed, and every op it holds but has not applied (parked ops). It also signs only if all of those are in `closure(F_k)`.
   - After signing, every op `w` signs has `closure(F_k)` in its causal past. For a text op in `D`, its `text_parents` also cover `F_k|D`. A client meets this by putting the barrier, or a later epoch op, in `auth_deps`.
   - A writer that breaks the commitment loses only its own non-conforming ops, to §3. It cannot corrupt anyone else's state.
+- **Persistent lower bound** (from the ADR 0024 r3 review, B3).
+  - `w` durably records its latest barrier `(k, F_k)`, per `(RepoId, signer key)`, before it sends that barrier. This holds even when `w` keeps no ledger, as in remote mode.
+  - Every signing entry point that uses the key (windows, processes, a local host) reads the same record.
+  - If `w` is given a view whose frontier does not contain `F_k`, it stays read-only. A server may serve an older Frontier (ADR 0024 §5), so this case is real.
+  - A sealer counts a barrier only after it has persisted a copy it received.
 - **Parking.** After signing, `w` parks any received op that is neither in `closure(F_k)` nor above it, until one of these:
   - `M_k` arrives, and the op is late (§3);
   - `w` signs a barrier for a new candidate, and re-evaluates against it.
@@ -100,6 +105,7 @@ Every other op is on the **main line**.
   - writers suspended before the seal, for example after lease expiry;
   - writers who break the commitment.
 - **Determinism.** The rule is a function of the replica's op set. It applies to full and compacted replicas alike; the equivalence of §7 depends on that.
+- **Stolen keys.** An op signed with a stolen key, on parents that do not include the revocation, is accepted while it is concurrent with the revocation (architecture §4). The ADR 0024 r3 review (B1) points out that no receiver can tell it from an honest op signed earlier. Once the device is suspended and the next epoch is sealed without it, every such op is late. The exposure therefore ends at the next seal.
 - **Monotonicity.** Receiving `M_k` can exclude an op only if it is late. A write member never applies such an op: it parks it (§2.3). Only replicas outside the write membership can see a late op disappear from the main line. These are suspended devices and read-only mirrors, and they rebuild on rejoin.
 
 ## 4. Undo horizon
@@ -229,6 +235,12 @@ This is report §4.4 step 7. Spike 3 checks it on generated and scripted histori
   - **S2, W2 offline past its lease.** The owner suspends W2, and the epoch is sealed without it. W2 returns: its edits are late, archived, listed in `Obs.late`, and absent from the main line on every replica.
   - **S3, W3's missing parent never arrives.** Its author was suspended. W3 delivers the parked op to the sealer, and the op cannot be in `closure(F_k)`. It ends late, listed, and not lost.
   - **S4, fork evidence.** A second manifest for epoch `k` triggers G1 on every replica.
+- **S5, restart after the barrier** (ADR 0024 r3 review, B3).
+  1. A writer signs a barrier with an empty outbox and restarts.
+  2. It is given an older snapshot.
+  3. A second entry point with the same key tries to write.
+
+  Both entry points must stay read-only until they have a view containing `F_k`.
 - **Crash injection,** at each boundary of §5 and §6.4:
   - before and after the barrier is persisted;
   - before and after `M_k` is signed and published;
