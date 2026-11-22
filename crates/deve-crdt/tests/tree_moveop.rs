@@ -244,6 +244,19 @@ fn walks_up_to(tree: &Tree, from: NodeId, target: NodeId) -> bool {
     }
 }
 
+/// The number of nodes on the ancestor chain from `from` up to `target`,
+/// both included, if `walks_up_to`; that is, the length of the cycle a move
+/// of `target` under `from` would close (1 for a self-move).
+fn cycle_length(tree: &Tree, from: NodeId, target: NodeId) -> usize {
+    let mut len = 1;
+    let mut cur = from;
+    while cur != target {
+        cur = tree[&cur].parent;
+        len += 1;
+    }
+    len
+}
+
 fn at(parent: NodeId, name: &str) -> TreeEntry {
     TreeEntry {
         parent,
@@ -360,7 +373,11 @@ fn raw_move(child: NodeRef, new_parent: NodeId) -> TreeOp {
 /// - an `Undo` of an intent key with no move, and an `Undo` at the empty
 ///   version of the key of an applied move;
 /// - a `Revert` with no targets, of an applied move, of an applied control
-///   op at the empty version, and with two targets in the wrong order.
+///   op at the empty version, with two targets in the wrong order, with a
+///   repeated target (`[u, u]` at `{u}`), and with sorted targets of which
+///   one is not in its past (`[u, v]` at `{u}`, `v` not below `u`). The
+///   last two each break only the `>=` and the `all` of the production
+///   check respectively; valid histories never contain them.
 fn inject_invalid(
     replica: &mut MoveTree,
     events: &[TreeEvent],
@@ -502,6 +519,45 @@ fn inject_invalid(
             ReplayError::InvalidRevert(id),
         );
     }
+    if let Some(&u) = controls.first() {
+        let id = fresh(step, 11);
+        expect(
+            raw(
+                id,
+                [u].into_iter().collect(),
+                TreeOp::Revert {
+                    targets: vec![u, u],
+                },
+            ),
+            ReplayError::InvalidRevert(id),
+        );
+    }
+    // Some control op `u` with another control op `v` outside its past.
+    for &u in &controls {
+        let past = closure(applied, [u]);
+        if let Some(&v) = controls.iter().find(|v| !past.contains(v)) {
+            let id = fresh(step, 12);
+            let targets = vec![u.min(v), u.max(v)];
+            expect(
+                raw(id, [u].into_iter().collect(), TreeOp::Revert { targets }),
+                ReplayError::InvalidRevert(id),
+            );
+            break;
+        }
+    }
+}
+
+/// `roots` and every op below them in `applied`.
+fn closure<const N: usize>(applied: &[TreeEvent], roots: [OpId; N]) -> BTreeSet<OpId> {
+    let parents: BTreeMap<OpId, &Frontier> = applied.iter().map(|e| (e.id, &e.parents)).collect();
+    let mut seen = BTreeSet::new();
+    let mut stack = Vec::from(roots);
+    while let Some(op) = stack.pop() {
+        if seen.insert(op) {
+            stack.extend(parents[&op].iter().copied());
+        }
+    }
+    seen
 }
 
 /// Checks `events` in every causal delivery order (up to `limit`), with
@@ -617,10 +673,13 @@ fn lamport_vectors_kill_their_mutants() {
 
 /// Before V4 a node could leave `nodes()` when a lower-timestamp move
 /// arrived late (it had been "created" by a move of a never-placed ID).
-/// Under V4 a created node stays placed in a move-only history: no move
-/// with a lower timestamp than its creation can name it. It can now leave
-/// only through undo; here a late `Undo` of its creation unplaces `x`,
-/// and `z` stays listed under it (E12).
+/// Under V4 a created node stays placed in a **move-only** history: no
+/// move with a lower timestamp than its creation can name it, and a late
+/// move cannot unplace a node that is already listed. With control ops a
+/// node can leave through an undo, as here: a late `Undo` of its creation
+/// unplaces `x`, and `z` stays listed under it (E12). It can also leave
+/// without any undone bit changing; see
+/// [`a_late_move_unplaces_a_node_with_no_bit_change`].
 #[test]
 fn a_late_undo_unplaces_a_node() {
     let (x, z) = (node(1), node(2));
@@ -638,6 +697,83 @@ fn a_late_undo_unplaces_a_node() {
     assert_eq!(replica.nodes()[&x], at(ROOT, "x"));
     replica.apply(&events[2]).unwrap();
     assert_eq!(output(&replica), want);
+}
+
+/// With an undone creation, a late ordinary move can unplace a node: `x`
+/// (1) and `y` (2) are created under `ROOT`, `5` undoes only the creation
+/// of `x`, and `3` (`y` under `x`) and `4` (`x` under `y`) both have the
+/// parents `{1, 2}`, so they are concurrent, `3` sorted before `4`.
+/// Delivered as `1, 2, 5, 4, 3`: after `4`, `x` is unplaced by the undo and
+/// `4` places it under `y`; the late `3` replays before `4` and puts `y`
+/// under the unplaced `x`, so `4` closes a cycle, is skipped, and `x`
+/// leaves `nodes()` although no undone bit changed.
+#[test]
+fn a_late_move_unplaces_a_node_with_no_bit_change() {
+    let (x, y) = (node(1), node(2));
+    let events = vec![
+        create(1, A, 1, &[], ROOT, "x"),
+        create(2, A, 2, &[], ROOT, "y"),
+        mv(3, A, 3, &[1, 2], y, x, "y"),
+        mv(4, A, 4, &[1, 2], x, y, "x"),
+        tree_undo(5, B, 90, &[1], A, 1),
+    ];
+    let mut replica = MoveTree::default();
+    let mut applied = Vec::new();
+    let mut seen = Vec::new();
+    for id in [1, 2, 5, 4, 3] {
+        let e = events.iter().find(|e| e.id == OpId::from_u64(id)).unwrap();
+        replica.apply(e).unwrap();
+        applied.push(e.clone());
+        assert_eq!(output(&replica), definitional(&applied), "after {id}");
+        seen.push((replica.nodes(), replica.undone()));
+    }
+    // After 5: x is undone and unplaced. After 4: x is placed under y.
+    assert_eq!(seen[2].0, nodes(&[(y, ROOT, "y")]));
+    assert_eq!(seen[3].0, nodes(&[(y, ROOT, "y"), (x, y, "x")]));
+    // After 3: x is gone and y hangs under it, with the undone set as before.
+    assert_eq!(seen[4].0, nodes(&[(y, x, "y")]));
+    assert_eq!(seen[4].1, seen[3].1);
+    assert_eq!(check_all_orders(&events, 10_000).nodes, seen[4].0);
+}
+
+/// `InvalidRevert` probes that valid histories cannot contain (they would
+/// otherwise reach `apply` only by chance): with `c` created and two
+/// concurrent `Undo`s `u1` and `u2` of it, both applied, a `Revert` of
+/// `[u1, u1]` at `{u1}` (a repeated target) and one of the sorted
+/// `[u1, u2]` at `{u1}` (`u2` is not in its past) fail and change nothing.
+#[test]
+fn invalid_reverts_with_repeated_or_future_targets() {
+    let events = vec![
+        create(1, A, 1, &[], ROOT, "c"),
+        tree_undo(2, A, 90, &[1], A, 1),
+        tree_undo(3, B, 91, &[1], A, 1),
+    ];
+    let mut replica = MoveTree::default();
+    for e in &events {
+        replica.apply(e).unwrap();
+    }
+    let before = replica.clone();
+    let (u1, u2) = (OpId::from_u64(2), OpId::from_u64(3));
+    for (n, targets) in [vec![u1, u1], vec![u1, u2]].into_iter().enumerate() {
+        let id = OpId::from_u64(10 + n as u64);
+        let probe = raw(id, [u1].into_iter().collect(), TreeOp::Revert { targets });
+        assert_eq!(replica.apply(&probe), Err(ReplayError::InvalidRevert(id)));
+        assert_eq!(replica, before);
+    }
+    // The valid neighbours: `[u1]` at `{u1}` and `[u1, u2]` at `{u1, u2}`.
+    for (n, (parents, targets)) in [(vec![u1], vec![u1]), (vec![u1, u2], vec![u1, u2])]
+        .into_iter()
+        .enumerate()
+    {
+        let mut r = before.clone();
+        let id = OpId::from_u64(20 + n as u64);
+        let ok = raw(
+            id,
+            parents.into_iter().collect(),
+            TreeOp::Revert { targets },
+        );
+        r.apply(&ok).unwrap();
+    }
 }
 
 /// Three replicas, three-way concurrent cycle among a, b, c (all created
@@ -734,8 +870,12 @@ fn a_redundant_undo_changes_only_the_audit() {
         r.apply(e).unwrap();
     }
     let tree_before = r.nodes();
+    let replayed = r.replayed_entries();
     r.apply(&events[3]).unwrap();
     assert_eq!(r.nodes(), tree_before);
+    // Equal output would also come from replaying the whole log; the count
+    // shows that nothing was replayed.
+    assert_eq!(r.replayed_entries(), replayed);
     assert!(!r.nodes().contains_key(&x));
     let undone = r.undone();
     assert_eq!(undone.len(), 1);
@@ -744,6 +884,63 @@ fn a_redundant_undo_changes_only_the_audit() {
         vec![OpId::from_u64(3), OpId::from_u64(4)]
     );
     assert_eq!(check_all_orders(&events, 10_000), output(&r));
+}
+
+/// Where a replay starts, observed through `replayed_entries` (the output
+/// of replaying from the start is the same). Moves `1` to `4` are created
+/// in order, so each replays only itself; the log then has `ts` `(1,1)`,
+/// `(2,2)`, `(3,3)`, `(4,4)`.
+///
+/// - `Undo` of move `2`'s key changes one bit, at `(2,2)`: it replays the
+///   three entries with `ts ≥ (2,2)`, the earliest included;
+/// - a second, concurrent `Undo` of it changes no bit: nothing replays;
+/// - a `Revert` of only one of the two keeps it undone: nothing replays;
+/// - a `Revert` of both brings the move back: the same three entries;
+/// - `Undo` of move `1`'s key: all four entries;
+/// - a late move at `(2,9)`, delivered after the four, has two newer
+///   entries and replays them and itself: three.
+#[test]
+fn replay_starts_at_the_earliest_changed_timestamp() {
+    let (x, y) = (node(1), node(2));
+    let events = vec![
+        create(1, A, 1, &[], ROOT, "x"),
+        create(2, A, 2, &[1], ROOT, "y"),
+        create(3, A, 3, &[2], ROOT, "z"),
+        mv(4, A, 4, &[3], x, TRASH, "x"),
+        tree_undo(5, B, 90, &[4], A, 2),
+        tree_undo(6, B, 91, &[4], A, 2),
+        tree_revert(7, A, 92, &[5], &[5]),
+        tree_revert(8, A, 93, &[6, 7], &[6]),
+        tree_undo(9, B, 94, &[8], A, 1),
+        mv(10, A, 10, &[1], x, ROOT, "late"),
+    ];
+    let by_id = |id: u64| events.iter().find(|e| e.id == OpId::from_u64(id)).unwrap();
+    let mut r = MoveTree::default();
+    let mut applied = Vec::new();
+    // (event, entries replayed by it)
+    let steps = [
+        (1, 1),
+        (2, 1),
+        (3, 1),
+        (4, 1),
+        (5, 3),
+        (6, 0),
+        (7, 0),
+        (8, 3),
+        (9, 4),
+        (10, 3),
+    ];
+    for (id, delta) in steps {
+        let before = r.replayed_entries();
+        r.apply(by_id(id)).unwrap();
+        applied.push(by_id(id).clone());
+        assert_eq!(r.replayed_entries() - before, delta, "event {id}");
+        assert_eq!(output(&r), definitional(&applied), "event {id}");
+    }
+    // 2 is back (5 and 6 are both cancelled); `x`'s creation is undone by 9
+    // but move 4 places it, and it sorts after the late move 10.
+    assert_eq!(r.nodes()[&y], at(ROOT, "y"));
+    assert_eq!(r.nodes()[&x], at(TRASH, "x"));
 }
 
 /// A `Revert` of one of two concurrent `Undo`s of a move leaves it undone
@@ -1265,12 +1462,13 @@ fn generator_covers_skips_undo_and_reordering() {
             .collect();
         moves.sort_by_key(|e| (lamport[&e.id], e.id));
         let mut tree = Tree::new();
-        let (mut skip, mut cycle) = (false, false);
+        let (mut skip, mut cycle, mut long_cycle) = (false, false, false);
         for e in moves {
             let (child, new_parent, name) = move_parts(e).unwrap();
             if walks_up_to(&tree, new_parent, child) {
                 skip = true;
                 cycle |= new_parent != child;
+                long_cycle |= cycle_length(&tree, new_parent, child) >= 3;
             } else {
                 tree.insert(child, at(new_parent, name));
             }
@@ -1290,6 +1488,7 @@ fn generator_covers_skips_undo_and_reordering() {
         for (name, hit) in [
             ("skipped", skip),
             ("cycle", cycle),
+            ("cycle of 3 or more nodes", long_cycle),
             ("concurrent", levels.values().any(|&n| n > 1)),
             ("reordered", o.windows(2).any(|w| ts(w[0]) > ts(w[1]))),
             ("undone", !undone.is_empty()),
@@ -1309,6 +1508,13 @@ fn generator_covers_skips_undo_and_reordering() {
     }
     eprintln!("of {samples} histories: {hits:?}");
     for (name, n) in &hits {
-        assert!(n * 4 > samples, "too few histories with {name}: {n}");
+        // Cycles of 3 or more nodes need a chain of two placed moves under
+        // a third node, so they are rarer than the others.
+        let min = if name.starts_with("cycle of") {
+            samples / 40
+        } else {
+            samples / 4 + 1
+        };
+        assert!(*n >= min, "too few histories with {name}: {n}");
     }
 }

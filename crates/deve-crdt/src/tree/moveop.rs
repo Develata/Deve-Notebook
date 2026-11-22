@@ -143,6 +143,22 @@ struct Control {
     effective: bool,
 }
 
+/// A count of the log entries [`MoveTree::replay_prefix`] has redone, for
+/// tests that must tell "replayed from the earliest change" from "replayed
+/// from the start" (the results are equal). It is not part of the state:
+/// all counters compare equal, so `MoveTree`'s `PartialEq` still says
+/// whether two replicas are in the same state, whatever work led there.
+#[derive(Clone, Copy, Default, Debug)]
+struct ReplayCount(u64);
+
+impl PartialEq for ReplayCount {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for ReplayCount {}
+
 /// The move-op tree replica.
 ///
 /// # State invariants
@@ -202,9 +218,23 @@ pub struct MoveTree {
     controls: BTreeMap<OpId, Control>,
     /// The effective `Undo`s covering each undone move (invariant 3).
     covering: BTreeMap<OpId, BTreeSet<OpId>>,
+    /// Log entries redone so far; observation only, outside the state
+    /// invariants and ignored by `==`.
+    replayed: ReplayCount,
 }
 
 impl MoveTree {
+    /// How many log entries every replay has redone since this replica was
+    /// created: a move that finds `k` newer entries adds `k + 1`, a control
+    /// op that changes an undone bit adds the entries with `ts ≥` the
+    /// earliest changed one, and a control op that changes none adds
+    /// nothing. Tests use it to check where a replay starts; not part of
+    /// the replica's state, so it is ignored by `==`.
+    #[doc(hidden)]
+    pub fn replayed_entries(&self) -> u64 {
+        self.replayed.0
+    }
+
     /// Checks the parents of `event` and returns its Lamport number.
     ///
     /// Precedence (W3, `docs/work/1b-b3.md`): duplicate, then missing
@@ -262,6 +292,11 @@ impl MoveTree {
     }
 
     /// V1 for an `Undo`: the moves it covers, or `EmptyUndo` if none.
+    ///
+    /// Cost: [`MoveTree::past_from`] from the smallest Lamport number among
+    /// the intent's moves, plus one scan of those moves (`c` of them, over
+    /// the whole replica, not only the replay past) with an O(log n) lookup
+    /// each: O((P + E + c) log n).
     ///
     /// A move `o` is covered iff `key(o) = target` and `o` is in the
     /// `Undo`'s replay past (§1; no horizon in rules v1). Control ops are
@@ -325,9 +360,14 @@ impl MoveTree {
 
     /// Whether the applied op `target` is in the closure of `parents`.
     ///
-    /// Cost: at most one visit per applied op in that closure with a
-    /// Lamport number above `target`'s, at O(log n) each; the walk stops
-    /// as soon as it finds `target`.
+    /// Cost: O((P + E) log n), with `P` = `parents.len()` and `E` = the
+    /// parent edges of the ops the walk expands, one pass per op in the
+    /// closure with a Lamport number above `target`'s (`seen` makes each
+    /// op expand at most once). Each edge pushes an op and pops it with an
+    /// O(log n) `events` lookup, so the bound counts **edges**, not ops: a
+    /// layer of `k` ops that all name the `k` ops of the layer below as
+    /// parents is `k²` edges for `2k` ops. The walk stops as soon as it
+    /// finds `target`.
     fn in_past(&self, parents: &Frontier, target: OpId) -> bool {
         let floor = self.events[&target].lamport;
         let mut seen = BTreeSet::new();
@@ -352,8 +392,10 @@ impl MoveTree {
     ///
     /// Correct by the same argument as [`MoveTree::in_past`]: a path from a
     /// parent down to an op `o` with `lamport(o) ≥ floor` passes only ops
-    /// above `lamport(o)`, all of which the walk expands. Cost: one visit
-    /// per op in the closure at or above `floor`.
+    /// above `lamport(o)`, all of which the walk expands. Cost:
+    /// O((P + E) log n), as for [`MoveTree::in_past`], with `E` the parent
+    /// edges of the ops expanded: those in the closure strictly above
+    /// `floor`.
     fn past_from(&self, parents: &Frontier, floor: u64) -> BTreeSet<OpId> {
         let mut found = BTreeSet::new();
         let mut stack: Vec<OpId> = parents.iter().copied().collect();
@@ -559,6 +601,7 @@ impl MoveTree {
     /// Cost, with `N` placed nodes and depth `d`: O(k · (d + 1) · log N),
     /// plus one name clone per applied move and per restored entry.
     fn replay_prefix(&mut self, k: usize) {
+        self.replayed.0 += k as u64;
         for entry in self.log.range(..k) {
             undo_op(&mut self.tree, entry);
         }
@@ -612,13 +655,31 @@ impl TreeReplica for MoveTree {
     ///
     /// - parent checks: O(|parents| · log n);
     /// - V4 and V1: one walk over the part of the event's past above the
-    ///   relevant Lamport level, O(n log n) in the worst case (an old node
-    ///   moved after a long history);
+    ///   relevant Lamport level, O((P + E) log n) with `P` the starting
+    ///   parent set and `E` the parent edges of the ops expanded (see
+    ///   [`MoveTree::in_past`]), plus the `c` candidates of an `Undo`'s
+    ///   intent. `E` is at most the number of edges of the DAG, which is
+    ///   quadratic in the number of events when layers of concurrent ops
+    ///   each name the whole layer below as parents (two antichain
+    ///   frontiers, so both are valid); there is no per-path expansion;
     /// - a move: O((k + 1) · (d + 1) · log N), and O(1) amortized for the
     ///   log insert at `k = 0`, the in-order case;
     /// - a control op: effectiveness propagation over the control ops it
     ///   reaches through `Revert` chains, then the bits of the moves of the
     ///   changed `Undo`s, then a replay as for a move, or none.
+    ///
+    /// Worst cases the bounds above do not make small (derived from the
+    /// loops, not measured):
+    ///
+    /// - `k` moves of one intent, each covered by one of `k` concurrent
+    ///   `Undo`s, and a batch `Revert` of all of them: the bit update visits
+    ///   `k²` (undo, move) pairs;
+    /// - `k` such batch `Revert`s: one [`TreeReplica::control`] call
+    ///   rebuilds every `reach` set and reads at least `k³` source
+    ///   elements, though its output has only `O(k²)` IDs;
+    /// - a creation chain of depth `k` whose earliest creation is undone:
+    ///   the replay redoes every later move, and each cycle check walks the
+    ///   chain, `O(k²)` parent links in all.
     fn apply(&mut self, event: &TreeEvent) -> Result<(), ReplayError> {
         let lamport = self.check_parents(event)?;
         match &event.op {

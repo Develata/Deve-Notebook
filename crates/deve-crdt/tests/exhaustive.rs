@@ -133,14 +133,28 @@
 //! - concurrent moves of one node: every antichain of parents.
 //!
 //! The 1a shapes it drops are exactly those V4 makes invalid or
-//! unreachable: a move under a never-created node, two concurrent first
-//! moves of one label (two creations of one node), and a node leaving
-//! `nodes()` when a lower-timestamp move arrives late (in a move-only V4
-//! history no move with a lower timestamp than a node's creation can name
-//! it; a node now leaves only by undo, which [`UNDO_BOUND`] covers). A
-//! three-way cycle now needs 6 events (3 creations and 3 concurrent
-//! moves) and is outside the bound; `tests/tree_moveop.rs` checks it in
-//! every order, and its proptest reaches longer cycles.
+//! unreachable, or that need more events than the bound: a move under a
+//! never-created node, and two concurrent first moves of one label (two
+//! creations of one node), are invalid. A node leaving `nodes()` when a
+//! lower-timestamp move arrives late is unreachable **in a move-only
+//! history**: no move with a lower timestamp than a node's creation can
+//! name it, so [`MOVE_BOUND`] has no such history. With control ops a node
+//! can leave `nodes()` through an undo ([`UNDO_BOUND`] covers that) and
+//! also, with no undone bit changing, when a late ordinary move makes a
+//! later-timestamped move skip as a cycle: two creations, one `Undo` of
+//! the first, and two concurrent moves of each node under the other,
+//! delivered `1, 2, 5, 4, 3` is 4 moves and 1 control op, outside both
+//! [`UNDO_BOUND`] and [`U11_BOUND`] (3 moves); the named regression
+//! `a_late_move_unplaces_a_node_with_no_bit_change` in
+//! `tests/tree_moveop.rs` checks it against the oracle after every step.
+//!
+//! Cycle attempts of 3 nodes: a chain of three creations and a move of
+//! its first node under its last is 4 sequential events and inside
+//! [`MOVE_BOUND`]. What the bound lacks is the shape of three created nodes
+//! and three mutually concurrent moves, each under the next (6 events);
+//! `tests/tree_moveop.rs` checks that shape in every order. Its proptest
+//! counts histories whose skipped cycle has 3 or more nodes on the
+//! ancestor chain (`generator_covers_skips_undo_and_reordering`).
 //!
 //! Node IDs are now op IDs, which already range over every assignment, so
 //! the 1a deduplication by node naming (and its argument that `MoveTree`
@@ -169,10 +183,10 @@
 //! checks generated histories of up to 40 events with control ops. The
 //! full bound is the ignored test
 //! `tree_undo_every_history_of_u11_bound`, run on demand in a release
-//! build; it passed on 2026-11-23 in 125 s wall time on 12 threads: 30,
-//! 2,640, 341,820 and 5,810,520 histories of 1 to 4 events (14,353,920
-//! orders of the 4-event ones), and 61,027,680 5-event histories with
-//! 267,336,000 delivery orders.
+//! build; it passed on 2026-11-23 (see the test's doc comment for the run
+//! at the reviewed head): 30, 2,640, 341,820 and 5,810,520 histories of 1
+//! to 4 events (14,353,920 orders of the 4-event ones), and 61,027,680
+//! 5-event histories with 267,336,000 delivery orders.
 //!
 //! **Mutants**, checked in a scratch copy of `src/tree/moveop.rs` on
 //! 2026-11-23:
@@ -1946,8 +1960,17 @@ fn tree_undo_every_history_up_to_4_events_shard_2() {
 
 /// U11's full tree bound, on demand:
 /// `cargo test --release --locked -p deve-crdt --test exhaustive -- --ignored`.
-/// About 2 minutes on 12 threads in a release build (2026-11-23); far
-/// longer in debug (see the module docs).
+/// Far longer in debug (see the module docs).
+///
+/// Run on 2026-11-23 at `64e2d0eaf` plus the B3 U3 review fixes (a replay
+/// counter in `MoveTree`, no change to the replayed semantics), in a
+/// release build on a 12-thread machine: passed, 109.27 s test wall time
+/// (2:02 with the build). The test asserts [`U11_SHARD_SIZES`] exactly, so
+/// the counts of that run are its totals: 30, 2,640, 341,820 and 5,810,520
+/// histories of 1 to 4 events (14,353,920 delivery orders of the 4-event
+/// ones), and 61,027,680 histories of 5 events with 267,336,000 delivery
+/// orders. Each prefix of each order is compared with the definitional
+/// oracle in all three U9 outputs.
 #[test]
 #[ignore = "U11's full tree bound: minutes in release, far longer in debug"]
 fn tree_undo_every_history_of_u11_bound() {
