@@ -1210,6 +1210,37 @@ fn delete_targets_are_fixed_by_undo_aware_visibility_at_the_parents() {
     assert_eq!(r.undone(), uf::undone(&[(2, &[3])]));
 }
 
+/// The right-child test and the right origin count characters hidden by an
+/// undone insert, observed by reverting the undo:
+///
+///  1  A ins "x" @0 at {}        x right child of the root, rO end
+///  2  H undoes (A, 1) at {1}    nothing visible
+///  3  B ins "y" @0 at {2}       lO = root, which has a right child (x,
+///                               invisible): y is the left child of rO = x
+///  4  H reverts 2 at {3}        yx
+///
+/// Skipping undone characters in both would make y a right child of the
+/// root with rO end, after x by ascending `CharId`: xy.
+#[test]
+fn undone_insert_characters_count_for_placement() {
+    let events = vec![
+        uf::insert(1, uf::A, 1, &[], 0, "x"),
+        uf::undo(2, uf::H, 90, &[1], uf::A, 1),
+        uf::insert(3, uf::B, 2, &[2], 0, "y"),
+        uf::revert(4, uf::H, 91, &[3], &[2]),
+    ];
+    let r = replica_of(&events);
+    assert_eq!(
+        r.visible(),
+        uf::chars(&[(3, 0, "y", uf::B), (1, 0, "x", uf::A)])
+    );
+    assert_eq!(r.undone(), vec![]);
+    assert_eq!(
+        r.control(),
+        uf::control(&[(2, uf::H, &[]), (4, uf::H, &[1])])
+    );
+}
+
 /// An undo of a delete inside one intent with its insert (E8 shape) next to
 /// an independent undo of the same delete: `covered_by` lists every
 /// effective `Undo`, and reverting one of them leaves the other.
