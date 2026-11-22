@@ -326,7 +326,7 @@ Proposed home: the Op v1 ADR at B7, unless the owner wants a separate ADR (Q4).
 
 ## 12. Owner questions (with defaults)
 
-- **Q1.** Redo reverts specific undo ops (default). The alternative is r1's intent-level redo, accepting that E9 gives `yx`.
+- **Q1. Decided (D30):** redo reverts specific undo ops.
 - **Q2.** Undoing another actor's intent, or reverting another actor's control op, needs `undo-any`. The owner holds it. Agents get only `undo-own` by default.
 - **Q3.** A multi-document intent is undone by one op per document, plus one for the tree (default).
 - **Q4.** Record §11 in the Op v1 ADR (default) or in its own ADR.

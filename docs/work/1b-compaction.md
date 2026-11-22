@@ -415,8 +415,8 @@ Proposed home: a new ADR, "Epochs, main line and reclaim", proposed with the Op 
 ## 12. Owner questions (with defaults)
 
 - **Q1.** Undo horizon `U_k = F_{k−1}`: at least one full epoch of undo (default). The alternative is unbounded undo.
-- **Q2.** Fold membership and lease into grants and revocations (default), or keep F12's separate kinds.
-- **Q3.** Anchors are permanent in v1, and cannot name a version below the latest seal unless it is already anchored (default).
+- **Q2. Decided (D30):** membership and lease are folded into grants and revocations.
+- **Q3. Decided (D30):** anchors are permanent in v1. A version below the latest seal can be named only by referencing its original anchor.
 - **Q4.** Level 1 in v1 (default). Level 2 comes later, behind its own evidence.
 - **Q5.** Late ops are never merged automatically; they become rejoin work (default, D15 6.2).
 - **Q6.** Record §11 in a new ADR (default), or in the Op v1 ADR.
