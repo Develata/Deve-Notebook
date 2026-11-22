@@ -147,6 +147,11 @@ The optimized replay must equal §2–3.2 on every input.
 
   A retreated `Revert` does not simply re-enable its targets. A target stays cancelled while another effective `Revert` lists it (E15; r2 review, finding 2).
 - **Exact delete ranges.** A delete records the exact `CharId` ranges it targeted. Run-length records split along them.
+- **Equivalent representations** (accepted at B3 integration, after the U2 review). The two obligations above may be met by an equivalent representation, provided the outputs are identical:
+  - the effect side may keep a per-character `deleted` bit, recomputed from the exact targets of all active deletes when a delete flips, instead of a count;
+  - exact delete targets may be recovered by replaying from a base that passes the rebuild-base condition, instead of being stored across clearing.
+
+  The costs are documented in the kernel: a rescan per delete flip, and possibly a long replay to undo an old delete. B6 measures the latter.
 - **Replaced invariant.** "Deleted in `P` ⇒ deleted in `E`" no longer holds, because `E` may contain a `Revert` that `P` lacks.
 - **Rebuild bases.** A base `B` is usable for replaying a suffix `S` only if, for every control op in `S`, everything that can influence its effect is at or after `B`, or is held by stable ID. That includes:
   - every op it covers or transitively targets;
