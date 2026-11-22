@@ -1,0 +1,177 @@
+//! Undo state at the level of ops (`docs/work/1b-undo.md` §2, rules v1):
+//! which control ops are effective and which primary ops are undone, in one
+//! version, kept as counts and updated by propagation.
+//!
+//! # Counts
+//!
+//! For a version `V` (closed under parents) and an event `i ∈ V`:
+//!
+//! - a control op `c` has `count(c) = #{r ∈ V : r is an effective Revert
+//!   listing c}`, and `c` is **effective** iff `count(c) = 0`;
+//! - a primary op `o` has `count(o) = #{u ∈ V : u is an effective Undo
+//!   covering o}`, and `o` is **undone** iff `count(o) > 0`.
+//!
+//! With an empty horizon (D31) this is exactly §2: "effective iff no
+//! effective `Revert` lists it", "undone iff some effective `Undo` covers
+//! it". Every event a control op lists is in its own past, so the
+//! dependency graph is acyclic and the counts have one solution, the one
+//! reverse topological evaluation gives (§2; `check_invariants` recomputes
+//! it that way).
+//!
+//!
+//! # Propagation
+//!
+//! [`propagate`] turns one control op `c` on or off in a version whose
+//! counts are consistent, and leaves them consistent:
+//!
+//! - **adding `c`** to `V` (it is maximal in `V ∪ {c}`, so nothing in the
+//!   version lists it and `count(c) = 0`: it is effective) turns it on;
+//! - **removing a maximal `c`** (a retreat in reverse topological order:
+//!   every op listing it was retreated first, so it is effective) turns it
+//!   off;
+//! - turning an `Undo` on or off adds or subtracts one from the count of
+//!   every op it covers; turning a `Revert` on or off does the same for
+//!   every op it lists.
+//!
+//! A listed control op `t` whose count changed may have changed its
+//! effectiveness, and then its own contribution must follow. The cascade
+//! visits such ops **in descending event index**, each at most once:
+//!
+//! - every op listing `t` has a larger index than `t` (it is in `t`'s
+//!   future), so when `t` is visited, every count change the cascade makes
+//!   to `t` has already happened, and `count(t)` is final;
+//! - visiting `t` compares its effectiveness before the cascade (recorded
+//!   when its count first changed) with now, and turns its contribution on
+//!   or off only if they differ. That only changes ops with smaller
+//!   indices, which are visited later.
+//!
+//! By induction in descending index order, every count ends equal to the
+//! number of effective ops listing it in the new version, which by
+//! uniqueness are the counts of the new version. The order targets are
+//! listed in never matters (E18 checks this with every ID order). This is
+//! the spec's "recompute each target from all of its remaining effective
+//! incoming `Revert`s, propagating only where a pair changed" (§3.3): the
+//! count stands for all of the remaining effective incoming `Revert`s, so a
+//! retreated `Revert` lowers it by one and re-enables its target only if no
+//! other effective `Revert` still lists it (E15).
+//!
+//! (Visiting in any other order is not safe: a last-in-first-out stack can
+//! turn off an op whose contribution was never on, when its count goes 1 →
+//! 0 → 1 inside one cascade.)
+//!
+//! A primary op's undone bit can flip and flip back inside one cascade (a
+//! batch `Revert` that turns an `Undo` off through one target and its
+//! canceller off through another, E18). [`propagate`] returns only the
+//! **net** flips, comparing each touched op's state before the cascade with
+//! after.
+//!
+//! Cost: `O(m log m)` for the `m` list entries of the ops whose
+//! effectiveness changes, plus `c`'s own. A `Revert` chain of length `L`
+//! (undo, redo, undo the redo, ...) can cascade through all of it, so a new
+//! link costs `O(L log L)`.
+
+use super::store::{Kind, Store};
+use std::collections::{BTreeMap, BinaryHeap};
+
+/// Counts of one version, by event index (module docs).
+pub(super) trait Counts {
+    /// The count of event `i`.
+    fn get(&self, i: u32) -> u32;
+    /// Sets the count of event `i`.
+    fn set(&mut self, i: u32, value: u32);
+}
+
+/// A primary op whose undone bit changed, and its new value.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct Flip {
+    /// The insert or delete.
+    pub(super) op: u32,
+    /// Whether it is undone now.
+    pub(super) undone: bool,
+}
+
+/// The cascade's bookkeeping.
+#[derive(Default)]
+struct Cascade {
+    /// Control ops whose count changed, still to visit, by index.
+    heap: BinaryHeap<u32>,
+    /// Every control op whose count changed: effective before the cascade.
+    before: BTreeMap<u32, bool>,
+    /// Every count transition of a primary op: (op, undone before it).
+    touched: Vec<(u32, bool)>,
+}
+
+/// Turns control op `c` (of `kind`, listing `list`) on or off (module
+/// docs, "Propagation") and returns the net flips of primary ops,
+/// ascending by op.
+///
+/// Preconditions: `counts` is consistent for a version `V`; for `on`, `c`
+/// is not in `V`, every op of `list` is, and the result is for `V ∪ {c}`;
+/// for `!on`, `c` is maximal and effective in `V`, and the result is for
+/// `V \ {c}`. `c` itself need not be in `store` (its list is given), but
+/// every other control op the cascade reaches is.
+pub(super) fn propagate(
+    store: &Store,
+    kind: Kind,
+    list: &[u32],
+    on: bool,
+    counts: &mut impl Counts,
+) -> Vec<Flip> {
+    let mut cascade = Cascade::default();
+    contribute(kind, list.iter().copied(), on, counts, &mut cascade);
+    while let Some(t) = cascade.heap.pop() {
+        // Duplicates are adjacent in a max-heap of equal keys.
+        while cascade.heap.peek() == Some(&t) {
+            cascade.heap.pop();
+        }
+        let was = cascade.before[&t];
+        let now = counts.get(t) == 0;
+        if was != now {
+            let kind = store.rec(t).kind;
+            contribute(kind, store.ctl(t), now, counts, &mut cascade);
+        }
+    }
+    // The first transition of an op starts from its state before the
+    // cascade; a stable sort keeps it first.
+    let mut touched = cascade.touched;
+    touched.sort_by_key(|&(o, _)| o);
+    touched.dedup_by_key(|&mut (o, _)| o);
+    touched
+        .into_iter()
+        .filter_map(|(op, before)| {
+            let undone = counts.get(op) > 0;
+            (undone != before).then_some(Flip { op, undone })
+        })
+        .collect()
+}
+
+/// Adds (`on`) or removes one control op's contribution to the counts of
+/// the ops it lists, recording what changed.
+fn contribute(
+    kind: Kind,
+    list: impl Iterator<Item = u32>,
+    on: bool,
+    counts: &mut impl Counts,
+    cascade: &mut Cascade,
+) {
+    for t in list {
+        let old = counts.get(t);
+        // No underflow: an op's contribution is removed only while it is
+        // on (module docs). No overflow: a count is at most the number of
+        // stored events.
+        let new = if on { old + 1 } else { old - 1 };
+        counts.set(t, new);
+        match kind {
+            Kind::Undo => {
+                if (old == 0) != (new == 0) {
+                    cascade.touched.push((t, old > 0));
+                }
+            }
+            Kind::Revert => {
+                cascade.before.entry(t).or_insert(old == 0);
+                cascade.heap.push(t);
+            }
+            Kind::Insert | Kind::Delete => unreachable!("only control ops contribute"),
+        }
+    }
+}
