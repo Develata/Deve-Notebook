@@ -1,0 +1,110 @@
+# Remote mode acceptance gates (ADR 0024)
+
+The executable detail behind the outcome gates in ADR 0024 "Consequences". It moved here from the ADR at r4, after review finding N1: an ADR keeps the decisions, a work item keeps the scripts.
+
+- **Lands with:** the desktop shell (roadmap Phase 6) and Android (Phase 8).
+- **Docs it updates:** this file, and the Phase 6 and Phase 8 gate lines in the roadmap.
+
+## Signing
+
+A remote client edits through WS. Its ops carry its own device signature and the right author.
+
+## No local backend
+
+- **Scope:** the remote window and the processes it starts. They run no host for the repository, separate or embedded. They open or create no ledger, and run no watcher, projection or peer sync.
+- **Writes:** from a cold start through edit, disconnect, reconnect and quit, the outbox (entries and control metadata) is the only repository data written.
+- **After a switch from full mode:** a CLI is still connected to the local host. The remote window does not open the old ledger, and the CLI can still commit.
+
+## Resend (A1 over WS)
+
+- **Drop points:** before the commit, after the commit but before the acknowledgement, and across a host restart.
+- **Expected:**
+  - Each resent request returns the original terminal receipt and is committed once.
+  - The ledger, adoption receipts and projection tasks each show one effect, across repeated reconnects.
+  - The same request ID with different content returns the stable error.
+- **Compound commands:**
+  - A response arrives partially, then the connection drops.
+  - One op lacks a parent, and the parent arrives later.
+  - The command commits, the device is revoked, and the device retries.
+
+  Expected: the entry is deleted only on the terminal receipt for the whole request.
+- **Backup restore:**
+  - A request committed after the restore point is answered "unknown".
+  - One committed before it returns its original receipt.
+
+## Process death
+
+- **Kill points:** right after signing returns, halfway through the outbox write, and after the entry is written but before it is sent. On Android this is process death in the background.
+- **Expected:** in the first two cases the edit is never sent and nothing is half-committed (D26 as narrowed by D30). In the third, it is resent and committed once.
+- **Write failures:** quota, signing and persistence failures each leave visible unsent text that can be retried, copied or abandoned.
+
+## Composition at disconnect
+
+- The open composition commits within the reserve.
+- A commit that does not fit stays on screen as unsent text.
+- Late and repeated IME callbacks are ignored.
+
+## Protocol
+
+- The same command returns the same error code over IPC and WS under the same permissions (A4).
+- Local-only commands are refused over WS with a stable code.
+- A client with an incompatible protocol version is refused before any write.
+- An unauthorized session is refused.
+
+## Subscriptions
+
+- An edit made between a snapshot and its subscription is not missed.
+- Paging under concurrent edits neither skips nor repeats.
+- Resuming after a received but unapplied event does not lose it.
+- A write whose acknowledgement was lost is not shown twice after a new snapshot. The host's three answers are covered:
+  - included in this snapshot;
+  - committed after it;
+  - unknown.
+- A slow consumer meets backpressure instead of unbounded memory.
+- A snapshot larger than the reassembly limit is refused with a stable error, and the previous complete state stays visible.
+- A cursor invalidated by compaction leads to a fresh snapshot, with the outbox kept.
+
+## Compaction (spike 3 with a remote device; `docs/work/1b-compaction.md`)
+
+- **Barrier, then disconnect.** The device signs the barrier, then disconnects. Reclamation does not wait for it.
+- **Lower bound.**
+  - The device signs a barrier with an empty outbox and restarts.
+  - It is given an older snapshot.
+  - A second window with the same key tries to write.
+
+  Expected: both stay read-only until they see a view containing the barrier's version.
+- **Lease expiry.** The device disconnects holding outbox ops and no barrier. Reclamation waits until its grant is suspended. On reconnect, its ops are delivered and are late. The server archives them and turns them into rejoin work:
+  - an exact rejoin on an isolated branch where the base is held;
+  - otherwise a proposal built by the server.
+
+  The device's entries end with a terminal receipt "held for rejoin". Text, attribution and undo results match between the full and the compacted ledger.
+- **Archive unreachable.** If the base is reclaimed and the archive is unreachable, the server keeps the ops and builds the proposal once the archive returns. The device's outbox is already clear.
+
+## Revocation
+
+- The device signs `x` and disconnects, and the owner revokes it concurrently. `x` arrives through the delivery-only call and is accepted.
+- An op with the revocation in its causal past is rejected, and its recoverable material is shown first.
+- The revoked device's sessions and subscriptions end.
+- A device that learns of its revocation while composing does not sign the composition, and the text stays as unsent.
+
+## Enrolment
+
+- An enrolment session can read and submit a request, but cannot write.
+- A replayed challenge is refused.
+- The root-signed grant commits to the request's digest. Replicas replay it from ledger facts alone.
+- The approval screen shows the fingerprint.
+- An expired session stops receiving pushes.
+
+## Mode switch
+
+- The window's handover point is observed: its composition and in-flight commands finish or are cancelled before the outbox drains or the Frontier is fixed.
+- Cancelling keeps the remaining entries.
+
+## Android
+
+- **Key.** On the owner's device and on the minimum supported configuration: record the system version, the keystore feature version, the provider and the security level. Generate the key, restart, retrieve the same public key, and sign a canonical op that the host verifies. A device without the capability falls back read-only, or to the verified seed path.
+- **Backup.** Create a backup with pending entries, then confirm or abandon the entries. Restore cleanly and check that no old queue, temporary file or database side file comes back. Desktop backup exclusion is verified per platform.
+
+## Footprint
+
+Measure peak RSS and disk use of remote mode against full mode on the same document set, counting child processes.
