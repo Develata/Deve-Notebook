@@ -3,8 +3,9 @@
 //! delivery orders are exactly the causal ones.
 
 use deve_crdt::testkit::{
-    Rng, TREE_MAX_NODES, TextHistoryConfig, TreeHistoryConfig, concurrent_events, delivery_orders,
-    random_delivery_order, text_history, text_stats, tree_history, tree_node, tree_stats,
+    Rng, TREE_MAX_NODES, TextHistoryConfig, TextUndoConfig, TreeHistoryConfig, UNDO_KEYS,
+    UndoTextModel, concurrent_events, delivery_orders, random_delivery_order, text_history,
+    text_stats, text_undo_history, tree_history, tree_node, tree_stats,
 };
 use deve_crdt::text::{ReferenceText, TextReplica};
 use deve_crdt::tree::{MoveTree, TreeReplica};
@@ -14,6 +15,8 @@ use deve_model::{
     TreeOp,
 };
 use std::collections::{BTreeMap, BTreeSet};
+
+mod common;
 
 /// Seeds of the coverage tests.
 const SEEDS: u64 = 300;
@@ -114,6 +117,14 @@ fn text_cfg(seed: u64) -> TextHistoryConfig {
     }
 }
 
+/// The same shapes with control ops at the default rates.
+fn undo_cfg(seed: u64) -> TextUndoConfig {
+    TextUndoConfig {
+        text: text_cfg(seed),
+        ..TextUndoConfig::default()
+    }
+}
+
 fn tree_cfg(seed: u64) -> TreeHistoryConfig {
     TreeHistoryConfig {
         replicas: 2 + usize::try_from(seed % 4).unwrap(),
@@ -194,6 +205,56 @@ fn text_history_is_deterministic_and_pinned() {
     // holds everywhere. Changing the generator changes it; update it only
     // on purpose (other work items record results by seed).
     assert_eq!(text_fingerprint(&a), 0x61a4_e54a_d026_e3c5, "{a:#?}");
+}
+
+/// Every field of every event, intents and control ops included: the
+/// pinned fingerprint of [`text_history_sweep_is_pinned`].
+fn text_fingerprint_full(h: &mut Fnv, events: &[TextEvent]) {
+    h.u64(u64::try_from(events.len()).unwrap());
+    for e in events {
+        h.bytes(&e.id.0);
+        h.bytes(&e.author.0);
+        h.bytes(&e.intent.0);
+        fingerprint_frontier(h, &e.text_parents);
+        fingerprint_frontier(h, &e.auth_deps);
+        match &e.op {
+            TextOp::Insert { pos, text } => {
+                h.u64(0);
+                h.u64(u64::from(*pos));
+                h.u64(u64::try_from(text.len()).unwrap());
+                h.bytes(text.as_bytes());
+            }
+            TextOp::Delete { pos, len } => {
+                h.u64(1);
+                h.u64(u64::from(*pos));
+                h.u64(u64::from(*len));
+            }
+            TextOp::Undo { target } => {
+                h.u64(2);
+                h.bytes(&target.author.0);
+                h.bytes(&target.intent.0);
+            }
+            TextOp::Revert { targets } => {
+                h.u64(3);
+                h.u64(u64::try_from(targets.len()).unwrap());
+                for t in targets {
+                    h.bytes(&t.0);
+                }
+            }
+        }
+    }
+}
+
+/// The 1a configurations keep producing exactly the 1a histories: every
+/// field (intents included, which [`text_fingerprint`] leaves out) over the
+/// coverage seed range. Pinned from the generator before B3 U4 changed it.
+#[test]
+fn text_history_sweep_is_pinned() {
+    let mut h = Fnv::new();
+    for seed in 0..SEEDS {
+        text_fingerprint_full(&mut h, &text_history(&mut Rng::new(seed), &text_cfg(seed)));
+    }
+    assert_eq!(h.0, 0x5607_d987_6db5_58fc, "the 1a text histories changed");
 }
 
 #[test]
@@ -565,4 +626,191 @@ fn text_history_rejects_documents_past_u32() {
         ..TextHistoryConfig::default()
     };
     text_history(&mut Rng::new(1), &cfg);
+}
+
+// ---------------------------------------------------------------------------
+// Undo model
+// ---------------------------------------------------------------------------
+
+/// The generators' undo model gives the hand-derived output of every text
+/// undo fixture, in every causal delivery order (up to 2,000 per fixture)
+/// and at every checkpoint.
+#[test]
+fn undo_model_passes_the_undo_fixtures() {
+    common::undo_fixtures::check_text_undo_fixtures::<deve_crdt::testkit::UndoTextModel>(2_000);
+}
+
+/// The model returns the V1 errors of the fixtures and is unchanged by
+/// them.
+#[test]
+fn undo_model_passes_the_validity_fixtures() {
+    common::undo_fixtures::check_text_undo_errors::<deve_crdt::testkit::UndoTextModel>();
+}
+
+/// The model equals `ReferenceText` on the 1a histories, after every event,
+/// in creation order and in a random causal order.
+#[test]
+fn undo_model_equals_the_reference_without_control_ops() {
+    for seed in 0..SEEDS {
+        let events = text_history(&mut Rng::new(seed), &text_cfg(seed));
+        let creation: Vec<usize> = (0..events.len()).collect();
+        let random = random_delivery_order(&events, &mut Rng::new(seed ^ 0x5a5a));
+        for order in [creation, random] {
+            let mut model = UndoTextModel::default();
+            let mut reference = ReferenceText::default();
+            for &i in &order {
+                model.apply(&events[i]).unwrap();
+                reference.apply(&events[i]).unwrap();
+                assert_eq!(model.visible(), reference.visible(), "seed {seed}");
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Text generator with control ops
+// ---------------------------------------------------------------------------
+
+/// The `u64` that `from_u64` put into a test ID.
+fn rank(bytes: &[u8]) -> u64 {
+    u64::from_be_bytes(bytes[bytes.len() - 8..].try_into().unwrap())
+}
+
+#[test]
+fn text_undo_history_is_deterministic_and_pinned() {
+    let cfg = TextUndoConfig::default();
+    let a = text_undo_history(&mut Rng::new(1), &cfg);
+    assert_eq!(a, text_undo_history(&mut Rng::new(1), &cfg));
+    assert_ne!(a, text_undo_history(&mut Rng::new(2), &cfg));
+    let mut h = Fnv::new();
+    text_fingerprint_full(&mut h, &a);
+    assert_eq!(h.0, 0x9021_1087_4a94_bc5f, "{a:#?}");
+    let mut h = Fnv::new();
+    for seed in 0..SEEDS {
+        text_fingerprint_full(
+            &mut h,
+            &text_undo_history(&mut Rng::new(seed), &undo_cfg(seed)),
+        );
+    }
+    assert_eq!(h.0, 0xc000_c414_9580_1f76, "the swept histories changed");
+}
+
+/// Every generated history is valid where it was made: IDs, parents and
+/// keys follow the generation model, every `Undo` covers a primary op of
+/// its past (V1), every `Revert` lists distinct control ops of its past in
+/// ID order (V1), and the undo model accepts the history in creation order
+/// and in a random causal order.
+#[test]
+fn text_undo_history_is_valid_in_its_generation_model() {
+    for seed in 0..SEEDS {
+        let cfg = undo_cfg(seed);
+        let events = text_undo_history(&mut Rng::new(seed), &cfg);
+        let steps = u64::try_from(cfg.text.steps).unwrap();
+        let mut closure: BTreeMap<OpId, BTreeSet<OpId>> = BTreeMap::new();
+        let mut by_id: BTreeMap<OpId, &TextEvent> = BTreeMap::new();
+        for e in &events {
+            let n = rank(&e.id.0);
+            assert!((1..=steps).contains(&n), "seed {seed}: id {n}");
+            let mut past = BTreeSet::from([e.id]);
+            for p in e.text_parents.iter() {
+                past.extend(closure.get(p).expect("parents are earlier events"));
+            }
+            let key = deve_model::IntentKey {
+                author: e.author,
+                intent: e.intent,
+            };
+            let primary_in_past = |target| {
+                past.iter().any(|o| {
+                    let o = by_id.get(o).copied();
+                    o.is_some_and(|o| {
+                        matches!(o.op, TextOp::Insert { .. } | TextOp::Delete { .. })
+                            && (deve_model::IntentKey {
+                                author: o.author,
+                                intent: o.intent,
+                            }) == target
+                    })
+                })
+            };
+            match &e.op {
+                TextOp::Insert { .. } | TextOp::Delete { .. } => {
+                    assert!(UNDO_KEYS.contains(&key), "seed {seed}: primary key {key:?}");
+                }
+                TextOp::Undo { target } => {
+                    let derived = UNDO_KEYS[usize::try_from(n % 3).unwrap()];
+                    assert_eq!(key, derived, "seed {seed}: control key from the ID");
+                    assert!(primary_in_past(*target), "seed {seed}: empty undo");
+                }
+                TextOp::Revert { targets } => {
+                    let derived = UNDO_KEYS[usize::try_from(n % 3).unwrap()];
+                    assert_eq!(key, derived, "seed {seed}: control key from the ID");
+                    assert!(!targets.is_empty());
+                    assert!(targets.windows(2).all(|w| w[0] < w[1]), "seed {seed}");
+                    for t in targets {
+                        assert!(past.contains(t) && *t != e.id, "seed {seed}");
+                        assert!(matches!(
+                            by_id[t].op,
+                            TextOp::Undo { .. } | TextOp::Revert { .. }
+                        ));
+                    }
+                }
+            }
+            closure.insert(e.id, past);
+            by_id.insert(e.id, e);
+        }
+        let creation: Vec<usize> = (0..events.len()).collect();
+        let random = random_delivery_order(&events, &mut Rng::new(seed ^ 0xa5a5));
+        for order in [creation, random] {
+            let mut model = UndoTextModel::default();
+            for &i in &order {
+                model
+                    .apply(&events[i])
+                    .unwrap_or_else(|err| panic!("seed {seed}: {err}"));
+            }
+        }
+    }
+}
+
+/// Coverage of the generator with control ops over a fixed seed range:
+/// each property in at least the stated share of histories.
+#[test]
+fn text_undo_generator_coverage() {
+    let mut have = [0u64; 10];
+    for seed in 0..SEEDS {
+        let s = text_stats(&text_undo_history(&mut Rng::new(seed), &undo_cfg(seed)));
+        for (n, hit) in have.iter_mut().zip([
+            s.undos > 0,
+            s.reverts > 0,
+            s.reverts_of_reverts > 0,
+            s.multi_target_reverts > 0,
+            s.branched_undos > 0,
+            s.delete_undos > 0,
+            s.edits_after_control > 0,
+            s.merges > 0,
+            s.concurrent > 0,
+            s.deletes > 0,
+        ]) {
+            *n += u64::from(hit);
+        }
+    }
+    let rules = [
+        ("undos", 2),
+        ("reverts", 2),
+        ("reverts of reverts", 6),
+        ("multi-target reverts", 4),
+        ("undos of an intent with ops in several branches", 5),
+        ("undos covering a delete", 3),
+        ("edits after a control op", 2),
+        ("merges", 2),
+        ("concurrency", 2),
+        ("deletes", 2),
+    ];
+    for ((name, _), n) in rules.iter().zip(have) {
+        eprintln!("text undo generator: {name} in {n} of {SEEDS} histories");
+    }
+    for ((name, share), n) in rules.iter().zip(have) {
+        assert!(
+            n * share >= SEEDS,
+            "{name} in only {n} of {SEEDS} histories (want 1/{share})"
+        );
+    }
 }

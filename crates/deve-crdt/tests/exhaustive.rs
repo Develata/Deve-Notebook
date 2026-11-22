@@ -613,6 +613,568 @@ fn text_every_4_event_history_shard_1() {
 }
 
 // ===========================================================================
+// Text with control ops (B3 U4)
+// ===========================================================================
+
+/// Bounded exhaustive check of text undo (B3 U4, `docs/work/1b-b3.md`;
+/// spec `docs/work/1b-undo.md` U11). Owned by U4; the tree half of this
+/// file is U3's.
+///
+/// **Bound.** Every history of at most [`TEXT_EVENTS`] = 4 events with one
+/// or two control ops (at most 2, U11), where:
+///
+/// - parents, primary ops and op IDs are as in the 1a text bound above
+///   (antichain parents, `"a"`/`"ab"` inserts and deletes of length 1–2 at
+///   every valid position, IDs `1..=4` in every assignment); positions are
+///   valid against undo-aware visibility, taken from the generators'
+///   [`UndoTextModel`], so the enumeration does not depend on the replicas
+///   under test;
+/// - every primary op takes each of the three U11 keys
+///   ([`UNDO_KEYS`]: `(A, 0)`, `(A, 1)`, `(B, 0)`), and its author is the
+///   key's author;
+/// - a control op is every valid `Undo` (of a key with a primary op in its
+///   past, V1) and every valid `Revert` (a non-empty sorted set of control
+///   ops of its past); its own author and intent are derived from its ID,
+///   `UNDO_KEYS[id % 3]`. Control ops are never coverable and their key
+///   never orders anything, so the derivation loses no case, and it lets a
+///   control op share a key with primary ops, which an implementation that
+///   covers control ops fails on.
+///
+/// **Histories without control ops are not counted here.** They are the
+/// 1a bound above: without an `Undo` the intent key of an op is read by
+/// nothing, so enumerating keys there would only repeat those histories.
+/// They are still walked as prefixes, and compared there.
+///
+/// **Not reachable in this bound**, with two control ops: a `Revert` of a
+/// `Revert`, a `Revert` of two targets, and two `Revert`s of one target.
+/// Fixtures E14, E15, E18 and the random sweep of `text_differential.rs`
+/// cover those.
+///
+/// **Enumeration** as in the 1a text walk: a depth-first walk over
+/// delivery sequences, one new valid event per step, counted as a history
+/// when the sequence is `causal_order` of its set. A primary op is not
+/// tried as the last event of a history with no control op, since that
+/// history would not be counted. The comparison (all three U9 outputs of
+/// `ReferenceText`, `EgWalkerText::new()`,
+/// `EgWalkerText::without_optimizations()` and the model, after every
+/// event) is ignored until U1 and U2 land; the counts and coverage flags
+/// run now, from the model alone. Every layer and shard asserts its exact
+/// size and that every coverage flag (`FLAG_NAMES`) occurs.
+///
+/// **Size** (2026-11-23): 72 and 10,872 histories of 2 and 3 events (72
+/// and 16,416 delivery paths); 1,189,464 histories of 4 events with
+/// 3,067,920 delivery paths, split into `SHARDS` = 16 tests by the index of
+/// the 2-event prefix. In a debug build, counting from the model alone
+/// takes 3–6 s per shard (60 s CPU for the 4-event level). The comparison
+/// was timed only with model stand-ins for the replicas (scratch, not
+/// committed): about 29 s for one eighth of the level, so about 15 s per
+/// shard here. If a shard exceeds 60 s with the real replicas, raise
+/// `SHARDS`.
+mod text_undo {
+    use super::{
+        TEXT_EVENTS, TEXT_INSERTS, TEXT_SPLIT_DEPTH, down_set, is_antichain, stays_canonical,
+        text_ops, text_trace,
+    };
+    use deve_crdt::testkit::{UNDO_KEYS, UndoTextModel};
+    use deve_crdt::text::{EgWalkerText, ReferenceText, TextReplica, VisibleChar};
+    use deve_crdt::{ControlState, UndoneOp};
+    use deve_model::{Frontier, IntentKey, OpId, TextEvent, TextOp};
+    use std::collections::BTreeSet;
+    use std::time::Instant;
+
+    /// Most control ops in a history.
+    const CONTROL_OPS: usize = 2;
+    /// Number of 4-event shards.
+    const SHARDS: usize = 16;
+
+    /// Number of coverage flags.
+    const FLAGS: usize = 11;
+    /// Coverage flags of a counted history.
+    const FLAG_NAMES: [&str; FLAGS] = [
+        "an Undo covering a delete (un-delete)",
+        "two concurrent Undos of one key",
+        "a Revert",
+        "an op of the key concurrent with its Undo (coverage is the replay past)",
+        "an Undo covering two concurrent ops (an intent in two branches)",
+        "an edit after a control op (undo-aware positions)",
+        "an Undo with an op of the same author and another intent in its past",
+        "an Undo with an op of the same intent and another author in its past",
+        "an Undo of the key of a control op in its past (control ops are not coverable)",
+        "an insert between two characters of another insert that is undone",
+        "an edit concurrent with a control op (prepare and effect versions differ)",
+    ];
+
+    /// The current delivery sequence.
+    #[derive(Default)]
+    struct Path {
+        events: Vec<TextEvent>,
+        /// Closure of each event, itself included, as a mask over positions.
+        closure: Vec<u8>,
+        ids: Vec<u64>,
+        /// For an insert, the inserts owning its visible neighbours at
+        /// `pos − 1` and `pos` of its parent version, when both exist and
+        /// are the same insert; otherwise `None`.
+        inside: Vec<Option<OpId>>,
+        controls: usize,
+    }
+
+    /// The replicas of one node of the walk.
+    #[derive(Clone)]
+    struct Replicas {
+        model: UndoTextModel,
+        /// `None` when only counting.
+        compared: Option<(ReferenceText, EgWalkerText, EgWalkerText)>,
+    }
+
+    type Output = (Vec<VisibleChar>, Vec<UndoneOp>, Vec<ControlState>);
+
+    fn output<R: TextReplica>(r: &R) -> Output {
+        (r.visible(), r.undone(), r.control())
+    }
+
+    #[derive(Default, Debug)]
+    struct Counts {
+        /// Delivery paths with exactly the target length and a control op.
+        orders: u64,
+        /// Histories (event sets) with exactly the target length and a
+        /// control op.
+        histories: u64,
+        flags: [u64; FLAGS],
+    }
+
+    #[derive(Clone, Copy)]
+    struct Pass {
+        target: usize,
+        shard: Option<(usize, usize)>,
+        compare: bool,
+    }
+
+    fn is_control(op: &TextOp) -> bool {
+        matches!(op, TextOp::Undo { .. } | TextOp::Revert { .. })
+    }
+
+    fn key_of(e: &TextEvent) -> IntentKey {
+        IntentKey {
+            author: e.author,
+            intent: e.intent,
+        }
+    }
+
+    /// The ops of one new event at the version `down` (a mask), with
+    /// `visible` its undo-aware visible characters.
+    fn candidates(path: &Path, down: u8, visible: &[VisibleChar], last: bool) -> Vec<TextOp> {
+        let in_down = |i: usize| down & (1 << i) != 0;
+        let mut ops = Vec::new();
+        // The last event of a history with no control op must be one.
+        if !(last && path.controls == 0) {
+            ops.extend(text_ops(
+                u32::try_from(visible.len()).unwrap(),
+                &TEXT_INSERTS,
+            ));
+        }
+        if path.controls < CONTROL_OPS {
+            for target in UNDO_KEYS {
+                let covers = (0..path.events.len()).any(|i| {
+                    in_down(i)
+                        && !is_control(&path.events[i].op)
+                        && key_of(&path.events[i]) == target
+                });
+                if covers {
+                    ops.push(TextOp::Undo { target });
+                }
+            }
+            let controls: Vec<OpId> = (0..path.events.len())
+                .filter(|&i| in_down(i) && is_control(&path.events[i].op))
+                .map(|i| path.events[i].id)
+                .collect();
+            for subset in 1u32..(1 << controls.len()) {
+                let mut targets: Vec<OpId> = (0..controls.len())
+                    .filter(|&j| subset & (1 << j) != 0)
+                    .map(|j| controls[j])
+                    .collect();
+                targets.sort_unstable();
+                ops.push(TextOp::Revert { targets });
+            }
+        }
+        ops
+    }
+
+    /// The event with ID `id`: a primary op once per key, a control op
+    /// with its derived key.
+    fn events_for(op: &TextOp, id: u64, text_parents: &Frontier) -> Vec<TextEvent> {
+        let event = |key: IntentKey| TextEvent {
+            id: OpId::from_u64(id),
+            author: key.author,
+            intent: key.intent,
+            text_parents: text_parents.clone(),
+            auth_deps: Frontier::root(),
+            op: op.clone(),
+        };
+        if is_control(op) {
+            vec![event(UNDO_KEYS[usize::try_from(id % 3).unwrap()])]
+        } else {
+            UNDO_KEYS.into_iter().map(event).collect()
+        }
+    }
+
+    /// For an insert, the insert owning both of its neighbours (see
+    /// [`Path::inside`]).
+    fn inside_of(op: &TextOp, visible: &[VisibleChar]) -> Option<OpId> {
+        let TextOp::Insert { pos, .. } = op else {
+            return None;
+        };
+        let p = usize::try_from(*pos).unwrap();
+        let left = visible.get(p.checked_sub(1)?)?.id;
+        let right = visible.get(p)?.id;
+        (left.op == right.op).then_some(left.op)
+    }
+
+    /// Applies `event` to clones of `state`, comparing every replica's U9
+    /// output with the reference when comparing. Panics with a trace on a
+    /// rejection or a disagreement.
+    fn step(state: &Replicas, path: &Path, event: &TextEvent) -> Replicas {
+        let trace = || {
+            let mut sequence = path.events.clone();
+            sequence.push(event.clone());
+            text_trace(&sequence)
+        };
+        let mut next = state.clone();
+        if let Err(err) = next.model.apply(event) {
+            panic!("the model rejected an in-bound event: {err}\n{}", trace());
+        }
+        if let Some((reference, optimized, plain)) = &mut next.compared {
+            for (name, result) in [
+                ("ReferenceText", reference.apply(event)),
+                ("EgWalkerText::new()", optimized.apply(event)),
+                ("EgWalkerText::without_optimizations()", plain.apply(event)),
+            ] {
+                if let Err(err) = result {
+                    panic!("{name} rejected an in-bound event: {err}\n{}", trace());
+                }
+            }
+            let want = output(reference);
+            for (name, got) in [
+                ("EgWalkerText::new()", output(optimized)),
+                ("EgWalkerText::without_optimizations()", output(plain)),
+                ("the generators' UndoTextModel", output(&next.model)),
+            ] {
+                assert!(
+                    got == want,
+                    "U9 disagreement after the last event of this delivery sequence:\n{}\
+                     ReferenceText: {want:?}\n{name}: {got:?}",
+                    trace()
+                );
+            }
+        }
+        next
+    }
+
+    /// Coverage flags of a complete history, as a bit set.
+    fn flags(path: &Path) -> u16 {
+        let n = path.events.len();
+        let ev = &path.events;
+        let past = |a: usize, b: usize| path.closure[b] & (1 << a) != 0; // a ≤ b
+        let concurrent = |a: usize, b: usize| !past(a, b) && !past(b, a);
+        let mut f = 0u16;
+        for u in 0..n {
+            let TextOp::Undo { target } = ev[u].op else {
+                continue;
+            };
+            let covered: Vec<usize> = (0..n)
+                .filter(|&o| past(o, u) && !is_control(&ev[o].op) && key_of(&ev[o]) == target)
+                .collect();
+            if covered
+                .iter()
+                .any(|&o| matches!(ev[o].op, TextOp::Delete { .. }))
+            {
+                f |= 1 << 0;
+            }
+            if (0..n).any(|v| {
+                v != u
+                    && concurrent(u, v)
+                    && matches!(ev[v].op, TextOp::Undo { target: t } if t == target)
+            }) {
+                f |= 1 << 1;
+            }
+            if (0..n)
+                .any(|o| concurrent(o, u) && !is_control(&ev[o].op) && key_of(&ev[o]) == target)
+            {
+                f |= 1 << 3;
+            }
+            if covered
+                .iter()
+                .any(|&a| covered.iter().any(|&b| concurrent(a, b)))
+            {
+                f |= 1 << 4;
+            }
+            for o in (0..n).filter(|&o| o != u && past(o, u)) {
+                let k = key_of(&ev[o]);
+                if is_control(&ev[o].op) {
+                    if k == target {
+                        f |= 1 << 8;
+                    }
+                } else if k.author == target.author && k.intent != target.intent {
+                    f |= 1 << 6;
+                } else if k.intent == target.intent && k.author != target.author {
+                    f |= 1 << 7;
+                }
+            }
+            for (i, inside) in path.inside.iter().enumerate() {
+                if let Some(owner) = inside
+                    && covered.iter().any(|&o| ev[o].id == *owner)
+                    && !covered.contains(&i)
+                {
+                    f |= 1 << 9;
+                }
+            }
+        }
+        for i in 0..n {
+            if matches!(ev[i].op, TextOp::Revert { .. }) {
+                f |= 1 << 2;
+            }
+            if !is_control(&ev[i].op)
+                && (0..n).any(|c| c != i && past(c, i) && is_control(&ev[c].op))
+            {
+                f |= 1 << 5;
+            }
+            if !is_control(&ev[i].op) && (0..n).any(|c| concurrent(c, i) && is_control(&ev[c].op)) {
+                f |= 1 << 10;
+            }
+        }
+        f
+    }
+
+    fn walk(
+        pass: Pass,
+        path: &mut Path,
+        state: &Replicas,
+        canonical: bool,
+        split: &mut usize,
+        counts: &mut Counts,
+    ) {
+        let k = path.events.len();
+        if k == pass.target {
+            if path.controls > 0 {
+                counts.orders += 1;
+                if canonical {
+                    counts.histories += 1;
+                    let f = flags(path);
+                    for (b, n) in counts.flags.iter_mut().enumerate() {
+                        *n += u64::from(f >> b & 1);
+                    }
+                }
+            }
+            return;
+        }
+        if k == TEXT_SPLIT_DEPTH {
+            let index = *split;
+            *split += 1;
+            if let Some((shard, of)) = pass.shard
+                && index % of != shard
+            {
+                return;
+            }
+        }
+        for mask in 0u8..(1 << k) {
+            if !is_antichain(&path.closure, mask) {
+                continue;
+            }
+            let down = down_set(&path.closure, mask);
+            let version: BTreeSet<OpId> = (0..k)
+                .filter(|&i| down & (1 << i) != 0)
+                .map(|i| path.events[i].id)
+                .collect();
+            let visible = state.model.visible_at(&version);
+            let text_parents: Frontier = (0..k)
+                .filter(|&i| mask & (1 << i) != 0)
+                .map(|i| path.events[i].id)
+                .collect();
+            for op in candidates(path, down, &visible, k + 1 == pass.target) {
+                let inside = inside_of(&op, &visible);
+                for id in 1..=u64::try_from(TEXT_EVENTS).unwrap() {
+                    if path.ids.contains(&id) {
+                        continue;
+                    }
+                    for event in events_for(&op, id, &text_parents) {
+                        let next = step(state, path, &event);
+                        let child_canonical = canonical && stays_canonical(&path.ids, mask, id);
+                        path.controls += usize::from(is_control(&event.op));
+                        path.events.push(event);
+                        path.closure.push(down | (1 << k));
+                        path.ids.push(id);
+                        path.inside.push(inside);
+                        walk(pass, path, &next, child_canonical, split, counts);
+                        let event = path.events.pop().unwrap();
+                        path.closure.pop();
+                        path.ids.pop();
+                        path.inside.pop();
+                        path.controls -= usize::from(is_control(&event.op));
+                    }
+                }
+            }
+        }
+    }
+
+    fn pass(pass: Pass) -> Counts {
+        let mut counts = Counts::default();
+        let mut split = 0;
+        let state = Replicas {
+            model: UndoTextModel::default(),
+            compared: pass.compare.then(|| {
+                (
+                    ReferenceText::default(),
+                    EgWalkerText::new(),
+                    EgWalkerText::without_optimizations(),
+                )
+            }),
+        };
+        walk(
+            pass,
+            &mut Path::default(),
+            &state,
+            true,
+            &mut split,
+            &mut counts,
+        );
+        counts
+    }
+
+    /// Pinned `(histories, delivery paths)` with a control op, for 2 and 3
+    /// events (2026-11-23).
+    const SIZES: [(u64, u64); 2] = [(72, 72), (10_872, 16_416)];
+    /// The 4-event level, per shard (2026-11-23): 1,189,464 histories and
+    /// 3,067,920 delivery paths in all.
+    const SHARD_SIZES: [(u64, u64); SHARDS] = [
+        (68_149, 182_554),
+        (81_620, 205_882),
+        (71_793, 186_554),
+        (77_580, 206_908),
+        (72_102, 183_578),
+        (75_820, 198_348),
+        (70_126, 179_966),
+        (79_898, 202_772),
+        (71_457, 180_988),
+        (74_881, 197_556),
+        (66_377, 176_988),
+        (79_201, 196_530),
+        (68_346, 179_964),
+        (82_043, 205_090),
+        (72_300, 183_576),
+        (77_771, 200_666),
+    ];
+
+    fn up_to_3_events(compare: bool) {
+        let started = Instant::now();
+        let mut flags = [0u64; FLAGS];
+        for target in 2..TEXT_EVENTS {
+            let counts = pass(Pass {
+                target,
+                shard: None,
+                compare,
+            });
+            eprintln!(
+                "text undo, {target} events: {} histories, {} (history, order) pairs; flags {:?}",
+                counts.histories, counts.orders, counts.flags
+            );
+            assert_eq!(
+                (counts.histories, counts.orders),
+                SIZES[target - 2],
+                "the enumeration size changed"
+            );
+            for (total, n) in flags.iter_mut().zip(counts.flags) {
+                *total += n;
+            }
+        }
+        eprintln!("text undo, up to 3 events: {:?}", started.elapsed());
+        flags_hit(&flags);
+    }
+
+    /// Asserts that every flag is set somewhere.
+    fn flags_hit(flags: &[u64; FLAGS]) {
+        for (name, n) in FLAG_NAMES.iter().zip(flags) {
+            eprintln!("text undo: {n} histories with {name}");
+            assert!(*n > 0, "the enumeration has no history with {name}");
+        }
+    }
+
+    /// One shard of the 4-event level; every shard has every flag.
+    fn shard(shard: usize, compare: bool) {
+        let started = Instant::now();
+        let counts = pass(Pass {
+            target: TEXT_EVENTS,
+            shard: Some((shard, SHARDS)),
+            compare,
+        });
+        eprintln!(
+            "text undo, 4 events, shard {shard} of {SHARDS}: {} histories, {} (history, order) \
+             pairs, {:?}",
+            counts.histories,
+            counts.orders,
+            started.elapsed(),
+        );
+        assert_eq!(
+            (counts.histories, counts.orders),
+            SHARD_SIZES[shard],
+            "the enumeration size changed"
+        );
+        flags_hit(&counts.flags);
+    }
+
+    /// Counts and coverage of the bound up to 3 events, from the model
+    /// alone.
+    #[test]
+    fn text_undo_enumeration_up_to_3_events() {
+        up_to_3_events(false);
+    }
+
+    /// Every replica agrees after every event of every history up to 3
+    /// events with a control op, in every delivery order.
+    #[test]
+    #[ignore = "needs B3 U1+U2; un-ignored at integration"]
+    fn text_undo_every_history_up_to_3_events() {
+        up_to_3_events(true);
+    }
+
+    /// Per shard of the 4-event level: a count test from the model alone,
+    /// which runs now, and the comparison of every replica. At
+    /// integration the comparison asserts the same counts, so the count
+    /// tests may then be dropped.
+    macro_rules! shards {
+        ($($n:literal: $count:ident, $compare:ident;)*) => {$(
+            #[test]
+            fn $count() {
+                shard($n, false);
+            }
+
+            #[test]
+            #[ignore = "needs B3 U1+U2; un-ignored at integration"]
+            fn $compare() {
+                shard($n, true);
+            }
+        )*};
+    }
+
+    shards! {
+        0: text_undo_enumeration_4_events_shard_0, text_undo_every_4_event_history_shard_0;
+        1: text_undo_enumeration_4_events_shard_1, text_undo_every_4_event_history_shard_1;
+        2: text_undo_enumeration_4_events_shard_2, text_undo_every_4_event_history_shard_2;
+        3: text_undo_enumeration_4_events_shard_3, text_undo_every_4_event_history_shard_3;
+        4: text_undo_enumeration_4_events_shard_4, text_undo_every_4_event_history_shard_4;
+        5: text_undo_enumeration_4_events_shard_5, text_undo_every_4_event_history_shard_5;
+        6: text_undo_enumeration_4_events_shard_6, text_undo_every_4_event_history_shard_6;
+        7: text_undo_enumeration_4_events_shard_7, text_undo_every_4_event_history_shard_7;
+        8: text_undo_enumeration_4_events_shard_8, text_undo_every_4_event_history_shard_8;
+        9: text_undo_enumeration_4_events_shard_9, text_undo_every_4_event_history_shard_9;
+        10: text_undo_enumeration_4_events_shard_10, text_undo_every_4_event_history_shard_10;
+        11: text_undo_enumeration_4_events_shard_11, text_undo_every_4_event_history_shard_11;
+        12: text_undo_enumeration_4_events_shard_12, text_undo_every_4_event_history_shard_12;
+        13: text_undo_enumeration_4_events_shard_13, text_undo_every_4_event_history_shard_13;
+        14: text_undo_enumeration_4_events_shard_14, text_undo_every_4_event_history_shard_14;
+        15: text_undo_enumeration_4_events_shard_15, text_undo_every_4_event_history_shard_15;
+    }
+}
+
+// ===========================================================================
 // Tree
 // ===========================================================================
 
