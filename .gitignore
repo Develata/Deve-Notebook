@@ -6,6 +6,8 @@
 # Rust
 /target
 /tools/*/target
+# Fetched benchmark traces (no license to vendor; docs/work/1b.md B1)
+/crates/deve-proto-bench/traces/
 /debug
 /release
 **/*.rs.bk

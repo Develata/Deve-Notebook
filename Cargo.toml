@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/deve-model", "crates/deve-crdt"]
+members = ["crates/deve-model", "crates/deve-crdt", "crates/deve-proto-bench"]
 # Evidence tools with heavy dependencies stay out of the workspace gates.
 exclude = ["tools/loro-diff"]
 resolver = "3"
@@ -18,6 +18,12 @@ deve-model = { path = "crates/deve-model" }
 thiserror = "2"
 # Dev-only: property tests that deve-crdt changes require (AGENTS.md gates).
 proptest = "1"
+deve-crdt = { path = "crates/deve-crdt" }
+# Bench only (deve-proto-bench, docs/work/1b.md B1): trace and artifact JSON,
+# and binary error handling. Not in any shipped binary.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

@@ -1,6 +1,6 @@
 # Deve-Notebook — agent guide
 
-Deve-Notebook is being rebuilt from scratch: a self-hosted collaborative Markdown notebook where humans and AI agents edit the same documents concurrently, with full history and peer-to-peer sync. Phases 0 and 1a are done; the next phase is 1b (`docs/roadmap.md`, `docs/work/1a.md`).
+Deve-Notebook is being rebuilt from scratch: a self-hosted collaborative Markdown notebook where humans and AI agents edit the same documents concurrently, with full history and peer-to-peer sync. Phases 0 and 1a are done; Phase 1b is under way (`docs/roadmap.md`, `docs/work/1b.md`).
 
 ## Read first
 
