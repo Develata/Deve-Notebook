@@ -25,6 +25,20 @@ Status: **draft r2, awaiting cross-model re-review and owner sign-off** (`1b.md`
 
 No published semantics covers persistent, cross-device, per-actor undo over a FugueMax list. Stewen and Kleppmann (2024) treat a multi-value register. Passing the tests below is evidence, not proof.
 
+## r3 worklist (from the r2 delta review)
+
+- **Without owner input:**
+  - retreat of a `Revert` recomputes each target from the remaining effective `Revert`s (finding 2);
+  - `apply(e)` states its postcondition on both `P` and `E`;
+  - effectiveness is defined on finite versions in reverse topological order, and "nothing stored" is limited to wire fields (10);
+  - the ledger passes each `Undo`'s resolved horizon to the kernel (5);
+  - a non-empty rebuild base needs every competing incoming `Revert` to be recoverable (6);
+  - idempotence holds per covered primary op, and the tree consequences hold only if `do_op` passes (7);
+  - batch `Revert` authorization is the union over its targets, and `undo-any` implies `undo-own` (8);
+  - the preconditions of E7, E11 and E12 are fixed; a three-level control chain and a position probe for retreat are added; the Lamport mutant gets a fixed vector (9).
+- **After owner item 1:** the horizon rule for `Revert` (finding 1), and the frozen audit output shared with B4 (3).
+- **With B4:** the tree lower bound and the retained log (4).
+
 ## 1. Terms
 
 - **Intent.** Every op carries an `intent: IntentId` (16 bytes) for one user action, such as a typing burst, a paste or an agent transaction. A client draws a fresh random value for each new action.

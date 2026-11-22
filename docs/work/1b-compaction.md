@@ -25,6 +25,29 @@ Status: **draft r2, awaiting cross-model re-review and owner sign-off** (`1b.md`
 
 Report §4.4 is marked unproven, and this is new design. **Passing spike 3 is test evidence, not a proof.** The equivalence theorem stays a formalization target (ADR 0019).
 
+## r3 worklist (from the r2 delta review)
+
+Method: Tables A and B and a two-seal walk first, reviewed before prose (see `1b.md`, owner checkpoint).
+
+- **B1, Revert past the horizon.** Owner item 1, shared with the undo spec.
+- **B2, sealing liveness.** In Table A, give the anchor, barrier, receipt and manifest each a role: must enter the cut, bound to the round, or carried into the next. Also handle a writer that rejoins holding its own late ops.
+- **B3, seal-evidence dependencies.**
+  - Each epoch op needs `ledger_past ≽` what it attests.
+  - The ops a manifest needs must be eligible for the next cut.
+  - The walk constructs `M_{k+1}`.
+- **B4, one eligibility function `E(F, o)`.** Name the cut used before signing, after the barrier and after the manifest, and the reclassification rule. Branch and adoption facts stay separate. Fork handling: a common prefix or an explicit branch.
+- **B5, the order of checks.** Envelope, identity, duplicate, missing parent, then validity from the op's own past, then classification. The hot layer keeps pending-verification originals. S3 tests applied, late, rejected and never-arriving parents.
+- **B6, anchors.** An old-version alias references the original anchor's ID (owner item 2). Define when a view must be persisted, and how late anchors are handled.
+- **B7, the gate.** The root switch and each deletion batch re-check fork evidence and retention inside the same transaction. A segment's reachability is checked before it is deleted.
+- **B8, receipts.**
+  - A receipt binds the cut's originals and the side inventory it took over: late and unverified ops, with their verification state.
+  - A handover checks continuity before the old holder is released.
+- **S1.** Table B: which node IDs were created by `New`, the boundary height, and the intents and control targets of coverable moves.
+- **S2.** A grant concurrent with the cut, renewal by the same key, and a non-empty outbox with a lost acknowledgement.
+- **S3.** Rewrite Q7: the owner root key signs, the server executes, and there is one serializable issuance record. No ADR change.
+- **S4.** Canonical positive and negative vectors for the four repository ops, stable errors, and the difference between op dedup and request receipts.
+- **Smaller items:** the base case for `k = 1`, and durability and peak measurements in spikes 2 and 3.
+
 ## 1. Terms
 
 - **DAGs and dependencies.** Each document has its own text DAG (F4), and the file tree has the tree DAG. Repository-level ops form the authorization chain: grants, revocations, anchors, barriers, manifests and receipts.
