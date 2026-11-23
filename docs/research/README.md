@@ -31,6 +31,7 @@ Dated research behind the re-architecture (ADR 0016–0020). Evidence, not live 
 | `2026-11-23-b3-u2-codex-review.md` | GPT-6.2 review of B3 U2, undo in EgWalkerText (2 blockers: control-pool capacity, written obligations; equivalent representations accepted) |
 | `2026-11-23-b3-u3-codex-review.md` | GPT-6.2 review of B3 U3, tree undo and V4 (PASS; 5 should-fix) |
 | `2026-11-23-b3-u4-codex-review.md` | GPT-6.2 review of B3 U4, test infrastructure (2 blockers in the gates) |
+| `2026-11-24-b5-r4-codex-review.md` | GPT-6.2 review of the B5 spec r4 (both parts not ready; 3 blockers: grant statics, large-frontier base, oracle independence; answered in r5) |
 | `2026-11-24-b5-r3-codex-review.md` | GPT-6.2 review of the B5 spec r3 (both parts not ready; 5 blockers, all precision gaps; answered in r4) |
 | `2026-11-24-b5-r2-codex-review.md` | GPT-6.2 review of the B5 spec r2 (both parts not ready; 7 blockers, four in adoption; G8 goes to the owner) |
 | `2026-11-23-b5-r1-codex-review.md` | GPT-6.2 review of the B5 Op v1 encoding spec r1 (both parts not ready; 8 blockers, 10 should-fix; answered in r2) |
