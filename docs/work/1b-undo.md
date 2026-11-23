@@ -147,6 +147,11 @@ The optimized replay must equal §2–3.2 on every input.
 
   A retreated `Revert` does not simply re-enable its targets. A target stays cancelled while another effective `Revert` lists it (E15; r2 review, finding 2).
 - **Exact delete ranges.** A delete records the exact `CharId` ranges it targeted. Run-length records split along them.
+- **Equivalent representations** (accepted at B3 integration, after the U2 review). The two obligations above may be met by an equivalent representation, provided the outputs are identical:
+  - the effect side may keep a per-character `deleted` bit, recomputed from the exact targets of all active deletes when a delete flips, instead of a count;
+  - exact delete targets may be recovered by replaying from a base that passes the rebuild-base condition, instead of being stored across clearing.
+
+  The costs are documented in the kernel: a rescan per delete flip, and possibly a long replay to undo an old delete. B6 measures the latter.
 - **Replaced invariant.** "Deleted in `P` ⇒ deleted in `E`" no longer holds, because `E` may contain a `Revert` that `P` lacks.
 - **Rebuild bases.** A base `B` is usable for replaying a suffix `S` only if, for every control op in `S`, everything that can influence its effect is at or after `B`, or is held by stable ID. That includes:
   - every op it covers or transitively targets;
@@ -349,7 +354,7 @@ These are the gate for the B3 implementation, in `ReferenceText`, `EgWalkerText`
 | `P` and `E` sharing one undo state | E13 |
 | A retreated `Revert` re-enables its targets unconditionally | E15, position probe |
 | Rebuild from a visible-only base | E7 |
-| Horizon not applied to `Revert` | E16 |
+| Horizon not applied to `Revert` | E16 (**rules v2 only**) |
 | One effective bit per control op instead of per pair | E17 (**rules v2 only**: with an empty horizon the two are equivalent, so no v1 history can kill it) |
 | Batch `Revert` toggling targets one by one | E18 |
 | Lamport recomputed on the filtered tree DAG | `c → U(c) → R(U) → m` and `c → n`, where `m` and `n` rename the same node and `id(n) > id(m)`. On the full DAG `m` replays last; on the filtered DAG both have the same height and `n` replays last. A second vector catches a mutant that drops only undone moves and keeps control nodes: `c → d → m` and `c → n`, with `m` and `n` renaming the same node, `id(n) > id(m)`, and only `d` undone at the end. The correct heights are 3 and 2; with `d` contracted they are 2 and 2, and the final names differ. |

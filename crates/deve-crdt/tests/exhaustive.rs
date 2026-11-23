@@ -44,7 +44,10 @@
 //! every pair (history, causal delivery order) is exactly one path. Every
 //! prefix of a path is itself an in-bound history (the bound is closed
 //! under taking down-sets), so comparing at every node is "after every
-//! event in every order". A path counts as a history when its sequence is
+//! event in every order". "Comparing" is `visible()` against the reference,
+//! plus `undone()` and `control()` empty on all three replicas (B3: the
+//! other two U9 outputs of a history without control ops). A path counts as
+//! a history when its sequence is
 //! `causal_order` of its set (smallest ready ID first), so each event set
 //! is counted once. Nothing else is deduplicated: histories that differ
 //! only by renaming IDs are all checked.
@@ -67,57 +70,135 @@
 //!
 //! # Tree
 //!
-//! **Bound.** Every history of at most [`TREE_EVENTS`] = 4 moves, each
-//! moving one of 3 nodes under `ROOT`, `TRASH` or one of the 3 nodes (15
-//! moves, self-moves included), with parents an antichain of earlier events
-//! (non-antichain frontiers name the same versions and are not enumerated),
-//! op IDs taking the values `1..=4` in every assignment, and names `m<id>`.
+//! Owned by U3 (`docs/work/1b-b3.md`); the text half above is U4's.
 //!
-//! **Checks.** For every 3-move history `S` (all of them, under every
-//! naming of nodes): its down-set lattice in every delivery order, comparing
-//! `MoveTree::nodes()` with [`sorted_replay`] after every event. Every
-//! smaller history is a down-set of some `S`. Then every 4-move history
-//! `H = S + x` with `x` maximal in `H`: apply `x` to every distinct final
-//! state of `S` and compare with `sorted_replay(H)`. Every delivery order
-//! of `H` ends with a maximal event `x` after an order of `H − x`, so this
-//! covers every order of `H`.
+//! **Alphabet.** An event with parents `P` (an antichain of earlier
+//! events; non-antichain frontiers name the same versions and are not
+//! enumerated) and down-set `D` is one of:
+//!
+//! - a move `New` under `ROOT`, `TRASH` or a node created in `D` (V4,
+//!   `docs/work/1b-undo.md` §5), while the history has fewer than 3 `New`
+//!   moves;
+//! - a move `Existing(n)` for a node `n` created in `D`, under `ROOT`,
+//!   `TRASH` or a node created in `D` (`n` itself included: a self-move);
+//! - an `Undo` of an intent key that some move in `D` has (so it is never
+//!   `EmptyUndo`);
+//! - a `Revert` of a non-empty sorted subset of the control ops in `D`.
+//!
+//! Op IDs take the values `1..=N` for an `N`-event bound, in every
+//! assignment, and moves are named `m<id>`. Under [`UNDO_BOUND`] a move's
+//! intent key ranges over `(A, 0)`, `(A, 1)`, `(B, 0)` (U11, the author is
+//! part of the key), and a control op's own key is derived from its ID
+//! (it matters only in that control ops are never covered). Under
+//! [`MOVE_BOUND`] there is no control op, keys are never read, and each
+//! move has author 1 and intent = op ID, as in 1a.
+//!
+//! **Bounds.**
+//!
+//! - [`MOVE_BOUND`]: up to 4 moves over 3 nodes. This is the 1a bound
+//!   migrated to V4.
+//! - [`UNDO_BOUND`]: up to 4 events, of which at most 3 moves and at most
+//!   2 control ops, over 3 nodes. U11 asks for 3 moves plus 2 control ops
+//!   (5 events); see "The U11 bound" below.
+//!
+//! **Checks.** For every history `S` one event below the bound: its
+//! down-set lattice in every delivery order, comparing all three U9 outputs
+//! of `MoveTree` (`nodes()`, `undone()`, `control()`) with
+//! [`definitional`] after every event. Every smaller history is a
+//! down-set of some `S`: it can always be extended inside the bound (by a
+//! `New` move under `ROOT` while moves and nodes remain, else by an
+//! `Existing` move or an `Undo` of a move in it). Then every history
+//! `H = S + x` at the bound with `x` maximal in `H`: apply `x` to every
+//! distinct final state of `S` and compare with `definitional(H)`. Every
+//! delivery order of `H` ends with a maximal event `x` after an order of
+//! `H − x`, so this covers every order of `H`.
 //!
 //! **Why merging states is sound.** In the lattice, states reached by
 //! different orders of one down-set are merged when they are equal.
-//! `MoveTree: PartialEq` compares the whole state (tree, log and Lamport
-//! map, all ordered collections), and `apply` is a deterministic function
-//! of that state and the event, so equal states have equal futures.
-//! Unequal states are all kept.
+//! `MoveTree: PartialEq` compares the whole state (all ordered
+//! collections), and `apply` is a deterministic function of that state and
+//! the event, so equal states have equal futures. Unequal states are all
+//! kept.
 //!
-//! **Deduplication of 4-move histories.** Only histories whose nodes are
-//! named in order of first appearance are checked: scan `causal_order(H)`,
-//! each move's child and then its new parent; the first node seen must be
-//! node 1, the next new one node 2, then node 3. Every history is a
-//! renaming of exactly one such history (rename by first appearance; the
-//! scan order depends only on IDs and parents). The semantics
-//! (`1a-semantics.md` §3) use nodes only through equality and parent links,
-//! so the sorted replay of a renamed history is the renamed tree.
+//! **Migration from 1a** (2026-11-23). The 1a enumeration moved one of 3
+//! node labels under `ROOT`, `TRASH` or a label (15 moves), so a label was
+//! "created" by its first move and could be a parent before it was ever
+//! placed. V4 rejects that, so the alphabet above replaces it: a label's
+//! first move becomes its `New` creation, and later moves name
+//! `Existing(creating op id)`. Every shape of the 1a bound that V4 still
+//! admits is enumerated:
 //!
-//! This is a deviation from the `1a.md` bound, which names no
-//! deduplication, and it assumes that `MoveTree` is equally oblivious to
-//! node IDs. That holds by reading `src/tree/moveop.rs` (at 0bacbbc3d): it
-//! uses a `NodeId` only as a key of `get`/`insert`/`remove` on its tree
-//! map, in `==` comparisons and in `is_reserved`, and it never iterates,
-//! ranges over or sorts by node order (`nodes()` returns the map, compared
-//! as a map). Renaming non-reserved nodes therefore commutes with `apply`.
-//! It is also tested: histories of up to 3 moves are checked under every
-//! naming. Re-read `moveop.rs` if it changes. Without the deduplication
-//! the 4-move level is 19,845,000 applications; measured on 2026-11-22 in
-//! a debug build over 12 tree shards, this test binary took 67 s wall
-//! time and 397 s CPU, against 30 s and 184 s with it (3,323,376
-//! applications).
+//! - creation: a `New` move under `ROOT`, `TRASH` or an earlier node;
+//! - re-parenting and renaming: `Existing` moves, sequential or concurrent;
+//! - self-moves, and cycle attempts: two creations, then two concurrent
+//!   moves of each node under the other (4 events);
+//! - moves to `TRASH`, and moves under a trashed node;
+//! - concurrent moves of one node: every antichain of parents.
 //!
-//! **Size** (2026-11-22): 60, 4,050 and 256,500 histories of 1, 2 and 3
-//! moves (567,000 orders of the 3-move ones); 1,856,682 name-canonical
-//! 4-move histories with 8,138,880 delivery orders. A mutant `MoveTree`
-//! that orders moves by ID alone, ignoring Lamport numbers, passes every
-//! 3-move history and fails at 4 moves. The work is split into
-//! [`TREE_SHARDS`] tests by the index of `S`.
+//! The 1a shapes it drops are exactly those V4 makes invalid or
+//! unreachable, or that need more events than the bound: a move under a
+//! never-created node, and two concurrent first moves of one label (two
+//! creations of one node), are invalid. A node leaving `nodes()` when a
+//! lower-timestamp move arrives late is unreachable **in a move-only
+//! history**: no move with a lower timestamp than a node's creation can
+//! name it, so [`MOVE_BOUND`] has no such history. With control ops a node
+//! can leave `nodes()` through an undo ([`UNDO_BOUND`] covers that) and
+//! also, with no undone bit changing, when a late ordinary move makes a
+//! later-timestamped move skip as a cycle: two creations, one `Undo` of
+//! the first, and two concurrent moves of each node under the other,
+//! delivered `1, 2, 5, 4, 3` is 4 moves and 1 control op, outside both
+//! [`UNDO_BOUND`] and [`U11_BOUND`] (3 moves); the named regression
+//! `a_late_move_unplaces_a_node_with_no_bit_change` in
+//! `tests/tree_moveop.rs` checks it against the oracle after every step.
+//!
+//! Cycle attempts of 3 nodes: a chain of three creations and a move of
+//! its first node under its last is 4 sequential events and inside
+//! [`MOVE_BOUND`]. What the bound lacks is the shape of three created nodes
+//! and three mutually concurrent moves, each under the next (6 events);
+//! `tests/tree_moveop.rs` checks that shape in every order. Its proptest
+//! counts histories whose skipped cycle has 3 or more nodes on the
+//! ancestor chain (`generator_covers_skips_undo_and_reordering`).
+//!
+//! Node IDs are now op IDs, which already range over every assignment, so
+//! the 1a deduplication by node naming (and its argument that `MoveTree`
+//! is oblivious to node IDs) is gone.
+//!
+//! **Size** (2026-11-23). [`MOVE_BOUND`]: 8, 168 and 4,640 histories of 1,
+//! 2 and 3 moves (7,392 orders of the 3-move ones); 99,360 4-move
+//! histories with 249,984 delivery orders. The 1a bound had 60, 4,050,
+//! 256,500 (567,000 orders) and 1,856,682 name-canonical 4-move histories
+//! (8,138,880 orders): V4 forces the first move to be `New` under `ROOT` or
+//! `TRASH`, and every later move draws only from nodes created in its past.
+//! [`UNDO_BOUND`]: 24, 1,584 and 136,728 histories of 1, 2 and 3 events
+//! (216,144 orders of the 3-event ones); 1,162,104 4-event histories with
+//! 2,870,784 delivery orders. Debug build, 2026-11-23: about 1 s per
+//! [`MOVE_BOUND`] shard and 12–15 s per [`UNDO_BOUND`] shard, with
+//! [`TREE_SHARDS`] shards per bound.
+//!
+//! **The U11 bound.** U11 asks for up to 3 moves plus 2 control
+//! ops over 3 nodes ([`U11_BOUND`], 5 events). In a debug build it did not
+//! finish: three shards had used more than 35 CPU-minutes when they were
+//! stopped (2026-11-23). The gate therefore runs [`UNDO_BOUND`], U11's
+//! bound cut to 4 events. What the cut misses is exactly the histories of
+//! 3 moves and 2 control ops; they include the shape of U14's first
+//! Lamport vector (`c → U(c) → R(U) → m`, `c → n`), which is a fixture
+//! (`tests/common/tree_undo_fixtures.rs`), and `tests/tree_moveop.rs`
+//! checks generated histories of up to 40 events with control ops. The
+//! full bound is the ignored test
+//! `tree_undo_every_history_of_u11_bound`, run on demand in a release
+//! build; it passed on 2026-11-23 (see the test's doc comment for the run
+//! at the reviewed head): 30, 2,640, 341,820 and 5,810,520 histories of 1
+//! to 4 events (14,353,920 orders of the 4-event ones), and 61,027,680
+//! 5-event histories with 267,336,000 delivery orders.
+//!
+//! **Mutants**, checked in a scratch copy of `src/tree/moveop.rs` on
+//! 2026-11-23:
+//!
+//! - moves ordered by op ID alone, ignoring Lamport numbers, fails the
+//!   [`MOVE_BOUND`] shards;
+//! - move timestamps from heights on the DAG with control ops contracted
+//!   (U14's Lamport row) fails the [`UNDO_BOUND`] shards, first at
+//!   `c → U(c) → m` and `c → n`, where `m` must replay last.
 
 use deve_crdt::causal_order;
 use deve_crdt::testkit::tree_stats;
@@ -367,7 +448,8 @@ fn text_trace(events: &[TextEvent]) -> String {
     out
 }
 
-/// Applies `event` to clones of `state` and compares the three replicas.
+/// Applies `event` to clones of `state` and compares the three replicas:
+/// equal `visible()`, and empty `undone()` and `control()` on each.
 /// Panics with a trace on any disagreement.
 fn text_step(state: &TextReplicas, path: &TextPath, event: &TextEvent) -> TextReplicas {
     let trace = || {
@@ -405,6 +487,33 @@ fn text_step(state: &TextReplicas, path: &TextPath, event: &TextEvent) -> TextRe
                 to_string(&got),
             );
         }
+    }
+    // The other two U9 outputs: without a control op both are empty. The
+    // undo walk below does not count a history without a control op and
+    // relies on this check for it (U11).
+    for (name, undone, control) in [
+        (
+            "ReferenceText",
+            next.reference.undone(),
+            next.reference.control(),
+        ),
+        (
+            "EgWalkerText::new()",
+            next.optimized.undone(),
+            next.optimized.control(),
+        ),
+        (
+            "EgWalkerText::without_optimizations()",
+            next.plain.undone(),
+            next.plain.control(),
+        ),
+    ] {
+        assert!(
+            undone.is_empty() && control.is_empty(),
+            "{name} reports undo state without a control op:\n{}undone {undone:?}\n\
+             control {control:?}",
+            trace()
+        );
     }
     next
 }
@@ -613,16 +722,632 @@ fn text_every_4_event_history_shard_1() {
 }
 
 // ===========================================================================
-// Tree
+// Text with control ops (B3 U4)
 // ===========================================================================
+
+/// Bounded exhaustive check of text undo (B3 U4, `docs/work/1b-b3.md`;
+/// spec `docs/work/1b-undo.md` U11). Owned by U4; the tree half of this
+/// file is U3's.
+///
+/// **Bound.** Every history of at most [`TEXT_EVENTS`] = 4 events with one
+/// or two control ops (at most 2, U11), where:
+///
+/// - parents, primary ops and op IDs are as in the 1a text bound above
+///   (antichain parents, `"a"`/`"ab"` inserts and deletes of length 1–2 at
+///   every valid position, IDs `1..=4` in every assignment); positions are
+///   valid against undo-aware visibility, taken from the generators'
+///   [`UndoTextModel`], so the enumeration does not depend on the replicas
+///   under test;
+/// - every primary op takes each of the three U11 keys
+///   ([`UNDO_KEYS`]: `(A, 0)`, `(A, 1)`, `(B, 0)`), and its author is the
+///   key's author;
+/// - a control op is every valid `Undo` (of a key with a primary op in its
+///   past, V1) and every valid `Revert` (a non-empty sorted set of control
+///   ops of its past); its own author and intent are derived from its ID,
+///   `UNDO_KEYS[id % 3]`. Control ops are never coverable and their key
+///   never orders anything, so the derivation loses no case, and it lets a
+///   control op share a key with primary ops, which an implementation that
+///   covers control ops fails on.
+///
+/// **Histories without control ops are not counted here.** They are the
+/// 1a bound above: without an `Undo` the intent key of an op is read by
+/// nothing, so enumerating keys there would only repeat those histories.
+/// They are still walked as prefixes, and compared there.
+///
+/// **Not reachable in this bound**, with two control ops: a `Revert` of a
+/// `Revert`, a `Revert` of two targets, and two `Revert`s of one target.
+/// Fixtures E14, E15, E18 and the random sweep of `text_differential.rs`
+/// cover those.
+///
+/// **Enumeration** as in the 1a text walk: a depth-first walk over
+/// delivery sequences, one new valid event per step, counted as a history
+/// when the sequence is `causal_order` of its set. A primary op is not
+/// tried as the last event of a history with no control op, since that
+/// history would not be counted. The comparison (all three U9 outputs of
+/// `ReferenceText`, `EgWalkerText::new()`,
+/// `EgWalkerText::without_optimizations()` and the model, after every
+/// event) runs on the replicas; the count tests run the same walk from the
+/// model alone. Every layer and shard asserts its exact size and that every
+/// coverage flag (`FLAG_NAMES`) occurs. Histories without a control op are
+/// compared in full by the 1a walk, whose step also asserts empty
+/// `undone()` and `control()`.
+///
+/// **Size** (2026-11-23): 72 and 10,872 histories of 2 and 3 events (72
+/// and 16,416 delivery paths); 1,189,464 histories of 4 events with
+/// 3,067,920 delivery paths, split into `SHARDS` = 16 tests by the index of
+/// the 2-event prefix. In a debug build, counting from the model alone
+/// takes 3–6 s per shard (60 s CPU for the 4-event level). The comparison
+/// with the real replicas, debug build, 2026-11-23, on a 12-core machine
+/// with the default 12 test threads: the 16 shards took 45 s wall time
+/// together; each of the first 12 (running at once) took 27–30 s, each of
+/// the last 4 took 16–17 s. If a shard exceeds 60 s, raise `SHARDS` (and
+/// re-pin `SHARD_SIZES`).
+mod text_undo {
+    use super::{
+        TEXT_EVENTS, TEXT_INSERTS, TEXT_SPLIT_DEPTH, down_set, is_antichain, stays_canonical,
+        text_ops, text_trace,
+    };
+    use deve_crdt::testkit::{UNDO_KEYS, UndoTextModel};
+    use deve_crdt::text::{EgWalkerText, ReferenceText, TextReplica, VisibleChar};
+    use deve_crdt::{ControlState, UndoneOp};
+    use deve_model::{Frontier, IntentKey, OpId, TextEvent, TextOp};
+    use std::collections::BTreeSet;
+    use std::time::Instant;
+
+    /// Most control ops in a history.
+    const CONTROL_OPS: usize = 2;
+    /// Number of 4-event shards.
+    const SHARDS: usize = 16;
+
+    /// Number of coverage flags.
+    const FLAGS: usize = 11;
+    /// Coverage flags of a counted history.
+    const FLAG_NAMES: [&str; FLAGS] = [
+        "an Undo covering a delete (un-delete)",
+        "two concurrent Undos of one key",
+        "a Revert",
+        "an op of the key concurrent with its Undo (coverage is the replay past)",
+        "an Undo covering two concurrent ops (an intent in two branches)",
+        "an edit after a control op (undo-aware positions)",
+        "an Undo with an op of the same author and another intent in its past",
+        "an Undo with an op of the same intent and another author in its past",
+        "an Undo of the key of a control op in its past (control ops are not coverable)",
+        "an insert between two characters of another insert that is undone",
+        "an edit concurrent with a control op (prepare and effect versions differ)",
+    ];
+
+    /// The current delivery sequence.
+    #[derive(Default)]
+    struct Path {
+        events: Vec<TextEvent>,
+        /// Closure of each event, itself included, as a mask over positions.
+        closure: Vec<u8>,
+        ids: Vec<u64>,
+        /// For an insert, the inserts owning its visible neighbours at
+        /// `pos − 1` and `pos` of its parent version, when both exist and
+        /// are the same insert; otherwise `None`.
+        inside: Vec<Option<OpId>>,
+        controls: usize,
+    }
+
+    /// The replicas of one node of the walk.
+    #[derive(Clone)]
+    struct Replicas {
+        model: UndoTextModel,
+        /// `None` when only counting.
+        compared: Option<(ReferenceText, EgWalkerText, EgWalkerText)>,
+    }
+
+    type Output = (Vec<VisibleChar>, Vec<UndoneOp>, Vec<ControlState>);
+
+    fn output<R: TextReplica>(r: &R) -> Output {
+        (r.visible(), r.undone(), r.control())
+    }
+
+    #[derive(Default, Debug)]
+    struct Counts {
+        /// Delivery paths with exactly the target length and a control op.
+        orders: u64,
+        /// Histories (event sets) with exactly the target length and a
+        /// control op.
+        histories: u64,
+        flags: [u64; FLAGS],
+    }
+
+    #[derive(Clone, Copy)]
+    struct Pass {
+        target: usize,
+        shard: Option<(usize, usize)>,
+        compare: bool,
+    }
+
+    fn is_control(op: &TextOp) -> bool {
+        matches!(op, TextOp::Undo { .. } | TextOp::Revert { .. })
+    }
+
+    fn key_of(e: &TextEvent) -> IntentKey {
+        IntentKey {
+            author: e.author,
+            intent: e.intent,
+        }
+    }
+
+    /// The ops of one new event at the version `down` (a mask), with
+    /// `visible` its undo-aware visible characters.
+    fn candidates(path: &Path, down: u8, visible: &[VisibleChar], last: bool) -> Vec<TextOp> {
+        let in_down = |i: usize| down & (1 << i) != 0;
+        let mut ops = Vec::new();
+        // The last event of a history with no control op must be one.
+        if !(last && path.controls == 0) {
+            ops.extend(text_ops(
+                u32::try_from(visible.len()).unwrap(),
+                &TEXT_INSERTS,
+            ));
+        }
+        if path.controls < CONTROL_OPS {
+            for target in UNDO_KEYS {
+                let covers = (0..path.events.len()).any(|i| {
+                    in_down(i)
+                        && !is_control(&path.events[i].op)
+                        && key_of(&path.events[i]) == target
+                });
+                if covers {
+                    ops.push(TextOp::Undo { target });
+                }
+            }
+            let controls: Vec<OpId> = (0..path.events.len())
+                .filter(|&i| in_down(i) && is_control(&path.events[i].op))
+                .map(|i| path.events[i].id)
+                .collect();
+            for subset in 1u32..(1 << controls.len()) {
+                let mut targets: Vec<OpId> = (0..controls.len())
+                    .filter(|&j| subset & (1 << j) != 0)
+                    .map(|j| controls[j])
+                    .collect();
+                targets.sort_unstable();
+                ops.push(TextOp::Revert { targets });
+            }
+        }
+        ops
+    }
+
+    /// The event with ID `id`: a primary op once per key, a control op
+    /// with its derived key.
+    fn events_for(op: &TextOp, id: u64, text_parents: &Frontier) -> Vec<TextEvent> {
+        let event = |key: IntentKey| TextEvent {
+            id: OpId::from_u64(id),
+            author: key.author,
+            intent: key.intent,
+            text_parents: text_parents.clone(),
+            auth_deps: Frontier::root(),
+            op: op.clone(),
+        };
+        if is_control(op) {
+            vec![event(UNDO_KEYS[usize::try_from(id % 3).unwrap()])]
+        } else {
+            UNDO_KEYS.into_iter().map(event).collect()
+        }
+    }
+
+    /// For an insert, the insert owning both of its neighbours (see
+    /// [`Path::inside`]).
+    fn inside_of(op: &TextOp, visible: &[VisibleChar]) -> Option<OpId> {
+        let TextOp::Insert { pos, .. } = op else {
+            return None;
+        };
+        let p = usize::try_from(*pos).unwrap();
+        let left = visible.get(p.checked_sub(1)?)?.id;
+        let right = visible.get(p)?.id;
+        (left.op == right.op).then_some(left.op)
+    }
+
+    /// Applies `event` to clones of `state`, comparing every replica's U9
+    /// output with the reference when comparing. Panics with a trace on a
+    /// rejection or a disagreement.
+    fn step(state: &Replicas, path: &Path, event: &TextEvent) -> Replicas {
+        let trace = || {
+            let mut sequence = path.events.clone();
+            sequence.push(event.clone());
+            text_trace(&sequence)
+        };
+        let mut next = state.clone();
+        if let Err(err) = next.model.apply(event) {
+            panic!("the model rejected an in-bound event: {err}\n{}", trace());
+        }
+        if let Some((reference, optimized, plain)) = &mut next.compared {
+            for (name, result) in [
+                ("ReferenceText", reference.apply(event)),
+                ("EgWalkerText::new()", optimized.apply(event)),
+                ("EgWalkerText::without_optimizations()", plain.apply(event)),
+            ] {
+                if let Err(err) = result {
+                    panic!("{name} rejected an in-bound event: {err}\n{}", trace());
+                }
+            }
+            let want = output(reference);
+            for (name, got) in [
+                ("EgWalkerText::new()", output(optimized)),
+                ("EgWalkerText::without_optimizations()", output(plain)),
+                ("the generators' UndoTextModel", output(&next.model)),
+            ] {
+                assert!(
+                    got == want,
+                    "U9 disagreement after the last event of this delivery sequence:\n{}\
+                     ReferenceText: {want:?}\n{name}: {got:?}",
+                    trace()
+                );
+            }
+        }
+        next
+    }
+
+    /// Coverage flags of a complete history, as a bit set.
+    fn flags(path: &Path) -> u16 {
+        let n = path.events.len();
+        let ev = &path.events;
+        let past = |a: usize, b: usize| path.closure[b] & (1 << a) != 0; // a ≤ b
+        let concurrent = |a: usize, b: usize| !past(a, b) && !past(b, a);
+        let mut f = 0u16;
+        for u in 0..n {
+            let TextOp::Undo { target } = ev[u].op else {
+                continue;
+            };
+            let covered: Vec<usize> = (0..n)
+                .filter(|&o| past(o, u) && !is_control(&ev[o].op) && key_of(&ev[o]) == target)
+                .collect();
+            if covered
+                .iter()
+                .any(|&o| matches!(ev[o].op, TextOp::Delete { .. }))
+            {
+                f |= 1 << 0;
+            }
+            if (0..n).any(|v| {
+                v != u
+                    && concurrent(u, v)
+                    && matches!(ev[v].op, TextOp::Undo { target: t } if t == target)
+            }) {
+                f |= 1 << 1;
+            }
+            if (0..n)
+                .any(|o| concurrent(o, u) && !is_control(&ev[o].op) && key_of(&ev[o]) == target)
+            {
+                f |= 1 << 3;
+            }
+            if covered
+                .iter()
+                .any(|&a| covered.iter().any(|&b| concurrent(a, b)))
+            {
+                f |= 1 << 4;
+            }
+            for o in (0..n).filter(|&o| o != u && past(o, u)) {
+                let k = key_of(&ev[o]);
+                if is_control(&ev[o].op) {
+                    if k == target {
+                        f |= 1 << 8;
+                    }
+                } else if k.author == target.author && k.intent != target.intent {
+                    f |= 1 << 6;
+                } else if k.intent == target.intent && k.author != target.author {
+                    f |= 1 << 7;
+                }
+            }
+            for (i, inside) in path.inside.iter().enumerate() {
+                if let Some(owner) = inside
+                    && covered.iter().any(|&o| ev[o].id == *owner)
+                    && !covered.contains(&i)
+                {
+                    f |= 1 << 9;
+                }
+            }
+        }
+        for i in 0..n {
+            if matches!(ev[i].op, TextOp::Revert { .. }) {
+                f |= 1 << 2;
+            }
+            if !is_control(&ev[i].op)
+                && (0..n).any(|c| c != i && past(c, i) && is_control(&ev[c].op))
+            {
+                f |= 1 << 5;
+            }
+            if !is_control(&ev[i].op) && (0..n).any(|c| concurrent(c, i) && is_control(&ev[c].op)) {
+                f |= 1 << 10;
+            }
+        }
+        f
+    }
+
+    fn walk(
+        pass: Pass,
+        path: &mut Path,
+        state: &Replicas,
+        canonical: bool,
+        split: &mut usize,
+        counts: &mut Counts,
+    ) {
+        let k = path.events.len();
+        if k == pass.target {
+            if path.controls > 0 {
+                counts.orders += 1;
+                if canonical {
+                    counts.histories += 1;
+                    let f = flags(path);
+                    for (b, n) in counts.flags.iter_mut().enumerate() {
+                        *n += u64::from(f >> b & 1);
+                    }
+                }
+            }
+            return;
+        }
+        if k == TEXT_SPLIT_DEPTH {
+            let index = *split;
+            *split += 1;
+            if let Some((shard, of)) = pass.shard
+                && index % of != shard
+            {
+                return;
+            }
+        }
+        for mask in 0u8..(1 << k) {
+            if !is_antichain(&path.closure, mask) {
+                continue;
+            }
+            let down = down_set(&path.closure, mask);
+            let version: BTreeSet<OpId> = (0..k)
+                .filter(|&i| down & (1 << i) != 0)
+                .map(|i| path.events[i].id)
+                .collect();
+            let visible = state.model.visible_at(&version);
+            let text_parents: Frontier = (0..k)
+                .filter(|&i| mask & (1 << i) != 0)
+                .map(|i| path.events[i].id)
+                .collect();
+            for op in candidates(path, down, &visible, k + 1 == pass.target) {
+                let inside = inside_of(&op, &visible);
+                for id in 1..=u64::try_from(TEXT_EVENTS).unwrap() {
+                    if path.ids.contains(&id) {
+                        continue;
+                    }
+                    for event in events_for(&op, id, &text_parents) {
+                        let next = step(state, path, &event);
+                        let child_canonical = canonical && stays_canonical(&path.ids, mask, id);
+                        path.controls += usize::from(is_control(&event.op));
+                        path.events.push(event);
+                        path.closure.push(down | (1 << k));
+                        path.ids.push(id);
+                        path.inside.push(inside);
+                        walk(pass, path, &next, child_canonical, split, counts);
+                        let event = path.events.pop().unwrap();
+                        path.closure.pop();
+                        path.ids.pop();
+                        path.inside.pop();
+                        path.controls -= usize::from(is_control(&event.op));
+                    }
+                }
+            }
+        }
+    }
+
+    fn pass(pass: Pass) -> Counts {
+        let mut counts = Counts::default();
+        let mut split = 0;
+        let state = Replicas {
+            model: UndoTextModel::default(),
+            compared: pass.compare.then(|| {
+                (
+                    ReferenceText::default(),
+                    EgWalkerText::new(),
+                    EgWalkerText::without_optimizations(),
+                )
+            }),
+        };
+        walk(
+            pass,
+            &mut Path::default(),
+            &state,
+            true,
+            &mut split,
+            &mut counts,
+        );
+        counts
+    }
+
+    /// Pinned `(histories, delivery paths)` with a control op, for 2 and 3
+    /// events (2026-11-23).
+    const SIZES: [(u64, u64); 2] = [(72, 72), (10_872, 16_416)];
+    /// The 4-event level, per shard (2026-11-23): 1,189,464 histories and
+    /// 3,067,920 delivery paths in all.
+    const SHARD_SIZES: [(u64, u64); SHARDS] = [
+        (68_149, 182_554),
+        (81_620, 205_882),
+        (71_793, 186_554),
+        (77_580, 206_908),
+        (72_102, 183_578),
+        (75_820, 198_348),
+        (70_126, 179_966),
+        (79_898, 202_772),
+        (71_457, 180_988),
+        (74_881, 197_556),
+        (66_377, 176_988),
+        (79_201, 196_530),
+        (68_346, 179_964),
+        (82_043, 205_090),
+        (72_300, 183_576),
+        (77_771, 200_666),
+    ];
+
+    fn up_to_3_events(compare: bool) {
+        let started = Instant::now();
+        let mut flags = [0u64; FLAGS];
+        for target in 2..TEXT_EVENTS {
+            let counts = pass(Pass {
+                target,
+                shard: None,
+                compare,
+            });
+            eprintln!(
+                "text undo, {target} events: {} histories, {} (history, order) pairs; flags {:?}",
+                counts.histories, counts.orders, counts.flags
+            );
+            assert_eq!(
+                (counts.histories, counts.orders),
+                SIZES[target - 2],
+                "the enumeration size changed"
+            );
+            for (total, n) in flags.iter_mut().zip(counts.flags) {
+                *total += n;
+            }
+        }
+        eprintln!("text undo, up to 3 events: {:?}", started.elapsed());
+        flags_hit(&flags);
+    }
+
+    /// Asserts that every flag is set somewhere.
+    fn flags_hit(flags: &[u64; FLAGS]) {
+        for (name, n) in FLAG_NAMES.iter().zip(flags) {
+            eprintln!("text undo: {n} histories with {name}");
+            assert!(*n > 0, "the enumeration has no history with {name}");
+        }
+    }
+
+    /// One shard of the 4-event level; every shard has every flag.
+    fn shard(shard: usize, compare: bool) {
+        let started = Instant::now();
+        let counts = pass(Pass {
+            target: TEXT_EVENTS,
+            shard: Some((shard, SHARDS)),
+            compare,
+        });
+        eprintln!(
+            "text undo, 4 events, shard {shard} of {SHARDS}: {} histories, {} (history, order) \
+             pairs, {:?}",
+            counts.histories,
+            counts.orders,
+            started.elapsed(),
+        );
+        assert_eq!(
+            (counts.histories, counts.orders),
+            SHARD_SIZES[shard],
+            "the enumeration size changed"
+        );
+        flags_hit(&counts.flags);
+    }
+
+    /// Counts and coverage of the bound up to 3 events, from the model
+    /// alone.
+    #[test]
+    fn text_undo_enumeration_up_to_3_events() {
+        up_to_3_events(false);
+    }
+
+    /// Every replica agrees after every event of every history up to 3
+    /// events with a control op, in every delivery order.
+    #[test]
+    fn text_undo_every_history_up_to_3_events() {
+        up_to_3_events(true);
+    }
+
+    /// Per shard of the 4-event level: a count test from the model alone,
+    /// which runs now, and the comparison of every replica. At
+    /// integration the comparison asserts the same counts, so the count
+    /// tests may then be dropped.
+    macro_rules! shards {
+        ($($n:literal: $count:ident, $compare:ident;)*) => {$(
+            #[test]
+            fn $count() {
+                shard($n, false);
+            }
+
+            #[test]
+            fn $compare() {
+                shard($n, true);
+            }
+        )*};
+    }
+
+    shards! {
+        0: text_undo_enumeration_4_events_shard_0, text_undo_every_4_event_history_shard_0;
+        1: text_undo_enumeration_4_events_shard_1, text_undo_every_4_event_history_shard_1;
+        2: text_undo_enumeration_4_events_shard_2, text_undo_every_4_event_history_shard_2;
+        3: text_undo_enumeration_4_events_shard_3, text_undo_every_4_event_history_shard_3;
+        4: text_undo_enumeration_4_events_shard_4, text_undo_every_4_event_history_shard_4;
+        5: text_undo_enumeration_4_events_shard_5, text_undo_every_4_event_history_shard_5;
+        6: text_undo_enumeration_4_events_shard_6, text_undo_every_4_event_history_shard_6;
+        7: text_undo_enumeration_4_events_shard_7, text_undo_every_4_event_history_shard_7;
+        8: text_undo_enumeration_4_events_shard_8, text_undo_every_4_event_history_shard_8;
+        9: text_undo_enumeration_4_events_shard_9, text_undo_every_4_event_history_shard_9;
+        10: text_undo_enumeration_4_events_shard_10, text_undo_every_4_event_history_shard_10;
+        11: text_undo_enumeration_4_events_shard_11, text_undo_every_4_event_history_shard_11;
+        12: text_undo_enumeration_4_events_shard_12, text_undo_every_4_event_history_shard_12;
+        13: text_undo_enumeration_4_events_shard_13, text_undo_every_4_event_history_shard_13;
+        14: text_undo_enumeration_4_events_shard_14, text_undo_every_4_event_history_shard_14;
+        15: text_undo_enumeration_4_events_shard_15, text_undo_every_4_event_history_shard_15;
+    }
+}
+
+// ===========================================================================
+// Tree (owned by U3, `docs/work/1b-b3.md`)
+// ===========================================================================
+
+use deve_crdt::{ControlState, UndoneOp};
+use deve_model::IntentKey;
 
 type Tree = BTreeMap<NodeId, TreeEntry>;
 
-/// Most events in a tree history.
-const TREE_EVENTS: usize = 4;
-/// Moves: 3 children times 5 parents (`ROOT`, `TRASH`, the 3 nodes).
-const TREE_MOVES: usize = 15;
-/// Number of shards.
+/// One bound of the tree enumeration (see the module docs).
+#[derive(Clone, Copy, Debug)]
+struct TreeBound {
+    /// Most events in a history.
+    events: usize,
+    /// Most moves (creating or not).
+    moves: usize,
+    /// Most control ops.
+    controls: usize,
+    /// Most `New` moves, so most nodes.
+    nodes: usize,
+    /// Whether a move's intent key ranges over [`TREE_KEYS`]. Without
+    /// control ops keys are never read, so the move-only bound fixes them
+    /// (author 1, intent = op ID) instead.
+    keyed: bool,
+}
+
+/// The 1a bound, migrated to V4: up to 4 moves over 3 nodes.
+const MOVE_BOUND: TreeBound = TreeBound {
+    events: 4,
+    moves: 4,
+    controls: 0,
+    nodes: 3,
+    keyed: false,
+};
+
+/// The gate's undo bound: up to 4 events, at most 3 moves and at most 2
+/// control ops, over 3 nodes. U11's bound with one event fewer (see the
+/// module docs).
+const UNDO_BOUND: TreeBound = TreeBound {
+    events: 4,
+    moves: 3,
+    controls: 2,
+    nodes: 3,
+    keyed: true,
+};
+
+/// U11's tree bound: up to 3 moves plus 2 control ops over 3 nodes. Run
+/// only on demand, in a release build (see the module docs).
+const U11_BOUND: TreeBound = TreeBound {
+    events: 5,
+    moves: 3,
+    controls: 2,
+    nodes: 3,
+    keyed: true,
+};
+
+/// Shards of [`U11_BOUND`], one thread each.
+const U11_SHARDS: usize = 12;
+
+/// Intent keys `(author, intent)` of U11: `(A, 0)`, `(A, 1)`, `(B, 0)`;
+/// the author is part of the key.
+const TREE_KEYS: [(u64, u64); 3] = [(1, 0), (1, 1), (2, 0)];
+
+/// Number of shards per bound.
 const TREE_SHARDS: usize = 3;
 
 fn at(parent: NodeId, name: &str) -> TreeEntry {
@@ -632,33 +1357,159 @@ fn at(parent: NodeId, name: &str) -> TreeEntry {
     }
 }
 
-/// The oracle: the sorted-replay tree of `events` (1a-semantics §3).
+/// The U9 output of a tree replica.
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct TreeOutput {
+    nodes: Tree,
+    undone: Vec<UndoneOp>,
+    control: Vec<ControlState>,
+}
+
+fn tree_output(replica: &MoveTree) -> TreeOutput {
+    TreeOutput {
+        nodes: replica.nodes(),
+        undone: replica.undone(),
+        control: replica.control(),
+    }
+}
+
+/// `(child, new_parent, name)` of a move; a creating move's node is its own
+/// `OpId`. `None` for a control op.
+fn move_parts(e: &TreeEvent) -> Option<(NodeId, NodeId, &str)> {
+    match &e.op {
+        TreeOp::Move(m) => {
+            let child = match m.child {
+                NodeRef::Existing(id) => id,
+                NodeRef::New => NodeId(e.id.0),
+            };
+            Some((child, m.new_parent, m.name.as_str()))
+        }
+        TreeOp::Undo { .. } | TreeOp::Revert { .. } => None,
+    }
+}
+
+fn creates(e: &TreeEvent) -> bool {
+    matches!(&e.op, TreeOp::Move(m) if m.child == NodeRef::New)
+}
+
+/// The oracle: the definitional tree output of `events`
+/// (`docs/work/1b-undo.md` §2, §4; `1a-semantics.md` §3), and the moves
+/// that `do_op` skips in it.
 ///
-/// Copied from W3's `tests/tree_moveop.rs` rather than imported, so that
-/// this file stands on its own.
-///
-/// Lamport numbers are computed over the set (`1 + max` over parents);
-/// events are then taken in increasing `(lamport, id)` and each goes through
-/// `do_op`: skipped if `child == new_parent` or `child` is an ancestor of
-/// `new_parent`, otherwise `child ↦ (new_parent, name)`.
-fn sorted_replay(events: &[TreeEvent]) -> Tree {
+/// Copied from U3's `tests/tree_moveop.rs` rather than imported, so that
+/// this file stands on its own. Replay pasts are explicit closure sets; a
+/// control op is effective iff no effective `Revert` lists it, decided in
+/// reverse topological order; a move is undone iff an effective `Undo`
+/// covers it; the moves that are not undone are taken in increasing
+/// `(lamport, id)`, with Lamport numbers on the full tree DAG, and each
+/// goes through `do_op`: skipped if `child == new_parent` or `child` is an
+/// ancestor of `new_parent`, otherwise `child ↦ (new_parent, name)`.
+fn definitional(events: &[TreeEvent]) -> (TreeOutput, Vec<&TreeEvent>) {
     let order = causal_order(events).expect("oracle input is a valid event set");
+    let mut past: BTreeMap<OpId, BTreeSet<OpId>> = BTreeMap::new();
     let mut lamport: BTreeMap<OpId, u64> = BTreeMap::new();
     for e in &order {
+        let mut closure = BTreeSet::new();
+        for p in e.parents.iter() {
+            closure.insert(*p);
+            closure.extend(past[p].iter().copied());
+        }
+        past.insert(e.id, closure);
         let l = 1 + e.parents.iter().map(|p| lamport[p]).max().unwrap_or(0);
         lamport.insert(e.id, l);
     }
-    let mut sorted = order;
-    sorted.sort_by_key(|e| (lamport[&e.id], e.id));
-
+    let key = |e: &TreeEvent| IntentKey {
+        author: e.author,
+        intent: e.intent,
+    };
+    let mut covers: BTreeMap<OpId, BTreeSet<OpId>> = BTreeMap::new();
+    for u in &order {
+        if let TreeOp::Undo { target } = &u.op {
+            let set = order
+                .iter()
+                .filter(|o| move_parts(o).is_some() && key(o) == *target)
+                .filter(|o| past[&u.id].contains(&o.id))
+                .map(|o| o.id)
+                .collect();
+            covers.insert(u.id, set);
+        }
+    }
+    let mut effective: BTreeMap<OpId, bool> = BTreeMap::new();
+    for c in order.iter().rev() {
+        if move_parts(c).is_none() {
+            let cancelled = order.iter().any(|r| match &r.op {
+                TreeOp::Revert { targets } => targets.contains(&c.id) && effective[&r.id],
+                _ => false,
+            });
+            effective.insert(c.id, !cancelled);
+        }
+    }
+    let mut undone: BTreeMap<OpId, Vec<OpId>> = BTreeMap::new();
+    for (&u, set) in &covers {
+        if effective[&u] {
+            for &o in set {
+                undone.entry(o).or_default().push(u);
+            }
+        }
+    }
+    let mut reach: BTreeMap<OpId, BTreeSet<OpId>> = BTreeMap::new();
+    for c in &order {
+        match &c.op {
+            TreeOp::Undo { .. } => {
+                reach.insert(c.id, covers[&c.id].clone());
+            }
+            TreeOp::Revert { targets } => {
+                let set = targets.iter().flat_map(|t| reach[t].clone()).collect();
+                reach.insert(c.id, set);
+            }
+            TreeOp::Move(_) => {}
+        }
+    }
+    let mut moves: Vec<&TreeEvent> = order
+        .iter()
+        .copied()
+        .filter(|e| move_parts(e).is_some() && !undone.contains_key(&e.id))
+        .collect();
+    moves.sort_by_key(|e| (lamport[&e.id], e.id));
     let mut tree = Tree::new();
-    for e in sorted {
-        let (child, new_parent, name) = move_parts(e);
-        if !walks_up_to(&tree, new_parent, child) {
+    let mut skipped = Vec::new();
+    for e in moves {
+        let (child, new_parent, name) = move_parts(e).unwrap();
+        if walks_up_to(&tree, new_parent, child) {
+            skipped.push(e);
+        } else {
             tree.insert(child, at(new_parent, name));
         }
     }
-    tree
+    let mut controls: Vec<&TreeEvent> = order
+        .iter()
+        .copied()
+        .filter(|e| move_parts(e).is_none())
+        .collect();
+    controls.sort_by_key(|e| e.id);
+    let out = TreeOutput {
+        nodes: tree,
+        undone: undone
+            .into_iter()
+            .map(|(op, mut covered_by)| {
+                covered_by.sort_unstable();
+                UndoneOp { op, covered_by }
+            })
+            .collect(),
+        control: controls
+            .into_iter()
+            .map(|c| ControlState {
+                id: c.id,
+                author: c.author,
+                effective_on: if effective[&c.id] {
+                    reach[&c.id].iter().copied().collect()
+                } else {
+                    Vec::new()
+                },
+            })
+            .collect(),
+    };
+    (out, skipped)
 }
 
 /// Whether walking up from `from` (inclusive) reaches `target`.
@@ -677,46 +1528,7 @@ fn walks_up_to(tree: &Tree, from: NodeId, target: NodeId) -> bool {
     }
 }
 
-/// Move number `m` of the bound: child node `1 + m / 5`, under `ROOT`,
-/// `TRASH` or node `1..=3`.
-fn tree_event(id: u64, parents: Frontier, m: usize) -> TreeEvent {
-    let m = u64::try_from(m).unwrap();
-    TreeEvent {
-        id: OpId::from_u64(id),
-        author: ActorId::from_u64(1),
-        intent: IntentId::from_u64(id),
-        parents,
-        op: TreeOp::Move(TreeMove {
-            child: NodeRef::Existing(NodeId::from_u64(1 + m / 5)),
-            new_parent: match m % 5 {
-                0 => NodeId::ROOT,
-                1 => NodeId::TRASH,
-                n => NodeId::from_u64(n - 1),
-            },
-            name: format!("m{id}"),
-        }),
-    }
-}
-
-/// `(child, new_parent, name)` of a move event; a creating move's node is
-/// its own `OpId`. The oracle models moves only.
-fn move_parts(e: &TreeEvent) -> (NodeId, NodeId, &str) {
-    match &e.op {
-        TreeOp::Move(m) => {
-            let child = match m.child {
-                NodeRef::Existing(id) => id,
-                NodeRef::New => NodeId(e.id.0),
-            };
-            (child, m.new_parent, m.name.as_str())
-        }
-        TreeOp::Undo { .. } | TreeOp::Revert { .. } => {
-            panic!("the oracle models move-only histories")
-        }
-    }
-}
-
-/// A history of up to 3 moves in `causal_order`, with closures as position
-/// masks.
+/// A history in `causal_order`, with closures as position masks.
 #[derive(Default)]
 struct TreeSet {
     events: Vec<TreeEvent>,
@@ -724,29 +1536,176 @@ struct TreeSet {
     ids: Vec<u64>,
 }
 
+/// Every event of the bound with ID `id` and parents `mask` (an antichain
+/// of `s`) that may follow `s`: the alphabet of the module docs.
+fn tree_candidates(s: &TreeSet, mask: u8, id: u64, bound: TreeBound) -> Vec<TreeEvent> {
+    let down = down_set(&s.closure, mask);
+    let parents: Frontier = (0..s.events.len())
+        .filter(|&i| mask & (1 << i) != 0)
+        .map(|i| s.events[i].id)
+        .collect();
+    let in_down: Vec<&TreeEvent> = (0..s.events.len())
+        .filter(|&i| down & (1 << i) != 0)
+        .map(|i| &s.events[i])
+        .collect();
+    let moves = s.events.iter().filter(|e| move_parts(e).is_some()).count();
+    let news = s.events.iter().filter(|e| creates(e)).count();
+    let controls = s.events.len() - moves;
+    let created: Vec<NodeId> = in_down
+        .iter()
+        .filter(|e| creates(e))
+        .map(|e| NodeId(e.id.0))
+        .collect();
+    let mut places = vec![NodeId::ROOT, NodeId::TRASH];
+    places.extend(&created);
+    let event = |(author, intent): (u64, u64), op: TreeOp| TreeEvent {
+        id: OpId::from_u64(id),
+        author: ActorId::from_u64(author),
+        intent: IntentId::from_u64(intent),
+        parents: parents.clone(),
+        op,
+    };
+    let mv = |child: NodeRef, new_parent: NodeId| {
+        TreeOp::Move(TreeMove {
+            child,
+            new_parent,
+            name: format!("m{id}"),
+        })
+    };
+
+    let mut out = Vec::new();
+    if moves < bound.moves {
+        let keys: Vec<(u64, u64)> = if bound.keyed {
+            TREE_KEYS.to_vec()
+        } else {
+            vec![(1, id)]
+        };
+        for &k in &keys {
+            if news < bound.nodes {
+                for &p in &places {
+                    out.push(event(k, mv(NodeRef::New, p)));
+                }
+            }
+            for &c in &created {
+                for &p in &places {
+                    out.push(event(k, mv(NodeRef::Existing(c), p)));
+                }
+            }
+        }
+    }
+    if controls < bound.controls {
+        // A control op's own key never matters except that it must not be
+        // covered; derive it from the ID (it varies over the assignments).
+        let own = TREE_KEYS[usize::try_from(id).unwrap() % TREE_KEYS.len()];
+        for (author, intent) in TREE_KEYS {
+            let target = IntentKey {
+                author: ActorId::from_u64(author),
+                intent: IntentId::from_u64(intent),
+            };
+            let covers = in_down.iter().any(|e| {
+                move_parts(e).is_some() && e.author == target.author && e.intent == target.intent
+            });
+            if covers {
+                out.push(event(own, TreeOp::Undo { target }));
+            }
+        }
+        let mut ctl: Vec<OpId> = in_down
+            .iter()
+            .filter(|e| move_parts(e).is_none())
+            .map(|e| e.id)
+            .collect();
+        ctl.sort_unstable();
+        for subset in 1u32..(1 << ctl.len()) {
+            let targets = (0..ctl.len())
+                .filter(|&i| subset & (1 << i) != 0)
+                .map(|i| ctl[i])
+                .collect();
+            out.push(event(own, TreeOp::Revert { targets }));
+        }
+    }
+    out
+}
+
 #[derive(Default, Debug)]
 struct TreeCounts {
-    /// Histories of 1 and 2 moves (counted in shard 0 only).
-    histories_1: u64,
-    histories_2: u64,
-    /// 3-move histories, and their (history, order) pairs.
-    histories_3: u64,
-    orders_3: u64,
-    /// `apply` calls in the 3-move lattices.
+    /// Histories by number of events (index 0 unused); every size below
+    /// the bound's last is counted in shard 0 only.
+    histories: Vec<u64>,
+    /// (history, order) pairs of the histories one event below the bound.
+    orders_below: u64,
+    /// Histories at the bound, and their (history, order) pairs.
+    histories_top: u64,
+    orders_top: u64,
+    /// `apply` calls in the lattices, and on histories at the bound.
     lattice_applies: u64,
-    /// Name-canonical 4-move histories, and their (history, order) pairs.
-    histories_4: u64,
-    orders_4: u64,
-    /// `apply` calls on 4-move histories.
-    applies_4: u64,
-    /// Every 64th name-canonical 4-move history, and how many of those have
-    /// a skipped move, a skipped cycle, a `TRASH` move and two concurrent
-    /// moves (from `testkit::tree_stats`).
+    applies_top: u64,
+    /// Every 64th history at the bound, and how many of those have each
+    /// feature of [`TREE_FEATURES`].
     sampled: u64,
-    sampled_skipped: u64,
-    sampled_cycles: u64,
-    sampled_trash: u64,
-    sampled_concurrent: u64,
+    features: [u64; TREE_FEATURES.len()],
+}
+
+/// Features counted on the sampled histories.
+const TREE_FEATURES: [&str; 8] = [
+    "a skipped move",
+    "a skipped cycle",
+    "a move to TRASH",
+    "two concurrent events",
+    "an undone move",
+    "a cancelled control op",
+    "a Revert",
+    "a node whose creation is undone",
+];
+
+/// The features of one history (see [`TREE_FEATURES`]). The move-only
+/// features come from `testkit::tree_stats` where it applies (no control
+/// op), and from the oracle otherwise.
+fn tree_features(h: &[TreeEvent]) -> [bool; TREE_FEATURES.len()] {
+    let (out, skipped) = definitional(h);
+    let has_control = h.iter().any(|e| move_parts(e).is_none());
+    let (skip, cycle, trash, concurrent) = if has_control {
+        let lamport = {
+            let mut l: BTreeMap<OpId, u64> = BTreeMap::new();
+            for e in causal_order(h).unwrap() {
+                let v = 1 + e.parents.iter().map(|p| l[p]).max().unwrap_or(0);
+                l.insert(e.id, v);
+            }
+            l
+        };
+        let mut levels = BTreeMap::<u64, usize>::new();
+        for v in lamport.values() {
+            *levels.entry(*v).or_default() += 1;
+        }
+        (
+            !skipped.is_empty(),
+            skipped.iter().any(|e| {
+                let (c, p, _) = move_parts(e).unwrap();
+                c != p
+            }),
+            h.iter()
+                .any(|e| move_parts(e).is_some_and(|(_, p, _)| p == NodeId::TRASH)),
+            levels.values().any(|&n| n > 1),
+        )
+    } else {
+        let s = tree_stats(h);
+        (
+            s.skipped > 0,
+            s.cycle_skips > 0,
+            s.trash_moves > 0,
+            s.concurrent > 0,
+        )
+    };
+    let undone: BTreeSet<OpId> = out.undone.iter().map(|u| u.op).collect();
+    [
+        skip,
+        cycle,
+        trash,
+        concurrent,
+        !undone.is_empty(),
+        out.control.iter().any(|c| c.effective_on.is_empty()),
+        h.iter().any(|e| matches!(e.op, TreeOp::Revert { .. })),
+        h.iter().any(|e| creates(e) && undone.contains(&e.id)),
+    ]
 }
 
 fn tree_trace(events: &[&TreeEvent]) -> String {
@@ -755,10 +1714,11 @@ fn tree_trace(events: &[&TreeEvent]) -> String {
         let parents: Vec<u64> = e.parents.iter().map(|p| rank(&p.0)).collect();
         let _ = writeln!(
             out,
-            "  id {} (causal position {step}), parents {parents:?}: {:?} under {:?}",
+            "  id {} (causal position {step}), parents {parents:?}, author {:?}, intent {:?}: {:?}",
             rank(&e.id.0),
-            move_parts(e).0,
-            move_parts(e).1
+            e.author,
+            e.intent,
+            e.op
         );
     }
     out
@@ -781,28 +1741,28 @@ fn small_causal_order(closure: &[u8], ids: &[u64]) -> Vec<usize> {
     order
 }
 
-/// Whether the history's nodes are named by first appearance in
-/// `causal_order` (see the module docs).
-fn names_canonical(events: &[&TreeEvent], order: &[usize]) -> bool {
-    let mut seen = 0u64;
-    for &i in order {
-        for node in [move_parts(events[i]).0, move_parts(events[i]).1] {
-            if node.is_reserved() {
-                continue;
-            }
-            let label = rank(&node.0);
-            if label > seen + 1 {
-                return false;
-            }
-            seen = seen.max(label);
-        }
+/// Applies `x` to a copy of `state` and compares the output with `want`.
+fn tree_apply(state: &MoveTree, x: &TreeEvent, want: &TreeOutput, all: &[&TreeEvent]) -> MoveTree {
+    let mut state = state.clone();
+    state
+        .apply(x)
+        .unwrap_or_else(|err| panic!("MoveTree rejected an in-bound event: {err}"));
+    let got = tree_output(&state);
+    if got != *want {
+        panic!(
+            "tree disagreement on this history, with id {} delivered last:\n{}\
+             MoveTree: {got:?}\noracle: {want:?}",
+            rank(&x.id.0),
+            tree_trace(all),
+        );
     }
-    true
+    state
 }
 
-/// Checks one 3-move history `s` in every delivery order, then every
-/// name-canonical 4-move history `s + x` with `x` maximal.
-fn tree_check(s: &TreeSet, counts: &mut TreeCounts) {
+/// Checks one history `s` one event below the bound in every delivery
+/// order (its down-set lattice), then every history `s + x` at the bound
+/// with `x` maximal.
+fn tree_check(s: &TreeSet, bound: TreeBound, counts: &mut TreeCounts) {
     let n = s.events.len();
     let full = (1u8 << n) - 1;
     // `states[d]`: the distinct replica states over every delivery order of
@@ -827,36 +1787,23 @@ fn tree_check(s: &TreeSet, counts: &mut TreeCounts) {
                 .filter(|&i| nd & (1 << i) != 0)
                 .map(|i| s.events[i].clone())
                 .collect();
-            let want = sorted_replay(&subset);
+            let want = definitional(&subset).0;
+            let all: Vec<&TreeEvent> = subset.iter().collect();
             for state in states[usize::from(d)].clone() {
-                let mut state = state;
-                state
-                    .apply(&s.events[x])
-                    .unwrap_or_else(|err| panic!("MoveTree rejected an in-bound event: {err}"));
+                let state = tree_apply(&state, &s.events[x], &want, &all);
                 counts.lattice_applies += 1;
-                if state.nodes() != want {
-                    let all: Vec<&TreeEvent> = subset.iter().collect();
-                    panic!(
-                        "tree disagreement on this history, with id {} delivered last:\n{}\
-                         MoveTree: {:?}\nsorted replay: {want:?}",
-                        rank(&s.events[x].id.0),
-                        tree_trace(&all),
-                        state.nodes()
-                    );
-                }
                 if !states[usize::from(nd)].contains(&state) {
                     states[usize::from(nd)].push(state);
                 }
             }
         }
     }
-    counts.histories_3 += 1;
-    counts.orders_3 += orders[usize::from(full)];
+    counts.orders_below += orders[usize::from(full)];
 
     let finals = &states[usize::from(full)];
-    let id = (1..=u64::try_from(TREE_EVENTS).unwrap())
+    let id = (1..=u64::try_from(bound.events).unwrap())
         .find(|v| !s.ids.contains(v))
-        .expect("3 of 4 IDs are used");
+        .expect("one ID is free");
     let mut ids = s.ids.clone();
     ids.push(id);
     for mask in 0u8..(1 << n) {
@@ -866,88 +1813,66 @@ fn tree_check(s: &TreeSet, counts: &mut TreeCounts) {
         let mut closure = s.closure.clone();
         closure.push(down_set(&s.closure, mask) | (1 << n));
         let order = small_causal_order(&closure, &ids);
-        let parents: Frontier = (0..n)
-            .filter(|&i| mask & (1 << i) != 0)
-            .map(|i| s.events[i].id)
-            .collect();
-        for m in 0..TREE_MOVES {
-            let x = tree_event(id, parents.clone(), m);
-            let mut all: Vec<&TreeEvent> = s.events.iter().collect();
-            all.push(&x);
-            if !names_canonical(&all, &order) {
-                continue;
-            }
-            let h: Vec<TreeEvent> = all.iter().map(|&e| e.clone()).collect();
-            let want = sorted_replay(&h);
+        for x in tree_candidates(s, mask, id, bound) {
+            let mut h: Vec<TreeEvent> = s.events.clone();
+            h.push(x);
+            let want = definitional(&h).0;
+            let sorted: Vec<&TreeEvent> = order.iter().map(|&i| &h[i]).collect();
             for state in finals {
-                let mut state = state.clone();
-                state
-                    .apply(&x)
-                    .unwrap_or_else(|err| panic!("MoveTree rejected an in-bound event: {err}"));
-                counts.applies_4 += 1;
-                if state.nodes() != want {
-                    let sorted: Vec<&TreeEvent> = order.iter().map(|&i| all[i]).collect();
-                    panic!(
-                        "tree disagreement on this history, with id {id} delivered last:\n{}\
-                         MoveTree: {:?}\nsorted replay: {want:?}",
-                        tree_trace(&sorted),
-                        state.nodes()
-                    );
-                }
+                tree_apply(state, &h[n], &want, &sorted);
+                counts.applies_top += 1;
             }
-            counts.orders_4 += orders[usize::from(full)];
+            counts.orders_top += orders[usize::from(full)];
             // Count `h` once: at the `x` that is last in its causal order.
             if order.last() == Some(&n) {
-                counts.histories_4 += 1;
-                if counts.histories_4.is_multiple_of(64) {
-                    let stats = tree_stats(&h);
+                counts.histories_top += 1;
+                if counts.histories_top.is_multiple_of(64) {
                     counts.sampled += 1;
-                    counts.sampled_skipped += u64::from(stats.skipped > 0);
-                    counts.sampled_cycles += u64::from(stats.cycle_skips > 0);
-                    counts.sampled_trash += u64::from(stats.trash_moves > 0);
-                    counts.sampled_concurrent += u64::from(stats.concurrent > 0);
+                    for (c, hit) in counts.features.iter_mut().zip(tree_features(&h)) {
+                        *c += u64::from(hit);
+                    }
                 }
             }
         }
     }
 }
 
-/// Enumerates every history of up to 3 moves in `causal_order` (each set
-/// once) and checks the 3-move ones whose index is `shard` modulo `of`.
-fn tree_walk(s: &mut TreeSet, shard: usize, of: usize, index: &mut usize, counts: &mut TreeCounts) {
+/// Enumerates every history below the bound in `causal_order` (each set
+/// once) and checks those one event below it whose index is `shard`
+/// modulo `of`.
+fn tree_walk(
+    s: &mut TreeSet,
+    bound: TreeBound,
+    (shard, of): (usize, usize),
+    index: &mut usize,
+    counts: &mut TreeCounts,
+) {
     let k = s.events.len();
-    if shard == 0 {
-        match k {
-            1 => counts.histories_1 += 1,
-            2 => counts.histories_2 += 1,
-            _ => {}
-        }
-    }
-    if k == TREE_EVENTS - 1 {
+    if k == bound.events - 1 {
         if *index % of == shard {
-            tree_check(s, counts);
+            counts.histories[k] += 1;
+            tree_check(s, bound, counts);
         }
         *index += 1;
         return;
+    }
+    if shard == 0 && k > 0 {
+        counts.histories[k] += 1;
     }
     for mask in 0u8..(1 << k) {
         if !is_antichain(&s.closure, mask) {
             continue;
         }
         let down = down_set(&s.closure, mask);
-        let parents: Frontier = (0..k)
-            .filter(|&i| mask & (1 << i) != 0)
-            .map(|i| s.events[i].id)
-            .collect();
-        for id in 1..=u64::try_from(TREE_EVENTS).unwrap() {
+        for id in 1..=u64::try_from(bound.events).unwrap() {
             if s.ids.contains(&id) || !stays_canonical(&s.ids, mask, id) {
                 continue;
             }
-            for m in 0..TREE_MOVES {
-                s.events.push(tree_event(id, parents.clone(), m));
+            for x in tree_candidates(s, mask, id, bound) {
+                s.events.push(x);
                 s.closure.push(down | (1 << k));
                 s.ids.push(id);
-                tree_walk(s, shard, of, index, counts);
+                tree_walk(s, bound, (shard, of), index, counts);
                 s.events.pop();
                 s.closure.pop();
                 s.ids.pop();
@@ -956,60 +1881,138 @@ fn tree_walk(s: &mut TreeSet, shard: usize, of: usize, index: &mut usize, counts
     }
 }
 
-/// Pinned sizes per shard, so that a silently shrinking enumeration fails:
-/// histories of 1 and 2 moves (shard 0 only), 3-move histories and their
-/// delivery orders, name-canonical 4-move histories and their delivery
-/// orders. These count the semantic objects, not `apply` calls (which
-/// depend on how many replica states compare equal). Totals: 60, 4,050,
-/// 256,500, 567,000, 1,856,682 and 8,138,880.
-const TREE_SHARD_SIZES: [[u64; 6]; TREE_SHARDS] = [
-    [60, 4_050, 85_500, 189_000, 648_459, 2_798_496],
-    [0, 0, 85_500, 189_000, 589_329, 2_627_424],
-    [0, 0, 85_500, 189_000, 618_894, 2_712_960],
-];
+/// Runs one shard of `bound` and returns its counts: histories of each
+/// size below the top (shard 0 has every smaller size, every shard its
+/// own histories one below the top), their delivery orders one below the
+/// top, then histories at the top and their delivery orders. These count
+/// the semantic objects, not `apply` calls (which depend on how many
+/// replica states compare equal).
+fn tree_shard(bound: TreeBound, shard: usize) -> Vec<u64> {
+    tree_shard_of(bound, shard, TREE_SHARDS)
+}
 
-fn tree_shard(shard: usize) {
+fn tree_shard_of(bound: TreeBound, shard: usize, of: usize) -> Vec<u64> {
     let started = Instant::now();
-    let mut counts = TreeCounts::default();
+    let mut counts = TreeCounts {
+        histories: vec![0; bound.events],
+        ..TreeCounts::default()
+    };
     let mut index = 0;
     tree_walk(
         &mut TreeSet::default(),
-        shard,
-        TREE_SHARDS,
+        bound,
+        (shard, of),
         &mut index,
         &mut counts,
     );
     eprintln!(
-        "tree, shard {shard} of {TREE_SHARDS}: {counts:?}, {:?}",
+        "tree {bound:?}, shard {shard} of {of}: {counts:?}, {:?}",
         started.elapsed()
     );
-    assert_eq!(
-        [
-            counts.histories_1,
-            counts.histories_2,
-            counts.histories_3,
-            counts.orders_3,
-            counts.histories_4,
-            counts.orders_4,
-        ],
-        TREE_SHARD_SIZES[shard],
-        "the enumeration size changed"
-    );
-    assert!(counts.sampled_skipped > 0 && counts.sampled_cycles > 0);
-    assert!(counts.sampled_trash > 0 && counts.sampled_concurrent > 0);
+    // Without control ops only the first four features can occur.
+    let required = if bound.controls > 0 {
+        TREE_FEATURES.len()
+    } else {
+        4
+    };
+    for (name, &n) in TREE_FEATURES.iter().zip(&counts.features).take(required) {
+        assert!(n > 0, "no sampled history has {name}");
+    }
+    let mut sizes = counts.histories[1..].to_vec();
+    sizes.extend([counts.orders_below, counts.histories_top, counts.orders_top]);
+    sizes
 }
+
+/// Pinned sizes per shard of [`MOVE_BOUND`], so that a silently shrinking
+/// enumeration fails: histories of 1, 2 and 3 moves, orders of the 3-move
+/// ones, 4-move histories and their orders (see [`tree_shard`]). Totals:
+/// 8, 168, 4,640, 7,392, 99,360 and 249,984.
+const MOVE_SHARD_SIZES: [[u64; 6]; TREE_SHARDS] = [
+    [8, 168, 1_547, 2_466, 33_128, 83_532],
+    [0, 0, 1_547, 2_466, 33_140, 83_568],
+    [0, 0, 1_546, 2_460, 33_092, 82_884],
+];
+
+/// Pinned sizes per shard of [`UNDO_BOUND`]: histories of 1, 2 and 3
+/// events, orders of the 3-event ones, 4-event histories and their orders.
+/// Totals: 24, 1,584, 136,728, 216,144, 1,162,104 and 2,870,784.
+const UNDO_SHARD_SIZES: [[u64; 6]; TREE_SHARDS] = [
+    [24, 1_584, 45_576, 72_148, 396_271, 968_316],
+    [0, 0, 45_576, 72_076, 383_293, 960_708],
+    [0, 0, 45_576, 71_920, 382_540, 941_760],
+];
+
+/// Pinned sizes per shard of [`U11_BOUND`]: histories of 1 to 4 events,
+/// orders of the 4-event ones, 5-event histories and their orders. Totals:
+/// 30, 2,640, 341,820, 5,810,520, 14,353,920, 61,027,680 and 267,336,000.
+const U11_SHARD_SIZES: [[u64; 7]; U11_SHARDS] = [
+    [
+        30, 2_640, 341_820, 484_210, 1_205_249, 5_307_478, 22_811_400,
+    ],
+    [0, 0, 0, 484_210, 1_198_416, 4_927_601, 22_310_520],
+    [0, 0, 0, 484_210, 1_198_448, 5_251_679, 22_255_238],
+    [0, 0, 0, 484_210, 1_196_785, 4_997_167, 22_312_833],
+    [0, 0, 0, 484_210, 1_195_218, 5_099_102, 22_188_614],
+    [0, 0, 0, 484_210, 1_184_166, 4_881_778, 21_590_389],
+    [0, 0, 0, 484_210, 1_205_140, 5_296_805, 22_849_652],
+    [0, 0, 0, 484_210, 1_197_964, 4_999_196, 22_670_240],
+    [0, 0, 0, 484_210, 1_198_939, 5_272_216, 22_404_432],
+    [0, 0, 0, 484_210, 1_197_072, 4_956_639, 21_987_779],
+    [0, 0, 0, 484_210, 1_193_916, 5_124_058, 22_211_718],
+    [0, 0, 0, 484_210, 1_182_607, 4_913_961, 21_743_185],
+];
 
 #[test]
 fn tree_every_history_up_to_4_moves_shard_0() {
-    tree_shard(0);
+    assert_eq!(tree_shard(MOVE_BOUND, 0), MOVE_SHARD_SIZES[0]);
 }
 
 #[test]
 fn tree_every_history_up_to_4_moves_shard_1() {
-    tree_shard(1);
+    assert_eq!(tree_shard(MOVE_BOUND, 1), MOVE_SHARD_SIZES[1]);
 }
 
 #[test]
 fn tree_every_history_up_to_4_moves_shard_2() {
-    tree_shard(2);
+    assert_eq!(tree_shard(MOVE_BOUND, 2), MOVE_SHARD_SIZES[2]);
+}
+
+#[test]
+fn tree_undo_every_history_up_to_4_events_shard_0() {
+    assert_eq!(tree_shard(UNDO_BOUND, 0), UNDO_SHARD_SIZES[0]);
+}
+
+#[test]
+fn tree_undo_every_history_up_to_4_events_shard_1() {
+    assert_eq!(tree_shard(UNDO_BOUND, 1), UNDO_SHARD_SIZES[1]);
+}
+
+#[test]
+fn tree_undo_every_history_up_to_4_events_shard_2() {
+    assert_eq!(tree_shard(UNDO_BOUND, 2), UNDO_SHARD_SIZES[2]);
+}
+
+/// U11's full tree bound, on demand:
+/// `cargo test --release --locked -p deve-crdt --test exhaustive -- --ignored`.
+/// Far longer in debug (see the module docs).
+///
+/// Run on 2026-11-23 at `64e2d0eaf` plus the B3 U3 review fixes (a replay
+/// counter in `MoveTree`, no change to the replayed semantics), in a
+/// release build on a 12-thread machine: passed, 109.27 s test wall time
+/// (2:02 with the build). The test asserts [`U11_SHARD_SIZES`] exactly, so
+/// the counts of that run are its totals: 30, 2,640, 341,820 and 5,810,520
+/// histories of 1 to 4 events (14,353,920 delivery orders of the 4-event
+/// ones), and 61,027,680 histories of 5 events with 267,336,000 delivery
+/// orders. Each prefix of each order is compared with the definitional
+/// oracle in all three U9 outputs.
+#[test]
+#[ignore = "U11's full tree bound: minutes in release, far longer in debug"]
+fn tree_undo_every_history_of_u11_bound() {
+    let sizes: Vec<Vec<u64>> = std::thread::scope(|scope| {
+        let shards: Vec<_> = (0..U11_SHARDS)
+            .map(|s| scope.spawn(move || tree_shard_of(U11_BOUND, s, U11_SHARDS)))
+            .collect();
+        shards.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    assert_eq!(sizes, U11_SHARD_SIZES.map(Vec::from));
 }

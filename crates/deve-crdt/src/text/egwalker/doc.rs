@@ -17,6 +17,12 @@
 //!   continue each other (`a.start + a.len ≠ b.start`), so the
 //!   representation of a document is unique;
 //! - **(D3) distinct characters:** no number appears twice.
+//!
+//! **Undo (Phase 1b, B3).** A character hidden by an undo, or by a delete,
+//! can come back. [`Doc::reinsert`] puts its number back at its effect
+//! position, merging with the span on either side (D2); the caller inserts
+//! only on a net hidden-to-visible change of the whole event, so a number
+//! is never inserted twice (D3).
 
 use super::seq::{Cursor, Item, Seq};
 
@@ -111,14 +117,50 @@ impl Doc {
         self.seq.insert(c, Span { start, len });
     }
 
-    /// Deletes `len` visible characters from position `pos`. Precondition:
-    /// `pos + len ≤ len()`.
-    pub(super) fn delete(&mut self, pos: usize, len: usize) {
-        debug_assert!(pos + len <= self.len());
+    /// Inserts the characters `start .. start + len`, which are not
+    /// present (D3), at visible position `pos ≤ len()`, merging with the
+    /// spans before and after them where they continue each other (D2).
+    pub(super) fn reinsert(&mut self, pos: usize, start: u32, len: u32) {
+        debug_assert!(pos <= self.len() && len > 0);
+        let c = self.boundary(pos);
+        let prev = self.seq.prev(c).filter(|&p| {
+            let s = self.seq.get(p);
+            s.start + s.len == start
+        });
+        let next = self
+            .seq
+            .normalize(c)
+            .filter(|&n| start + len == self.seq.get(n).start);
+        match (prev, next) {
+            (Some(p), Some(n)) => {
+                // Removing `n` leaves `p` where it is: `p` is earlier in the
+                // same leaf or in another leaf.
+                let b = self.seq.remove(n);
+                self.seq.update(p, |s| s.len += len + b.len);
+            }
+            (Some(p), None) => self.seq.update(p, |s| s.len += len),
+            (None, Some(n)) => self.seq.update(n, |s| {
+                s.start = start;
+                s.len += len;
+            }),
+            (None, None) => {
+                self.seq.insert(c, Span { start, len });
+            }
+        }
+    }
+
+    /// Deletes `len` visible characters from position `pos`, and returns
+    /// the smallest character number among them. Precondition: `0 < len`
+    /// and `pos + len ≤ len()`.
+    pub(super) fn delete(&mut self, pos: usize, len: usize) -> u32 {
+        debug_assert!(len > 0 && pos + len <= self.len());
         let mut left = len;
+        let mut min = u32::MAX;
         while left > 0 {
             let c = self.boundary(pos);
             let s = *self.seq.get(c);
+            // The removed piece starts at `s.start`, its smallest number.
+            min = min.min(s.start);
             if s.len as usize <= left {
                 self.seq.remove(c);
                 left -= s.len as usize;
@@ -141,6 +183,7 @@ impl Doc {
                 self.seq.update(p, |s| s.len += b.len);
             }
         }
+        min
     }
 
     /// Number of spans.

@@ -28,13 +28,18 @@
 //!
 //! Op IDs come from a pool `1..=steps` shuffled by the generator's [`Rng`],
 //! so ID order is unrelated to creation order. Replica `r` authors its
-//! events as `ActorId::from_u64(r + 1)`.
+//! events as `ActorId::from_u64(r + 1)`, except in [`text_undo_history`] and
+//! [`tree_undo_history`], where authors come from intent keys.
+
+mod undo_model;
+
+pub use undo_model::UndoTextModel;
 
 use crate::Event;
-use crate::text::{ReferenceText, TextReplica};
+use crate::text::TextReplica;
 use deve_model::{
-    ActorId, Frontier, IntentId, NodeId, NodeRef, OpId, TextEvent, TextOp, TreeEvent, TreeMove,
-    TreeOp,
+    ActorId, Frontier, IntentId, IntentKey, NodeId, NodeRef, OpId, TextEvent, TextOp, TreeEvent,
+    TreeMove, TreeOp,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -121,16 +126,123 @@ impl Default for TextHistoryConfig {
 /// to a position in `0..=visible`, with a length in `1..=max_insert` and
 /// characters from `alphabet`. So the history has at most `steps` events.
 ///
-/// Each replica's visible length comes from its own [`ReferenceText`]: the
-/// generator needs it only to keep positions in range.
+/// Each replica's visible length comes from an [`UndoTextModel`] at its
+/// version: the generator needs it only to keep positions in range. Every
+/// event gets `intent = IntentId::from_u64(id)`.
 ///
 /// # Valid configurations
 ///
 /// `replicas`, `max_insert` and `max_delete` are at least 1, `alphabet` is
 /// non-empty, and `steps × max_insert ≤ u32::MAX`, so that every position
 /// and length fits the `u32` of [`TextOp`]. The function panics up front
-/// otherwise. Memory grows with `replicas × steps × max_insert`.
+/// otherwise. Memory grows with `steps × max_insert`.
 pub fn text_history(rng: &mut Rng, cfg: &TextHistoryConfig) -> Vec<TextEvent> {
+    generate_text(rng, cfg, None)
+}
+
+/// Author `A` of the U11 intent keys.
+pub const UNDO_AUTHOR_A: ActorId = ActorId::from_u64(1);
+/// Author `B` of the U11 intent keys.
+pub const UNDO_AUTHOR_B: ActorId = ActorId::from_u64(2);
+
+/// The intent keys of `docs/work/1b-undo.md` U11: `(A, 0)`, `(A, 1)` and
+/// `(B, 0)`. Two keys share an author and differ in the intent, two share
+/// the intent and differ in the author, so a replica that ignores either
+/// half of a key covers ops it must not.
+pub const UNDO_KEYS: [IntentKey; 3] = [
+    IntentKey {
+        author: UNDO_AUTHOR_A,
+        intent: IntentId::from_u64(0),
+    },
+    IntentKey {
+        author: UNDO_AUTHOR_A,
+        intent: IntentId::from_u64(1),
+    },
+    IntentKey {
+        author: UNDO_AUTHOR_B,
+        intent: IntentId::from_u64(0),
+    },
+];
+
+/// Shape of a random text history with control ops (B3 U4,
+/// `docs/work/1b-b3.md`).
+#[derive(Clone, Debug)]
+pub struct TextUndoConfig {
+    /// Replicas, steps, merges and primary ops, as in [`text_history`].
+    pub text: TextHistoryConfig,
+    /// Percent of edit steps that make a control op, when the replica's
+    /// version holds a primary op of one of `keys`.
+    pub control_percent: u8,
+    /// Percent of control ops that are a `Revert`, when the replica's
+    /// version holds a control op.
+    pub revert_percent: u8,
+    /// Most targets of one `Revert` (at least 1).
+    pub max_revert_targets: u32,
+    /// The intent keys of primary ops (non-empty). Each primary op draws
+    /// one, and its author is the key's author.
+    pub keys: &'static [IntentKey],
+    /// The author of every control op. `None` derives a control op's
+    /// author and intent from its op ID: `keys[id % keys.len()]`, so
+    /// control ops share keys with primary ops (an implementation that
+    /// covers control ops then fails). `Some(actor)` gives every control op
+    /// that author and `intent = IntentId::from_u64(id)`.
+    pub undoer: Option<ActorId>,
+}
+
+impl Default for TextUndoConfig {
+    fn default() -> Self {
+        Self {
+            text: TextHistoryConfig::default(),
+            control_percent: 35,
+            revert_percent: 50,
+            max_revert_targets: 3,
+            keys: &UNDO_KEYS,
+            undoer: None,
+        }
+    }
+}
+
+/// A random, valid text history with `Undo` and `Revert` ops, in creation
+/// order (a causal order).
+///
+/// Steps pick replicas, merge, insert and delete exactly as in
+/// [`text_history`], with the visible length taken from the undo-aware
+/// [`UndoTextModel`] at the replica's version. An edit step makes a control
+/// op instead with probability `control_percent`, if the replica's version
+/// holds a primary op of some key in `keys`:
+///
+/// - with probability `revert_percent`, if the version holds a control op,
+///   a `Revert` of `k` distinct control ops of the version, `k` in
+///   `1..=min(max_revert_targets, control ops)`, sorted by op ID;
+/// - otherwise an `Undo` of a key drawn among the `keys` that have a
+///   primary op in the version, so it covers at least one (V1).
+///
+/// A primary op draws its key from `keys`; its author is the key's author
+/// (U11). Authors therefore do not follow replicas here. The author and
+/// intent of a control op are derived from its op ID or set by `undoer`
+/// (see [`TextUndoConfig`]). Every choice is drawn with [`Rng::below`].
+///
+/// # Valid configurations
+///
+/// Those of [`text_history`], with `keys` non-empty and
+/// `max_revert_targets ≥ 1`; the function panics up front otherwise.
+pub fn text_undo_history(rng: &mut Rng, cfg: &TextUndoConfig) -> Vec<TextEvent> {
+    assert!(!cfg.keys.is_empty(), "text_undo_history: no intent keys");
+    assert!(
+        cfg.max_revert_targets >= 1,
+        "text_undo_history: max_revert_targets is 0"
+    );
+    generate_text(rng, &cfg.text, Some(cfg))
+}
+
+/// The generator behind [`text_history`] (`undo = None`) and
+/// [`text_undo_history`]. With `undo = None` it draws exactly what the 1a
+/// generator drew, so 1a configurations and seeds give the 1a histories.
+fn generate_text(
+    rng: &mut Rng,
+    cfg: &TextHistoryConfig,
+    undo: Option<&TextUndoConfig>,
+) -> Vec<TextEvent> {
     assert!(cfg.replicas >= 1, "text_history: no replicas");
     assert!(cfg.max_insert >= 1, "text_history: max_insert is 0");
     assert!(cfg.max_delete >= 1, "text_history: max_delete is 0");
@@ -145,59 +257,167 @@ pub fn text_history(rng: &mut Rng, cfg: &TextHistoryConfig) -> Vec<TextEvent> {
     let ids = shuffled_ids(rng, cfg.steps);
     let replicas = to_u64(cfg.replicas);
     let mut know: Vec<Knowledge> = (0..cfg.replicas).map(|_| Knowledge::default()).collect();
-    let mut docs: Vec<ReferenceText> = (0..cfg.replicas)
-        .map(|_| ReferenceText::default())
-        .collect();
+    // One model of every event created so far; each replica reads it at
+    // its own (causally closed) version.
+    let mut model = UndoTextModel::default();
     let mut events: Vec<TextEvent> = Vec::new();
 
     for _ in 0..cfg.steps {
         let r = to_index(rng.below(replicas));
         if replicas > 1 && rng.below(100) < u64::from(cfg.merge_percent) {
             let from = other_replica(rng, r, replicas);
-            for i in merge(&mut know, r, from) {
-                docs[r]
-                    .apply(&events[i])
-                    .expect("creation order is causal and the event is new here");
-            }
+            merge(&mut know, r, from);
             continue;
         }
 
-        let visible = to_u64(docs[r].visible().len());
-        let op = if visible > 0 && rng.below(100) < u64::from(cfg.delete_percent) {
-            let pos = rng.below(visible);
-            let len = 1 + rng.below(to_u64(cfg.max_delete).min(visible - pos));
-            TextOp::Delete {
-                pos: to_u32(pos),
-                len: to_u32(len),
-            }
-        } else {
-            let pos = rng.below(visible + 1);
-            let n = 1 + rng.below(to_u64(cfg.max_insert));
-            let letters = to_u64(cfg.alphabet.len());
-            let text = (0..n)
-                .map(|_| cfg.alphabet[to_index(rng.below(letters))])
-                .collect();
-            TextOp::Insert {
-                pos: to_u32(pos),
-                text,
+        let version: BTreeSet<OpId> = (0..events.len())
+            .filter(|&i| know[r].knows(i))
+            .map(|i| events[i].id)
+            .collect();
+        let id = ids[events.len()];
+        let control = undo.and_then(|u| control_op(rng, u, &events, &version));
+        let is_control = control.is_some();
+        let op = match control {
+            Some(op) => op,
+            None => primary_op(rng, cfg, to_u64(model.visible_at(&version).len())),
+        };
+        let (author, intent) = match undo {
+            None => (ActorId::from_u64(to_u64(r) + 1), IntentId::from_u64(id)),
+            Some(u) if is_control => match u.undoer {
+                Some(actor) => (actor, IntentId::from_u64(id)),
+                None => {
+                    let key = u.keys[to_index(id % to_u64(u.keys.len()))];
+                    (key.author, key.intent)
+                }
+            },
+            Some(u) => {
+                let key = u.keys[to_index(rng.below(to_u64(u.keys.len())))];
+                (key.author, key.intent)
             }
         };
-        let id = ids[events.len()];
         let event = TextEvent {
             id: OpId::from_u64(id),
-            author: ActorId::from_u64(to_u64(r) + 1),
-            intent: IntentId::from_u64(id),
+            author,
+            intent,
             text_parents: know[r].frontier(&events, |e: &TextEvent| e.id),
             auth_deps: Frontier::root(),
             op,
         };
-        docs[r]
+        model
             .apply(&event)
             .expect("an edit is valid in its own replica's version");
         know[r].record_own(events.len());
         events.push(event);
     }
     events
+}
+
+/// An insert or delete at a version with `visible` characters, drawn as
+/// [`text_history`] describes.
+fn primary_op(rng: &mut Rng, cfg: &TextHistoryConfig, visible: u64) -> TextOp {
+    if visible > 0 && rng.below(100) < u64::from(cfg.delete_percent) {
+        let pos = rng.below(visible);
+        let len = 1 + rng.below(to_u64(cfg.max_delete).min(visible - pos));
+        TextOp::Delete {
+            pos: to_u32(pos),
+            len: to_u32(len),
+        }
+    } else {
+        let pos = rng.below(visible + 1);
+        let n = 1 + rng.below(to_u64(cfg.max_insert));
+        let letters = to_u64(cfg.alphabet.len());
+        let text = (0..n)
+            .map(|_| cfg.alphabet[to_index(rng.below(letters))])
+            .collect();
+        TextOp::Insert {
+            pos: to_u32(pos),
+            text,
+        }
+    }
+}
+
+/// The intent key of a text event.
+fn text_key(e: &TextEvent) -> IntentKey {
+    IntentKey {
+        author: e.author,
+        intent: e.intent,
+    }
+}
+
+fn is_control(op: &TextOp) -> bool {
+    matches!(op, TextOp::Undo { .. } | TextOp::Revert { .. })
+}
+
+/// A control op for a replica at `version`, or `None` for a primary op
+/// (see [`text_undo_history`]).
+fn control_op(
+    rng: &mut Rng,
+    cfg: &TextUndoConfig,
+    events: &[TextEvent],
+    version: &BTreeSet<OpId>,
+) -> Option<TextOp> {
+    let known = || events.iter().filter(|e| version.contains(&e.id));
+    let undoable: Vec<IntentKey> = cfg
+        .keys
+        .iter()
+        .copied()
+        .filter(|&k| known().any(|e| !is_control(&e.op) && text_key(e) == k))
+        .collect();
+    let controls = || {
+        known()
+            .filter(|e| is_control(&e.op))
+            .map(|e| e.id)
+            .collect()
+    };
+    let rates = (
+        cfg.control_percent,
+        cfg.revert_percent,
+        cfg.max_revert_targets,
+    );
+    draw_control(rng, rates, &undoable, controls).map(|c| match c {
+        Control::Undo(target) => TextOp::Undo { target },
+        Control::Revert(targets) => TextOp::Revert { targets },
+    })
+}
+
+/// A control op drawn by [`draw_control`].
+enum Control {
+    Undo(IntentKey),
+    Revert(Vec<OpId>),
+}
+
+/// The control-op draw shared by [`text_undo_history`] and
+/// [`tree_undo_history`]: `None` (a primary op) unless some key is
+/// `undoable` and a roll falls below `control_percent`; then, with
+/// probability `revert_percent` if `controls()` (the control ops of the
+/// version) is non-empty, a `Revert` of `k` distinct ones, `k` in
+/// `1..=min(max_revert_targets, controls)`, sorted by op ID; otherwise an
+/// `Undo` of a key drawn from `undoable`. `rates` is `(control_percent,
+/// revert_percent, max_revert_targets)`.
+fn draw_control(
+    rng: &mut Rng,
+    (control_percent, revert_percent, max_revert_targets): (u8, u8, u32),
+    undoable: &[IntentKey],
+    controls: impl FnOnce() -> Vec<OpId>,
+) -> Option<Control> {
+    if undoable.is_empty() || rng.below(100) >= u64::from(control_percent) {
+        return None;
+    }
+    let mut controls = controls();
+    if !controls.is_empty() && rng.below(100) < u64::from(revert_percent) {
+        let n = to_u64(controls.len());
+        let k = 1 + rng.below(u64::from(max_revert_targets).min(n));
+        // A partial Fisher–Yates shuffle picks `k` distinct targets.
+        for i in 0..k {
+            let j = i + rng.below(n - i);
+            controls.swap(to_index(i), to_index(j));
+        }
+        let mut targets = controls[..to_index(k)].to_vec();
+        targets.sort_unstable();
+        return Some(Control::Revert(targets));
+    }
+    let target = undoable[to_index(rng.below(to_u64(undoable.len())))];
+    Some(Control::Undo(target))
 }
 
 /// Shape of a random file-tree history.
@@ -207,7 +427,9 @@ pub struct TreeHistoryConfig {
     pub replicas: usize,
     /// Number of generation steps (moves and merges).
     pub steps: usize,
-    /// Size of the node pool moves draw from.
+    /// At most this many nodes are created over the whole history (creating
+    /// moves, `NodeRef::New`), at least 1. Fewer are created when the steps
+    /// run out first.
     pub nodes: usize,
     /// Percent of steps that merge another replica's events.
     pub merge_percent: u8,
@@ -232,34 +454,43 @@ impl Default for TreeHistoryConfig {
 /// shape stays as other work items already use it.
 pub const TREE_CYCLE_PERCENT: u8 = 20;
 
-/// Largest node pool [`tree_history`] accepts.
-pub const TREE_MAX_NODES: usize = u32::MAX as usize;
+/// Percent of moves that create a node while the replica knows a node and
+/// [`TreeHistoryConfig::nodes`] is not exhausted (see [`tree_history`]). A
+/// constant for the same reason as [`TREE_CYCLE_PERCENT`].
+pub const TREE_CREATE_PERCENT: u8 = 30;
 
-/// The node pool of [`tree_history`]: `NodeId::from_u64(1..=nodes)`.
-/// It starts at 1 because `NodeId::from_u64(0)` is [`NodeId::ROOT`]; it
-/// never reaches [`NodeId::TRASH`], whose leading bytes are not zero.
-///
-/// Panics if `n` is `u64::MAX` (no `n + 1`).
-pub fn tree_node(n: usize) -> NodeId {
-    NodeId::from_u64(
-        to_u64(n)
-            .checked_add(1)
-            .expect("tree_node: n + 1 overflows u64"),
+/// Whether `e` is a move that creates its node.
+fn creates_node(e: &TreeEvent) -> bool {
+    matches!(
+        &e.op,
+        TreeOp::Move(TreeMove {
+            child: NodeRef::New,
+            ..
+        })
     )
 }
 
-/// A random, valid tree history, in creation order (a causal order).
+/// A random, valid tree history, in creation order (a causal order), valid
+/// under V4 (`docs/work/1b-undo.md` §5): a node's first use is the move
+/// that creates it (`NodeRef::New`, the node's ID is that move's ID), and a
+/// move names only [`NodeId::ROOT`], [`NodeId::TRASH`] and nodes whose
+/// creating move is in the generating replica's causal view.
 ///
 /// Steps pick replicas and merge exactly as in [`text_history`]. A move
-/// takes a child from the pool ([`tree_node`]`(0..nodes)`) and a
-/// new parent chosen by a roll in `0..100`:
+/// then creates a node when the replica knows none (or, with
+/// [`TREE_CREATE_PERCENT`] chance, when it knows some), as long as fewer
+/// than [`TreeHistoryConfig::nodes`] nodes exist; if the budget is spent
+/// and the replica knows no node, the step produces no event. Otherwise it
+/// moves a known node, drawn uniformly. The new parent is chosen by a roll
+/// in `0..100`:
 ///
 /// - below `trash_percent`: [`NodeId::TRASH`];
-/// - in the next [`TREE_CYCLE_PERCENT`]: a cycle attempt, a node below the
-///   child in the replica's current tree (its sorted replay), or
-///   the child itself (a self-move) when it has no descendant;
-/// - otherwise: one of [`NodeId::ROOT`] and the pool, the child
-///   included (a self-move), and nodes not placed yet included.
+/// - for a move of an existing node, in the next [`TREE_CYCLE_PERCENT`]: a
+///   cycle attempt, a node below the child in the replica's current tree
+///   (its sorted replay), or the child itself (a self-move) when it has no
+///   descendant;
+/// - otherwise: one of [`NodeId::ROOT`] and the nodes the replica knows
+///   (for an existing node, the child included: a self-move).
 ///
 /// Every move is named `n<id>` after its op ID, so names are distinct and a
 /// comparison can tell which move placed a node. Choices are drawn with
@@ -267,20 +498,125 @@ pub fn tree_node(n: usize) -> NodeId {
 ///
 /// # Valid configurations
 ///
-/// `replicas` is at least 1 and `nodes` is in `1..=`[`TREE_MAX_NODES`]
-/// (`u32::MAX`); the function panics up front otherwise. Memory grows with
-/// `replicas × steps`.
+/// `replicas` and `nodes` are at least 1; the function panics up front
+/// otherwise. Memory grows with `replicas × steps`.
 pub fn tree_history(rng: &mut Rng, cfg: &TreeHistoryConfig) -> Vec<TreeEvent> {
+    generate_tree(rng, cfg, None)
+}
+
+/// Shape of a random tree history with control ops (B3 U4,
+/// `docs/work/1b-b3.md`).
+#[derive(Clone, Debug)]
+pub struct TreeUndoConfig {
+    /// Replicas, steps, merges and moves, as in [`tree_history`].
+    pub tree: TreeHistoryConfig,
+    /// Percent of steps that make a control op, when the replica's version
+    /// holds a move of one of `keys`.
+    pub control_percent: u8,
+    /// Percent of control ops that are a `Revert`, when the replica's
+    /// version holds a tree control op.
+    pub revert_percent: u8,
+    /// Most targets of one `Revert` (at least 1).
+    pub max_revert_targets: u32,
+    /// The intent keys of moves (non-empty). Each move draws one, and its
+    /// author is the key's author. A control op's author and intent are
+    /// `keys[id % keys.len()]`, derived from its op ID.
+    pub keys: &'static [IntentKey],
+}
+
+impl Default for TreeUndoConfig {
+    fn default() -> Self {
+        Self {
+            tree: TreeHistoryConfig::default(),
+            control_percent: 35,
+            revert_percent: 50,
+            max_revert_targets: 3,
+            keys: &UNDO_KEYS,
+        }
+    }
+}
+
+/// A random tree history with `Undo` and `Revert` ops, valid under V1 and
+/// V4 (`docs/work/1b-undo.md` §5), in creation order (a causal order).
+///
+/// Steps pick replicas, merge and move exactly as in [`tree_history`],
+/// except that, before a move is drawn, the step makes a control op
+/// instead with probability `control_percent` when the replica's version
+/// holds a move of some key in `keys`:
+///
+/// - with probability `revert_percent`, if the version holds a control op,
+///   a `Revert` of `k` distinct control ops of the version, `k` in
+///   `1..=min(max_revert_targets, control ops)`, sorted by op ID;
+/// - otherwise an `Undo` of a key drawn among the `keys` that have a move
+///   in the version, so it covers at least one (V1).
+///
+/// A move draws its key from `keys` after its other choices; its author is
+/// the key's author (U11), so authors do not follow replicas here. Undoing
+/// a creating move does not uncreate its node for V4, so moves keep
+/// drawing nodes from every known creating move. Cycle attempts aim below
+/// the child in the replica's move-only tree (control ops ignored), so
+/// some of them are not cycles once undo is applied. Every choice is drawn
+/// with [`Rng::below`].
+///
+/// # Valid configurations
+///
+/// Those of [`tree_history`], with `keys` non-empty and
+/// `max_revert_targets ≥ 1`; the function panics up front otherwise.
+pub fn tree_undo_history(rng: &mut Rng, cfg: &TreeUndoConfig) -> Vec<TreeEvent> {
+    assert!(!cfg.keys.is_empty(), "tree_undo_history: no intent keys");
+    assert!(
+        cfg.max_revert_targets >= 1,
+        "tree_undo_history: max_revert_targets is 0"
+    );
+    generate_tree(rng, &cfg.tree, Some(cfg))
+}
+
+/// A tree control op for a replica whose causal view is `known`, or `None`
+/// for a move (see [`tree_undo_history`]).
+fn tree_control_op(rng: &mut Rng, cfg: &TreeUndoConfig, known: &[&TreeEvent]) -> Option<TreeOp> {
+    let is_move = |e: &TreeEvent| matches!(e.op, TreeOp::Move(_));
+    let undoable: Vec<IntentKey> = cfg
+        .keys
+        .iter()
+        .copied()
+        .filter(|&k| {
+            known.iter().any(|e| {
+                is_move(e)
+                    && IntentKey {
+                        author: e.author,
+                        intent: e.intent,
+                    } == k
+            })
+        })
+        .collect();
+    let controls = || known.iter().filter(|e| !is_move(e)).map(|e| e.id).collect();
+    let rates = (
+        cfg.control_percent,
+        cfg.revert_percent,
+        cfg.max_revert_targets,
+    );
+    draw_control(rng, rates, &undoable, controls).map(|c| match c {
+        Control::Undo(target) => TreeOp::Undo { target },
+        Control::Revert(targets) => TreeOp::Revert { targets },
+    })
+}
+
+/// The generator behind [`tree_history`] (`undo = None`) and
+/// [`tree_undo_history`]. With `undo = None` it draws exactly what the
+/// move-only generator drew, so existing configurations and seeds give the
+/// same histories.
+fn generate_tree(
+    rng: &mut Rng,
+    cfg: &TreeHistoryConfig,
+    undo: Option<&TreeUndoConfig>,
+) -> Vec<TreeEvent> {
     assert!(cfg.replicas >= 1, "tree_history: no replicas");
     assert!(cfg.nodes >= 1, "tree_history: empty node pool");
-    assert!(
-        to_u64(cfg.nodes) <= to_u64(TREE_MAX_NODES),
-        "tree_history: more than u32::MAX nodes"
-    );
 
     let ids = shuffled_ids(rng, cfg.steps);
     let replicas = to_u64(cfg.replicas);
-    let pool = to_u64(cfg.nodes);
+    let budget = to_u64(cfg.nodes);
+    let mut made = 0u64;
     let mut know: Vec<Knowledge> = (0..cfg.replicas).map(|_| Knowledge::default()).collect();
     let mut events: Vec<TreeEvent> = Vec::new();
 
@@ -292,45 +628,101 @@ pub fn tree_history(rng: &mut Rng, cfg: &TreeHistoryConfig) -> Vec<TreeEvent> {
             continue;
         }
 
-        let child = tree_node(to_index(rng.below(pool)));
-        let roll = rng.below(100);
-        let trash = u64::from(cfg.trash_percent);
-        let new_parent = if roll < trash {
-            NodeId::TRASH
-        } else if roll < trash + u64::from(TREE_CYCLE_PERCENT) {
-            let known: Vec<&TreeEvent> = (0..events.len())
-                .filter(|&i| know[r].knows(i))
-                .map(|i| &events[i])
-                .collect();
-            let (view, _) = sorted_do_op(&known);
-            let below: Vec<NodeId> = view
-                .keys()
-                .copied()
-                .filter(|&n| n != child && walks_up_to(&view, n, child))
-                .collect();
-            if below.is_empty() {
-                child
-            } else {
-                below[to_index(rng.below(to_u64(below.len())))]
+        // The replica's causal view, in creation order, and the nodes it
+        // knows (each created by a known creating move).
+        let known: Vec<&TreeEvent> = (0..events.len())
+            .filter(|&i| know[r].knows(i))
+            .map(|i| &events[i])
+            .collect();
+        let id = ids[events.len()];
+        if let Some(u) = undo
+            && let Some(op) = tree_control_op(rng, u, &known)
+        {
+            // Derived key: control ops are never covered, so their key
+            // never matters except that sharing keys with moves catches an
+            // implementation that covers control ops.
+            let key = u.keys[to_index(id % to_u64(u.keys.len()))];
+            let event = TreeEvent {
+                id: OpId::from_u64(id),
+                author: key.author,
+                intent: key.intent,
+                parents: know[r].frontier(&events, |e: &TreeEvent| e.id),
+                op,
+            };
+            know[r].record_own(events.len());
+            events.push(event);
+            continue;
+        }
+        let nodes: Vec<NodeId> = known
+            .iter()
+            .filter(|e| creates_node(e))
+            .map(|e| NodeId(e.id.0))
+            .collect();
+        let may_create = made < budget;
+        let create = if nodes.is_empty() {
+            if !may_create {
+                continue;
             }
+            true
         } else {
-            match rng.below(pool + 1) {
-                0 => NodeId::ROOT,
-                n => tree_node(to_index(n - 1)),
+            may_create && rng.below(100) < u64::from(TREE_CREATE_PERCENT)
+        };
+
+        // ROOT, then the known nodes: the uniform non-special parents.
+        let any_parent = |rng: &mut Rng| match rng.below(to_u64(nodes.len()) + 1) {
+            0 => NodeId::ROOT,
+            n => nodes[to_index(n - 1)],
+        };
+        let trash = u64::from(cfg.trash_percent);
+        let (child, new_parent) = if create {
+            let roll = rng.below(100);
+            let new_parent = if roll < trash {
+                NodeId::TRASH
+            } else {
+                any_parent(rng)
+            };
+            (NodeRef::New, new_parent)
+        } else {
+            let child = nodes[to_index(rng.below(to_u64(nodes.len())))];
+            let roll = rng.below(100);
+            let new_parent = if roll < trash {
+                NodeId::TRASH
+            } else if roll < trash + u64::from(TREE_CYCLE_PERCENT) {
+                let (view, _) = sorted_do_op(&known);
+                let below: Vec<NodeId> = view
+                    .keys()
+                    .copied()
+                    .filter(|&n| n != child && walks_up_to(&view, n, child))
+                    .collect();
+                if below.is_empty() {
+                    child
+                } else {
+                    below[to_index(rng.below(to_u64(below.len())))]
+                }
+            } else {
+                any_parent(rng)
+            };
+            (NodeRef::Existing(child), new_parent)
+        };
+        let (author, intent) = match undo {
+            None => (ActorId::from_u64(to_u64(r) + 1), IntentId::from_u64(id)),
+            Some(u) => {
+                let key = u.keys[to_index(rng.below(to_u64(u.keys.len())))];
+                (key.author, key.intent)
             }
         };
-        let id = ids[events.len()];
         let event = TreeEvent {
             id: OpId::from_u64(id),
-            author: ActorId::from_u64(to_u64(r) + 1),
-            intent: IntentId::from_u64(id),
+            author,
+            intent,
             parents: know[r].frontier(&events, |e: &TreeEvent| e.id),
             op: TreeOp::Move(TreeMove {
-                child: NodeRef::Existing(child),
+                child,
                 new_parent,
                 name: format!("n{id}"),
             }),
         };
+        made += u64::from(create);
         know[r].record_own(events.len());
         events.push(event);
     }
@@ -430,9 +822,26 @@ pub struct TextHistoryStats {
     /// [`concurrent_events`]). Non-zero exactly when two events are
     /// concurrent.
     pub concurrent: usize,
+    /// `Undo` events.
+    pub undos: usize,
+    /// `Revert` events.
+    pub reverts: usize,
+    /// `Revert`s with a `Revert` among their targets.
+    pub reverts_of_reverts: usize,
+    /// `Revert`s with more than one target.
+    pub multi_target_reverts: usize,
+    /// `Undo`s covering two concurrent primary ops: an intent with ops in
+    /// several branches of the `Undo`'s past.
+    pub branched_undos: usize,
+    /// `Undo`s covering a delete (an un-delete, unless cancelled).
+    pub delete_undos: usize,
+    /// Inserts and deletes with a control op in their past: positions
+    /// interpreted against undo-aware visibility.
+    pub edits_after_control: usize,
 }
 
-/// Counts what `events` exercise. Parents outside the set are ignored.
+/// Counts what `events` exercise. Parents outside the set are ignored, and
+/// so is anything outside the set when deciding what an `Undo` covers.
 ///
 /// Panics if two events share an ID or the parent links form a cycle.
 pub fn text_stats(events: &[TextEvent]) -> TextHistoryStats {
@@ -443,19 +852,71 @@ pub fn text_stats(events: &[TextEvent]) -> TextHistoryStats {
         concurrent: concurrent_events(events),
         ..TextHistoryStats::default()
     };
-    for e in events {
+    let closure = closures(events);
+    let index: BTreeMap<OpId, usize> = events.iter().enumerate().map(|(i, e)| (e.id, i)).collect();
+    for (i, e) in events.iter().enumerate() {
+        let after_control = || {
+            closure[i]
+                .iter()
+                .any(|&j| j != i && is_control(&events[j].op))
+        };
         match &e.op {
             TextOp::Insert { text, .. } => {
                 stats.inserts += 1;
                 stats.multi_char_inserts += usize::from(text.chars().nth(1).is_some());
                 stats.non_ascii_inserts += usize::from(!text.is_ascii());
+                stats.edits_after_control += usize::from(after_control());
             }
-            TextOp::Delete { .. } => stats.deletes += 1,
-            // The generators emit no control ops; they are not counted.
-            TextOp::Undo { .. } | TextOp::Revert { .. } => {}
+            TextOp::Delete { .. } => {
+                stats.deletes += 1;
+                stats.edits_after_control += usize::from(after_control());
+            }
+            TextOp::Undo { target } => {
+                stats.undos += 1;
+                let covered: Vec<usize> = closure[i]
+                    .iter()
+                    .copied()
+                    .filter(|&j| !is_control(&events[j].op) && text_key(&events[j]) == *target)
+                    .collect();
+                let concurrent = covered.iter().any(|&a| {
+                    covered
+                        .iter()
+                        .any(|&b| !closure[a].contains(&b) && !closure[b].contains(&a))
+                });
+                stats.branched_undos += usize::from(concurrent);
+                stats.delete_undos += usize::from(
+                    covered
+                        .iter()
+                        .any(|&j| matches!(events[j].op, TextOp::Delete { .. })),
+                );
+            }
+            TextOp::Revert { targets } => {
+                stats.reverts += 1;
+                stats.multi_target_reverts += usize::from(targets.len() > 1);
+                stats.reverts_of_reverts += usize::from(targets.iter().any(|t| {
+                    index
+                        .get(t)
+                        .is_some_and(|&j| matches!(events[j].op, TextOp::Revert { .. }))
+                }));
+            }
         }
     }
     stats
+}
+
+/// The causal closure of each event within the set, itself included, by
+/// index. Panics on a duplicate ID or a cycle.
+fn closures<E: Event>(events: &[E]) -> Vec<BTreeSet<usize>> {
+    let dag = Dag::new(events);
+    let mut closure = vec![BTreeSet::new(); events.len()];
+    for i in topological(events) {
+        let mut c = BTreeSet::from([i]);
+        for &p in &dag.parents[i] {
+            c.extend(closure[p].iter().copied());
+        }
+        closure[i] = c;
+    }
+    closure
 }
 
 /// What a tree history exercises, for coverage assertions.
@@ -470,6 +931,10 @@ pub struct TreeHistoryStats {
     /// Events that share a Lamport level with another event (see
     /// [`concurrent_events`]).
     pub concurrent: usize,
+    /// Control ops (`Undo`, `Revert`). The statistics below model moves
+    /// only and ignore them: they place no node here and their effect on
+    /// the tree is not replayed.
+    pub controls: usize,
     /// Moves to [`NodeId::TRASH`].
     pub trash_moves: usize,
     /// Moves of a node under itself.
@@ -486,7 +951,9 @@ pub struct TreeHistoryStats {
 ///
 /// `skipped` and `cycle_skips` come from a sorted replay of the whole set
 /// (`docs/work/1a-semantics.md` §3) written here for statistics only; tests
-/// keep their own oracle.
+/// keep their own oracle. The replay is move-only: control ops are counted
+/// in `controls` and otherwise skipped, so on a history with control ops the
+/// move statistics describe the moves as if nothing were undone.
 ///
 /// Panics if two events share an ID or the parent links form a cycle.
 pub fn tree_stats(events: &[TreeEvent]) -> TreeHistoryStats {
@@ -503,12 +970,15 @@ pub fn tree_stats(events: &[TreeEvent]) -> TreeHistoryStats {
         ..TreeHistoryStats::default()
     };
     for e in events {
-        let (child, new_parent) = move_ends(e);
+        let Some((child, new_parent)) = move_ends(e) else {
+            stats.controls += 1;
+            continue;
+        };
         stats.trash_moves += usize::from(new_parent == NodeId::TRASH);
         stats.self_moves += usize::from(new_parent == child);
     }
     for e in skipped {
-        let (child, new_parent) = move_ends(e);
+        let (child, new_parent) = move_ends(e).expect("only moves are replayed");
         stats.skipped += 1;
         stats.cycle_skips += usize::from(new_parent != child);
     }
@@ -628,7 +1098,10 @@ fn sorted_do_op<'a>(events: &[&'a TreeEvent]) -> (BTreeMap<NodeId, NodeId>, Vec<
     let mut tree = BTreeMap::new();
     let mut skipped = Vec::new();
     for e in sorted {
-        let (child, new_parent) = move_ends(e);
+        // Control ops place nothing in this move-only replay.
+        let Some((child, new_parent)) = move_ends(e) else {
+            continue;
+        };
         if walks_up_to(&tree, new_parent, child) {
             skipped.push(e);
         } else {
@@ -638,21 +1111,18 @@ fn sorted_do_op<'a>(events: &[&'a TreeEvent]) -> (BTreeMap<NodeId, NodeId>, Vec<
     (tree, skipped)
 }
 
-/// `(child, new_parent)` of a move event; a creating move's node is its
-/// own `OpId`. The testkit models move-only histories, so a control op
-/// panics.
-fn move_ends(e: &TreeEvent) -> (NodeId, NodeId) {
+/// `(child, new_parent)` of a move event, or `None` for a control op; a
+/// creating move's node is its own `OpId`.
+fn move_ends(e: &TreeEvent) -> Option<(NodeId, NodeId)> {
     match &e.op {
         TreeOp::Move(m) => {
             let child = match m.child {
                 NodeRef::Existing(id) => id,
                 NodeRef::New => NodeId(e.id.0),
             };
-            (child, m.new_parent)
+            Some((child, m.new_parent))
         }
-        TreeOp::Undo { .. } | TreeOp::Revert { .. } => {
-            panic!("the testkit models move-only tree histories")
-        }
+        TreeOp::Undo { .. } | TreeOp::Revert { .. } => None,
     }
 }
 
