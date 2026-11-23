@@ -39,6 +39,14 @@
 //! - a character is visible iff its insert is in `V` and not undone, and no
 //!   delete in `V` that is not undone targets it (§3.1). A delete's targets
 //!   are fixed at its parent version when it is applied.
+//!
+//! # Capacity
+//!
+//! A valid visible position maps to a shadow position at least as large,
+//! since hidden characters may precede it; when that exceeds `u32::MAX`,
+//! the largest position a [`TextOp`] can name, `apply` returns
+//! `CapacityExceeded` after every validity check and leaves the model
+//! unchanged (a replica limit, `docs/work/1a-semantics.md` §2).
 
 use crate::text::{ReferenceText, TextReplica, VisibleChar};
 use crate::{ControlState, ReplayError, UndoneOp};
@@ -93,9 +101,23 @@ pub struct UndoTextModel {
     shadow: ReferenceText,
     /// Every applied op.
     ops: BTreeMap<OpId, Applied>,
+    /// Test-only bound on shadow positions below `u32::MAX`, so that
+    /// `CapacityExceeded` can be tested without four billion characters.
+    #[cfg(test)]
+    limit: Option<u32>,
 }
 
 impl UndoTextModel {
+    /// The largest shadow position: `u32::MAX`, the largest position a
+    /// [`TextOp`] can name (lower in unit tests).
+    fn shadow_limit(&self) -> u32 {
+        #[cfg(test)]
+        if let Some(limit) = self.limit {
+            return limit;
+        }
+        u32::MAX
+    }
+
     /// The causal closure of `frontier` over applied ops.
     ///
     /// Precondition: every op of `frontier` has been applied.
@@ -153,12 +175,26 @@ impl UndoTextModel {
 
     /// `reach(c)` (spec U9): what an `Undo` covers, or the union of the
     /// reach of a `Revert`'s targets.
+    ///
+    /// An explicit worklist with a `visited` set: every control op that `c`
+    /// reaches through `Revert` targets is expanded once per query, however
+    /// many target paths lead to it (a recursive union expands it once per
+    /// path, exponentially many on a chain of `Revert`s of the previous
+    /// two), and the depth of the chain costs no stack.
     fn reach(&self, c: OpId) -> BTreeSet<OpId> {
-        match &self.ops[&c].kind {
-            Kind::Undo(_) => self.covered(c),
-            Kind::Revert(targets) => targets.iter().flat_map(|&t| self.reach(t)).collect(),
-            Kind::Insert | Kind::Delete(_) => BTreeSet::new(),
+        let mut reach = BTreeSet::new();
+        let mut visited = BTreeSet::from([c]);
+        let mut work = vec![c];
+        while let Some(x) = work.pop() {
+            match &self.ops[&x].kind {
+                Kind::Undo(_) => reach.extend(self.covered(x)),
+                Kind::Revert(targets) => {
+                    work.extend(targets.iter().copied().filter(|&t| visited.insert(t)));
+                }
+                Kind::Insert | Kind::Delete(_) => {}
+            }
         }
+        reach
     }
 
     /// The undo-aware visible characters of `version`, a causally closed
@@ -238,6 +274,14 @@ impl UndoTextModel {
                         1 + all.iter().position(|&c| c == left).expect("visible ⊆ all")
                     }
                 };
+                // A valid visible position can map past `u32::MAX` when
+                // hidden characters precede it: a replica limit, reported
+                // after every validity check (`1a-semantics.md` §2) and
+                // before any mutation.
+                let shadow_pos = u32::try_from(shadow_pos)
+                    .ok()
+                    .filter(|&q| q <= self.shadow_limit())
+                    .ok_or(ReplayError::CapacityExceeded(event.id))?;
                 shadow_event = Some(TextEvent {
                     text_parents: base
                         .iter()
@@ -245,7 +289,7 @@ impl UndoTextModel {
                         .filter(|o| self.ops[o].kind == Kind::Insert)
                         .collect(),
                     op: TextOp::Insert {
-                        pos: u32::try_from(shadow_pos).expect("a u32 document"),
+                        pos: shadow_pos,
                         text: text.clone(),
                     },
                     ..event.clone()
@@ -349,5 +393,126 @@ impl TextReplica for UndoTextModel {
                 },
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use deve_model::IntentId;
+
+    const A: ActorId = ActorId::from_u64(1);
+
+    fn event(id: u64, parent: Option<u64>, intent: u64, op: TextOp) -> TextEvent {
+        TextEvent {
+            id: OpId::from_u64(id),
+            author: A,
+            intent: IntentId::from_u64(intent),
+            text_parents: parent.into_iter().map(OpId::from_u64).collect(),
+            auth_deps: Frontier::root(),
+            op,
+        }
+    }
+
+    fn insert(pos: u32, text: &str) -> TextOp {
+        TextOp::Insert {
+            pos,
+            text: text.to_owned(),
+        }
+    }
+
+    /// The U4 review's Fibonacci-shaped chain: an insert `x` (op 1), its
+    /// `Undo` `c_0` (op 2), `c_1 = Revert [c_0]` and, for `i ≥ 2`,
+    /// `c_i = Revert [c_(i−2), c_(i−1)]`, each on the previous event. A
+    /// recursive `reach` expands `c_i` once per path to it, Fibonacci many
+    /// times; the worklist visits it once per query.
+    ///
+    /// Expected, by induction from the last op down: `c_n` is effective,
+    /// and `c_i` is effective iff neither `c_(i+1)` nor `c_(i+2)` (the ops
+    /// that list it) is, so iff `n − i ≡ 0 (mod 3)`. Every `reach` is
+    /// `{x}`. With `n = 39`, `c_0` is effective and `x` is undone.
+    #[test]
+    fn reach_of_a_fibonacci_revert_chain_is_linear() {
+        const N: u64 = 39;
+        let mut model = UndoTextModel::default();
+        model.apply(&event(1, None, 1, insert(0, "x"))).unwrap();
+        let key = IntentKey {
+            author: A,
+            intent: IntentId::from_u64(1),
+        };
+        model
+            .apply(&event(2, Some(1), 100, TextOp::Undo { target: key }))
+            .unwrap();
+        let c = |i: u64| OpId::from_u64(2 + i);
+        for i in 1..=N {
+            let targets = if i == 1 {
+                vec![c(0)]
+            } else {
+                vec![c(i - 2), c(i - 1)]
+            };
+            model
+                .apply(&event(
+                    2 + i,
+                    Some(1 + i),
+                    100 + i,
+                    TextOp::Revert { targets },
+                ))
+                .unwrap();
+        }
+        let x = OpId::from_u64(1);
+        let want: Vec<ControlState> = (0..=N)
+            .map(|i| ControlState {
+                id: c(i),
+                author: A,
+                effective_on: if (N - i).is_multiple_of(3) {
+                    vec![x]
+                } else {
+                    vec![]
+                },
+            })
+            .collect();
+        assert_eq!(model.control(), want);
+        assert_eq!(
+            model.undone(),
+            vec![UndoneOp {
+                op: x,
+                covered_by: vec![c(0)],
+            }]
+        );
+        assert!(model.visible().is_empty());
+    }
+
+    /// The U4 review's overflow, scaled down to a shadow limit `L = 3`:
+    /// `L` characters, `z` appended by another intent at position `L`
+    /// (shadow position `L`, allowed), then the first insert undone. Only
+    /// `z` is visible, so visible position 1 is valid, but it maps to
+    /// shadow position `L + 1`: `CapacityExceeded`, and the model is
+    /// unchanged. Position 0 still works.
+    #[test]
+    fn a_shadow_position_past_the_limit_is_a_capacity_error() {
+        let mut model = UndoTextModel {
+            limit: Some(3),
+            ..UndoTextModel::default()
+        };
+        model.apply(&event(1, None, 1, insert(0, "abc"))).unwrap();
+        model.apply(&event(2, Some(1), 2, insert(3, "z"))).unwrap();
+        let key = IntentKey {
+            author: A,
+            intent: IntentId::from_u64(1),
+        };
+        model
+            .apply(&event(3, Some(2), 9, TextOp::Undo { target: key }))
+            .unwrap();
+        let shown: Vec<char> = model.visible().iter().map(|c| c.value).collect();
+        assert_eq!(shown, ['z']);
+        let before = model.clone();
+        assert_eq!(
+            model.apply(&event(4, Some(3), 4, insert(1, "y"))),
+            Err(ReplayError::CapacityExceeded(OpId::from_u64(4)))
+        );
+        assert_eq!(model, before);
+        model.apply(&event(4, Some(3), 4, insert(0, "y"))).unwrap();
+        let shown: Vec<char> = model.visible().iter().map(|c| c.value).collect();
+        assert_eq!(shown, ['y', 'z']);
     }
 }

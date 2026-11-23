@@ -12,29 +12,43 @@
 //! which add random `Undo` and `Revert` ops, and compares all three U9
 //! outputs (`visible()`, `undone()`, `control()`) of `ReferenceText`,
 //! `EgWalkerText::new()` and `EgWalkerText::without_optimizations()` after
-//! every event, in 4 causal orders (creation order and 3 random ones). The
-//! generator's own [`UndoTextModel`] is compared too, so a generator bug is
-//! told apart from a replica bug. Those tests are ignored until U1 and U2
-//! land; the history rates and the attribution checks on the model run
-//! now.
+//! every event, in `min(4, available)` distinct causal orders (creation
+//! order, 3 random ones with repeats dropped, then the first missing
+//! orders of `testkit::delivery_orders`; [`four_orders`]), and checks that
+//! the final U9 output is the same in every order (U8). The generator's own
+//! [`UndoTextModel`] is compared too, so a generator bug is told apart from
+//! a replica bug. Since the B3 integration every test here runs on the
+//! replicas; none is ignored.
 //!
 //! **Attribution** (U11): three authors, invariance under renaming authors,
 //! and an undoer who is no author ([`attribution_three_authors`],
 //! [`attribution_renaming`], [`attribution_independent_undoer`]), each on
-//! the model now and on every replica at integration.
+//! the model and on every replica.
+//!
+//! # Random configuration
+//!
+//! Both proptests pin `cases = 384`, `RngAlgorithm::ChaCha` and a fixed
+//! seed, and draw the replica and step counts as `u8` and `u32` (converted
+//! to `usize` afterwards), so the cases do not depend on the width of
+//! `usize`. The `proptest!` macro applies `PROPTEST_*` environment
+//! variables on top of this configuration (`contextualize_config`), so the
+//! acceptance run has none of them set. Failures persist to
+//! `proptest-regressions/text_differential.txt` and
+//! `proptest-regressions/text_differential_undo.txt`. The fixed-seed sweeps
+//! use the testkit [`Rng`] only.
 //!
 //! # Mutation witnesses (U14, rules v1)
 //!
 //! Each mutant of the spec's U14 table must fail at least one test. The
 //! fixture witnesses are in `tests/common/undo_fixtures.rs`, run by
-//! `check_text_undo_fixtures` in the U1 and U2 test files and, now, on the
-//! generators' model in `tests/testkit.rs`. They are designated, not
-//! executed against the replicas on this branch, which do not implement
-//! undo yet. Five mutants were executed against the model on 2026-11-23
-//! (scratch copies, not committed); "model run" gives the first fixture
-//! that failed. The last column names a generated check whose asserted
-//! coverage contains the case; "beyond the bound" means the case needs
-//! three control ops, which the exhaustive bound (two) excludes.
+//! `check_text_undo_fixtures` on both replicas and on the generators' model
+//! (`tests/testkit.rs`). The "model run" column records mutants executed
+//! against the model in scratch copies (not committed), with the first
+//! fixture that failed: five on 2026-11-23 before E22 existed, and "control
+//! ops coverable" again after E22 was added (2026-11-23). The last column
+//! names a generated check whose asserted coverage contains the case;
+//! "beyond the bound" means the case needs three control ops, which the
+//! exhaustive bound (two) excludes.
 //!
 //! | Mutant | Fixture witness | Model run | Also reached by |
 //! |---|---|---|---|
@@ -46,32 +60,32 @@
 //! | `P` and `E` sharing one undo state | E13 | n/a (no `P`) | exhaustive flag "an edit concurrent with a control op" |
 //! | A retreated `Revert` re-enables its targets unconditionally | E15, position probe | n/a | beyond the bound (two `Revert`s of one target) |
 //! | Rebuild from a visible-only base | E7 | n/a | U13 statistics (U2) |
-//! | Horizon not applied to `Revert` | E16 (**rules v2**, U12) | n/a | none: the v1 horizon is empty |
+//! | Horizon not applied to `Revert` | E16 (**rules v2 only**) | n/a | none: the v1 horizon is empty |
 //! | One effective bit per control op instead of per pair | E17 (**rules v2 only**) | n/a | none: equivalent under an empty horizon |
-//! | Batch `Revert` toggling targets one by one | E18 | killed, E15 (a toggling variant) | `multi_target_reverts` rate of the generator and the sweep |
+//! | Batch `Revert` toggling targets one by one | E18 | killed, E15 (a toggling variant; pre-E22 run) | `multi_target_reverts` rate of the generator and the sweep (only shows several targets; E18, whose batch has mutually dependent targets, stays the concrete witness) |
 //! | Lamport recomputed on the filtered tree DAG | tree vectors (U3) | n/a | not text |
-//! | *(not in U14)* Control ops coverable by an `Undo` of their key | only the V1 fixture "control ops are not coverable", which checks validity alone | **survived** every text undo fixture | exhaustive flag "an Undo of the key of a control op in its past"; generated control ops share keys with primary ops |
+//! | *(not in U14)* Control ops coverable by an `Undo` of their key | E22 (valid input, full U9 output), and the V1 fixture "control ops are not coverable" for validity | pre-E22: survived every fixture; after E22: killed, E22 | exhaustive flag "an Undo of the key of a control op in its past"; generated control ops share keys with primary ops |
 //!
 //! The exhaustive comparison of `tests/exhaustive.rs` was also run with the
 //! correct model as the reference and a mutant model in place of both
-//! Eg-walker modes (scratch, not committed). It killed "coverage ignoring
-//! the replay past", "intents ignoring the author" (covering only) and
-//! "control ops coverable", each on a 3-event history.
+//! Eg-walker modes (scratch, not committed, pre-E22). It killed "coverage
+//! ignoring the replay past", "intents ignoring the author" (covering
+//! only) and "control ops coverable", each on a 3-event history.
 //!
-//! The spec's table marks only the E17 row as rules v2, but E16 is a rules
-//! v2 fixture too (U12); it is listed as such here.
+//! The spec's U14 table (r5) marks both E16 and E17 as rules v2, as U12
+//! does.
 
 mod common;
 
 use deve_crdt::testkit::{
-    Rng, TextHistoryConfig, TextUndoConfig, UNDO_KEYS, UndoTextModel, random_delivery_order,
-    text_history, text_stats, text_undo_history,
+    Rng, TextHistoryConfig, TextUndoConfig, UNDO_KEYS, UndoTextModel, delivery_orders,
+    random_delivery_order, text_history, text_stats, text_undo_history,
 };
 use deve_crdt::text::{EgWalkerText, ReferenceText, TextReplica, VisibleChar};
 use deve_crdt::{ControlState, UndoneOp};
 use deve_model::{ActorId, IntentId, IntentKey, OpId, TextEvent, TextOp};
 use proptest::prelude::*;
-use proptest::test_runner::{Config, FileFailurePersistence, RngSeed};
+use proptest::test_runner::{Config, FileFailurePersistence, RngAlgorithm, RngSeed};
 use std::collections::BTreeMap;
 
 /// The generated history for one case: `testkit::text_history` with the
@@ -112,9 +126,12 @@ fn compare(events: &[TextEvent], order: &[usize]) {
     }
 }
 
+/// The pinned proptest configuration of the 1a gate (see "Random
+/// configuration" in the module docs).
 fn config() -> Config {
     Config {
         cases: 384,
+        rng_algorithm: RngAlgorithm::ChaCha,
         rng_seed: RngSeed::Fixed(0x1a_d1ff_0001),
         failure_persistence: Some(Box::new(FileFailurePersistence::Direct(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -132,11 +149,12 @@ proptest! {
     /// generator rebuilds the whole history from them.
     #[test]
     fn reference_and_egwalker_agree(
-        replicas in 2usize..=5,
-        steps in 1usize..=40,
+        replicas in 2u8..=5,
+        steps in 1u32..=40,
         seed in any::<u64>(),
         order_seed in any::<u64>(),
     ) {
+        let (replicas, steps) = (usize::from(replicas), usize::try_from(steps).unwrap());
         let events = history(replicas, steps, seed);
         let creation: Vec<usize> = (0..events.len()).collect();
         compare(&events, &creation);
@@ -232,8 +250,9 @@ fn undo_history(replicas: usize, steps: usize, seed: u64) -> Vec<TextEvent> {
 }
 
 /// Applies `order` to the reference, both Eg-walker modes and the
-/// generator's model, and compares all three U9 outputs after every event.
-fn compare_undo(events: &[TextEvent], order: &[usize]) {
+/// generator's model, compares all three U9 outputs after every event, and
+/// returns the final one.
+fn compare_undo(events: &[TextEvent], order: &[usize]) -> Output {
     let mut reference = ReferenceText::default();
     let mut optimized = EgWalkerText::new();
     let mut plain = EgWalkerText::without_optimizations();
@@ -261,21 +280,64 @@ fn compare_undo(events: &[TextEvent], order: &[usize]) {
             "the generator's model, order {order:?}, step {step}"
         );
     }
+    output(&reference)
 }
 
-/// Creation order and three random causal orders.
-fn compare_undo_in_4_orders(events: &[TextEvent], order_seed: u64) {
-    let creation: Vec<usize> = (0..events.len()).collect();
-    compare_undo(events, &creation);
+/// Up to 4 distinct causal orders of `events`: creation order, then three
+/// random orders drawn from `order_seed` (always all three draws, so every
+/// order checked before deduplication is still checked), keeping only new
+/// ones, then the first orders of [`delivery_orders`] that are still
+/// missing, until there are `min(4, number of causal orders)`. Returns the
+/// orders and whether the random draws repeated an order that this fill
+/// replaced.
+fn four_orders(events: &[TextEvent], order_seed: u64) -> (Vec<Vec<usize>>, bool) {
+    let mut orders: Vec<Vec<usize>> = vec![(0..events.len()).collect()];
     let mut rng = Rng::new(order_seed);
     for _ in 0..3 {
-        compare_undo(events, &random_delivery_order(events, &mut rng));
+        let order = random_delivery_order(events, &mut rng);
+        if !orders.contains(&order) {
+            orders.push(order);
+        }
     }
+    let drawn = orders.len();
+    // The first 4 orders of the depth-first enumeration are distinct, so
+    // together with `orders` they hold min(4, available) distinct ones.
+    let first = delivery_orders(events, 4);
+    for order in &first {
+        if orders.len() == 4 {
+            break;
+        }
+        if !orders.contains(order) {
+            orders.push(order.clone());
+        }
+    }
+    assert_eq!(orders.len(), first.len().min(4), "distinct causal orders");
+    let filled = orders.len() > drawn;
+    (orders, filled)
 }
 
+/// U10 and U8: [`compare_undo`] in each order of [`four_orders`], and the
+/// final U9 output equals that of creation order. Returns whether orders
+/// were filled in.
+fn compare_undo_in_4_orders(events: &[TextEvent], order_seed: u64) -> bool {
+    let (orders, filled) = four_orders(events, order_seed);
+    let want = compare_undo(events, &orders[0]);
+    for order in &orders[1..] {
+        assert_eq!(
+            compare_undo(events, order),
+            want,
+            "final U9 output in order {order:?} differs from creation order"
+        );
+    }
+    filled
+}
+
+/// The pinned proptest configuration of the undo gate (see "Random
+/// configuration" in the module docs).
 fn undo_config() -> Config {
     Config {
         cases: 384,
+        rng_algorithm: RngAlgorithm::ChaCha,
         rng_seed: RngSeed::Fixed(0x1b_b3d1_ff01),
         failure_persistence: Some(Box::new(FileFailurePersistence::Direct(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -291,11 +353,12 @@ proptest! {
     /// U10: the replicas agree on random histories with control ops.
     #[test]
     fn reference_and_egwalker_agree_with_control_ops(
-        replicas in 2usize..=5,
-        steps in 1usize..=40,
+        replicas in 2u8..=5,
+        steps in 1u32..=40,
         seed in any::<u64>(),
         order_seed in any::<u64>(),
     ) {
+        let (replicas, steps) = (usize::from(replicas), usize::try_from(steps).unwrap());
         compare_undo_in_4_orders(&undo_history(replicas, steps, seed), order_seed);
     }
 }
@@ -310,8 +373,8 @@ fn undo_sweep() -> impl Iterator<Item = (u64, Vec<TextEvent>)> {
 }
 
 /// What the sweep exercises: each kind of control-op case in at least the
-/// stated share of its histories. Generation only, so it runs before the
-/// replicas implement undo.
+/// stated share of its histories. Generation only: it checks the inputs
+/// that [`undo_sweep_agrees`] runs, without any replica.
 #[test]
 fn undo_sweep_covers_control_ops() {
     let total = 300u64;
@@ -350,12 +413,22 @@ fn undo_sweep_covers_control_ops() {
     }
 }
 
-/// U10 on the fixed-seed sweep, in 4 causal orders per history.
+/// U10 and U8 on the fixed-seed sweep, in `min(4, available)` distinct
+/// causal orders per history. Before the orders were deduplicated
+/// (2026-11-23), the random draws repeated an order in 16 histories with
+/// control ops where more orders existed, 14 of them with at least 4
+/// orders (U4 review), and in 4 histories without control ops: 20 of the
+/// 300, which [`four_orders`] now fills in.
 #[test]
 fn undo_sweep_agrees() {
+    let mut filled = 0u64;
     for (seed, events) in undo_sweep() {
-        compare_undo_in_4_orders(&events, 0x5eed_1b00_0000_0000 + seed);
+        filled += u64::from(compare_undo_in_4_orders(
+            &events,
+            0x5eed_1b00_0000_0000 + seed,
+        ));
     }
+    eprintln!("undo sweep: orders filled in for {filled} of 300 histories");
 }
 
 // ---------------------------------------------------------------------------
