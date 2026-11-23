@@ -148,8 +148,17 @@ struct Control {
 /// from the start" (the results are equal). It is not part of the state:
 /// all counters compare equal, so `MoveTree`'s `PartialEq` still says
 /// whether two replicas are in the same state, whatever work led there.
-#[derive(Clone, Copy, Default, Debug)]
+#[derive(Clone, Copy, Default)]
 struct ReplayCount(u64);
+
+/// Hidden from `MoveTree`'s `Debug`, so two replicas in the same state
+/// print the same (B3 delta review); read it with
+/// [`MoveTree::replayed_entries`].
+impl std::fmt::Debug for ReplayCount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("..")
+    }
+}
 
 impl PartialEq for ReplayCount {
     fn eq(&self, _: &Self) -> bool {
@@ -601,7 +610,10 @@ impl MoveTree {
     /// Cost, with `N` placed nodes and depth `d`: O(k · (d + 1) · log N),
     /// plus one name clone per applied move and per restored entry.
     fn replay_prefix(&mut self, k: usize) {
-        self.replayed.0 += k as u64;
+        self.replayed.0 = self
+            .replayed
+            .0
+            .saturating_add(u64::try_from(k).unwrap_or(u64::MAX));
         for entry in self.log.range(..k) {
             undo_op(&mut self.tree, entry);
         }
@@ -658,7 +670,8 @@ impl TreeReplica for MoveTree {
     ///   relevant Lamport level, O((P + E) log n) with `P` the starting
     ///   parent set and `E` the parent edges of the ops expanded (see
     ///   [`MoveTree::in_past`]), plus the `c` candidates of an `Undo`'s
-    ///   intent. `E` is at most the number of edges of the DAG, which is
+    ///   intent, or the `t` targets of a `Revert` (each checked for order
+    ///   and looked up before the past is walked): O((P + E + c + t) log n). `E` is at most the number of edges of the DAG, which is
     ///   quadratic in the number of events when layers of concurrent ops
     ///   each name the whole layer below as parents (two antichain
     ///   frontiers, so both are valid); there is no per-path expansion;

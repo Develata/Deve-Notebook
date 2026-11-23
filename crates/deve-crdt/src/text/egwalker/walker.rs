@@ -677,13 +677,13 @@ impl Walker {
     /// "Structures").
     pub(super) fn move_to(&mut self, store: &Store, parents: &[u32]) -> Moves {
         let (retreat, advance) = diff(store, &self.prepare, parents, self.base);
-        let mut edges = 0;
+        let mut edges: u64 = 0;
         // `retreat` and `advance` are descending.
         for &i in &retreat {
-            edges += self.shift(store, i, false);
+            edges = edges.saturating_add(self.shift(store, i, false));
         }
         for &i in advance.iter().rev() {
-            edges += self.shift(store, i, true);
+            edges = edges.saturating_add(self.shift(store, i, true));
         }
         self.prepare.clear();
         self.prepare.extend_from_slice(parents);
@@ -703,7 +703,7 @@ impl Walker {
     /// [`Prep::VISIBLE`], and a moving delete always counts on its targets.
     /// A control op is turned on or off ([`control::propagate`]). Returns
     /// the list entries its propagation visited (0 for a primary op).
-    fn shift(&mut self, store: &Store, i: u32, forward: bool) -> usize {
+    fn shift(&mut self, store: &Store, i: u32, forward: bool) -> u64 {
         let r = store.rec(i);
         debug_assert!(
             r.kind.is_control() || self.pc[(i - self.base) as usize] == 0,
@@ -930,7 +930,7 @@ impl Walker {
         kind: Kind,
         list: &[u32],
         effect: Option<Effect<'_>>,
-    ) -> (usize, usize, usize) {
+    ) -> (usize, usize, u64) {
         debug_assert_eq!(self.base as usize + self.pc.len(), i as usize, "(W5)");
         self.pc.push(0);
         let (flips, edges) = control::propagate(
@@ -1561,7 +1561,7 @@ impl fmt::Debug for Walker {
 pub(super) struct Moves {
     pub(super) retreats: usize,
     pub(super) advances: usize,
-    pub(super) edges: usize,
+    pub(super) edges: u64,
 }
 
 /// What a live control op does to the effect version, for

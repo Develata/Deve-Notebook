@@ -290,9 +290,12 @@
 //! entry per record, and 4 bytes of prepare counts per event after its
 //! base; it is dropped whenever the frontier is a single event, except
 //! that a state a control op used is retained at that single head until
-//! the next event commits ("Clearing"). That changes how long such a state
-//! lives, not the peak: it is the state the control op needed anyway, and
-//! a replica idle after an undo keeps it until its next event. 1a held 72
+//! the next event commits ("Clearing"). That raises the peak: if the next
+//! event is a primary op that needs a rebuild (for example a new root), the
+//! retained state and the rebuilt one are alive together until the commit
+//! drops the retained one (B3 delta review), so the peak can be two
+//! internal states. A replica idle after an undo also keeps the retained
+//! state until its next event. B6 measures both. 1a held 72
 //! bytes per visible character (`VisibleChar`), about 136 bytes per event
 //! plus a heap `Vec` and `String` each, a `BTreeMap` entry per event, and a
 //! `Vec` per critical prefix.
@@ -450,13 +453,17 @@ impl EgWalkerText {
     }
 
     /// Number of records in the internal state, or `None` if it is
-    /// currently discarded.
+    /// currently discarded. A state retained by a control op at a single
+    /// head counts as present.
     ///
     /// Test probe, not stable API: it exposes an implementation detail and
     /// may change or disappear without notice.
     #[doc(hidden)]
     pub fn internal_records(&self) -> Option<usize> {
-        self.walker.as_ref().map(Walker::record_count)
+        self.walker
+            .as_ref()
+            .or(self.retained.as_ref())
+            .map(Walker::record_count)
     }
 
     /// Number of applied events below the critical version the internal
@@ -466,7 +473,10 @@ impl EgWalkerText {
     /// may change or disappear without notice.
     #[doc(hidden)]
     pub fn internal_base(&self) -> Option<usize> {
-        self.walker.as_ref().map(|w| w.base() as usize)
+        self.walker
+            .as_ref()
+            .or(self.retained.as_ref())
+            .map(|w| w.base() as usize)
     }
 
     /// Number of runs of consecutive character numbers in the document.
@@ -764,7 +774,7 @@ impl EgWalkerText {
             if kind.is_control() {
                 let list: Vec<u32> = self.store.ctl(i).collect();
                 let (_, _, edges) = w.apply_control(&self.store, i, kind, &list, None);
-                bump(&mut stats.control_edges, edges);
+                bump_u64(&mut stats.control_edges, edges);
             } else {
                 let undone = *self.e_count.get(i as usize) > 0;
                 w.apply(&self.store, i, &Op::stored(&self.store, i), undone, None);
@@ -828,8 +838,8 @@ impl EgWalkerText {
         bump(&mut staged.walked, 1);
         bump(&mut staged.chars_shown, shown);
         bump(&mut staged.chars_hidden, hidden);
-        bump(&mut staged.control_edges, e_edges);
-        bump(&mut staged.control_edges, p_edges);
+        bump_u64(&mut staged.control_edges, e_edges);
+        bump_u64(&mut staged.control_edges, p_edges);
         self.stats.add(&staged);
     }
 
@@ -897,7 +907,7 @@ impl EgWalkerStats {
     fn add_moves(&mut self, m: walker::Moves) {
         bump(&mut self.retreats, m.retreats);
         bump(&mut self.advances, m.advances);
-        bump(&mut self.control_edges, m.edges);
+        bump_u64(&mut self.control_edges, m.edges);
     }
 
     /// Adds `other` field by field, saturating.
@@ -926,6 +936,11 @@ impl EgWalkerStats {
 /// internal state are installed, so they must never panic there.
 fn bump(counter: &mut u64, n: usize) {
     *counter = counter.saturating_add(u64::try_from(n).unwrap_or(u64::MAX));
+}
+
+/// [`bump`] for counts that are already `u64` (control edges).
+fn bump_u64(counter: &mut u64, n: u64) {
+    *counter = counter.saturating_add(n);
 }
 
 /// `OutOfRange` unless the event's positions fit `visible` characters

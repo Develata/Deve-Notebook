@@ -100,8 +100,10 @@ struct Cascade {
     /// Every count transition of a primary op: (op, undone before it).
     touched: Vec<(u32, bool)>,
     /// List entries visited: `c`'s own and those of every op whose
-    /// contribution was turned on or off.
-    edges: usize,
+    /// contribution was turned on or off. `u64` and saturating, so a
+    /// diagnostic count can never overflow on a 32-bit target (B3 delta
+    /// review).
+    edges: u64,
 }
 
 /// Turns control op `c` (of `kind`, listing `list`) on or off (module
@@ -120,7 +122,7 @@ pub(super) fn propagate(
     list: &[u32],
     on: bool,
     counts: &mut impl Counts,
-) -> (Vec<Flip>, usize) {
+) -> (Vec<Flip>, u64) {
     let mut cascade = Cascade::default();
     contribute(kind, list.iter().copied(), on, counts, &mut cascade);
     while let Some(t) = cascade.heap.pop() {
@@ -160,7 +162,7 @@ fn contribute(
     cascade: &mut Cascade,
 ) {
     for t in list {
-        cascade.edges += 1;
+        cascade.edges = cascade.edges.saturating_add(1);
         let old = counts.get(t);
         // No underflow: an op's contribution is removed only while it is
         // on (module docs). No overflow: a count is at most the number of
@@ -179,5 +181,42 @@ fn contribute(
             }
             Kind::Insert | Kind::Delete => unreachable!("only control ops contribute"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Flat(Vec<u32>);
+
+    impl Counts for Flat {
+        fn get(&self, i: u32) -> u32 {
+            self.0[i as usize]
+        }
+        fn set(&mut self, i: u32, value: u32) {
+            self.0[i as usize] = value;
+        }
+    }
+
+    /// The edge count is `u64` and saturates in the innermost accumulator,
+    /// so a long Revert chain cannot overflow it on a 32-bit target before
+    /// it reaches the saturating statistics (B3 delta review).
+    #[test]
+    fn edge_count_saturates_in_the_cascade() {
+        let mut counts = Flat(vec![0; 4]);
+        let mut cascade = Cascade {
+            edges: u64::MAX - 1,
+            ..Cascade::default()
+        };
+        contribute(
+            Kind::Undo,
+            [0, 1, 2].into_iter(),
+            true,
+            &mut counts,
+            &mut cascade,
+        );
+        assert_eq!(cascade.edges, u64::MAX);
+        assert_eq!(counts.0, vec![1, 1, 1, 0]);
     }
 }
