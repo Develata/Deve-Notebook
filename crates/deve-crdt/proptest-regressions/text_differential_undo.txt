@@ -1,0 +1,6 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# The differential gate uses a fixed seed (see text_differential.rs); add
+# real failure seeds here when one appears.
