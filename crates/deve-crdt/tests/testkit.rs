@@ -11,8 +11,8 @@ use deve_crdt::text::{ReferenceText, TextReplica};
 use deve_crdt::tree::{MoveTree, TreeReplica};
 use deve_crdt::{Event, causal_order};
 use deve_model::{
-    ActorId, Frontier, IntentId, NodeId, NodeRef, OpId, TextEvent, TextOp, TreeEvent, TreeMove,
-    TreeOp,
+    ActorId, Frontier, IntentId, IntentKey, NodeId, NodeRef, OpId, TextEvent, TextOp, TreeEvent,
+    TreeMove, TreeOp,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -343,6 +343,126 @@ fn tree_history_is_deterministic_and_pinned() {
     assert_eq!(tree_fingerprint(&a), 0x6005_42cb_4993_e3ba, "{a:#?}");
 }
 
+/// Pins every field of the move-only histories over the coverage seed
+/// range (pinned from the generator before B3 U4 added control ops to it),
+/// so that [`tree_undo_history`] leaves [`tree_history`] unchanged.
+#[test]
+fn tree_history_sweep_is_pinned() {
+    let mut h = Fnv::new();
+    for seed in 0..SEEDS {
+        let events = tree_history(&mut Rng::new(seed), &tree_cfg(seed));
+        h.u64(u64::try_from(events.len()).unwrap());
+        h.u64(tree_fingerprint(&events));
+        for e in &events {
+            h.bytes(&e.intent.0);
+        }
+    }
+    assert_eq!(
+        h.0, 0x8218_d041_ed6f_9b15,
+        "the move-only tree histories changed"
+    );
+}
+
+/// Whether `e` is a move that creates its node (any op kind).
+fn creates(e: &TreeEvent) -> bool {
+    matches!(
+        &e.op,
+        TreeOp::Move(TreeMove {
+            child: NodeRef::New,
+            ..
+        })
+    )
+}
+
+/// An independent validity check of a tree history in creation order;
+/// returns the number of created nodes. Parents are earlier events. Every
+/// op is checked against its strict past, the union of its parents'
+/// closures (the op itself is added only afterwards, for its successors):
+///
+/// - V4: a move names only ROOT, TRASH and nodes created by a move in its
+///   past (a created node is the creating move's ID);
+/// - V1: an `Undo` has a move of its target key in its past; a `Revert`
+///   lists a non-empty, strictly ascending set of control ops of its past.
+fn check_tree_validity(events: &[TreeEvent], seed: u64) -> usize {
+    let mut closure: BTreeMap<OpId, BTreeSet<OpId>> = BTreeMap::new();
+    let mut by_id: BTreeMap<OpId, &TreeEvent> = BTreeMap::new();
+    let mut created = 0;
+    for e in events {
+        let mut past = BTreeSet::new();
+        for p in e.parents.iter() {
+            past.extend(closure.get(p).expect("parents are earlier events"));
+        }
+        let creator_in_past =
+            |n: NodeId| past.iter().any(|c| creates(by_id[c]) && NodeId(c.0) == n);
+        match &e.op {
+            TreeOp::Move(m) => {
+                if let NodeRef::Existing(n) = m.child {
+                    assert!(
+                        !n.is_reserved() && creator_in_past(n),
+                        "seed {seed}: {:?} moves a node that is not created in its past",
+                        e.id
+                    );
+                }
+                let p = m.new_parent;
+                assert!(
+                    p == NodeId::ROOT || p == NodeId::TRASH || creator_in_past(p),
+                    "seed {seed}: {:?} moves under a node that is not created in its past",
+                    e.id
+                );
+            }
+            TreeOp::Undo { target } => {
+                assert!(
+                    past.iter().any(|o| {
+                        let o = by_id[o];
+                        matches!(o.op, TreeOp::Move(_))
+                            && (IntentKey {
+                                author: o.author,
+                                intent: o.intent,
+                            }) == *target
+                    }),
+                    "seed {seed}: {:?} undoes a key with no move in its past",
+                    e.id
+                );
+            }
+            TreeOp::Revert { targets } => {
+                assert!(!targets.is_empty(), "seed {seed}: empty revert");
+                assert!(targets.windows(2).all(|w| w[0] < w[1]), "seed {seed}");
+                for t in targets {
+                    assert!(
+                        past.contains(t) && !matches!(by_id[t].op, TreeOp::Move(_)),
+                        "seed {seed}: {:?} reverts {t:?}, no control op of its past",
+                        e.id
+                    );
+                }
+            }
+        }
+        created += usize::from(creates(e));
+        past.insert(e.id);
+        closure.insert(e.id, past);
+        by_id.insert(e.id, e);
+    }
+    created
+}
+
+/// The validity check uses the strict past: a single creating move under
+/// the node it creates is not V4-valid (U3 review finding 3).
+#[test]
+#[should_panic(expected = "moves under a node that is not created in its past")]
+fn tree_validity_check_rejects_a_creation_under_itself() {
+    let e = TreeEvent {
+        id: OpId::from_u64(1),
+        author: ActorId::from_u64(1),
+        intent: IntentId::from_u64(1),
+        parents: Frontier::root(),
+        op: TreeOp::Move(TreeMove {
+            child: NodeRef::New,
+            new_parent: NodeId::from_u64(1),
+            name: "n1".to_owned(),
+        }),
+    };
+    check_tree_validity(&[e], 0);
+}
+
 #[test]
 fn tree_history_is_valid_in_its_generation_model() {
     for seed in 0..SEEDS {
@@ -351,37 +471,7 @@ fn tree_history_is_valid_in_its_generation_model() {
         check_shape(&events, |e| e.author, cfg.steps);
         let names: BTreeSet<&str> = events.iter().map(|e| move_of(e).name.as_str()).collect();
         assert_eq!(names.len(), events.len(), "names are distinct");
-        // V4: a move names only ROOT, TRASH and nodes created by a move in
-        // its causal past; a created node is the creating move's ID.
-        let mut closure: BTreeMap<OpId, BTreeSet<OpId>> = BTreeMap::new();
-        let mut created = 0;
-        for e in &events {
-            let mut past = BTreeSet::from([e.id]);
-            for p in e.parents.iter() {
-                past.extend(closure[p].iter().copied());
-            }
-            let creator_in_past = |n: NodeId| {
-                events
-                    .iter()
-                    .any(|c| is_creating(c) && NodeId(c.id.0) == n && past.contains(&c.id))
-            };
-            let m = move_of(e);
-            if let NodeRef::Existing(n) = m.child {
-                assert!(
-                    !n.is_reserved() && creator_in_past(n),
-                    "seed {seed}: {:?} moves a node that is not created in its past",
-                    e.id
-                );
-            }
-            let p = m.new_parent;
-            assert!(
-                p == NodeId::ROOT || p == NodeId::TRASH || creator_in_past(p),
-                "seed {seed}: {:?} moves under a node that is not created in its past",
-                e.id
-            );
-            created += usize::from(is_creating(e));
-            closure.insert(e.id, past);
-        }
+        let created = check_tree_validity(&events, seed);
         assert!(created <= cfg.nodes, "seed {seed}: {created} nodes created");
         // Valid events: MoveTree takes them in creation order and in a
         // random causal order, and converges.
