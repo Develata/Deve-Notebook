@@ -3,13 +3,13 @@
 //! delivery orders are exactly the causal ones.
 
 use deve_crdt::testkit::{
-    Rng, TextHistoryConfig, TextUndoConfig, TreeHistoryConfig, UNDO_KEYS, UndoTextModel,
-    concurrent_events, delivery_orders, random_delivery_order, text_history, text_stats,
-    text_undo_history, tree_history, tree_stats,
+    Rng, TextHistoryConfig, TextUndoConfig, TreeHistoryConfig, TreeUndoConfig, UNDO_KEYS,
+    UndoTextModel, concurrent_events, delivery_orders, random_delivery_order, text_history,
+    text_stats, text_undo_history, tree_history, tree_stats, tree_undo_history,
 };
 use deve_crdt::text::{ReferenceText, TextReplica};
-use deve_crdt::tree::{MoveTree, TreeReplica};
-use deve_crdt::{Event, causal_order};
+use deve_crdt::tree::{MoveTree, TreeEntry, TreeReplica};
+use deve_crdt::{ControlState, Event, UndoneOp, causal_order};
 use deve_model::{
     ActorId, Frontier, IntentId, IntentKey, NodeId, NodeRef, OpId, TextEvent, TextOp, TreeEvent,
     TreeMove, TreeOp,
@@ -957,6 +957,409 @@ fn text_undo_generator_coverage() {
     ];
     for ((name, _), n) in rules.iter().zip(have) {
         eprintln!("text undo generator: {name} in {n} of {SEEDS} histories");
+    }
+    for ((name, share), n) in rules.iter().zip(have) {
+        assert!(
+            n * share >= SEEDS,
+            "{name} in only {n} of {SEEDS} histories (want 1/{share})"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tree generator with control ops
+// ---------------------------------------------------------------------------
+
+/// The coverage shapes of [`tree_cfg`] with control ops at the default
+/// rates.
+fn tree_undo_cfg(seed: u64) -> TreeUndoConfig {
+    TreeUndoConfig {
+        tree: tree_cfg(seed),
+        ..TreeUndoConfig::default()
+    }
+}
+
+/// Every field of every tree event, control ops and intents included.
+fn tree_fingerprint_full(h: &mut Fnv, events: &[TreeEvent]) {
+    h.u64(u64::try_from(events.len()).unwrap());
+    for e in events {
+        h.bytes(&e.id.0);
+        h.bytes(&e.author.0);
+        h.bytes(&e.intent.0);
+        fingerprint_frontier(h, &e.parents);
+        match &e.op {
+            TreeOp::Move(m) => {
+                h.u64(0);
+                match m.child {
+                    NodeRef::New => h.u64(0),
+                    NodeRef::Existing(n) => {
+                        h.u64(1);
+                        h.bytes(&n.0);
+                    }
+                }
+                h.bytes(&m.new_parent.0);
+                h.u64(u64::try_from(m.name.len()).unwrap());
+                h.bytes(m.name.as_bytes());
+            }
+            TreeOp::Undo { target } => {
+                h.u64(2);
+                h.bytes(&target.author.0);
+                h.bytes(&target.intent.0);
+            }
+            TreeOp::Revert { targets } => {
+                h.u64(3);
+                h.u64(u64::try_from(targets.len()).unwrap());
+                for t in targets {
+                    h.bytes(&t.0);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn tree_undo_history_is_deterministic_and_pinned() {
+    let cfg = TreeUndoConfig::default();
+    let a = tree_undo_history(&mut Rng::new(1), &cfg);
+    assert_eq!(a, tree_undo_history(&mut Rng::new(1), &cfg));
+    assert_ne!(a, tree_undo_history(&mut Rng::new(2), &cfg));
+    let mut h = Fnv::new();
+    tree_fingerprint_full(&mut h, &a);
+    assert_eq!(h.0, 0x0949_fc0c_ddb9_8ae9, "{a:#?}");
+    let mut h = Fnv::new();
+    for seed in 0..SEEDS {
+        tree_fingerprint_full(
+            &mut h,
+            &tree_undo_history(&mut Rng::new(seed), &tree_undo_cfg(seed)),
+        );
+    }
+    assert_eq!(h.0, 0xbe28_0634_cae5_55b2, "the swept histories changed");
+}
+
+/// The U9 output of a tree replica.
+type TreeOutput = (
+    BTreeMap<NodeId, TreeEntry>,
+    Vec<UndoneOp>,
+    Vec<ControlState>,
+);
+
+fn tree_output<R: TreeReplica>(replica: &R) -> TreeOutput {
+    (replica.nodes(), replica.undone(), replica.control())
+}
+
+/// A sorted-replay reference for tree histories with control ops
+/// (`docs/work/1b-undo.md` §2, §4 and U9), written for these tests:
+///
+/// - Lamport numbers on the full tree DAG, control ops included;
+/// - a control op is effective iff no effective `Revert` lists it, decided
+///   in reverse causal order (a `Revert` comes after its targets);
+/// - an `Undo` covers the moves of its target key in its strict past; a
+///   move is undone iff an effective `Undo` covers it;
+/// - the moves that are not undone, in increasing `(lamport, id)`, each
+///   skipped if `child` is `new_parent` or an ancestor of it, otherwise
+///   placing `child` under `new_parent` with its name;
+/// - `control()` lists every control op by ID with `reach(c)` if it is
+///   effective, else nothing; `reach` of an `Undo` is what it covers, of a
+///   `Revert` the union over its targets.
+fn tree_sorted_replay(events: &[TreeEvent]) -> TreeOutput {
+    let order = causal_order(events).expect("a valid history");
+    let mut past: BTreeMap<OpId, BTreeSet<OpId>> = BTreeMap::new();
+    let mut lamport: BTreeMap<OpId, u64> = BTreeMap::new();
+    for e in &order {
+        let mut strict = BTreeSet::new();
+        for p in e.parents.iter() {
+            strict.insert(*p);
+            strict.extend(past[p].iter().copied());
+        }
+        past.insert(e.id, strict);
+        let l = 1 + e.parents.iter().map(|p| lamport[p]).max().unwrap_or(0);
+        lamport.insert(e.id, l);
+    }
+    let key = |e: &TreeEvent| IntentKey {
+        author: e.author,
+        intent: e.intent,
+    };
+    let is_move = |e: &TreeEvent| matches!(e.op, TreeOp::Move(_));
+    let covers = |u: &TreeEvent| -> BTreeSet<OpId> {
+        let TreeOp::Undo { target } = u.op else {
+            return BTreeSet::new();
+        };
+        order
+            .iter()
+            .filter(|o| is_move(o) && key(o) == target && past[&u.id].contains(&o.id))
+            .map(|o| o.id)
+            .collect()
+    };
+    let mut effective: BTreeMap<OpId, bool> = BTreeMap::new();
+    for c in order.iter().rev().filter(|c| !is_move(c)) {
+        let cancelled = order.iter().any(|r| match &r.op {
+            TreeOp::Revert { targets } => targets.contains(&c.id) && effective[&r.id],
+            _ => false,
+        });
+        effective.insert(c.id, !cancelled);
+    }
+    let mut undone: BTreeMap<OpId, Vec<OpId>> = BTreeMap::new();
+    let mut reach: BTreeMap<OpId, BTreeSet<OpId>> = BTreeMap::new();
+    for c in order.iter().filter(|c| !is_move(c)) {
+        let r = match &c.op {
+            TreeOp::Undo { .. } => covers(c),
+            TreeOp::Revert { targets } => targets.iter().flat_map(|t| reach[t].clone()).collect(),
+            TreeOp::Move(_) => unreachable!(),
+        };
+        if effective[&c.id] && matches!(c.op, TreeOp::Undo { .. }) {
+            for &o in &r {
+                undone.entry(o).or_default().push(c.id);
+            }
+        }
+        reach.insert(c.id, r);
+    }
+    let mut moves: Vec<&TreeEvent> = order
+        .iter()
+        .copied()
+        .filter(|e| is_move(e) && !undone.contains_key(&e.id))
+        .collect();
+    moves.sort_by_key(|e| (lamport[&e.id], e.id));
+    let mut tree: BTreeMap<NodeId, TreeEntry> = BTreeMap::new();
+    for e in moves {
+        let TreeOp::Move(m) = &e.op else {
+            unreachable!()
+        };
+        let child = match m.child {
+            NodeRef::New => NodeId(e.id.0),
+            NodeRef::Existing(n) => n,
+        };
+        let mut cur = m.new_parent;
+        let cycle = loop {
+            if cur == child {
+                break true;
+            }
+            match tree.get(&cur) {
+                Some(entry) => cur = entry.parent,
+                None => break false,
+            }
+        };
+        if !cycle {
+            tree.insert(
+                child,
+                TreeEntry {
+                    parent: m.new_parent,
+                    name: m.name.clone(),
+                },
+            );
+        }
+    }
+    let undone = undone
+        .into_iter()
+        .map(|(op, mut covered_by)| {
+            covered_by.sort_unstable();
+            UndoneOp { op, covered_by }
+        })
+        .collect();
+    let mut control: Vec<ControlState> = order
+        .iter()
+        .filter(|c| !is_move(c))
+        .map(|c| ControlState {
+            id: c.id,
+            author: c.author,
+            effective_on: if effective[&c.id] {
+                reach[&c.id].iter().copied().collect()
+            } else {
+                Vec::new()
+            },
+        })
+        .collect();
+    control.sort_by_key(|c| c.id);
+    (tree, undone, control)
+}
+
+/// Every generated history is V1- and V4-valid against the strict past of
+/// each op ([`check_tree_validity`]), moves have keys from [`UNDO_KEYS`]
+/// with the key's author, control ops have the key derived from their ID,
+/// and move names are distinct.
+#[test]
+fn tree_undo_history_is_valid_in_its_generation_model() {
+    for seed in 0..SEEDS {
+        let cfg = tree_undo_cfg(seed);
+        let events = tree_undo_history(&mut Rng::new(seed), &cfg);
+        let steps = u64::try_from(cfg.tree.steps).unwrap();
+        let mut names = BTreeSet::new();
+        for e in &events {
+            let n = rank(&e.id.0);
+            assert!((1..=steps).contains(&n), "seed {seed}: id {n}");
+            let key = IntentKey {
+                author: e.author,
+                intent: e.intent,
+            };
+            match &e.op {
+                TreeOp::Move(m) => {
+                    assert!(UNDO_KEYS.contains(&key), "seed {seed}: move key {key:?}");
+                    assert!(names.insert(m.name.clone()), "seed {seed}: names repeat");
+                }
+                TreeOp::Undo { .. } | TreeOp::Revert { .. } => {
+                    let derived = UNDO_KEYS[usize::try_from(n % 3).unwrap()];
+                    assert_eq!(key, derived, "seed {seed}: control key from the ID");
+                }
+            }
+        }
+        let created = check_tree_validity(&events, seed);
+        assert!(created <= cfg.tree.nodes, "seed {seed}: {created} nodes");
+    }
+}
+
+/// `MoveTree` equals the sorted-replay reference on every U9 output: after
+/// every event in creation order (each prefix is causally closed), and at
+/// the end of a random causal order.
+#[test]
+fn tree_undo_history_matches_the_sorted_replay() {
+    for seed in 0..SEEDS {
+        let events = tree_undo_history(&mut Rng::new(seed), &tree_undo_cfg(seed));
+        let mut replica = MoveTree::default();
+        for (i, e) in events.iter().enumerate() {
+            replica
+                .apply(e)
+                .unwrap_or_else(|err| panic!("seed {seed}: {err}"));
+            assert_eq!(
+                tree_output(&replica),
+                tree_sorted_replay(&events[..=i]),
+                "seed {seed}, after event {i}"
+            );
+        }
+        let order = random_delivery_order(&events, &mut Rng::new(seed ^ 0x7ee));
+        let mut shuffled = MoveTree::default();
+        for &i in &order {
+            shuffled.apply(&events[i]).unwrap();
+        }
+        assert_eq!(
+            tree_output(&shuffled),
+            tree_sorted_replay(&events),
+            "seed {seed}, order {order:?}"
+        );
+    }
+}
+
+/// The reference on a hand-derived history: `c` creates a node, `u` undoes
+/// `c`'s key, `r = Revert [u]` cancels `u` (the node stays), then `s = Revert [r]`
+/// cancels `r`, so `u` is effective again and the node is gone; `reach(s) = {c}`.
+#[test]
+fn tree_sorted_replay_on_a_revert_of_a_revert() {
+    let a = UNDO_KEYS[0];
+    let ev = |id: u64, parent: u64, key: IntentKey, op: TreeOp| TreeEvent {
+        id: OpId::from_u64(id),
+        author: key.author,
+        intent: key.intent,
+        parents: (parent > 0)
+            .then_some(OpId::from_u64(parent))
+            .into_iter()
+            .collect(),
+        op,
+    };
+    let other = UNDO_KEYS[2];
+    let events = vec![
+        ev(
+            1,
+            0,
+            a,
+            TreeOp::Move(TreeMove {
+                child: NodeRef::New,
+                new_parent: NodeId::ROOT,
+                name: "c".to_owned(),
+            }),
+        ),
+        ev(2, 1, other, TreeOp::Undo { target: a }),
+        ev(
+            3,
+            2,
+            other,
+            TreeOp::Revert {
+                targets: vec![OpId::from_u64(2)],
+            },
+        ),
+    ];
+    let c = OpId::from_u64(1);
+    let (nodes, undone, control) = tree_sorted_replay(&events);
+    assert_eq!(nodes.len(), 1);
+    assert!(undone.is_empty());
+    assert_eq!(
+        control
+            .iter()
+            .map(|s| s.effective_on.clone())
+            .collect::<Vec<_>>(),
+        [vec![], vec![c]]
+    );
+    let mut events = events;
+    events.push(ev(
+        4,
+        3,
+        other,
+        TreeOp::Revert {
+            targets: vec![OpId::from_u64(3)],
+        },
+    ));
+    let (nodes, undone, control) = tree_sorted_replay(&events);
+    assert!(nodes.is_empty());
+    assert_eq!(
+        undone,
+        [UndoneOp {
+            op: c,
+            covered_by: vec![OpId::from_u64(2)],
+        }]
+    );
+    assert_eq!(
+        control
+            .iter()
+            .map(|s| s.effective_on.clone())
+            .collect::<Vec<_>>(),
+        [vec![c], vec![], vec![c]]
+    );
+    assert_eq!(tree_output(&replay_tree(&events)), (nodes, undone, control));
+}
+
+fn replay_tree(events: &[TreeEvent]) -> MoveTree {
+    deve_crdt::tree::replay(events).unwrap()
+}
+
+/// Coverage of the tree generator with control ops over a fixed seed
+/// range: each property in at least the stated share of histories.
+#[test]
+fn tree_undo_generator_coverage() {
+    let mut have = [0u64; 7];
+    for seed in 0..SEEDS {
+        let events = tree_undo_history(&mut Rng::new(seed), &tree_undo_cfg(seed));
+        let by_id: BTreeMap<OpId, &TreeEvent> = events.iter().map(|e| (e.id, e)).collect();
+        let is_revert = |e: &TreeEvent| matches!(e.op, TreeOp::Revert { .. });
+        let (_, undone, control) = tree_sorted_replay(&events);
+        let s = tree_stats(&events);
+        for (n, hit) in have.iter_mut().zip([
+            events.iter().any(|e| matches!(e.op, TreeOp::Undo { .. })),
+            events.iter().any(is_revert),
+            events.iter().any(|e| match &e.op {
+                TreeOp::Revert { targets } => targets.iter().any(|t| is_revert(by_id[t])),
+                _ => false,
+            }),
+            events.iter().any(|e| match &e.op {
+                TreeOp::Revert { targets } => targets.len() > 1,
+                _ => false,
+            }),
+            !undone.is_empty(),
+            control
+                .iter()
+                .any(|c| c.effective_on.is_empty() && !is_revert(by_id[&c.id])),
+            s.concurrent > 0,
+        ]) {
+            *n += u64::from(hit);
+        }
+    }
+    let rules = [
+        ("undos", 2),
+        ("reverts", 3),
+        ("reverts of reverts", 8),
+        ("multi-target reverts", 6),
+        ("moves undone at the end", 2),
+        ("cancelled undos", 4),
+        ("concurrency", 2),
+    ];
+    for ((name, _), n) in rules.iter().zip(have) {
+        eprintln!("tree undo generator: {name} in {n} of {SEEDS} histories");
     }
     for ((name, share), n) in rules.iter().zip(have) {
         assert!(

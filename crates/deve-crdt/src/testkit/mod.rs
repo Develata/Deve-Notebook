@@ -28,8 +28,8 @@
 //!
 //! Op IDs come from a pool `1..=steps` shuffled by the generator's [`Rng`],
 //! so ID order is unrelated to creation order. Replica `r` authors its
-//! events as `ActorId::from_u64(r + 1)`, except in [`text_undo_history`],
-//! where authors come from intent keys.
+//! events as `ActorId::from_u64(r + 1)`, except in [`text_undo_history`] and
+//! [`tree_undo_history`], where authors come from intent keys.
 
 mod undo_model;
 
@@ -363,16 +363,50 @@ fn control_op(
         .copied()
         .filter(|&k| known().any(|e| !is_control(&e.op) && text_key(e) == k))
         .collect();
-    if undoable.is_empty() || rng.below(100) >= u64::from(cfg.control_percent) {
+    let controls = || {
+        known()
+            .filter(|e| is_control(&e.op))
+            .map(|e| e.id)
+            .collect()
+    };
+    let rates = (
+        cfg.control_percent,
+        cfg.revert_percent,
+        cfg.max_revert_targets,
+    );
+    draw_control(rng, rates, &undoable, controls).map(|c| match c {
+        Control::Undo(target) => TextOp::Undo { target },
+        Control::Revert(targets) => TextOp::Revert { targets },
+    })
+}
+
+/// A control op drawn by [`draw_control`].
+enum Control {
+    Undo(IntentKey),
+    Revert(Vec<OpId>),
+}
+
+/// The control-op draw shared by [`text_undo_history`] and
+/// [`tree_undo_history`]: `None` (a primary op) unless some key is
+/// `undoable` and a roll falls below `control_percent`; then, with
+/// probability `revert_percent` if `controls()` (the control ops of the
+/// version) is non-empty, a `Revert` of `k` distinct ones, `k` in
+/// `1..=min(max_revert_targets, controls)`, sorted by op ID; otherwise an
+/// `Undo` of a key drawn from `undoable`. `rates` is `(control_percent,
+/// revert_percent, max_revert_targets)`.
+fn draw_control(
+    rng: &mut Rng,
+    (control_percent, revert_percent, max_revert_targets): (u8, u8, u32),
+    undoable: &[IntentKey],
+    controls: impl FnOnce() -> Vec<OpId>,
+) -> Option<Control> {
+    if undoable.is_empty() || rng.below(100) >= u64::from(control_percent) {
         return None;
     }
-    let mut controls: Vec<OpId> = known()
-        .filter(|e| is_control(&e.op))
-        .map(|e| e.id)
-        .collect();
-    if !controls.is_empty() && rng.below(100) < u64::from(cfg.revert_percent) {
+    let mut controls = controls();
+    if !controls.is_empty() && rng.below(100) < u64::from(revert_percent) {
         let n = to_u64(controls.len());
-        let k = 1 + rng.below(u64::from(cfg.max_revert_targets).min(n));
+        let k = 1 + rng.below(u64::from(max_revert_targets).min(n));
         // A partial Fisher–Yates shuffle picks `k` distinct targets.
         for i in 0..k {
             let j = i + rng.below(n - i);
@@ -380,10 +414,10 @@ fn control_op(
         }
         let mut targets = controls[..to_index(k)].to_vec();
         targets.sort_unstable();
-        return Some(TextOp::Revert { targets });
+        return Some(Control::Revert(targets));
     }
     let target = undoable[to_index(rng.below(to_u64(undoable.len())))];
-    Some(TextOp::Undo { target })
+    Some(Control::Undo(target))
 }
 
 /// Shape of a random file-tree history.
@@ -467,6 +501,115 @@ fn creates_node(e: &TreeEvent) -> bool {
 /// `replicas` and `nodes` are at least 1; the function panics up front
 /// otherwise. Memory grows with `replicas × steps`.
 pub fn tree_history(rng: &mut Rng, cfg: &TreeHistoryConfig) -> Vec<TreeEvent> {
+    generate_tree(rng, cfg, None)
+}
+
+/// Shape of a random tree history with control ops (B3 U4,
+/// `docs/work/1b-b3.md`).
+#[derive(Clone, Debug)]
+pub struct TreeUndoConfig {
+    /// Replicas, steps, merges and moves, as in [`tree_history`].
+    pub tree: TreeHistoryConfig,
+    /// Percent of steps that make a control op, when the replica's version
+    /// holds a move of one of `keys`.
+    pub control_percent: u8,
+    /// Percent of control ops that are a `Revert`, when the replica's
+    /// version holds a tree control op.
+    pub revert_percent: u8,
+    /// Most targets of one `Revert` (at least 1).
+    pub max_revert_targets: u32,
+    /// The intent keys of moves (non-empty). Each move draws one, and its
+    /// author is the key's author. A control op's author and intent are
+    /// `keys[id % keys.len()]`, derived from its op ID.
+    pub keys: &'static [IntentKey],
+}
+
+impl Default for TreeUndoConfig {
+    fn default() -> Self {
+        Self {
+            tree: TreeHistoryConfig::default(),
+            control_percent: 35,
+            revert_percent: 50,
+            max_revert_targets: 3,
+            keys: &UNDO_KEYS,
+        }
+    }
+}
+
+/// A random tree history with `Undo` and `Revert` ops, valid under V1 and
+/// V4 (`docs/work/1b-undo.md` §5), in creation order (a causal order).
+///
+/// Steps pick replicas, merge and move exactly as in [`tree_history`],
+/// except that, before a move is drawn, the step makes a control op
+/// instead with probability `control_percent` when the replica's version
+/// holds a move of some key in `keys`:
+///
+/// - with probability `revert_percent`, if the version holds a control op,
+///   a `Revert` of `k` distinct control ops of the version, `k` in
+///   `1..=min(max_revert_targets, control ops)`, sorted by op ID;
+/// - otherwise an `Undo` of a key drawn among the `keys` that have a move
+///   in the version, so it covers at least one (V1).
+///
+/// A move draws its key from `keys` after its other choices; its author is
+/// the key's author (U11), so authors do not follow replicas here. Undoing
+/// a creating move does not uncreate its node for V4, so moves keep
+/// drawing nodes from every known creating move. Cycle attempts aim below
+/// the child in the replica's move-only tree (control ops ignored), so
+/// some of them are not cycles once undo is applied. Every choice is drawn
+/// with [`Rng::below`].
+///
+/// # Valid configurations
+///
+/// Those of [`tree_history`], with `keys` non-empty and
+/// `max_revert_targets ≥ 1`; the function panics up front otherwise.
+pub fn tree_undo_history(rng: &mut Rng, cfg: &TreeUndoConfig) -> Vec<TreeEvent> {
+    assert!(!cfg.keys.is_empty(), "tree_undo_history: no intent keys");
+    assert!(
+        cfg.max_revert_targets >= 1,
+        "tree_undo_history: max_revert_targets is 0"
+    );
+    generate_tree(rng, &cfg.tree, Some(cfg))
+}
+
+/// A tree control op for a replica whose causal view is `known`, or `None`
+/// for a move (see [`tree_undo_history`]).
+fn tree_control_op(rng: &mut Rng, cfg: &TreeUndoConfig, known: &[&TreeEvent]) -> Option<TreeOp> {
+    let is_move = |e: &TreeEvent| matches!(e.op, TreeOp::Move(_));
+    let undoable: Vec<IntentKey> = cfg
+        .keys
+        .iter()
+        .copied()
+        .filter(|&k| {
+            known.iter().any(|e| {
+                is_move(e)
+                    && IntentKey {
+                        author: e.author,
+                        intent: e.intent,
+                    } == k
+            })
+        })
+        .collect();
+    let controls = || known.iter().filter(|e| !is_move(e)).map(|e| e.id).collect();
+    let rates = (
+        cfg.control_percent,
+        cfg.revert_percent,
+        cfg.max_revert_targets,
+    );
+    draw_control(rng, rates, &undoable, controls).map(|c| match c {
+        Control::Undo(target) => TreeOp::Undo { target },
+        Control::Revert(targets) => TreeOp::Revert { targets },
+    })
+}
+
+/// The generator behind [`tree_history`] (`undo = None`) and
+/// [`tree_undo_history`]. With `undo = None` it draws exactly what the
+/// move-only generator drew, so existing configurations and seeds give the
+/// same histories.
+fn generate_tree(
+    rng: &mut Rng,
+    cfg: &TreeHistoryConfig,
+    undo: Option<&TreeUndoConfig>,
+) -> Vec<TreeEvent> {
     assert!(cfg.replicas >= 1, "tree_history: no replicas");
     assert!(cfg.nodes >= 1, "tree_history: empty node pool");
 
@@ -491,6 +634,25 @@ pub fn tree_history(rng: &mut Rng, cfg: &TreeHistoryConfig) -> Vec<TreeEvent> {
             .filter(|&i| know[r].knows(i))
             .map(|i| &events[i])
             .collect();
+        let id = ids[events.len()];
+        if let Some(u) = undo
+            && let Some(op) = tree_control_op(rng, u, &known)
+        {
+            // Derived key: control ops are never covered, so their key
+            // never matters except that sharing keys with moves catches an
+            // implementation that covers control ops.
+            let key = u.keys[to_index(id % to_u64(u.keys.len()))];
+            let event = TreeEvent {
+                id: OpId::from_u64(id),
+                author: key.author,
+                intent: key.intent,
+                parents: know[r].frontier(&events, |e: &TreeEvent| e.id),
+                op,
+            };
+            know[r].record_own(events.len());
+            events.push(event);
+            continue;
+        }
         let nodes: Vec<NodeId> = known
             .iter()
             .filter(|e| creates_node(e))
@@ -512,7 +674,6 @@ pub fn tree_history(rng: &mut Rng, cfg: &TreeHistoryConfig) -> Vec<TreeEvent> {
             n => nodes[to_index(n - 1)],
         };
         let trash = u64::from(cfg.trash_percent);
-        let id = ids[events.len()];
         let (child, new_parent) = if create {
             let roll = rng.below(100);
             let new_parent = if roll < trash {
@@ -543,10 +704,17 @@ pub fn tree_history(rng: &mut Rng, cfg: &TreeHistoryConfig) -> Vec<TreeEvent> {
             };
             (NodeRef::Existing(child), new_parent)
         };
+        let (author, intent) = match undo {
+            None => (ActorId::from_u64(to_u64(r) + 1), IntentId::from_u64(id)),
+            Some(u) => {
+                let key = u.keys[to_index(rng.below(to_u64(u.keys.len())))];
+                (key.author, key.intent)
+            }
+        };
         let event = TreeEvent {
             id: OpId::from_u64(id),
-            author: ActorId::from_u64(to_u64(r) + 1),
-            intent: IntentId::from_u64(id),
+            author,
+            intent,
             parents: know[r].frontier(&events, |e: &TreeEvent| e.id),
             op: TreeOp::Move(TreeMove {
                 child,
