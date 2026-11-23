@@ -374,3 +374,16 @@ pub fn grant_option_offset(op: &Op) -> usize {
     let doc = usize::from(matches!(op.target, Target::Doc(_))) * 32;
     2 + 32 + 1 + doc + 16 + 32 + 32
 }
+
+/// The canonical encodings of the eight points of small order (the
+/// torsion subgroup of edwards25519).
+pub const SMALL_ORDER: [&str; 8] = [
+    "0100000000000000000000000000000000000000000000000000000000000000",
+    "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "0000000000000000000000000000000000000000000000000000000000000000",
+    "0000000000000000000000000000000000000000000000000000000000000080",
+    "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+    "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
+    "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+    "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
+];
