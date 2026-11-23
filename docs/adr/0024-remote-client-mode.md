@@ -9,6 +9,7 @@
     - The barrier, lower-bound, lease-expiry and rejoin parts of decision 4 apply from rules v2, as do the compaction gates.
     - There are no seals. A revoked device's ops concurrent with its revocation stay accepted, with no bound. This includes ops signed with a stolen key, and is a stated product limit of v1. Rules v2 removes it, and it is a gate before the first release.
     - The r4 review's blockers 1–3 therefore move to rules v2. Its other findings are fixed in r5.
+  - D33 (2026-11-24) moved adoption receipts out of rules v1. The `AdoptionReceipt` of decision 6 and of the consequences applies from the rules version that introduces adoption (`docs/work/adoption.md`). The r4 review's blocker 7 moves there.
 
 ## Context
 
