@@ -1,6 +1,51 @@
 //! Op v1 encoding, signing and validation (`docs/work/1b-b5.md` r9, signed
 //! off as D35).
 //!
-//! The implementation is planned in `docs/work/1b-b5-impl.md`: the codec
-//! (L2), then validation with an in-memory store (L3). This crate holds no
-//! persistence; the redb prototype is B6.
+//! The implementation is planned in `docs/work/1b-b5-impl.md`. This crate
+//! holds the codec (L2): the canonical encoding of [`Op`](deve_model::Op),
+//! hashing and the domain tags, strict Ed25519, the enrolment request, and
+//! the static stages of the validation pipeline (§A.7):
+//!
+//! | Stage | Check | Entry point |
+//! |---|---|---|
+//! | 1 | framing | [`parse_frame`] |
+//! | 2 | rules prefix | [`rules_version`] |
+//! | 3 | the rules-1 body | [`decode_body`] ([`check_static`] for steps 3–5) |
+//! | 4 | repository binding | [`check_binding`] |
+//! | 6 | strict signature | [`verify_op`] |
+//!
+//! [`decode_frame`] runs stages 1–3 for a replica that supports rules 1
+//! only. Stages 5 and 7–12, the store and the state machine are L3. This
+//! crate holds no persistence; the redb prototype is B6.
+
+mod check;
+mod crypto;
+mod decode;
+mod encode;
+mod enrol;
+mod error;
+mod frame;
+mod hash;
+mod layout;
+mod wire;
+
+pub use check::{check_binding, check_static};
+pub use crypto::{
+    SIGNATURE_LEN, key_is_valid, public_key, sign_op, sign_request, verify_ed25519, verify_op,
+    verify_request,
+};
+pub use decode::{Decoded, decode_body, decode_body_with_rules1_grammar};
+pub use encode::encode;
+pub use enrol::{
+    EnrolmentRequest, MAX_ACCOUNT_LEN, MAX_REQUEST_LEN, MAX_SERVER_LEN, REQUEST_VERSION,
+    RequestedScope, decode_request, encode_request, request_digest,
+};
+pub use error::{Error, Malformed};
+pub use frame::{Frame, decode_frame, encode_frame, parse_frame, rules_version};
+pub use hash::{
+    TAG_ENROL_DIGEST, TAG_ENROL_SIG, TAG_OP_ID, TAG_OP_SIG, TAG_REPO, TAGS, op_id, repo_id,
+};
+pub use layout::{
+    MAX_ANCHOR_MESSAGE_LEN, MAX_ANCHOR_NAME_LEN, MAX_BODY_LEN, MAX_LABEL_LEN, MAX_NAME_LEN,
+    RULES_V1,
+};

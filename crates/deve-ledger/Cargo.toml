@@ -17,6 +17,10 @@ ed25519-dalek.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+# Reads L0's independent vector file (docs/research/2026-11-24-b5-vectors/
+# vectors.json) and the vendored Ed25519 test vectors. Test-only; already a
+# workspace dependency of the B1 bench.
+serde_json.workspace = true
 # The kernel's capacity seam for the hold tests (docs/work/1b-b5-impl.md, L1).
 deve-crdt = { workspace = true, features = ["testkit"] }
 
