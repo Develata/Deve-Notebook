@@ -96,6 +96,17 @@
 //!   module docs, "Base characters"), and everything the replica outputs
 //!   lives outside the state: the document and the effect counts.
 //!
+//!   One exception (U2 review, finding 4): a state that a control op used
+//!   is *retained* when that op leaves a single head, instead of dropped.
+//!   If the next event is a control op that passes the base check against
+//!   it (`base ≤ k*` and `base ≤ low`), it continues on that state instead
+//!   of rebuilding; any other event that commits drops it. Undo and redo
+//!   come in runs on one head (`x`, undo, redo, undo the redo, ...), and
+//!   every rebuild for such a run replays the run so far. The retained
+//!   state holds every applied event, and invariant K holds for it, so the
+//!   reuse is the same decision as for a kept state. A rejected event
+//!   leaves it in place.
+//!
 //! [`EgWalkerText::without_optimizations`] disables all three (fast path,
 //! clearing, rebuilds): it keeps one internal state from the empty version
 //! forever, which is the simplified algorithm of [E] §3.2 and App. B. Tests
@@ -243,7 +254,23 @@
 //!   scanned). On 32-bit targets the output vector limits a document to
 //!   `isize::MAX / size_of::<VisibleChar>()` visible characters.
 //! - **`undone()`, `control()`:** the total size of the covers and reaches,
-//!   plus sorting; meant for audits and tests.
+//!   plus sorting; meant for audits and tests. `control()` walks each
+//!   effective op's reach separately, so a `Revert` chain of length `L`
+//!   costs `Ω(L²)` there.
+//! - **`Revert` chains** (U2 review, finding 4; measured by
+//!   `revert_chain_cost` in `tests/text_egwalker.rs` with
+//!   [`EgWalkerStats::control_edges`]). On one character `x`, let `c₁ =
+//!   Undo(x)` and `cⱼ = Revert(cⱼ₋₁)` with parent `cⱼ₋₁`. Each link toggles
+//!   every earlier link in the effect counts and again in the prepare
+//!   counts, `Θ(j)` edges, so `Θ(L²)` for consecutive links: the retained
+//!   state (above, "Clearing") makes `c₁`'s rebuild the only one (`L =
+//!   256`: 65,792 edges, 1 replayed event). With a fast-path primary op
+//!   between links, the retained state is dropped and every link rebuilds
+//!   from below `x` (its `low` is 0), replaying the chain so far with its
+//!   cascades: `Θ(L²)` replayed events and `Θ(L³)` edges (`L = 256`:
+//!   65,536 replayed events, 2.86 million edges). Not fixed: avoiding it
+//!   needs the stable-ID base of spec §3.3, or keeping the state across
+//!   primary ops.
 //! - **Repeated rebuilds.** A history that alternates a new root with a
 //!   merge of it into a long chain replays the chain each round
 //!   (`Θ(r·n + r²)` replayed events over `r` rounds). The measured traces do
@@ -261,7 +288,11 @@
 //! is no capacity bound. The internal state holds
 //! a 56-byte record per run of characters with equal states, a keymap
 //! entry per record, and 4 bytes of prepare counts per event after its
-//! base; it is dropped whenever the frontier is a single event. 1a held 72
+//! base; it is dropped whenever the frontier is a single event, except
+//! that a state a control op used is retained at that single head until
+//! the next event commits ("Clearing"). That changes how long such a state
+//! lives, not the peak: it is the state the control op needed anyway, and
+//! a replica idle after an undo keeps it until its next event. 1a held 72
 //! bytes per visible character (`VisibleChar`), about 136 bytes per event
 //! plus a heap `Vec` and `String` each, a `BTreeMap` entry per event, and a
 //! `Vec` per critical prefix.
@@ -308,6 +339,11 @@ pub struct EgWalkerText {
     /// Internal state, if kept. In unoptimized mode always present, with
     /// base 0.
     walker: Option<Walker>,
+    /// The internal state a control op used, set aside when that op left a
+    /// single head (module docs, "Clearing"). Only the next event may use
+    /// it, and only if it is a control op whose base check it passes; any
+    /// committed primary op drops it. Optimized mode only.
+    retained: Option<Walker>,
     stats: EgWalkerStats,
 }
 
@@ -325,7 +361,8 @@ pub struct EgWalkerStats {
     pub rebuilds: u64,
     /// Events replayed (without output) during rebuilds.
     pub replayed: u64,
-    /// Times the internal state was discarded at a critical version.
+    /// Times the internal state was discarded at a critical version, or set
+    /// aside after a control op (module docs, "Clearing").
     pub clears: u64,
     /// Retreat calls (Gentle and Kleppmann, §3.2).
     pub retreats: u64,
@@ -333,12 +370,19 @@ pub struct EgWalkerStats {
     pub advances: u64,
     /// Bases the undo base check rejected (module docs, "Undo"): critical
     /// prefixes passed over before a rebuild, and kept internal states
-    /// discarded because their base was too late for a control op.
+    /// discarded because their base was too late for a control op. A
+    /// retained state (module docs, "Clearing") that fails the check is
+    /// dropped without being counted.
     pub bases_rejected: u64,
     /// Characters a control op made visible again (net over the event).
     pub chars_shown: u64,
     /// Characters a control op hid (net over the event).
     pub chars_hidden: u64,
+    /// Control-list entries visited by undo propagation (`control` module
+    /// docs), in the replica's effect counts and in the internal state's
+    /// prepare counts, replays included: the work behind control ops that
+    /// `replayed` does not count (U2 review, finding 4).
+    pub control_edges: u64,
 }
 
 impl Default for EgWalkerText {
@@ -395,6 +439,7 @@ impl EgWalkerText {
             e_count: Chunked::default(),
             critical: Critical::new(),
             walker: (!optimized).then(|| Walker::new(0, 0, walker_cap)),
+            retained: None,
             stats: EgWalkerStats::default(),
         }
     }
@@ -509,22 +554,23 @@ impl EgWalkerText {
                 ));
             }
         }
-        match &self.walker {
-            None => Ok(()),
-            Some(w) => {
-                // The base check held for every control op the state
-                // replayed or applied (module docs, "Undo").
-                let k = w.base();
-                if self.control_low_from(k) < k {
-                    return Err(format!("a control op after the base {k} reaches below it"));
-                }
-                // The check compares against the effect version, which is
-                // the whole graph after every completed apply; the prepare
-                // version may be anywhere.
-                w.check(&self.store, &self.doc, |i| *self.e_count.get(i as usize))?;
-                w.check_delete_lows(&self.store)
-            }
+        if self.retained.is_some() && (self.walker.is_some() || self.frontier.len() != 1) {
+            return Err("a retained state beside a kept one, or not at a single head".into());
         }
+        for w in self.walker.iter().chain(&self.retained) {
+            // The base check held for every control op the state replayed
+            // or applied (module docs, "Undo").
+            let k = w.base();
+            if self.control_low_from(k) < k {
+                return Err(format!("a control op after the base {k} reaches below it"));
+            }
+            // The check compares against the effect version, which is the
+            // whole graph after every completed apply; the prepare version
+            // may be anywhere.
+            w.check(&self.store, &self.doc, |i| *self.e_count.get(i as usize))?;
+            w.check_delete_lows(&self.store)?;
+        }
+        Ok(())
     }
 
     /// The position in `self.critical` of `k*`: the largest critical prefix
@@ -713,13 +759,12 @@ impl EgWalkerText {
         for i in base..n {
             parents.clear();
             parents.extend(self.store.parents(i));
-            let (r, a) = w.move_to(&self.store, &parents);
-            bump(&mut stats.retreats, r);
-            bump(&mut stats.advances, a);
+            stats.add_moves(w.move_to(&self.store, &parents));
             let kind = self.store.rec(i).kind;
             if kind.is_control() {
                 let list: Vec<u32> = self.store.ctl(i).collect();
-                w.apply_control(&self.store, i, kind, &list, None);
+                let (_, _, edges) = w.apply_control(&self.store, i, kind, &list, None);
+                bump(&mut stats.control_edges, edges);
             } else {
                 let undone = *self.e_count.get(i as usize) > 0;
                 w.apply(&self.store, i, &Op::stored(&self.store, i), undone, None);
@@ -735,30 +780,33 @@ impl EgWalkerText {
     fn apply_control(&mut self, stored: &Pending, at: usize, idx: u32) {
         let mut staged = EgWalkerStats::default();
         let k = self.critical.prefix_len(at);
-        let reusable = self
-            .walker
-            .as_ref()
-            .map(|w| w.base() <= k && w.base() <= stored.low);
-        if reusable != Some(true) {
+        let reusable = |w: &Walker| w.base() <= k && w.base() <= stored.low;
+        if !self.walker.as_ref().is_some_and(reusable) {
             debug_assert!(self.optimized, "the unoptimized state is rooted at 0");
             if self.walker.as_ref().is_some_and(|w| w.base() > stored.low) {
                 bump(&mut staged.bases_rejected, 1);
             }
-            let (p, rejected) = self.admissible(at, stored.low);
-            bump(&mut staged.bases_rejected, rejected);
-            let (w, s) = self.rebuild(p);
-            staged.add(&s);
-            self.walker = Some(w);
+            // The state the previous control op left at a single head
+            // (module docs, "Clearing"): it holds every event, and invariant
+            // K holds for it, so the same base check decides.
+            match self.retained.take().filter(|w| reusable(w)) {
+                Some(w) => self.walker = Some(w),
+                None => {
+                    let (p, rejected) = self.admissible(at, stored.low);
+                    bump(&mut staged.bases_rejected, rejected);
+                    let (w, s) = self.rebuild(p);
+                    staged.add(&s);
+                    self.walker = Some(w);
+                }
+            }
         }
         // `w` borrows `self.walker` while `self.store`, `self.e_count` and
         // `self.doc` are borrowed separately: disjoint fields.
         let w = self.walker.as_mut().expect("installed above");
-        let (r, a) = w.move_to(&self.store, &stored.parents);
-        bump(&mut staged.retreats, r);
-        bump(&mut staged.advances, a);
+        staged.add_moves(w.move_to(&self.store, &stored.parents));
         // The effect version first, at the level of ops; then the state
         // applies the net flips to the characters and the document.
-        let flips = control::propagate(
+        let (flips, e_edges) = control::propagate(
             &self.store,
             stored.kind,
             &stored.ctl,
@@ -766,7 +814,7 @@ impl EgWalkerText {
             &mut EffectCounts(&mut self.e_count),
         );
         let e_count = &self.e_count;
-        let (shown, hidden) = w.apply_control(
+        let (shown, hidden, p_edges) = w.apply_control(
             &self.store,
             idx,
             stored.kind,
@@ -780,6 +828,8 @@ impl EgWalkerText {
         bump(&mut staged.walked, 1);
         bump(&mut staged.chars_shown, shown);
         bump(&mut staged.chars_hidden, hidden);
+        bump(&mut staged.control_edges, e_edges);
+        bump(&mut staged.control_edges, p_edges);
         self.stats.add(&staged);
     }
 
@@ -843,6 +893,13 @@ impl<'a> Past<'a> {
 }
 
 impl EgWalkerStats {
+    /// Adds a move of the prepare version.
+    fn add_moves(&mut self, m: walker::Moves) {
+        bump(&mut self.retreats, m.retreats);
+        bump(&mut self.advances, m.advances);
+        bump(&mut self.control_edges, m.edges);
+    }
+
     /// Adds `other` field by field, saturating.
     fn add(&mut self, other: &Self) {
         let pairs = [
@@ -856,6 +913,7 @@ impl EgWalkerStats {
             (&mut self.bases_rejected, other.bases_rejected),
             (&mut self.chars_shown, other.chars_shown),
             (&mut self.chars_hidden, other.chars_hidden),
+            (&mut self.control_edges, other.control_edges),
         ];
         for (field, n) in pairs {
             *field = field.saturating_add(n);
@@ -968,7 +1026,7 @@ impl TextReplica for EgWalkerText {
                     // borrows `self.walker` mutably while `self.store` and
                     // `self.doc` are borrowed separately: disjoint fields.
                     let old = w.prepare().to_vec();
-                    let (r, a) = w.move_to(&self.store, &stored.parents);
+                    let moves = w.move_to(&self.store, &stored.parents);
                     let checked = check_range(&stored, w.prepare_len()).and(if room {
                         Ok(())
                     } else {
@@ -980,8 +1038,7 @@ impl TextReplica for EgWalkerText {
                     }
                     // Validated: nothing below fails.
                     stored.low = w.apply(&self.store, idx, &op, false, Some(&mut self.doc));
-                    bump(&mut self.stats.retreats, r);
-                    bump(&mut self.stats.advances, a);
+                    self.stats.add_moves(moves);
                     bump(&mut self.stats.walked, 1);
                 }
                 None => {
@@ -989,9 +1046,7 @@ impl TextReplica for EgWalkerText {
                     let (p, rejected) = self.admissible(at, u32::MAX);
                     let (mut w, mut staged) = self.rebuild(p);
                     bump(&mut staged.bases_rejected, rejected);
-                    let (r, a) = w.move_to(&self.store, &stored.parents);
-                    bump(&mut staged.retreats, r);
-                    bump(&mut staged.advances, a);
+                    staged.add_moves(w.move_to(&self.store, &stored.parents));
                     check_range(&stored, w.prepare_len())?;
                     if !room {
                         return Err(full);
@@ -1017,8 +1072,17 @@ impl TextReplica for EgWalkerText {
         self.critical.truncate_after(at);
         let doc_len = u32::try_from(self.doc.len()).expect("visible ≤ inserted characters");
         self.critical.push(idx + 1, &self.frontier, doc_len);
-        if self.optimized && self.frontier.len() == 1 && self.walker.take().is_some() {
+        // Clearing (module docs): a control op's state is set aside for the
+        // next event instead of dropped; every other commit drops it.
+        self.retained = None;
+        if self.optimized
+            && self.frontier.len() == 1
+            && let Some(w) = self.walker.take()
+        {
             bump(&mut self.stats.clears, 1);
+            if stored.kind.is_control() {
+                self.retained = Some(w);
+            }
         }
         Ok(())
     }
@@ -1334,6 +1398,7 @@ mod tests {
             bases_rejected: u64::MAX - 2,
             chars_shown: 0,
             chars_hidden: u64::MAX,
+            control_edges: 7,
         };
         let mut s = full;
         s.add(&EgWalkerStats {
@@ -1347,6 +1412,7 @@ mod tests {
             bases_rejected: 1,
             chars_shown: 4,
             chars_hidden: 4,
+            control_edges: u64::MAX,
         });
         assert_eq!(
             s,
@@ -1355,6 +1421,7 @@ mod tests {
                 advances: 3,
                 bases_rejected: u64::MAX - 1,
                 chars_shown: 4,
+                control_edges: u64::MAX,
                 ..full
             }
         );

@@ -99,11 +99,15 @@ struct Cascade {
     before: BTreeMap<u32, bool>,
     /// Every count transition of a primary op: (op, undone before it).
     touched: Vec<(u32, bool)>,
+    /// List entries visited: `c`'s own and those of every op whose
+    /// contribution was turned on or off.
+    edges: usize,
 }
 
 /// Turns control op `c` (of `kind`, listing `list`) on or off (module
 /// docs, "Propagation") and returns the net flips of primary ops,
-/// ascending by op.
+/// ascending by op, with the number of list entries visited (a cost
+/// measure, `EgWalkerStats::control_edges`).
 ///
 /// Preconditions: `counts` is consistent for a version `V`; for `on`, `c`
 /// is not in `V`, every op of `list` is, and the result is for `V ∪ {c}`;
@@ -116,7 +120,7 @@ pub(super) fn propagate(
     list: &[u32],
     on: bool,
     counts: &mut impl Counts,
-) -> Vec<Flip> {
+) -> (Vec<Flip>, usize) {
     let mut cascade = Cascade::default();
     contribute(kind, list.iter().copied(), on, counts, &mut cascade);
     while let Some(t) = cascade.heap.pop() {
@@ -136,13 +140,14 @@ pub(super) fn propagate(
     let mut touched = cascade.touched;
     touched.sort_by_key(|&(o, _)| o);
     touched.dedup_by_key(|&mut (o, _)| o);
-    touched
+    let flips = touched
         .into_iter()
         .filter_map(|(op, before)| {
             let undone = counts.get(op) > 0;
             (undone != before).then_some(Flip { op, undone })
         })
-        .collect()
+        .collect();
+    (flips, cascade.edges)
 }
 
 /// Adds (`on`) or removes one control op's contribution to the counts of
@@ -155,6 +160,7 @@ fn contribute(
     cascade: &mut Cascade,
 ) {
     for t in list {
+        cascade.edges += 1;
         let old = counts.get(t);
         // No underflow: an op's contribution is removed only while it is
         // on (module docs). No overflow: a count is at most the number of

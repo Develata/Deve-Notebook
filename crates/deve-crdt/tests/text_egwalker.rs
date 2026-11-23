@@ -1604,6 +1604,68 @@ mod undo {
         assert_eq!(format!("{r:?}"), format!("{control:?}"));
     }
 
+    /// Cost of `Revert` chains on a single head (U2 review, finding 4),
+    /// measured by deterministic counters for chain lengths 64, 128 and
+    /// 256: `x`, `c₁ = Undo(x)`, and `cⱼ = Revert(cⱼ₋₁)` with parent
+    /// `cⱼ₋₁`. Every `low` is 0.
+    ///
+    /// - **Consecutive links.** The state a control op used is retained at
+    ///   the single head and reused by the next control op, so only `c₁`
+    ///   rebuilds (replaying `x`). Each link still cascades through the
+    ///   whole chain, in the effect and the prepare counts: about `2j`
+    ///   propagation edges for link `j`, `Θ(L²)` in all. Doubling `L` may
+    ///   at most quadruple the edges (with a margin for lower-order terms).
+    /// - **A fast-path insert between links.** The insert commits a
+    ///   primary op, which drops the retained state, so every link rebuilds
+    ///   from the empty base and replays the chain so far, each replayed
+    ///   link cascading again: `Θ(L²)` replayed events and `Θ(L³)` edges.
+    ///   Doubling `L` may at most multiply them by 4 and 8; the lower
+    ///   bounds check that the documented growth is real.
+    #[test]
+    fn revert_chain_cost() {
+        let measure = |len: u64, interleave: bool| {
+            let mut r = EgWalkerText::new();
+            let mut events = vec![insert(1, A, 1, &[], 0, "x")];
+            let mut prev_control = 2;
+            events.push(undo(2, A, 90, &[1], A, 1));
+            let mut id = 3;
+            for _ in 1..len {
+                if interleave {
+                    events.push(insert(id, B, id, &[id - 1], 0, "y"));
+                    id += 1;
+                }
+                events.push(revert(id, A, 90 + id, &[id - 1], &[prev_control]));
+                prev_control = id;
+                id += 1;
+            }
+            apply_all(&mut r, &events);
+            r.check_invariants().unwrap();
+            let mut reference = ReferenceText::default();
+            apply_all(&mut reference, &events);
+            assert!(r.visible() == reference.visible(), "{len} {interleave}");
+            let s = r.stats();
+            (s.control_edges, s.replayed, s.rebuilds)
+        };
+        let lens = [64u64, 128, 256];
+        let quad: Vec<_> = lens.iter().map(|&l| measure(l, false)).collect();
+        for (&l, &(edges, replayed, rebuilds)) in lens.iter().zip(&quad) {
+            assert_eq!((replayed, rebuilds), (1, 1), "L = {l}");
+            assert!(edges <= 2 * l * l + 8 * l, "L = {l}: {edges} edges");
+        }
+        for w in quad.windows(2) {
+            let ratio = w[1].0 as f64 / w[0].0 as f64;
+            assert!((3.0..=4.5).contains(&ratio), "{quad:?}");
+        }
+        let cubic: Vec<_> = lens.iter().map(|&l| measure(l, true)).collect();
+        for w in cubic.windows(2) {
+            let edges = w[1].0 as f64 / w[0].0 as f64;
+            let replayed = w[1].1 as f64 / w[0].1 as f64;
+            assert!((6.0..=8.5).contains(&edges), "{cubic:?}");
+            assert!((3.0..=4.5).contains(&replayed), "{cubic:?}");
+        }
+        eprintln!("revert chain (edges, replayed, rebuilds): {quad:?} {cubic:?}");
+    }
+
     /// `base_is_admissible` judges the base only (U2 review, finding 7): on
     /// an empty replica, an insert at position 1 is out of range, yet the
     /// empty base is admissible for it.

@@ -675,18 +675,23 @@ impl Walker {
     /// and advanced events. Moving back to the previous frontier restores
     /// the same records and counts, not the same node layout (module docs,
     /// "Structures").
-    pub(super) fn move_to(&mut self, store: &Store, parents: &[u32]) -> (usize, usize) {
+    pub(super) fn move_to(&mut self, store: &Store, parents: &[u32]) -> Moves {
         let (retreat, advance) = diff(store, &self.prepare, parents, self.base);
+        let mut edges = 0;
         // `retreat` and `advance` are descending.
         for &i in &retreat {
-            self.shift(store, i, false);
+            edges += self.shift(store, i, false);
         }
         for &i in advance.iter().rev() {
-            self.shift(store, i, true);
+            edges += self.shift(store, i, true);
         }
         self.prepare.clear();
         self.prepare.extend_from_slice(parents);
-        (retreat.len(), advance.len())
+        Moves {
+            retreats: retreat.len(),
+            advances: advance.len(),
+            edges,
+        }
     }
 
     /// Retreats (`forward = false`) or advances (`forward = true`) event
@@ -696,8 +701,9 @@ impl Walker {
     /// the `Undo`s covering it follow it, so they advance after it and
     /// retreat before it. So an insert moves between [`Prep::ABSENT`] and
     /// [`Prep::VISIBLE`], and a moving delete always counts on its targets.
-    /// A control op is turned on or off ([`control::propagate`]).
-    fn shift(&mut self, store: &Store, i: u32, forward: bool) {
+    /// A control op is turned on or off ([`control::propagate`]). Returns
+    /// the list entries its propagation visited (0 for a primary op).
+    fn shift(&mut self, store: &Store, i: u32, forward: bool) -> usize {
         let r = store.rec(i);
         debug_assert!(
             r.kind.is_control() || self.pc[(i - self.base) as usize] == 0,
@@ -721,7 +727,7 @@ impl Walker {
             Kind::Delete => self.count_targets(i, forward),
             Kind::Undo | Kind::Revert => {
                 let list: Vec<u32> = store.ctl(i).collect();
-                let flips = control::propagate(
+                let (flips, edges) = control::propagate(
                     store,
                     r.kind,
                     &list,
@@ -732,8 +738,10 @@ impl Walker {
                     },
                 );
                 self.apply_prep_flips(store, &flips);
+                return edges;
             }
         }
+        0
     }
 
     /// Adds (`add`) or removes delete `d`'s contribution to the prepare
@@ -912,6 +920,9 @@ impl Walker {
     /// the replica's final undone bits and the document to update
     /// ([`Walker::apply_eff_flips`]). A rebuild passes `None`: its effect
     /// state is final already.
+    ///
+    /// Returns the characters shown and hidden in the effect version, and
+    /// the list entries the prepare propagation visited.
     pub(super) fn apply_control(
         &mut self,
         store: &Store,
@@ -919,10 +930,10 @@ impl Walker {
         kind: Kind,
         list: &[u32],
         effect: Option<Effect<'_>>,
-    ) -> (usize, usize) {
+    ) -> (usize, usize, usize) {
         debug_assert_eq!(self.base as usize + self.pc.len(), i as usize, "(W5)");
         self.pc.push(0);
-        let flips = control::propagate(
+        let (flips, edges) = control::propagate(
             store,
             kind,
             list,
@@ -933,10 +944,10 @@ impl Walker {
             },
         );
         self.apply_prep_flips(store, &flips);
-        let changed = effect.map_or((0, 0), |e| self.apply_eff_flips(store, e));
+        let (shown, hidden) = effect.map_or((0, 0), |e| self.apply_eff_flips(store, e));
         self.prepare.clear();
         self.prepare.push(i);
-        changed
+        (shown, hidden, edges)
     }
 
     /// Applies the net flips of the effect version's undone bits (one live
@@ -1542,6 +1553,15 @@ impl fmt::Debug for Walker {
             .field("prepare_counts", &self.pc)
             .finish()
     }
+}
+
+/// What [`Walker::move_to`] did: events retreated and advanced, and the
+/// list entries the control ops among them visited in propagation.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Moves {
+    pub(super) retreats: usize,
+    pub(super) advances: usize,
+    pub(super) edges: usize,
 }
 
 /// What a live control op does to the effect version, for
