@@ -44,7 +44,10 @@
 //! every pair (history, causal delivery order) is exactly one path. Every
 //! prefix of a path is itself an in-bound history (the bound is closed
 //! under taking down-sets), so comparing at every node is "after every
-//! event in every order". A path counts as a history when its sequence is
+//! event in every order". "Comparing" is `visible()` against the reference,
+//! plus `undone()` and `control()` empty on all three replicas (B3: the
+//! other two U9 outputs of a history without control ops). A path counts as
+//! a history when its sequence is
 //! `causal_order` of its set (smallest ready ID first), so each event set
 //! is counted once. Nothing else is deduplicated: histories that differ
 //! only by renaming IDs are all checked.
@@ -431,7 +434,8 @@ fn text_trace(events: &[TextEvent]) -> String {
     out
 }
 
-/// Applies `event` to clones of `state` and compares the three replicas.
+/// Applies `event` to clones of `state` and compares the three replicas:
+/// equal `visible()`, and empty `undone()` and `control()` on each.
 /// Panics with a trace on any disagreement.
 fn text_step(state: &TextReplicas, path: &TextPath, event: &TextEvent) -> TextReplicas {
     let trace = || {
@@ -469,6 +473,33 @@ fn text_step(state: &TextReplicas, path: &TextPath, event: &TextEvent) -> TextRe
                 to_string(&got),
             );
         }
+    }
+    // The other two U9 outputs: without a control op both are empty. The
+    // undo walk below does not count a history without a control op and
+    // relies on this check for it (U11).
+    for (name, undone, control) in [
+        (
+            "ReferenceText",
+            next.reference.undone(),
+            next.reference.control(),
+        ),
+        (
+            "EgWalkerText::new()",
+            next.optimized.undone(),
+            next.optimized.control(),
+        ),
+        (
+            "EgWalkerText::without_optimizations()",
+            next.plain.undone(),
+            next.plain.control(),
+        ),
+    ] {
+        assert!(
+            undone.is_empty() && control.is_empty(),
+            "{name} reports undo state without a control op:\n{}undone {undone:?}\n\
+             control {control:?}",
+            trace()
+        );
     }
     next
 }
@@ -721,19 +752,22 @@ fn text_every_4_event_history_shard_1() {
 /// history would not be counted. The comparison (all three U9 outputs of
 /// `ReferenceText`, `EgWalkerText::new()`,
 /// `EgWalkerText::without_optimizations()` and the model, after every
-/// event) is ignored until U1 and U2 land; the counts and coverage flags
-/// run now, from the model alone. Every layer and shard asserts its exact
-/// size and that every coverage flag (`FLAG_NAMES`) occurs.
+/// event) runs on the replicas; the count tests run the same walk from the
+/// model alone. Every layer and shard asserts its exact size and that every
+/// coverage flag (`FLAG_NAMES`) occurs. Histories without a control op are
+/// compared in full by the 1a walk, whose step also asserts empty
+/// `undone()` and `control()`.
 ///
 /// **Size** (2026-11-23): 72 and 10,872 histories of 2 and 3 events (72
 /// and 16,416 delivery paths); 1,189,464 histories of 4 events with
 /// 3,067,920 delivery paths, split into `SHARDS` = 16 tests by the index of
 /// the 2-event prefix. In a debug build, counting from the model alone
 /// takes 3–6 s per shard (60 s CPU for the 4-event level). The comparison
-/// was timed only with model stand-ins for the replicas (scratch, not
-/// committed): about 29 s for one eighth of the level, so about 15 s per
-/// shard here. If a shard exceeds 60 s with the real replicas, raise
-/// `SHARDS`.
+/// with the real replicas, debug build, 2026-11-23, on a 12-core machine
+/// with the default 12 test threads: the 16 shards took 45 s wall time
+/// together; each of the first 12 (running at once) took 27–30 s, each of
+/// the last 4 took 16–17 s. If a shard exceeds 60 s, raise `SHARDS` (and
+/// re-pin `SHARD_SIZES`).
 mod text_undo {
     use super::{
         TEXT_EVENTS, TEXT_INSERTS, TEXT_SPLIT_DEPTH, down_set, is_antichain, stays_canonical,
