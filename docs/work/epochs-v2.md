@@ -50,7 +50,7 @@ The compaction spec went through four cross-model rounds (r1, r2, design tables,
 
 The deferral assessment found that v1 ops need no epoch fields, provided the following hold. Phase 2–4 work items cite this list.
 
-1. **Every signed original is kept**, addressable by `OpId`, with its exact bytes. Under rules v1 nothing is reclaimed (D31). Storage keeps originals in segments, so that a closure can later be reclaimed as a unit (ADR 0019's hot layer and cold archive).
+1. **Every signed original is kept**, addressable by `OpId`, with its exact body bytes and the kept signature (D34; `1b-b5.md` §A.4). Under rules v1 nothing is reclaimed (D31). Storage keeps originals in segments, so that a closure can later be reclaimed as a unit (ADR 0019's hot layer and cold archive).
 2. **Per-DAG structure.**
    - Indexes keep each document's text DAG, the tree DAG and the authorization chain apart.
    - Validity uses `ledger_past` (all dependencies), and replay uses `replay_past` (own-DAG parents).
@@ -61,7 +61,7 @@ The deferral assessment found that v1 ops need no epoch fields, provided the fol
    - validity from the op's own past;
    - a later classification step, the hook for v2 main-line eligibility.
 
-   Delivery outcomes are distinct: `applied`, `parked`, `duplicate`, `rejected`. Rules v2 adds `late` and `pending`.
+   Delivery outcomes are distinct: `applied`, `parked`, `duplicate`, `rejected`, plus `held` and the copy-scoped `copy-refused` (D34; `1b-b5.md` §A.7). Rules v2 adds `late` and `pending`.
 4. **Version-monotonic dependencies.** These are implemented and tested from rules v1 on, with unknown-version handling (architecture §4, D31).
 5. **Sync** pages by closure. The protocol leaves room for barrier rounds and for transporting manifests and receipts.
 6. **The undo implementation** keeps, from v1 on:

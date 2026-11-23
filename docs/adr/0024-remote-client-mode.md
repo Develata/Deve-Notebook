@@ -93,7 +93,7 @@ Alternatives considered:
      Peers validate the grant from the root signature and ledger facts alone. They never ask the server whether a challenge was fresh. B5 publishes a pair of canonical signed examples, request and grant, before it encodes grants.
 
      The owner compares the fingerprint on the approving screen with the one the device shows. Until the grant exists, the client is read-only.
-   - **No device holds the owner key.** The recovery bundle must first restore the ability to sign with it. Where the owner key lives in that case is open.【开】
+   - **No device holds the owner key.** The recovery bundle must first restore the ability to sign with it. Where the owner key lives in that case is open.【开】 Root-key rotation and loss recovery are not in rules v1 (D34; `docs/work/1b-b5.md` G6).
    - **Membership** (D30: membership and lease are fields of grants).
      - **Write member.** A remote device that may write is a write member while one of its write grants is active.
      - **Suspension.** On lease expiry the owner suspends a grant with a revocation that names that grant.

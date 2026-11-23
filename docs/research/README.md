@@ -31,6 +31,7 @@ Dated research behind the re-architecture (ADR 0016–0020). Evidence, not live 
 | `2026-11-23-b3-u2-codex-review.md` | GPT-6.2 review of B3 U2, undo in EgWalkerText (2 blockers: control-pool capacity, written obligations; equivalent representations accepted) |
 | `2026-11-23-b3-u3-codex-review.md` | GPT-6.2 review of B3 U3, tree undo and V4 (PASS; 5 should-fix) |
 | `2026-11-23-b3-u4-codex-review.md` | GPT-6.2 review of B3 U4, test infrastructure (2 blockers in the gates) |
+| `2026-11-24-b5-fixture-model.md` | The throwaway model that checked B5's fixtures: what it modelled, the final run, fifteen mutation checks, and its limits; P3 is the binding test (D34) |
 | `2026-11-24-b5-r6-codex-review.md` | GPT-6.2 review of the B5 spec r6 (both parts not ready; 3 blockers: closure serving after upgrades, numeric IPv4 hosts, model containers; answered in r7) |
 | `2026-11-24-b5-r5-codex-review.md` | GPT-6.2 review of the B5 spec r5 (both parts not ready; 2 blockers: model evidence, IPv6 server form; answered in r6) |
 | `2026-11-24-b5-r4-codex-review.md` | GPT-6.2 review of the B5 spec r4 (both parts not ready; 3 blockers: grant statics, large-frontier base, oracle independence; answered in r5) |
