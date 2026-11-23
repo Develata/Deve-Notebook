@@ -14,7 +14,8 @@
 |---|---|
 | L0 | **done** (`d4a8c6445`). 18 ops of every payload kind and G-1, encoded independently. Every cross-check agrees with the reviewers' values ([record](../research/2026-11-24-b5-vectors/README.md)). |
 | L1 | **done on `work/1b-b5-integration`**, awaiting L4's review because it touches `deve-crdt`. The gates pass: fmt, clippy, 234 tests with 0 failures and 1 ignored, and the wasm build. The pinned history counts are unchanged, and the ignored release tree bound passes in 94 s. |
-| L0.5, L2, L3, L3.5, L4 | waiting |
+| L0.5 | **done on `work/1b-b5-integration`.** The `deve-ledger` skeleton (sha2 0.10 and ed25519-dalek 2.2, with their memory notes) and the 75 frozen fixture rows in `crates/deve-ledger/tests/common/fixtures.rs`, generated from the §F list. It pins `rcpt`'s lone `0x13` tag, the simulated rules-2 and rules-0 headers, and the intent numbering. The shape tests pass, with counts matching the reviewers' independent tally (36 admitted, 6 parked, 2 unsupported, 6 unrecorded). The gates pass: 238 tests with 0 failures. |
+| L2, L3, L3.5, L4 | waiting |
 
 ## Items
 

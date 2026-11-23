@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/deve-model", "crates/deve-crdt", "crates/deve-proto-bench"]
+members = ["crates/deve-model", "crates/deve-crdt", "crates/deve-ledger", "crates/deve-proto-bench"]
 # Evidence tools with heavy dependencies stay out of the workspace gates.
 exclude = ["tools/loro-diff"]
 resolver = "3"
@@ -19,6 +19,13 @@ thiserror = "2"
 # Dev-only: property tests that deve-crdt changes require (AGENTS.md gates).
 proptest = "1"
 deve-crdt = { path = "crates/deve-crdt" }
+# Op v1 hashing and signing (deve-ledger, docs/work/1b-b5.md §A.4, §A.5; report §5).
+# sha2: SHA-256, no heap, a few KiB of code. ed25519-dalek: strict verification
+# and signing from a seed; legacy_compatibility stays off (§A.5). Its
+# precomputed basepoint table is static, tens of KiB in the binary; no heap at
+# rest. Measured in L2 (docs/work/1b-b5-impl.md).
+sha2 = "0.10"
+ed25519-dalek = "2.2"
 # Bench only (deve-proto-bench, docs/work/1b.md B1): trace and artifact JSON,
 # and binary error handling. Not in any shipped binary.
 serde = { version = "1", features = ["derive"] }

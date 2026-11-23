@@ -1,0 +1,24 @@
+[package]
+name = "deve-ledger"
+description = "Op v1 encoding, signing and validation for the Deve-Notebook ledger (docs/work/1b-b5.md)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+deve-model.workspace = true
+deve-crdt.workspace = true
+thiserror.workspace = true
+sha2.workspace = true
+ed25519-dalek.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+# The kernel's capacity seam for the hold tests (docs/work/1b-b5-impl.md, L1).
+deve-crdt = { workspace = true, features = ["testkit"] }
+
+[lints]
+workspace = true
