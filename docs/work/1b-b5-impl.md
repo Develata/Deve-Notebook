@@ -1,0 +1,50 @@
+# Phase 1b B5: Op v1 encoding, signing and validation, implementation
+
+- **Spec:** [1b-b5.md](1b-b5.md) r9, signed off by the owner on 2026-11-24 (D35).
+- **Phase:** roadmap Phase 1b, B5. Rules v1 only.
+- **Way of working.** As in B3 ([1b-b3.md](1b-b3.md)):
+  - Writers own disjoint files on their own branches.
+  - Claude reruns the gates and reads the diff.
+  - A `codex-reviewer` pass comes before anything merges to `main`.
+  - An agent's report is not acceptance.
+
+## Items
+
+| Item | Owner | Content | Done when |
+|---|---|---|---|
+| L0 vectors | Claude | An independent script (Python, `cryptography`, run with `uv`) reads the fixture table of the signed-off spec §F and encodes from it, never from the model or Rust. It covers: <ul><li>G-1's request and grant `g4`;</li><li>at least one op of every payload kind (`Insert`, `Delete`, `Move` with `New` and with `Existing`, `Undo`, `Revert`, `Anchor`, `Grant`, `Revocation`), with their dependency closure;</li><li>the 1 MiB `t0` variant.</li></ul>For each it gives the body, `OpId`, signature, `RepoId` and digest. The output is a vector file with its script and a research record. | Committed *before* the `deve-ledger` branch exists (ADR 0024, D35). It agrees with the reviewers' independent numbers: the G-1 digest `8d736e5c…`, `g4`'s `OpId` `aa826e2d…`, and the 1 MiB `t0`'s `OpId` `b7e5fee1…`. On a disagreement, stop and find the misreading; never tune the script to match. |
+| L0.5 frozen fixtures | Claude | The 75 §F rows become Rust data (`crates/deve-ledger/tests/common/fixtures.rs`), generated from the same list that produced §F, with every field and expected outcome. It pins what the spec leaves open: `rcpt`'s bytes after tag `0x13`, and the simulated rules-2 ops. The crate skeleton (`Cargo.toml`, an empty `lib.rs`) is created here. | Writers do not edit expected outcomes. Changes go through Claude. |
+| L1 model types and kernel seam | Claude | **`deve-model`:** <ul><li>`RepoId`, `BranchId` (`MAIN`), `SignerKey`, `ActorId::ROOT`;</li><li>`NodeKind` and `NodeRef::New(NodeKind)`;</li><li>the envelope, payload, grant and revocation types;</li><li>the `id.rs` doc comment (G2).</li></ul>**`deve-crdt`:** <ul><li>the kernel ignores `NodeKind`;</li><li>every fixture is updated mechanically, and the exhaustive and property tests derive `NodeKind` rather than enumerating it;</li><li>the test-only capacity limit becomes reachable from `deve-ledger`'s tests, through `cfg(any(test, feature = "testkit"))` and a `set_capacity_limit` on `EgWalkerText` under `testkit`. There is no change to the default build.</li></ul> | The gates pass with no change to any expected output, and the history counts are identical: 1,189,464 text histories, and the tree shards. The ignored release tree bound runs once. The wasm build of `deve-model` passes. |
+| L2 codec | writer | A new crate, `deve-ledger`: <ul><li>canonical encode and decode (§A.1–§A.6), with the decoder obligations and the stage 1–3 errors in the spec's order;</li><li>`OpId`, `RepoId` and the domain tags (§A.4);</li><li>strict Ed25519 (§A.5);</li><li>the enrolment request and its digest (§B.5).</li></ul> | P1, P2 and P4 pass. Every encoding and signature vector of §F passes. L0's file is reproduced byte for byte. The Ed25519 test vectors are vendored only after a licence check at their pinned commit. |
+| L3 validation | writer | An in-memory ledger: <ul><li>stages 4–12, with the five outcomes and per-delivery responses (§A.7);</li><li>the fixpoint rule, holds and limit raising;</li><li>branch visibility, document existence, anchors and authorization (§B.3, §B.4);</li><li>stages 11 and 12 through `deve-crdt`'s replicas, with holds tested through the kernel's own limit seam, never a re-implemented limit.</li></ul> | Every L0.5 fixture row passes, as do the holds, boundary and upgrade scenarios. |
+| L3.5 P3 oracle | a second writer, not L3's | P3: generated histories over every delivery order, checked after every delivery against an oracle written from the spec. The oracle uses no ledger internals and has its own dependency classification and fixpoint. | Every mutation in the [fixture model record](../research/2026-11-24-b5-fixture-model.md) that applies to the Rust ledger is injected and caught. A mutation that passes is a P3 gap. |
+| L4 gates and review | Claude | The AGENTS.md gates, the wasm build, and a cross-model review of L0.5–L3.5, including the `deve-crdt` seam. The reviewer recomputes L0's vector file independently. | The review passes, or its findings are fixed and checked by a delta review |
+
+**Acceptance commands** (every item, on its branch and again on `main`):
+
+```bash
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+cargo build --locked -p deve-model --target wasm32-unknown-unknown
+```
+
+**Docs each item updates:**
+
+- this file's status;
+- [1b.md](1b.md)'s B5 row;
+- research records for L0 and the L4 review;
+- architecture §5 when `deve-ledger` first appears in the workspace.
+
+## Dependencies (the spec's crate plan; report §5)
+
+- **`sha2` 0.10.** SHA-256 for `OpId`, `RepoId` and the digest. No heap; a few KiB of code.
+- **`ed25519-dalek` 2.2,** without `legacy_compatibility`. Strict verification and signing from a 32-byte seed. curve25519-dalek's precomputed basepoint table is static, in the binary, on the order of tens of KiB. Verification runs on the stack, with no heap at rest. L2 measures and records both.
+- **`thiserror`.** Already a workspace dependency.
+- **Dev only:** `proptest`, already present.
+
+## Boundaries
+
+- No change to the kernel's behaviour. `deve-crdt` sees `NodeKind` only as a field it ignores.
+- No persistence. redb and the storage prototype are B6.
+- The throwaway fixture model is not ported. L3's tests are written from the spec, and P3 is the binding test (D34).
