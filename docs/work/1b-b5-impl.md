@@ -15,7 +15,8 @@
 | L0 | **done** (`d4a8c6445`). 18 ops of every payload kind and G-1, encoded independently. Every cross-check agrees with the reviewers' values ([record](../research/2026-11-24-b5-vectors/README.md)). |
 | L1 | **done on `work/1b-b5-integration`**, awaiting L4's review because it touches `deve-crdt`. The gates pass: fmt, clippy, 234 tests with 0 failures and 1 ignored, and the wasm build. The pinned history counts are unchanged, and the ignored release tree bound passes in 94 s. |
 | L0.5 | **done on `work/1b-b5-integration`.** The `deve-ledger` skeleton (sha2 0.10 and ed25519-dalek 2.2, with their memory notes) and the 75 frozen fixture rows in `crates/deve-ledger/tests/common/fixtures.rs`, generated from the §F list. It pins `rcpt`'s lone `0x13` tag, the simulated rules-2 and rules-0 headers, and the intent numbering. The shape tests pass, with counts matching the reviewers' independent tally (36 admitted, 6 parked, 2 unsupported, 6 unrecorded). The gates pass: 238 tests with 0 failures. |
-| L2, L3, L3.5, L4 | waiting |
+| L2 | **done on `work/1b-b5-integration`** (`0a57d5ca0`..`8166c3835`, written by an Opus writer and checked by Claude). <ul><li>**The codec:** stages 1–4 and 6, hashing, strict Ed25519, and the enrolment request.</li><li>**Vectors:** every entry of L0's `vectors.json` is reproduced byte for byte.</li><li>**Fixtures:** all 75 rows give their expected stage 1–4 results.</li><li>**Properties:** P1 over 2,048 ops; P2 over random mutations plus an exhaustive single-mutation sweep of the 75 rows (more than 100,000 mutants); P4.</li><li>**Ed25519 vectors:** the 12 Taming vectors are vendored under Apache-2.0, and only case 3 is accepted, matching the reviewers.</li><li>**Gates, rerun by Claude:** 299 tests with 0 failures; fmt, clippy and wasm pass.</li><li>**Measured memory** (macOS arm64, release; see the table below).</li></ul> |
+| L3, L3.5, L4 | waiting |
 
 ## Items
 
@@ -49,7 +50,19 @@ cargo build --locked -p deve-model --target wasm32-unknown-unknown
 
 - **`sha2` 0.10.** SHA-256 for `OpId`, `RepoId` and the digest. No heap; a few KiB of code.
 - **`ed25519-dalek` 2.2,** without `legacy_compatibility`. Strict verification and signing from a 32-byte seed. curve25519-dalek's precomputed basepoint table is static, in the binary, on the order of tens of KiB. Verification runs on the stack, with no heap at rest. L2 measures and records both.
+- **Measured in L2.** Size figures are code plus constant sections, macOS arm64, release.
+
+  | Build | Added size |
+  |---|---|
+  | `sha2` | +8 KB |
+  | `sha2` and verification (a replica) | +48 KB |
+  | `sha2`, signing and verification (tools) | +88 KB |
+
+  - **No heap allocation at rest:** none on first use, and none on a successful verify or sign.
+  - **A failed verify** allocates one boxed error source, freed at once.
+  - **The wrapper** adds one transient buffer of `21 + body` bytes per call.
 - **`thiserror`.** Already a workspace dependency.
+- **`serde_json`, dev only:** it reads L0's vector file and the vendored Ed25519 vectors. It is already a workspace dependency of the B1 bench.
 - **Dev only:** `proptest`, already present.
 
 ## Boundaries
