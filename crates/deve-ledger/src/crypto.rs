@@ -13,10 +13,14 @@
 //! (`check_scalar`), small-order `R` and `A`, and compares the recomputed
 //! `R` with the signature's `R` bytes, which also rejects a non-canonical `R`.
 //!
-//! **Memory.** Verification and signing run on the stack, except for one
-//! transient buffer holding `tag ‖ message` (dalek takes the message as one
-//! slice). Nothing is allocated at rest: the precomputed basepoint table is
-//! static.
+//! **Memory.** Nothing is allocated at rest: curve25519-dalek's precomputed
+//! tables are static, and a first verification allocates nothing (no lazy
+//! initialisation). Verification and signing run on the stack, except for
+//! one transient buffer holding `tag ‖ message` (dalek takes the message as
+//! one slice) and, when verification fails, the small boxed error source
+//! that ed25519-dalek's default `std` feature attaches to its error; both
+//! are freed before the function returns. Measured for L2 in a scratch
+//! crate with a counting allocator.
 
 use crate::error::Error;
 use crate::hash::{TAG_ENROL_SIG, TAG_OP_SIG};
