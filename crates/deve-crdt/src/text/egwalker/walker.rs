@@ -86,11 +86,18 @@
 //! list order, `a_0` the root, and `s_q` the node that follows `a_q` in the
 //! traversal of `tree(C)` including tombstones (or `end`). Every event not
 //! in `C` has all of `C` in its past, so for each later insert the prepare
-//! version contains `C`. The base check gives, for every version reached
-//! (`egwalker` module docs, points 3 and 4): **tombstones of `C` stay
-//! invisible**, and a visible character of `C` that becomes invisible never
-//! becomes visible again. 1a had this for free (no undo); with undo it is
-//! exactly what the base check is for. Then:
+//! version contains `C`. The base check gives, for every version `V ⊇ C`
+//! the state reaches, prepare or effect (`egwalker` module docs, "Base
+//! check", points 3–5):
+//!
+//! - **tombstones of `C` are invisible in `V`**;
+//! - a visible character `a` of `C` is visible in `V` iff no delete in `V \
+//!   C` targets it, and no such delete is ever undone.
+//!
+//! The second is a statement per version. `P` can retreat past such a
+//! delete, and then `a` is visible in `P` again; only the effect version,
+//! which only grows, keeps a hidden `a` hidden. 1a had both for free (no
+//! undo); with undo they are exactly what the base check is for. Then:
 //!
 //! 1. **Gaps.** Every later character lies strictly between some `a_q` and
 //!    `s_q` in list order. By induction over inserts: the left origin `L`
@@ -120,10 +127,12 @@
 //!    is a real record with its true tree data either way, so this changes
 //!    nothing above.
 //! 4. **States.** A base character's state needs no undo data: it is never
-//!    undone, and only deletes after `C` that no control op reaches hide
-//!    it, so its delete count and deleted bit are exact without knowing its
-//!    insert. Every character a control op of the replay touches is a real
-//!    record (inserted after `C`).
+//!    undone, and the deletes after `C` that target it are never undone. So
+//!    its prepare delete count is the number of deletes in `P \ C` that
+//!    target it (it goes up and down as `P` moves, like any other
+//!    character's), and its effect bit is whether `E` holds one; both are
+//!    exact without knowing its insert. Every character a control op of the
+//!    replay touches is a real record (inserted after `C`).
 //!
 //! So the visible characters, and their order, are the same as with the
 //! full state. This is the FugueMax counterpart of [E] §3.5's observation
@@ -183,10 +192,14 @@
 //!
 //! Because the records are a function of the character-level state (W3),
 //! and that state and `pc` are functions of `P` and the applied events (I2,
-//! I3, W5), moving the prepare version away and back restores exactly the
-//! same records and counts. `EgWalkerText::apply` relies on this to leave
-//! the replica unchanged when an event fails validation, instead of cloning
-//! the state.
+//! I3, W5), moving the prepare version away and back restores the same
+//! records, in the same order with the same states, and the same counts.
+//! `EgWalkerText::apply` relies on this to leave the replica's logical
+//! state unchanged when an event fails validation, instead of cloning the
+//! state. The B-tree's node layout is not part of it: splitting a record
+//! can split a full leaf, and merging the records back later does not undo
+//! that split (`seq` removes only empty leaves). Nothing the replica
+//! outputs or decides reads the layout, and the `Debug` rendering omits it.
 //!
 //! # Complexity
 //!
@@ -660,19 +673,25 @@ impl Walker {
     /// Precondition: `prefix(base) ⊆ Events(parents)` (the base is critical
     /// for the event about to be applied). Returns the numbers of retreated
     /// and advanced events. Moving back to the previous frontier restores
-    /// the records exactly (module docs, "Structures").
-    pub(super) fn move_to(&mut self, store: &Store, parents: &[u32]) -> (usize, usize) {
+    /// the same records and counts, not the same node layout (module docs,
+    /// "Structures").
+    pub(super) fn move_to(&mut self, store: &Store, parents: &[u32]) -> Moves {
         let (retreat, advance) = diff(store, &self.prepare, parents, self.base);
+        let mut edges = 0;
         // `retreat` and `advance` are descending.
         for &i in &retreat {
-            self.shift(store, i, false);
+            edges += self.shift(store, i, false);
         }
         for &i in advance.iter().rev() {
-            self.shift(store, i, true);
+            edges += self.shift(store, i, true);
         }
         self.prepare.clear();
         self.prepare.extend_from_slice(parents);
-        (retreat.len(), advance.len())
+        Moves {
+            retreats: retreat.len(),
+            advances: advance.len(),
+            edges,
+        }
     }
 
     /// Retreats (`forward = false`) or advances (`forward = true`) event
@@ -682,8 +701,9 @@ impl Walker {
     /// the `Undo`s covering it follow it, so they advance after it and
     /// retreat before it. So an insert moves between [`Prep::ABSENT`] and
     /// [`Prep::VISIBLE`], and a moving delete always counts on its targets.
-    /// A control op is turned on or off ([`control::propagate`]).
-    fn shift(&mut self, store: &Store, i: u32, forward: bool) {
+    /// A control op is turned on or off ([`control::propagate`]). Returns
+    /// the list entries its propagation visited (0 for a primary op).
+    fn shift(&mut self, store: &Store, i: u32, forward: bool) -> usize {
         let r = store.rec(i);
         debug_assert!(
             r.kind.is_control() || self.pc[(i - self.base) as usize] == 0,
@@ -707,7 +727,7 @@ impl Walker {
             Kind::Delete => self.count_targets(i, forward),
             Kind::Undo | Kind::Revert => {
                 let list: Vec<u32> = store.ctl(i).collect();
-                let flips = control::propagate(
+                let (flips, edges) = control::propagate(
                     store,
                     r.kind,
                     &list,
@@ -718,8 +738,10 @@ impl Walker {
                     },
                 );
                 self.apply_prep_flips(store, &flips);
+                return edges;
             }
         }
+        0
     }
 
     /// Adds (`add`) or removes delete `d`'s contribution to the prepare
@@ -898,6 +920,9 @@ impl Walker {
     /// the replica's final undone bits and the document to update
     /// ([`Walker::apply_eff_flips`]). A rebuild passes `None`: its effect
     /// state is final already.
+    ///
+    /// Returns the characters shown and hidden in the effect version, and
+    /// the list entries the prepare propagation visited.
     pub(super) fn apply_control(
         &mut self,
         store: &Store,
@@ -905,10 +930,10 @@ impl Walker {
         kind: Kind,
         list: &[u32],
         effect: Option<Effect<'_>>,
-    ) -> (usize, usize) {
+    ) -> (usize, usize, usize) {
         debug_assert_eq!(self.base as usize + self.pc.len(), i as usize, "(W5)");
         self.pc.push(0);
-        let flips = control::propagate(
+        let (flips, edges) = control::propagate(
             store,
             kind,
             list,
@@ -919,10 +944,10 @@ impl Walker {
             },
         );
         self.apply_prep_flips(store, &flips);
-        let changed = effect.map_or((0, 0), |e| self.apply_eff_flips(store, e));
+        let (shown, hidden) = effect.map_or((0, 0), |e| self.apply_eff_flips(store, e));
         self.prepare.clear();
         self.prepare.push(i);
-        changed
+        (shown, hidden, edges)
     }
 
     /// Applies the net flips of the effect version's undone bits (one live
@@ -951,9 +976,18 @@ impl Walker {
     /// Every flipped op is at or after `base`, and so is every character
     /// they touch (`egwalker` module docs, "Base check"), so all keys are
     /// character numbers.
-    /// Cost: `O(F log F + P log U)` plus the record updates, for `F` flipped
-    /// ranges, `P` target ranges in the state and `U` ranges of flipped
-    /// deletes.
+    ///
+    /// The deleted bits within `redo` come from the active delete ranges
+    /// that meet `redo`, taken whole and merged first, then intersected with
+    /// the merged `redo` by two pointers. Intersecting each delete range with
+    /// `redo` separately would make one piece per pair: `m` concurrent
+    /// deletes over a whole insert and `u` undone small deletes inside it
+    /// give `m·u` pieces before any merge (U2 review, finding 3).
+    ///
+    /// Cost: `O(F log F + P log U + P' log P' + U)` plus the record updates,
+    /// for `F` flipped ranges, `P` target ranges in the state, `U` ranges of
+    /// flipped deletes and `P' ≤ P` active target ranges that meet them;
+    /// extra space `O(F + P' + U)`.
     fn apply_eff_flips(&mut self, store: &Store, effect: Effect<'_>) -> (usize, usize) {
         let Effect { flips, undone, doc } = effect;
         // Characters whose state is recomputed, and among them the targets
@@ -979,6 +1013,7 @@ impl Walker {
         // Within `redo`, the characters some delete still hides.
         let mut hidden: Vec<(u32, u32)> = Vec::new();
         if !redo.is_empty() {
+            let mut active: Vec<(u32, u32)> = Vec::new();
             let mut start = 0;
             for &(d, end) in &self.targets {
                 if !undone(d) {
@@ -986,14 +1021,17 @@ impl Walker {
                         // A base target is never in `redo` (its delete is
                         // never flipped), so it is skipped.
                         if let Key::Char(n) = range.start {
-                            intersect(&redo, (n, n + range.len), &mut hidden);
+                            let r = (n, n + range.len);
+                            if overlaps(&redo, r) {
+                                active.push(r);
+                            }
                         }
                     }
                 }
                 start = end;
             }
+            hidden = intersect_merged(&merge_ranges(active), &redo);
         }
-        let hidden = merge_ranges(hidden);
         // Elementary intervals of `touched`, split where membership in
         // `redo` or `hidden` changes.
         let mut cuts: Vec<u32> = Vec::new();
@@ -1517,6 +1555,15 @@ impl fmt::Debug for Walker {
     }
 }
 
+/// What [`Walker::move_to`] did: events retreated and advanced, and the
+/// list entries the control ops among them visited in propagation.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Moves {
+    pub(super) retreats: usize,
+    pub(super) advances: usize,
+    pub(super) edges: usize,
+}
+
 /// What a live control op does to the effect version, for
 /// [`Walker::apply_control`].
 ///
@@ -1557,15 +1604,37 @@ fn merge_ranges(mut ranges: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
     out
 }
 
-/// Pushes the intersections of `(a, b)` with the merged `list` to `out`.
-fn intersect(list: &[(u32, u32)], (a, b): (u32, u32), out: &mut Vec<(u32, u32)>) {
-    let first = list.partition_point(|r| r.1 <= a);
-    for &(x, y) in &list[first..] {
-        if x >= b {
-            break;
+/// Whether the half-open `(a, b)` meets some range of the merged `list`.
+fn overlaps(list: &[(u32, u32)], (a, b): (u32, u32)) -> bool {
+    let k = list.partition_point(|r| r.1 <= a);
+    list.get(k).is_some_and(|r| r.0 < b)
+}
+
+/// The intersection of two merged lists (as [`merge_ranges`] returns them),
+/// merged again, in `O(|x| + |y|)` time and at most `|x| + |y|` pieces.
+///
+/// Two pointers: each step intersects the current pair and moves past the
+/// range that ends first, which meets nothing later in the other list. The
+/// pieces are ascending and disjoint, and two never touch: a piece ending
+/// at `e` and the next starting at `e` would need a range of one list to
+/// end at `e` and another range of the same list to start at `e`, which
+/// merging excludes.
+fn intersect_merged(x: &[(u32, u32)], y: &[(u32, u32)]) -> Vec<(u32, u32)> {
+    let (mut i, mut j) = (0, 0);
+    let mut out = Vec::new();
+    while i < x.len() && j < y.len() {
+        let (lo, hi) = (x[i].0.max(y[j].0), x[i].1.min(y[j].1));
+        if lo < hi {
+            out.push((lo, hi));
         }
-        out.push((x.max(a), y.min(b)));
+        if x[i].1 < y[j].1 {
+            i += 1;
+        } else {
+            j += 1;
+        }
     }
+    debug_assert!(out.windows(2).all(|w| w[0].1 < w[1].0));
+    out
 }
 
 /// Whether the merged `list` contains `x`.
@@ -1763,6 +1832,46 @@ mod tests {
         w.shift(&store, 1, false);
         assert_eq!(prep(&w), Prep::VISIBLE);
         assert_eq!(w.prepare_len(), 1);
+    }
+
+    /// [`intersect_merged`] and [`overlaps`] against a per-number brute
+    /// force, on merged lists drawn from a fixed-seed generator.
+    #[test]
+    fn range_intersection_matches_brute_force() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = |m: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            u32::try_from(seed % m).unwrap()
+        };
+        let list = |next: &mut dyn FnMut(u64) -> u32| {
+            let n = next(6);
+            merge_ranges(
+                (0..n)
+                    .map(|_| {
+                        let a = next(40);
+                        (a, a + next(8))
+                    })
+                    .collect(),
+            )
+        };
+        let members =
+            |l: &[(u32, u32)]| -> BTreeSet<u32> { l.iter().flat_map(|&(a, b)| a..b).collect() };
+        for _ in 0..2_000 {
+            let (x, y) = (list(&mut next), list(&mut next));
+            let got = intersect_merged(&x, &y);
+            let want: BTreeSet<u32> = members(&x).intersection(&members(&y)).copied().collect();
+            assert_eq!(members(&got), want, "{x:?} {y:?}");
+            assert_eq!(merge_ranges(got.clone()), got, "{x:?} {y:?}");
+            let a = next(40);
+            let r = (a, a + 1 + next(8));
+            assert_eq!(
+                overlaps(&x, r),
+                (r.0..r.1).any(|n| members(&x).contains(&n)),
+                "{x:?} {r:?}"
+            );
+        }
     }
 
     /// The record size the module docs state.

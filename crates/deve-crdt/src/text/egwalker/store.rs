@@ -13,14 +13,20 @@
 //!   internal name, never compared for document order.
 //!
 //! Both are `u32` to keep the per-event and per-run records small. A replica
-//! therefore holds fewer than `u32::MAX` events, inserted characters,
-//! stored parent links and control-list entries. If an event would reach a
-//! bound,
-//! `EgWalkerText::apply` returns `ReplayError::CapacityExceeded` after every
-//! validity check and changes nothing. 1a used `usize`. Four billion
-//! characters take 16 GB of text alone, twenty times the server's 768 MB, so
-//! the bound is not reachable in deployment; it is a replica limit, not a
-//! validity rule.
+//! therefore holds fewer than `u32::MAX` events, inserted characters and
+//! stored parent links, the three bounds of the public contract
+//! (`docs/work/1a-semantics.md` §2, `ReplayError::CapacityExceeded`). If an
+//! event would reach one, `EgWalkerText::apply` returns `CapacityExceeded`
+//! after every validity check and changes nothing. 1a used `usize`. Four
+//! billion characters take 16 GB of text alone, twenty times the server's
+//! 768 MB, so the bound is not reachable in deployment; it is a replica
+//! limit, not a validity rule.
+//!
+//! The control lists are not a fourth bound (U2 review, finding 1): their
+//! total length grows with every `Undo` of a large intent, so it can pass
+//! `u32::MAX` long before the events do. Their offsets into `ctl_pool` are
+//! `u64`. A single list fits `u32`: a cover lists distinct events, and a
+//! `Revert`'s targets are distinct stored events (strictly ascending IDs).
 //!
 //! # Undo records (Phase 1b, B3)
 //!
@@ -32,7 +38,9 @@
 //!   may cover are found without a scan of the graph.
 //! - **Control lists** (`ctl_pool`): an `Undo`'s *cover* (the primary ops
 //!   it covers, ascending), or a `Revert`'s targets (control ops, in the
-//!   order the event lists them). Both are event indices.
+//!   order the event lists them). Both are event indices; the list of
+//!   control op `c` is `ctl_pool[ctl_ends[k − 1] .. ctl_ends[k]]`, where
+//!   `k` is `c`'s ordinal among the control ops.
 //! - **`low`** ([`Store::low`]): a lower bound on the insert index of every
 //!   character whose visibility the event can change once something undoes
 //!   or reverts it. An insert's is its own index. A delete's is at most the
@@ -50,7 +58,9 @@
 //! is stored once per author. Per distinct intent key, one `intent_last`
 //! entry (a 20-byte key and a 4-byte value, about 24–55 bytes with the hash
 //! table's load factor). Per control op, 4 bytes per entry of its control
-//! list and 4 in `controls`.
+//! list, 4 in `controls` and 8 for its end in `ctl_ends`. Repeated `Undo`s
+//! of a large intent each store their whole cover, so the pool costs 4
+//! bytes per cover entry even when the later undos change nothing visible.
 //! Every growing array is a [`Chunked`] vector, so its unused capacity is at
 //! most one chunk and growing it never copies the elements (a doubling `Vec`
 //! holds up to twice its length, and three times during a reallocation). The
@@ -199,7 +209,8 @@ const NONE: u32 = u32::MAX;
 ///
 /// `pos` and `len` are the op's for inserts and deletes. For control ops,
 /// `pos` holds [`Store::low`] and `len` the length of the control list.
-/// `extra` holds a delete's `low`, and a control op's end in `ctl_pool`.
+/// `extra` holds a delete's `low`, and a control op's ordinal among the
+/// control ops (its index into `controls` and `ctl_ends`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct EventRec {
     /// End of this event's parents in the parent pool; they start at the
@@ -270,6 +281,9 @@ pub(super) struct Store {
     ctl_pool: Chunked<u32>,
     /// Indices of the control ops, ascending.
     controls: Chunked<u32>,
+    /// Per control op, by ordinal: the end of its list in `ctl_pool`. `u64`,
+    /// so that the pool is not a fourth capacity bound (module docs).
+    ctl_ends: Chunked<u64>,
     /// Test-only bound below `u32::MAX`, so that `CapacityExceeded` can be
     /// tested without four billion characters.
     #[cfg(test)]
@@ -309,11 +323,16 @@ impl Store {
     pub(super) fn ctl(&self, i: u32) -> impl Iterator<Item = u32> + '_ {
         let r = self.recs.get(i as usize);
         debug_assert!(r.kind.is_control());
-        let end = r.extra as usize;
-        self.ctl_pool
-            .slices(end - r.len as usize, end)
-            .flatten()
-            .copied()
+        let k = r.extra as usize;
+        let start = match k {
+            0 => 0,
+            _ => *self.ctl_ends.get(k - 1),
+        };
+        let end = *self.ctl_ends.get(k);
+        debug_assert_eq!(end - start, u64::from(r.len));
+        // The pool is in memory, so its offsets fit `usize`.
+        let at = |n: u64| usize::try_from(n).expect("pool offsets fit in memory");
+        self.ctl_pool.slices(at(start), at(end)).flatten().copied()
     }
 
     /// The lower bound `low` of event `i` (module docs, "Undo records").
@@ -398,10 +417,10 @@ impl Store {
         e
     }
 
-    /// Whether one more event with `inserted` characters, `parents`
-    /// parents and a control list of `ctl` entries fits the `u32`
-    /// numbering (module docs).
-    pub(super) fn has_room(&self, inserted: usize, parents: usize, ctl: usize) -> bool {
+    /// Whether one more event with `inserted` characters and `parents`
+    /// parents fits the `u32` numbering (module docs). Control lists are
+    /// not bounded here.
+    pub(super) fn has_room(&self, inserted: usize, parents: usize) -> bool {
         #[cfg(test)]
         let max = self.limit.unwrap_or(u32::MAX as usize);
         #[cfg(not(test))]
@@ -410,7 +429,12 @@ impl Store {
         below(self.len().checked_add(1))
             && below(self.chars().checked_add(inserted))
             && below(self.parents.len().checked_add(parents))
-            && below(self.ctl_pool.len().checked_add(ctl))
+    }
+
+    /// Total entries of the control lists. Test support.
+    #[cfg(test)]
+    pub(super) fn ctl_pool_len(&self) -> usize {
+        self.ctl_pool.len()
     }
 
     /// Sets the test-only capacity bound.
@@ -449,10 +473,15 @@ impl Store {
                 for &t in &e.ctl {
                     self.ctl_pool.push(t);
                 }
+                let ordinal =
+                    u32::try_from(self.controls.len()).expect("control ops ≤ events < u32::MAX");
                 self.controls.push(idx);
-                let count = u32::try_from(e.ctl.len()).expect("checked by has_room");
-                let end = u32::try_from(self.ctl_pool.len()).expect("checked by has_room");
-                (e.low, count, end, NONE)
+                let end = self.ctl_ends.last().copied().unwrap_or(0)
+                    + u64::try_from(e.ctl.len()).expect("usize fits u64");
+                self.ctl_ends.push(end);
+                // Distinct events (module docs), so fewer than `u32::MAX`.
+                let count = u32::try_from(e.ctl.len()).expect("a list names distinct events");
+                (e.low, count, ordinal, NONE)
             }
         };
         self.intent_prev.push(prev);
@@ -513,6 +542,12 @@ impl Store {
             .collect();
         if controls != expected {
             return Err("control index differs from the control events".into());
+        }
+        let pool_end = self.ctl_ends.last().copied().unwrap_or(0);
+        if self.ctl_ends.len() != self.controls.len()
+            || usize::try_from(pool_end) != Ok(self.ctl_pool.len())
+        {
+            return Err("control list ends differ from the pool".into());
         }
         Ok(())
     }

@@ -1008,7 +1008,7 @@ mod undo {
         e7_rebuild_base, insert, parents, revert, text_undo_errors, text_undo_fixtures, undo,
     };
     use super::{Unoptimized, apply_all};
-    use deve_crdt::text::{EgWalkerText, TextReplica, to_string};
+    use deve_crdt::text::{EgWalkerText, ReferenceText, TextReplica, to_string};
 
     fn modes() -> [EgWalkerText; 4] {
         [
@@ -1162,8 +1162,10 @@ mod undo {
     /// Rejections whose prepare-version move crosses control ops, on a kept
     /// state: `x`, its undo, a revert of it, and `y` concurrent with the
     /// revert. Probe 1 retreats the undo, probe 2 advances the revert; both
-    /// are out of range, so the state moves back. Every field must be as
-    /// before.
+    /// are out of range, so the state moves back. The logical state (the
+    /// `Debug` rendering, which omits B-tree layout) and the counters must
+    /// be as before; the layout itself is not observed (see
+    /// `rejection_keeps_logical_state_and_later_behaviour`).
     #[test]
     fn rejections_across_control_ops_leave_no_trace() {
         let setup = [
@@ -1406,7 +1408,9 @@ mod undo {
 
     /// A delete across several records, B-tree leaves and character storage
     /// chunks (4096 characters each), undone, redone and undone again: the
-    /// exact ranges split and merge with the records around them.
+    /// exact ranges split and merge with the records around them. Every
+    /// checkpoint asserts the exact surviving `(op, offset, author)` runs,
+    /// derived by hand (U2 review, finding 8), not only their number.
     #[test]
     fn delete_ranges_split_across_runs_and_chunks() {
         let long: String = "λ".repeat(5_000);
@@ -1422,18 +1426,258 @@ mod undo {
             revert(7, B, 91, &[6], &[6]),
             revert(8, B, 92, &[7], &[7]),
         ];
-        let mut texts = Vec::new();
+        // After 4, at visible positions: λ0..λ9, W, λ10..λ3999, XY,
+        // λ4000..λ4099, Z, λ4100..λ4999 (5,004 characters). The delete takes
+        // positions 5..4205: λ5..λ9, W, λ10..λ3999, XY, λ4000..λ4099, Z and
+        // λ4100..λ4200, leaving λ0..λ4 and λ4201..λ4999.
+        let l = |n: usize| "λ".repeat(n);
+        let (l10, l3990, l100, l900) = (l(10), l(3_990), l(100), l(900));
+        let (l5, l799, l4000, l1000, l5000) = (l(5), l(799), l(4_000), l(1_000), l(5_000));
+        let all = chars(&[
+            (1, 0, &l10, A),
+            (4, 0, "W", A),
+            (1, 10, &l3990, A),
+            (2, 0, "XY", B),
+            (1, 4_000, &l100, A),
+            (3, 0, "Z", H),
+            (1, 4_100, &l900, A),
+        ]);
+        let survivors = chars(&[(1, 0, &l5, A), (1, 4_201, &l799, A)]);
+        let expected = [
+            chars(&[(1, 0, &l5000, A)]),
+            chars(&[(1, 0, &l4000, A), (2, 0, "XY", B), (1, 4_000, &l1000, A)]),
+            chars(&[
+                (1, 0, &l4000, A),
+                (2, 0, "XY", B),
+                (1, 4_000, &l100, A),
+                (3, 0, "Z", H),
+                (1, 4_100, &l900, A),
+            ]),
+            all.clone(),
+            survivors.clone(),
+            all.clone(),
+            survivors,
+            all,
+        ];
         for mut r in modes() {
             let mut seen = Vec::new();
-            for e in &events {
+            for (step, e) in events.iter().enumerate() {
                 r.apply(e).unwrap();
                 r.check_invariants().unwrap();
                 seen.push(r.visible().len());
+                assert!(r.visible() == expected[step], "after event {}", step + 1);
             }
-            texts.push(r.visible());
             assert_eq!(&seen[4..], &[804, 5_004, 804, 5_004]);
         }
-        assert!(texts.windows(2).all(|w| w[0] == w[1]));
+    }
+
+    /// A cover list that crosses a storage chunk of the control pool (4096
+    /// entries; U2 review, finding 8): 65 single-character inserts of one
+    /// intent, then 64 `Undo`s of it, each covering all 65 inserts, so the
+    /// 64th cover occupies pool entries 4095..4160. A `Revert` of all 64
+    /// then shows the text again. Compared with [`ReferenceText`] at both
+    /// ends.
+    #[test]
+    fn cover_list_crosses_a_pool_chunk() {
+        let mut events: Vec<_> = (1..=65u64)
+            .map(|i| {
+                let parents: Vec<u64> = (i > 1).then_some(i - 1).into_iter().collect();
+                insert(i, A, 1, &parents, u32::try_from(i - 1).unwrap(), "x")
+            })
+            .collect();
+        for i in 66..=129u64 {
+            events.push(undo(i, A, 900, &[i - 1], A, 1));
+        }
+        let undos: Vec<u64> = (66..=129).collect();
+        let undone_end = events.len();
+        events.push(revert(130, A, 901, &[129], &undos));
+        for end in [undone_end, events.len()] {
+            let mut reference = ReferenceText::default();
+            apply_all(&mut reference, &events[..end]);
+            let want = (reference.visible(), reference.undone(), reference.control());
+            if end == undone_end {
+                assert!(want.0.is_empty());
+                assert!(want.1.iter().all(|u| u.covered_by.len() == 64));
+            } else {
+                assert_eq!(want.0.len(), 65);
+            }
+            for mut r in modes() {
+                apply_all(&mut r, &events[..end]);
+                r.check_invariants().unwrap();
+                assert!(
+                    (r.visible(), r.undone(), r.control()) == want,
+                    "{end} events"
+                );
+            }
+        }
+    }
+
+    /// The effect rescan of U2 review finding 3: one insert, `m` concurrent
+    /// deletes of all of it (one intent), and `u` single-character deletes
+    /// of another intent, all on the insert. Undoing the small deletes
+    /// changes nothing visible (the big ones still cover everything); undoing
+    /// the big ones then shows everything. Compared with [`ReferenceText`]
+    /// after every event.
+    #[test]
+    fn undo_inside_many_concurrent_deletes() {
+        let (m, u) = (24u64, 24u64);
+        let n = u32::try_from(2 * u).unwrap();
+        let mut events = vec![insert(1, A, 1, &[], 0, &"λ".repeat(n as usize))];
+        for k in 0..m {
+            events.push(delete(2 + k, C, 8, &[1], 0, n));
+        }
+        for k in 0..u {
+            let pos = u32::try_from(2 * k).unwrap();
+            events.push(delete(2 + m + k, B, 7, &[1], pos, 1));
+        }
+        let heads: Vec<u64> = (2..2 + m + u).collect();
+        events.push(undo(2 + m + u, B, 90, &heads, B, 7));
+        events.push(undo(3 + m + u, C, 90, &[2 + m + u], C, 8));
+        for mut r in modes() {
+            let mut reference = ReferenceText::default();
+            for e in &events {
+                reference.apply(e).unwrap();
+                r.apply(e).unwrap();
+                assert!(r.visible() == reference.visible(), "{:?}", e.id);
+            }
+            r.check_invariants().unwrap();
+            assert_eq!(r.visible().len(), n as usize);
+            assert_eq!(
+                (r.undone(), r.control()),
+                (reference.undone(), reference.control())
+            );
+        }
+    }
+
+    /// A rejected event may leave the internal state's B-tree laid out
+    /// differently, but not its logical state, counters or later behaviour
+    /// (U2 review, finding 6). With nodes of 3 entries and a kept state,
+    /// "abc", delete `b`, undo the delete, then "X" and "Y" leave one leaf
+    /// `[abc, X, Y]`. An insert at 99 with parents `{delete b}` retreats the
+    /// undo, which splits `abc` and, by the review's trace, the full leaf;
+    /// it is out of range, and moving back merges `abc` again in a tree of
+    /// two leaves. The layout is not observable here, so the test checks
+    /// what is promised instead: the `Debug` rendering (logical only) and
+    /// the counters are unchanged, and a valid event with the same ID then
+    /// gives the same outputs as on a replica that never saw the rejected
+    /// one.
+    #[test]
+    fn rejection_keeps_logical_state_and_later_behaviour() {
+        let setup = [
+            insert(1, A, 1, &[], 0, "abc"),
+            delete(2, A, 2, &[1], 1, 1),
+            undo(3, A, 90, &[2], A, 2),
+            insert(4, A, 4, &[3], 3, "X"),
+            insert(5, A, 5, &[4], 4, "Y"),
+        ];
+        let bad = insert(6, B, 1, &[2], 99, "!");
+        let good = insert(6, B, 1, &[2], 1, "!");
+        let after = insert(7, B, 2, &[5, 6], 0, "<");
+        let fresh = || {
+            let mut r = deve_crdt::text::EgWalkerText::with_node_capacity(false, 3);
+            apply_all(&mut r, &setup);
+            r
+        };
+        let mut r = fresh();
+        let before = (format!("{r:?}"), r.stats());
+        assert!(matches!(
+            r.apply(&bad),
+            Err(deve_crdt::ReplayError::OutOfRange { visible: 2, .. })
+        ));
+        assert_eq!((format!("{r:?}"), r.stats()), before);
+        r.check_invariants().unwrap();
+        let mut control = fresh();
+        for e in [&good, &after] {
+            r.apply(e).unwrap();
+            control.apply(e).unwrap();
+            r.check_invariants().unwrap();
+            assert_eq!(
+                (r.visible(), r.undone(), r.control(), r.stats()),
+                (
+                    control.visible(),
+                    control.undone(),
+                    control.control(),
+                    control.stats()
+                )
+            );
+        }
+        assert_eq!(format!("{r:?}"), format!("{control:?}"));
+    }
+
+    /// Cost of `Revert` chains on a single head (U2 review, finding 4),
+    /// measured by deterministic counters for chain lengths 64, 128 and
+    /// 256: `x`, `c₁ = Undo(x)`, and `cⱼ = Revert(cⱼ₋₁)` with parent
+    /// `cⱼ₋₁`. Every `low` is 0.
+    ///
+    /// - **Consecutive links.** The state a control op used is retained at
+    ///   the single head and reused by the next control op, so only `c₁`
+    ///   rebuilds (replaying `x`). Each link still cascades through the
+    ///   whole chain, in the effect and the prepare counts: about `2j`
+    ///   propagation edges for link `j`, `Θ(L²)` in all. Doubling `L` may
+    ///   at most quadruple the edges (with a margin for lower-order terms).
+    /// - **A fast-path insert between links.** The insert commits a
+    ///   primary op, which drops the retained state, so every link rebuilds
+    ///   from the empty base and replays the chain so far, each replayed
+    ///   link cascading again: `Θ(L²)` replayed events and `Θ(L³)` edges.
+    ///   Doubling `L` may at most multiply them by 4 and 8; the lower
+    ///   bounds check that the documented growth is real.
+    #[test]
+    fn revert_chain_cost() {
+        let measure = |len: u64, interleave: bool| {
+            let mut r = EgWalkerText::new();
+            let mut events = vec![insert(1, A, 1, &[], 0, "x")];
+            let mut prev_control = 2;
+            events.push(undo(2, A, 90, &[1], A, 1));
+            let mut id = 3;
+            for _ in 1..len {
+                if interleave {
+                    events.push(insert(id, B, id, &[id - 1], 0, "y"));
+                    id += 1;
+                }
+                events.push(revert(id, A, 90 + id, &[id - 1], &[prev_control]));
+                prev_control = id;
+                id += 1;
+            }
+            apply_all(&mut r, &events);
+            r.check_invariants().unwrap();
+            let mut reference = ReferenceText::default();
+            apply_all(&mut reference, &events);
+            assert!(r.visible() == reference.visible(), "{len} {interleave}");
+            let s = r.stats();
+            (s.control_edges, s.replayed, s.rebuilds)
+        };
+        let lens = [64u64, 128, 256];
+        let quad: Vec<_> = lens.iter().map(|&l| measure(l, false)).collect();
+        for (&l, &(edges, replayed, rebuilds)) in lens.iter().zip(&quad) {
+            assert_eq!((replayed, rebuilds), (1, 1), "L = {l}");
+            assert!(edges <= 2 * l * l + 8 * l, "L = {l}: {edges} edges");
+        }
+        for w in quad.windows(2) {
+            let ratio = w[1].0 as f64 / w[0].0 as f64;
+            assert!((3.0..=4.5).contains(&ratio), "{quad:?}");
+        }
+        let cubic: Vec<_> = lens.iter().map(|&l| measure(l, true)).collect();
+        for w in cubic.windows(2) {
+            let edges = w[1].0 as f64 / w[0].0 as f64;
+            let replayed = w[1].1 as f64 / w[0].1 as f64;
+            assert!((6.0..=8.5).contains(&edges), "{cubic:?}");
+            assert!((3.0..=4.5).contains(&replayed), "{cubic:?}");
+        }
+        eprintln!("revert chain (edges, replayed, rebuilds): {quad:?} {cubic:?}");
+    }
+
+    /// `base_is_admissible` judges the base only (U2 review, finding 7): on
+    /// an empty replica, an insert at position 1 is out of range, yet the
+    /// empty base is admissible for it.
+    #[test]
+    fn base_probe_does_not_check_positions() {
+        let mut r = EgWalkerText::new();
+        let e = insert(1, A, 1, &[], 1, "x");
+        assert_eq!(r.base_is_admissible(&parents(&[]), &e), Some(true));
+        assert!(matches!(
+            r.apply(&e),
+            Err(deve_crdt::ReplayError::OutOfRange { .. })
+        ));
     }
 
     /// A concurrent primary op that needs a rebuild while a control op is
