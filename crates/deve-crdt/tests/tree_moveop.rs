@@ -88,7 +88,7 @@ fn move_parts(e: &TreeEvent) -> Option<(NodeId, NodeId, &str)> {
         TreeOp::Move(m) => {
             let child = match m.child {
                 NodeRef::Existing(id) => id,
-                NodeRef::New => NodeId(e.id.0),
+                NodeRef::New(_) => NodeId(e.id.0),
             };
             Some((child, m.new_parent, m.name.as_str()))
         }
@@ -274,7 +274,7 @@ fn at(parent: NodeId, name: &str) -> TreeEntry {
 fn check_invariants(tree: &Tree, applied: &[TreeEvent]) {
     let created: BTreeSet<NodeId> = applied
         .iter()
-        .filter(|e| matches!(&e.op, TreeOp::Move(m) if m.child == NodeRef::New))
+        .filter(|e| matches!(&e.op, TreeOp::Move(m) if matches!(m.child, NodeRef::New(_))))
         .map(|e| NodeId(e.id.0))
         .collect();
     assert!(!tree.contains_key(&ROOT), "ROOT is listed");
@@ -436,7 +436,11 @@ fn inject_invalid(
     );
     let id = fresh(step, 2);
     expect(
-        raw(id, all.clone(), raw_move(NodeRef::New, ghost)),
+        raw(
+            id,
+            all.clone(),
+            raw_move(NodeRef::New(deve_model::NodeKind::Dir), ghost),
+        ),
         ReplayError::UnknownNode {
             event: id,
             node: ghost,
@@ -444,7 +448,7 @@ fn inject_invalid(
     );
     if let Some(c) = applied
         .iter()
-        .find(|e| matches!(&e.op, TreeOp::Move(m) if m.child == NodeRef::New))
+        .find(|e| matches!(&e.op, TreeOp::Move(m) if matches!(m.child, NodeRef::New(_))))
     {
         let created = NodeId(c.id.0);
         let id = fresh(step, 3);
@@ -461,7 +465,11 @@ fn inject_invalid(
         );
         let id = fresh(step, 4);
         expect(
-            raw(id, Frontier::root(), raw_move(NodeRef::New, created)),
+            raw(
+                id,
+                Frontier::root(),
+                raw_move(NodeRef::New(deve_model::NodeKind::Dir), created),
+            ),
             ReplayError::UnknownNode {
                 event: id,
                 node: created,
@@ -1251,7 +1259,7 @@ fn build_history(replicas: usize, steps: &[Step], ids: &[u64], order_seeds: Vec<
         let view: Vec<&TreeEvent> = known[r].iter().map(|&i| &events[i]).collect();
         let created: Vec<NodeId> = view
             .iter()
-            .filter(|e| matches!(&e.op, TreeOp::Move(m) if m.child == NodeRef::New))
+            .filter(|e| matches!(&e.op, TreeOp::Move(m) if matches!(m.child, NodeRef::New(_))))
             .map(|e| NodeId(e.id.0))
             .collect();
         let mut places = vec![ROOT, TRASH];
@@ -1271,13 +1279,13 @@ fn build_history(replicas: usize, steps: &[Step], ids: &[u64], order_seeds: Vec<
         let id = ids[events.len()];
         let name = format!("n{id}");
         let fallback = TreeOp::Move(TreeMove {
-            child: NodeRef::New,
+            child: NodeRef::New(deve_model::NodeKind::Dir),
             new_parent: ROOT,
             name: name.clone(),
         });
         let op = match step.kind {
             0 | 1 => TreeOp::Move(TreeMove {
-                child: NodeRef::New,
+                child: NodeRef::New(deve_model::NodeKind::Dir),
                 new_parent: pick(&places, step.b),
                 name,
             }),

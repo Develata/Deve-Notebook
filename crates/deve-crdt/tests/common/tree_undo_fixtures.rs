@@ -96,7 +96,7 @@ pub fn create(
     name: &str,
 ) -> TreeEvent {
     let m = TreeMove {
-        child: NodeRef::New,
+        child: NodeRef::New(deve_model::NodeKind::Dir),
         new_parent,
         name: name.to_owned(),
     };

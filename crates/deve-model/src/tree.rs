@@ -44,10 +44,22 @@ pub enum TreeOp {
 /// the node's ID is then the move's [`OpId`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum NodeRef {
-    /// The node this move creates; its ID is the move's `OpId`.
-    New,
+    /// The node this move creates, of the given kind; its ID is the move's
+    /// `OpId`.
+    New(NodeKind),
     /// An existing node, created by a move in this op's parents closure.
     Existing(NodeId),
+}
+
+/// What a node is, fixed when it is created (`docs/work/1b-b5.md` G3, D34).
+/// The kernel ignores it; the ledger checks that text ops target a `Doc` and
+/// that no move puts a node under a `Doc`.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub enum NodeKind {
+    /// A directory: it may have children and holds no text.
+    Dir,
+    /// A document: it holds text and has no children.
+    Doc,
 }
 
 /// Move `child` under `new_parent` with name `name`. A move with

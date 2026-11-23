@@ -270,7 +270,7 @@ fn check_tree(
     let undone_ops = graph.assert_output(name, n, &exp.control, &exp.undone);
     let created: BTreeSet<NodeId> = events[..n]
         .iter()
-        .filter(|e| matches!(&e.op, TreeOp::Move(m) if m.child == NodeRef::New))
+        .filter(|e| matches!(&e.op, TreeOp::Move(m) if matches!(m.child, NodeRef::New(_))))
         .map(|e| NodeId(e.id.0))
         .collect();
     for (node, entry) in &exp.nodes {
@@ -286,7 +286,7 @@ fn check_tree(
         let placed = events[..n].iter().any(|e| {
             let TreeOp::Move(m) = &e.op else { return false };
             let child = match m.child {
-                NodeRef::New => NodeId(e.id.0),
+                NodeRef::New(_) => NodeId(e.id.0),
                 NodeRef::Existing(c) => c,
             };
             child == *node
@@ -326,7 +326,7 @@ fn known_nodes(graph: &Graph, events: &[TreeEvent], parents: &[OpId]) -> BTreeSe
     events
         .iter()
         .filter(|e| past.contains(&e.id))
-        .filter(|e| matches!(&e.op, TreeOp::Move(m) if m.child == NodeRef::New))
+        .filter(|e| matches!(&e.op, TreeOp::Move(m) if matches!(m.child, NodeRef::New(_))))
         .map(|e| NodeId(e.id.0))
         .collect()
 }
@@ -425,7 +425,7 @@ fn tree_undo_errors_are_well_formed() {
             let parents: Vec<OpId> = f.probe.parents.iter().copied().collect();
             let known = known_nodes(&graph, &f.setup, &parents);
             let child = match m.child {
-                NodeRef::New => None,
+                NodeRef::New(_) => None,
                 NodeRef::Existing(c) => Some(c),
             };
             let child_ok = child.is_none_or(|c| known.contains(&c));

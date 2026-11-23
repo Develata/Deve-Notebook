@@ -8,6 +8,14 @@
   - A `codex-reviewer` pass comes before anything merges to `main`.
   - An agent's report is not acceptance.
 
+## Status
+
+| Item | State |
+|---|---|
+| L0 | **done** (`d4a8c6445`). 18 ops of every payload kind and G-1, encoded independently. Every cross-check agrees with the reviewers' values ([record](../research/2026-11-24-b5-vectors/README.md)). |
+| L1 | **done on `work/1b-b5-integration`**, awaiting L4's review because it touches `deve-crdt`. The gates pass: fmt, clippy, 234 tests with 0 failures and 1 ignored, and the wasm build. The pinned history counts are unchanged, and the ignored release tree bound passes in 94 s. |
+| L0.5, L2, L3, L3.5, L4 | waiting |
+
 ## Items
 
 | Item | Owner | Content | Done when |

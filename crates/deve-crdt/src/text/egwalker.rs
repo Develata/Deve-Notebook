@@ -412,6 +412,18 @@ impl EgWalkerText {
         Self::with_mode(true, WALKER_CAP, doc::CAP)
     }
 
+    /// **Test support (`testkit`).** Lowers the replica limit of
+    /// [`ReplayError::CapacityExceeded`](crate::ReplayError::CapacityExceeded)
+    /// from `u32::MAX` to `first_illegal`: after an event, the totals of
+    /// events, inserted characters and parent links must each stay strictly
+    /// below it. The ledger's hold tests use this seam instead of
+    /// re-implementing the limit (`docs/work/1b-b5-impl.md`, L1). Not in the
+    /// default build.
+    #[cfg(feature = "testkit")]
+    pub fn set_capacity_limit(&mut self, first_illegal: usize) {
+        self.store.set_limit(first_illegal);
+    }
+
     /// An empty document replayed without the fast path, clearing or
     /// rebuilds: one internal state from the empty version is kept forever
     /// (Gentle and Kleppmann, §3.2). Same output as [`EgWalkerText::new`];

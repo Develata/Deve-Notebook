@@ -4,18 +4,25 @@
 //! This crate performs no I/O and must stay compilable to `wasm32`.
 //! See `docs/architecture.md` §3 (concepts) and §4 (op format).
 //!
-//! **Provisional.** Every type here is a Phase 1a shape. The op format, the
-//! position unit and the character-ID rule are frozen only after roadmap
-//! Phase 1b passes; until then any of them may change, and nothing written
-//! with them needs to stay readable. The semantics the algorithms implement
-//! are pinned in `docs/work/1a-semantics.md`.
+//! **Status.** The Op v1 envelope and payloads ([`Op`]) follow the signed-off
+//! spec `docs/work/1b-b5.md` r9 (D35); the op format is frozen at the Phase 1b
+//! freeze (B7), after which it changes only through a new rules version. The
+//! semantics the algorithms implement are pinned in
+//! `docs/work/1a-semantics.md` and `docs/work/1b-undo.md`.
 
 mod frontier;
 mod id;
+mod op;
 mod text;
 mod tree;
 
 pub use frontier::Frontier;
-pub use id::{ActorId, CharId, IntentId, IntentKey, NodeId, OpId};
+pub use id::{
+    ActorId, BranchId, CharId, DocId, IntentId, IntentKey, NodeId, OpId, RepoId, SignerKey,
+};
+pub use op::{
+    ActorKind, Anchor, AuthorEntry, Caps, Grant, Op, Payload, ProposalScope, Revocation,
+    RevocationReason, Target,
+};
 pub use text::{TextEvent, TextOp};
-pub use tree::{NodeRef, TreeEvent, TreeMove, TreeOp};
+pub use tree::{NodeKind, NodeRef, TreeEvent, TreeMove, TreeOp};

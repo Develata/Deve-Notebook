@@ -464,7 +464,7 @@ fn creates_node(e: &TreeEvent) -> bool {
     matches!(
         &e.op,
         TreeOp::Move(TreeMove {
-            child: NodeRef::New,
+            child: NodeRef::New(deve_model::NodeKind::Dir),
             ..
         })
     )
@@ -681,7 +681,7 @@ fn generate_tree(
             } else {
                 any_parent(rng)
             };
-            (NodeRef::New, new_parent)
+            (NodeRef::New(deve_model::NodeKind::Dir), new_parent)
         } else {
             let child = nodes[to_index(rng.below(to_u64(nodes.len())))];
             let roll = rng.below(100);
@@ -1118,7 +1118,7 @@ fn move_ends(e: &TreeEvent) -> Option<(NodeId, NodeId)> {
         TreeOp::Move(m) => {
             let child = match m.child {
                 NodeRef::Existing(id) => id,
-                NodeRef::New => NodeId(e.id.0),
+                NodeRef::New(_) => NodeId(e.id.0),
             };
             Some((child, m.new_parent))
         }
