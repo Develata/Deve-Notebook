@@ -75,11 +75,15 @@
 //! - **Validation before effect.** Positions can only be checked once the
 //!   prepare version is at `e.parents`. A kept state is moved there in
 //!   place; if the event is out of range, the state is moved back to its
-//!   previous prepare frontier, which restores exactly the same records
-//!   (walker module docs, "Structures"), and nothing else has changed yet.
-//!   A rebuilt state is built aside and dropped on error. 1a cloned the
-//!   kept state for every apply instead. Control ops have no positions:
-//!   they are validated completely before anything moves.
+//!   previous prepare frontier, which restores the same logical state: the
+//!   same records in the same order with the same states, and the same
+//!   counts (walker module docs, "Structures"). Nothing else has changed
+//!   yet. The B-tree's node layout is not restored: a leaf split during the
+//!   move stays split after the records merge back (U2 review, finding 6),
+//!   and no output, counter or later result depends on the layout. A
+//!   rebuilt state is built aside and dropped on error. 1a cloned the kept
+//!   state for every apply instead. Control ops have no positions: they
+//!   are validated completely before anything moves.
 //! - **Clearing** ([E] §3.5, first optimization): after an event that leaves
 //!   a single-event frontier, the internal state is discarded. Any version
 //!   is critical in the graph that exists when it is reached; a single head
@@ -152,14 +156,28 @@
 //!    `prefix(k)`: the `Undo`s that cover it are in its future, the ones
 //!    `≥ k` do not reach it (1), and those `< k` are cancelled in `V` only
 //!    by `Revert`s `< k` (those `≥ k` list only ops `≥ k`);
-//! 3. so a character inserted before `k` that is invisible at `prefix(k)`
-//!    stays invisible in `V`: its insert's undone bit is fixed (2); a
-//!    delete hiding it is `< k` with a fixed bit (2), or `≥ k` and reached
-//!    by no control op `≥ k` (its `low` is below `k`), so never undone;
-//! 4. and a character visible at `prefix(k)` becomes invisible only by a
-//!    delete `≥ k` that no control op `≥ k` reaches, so it never comes back.
+//! 3. a delete `d ≥ k` that targets a character inserted before `k` has
+//!    `low(d) < k`, so no control op `≥ k` reaches it (its `low` would be
+//!    `≤ low(d)`), and no control op `< k` does (it would be in `d`'s past):
+//!    `d` is not undone in any version;
+//! 4. so a character `x` inserted before `k` and invisible at `prefix(k)` is
+//!    invisible in every such `V`: its insert's undone bit is fixed (2), and
+//!    a delete hiding it is `< k` with a fixed bit (2) or `≥ k` and never
+//!    undone (3);
+//! 5. and a character `x` visible at `prefix(k)` is visible in `V` iff no
+//!    delete in `V \ prefix(k)` targets it: its insert is not undone (2),
+//!    the deletes `< k` that target it stay undone (2), and those `≥ k` are
+//!    never undone (3).
 //!
-//! (3) and (4) are what the base run of the walker needs (walker module
+//! (5) is a statement per version, not a monotonicity: the prepare version
+//! can retreat past such a delete, and then `x` is visible there again (U2
+//! review, finding 5: base `{I}` where `I` inserts `x`, then three events
+//! with the single parent `I`, delivered in order: insert `a`, delete `x`,
+//! insert at position 1; the last one's prepare version retreats the
+//! delete, shows `x` again, and needs it for position 1). Only along a
+//! chain of growing versions, such as the effect version, does a hidden
+//! `x` stay hidden.
+//! (4) and (5) are what the base run of the walker needs (walker module
 //! docs, "Base characters"). E7's fixed base `{12}` fails (B2): the undo of
 //! `dw` reaches `w`, inserted at index 2; the rebuild runs from prefix 2.
 //!
@@ -209,7 +227,10 @@
 //! - **Control op:** validation walks the target intent's chain (`O(ops of
 //!   the intent)` plus at most one graph search above `k*`); propagation as
 //!   in the `control` module docs; the effect change is `O(F log F + P log
-//!   U)` (`Walker::apply_eff_flips`) plus record updates per changed run.
+//!   U + P' log P' + U)` (`Walker::apply_eff_flips`: the active delete
+//!   ranges meeting the redone ones are merged before they are intersected,
+//!   so no pair of ranges produces its own piece) plus record updates per
+//!   changed run.
 //!   The rebuild it needs replays from below everything its reach can show
 //!   or hide: an undo of recent typing replays only that typing, but an
 //!   undo of a delete of old text replays from that text's insert, which
@@ -235,7 +256,9 @@
 //! (store module docs), one intent-map entry per distinct intent key, 4
 //! bytes per event of effect counts, 12 bytes per critical prefix plus 4
 //! per frontier element, and 8 bytes per document span. A control op adds
-//! 4 bytes per entry of its cover or target list. The internal state holds
+//! 12 bytes plus 4 per entry of its cover or target list (store module
+//! docs, "Memory"); the list offsets are `u64`, so the lists' total length
+//! is no capacity bound. The internal state holds
 //! a 56-byte record per run of characters with equal states, a keymap
 //! entry per record, and 4 bytes of prepare counts per event after its
 //! base; it is dropped whenever the frontier is a single event. 1a held 72
@@ -412,8 +435,14 @@ impl EgWalkerText {
 
     /// Whether the undo base check (module docs, "Undo") accepts the
     /// version `base` as the base of a rebuild that applies `event` next.
-    /// `None` if `event` is not valid here, or `base` is not a critical
+    /// `None` if `event` fails the checks made before its positions (shape,
+    /// parents, `EmptyUndo`, `InvalidRevert`), or `base` is not a critical
     /// version of the applied graph inside `event`'s parent version.
+    ///
+    /// It judges the base only. Positions are checked by `apply`, at the
+    /// prepare version, so an out-of-range insert or delete can get
+    /// `Some(true)` here and `OutOfRange` from `apply` (U2 review, finding
+    /// 7); callers that need both must check the positions themselves.
     ///
     /// Test probe, not stable API: it exposes an implementation detail and
     /// may change or disappear without notice.
@@ -866,14 +895,19 @@ impl TextReplica for EgWalkerText {
     /// `DuplicateEvent`, `MissingParent`, then `EmptyOperation`,
     /// `InsertTooLong`, `OutOfRange` for inserts and deletes, or
     /// `EmptyUndo`, `InvalidRevert` for control ops (semantics doc §2;
-    /// `docs/work/1b-b3.md`, "Error precedence"). On error the replica is
-    /// unchanged, including its internal state and [`EgWalkerText::stats`].
+    /// `docs/work/1b-b3.md`, "Error precedence"). On error the replica's
+    /// logical state is unchanged: its events, document, undo counts,
+    /// critical prefixes, the records, states and counts of its internal
+    /// state, and [`EgWalkerText::stats`], so every later result is the same
+    /// as if the event had never been offered. The node layout of the
+    /// internal state's B-tree may differ (module docs, "Validation before
+    /// effect").
     ///
     /// After every validity check, returns `CapacityExceeded` if the replica
     /// already holds `u32::MAX - 1` events, or the event would take the
-    /// inserted characters, parent links or control-list entries to
-    /// `u32::MAX` (store module docs, "Numbering"). That is a replica
-    /// limit, not a validity rule.
+    /// inserted characters or parent links to `u32::MAX` (store module
+    /// docs, "Numbering"). That is a replica limit, not a validity rule.
+    /// The total length of the control lists is not bounded.
     fn apply(&mut self, event: &TextEvent) -> Result<(), ReplayError> {
         let (mut stored, at) = self.prepare_event(event)?;
         let inserted = match stored.kind {
@@ -882,9 +916,7 @@ impl TextReplica for EgWalkerText {
         };
         // Capacity is a replica limit, reported only after every validity
         // check (including the range check on each path below).
-        let room = self
-            .store
-            .has_room(inserted, stored.parents.len(), stored.ctl.len());
+        let room = self.store.has_room(inserted, stored.parents.len());
         let full = ReplayError::CapacityExceeded(event.id);
         // The store keeps fewer than `u32::MAX` events and characters
         // (every earlier push passed `has_room`), so both fit even when
@@ -1154,6 +1186,49 @@ mod tests {
                 assert_eq!((format!("{r:?}"), r.stats()), before);
             }
             r.check_invariants().unwrap();
+        }
+    }
+
+    /// The control lists are not a capacity bound (U2 review, finding 1):
+    /// with a test-only limit of 7, three single-character inserts of one
+    /// intent and three `Undo`s of it are six events, three characters and
+    /// five parent links, all below the limit, while the covers total 9
+    /// entries. The sixth event is accepted; a seventh event reaches the
+    /// event bound.
+    #[test]
+    fn control_lists_are_not_a_capacity_bound() {
+        let same_intent = |id: u64, parents: &[u64], pos: u32, text: &str| TextEvent {
+            intent: IntentId::from_u64(5),
+            ..ins(id, parents, pos, text)
+        };
+        let undo = || TextOp::Undo {
+            target: IntentKey {
+                author: ActorId::from_u64(1),
+                intent: IntentId::from_u64(5),
+            },
+        };
+        for optimized in [true, false] {
+            let mut r = if optimized {
+                EgWalkerText::new()
+            } else {
+                EgWalkerText::without_optimizations()
+            };
+            r.store.set_limit(7);
+            r.apply(&same_intent(1, &[], 0, "a")).unwrap();
+            r.apply(&same_intent(2, &[1], 1, "b")).unwrap();
+            r.apply(&same_intent(3, &[2], 2, "c")).unwrap();
+            for id in 4..=6 {
+                r.apply(&control(id, &[id - 1], undo())).unwrap();
+            }
+            assert_eq!(r.store.ctl_pool_len(), 9);
+            assert!(r.visible().is_empty());
+            r.check_invariants().unwrap();
+            let before = (format!("{r:?}"), r.stats());
+            assert_eq!(
+                r.apply(&control(7, &[6], undo())),
+                Err(ReplayError::CapacityExceeded(OpId::from_u64(7)))
+            );
+            assert_eq!((format!("{r:?}"), r.stats()), before);
         }
     }
 
