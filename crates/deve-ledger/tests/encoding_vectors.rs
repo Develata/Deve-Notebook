@@ -803,6 +803,19 @@ fn grant_double_errors_by_field_order() {
         malformed(Malformed::Authors),
         "ROOT author and UNDO_ANY without UNDO_OWN"
     );
+    // An unknown caps bit is a decode error (step 2), so it comes before
+    // the `ROOT` author predicate (step 5), though `authors` precedes
+    // `caps` in field order.
+    assert_eq!(
+        decode(&grant_with(
+            &["ROOT", "P"],
+            true,
+            ProposalScope::None,
+            0x0020
+        )),
+        malformed(Malformed::Caps),
+        "ROOT author and an unknown caps bit"
+    );
     assert_eq!(
         decode(&grant_with(&[], false, ProposalScope::None, Caps::TEXT)),
         malformed(Malformed::Authors),
