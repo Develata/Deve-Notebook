@@ -1,10 +1,16 @@
 //! Op v1 encoding, signing and validation (`docs/work/1b-b5.md` r9, signed
 //! off as D35).
 //!
-//! The implementation is planned in `docs/work/1b-b5-impl.md`. This crate
-//! holds the codec (L2): the canonical encoding of [`Op`](deve_model::Op),
-//! hashing and the domain tags, strict Ed25519, the enrolment request, and
-//! the static stages of the validation pipeline (§A.7):
+//! The implementation is planned in `docs/work/1b-b5-impl.md`. The crate
+//! holds:
+//!
+//! - **the codec (L2):** the canonical encoding of [`Op`](deve_model::Op),
+//!   hashing and the domain tags, strict Ed25519, the enrolment request, and
+//!   the static stages of the validation pipeline;
+//! - **the ledger (L3):** [`Ledger`], an in-memory store that runs every
+//!   stage of §A.7 on each delivered copy, with the five outcomes, the
+//!   re-evaluation fixpoint, holds, limit raising and version upgrades, the
+//!   branch views and anchors of §B.3, and the authorization of §B.4.
 //!
 //! | Stage | Check | Entry point |
 //! |---|---|---|
@@ -12,12 +18,15 @@
 //! | 2 | rules prefix | [`rules_version`] |
 //! | 3 | the rules-1 body | [`decode_body`] ([`check_static`] for steps 3–5) |
 //! | 4 | repository binding | [`check_binding`] |
+//! | 5 | `OpId` known | [`Ledger::deliver`] |
 //! | 6 | strict signature | [`verify_op`] |
+//! | 7–12 | dependencies, versions, structure, authorization, kernel, limits | [`Ledger::deliver`] |
 //!
 //! [`decode_frame`] runs stages 1–3 for a replica that supports rules 1
-//! only. Stages 5 and 7–12, the store and the state machine are L3. This
-//! crate holds no persistence; the redb prototype is B6.
+//! only. Stages 11 and 12 call `deve-crdt`'s replicas. The crate holds no
+//! persistence (the redb prototype is B6) and no sync.
 
+mod authz;
 mod check;
 mod crypto;
 mod decode;
@@ -27,6 +36,10 @@ mod error;
 mod frame;
 mod hash;
 mod layout;
+mod ledger;
+mod reject;
+mod state;
+mod views;
 mod wire;
 
 pub use check::{check_binding, check_static};
@@ -49,3 +62,9 @@ pub use layout::{
     MAX_ANCHOR_MESSAGE_LEN, MAX_ANCHOR_NAME_LEN, MAX_BODY_LEN, MAX_LABEL_LEN, MAX_NAME_LEN,
     RULES_V1,
 };
+pub use ledger::{
+    Descriptor, DocSnapshot, Ledger, LedgerError, OpSnapshot, Snapshot, TreeSnapshot,
+};
+pub use reject::{AnchorFault, Hold, Rejection, Response, State, Unauthorized};
+pub use state::Level;
+pub use views::visible;

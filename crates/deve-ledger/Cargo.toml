@@ -15,6 +15,14 @@ thiserror.workspace = true
 sha2.workspace = true
 ed25519-dalek.workspace = true
 
+[features]
+# Test support, not part of the API: the kernel's capacity seam
+# (`EgWalkerText::set_capacity_limit`, deve-crdt `testkit`), reached through
+# `Ledger::set_capacity_limit`, so the hold tests shrink and raise the
+# kernel's own limit instead of re-implementing it (docs/work/1b-b5-impl.md,
+# L3). No change to the default build.
+testkit = ["deve-crdt/testkit"]
+
 [dev-dependencies]
 proptest.workspace = true
 # Reads L0's independent vector file (docs/research/2026-11-24-b5-vectors/
@@ -23,6 +31,13 @@ proptest.workspace = true
 serde_json.workspace = true
 # The kernel's capacity seam for the hold tests (docs/work/1b-b5-impl.md, L1).
 deve-crdt = { workspace = true, features = ["testkit"] }
+# Enables this crate's own `testkit` for its integration tests, as deve-crdt
+# does for itself.
+deve-ledger = { path = ".", features = ["testkit"] }
+# Test-only: `hazmat::raw_sign` with a changed nonce prefix makes a second
+# valid signature of any body, for the duplicate and kept-signature tests
+# (§A.4). The feature adds no crate, and the library does not use it.
+ed25519-dalek = { workspace = true, features = ["hazmat"] }
 
 [lints]
 workspace = true

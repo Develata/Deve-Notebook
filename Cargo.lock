@@ -199,6 +199,7 @@ name = "deve-ledger"
 version = "0.0.0"
 dependencies = [
  "deve-crdt",
+ "deve-ledger",
  "deve-model",
  "ed25519-dalek",
  "proptest",
