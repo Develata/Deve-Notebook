@@ -25,26 +25,41 @@ pub(crate) fn has_view(op: &Op) -> bool {
     matches!(op.target, Target::Doc(_) | Target::Tree)
 }
 
-/// The op under judgement with its pasts. `ledger_past` is computed once,
-/// since stage 10 always reads it; `replay_past` only when a rule needs it.
+/// The op under judgement with its pasts, each computed on first use and
+/// then kept: `ledger_past(o)` when a rule asks whether an op is in it,
+/// `replay_past(o)` when a rule asks about a `Revert` target or a tree node.
+///
+/// **Which ops walk.** A `Grant` never does: its stage 9 reads only its
+/// direct parents' targets, and its stage 10 compares the signer with the
+/// root key. A `Revocation` walks `ledger_past` for its named grant; every
+/// other kind walks it for its grant (stage 10) and, for a text op, its
+/// document (stage 9). So a chain of `n` grants costs Θ(n) in all, not
+/// Θ(n²).
 ///
 /// **Precondition:** the op passed stage 7, so all its dependencies are
-/// admitted. Cost: one walk of each past, O(|past|).
+/// admitted. Cost: at most one walk of each past, O(|past|) each.
 pub(crate) struct Context<'a> {
     pub(crate) store: &'a Store,
     pub(crate) op: &'a Op,
-    pub(crate) ledger: Past,
+    ledger: Option<Past>,
     replay: Option<Past>,
 }
 
 impl<'a> Context<'a> {
+    /// No past is walked yet. O(1).
     pub(crate) fn new(store: &'a Store, op: &'a Op) -> Self {
         Self {
             store,
             op,
-            ledger: store.ledger_past(op),
+            ledger: None,
             replay: None,
         }
+    }
+
+    /// `ledger_past(o)`, computed on first use.
+    pub(crate) fn ledger(&mut self) -> &Past {
+        let (store, op) = (self.store, self.op);
+        self.ledger.get_or_insert_with(|| store.ledger_past(op))
     }
 
     /// `replay_past(o)`, computed on first use.
@@ -53,9 +68,11 @@ impl<'a> Context<'a> {
         self.replay.get_or_insert_with(|| store.replay_past(op))
     }
 
-    /// The position of `id` if it is in `ledger_past(o)`.
-    pub(crate) fn in_ledger(&self, id: &OpId) -> Option<usize> {
-        self.store.lookup(id).filter(|&i| self.ledger.contains(i))
+    /// The position of `id` if it is in `ledger_past(o)`. A stored `id` is
+    /// looked up first, so an `id` that is not stored walks nothing.
+    pub(crate) fn in_ledger(&mut self, id: &OpId) -> Option<usize> {
+        let i = self.store.lookup(id)?;
+        self.ledger().contains(i).then_some(i)
     }
 
     /// The kind of `node` if a `New` move in `replay_past(o)` created it
@@ -83,9 +100,10 @@ impl<'a> Context<'a> {
 /// Returns the positions of a `Revert`'s targets, which stage 10 reads for
 /// the required level (undo spec V3), and an empty list for other kinds.
 ///
-/// Cost: O(parents) for rules 1–2, O(1) for rule 3 once `ledger_past` is
-/// known, O(targets) after one walk of `replay_past` for a `Revert`, and one
-/// walk of the ledger past for an anchor's antichain check.
+/// Cost: O(parents) for rules 1–2, which is all a `Grant` pays; rule 3 and
+/// a `Revocation` or anchor walk `ledger_past` once (shared with stage 10);
+/// a `Revert` walks `replay_past` once, then O(targets); an anchor's
+/// antichain check walks the ledger past once more.
 pub(crate) fn check_structure(cx: &mut Context<'_>) -> Result<Vec<usize>, Rejection> {
     let (store, op) = (cx.store, cx.op);
     let parents: Vec<&Op> = op
@@ -165,7 +183,7 @@ fn revert_targets(cx: &mut Context<'_>, targets: &[OpId]) -> Result<Vec<usize>, 
 /// The antichain check walks once from the dependencies of every op of `F`:
 /// one op of `F` is in the past of another iff the walk reaches it.
 fn check_anchor<'a>(
-    cx: &Context<'_>,
+    cx: &mut Context<'_>,
     frontier: impl Iterator<Item = &'a OpId>,
 ) -> Result<(), Rejection> {
     let store = cx.store;

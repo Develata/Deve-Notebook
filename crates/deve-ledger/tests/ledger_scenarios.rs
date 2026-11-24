@@ -13,9 +13,9 @@ use deve_crdt::text::TextReplica;
 use deve_ledger::{
     Descriptor, Ledger, LedgerError, Level, Rejection, State, encode_frame, repo_id,
 };
-use deve_model::{BranchId, CharId, NodeId, NodeKind, Payload, SignerKey};
+use deve_model::{BranchId, CharId, IntentId, NodeId, NodeKind, OpId, Payload, SignerKey};
 use harness::{
-    descriptor, forged, frame, frame_with, insert, ledger, node, second, text_op,
+    descriptor, forged, frame, frame_with, insert, ledger, node, second, signed, text_op,
     unrecorded_response,
 };
 use support::{SMALL_ORDER, World, actor, branch, hex, key, repo, unhex_array};
@@ -376,6 +376,72 @@ fn diagnostic_text_covers_every_branch() {
     // assert either directly.
     assert_eq!(l.is_visible(&world.id("k1"), BranchId::MAIN), Some(false));
     assert_eq!(l.is_visible(&world.id("k1"), branch("B")), Some(true));
+}
+
+/// Past walks are lazy (L4 review): a chain of root-signed grants, each
+/// with the previous one as its only parent, walks no past in either
+/// arrival order, so the chain costs Θ(n) rather than Θ(n²). A text op
+/// walks its ledger past once, shared by stages 9 and 10. The reverse
+/// dependency index keeps no entry for an op that reached a final state.
+#[test]
+fn past_walks_are_lazy() {
+    const N: u64 = 200;
+    let world = World::build();
+    let base = world.get("g1").op.clone();
+    let mut chain = Vec::new();
+    let mut prev: Option<OpId> = None;
+    for k in 0..N {
+        let mut op = base.clone();
+        op.intent = IntentId::from_u64(2000 + k);
+        op.parents = prev.into_iter().collect();
+        let s = signed(op, "R");
+        prev = Some(s.id);
+        chain.push(s);
+    }
+
+    let mut forward = ledger(&[1]);
+    for s in &chain {
+        assert_eq!(forward.deliver(&frame(s)).to_string(), "new:admitted");
+    }
+    assert_eq!(forward.past_walks(), 0);
+    assert_eq!(forward.waiting_entries(), 0);
+
+    // Reverse: every grant but the first parks on its parent, then the
+    // first admits them all through the fixpoint.
+    let mut reverse = ledger(&[1]);
+    for s in chain.iter().skip(1).rev() {
+        assert_eq!(reverse.deliver(&frame(s)).to_string(), "new:parked");
+    }
+    assert_eq!(reverse.waiting_entries(), N as usize - 1);
+    assert_eq!(
+        reverse.deliver(&frame(&chain[0])).to_string(),
+        "new:admitted"
+    );
+    assert!(
+        chain
+            .iter()
+            .all(|s| reverse.state(&s.id) == Some(State::Admitted))
+    );
+    assert_eq!(reverse.past_walks(), 0);
+    assert_eq!(reverse.waiting_entries(), 0, "final states leave the index");
+    assert_eq!(reverse.snapshot(), forward.snapshot());
+
+    // A text op walks its ledger past once.
+    let mut l = ledger(&[1]);
+    deliver_rows(&mut l, &world, &["g1"]);
+    assert_eq!(l.past_walks(), 0);
+    deliver_rows(&mut l, &world, &["c0"]);
+    assert_eq!(l.past_walks(), 1, "c0: its grant (a New move under ROOT)");
+    deliver_rows(&mut l, &world, &["t0"]);
+    assert_eq!(
+        l.past_walks(),
+        2,
+        "t0: its document and its grant, one walk"
+    );
+    // A parked op walks nothing until its dependencies are admitted.
+    deliver_rows(&mut l, &world, &["e1"]);
+    assert_eq!(l.past_walks(), 2);
+    assert_eq!(l.waiting_entries(), 1, "e1 waits on g7");
 }
 
 /// Stage 11's `OutOfRange` is recorded, for an insert and a delete, and a

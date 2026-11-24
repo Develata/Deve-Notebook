@@ -285,8 +285,10 @@ fn stage7(store: &Store, op: &Op) -> Option<State> {
 /// (the op is applied), and only a stage-12 `CapacityExceeded` marks a
 /// document held. Every other result leaves the replicas as they were.
 ///
-/// Cost: O(deps) for stages 7–8; one walk of the op's ledger past (and of
-/// its replay past for a `Revert` or a move) for stages 9–10; then one
+/// Cost: O(deps) for stages 7–8. Stages 9–10 walk the op's ledger past at
+/// most once, only when a check asks about it (never for a `Grant`, which
+/// costs O(parents)), and its replay past at most once (a `Revert`, or a
+/// move naming a created node): O(|past|) each (`views::Context`). Then one
 /// kernel `apply`.
 fn judge(
     store: &Store,
@@ -312,7 +314,7 @@ fn judge(
         Ok(targets) => targets,
         Err(r) => return (State::Rejected(r), None),
     };
-    let level = match authz::authorize(&cx, root_key, &targets) {
+    let level = match authz::authorize(&mut cx, root_key, &targets) {
         Ok(level) => level,
         Err(u) => return (State::Rejected(u.into()), None),
     };
@@ -427,7 +429,7 @@ impl Ledger {
         let i = self.store.insert(id, op, body.to_vec(), *signature);
         let (state, level) = judge(&self.store, &mut self.replicas, &self.root_key, i);
         self.store.set_state(i, state, level);
-        let woken: Vec<usize> = self.store.pending_dependents(&id).collect();
+        let woken = self.store.wake(i);
         self.settle(woken);
         // The fixpoint cannot change the op's own state: it re-runs only
         // ops that depend on it, and dependencies are acyclic (an `OpId`
@@ -475,8 +477,7 @@ impl Ledger {
             let (new, level) = judge(&self.store, &mut self.replicas, &self.root_key, i);
             if new != old {
                 self.store.set_state(i, new, level);
-                let id = self.store.records[i].id;
-                work.extend(self.store.pending_dependents(&id));
+                work.extend(self.store.wake(i));
             }
         }
     }
@@ -650,6 +651,22 @@ impl Ledger {
     /// `CapacityExceeded` at stage 12 since the last raise.
     pub fn is_held(&self, doc: &DocId) -> bool {
         self.replicas.held.contains(doc)
+    }
+
+    /// **Test diagnostic (`testkit`).** How many times the ledger has walked
+    /// a past (`ledger_past`, `replay_past`, or an anchor's antichain
+    /// check) since it was built. A `Grant` walks none.
+    #[cfg(feature = "testkit")]
+    pub fn past_walks(&self) -> u64 {
+        self.store.walks()
+    }
+
+    /// **Test diagnostic (`testkit`).** How many ops the reverse dependency
+    /// index keeps an entry for: those that something waits on and that
+    /// can still change (not stored, parked or held).
+    #[cfg(feature = "testkit")]
+    pub fn waiting_entries(&self) -> usize {
+        self.store.waiting_entries()
     }
 
     /// **Test diagnostic (`testkit`), not a branch view.** The text kernel
