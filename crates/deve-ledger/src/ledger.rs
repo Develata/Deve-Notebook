@@ -59,9 +59,16 @@ use crate::layout::RULES_V1;
 use crate::reject::{Hold, Rejection, Response, State};
 use crate::state::{Level, Store};
 use crate::views::{self, Context};
-use deve_crdt::text::{EgWalkerText, TextReplica, VisibleChar};
-use deve_crdt::tree::{MoveTree, TreeEntry, TreeReplica};
-use deve_crdt::{ControlState, ReplayError, UndoneOp};
+use deve_crdt::ReplayError;
+use deve_crdt::text::{EgWalkerText, TextReplica};
+use deve_crdt::tree::{MoveTree, TreeReplica};
+// Only the `testkit` whole-replica snapshot reads these kernel outputs.
+#[cfg(feature = "testkit")]
+use deve_crdt::text::VisibleChar;
+#[cfg(feature = "testkit")]
+use deve_crdt::tree::TreeEntry;
+#[cfg(feature = "testkit")]
+use deve_crdt::{ControlState, UndoneOp};
 use deve_model::{
     ActorId, BranchId, DocId, NodeId, NodeKind, NodeRef, Op, OpId, Payload, RepoId, SignerKey,
     Target, TextEvent, TextOp, TreeEvent, TreeOp,
@@ -702,7 +709,9 @@ impl Ledger {
     ///
     /// The kernel outputs it holds cover **every branch**: each document's
     /// and the tree's replica over all their admitted ops, `MAIN` and
-    /// proposals together. They are not branch views (§B.3).
+    /// proposals together. They are not branch views (§B.3), so the method
+    /// exists only under `testkit` (L4 delta review).
+    #[cfg(feature = "testkit")]
     pub fn snapshot(&self) -> Snapshot {
         Snapshot {
             ops: self
@@ -744,6 +753,7 @@ impl Ledger {
 
 /// The comparable state of a [`Ledger`] ([`Ledger::snapshot`]). Its kernel
 /// outputs cover every branch; they are not branch views (§B.3).
+#[cfg(feature = "testkit")]
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Snapshot {
     /// Every stored op.
@@ -760,6 +770,7 @@ pub struct Snapshot {
 }
 
 /// One stored op in a [`Snapshot`].
+#[cfg(feature = "testkit")]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct OpSnapshot {
     /// Its recorded state.
@@ -771,6 +782,7 @@ pub struct OpSnapshot {
 }
 
 /// One document's kernel output in a [`Snapshot`].
+#[cfg(feature = "testkit")]
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct DocSnapshot {
     /// The visible characters.
@@ -782,6 +794,7 @@ pub struct DocSnapshot {
 }
 
 /// The tree kernel's output in a [`Snapshot`].
+#[cfg(feature = "testkit")]
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct TreeSnapshot {
     /// Every placed node.

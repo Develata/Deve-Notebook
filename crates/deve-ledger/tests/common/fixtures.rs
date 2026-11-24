@@ -15,7 +15,9 @@
 //! - nodes `ROOT`, `TRASH`, and `zz` = 32 × `0x5a`, neither reserved nor created;
 //!   any other node or document name is the `OpId` of that fixture;
 //! - intents by [`INTENTS`]: op intents in row order, then `Undo` target names
-//!   not yet seen, numbered from 1, each `IntentId::from_u64(n)`.
+//!   not yet seen, numbered from 1, each `IntentId::from_u64(n)`, over the 75
+//!   rows frozen at L0.5. Rows appended later (`AN6`, D36) number their new
+//!   names after every earlier one, so the frozen rows keep their bytes.
 //!
 //! **Bytes the spec leaves open, pinned here:**
 //! - `Kind::Reserved { tag: 0x13 }` (`rcpt`): the payload is the single tag
@@ -207,9 +209,9 @@ pub const INTENTS: &[(&str, u64)] = &[
     ("n5", 70),
     ("uE", 71),
     ("rvL", 72),
-    ("AN6", 73),
-    ("x", 74),
-    ("fresh", 75),
+    ("x", 73),
+    ("fresh", 74),
+    ("AN6", 75),
 ];
 
 /// The rows, in table order.

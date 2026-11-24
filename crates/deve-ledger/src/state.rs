@@ -93,7 +93,33 @@ pub(crate) struct Store {
     revocations: HashMap<OpId, Vec<usize>>,
     /// Past walks so far (`testkit` diagnostic, `Ledger::past_walks`).
     #[cfg(feature = "testkit")]
-    walks: std::cell::Cell<u64>,
+    walks: WalkCount,
+}
+
+/// A `Sync` counter for the `testkit` walk diagnostic: an atomic, so that
+/// enabling the diagnostic keeps `Ledger: Sync` (L4 delta review). Relaxed
+/// ordering suffices, because the count orders nothing. A clone copies the
+/// current value.
+#[cfg(feature = "testkit")]
+#[derive(Debug, Default)]
+struct WalkCount(std::sync::atomic::AtomicU64);
+
+#[cfg(feature = "testkit")]
+impl Clone for WalkCount {
+    fn clone(&self) -> Self {
+        Self(std::sync::atomic::AtomicU64::new(self.get()))
+    }
+}
+
+#[cfg(feature = "testkit")]
+impl WalkCount {
+    fn get(&self) -> u64 {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn bump(&self) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 impl Store {
@@ -230,7 +256,7 @@ impl Store {
     /// reachable. Cost: O(|closure| + its links), by one depth-first walk.
     pub(crate) fn past(&self, roots: impl IntoIterator<Item = usize>, own_dag: bool) -> Past {
         #[cfg(feature = "testkit")]
-        self.walks.set(self.walks.get() + 1);
+        self.walks.bump();
         let mut seen = HashSet::new();
         let mut stack: Vec<usize> = roots.into_iter().collect();
         while let Some(i) = stack.pop() {

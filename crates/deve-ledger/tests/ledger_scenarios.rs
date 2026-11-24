@@ -561,3 +561,11 @@ fn retained_levels_kinds_revocations_and_views() {
     assert_eq!(l.ops().count(), 68);
     assert!(l.ops().all(|(id, s)| l.state(&id) == Some(s)));
 }
+
+/// With `testkit` on, the walk diagnostic must not cost `Ledger` its `Sync`
+/// (L4 delta review): the counter is atomic.
+#[test]
+fn ledger_is_send_and_sync_with_testkit() {
+    fn check<T: Send + Sync>() {}
+    check::<deve_ledger::Ledger>();
+}

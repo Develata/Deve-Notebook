@@ -1278,14 +1278,15 @@ fn build_history(replicas: usize, steps: &[Step], ids: &[u64], order_seeds: Vec<
             .collect();
         let id = ids[events.len()];
         let name = format!("n{id}");
+        let kind = deve_crdt::testkit::derived_kind(id);
         let fallback = TreeOp::Move(TreeMove {
-            child: NodeRef::New(deve_model::NodeKind::Dir),
+            child: NodeRef::New(kind),
             new_parent: ROOT,
             name: name.clone(),
         });
         let op = match step.kind {
             0 | 1 => TreeOp::Move(TreeMove {
-                child: NodeRef::New(deve_crdt::testkit::derived_kind(events.len() as u64)),
+                child: NodeRef::New(kind),
                 new_parent: pick(&places, step.b),
                 name,
             }),

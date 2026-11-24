@@ -65,9 +65,11 @@ pub use layout::{
     MAX_ANCHOR_MESSAGE_LEN, MAX_ANCHOR_NAME_LEN, MAX_BODY_LEN, MAX_LABEL_LEN, MAX_NAME_LEN,
     RULES_V1,
 };
-pub use ledger::{
-    Descriptor, DocSnapshot, Ledger, LedgerError, OpSnapshot, Snapshot, TreeSnapshot,
-};
+pub use ledger::{Descriptor, Ledger, LedgerError};
+/// Whole-replica snapshots for tests (`testkit`): they cover every branch
+/// and are not branch views (§B.3).
+#[cfg(feature = "testkit")]
+pub use ledger::{DocSnapshot, OpSnapshot, Snapshot, TreeSnapshot};
 pub use reject::{AnchorFault, Hold, Rejection, Response, State, Unauthorized};
 pub use state::Level;
 pub use views::visible;
