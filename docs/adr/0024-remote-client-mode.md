@@ -6,6 +6,7 @@
   - r3 (2026-11-21): after the second review.
   - r4 (2026-11-22): after the third review, with D30 applied.
   - **r5 (2026-11-24): re-scoped to rules v1, after the r4 review** ([record](../research/2026-11-22-adr0024-r4-codex-review.md)). "Changes in r5" is at the end.
+  - **r6 (2026-11-24): after the r5 review** ([record](../research/2026-11-24-adr0024-r5-codex-review.md)). "Changes in r6" is at the end.
 - **Scope of r5.** This ADR decides remote mode **under rules v1**: the Op v1 format signed off as `docs/work/1b-b5.md` r9 (D35). Two parts moved out:
   - **Rules v2 (D31; [epochs-v2.md](../work/epochs-v2.md)).** Barriers, the lower bound, seals, late ops and rejoin. Under rules v1 nothing is reclaimed, so no op is ever late and nothing needs a rejoin. The r4 review's blockers 1–3 moved there.
   - **The adoption rules version (D33; [adoption.md](../work/adoption.md)).** `AdoptionReceipt` and partial adoption. The r4 review's blocker 7 moved there.
@@ -72,8 +73,10 @@ Alternatives considered:
      - **committed after:** it is committed, but after the snapshot;
      - **unknown.**
 
-     The answer is given **per op**, for the snapshot's branch. The editor overlays exactly the ops of the entry that the answer does not show as included. An op written on another branch than the one viewed is never overlaid. The resend decision follows the answer for the whole entry.
-   - **Overlay after the receipt.** A terminal receipt can arrive before the snapshot or event that shows its ops. Deleting the entry (decision 6) does not remove its overlay: the overlay stays in memory until the view includes the ops, so text the user just typed never disappears and reappears.
+     The answer is given **per op**, for the snapshot's branch. The editor overlays exactly the ops of the entry that the answer does not show as included, and that are visible on the viewed branch by B5 §B.3. A `MAIN` op is visible on a proposal; a proposal op is not visible on `MAIN`. The resend decision follows the answer for the whole entry.
+   - **Overlay after the receipt.**
+     - **`committed`.** The receipt can arrive before the snapshot or event that shows its ops. Deleting the entry (decision 6) does not remove the overlay: it stays in memory until the view includes the ops, so text the user just typed never disappears and reappears.
+     - **`rejected`.** The ops leave the normal editing view once the rejected record is durable. The rejected record shows their material.
    - **Memory.**
      - Pages, messages, the receive queue and the cache have byte limits.
      - A snapshot has a limit on total decoded size. Only one is assembled at a time.
@@ -89,7 +92,7 @@ Alternatives considered:
      - **Ops:** `TAG_OP_SIG`, B5 §A.4.
      - **Enrolment requests:** `TAG_ENROL_SIG`, B5 §B.5.
      - **Session proofs:** a message that binds the purpose, the server origin, the `RepoId` and the server's fresh challenge.
-     - **Delivery proofs** (below): a message that binds the purpose, the request ID and the request digest.
+     - **Delivery proofs** (below). The message binds the purpose, the server origin, the `RepoId`, the request ID and the digest of the whole request. **It is signed when the entry is written, in the same step as the ops (decision 6), and stored with the entry.** So the device never has to sign anything after it learns of a revocation. The proof carries no server challenge. Any host serving the same repository may accept it, and replays are absorbed by each host's deduplication on the request key (decision 6).
 
      The session- and delivery-proof bytes are fixed by the Phase 5 protocol spec.
    - **Two kinds of session.**
@@ -113,19 +116,25 @@ Alternatives considered:
      |---|---|---|
      | The request's signature verifies, and its digest recomputes | the owner device | the request bytes only |
      | `repo` is this repository | the owner device | its own pinned `RepoId` |
-     | `server` is the server's own origin, as the WHATWG URL parser yields it, pinned to a dated snapshot of that standard | the enrolment service, and the owner device for the server it is connected to | each one's own connection |
+     | The raw `server` string in the signed request equals the server's canonical origin. That origin is derived once from the server's public HTTPS URL by the WHATWG URL parser, pinned to the snapshot the Phase 5 protocol spec names. The request's string is compared as given and never re-parsed, so a non-canonical spelling such as `https://127.1` fails (B5 §B.5). | the enrolment service, and the owner device for the server it is connected to | each one's own connection |
      | `account` is the account of the authenticated enrolment session that submitted the request | the enrolment service | its account authentication |
      | The challenge was issued to that session, is accepted only from it, and is consumed once, recorded with this digest | the enrolment service | its challenge store |
      | The account's `ActorId` | the owner device, from the account table, where the owner binds it at account creation (D34) | the server's account table, confirmed by the owner on screen |
      | The device's fingerprint matches the one the device shows | the owner, by eye | the out-of-band comparison |
      | `grantee` = the request's `device_key`; `enrolment` = `Some(digest)`; `authors` = exactly the approved actors | the owner device, which builds the grant | nothing |
      | Scope and capabilities are within the request, unless the owner widens them, and the screen shows the final actor, branches, capabilities and lease | the owner device | nothing |
-     | One digest has at most one grant | the owner device, from its issuance record and the ledger | the ledger |
+     | One digest has at most one grant | the owner device, through the root key's single issuance record (below) | that record, not a ledger view |
 
    - **What the root-key holder takes on the server's word:** the account's authentication, the challenge's freshness and single use, the binding of session to request, and the account's `ActorId`. A dishonest server could put a device under the wrong account. The fingerprint check and the actor shown on the approval screen are the owner's defence. Peers are unaffected: they check only the root-signed grant.
    - **Re-approval.**
-     - Approving a digest that already has a grant returns that grant.
-     - If that grant was revoked, the request is spent. The device enrols again with a new request and a new challenge; the old digest is never approved twice.
+     - **One issuance record per repository.** It is kept with the root key, and is durable and serialized. Before a grant leaves the owner device, the decision `(RepoId, digest) → that grant` is recorded there.
+       - A crash after signing re-sends the recorded grant; it never signs a second one.
+       - Every approver that can use the root key works through this one record.
+       - When the record's state cannot be confirmed, for example while another approver may have issued, approval pauses.
+       - A ledger view is never enough, because it may be missing a grant another approver issued.
+     - **Approving a digest that already has a grant** returns that grant.
+     - **If that grant was revoked,** the request is spent. The device enrols again with a new request and a new challenge; the old digest is never approved twice.
+     - **If two grants for one digest exist anyway** (a broken issuance record), revoking the device still revokes both, because a device revocation covers every grant whose `grantee` is its key (below).
    - **If no device holds the owner key** (all of them were lost or reset), nothing can issue grants. The recovery bundle must first restore the ability to sign with the root key. Where it lives in that case is open.【开】 Root-key rotation and loss recovery are not in rules v1 (D34; `docs/work/1b-b5.md` G6).
    - **Membership** (D30: membership and lease are fields of grants).
      - A remote device may write while one of its grants authorizes the op, under B5 §B.4's steps.
@@ -135,7 +144,8 @@ Alternatives considered:
      - **Revoking a device** means revoking every grant whose `grantee` is its key. One key can hold several grants (for example B5's `g4` and `g5`). The device-management screen revokes them all and says so.
      - The server ends the revoked device's sessions and subscriptions. An honest client that learns of the revocation signs nothing further, and an open composition stays as unsent text.
      - **The outbox is kept.**
-       - The device delivers already-signed ops through a delivery-only call. The call reads nothing, carries a delivery proof, and reuses the original deduplication records.
+       - The device delivers the entries already in its outbox through a delivery-only call. The call reads nothing. It sends each frozen request with the delivery proof stored beside it, and reuses the original deduplication records. A device that has learned of its revocation signs nothing new, not even a proof.
+       - The same applies to entries under an old key that are forwarded through an authorized channel: the stored proof, signed by the old key when the entry was written, binds the original request ID and digest.
        - Each op is judged by B5's stages. It is rejected when the revocation is in its ledger past, and accepted when it is concurrent.
      - **Stolen keys (a stated product limit of rules v1, D31).**
        - Ops are accepted when the revocation is not in their ledger past, so ops concurrent with it are valid. No receiver can tell an op signed before the revocation from one that a holder of a stolen key signs later, on old parents.
@@ -168,7 +178,7 @@ Alternatives considered:
      - **rejected:** terminal receipt `rejected` received, with the material kept until the user disposes of it;
      - **unsent:** not signed or not persisted, still on screen.
    - **Sign and persist as one step.**
-     - The device signs the op and durably writes the signed bytes and request ID to the outbox, and only then sends it.
+     - The device signs the entry's ops and its delivery proof, durably writes them with the request ID to the outbox, and only then sends it.
      - A process death before that write completes loses only that window's last edit. This is D26 as narrowed by D30: nothing that reached the outbox is lost.
      - Each window has its own composition, so several windows killed together may each lose their own last edit.
      - If quota, signing or persistence fails, the text stays on screen as unsent, with retry, copy and abandon.
@@ -180,14 +190,18 @@ Alternatives considered:
 
      | The entry's ops | Receipt | Terminal | The device |
      |---|---|---|---|
-     | any op is rejected (stages 2–11), refused as a copy (bad framing or signature, unsupported version), or depends on an op of an earlier rejected entry from this device | `rejected`, naming the op and its stable code | yes | writes the rejected record (below), then deletes the entry |
-     | otherwise, any op is beyond a replica limit (B5 stage 12) | `rejected` with `CapacityExceeded` | yes | as above. Under rules v1 a hold never lifts unless the server's limits are raised. |
+     | any op is rejected (stages 2–11) or refused as a copy (bad framing or signature, unsupported version); or any op depends on an op that is not admitted and that the host has seen only in an earlier rejected entry from this device | `rejected`, naming the op and its stable code | yes | writes the rejected record (below), then deletes the entry |
+     | otherwise, any op is held by B5: beyond a replica limit (`CapacityExceeded`, stage 12) or depending on a held op (`DependsOnHeld`, stage 7) | `rejected`, with that reason | yes | as above. Under rules v1 a hold lifts only when the server's limits are raised; the host's ledger may then re-judge, but this request's result stays as recorded. |
      | otherwise, any op waits for a missing dependency | `waiting`, naming the missing dependencies | no | keeps the entry and resends when asked. The user can abandon it. |
      | every op is admitted, newly or as a duplicate | `committed` | yes | deletes the entry |
 
      - **Why one row.** The precedence (rejected, then limit, then missing) is stage 7's, so the receipt does not depend on arrival order.
      - **An entry never commits in part.** A `rejected` or `waiting` entry admits none of its ops on the host.
-     - **The host remembers the outcome of each entry.** A later entry that depends on an op of a rejected entry is therefore rejected, not left waiting for ever.
+     - **The host remembers the outcome of each entry.**
+       - A later entry that depends on an op seen only in a rejected entry is therefore rejected, not left waiting for ever.
+       - An admitted `OpId` always satisfies a dependency, whichever copy or path brought it.
+       - The ops of a rejected or waiting entry never enter the host's ledger, so no later re-evaluation commits part of a command.
+   - **Which receipt deletes which entry.** A terminal receipt acts only on the entry it matches in all four: the `RepoId`, the device key that created the entry, the request ID, and the digest of the whole request. A transport may supply an equivalent correlation. A late or misrouted receipt that matches no entry changes nothing. Two entries with the same request ID under different keys are different requests.
    - **The rejected record.** When a `rejected` receipt arrives, the device first writes a durable record: the material and the stable error. The material is the inserted text, the target IDs, the base and the action. Only then does it delete the entry. A crash between the two leaves the entry, which a resend answers with the same receipt. The record stays until the user disposes of it, and the material is never lost.
    - **Deduplication.**
      - The key is the repository, the key of the device that created the entry, and the request ID. The signers of the ops inside the entry do not change it.
@@ -196,7 +210,7 @@ Alternatives considered:
      - The same request ID with different content returns a stable error.
      - The guarantee covers restores from a backup that includes the transaction.
      - **`unknown`:** the host has no record, for example a request committed after the restore point. The device may resend the original bytes.
-     - **`forgotten`:** a `forget` removed the request's ops. It is terminal, and the record keeps only the digest.
+     - **`forgotten`:** an honest rules v1 host never returns it. Rules v1 keeps every original (D31), and the per-repository `forget` comes with rules v2 (roadmap Phase 5b). A device that receives it keeps the entry. Its meaning is defined when `forget` is enabled.
    - **Limits.**
      - The outbox has a byte limit with a reserve for one composition commit.
      - It does not make remote mode offline-editable.
@@ -287,6 +301,21 @@ Alternatives considered:
   - **Acknowledgements.** A compromised server can acknowledge a write and then drop it, and no snapshot can restore it, because the device has deleted its copy. The durability of acknowledged writes rests on the server under D26, and verifiable snapshots do not change that.
   - **Stolen keys.** Under rules v1, a stolen device key can sign ops on old parents that stay acceptable for ever (decision 4). Rules v2 bounds this before the first release.
 
+## Changes in r6 (from the r5 review, `docs/research/2026-11-24-adr0024-r5-codex-review.md`)
+
+| r5 finding | r6 |
+|---|---|
+| Blocker: the device's receipt matching was lost | A terminal receipt acts only on the entry matching `RepoId`, device key, request ID and request digest; equal IDs under different keys are different requests (decision 6) |
+| Blocker: a revoked device would have to sign a delivery proof | The proof is signed when the entry is written and stored with it; after a revocation the device only forwards frozen requests with their stored proofs; old-key forwarding uses the same stored proof (decisions 4, 6) |
+| Blocker: one grant per digest rested on partial views | One durable, serialized issuance record per repository, kept with the root key; the decision is recorded before a grant leaves; approval pauses when the record is uncertain (decision 4) |
+| Transitive holds | Any B5 `held` outcome (`CapacityExceeded` or `DependsOnHeld`) gives `rejected` with that reason |
+| Dependencies on rejected entries | Only for dependencies still unmet; an admitted `OpId` always satisfies a dependency; the ops of a rejected or waiting entry never enter the ledger |
+| Overlay after a rejection; proposal views | Only `committed` keeps an overlay until the view catches up; visibility follows B5 §B.3 (decision 3) |
+| `forgotten` in v1 | An honest v1 host never returns it, and the device keeps the entry |
+| The pinned URL snapshot | The raw `server` string in the request is compared, never re-parsed, against the canonical origin derived once; the snapshot is named in the Phase 5 protocol spec |
+| Delivery proof scope; the adoption assertion in the resend gate | The proof's bindings and its reuse across hosts are stated; adoption removed from the v1 gate |
+| The r4 change log on the Android spike | Marked as pending device records |
+
 ## Changes in r5 (from the r4 review, `docs/research/2026-11-22-adr0024-r4-codex-review.md`)
 
 | r4 finding | r5 |
@@ -325,7 +354,7 @@ Alternatives considered:
 | S6 Snapshot reassembly | Size limit, one at a time, atomic visibility (decision 3) |
 | S7 Switch cut-off | The handover point (decision 8) |
 | S8 Snapshot commitment | Later rules version; not in Op v1 (decision 5) |
-| V1 Android Ed25519 | Feature version 200 noted; verified by the device spike (decision 4; gates) |
+| V1 Android Ed25519 | Feature version 200 noted; to be verified by the device spike (decision 4; gates), with records still pending |
 | V2 Backup scope | Side files in the gate (`remote-mode-gates.md`) |
 | V3 D26 narrowing | Confirmed by the owner (D30) |
 | N1 Executable detail in the ADR | Moved to `docs/work/remote-mode-gates.md` |

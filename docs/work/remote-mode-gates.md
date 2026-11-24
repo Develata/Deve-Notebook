@@ -20,7 +20,7 @@ A remote client edits through WS. Its ops carry its own device signature and the
 - **Drop points:** before the commit, after the commit but before the acknowledgement, and across a host restart.
 - **Expected:**
   - Each resent request returns its current state: a recorded terminal receipt as it was, and a fresh evaluation for `waiting`. It is committed once.
-  - The ledger, adoption receipts and projection tasks each show one effect, across repeated reconnects.
+  - The ledger, the request records and the projection tasks each show one effect, across repeated reconnects. Adoption receipts are not in rules v1 (D33).
   - The same request ID with different content returns the stable error.
 - **Compound commands:**
   - A response arrives partially, then the connection drops.
@@ -75,13 +75,17 @@ One case per row of decision 6's table:
 | Entry | Expected receipt |
 |---|---|
 | An op that fails a stage 2–11 check, and a copy with a bad signature | `rejected`, with the op and its code |
-| An op that depends on an op of an earlier rejected entry from the same device | `rejected` (not `waiting`) |
+| An op that depends on an op seen only in an earlier rejected entry from the same device | `rejected` (not `waiting`) |
+| An op that depends on an op of an earlier rejected entry that was admitted by another path | not rejected for that dependency |
+| An op in document Y that depends on a held op in document X (`DependsOnHeld`) | `rejected` with `DependsOnHeld` |
 | An op beyond a lowered test limit | `rejected` with `CapacityExceeded` |
 | An op whose dependency is missing, then arrives | `waiting`, then `committed` on resend |
 | Every op admitted, and later resent | `committed`, then the same `committed` |
 
 - **No partial commit.** No case commits part of an entry.
 - **The rejected record:** kill the app after the rejected record is written but before the entry is deleted. On restart, the resend returns the same `rejected`, and the record shows the material once.
+- **Receipt matching:** two entries with request ID 7, one under an old key and one under a new key; the old one's `committed` arrives late. Only the matching entry is deleted.
+- **Delivery after a revocation:** the device writes `x`, disconnects before the first send, then learns of its revocation on reconnect. `x` is delivered with the proof stored at write time, and nothing new is signed.
 
 ## Revocation
 
@@ -101,6 +105,10 @@ One case per row of decision 6's table:
   - a widened scope without the owner's explicit choice;
   - a fingerprint mismatch;
   - re-approval of a digest whose grant was revoked, which requires a new request.
+- **Issuance:**
+    - two approvers that can use the root key both try to approve one digest: one grant results;
+    - a crash after signing, then a retry: the same grant is re-sent;
+    - an uncertain issuance record: approval pauses.
 - The root-signed grant commits to the request's digest. Replicas replay it from ledger facts alone.
 - The approval screen shows the fingerprint.
 - An expired session stops receiving pushes.
