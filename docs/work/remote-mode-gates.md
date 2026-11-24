@@ -85,6 +85,7 @@ One case per row of decision 6's table:
 - **No partial commit.** No case commits part of an entry.
 - **The rejected record:** kill the app after the rejected record is written but before the entry is deleted. On restart, the resend returns the same `rejected`, and the record shows the material once.
 - **Receipt matching:** two entries with request ID 7, one under an old key and one under a new key; the old one's `committed` arrives late. Only the matching entry is deleted.
+- **Settling across hosts:** host A commits a request and the acknowledgement is lost; the device resends through host B, which serves the same repository. B forwards to A, and the device gets A's original receipt. When A is unreachable, the entry stays. The same request key with different content sent through A and through B meets the one record and gets the stable conflict.
 - **Delivery after a revocation:** the device writes `x`, disconnects before the first send, then learns of its revocation on reconnect. `x` is delivered with the proof stored at write time, and nothing new is signed.
 
 ## Revocation
@@ -107,7 +108,9 @@ One case per row of decision 6's table:
   - re-approval of a digest whose grant was revoked, which requires a new request.
 - **Issuance:**
   - two approvers that can use the root key both try to approve one digest: one grant results;
-  - a crash after signing, then a retry: the same grant is re-sent;
+  - a crash after the decision is recorded but before the grant is sent, then a retry: the recorded grant is re-sent;
+  - a crash after signing but before the decision is recorded: that grant is never released;
+  - the issuance record restored from a backup older than a released grant: approval pauses;
   - an uncertain issuance record: approval pauses.
 - The root-signed grant commits to the request's digest. Replicas replay it from ledger facts alone.
 - The approval screen shows the fingerprint.

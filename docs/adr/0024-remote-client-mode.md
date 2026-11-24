@@ -7,6 +7,7 @@
   - r4 (2026-11-22): after the third review, with D30 applied.
   - **r5 (2026-11-24): re-scoped to rules v1, after the r4 review** ([record](../research/2026-11-22-adr0024-r4-codex-review.md)). "Changes in r5" is at the end.
   - **r6 (2026-11-24): after the r5 review** ([record](../research/2026-11-24-adr0024-r5-codex-review.md)). "Changes in r6" is at the end.
+  - **r7 (2026-11-24): after the r6 delta review** (same record, appended). "Changes in r7" is at the end.
 - **Scope of r5.** This ADR decides remote mode **under rules v1**: the Op v1 format signed off as `docs/work/1b-b5.md` r9 (D35). Two parts moved out:
   - **Rules v2 (D31; [epochs-v2.md](../work/epochs-v2.md)).** Barriers, the lower bound, seals, late ops and rejoin. Under rules v1 nothing is reclaimed, so no op is ever late and nothing needs a rejoin. The r4 review's blockers 1–3 moved there.
   - **The adoption rules version (D33; [adoption.md](../work/adoption.md)).** `AdoptionReceipt` and partial adoption. The r4 review's blocker 7 moved there.
@@ -92,7 +93,7 @@ Alternatives considered:
      - **Ops:** `TAG_OP_SIG`, B5 §A.4.
      - **Enrolment requests:** `TAG_ENROL_SIG`, B5 §B.5.
      - **Session proofs:** a message that binds the purpose, the server origin, the `RepoId` and the server's fresh challenge.
-     - **Delivery proofs** (below). The message binds the purpose, the server origin, the `RepoId`, the request ID and the digest of the whole request. **It is signed when the entry is written, in the same step as the ops (decision 6), and stored with the entry.** So the device never has to sign anything after it learns of a revocation. The proof carries no server challenge. Any host serving the same repository may accept it, and replays are absorbed by each host's deduplication on the request key (decision 6).
+     - **Delivery proofs** (below). The message binds the purpose, the server origin, the `RepoId`, the request ID and the digest of the whole request. **It is signed when the entry is written, in the same step as the ops (decision 6), and stored with the entry.** So the device never has to sign anything after it learns of a revocation. The proof carries no server challenge. It names the service the device enrolled with (its origin), and **only that service settles the request** (decision 6, "Who settles a request"). Another host may pass the frozen request and its proof on to that service, but never judges it from its own replica.
 
      The session- and delivery-proof bytes are fixed by the Phase 5 protocol spec.
    - **Two kinds of session.**
@@ -128,7 +129,9 @@ Alternatives considered:
    - **What the root-key holder takes on the server's word:** the account's authentication, the challenge's freshness and single use, the binding of session to request, and the account's `ActorId`. A dishonest server could put a device under the wrong account. The fingerprint check and the actor shown on the approval screen are the owner's defence. Peers are unaffected: they check only the root-signed grant.
    - **Re-approval.**
      - **One issuance record per repository.** It is kept with the root key, and is durable and serialized. Before a grant leaves the owner device, the decision `(RepoId, digest) → that grant` is recorded there.
-       - A crash after signing re-sends the recorded grant; it never signs a second one.
+       - A crash after the decision is recorded but before the grant is sent re-sends the recorded grant.
+       - A crash after signing but before the decision is recorded leaves no record of that grant. That grant is never released, and approval proceeds from the record as it is.
+       - Restoring the record from a backup older than a released grant cannot prove that the record is complete, so approval pauses. Neither an empty record nor a ledger view is enough to sign again.
        - Every approver that can use the root key works through this one record.
        - When the record's state cannot be confirmed, for example while another approver may have issued, approval pauses.
        - A ledger view is never enough, because it may be missing a grant another approver issued.
@@ -195,12 +198,16 @@ Alternatives considered:
      | otherwise, any op waits for a missing dependency | `waiting`, naming the missing dependencies | no | keeps the entry and resends when asked. The user can abandon it. |
      | every op is admitted, newly or as a duplicate | `committed` | yes | deletes the entry |
 
-     - **Why one row.** The precedence (rejected, then limit, then missing) is stage 7's, so the receipt does not depend on arrival order.
+     - **Why one row.** Given the settling host's current state, the precedence (rejected, then limit, then missing) is stage 7's, and picks exactly one row. Across requests, the order still matters. For example, a dependency first seen only in a rejected entry can later be admitted by another request, and then satisfies the same dependency.
      - **An entry never commits in part.** A `rejected` or `waiting` entry admits none of its ops on the host.
      - **The host remembers the outcome of each entry.**
        - A later entry that depends on an op seen only in a rejected entry is therefore rejected, not left waiting for ever.
        - An admitted `OpId` always satisfies a dependency, whichever copy or path brought it.
        - The ops of a rejected or waiting entry never enter the host's ledger, so no later re-evaluation commits part of a command.
+   - **Who settles a request.** One service, the one at the origin named in the request's delivery proof, settles every request of a device. It has one durable deduplication record, and its terminal receipt is the request's only outcome. A1's "a resend returns the original receipt" holds across hosts and reconnects for that reason.
+     - Other hosts serving the same repository may forward the frozen request and proof to it. They never execute or settle the request against their own replica.
+     - While the settling service cannot be reached, the entry stays in the outbox.
+     - Two hosts can therefore never give opposite terminal receipts for one request, and the same request key with different content always meets the one record that returns the stable conflict.
    - **Which receipt deletes which entry.** A terminal receipt acts only on the entry it matches in all four: the `RepoId`, the device key that created the entry, the request ID, and the digest of the whole request. A transport may supply an equivalent correlation. A late or misrouted receipt that matches no entry changes nothing. Two entries with the same request ID under different keys are different requests.
    - **The rejected record.** When a `rejected` receipt arrives, the device first writes a durable record: the material and the stable error. The material is the inserted text, the target IDs, the base and the action. Only then does it delete the entry. A crash between the two leaves the entry, which a resend answers with the same receipt. The record stays until the user disposes of it, and the material is never lost.
    - **Deduplication.**
@@ -301,6 +308,15 @@ Alternatives considered:
   - **Acknowledgements.** A compromised server can acknowledge a write and then drop it, and no snapshot can restore it, because the device has deleted its copy. The durability of acknowledged writes rests on the server under D26, and verifiable snapshots do not change that.
   - **Stolen keys.** Under rules v1, a stolen device key can sign ops on old parents that stay acceptable for ever (decision 4). Rules v2 bounds this before the first release.
 
+## Changes in r7 (from the r6 delta review)
+
+| r6 delta finding | r7 |
+|---|---|
+| Blocker: any host could settle a request, so two hosts could give opposite terminal receipts (one effect per request) | Only the service named by the delivery proof settles a device's requests, with one durable deduplication record; other hosts only forward; the entry stays while that service is unreachable (decisions 4, 6) |
+| The arrival-order claim was too strong | Precedence picks one row given the settling host's current state; across requests, the order can matter |
+| Two crash points of issuance were one | Crash after the recorded decision: re-send. Crash before it: the grant is never released. Restore from a backup older than a released grant: pause |
+| The URL snapshot | The raw-string rule is fixed; the pinned snapshot is a Phase 5 deliverable |
+
 ## Changes in r6 (from the r5 review, `docs/research/2026-11-24-adr0024-r5-codex-review.md`)
 
 | r5 finding | r6 |
@@ -312,7 +328,7 @@ Alternatives considered:
 | Dependencies on rejected entries | Only for dependencies still unmet; an admitted `OpId` always satisfies a dependency; the ops of a rejected or waiting entry never enter the ledger |
 | Overlay after a rejection; proposal views | Only `committed` keeps an overlay until the view catches up; visibility follows B5 §B.3 (decision 3) |
 | `forgotten` in v1 | An honest v1 host never returns it, and the device keeps the entry |
-| The pinned URL snapshot | The raw `server` string in the request is compared, never re-parsed, against the canonical origin derived once; the snapshot is named in the Phase 5 protocol spec |
+| The pinned URL snapshot | The raw `server` string in the request is compared, never re-parsed, against the canonical origin derived once. That rule is fixed; naming the pinned snapshot is a Phase 5 protocol deliverable |
 | Delivery proof scope; the adoption assertion in the resend gate | The proof's bindings and its reuse across hosts are stated; adoption removed from the v1 gate |
 | The r4 change log on the Android spike | Marked as pending device records |
 
