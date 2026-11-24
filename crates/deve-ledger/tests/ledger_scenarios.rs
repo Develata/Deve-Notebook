@@ -25,10 +25,12 @@ fn deliver_rows(l: &mut Ledger, world: &World, rows: &[&str]) -> Vec<String> {
         .collect()
 }
 
-/// All rows in table order.
-fn full(versions: &[u16]) -> (World, Ledger) {
+/// All rows in table order, on a ledger supporting rules 1 and the
+/// simulated versions `simulated` (the `testkit` seam).
+fn full(simulated: &[u16]) -> (World, Ledger) {
     let world = World::build();
-    let mut l = ledger(versions);
+    let mut l = ledger(&[1]);
+    l.upgrade_simulated(simulated).unwrap();
     for f in FIXTURES {
         l.deliver(&frame(world.get(f.id)));
     }
@@ -62,20 +64,63 @@ fn descriptor_must_hash_to_the_pin() {
         r2.deliver(&frame(world.get("g1"))).to_string(),
         "rejected:WrongRepository"
     );
-    let l = ledger(&[0, 1, 1]);
-    assert_eq!(l.supported_versions(), &[1], "0 is never supported");
+    let l = ledger(&[1, 1]);
+    assert_eq!(l.supported_versions(), &[1]);
     assert_eq!(l.repo(), repo("R1"));
     assert_eq!(l.root_key(), key("R"));
 }
 
+/// Stage 2 dispatches a supported version to that version's own decoder
+/// (§A.7), and B5 has rules 1's only. Without the `testkit` opt-in
+/// (`upgrade_simulated`, not called here), a replica asked to support any
+/// other version refuses, and stage 2 then refuses every version but 1.
+#[test]
+fn a_version_without_a_decoder_is_refused() {
+    let d = descriptor();
+    for (versions, missing) in [
+        (&[1, 2][..], 2),
+        (&[2], 2),
+        (&[3, 1], 3),
+        (&[0], 0),
+        (&[1, 0], 0),
+    ] {
+        assert_eq!(
+            Ledger::new(repo("R1"), &d, versions).err(),
+            Some(LedgerError::NoDecoder(missing)),
+            "{versions:?}"
+        );
+    }
+    let empty = Ledger::new(repo("R1"), &d, &[]).unwrap();
+    assert_eq!(empty.supported_versions(), &[] as &[u16]);
+
+    let world = World::build();
+    let mut l = ledger(&[1]);
+    deliver_rows(&mut l, &world, &["g1", "c0", "t0"]);
+    let before = l.snapshot();
+    assert_eq!(l.upgrade(&[1, 2]), Err(LedgerError::NoDecoder(2)));
+    assert_eq!(l.upgrade(&[0]), Err(LedgerError::NoDecoder(0)));
+    assert_eq!(l.supported_versions(), &[1], "unchanged");
+    assert_eq!(l.snapshot(), before);
+    for r in ["n2", "n5"] {
+        assert_eq!(
+            l.deliver(&frame(world.get(r))).to_string(),
+            "copy-refused:UnsupportedRules"
+        );
+    }
+    assert_eq!(l.snapshot(), before, "nothing stored");
+    assert_eq!(l.upgrade(&[1]), Ok(()));
+    assert_eq!(l.supported_versions(), &[1]);
+}
+
 /// §F "Rules versions": a replica supporting `{1}` refuses `n2` and `n5`
 /// (nothing stored) and parks `n3`. After upgrading to `{1, 2}` and
-/// redelivering `n2` and `n5`, both are admitted (the simulated rules 2
-/// decodes with the rules-1 grammar), and `n3` becomes
-/// `RulesVersionRegression`.
+/// redelivering `n2` and `n5`, both are admitted, and `n3` becomes
+/// `RulesVersionRegression`. Rules 2 is the **simulated** version of §F,
+/// registered through the `testkit` seam `upgrade_simulated` and decoded
+/// with the rules-1 grammar.
 #[test]
 fn upgrade_case() {
-    let (world, mut l) = full(&[1]);
+    let (world, mut l) = full(&[]);
     let (n2, n3, n5) = (world.id("n2"), world.id("n3"), world.id("n5"));
     assert_eq!(l.state(&n2), None);
     assert_eq!(l.state(&n5), None);
@@ -89,7 +134,9 @@ fn upgrade_case() {
     }
     assert_eq!(l.snapshot(), before, "nothing stored");
 
-    l.upgrade(&[1, 2]);
+    assert_eq!(l.upgrade_simulated(&[0]), Err(LedgerError::NoDecoder(0)));
+    assert_eq!(l.supported_versions(), &[1]);
+    l.upgrade_simulated(&[2]).unwrap();
     assert_eq!(l.supported_versions(), &[1, 2]);
     let mut upgraded = before.clone();
     upgraded.supported = vec![1, 2];
@@ -115,7 +162,7 @@ fn upgrade_case() {
 
     // A replica that supported `{1, 2}` from the start reaches the same
     // state.
-    let (_, from_start) = full(&[1, 2]);
+    let (_, from_start) = full(&[2]);
     assert_eq!(from_start.snapshot(), l.snapshot());
 }
 
@@ -180,7 +227,7 @@ fn visible_ids(l: &Ledger, doc: &NodeId) -> Vec<CharId> {
 /// 2–4 rejections. A later full copy is judged afresh.
 #[test]
 fn refused_copies_change_nothing() {
-    let (world, mut l) = full(&[1]);
+    let (world, mut l) = full(&[]);
     let t0 = world.id("t0");
     let fresh = text_op(&world, "c0", insert(0, "!"), &[t0], &[], 1100);
     let genuine = frame(&fresh);
@@ -311,7 +358,7 @@ fn out_of_range_is_recorded() {
 /// branch visibility.
 #[test]
 fn retained_levels_kinds_revocations_and_views() {
-    let (world, l) = full(&[1]);
+    let (world, l) = full(&[]);
     let p = actor("P");
     for (op, level, author) in [
         ("uP", Level::UndoOwn, p),

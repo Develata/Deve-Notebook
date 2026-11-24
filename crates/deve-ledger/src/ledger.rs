@@ -7,8 +7,8 @@
 //! | Stage | Check | Here |
 //! |---|---|---|
 //! | 1 | framing | [`parse_frame`] in [`Ledger::deliver`] |
-//! | 2 | rules prefix | [`rules_version`] against the supported set |
-//! | 3 | the body | [`decode_body`], or the rules-1 grammar for a simulated later version |
+//! | 2 | rules prefix | [`rules_version`] against the supported set: 1 only, plus simulated versions under `testkit` |
+//! | 3 | the body | [`decode_body`]; under `testkit`, the rules-1 grammar for a simulated version |
 //! | 4 | repository binding | [`check_binding`] |
 //! | 5 | `OpId` known | the store, kept signature first |
 //! | 6 | strict signature | [`verify_op`] |
@@ -49,7 +49,9 @@
 use crate::authz;
 use crate::check::check_binding;
 use crate::crypto::{SIGNATURE_LEN, verify_op};
-use crate::decode::{Decoded, decode_body, decode_body_with_rules1_grammar};
+#[cfg(feature = "testkit")]
+use crate::decode::decode_body_with_rules1_grammar;
+use crate::decode::{Decoded, decode_body};
 use crate::error::Error;
 use crate::frame::{Frame, parse_frame, rules_version};
 use crate::hash::repo_id;
@@ -76,13 +78,19 @@ pub struct Descriptor {
     pub nonce: [u8; 16],
 }
 
-/// Why a [`Ledger`] cannot be built.
+/// Why a [`Ledger`] cannot be built or upgraded.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, thiserror::Error)]
 pub enum LedgerError {
     /// The descriptor does not hash to the pinned `RepoId` (§B.2): it is
     /// refused, whatever channel it came from.
     #[error("the repository descriptor does not hash to the pinned RepoId")]
     DescriptorMismatch,
+    /// A rules version this build has no decoder and validator for. Stage 2
+    /// dispatches a supported version to *that version's* decoder (§A.7),
+    /// so a version cannot be supported without one. B5 has rules 1's only;
+    /// version 0 has none in any build.
+    #[error("no decoder for rules version {0}")]
+    NoDecoder(u16),
 }
 
 /// The kernel replicas: one text replica per document with an admitted op,
@@ -318,8 +326,14 @@ fn judge(
 pub struct Ledger {
     repo: RepoId,
     root_key: SignerKey,
-    /// Supported rules versions, ascending, without 0.
+    /// Supported rules versions, ascending. **Invariant:** each has a
+    /// decoder: 1 (`decode_body`), or, under `testkit` only, a version in
+    /// `simulated`.
     supported: Vec<u16>,
+    /// The simulated later versions, decoded with the rules-1 grammar
+    /// (`Ledger::upgrade_simulated`). Test support only.
+    #[cfg(feature = "testkit")]
+    simulated: BTreeSet<u16>,
     store: Store,
     replicas: Replicas,
 }
@@ -328,17 +342,18 @@ impl Ledger {
     /// A ledger for the repository pinned as `pinned`, with the descriptor
     /// `descriptor`, supporting the rules versions `supported`.
     ///
-    /// Version 0 is never supported: stage 2 rejects it as
-    /// `Malformed{rules}` whatever this set holds. B5 has one decoder,
-    /// rules 1's; every other supported version is decoded with the rules-1
-    /// grammar and judged by rules 1's stages. That is the **simulated
-    /// rules 2** of §F, a stand-in for a later version's own decoder and
-    /// validator.
+    /// Stage 2 dispatches a supported version to that version's own decoder
+    /// and validator (§A.7), and B5 has rules 1's only, so `supported` may
+    /// hold only 1 (repeats are fine; an empty set supports nothing). Every
+    /// other version is then copy-refused `UnsupportedRules` at stage 2, and
+    /// version 0 is `Malformed{rules}`.
     ///
     /// # Errors
     ///
-    /// [`LedgerError::DescriptorMismatch`] if `descriptor` does not hash to
-    /// `pinned`.
+    /// - [`LedgerError::DescriptorMismatch`] if `descriptor` does not hash
+    ///   to `pinned`;
+    /// - [`LedgerError::NoDecoder`] for the first version of `supported`
+    ///   other than 1.
     pub fn new(
         pinned: RepoId,
         descriptor: &Descriptor,
@@ -351,10 +366,12 @@ impl Ledger {
             repo: pinned,
             root_key: descriptor.root_key,
             supported: Vec::new(),
+            #[cfg(feature = "testkit")]
+            simulated: BTreeSet::new(),
             store: Store::default(),
             replicas: Replicas::default(),
         };
-        ledger.upgrade(supported);
+        ledger.upgrade(supported)?;
         Ok(ledger)
     }
 
@@ -409,14 +426,23 @@ impl Ledger {
     /// Stages 2–4 of a framed body.
     fn static_stages(&self, body: &[u8]) -> Result<Decoded, Error> {
         let version = rules_version(body, &self.supported)?;
-        let decoded = if version == RULES_V1 {
-            decode_body(body)?
-        } else {
-            // The simulated later version (see `Ledger::new`).
-            decode_body_with_rules1_grammar(body)?
-        };
+        let decoded = self.decode(version, body)?;
         check_binding(&decoded.op, &self.repo, &self.root_key)?;
         Ok(decoded)
+    }
+
+    /// Stage 3: the decoder of a version stage 2 accepted.
+    fn decode(&self, version: u16, body: &[u8]) -> Result<Decoded, Error> {
+        if version == RULES_V1 {
+            return decode_body(body);
+        }
+        #[cfg(feature = "testkit")]
+        if self.simulated.contains(&version) {
+            return decode_body_with_rules1_grammar(body);
+        }
+        // Not reached: every supported version has a decoder (the
+        // `supported` invariant). Refusing the copy is the safe answer.
+        Err(Error::UnsupportedRules(version))
     }
 
     /// The fixpoint rule: re-runs each pending op of `work` from stage 7,
@@ -473,16 +499,60 @@ impl Ledger {
     /// Adds the rules versions `versions` to the supported set (§A.7,
     /// "Upgrading the supported versions"). Support is never removed, so
     /// stored records need no re-validation; ops of a newly supported
-    /// version are judged when they are delivered again. Version 0 is
-    /// ignored. See [`Ledger::new`] for how a version other than 1 is
-    /// decoded in B5.
-    pub fn upgrade(&mut self, versions: &[u16]) {
-        for &v in versions {
-            if v != 0 && !self.supported.contains(&v) {
-                self.supported.push(v);
-            }
+    /// version are judged when they are delivered again.
+    ///
+    /// A version is supported only with its own decoder and validator, and
+    /// B5 has rules 1's only, so `versions` may hold only 1.
+    ///
+    /// # Errors
+    ///
+    /// [`LedgerError::NoDecoder`] for the first version other than 1. The
+    /// supported set is then unchanged.
+    pub fn upgrade(&mut self, versions: &[u16]) -> Result<(), LedgerError> {
+        if let Some(&v) = versions.iter().find(|&&v| v != RULES_V1) {
+            return Err(LedgerError::NoDecoder(v));
         }
-        self.supported.sort_unstable();
+        if !versions.is_empty() {
+            self.support(RULES_V1);
+        }
+        Ok(())
+    }
+
+    /// **Test seam (`testkit`).** Supports each version of `versions` as a
+    /// **simulated** later rules version, the "simulated rules 2" of §F:
+    /// stage 2 accepts it, stage 3 decodes it with
+    /// [`decode_body_with_rules1_grammar`] (the rules-1 grammar under
+    /// another version prefix), and stages 4–12 judge it by rules 1's rules.
+    /// It stands in for that version's own decoder and validator, which B5
+    /// does not have; no default build has this method.
+    ///
+    /// Version 1 keeps its real decoder: listing it adds it as
+    /// [`Ledger::upgrade`] does.
+    ///
+    /// # Errors
+    ///
+    /// [`LedgerError::NoDecoder`] for version 0, which has no grammar. The
+    /// supported set is then unchanged.
+    #[cfg(feature = "testkit")]
+    pub fn upgrade_simulated(&mut self, versions: &[u16]) -> Result<(), LedgerError> {
+        if versions.contains(&0) {
+            return Err(LedgerError::NoDecoder(0));
+        }
+        for &v in versions {
+            if v != RULES_V1 {
+                self.simulated.insert(v);
+            }
+            self.support(v);
+        }
+        Ok(())
+    }
+
+    /// Adds `v` to the supported set, kept ascending and without repeats.
+    /// **Precondition:** `v` has a decoder.
+    fn support(&mut self, v: u16) {
+        if let Err(at) = self.supported.binary_search(&v) {
+            self.supported.insert(at, v);
+        }
     }
 
     /// The pinned `RepoId`.
