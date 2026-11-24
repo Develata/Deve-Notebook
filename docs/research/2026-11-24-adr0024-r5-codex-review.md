@@ -158,3 +158,45 @@
 - 未运行 WS、多服务、根钥签名器、断电或备份恢复实验。gate 是验收脚本，不能作为已通过的运行证据。
 - 未核验 Phase 5 的实际 URL 快照、协议字节或 Phase 6–8 的平台实现。URL 判定仅依赖仓库内已签收的 B5 输入与比较规则，没有需要外部资料裁决的标准事实。
 - 未重审 Op v1 格式、rules v2 或 adoption，仅核对 r7 对这些边界的依赖。
+
+## r8 check (2026-11-24)
+
+- **Scope:** `bea46c6d1..6ba99a859`, effort `medium`.
+- **Verdict: PASS, no blocker.** The reviewer recommends owner acceptance of r8 under D37.
+  - The two-origin case is closed.
+  - So are a key granted first in full mode, two owner devices sharing the issuance record, the first-binding race, a lost or restored record, the settling service gone or rolled back, and moving to a new service.
+- **Two should-fix items,** both applied after the check: a negative gate for a proof that names the wrong settler, and the restore condition on the "same record" sentences.
+
+### Verbatim
+
+**PASS / no blocker。建议所有者按 D37 接受 `6ba99a859` 的 ADR 0024 r8。** r7 的反例需要 A、B 都有权为同一把钥结算。r8 在首次远端登记时把 `(RepoId, 设备钥) → 结算 origin` 固定在唯一、持久、串行的签发记录中，后续登记和结算都受它约束。两份合法挑战可以同时存在，两份由 K 签出的投递证明也可以同时存在，但它们不能赋予两个服务结算权。按 r8 明定的备份边界，未发现新增的 D37 阻塞。最值得补的是一条负向 gate：**B 收到一份签名有效、点名 B、但与 K 的既有绑定 A 冲突的证明。**
+
+已将证据包中的 diff 与 Git 的 `bea46c6d1..6ba99a859` 逐字节比对，13 份仓库文档也均与 `6ba99a859` 的 Git 对象一致。以下是对该提交的规范推演，未修改文件。
+
+### r7 反例与逐项判定
+
+| 项目 | 状态 | 判定与证据 |
+|---|---|---|
+| **1 · r7 双来源、同钥同 ID 异内容** | **closed** | 设 A 先获批。A、B 各自的挑战均可合法，两个登记摘要也可不同；但签发记录已固定 `(R,K) → A`，B 的批准必须拒绝。K 为编辑 `x` 签出点名 A 的证明，A 可对 `(R,K,7)` 提交。K 为另一编辑 `y` 签出点名 B 的证明，即使签名有效，B 仍不满足第 211 行的绑定条件，无权提交。若 `y` 的证明也点名 A、经 B 转发，则由 A 的同一条记录返回异内容冲突。前一种情形无需承诺某个具体错误码，只须 B 没有产生效果。ADR 128–140、211–224；gate 87–89。 |
+| **2a · full 与 remote 共用 K** | **closed** | full grant 可以是 `enrolment=None`。先 full 后 remote，首次远端登记才固定 origin；先 remote 后 full，新增普通 grant 也没有改绑权限。B5 甚至给出了同一把 `D2` 同时持有 `Some(digest)` 和 `None` 的 `g4/g5`。普通 grant 可以授权其范围内的 Op，单凭它不能证明任何 host 是 K 的远端结算者。没有已确认的远端绑定时，也就没有主机满足第 211 行。B5 §B.4–B.5、461–462；ADR 129、133–135、147、211–215。 |
+| **2b · 两台 owner 设备** | **closed** | 允许两个批准者，要求两者经过**同一份串行记录**。即便双方使用不同挑战、竞争不同摘要，先完成的批准已经固定 `(R,K)`；后一个批准者必须看到该决定，否则暂停。每台设备各留一份记录后独立放行，直接违反第 139–141 行。ADR 129、133–141。 |
+| **2c · 首绑竞争、丢记录、旧备份** | **closed** | 已记录但尚未发出的 grant 在恢复后原样重发；签过但尚未记录的 grant 从未放出。若 A 的 grant 已放出，此后记录丢失、回滚或完整性无法确认，批准须暂停；空记录和不完整的账本视图均不能使 B 成为“首次”登记。这里允许批准长期停顿。ADR 133–141；gate 110–115。 |
+| **2d · 结算服务永久消失或回滚** | **closed，限文中范围** | A 永久不可达且设备尚有待发条目时，该条目可无限期保留，B 不接管结算。A 恢复到原事务之前时，对旧请求答 `unknown`；设备若仍有条目，可重发原字节。**此时无法承诺跨回滚仍有历史上的至多一次效果。** 若设备已凭 `committed` 删件，也无法从设备恢复该编辑。这两个边界分别见 A1 的备份限定和 D26 的确认耐久性约定。ADR 175–177、214–226；gate 30–33。 |
+| **2e · 换服务与旧钥 outbox** | **closed** | 新钥用于新服务上的新请求。旧条目保留旧钥、原 ID、原字节及点名 A 的冻结证明，可经授权渠道转发给 A，无须旧钥补签。A 永久消失时，旧条目仍可保留，最终送达没有保证。新钥下同为 ID 7 的回执不能删除旧条目。ADR 135、153–155、216–219、238–241、263–267；gate 87–90。 |
+| **3 · 每个摘要至多放出一份 grant** | **closed** | “一份”指一份不同的 grant。签后记前崩溃可能导致再次签名，第一份从未放出；记后发前崩溃，或已发送但对方重试，都只重发记录中的同一份。若旧备份无法证明完整性，则暂停。措辞与这三个结果一致。ADR 128、133–144；B5 §B.5；gate 110–115。 |
+
+### 发现
+
+**SHOULD_FIX — ADR 决定 6，第 211–215 行；gate 第 88–89 行 — 补测“证明点名本机，但钥绑定别处”。** 现有 gate 分别验证 B 拒绝第二次登记、B 转发点名 A 的证明。一个错误实现即使只检查 `proof.origin == self.origin`，也能通过这两步；若再收到 K 签的、点名 B 的 `y`，它就可能在 B 的空记录中提交第二项编辑。第 211 行已经排除了这种行为，因此这是验收覆盖缺口。最小修复是在 gate 88 加上上述输入，断言 B 即使已有 K 的有效普通 grant，也不能写入 Op、结算记录或投影任务。同一断言可覆盖尚无远端绑定的 full-only 钥。[r8 决定 6](<../../docs/adr/0024-remote-client-mode.md:211>) · [r8 gate](<../../docs/work/remote-mode-gates.md:88>)
+
+**SHOULD_FIX — ADR 决定 6，第 214、217、225–226 行 — 给“总会返回稳定冲突”加上同一个恢复条件。** A 提交 `x`，另一个 peer 已取得 `x`。A 随后恢复到该事务之前，此时同一 `(R,K,7)` 的不同编辑 `y` 到达 A。结算者仍然唯一，但 A 已没有原摘要可供比较；若接纳 `y`，同步后两项编辑都可能可见。第 225 行明确将去重保证限于包含原事务的备份，因此这没有突破已声明的保证；第 217 行的“always”单独阅读却给出了更强承诺。最小修复是在该句沿用第 214 行的状态保留条件。[r8 去重与恢复条款](<../../docs/adr/0024-remote-client-mode.md:214>)
+
+### 与既有契约的一致性
+
+在 architecture §4–7、ADR 0017–0019 与 B5 r9 的交界处，未发现 r8 引入的新矛盾。origin 绑定约束远端请求由谁结算。设备仍自行构造并签署 Op，作者和能力仍取决于引用的 grant，其他 peer 仍按账本事实接纳并同步 Op。绑定无需写进 Op v1，也无需 peer 查询 owner 的签发记录。撤销仍按 grant 和因果过去判定，已冻结的投递证明允许已知撤销的设备交付旧条目。D26/D30 的出队与耐久性边界、D31 的 v1 保留规则、D33 的 adoption 延后和 D35 的格式签收均未被改动。[B5 §B.5](<../../docs/work/1b-b5.md:406>) · [架构 §6](<../../docs/architecture.md:91>) · [所有者决策记录](<../../docs/research/2026-11-18-decision-log.md:38>)
+
+**未覆盖**
+
+- 未运行双主机 WS、双批准者竞争、崩溃注入或备份恢复实验。以上 `closed` 均指规范判定，gate 尚无执行回执。
+- 未核验 Phase 5–8 的协议字节、UI、平台密钥存储或 URL 解析实现。此次结论只依赖仓库内的一手契约，无需以外部标准事实裁决，故未作网页检索。
+- 未重审 rules v2、adoption 或 Op v1 格式，也未将后续 HEAD `bf8bc603f` 的内容计入结论。

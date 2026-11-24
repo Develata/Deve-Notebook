@@ -86,6 +86,7 @@ One case per row of decision 6's table:
 - **The rejected record:** kill the app after the rejected record is written but before the entry is deleted. On restart, the resend returns the same `rejected`, and the record shows the material once.
 - **Receipt matching:** two entries with request ID 7, one under an old key and one under a new key; the old one's `committed` arrives late. Only the matching entry is deleted.
 - **One settler per key:** the same key enrols through origin A, then tries through origin B: the second approval is refused. A request whose proof names A, delivered to B, is forwarded, never settled by B.
+- **A proof that names the wrong settler:** a validly signed request from the key, whose proof names B, while the key is bound to A. B writes no op, no settlement record and no projection task, even though the key holds a valid ordinary grant. The same holds for a key granted only in full mode, which has no remote binding.
 - **Settling across hosts:** host A commits a request and the acknowledgement is lost; the device resends through host B, which serves the same repository. B forwards to A, and the device gets A's original receipt. When A is unreachable, the entry stays. The same request key with different content sent through A and through B meets the one record and gets the stable conflict.
 - **Delivery after a revocation:** the device writes `x`, disconnects before the first send, then learns of its revocation on reconnect. `x` is delivered with the proof stored at write time, and nothing new is signed.
 

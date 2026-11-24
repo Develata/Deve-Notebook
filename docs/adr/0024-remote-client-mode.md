@@ -210,11 +210,11 @@ Alternatives considered:
        - The ops of a rejected or waiting entry never enter the host's ledger, so no later re-evaluation commits part of a command.
    - **Who settles a request.** One service settles every request of a device key in a repository. It is the origin that the issuance record fixed for that key (decision 4), and the one the request's delivery proof names. It has one durable deduplication record, and its terminal receipt is the request's only outcome.
      - **The proof must name the settler.** A host settles a request only if the proof names its own origin. A proof that names another origin is forwarded, never settled.
-     - **Why the key matters.** The deduplication key `(RepoId, device key, request ID)` and the settling origin both belong to the key. So two requests with one key and one request ID always meet the same record.
+     - **Why the key matters.** The deduplication key `(RepoId, device key, request ID)` and the settling origin both belong to the key. So two requests with one key and one request ID meet the same record, as long as the settling service's state includes the first of them (after a restore to an earlier point, see `unknown` below).
      - **A1.** "A resend returns the original receipt" holds across hosts and reconnects, as long as the settling service's state includes the original transaction. After a restore to an earlier point, it answers `unknown` (below).
      - Other hosts serving the same repository may forward the frozen request and proof to it. They never execute or settle the request against their own replica.
      - While the settling service cannot be reached, the entry stays in the outbox.
-     - Two hosts can therefore never give opposite terminal receipts for one request, and the same request key with different content always meets the one record that returns the stable conflict.
+     - Two hosts can therefore never give opposite terminal receipts for one request, and, while the settling service's state includes the original transaction, the same request key with different content meets the one record that returns the stable conflict.
    - **Which receipt deletes which entry.** A terminal receipt acts only on the entry it matches in all four: the `RepoId`, the device key that created the entry, the request ID, and the digest of the whole request. A transport may supply an equivalent correlation. A late or misrouted receipt that matches no entry changes nothing. Two entries with the same request ID under different keys are different requests.
    - **The rejected record.** When a `rejected` receipt arrives, the device first writes a durable record: the material and the stable error. The material is the inserted text, the target IDs, the base and the action. Only then does it delete the entry. A crash between the two leaves the entry, which a resend answers with the same receipt. The record stays until the user disposes of it, and the material is never lost.
    - **Deduplication.**
@@ -320,7 +320,7 @@ Alternatives considered:
 | r7 check finding | r8 |
 |---|---|
 | Blocker: one key enrolled through two origins could have two settlers, so the same key and request ID could take effect twice (guarantee 5) | The issuance record fixes `(RepoId, device key) → settling origin` at the first remote enrolment. A later enrolment of the key through another origin is refused, and moving to another service needs a new key. A host settles only proofs that name its own origin (decisions 4, 6). |
-| The two guarantees' limits stated where they apply | "At most one grant is released per digest" (signing may be retried); a resend returns the original receipt as long as the settling service's state includes the original transaction |
+| The two guarantees' limits stated where they apply (and, after the r8 check, the restore condition added to the "same record" sentences) | "At most one grant is released per digest" (signing may be retried); a resend returns the original receipt as long as the settling service's state includes the original transaction |
 
 ## Changes in r7 (from the r6 delta review)
 
