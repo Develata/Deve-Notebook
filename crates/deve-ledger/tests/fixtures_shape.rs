@@ -10,10 +10,10 @@ use std::collections::{BTreeMap, BTreeSet};
 const NODE_SYMBOLS: &[&str] = &["ROOT", "TRASH", "zz"];
 
 #[test]
-fn ids_are_unique_and_75() {
+fn ids_are_unique_and_76() {
     let ids: BTreeSet<_> = FIXTURES.iter().map(|f| f.id).collect();
     assert_eq!(ids.len(), FIXTURES.len());
-    assert_eq!(FIXTURES.len(), 75);
+    assert_eq!(FIXTURES.len(), 76);
 }
 
 #[test]

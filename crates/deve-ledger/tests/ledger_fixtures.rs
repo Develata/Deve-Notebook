@@ -167,8 +167,8 @@ fn table_is_topological_and_consistent() {
         let want = f.recorded.then(|| f.expected.to_owned());
         assert_eq!(prefix_state(f.id, &all), want, "{}", f.id);
     }
-    assert_eq!(FIXTURES.len(), 75);
-    assert_eq!(FIXTURES.iter().filter(|f| f.recorded).count(), 67);
+    assert_eq!(FIXTURES.len(), 76);
+    assert_eq!(FIXTURES.iter().filter(|f| f.recorded).count(), 68);
 }
 
 /// In table order every dependency has already arrived, so each recorded

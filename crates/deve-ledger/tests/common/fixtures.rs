@@ -207,8 +207,9 @@ pub const INTENTS: &[(&str, u64)] = &[
     ("n5", 70),
     ("uE", 71),
     ("rvL", 72),
-    ("x", 73),
-    ("fresh", 74),
+    ("AN6", 73),
+    ("x", 74),
+    ("fresh", 75),
 ];
 
 /// The rows, in table order.
@@ -1595,6 +1596,26 @@ pub const FIXTURES: &[Fixture] = &[
         rules: 1,
         repo: "R1",
         expected: "InvalidRevert",
+        recorded: true,
+    },
+    Fixture {
+        id: "AN6",
+        kind: Kind::Anchor {
+            name: "n6",
+            message: "",
+            frontier: &["k1", "t0"],
+        },
+        target: Target::Repo,
+        branch: "MAIN",
+        signer: "D1",
+        author: "P",
+        grant: Some("g1"),
+        intent: "AN6",
+        parents: &[],
+        auth_deps: &["k1"],
+        rules: 1,
+        repo: "R1",
+        expected: "InvalidAnchor:NotAntichain",
         recorded: true,
     },
 ];

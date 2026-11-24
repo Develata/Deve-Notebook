@@ -1,4 +1,4 @@
-//! A sanity check of the P3 oracle against the 75 frozen fixture rows
+//! A sanity check of the P3 oracle against the 76 frozen fixture rows
 //! (`tests/common/fixtures.rs`, spec §F): built with L2's `tests/support/`
 //! builders, delivered to the oracle alone, each row must reach its frozen
 //! `expected` outcome and `recorded` flag.

@@ -403,7 +403,7 @@ fn retained_levels_kinds_revocations_and_views() {
     assert_eq!(l.is_visible(&world.id("m8"), main), Some(false));
     assert_eq!(l.is_visible(&world.id("g1"), main), None, "no branch view");
     assert_eq!(l.is_visible(&world.id("AN2"), b), None, "no branch view");
-    // Stored ops in arrival order: the 67 recorded rows.
-    assert_eq!(l.ops().count(), 67);
+    // Stored ops in arrival order: the 68 recorded rows.
+    assert_eq!(l.ops().count(), 68);
     assert!(l.ops().all(|(id, s)| l.state(&id) == Some(s)));
 }

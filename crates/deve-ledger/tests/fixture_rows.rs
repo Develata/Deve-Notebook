@@ -75,8 +75,8 @@ fn decoded_rows_round_trip() {
             decoded_rows += 1;
         }
     }
-    // 75 rows minus `zero`, `n2`, `n5`, `rcpt`, `uRoot`, `emptyRv`.
-    assert_eq!(decoded_rows, 69);
+    // 76 rows minus `zero`, `n2`, `n5`, `rcpt`, `uRoot`, `emptyRv`.
+    assert_eq!(decoded_rows, 70);
 }
 
 /// The pinned bytes the spec leaves open (fixture module docs): `rcpt`'s
