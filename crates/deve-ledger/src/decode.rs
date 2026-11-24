@@ -63,15 +63,20 @@ pub fn decode_body(body: &[u8]) -> Result<Decoded, Error> {
 
 /// Stage 3 with the rules-1 grammar, for a body of any nonzero prefix.
 ///
-/// **This is a test seam.** The §F fixtures simulate a later rules version
-/// ("rules 2": the rules-1 grammar under prefix `0x0002`), standing in for
-/// that version's own decoder. A replica that simulates the upgrade decodes
-/// such bodies here after its stage 2 accepted the version. The returned
-/// `op.rules` is the body's prefix. Production code calls [`decode_body`].
+/// **Test seam (`testkit` only).** The §F fixtures simulate a later rules
+/// version ("rules 2": the rules-1 grammar under prefix `0x0002`), standing
+/// in for that version's own decoder. A replica that simulates the upgrade
+/// (`Ledger::upgrade_simulated`) decodes such bodies here after its stage 2
+/// accepted the version. The returned `op.rules` is the body's prefix.
+///
+/// It is absent from the default build: decoding a real later version with
+/// the rules-1 grammar would be wrong (§A.7 stage 2 dispatches each version
+/// to its own decoder). Production code calls [`decode_body`].
 ///
 /// # Errors
 ///
 /// `Malformed{rules}` for prefix 0; otherwise as [`decode_body`].
+#[cfg(feature = "testkit")]
 pub fn decode_body_with_rules1_grammar(body: &[u8]) -> Result<Decoded, Error> {
     rules_prefix(body)?;
     stage3(body)

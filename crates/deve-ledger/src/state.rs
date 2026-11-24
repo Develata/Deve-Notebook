@@ -13,9 +13,13 @@
 //!   and `deps` filled with the positions of its own-DAG parents and of all
 //!   its dependencies (`parents ∪ auth_deps`), each of them `Admitted` too.
 //!   Records in any other state have both lists empty.
-//! - **S4, waiting.** `waiting[x]` lists, in arrival order, every record
-//!   that names `x` in `parents` or `auth_deps`, whether or not `x` is
-//!   stored.
+//! - **S4, waiting.** For every `x` that is not stored or is pending,
+//!   `waiting[x]` lists, in arrival order, every record that names `x` in
+//!   `parents` or `auth_deps`. A terminal `x` (admitted or rejected) never
+//!   changes state again, so nothing waits on it: it has no entry once its
+//!   dependents have been woken ([`Store::wake`]), and a record stored later
+//!   does not register with it. The index therefore holds entries only for
+//!   ops that can still change.
 //! - **S5, retention.** Every admitted control op (`Undo`, `Revert`) has
 //!   `level = Some(level(c))`, fixed when it was admitted (undo spec V3,
 //!   retention); every other record has `None`.
@@ -87,9 +91,25 @@ pub(crate) struct Store {
     index: HashMap<OpId, usize>,
     waiting: HashMap<OpId, Vec<usize>>,
     revocations: HashMap<OpId, Vec<usize>>,
+    /// Past walks so far (`testkit` diagnostic, `Ledger::past_walks`).
+    #[cfg(feature = "testkit")]
+    walks: std::cell::Cell<u64>,
 }
 
 impl Store {
+    /// The number of past walks ([`Store::past`]) so far (`testkit`).
+    #[cfg(feature = "testkit")]
+    pub(crate) fn walks(&self) -> u64 {
+        self.walks.get()
+    }
+
+    /// The number of `waiting` entries (`testkit`): ops that something
+    /// waits on and that can still change.
+    #[cfg(feature = "testkit")]
+    pub(crate) fn waiting_entries(&self) -> usize {
+        self.waiting.len()
+    }
+
     /// The position of a stored op.
     pub(crate) fn lookup(&self, id: &OpId) -> Option<usize> {
         self.index.get(id).copied()
@@ -111,14 +131,18 @@ impl Store {
     }
 
     /// Stores a verified op as `Parked`, before its first judgement, and
-    /// registers it with the dependencies it waits on (S4). O(deps).
+    /// registers it with the dependencies that can still change (S4).
+    /// O(deps).
     ///
     /// **Precondition:** `id` is not stored.
     pub(crate) fn insert(&mut self, id: OpId, op: Op, body: Vec<u8>, signature: [u8; 64]) -> usize {
         debug_assert!(!self.index.contains_key(&id));
         let i = self.records.len();
         for d in op.parents.iter().chain(op.auth_deps.iter()) {
-            self.waiting.entry(*d).or_default().push(i);
+            let can_change = self.get(d).is_none_or(|r| r.state.is_pending());
+            if can_change {
+                self.waiting.entry(*d).or_default().push(i);
+            }
         }
         self.records.push(Record {
             id,
@@ -134,15 +158,28 @@ impl Store {
         i
     }
 
-    /// The stored ops that name `id` as a dependency and are still pending,
-    /// in arrival order (S4).
-    pub(crate) fn pending_dependents(&self, id: &OpId) -> impl Iterator<Item = usize> + '_ {
-        self.waiting
-            .get(id)
-            .into_iter()
-            .flatten()
-            .copied()
-            .filter(|&i| self.records[i].state.is_pending())
+    /// Called after `records[i]` was stored or changed state: the pending
+    /// ops that name it as a dependency, in arrival order, which the
+    /// fixpoint must re-run (S4). If `records[i]` is now terminal its entry
+    /// is dropped, since it will never change again.
+    ///
+    /// Cost: O(length of its entry). An entry gets O(1) per registered
+    /// dependency, and an op changes state a bounded number of times
+    /// between raises (`ledger.rs`, "Termination"), so the wakes of one
+    /// such period cost O(total dependencies) plus the re-runs they cause.
+    pub(crate) fn wake(&mut self, i: usize) -> Vec<usize> {
+        let r = &self.records[i];
+        let woken = self.waiting.get(&r.id).map_or_else(Vec::new, |w| {
+            w.iter()
+                .copied()
+                .filter(|&j| self.records[j].state.is_pending())
+                .collect()
+        });
+        if !r.state.is_pending() {
+            let id = r.id;
+            self.waiting.remove(&id);
+        }
+        woken
     }
 
     /// Every pending record in state `Held`, in arrival order. O(n).
@@ -192,6 +229,8 @@ impl Store {
     /// **Precondition:** every root is admitted, so by S3 so is everything
     /// reachable. Cost: O(|closure| + its links), by one depth-first walk.
     pub(crate) fn past(&self, roots: impl IntoIterator<Item = usize>, own_dag: bool) -> Past {
+        #[cfg(feature = "testkit")]
+        self.walks.set(self.walks.get() + 1);
         let mut seen = HashSet::new();
         let mut stack: Vec<usize> = roots.into_iter().collect();
         while let Some(i) = stack.pop() {

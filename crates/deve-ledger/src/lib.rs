@@ -47,7 +47,10 @@ pub use crypto::{
     SIGNATURE_LEN, key_is_valid, public_key, sign_op, sign_request, verify_ed25519, verify_op,
     verify_request,
 };
-pub use decode::{Decoded, decode_body, decode_body_with_rules1_grammar};
+/// Test seam (`testkit` only): see the function's docs.
+#[cfg(feature = "testkit")]
+pub use decode::decode_body_with_rules1_grammar;
+pub use decode::{Decoded, decode_body};
 pub use encode::encode;
 pub use enrol::{
     EnrolmentRequest, MAX_ACCOUNT_LEN, MAX_REQUEST_LEN, MAX_SERVER_LEN, REQUEST_VERSION,

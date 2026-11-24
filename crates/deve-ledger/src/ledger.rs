@@ -48,7 +48,7 @@
 
 use crate::authz;
 use crate::check::check_binding;
-use crate::crypto::{SIGNATURE_LEN, verify_op};
+use crate::crypto::{SIGNATURE_LEN, key_is_valid, verify_op};
 #[cfg(feature = "testkit")]
 use crate::decode::decode_body_with_rules1_grammar;
 use crate::decode::{Decoded, decode_body};
@@ -85,6 +85,12 @@ pub enum LedgerError {
     /// refused, whatever channel it came from.
     #[error("the repository descriptor does not hash to the pinned RepoId")]
     DescriptorMismatch,
+    /// The descriptor hashes to the pin, but its root key fails §A.5 check
+    /// 1 (not a canonical encoding of a point outside the small-order
+    /// subgroup). No signature by it could verify, so the repository could
+    /// never admit its first grant.
+    #[error("the repository's root key is not a valid Ed25519 key (§A.5 check 1)")]
+    InvalidRootKey,
     /// A rules version this build has no decoder and validator for. Stage 2
     /// dispatches a supported version to *that version's* decoder (§A.7),
     /// so a version cannot be supported without one. B5 has rules 1's only;
@@ -279,8 +285,10 @@ fn stage7(store: &Store, op: &Op) -> Option<State> {
 /// (the op is applied), and only a stage-12 `CapacityExceeded` marks a
 /// document held. Every other result leaves the replicas as they were.
 ///
-/// Cost: O(deps) for stages 7–8; one walk of the op's ledger past (and of
-/// its replay past for a `Revert` or a move) for stages 9–10; then one
+/// Cost: O(deps) for stages 7–8. Stages 9–10 walk the op's ledger past at
+/// most once, only when a check asks about it (never for a `Grant`, which
+/// costs O(parents)), and its replay past at most once (a `Revert`, or a
+/// move naming a created node): O(|past|) each (`views::Context`). Then one
 /// kernel `apply`.
 fn judge(
     store: &Store,
@@ -306,7 +314,7 @@ fn judge(
         Ok(targets) => targets,
         Err(r) => return (State::Rejected(r), None),
     };
-    let level = match authz::authorize(&cx, root_key, &targets) {
+    let level = match authz::authorize(&mut cx, root_key, &targets) {
         Ok(level) => level,
         Err(u) => return (State::Rejected(u.into()), None),
     };
@@ -350,8 +358,11 @@ impl Ledger {
     ///
     /// # Errors
     ///
+    /// In this order:
+    ///
     /// - [`LedgerError::DescriptorMismatch`] if `descriptor` does not hash
     ///   to `pinned`;
+    /// - [`LedgerError::InvalidRootKey`] if its root key fails §A.5 check 1;
     /// - [`LedgerError::NoDecoder`] for the first version of `supported`
     ///   other than 1.
     pub fn new(
@@ -361,6 +372,9 @@ impl Ledger {
     ) -> Result<Self, LedgerError> {
         if repo_id(&descriptor.root_key, &descriptor.nonce) != pinned {
             return Err(LedgerError::DescriptorMismatch);
+        }
+        if !key_is_valid(&descriptor.root_key) {
+            return Err(LedgerError::InvalidRootKey);
         }
         let mut ledger = Self {
             repo: pinned,
@@ -415,7 +429,7 @@ impl Ledger {
         let i = self.store.insert(id, op, body.to_vec(), *signature);
         let (state, level) = judge(&self.store, &mut self.replicas, &self.root_key, i);
         self.store.set_state(i, state, level);
-        let woken: Vec<usize> = self.store.pending_dependents(&id).collect();
+        let woken = self.store.wake(i);
         self.settle(woken);
         // The fixpoint cannot change the op's own state: it re-runs only
         // ops that depend on it, and dependencies are acyclic (an `OpId`
@@ -463,8 +477,7 @@ impl Ledger {
             let (new, level) = judge(&self.store, &mut self.replicas, &self.root_key, i);
             if new != old {
                 self.store.set_state(i, new, level);
-                let id = self.store.records[i].id;
-                work.extend(self.store.pending_dependents(&id));
+                work.extend(self.store.wake(i));
             }
         }
     }
@@ -640,19 +653,45 @@ impl Ledger {
         self.replicas.held.contains(doc)
     }
 
-    /// The text kernel replica of a document with an admitted op. It holds
-    /// exactly the document's admitted ops.
+    /// **Test diagnostic (`testkit`).** How many times the ledger has walked
+    /// a past (`ledger_past`, `replay_past`, or an anchor's antichain
+    /// check) since it was built. A `Grant` walks none.
+    #[cfg(feature = "testkit")]
+    pub fn past_walks(&self) -> u64 {
+        self.store.walks()
+    }
+
+    /// **Test diagnostic (`testkit`).** How many ops the reverse dependency
+    /// index keeps an entry for: those that something waits on and that
+    /// can still change (not stored, parked or held).
+    #[cfg(feature = "testkit")]
+    pub fn waiting_entries(&self) -> usize {
+        self.store.waiting_entries()
+    }
+
+    /// **Test diagnostic (`testkit`), not a branch view.** The text kernel
+    /// replica of a document with an admitted op. It holds the document's
+    /// admitted ops **on every branch**, `MAIN` and proposal branches
+    /// together, so it is not `view(V, b)` of §B.3 for any branch. B5 has
+    /// no branch-view read API.
+    #[cfg(feature = "testkit")]
     pub fn text_replica(&self, doc: &DocId) -> Option<&EgWalkerText> {
         self.replicas.docs.get(doc)
     }
 
-    /// The materialized text of a document with an admitted op.
+    /// **Test diagnostic (`testkit`), not a branch view.** The text of
+    /// [`Ledger::text_replica`]: the document materialized over its admitted
+    /// ops **on every branch**. A proposal op is included even though it is
+    /// not visible on `MAIN` (§B.3).
+    #[cfg(feature = "testkit")]
     pub fn text(&self, doc: &DocId) -> Option<String> {
         self.text_replica(doc)
             .map(|r| deve_crdt::text::to_string(&r.visible()))
     }
 
-    /// The tree kernel replica. It holds exactly the admitted tree ops.
+    /// **Test diagnostic (`testkit`), not a branch view.** The tree kernel
+    /// replica. It holds the admitted tree ops **on every branch**.
+    #[cfg(feature = "testkit")]
     pub fn tree(&self) -> &MoveTree {
         &self.replicas.tree
     }
@@ -660,6 +699,10 @@ impl Ledger {
     /// Everything a delivery can change, as comparable values: for tests of
     /// "a refused copy changes nothing" and of equal states across arrival
     /// orders. O(n + visible characters).
+    ///
+    /// The kernel outputs it holds cover **every branch**: each document's
+    /// and the tree's replica over all their admitted ops, `MAIN` and
+    /// proposals together. They are not branch views (§B.3).
     pub fn snapshot(&self) -> Snapshot {
         Snapshot {
             ops: self
@@ -699,16 +742,18 @@ impl Ledger {
     }
 }
 
-/// The comparable state of a [`Ledger`] ([`Ledger::snapshot`]).
+/// The comparable state of a [`Ledger`] ([`Ledger::snapshot`]). Its kernel
+/// outputs cover every branch; they are not branch views (§B.3).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Snapshot {
     /// Every stored op.
     pub ops: BTreeMap<OpId, OpSnapshot>,
     /// The documents that hold.
     pub held: BTreeSet<DocId>,
-    /// The kernel output of every document with an admitted op.
+    /// The kernel output of every document with an admitted op, over its
+    /// admitted ops on every branch.
     pub docs: BTreeMap<DocId, DocSnapshot>,
-    /// The tree kernel's output.
+    /// The tree kernel's output, over the admitted tree ops on every branch.
     pub tree: TreeSnapshot,
     /// The supported rules versions.
     pub supported: Vec<u16>,

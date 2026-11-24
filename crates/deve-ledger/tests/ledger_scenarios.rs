@@ -10,13 +10,15 @@ mod support;
 
 use common::fixtures::FIXTURES;
 use deve_crdt::text::TextReplica;
-use deve_ledger::{Descriptor, Ledger, LedgerError, Level, Rejection, State, encode_frame};
-use deve_model::{BranchId, CharId, NodeId, NodeKind, Payload};
+use deve_ledger::{
+    Descriptor, Ledger, LedgerError, Level, Rejection, State, encode_frame, repo_id,
+};
+use deve_model::{BranchId, CharId, IntentId, NodeId, NodeKind, OpId, Payload, SignerKey};
 use harness::{
-    descriptor, forged, frame, frame_with, insert, ledger, node, second, text_op,
+    descriptor, forged, frame, frame_with, insert, ledger, node, second, signed, text_op,
     unrecorded_response,
 };
-use support::{World, actor, branch, key, repo};
+use support::{SMALL_ORDER, World, actor, branch, hex, key, repo, unhex_array};
 
 /// Delivers fixture rows in the given order and returns the responses.
 fn deliver_rows(l: &mut Ledger, world: &World, rows: &[&str]) -> Vec<String> {
@@ -35,6 +37,35 @@ fn full(simulated: &[u16]) -> (World, Ledger) {
         l.deliver(&frame(world.get(f.id)));
     }
     (world, l)
+}
+
+/// §A.5 check 1 on the root key: a descriptor that hashes to its pin but
+/// whose root key is of small order is refused, after the pin check. The
+/// all-zero key and the seven other small-order points are tried, each with
+/// the correct pin for that key and nonce.
+#[test]
+fn root_key_must_be_valid() {
+    let nonce = [0x00; 16];
+    let zero = SignerKey([0x00; 32]);
+    assert!(SMALL_ORDER.contains(&hex(&zero.0).as_str()));
+    for encoding in SMALL_ORDER {
+        let root_key = SignerKey(unhex_array(encoding));
+        let d = Descriptor { root_key, nonce };
+        assert_eq!(
+            Ledger::new(repo_id(&root_key, &nonce), &d, &[1]).err(),
+            Some(LedgerError::InvalidRootKey),
+            "{encoding}"
+        );
+        // The pin is checked first.
+        assert_eq!(
+            Ledger::new(repo("R1"), &d, &[1]).err(),
+            Some(LedgerError::DescriptorMismatch),
+            "{encoding}"
+        );
+    }
+    // A valid key under its own pin is accepted.
+    let d = descriptor();
+    assert!(Ledger::new(repo_id(&d.root_key, &d.nonce), &d, &[1]).is_ok());
 }
 
 /// §B.2: the descriptor must hash to the pinned `RepoId`.
@@ -326,6 +357,129 @@ fn double_errors_through_the_ledger() {
     }
     assert_eq!(l.snapshot(), before);
     assert_eq!(l.state(&empty.id), None);
+}
+
+/// The size boundary through the whole pipeline (§F "Size boundary"; L4
+/// review): after `g1, c0`, the `t0` variant whose text is 1,048,331 ASCII
+/// `a` has a body of exactly 1 MiB and is admitted; with one more `a` it is
+/// `rejected:Malformed{size}`, not recorded. The bound is on the body, not
+/// the frame, and nothing after stage 3 adds another.
+#[test]
+fn one_mib_body_through_deliver() {
+    let world = World::build();
+    let mut l = ledger(&[1]);
+    deliver_rows(&mut l, &world, &["g1", "c0"]);
+    let variant = |len: usize| {
+        let mut op = world.get("t0").op.clone();
+        op.payload = Payload::Insert {
+            pos: 0,
+            text: "a".repeat(len),
+        };
+        signed(op, "D1")
+    };
+    let exact = variant(1_048_331);
+    assert_eq!(exact.body.len(), 1_048_576);
+    assert_eq!(
+        hex(&exact.id.0),
+        "b7e5fee17dfd83aaeac8ae670a40498e0fb25abf0c68eb090e856e7ff33820ad"
+    );
+    assert_eq!(l.deliver(&frame(&exact)).to_string(), "new:admitted");
+    assert_eq!(l.kept_body(&exact.id), Some(exact.body.as_slice()));
+
+    let over = variant(1_048_332);
+    assert_eq!(over.body.len(), 1_048_577);
+    let before = l.snapshot();
+    assert_eq!(
+        l.deliver(&frame(&over)).to_string(),
+        "rejected:Malformed{size}"
+    );
+    assert_eq!(l.state(&over.id), None, "not recorded");
+    assert_eq!(l.snapshot(), before);
+}
+
+/// `Ledger::text` and `Ledger::tree` are test diagnostics over every branch,
+/// not branch views (§B.3). On `g1, g2, c0, t0, k1`, the proposal op `k1`
+/// (branch `B`, inserting "z" at 0) is in the diagnostic text.
+#[test]
+fn diagnostic_text_covers_every_branch() {
+    let world = World::build();
+    let mut l = ledger(&[1]);
+    let admitted = deliver_rows(&mut l, &world, &["g1", "g2", "c0", "t0", "k1"]);
+    assert!(admitted.iter().all(|r| r == "new:admitted"));
+    let doc = node(&world, "c0");
+    // Every branch: `MAIN`'s "ab" and `B`'s "z".
+    assert_eq!(l.text(&doc).as_deref(), Some("zab"));
+    // `k1` is not visible on `MAIN`, so `view(V, MAIN)` would read "ab", and
+    // only `view(V, B)` reads "zab". B5 has no branch-view read API to
+    // assert either directly.
+    assert_eq!(l.is_visible(&world.id("k1"), BranchId::MAIN), Some(false));
+    assert_eq!(l.is_visible(&world.id("k1"), branch("B")), Some(true));
+}
+
+/// Past walks are lazy (L4 review): a chain of root-signed grants, each
+/// with the previous one as its only parent, walks no past in either
+/// arrival order, so the chain costs Θ(n) rather than Θ(n²). A text op
+/// walks its ledger past once, shared by stages 9 and 10. The reverse
+/// dependency index keeps no entry for an op that reached a final state.
+#[test]
+fn past_walks_are_lazy() {
+    const N: u64 = 200;
+    let world = World::build();
+    let base = world.get("g1").op.clone();
+    let mut chain = Vec::new();
+    let mut prev: Option<OpId> = None;
+    for k in 0..N {
+        let mut op = base.clone();
+        op.intent = IntentId::from_u64(2000 + k);
+        op.parents = prev.into_iter().collect();
+        let s = signed(op, "R");
+        prev = Some(s.id);
+        chain.push(s);
+    }
+
+    let mut forward = ledger(&[1]);
+    for s in &chain {
+        assert_eq!(forward.deliver(&frame(s)).to_string(), "new:admitted");
+    }
+    assert_eq!(forward.past_walks(), 0);
+    assert_eq!(forward.waiting_entries(), 0);
+
+    // Reverse: every grant but the first parks on its parent, then the
+    // first admits them all through the fixpoint.
+    let mut reverse = ledger(&[1]);
+    for s in chain.iter().skip(1).rev() {
+        assert_eq!(reverse.deliver(&frame(s)).to_string(), "new:parked");
+    }
+    assert_eq!(reverse.waiting_entries(), N as usize - 1);
+    assert_eq!(
+        reverse.deliver(&frame(&chain[0])).to_string(),
+        "new:admitted"
+    );
+    assert!(
+        chain
+            .iter()
+            .all(|s| reverse.state(&s.id) == Some(State::Admitted))
+    );
+    assert_eq!(reverse.past_walks(), 0);
+    assert_eq!(reverse.waiting_entries(), 0, "final states leave the index");
+    assert_eq!(reverse.snapshot(), forward.snapshot());
+
+    // A text op walks its ledger past once.
+    let mut l = ledger(&[1]);
+    deliver_rows(&mut l, &world, &["g1"]);
+    assert_eq!(l.past_walks(), 0);
+    deliver_rows(&mut l, &world, &["c0"]);
+    assert_eq!(l.past_walks(), 1, "c0: its grant (a New move under ROOT)");
+    deliver_rows(&mut l, &world, &["t0"]);
+    assert_eq!(
+        l.past_walks(),
+        2,
+        "t0: its document and its grant, one walk"
+    );
+    // A parked op walks nothing until its dependencies are admitted.
+    deliver_rows(&mut l, &world, &["e1"]);
+    assert_eq!(l.past_walks(), 2);
+    assert_eq!(l.waiting_entries(), 1, "e1 waits on g7");
 }
 
 /// Stage 11's `OutOfRange` is recorded, for an insert and a delete, and a

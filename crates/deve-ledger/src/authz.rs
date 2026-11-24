@@ -78,14 +78,15 @@ fn required(payload: &Payload, level: Option<Level>) -> u16 {
 ///
 /// Returns the op's control level (S5 retains it on admission).
 ///
-/// Cost: O(authors + proposals) for the grant, plus O(1) per admitted
-/// revocation of `g`.
+/// Cost: O(1) for a root-signed kind, which walks no past. Otherwise step 1
+/// walks `ledger_past(o)` once if stage 9 has not, then O(authors +
+/// proposals) for the grant and O(1) per admitted revocation of `g`.
 pub(crate) fn authorize(
-    cx: &Context<'_>,
+    cx: &mut Context<'_>,
     root_key: &SignerKey,
     targets: &[usize],
 ) -> Result<Option<Level>, Unauthorized> {
-    let op = cx.op;
+    let (store, op) = (cx.store, cx.op);
     if matches!(op.payload, Payload::Grant(_) | Payload::Revocation(_)) {
         return if op.signer == *root_key {
             Ok(None)
@@ -100,7 +101,7 @@ pub(crate) fn authorize(
         .grant
         .expect("stage 3: every kind that is not root signed names a grant");
     let gi = cx.in_ledger(&g).ok_or(Unauthorized::GrantNotInPast)?;
-    let Payload::Grant(grant) = &cx.store.records[gi].op.payload else {
+    let Payload::Grant(grant) = &store.records[gi].op.payload else {
         return Err(Unauthorized::NotAGrant);
     };
     if grant.grantee != op.signer {
@@ -125,12 +126,9 @@ pub(crate) fn authorize(
     if !grant.caps.contains(required(&op.payload, level)) {
         return Err(Unauthorized::CapabilityNotGranted);
     }
-    if cx
-        .store
-        .revocations_of(&g)
-        .iter()
-        .any(|&r| cx.ledger.contains(r))
-    {
+    // Step 1 already walked `ledger_past(o)`, so this reads the kept set.
+    let past = cx.ledger();
+    if store.revocations_of(&g).iter().any(|&r| past.contains(r)) {
         return Err(Unauthorized::Revoked);
     }
     Ok(level)
