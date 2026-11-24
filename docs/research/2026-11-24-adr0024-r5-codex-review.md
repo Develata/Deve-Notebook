@@ -62,3 +62,63 @@
 | N1 | **open** | 根钥段已恢复条件句；旧修订记录仍把待做 spike 写成已验证。 |
 
 **未覆盖。** 未运行桌面、Android 或 WS 产品门，未做真实断电、备份恢复、投影或多端签发实验。Android 密钥连续性和各平台备份排除仍为 **NEEDS_VERIFICATION**。规则 v2、采纳协议仅核对了交接边界；B5 r9 的整体正确性、密码原语及 Phase 5 的 wire bytes 未重新审计。未修改文件。
+
+## r6 delta review (2026-11-24)
+
+- **Scope:** `935ab7207..468c8bafb` (ADR and gates), effort `high`.
+- **Verdict:** not ready.
+  - All three r5 blockers are closed.
+  - One new blocker that r6 introduced: any host could settle a request from its own deduplication record, so two honest hosts could give opposite terminal receipts (guarantee 5).
+  - Three should-fix items: the arrival-order claim, the issuance crash points, and the URL snapshot.
+- **Response:** r7 (`bea46c6d1`), "Changes in r7".
+
+### Verbatim
+
+**not ready**。r5 的三个原阻塞场景都已在规范层面关闭：迟到回执不能删错钥下的条目；先获知吊销再首次投递，不需要设备补签；同一登记摘要的批准不能再以各自的局部账本为准。但 r6 在投递证明上新增了一条会破坏 D37 **（5）一个请求一个效果**的规则：同仓库的任意 host 都可以受理，而每台 host 只查自己的去重记录。两台诚实 host 因而能对同一份、逐字节相同的冻结请求给出相反的终局回执。**应先统一请求的终局判定权，再交所有者验收**；不需要改 Op v1 格式。
+
+**核验基线。** 已确认 `main` 为 `468c8bafb`，证据包中的范围内 diff 与 Git 对象 `935ab7207..468c8bafb` 一致，包内文档副本与 HEAD 一致。以下反例是按实际条文推演的规范反例，不是运行结果。全程只读，工作树无改动。
+
+### 发现（按严重度）
+
+**BLOCKER — 跨 host 重发没有唯一的终局判定者，违反（5）。**  
+**证据：**`docs/adr/0024-remote-client-mode.md:95` 明许同仓库任意 host 接受证明，并指定由 *each host* 去重；同一文件决定 6 的回执表（第 193 行）、回执匹配（第 204 行）和去重事务（第 207 行）却要求终局结果固定。`docs/roadmap.md:53` 的 A1 要求重发返回原确认，不只是最终正文不重复。
+
+- **相同内容就能触发。** 设备把同一冻结请求 `x` 交给 A；A 有容量，提交成功，回执延迟。断线后，同一证明交给服务同一仓库的 B。B 没有 A 的请求记录，并且已达该文档的副本容量上限；按决定 6，B 必须持久记录终局 `rejected:CapacityExceeded`。这里不需要伪造签名、复用 ID 或假设任一 host 撒谎。B5 明确容量是副本级判定，见 `docs/work/1b-b5.md:229`。
+- **乱序改变用户得到的事实。** 两个终局回执的仓库、原设备钥、ID、整请求摘要完全一致。B 先到，设备将正文移出正常编辑视图并记为拒绝，即使 A 已经提交；A 先到，设备按成功结算。后到者找不到待件就被忽略。B5 的 `OpId` 去重能避免同一插入在合并后出现两份，**不能**让两个已持久化的请求结果变回同一个原确认。这是（5），并非声称（4）的材料已被物理删除。
+- **同键异内容也没有仲裁。** 若按现有重发门向 A、B 分送同一请求键、不同摘要的两个有效请求，两端都可以作为首次提交接受，不会有一端返回规定的稳定冲突错误；若内含不同有效 Op，两组写入都能生效。见 `docs/work/remote-mode-gates.md:24`。
+- **最小修复：**规定只有绑定原服务的、共享同一持久去重记录的受理方能执行请求并给出终局回执；其他 host 可以原样转交冻结请求和证明，但不能依据本地副本独立结算，联系不到受理方就保留待件。给 `docs/work/remote-mode-gates.md:18` 加一例「A 已提交、ACK 丢失、经 B 重发」，要求取得 A 的原回执；再把已有同键异内容门跑过 A/B 两个入口。无需新签名或新 wire 字段。
+
+**SHOULD_FIX — 阶段优先级不能推出“回执与到达顺序无关”。**  
+**证据：**`docs/adr/0024-remote-client-mode.md:198`；`docs/work/1b-b5.md:243`。即使只有一台 host：先送 `{有效 p，坏签名 q}`，整批拒绝，`p` 未入账。此后，若依赖 `p` 的 `c` 先到，它按“只在早先被拒条目中见过”终局拒绝；若独立有效的 `p` 先到，同一个 `c` 可提交。两次都遵守 r6。“已接纳 `OpId` 优先”的修复是对的；错的是据此承诺跨请求顺序无关。**最小修复：**把第 198 行限定为“在给定 host 当前状态下，优先级唯一决定命中哪一行”；不改回执表或 B5。
+
+**SHOULD_FIX — 签发恢复门把两个不同的崩溃点写成了一个。**  
+**证据：**`docs/adr/0024-remote-client-mode.md:130`；`docs/work/remote-mode-gates.md:108`。决定已经持久化、grant 尚未发出时，重发原 grant 有据可查；签名刚返回、决定尚未落盘时，“重发已记录的 grant”却未必有对象。反之，grant 已发出再恢复到签发前的旧备份时，一份可读、内部自洽的空记录也不能证明从未签发。**最小修复：**拆开“落盘前崩溃”和“落盘后、发出前崩溃”两例；再加“恢复到已发 grant 之前”的门，要求不能证明记录完整时暂停，不能靠空记录或局部账本重签。之所以不判阻塞：正文已禁止先发后记，并要求不确定即暂停；记录永久丢失确实可能导致批准永久暂停，但 D37 没有承诺根钥签发服务必可恢复。
+
+**SHOULD_FIX — origin 比较已修复，但实际的 WHATWG 快照尚未指定。**  
+**证据：**`docs/adr/0024-remote-client-mode.md:119`、`docs/adr/0024-remote-client-mode.md:315`、`docs/work/1b-b5.md:409`。r6 已要求只解析连接的公开 HTTPS URL，与已签 `server` 原串比较。因此 `https://127.1` 不会冒充已签的 `https://127.0.0.1`；WHATWG 的 IPv4 算法对不足四段记录 validation error 而非直接失败，随后按四段序列化，这正是不能把等号两边都重解析的原因。([url.spec.whatwg.org](https://url.spec.whatwg.org/)) 修订记录说快照由 Phase 5 规范命名，当前核验材料里没有实际日期或不可变修订。**最小修复：**要么给出所选快照，要么把修订记录明确写为“原串比较已定；固定快照待 Phase 5”。这不推翻现有 B5 正反例或批准保证。
+
+### r5 发现逐项状态
+
+下表的 `closed` 指**原失败场景已被条文排除**，不表示产品门已经跑通。
+
+| r5 发现 | r6 状态 | 场景复核 |
+|---|---|---|
+| 阻塞：终局回执匹配（4） | `closed` | 旧钥和新钥各有 ID `7`。旧 `committed` 无论先到还是晚到，只能命中旧钥、旧摘要；已结算后再到则无动作。新件仍可由自己的回执结算。决定 6 第 204 行；`docs/work/remote-mode-gates.md:87`。同一条目收到两个矛盾终局是上述新问题，不是跨钥误匹配。 |
+| 阻塞：获知吊销后才首次投递（3，关联 1、4） | `closed` | `x` 的 Op、请求标识和预签证明一起持久化。断线后先得知吊销，只转交旧字节；换钥后也不让新钥代签或改变归属。若入队写入未完成，则没有半条可发送记录。`docs/adr/0024-remote-client-mode.md:95`、决定 4 第 145 行、决定 6 第 180 行；`docs/work/remote-mode-gates.md:88`。 |
+| 阻塞：同一 digest 可能签发两份 grant（2、5，关联 3） | `closed` | 两个根钥批准端必须经同一份串行记录；第二次取回原 grant。已吊销则原请求耗尽，须新请求、新挑战；局部账本不能证明未签发。先记未发可重发，先发未记不合规，记录丢失或不能确认则暂停。恢复门的不足单列于上。`docs/adr/0024-remote-client-mode.md:129`。 |
+| 传递 hold | `closed` | 文档 Y 的 `y` 依赖文档 X 的 held Op，即使 Y 自身未超限，请求也以 `rejected:DependsOnHeld` 结算并保留材料；不是把 B5 的底层状态改成永久拒绝。`docs/adr/0024-remote-client-mode.md:194`；`docs/work/1b-b5.md:250`。 |
+| 被拒条目中曾出现过的依赖 | `closed` | 已接纳的 `p` 随坏副本所在批次被拒，不会污染 `p`；之后的 `c` 仍可依赖它。未接纳的暂存 Op 不进入账本，不会在后续重判时暗中提交半条命令。第 198 行的顺序声明仍需修正。`docs/adr/0024-remote-client-mode.md:201`。 |
+| `committed` 后的 overlay 与提案可见性 | `closed` | 逐 Op、逐查看分支判断是否已包含且可见；`MAIN` 对提案可见，反向不可见。先收 `committed` 可保留 overlay 到视图追上；`rejected` 在拒绝材料落盘后退出正常视图。`docs/adr/0024-remote-client-mode.md:71`。 |
+| v1 收到 `forgotten` | `closed` | 诚实 v1 host 不返回它；意外收到时保留原条目，不视作成功或拒绝。一个持续返回异常回执的服务可让条目一直待发，但不能触发自动删除；这区分了不丢失和保证送达。`docs/adr/0024-remote-client-mode.md:213`。 |
+| 签名原串的 origin 比较／实际快照 | `closed` / `open` | 原串比较及 B5 正反例已闭合；具体快照仍是 Phase 5 待办。 |
+| 投递证明的绑定、新鲜性与跨 host 复用 | `new-issue` | 用途、原服务 origin、仓库、请求 ID、整请求摘要已绑定；无新挑战，因而可离线预签和重发。问题不在绑定字段缺失，而在不同 host 被授权独立决定同一证明的结果。`docs/adr/0024-remote-client-mode.md:95`。 |
+| v1 重发门误要求 adoption receipt | `closed` | 门只查账本、请求记录、投影任务，不再要求 v1 产生保留且无效的 adoption 类型。`docs/work/remote-mode-gates.md:23`；`docs/work/1b-b5.md:430`。 |
+| Android 修订记录；D30 仍标待定 | `closed` | Android 旧记录现写明证据待取，真机门仍在；`1b.md` 已把收窄标为 D30 已定。`docs/adr/0024-remote-client-mode.md:357`、`docs/work/remote-mode-gates.md:121`、`docs/work/1b.md:27`。 |
+
+### 签名、吊销与架构一致性
+
+- **（1）自签与归属：**未找到 ADR 允许设备按原样签服务器字节的路径。Op、登记请求、会话证明、投递证明分别使用独立域并由设备构造；服务器 challenge 是会话消息的一个字段，不是让服务器任选整段签名输入。新投递证明在本机写待件时生成，不是服务器收到重发后要求的新签名。服务器仍可谎报读视图，诱导用户作出非本意的真实编辑；这是 D26 明示的信任边界，不等于服务器能伪造作者。`docs/adr/0024-remote-client-mode.md:91`、`docs/adr/0024-remote-client-mode.md:158`。
+- **（2）批准、（3）吊销：**批准端验请求签名和摘要，核对仓库、origin 与带外指纹，构造精确的 `grantee`、`enrolment` 和获批 `authors`；账户认证、挑战所属会话及一次消费依赖服务，扩大能力须所有者明确选择。吊销命名一份 grant，整机撤权要覆盖该钥的每份 grant。冻结证明只允许投递，不能绕过 B5：其余验证通过时，所用 grant 的吊销在 Op 因果过去中则拒绝，与之并发则 v1 仍可接纳。没有把规则 v2 的时限算进 v1。`docs/adr/0024-remote-client-mode.md:117`、`docs/adr/0024-remote-client-mode.md:143`；`docs/work/1b-b5.md:369`。
+- **（4）不丢已入队材料：**无匹配回执、`waiting`、意外 `forgotten` 都不能删件；终局拒绝须先持久保存材料再删队。成功 ACK 后的耐久性仍以诚实 host 先提交再回应为前提。除上述 **（5）跨 host 受理与 A1 的冲突**外，在此次 delta 与架构 §4–§7、ADR 0017–0019、D26/D30/D31/D33/D35/D37、B5 r9 的交界处，未发现另一项 D37 保证冲突。`docs/adr/0024-remote-client-mode.md:169`、`docs/adr/0024-remote-client-mode.md:204`；`docs/architecture.md:93`。
+
+**未覆盖：**未运行 WS、桌面、Android、真实断电、备份回滚或多批准端产品实验；未验证签名实现、平台密钥能力或备份排除。未重审已签收的 Op v1 格式；规则 v2、封口、重入及 adoption 只核对交接边界。上述阻塞由 r6 明许的两台诚实 host 的执行顺序构成，不依赖这些未验证项。
