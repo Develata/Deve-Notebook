@@ -1,6 +1,6 @@
 # 0024. Remote client mode for native apps
 
-- Status: Proposed
+- Status: Accepted (owner, 2026-11-25, at r8; decision D38)
 - Date: 2026-11-20. Revisions:
   - r2 (2026-11-21): after the first GPT-6.2 review; owner decisions on read trust and the outbox (D26).
   - r3 (2026-11-21): after the second review.
