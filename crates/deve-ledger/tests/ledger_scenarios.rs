@@ -253,6 +253,34 @@ fn kept_signature_is_the_first_that_verified() {
     assert_eq!(l.kept_body(&t0.id), Some(t0.body.as_slice()));
 }
 
+/// §F "Double errors" that need the ledger: a parent both in the wrong DAG
+/// and invisible gives `WrongParentDag` (stage 9's order), and an empty
+/// insert with a missing parent gives `EmptyOperation` (stage 3, before
+/// stage 7), not recorded.
+#[test]
+fn double_errors_through_the_ledger() {
+    let world = World::build();
+    let mut l = ledger(&[1]);
+    let admitted = deliver_rows(&mut l, &world, &["g1", "c0", "t0", "m1", "m2", "m8"]);
+    assert!(admitted.iter().all(|r| r == "new:admitted"));
+    // `m8` is a tree op on branch `B`: the wrong DAG for `Doc(c0)`, and not
+    // visible on `MAIN`.
+    let both = text_op(&world, "c0", insert(0, "z"), &[world.id("m8")], &[], 1300);
+    assert_eq!(l.deliver(&frame(&both)).to_string(), "new:WrongParentDag");
+
+    let absent = text_op(&world, "c0", insert(0, "?"), &[world.id("t0")], &[], 1301);
+    let empty = text_op(&world, "c0", insert(0, ""), &[absent.id], &[], 1302);
+    let before = l.snapshot();
+    for _ in 0..2 {
+        assert_eq!(
+            l.deliver(&frame(&empty)).to_string(),
+            "rejected:EmptyOperation"
+        );
+    }
+    assert_eq!(l.snapshot(), before);
+    assert_eq!(l.state(&empty.id), None);
+}
+
 /// Stage 11's `OutOfRange` is recorded, for an insert and a delete, and a
 /// resend gets the recorded answer.
 #[test]

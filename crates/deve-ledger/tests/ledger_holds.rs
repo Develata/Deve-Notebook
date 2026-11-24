@@ -173,12 +173,16 @@ fn held_dependency_against_recorded_rejection_in_three_orders() {
     let c0 = node(&ops.world, "c0");
     let mut held_snapshots = Vec::new();
     let mut raised_snapshots = Vec::new();
-    for order in [ORDER_1, ORDER_2, ORDER_3] {
+    let mut stepped = false;
+    for (n, order) in [ORDER_1, ORDER_2, ORDER_3].into_iter().enumerate() {
         assert_eq!(order.len(), ops.ops.len(), "every op once");
         let mut l = ledger(&[1]);
         l.set_capacity_limit(3);
-        if std::ptr::eq(order, ORDER_2) {
+        if n == 1 {
             // Step through the r2 review's transitions of `c`.
+            stepped = true;
+            assert_eq!(order[12].0, "tX");
+            assert_eq!(order[15].0, "g3");
             ops.deliver(&mut l, &order[..12]);
             assert_eq!(l.state(&ops.id("c")), Some(State::Parked));
             ops.deliver(&mut l, &order[12..13]);
@@ -255,6 +259,8 @@ fn held_dependency_against_recorded_rejection_in_three_orders() {
         assert_eq!(l.kept_signature(&tx.id), Some(&tx.signature));
         raised_snapshots.push(l.snapshot());
     }
+    assert!(stepped, "the r2 transitions were checked");
+    assert_eq!(held_snapshots.len(), 3);
     assert!(held_snapshots.windows(2).all(|w| w[0] == w[1]));
     assert!(raised_snapshots.windows(2).all(|w| w[0] == w[1]));
 }
