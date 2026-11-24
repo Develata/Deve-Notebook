@@ -652,19 +652,29 @@ impl Ledger {
         self.replicas.held.contains(doc)
     }
 
-    /// The text kernel replica of a document with an admitted op. It holds
-    /// exactly the document's admitted ops.
+    /// **Test diagnostic (`testkit`), not a branch view.** The text kernel
+    /// replica of a document with an admitted op. It holds the document's
+    /// admitted ops **on every branch**, `MAIN` and proposal branches
+    /// together, so it is not `view(V, b)` of §B.3 for any branch. B5 has
+    /// no branch-view read API.
+    #[cfg(feature = "testkit")]
     pub fn text_replica(&self, doc: &DocId) -> Option<&EgWalkerText> {
         self.replicas.docs.get(doc)
     }
 
-    /// The materialized text of a document with an admitted op.
+    /// **Test diagnostic (`testkit`), not a branch view.** The text of
+    /// [`Ledger::text_replica`]: the document materialized over its admitted
+    /// ops **on every branch**. A proposal op is included even though it is
+    /// not visible on `MAIN` (§B.3).
+    #[cfg(feature = "testkit")]
     pub fn text(&self, doc: &DocId) -> Option<String> {
         self.text_replica(doc)
             .map(|r| deve_crdt::text::to_string(&r.visible()))
     }
 
-    /// The tree kernel replica. It holds exactly the admitted tree ops.
+    /// **Test diagnostic (`testkit`), not a branch view.** The tree kernel
+    /// replica. It holds the admitted tree ops **on every branch**.
+    #[cfg(feature = "testkit")]
     pub fn tree(&self) -> &MoveTree {
         &self.replicas.tree
     }
@@ -672,6 +682,10 @@ impl Ledger {
     /// Everything a delivery can change, as comparable values: for tests of
     /// "a refused copy changes nothing" and of equal states across arrival
     /// orders. O(n + visible characters).
+    ///
+    /// The kernel outputs it holds cover **every branch**: each document's
+    /// and the tree's replica over all their admitted ops, `MAIN` and
+    /// proposals together. They are not branch views (§B.3).
     pub fn snapshot(&self) -> Snapshot {
         Snapshot {
             ops: self
@@ -711,16 +725,18 @@ impl Ledger {
     }
 }
 
-/// The comparable state of a [`Ledger`] ([`Ledger::snapshot`]).
+/// The comparable state of a [`Ledger`] ([`Ledger::snapshot`]). Its kernel
+/// outputs cover every branch; they are not branch views (§B.3).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Snapshot {
     /// Every stored op.
     pub ops: BTreeMap<OpId, OpSnapshot>,
     /// The documents that hold.
     pub held: BTreeSet<DocId>,
-    /// The kernel output of every document with an admitted op.
+    /// The kernel output of every document with an admitted op, over its
+    /// admitted ops on every branch.
     pub docs: BTreeMap<DocId, DocSnapshot>,
-    /// The tree kernel's output.
+    /// The tree kernel's output, over the admitted tree ops on every branch.
     pub tree: TreeSnapshot,
     /// The supported rules versions.
     pub supported: Vec<u16>,

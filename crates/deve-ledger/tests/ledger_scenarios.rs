@@ -359,6 +359,25 @@ fn double_errors_through_the_ledger() {
     assert_eq!(l.state(&empty.id), None);
 }
 
+/// `Ledger::text` and `Ledger::tree` are test diagnostics over every branch,
+/// not branch views (§B.3). On `g1, g2, c0, t0, k1`, the proposal op `k1`
+/// (branch `B`, inserting "z" at 0) is in the diagnostic text.
+#[test]
+fn diagnostic_text_covers_every_branch() {
+    let world = World::build();
+    let mut l = ledger(&[1]);
+    let admitted = deliver_rows(&mut l, &world, &["g1", "g2", "c0", "t0", "k1"]);
+    assert!(admitted.iter().all(|r| r == "new:admitted"));
+    let doc = node(&world, "c0");
+    // Every branch: `MAIN`'s "ab" and `B`'s "z".
+    assert_eq!(l.text(&doc).as_deref(), Some("zab"));
+    // `k1` is not visible on `MAIN`, so `view(V, MAIN)` would read "ab", and
+    // only `view(V, B)` reads "zab". B5 has no branch-view read API to
+    // assert either directly.
+    assert_eq!(l.is_visible(&world.id("k1"), BranchId::MAIN), Some(false));
+    assert_eq!(l.is_visible(&world.id("k1"), branch("B")), Some(true));
+}
+
 /// Stage 11's `OutOfRange` is recorded, for an insert and a delete, and a
 /// resend gets the recorded answer.
 #[test]
