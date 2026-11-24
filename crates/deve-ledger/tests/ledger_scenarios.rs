@@ -359,6 +359,44 @@ fn double_errors_through_the_ledger() {
     assert_eq!(l.state(&empty.id), None);
 }
 
+/// The size boundary through the whole pipeline (§F "Size boundary"; L4
+/// review): after `g1, c0`, the `t0` variant whose text is 1,048,331 ASCII
+/// `a` has a body of exactly 1 MiB and is admitted; with one more `a` it is
+/// `rejected:Malformed{size}`, not recorded. The bound is on the body, not
+/// the frame, and nothing after stage 3 adds another.
+#[test]
+fn one_mib_body_through_deliver() {
+    let world = World::build();
+    let mut l = ledger(&[1]);
+    deliver_rows(&mut l, &world, &["g1", "c0"]);
+    let variant = |len: usize| {
+        let mut op = world.get("t0").op.clone();
+        op.payload = Payload::Insert {
+            pos: 0,
+            text: "a".repeat(len),
+        };
+        signed(op, "D1")
+    };
+    let exact = variant(1_048_331);
+    assert_eq!(exact.body.len(), 1_048_576);
+    assert_eq!(
+        hex(&exact.id.0),
+        "b7e5fee17dfd83aaeac8ae670a40498e0fb25abf0c68eb090e856e7ff33820ad"
+    );
+    assert_eq!(l.deliver(&frame(&exact)).to_string(), "new:admitted");
+    assert_eq!(l.kept_body(&exact.id), Some(exact.body.as_slice()));
+
+    let over = variant(1_048_332);
+    assert_eq!(over.body.len(), 1_048_577);
+    let before = l.snapshot();
+    assert_eq!(
+        l.deliver(&frame(&over)).to_string(),
+        "rejected:Malformed{size}"
+    );
+    assert_eq!(l.state(&over.id), None, "not recorded");
+    assert_eq!(l.snapshot(), before);
+}
+
 /// `Ledger::text` and `Ledger::tree` are test diagnostics over every branch,
 /// not branch views (§B.3). On `g1, g2, c0, t0, k1`, the proposal op `k1`
 /// (branch `B`, inserting "z" at 0) is in the diagnostic text.
