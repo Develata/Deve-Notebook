@@ -529,6 +529,40 @@ impl Gen {
         }
     }
 
+    /// Sometimes adds a parent that breaks §B.3 rule 1 or 2, for every kind
+    /// of DAG: an op of another DAG (`WrongParentDag`), or, for a text or
+    /// tree op, an op of its own DAG not visible on its branch
+    /// (`BranchViolation`).
+    fn inject_parent(&mut self, target: Target, branch: BranchId, parents: &mut BTreeSet<OpId>) {
+        match self.rng.weighted(&[94, 3, 3]) {
+            1 => {
+                let mut other: Vec<OpId> = Vec::new();
+                for pool in [&self.repo_ops, &self.tree_ops] {
+                    other.extend(pool.iter().copied());
+                }
+                for ops in self.text_ops.values() {
+                    other.extend(ops.iter().copied());
+                }
+                other.retain(|o| self.u.op(o).target != target);
+                if let Some(x) = self.recent(&other, None, 1).into_iter().next() {
+                    parents.insert(x);
+                }
+            }
+            2 if target != Target::Repository => {
+                let mut off = Vec::new();
+                for id in self.dag_pool(target) {
+                    if self.good(&id) && !vis(self.u.op(&id), branch) {
+                        off.push(id);
+                    }
+                }
+                if let Some(o) = off.last() {
+                    parents.insert(*o);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Builds, signs and adds a content (non-root) op.
     #[allow(clippy::too_many_arguments)]
     fn content(
@@ -537,11 +571,12 @@ impl Gen {
         branch: BranchId,
         a: &Auth,
         payload: Payload,
-        parents: BTreeSet<OpId>,
+        mut parents: BTreeSet<OpId>,
         mut auth_deps: BTreeSet<OpId>,
         link_doc: bool,
         class: &'static str,
     ) -> OpId {
+        self.inject_parent(target, branch, &mut parents);
         let rules = self.rules();
         let closure = self
             .u
@@ -843,7 +878,7 @@ impl Gen {
         };
         let n = self.rng.below(3);
         let repo = self.repo_ops.clone();
-        let parents = self.recent(&repo, None, n);
+        let mut parents = self.recent(&repo, None, n);
         let mut auth_deps = BTreeSet::new();
         if self.rng.chance(30) {
             let mut pool = self.tree_ops.clone();
@@ -854,6 +889,8 @@ impl Gen {
                 auth_deps.insert(x);
             }
         }
+        self.inject_parent(Target::Repository, BranchId::MAIN, &mut parents);
+        auth_deps.retain(|x| !parents.contains(x));
         let mut op = self.root_op(Payload::Grant(grant), parents, auth_deps);
         let (seed, class) = if self.rng.chance(8) {
             let d = *self.rng.pick(&self.devices.clone());
@@ -914,6 +951,8 @@ impl Gen {
                 "revocation-of-non-grant"
             }
         };
+        self.inject_parent(Target::Repository, BranchId::MAIN, &mut parents);
+        auth_deps.retain(|x| !parents.contains(x));
         let reason = if self.rng.chance(50) {
             RevocationReason::Revoked
         } else {
