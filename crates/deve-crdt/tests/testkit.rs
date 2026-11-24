@@ -368,7 +368,7 @@ fn creates(e: &TreeEvent) -> bool {
     matches!(
         &e.op,
         TreeOp::Move(TreeMove {
-            child: NodeRef::New(deve_model::NodeKind::Dir),
+            child: NodeRef::New(_),
             ..
         })
     )

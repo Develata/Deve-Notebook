@@ -1285,7 +1285,7 @@ fn build_history(replicas: usize, steps: &[Step], ids: &[u64], order_seeds: Vec<
         });
         let op = match step.kind {
             0 | 1 => TreeOp::Move(TreeMove {
-                child: NodeRef::New(deve_model::NodeKind::Dir),
+                child: NodeRef::New(deve_crdt::testkit::derived_kind(events.len() as u64)),
                 new_parent: pick(&places, step.b),
                 name,
             }),

@@ -1583,7 +1583,8 @@ fn tree_candidates(s: &TreeSet, mask: u8, id: u64, bound: TreeBound) -> Vec<Tree
         for &k in &keys {
             if news < bound.nodes {
                 for &p in &places {
-                    out.push(event(k, mv(NodeRef::New(deve_model::NodeKind::Dir), p)));
+                    let kind = deve_crdt::testkit::derived_kind(out.len() as u64);
+                    out.push(event(k, mv(NodeRef::New(kind), p)));
                 }
             }
             for &c in &created {
