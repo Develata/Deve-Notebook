@@ -5,10 +5,14 @@
 - **How.** [`gen_vectors.py`](gen_vectors.py) parses the §F fixture table and G-1's fixed inputs from the spec Markdown, and encodes by §A.1–§A.6, §B.4 and §B.5. It uses `hashlib` for SHA-256 and `cryptography` 44.0.0 for Ed25519 (RFC 8032, deterministic). It does not use the throwaway fixture model or any Rust code. Run it from the repository root:
 
   ```bash
-  uv run --no-project --with cryptography==44.0.0 python docs/research/2026-11-24-b5-vectors/gen_vectors.py
+  git show f9eb295cc:docs/work/1b-b5.md > /tmp/spec-d35.md
+  uv run --no-project --with cryptography==44.0.0 python docs/research/2026-11-24-b5-vectors/gen_vectors.py --spec /tmp/spec-d35.md --check
   ```
 
-  It writes [`vectors.json`](vectors.json) and exits 0 only if every cross-check below agrees.
+  - **Exit status.** It exits 0 only if every cross-check below agrees.
+  - **`--check` against the spec as signed off (D35, `f9eb295cc`).** It compares the output with the published [`vectors.json`](vectors.json) byte for byte instead of writing it.
+  - **Against the current spec.** The 18 ops are the same. The published intent table gains `AN6` = 75, under §F's rule for rows appended after the freeze (D36).
+  - **Intent numbering, as in §F.** The script numbers intents by that rule: the Intent column of the 75 frozen rows, then the `Undo` target names not in it (`x` = 73, `fresh` = 74), then appended rows. It publishes only the Intent-column names.
 - **Coverage.** 18 ops, which are every payload kind of rules 1 with their dependency closures:
 
   | Kind | Ops |

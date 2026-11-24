@@ -103,3 +103,30 @@ fn pinned_open_bytes() {
     assert_eq!(decoded.op.rules, 2);
     assert_eq!(decoded.op, n2.op);
 }
+
+/// The three rows whose bytes depend on the `Undo`-target numbering keep
+/// the `OpId`s they had when the rows were frozen (L0.5). These values were
+/// recomputed independently by the L4 delta reviewer from §A.3–§A.4. A rule
+/// that renumbers `x` or `fresh` when rows are appended (the r1 L4 delta
+/// finding) fails here, including for `uRoot`, which stage 3 rejects.
+#[test]
+fn frozen_rows_keep_their_op_ids() {
+    let world = World::build();
+    let hex = |id: deve_model::OpId| id.0.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    for (row, want) in [
+        (
+            "uRoot",
+            "38e1d7917bb7c5d319ce50d9292633ccf37dfab31e105c5ef86d11c6eff79fa5",
+        ),
+        (
+            "uE",
+            "e5665aa0be484f0d05a60c96dc4b004cf7b8cfc7ca340cca783e155a415eb4d2",
+        ),
+        (
+            "dURoot",
+            "72b6a2ef2ca7cecc0d624efd3d51f1408d3f049ab1c88839902e63297a38e769",
+        ),
+    ] {
+        assert_eq!(hex(world.id(row)), want, "{row}");
+    }
+}
