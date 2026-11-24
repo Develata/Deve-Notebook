@@ -19,7 +19,7 @@ A remote client edits through WS. Its ops carry its own device signature and the
 
 - **Drop points:** before the commit, after the commit but before the acknowledgement, and across a host restart.
 - **Expected:**
-  - Each resent request returns the original terminal receipt and is committed once.
+  - Each resent request returns its current state: a recorded terminal receipt as it was, and a fresh evaluation for `waiting`. It is committed once.
   - The ledger, adoption receipts and projection tasks each show one effect, across repeated reconnects.
   - The same request ID with different content returns the stable error.
 - **Compound commands:**
@@ -40,7 +40,7 @@ A remote client edits through WS. Its ops carry its own device signature and the
 
 ## Composition at disconnect
 
-- The open composition commits within the reserve.
+- The open composition commits within the reserve, to its original document and base, even if the window has since switched documents.
 - A commit that does not fit stays on screen as unsent text.
 - Late and repeated IME callbacks are ignored.
 
@@ -64,25 +64,29 @@ A remote client edits through WS. Its ops carry its own device signature and the
 - A snapshot larger than the reassembly limit is refused with a stable error, and the previous complete state stays visible.
 - A cursor invalidated by compaction leads to a fresh snapshot, with the outbox kept.
 
-## Compaction (spike 3 with a remote device; `docs/work/1b-compaction.md`)
+## Compaction
 
-- **Barrier, then disconnect.** The device signs the barrier, then disconnects. Reclamation does not wait for it.
-- **Lower bound.**
-  - The device signs a barrier with an empty outbox and restarts.
-  - It is given an older snapshot.
-  - A second window with the same key tries to write.
+Rules v2 (D31). Barriers, the lower bound, lease expiry under seals, late ops and rejoin are gates of [epochs-v2.md](epochs-v2.md). Under rules v1 nothing is reclaimed.
 
-  Expected: both stay read-only until they see a view containing the barrier's version.
-- **Lease expiry.** The device disconnects holding outbox ops and no barrier. Reclamation waits until its grant is suspended. On reconnect, its ops are delivered and are late. The server archives them and turns them into rejoin work:
-  - an exact rejoin on an isolated branch where the base is held;
-  - otherwise a proposal built by the server.
+## Receipts (ADR 0024 r5, decision 6)
 
-  The device's entries end with a terminal receipt "held for rejoin". Text, attribution and undo results match between the full and the compacted ledger.
-- **Archive unreachable.** If the base is reclaimed and the archive is unreachable, the server keeps the ops and builds the proposal once the archive returns. The device's outbox is already clear.
+One case per row of decision 6's table:
+
+| Entry | Expected receipt |
+|---|---|
+| An op that fails a stage 2–11 check, and a copy with a bad signature | `rejected`, with the op and its code |
+| An op that depends on an op of an earlier rejected entry from the same device | `rejected` (not `waiting`) |
+| An op beyond a lowered test limit | `rejected` with `CapacityExceeded` |
+| An op whose dependency is missing, then arrives | `waiting`, then `committed` on resend |
+| Every op admitted, and later resent | `committed`, then the same `committed` |
+
+- **No partial commit.** No case commits part of an entry.
+- **The rejected record:** kill the app after the rejected record is written but before the entry is deleted. On restart, the resend returns the same `rejected`, and the record shows the material once.
 
 ## Revocation
 
 - The device signs `x` and disconnects, and the owner revokes it concurrently. `x` arrives through the delivery-only call and is accepted.
+- A key holding two grants is revoked as a device: both grants are revoked, and an op under either one with the revocations in its past is rejected.
 - An op with the revocation in its causal past is rejected, and its recoverable material is shown first.
 - The revoked device's sessions and subscriptions end.
 - A device that learns of its revocation while composing does not sign the composition, and the text stays as unsent.
@@ -90,14 +94,20 @@ A remote client edits through WS. Its ops carry its own device signature and the
 ## Enrolment
 
 - An enrolment session can read and submit a request, but cannot write.
-- A replayed challenge is refused.
+- A replayed challenge is refused, and so is a challenge presented by a session other than the one it was issued to.
+- **Approval negative cases (decision 4's table):**
+  - a request for another account than the session's;
+  - a grant whose `grantee`, `enrolment` or `authors` differs from the request;
+  - a widened scope without the owner's explicit choice;
+  - a fingerprint mismatch;
+  - re-approval of a digest whose grant was revoked, which requires a new request.
 - The root-signed grant commits to the request's digest. Replicas replay it from ledger facts alone.
 - The approval screen shows the fingerprint.
 - An expired session stops receiving pushes.
 
 ## Mode switch
 
-- The window's handover point is observed: its composition and in-flight commands finish or are cancelled before the outbox drains or the Frontier is fixed.
+- The window's handover point is observed: from the start of the switch no new input is accepted, and its composition and in-flight commands finish or are cancelled before the outbox drains or the Frontier is fixed.
 - Cancelling keeps the remaining entries.
 
 ## Android

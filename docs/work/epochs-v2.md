@@ -45,6 +45,11 @@ The compaction spec went through four cross-model rounds (r1, r2, design tables,
   - `docs/research/2026-11-22-epoch-deferral-codex-review.md`.
 - **The undo spec** ([1b-undo.md](1b-undo.md)): the horizon clauses, fixtures E16 and E17, and the retention list of §8.
 - **ADR 0024:** the barrier, lower-bound, lease-expiry and rejoin parts of decision 4, and the r4 review's blockers 1–3.
+- **The stolen-key bound** (ADR 0024 r5, decision 4; r4 review blocker 5). State precisely what a seal bounds:
+  - revoking one grant leaves the key's other grants valid;
+  - effects already inside a seal stay;
+  - late originals can still arrive;
+  - partitions bound progress, not time.
 
 ## Constraints on Phases 2–4 (so that v1 histories stay compactable)
 
