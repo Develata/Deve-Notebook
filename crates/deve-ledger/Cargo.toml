@@ -1,0 +1,43 @@
+[package]
+name = "deve-ledger"
+description = "Op v1 encoding, signing and validation for the Deve-Notebook ledger (docs/work/1b-b5.md)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+deve-model.workspace = true
+deve-crdt.workspace = true
+thiserror.workspace = true
+sha2.workspace = true
+ed25519-dalek.workspace = true
+
+[features]
+# Test support, not part of the API: the kernel's capacity seam
+# (`EgWalkerText::set_capacity_limit`, deve-crdt `testkit`), reached through
+# `Ledger::set_capacity_limit`, so the hold tests shrink and raise the
+# kernel's own limit instead of re-implementing it (docs/work/1b-b5-impl.md,
+# L3). No change to the default build.
+testkit = ["deve-crdt/testkit"]
+
+[dev-dependencies]
+proptest.workspace = true
+# Reads L0's independent vector file (docs/research/2026-11-24-b5-vectors/
+# vectors.json) and the vendored Ed25519 test vectors. Test-only; already a
+# workspace dependency of the B1 bench.
+serde_json.workspace = true
+# The kernel's capacity seam for the hold tests (docs/work/1b-b5-impl.md, L1).
+deve-crdt = { workspace = true, features = ["testkit"] }
+# Enables this crate's own `testkit` for its integration tests, as deve-crdt
+# does for itself.
+deve-ledger = { path = ".", features = ["testkit"] }
+# Test-only: `hazmat::raw_sign` with a changed nonce prefix makes a second
+# valid signature of any body, for the duplicate and kept-signature tests
+# (§A.4). The feature adds no crate, and the library does not use it.
+ed25519-dalek = { workspace = true, features = ["hazmat"] }
+
+[lints]
+workspace = true

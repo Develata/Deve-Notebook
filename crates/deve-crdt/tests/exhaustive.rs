@@ -1380,7 +1380,7 @@ fn move_parts(e: &TreeEvent) -> Option<(NodeId, NodeId, &str)> {
         TreeOp::Move(m) => {
             let child = match m.child {
                 NodeRef::Existing(id) => id,
-                NodeRef::New => NodeId(e.id.0),
+                NodeRef::New(_) => NodeId(e.id.0),
             };
             Some((child, m.new_parent, m.name.as_str()))
         }
@@ -1389,7 +1389,7 @@ fn move_parts(e: &TreeEvent) -> Option<(NodeId, NodeId, &str)> {
 }
 
 fn creates(e: &TreeEvent) -> bool {
-    matches!(&e.op, TreeOp::Move(m) if m.child == NodeRef::New)
+    matches!(&e.op, TreeOp::Move(m) if matches!(m.child, NodeRef::New(_)))
 }
 
 /// The oracle: the definitional tree output of `events`
@@ -1583,7 +1583,10 @@ fn tree_candidates(s: &TreeSet, mask: u8, id: u64, bound: TreeBound) -> Vec<Tree
         for &k in &keys {
             if news < bound.nodes {
                 for &p in &places {
-                    out.push(event(k, mv(NodeRef::New, p)));
+                    out.push(event(
+                        k,
+                        mv(NodeRef::New(deve_crdt::testkit::derived_kind(id)), p),
+                    ));
                 }
             }
             for &c in &created {

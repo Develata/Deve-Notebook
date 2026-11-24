@@ -435,7 +435,7 @@ impl MoveTree {
     fn apply_move(&mut self, event: &TreeEvent, m: &TreeMove, child: NodeId, lamport: u64) {
         let ts = (lamport, event.id);
         let kind = match m.child {
-            NodeRef::New => Kind::Create,
+            NodeRef::New(_) => Kind::Create,
             NodeRef::Existing(_) => Kind::Move,
         };
         self.events.insert(
@@ -749,7 +749,7 @@ impl TreeReplica for MoveTree {
 fn child_of(id: OpId, m: &TreeMove) -> NodeId {
     match m.child {
         NodeRef::Existing(node) => node,
-        NodeRef::New => NodeId(id.0),
+        NodeRef::New(_) => NodeId(id.0),
     }
 }
 

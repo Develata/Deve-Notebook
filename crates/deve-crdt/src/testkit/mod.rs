@@ -459,12 +459,24 @@ pub const TREE_CYCLE_PERCENT: u8 = 20;
 /// constant for the same reason as [`TREE_CYCLE_PERCENT`].
 pub const TREE_CREATE_PERCENT: u8 = 30;
 
+/// The kind of a node created by event `id`: derived from the ID, not
+/// drawn, so the random stream and every history count stay as they were.
+/// The kernel ignores kinds (`docs/work/1b-b5-impl.md`, L1), so both appear
+/// only to show that changing the kind changes nothing.
+pub fn derived_kind(id: u64) -> deve_model::NodeKind {
+    if id.is_multiple_of(2) {
+        deve_model::NodeKind::Dir
+    } else {
+        deve_model::NodeKind::Doc
+    }
+}
+
 /// Whether `e` is a move that creates its node.
 fn creates_node(e: &TreeEvent) -> bool {
     matches!(
         &e.op,
         TreeOp::Move(TreeMove {
-            child: NodeRef::New,
+            child: NodeRef::New(_),
             ..
         })
     )
@@ -681,7 +693,7 @@ fn generate_tree(
             } else {
                 any_parent(rng)
             };
-            (NodeRef::New, new_parent)
+            (NodeRef::New(derived_kind(id)), new_parent)
         } else {
             let child = nodes[to_index(rng.below(to_u64(nodes.len())))];
             let roll = rng.below(100);
@@ -1118,7 +1130,7 @@ fn move_ends(e: &TreeEvent) -> Option<(NodeId, NodeId)> {
         TreeOp::Move(m) => {
             let child = match m.child {
                 NodeRef::Existing(id) => id,
-                NodeRef::New => NodeId(e.id.0),
+                NodeRef::New(_) => NodeId(e.id.0),
             };
             Some((child, m.new_parent))
         }

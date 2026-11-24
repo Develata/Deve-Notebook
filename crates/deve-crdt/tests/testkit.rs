@@ -90,12 +90,12 @@ fn move_of(e: &TreeEvent) -> &TreeMove {
 fn child_of(e: &TreeEvent) -> NodeId {
     match move_of(e).child {
         NodeRef::Existing(id) => id,
-        NodeRef::New => NodeId(e.id.0),
+        NodeRef::New(_) => NodeId(e.id.0),
     }
 }
 
 fn is_creating(e: &TreeEvent) -> bool {
-    move_of(e).child == NodeRef::New
+    matches!(move_of(e).child, NodeRef::New(_))
 }
 
 fn tree_fingerprint(events: &[TreeEvent]) -> u64 {
@@ -368,7 +368,7 @@ fn creates(e: &TreeEvent) -> bool {
     matches!(
         &e.op,
         TreeOp::Move(TreeMove {
-            child: NodeRef::New,
+            child: NodeRef::New(_),
             ..
         })
     )
@@ -455,7 +455,7 @@ fn tree_validity_check_rejects_a_creation_under_itself() {
         intent: IntentId::from_u64(1),
         parents: Frontier::root(),
         op: TreeOp::Move(TreeMove {
-            child: NodeRef::New,
+            child: NodeRef::New(deve_model::NodeKind::Dir),
             new_parent: NodeId::from_u64(1),
             name: "n1".to_owned(),
         }),
@@ -563,8 +563,13 @@ fn tree_stats_counts_a_hand_built_history() {
     let old = |n: u64| NodeRef::Existing(node(n));
     let mut events = vec![
         // V4-valid: nodes 1 and 2 are created by moves 1 and 2.
-        mv(1, &[], NodeRef::New, NodeId::ROOT),
-        mv(2, &[1], NodeRef::New, node(1)),
+        mv(
+            1,
+            &[],
+            NodeRef::New(deve_model::NodeKind::Dir),
+            NodeId::ROOT,
+        ),
+        mv(2, &[1], NodeRef::New(deve_model::NodeKind::Dir), node(1)),
         // Concurrent: 1 under 2 (a cycle, skipped) and 2 under 1.
         mv(3, &[2], old(1), node(2)),
         mv(4, &[2], old(2), node(1)),
@@ -991,7 +996,7 @@ fn tree_fingerprint_full(h: &mut Fnv, events: &[TreeEvent]) {
             TreeOp::Move(m) => {
                 h.u64(0);
                 match m.child {
-                    NodeRef::New => h.u64(0),
+                    NodeRef::New(_) => h.u64(0),
                     NodeRef::Existing(n) => {
                         h.u64(1);
                         h.bytes(&n.0);
@@ -1125,7 +1130,7 @@ fn tree_sorted_replay(events: &[TreeEvent]) -> TreeOutput {
             unreachable!()
         };
         let child = match m.child {
-            NodeRef::New => NodeId(e.id.0),
+            NodeRef::New(_) => NodeId(e.id.0),
             NodeRef::Existing(n) => n,
         };
         let mut cur = m.new_parent;
@@ -1260,7 +1265,7 @@ fn tree_sorted_replay_on_a_revert_of_a_revert() {
             0,
             a,
             TreeOp::Move(TreeMove {
-                child: NodeRef::New,
+                child: NodeRef::New(deve_model::NodeKind::Dir),
                 new_parent: NodeId::ROOT,
                 name: "c".to_owned(),
             }),

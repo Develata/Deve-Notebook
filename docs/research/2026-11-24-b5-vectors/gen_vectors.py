@@ -23,6 +23,8 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SPEC = os.path.join(HERE, "..", "..", "work", "1b-b5.md")
+# The fixture rows frozen at L0.5; later rows (AN6, D36) number after them (§F).
+FROZEN_ROWS = 75
 
 TAG_OP_ID = b"deve-notebook.op-id\0"
 TAG_OP_SIG = b"deve-notebook.op-sig\0"
@@ -82,16 +84,34 @@ def idset(ids):
 
 
 # ---------------------------------------------------------------- spec parsing
+HEADER = "| Op | Kind and payload | Target | Branch | Signer/author/grant | Intent | Parents | `auth_deps` | Expected |"
+SEPARATOR = "|---|---|---|---|---|---|---|---|---|"
+
+
 def parse_table():
-    text = open(SPEC, encoding="utf-8").read()
-    start = text.index("| Op | Kind and payload | Target | Branch | Signer/author/grant | Intent | Parents | `auth_deps` | Expected |")
+    """The §F fixture rows. Strict: the header must be followed by the
+    separator row, every line of the table (each line starting with `|`, up
+    to the first line that does not) must be a well-formed row, and a
+    malformed row fails with its line number instead of ending the table."""
+    with open(SPEC, encoding="utf-8", newline="") as f:  # SPEC may be overridden by --spec
+        lines = f.read().split("\n")
+    starts = [i for i, line in enumerate(lines) if line == HEADER]
+    if len(starts) != 1:
+        raise SystemExit(f"expected exactly one fixture table header, found {len(starts)}")
+    i = starts[0] + 1
+    if i >= len(lines) or lines[i] != SEPARATOR:
+        raise SystemExit(f"line {i + 1}: expected the separator row after the header")
     rows = []
-    for line in text[start:].splitlines()[2:]:
-        if not line.startswith("| `"):
+    for n in range(i + 1, len(lines)):
+        line = lines[n]
+        if not line.startswith("|"):
             break
         cells = [c.strip() for c in line.strip().strip("|").split(" | ")]
-        assert len(cells) == 9, line
+        if len(cells) != 9 or not re.fullmatch(r"`[^`]+`", cells[0]):
+            raise SystemExit(f"line {n + 1}: malformed fixture row: {line[:80]}")
         rows.append(cells)
+    if not rows:
+        raise SystemExit("the fixture table has no rows")
     return rows
 
 
@@ -164,9 +184,21 @@ def payload_fields(r):
 class Encoder:
     def __init__(self, rows):
         self.rows = {r["id"]: r for r in rows}
-        self.intents = {}
-        for r in rows:  # first appearance in table order
-            self.intents.setdefault(r["intent"], len(self.intents) + 1)
+        # §F "Intents": over the frozen rows, the Intent column by first
+        # appearance, then the Undo target names not in that column; rows
+        # appended after the freeze take the next numbers. Only Intent-column
+        # names are published (the encoded ops need no other).
+        numbers = {}
+        for block in (rows[:FROZEN_ROWS], rows[FROZEN_ROWS:]):
+            for r in block:
+                numbers.setdefault(r["intent"], len(numbers) + 1)
+            for r in block:
+                m = re.fullmatch(r"Undo \((\w+), `([^`]+)`\)", r["kind_text"])
+                if m:
+                    numbers.setdefault(m.group(2), len(numbers) + 1)
+        column = {r["intent"] for r in rows}
+        self.numbers = numbers
+        self.intents = {k: v for k, v in numbers.items() if k in column}
         self.op_ids = {}
         self.bodies = {}
         self.sigs = {}
@@ -176,7 +208,7 @@ class Encoder:
         self.g1_request = None
 
     def intent_id(self, name):
-        return bytes(8) + u64(self.intents[name])
+        return bytes(8) + u64(self.numbers[name])
 
     def op_id(self, name):
         if name not in self.op_ids:
@@ -274,6 +306,11 @@ class Encoder:
 
 
 def main():
+    global SPEC
+    args = sys.argv[1:]
+    check = "--check" in args
+    if "--spec" in args:
+        SPEC = args[args.index("--spec") + 1]
     rows = [parse_row(c) for c in parse_table()]
     enc = Encoder(rows)
     for n in SELECTED:
@@ -299,9 +336,17 @@ def main():
         "t0_1mib": {"body_len": len(big_body),
                     "op_id": hashlib.sha256(TAG_OP_ID + big_body).hexdigest()},
     }
-    with open(os.path.join(HERE, "vectors.json"), "w", encoding="utf-8") as f:
-        json.dump(out, f, indent=1, sort_keys=True)
-        f.write("\n")
+    data = (json.dumps(out, indent=1, sort_keys=True) + "\n").encode("utf-8")
+    target = os.path.join(HERE, "vectors.json")
+    if check:  # bytes, not text: a newline-only difference must fail
+        with open(target, "rb") as f:
+            same = f.read() == data
+        print("vectors.json reproduced byte for byte" if same else "vectors.json DIFFERS")
+        if not same:
+            return 1
+    else:
+        with open(target, "wb") as f:
+            f.write(data)
     anchors = {
         "G-1 request length": (out["g1_request"]["request_len"], 141),
         "G-1 digest prefix": (out["g1_request"]["digest"][:8], "8d736e5c"),

@@ -45,7 +45,13 @@ fn event(id: u64, parents: &[u64], child: NodeRef, new_parent: NodeId, name: &st
 
 /// The move `id` that creates the node `NodeId::from_u64(id)`.
 fn create(id: u64, parents: &[u64], new_parent: NodeId, name: &str) -> TreeEvent {
-    event(id, parents, NodeRef::New, new_parent, name)
+    event(
+        id,
+        parents,
+        NodeRef::New(deve_model::NodeKind::Dir),
+        new_parent,
+        name,
+    )
 }
 
 /// A move of the existing node `child`.

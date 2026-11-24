@@ -286,7 +286,7 @@ pub(super) struct Store {
     ctl_ends: Chunked<u64>,
     /// Test-only bound below `u32::MAX`, so that `CapacityExceeded` can be
     /// tested without four billion characters.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testkit"))]
     limit: Option<usize>,
 }
 
@@ -421,9 +421,9 @@ impl Store {
     /// parents fits the `u32` numbering (module docs). Control lists are
     /// not bounded here.
     pub(super) fn has_room(&self, inserted: usize, parents: usize) -> bool {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testkit"))]
         let max = self.limit.unwrap_or(u32::MAX as usize);
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "testkit")))]
         let max = u32::MAX as usize;
         let below = |n: Option<usize>| n.is_some_and(|n| n < max);
         below(self.len().checked_add(1))
@@ -438,7 +438,7 @@ impl Store {
     }
 
     /// Sets the test-only capacity bound.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testkit"))]
     pub(super) fn set_limit(&mut self, n: usize) {
         self.limit = Some(n);
     }

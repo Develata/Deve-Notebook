@@ -8,10 +8,46 @@ use core::fmt;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct OpId(pub [u8; 32]);
 
-/// Identity of an actor (a person's device, an agent, the external editor).
-/// In the ledger this is a public key; Phase 1a tests build them directly.
+/// Identity of an actor: a person, an agent, the external editor, a plugin
+/// or a peer. An opaque 32-byte identifier, not a key: grants bind it to the
+/// signer keys that may sign for it, so one person signs from several
+/// devices under one `ActorId` (`docs/work/1b-b5.md` G2, D34). Tests build
+/// them directly.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ActorId(pub [u8; 32]);
+
+impl ActorId {
+    /// The author of root-signed ops (grants and revocations), and of no
+    /// other op. No grant may name it (`docs/work/1b-b5.md` §A.6).
+    pub const ROOT: Self = Self([0x00; 32]);
+}
+
+/// Identity of a repository: `SHA-256(TAG_REPO ‖ root_key ‖ nonce)`, which
+/// commits to the owner's root key (`docs/work/1b-b5.md` G1, §B.2).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct RepoId(pub [u8; 32]);
+
+/// Identity of a branch (`docs/work/1b-b5.md` G4). A proposal branch's ID is
+/// drawn at random by its creator.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct BranchId(pub [u8; 16]);
+
+impl BranchId {
+    /// The main line.
+    pub const MAIN: Self = Self([0x00; 16]);
+}
+
+/// An Ed25519 public key as it appears in an op: the `signer`, a grant's
+/// `grantee`, or an enrolment request's `device_key`. Its validity
+/// (canonical, not of small order) is checked by the ledger
+/// (`docs/work/1b-b5.md` §A.5).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct SignerKey(pub [u8; 32]);
+
+/// A document's identity: the `NodeId` of its tree node, which is the
+/// `OpId` of the move that created it with kind `Doc`
+/// (`docs/work/1b-b5.md` G3).
+pub type DocId = NodeId;
 
 /// Identity of one inserted character: the inserting op and the character's
 /// offset inside that op's text, counted in Unicode scalar values.
