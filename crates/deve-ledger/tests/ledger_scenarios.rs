@@ -10,13 +10,15 @@ mod support;
 
 use common::fixtures::FIXTURES;
 use deve_crdt::text::TextReplica;
-use deve_ledger::{Descriptor, Ledger, LedgerError, Level, Rejection, State, encode_frame};
-use deve_model::{BranchId, CharId, NodeId, NodeKind, Payload};
+use deve_ledger::{
+    Descriptor, Ledger, LedgerError, Level, Rejection, State, encode_frame, repo_id,
+};
+use deve_model::{BranchId, CharId, NodeId, NodeKind, Payload, SignerKey};
 use harness::{
     descriptor, forged, frame, frame_with, insert, ledger, node, second, text_op,
     unrecorded_response,
 };
-use support::{World, actor, branch, key, repo};
+use support::{SMALL_ORDER, World, actor, branch, hex, key, repo, unhex_array};
 
 /// Delivers fixture rows in the given order and returns the responses.
 fn deliver_rows(l: &mut Ledger, world: &World, rows: &[&str]) -> Vec<String> {
@@ -35,6 +37,35 @@ fn full(simulated: &[u16]) -> (World, Ledger) {
         l.deliver(&frame(world.get(f.id)));
     }
     (world, l)
+}
+
+/// §A.5 check 1 on the root key: a descriptor that hashes to its pin but
+/// whose root key is of small order is refused, after the pin check. The
+/// all-zero key and the seven other small-order points are tried, each with
+/// the correct pin for that key and nonce.
+#[test]
+fn root_key_must_be_valid() {
+    let nonce = [0x00; 16];
+    let zero = SignerKey([0x00; 32]);
+    assert!(SMALL_ORDER.contains(&hex(&zero.0).as_str()));
+    for encoding in SMALL_ORDER {
+        let root_key = SignerKey(unhex_array(encoding));
+        let d = Descriptor { root_key, nonce };
+        assert_eq!(
+            Ledger::new(repo_id(&root_key, &nonce), &d, &[1]).err(),
+            Some(LedgerError::InvalidRootKey),
+            "{encoding}"
+        );
+        // The pin is checked first.
+        assert_eq!(
+            Ledger::new(repo("R1"), &d, &[1]).err(),
+            Some(LedgerError::DescriptorMismatch),
+            "{encoding}"
+        );
+    }
+    // A valid key under its own pin is accepted.
+    let d = descriptor();
+    assert!(Ledger::new(repo_id(&d.root_key, &d.nonce), &d, &[1]).is_ok());
 }
 
 /// §B.2: the descriptor must hash to the pinned `RepoId`.

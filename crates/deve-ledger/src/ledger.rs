@@ -48,7 +48,7 @@
 
 use crate::authz;
 use crate::check::check_binding;
-use crate::crypto::{SIGNATURE_LEN, verify_op};
+use crate::crypto::{SIGNATURE_LEN, key_is_valid, verify_op};
 #[cfg(feature = "testkit")]
 use crate::decode::decode_body_with_rules1_grammar;
 use crate::decode::{Decoded, decode_body};
@@ -85,6 +85,12 @@ pub enum LedgerError {
     /// refused, whatever channel it came from.
     #[error("the repository descriptor does not hash to the pinned RepoId")]
     DescriptorMismatch,
+    /// The descriptor hashes to the pin, but its root key fails §A.5 check
+    /// 1 (not a canonical encoding of a point outside the small-order
+    /// subgroup). No signature by it could verify, so the repository could
+    /// never admit its first grant.
+    #[error("the repository's root key is not a valid Ed25519 key (§A.5 check 1)")]
+    InvalidRootKey,
     /// A rules version this build has no decoder and validator for. Stage 2
     /// dispatches a supported version to *that version's* decoder (§A.7),
     /// so a version cannot be supported without one. B5 has rules 1's only;
@@ -350,8 +356,11 @@ impl Ledger {
     ///
     /// # Errors
     ///
+    /// In this order:
+    ///
     /// - [`LedgerError::DescriptorMismatch`] if `descriptor` does not hash
     ///   to `pinned`;
+    /// - [`LedgerError::InvalidRootKey`] if its root key fails §A.5 check 1;
     /// - [`LedgerError::NoDecoder`] for the first version of `supported`
     ///   other than 1.
     pub fn new(
@@ -361,6 +370,9 @@ impl Ledger {
     ) -> Result<Self, LedgerError> {
         if repo_id(&descriptor.root_key, &descriptor.nonce) != pinned {
             return Err(LedgerError::DescriptorMismatch);
+        }
+        if !key_is_valid(&descriptor.root_key) {
+            return Err(LedgerError::InvalidRootKey);
         }
         let mut ledger = Self {
             repo: pinned,
