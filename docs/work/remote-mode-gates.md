@@ -106,9 +106,9 @@ One case per row of decision 6's table:
   - a fingerprint mismatch;
   - re-approval of a digest whose grant was revoked, which requires a new request.
 - **Issuance:**
-    - two approvers that can use the root key both try to approve one digest: one grant results;
-    - a crash after signing, then a retry: the same grant is re-sent;
-    - an uncertain issuance record: approval pauses.
+  - two approvers that can use the root key both try to approve one digest: one grant results;
+  - a crash after signing, then a retry: the same grant is re-sent;
+  - an uncertain issuance record: approval pauses.
 - The root-signed grant commits to the request's digest. Replicas replay it from ledger facts alone.
 - The approval screen shows the fingerprint.
 - An expired session stops receiving pushes.
