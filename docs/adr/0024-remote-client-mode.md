@@ -8,6 +8,7 @@
   - **r5 (2026-11-24): re-scoped to rules v1, after the r4 review** ([record](../research/2026-11-22-adr0024-r4-codex-review.md)). "Changes in r5" is at the end.
   - **r6 (2026-11-24): after the r5 review** ([record](../research/2026-11-24-adr0024-r5-codex-review.md)). "Changes in r6" is at the end.
   - **r7 (2026-11-24): after the r6 delta review** (same record, appended). "Changes in r7" is at the end.
+  - **r8 (2026-11-24): after the r7 check** (same record, appended). "Changes in r8" is at the end.
 - **Scope of r5.** This ADR decides remote mode **under rules v1**: the Op v1 format signed off as `docs/work/1b-b5.md` r9 (D35). Two parts moved out:
   - **Rules v2 (D31; [epochs-v2.md](../work/epochs-v2.md)).** Barriers, the lower bound, seals, late ops and rejoin. Under rules v1 nothing is reclaimed, so no op is ever late and nothing needs a rejoin. The r4 review's blockers 1–3 moved there.
   - **The adoption rules version (D33; [adoption.md](../work/adoption.md)).** `AdoptionReceipt` and partial adoption. The r4 review's blocker 7 moved there.
@@ -124,11 +125,14 @@ Alternatives considered:
      | The device's fingerprint matches the one the device shows | the owner, by eye | the out-of-band comparison |
      | `grantee` = the request's `device_key`; `enrolment` = `Some(digest)`; `authors` = exactly the approved actors | the owner device, which builds the grant | nothing |
      | Scope and capabilities are within the request, unless the owner widens them, and the screen shows the final actor, branches, capabilities and lease | the owner device | nothing |
-     | One digest has at most one grant | the owner device, through the root key's single issuance record (below) | that record, not a ledger view |
+     | At most one grant is released per digest | the owner device, through the root key's single issuance record (below) | that record, not a ledger view |
+     | A device key has one settling service per repository: a later enrolment of the same key through a different origin is refused | the owner device, through the same issuance record | that record |
 
    - **What the root-key holder takes on the server's word:** the account's authentication, the challenge's freshness and single use, the binding of session to request, and the account's `ActorId`. A dishonest server could put a device under the wrong account. The fingerprint check and the actor shown on the approval screen are the owner's defence. Peers are unaffected: they check only the root-signed grant.
    - **Re-approval.**
      - **One issuance record per repository.** It is kept with the root key, and is durable and serialized. Before a grant leaves the owner device, the decision `(RepoId, digest) → that grant` is recorded there.
+       - The record also fixes `(RepoId, device key) → settling origin` at the key's first remote enrolment (decision 6, "Who settles a request").
+       - A later enrolment of the same key through another origin is refused. A device that moves to another service enrols a new key.
        - A crash after the decision is recorded but before the grant is sent re-sends the recorded grant.
        - A crash after signing but before the decision is recorded leaves no record of that grant. That grant is never released, and approval proceeds from the record as it is.
        - Restoring the record from a backup older than a released grant cannot prove that the record is complete, so approval pauses. Neither an empty record nor a ledger view is enough to sign again.
@@ -204,7 +208,10 @@ Alternatives considered:
        - A later entry that depends on an op seen only in a rejected entry is therefore rejected, not left waiting for ever.
        - An admitted `OpId` always satisfies a dependency, whichever copy or path brought it.
        - The ops of a rejected or waiting entry never enter the host's ledger, so no later re-evaluation commits part of a command.
-   - **Who settles a request.** One service, the one at the origin named in the request's delivery proof, settles every request of a device. It has one durable deduplication record, and its terminal receipt is the request's only outcome. A1's "a resend returns the original receipt" holds across hosts and reconnects for that reason.
+   - **Who settles a request.** One service settles every request of a device key in a repository. It is the origin that the issuance record fixed for that key (decision 4), and the one the request's delivery proof names. It has one durable deduplication record, and its terminal receipt is the request's only outcome.
+     - **The proof must name the settler.** A host settles a request only if the proof names its own origin. A proof that names another origin is forwarded, never settled.
+     - **Why the key matters.** The deduplication key `(RepoId, device key, request ID)` and the settling origin both belong to the key. So two requests with one key and one request ID always meet the same record.
+     - **A1.** "A resend returns the original receipt" holds across hosts and reconnects, as long as the settling service's state includes the original transaction. After a restore to an earlier point, it answers `unknown` (below).
      - Other hosts serving the same repository may forward the frozen request and proof to it. They never execute or settle the request against their own replica.
      - While the settling service cannot be reached, the entry stays in the outbox.
      - Two hosts can therefore never give opposite terminal receipts for one request, and the same request key with different content always meets the one record that returns the stable conflict.
@@ -307,6 +314,13 @@ Alternatives considered:
   - **Reads.** A compromised server can mislead what a remote device signs (D26). Verifiable snapshots, a later rules version, would let the device check the history it reads, but not that the history is the newest.
   - **Acknowledgements.** A compromised server can acknowledge a write and then drop it, and no snapshot can restore it, because the device has deleted its copy. The durability of acknowledged writes rests on the server under D26, and verifiable snapshots do not change that.
   - **Stolen keys.** Under rules v1, a stolen device key can sign ops on old parents that stay acceptable for ever (decision 4). Rules v2 bounds this before the first release.
+
+## Changes in r8 (from the r7 check)
+
+| r7 check finding | r8 |
+|---|---|
+| Blocker: one key enrolled through two origins could have two settlers, so the same key and request ID could take effect twice (guarantee 5) | The issuance record fixes `(RepoId, device key) → settling origin` at the first remote enrolment. A later enrolment of the key through another origin is refused, and moving to another service needs a new key. A host settles only proofs that name its own origin (decisions 4, 6). |
+| The two guarantees' limits stated where they apply | "At most one grant is released per digest" (signing may be retried); a resend returns the original receipt as long as the settling service's state includes the original transaction |
 
 ## Changes in r7 (from the r6 delta review)
 
