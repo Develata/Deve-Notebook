@@ -25,7 +25,13 @@
 //! # Interpretations (conservative readings, reported)
 //!
 //! - "KB" in the document sizes is read as KiB (1,024 bytes), the larger
-//!   reading.
+//!   reading. A document's size is its final visible UTF-8 bytes: the
+//!   drawn size is exact after the blocks, and person edits keep it inside
+//!   the bounds ([`gen_doc`]). Setup checks every generated document's size
+//!   against the kernel's replica and reports the distribution
+//!   ([`SizeStats`]).
+//! - Outputs are one-shot: setup refuses an existing database or frame
+//!   file, and reads and checks every trace before it creates either.
 //! - The creating moves form one chain on the tree DAG (each move's parents
 //!   are the tree frontier), so the tree kernel applies them in order; the
 //!   import peers' moves all name the corpus's final tree frontier.
@@ -223,6 +229,8 @@ pub struct HotDoc {
     pub ops: u64,
     /// Characters at setup.
     pub chars: u64,
+    /// Visible UTF-8 bytes at setup.
+    pub bytes: u64,
 }
 
 /// One import trace's section of the frame file.
@@ -261,8 +269,13 @@ pub struct SetupMeta {
     pub hot_oracles: Vec<Oracle>,
     /// Cold documents (their IDs are in `meta`, `cold-docs`).
     pub cold_docs: u64,
-    /// Cold text bytes in total.
+    /// Cold text bytes in total: the documents' final visible UTF-8 bytes
+    /// (each is in `meta`, `cold-sizes`, as `u32`s in `cold-docs` order).
     pub cold_bytes: u64,
+    /// The cold documents' final sizes.
+    pub cold_sizes: SizeStats,
+    /// The short hot documents' sizes at setup.
+    pub hot_short_sizes: SizeStats,
     /// Cold text ops in total.
     pub cold_ops: u64,
     /// Ops in the database.
@@ -318,23 +331,91 @@ fn read_trace(trace_dir: &Path, sha_text: &str, name: &str) -> Result<(TraceFile
     Ok((TraceFile::parse(&json)?, got))
 }
 
-/// Generated text of about `bytes` UTF-8 bytes: ASCII words, with about
-/// 1.5 % CJK and 0.5 % non-BMP characters.
+const ASCII: &[u8] = b"etaoinshrdlucmfwypvbgkjqxz      ,.\n";
+
+/// One generated character: ASCII mostly, about 1.5 % CJK and 0.5 %
+/// outside the BMP.
+pub fn gen_char(rng: &mut Rng) -> char {
+    let r = rng.below(1000);
+    if r < 15 {
+        char::from_u32(0x4e00 + rng.below(2000) as u32).expect("CJK range")
+    } else if r < 20 {
+        char::from_u32(0x1f600 + rng.below(0x50) as u32).expect("emoji range")
+    } else {
+        char::from(ASCII[rng.index(ASCII.len())])
+    }
+}
+
+/// Generated text of exactly `bytes` UTF-8 bytes ([`gen_char`]); a
+/// multibyte character that would overrun is replaced by an ASCII one.
 pub fn gen_text(rng: &mut Rng, bytes: usize) -> String {
-    const ASCII: &[u8] = b"etaoinshrdlucmfwypvbgkjqxz      ,.\n";
-    let mut s = String::with_capacity(bytes + 4);
+    let mut s = String::with_capacity(bytes);
     while s.len() < bytes {
-        let r = rng.below(1000);
-        let c = if r < 15 {
-            char::from_u32(0x4e00 + rng.below(2000) as u32).expect("CJK range")
-        } else if r < 20 {
-            char::from_u32(0x1f600 + rng.below(0x50) as u32).expect("emoji range")
-        } else {
-            char::from(ASCII[rng.index(ASCII.len())])
-        };
+        let mut c = gen_char(rng);
+        if s.len() + c.len_utf8() > bytes {
+            c = char::from(ASCII[rng.index(ASCII.len())]);
+        }
         s.push(c);
     }
     s
+}
+
+/// The distribution of generated documents' final sizes (visible UTF-8
+/// bytes), against the plan's bounds (B6 review 15).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SizeStats {
+    /// Documents.
+    pub count: u64,
+    /// The plan's lower bound, bytes.
+    pub lo: u64,
+    /// The plan's upper bound, bytes.
+    pub hi: u64,
+    /// The smallest.
+    pub min: u64,
+    /// Nearest-rank percentiles 5, 25, 50, 75, 95.
+    pub p5_p25_p50_p75_p95: [u64; 5],
+    /// The largest.
+    pub max: u64,
+    /// The sum.
+    pub total: u64,
+    /// Documents per range: [2, 4), [4, 8), [8, 16), [16, 32), [32, 51] KiB,
+    /// boundaries in KiB.
+    pub bands: Vec<(u64, u64, u64)>,
+    /// Documents below `lo` or above `hi`.
+    pub outside: u64,
+}
+
+impl SizeStats {
+    /// The statistics of `sizes` against `[lo, hi]`.
+    pub fn of(sizes: &[u64], lo: u64, hi: u64) -> Self {
+        let mut s = sizes.to_vec();
+        s.sort_unstable();
+        let rank = |p: u64| {
+            if s.is_empty() {
+                0
+            } else {
+                s[((p * s.len() as u64).div_ceil(100).max(1) - 1) as usize]
+            }
+        };
+        let bands = [(2, 4), (4, 8), (8, 16), (16, 32), (32, 51)]
+            .iter()
+            .map(|&(a, b)| {
+                let n = s.iter().filter(|&&x| x >= a * 1024 && x < b * 1024).count() as u64;
+                (a, b, n)
+            })
+            .collect();
+        Self {
+            count: s.len() as u64,
+            lo,
+            hi,
+            min: s.first().copied().unwrap_or(0),
+            p5_p25_p50_p75_p95: [rank(5), rank(25), rank(50), rank(75), rank(95)],
+            max: s.last().copied().unwrap_or(0),
+            total: s.iter().sum(),
+            bands,
+            outside: s.iter().filter(|&&x| x < lo || x > hi).count() as u64,
+        }
+    }
 }
 
 /// The device, actor and grant of every client, and the peers' grants.
@@ -437,6 +518,9 @@ struct Ingest {
     pending: Vec<Signed>,
     pending_bytes: usize,
     out: Vec<Decision<()>>,
+    /// Generated documents awaiting the flush that admits their last op,
+    /// with the UTF-8 bytes the generator's own model of the text holds.
+    expect: Vec<(DocId, u64)>,
 }
 
 impl Ingest {
@@ -496,6 +580,22 @@ impl Ingest {
         {
             bail!("setup op {:?} was not admitted: {:?}", d.id, d.event);
         }
+        // The generator's model of each generated document must equal the
+        // kernel's replica: the recorded sizes are the actual ones.
+        for (d, bytes) in std::mem::take(&mut self.expect) {
+            let r = self
+                .v
+                .resident(&d)
+                .context("a generated document is resident")?;
+            let text = to_string(&r.text.visible());
+            if text.len() as u64 != bytes {
+                bail!(
+                    "generated document {}: {} bytes, the model says {bytes}",
+                    hex(&d.0),
+                    text.len()
+                );
+            }
+        }
         let evict: Vec<DocId> = self
             .v
             .residents()
@@ -511,7 +611,14 @@ impl Ingest {
 
 /// One generated document's history: a creating move, agent blocks, then
 /// person edits, as one chain (each op's parent is the one before it).
-/// Returns the signed ops (move first) and the final character count.
+/// Returns the signed ops (move first), the final character count and the
+/// final UTF-8 bytes.
+///
+/// **Sizes.** The blocks hold exactly `bytes` (each [`gen_text`] is exact),
+/// which the caller draws in `[lo, hi]`. A person delete that would take the
+/// document below `lo` bytes becomes an insert, and an insert that would
+/// take it above `hi` becomes a delete, so the final size stays in
+/// `[lo, hi]`; the generator keeps the text itself to know the bytes.
 #[allow(clippy::too_many_arguments)]
 fn gen_doc(
     rng: &mut Rng,
@@ -521,9 +628,10 @@ fn gen_doc(
     tree_parents: Frontier,
     name: String,
     bytes: usize,
+    (lo, hi): (usize, usize),
     max_blocks: usize,
     max_edits: usize,
-) -> (Vec<Signed>, u64) {
+) -> (Vec<Signed>, u64, u64) {
     let mv = agent.op(
         repo,
         Target::Tree,
@@ -539,50 +647,78 @@ fn gen_doc(
     let doc = NodeId(mv.id.0);
     let mut ops = vec![mv];
     let mut tip = Frontier::root();
-    let mut len: u64 = 0;
+    let mut model: Vec<char> = Vec::with_capacity(bytes);
+    let mut size = 0usize;
     let blocks = rng.range(1, max_blocks as u64) as usize;
     for b in 0..blocks {
         let share = bytes / blocks + usize::from(b < bytes % blocks);
         let text = gen_text(rng, share.max(1));
-        let pos = rng.range(0, len) as u32;
-        let n = text.chars().count() as u64;
+        let pos = rng.range(0, model.len() as u64) as usize;
+        size += text.len();
+        model.splice(pos..pos, text.chars());
         let s = agent.text(
             repo,
             doc,
             ids::intent(rng),
             tip,
-            Payload::Insert { pos, text },
+            Payload::Insert {
+                pos: pos as u32,
+                text,
+            },
         );
         tip = [s.id].into_iter().collect();
         ops.push(s);
-        len += n;
     }
     for _ in 0..rng.range(0, max_edits as u64) {
         let p = &people[rng.index(people.len())];
-        let payload = if len > 0 && rng.chance(0.4) {
-            let n = rng.range(1, 20.min(len));
-            Payload::Delete {
-                pos: rng.range(0, len - n) as u32,
-                len: n as u32,
-            }
-        } else {
-            let n = rng.range(1, 20) as usize;
-            let text: String = gen_text(rng, n).chars().take(n).collect();
-            Payload::Insert {
-                pos: rng.range(0, len) as u32,
-                text,
-            }
+        let want_delete = !model.is_empty() && rng.chance(0.4);
+        // A delete: at most 20 characters, never below `lo` bytes.
+        let delete = |rng: &mut Rng, model: &[char], size: usize| {
+            let n = rng.range(1, 20.min(model.len() as u64)) as usize;
+            let pos = rng.range(0, (model.len() - n) as u64) as usize;
+            let gone: usize = model[pos..pos + n].iter().map(|c| c.len_utf8()).sum();
+            (size - gone >= lo).then_some((pos, n, gone))
         };
-        len = match &payload {
-            Payload::Delete { len: n, .. } => len - u64::from(*n),
-            Payload::Insert { text, .. } => len + text.chars().count() as u64,
-            _ => len,
+        let mut payload = None;
+        if want_delete && let Some((pos, n, gone)) = delete(rng, &model, size) {
+            model.drain(pos..pos + n);
+            size -= gone;
+            payload = Some(Payload::Delete {
+                pos: pos as u32,
+                len: n as u32,
+            });
+        }
+        if payload.is_none() {
+            let n = rng.range(1, 20) as usize;
+            let text = gen_text(rng, n);
+            if size + text.len() <= hi {
+                let pos = rng.range(0, model.len() as u64) as usize;
+                size += text.len();
+                model.splice(pos..pos, text.chars());
+                payload = Some(Payload::Insert {
+                    pos: pos as u32,
+                    text,
+                });
+            } else if !model.is_empty()
+                && let Some((pos, n, gone)) = delete(rng, &model, size)
+            {
+                model.drain(pos..pos + n);
+                size -= gone;
+                payload = Some(Payload::Delete {
+                    pos: pos as u32,
+                    len: n as u32,
+                });
+            }
+        }
+        let Some(payload) = payload else {
+            continue;
         };
         let s = p.text(repo, doc, ids::intent(rng), tip, payload);
         tip = [s.id].into_iter().collect();
         ops.push(s);
     }
-    (ops, len)
+    debug_assert_eq!(size, model.iter().map(|c| c.len_utf8()).sum::<usize>());
+    (ops, model.len() as u64, size as u64)
 }
 
 /// Runs setup: writes the database at `db_path` and the frame file at
@@ -603,6 +739,19 @@ pub fn setup(
         std::fs::read_to_string(sha_file)
             .with_context(|| format!("reading {}", sha_file.display()))?
     };
+    // One-shot outputs (B6 review 13): neither may exist, and every trace is
+    // read and checked before anything is created.
+    for p in [db_path, frames_path] {
+        if p.exists() {
+            bail!("{} exists: setup writes only new outputs", p.display());
+        }
+    }
+    let mut traces: BTreeMap<String, (TraceFile, String)> = BTreeMap::new();
+    for name in params.hot_traces.iter().chain(&params.imports) {
+        if !traces.contains_key(name) {
+            traces.insert(name.clone(), read_trace(trace_dir, &sha_text, name)?);
+        }
+    }
     let repo = Repo::from_seed(seed);
     let db = Arc::new(store::create(db_path)?);
     let mut ing = Ingest {
@@ -611,16 +760,11 @@ pub fn setup(
         pending: Vec::new(),
         pending_bytes: 0,
         out: Vec::new(),
+        expect: Vec::new(),
     };
 
-    // Traces are parsed once here; the hot ones are signed below and the
-    // imports go to the frame file. Peers are needed for their grants.
-    let mut traces: BTreeMap<String, (TraceFile, String)> = BTreeMap::new();
-    for name in params.hot_traces.iter().chain(&params.imports) {
-        if !traces.contains_key(name) {
-            traces.insert(name.clone(), read_trace(trace_dir, &sha_text, name)?);
-        }
-    }
+    // The traces were parsed once above; the hot ones are signed below and
+    // the imports go to the frame file. Peers are needed for their grants.
 
     // Grants: one chain on the repository DAG.
     let mut tip = Frontier::root();
@@ -754,6 +898,7 @@ pub fn setup(
             doc: hex(&doc.0),
             ops: u64::from(r.ops),
             chars: text.chars().count() as u64,
+            bytes: text.len() as u64,
         });
         ing.v.evict(&doc);
         eprintln!(
@@ -766,6 +911,8 @@ pub fn setup(
     // Short hot documents, then cold documents: the same generator.
     let mut gen_rng = Rng::derive(seed, "corpus");
     let mut cold_ids: Vec<u8> = Vec::with_capacity(params.cold_docs * 32);
+    let mut cold_sizes: Vec<u64> = Vec::with_capacity(params.cold_docs);
+    let mut hot_sizes: Vec<u64> = Vec::new();
     let (mut cold_bytes, mut cold_ops) = (0u64, 0u64);
     let total = params.hot_short + params.cold_docs;
     // The creating moves form one chain: each names the move before it,
@@ -785,7 +932,7 @@ pub fn setup(
         } else {
             format!("cold-{:05}.md", k - params.hot_short)
         };
-        let (ops, chars) = gen_doc(
+        let (ops, chars, final_bytes) = gen_doc(
             &mut gen_rng,
             &repo,
             agent,
@@ -793,6 +940,7 @@ pub fn setup(
             tree_tip.clone(),
             name,
             bytes,
+            (lo, hi),
             params.max_blocks,
             params.max_person_edits,
         );
@@ -802,6 +950,7 @@ pub fn setup(
         for s in ops {
             ing.push(s);
         }
+        ing.expect.push((doc, final_bytes));
         // Flush only between documents, so that a document is resident
         // until its last op; every flush evicts all replicas.
         if ing.full() {
@@ -813,10 +962,13 @@ pub fn setup(
                 doc: hex(&doc.0),
                 ops: n_text,
                 chars,
+                bytes: final_bytes,
             });
+            hot_sizes.push(final_bytes);
         } else {
             cold_ids.extend_from_slice(&doc.0);
-            cold_bytes += bytes as u64;
+            cold_sizes.push(final_bytes);
+            cold_bytes += final_bytes;
             cold_ops += n_text;
         }
         if (k + 1) % 1000 == 0 {
@@ -911,6 +1063,16 @@ pub fn setup(
         hot_oracles,
         cold_docs: params.cold_docs as u64,
         cold_bytes,
+        cold_sizes: SizeStats::of(
+            &cold_sizes,
+            params.cold_min_bytes as u64,
+            params.cold_max_bytes as u64,
+        ),
+        hot_short_sizes: SizeStats::of(
+            &hot_sizes,
+            params.hot_min_bytes as u64,
+            params.hot_max_bytes as u64,
+        ),
         cold_ops,
         db_ops: ing.v.counts().admitted,
         imports,
@@ -920,6 +1082,11 @@ pub fn setup(
         let mut m = txn.open_table(META)?;
         m.insert("setup", serde_json::to_vec(&meta)?.as_slice())?;
         m.insert("cold-docs", cold_ids.as_slice())?;
+        let sizes: Vec<u8> = cold_sizes
+            .iter()
+            .flat_map(|&b| (b as u32).to_be_bytes())
+            .collect();
+        m.insert("cold-sizes", sizes.as_slice())?;
         for (name, text) in &texts {
             m.insert(format!("import-text:{name}").as_str(), text.as_bytes())?;
         }
@@ -995,6 +1162,8 @@ pub fn cmd(args: &[String]) -> Result<()> {
         "db_ops": meta.db_ops,
         "cold_docs": meta.cold_docs,
         "cold_bytes": meta.cold_bytes,
+        "cold_sizes": meta.cold_sizes,
+        "hot_short_sizes": meta.hot_short_sizes,
         "hot": meta.hot,
         "hot_oracles": meta.hot_oracles,
         "imports": meta.imports,

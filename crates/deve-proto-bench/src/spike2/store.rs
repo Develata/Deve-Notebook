@@ -65,12 +65,16 @@ pub const REJECTED_LOG: [u8; 32] = {
 /// defaults, 4 KiB and `ExclusiveWriter`.
 pub const CACHE_BYTES: usize = 64 * 1024 * 1024;
 
-/// Creates (or truncates to empty and opens) a database at `path` with the
-/// prototype's configuration, and creates the four tables.
+/// Creates a new database at `path` with the prototype's configuration,
+/// and creates the four tables. The path must not exist: the file is
+/// created exclusively (`create_new`), so an existing database, perhaps
+/// still held by another process, is never replaced (B6 review 13).
 pub fn create(path: &Path) -> Result<Database> {
-    if path.exists() {
-        std::fs::remove_file(path).with_context(|| format!("removing {}", path.display()))?;
-    }
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .with_context(|| format!("creating {} (it must not exist)", path.display()))?;
     let db = Builder::new()
         .set_cache_size(CACHE_BYTES)
         .create(path)

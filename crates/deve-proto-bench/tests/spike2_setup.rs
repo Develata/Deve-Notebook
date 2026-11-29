@@ -54,6 +54,7 @@ fn small(seed: u64) -> SetupParams {
 
 fn tmp(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("deve-b6-setup-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     d
 }
@@ -77,6 +78,39 @@ fn same_seed_same_database_digest() {
     assert_ne!(d1, d3, "another seed gives another corpus");
     assert_eq!(m1.cold_docs, 12);
     assert_eq!(m1.hot.len(), 3);
+    // Final sizes (B6 review 15): the recorded ones are the documents' own
+    // (setup checks them against the kernel), and stay inside the bounds.
+    for s in [&m1.cold_sizes, &m1.hot_short_sizes] {
+        assert_eq!(s.outside, 0, "{s:?}");
+        assert!(s.min >= s.lo && s.max <= s.hi, "{s:?}");
+    }
+    assert_eq!(m1.cold_sizes.count, 12);
+    assert_eq!(m1.cold_sizes.total, m1.cold_bytes);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn setup_refuses_an_existing_output() {
+    let dir = tmp("oneshot");
+    let (tdir, sha) = traces(&dir);
+    let db = dir.join("db.redb");
+    let frames = dir.join("imports.frames");
+    let (_, digest) = corpus::setup(&small(4), &db, &frames, &tdir, &sha).unwrap();
+    let again = corpus::setup(&small(4), &db, &frames, &tdir, &sha);
+    assert!(again.is_err(), "a second setup to the same paths must fail");
+    let other_frames = dir.join("other.frames");
+    assert!(corpus::setup(&small(4), &db, &other_frames, &tdir, &sha).is_err());
+    assert!(
+        !other_frames.exists(),
+        "nothing is created when the database exists"
+    );
+    let opened = store::open(&db).unwrap();
+    assert_eq!(
+        store::content_digest(&opened).unwrap(),
+        digest,
+        "the database is untouched"
+    );
+    drop(opened);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

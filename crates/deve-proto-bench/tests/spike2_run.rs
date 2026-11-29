@@ -11,6 +11,7 @@ use std::sync::Arc;
 #[test]
 fn a_tiny_run_writes_a_complete_artifact() {
     let dir = std::env::temp_dir().join(format!("deve-b6-run-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
     let tdir = dir.join("traces");
     std::fs::create_dir_all(&tdir).unwrap();
     let mut sha = String::new();

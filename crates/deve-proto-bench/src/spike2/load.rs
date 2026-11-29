@@ -142,7 +142,7 @@ fn dur(secs: f64) -> Duration {
 
 /// One character as a person types it: ASCII mostly, some CJK and non-BMP.
 fn keystroke_char(rng: &mut Rng) -> String {
-    gen_text(rng, 1).chars().take(1).collect()
+    super::corpus::gen_char(rng).to_string()
 }
 
 /// Sends `s`, stamped with `scheduled`. Returns `false` if the verifier is

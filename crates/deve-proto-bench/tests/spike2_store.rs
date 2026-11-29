@@ -156,6 +156,7 @@ fn cold_loads_equal_the_in_memory_replay_after_a_reopen() {
     }
 
     let dir = std::env::temp_dir().join(format!("deve-b6-store-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("corpus.redb");
     {

@@ -19,9 +19,13 @@ pub struct FrameWriter {
 }
 
 impl FrameWriter {
-    /// Creates (truncates) the file at `path`.
+    /// Creates the file at `path`, which must not exist.
     pub fn create(path: &Path) -> Result<Self> {
-        let f = File::create(path).with_context(|| format!("creating {}", path.display()))?;
+        let f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .with_context(|| format!("creating {} (it must not exist)", path.display()))?;
         Ok(Self {
             out: BufWriter::new(f),
             offset: 0,

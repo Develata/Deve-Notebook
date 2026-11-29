@@ -530,7 +530,10 @@ fn orders(h: &History, seed: u64) -> Vec<(&'static str, Vec<usize>)> {
 fn temp_db(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("deve-b6-authz-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    dir.join(format!("{tag}.redb"))
+    let path = dir.join(format!("{tag}.redb"));
+    // `store::create` refuses an existing path; a left-over file is stale.
+    let _ = std::fs::remove_file(&path);
+    path
 }
 
 /// Delivers `order` to a fresh `Ledger` and a fresh validator, and returns
