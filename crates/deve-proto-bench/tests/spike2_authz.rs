@@ -7,8 +7,22 @@
 //! grants, within the kinds the prototype supports. Every frame is
 //! delivered to the store-backed validator and to `deve_ledger::Ledger` in
 //! the same order: generation order (with a reopen of the database halfway),
-//! a shuffled causal order, and an arbitrary shuffle that parks ops. Every
-//! op must end in the same state in both, rejection codes included.
+//! a shuffled causal order, and an arbitrary shuffle that parks ops, each
+//! followed by re-sends of a sample of its frames. The response to every
+//! delivered copy (first copies and re-sends) and every op's final state
+//! must be the same in both, rejection codes included.
+//!
+//! Witnesses (B6 review 11):
+//!
+//! - **each exact-walk kind** (document existence, `NotAGrant` against
+//!   `GrantNotInPast`, a `Revert`'s targets) has a fixed positive and a
+//!   fixed negative case, whose expected states are asserted;
+//! - **concurrent revocation** is witnessed by first admission: a
+//!   revocation of `g` admitted before an op under `g` is first judged, not
+//!   in the op's dependency closure (computed explicitly), and the op is
+//!   admitted;
+//! - **the reopen** has its own test, bound to one grant and one
+//!   revocation admitted before it.
 
 use deve_ledger::{Ledger, Response, State};
 use deve_model::{
@@ -18,7 +32,7 @@ use deve_model::{
 use deve_proto_bench::spike2::ids::{self, Device, Repo, Signed, Writer};
 use deve_proto_bench::spike2::rng::Rng;
 use deve_proto_bench::spike2::store;
-use deve_proto_bench::spike2::validate::{Decision, Refused, Validator, Verified, verify};
+use deve_proto_bench::spike2::validate::{Decision, Event, Refused, Validator, Verified, verify};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -30,6 +44,9 @@ struct History {
     frames: Vec<Signed>,
     /// Revocations, by the grant they name.
     revokes: HashMap<OpId, OpId>,
+    /// The fixed walk witnesses: the op, its expected state, and the walk
+    /// kind it exercises.
+    witnesses: Vec<(OpId, &'static str, &'static str)>,
 }
 
 const CHARS: [&str; 6] = ["a", "b", "z", "中", "文", "😀"];
@@ -441,6 +458,8 @@ fn generate(seed: u64) -> History {
         frames.push(s);
     }
 
+    let witnesses = walk_witnesses(&repo, &writer(0), &mut frames);
+
     // Stage 2–4 and stage 6 refusals, a duplicate, and an op parked for
     // ever on a dependency that is never stored.
     let w = writer(0);
@@ -482,7 +501,122 @@ fn generate(seed: u64) -> History {
         repo,
         frames,
         revokes,
+        witnesses,
     }
+}
+
+/// The fixed positive and negative case of each exact-walk kind, on three
+/// documents of their own, all under writer `w` (TEXT, TREE, UNDO_OWN).
+/// Appends the frames and returns `(op, expected state, walk kind)`.
+fn walk_witnesses(
+    repo: &Repo,
+    w: &Writer,
+    frames: &mut Vec<Signed>,
+) -> Vec<(OpId, &'static str, &'static str)> {
+    let g: Frontier = [w.grant].into_iter().collect();
+    let i = |n: u64| IntentId::from_u64(1000 + n);
+    let mv = |parents: Frontier, name: &str| {
+        w.op(
+            repo,
+            Target::Tree,
+            i(0),
+            parents,
+            g.clone(),
+            Payload::Move(TreeMove {
+                child: NodeRef::New(NodeKind::Doc),
+                new_parent: NodeId::ROOT,
+                name: name.into(),
+            }),
+        )
+    };
+    let ins = |doc: NodeId, intent, parents: Frontier, auth: Frontier, text: &str| {
+        w.op(
+            repo,
+            Target::Doc(doc),
+            intent,
+            parents,
+            auth,
+            Payload::Insert {
+                pos: 0,
+                text: text.into(),
+            },
+        )
+    };
+    let one = |x: OpId| -> Frontier { [x].into_iter().collect() };
+    let two = |a: OpId, b: OpId| -> Frontier { [a, b].into_iter().collect() };
+    // Doc W; doc X created after W (its tree parent), doc Y unrelated.
+    let m_w = mv(Frontier::root(), "w.md");
+    let m_x = mv(one(m_w.id), "x.md");
+    let m_y = mv(Frontier::root(), "y.md");
+    let (dw, dx) = (NodeId(m_w.id.0), NodeId(m_x.id.0));
+    let t1 = ins(dw, i(1), Frontier::root(), two(w.grant, m_w.id), "ab");
+    let tx = ins(dx, i(2), Frontier::root(), two(w.grant, m_x.id), "x");
+    // Document existence: W's move reachable only through X's move.
+    let doc_pos = ins(dw, i(3), Frontier::root(), two(w.grant, m_x.id), "p");
+    let doc_neg = ins(dw, i(4), Frontier::root(), two(w.grant, m_y.id), "n");
+    // NotAGrant: the grant field names t1, a parent. GrantNotInPast: it
+    // names tx, admitted but not in the past.
+    let as_grant = |grant: OpId, intent| {
+        Writer { grant, ..w.clone() }.op(
+            repo,
+            Target::Doc(dw),
+            intent,
+            one(t1.id),
+            Frontier::root(),
+            Payload::Insert {
+                pos: 0,
+                text: "g".into(),
+            },
+        )
+    };
+    let grant_pos = as_grant(t1.id, i(5));
+    let grant_neg = as_grant(tx.id, i(6));
+    // Revert targets: u1 is in r1's past but not its parent; u2 is a
+    // concurrent undo, not in r2's past.
+    let undo = |intent| {
+        w.op(
+            repo,
+            Target::Doc(dw),
+            intent,
+            one(t1.id),
+            g.clone(),
+            Payload::Undo {
+                target: IntentKey {
+                    author: w.author,
+                    intent: i(1),
+                },
+            },
+        )
+    };
+    let u1 = undo(i(7));
+    let u2 = undo(i(8));
+    let t2 = ins(dw, i(9), one(u1.id), g.clone(), "c");
+    let revert = |target: OpId, intent| {
+        w.op(
+            repo,
+            Target::Doc(dw),
+            intent,
+            one(t2.id),
+            g.clone(),
+            Payload::Revert {
+                targets: vec![target],
+            },
+        )
+    };
+    let r_pos = revert(u1.id, i(10));
+    let r_neg = revert(u2.id, i(11));
+    let out = vec![
+        (doc_pos.id, "admitted", "document"),
+        (doc_neg.id, "UnknownDocument", "document"),
+        (grant_pos.id, "Unauthorized:NotAGrant", "grant"),
+        (grant_neg.id, "Unauthorized:GrantNotInPast", "grant"),
+        (r_pos.id, "admitted", "revert"),
+        (r_neg.id, "InvalidRevert", "revert"),
+    ];
+    frames.extend([
+        m_w, m_x, m_y, t1, tx, doc_pos, doc_neg, grant_pos, grant_neg, u1, u2, t2, r_pos, r_neg,
+    ]);
+    out
 }
 
 /// A delivery order: generation order, a random causal order, or an
@@ -520,11 +654,42 @@ fn orders(h: &History, seed: u64) -> Vec<(&'static str, Vec<usize>)> {
     }
     let mut arbitrary = gen_order.clone();
     rng.shuffle(&mut arbitrary);
-    vec![
+    let mut out = vec![
         ("generation", gen_order),
         ("causal", causal),
         ("arbitrary", arbitrary),
-    ]
+    ];
+    // Re-sends: a sample of each order's frames, delivered again at its end.
+    for (_, o) in &mut out {
+        let mut again: Vec<usize> = o.iter().copied().filter(|_| rng.chance(0.15)).collect();
+        rng.shuffle(&mut again);
+        o.extend(again);
+    }
+    out
+}
+
+/// Every dependency of `id`, transitively, over the history's frames.
+fn closure(h: &History, id: OpId) -> BTreeSet<OpId> {
+    let by: HashMap<OpId, &Signed> = h.frames.iter().map(|s| (s.id, s)).collect();
+    let mut seen = BTreeSet::new();
+    let mut stack: Vec<OpId> = by
+        .get(&id)
+        .map(|s| {
+            s.op.parents
+                .iter()
+                .chain(s.op.auth_deps.iter())
+                .copied()
+                .collect()
+        })
+        .unwrap_or_default();
+    while let Some(x) = stack.pop() {
+        if seen.insert(x)
+            && let Some(s) = by.get(&x)
+        {
+            stack.extend(s.op.parents.iter().chain(s.op.auth_deps.iter()).copied());
+        }
+    }
+    seen
 }
 
 fn temp_db(tag: &str) -> PathBuf {
@@ -538,58 +703,102 @@ fn temp_db(tag: &str) -> PathBuf {
 
 /// Delivers `order` to a fresh `Ledger` and a fresh validator, and returns
 /// the ledger's final states. Panics on any difference.
-/// What one delivery run saw besides the states: the validator's exact past
-/// walks, and the rejections decided after the reopen.
+/// What one delivery run saw besides the final states.
 struct Seen {
-    walks: u64,
-    after_reopen: Vec<State>,
+    /// The validator's walks by kind, summed over its lives.
+    walks: BTreeMap<&'static str, u64>,
+    /// Ops admitted under a grant whose revocation was admitted before the
+    /// op was first judged, and is not in the op's dependency closure.
+    concurrent_revocation_admitted: usize,
+    /// Copies whose responses were compared.
+    responses: usize,
 }
 
+fn add_walks(
+    seen: &mut BTreeMap<&'static str, u64>,
+    c: &deve_proto_bench::spike2::validate::Counts,
+) {
+    *seen.entry("document").or_default() += c.walks_document;
+    *seen.entry("grant").or_default() += c.walks_grant;
+    *seen.entry("revert").or_default() += c.walks_revert;
+}
+
+/// The reference ledger's response to a copy, as the validator reports it.
+fn as_response(e: &Event) -> Option<Response> {
+    match *e {
+        Event::New(s) => Some(Response::New(s)),
+        Event::Duplicate(s) => Some(Response::Duplicate(s)),
+        Event::Woken(_) => None,
+    }
+}
+
+/// Delivers `order` to a fresh `Ledger` and a fresh validator and compares
+/// the response to every delivered copy, then every op's final state.
+/// Returns the ledger's final states. Panics on any difference.
 fn run(h: &History, order_name: &str, order: &[usize], seed: u64) -> (BTreeMap<OpId, State>, Seen) {
     let mut ledger = Ledger::new(h.repo.id, &h.repo.descriptor, &[1]).unwrap();
     let path = temp_db(&format!("{seed}-{order_name}"));
     let db = Arc::new(store::create(&path).unwrap());
+    // The meta of a copy is its delivery index `k`.
     let mut v: Validator<usize> = Validator::create(db, &h.repo.descriptor).unwrap();
     let mut rng = Rng::derive(seed, order_name);
     let mut pending: Vec<Verified<usize>> = Vec::new();
     let mut out: Vec<Decision<usize>> = Vec::new();
+    let mut expected: Vec<Option<Response>> = Vec::with_capacity(order.len());
+    let mut compared = 0usize;
+    let mut responses = 0usize;
+    let mut check =
+        |out: &[Decision<usize>], expected: &[Option<Response>], compared: &mut usize| {
+            for d in &out[*compared..] {
+                if let Some(got) = as_response(&d.event) {
+                    let want = expected[d.meta].expect("a copy the validator accepted");
+                    assert_eq!(got, want, "{order_name}: delivery {} ({:?})", d.meta, d.id);
+                    responses += 1;
+                }
+            }
+            *compared = out.len();
+        };
     let flush = |v: &mut Validator<usize>, pending: &mut Vec<Verified<usize>>, out: &mut Vec<_>| {
         let mut it = pending.drain(..);
         v.batch(|| it.next(), out).unwrap();
     };
     let half = order.len() / 2;
-    let mut walks = 0;
-    let mut reopened_at = None;
+    let mut walks = BTreeMap::new();
     for (k, &i) in order.iter().enumerate() {
         let frame = &h.frames[i].frame;
         let response = ledger.deliver(frame);
-        match verify(frame.clone(), &h.repo.id, &h.repo.root_key(), i) {
+        match verify(frame.clone(), &h.repo.id, &h.repo.root_key(), k) {
             Ok(ver) => {
-                assert!(
-                    matches!(response, Response::New(_) | Response::Duplicate(_)),
-                    "{order_name}: frame {i}: ledger {response}, validator accepted the copy"
-                );
+                expected.push(Some(response));
                 pending.push(ver);
             }
-            Err(Refused::CopyRefused(e)) => assert_eq!(response, Response::CopyRefused(e)),
-            Err(Refused::Rejected(e)) => assert_eq!(response, Response::Rejected(e)),
+            Err(Refused::CopyRefused(e)) => {
+                assert_eq!(response, Response::CopyRefused(e));
+                expected.push(None);
+            }
+            Err(Refused::Rejected(e)) => {
+                assert_eq!(response, Response::Rejected(e));
+                expected.push(None);
+            }
         }
         if pending.len() >= rng.range(1, 6) as usize {
             flush(&mut v, &mut pending, &mut out);
+            check(&out, &expected, &mut compared);
         }
         // Reopen halfway through generation order, when nothing is parked:
         // the summary ids in the headers must still resolve.
         if order_name == "generation" && k == half {
             flush(&mut v, &mut pending, &mut out);
+            check(&out, &expected, &mut compared);
             assert_eq!(v.parked_len(), 0);
             let db = v.db().clone();
-            walks += v.counts().past_walks;
+            add_walks(&mut walks, v.counts());
             drop(v);
             v = Validator::open(db).unwrap();
-            reopened_at = Some(out.len());
         }
     }
     flush(&mut v, &mut pending, &mut out);
+    check(&out, &expected, &mut compared);
     let mut states = BTreeMap::new();
     for s in &h.frames {
         let want = ledger.state(&s.id);
@@ -603,24 +812,45 @@ fn run(h: &History, order_name: &str, order: &[usize], seed: u64) -> (BTreeMap<O
             states.insert(s.id, st);
         }
     }
-    walks += v.counts().past_walks;
+    add_walks(&mut walks, v.counts());
     drop(v);
     std::fs::remove_file(&path).unwrap();
-    let after_reopen = reopened_at.map_or_else(Vec::new, |k| {
-        out[k..]
-            .iter()
-            .filter_map(|d| match d.event {
-                deve_proto_bench::spike2::validate::Event::New(st)
-                | deve_proto_bench::spike2::validate::Event::Woken(st) => Some(st),
-                deve_proto_bench::spike2::validate::Event::Duplicate(_) => None,
-            })
-            .collect()
-    });
+
+    // Concurrency by first admission (module docs).
+    let mut admitted_at: HashMap<OpId, usize> = HashMap::new();
+    let mut first_judged: HashMap<OpId, usize> = HashMap::new();
+    for (pos, d) in out.iter().enumerate() {
+        if matches!(
+            d.event,
+            Event::New(State::Admitted) | Event::Woken(State::Admitted)
+        ) {
+            admitted_at.entry(d.id).or_insert(pos);
+        }
+        if matches!(d.event, Event::New(_)) {
+            first_judged.entry(d.id).or_insert(pos);
+        }
+    }
+    let mut concurrent = 0;
+    for s in &h.frames {
+        let (Some(g), Some(State::Admitted)) = (s.op.grant, states.get(&s.id)) else {
+            continue;
+        };
+        let Some(r) = h.revokes.get(&g) else {
+            continue;
+        };
+        if let (Some(&ra), Some(&oj)) = (admitted_at.get(r), first_judged.get(&s.id))
+            && ra < oj
+            && !closure(h, s.id).contains(r)
+        {
+            concurrent += 1;
+        }
+    }
     (
         states,
         Seen {
             walks,
-            after_reopen,
+            concurrent_revocation_admitted: concurrent,
+            responses,
         },
     )
 }
@@ -629,17 +859,25 @@ fn run(h: &History, order_name: &str, order: &[usize], seed: u64) -> (BTreeMap<O
 fn store_backed_validator_matches_the_reference_ledger() {
     let mut seen: BTreeMap<String, usize> = BTreeMap::new();
     let mut concurrent_revocation_admitted = 0;
-    let (mut walks, mut revoked_after_reopen) = (0, 0);
+    let mut walks: BTreeMap<&'static str, u64> = BTreeMap::new();
+    let mut responses = 0;
     for seed in [11u64, 12, 13] {
         let h = generate(seed);
         for (name, order) in orders(&h, seed) {
             let (states, more) = run(&h, name, &order, seed);
-            walks += more.walks;
-            revoked_after_reopen += more
-                .after_reopen
-                .iter()
-                .filter(|st| st.to_string() == "Unauthorized:Revoked")
-                .count();
+            for (k, n) in more.walks {
+                *walks.entry(k).or_default() += n;
+            }
+            concurrent_revocation_admitted += more.concurrent_revocation_admitted;
+            responses += more.responses;
+            for &(id, want, kind) in &h.witnesses {
+                let got = states.get(&id).map(ToString::to_string);
+                assert_eq!(
+                    got.as_deref(),
+                    Some(want),
+                    "{name}: the {kind} walk witness"
+                );
+            }
             for s in &h.frames {
                 let Some(st) = states.get(&s.id) else {
                     continue;
@@ -655,28 +893,10 @@ fn store_backed_validator_matches_the_reference_ledger() {
                     *seen.entry(kind.to_string()).or_default() += 1;
                 }
             }
-            // An op admitted although a revocation of its grant was
-            // delivered (and admitted) before it: the revocation is
-            // concurrent, so S(o) must not contain it.
-            if name == "generation" {
-                let pos: HashMap<OpId, usize> =
-                    order.iter().map(|&i| (h.frames[i].id, i)).collect();
-                for s in &h.frames {
-                    let (Some(g), Some(State::Admitted)) = (s.op.grant, states.get(&s.id)) else {
-                        continue;
-                    };
-                    if let Some(r) = h.revokes.get(&g)
-                        && states.get(r) == Some(&State::Admitted)
-                        && pos[r] < pos[&s.id]
-                    {
-                        concurrent_revocation_admitted += 1;
-                    }
-                }
-            }
         }
     }
     eprintln!(
-        "outcomes: {seen:?}; admitted under a concurrent revocation: {concurrent_revocation_admitted}"
+        "outcomes: {seen:?}; admitted under a concurrent revocation: {concurrent_revocation_admitted}; walks {walks:?}; responses compared {responses}"
     );
     for want in [
         "admitted",
@@ -706,13 +926,96 @@ fn store_backed_validator_matches_the_reference_ledger() {
             "no history reached `{want}`: {seen:?}"
         );
     }
-    assert!(concurrent_revocation_admitted > 0);
-    // The exact-walk paths ran (rule 3, NotAGrant, Revert targets), and the
-    // reopened validator still judged ops under a grant revoked before it.
-    assert!(walks > 0, "no exact past walk ran");
     assert!(
-        revoked_after_reopen > 0,
-        "no Revoked decision after a reopen"
+        concurrent_revocation_admitted > 0,
+        "no concurrent-revocation witness"
     );
-    eprintln!("past walks: {walks}; Revoked after a reopen: {revoked_after_reopen}");
+    for kind in ["document", "grant", "revert"] {
+        assert!(
+            walks.get(kind).copied().unwrap_or(0) > 0,
+            "no {kind} walk ran"
+        );
+    }
+    assert!(responses > 0);
+}
+
+/// The reopen witness (B6 review 11), bound to one grant and one
+/// revocation: both are admitted before the database is closed; after it
+/// is reopened, an op under that grant with the revocation in its past is
+/// `Revoked`, and one without it is admitted, as in the reference ledger.
+#[test]
+fn a_reopened_validator_keeps_the_revocation_it_admitted() {
+    let seed = 41;
+    let repo = Repo::from_seed(seed);
+    let dev = ids::device(seed, "d");
+    let a = ids::actor(seed, "a");
+    let g = ids::grant_op(
+        &repo,
+        Frontier::root(),
+        grant(&dev, &[a], true, false, Caps::TEXT | Caps::TREE),
+    );
+    let w = Writer {
+        device: dev,
+        author: a,
+        grant: g.id,
+    };
+    let m = w.op(
+        &repo,
+        Target::Tree,
+        IntentId::from_u64(1),
+        Frontier::root(),
+        [g.id].into_iter().collect(),
+        Payload::Move(TreeMove {
+            child: NodeRef::New(NodeKind::Doc),
+            new_parent: NodeId::ROOT,
+            name: "d.md".into(),
+        }),
+    );
+    let d = NodeId(m.id.0);
+    let ins = |parents: Frontier, auth: Frontier, n: u64| {
+        w.op(
+            &repo,
+            Target::Doc(d),
+            IntentId::from_u64(n),
+            parents,
+            auth,
+            Payload::Insert {
+                pos: 0,
+                text: "t".into(),
+            },
+        )
+    };
+    let t0 = ins(Frontier::root(), [g.id, m.id].into_iter().collect(), 2);
+    let r = ids::revocation_op(&repo, [g.id].into_iter().collect(), Frontier::root(), g.id);
+    let tip: Frontier = [t0.id].into_iter().collect();
+    let revoked = ins(tip.clone(), [g.id, r.id].into_iter().collect(), 3);
+    let concurrent = ins(tip, [g.id].into_iter().collect(), 4);
+
+    let mut ledger = Ledger::new(repo.id, &repo.descriptor, &[1]).unwrap();
+    let path = temp_db("reopen-witness");
+    let db = Arc::new(store::create(&path).unwrap());
+    let mut v: Validator<()> = Validator::create(db, &repo.descriptor).unwrap();
+    let deliver = |v: &mut Validator<()>, ledger: &mut Ledger, frames: &[&Signed]| {
+        let mut out = Vec::new();
+        let mut it = frames.iter().map(|s| {
+            ledger.deliver(&s.frame);
+            verify(s.frame.clone(), &repo.id, &repo.root_key(), ()).unwrap()
+        });
+        v.batch(|| it.next(), &mut out).unwrap();
+    };
+    deliver(&mut v, &mut ledger, &[&g, &m, &t0, &r]);
+    assert_eq!(v.state(&r.id).unwrap(), Some(State::Admitted));
+    let db = v.db().clone();
+    drop(v);
+    let mut v: Validator<()> = Validator::open(db).unwrap();
+    deliver(&mut v, &mut ledger, &[&revoked, &concurrent]);
+    let revoked_state = State::Rejected(deve_ledger::Rejection::Unauthorized(
+        deve_ledger::Unauthorized::Revoked,
+    ));
+    for (s, want) in [(&revoked, revoked_state), (&concurrent, State::Admitted)] {
+        assert_eq!(ledger.state(&s.id), Some(want));
+        assert_eq!(v.state(&s.id).unwrap(), Some(want));
+    }
+    drop(v);
+    std::fs::remove_file(&path).unwrap();
 }

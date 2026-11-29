@@ -20,11 +20,21 @@
 //!
 //! # Supported input
 //!
-//! On `MAIN` only: `Grant`, `Revocation`, a creating `Move` under `ROOT`,
-//! `Insert`, `Delete`, and `Undo` and `Revert` on a document. Anything else
-//! (an `Anchor`, a non-`MAIN` text or tree op, a move of an existing node or
-//! under another parent, a tree `Undo` or `Revert`, a capacity hold) is a
-//! fatal error, never a B5 code: the prototype does not judge it.
+//! The support claim is narrow on purpose (B6 review 12):
+//!
+//! - **Kinds, on `MAIN` only:** `Grant`, `Revocation`, `Insert`, `Delete`,
+//!   `Undo` and `Revert` on a document, and a creating `Move` (of a `Doc` or
+//!   a `Dir`) **only under `ROOT`**. A creating move under any other node,
+//!   which B5 would judge (`UnknownNode`, `NotADirectory`, or admission
+//!   under a directory), is outside the prototype.
+//! - **Parked ops live in memory only.** They are not persisted, so a
+//!   reopened validator has neither their state nor their first verified
+//!   signature, and a re-sent copy is judged as new. The run never reopens;
+//!   the differential test reopens only with an empty pool.
+//! - **Anything else aborts:** an `Anchor`, a non-`MAIN` text or tree op, a
+//!   move of an existing node, a creating move under another parent, a tree
+//!   `Undo` or `Revert`, a capacity hold. Each is a fatal error, never a B5
+//!   code: the prototype does not judge it, and the run stops.
 //!
 //! # Past reads without a past walk
 //!
@@ -186,8 +196,14 @@ pub struct Counts {
     pub woken: u64,
     /// Duplicate copies.
     pub duplicates: u64,
-    /// Exact past walks (module docs).
+    /// Exact past walks (module docs), all kinds.
     pub past_walks: u64,
+    /// Walks for §B.3 rule 3, the document's creating move.
+    pub walks_document: u64,
+    /// Walks for `NotAGrant` against `GrantNotInPast`.
+    pub walks_grant: u64,
+    /// Walks for a `Revert`'s targets.
+    pub walks_revert: u64,
     /// Documents the writer replayed from redb to judge an op.
     pub writer_cold_loads: u64,
 }
@@ -840,6 +856,7 @@ impl<M: Clone> Validator<M> {
         if by_induction {
             return Ok(true);
         }
+        self.counts.walks_document += 1;
         self.in_ledger_past(tx, op, &creating)
     }
 
@@ -908,6 +925,7 @@ impl<M: Clone> Validator<M> {
     /// smaller `seq`s, so none of them is wanted (store module docs).
     fn in_replay_past(&mut self, tx: &Tx<'_>, op: &Op, wanted: &[(OpId, u32)]) -> Result<bool> {
         self.counts.past_walks += 1;
+        self.counts.walks_revert += 1;
         let floor = wanted.iter().map(|w| w.1).min().unwrap_or(0);
         let mut remaining: HashSet<OpId> = wanted.iter().map(|w| w.0).collect();
         let mut seen = HashSet::new();
@@ -960,6 +978,9 @@ impl<M: Clone> Validator<M> {
             }
             None => {
                 let admitted = tx.header(&g)?.is_some_and(|h| h.state == Stored::Admitted);
+                if admitted {
+                    self.counts.walks_grant += 1;
+                }
                 return Ok(Err(if admitted && self.in_ledger_past(tx, op, &g)? {
                     Unauthorized::NotAGrant
                 } else {
