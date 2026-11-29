@@ -15,8 +15,10 @@
 //! not kept across clearing, so the `Undo`'s `low` is at or below the
 //! insert of the oldest character the delete removed, and the base check
 //! puts the rebuild at or below that insert: the rebuild replays at least
-//! the `k` events after the delete, and usually far more (from where the
-//! deleted text was typed). The base replica has no internal state (a
+//! the `k` events after the delete, plus those between the deleted text's
+//! insert and the delete: most of the history if old text was deleted, a
+//! few events if the text was recent (as for every delete this rule picks
+//! on C2). The base replica has no internal state (a
 //! single head clears it; asserted), so the apply must rebuild.
 //!
 //! **Asserted per sample:** a `rebuilds` delta of 1 and a `replayed` delta
