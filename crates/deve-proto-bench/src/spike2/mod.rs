@@ -1,9 +1,20 @@
 //! B6: the discardable persistence prototype and spike 2
 //! (`docs/work/1b-b6.md`).
 //!
+//! - [`store`]: the redb tables, the op header, cold loads, the digest;
+//! - [`authority`]: the authority index `S(o)`;
+//! - [`validate`]: the store-backed validator, stages 1–12 for the load's
+//!   op kinds;
+//! - [`ids`] and [`rng`]: deterministic identities, signed ops, the PRNG.
+//!
 //! `spike2-setup` builds the corpus database and the import frame file in
-//! its own process; `spike2-run` is the measured process. Both are filled in
-//! by B6.1–B6.3.
+//! its own process; `spike2-run` is the measured process.
+
+pub mod authority;
+pub mod ids;
+pub mod rng;
+pub mod store;
+pub mod validate;
 
 use anyhow::{Result, bail};
 
