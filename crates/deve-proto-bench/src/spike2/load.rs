@@ -33,9 +33,17 @@
 //!   reported).
 //! - **Agents** sync before each block, to a version 0–10 s stale, then
 //!   chain their small edits on the block.
-//! - **After a control op** (`Undo`, `Revert`) the length of the client's
-//!   version is unknown without a kernel, so the next primary op goes back
-//!   to the synced frontier, whose length is known.
+//! - **After a control op** (`Undo`, `Revert`) the client keeps its causal
+//!   head: the next op's parents are the control op, or a later sync's
+//!   frontier, which covers it. The length after a control op is unknown
+//!   without a kernel, so before its next primary op a person waits until
+//!   its ops are all resolved and syncs ([`person`]); the op keeps its
+//!   scheduled time.
+//! - **Stale views** come from the published history ([`super::shared::HotView`]),
+//!   which keeps the latest snapshot at or before any time in its window.
+//!   Each generator counts the ops whose parents lagged the host's current
+//!   frontier and those that merge several heads, so the run's concurrency
+//!   is visible.
 
 use super::corpus::gen_text;
 use super::frames::ChunkReader;
@@ -74,6 +82,8 @@ pub struct Ctx {
     pub redo_p: f64,
     /// Keystrokes per burst, smallest and largest (the plan: 20 and 200).
     pub burst_keys: (u64, u64),
+    /// The period of the long-branch pattern (the plan: 60 s).
+    pub long_branch_every: Duration,
 }
 
 /// One generator's counts.
@@ -81,6 +91,24 @@ pub struct Ctx {
 pub struct GenReport {
     /// The client's label.
     pub label: String,
+    /// The client's index (people first, then agents).
+    pub client: u16,
+    /// Each keystroke scheduled in the window: its sequence number (per
+    /// client, from 1) and its hot document's index.
+    pub window_keys: Vec<(u32, u16)>,
+    /// Ops whose parents are not the host's current frontier when the op is
+    /// made: the view lagged.
+    pub stale_parents: u64,
+    /// Ops whose parents merge two or more heads.
+    pub multi_head_parents: u64,
+    /// Agent blocks whose requested stale version was older than every
+    /// kept snapshot.
+    pub snapshot_gaps: u64,
+    /// Keystrokes that first waited for the host's version to cover the
+    /// person's own control op.
+    pub cover_waits: u64,
+    /// Waits that gave up (none is expected).
+    pub cover_timeouts: u64,
     /// Ops sent.
     pub sent: u64,
     /// Keystrokes sent, and those scheduled in the window.
@@ -113,9 +141,11 @@ pub struct GenReport {
 struct View {
     synced: Arc<Vec<OpId>>,
     synced_len: u32,
-    /// The client's last own op since the sync and the length after it;
-    /// `None` when there is none, or after a control op.
-    tip: Option<(OpId, u32)>,
+    /// The client's causal head since the sync: its last own op, with the
+    /// length of the version it ends, or `None` for the length after a
+    /// control op (unknown without a kernel). `None` when there is no own op
+    /// since the sync.
+    head: Option<(OpId, Option<u32>)>,
 }
 
 impl View {
@@ -123,15 +153,23 @@ impl View {
         Self {
             synced: s.frontier.clone(),
             synced_len: s.len,
-            tip: None,
+            head: None,
         }
     }
 
-    /// The parents of the next op and the length of that version.
-    fn base(&self) -> (Frontier, u32) {
-        match self.tip {
-            Some((id, len)) => ([id].into_iter().collect(), len),
-            None => (self.synced.iter().copied().collect(), self.synced_len),
+    /// The parents that keep the client's causal head.
+    fn parents(&self) -> Frontier {
+        match self.head {
+            Some((id, _)) => [id].into_iter().collect(),
+            None => self.synced.iter().copied().collect(),
+        }
+    }
+
+    /// The length of the version [`View::parents`] names, if known.
+    fn len(&self) -> Option<u32> {
+        match self.head {
+            Some((_, len)) => len,
+            None => Some(self.synced_len),
         }
     }
 }
@@ -145,14 +183,28 @@ fn keystroke_char(rng: &mut Rng) -> String {
     super::corpus::gen_char(rng).to_string()
 }
 
-/// Sends `s`, stamped with `scheduled`. Returns `false` if the verifier is
-/// gone.
+/// Counts the concurrency an op carries (B6 review 10): parents that are
+/// not the host's current frontier (a stale view), and parents that merge
+/// several heads.
+fn note_parents(sh: &Shared, h: usize, parents: &Frontier, r: &mut GenReport) {
+    if parents.len() > 1 {
+        r.multi_head_parents += 1;
+    }
+    let current = sh.hot[h].lock().expect("hot view").current.frontier.clone();
+    if !parents.iter().eq(current.iter()) {
+        r.stale_parents += 1;
+    }
+}
+
+/// Sends `frame`, stamped with `scheduled`. Returns `false` if the verifier
+/// is gone.
 #[allow(clippy::too_many_arguments)]
 fn send(
     tx: &SyncSender<Submit>,
     sh: &Shared,
     woke: Instant,
     client: u16,
+    seq: u32,
     class: Class,
     scheduled: Instant,
     frame: Vec<u8>,
@@ -165,6 +217,7 @@ fn send(
         .max(now.saturating_duration_since(scheduled).as_nanos() as u64);
     let meta = OpMeta {
         client,
+        seq,
         class,
         scheduled,
         woke,
@@ -177,22 +230,153 @@ fn send(
     tx.send(Submit { frame, meta }).is_ok()
 }
 
+/// One event of a person's schedule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PersonEv {
+    /// A sync tick.
+    Sync,
+    /// A burst begins (at the previous burst's last event, when its pause
+    /// is drawn); `switch`: the person moves to another hot document.
+    Burst {
+        /// Whether the person switches documents first.
+        switch: bool,
+    },
+    /// Keystroke `k` of burst `burst`.
+    Key {
+        /// The burst.
+        burst: u32,
+        /// Its position in the burst.
+        k: u32,
+    },
+    /// The undo of burst `burst`.
+    Undo {
+        /// The burst.
+        burst: u32,
+    },
+    /// The redo of burst `burst`'s undo.
+    Redo {
+        /// The burst.
+        burst: u32,
+    },
+}
+
+/// The schedule parameters of a person.
+#[derive(Clone, Copy, Debug)]
+pub struct PersonSchedule {
+    /// Hot documents (a switch needs two).
+    pub n_hot: usize,
+    /// The end of the window, from the run's start.
+    pub end: Duration,
+    /// Keystrokes per burst, smallest and largest.
+    pub burst_keys: (u64, u64),
+    /// The share of bursts undone.
+    pub undo_p: f64,
+    /// The share of undos redone.
+    pub redo_p: f64,
+}
+
+/// The whole schedule of person `i` (module docs, "The open-loop
+/// schedule"): a pure function of the seed, `i` and `p`, so it can be
+/// checked offline (the fixed-seed regression of B6 review 9).
+///
+/// **Postcondition:** the times, offsets from the run's start, are
+/// non-decreasing, and every keystroke, undo and redo is before `p.end`.
+/// The draws are those of one stream (`run-person-<i>-time`) in this order:
+/// the first switch, sync and burst times; then per burst the switch, its
+/// length, each gap with the syncs due before it, the undo and redo
+/// decisions and gaps, and the pause.
+pub fn person_plan(seed: u64, i: usize, p: &PersonSchedule) -> Vec<(Duration, PersonEv)> {
+    let mut rt = Rng::derive(seed, &format!("run-person-{i}-time"));
+    let mut out = Vec::new();
+    let end = p.end;
+    let mut next_switch = dur(rt.uniform(100.0, 140.0));
+    let mut next_sync = dur(rt.uniform(0.05, 0.3));
+    let mut burst_start = dur(rt.uniform(0.0, 2.0));
+    let mut last = Duration::ZERO;
+    let mut burst = 0u32;
+    let mut syncs_until = |t: Duration, rt: &mut Rng, out: &mut Vec<(Duration, PersonEv)>| {
+        while next_sync <= t && next_sync < end {
+            out.push((next_sync, PersonEv::Sync));
+            next_sync += dur(rt.uniform(0.05, 0.3));
+        }
+    };
+    let (lo, hi) = (
+        p.burst_keys.0.max(1),
+        p.burst_keys.1.max(p.burst_keys.0.max(1)),
+    );
+    while burst_start < end {
+        let switch = burst_start >= next_switch && p.n_hot > 1;
+        if switch {
+            next_switch += dur(rt.uniform(100.0, 140.0));
+        }
+        out.push((last, PersonEv::Burst { switch }));
+        let n = rt.range(lo, hi);
+        let mut t = burst_start;
+        let mut typed = 0;
+        for k in 0..n {
+            if k > 0 {
+                t += dur(rt.exp(0.2));
+            }
+            if t >= end {
+                break;
+            }
+            syncs_until(t, &mut rt, &mut out);
+            out.push((t, PersonEv::Key { burst, k: k as u32 }));
+            typed += 1;
+        }
+        if typed > 0 && rt.chance(p.undo_p) {
+            t += dur(rt.exp(0.2));
+            if t < end {
+                syncs_until(t, &mut rt, &mut out);
+                out.push((t, PersonEv::Undo { burst }));
+                if rt.chance(p.redo_p) {
+                    t += dur(rt.exp(0.2));
+                    if t < end {
+                        syncs_until(t, &mut rt, &mut out);
+                        out.push((t, PersonEv::Redo { burst }));
+                    }
+                }
+            }
+        }
+        last = t;
+        burst_start = t + dur(rt.uniform(2.0, 20.0));
+        burst += 1;
+    }
+    out
+}
+
 /// A person: bursts of 20–200 keystrokes at about 5 per second (exponential
 /// gaps of mean 200 ms), about 10 % backspaces, then a 2–20 s pause; one
 /// intent per burst; 2 % of bursts undone at their end, a quarter of those
-/// redone (`Ctx::undo_p`, `Ctx::redo_p`); a move to another hot document about every 2 minutes (every
-/// 100–140 s, at a burst start); a sync every 50–300 ms.
+/// redone (`Ctx::undo_p`, `Ctx::redo_p`); a move to another hot document
+/// about every 2 minutes (every 100–140 s, at a burst start); a sync every
+/// 50–300 ms. The schedule is [`person_plan`]; content draws come from a
+/// second stream.
+///
+/// **After a control op** the person keeps its causal head: the next op's
+/// parents are the control op (or a later sync's frontier, which covers
+/// it). A primary op needs the length of its parent version, unknown after
+/// a control op, so the person first waits until its ops are all resolved
+/// and syncs to the host's version, which then covers its head; the op
+/// keeps its scheduled time, so the wait counts as latency.
 pub fn person(ctx: Ctx, i: usize, client: u16, w: Writer, tx: SyncSender<Submit>) -> GenReport {
     let sh = &ctx.shared;
     let clock = sh.clock;
-    // Two streams: `rt` draws the schedule (times, burst lengths, which
-    // bursts are undone), `rc` the content. A content draw may depend on
-    // host state (a backspace needs a character before the cursor); the
-    // schedule never does.
-    let mut rt = Rng::derive(ctx.seed, &format!("run-person-{i}-time"));
+    let plan = person_plan(
+        ctx.seed,
+        i,
+        &PersonSchedule {
+            n_hot: ctx.hot.len(),
+            end: clock.end - clock.t0,
+            burst_keys: ctx.burst_keys,
+            undo_p: ctx.undo_p,
+            redo_p: ctx.redo_p,
+        },
+    );
     let mut rc = Rng::derive(ctx.seed, &format!("run-person-{i}-content"));
     let mut r = GenReport {
         label: format!("person-{i}"),
+        client,
         ..GenReport::default()
     };
     let n_hot = ctx.hot.len();
@@ -200,152 +384,159 @@ pub fn person(ctx: Ctx, i: usize, client: u16, w: Writer, tx: SyncSender<Submit>
     let current = |doc: usize| sh.hot[doc].lock().expect("hot view").current.clone();
     let mut view = View::of(&current(doc));
     let mut sent = 0u64;
-    let mut cursor: u32;
-    let mut next_switch = clock.t0 + dur(rt.uniform(100.0, 140.0));
-    let mut next_sync = clock.t0 + dur(rt.uniform(0.05, 0.3));
-    let mut burst_start = clock.t0 + dur(rt.uniform(0.0, 2.0));
-
-    // Runs every sync due up to `t` (module docs, "Views").
-    macro_rules! syncs_until {
-        ($t:expr) => {
-            while next_sync <= $t && next_sync < clock.end {
-                if !sh.sleep_until(next_sync) {
+    let mut seq = 0u32;
+    let mut cursor: u32 = 0;
+    let mut intent = ids::intent(&mut rc);
+    let mut undo_of: Option<OpId> = None;
+    let resolved = |sent: u64| sh.resolved[client as usize].load(Ordering::SeqCst) == sent;
+    for (off, ev) in plan {
+        let t = clock.t0 + off;
+        match ev {
+            PersonEv::Sync => {
+                if !sh.sleep_until(t) {
                     return r;
                 }
-                if sh.resolved[client as usize].load(Ordering::SeqCst) == sent {
+                if resolved(sent) {
                     view = View::of(&current(doc));
                     cursor = cursor.min(view.synced_len);
                     r.syncs += 1;
                 } else {
                     r.syncs_deferred += 1;
                 }
-                next_sync += dur(rt.uniform(0.05, 0.3));
             }
-        };
-    }
-
-    while burst_start < clock.end {
-        if burst_start >= next_switch && n_hot > 1 {
-            doc = (doc + 1 + rc.index(n_hot - 1)) % n_hot;
-            // Another document: its view is independent of in-flight ops on
-            // the old one.
-            view = View::of(&current(doc));
-            r.switches += 1;
-            next_switch += dur(rt.uniform(100.0, 140.0));
-        }
-        let d = ctx.hot[doc];
-        let intent = ids::intent(&mut rc);
-        let n = rt.range(
-            ctx.burst_keys.0.max(1),
-            ctx.burst_keys.1.max(ctx.burst_keys.0.max(1)),
-        );
-        r.bursts += 1;
-        let mut t = burst_start;
-        cursor = rc.range(0, u64::from(view.base().1)) as u32;
-        let mut typed = 0;
-        for k in 0..n {
-            if k > 0 {
-                t += dur(rt.exp(0.2));
+            PersonEv::Burst { switch } => {
+                if switch {
+                    doc = (doc + 1 + rc.index(n_hot - 1)) % n_hot;
+                    // Another document: its view is independent of in-flight
+                    // ops on the old one.
+                    view = View::of(&current(doc));
+                    r.switches += 1;
+                }
+                intent = ids::intent(&mut rc);
+                r.bursts += 1;
+                cursor = rc.range(0, u64::from(view.len().unwrap_or(0))) as u32;
             }
-            if t >= clock.end {
-                break;
-            }
-            syncs_until!(t);
-            if !sh.sleep_until(t) {
-                return r;
-            }
-            let woke = Instant::now();
-            let (parents, len) = view.base();
-            cursor = cursor.min(len);
-            let (payload, new_len) = if cursor > 0 && rc.chance(0.1) {
-                cursor -= 1;
-                (
-                    Payload::Delete {
-                        pos: cursor,
-                        len: 1,
-                    },
-                    len - 1,
-                )
-            } else {
-                let text = keystroke_char(&mut rc);
-                cursor += 1;
-                (
-                    Payload::Insert {
-                        pos: cursor - 1,
-                        text,
-                    },
-                    len + 1,
-                )
-            };
-            let s = w.text(&ctx.repo, d, intent, parents, payload);
-            view.tip = Some((s.id, new_len));
-            sent += 1;
-            r.keystrokes += 1;
-            if clock.in_window(t) {
-                r.keystrokes_in_window += 1;
-            }
-            typed += 1;
-            if !send(&tx, sh, woke, client, Class::Keystroke, t, s.frame, &mut r) {
-                return r;
-            }
-        }
-        if typed > 0 && rt.chance(ctx.undo_p) {
-            // The burst's ops are all in the past of the base: the base is
-            // its last keystroke, or a later sync that covers it.
-            t += dur(rt.exp(0.2));
-            if t < clock.end {
-                syncs_until!(t);
+            PersonEv::Key { .. } => {
                 if !sh.sleep_until(t) {
                     return r;
                 }
                 let woke = Instant::now();
-                let (parents, _) = view.base();
-                let undo = w.text(
-                    &ctx.repo,
-                    d,
-                    ids::intent(&mut rc),
-                    parents,
-                    Payload::Undo {
-                        target: IntentKey {
-                            author: w.author,
-                            intent,
+                if view.len().is_none() {
+                    // Wait for the host's version to cover the head (above).
+                    r.cover_waits += 1;
+                    let give_up = clock.end + Duration::from_secs(60);
+                    while !resolved(sent) {
+                        if sh.is_failed() {
+                            return r;
+                        }
+                        if Instant::now() > give_up {
+                            r.cover_timeouts += 1;
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    let next = View::of(&current(doc));
+                    if resolved(sent) {
+                        view = next;
+                    } else {
+                        // Not covered in time: go back to the last synced
+                        // version, whose length is known (counted).
+                        view.head = None;
+                    }
+                }
+                let len = view.len().expect("a known length");
+                let parents = view.parents();
+                cursor = cursor.min(len);
+                let (payload, new_len) = if cursor > 0 && rc.chance(0.1) {
+                    cursor -= 1;
+                    (
+                        Payload::Delete {
+                            pos: cursor,
+                            len: 1,
                         },
-                    },
-                );
-                view.tip = None;
+                        len - 1,
+                    )
+                } else {
+                    let text = keystroke_char(&mut rc);
+                    cursor += 1;
+                    (
+                        Payload::Insert {
+                            pos: cursor - 1,
+                            text,
+                        },
+                        len + 1,
+                    )
+                };
+                note_parents(sh, doc, &parents, &mut r);
+                let s = w.text(&ctx.repo, ctx.hot[doc], intent, parents, payload);
+                view.head = Some((s.id, Some(new_len)));
                 sent += 1;
-                r.undos += 1;
-                let undo_id = undo.id;
-                if !send(&tx, sh, woke, client, Class::Control, t, undo.frame, &mut r) {
+                seq += 1;
+                r.keystrokes += 1;
+                if clock.in_window(t) {
+                    r.keystrokes_in_window += 1;
+                    r.window_keys.push((seq, doc as u16));
+                }
+                if !send(
+                    &tx,
+                    sh,
+                    woke,
+                    client,
+                    seq,
+                    Class::Keystroke,
+                    t,
+                    s.frame,
+                    &mut r,
+                ) {
                     return r;
                 }
-                if rt.chance(ctx.redo_p) {
-                    t += dur(rt.exp(0.2));
-                    if t < clock.end {
-                        syncs_until!(t);
-                        if !sh.sleep_until(t) {
-                            return r;
-                        }
-                        let woke = Instant::now();
-                        let redo = w.text(
-                            &ctx.repo,
-                            d,
-                            ids::intent(&mut rc),
-                            [undo_id].into_iter().collect(),
-                            Payload::Revert {
-                                targets: vec![undo_id],
-                            },
-                        );
-                        sent += 1;
-                        r.redos += 1;
-                        if !send(&tx, sh, woke, client, Class::Control, t, redo.frame, &mut r) {
-                            return r;
-                        }
+            }
+            PersonEv::Undo { .. } | PersonEv::Redo { .. } => {
+                if !sh.sleep_until(t) {
+                    return r;
+                }
+                let woke = Instant::now();
+                // The burst's ops are all in the past of the head: the head
+                // is its last keystroke, or a later sync that covers it.
+                let parents = view.parents();
+                let (payload, class) = match (ev, undo_of) {
+                    (PersonEv::Redo { .. }, Some(u)) => {
+                        (Payload::Revert { targets: vec![u] }, Class::Redo)
                     }
+                    (PersonEv::Redo { .. }, None) => continue,
+                    _ => (
+                        Payload::Undo {
+                            target: IntentKey {
+                                author: w.author,
+                                intent,
+                            },
+                        },
+                        Class::Undo,
+                    ),
+                };
+                note_parents(sh, doc, &parents, &mut r);
+                let s = w.text(
+                    &ctx.repo,
+                    ctx.hot[doc],
+                    ids::intent(&mut rc),
+                    parents,
+                    payload,
+                );
+                view.head = Some((s.id, None));
+                if class == Class::Undo {
+                    undo_of = Some(s.id);
+                    r.undos += 1;
+                } else {
+                    undo_of = None;
+                    r.redos += 1;
+                }
+                sent += 1;
+                seq += 1;
+                if !send(&tx, sh, woke, client, seq, class, t, s.frame, &mut r) {
+                    return r;
                 }
             }
         }
-        burst_start = t + dur(rt.uniform(2.0, 20.0));
     }
     r
 }
@@ -353,8 +544,14 @@ pub fn person(ctx: Ctx, i: usize, client: u16, w: Writer, tx: SyncSender<Submit>
 /// An agent on hot document `i mod n`: a 1–4 KiB block every 10–20 s as
 /// one insert, computed against a view 0–10 s stale; 1–5 small edits of
 /// 1–20 characters between blocks; and the long-branch pattern: at each
-/// minute `k ≥ 1` of the window, agent `(k − 1) mod agents` writes an extra
-/// block based on the version recorded at the end of the warm-up.
+/// `long_branch_every` (the plan: each minute) `k ≥ 1` of the window, agent
+/// `(k − 1) mod agents` writes an extra block based on the version recorded
+/// at the end of the warm-up.
+///
+/// **Stale views.** A block's view is the newest published version at or
+/// before `t − s` (`HotView::at_or_before`, which keeps the predecessor of
+/// its window); when none is that old, the oldest kept is used and the gap
+/// is counted.
 pub fn agent(
     ctx: Ctx,
     i: usize,
@@ -371,6 +568,7 @@ pub fn agent(
     let mut rc = Rng::derive(ctx.seed, &format!("run-agent-{i}-content"));
     let mut r = GenReport {
         label: format!("agent-{i}"),
+        client,
         ..GenReport::default()
     };
     let h = i % ctx.hot.len();
@@ -383,8 +581,9 @@ pub fn agent(
         Edit,
         Long,
     }
+    let every = ctx.long_branch_every.max(Duration::from_millis(1));
     let mut long: Vec<Instant> = (1..)
-        .map(|k: u32| (k, clock.warm_end + Duration::from_secs(60 * u64::from(k))))
+        .map(|k: u32| (k, clock.warm_end + every * k))
         .take_while(|&(_, t)| t < clock.end)
         .filter(|&(k, _)| (k as usize - 1) % n_agents == i)
         .map(|(_, t)| t)
@@ -395,9 +594,10 @@ pub fn agent(
     let mut next_block = clock.t0 + dur(rt.uniform(0.0, first));
     // Before the first block, edits go against the current version.
     let mut tip: Option<(OpId, u32)> = None;
+    let mut seq = 0u32;
     loop {
         if planned.is_empty() {
-            if next_block >= clock.end {
+            if next_block >= clock.end && long.is_empty() {
                 break;
             }
             let gap = rt.uniform(10.0, 20.0);
@@ -421,9 +621,9 @@ pub fn agent(
             planned.pop();
         }
         if t >= clock.end {
-            if ev == Ev::Long {
-                continue;
-            }
+            // Every long-branch time is before the end, and one at or before
+            // `t` would have been taken instead: none is left.
+            debug_assert!(long.is_empty());
             break;
         }
         if !sh.sleep_until(t) {
@@ -432,14 +632,18 @@ pub fn agent(
         let woke = Instant::now();
         let (parents, len, class) = match ev {
             Ev::Block | Ev::Long => {
-                let snap = {
+                let (snap, gap) = {
                     let v = sh.hot[h].lock().expect("hot view");
                     if ev == Ev::Long {
-                        v.warm.clone()
+                        (v.warm.clone(), false)
                     } else {
-                        v.at_or_before(t - dur(rc.uniform(0.0, 10.0)).min(t - clock.t0))
+                        let stale = dur(rc.uniform(0.0, 10.0)).min(t - clock.t0);
+                        v.at_or_before(t - stale)
                     }
                 };
+                if gap {
+                    r.snapshot_gaps += 1;
+                }
                 let class = if ev == Ev::Long {
                     Class::LongBranch
                 } else {
@@ -484,6 +688,7 @@ pub fn agent(
                 (Payload::Insert { pos, text }, len + k)
             }
         };
+        note_parents(sh, h, &parents, &mut r);
         let s = w.text(&ctx.repo, d, ids::intent(&mut rc), parents, payload);
         match class {
             Class::LongBranch => r.long_branch += 1,
@@ -496,7 +701,8 @@ pub fn agent(
                 tip = Some((s.id, new_len));
             }
         }
-        if !send(&tx, sh, woke, client, class, t, s.frame, &mut r) {
+        seq += 1;
+        if !send(&tx, sh, woke, client, seq, class, t, s.frame, &mut r) {
             return r;
         }
     }

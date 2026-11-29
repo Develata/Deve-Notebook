@@ -87,6 +87,8 @@ fn a_tiny_run_writes_a_complete_artifact() {
         "3",
         "--burst-max",
         "8",
+        "--long-branch-every-s",
+        "2",
     ]
     .iter()
     .map(ToString::to_string)
@@ -204,7 +206,24 @@ fn a_tiny_run_writes_a_complete_artifact() {
         j["generators"]
     );
     assert!(!j["cold_loads"].as_array().unwrap().is_empty());
-    assert_eq!(j["keystroke_counts"]["not_completed_in_window"], 0);
+    // Keystrokes by identity, and the path witnesses of review 19: a redo
+    // and a long-branch block were admitted.
+    let kc = &j["keystroke_counts"];
+    for k in [
+        "not_completed_in_window",
+        "extra",
+        "doubled",
+        "misattributed",
+        "admitted_unmaterialized",
+    ] {
+        assert_eq!(kc[k], 0, "{k}: {kc}");
+    }
+    assert_eq!(kc["scheduled_in_window"], kc["completed_in_window"]);
+    let by = &kc["ops_by_class"];
+    for k in ["undo", "redo", "agent_long_branch"] {
+        assert!(by[k]["whole_run"].as_u64().unwrap() > 0, "no {k}: {by}");
+    }
+    assert!(j["host"].get("low_power_mode").is_some());
     let c = &j["correctness"];
     assert_eq!(c["passed"], true, "{c}");
     assert_eq!(c["past_walks"], 0);

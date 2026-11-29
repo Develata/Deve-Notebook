@@ -72,7 +72,7 @@ use super::validate::Counts;
 use super::worker::{ColdRec, Growth, RawRun, Seal};
 use super::writer::{self, BatchRec, ImportRec, KeyRec};
 use crate::args::Args;
-use crate::host::{BuildInfo, HostInfo, build_info, host_info, now_utc};
+use crate::host::{BuildInfo, build_info, host_info, now_utc};
 use crate::run::sha_for;
 use crate::stats::{Percentiles, percentiles};
 use anyhow::{Context, Result, bail};
@@ -135,6 +135,8 @@ pub struct RunParams {
     pub redo_p: f64,
     /// Keystrokes per burst, smallest and largest (the plan: 20 and 200).
     pub burst_keys: (u64, u64),
+    /// The period of the long-branch pattern, s (the plan: 60).
+    pub long_branch_every_s: f64,
 }
 
 /// The default import times: at `k / (n + 1)` of the window for import
@@ -341,8 +343,9 @@ pub struct Artifact {
     pub generated_utc_date: String,
     /// Unix seconds.
     pub generated_unix: u64,
-    /// The machine.
-    pub host: HostInfo,
+    /// The machine: `host_info`, plus `low_power_mode` on macOS (from
+    /// `pmset -g`; `null` if unknown or off macOS).
+    pub host: serde_json::Value,
     /// The build.
     pub build: BuildInfo,
     /// Whether the run is official (module docs, "Eligibility").
@@ -470,6 +473,7 @@ impl RunParams {
             undo_p: args.num("undo-p", 0.02)?,
             redo_p: args.num("redo-p", 0.25)?,
             burst_keys: (args.num("burst-min", 20)?, args.num("burst-max", 200)?),
+            long_branch_every_s: args.num("long-branch-every-s", 60.0)?,
         })
     }
 
@@ -488,6 +492,7 @@ impl RunParams {
             undo_p: 0.02,
             redo_p: 0.25,
             burst_keys: (20, 200),
+            long_branch_every_s: 60.0,
         }
     }
 }
@@ -717,6 +722,118 @@ impl LaunchFacts {
     }
 }
 
+/// The keystroke identity check: the keystrokes scheduled in the window
+/// (from the generators) against those completed in it (admitted and
+/// materialized, from the writer), compared as sets of `(client, seq)` and
+/// per hot document. Returns the counts and what is wrong: a missing, an
+/// extra, a doubled or a misattributed keystroke, or one admitted without
+/// its materialization.
+pub fn keystroke_identity(
+    generators: &[GenReport],
+    completed: &[&KeyRec],
+    unmaterialized: &[(u16, u32)],
+    hot_labels: &[String],
+) -> (serde_json::Value, Vec<String>) {
+    let mut scheduled: BTreeMap<(u16, u32), u16> = BTreeMap::new();
+    let mut dup_scheduled = 0u64;
+    for g in generators {
+        for &(seq, hot) in &g.window_keys {
+            if scheduled.insert((g.client, seq), hot).is_some() {
+                dup_scheduled += 1;
+            }
+        }
+    }
+    let mut done: BTreeMap<(u16, u32), (u64, u16)> = BTreeMap::new();
+    for k in completed {
+        let e = done.entry((k.client, k.seq)).or_insert((0, k.hot));
+        e.0 += 1;
+    }
+    let missing: Vec<&(u16, u32)> = scheduled.keys().filter(|k| !done.contains_key(k)).collect();
+    let extra = done.keys().filter(|k| !scheduled.contains_key(k)).count();
+    let doubled = done.values().filter(|v| v.0 > 1).count();
+    let misattributed = done
+        .iter()
+        .filter(|(k, v)| scheduled.get(k).is_some_and(|&h| h != v.1))
+        .count();
+    let mut per_doc = serde_json::Map::new();
+    for (i, label) in hot_labels.iter().enumerate() {
+        let s = scheduled.values().filter(|&&d| usize::from(d) == i).count();
+        let c = done.values().filter(|v| usize::from(v.1) == i).count();
+        per_doc.insert(
+            label.clone(),
+            serde_json::json!({"scheduled": s, "completed": c}),
+        );
+    }
+    let mut wrong = Vec::new();
+    if !missing.is_empty() {
+        wrong.push(format!(
+            "{} keystrokes scheduled in the window did not complete (first: {:?})",
+            missing.len(),
+            missing.iter().take(5).collect::<Vec<_>>()
+        ));
+    }
+    if extra > 0 {
+        wrong.push(format!(
+            "{extra} completed keystrokes were not scheduled in the window"
+        ));
+    }
+    if doubled > 0 || dup_scheduled > 0 {
+        wrong.push(format!(
+            "{doubled} keystrokes completed more than once, {dup_scheduled} scheduled more than once"
+        ));
+    }
+    if misattributed > 0 {
+        wrong.push(format!(
+            "{misattributed} keystrokes completed on another document"
+        ));
+    }
+    if !unmaterialized.is_empty() {
+        wrong.push(format!(
+            "{} keystrokes admitted without their document's materialization",
+            unmaterialized.len()
+        ));
+    }
+    let counts = serde_json::json!({
+        "scheduled_in_window": scheduled.len(),
+        "completed_in_window": completed.len(),
+        "not_completed_in_window": missing.len(),
+        "extra": extra,
+        "doubled": doubled,
+        "misattributed": misattributed,
+        "admitted_unmaterialized": unmaterialized.len(),
+        "by_document": per_doc,
+    });
+    (counts, wrong)
+}
+
+/// The host block: [`host_info`], with `low_power_mode` from `pmset -g` on
+/// macOS (`null` if unknown or off macOS). Low Power Mode slows a Mac run;
+/// its numbers stay indicative either way.
+pub fn host_block() -> serde_json::Value {
+    let mut v = serde_json::to_value(host_info()).unwrap_or_default();
+    let lpm = if cfg!(target_os = "macos") {
+        std::process::Command::new("pmset")
+            .arg("-g")
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .and_then(|t| {
+                t.lines().find_map(|l| {
+                    let mut it = l.split_whitespace();
+                    (it.next() == Some("lowpowermode"))
+                        .then(|| it.next().map(|x| x == "1"))
+                        .flatten()
+                })
+            })
+    } else {
+        None
+    };
+    if let Some(m) = v.as_object_mut() {
+        m.insert("low_power_mode".into(), serde_json::json!(lpm));
+    }
+    v
+}
+
 /// Why a run is not official (module docs, "Eligibility").
 pub fn eligibility(
     params: &RunParams,
@@ -766,7 +883,7 @@ pub fn eligibility(
     plan.people = params.people;
     plan.agents = params.agents;
     if *params != plan {
-        r.push("run parameters differ from the plan's (warm-up 120 s, 30 min, imports at minutes 5–25, cold open 1/s, LRU 16, chunk 1024, bursts of 20–200, undo 2 %, redo 25 %)".to_string());
+        r.push("run parameters differ from the plan's (warm-up 120 s, 30 min, imports at minutes 5–25, cold open 1/s, LRU 16, chunk 1024, bursts of 20–200, undo 2 %, redo 25 %, long branch every 60 s)".to_string());
     }
     r.extend(launch.input_failures.iter().cloned());
     for s in stream {
@@ -953,15 +1070,57 @@ pub fn assemble(
     groups.insert("keystroke_long_history".into(), lat(&kl));
     let kshort: Vec<&KeyRec> = ks.iter().copied().filter(|k| !long(k.hot)).collect();
     groups.insert("keystroke_short_history".into(), lat(&kshort));
-    for g in ["control", "agent_block", "agent_long_branch", "agent_edit"] {
-        let v: Vec<u64> = wrep.groups.get(g).map_or_else(Vec::new, |x| {
+    let in_window = |g: &str| -> Vec<u64> {
+        wrep.groups.get(g).map_or_else(Vec::new, |x| {
             x.iter()
                 .filter(|o| win(o.scheduled_ns))
                 .map(|o| o.latency_ns)
                 .collect()
-        });
-        groups.insert(g.into(), percentiles(&v));
+        })
+    };
+    for g in [
+        "undo",
+        "redo",
+        "agent_block",
+        "agent_long_branch",
+        "agent_edit",
+    ] {
+        groups.insert(g.into(), percentiles(&in_window(g)));
     }
+    let mut control = in_window("undo");
+    control.extend(in_window("redo"));
+    groups.insert("control".into(), percentiles(&control));
+    // The actual counts of each kind (B6 review 19): admitted, in the window
+    // and over the whole run.
+    let mut ops_by_class = serde_json::Map::new();
+    ops_by_class.insert(
+        "keystroke".into(),
+        serde_json::json!({"window": ks.len(), "whole_run": wrep.keystrokes.len()}),
+    );
+    for g in [
+        "undo",
+        "redo",
+        "agent_block",
+        "agent_long_branch",
+        "agent_edit",
+        "import_op",
+    ] {
+        let all = wrep.groups.get(g).map_or(0, Vec::len);
+        let w = wrep
+            .groups
+            .get(g)
+            .map_or(0, |x| x.iter().filter(|o| win(o.scheduled_ns)).count());
+        ops_by_class.insert(g.into(), serde_json::json!({"window": w, "whole_run": all}));
+    }
+    let concurrency = serde_json::json!({
+        "stale_parents": generators.iter().map(|g| g.stale_parents).sum::<u64>(),
+        "multi_head_parents": generators.iter().map(|g| g.multi_head_parents).sum::<u64>(),
+        "snapshot_gaps": generators.iter().map(|g| g.snapshot_gaps).sum::<u64>(),
+        "cover_waits": generators.iter().map(|g| g.cover_waits).sum::<u64>(),
+        "cover_timeouts": generators.iter().map(|g| g.cover_timeouts).sum::<u64>(),
+        "syncs_deferred": generators.iter().map(|g| g.syncs_deferred).sum::<u64>(),
+        "note": "stale: parents other than the host's current frontier when the op was made; multi-head: two or more parents",
+    });
     // Imports may drain past the window, so their ops are reported over the
     // whole run, and named so.
     let imp: Vec<u64> = wrep
@@ -1091,16 +1250,16 @@ pub fn assemble(
         "ops": wrep.batches.iter().map(|b| u64::from(b.ops)).sum::<u64>(),
     });
 
-    // Keystrokes scheduled in the window but not completed: never dropped.
-    let sent_in_window: u64 = generators.iter().map(|g| g.keystrokes_in_window).sum();
-    let done_in_window = ks.len() as u64;
-    let missing = sent_in_window.saturating_sub(done_in_window);
-    let keystroke_counts = serde_json::json!({
-        "scheduled_in_window": sent_in_window,
-        "completed_in_window": done_in_window,
-        "not_completed_in_window": missing,
-        "completed_warmup": warm.len(),
-    });
+    // Keystrokes by identity (B6 review 9): never dropped, never doubled.
+    let (mut keystroke_counts, identity) = keystroke_identity(
+        &generators,
+        &ks,
+        &wrep.keystrokes_unmaterialized,
+        &meta.hot.iter().map(|h| h.label.clone()).collect::<Vec<_>>(),
+    );
+    keystroke_counts["completed_warmup"] = serde_json::json!(warm.len());
+    keystroke_counts["ops_by_class"] = serde_json::Value::Object(ops_by_class);
+    keystroke_counts["concurrency"] = concurrency;
 
     // Imports.
     let mut imports = Vec::new();
@@ -1193,12 +1352,6 @@ pub fn assemble(
         reasons: reasons.clone(),
     };
     let swap_used = swap_evidence(&launch.cgroup, &samples);
-    let mut identity = Vec::new();
-    if missing > 0 {
-        identity.push(format!(
-            "{missing} keystrokes scheduled in the window did not complete"
-        ));
-    }
     let (keystroke, memory_gate) = gate_verdicts(&GateInputs {
         ineligible: reasons,
         complete,
@@ -1232,7 +1385,7 @@ pub fn assemble(
         schema: SCHEMA,
         generated_utc_date: date,
         generated_unix: unix,
-        host: host_info(),
+        host: host_block(),
         build: launch.build.clone(),
         eligibility,
         worker: launch.worker_record(),
@@ -1458,6 +1611,46 @@ mod verdict_tests {
             mount_fs_in(info, Path::new("/srv/data")).as_deref(),
             Some("ext4")
         );
+    }
+
+    #[test]
+    fn keystroke_identity_sees_a_swap_that_a_count_would_not() {
+        // The reviewer's case: one slow long-history keystroke missing and a
+        // fast short one doubled leave the totals equal.
+        let g = GenReport {
+            client: 3,
+            window_keys: vec![(1, 0), (2, 1)],
+            ..GenReport::default()
+        };
+        let rec = |seq: u32, hot: u16| KeyRec {
+            scheduled_ns: 0,
+            latency_ns: 1,
+            generate_ns: 0,
+            wake_ns: 0,
+            verify_ns: 0,
+            queue_ns: 0,
+            batch_ns: 0,
+            hot,
+            client: 3,
+            seq,
+        };
+        let labels = vec!["trace:S1".to_string(), "short-0".to_string()];
+        let (a, b) = (rec(2, 1), rec(2, 1));
+        let (counts, wrong) = keystroke_identity(std::slice::from_ref(&g), &[&a, &b], &[], &labels);
+        assert_eq!(counts["completed_in_window"], 2);
+        assert_eq!(counts["not_completed_in_window"], 1);
+        assert_eq!(counts["doubled"], 1);
+        assert_eq!(wrong.len(), 2, "{wrong:?}");
+        // Attributed to the wrong document.
+        let c = rec(1, 1);
+        let d = rec(2, 1);
+        let (counts, wrong) = keystroke_identity(std::slice::from_ref(&g), &[&c, &d], &[], &labels);
+        assert_eq!(counts["misattributed"], 1);
+        assert_eq!(wrong.len(), 1);
+        // Clean.
+        let e = rec(1, 0);
+        let (_, wrong) = keystroke_identity(&[g], &[&e, &d], &[], &labels);
+        assert!(wrong.is_empty(), "{wrong:?}");
     }
 
     #[test]

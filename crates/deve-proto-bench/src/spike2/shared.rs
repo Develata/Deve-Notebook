@@ -13,8 +13,10 @@ use std::time::{Duration, Instant};
 pub enum Class {
     /// A person keystroke: a one-character insert or delete.
     Keystroke,
-    /// A person's `Undo` or `Revert`.
-    Control,
+    /// A person's `Undo` of a burst.
+    Undo,
+    /// A person's redo: a `Revert` of its undo.
+    Redo,
     /// An agent block (1–4 KiB, one insert).
     AgentBlock,
     /// An agent block based on the version recorded at the end of the
@@ -31,6 +33,8 @@ pub enum Class {
 pub struct OpMeta {
     /// The client (people first, then agents); `u16::MAX` for an import.
     pub client: u16,
+    /// The op's sequence number in its client, from 1 (0 for an import).
+    pub seq: u32,
     /// The group.
     pub class: Class,
     /// The open-loop schedule's time for this op (latency starts here).
@@ -58,8 +62,8 @@ pub struct Snapshot {
 /// The host's published versions of one hot document.
 ///
 /// **Invariant:** `current` is the newest snapshot; `history` holds every
-/// snapshot of the last [`HISTORY`] at least, ascending by `at`, and is
-/// never empty; `warm` is the newest snapshot published at or before the end
+/// snapshot of the last [`HISTORY`], plus the newest one older than that
+/// (the window's predecessor), ascending by `at`, and is never empty; `warm` is the newest snapshot published at or before the end
 /// of the warm-up (the initial one if none was).
 #[derive(Debug)]
 pub struct HotView {
@@ -92,21 +96,23 @@ impl HotView {
             self.warm = s.clone();
         }
         self.history.push_back(s.clone());
-        while self.history.len() > 1 && self.history[0].at + HISTORY < s.at {
+        // Keep the predecessor of the window: drop the oldest only while the
+        // next one is itself older than the window, so a lookup at any time
+        // in the window finds the version current then (B6 review 10).
+        while self.history.len() > 1 && self.history[1].at + HISTORY <= s.at {
             self.history.pop_front();
         }
         self.current = s;
     }
 
-    /// The newest snapshot published at or before `t`, or the oldest kept
-    /// if all are newer.
-    pub fn at_or_before(&self, t: Instant) -> Snapshot {
-        self.history
-            .iter()
-            .rev()
-            .find(|s| s.at <= t)
-            .unwrap_or(&self.history[0])
-            .clone()
+    /// The newest snapshot published at or before `t`, and whether there is
+    /// a gap: `true` when every kept snapshot is newer than `t`, in which
+    /// case the oldest kept one is returned.
+    pub fn at_or_before(&self, t: Instant) -> (Snapshot, bool) {
+        match self.history.iter().rev().find(|s| s.at <= t) {
+            Some(s) => (s.clone(), false),
+            None => (self.history[0].clone(), true),
+        }
     }
 }
 
@@ -378,5 +384,34 @@ impl Queues {
             .expect("queue lock")
             .0;
         !(q.interactive.is_empty() && q.bulk.is_empty() && q.interactive_closed && q.bulk_closed)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snap(t0: Instant, s: u64) -> Snapshot {
+        Snapshot {
+            at: t0 + Duration::from_secs(s),
+            frontier: Arc::new(Vec::new()),
+            len: s as u32,
+        }
+    }
+
+    #[test]
+    fn a_stale_lookup_finds_the_version_current_then() {
+        let t0 = Instant::now();
+        let mut v = HotView::new(snap(t0, 0));
+        v.publish(snap(t0, 1), t0);
+        // The next publication is 19 s later: the one at 1 s is older than
+        // the window, but it is the window's predecessor and stays.
+        v.publish(snap(t0, 20), t0);
+        let (s, gap) = v.at_or_before(t0 + Duration::from_secs(15));
+        assert_eq!((s.len, gap), (1, false), "the version current at 15 s");
+        let (s, gap) = v.at_or_before(t0 + Duration::from_secs(20));
+        assert_eq!((s.len, gap), (20, false));
+        v.publish(snap(t0, 40), t0);
+        let (s, gap) = v.at_or_before(t0 + Duration::from_secs(10));
+        assert_eq!((s.len, gap), (20, true), "older than every kept one: a gap");
     }
 }

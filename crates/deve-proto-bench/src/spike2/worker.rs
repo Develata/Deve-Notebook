@@ -460,6 +460,7 @@ pub fn run(
                             let t = Instant::now();
                             let meta = OpMeta {
                                 client: u16::MAX,
+                                seq: 0,
                                 class: Class::Import(k),
                                 scheduled: sent,
                                 woke: sent,
@@ -532,6 +533,7 @@ pub fn run(
         undo_p: params.undo_p,
         redo_p: params.redo_p,
         burst_keys: params.burst_keys,
+        long_branch_every: Duration::from_secs_f64(params.long_branch_every_s.max(0.001)),
     };
     let mut gens = Vec::new();
     for (i, w) in people.into_iter().enumerate() {

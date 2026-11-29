@@ -107,6 +107,10 @@ pub struct KeyRec {
     pub batch_ns: u64,
     /// Its hot document's index (setup order).
     pub hot: u16,
+    /// Its client.
+    pub client: u16,
+    /// Its sequence number in the client.
+    pub seq: u32,
 }
 
 /// One completed op of another group: scheduled time and latency.
@@ -168,6 +172,9 @@ pub struct WriterReport {
     pub imports: Vec<ImportRec>,
     /// Anomalies.
     pub anomalies: Vec<Anomaly>,
+    /// Keystrokes admitted without their document's materialization, as
+    /// `(client, seq)` (a bug; none is expected).
+    pub keystrokes_unmaterialized: Vec<(u16, u32)>,
     /// Each materialization, by class (`hot_long` for S1 and C2,
     /// `hot_short`, `import_final`): its start (ns from the run's start)
     /// and duration, which ends when `visible()` returns, before its result
@@ -179,7 +186,8 @@ pub struct WriterReport {
 pub fn group(c: Class) -> String {
     match c {
         Class::Keystroke => "keystroke".into(),
-        Class::Control => "control".into(),
+        Class::Undo => "undo".into(),
+        Class::Redo => "redo".into(),
         Class::AgentBlock => "agent_block".into(),
         Class::LongBranch => "agent_long_branch".into(),
         Class::AgentEdit => "agent_edit".into(),
@@ -379,10 +387,13 @@ fn run_inner(cx: &WriterCtx, v: &mut Validator<OpMeta>, rep: &mut WriterReport) 
                         (_, Some(fin)) => record(rep, &m, fin, start, &clock, hot),
                         // A keystroke is always on a hot document: a missing
                         // completion time is a bug, never a fallback.
-                        (Class::Keystroke, None) => rep.anomalies.push(Anomaly {
-                            class: group(m.class),
-                            event: "admitted without its document's materialization".into(),
-                        }),
+                        (Class::Keystroke, None) => {
+                            rep.keystrokes_unmaterialized.push((m.client, m.seq));
+                            rep.anomalies.push(Anomaly {
+                                class: group(m.class),
+                                event: "admitted without its document's materialization".into(),
+                            });
+                        }
                         // No viewer (an import op, a creating move): the op
                         // is done when its commit returns.
                         (_, None) => record(rep, &m, t_commit, start, &clock, hot),
@@ -450,6 +461,8 @@ fn record(
             queue_ns: batch_start.saturating_duration_since(m.verified).as_nanos() as u64,
             batch_ns: fin.saturating_duration_since(batch_start).as_nanos() as u64,
             hot,
+            client: m.client,
+            seq: m.seq,
         });
     } else {
         rep.groups.entry(group(m.class)).or_default().push(OpRec {
