@@ -66,6 +66,30 @@ pub fn distinct_keys(events: &[TextEvent]) -> usize {
         .len()
 }
 
+/// The C2 replica's live heap after replay in B2, before B3 (`docs/work/
+/// 1b.md`, B2 results: "C2 0.217 s and 15.1 MB", decimal megabytes,
+/// rounded there to 0.1 MB).
+pub const B2_C2_REPLICA_BYTES: u64 = 15_100_000;
+
+/// The C2 replica after B3 against B2: the "+8.5 MB" of the B3 open
+/// follow-ups, split with the single-intent run.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct B2Comparison {
+    /// What this is, and which part is inferred.
+    pub note: String,
+    /// [`B2_C2_REPLICA_BYTES`] (rounded to 0.1 MB at the source).
+    pub b2_replica_bytes: u64,
+    /// `per_txn.heap.live_delta` now.
+    pub b3_replica_bytes: i64,
+    /// `b3_replica_bytes - b2_replica_bytes`.
+    pub growth_bytes: i64,
+    /// Inferred: `per_txn - single_intent`, the per-transaction intent keys.
+    pub intent_keys_bytes: i64,
+    /// Inferred: `single_intent - b2_replica_bytes`, the other B3
+    /// structures (intent links, effect counts, undo records and the like).
+    pub other_b3_bytes: i64,
+}
+
 /// One replay.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IntentRun {
@@ -105,6 +129,8 @@ pub struct IntentMemMeasurement {
     /// Whether the replayed text matched the trace's `endContent` (`None`
     /// without a trace).
     pub end_content_matched: Option<bool>,
+    /// The comparison with B2, on the C2 trace only.
+    pub b2_comparison: Option<B2Comparison>,
 }
 
 fn one(events: &[TextEvent]) -> Result<(IntentRun, String)> {
@@ -119,7 +145,13 @@ fn one(events: &[TextEvent]) -> Result<(IntentRun, String)> {
 }
 
 /// Runs the measurement on `events` (intent per transaction).
-pub fn measure(events: &[TextEvent], end_content: Option<&str>) -> Result<IntentMemMeasurement> {
+/// `b2_replica_bytes` is the same document's replica in B2, if known
+/// ([`B2_C2_REPLICA_BYTES`] for C2).
+pub fn measure(
+    events: &[TextEvent],
+    end_content: Option<&str>,
+    b2_replica_bytes: Option<u64>,
+) -> Result<IntentMemMeasurement> {
     let per_op_events = per_op_intents(events);
     let single_events = single_intent(events);
     let (per_txn, text_txn) = one(events)?;
@@ -141,7 +173,19 @@ pub fn measure(events: &[TextEvent], end_content: Option<&str>) -> Result<Intent
     let single_diff = per_txn.heap.live_delta - single.heap.live_delta;
     let difference_bytes = per_op.heap.live_delta - per_txn.heap.live_delta;
     let extra_intent_keys = per_op.intent_keys as i64 - per_txn.intent_keys as i64;
+    let b2_comparison = b2_replica_bytes.map(|b2| {
+        let b2_signed = i64::try_from(b2).unwrap_or(i64::MAX);
+        B2Comparison {
+            note: "The +8.5 MB of the B3 open follow-ups is the C2 replica's live heap after B3 against B2 (15.1 MB in docs/work/1b.md, B2 results). Measured: b3_replica_bytes. Inferred, not measured directly: the split into the per-transaction intent keys (per_txn - single_intent, the intent_last hash map) and the other B3 structures (single_intent - B2's 15.1 MB, which also absorbs the 0.1 MB rounding of the B2 figure and any non-B3 change since B2).".to_string(),
+            b2_replica_bytes: b2,
+            b3_replica_bytes: per_txn.heap.live_delta,
+            growth_bytes: per_txn.heap.live_delta - b2_signed,
+            intent_keys_bytes: single_diff,
+            other_b3_bytes: single.heap.live_delta - b2_signed,
+        }
+    });
     Ok(IntentMemMeasurement {
+        b2_comparison,
         construction: "replay the events with one intent per transaction, then a copy with event i given intent i, then the first again, then (reference) a copy with intent 0 for every op; each into a fresh replica dropped before the next".to_string(),
         assertions: vec![
             "the per-op replay's text equals the per-transaction replay's".to_string(),

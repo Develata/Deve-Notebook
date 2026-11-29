@@ -11,6 +11,8 @@
 //!   Θ(L³) of the U2 review, finding 4).
 //! - [`old_delete`]: undoing a delete `k` events back (the long replay of
 //!   spec §3.3, "Equivalent representations").
+//! - [`old_text`] (2b): undoing a fresh delete of the oldest visible text,
+//!   `k` typed edits later, to separate the deleted text's age from `k`.
 //! - [`retained`]: a retained internal state alive alongside a rebuild (the
 //!   B3 fix-round review's doubled peak).
 //! - [`intent_mem`]: memory per intent, one intent per transaction against
@@ -24,12 +26,13 @@
 //! Every scenario asserts, from [`EgWalkerStats`], that the kernel took the
 //! path the scenario is about (a rebuild, the fast path, a retained state).
 //! A scenario that does not happen as intended is an error (measurements 1,
-//! 3 and 4) or is recorded as such without numbers (a `k` of measurement
-//! 2), never reported as a measurement.
+//! 2b, 3 and 4) or is recorded as such without numbers (a `k` of
+//! measurement 2), never reported as a measurement.
 
 pub mod chain;
 pub mod intent_mem;
 pub mod old_delete;
+pub mod old_text;
 pub mod retained;
 pub mod synth;
 
@@ -70,6 +73,9 @@ pub struct Params {
     pub undo_ks: Vec<usize>,
     /// Measurement 2: fresh clones per `k`.
     pub undo_reps: usize,
+    /// Measurement 2b: typed edits between the old-text delete and its
+    /// `Undo` (fresh clones per `k`: `undo_reps`).
+    pub old_text_ks: Vec<usize>,
     /// Events of the synthetic document, when no trace is given.
     pub synthetic_events: usize,
 }
@@ -84,6 +90,7 @@ impl Params {
             chain_reps: 5,
             undo_ks: vec![100, 1_000, 10_000, 100_000],
             undo_reps: 3,
+            old_text_ks: vec![0, 100, 1_000, 10_000],
             synthetic_events: 20_000,
         }
     }
@@ -97,6 +104,7 @@ impl Params {
             chain_reps: 2,
             undo_ks: vec![100, 1_000],
             undo_reps: 1,
+            old_text_ks: vec![0, 100],
             synthetic_events: 2_000,
         }
     }
@@ -109,8 +117,8 @@ pub struct DocumentInfo {
     pub source: String,
     /// `C2`, or `synthetic`.
     pub name: String,
-    /// The trace file read, if any.
-    pub path: Option<String>,
+    /// The trace's file name (no directory), if any, e.g. `C2.json`.
+    pub file: Option<String>,
     /// Size of the trace file in bytes.
     pub file_bytes: Option<u64>,
     /// SHA-256 as pinned in `traces.sha256` (not recomputed in Rust).
@@ -162,7 +170,7 @@ pub fn load_trace(trace_dir: &Path, name: &str) -> Result<Document> {
         info: DocumentInfo {
             source: "trace".to_string(),
             name: name.to_string(),
-            path: Some(path.display().to_string()),
+            file: Some(file.clone()),
             file_bytes: Some(file_bytes),
             sha256: sha_text.as_deref().and_then(|t| sha_for(t, &file)),
             sha256_source: Some(
@@ -187,7 +195,7 @@ pub fn synthetic_document(seed: u64, events: usize) -> Document {
         info: DocumentInfo {
             source: "synthetic".to_string(),
             name: "synthetic".to_string(),
-            path: None,
+            file: None,
             file_bytes: None,
             sha256: None,
             sha256_source: None,
@@ -235,6 +243,8 @@ pub struct B3Artifact {
     pub revert_chain: chain::ChainMeasurement,
     /// Measurement 2.
     pub old_delete_undo: old_delete::OldDeleteMeasurement,
+    /// Measurement 2b.
+    pub old_text_delete_undo: old_text::OldTextMeasurement,
     /// Measurement 3.
     pub retained_rebuild: retained::RetainedMeasurement,
     /// Measurement 4.
@@ -243,15 +253,21 @@ pub struct B3Artifact {
     pub notes: Vec<String>,
 }
 
-/// Runs the four measurements. Measurement 4 runs first, while the process
-/// holds nothing but the events, then 3, 2 and 1.
+/// Runs the measurements. Measurement 4 runs first, while the process
+/// holds nothing but the events, then 3, 2, 2b and 1.
 pub fn run(params: &Params, doc: Document) -> Result<B3Artifact> {
     eprintln!("[b3] memory per intent on {}", doc.info.name);
-    let memory_per_intent = intent_mem::measure(&doc.events, doc.end_content.as_deref())?;
+    // The B2 comparison applies only to the C2 trace itself.
+    let b2 = (doc.info.source == "trace" && doc.info.name == TRACE)
+        .then_some(intent_mem::B2_C2_REPLICA_BYTES);
+    let memory_per_intent = intent_mem::measure(&doc.events, doc.end_content.as_deref(), b2)?;
     eprintln!("[b3] retained state alongside a rebuild");
     let retained_rebuild = retained::measure(&doc.events)?;
     eprintln!("[b3] undo of an old delete");
     let old_delete_undo = old_delete::measure(&doc.events, &params.undo_ks, params.undo_reps)?;
+    eprintln!("[b3] undo of a delete of old text");
+    let old_text_delete_undo =
+        old_text::measure(&doc.events, &params.old_text_ks, params.undo_reps)?;
     eprintln!("[b3] revert chain");
     let revert_chain = chain::measure(&params.chain_lengths, params.chain_reps)?;
     let (secs, today) = now_utc();
@@ -265,6 +281,7 @@ pub fn run(params: &Params, doc: Document) -> Result<B3Artifact> {
         document: doc.info,
         revert_chain,
         old_delete_undo,
+        old_text_delete_undo,
         retained_rebuild,
         memory_per_intent,
         notes: notes(),

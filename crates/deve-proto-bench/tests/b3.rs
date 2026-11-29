@@ -10,7 +10,8 @@
 use deve_crdt::text::{EgWalkerText, ReferenceText, TextReplica, to_string};
 use deve_model::TextOp;
 use deve_proto_bench::b3::{
-    self, Params, SCHEMA, chain, intent_mem, loglog_slope, median, old_delete, retained, synth,
+    self, Params, SCHEMA, chain, intent_mem, loglog_slope, median, old_delete, old_text, retained,
+    synth,
 };
 use deve_proto_bench::convert::convert;
 use deve_proto_bench::trace::TraceFile;
@@ -206,7 +207,7 @@ fn per_op_rewrite_keeps_the_text() {
 #[test]
 fn intent_measurement_is_well_formed() {
     let events = doc(5, 800);
-    let m = intent_mem::measure(&events, None).unwrap();
+    let m = intent_mem::measure(&events, None, None).unwrap();
     assert_eq!(m.events, events.len());
     assert_eq!(m.per_op.intent_keys, events.len());
     assert_eq!(m.per_txn.intent_keys, intent_mem::distinct_keys(&events));
@@ -216,6 +217,64 @@ fn intent_measurement_is_well_formed() {
         m.per_op.intent_keys as i64 - m.per_txn.intent_keys as i64
     );
     assert_eq!(m.end_content_matched, None);
+    assert!(m.b2_comparison.is_none());
+    // With a B2 figure, the split adds up: keys + other = growth.
+    let m = intent_mem::measure(&events, None, Some(1_000)).unwrap();
+    let c = m.b2_comparison.unwrap();
+    assert_eq!(c.b3_replica_bytes, m.per_txn.heap.live_delta);
+    assert_eq!(c.intent_keys_bytes + c.other_b3_bytes, c.growth_bytes);
+}
+
+#[test]
+fn old_text_measurement_is_well_formed() {
+    let events = doc(13, 700);
+    let ks = [0, 5, 60];
+    let m = old_text::measure(&events, &ks, 2).unwrap();
+    assert_eq!(m.events, events.len());
+    let t = &m.target;
+    // The target is the oldest visible character, at its first position.
+    let r = b3::replay(&events).unwrap();
+    let vis = r.visible();
+    let index = |id| events.iter().position(|e| e.id == id).unwrap();
+    let oldest = vis.iter().map(|c| index(c.id.op)).min().unwrap();
+    assert_eq!(t.insert_index, oldest);
+    assert_eq!(index(vis[t.position as usize].id.op), oldest);
+    assert!(
+        vis[..t.position as usize]
+            .iter()
+            .all(|c| index(c.id.op) > oldest)
+    );
+    assert_eq!(t.insert_age, events.len() - oldest);
+    assert_eq!(t.visible_chars, vis.len());
+    assert_eq!(m.ks.len(), ks.len());
+    for (res, &k) in m.ks.iter().zip(&ks) {
+        assert_eq!(res.k, k);
+        assert_eq!(res.min_replayed, (t.insert_age + 1 + k) as u64);
+        assert_eq!(res.samples.len(), 2);
+        assert_eq!(res.ns_summary.count, 2);
+        for s in &res.samples {
+            assert_eq!((s.stats.rebuilds, s.stats.chars_shown), (1, 1));
+            assert!(s.stats.replayed >= res.min_replayed);
+            assert!(s.internal_base_after.unwrap() <= oldest);
+        }
+    }
+}
+
+#[test]
+fn old_text_rejects_an_empty_document() {
+    // Everything typed is deleted again: nothing visible to delete.
+    let mut events = doc(13, 1);
+    let TextOp::Insert { text, .. } = &events[0].op else {
+        panic!("the first event is an insert")
+    };
+    let len = text.chars().count() as u32;
+    let mut del = events[0].clone();
+    del.id = deve_model::OpId::from_u64(2);
+    del.text_parents = deve_model::Frontier::from([events[0].id]);
+    del.op = TextOp::Delete { pos: 0, len };
+    events.push(del);
+    let err = old_text::measure(&events, &[0], 1).unwrap_err().to_string();
+    assert!(err.contains("empty"), "{err}");
 }
 
 #[test]
@@ -259,6 +318,8 @@ fn artifact_end_to_end() {
     assert_eq!(v["params"], serde_json::to_value(Params::quick(9)).unwrap());
     assert_eq!(v["document"]["source"], "synthetic");
     assert_eq!(v["document"]["synthetic_seed"], 9);
+    assert!(v["document"]["file"].is_null());
+    assert!(v["memory_per_intent"]["b2_comparison"].is_null());
     for key in [
         "host",
         "build",
@@ -275,6 +336,10 @@ fn artifact_end_to_end() {
     // The artifact round-trips through its own type.
     let art: b3::B3Artifact = serde_json::from_value(v).unwrap();
     assert_eq!(art.old_delete_undo.ks.len(), Params::quick(9).undo_ks.len());
+    assert_eq!(
+        art.old_text_delete_undo.ks.len(),
+        Params::quick(9).old_text_ks.len()
+    );
     assert!(
         b3::cmd(&["--quick".to_string()]).is_err(),
         "--out is required"
