@@ -38,7 +38,7 @@ fn a_tiny_run_writes_a_complete_artifact() {
         hot_min_bytes: 2_000,
         hot_max_bytes: 4_000,
         imports: vec!["syn-seq".into(), "syn-conc".into()],
-        people: 2,
+        people: 3,
         agents: 3,
     };
     let db_path = dir.join("db.redb");
@@ -52,7 +52,9 @@ fn a_tiny_run_writes_a_complete_artifact() {
     )
     .unwrap();
     let db = Arc::new(store::open(&db_path).unwrap());
-    let minutes = 0.06;
+    // Short bursts, every one undone and every undo redone, so the control
+    // path runs (the plan's 2 % would not, here).
+    let minutes = 0.1;
     let run = RunParams {
         warmup_secs: 1.0,
         minutes,
@@ -60,8 +62,11 @@ fn a_tiny_run_writes_a_complete_artifact() {
         lru: 2,
         chunk_frames: 2,
         import_at_s: default_import_at(minutes * 60.0, 2),
-        people: 2,
+        people: 3,
         agents: 3,
+        undo_p: 1.0,
+        redo_p: 1.0,
+        burst_keys: (3, 8),
     };
     let art = harness::run(&run, db, &frames, &meta).unwrap();
     let j: Value = serde_json::to_value(&art).unwrap();
@@ -111,6 +116,11 @@ fn a_tiny_run_writes_a_complete_artifact() {
     }
     assert!(j["groups"]["keystroke"]["count"].as_u64().unwrap() > 0);
     assert!(j["groups"]["import_op"]["count"].as_u64().unwrap() > 0);
+    assert!(
+        j["groups"]["control"]["count"].as_u64().unwrap_or(0) > 0,
+        "no undo or redo ran: {}",
+        j["generators"]
+    );
     assert!(!j["cold_loads"].as_array().unwrap().is_empty());
     assert_eq!(j["keystroke_counts"]["not_completed_in_window"], 0);
     let c = &j["correctness"];

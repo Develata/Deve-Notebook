@@ -122,3 +122,39 @@ pub fn final_sample(dir: &Option<PathBuf>) -> Final {
         vm_rss_bytes: h.vm_rss_kb.map(|k| k * 1024),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cgroup_files_parse() {
+        let dir = std::env::temp_dir().join(format!("deve-b6-cgroup-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("memory.max"), "max\n").unwrap();
+        std::fs::write(dir.join("memory.current"), "123456\n").unwrap();
+        std::fs::write(dir.join("memory.swap.max"), "0\n").unwrap();
+        std::fs::write(
+            dir.join("memory.events"),
+            "low 0\nhigh 0\nmax 2\noom 1\noom_kill 0\noom_group_kill 0\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("memory.stat"), "anon 4096\nfile 8192\nkernel 1\n").unwrap();
+        let d = Some(dir.clone());
+        assert_eq!(number(&d, "memory.max"), Some(u64::MAX));
+        assert_eq!(number(&d, "memory.current"), Some(123_456));
+        assert_eq!(number(&d, "memory.swap.max"), Some(0));
+        assert_eq!(
+            number(&d, "memory.peak"),
+            None,
+            "a missing file reads as None"
+        );
+        assert_eq!(keyed(&d, "memory.events", "oom_kill"), Some(0));
+        assert_eq!(keyed(&d, "memory.events", "oom"), Some(1));
+        assert_eq!(keyed(&d, "memory.events", "max"), Some(2));
+        assert_eq!(keyed(&d, "memory.stat", "file"), Some(8192));
+        assert_eq!(keyed(&d, "memory.stat", "anon"), Some(4096));
+        assert_eq!(number(&None, "memory.max"), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

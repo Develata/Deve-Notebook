@@ -68,6 +68,12 @@ pub struct Ctx {
     pub hot: Vec<DocId>,
     /// The run's seed.
     pub seed: u64,
+    /// The share of bursts undone at their end (the plan: 0.02).
+    pub undo_p: f64,
+    /// The share of undos redone (the plan: 0.25).
+    pub redo_p: f64,
+    /// Keystrokes per burst, smallest and largest (the plan: 20 and 200).
+    pub burst_keys: (u64, u64),
 }
 
 /// One generator's counts.
@@ -169,25 +175,30 @@ fn send(
 /// A person: bursts of 20–200 keystrokes at about 5 per second (exponential
 /// gaps of mean 200 ms), about 10 % backspaces, then a 2–20 s pause; one
 /// intent per burst; 2 % of bursts undone at their end, a quarter of those
-/// redone; a move to another hot document about every 2 minutes (every
+/// redone (`Ctx::undo_p`, `Ctx::redo_p`); a move to another hot document about every 2 minutes (every
 /// 100–140 s, at a burst start); a sync every 50–300 ms.
 pub fn person(ctx: Ctx, i: usize, client: u16, w: Writer, tx: Sender<Submit>) -> GenReport {
     let sh = &ctx.shared;
     let clock = sh.clock;
-    let mut rng = Rng::derive(ctx.seed, &format!("run-person-{i}"));
+    // Two streams: `rt` draws the schedule (times, burst lengths, which
+    // bursts are undone), `rc` the content. A content draw may depend on
+    // host state (a backspace needs a character before the cursor); the
+    // schedule never does.
+    let mut rt = Rng::derive(ctx.seed, &format!("run-person-{i}-time"));
+    let mut rc = Rng::derive(ctx.seed, &format!("run-person-{i}-content"));
     let mut r = GenReport {
         label: format!("person-{i}"),
         ..GenReport::default()
     };
     let n_hot = ctx.hot.len();
-    let mut doc = rng.index(n_hot);
+    let mut doc = rc.index(n_hot);
     let current = |doc: usize| sh.hot[doc].lock().expect("hot view").current.clone();
     let mut view = View::of(&current(doc));
     let mut sent = 0u64;
     let mut cursor: u32;
-    let mut next_switch = clock.t0 + dur(rng.uniform(100.0, 140.0));
-    let mut next_sync = clock.t0 + dur(rng.uniform(0.05, 0.3));
-    let mut burst_start = clock.t0 + dur(rng.uniform(0.0, 2.0));
+    let mut next_switch = clock.t0 + dur(rt.uniform(100.0, 140.0));
+    let mut next_sync = clock.t0 + dur(rt.uniform(0.05, 0.3));
+    let mut burst_start = clock.t0 + dur(rt.uniform(0.0, 2.0));
 
     // Runs every sync due up to `t` (module docs, "Views").
     macro_rules! syncs_until {
@@ -203,30 +214,33 @@ pub fn person(ctx: Ctx, i: usize, client: u16, w: Writer, tx: Sender<Submit>) ->
                 } else {
                     r.syncs_deferred += 1;
                 }
-                next_sync += dur(rng.uniform(0.05, 0.3));
+                next_sync += dur(rt.uniform(0.05, 0.3));
             }
         };
     }
 
     while burst_start < clock.end {
         if burst_start >= next_switch && n_hot > 1 {
-            doc = (doc + 1 + rng.index(n_hot - 1)) % n_hot;
+            doc = (doc + 1 + rc.index(n_hot - 1)) % n_hot;
             // Another document: its view is independent of in-flight ops on
             // the old one.
             view = View::of(&current(doc));
             r.switches += 1;
-            next_switch += dur(rng.uniform(100.0, 140.0));
+            next_switch += dur(rt.uniform(100.0, 140.0));
         }
         let d = ctx.hot[doc];
-        let intent = ids::intent(&mut rng);
-        let n = rng.range(20, 200);
+        let intent = ids::intent(&mut rc);
+        let n = rt.range(
+            ctx.burst_keys.0.max(1),
+            ctx.burst_keys.1.max(ctx.burst_keys.0.max(1)),
+        );
         r.bursts += 1;
         let mut t = burst_start;
-        cursor = rng.range(0, u64::from(view.base().1)) as u32;
+        cursor = rc.range(0, u64::from(view.base().1)) as u32;
         let mut typed = 0;
         for k in 0..n {
             if k > 0 {
-                t += dur(rng.exp(0.2));
+                t += dur(rt.exp(0.2));
             }
             if t >= clock.end {
                 break;
@@ -238,7 +252,7 @@ pub fn person(ctx: Ctx, i: usize, client: u16, w: Writer, tx: Sender<Submit>) ->
             let woke = Instant::now();
             let (parents, len) = view.base();
             cursor = cursor.min(len);
-            let (payload, new_len) = if cursor > 0 && rng.chance(0.1) {
+            let (payload, new_len) = if cursor > 0 && rc.chance(0.1) {
                 cursor -= 1;
                 (
                     Payload::Delete {
@@ -248,7 +262,7 @@ pub fn person(ctx: Ctx, i: usize, client: u16, w: Writer, tx: Sender<Submit>) ->
                     len - 1,
                 )
             } else {
-                let text = keystroke_char(&mut rng);
+                let text = keystroke_char(&mut rc);
                 cursor += 1;
                 (
                     Payload::Insert {
@@ -270,10 +284,10 @@ pub fn person(ctx: Ctx, i: usize, client: u16, w: Writer, tx: Sender<Submit>) ->
                 return r;
             }
         }
-        if typed > 0 && rng.chance(0.02) {
+        if typed > 0 && rt.chance(ctx.undo_p) {
             // The burst's ops are all in the past of the base: the base is
             // its last keystroke, or a later sync that covers it.
-            t += dur(rng.exp(0.2));
+            t += dur(rt.exp(0.2));
             if t < clock.end {
                 syncs_until!(t);
                 if !sh.sleep_until(t) {
@@ -284,7 +298,7 @@ pub fn person(ctx: Ctx, i: usize, client: u16, w: Writer, tx: Sender<Submit>) ->
                 let undo = w.text(
                     &ctx.repo,
                     d,
-                    ids::intent(&mut rng),
+                    ids::intent(&mut rc),
                     parents,
                     Payload::Undo {
                         target: IntentKey {
@@ -300,8 +314,8 @@ pub fn person(ctx: Ctx, i: usize, client: u16, w: Writer, tx: Sender<Submit>) ->
                 if !send(&tx, woke, client, Class::Control, t, undo.frame, &mut r) {
                     return r;
                 }
-                if rng.chance(0.25) {
-                    t += dur(rng.exp(0.2));
+                if rt.chance(ctx.redo_p) {
+                    t += dur(rt.exp(0.2));
                     if t < clock.end {
                         syncs_until!(t);
                         if !sh.sleep_until(t) {
@@ -311,7 +325,7 @@ pub fn person(ctx: Ctx, i: usize, client: u16, w: Writer, tx: Sender<Submit>) ->
                         let redo = w.text(
                             &ctx.repo,
                             d,
-                            ids::intent(&mut rng),
+                            ids::intent(&mut rc),
                             [undo_id].into_iter().collect(),
                             Payload::Revert {
                                 targets: vec![undo_id],
@@ -326,7 +340,7 @@ pub fn person(ctx: Ctx, i: usize, client: u16, w: Writer, tx: Sender<Submit>) ->
                 }
             }
         }
-        burst_start = t + dur(rng.uniform(2.0, 20.0));
+        burst_start = t + dur(rt.uniform(2.0, 20.0));
     }
     r
 }
@@ -346,7 +360,10 @@ pub fn agent(
 ) -> GenReport {
     let sh = &ctx.shared;
     let clock = sh.clock;
-    let mut rng = Rng::derive(ctx.seed, &format!("run-agent-{i}"));
+    // The schedule (`rt`) and the content (`rc`) draw from separate streams,
+    // as for a person.
+    let mut rt = Rng::derive(ctx.seed, &format!("run-agent-{i}-time"));
+    let mut rc = Rng::derive(ctx.seed, &format!("run-agent-{i}-content"));
     let mut r = GenReport {
         label: format!("agent-{i}"),
         ..GenReport::default()
@@ -369,8 +386,8 @@ pub fn agent(
         .collect();
     long.reverse();
     let mut planned: Vec<(Instant, Ev)> = Vec::new();
-    let first = rng.uniform(10.0, 20.0);
-    let mut next_block = clock.t0 + dur(rng.uniform(0.0, first));
+    let first = rt.uniform(10.0, 20.0);
+    let mut next_block = clock.t0 + dur(rt.uniform(0.0, first));
     // Before the first block, edits go against the current version.
     let mut tip: Option<(OpId, u32)> = None;
     loop {
@@ -378,10 +395,10 @@ pub fn agent(
             if next_block >= clock.end {
                 break;
             }
-            let gap = rng.uniform(10.0, 20.0);
+            let gap = rt.uniform(10.0, 20.0);
             let after = next_block + dur(gap);
-            let mut edits: Vec<Instant> = (0..rng.range(1, 5))
-                .map(|_| next_block + dur(rng.uniform(0.0, gap)))
+            let mut edits: Vec<Instant> = (0..rt.range(1, 5))
+                .map(|_| next_block + dur(rt.uniform(0.0, gap)))
                 .collect();
             edits.sort();
             planned.push((next_block, Ev::Block));
@@ -415,7 +432,7 @@ pub fn agent(
                     if ev == Ev::Long {
                         v.warm.clone()
                     } else {
-                        v.at_or_before(t - dur(rng.uniform(0.0, 10.0)).min(t - clock.t0))
+                        v.at_or_before(t - dur(rc.uniform(0.0, 10.0)).min(t - clock.t0))
                     }
                 };
                 let class = if ev == Ev::Long {
@@ -442,27 +459,27 @@ pub fn agent(
             },
         };
         let (payload, new_len) = match class {
-            Class::AgentEdit if len >= 1 && rng.chance(0.5) => {
-                let n = rng.range(1, 20.min(u64::from(len))) as u32;
-                let pos = rng.range(0, u64::from(len - n)) as u32;
+            Class::AgentEdit if len >= 1 && rc.chance(0.5) => {
+                let n = rc.range(1, 20.min(u64::from(len))) as u32;
+                let pos = rc.range(0, u64::from(len - n)) as u32;
                 (Payload::Delete { pos, len: n }, len - n)
             }
             Class::AgentEdit => {
-                let n = rng.range(1, 20) as usize;
-                let text: String = gen_text(&mut rng, n).chars().take(n).collect();
+                let n = rc.range(1, 20) as usize;
+                let text: String = gen_text(&mut rc, n).chars().take(n).collect();
                 let k = text.chars().count() as u32;
-                let pos = rng.range(0, u64::from(len)) as u32;
+                let pos = rc.range(0, u64::from(len)) as u32;
                 (Payload::Insert { pos, text }, len + k)
             }
             _ => {
-                let bytes = rng.range(1024, 4096) as usize;
-                let text = gen_text(&mut rng, bytes);
+                let bytes = rc.range(1024, 4096) as usize;
+                let text = gen_text(&mut rc, bytes);
                 let k = text.chars().count() as u32;
-                let pos = rng.range(0, u64::from(len)) as u32;
+                let pos = rc.range(0, u64::from(len)) as u32;
                 (Payload::Insert { pos, text }, len + k)
             }
         };
-        let s = w.text(&ctx.repo, d, ids::intent(&mut rng), parents, payload);
+        let s = w.text(&ctx.repo, d, ids::intent(&mut rc), parents, payload);
         match class {
             Class::LongBranch => r.long_branch += 1,
             Class::AgentBlock => {

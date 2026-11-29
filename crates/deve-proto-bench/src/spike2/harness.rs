@@ -93,6 +93,12 @@ pub struct RunParams {
     pub people: usize,
     /// Agents in the run.
     pub agents: usize,
+    /// The share of bursts undone (the plan: 0.02).
+    pub undo_p: f64,
+    /// The share of undos redone (the plan: 0.25).
+    pub redo_p: f64,
+    /// Keystrokes per burst, smallest and largest (the plan: 20 and 200).
+    pub burst_keys: (u64, u64),
 }
 
 /// The default import times: at `k / (n + 1)` of the window for import
@@ -143,15 +149,19 @@ pub struct Growth {
     pub label: String,
     /// The document.
     pub doc: String,
-    /// Heap added by loading it at the start.
+    /// Heap released by dropping a freshly loaded copy at the start: the
+    /// replica's size at load, measured as `released_bytes` is.
     pub load_bytes: i64,
+    /// The raw heap delta of its first load, which also holds what redb's
+    /// read cache kept (diagnostic).
+    pub load_delta_bytes: i64,
     /// Heap released by evicting it at the end.
     pub released_bytes: i64,
     /// Ops at the start.
     pub ops_at_load: u32,
     /// Ops at the end.
     pub ops_at_end: u32,
-    /// `(released − load) / (ops_at_end − ops_at_load)`.
+    /// `(released_bytes − load_bytes) / (ops_at_end − ops_at_load)`.
     pub bytes_per_op_added: Option<f64>,
 }
 
@@ -369,6 +379,9 @@ pub fn cmd(args: &[String]) -> Result<()> {
         import_at_s,
         people: meta.people.len(),
         agents: meta.agents.len(),
+        undo_p: args.num("undo-p", 0.02)?,
+        redo_p: args.num("redo-p", 0.25)?,
+        burst_keys: (args.num("burst-min", 20)?, args.num("burst-max", 200)?),
     };
     let art = run(&params, db, &frames, &meta)?;
     std::fs::write(&out, serde_json::to_string_pretty(&art)? + "\n")
@@ -406,10 +419,18 @@ pub fn run(
     let mut loads = Vec::new();
     let mut initial = Vec::new();
     for d in &hot {
+        // The heap a replica holds at load is measured as at the end: the
+        // heap released by dropping it. The first load's raw delta also holds
+        // what redb's read cache kept, so the replica is loaded, dropped
+        // (measured), and loaded again.
         let before = crate::alloc_count::live_bytes() as i64;
+        v.load_resident(*d)?;
+        let raw = crate::alloc_count::live_bytes() as i64 - before;
+        let held = crate::alloc_count::live_bytes() as i64;
+        drop(v.evict(d));
+        let released = held - crate::alloc_count::live_bytes() as i64;
         let r = v.load_resident(*d)?;
-        let after = crate::alloc_count::live_bytes() as i64;
-        loads.push((after - before, r.ops));
+        loads.push((released, raw, r.ops));
         initial.push((
             r.frontier.iter().copied().collect::<Vec<OpId>>(),
             r.text.visible().len() as u32,
@@ -627,6 +648,9 @@ pub fn run(
         repo: repo.clone(),
         hot: hot.clone(),
         seed,
+        undo_p: params.undo_p,
+        redo_p: params.redo_p,
+        burst_keys: params.burst_keys,
     };
     let mut gens = Vec::new();
     for (i, w) in people.into_iter().enumerate() {
@@ -698,12 +722,13 @@ pub fn run(
         let ops_at_end = r.ops;
         drop(r);
         let released = before - crate::alloc_count::live_bytes() as i64;
-        let (load_bytes, ops_at_load) = loads[i];
+        let (load_bytes, load_delta_bytes, ops_at_load) = loads[i];
         let added = ops_at_end.saturating_sub(ops_at_load);
         growth.push(Growth {
             label,
             doc: hex(&d.0),
             load_bytes,
+            load_delta_bytes,
             released_bytes: released,
             ops_at_load,
             ops_at_end,
@@ -729,6 +754,129 @@ pub fn run(
         params, meta, &clock, complete, failure, &v, wrep, stream, iv, bv, cold_recs, generators,
         round_trip, growth, samples, fin, &shared,
     ))
+}
+
+/// What the two verdicts depend on.
+#[derive(Clone, Debug, Default)]
+pub struct GateInputs {
+    /// Why the setup or run parameters are not the plan's (empty if they
+    /// are).
+    pub plan_reasons: Vec<String>,
+    /// The run completed.
+    pub complete: bool,
+    /// Its failure, if any.
+    pub failure: Option<String>,
+    /// Every correctness check passed.
+    pub correctness_passed: bool,
+    /// The p95 of the window's keystrokes.
+    pub keystroke_p95_ns: Option<u64>,
+    /// Keystrokes scheduled in the window that did not complete.
+    pub keystrokes_missing: u64,
+    /// The process runs in a cgroup v2 (Linux).
+    pub cgroup: bool,
+    /// `memory.max`.
+    pub memory_max: Option<u64>,
+    /// `memory.swap.max`.
+    pub memory_swap_max: Option<u64>,
+    /// `VmHWM`, bytes.
+    pub vm_hwm_bytes: Option<u64>,
+    /// `memory.events` `oom_kill`.
+    pub oom_kill: Option<u64>,
+    /// The most swap seen (samples, `memory.swap.peak`, the end).
+    pub swap_used: u64,
+}
+
+/// The two gates' verdicts (module docs, "Verdicts").
+///
+/// - Keystroke: `not_evaluated` unless the run is complete, under the plan's
+///   parameters, every correctness check passed, every keystroke scheduled
+///   in the window completed, and there is one; then `pass` iff p95 ≤ 16 ms.
+/// - Memory: `fail` on a measured breach (`VmHWM` over 600,000,000 bytes,
+///   an OOM kill, or swap use), whatever else holds; else `not_evaluated`
+///   unless the run is complete, under the plan's parameters, every
+///   correctness check passed, the process is in a cgroup with `memory.max`
+///   768000000 and `memory.swap.max` 0, and `VmHWM` was read; else `pass`.
+pub fn gate_verdicts(g: &GateInputs) -> (Gate, Gate) {
+    let mut common = g.plan_reasons.clone();
+    if !g.complete {
+        common.push(format!("the run did not complete: {:?}", g.failure));
+    }
+    if !g.correctness_passed {
+        common.push("a correctness check failed".to_string());
+    }
+    let mut kr = common.clone();
+    if g.keystrokes_missing > 0 {
+        kr.push(format!(
+            "{} keystrokes scheduled in the window did not complete",
+            g.keystrokes_missing
+        ));
+    }
+    if g.keystroke_p95_ns.is_none() {
+        kr.push("no keystroke in the window".to_string());
+    }
+    let kv = if !kr.is_empty() {
+        "not_evaluated"
+    } else if g.keystroke_p95_ns.is_some_and(|p| p <= KEYSTROKE_P95_NS) {
+        "pass"
+    } else {
+        kr.push(format!(
+            "p95 {:?} ns > {KEYSTROKE_P95_NS}",
+            g.keystroke_p95_ns
+        ));
+        "fail"
+    };
+    let keystroke = Gate {
+        definition: KEYSTROKE_GATE,
+        threshold: KEYSTROKE_P95_NS,
+        measured: g.keystroke_p95_ns,
+        verdict: kv,
+        reasons: kr,
+    };
+    let mut mr = common;
+    if g.cgroup {
+        if g.memory_max != Some(CGROUP_MAX) {
+            mr.push(format!(
+                "memory.max is {:?}, not {CGROUP_MAX}",
+                g.memory_max
+            ));
+        }
+        if g.memory_swap_max != Some(0) {
+            mr.push(format!("memory.swap.max is {:?}, not 0", g.memory_swap_max));
+        }
+    } else {
+        mr.push("no cgroup v2 (off Linux, or not in a scope)".to_string());
+    }
+    if g.vm_hwm_bytes.is_none() {
+        mr.push("VmHWM is not available".to_string());
+    }
+    let mut breach = Vec::new();
+    if let Some(h) = g.vm_hwm_bytes
+        && h > PEAK_BYTES
+    {
+        breach.push(format!("VmHWM {h} > {PEAK_BYTES}"));
+    }
+    if g.oom_kill.is_some_and(|k| k > 0) {
+        breach.push(format!("oom_kill {:?}", g.oom_kill));
+    }
+    if g.swap_used > 0 {
+        breach.push(format!("swap used: {} bytes", g.swap_used));
+    }
+    let mv = if !breach.is_empty() {
+        mr = breach;
+        "fail"
+    } else if !mr.is_empty() {
+        "not_evaluated"
+    } else {
+        "pass"
+    };
+    let memory = Gate {
+        definition: MEMORY_GATE,
+        threshold: PEAK_BYTES,
+        measured: g.vm_hwm_bytes,
+        verdict: mv,
+        reasons: mr,
+    };
+    (keystroke, memory)
 }
 
 /// Builds the artifact from the threads' records.
@@ -965,74 +1113,14 @@ fn assemble(
         import_at_s: default_import_at(window, n),
         people: defaults.people,
         agents: defaults.agents,
+        undo_p: 0.02,
+        redo_p: 0.25,
+        burst_keys: (20, 200),
     };
     if *params != plan_run {
-        plan_reasons.push("run parameters differ from the plan's (warm-up 120 s, 30 min, imports at minutes 5–25, cold open 1/s, LRU 16)".to_string());
+        plan_reasons.push("run parameters differ from the plan's (warm-up 120 s, 30 min, imports at minutes 5–25, cold open 1/s, LRU 16, bursts of 20–200, undo 2 %, redo 25 %)".to_string());
     }
     let plan_defaults = plan_reasons.is_empty();
-    let mut common = plan_reasons.clone();
-    if !complete {
-        common.push(format!("the run did not complete: {failure:?}"));
-    }
-    if !correctness.passed {
-        common.push("a correctness check failed".to_string());
-    }
-    let p95 = groups["keystroke"].as_ref().map(|p| p.p95_ns);
-    let mut kr = common.clone();
-    if missing > 0 {
-        kr.push(format!(
-            "{missing} keystrokes scheduled in the window did not complete"
-        ));
-    }
-    if p95.is_none() {
-        kr.push("no keystroke in the window".to_string());
-    }
-    let kv = if !kr.is_empty() {
-        "not_evaluated"
-    } else if p95.is_some_and(|p| p <= KEYSTROKE_P95_NS) {
-        "pass"
-    } else {
-        "fail"
-    };
-    let keystroke = Gate {
-        definition: KEYSTROKE_GATE,
-        threshold: KEYSTROKE_P95_NS,
-        measured: p95,
-        verdict: kv,
-        reasons: kr,
-    };
-    let mut mr = common;
-    let mut breach = Vec::new();
-    if fin.cgroup.is_none() {
-        mr.push(
-            "no cgroup v2 (off Linux, or not in a scope): VmHWM and the cgroup are not measured"
-                .to_string(),
-        );
-    } else {
-        if fin.memory_max != Some(CGROUP_MAX) {
-            mr.push(format!(
-                "memory.max is {:?}, not {CGROUP_MAX}",
-                fin.memory_max
-            ));
-        }
-        if fin.memory_swap_max != Some(0) {
-            mr.push(format!(
-                "memory.swap.max is {:?}, not 0",
-                fin.memory_swap_max
-            ));
-        }
-    }
-    if fin.vm_hwm_bytes.is_none() {
-        mr.push("VmHWM is not available".to_string());
-    }
-    if let Some(h) = fin.vm_hwm_bytes
-        && h > PEAK_BYTES
-    {
-        breach.push(format!("VmHWM {h} > {PEAK_BYTES}"));
-    }
-    if fin.oom_kill.is_some_and(|k| k > 0) {
-        breach.push(format!("oom_kill {:?}", fin.oom_kill));
-    }
     let swap_used = samples
         .iter()
         .filter_map(|s| s.cgroup_swap_bytes)
@@ -1040,24 +1128,20 @@ fn assemble(
         .unwrap_or(0)
         .max(fin.memory_swap_peak.unwrap_or(0))
         .max(fin.memory_swap_current.unwrap_or(0));
-    if swap_used > 0 {
-        breach.push(format!("swap used: {swap_used} bytes"));
-    }
-    let mv = if !breach.is_empty() && fin.cgroup.is_some() {
-        mr.extend(breach);
-        "fail"
-    } else if !mr.is_empty() {
-        "not_evaluated"
-    } else {
-        "pass"
-    };
-    let memory_gate = Gate {
-        definition: MEMORY_GATE,
-        threshold: PEAK_BYTES,
-        measured: fin.vm_hwm_bytes,
-        verdict: mv,
-        reasons: mr,
-    };
+    let (keystroke, memory_gate) = gate_verdicts(&GateInputs {
+        plan_reasons,
+        complete,
+        failure: failure.clone(),
+        correctness_passed: correctness.passed,
+        keystroke_p95_ns: groups["keystroke"].as_ref().map(|p| p.p95_ns),
+        keystrokes_missing: missing,
+        cgroup: fin.cgroup.is_some(),
+        memory_max: fin.memory_max,
+        memory_swap_max: fin.memory_swap_max,
+        vm_hwm_bytes: fin.vm_hwm_bytes,
+        oom_kill: fin.oom_kill,
+        swap_used,
+    });
     let mut gates = BTreeMap::new();
     gates.insert("keystroke_materialization_p95", keystroke);
     gates.insert("whole_process_peak", memory_gate);
@@ -1095,5 +1179,120 @@ fn assemble(
         correctness,
         generators,
         batch_counts,
+    }
+}
+
+#[cfg(test)]
+mod verdict_tests {
+    use super::*;
+
+    /// A complete plan run on the host that meets both gates.
+    fn clean() -> GateInputs {
+        GateInputs {
+            plan_reasons: Vec::new(),
+            complete: true,
+            failure: None,
+            correctness_passed: true,
+            keystroke_p95_ns: Some(9_000_000),
+            keystrokes_missing: 0,
+            cgroup: true,
+            memory_max: Some(CGROUP_MAX),
+            memory_swap_max: Some(0),
+            vm_hwm_bytes: Some(400_000_000),
+            oom_kill: Some(0),
+            swap_used: 0,
+        }
+    }
+
+    fn verdicts(g: &GateInputs) -> (&'static str, &'static str) {
+        let (k, m) = gate_verdicts(g);
+        (k.verdict, m.verdict)
+    }
+
+    #[test]
+    fn the_verdict_table() {
+        type Case = (
+            &'static str,
+            fn(&mut GateInputs),
+            (&'static str, &'static str),
+        );
+        let cases: [Case; 13] = [
+            ("clean", |_| {}, ("pass", "pass")),
+            (
+                "slow keystrokes",
+                |g| g.keystroke_p95_ns = Some(16_000_001),
+                ("fail", "pass"),
+            ),
+            (
+                "p95 at the threshold",
+                |g| g.keystroke_p95_ns = Some(16_000_000),
+                ("pass", "pass"),
+            ),
+            (
+                "incomplete",
+                |g| g.complete = false,
+                ("not_evaluated", "not_evaluated"),
+            ),
+            (
+                "not the plan's load",
+                |g| g.plan_reasons.push("minutes".into()),
+                ("not_evaluated", "not_evaluated"),
+            ),
+            (
+                "a correctness failure",
+                |g| g.correctness_passed = false,
+                ("not_evaluated", "not_evaluated"),
+            ),
+            (
+                "an unfinished keystroke",
+                |g| g.keystrokes_missing = 1,
+                ("not_evaluated", "pass"),
+            ),
+            (
+                "no keystroke",
+                |g| g.keystroke_p95_ns = None,
+                ("not_evaluated", "pass"),
+            ),
+            (
+                "off Linux",
+                |g| {
+                    g.cgroup = false;
+                    g.memory_max = None;
+                    g.memory_swap_max = None;
+                    g.vm_hwm_bytes = None;
+                    g.oom_kill = None;
+                },
+                ("pass", "not_evaluated"),
+            ),
+            (
+                "a wrong memory.max",
+                |g| g.memory_max = Some(u64::MAX),
+                ("pass", "not_evaluated"),
+            ),
+            (
+                "VmHWM over",
+                |g| g.vm_hwm_bytes = Some(600_000_001),
+                ("pass", "fail"),
+            ),
+            ("an OOM kill", |g| g.oom_kill = Some(1), ("pass", "fail")),
+            (
+                "swap used, in an incomplete run",
+                |g| {
+                    g.swap_used = 4096;
+                    g.complete = false;
+                },
+                ("not_evaluated", "fail"),
+            ),
+        ];
+        for (name, edit, want) in cases {
+            let mut g = clean();
+            edit(&mut g);
+            assert_eq!(verdicts(&g), want, "{name}");
+        }
+        // A not_evaluated or failing verdict says why.
+        let mut g = clean();
+        g.complete = false;
+        let (k, m) = gate_verdicts(&g);
+        assert!(!k.reasons.is_empty() && !m.reasons.is_empty());
     }
 }
