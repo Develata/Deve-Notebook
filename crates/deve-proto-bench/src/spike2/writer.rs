@@ -65,7 +65,7 @@ pub fn bulk_takes(taken: usize, len: usize, elapsed: Duration) -> bool {
 }
 
 /// One committed transaction.
-#[derive(Clone, Debug, serde::Serialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct BatchRec {
     /// Bulk or interactive.
     pub bulk: bool,
@@ -88,7 +88,7 @@ pub struct BatchRec {
 }
 
 /// One completed keystroke: when it was scheduled and where its time went.
-#[derive(Clone, Copy, Debug, serde::Serialize)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct KeyRec {
     /// Its scheduled time, ns from the run's start.
     pub scheduled_ns: u64,
@@ -110,7 +110,7 @@ pub struct KeyRec {
 }
 
 /// One completed op of another group: scheduled time and latency.
-#[derive(Clone, Copy, Debug, serde::Serialize)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct OpRec {
     /// Its scheduled time, ns from the run's start.
     pub scheduled_ns: u64,
@@ -119,7 +119,7 @@ pub struct OpRec {
 }
 
 /// One import as the writer saw it.
-#[derive(Clone, Debug, Default, serde::Serialize)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct ImportRec {
     /// The import's index.
     pub k: usize,
@@ -147,7 +147,7 @@ pub struct ImportRec {
 
 /// An op that was not admitted on its first judgement, or a duplicate:
 /// generators only produce valid, new ops, so each is a bug.
-#[derive(Clone, Debug, serde::Serialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Anomaly {
     /// The group.
     pub class: String,
@@ -156,7 +156,7 @@ pub struct Anomaly {
 }
 
 /// Everything the writer recorded.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct WriterReport {
     /// Every transaction.
     pub batches: Vec<BatchRec>,

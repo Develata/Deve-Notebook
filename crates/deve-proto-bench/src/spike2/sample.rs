@@ -43,7 +43,7 @@ fn keyed(dir: &Option<PathBuf>, file: &str, key: &str) -> Option<u64> {
 }
 
 /// One sample, taken once a second.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, serde::Deserialize)]
 pub struct Sample {
     /// Seconds since the run's start.
     pub t_s: f64,
@@ -70,7 +70,7 @@ pub fn sample(dir: &Option<PathBuf>, t_s: f64) -> Sample {
 }
 
 /// The cgroup and process memory at the end of the run.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, serde::Deserialize)]
 pub struct Final {
     /// The cgroup directory, if any.
     pub cgroup: Option<String>,

@@ -8,8 +8,9 @@
 //! - [`ids`] and [`rng`]: deterministic identities, signed ops, the PRNG;
 //! - [`corpus`]: `spike2-setup`, the corpus and the import frame file;
 //! - [`frames`]: the frame file;
-//! - [`harness`]: `spike2-run`, the measured process and its artifact, with
-//!   [`load`] (the generators), [`writer`], [`shared`] and [`sample`].
+//! - [`harness`]: `spike2-run`, the launcher and its artifact, with
+//!   [`worker`] (the measured process), [`load`] (the generators),
+//!   [`writer`], [`shared`] and [`sample`].
 //!
 //! `spike2-setup` builds the corpus database and the import frame file in
 //! its own process; `spike2-run` is the measured process.
@@ -25,6 +26,7 @@ pub mod sample;
 pub mod shared;
 pub mod store;
 pub mod validate;
+pub mod worker;
 pub mod writer;
 
 use anyhow::Result;

@@ -1,66 +1,85 @@
-//! B6.3: `spike2-run`, the measured process (`docs/work/1b-b6.md`, "The
-//! run", "Gates", "Correctness checks"), and its artifact.
+//! B6.3: `spike2-run`, the launcher (`docs/work/1b-b6.md`, "The run",
+//! "Gates", "Correctness checks", "Host and procedure"), and its artifact.
 //!
-//! # Threads
+//! # Launcher and worker (B6 review, blocker 6)
 //!
-//! - one generator per person and per agent, and the import streamer
-//!   ([`super::load`]);
-//! - two verifiers, interactive and bulk, each FIFO: stages 1–4 and 6;
-//! - the writer ([`super::writer`]): stages 5 and 7–12, commits,
-//!   materialization;
-//! - the reader: one cold open per second, materialized when opened, through read transactions,
-//!   concurrently with the writer (MVCC), with an LRU of 16 replicas;
-//! - the sampler: memory once a second.
+//! `spike2-run` is the launcher. It checks the inputs (below), then starts
+//! the same binary as a child, `spike2-run ... --worker --raw PATH`, inside
+//! its own cgroup: the worker ([`super::worker`]) is the measured process.
+//! After the worker exits, the launcher records its exit status (a signal
+//! suggests an OOM kill), reads the cgroup's final `memory.peak`,
+//! `memory.events` and swap, and only then builds the percentiles and the
+//! artifact. The memory gate reads the worker's sealed `VmHWM`.
 //!
-//! # Memory policy
+//! **Exit code.** 0 means the run completed, every correctness check
+//! passed, and the artifact was written; the verdicts live in the
+//! artifact. A run that did not complete, or a correctness failure, exits
+//! non-zero (after writing the artifact).
 //!
-//! The hot replicas stay resident; opened cold documents stay in the
-//! reader's LRU of 16, oldest evicted; an imported document is evicted when
-//! its import completes; the tree replica holds every node. Nothing reads
-//! the frame file or the corpus whole: imports stream in chunks, and cold
-//! documents are replayed one at a time.
+//! # Eligibility (B6 review, blockers 2–4)
+//!
+//! A gate shows `pass` or `fail` only on an *official* run; on any other it
+//! shows its measured value as `not_evaluated`, with the reasons. A run is
+//! official only if all of these hold:
+//!
+//! - Linux; the worker's cgroup has `memory.max` 768000000 and
+//!   `memory.swap.max` 0;
+//! - the database's filesystem, read from `/proc/self/mountinfo`, is not
+//!   tmpfs or ramfs;
+//! - a release build with `git_source_dirty = false`;
+//! - the plan's parameters, with the fixed chunk size of 1024 frames;
+//! - the verified inputs ([`input_checks`], run by the launcher before the
+//!   worker starts, so they stay out of the measured peak): every trace's
+//!   SHA-256 as setup read it equals the pin compiled into this binary
+//!   (`traces.sha256`), and the setup manifest matches the plan: 10,000 cold
+//!   documents, all within 2–50 KiB; the hot documents S1, C2 and six short
+//!   ones with their initial sizes and op counts; the five import sections
+//!   with their frame counts;
+//! - no import started more than 1 s after its scheduled arrival (imports
+//!   keep their absolute times; one blocked by the previous import is
+//!   late). An import that drains past the end of the window is reported
+//!   separately, and is not lateness.
+//!
+//! # Verdicts
+//!
+//! - **Keystroke:** `not_evaluated` unless the run is official, complete,
+//!   every correctness check passed, and every keystroke scheduled in the
+//!   window completed (by identity, [`super::writer`]); then `pass` iff
+//!   p95 ≤ 16 ms.
+//! - **Memory:** a missing reading is never a pass. A measured breach
+//!   (sealed `VmHWM` over 600,000,000 bytes, `oom_kill` above 0, swap used)
+//!   is `fail` on an official run; on any other run it is reported in
+//!   `diagnostic_breaches`, and the verdict stays `not_evaluated` with its
+//!   reasons. Otherwise `pass` needs an official, complete, correct run, a
+//!   sealed `VmHWM` within the threshold, `oom_kill == 0` read from
+//!   `memory.events`, and evidence that the whole run used no swap
+//!   (`memory.swap.peak` 0, or else every sample's and the final
+//!   `memory.swap.current` 0).
 //!
 //! # Peaks
 //!
-//! The whole-run allocator peak (`memory.allocator_whole_run_peak_bytes`)
-//! is `alloc_count::run_peak_bytes`, a maximum the allocator updates on
-//! every allocation and no window resets. Each import's own merge peak, the
-//! allocator's window peak since that import's start
-//! (`Shared::reset_window_peak`), is reported under `imports`.
-//!
-//! # Verdicts (conservative readings, reported)
-//!
-//! A gate shows `pass` or `fail` only for a complete run under the plan's
-//! load: the default setup and run parameters, every correctness check
-//! passed, and every keystroke scheduled in the window completed. Otherwise
-//! it shows its measured value with `not_evaluated` and the reasons. The
-//! memory gate is also `not_evaluated` off Linux or without the cgroup the
-//! plan fixes (`memory.max` 768000000, `memory.swap.max` 0); a breach of the
-//! peak, an OOM kill or swap use shows `fail` whenever it is measured.
+//! The whole-run allocator peak is `alloc_count::run_peak_bytes`, which the
+//! allocator updates on every allocation and no window resets. Each
+//! import's own merge peak, the allocator's window peak since that import's
+//! start (`Shared::reset_window_peak`), is reported under `imports`.
 
-use super::corpus::{SetupParams, client, parse_hex32, read_meta};
-use super::ids::Repo;
-use super::load::{self, BulkMsg, Ctx, GenReport, Section, StreamRec, Submit};
-use super::rng::Rng;
-use super::sample::{self, Final, Sample};
-use super::shared::{Class, Clock, HotView, Item, Level, OpMeta, Queues, Shared, Snapshot};
-use super::store::{self, DOC_OPS, META, hex, load_doc};
-use super::validate::{Counts, Validator, verify};
-use super::writer::{self, BatchRec, ImportRec, KeyRec, WriterCtx, WriterReport};
+use super::corpus::{IMPORT_TRACES, SetupMeta, SetupParams, read_meta};
+use super::load::GenReport;
+use super::load::StreamRec;
+use super::sample::{self, Final};
+use super::store::{self, META};
+use super::validate::Counts;
+use super::worker::{ColdRec, Growth, RawRun, Seal};
+use super::writer::{self, BatchRec, ImportRec, KeyRec};
 use crate::args::Args;
 use crate::host::{BuildInfo, HostInfo, build_info, host_info, now_utc};
+use crate::run::sha_for;
 use crate::stats::{Percentiles, percentiles};
 use anyhow::{Context, Result, bail};
-use deve_crdt::text::{EgWalkerText, TextReplica, to_string};
-use deve_model::{DocId, NodeId, OpId};
-use redb::{Database, ReadableDatabase, ReadableTable};
-use serde::Serialize;
-use std::collections::{BTreeMap, VecDeque};
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use redb::{ReadableDatabase, ReadableTable};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 /// The artifact's schema.
 pub const SCHEMA: &str = "deve-proto-bench/b6-spike2/v1";
@@ -81,9 +100,18 @@ pub const KEYSTROKE_P95_NS: u64 = 16_000_000;
 pub const PEAK_BYTES: u64 = 600_000_000;
 /// The cgroup the plan fixes.
 pub const CGROUP_MAX: u64 = 768_000_000;
-
+/// The import chunk size of an official run.
+pub const CHUNK_FRAMES: usize = 1024;
+/// The largest chunk any run accepts, so a chunk never holds a section.
+pub const MAX_CHUNK_FRAMES: usize = 65_536;
+/// An import blocked this long past its scheduled arrival makes the run
+/// ineligible.
+pub const MAX_IMPORT_LATENESS_NS: u64 = 1_000_000_000;
+/// The trace pins, compiled in: an official run's traces must match them
+/// whatever `--sha-file` setup was given.
+pub const TRACE_PINS: &str = include_str!("../../traces.sha256");
 /// The run's parameters.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RunParams {
     /// Warm-up, seconds.
     pub warmup_secs: f64,
@@ -126,55 +154,128 @@ pub struct Gate {
     pub definition: &'static str,
     /// The threshold.
     pub threshold: u64,
-    /// The measured value (ns or bytes), if any.
+    /// The measured value (ns or bytes), if any, on any run.
     pub measured: Option<u64>,
     /// `pass`, `fail` or `not_evaluated`.
     pub verdict: &'static str,
-    /// Why a verdict is `not_evaluated` or `fail`.
+    /// Why the verdict is `not_evaluated` or `fail`.
+    pub reasons: Vec<String>,
+    /// Breaches measured on a run that is not official: diagnostics, not
+    /// verdicts (module docs, "Verdicts").
+    pub diagnostic_breaches: Vec<String>,
+}
+
+/// Whether the run is official, and why not (module docs, "Eligibility").
+#[derive(Clone, Debug, Serialize)]
+pub struct Eligibility {
+    /// Every condition holds.
+    pub eligible: bool,
+    /// The conditions that do not.
     pub reasons: Vec<String>,
 }
 
-/// One cold open.
-#[derive(Clone, Copy, Debug, Serialize)]
-pub struct ColdRec {
-    /// Scheduled, ns from the run's start.
-    pub scheduled_ns: u64,
-    /// Start of the read transaction to `visible()`, or for an LRU hit the
-    /// `visible()` call alone.
-    pub latency_ns: u64,
-    /// Characters.
-    pub chars: u64,
-    /// Ops replayed.
-    pub ops: u32,
-    /// Served from the LRU.
-    pub lru_hit: bool,
-    /// The `visible()` call alone (the cold document's materialization).
-    pub materialize_ns: u64,
+/// What the two verdicts depend on.
+#[derive(Clone, Debug, Default)]
+pub struct GateInputs {
+    /// Why the run is not official (empty if it is).
+    pub ineligible: Vec<String>,
+    /// The run completed.
+    pub complete: bool,
+    /// Its failure, if any.
+    pub failure: Option<String>,
+    /// Every correctness check passed.
+    pub correctness_passed: bool,
+    /// The p95 of the window's keystrokes.
+    pub keystroke_p95_ns: Option<u64>,
+    /// What the keystroke identity check found wrong (empty if nothing).
+    pub keystroke_identity: Vec<String>,
+    /// The worker's sealed `VmHWM`, bytes.
+    pub vm_hwm_bytes: Option<u64>,
+    /// `memory.events` `oom_kill`, read by the launcher after the worker.
+    pub oom_kill: Option<u64>,
+    /// The most swap the whole run used, if there is evidence for the whole
+    /// run; `None` when there is none.
+    pub swap_used: Option<u64>,
 }
 
-/// One hot document's growth (`docs/work/1b-b6.md`, "Recorded alongside").
-#[derive(Clone, Debug, Serialize)]
-pub struct Growth {
-    /// The setup label.
-    pub label: String,
-    /// The document.
-    pub doc: String,
-    /// Heap released by dropping a freshly loaded copy at the start: the
-    /// replica's size at load, measured as `released_bytes` is.
-    pub load_bytes: i64,
-    /// The raw heap delta of its first load, which also holds what redb's
-    /// read cache kept (diagnostic).
-    pub load_delta_bytes: i64,
-    /// Heap released by evicting it at the end.
-    pub released_bytes: i64,
-    /// Ops at the start.
-    pub ops_at_load: u32,
-    /// Ops at the end.
-    pub ops_at_end: u32,
-    /// Visible characters at the end.
-    pub chars_at_end: u64,
-    /// `(released_bytes − load_bytes) / (ops_at_end − ops_at_load)`.
-    pub bytes_per_op_added: Option<f64>,
+/// The two gates' verdicts (module docs, "Verdicts").
+pub fn gate_verdicts(g: &GateInputs) -> (Gate, Gate) {
+    let mut common = g.ineligible.clone();
+    if !g.complete {
+        common.push(format!("the run did not complete: {:?}", g.failure));
+    }
+    if !g.correctness_passed {
+        common.push("a correctness check failed".to_string());
+    }
+    let mut kr = common.clone();
+    kr.extend(g.keystroke_identity.iter().cloned());
+    if g.keystroke_p95_ns.is_none() {
+        kr.push("no keystroke in the window".to_string());
+    }
+    let kv = if !kr.is_empty() {
+        "not_evaluated"
+    } else if g.keystroke_p95_ns.is_some_and(|p| p <= KEYSTROKE_P95_NS) {
+        "pass"
+    } else {
+        kr.push(format!(
+            "p95 {:?} ns > {KEYSTROKE_P95_NS}",
+            g.keystroke_p95_ns
+        ));
+        "fail"
+    };
+    let keystroke = Gate {
+        definition: KEYSTROKE_GATE,
+        threshold: KEYSTROKE_P95_NS,
+        measured: g.keystroke_p95_ns,
+        verdict: kv,
+        reasons: kr,
+        diagnostic_breaches: Vec::new(),
+    };
+
+    // Unknown stays unknown: each missing reading is a reason.
+    let mut mr = common;
+    if g.vm_hwm_bytes.is_none() {
+        mr.push("no sealed VmHWM from the worker".to_string());
+    }
+    if g.oom_kill.is_none() {
+        mr.push("memory.events oom_kill was not read".to_string());
+    }
+    if g.swap_used.is_none() {
+        mr.push("no evidence that the whole run used no swap".to_string());
+    }
+    let mut breach = Vec::new();
+    if let Some(h) = g.vm_hwm_bytes
+        && h > PEAK_BYTES
+    {
+        breach.push(format!("VmHWM {h} > {PEAK_BYTES}"));
+    }
+    if let Some(k) = g.oom_kill
+        && k > 0
+    {
+        breach.push(format!("oom_kill {k}"));
+    }
+    if let Some(s) = g.swap_used
+        && s > 0
+    {
+        breach.push(format!("swap used: {s} bytes"));
+    }
+    let official = g.ineligible.is_empty();
+    let (mv, reasons, diagnostic) = if !breach.is_empty() && official {
+        ("fail", breach, Vec::new())
+    } else if !mr.is_empty() || !breach.is_empty() {
+        ("not_evaluated", mr, breach)
+    } else {
+        ("pass", Vec::new(), Vec::new())
+    };
+    let memory = Gate {
+        definition: MEMORY_GATE,
+        threshold: PEAK_BYTES,
+        measured: g.vm_hwm_bytes,
+        verdict: mv,
+        reasons,
+        diagnostic_breaches: diagnostic,
+    };
+    (keystroke, memory)
 }
 
 /// One import, joined from the streamer, the bulk verifier and the writer.
@@ -182,6 +283,14 @@ pub struct Growth {
 pub struct ImportOut {
     /// The trace.
     pub name: String,
+    /// How long after its scheduled arrival it started, s (blocked by the
+    /// previous import; over 1 s makes the run ineligible).
+    pub lateness_s: Option<f64>,
+    /// How long it ran past the end of the window, s (draining; not
+    /// lateness).
+    pub drained_past_window_s: Option<f64>,
+    /// The writer admitted every frame of its section.
+    pub admitted_matches_frames: bool,
     /// The streamer's view.
     pub stream: Option<StreamRec>,
     /// Verification time in the bulk verifier, ns.
@@ -236,6 +345,10 @@ pub struct Artifact {
     pub host: HostInfo,
     /// The build.
     pub build: BuildInfo,
+    /// Whether the run is official (module docs, "Eligibility").
+    pub eligibility: Eligibility,
+    /// How the worker ended, and its seal.
+    pub worker: serde_json::Value,
     /// Whether the run completed.
     pub complete: bool,
     /// Why not.
@@ -244,7 +357,8 @@ pub struct Artifact {
     pub params: RunParams,
     /// The setup parameters.
     pub setup: SetupParams,
-    /// Whether every parameter is the plan's.
+    /// Whether every parameter is the plan's (one of the eligibility
+    /// conditions).
     pub plan_defaults: bool,
     /// What a PASS certifies.
     pub certifies: &'static str,
@@ -281,674 +395,522 @@ fn ns_list<T>(v: &[T], f: impl Fn(&T) -> u64) -> Vec<u64> {
     v.iter().map(f).collect()
 }
 
-/// The reader thread (module docs).
-fn reader(
-    shared: Arc<Shared>,
-    db: Arc<Database>,
-    cold: Vec<DocId>,
-    interval: Duration,
-    cap: usize,
-    seed: u64,
-) -> Result<Vec<ColdRec>> {
-    let clock = shared.clock;
-    let mut rng = Rng::derive(seed, "run-reader");
-    let mut lru: VecDeque<(DocId, EgWalkerText, u32)> = VecDeque::new();
-    let mut out = Vec::new();
-    if cold.is_empty() {
-        return Ok(out);
-    }
-    for k in 0u32.. {
-        let t = clock.t0 + interval * k;
-        if t >= clock.end || !shared.sleep_until(t) {
-            break;
+/// The run's paths, from `--out-dir`, `--db`, `--frames` and `--out`.
+#[derive(Clone, Debug)]
+pub struct Paths {
+    /// The setup database.
+    pub db: PathBuf,
+    /// The import frame file.
+    pub frames: PathBuf,
+    /// The artifact.
+    pub out: PathBuf,
+}
+
+impl Paths {
+    /// The paths of `args`.
+    pub fn of(args: &Args) -> Self {
+        let out_dir = PathBuf::from(args.get("out-dir").unwrap_or("target/spike2"));
+        Self {
+            db: args
+                .get("db")
+                .map_or_else(|| out_dir.join("spike2.redb"), PathBuf::from),
+            frames: args
+                .get("frames")
+                .map_or_else(|| out_dir.join("imports.frames"), PathBuf::from),
+            out: args
+                .get("out")
+                .map_or_else(|| out_dir.join("spike2-run.json"), PathBuf::from),
         }
-        let d = cold[rng.index(cold.len())];
-        let rec = if let Some(i) = lru.iter().position(|x| x.0 == d) {
-            let e = lru.remove(i).expect("found");
-            let t1 = Instant::now();
-            let visible = e.1.visible();
-            let lat = t1.elapsed().as_nanos() as u64;
-            let chars = std::hint::black_box(&visible).len() as u64;
-            drop(visible);
-            let ops = e.2;
-            lru.push_back(e);
-            ColdRec {
-                scheduled_ns: clock.rel_ns(t),
-                latency_ns: lat,
-                chars,
-                ops,
-                lru_hit: true,
-                materialize_ns: lat,
+    }
+
+    /// The worker's raw file, next to the artifact.
+    pub fn raw(&self) -> PathBuf {
+        let mut name = self.out.file_name().unwrap_or_default().to_os_string();
+        name.push(".raw.jsonl");
+        self.out.with_file_name(name)
+    }
+}
+
+impl RunParams {
+    /// The parameters of `args` for a setup with `n_imports` imports:
+    /// `--warmup-secs`, `--minutes`, `--import-at`, `--cold-open-ms`,
+    /// `--lru`, `--chunk-frames`, `--undo-p`, `--redo-p`, `--burst-min`,
+    /// `--burst-max`, `--long-branch-every-s`. Each defaults to the plan's
+    /// value.
+    pub fn from_args(args: &Args, n_imports: usize) -> Result<Self> {
+        let warmup_secs: f64 = args.num("warmup-secs", 120.0)?;
+        let minutes: f64 = args.num("minutes", 30.0)?;
+        let import_at_s = match args.get("import-at") {
+            Some(s) => s
+                .split(',')
+                .filter(|x| !x.is_empty())
+                .map(|x| x.parse::<f64>().context("bad --import-at"))
+                .collect::<Result<Vec<_>>>()?,
+            None => default_import_at(minutes * 60.0, n_imports),
+        };
+        if import_at_s.len() != n_imports {
+            bail!(
+                "--import-at lists {} times for {n_imports} imports",
+                import_at_s.len()
+            );
+        }
+        let chunk_frames: usize = args.num("chunk-frames", CHUNK_FRAMES)?;
+        if chunk_frames == 0 || chunk_frames > MAX_CHUNK_FRAMES {
+            bail!("--chunk-frames must be in 1..={MAX_CHUNK_FRAMES}");
+        }
+        Ok(Self {
+            warmup_secs,
+            minutes,
+            cold_open_ms: args.num("cold-open-ms", 1000)?,
+            lru: args.num("lru", 16)?,
+            chunk_frames,
+            import_at_s,
+            people: 0,
+            agents: 0,
+            undo_p: args.num("undo-p", 0.02)?,
+            redo_p: args.num("redo-p", 0.25)?,
+            burst_keys: (args.num("burst-min", 20)?, args.num("burst-max", 200)?),
+        })
+    }
+
+    /// The plan's run parameters for a setup with `n_imports` imports.
+    pub fn plan(n_imports: usize) -> Self {
+        let d = SetupParams::default();
+        Self {
+            warmup_secs: 120.0,
+            minutes: 30.0,
+            cold_open_ms: 1000,
+            lru: 16,
+            chunk_frames: CHUNK_FRAMES,
+            import_at_s: default_import_at(30.0 * 60.0, n_imports),
+            people: d.people,
+            agents: d.agents,
+            undo_p: 0.02,
+            redo_p: 0.25,
+            burst_keys: (20, 200),
+        }
+    }
+}
+
+/// The plan's hot documents: label, ops and characters for a trace (from
+/// the pinned trace: its events and its `endContent` length).
+const HOT_TRACE_SHAPE: [(&str, u64, u64); 2] = [
+    ("trace:S1", 166_296, 314_556),
+    ("trace:C2", 160_700, 528_700),
+];
+/// The plan's import sections: the creating move plus the trace's events.
+const IMPORT_FRAMES: [(&str, u64); 5] = [
+    ("S2", 67_621),
+    ("S3", 84_636),
+    ("C1", 146_076),
+    ("A1", 53_623),
+    ("automerge-paper", 259_779),
+];
+
+/// The inputs of an official run, checked against D39's (module docs,
+/// "Eligibility"); returns what differs. Reads only the setup record and
+/// the cold-document list.
+pub fn input_checks(meta: &SetupMeta, cold_ids_len: usize) -> Vec<String> {
+    let mut bad = Vec::new();
+    // Traces: the bytes setup read, against the compiled pins.
+    for o in meta
+        .hot_oracles
+        .iter()
+        .chain(meta.imports.iter().map(|i| &i.oracle))
+    {
+        match sha_for(TRACE_PINS, &format!("{}.json", o.trace)) {
+            Some(pin) if pin.eq_ignore_ascii_case(&o.sha256) => {}
+            Some(pin) => bad.push(format!(
+                "trace {}: setup read SHA-256 {}, the pin is {pin}",
+                o.trace, o.sha256
+            )),
+            None => bad.push(format!("trace {}: no compiled pin", o.trace)),
+        }
+    }
+    // Hot documents.
+    let d = SetupParams::default();
+    let labels: Vec<&str> = meta.hot.iter().map(|h| h.label.as_str()).collect();
+    let mut want: Vec<String> = HOT_TRACE_SHAPE.iter().map(|x| x.0.to_string()).collect();
+    want.extend((0..d.hot_short).map(|k| format!("short-{k}")));
+    if labels != want.iter().map(String::as_str).collect::<Vec<_>>() {
+        bad.push(format!("hot documents {labels:?}, the plan's are {want:?}"));
+    }
+    for h in &meta.hot {
+        if let Some(&(_, ops, chars)) = HOT_TRACE_SHAPE.iter().find(|x| x.0 == h.label) {
+            if h.ops != ops || h.chars != chars {
+                bad.push(format!(
+                    "{}: {} ops and {} characters, the plan's trace has {ops} and {chars}",
+                    h.label, h.ops, h.chars
+                ));
             }
         } else {
-            let t1 = Instant::now();
-            let txn = db.begin_read()?;
-            let l = load_doc(&txn.open_table(DOC_OPS)?, d)?;
-            let t2 = Instant::now();
-            let visible = l.text.visible();
-            let end = Instant::now();
-            let chars = std::hint::black_box(&visible).len() as u64;
-            drop(visible);
-            let mat = (end - t2).as_nanos() as u64;
-            let lat = (end - t1).as_nanos() as u64;
-            drop(txn);
-            lru.push_back((d, l.text, l.ops));
-            if lru.len() > cap {
-                lru.pop_front();
+            let (lo, hi) = (d.hot_min_bytes as u64, d.hot_max_bytes as u64);
+            let max_ops = (d.max_blocks + d.max_person_edits) as u64;
+            if h.bytes < lo || h.bytes > hi || h.ops == 0 || h.ops > max_ops {
+                bad.push(format!(
+                    "{}: {} bytes and {} ops, the plan's short documents hold {lo}–{hi} bytes in 1–{max_ops} ops",
+                    h.label, h.bytes, h.ops
+                ));
             }
-            ColdRec {
-                scheduled_ns: clock.rel_ns(t),
-                latency_ns: lat,
-                chars,
-                ops: l.ops,
-                lru_hit: false,
-                materialize_ns: mat,
+        }
+    }
+    // Import sections.
+    let names: Vec<&str> = meta.imports.iter().map(|i| i.name.as_str()).collect();
+    if names != IMPORT_TRACES {
+        bad.push(format!(
+            "imports {names:?}, the plan's are {IMPORT_TRACES:?}"
+        ));
+    }
+    for i in &meta.imports {
+        match IMPORT_FRAMES.iter().find(|x| x.0 == i.name) {
+            Some(&(_, frames)) if frames == i.frames => {}
+            Some(&(_, frames)) => bad.push(format!(
+                "import {}: {} frames, the plan's has {frames}",
+                i.name, i.frames
+            )),
+            None => {}
+        }
+    }
+    // Cold documents.
+    if meta.cold_docs != d.cold_docs as u64 || cold_ids_len != d.cold_docs {
+        bad.push(format!(
+            "{} cold documents ({cold_ids_len} listed), the plan's are {}",
+            meta.cold_docs, d.cold_docs
+        ));
+    }
+    let s = &meta.cold_sizes;
+    if s.count != d.cold_docs as u64
+        || s.outside != 0
+        || s.lo != d.cold_min_bytes as u64
+        || s.hi != d.cold_max_bytes as u64
+    {
+        bad.push(format!(
+            "cold sizes: {} documents, {} outside {}–{} bytes",
+            s.count, s.outside, s.lo, s.hi
+        ));
+    }
+    bad
+}
+
+/// The filesystem type of the mount holding `path` (Linux, from
+/// `/proc/self/mountinfo`: the longest mount point that is a prefix of the
+/// canonical path); `None` off Linux or if it cannot be read.
+pub fn mount_fs(path: &Path) -> Option<String> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let dir = path.parent().unwrap_or(path).canonicalize().ok()?;
+    let text = std::fs::read_to_string("/proc/self/mountinfo").ok()?;
+    mount_fs_in(&text, &dir)
+}
+
+/// [`mount_fs`] over the text of a `mountinfo` file. Mount points escape
+/// space, tab, newline and backslash as three octal digits.
+pub fn mount_fs_in(mountinfo: &str, dir: &Path) -> Option<String> {
+    let unescape = |s: &str| {
+        let mut out = String::new();
+        let mut it = s.chars().peekable();
+        while let Some(c) = it.next() {
+            if c == '\\' {
+                let code: String = it.by_ref().take(3).collect();
+                if let Ok(n) = u8::from_str_radix(&code, 8) {
+                    out.push(char::from(n));
+                    continue;
+                }
+                out.push(c);
+                out.push_str(&code);
+            } else {
+                out.push(c);
             }
+        }
+        out
+    };
+    let mut best: Option<(usize, String)> = None;
+    for line in mountinfo.lines() {
+        let Some((pre, post)) = line.split_once(" - ") else {
+            continue;
         };
-        out.push(rec);
+        let (Some(point), Some(fstype)) = (pre.split(' ').nth(4), post.split(' ').next()) else {
+            continue;
+        };
+        let point = unescape(point);
+        let fstype = fstype.to_string();
+        let p = Path::new(&point);
+        if dir.starts_with(p) {
+            let depth = p.components().count();
+            if best.as_ref().is_none_or(|b| depth >= b.0) {
+                best = Some((depth, fstype));
+            }
+        }
     }
-    Ok(out)
+    best.map(|b| b.1)
 }
 
-/// Verifier statistics.
-#[derive(Default)]
-struct VerifierOut {
-    refused: Vec<String>,
-    verify_ns: BTreeMap<usize, u64>,
-    refused_by: BTreeMap<usize, u64>,
+/// How the worker ended.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+pub struct WorkerExit {
+    /// Its exit code, if it exited.
+    pub code: Option<i32>,
+    /// The signal that ended it, if one did (Unix).
+    pub signal: Option<i32>,
 }
 
-/// `deve-proto-bench spike2-run [--out-dir DIR] [--db PATH] [--frames
-/// PATH] [--out PATH] [--warmup-secs S] [--minutes M] [--import-at
-/// S1,S2,..] [--cold-open-ms MS] [--lru N] [--chunk-frames N]`.
+/// What the launcher learned outside the measured process.
+#[derive(Clone, Debug)]
+pub struct LaunchFacts {
+    /// The process runs on Linux.
+    pub linux: bool,
+    /// The cgroup at the end, read after the worker exited (its `VmHWM`
+    /// fields are the launcher's own and are not used).
+    pub cgroup: Final,
+    /// The filesystem type of the database's directory.
+    pub db_fs: Option<String>,
+    /// The build.
+    pub build: BuildInfo,
+    /// What differs from D39's inputs ([`input_checks`]).
+    pub input_failures: Vec<String>,
+    /// How the worker ended.
+    pub worker_exit: WorkerExit,
+    /// Whether the worker wrote its raw results.
+    pub raw_written: bool,
+    /// The worker's seal.
+    pub seal: Option<Seal>,
+}
+
+impl LaunchFacts {
+    /// The worker exited 0 and wrote its raw results and its seal.
+    pub fn worker_ok(&self) -> bool {
+        self.worker_exit.code == Some(0) && self.raw_written && self.seal.is_some()
+    }
+
+    /// Why the worker did not end as it should, if it did not.
+    pub fn worker_failure(&self) -> Option<String> {
+        if self.worker_ok() {
+            return None;
+        }
+        Some(match self.worker_exit.signal {
+            Some(s) => format!("the worker was killed by signal {s} (an OOM kill is suspected)"),
+            None => format!(
+                "the worker exited with {:?}; raw results {}, seal {}",
+                self.worker_exit.code,
+                if self.raw_written {
+                    "written"
+                } else {
+                    "missing"
+                },
+                if self.seal.is_some() {
+                    "written"
+                } else {
+                    "missing"
+                }
+            ),
+        })
+    }
+
+    /// The worker's record for the artifact.
+    pub fn worker_record(&self) -> serde_json::Value {
+        serde_json::json!({
+            "exit": self.worker_exit,
+            "raw_written": self.raw_written,
+            "seal": self.seal,
+        })
+    }
+}
+
+/// Why a run is not official (module docs, "Eligibility").
+pub fn eligibility(
+    params: &RunParams,
+    meta: &SetupMeta,
+    launch: &LaunchFacts,
+    stream: &[StreamRec],
+) -> Vec<String> {
+    let mut r = Vec::new();
+    if !launch.linux {
+        r.push("not Linux".to_string());
+    }
+    match &launch.cgroup.cgroup {
+        None => r.push("no cgroup v2 for the process".to_string()),
+        Some(_) => {
+            if launch.cgroup.memory_max != Some(CGROUP_MAX) {
+                r.push(format!(
+                    "memory.max is {:?}, not {CGROUP_MAX}",
+                    launch.cgroup.memory_max
+                ));
+            }
+            if launch.cgroup.memory_swap_max != Some(0) {
+                r.push(format!(
+                    "memory.swap.max is {:?}, not 0",
+                    launch.cgroup.memory_swap_max
+                ));
+            }
+        }
+    }
+    match launch.db_fs.as_deref() {
+        None => r.push("the database's filesystem is unknown".to_string()),
+        Some(fs @ ("tmpfs" | "ramfs")) => r.push(format!("the database is on {fs}")),
+        Some(_) => {}
+    }
+    if launch.build.profile != "release" {
+        r.push(format!("a {} build, not release", launch.build.profile));
+    }
+    if launch.build.git_source_dirty != Some(false) {
+        r.push(format!(
+            "git_source_dirty is {:?}, not false",
+            launch.build.git_source_dirty
+        ));
+    }
+    if meta.params != SetupParams::default() {
+        r.push("setup parameters differ from the plan's".to_string());
+    }
+    let mut plan = RunParams::plan(meta.imports.len());
+    plan.people = params.people;
+    plan.agents = params.agents;
+    if *params != plan {
+        r.push("run parameters differ from the plan's (warm-up 120 s, 30 min, imports at minutes 5–25, cold open 1/s, LRU 16, chunk 1024, bursts of 20–200, undo 2 %, redo 25 %)".to_string());
+    }
+    r.extend(launch.input_failures.iter().cloned());
+    for s in stream {
+        let late = s.start_ns.saturating_sub(s.scheduled_ns);
+        if late > MAX_IMPORT_LATENESS_NS {
+            r.push(format!(
+                "import {} started {:.2} s after its scheduled arrival",
+                s.k,
+                late as f64 / 1e9
+            ));
+        }
+    }
+    r
+}
+
+/// The most swap the whole run used, if there is evidence for the whole
+/// run: `memory.swap.peak` where the kernel has it, else every sample's and
+/// the final `memory.swap.current` (sampled, so only with all of them).
+pub fn swap_evidence(fin: &Final, samples: &[sample::Sample]) -> Option<u64> {
+    if let Some(p) = fin.memory_swap_peak {
+        return Some(p);
+    }
+    let sampled: Option<Vec<u64>> = samples.iter().map(|s| s.cgroup_swap_bytes).collect();
+    let sampled = sampled?;
+    let end = fin.memory_swap_current?;
+    if sampled.is_empty() {
+        return None;
+    }
+    Some(sampled.into_iter().max().unwrap_or(0).max(end))
+}
+
+/// `deve-proto-bench spike2-run [--out-dir DIR] [--db PATH] [--frames PATH]
+/// [--out PATH] [run parameters]`: the launcher (module docs). With
+/// `--worker --raw PATH`, the worker ([`super::worker::main`]).
 pub fn cmd(args: &[String]) -> Result<()> {
-    let args = Args::parse(args, &[])?;
-    let out_dir = PathBuf::from(args.get("out-dir").unwrap_or("target/spike2"));
-    let db_path = args
-        .get("db")
-        .map_or_else(|| out_dir.join("spike2.redb"), PathBuf::from);
-    let frames = args
-        .get("frames")
-        .map_or_else(|| out_dir.join("imports.frames"), PathBuf::from);
-    let out = args
-        .get("out")
-        .map_or_else(|| out_dir.join("spike2-run.json"), PathBuf::from);
-    let db = Arc::new(store::open(&db_path)?);
-    let meta = read_meta(&db)?;
-    let warmup_secs: f64 = args.num("warmup-secs", 120.0)?;
-    let minutes: f64 = args.num("minutes", 30.0)?;
-    let window = minutes * 60.0;
-    let import_at_s = match args.get("import-at") {
-        Some(s) => s
-            .split(',')
-            .filter(|x| !x.is_empty())
-            .map(|x| x.parse::<f64>().context("bad --import-at"))
-            .collect::<Result<Vec<_>>>()?,
-        None => default_import_at(window, meta.imports.len()),
-    };
-    if import_at_s.len() != meta.imports.len() {
-        bail!(
-            "--import-at lists {} times for {} imports",
-            import_at_s.len(),
-            meta.imports.len()
-        );
+    let parsed = Args::parse(args, &["worker"])?;
+    if parsed.switch("worker") {
+        return super::worker::main(&parsed);
     }
-    let params = RunParams {
-        warmup_secs,
-        minutes,
-        cold_open_ms: args.num("cold-open-ms", 1000)?,
-        lru: args.num("lru", 16)?,
-        chunk_frames: args.num("chunk-frames", 1024)?,
-        import_at_s,
-        people: meta.people.len(),
-        agents: meta.agents.len(),
-        undo_p: args.num("undo-p", 0.02)?,
-        redo_p: args.num("redo-p", 0.25)?,
-        burst_keys: (args.num("burst-min", 20)?, args.num("burst-max", 200)?),
+    let paths = Paths::of(&parsed);
+    // Inputs, checked here, before the worker and outside its peak.
+    let (meta, input_failures) = {
+        let db = store::open(&paths.db)?;
+        if super::worker::was_started(&db)? {
+            bail!(
+                "{} was already used by a run: run spike2-setup again, or use a fresh copy",
+                paths.db.display()
+            );
+        }
+        let meta = read_meta(&db)?;
+        let cold_len = {
+            let txn = db.begin_read()?;
+            let m = txn.open_table(META)?;
+            m.get("cold-docs")?.map_or(0, |b| b.value().len() / 32)
+        };
+        let failures = input_checks(&meta, cold_len);
+        (meta, failures)
     };
-    let art = run(&params, db, &frames, &meta)?;
-    std::fs::write(&out, serde_json::to_string_pretty(&art)? + "\n")
-        .with_context(|| format!("writing {}", out.display()))?;
-    eprintln!("[run] wrote {}", out.display());
+    let mut params = RunParams::from_args(&parsed, meta.imports.len())?;
+    params.people = meta.people.len();
+    params.agents = meta.agents.len();
+    let raw_path = paths.raw();
+    if raw_path.exists() {
+        std::fs::remove_file(&raw_path)?;
+    }
+    eprintln!(
+        "[run] launcher: {} input check(s) failed; starting the worker",
+        input_failures.len()
+    );
+    let status = std::process::Command::new(std::env::current_exe()?)
+        .arg("spike2-run")
+        .args(args)
+        .arg("--worker")
+        .arg("--raw")
+        .arg(&raw_path)
+        .status()
+        .context("starting the worker")?;
+    #[cfg(unix)]
+    let signal = std::os::unix::process::ExitStatusExt::signal(&status);
+    #[cfg(not(unix))]
+    let signal = None;
+    let (raw, seal) = super::worker::read_raw(&raw_path)?;
+    let launch = LaunchFacts {
+        linux: cfg!(target_os = "linux"),
+        cgroup: sample::final_sample(&sample::cgroup_dir()),
+        db_fs: mount_fs(&paths.db),
+        build: build_info(),
+        input_failures,
+        worker_exit: WorkerExit {
+            code: status.code(),
+            signal,
+        },
+        raw_written: raw.is_some(),
+        seal,
+    };
+    let art = assemble(&params, &meta, raw.unwrap_or_default(), launch);
+    let file = std::fs::File::create(&paths.out)
+        .with_context(|| format!("writing {}", paths.out.display()))?;
+    let mut w = std::io::BufWriter::new(file);
+    serde_json::to_writer_pretty(&mut w, &art)?;
+    std::io::Write::write_all(&mut w, b"\n")?;
+    std::io::Write::flush(&mut w)?;
+    eprintln!("[run] wrote {}", paths.out.display());
     if !art.complete {
         bail!("the run did not complete: {:?}", art.failure);
     }
+    if !art.correctness.passed {
+        bail!("a correctness check failed (see `correctness` in the artifact)");
+    }
     Ok(())
 }
-
-/// Runs the measured process on an open setup database and returns the
-/// artifact.
-pub fn run(
+/// Builds the artifact from the worker's raw results and the launcher's
+/// facts (the launcher process, after the worker exited).
+pub fn assemble(
     params: &RunParams,
-    db: Arc<Database>,
-    frames: &std::path::Path,
-    meta: &super::corpus::SetupMeta,
-) -> Result<Artifact> {
-    let seed = meta.params.seed;
-    let repo = Repo::from_seed(seed);
-    let mut v: Validator<OpMeta> = Validator::open(db.clone())?;
-    if v.repo() != repo.id {
-        bail!("the database's repository is not the setup seed's");
-    }
-    // Hot replicas, loaded before the clock starts; their load size.
-    let hot: Vec<DocId> = meta
-        .hot
-        .iter()
-        .map(|h| parse_hex32(&h.doc).map(NodeId))
-        .collect::<Result<_>>()?;
-    if hot.is_empty() {
-        bail!("the setup has no hot document");
-    }
-    let mut loads = Vec::new();
-    let mut initial = Vec::new();
-    for d in &hot {
-        // The heap a replica holds at load is measured as at the end: the
-        // heap released by dropping it. The first load's raw delta also holds
-        // what redb's read cache kept, so the replica is loaded, dropped
-        // (measured), and loaded again.
-        let before = crate::alloc_count::live_bytes() as i64;
-        v.load_resident(*d)?;
-        let raw = crate::alloc_count::live_bytes() as i64 - before;
-        let held = crate::alloc_count::live_bytes() as i64;
-        drop(v.evict(d));
-        let released = held - crate::alloc_count::live_bytes() as i64;
-        let r = v.load_resident(*d)?;
-        loads.push((released, raw, r.ops));
-        initial.push((
-            r.frontier.iter().copied().collect::<Vec<OpId>>(),
-            r.text.visible().len() as u32,
-        ));
-    }
-    let cold: Vec<DocId> = {
-        let txn = db.begin_read()?;
-        let m = txn.open_table(META)?;
-        let b = m.get("cold-docs")?.context("no cold-docs in meta")?;
-        b.value()
-            .chunks_exact(32)
-            .map(|c| NodeId(c.try_into().expect("32 bytes")))
-            .collect()
-    };
-    let people: Vec<_> = meta
-        .people
-        .iter()
-        .map(|c| Ok(client(seed, &c.label, OpId(parse_hex32(&c.grant)?))))
-        .collect::<Result<_>>()?;
-    let agents: Vec<_> = meta
-        .agents
-        .iter()
-        .map(|c| Ok(client(seed, &c.label, OpId(parse_hex32(&c.grant)?))))
-        .collect::<Result<_>>()?;
-    let sections: Vec<Section> = meta
-        .imports
-        .iter()
-        .map(|s| Section {
-            offset: s.offset,
-            len: s.len,
-        })
-        .collect();
-    let import_docs: Vec<(DocId, String)> = meta
-        .imports
-        .iter()
-        .map(|s| Ok((NodeId(parse_hex32(&s.doc)?), s.name.clone())))
-        .collect::<Result<_>>()?;
-
-    // The run writes to the database: a second run on it would see its
-    // imports as duplicates.
-    for (d, name) in &import_docs {
-        if v.state(&OpId(d.0))?.is_some() {
-            bail!(
-                "import {name} is already in the database: it was used by a run; run spike2-setup again"
-            );
-        }
-    }
-
-    let t0 = Instant::now();
-    let warm_end = t0 + Duration::from_secs_f64(params.warmup_secs);
-    let clock = Clock {
-        t0,
-        warm_end,
-        end: warm_end + Duration::from_secs_f64(params.minutes * 60.0),
-    };
-    let n_clients = people.len() + agents.len();
-    let shared = Arc::new(Shared {
-        clock,
-        hot: initial
-            .into_iter()
-            .map(|(f, len)| {
-                Mutex::new(HotView::new(Snapshot {
-                    at: t0,
-                    frontier: Arc::new(f),
-                    len,
-                }))
-            })
-            .collect(),
-        resolved: (0..n_clients).map(|_| AtomicU64::new(0)).collect(),
-        failed: AtomicBool::new(false),
-        failure: Mutex::new(None),
-        interactive_chan: Level::default(),
-        bulk_chan: Level::default(),
-    });
-    // Both writer queues and both channels are bounded (writer module
-    // docs): 4096 interactive items, 8192 bulk items, 4096 frames per
-    // channel.
-    let queues = Arc::new(Queues::new(4096, 8192));
-    let cg = sample::cgroup_dir();
-    eprintln!(
-        "[run] {} hot, {} cold documents; warm-up {} s, window {} min; cgroup {:?}",
-        hot.len(),
-        cold.len(),
-        params.warmup_secs,
-        params.minutes,
-        cg
-    );
-
-    // Sampler.
-    let stop = Arc::new(AtomicBool::new(false));
-    let sampler = {
-        let (stop, sh, cg) = (stop.clone(), shared.clone(), cg.clone());
-        std::thread::Builder::new()
-            .name("sampler".into())
-            .spawn(move || {
-                let mut out: Vec<Sample> = Vec::new();
-                let mut k = 0u32;
-                while !stop.load(Ordering::SeqCst) {
-                    out.push(sample::sample(&cg, sh.clock.t0.elapsed().as_secs_f64()));
-                    k += 1;
-                    let next = sh.clock.t0 + Duration::from_secs(u64::from(k));
-                    while Instant::now() < next && !stop.load(Ordering::SeqCst) {
-                        std::thread::sleep(Duration::from_millis(20));
-                    }
-                }
-                out
-            })?
-    };
-    // Reader.
-    let reader_h = {
-        let (sh, db) = (shared.clone(), db.clone());
-        let iv = Duration::from_millis(params.cold_open_ms.max(1));
-        let cap = params.lru;
-        std::thread::Builder::new()
-            .name("reader".into())
-            .spawn(move || reader(sh, db, cold, iv, cap, seed))?
-    };
-    // Verifiers.
-    let (itx, irx) = mpsc::sync_channel::<Submit>(4096);
-    let iver = {
-        let (sh, q, id, root) = (shared.clone(), queues.clone(), repo.id, repo.root_key());
-        std::thread::Builder::new()
-            .name("verify-interactive".into())
-            .spawn(move || {
-                let mut o = VerifierOut::default();
-                for s in irx {
-                    sh.interactive_chan.down();
-                    match verify(s.frame, &id, &root, s.meta) {
-                        Ok(mut x) => {
-                            x.meta.verified = Instant::now();
-                            if !q.push_interactive(Item::Op(x), &sh) {
-                                break;
-                            }
-                        }
-                        Err(e) => {
-                            o.refused.push(format!("{e:?}"));
-                            if let Some(c) = sh.resolved.get(s.meta.client as usize) {
-                                c.fetch_add(1, Ordering::SeqCst);
-                            }
-                        }
-                    }
-                }
-                q.close(false);
-                o
-            })?
-    };
-    let (btx, brx) = mpsc::sync_channel::<BulkMsg>(4096);
-    let bver = {
-        let (sh, q, id, root) = (shared.clone(), queues.clone(), repo.id, repo.root_key());
-        std::thread::Builder::new()
-            .name("verify-bulk".into())
-            .spawn(move || {
-                let mut o = VerifierOut::default();
-                for m in brx {
-                    match m {
-                        BulkMsg::Frame { frame, k, sent } => {
-                            sh.bulk_chan.down();
-                            let t = Instant::now();
-                            let meta = OpMeta {
-                                client: u16::MAX,
-                                class: Class::Import(k),
-                                scheduled: sent,
-                                woke: sent,
-                                sent,
-                                verified: sent,
-                            };
-                            let r = verify(frame, &id, &root, meta);
-                            *o.verify_ns.entry(k).or_default() += t.elapsed().as_nanos() as u64;
-                            match r {
-                                Ok(mut x) => {
-                                    x.meta.verified = Instant::now();
-                                    if !q.push_bulk(Item::Op(x), &sh) {
-                                        break;
-                                    }
-                                }
-                                Err(e) => {
-                                    o.refused.push(format!("import {k}: {e:?}"));
-                                    *o.refused_by.entry(k).or_default() += 1;
-                                }
-                            }
-                        }
-                        BulkMsg::End(k) => {
-                            if !q.push_bulk(Item::ImportEnd(k), &sh) {
-                                break;
-                            }
-                        }
-                    }
-                }
-                q.close(true);
-                o
-            })?
-    };
-    // Writer.
-    let (done_tx, done_rx) = mpsc::channel::<usize>();
-    let wctx = WriterCtx {
-        shared: shared.clone(),
-        queues: queues.clone(),
-        hot: hot.iter().enumerate().map(|(i, d)| (*d, i)).collect(),
-        hot_long: meta
-            .hot
-            .iter()
-            .map(|h| h.label.starts_with("trace:"))
-            .collect(),
-        imports: import_docs.clone(),
-        done: done_tx,
-    };
-    let writer_h = std::thread::Builder::new()
-        .name("writer".into())
-        .spawn(move || writer::run(wctx, v))?;
-    // Streamer.
-    let streamer_h = {
-        let sh = shared.clone();
-        let frames = frames.to_path_buf();
-        let at: Vec<Duration> = params
-            .import_at_s
-            .iter()
-            .map(|&s| Duration::from_secs_f64(s.max(0.0)))
-            .collect();
-        let chunk = params.chunk_frames;
-        std::thread::Builder::new()
-            .name("streamer".into())
-            .spawn(move || load::streamer(sh, frames, sections, at, chunk, btx, done_rx))?
-    };
-    // Generators.
-    let ctx = Ctx {
-        shared: shared.clone(),
-        repo: repo.clone(),
-        hot: hot.clone(),
-        seed,
-        undo_p: params.undo_p,
-        redo_p: params.redo_p,
-        burst_keys: params.burst_keys,
-    };
-    let mut gens = Vec::new();
-    for (i, w) in people.into_iter().enumerate() {
-        let (c, tx) = (ctx.clone(), itx.clone());
-        gens.push(
-            std::thread::Builder::new()
-                .name(format!("person-{i}"))
-                .spawn(move || load::person(c, i, i as u16, w, tx))?,
-        );
-    }
-    let n_people = meta.people.len();
-    let n_agents = agents.len();
-    for (i, w) in agents.into_iter().enumerate() {
-        let (c, tx) = (ctx.clone(), itx.clone());
-        gens.push(
-            std::thread::Builder::new()
-                .name(format!("agent-{i}"))
-                .spawn(move || load::agent(c, i, n_agents, (n_people + i) as u16, w, tx))?,
-        );
-    }
-    drop(itx);
-    drop(ctx);
-
-    // Shutdown, in dependency order.
-    let generators: Vec<GenReport> = gens
-        .into_iter()
-        .map(|h| h.join().expect("a generator panicked"))
-        .collect();
-    let stream = match streamer_h.join().expect("the streamer panicked") {
-        Ok(s) => s,
-        Err(e) => {
-            shared.fail(format!("streamer: {e:#}"));
-            Vec::new()
-        }
-    };
-    let iv = iver.join().expect("the interactive verifier panicked");
-    let bv = bver.join().expect("the bulk verifier panicked");
-    let (mut v, wrep, wres) = writer_h.join().expect("the writer panicked");
-    let cold_recs = match reader_h.join().expect("the reader panicked") {
-        Ok(r) => r,
-        Err(e) => {
-            shared.fail(format!("reader: {e:#}"));
-            Vec::new()
-        }
-    };
-    if wres.is_err() {
-        eprintln!(
-            "[run] writer failed: {:?}",
-            shared.failure.lock().expect("lock")
-        );
-    }
-
-    // Correctness at the end: each hot document replayed cold from redb
-    // must equal the host's replica; then its eviction measures growth.
-    let mut round_trip = Vec::new();
-    let mut growth = Vec::new();
-    for (i, d) in hot.iter().enumerate() {
-        let label = meta.hot[i].label.clone();
-        let host = to_string(&v.resident(d).context("hot replica")?.text.visible());
-        let cold_text = {
-            let txn = db.begin_read()?;
-            let l = load_doc(&txn.open_table(DOC_OPS)?, *d)?;
-            to_string(&l.text.visible())
-        };
-        round_trip.push((label.clone(), host == cold_text));
-        let chars_at_end = host.chars().count() as u64;
-        drop((host, cold_text));
-        let before = crate::alloc_count::live_bytes() as i64;
-        let r = v.evict(d).context("hot replica")?;
-        let ops_at_end = r.ops;
-        drop(r);
-        let released = before - crate::alloc_count::live_bytes() as i64;
-        let (load_bytes, load_delta_bytes, ops_at_load) = loads[i];
-        let added = ops_at_end.saturating_sub(ops_at_load);
-        growth.push(Growth {
-            label,
-            doc: hex(&d.0),
-            load_bytes,
-            load_delta_bytes,
-            released_bytes: released,
-            ops_at_load,
-            ops_at_end,
-            chars_at_end,
-            bytes_per_op_added: (added > 0)
-                .then(|| (released - load_bytes) as f64 / f64::from(added)),
-        });
-    }
-    stop.store(true, Ordering::SeqCst);
-    let samples = sampler.join().expect("the sampler panicked");
-    let fin = sample::final_sample(&cg);
-    let complete = !shared.is_failed() && wres.is_ok() && stream.len() == meta.imports.len();
-    let failure = shared.failure.lock().expect("lock").clone().or_else(|| {
-        (stream.len() != meta.imports.len()).then(|| {
-            format!(
-                "{} of {} imports completed",
-                stream.len(),
-                meta.imports.len()
-            )
-        })
-    });
-    let (qi, qb) = queues.with(|q| (q.interactive_max, q.bulk_max));
-    let queues_hwm = serde_json::json!({
-        "interactive_channel": shared.interactive_chan.high_water(),
-        "interactive_channel_cap": 4096,
-        "interactive_queue": qi,
-        "interactive_queue_cap": 4096,
-        "bulk_channel": shared.bulk_chan.high_water(),
-        "bulk_channel_cap": 4096,
-        "bulk_queue": qb,
-        "bulk_queue_cap": 8192,
-        "note": "high-water marks; a channel's level counts a send blocked on a full channel",
-    });
-    Ok(assemble(
-        params, meta, &clock, complete, failure, &v, wrep, stream, iv, bv, cold_recs, generators,
-        round_trip, growth, samples, fin, queues_hwm,
-    ))
-}
-
-/// What the two verdicts depend on.
-#[derive(Clone, Debug, Default)]
-pub struct GateInputs {
-    /// Why the setup or run parameters are not the plan's (empty if they
-    /// are).
-    pub plan_reasons: Vec<String>,
-    /// The run completed.
-    pub complete: bool,
-    /// Its failure, if any.
-    pub failure: Option<String>,
-    /// Every correctness check passed.
-    pub correctness_passed: bool,
-    /// The p95 of the window's keystrokes.
-    pub keystroke_p95_ns: Option<u64>,
-    /// Keystrokes scheduled in the window that did not complete.
-    pub keystrokes_missing: u64,
-    /// The process runs in a cgroup v2 (Linux).
-    pub cgroup: bool,
-    /// `memory.max`.
-    pub memory_max: Option<u64>,
-    /// `memory.swap.max`.
-    pub memory_swap_max: Option<u64>,
-    /// `VmHWM`, bytes.
-    pub vm_hwm_bytes: Option<u64>,
-    /// `memory.events` `oom_kill`.
-    pub oom_kill: Option<u64>,
-    /// The most swap seen (samples, `memory.swap.peak`, the end).
-    pub swap_used: u64,
-}
-
-/// The two gates' verdicts (module docs, "Verdicts").
-///
-/// - Keystroke: `not_evaluated` unless the run is complete, under the plan's
-///   parameters, every correctness check passed, every keystroke scheduled
-///   in the window completed, and there is one; then `pass` iff p95 ≤ 16 ms.
-/// - Memory: `fail` on a measured breach (`VmHWM` over 600,000,000 bytes,
-///   an OOM kill, or swap use), whatever else holds; else `not_evaluated`
-///   unless the run is complete, under the plan's parameters, every
-///   correctness check passed, the process is in a cgroup with `memory.max`
-///   768000000 and `memory.swap.max` 0, and `VmHWM` was read; else `pass`.
-pub fn gate_verdicts(g: &GateInputs) -> (Gate, Gate) {
-    let mut common = g.plan_reasons.clone();
-    if !g.complete {
-        common.push(format!("the run did not complete: {:?}", g.failure));
-    }
-    if !g.correctness_passed {
-        common.push("a correctness check failed".to_string());
-    }
-    let mut kr = common.clone();
-    if g.keystrokes_missing > 0 {
-        kr.push(format!(
-            "{} keystrokes scheduled in the window did not complete",
-            g.keystrokes_missing
-        ));
-    }
-    if g.keystroke_p95_ns.is_none() {
-        kr.push("no keystroke in the window".to_string());
-    }
-    let kv = if !kr.is_empty() {
-        "not_evaluated"
-    } else if g.keystroke_p95_ns.is_some_and(|p| p <= KEYSTROKE_P95_NS) {
-        "pass"
-    } else {
-        kr.push(format!(
-            "p95 {:?} ns > {KEYSTROKE_P95_NS}",
-            g.keystroke_p95_ns
-        ));
-        "fail"
-    };
-    let keystroke = Gate {
-        definition: KEYSTROKE_GATE,
-        threshold: KEYSTROKE_P95_NS,
-        measured: g.keystroke_p95_ns,
-        verdict: kv,
-        reasons: kr,
-    };
-    let mut mr = common;
-    if g.cgroup {
-        if g.memory_max != Some(CGROUP_MAX) {
-            mr.push(format!(
-                "memory.max is {:?}, not {CGROUP_MAX}",
-                g.memory_max
-            ));
-        }
-        if g.memory_swap_max != Some(0) {
-            mr.push(format!("memory.swap.max is {:?}, not 0", g.memory_swap_max));
-        }
-    } else {
-        mr.push("no cgroup v2 (off Linux, or not in a scope)".to_string());
-    }
-    if g.vm_hwm_bytes.is_none() {
-        mr.push("VmHWM is not available".to_string());
-    }
-    let mut breach = Vec::new();
-    if let Some(h) = g.vm_hwm_bytes
-        && h > PEAK_BYTES
-    {
-        breach.push(format!("VmHWM {h} > {PEAK_BYTES}"));
-    }
-    if g.oom_kill.is_some_and(|k| k > 0) {
-        breach.push(format!("oom_kill {:?}", g.oom_kill));
-    }
-    if g.swap_used > 0 {
-        breach.push(format!("swap used: {} bytes", g.swap_used));
-    }
-    let mv = if !breach.is_empty() {
-        mr = breach;
-        "fail"
-    } else if !mr.is_empty() {
-        "not_evaluated"
-    } else {
-        "pass"
-    };
-    let memory = Gate {
-        definition: MEMORY_GATE,
-        threshold: PEAK_BYTES,
-        measured: g.vm_hwm_bytes,
-        verdict: mv,
-        reasons: mr,
-    };
-    (keystroke, memory)
-}
-
-/// Builds the artifact from the threads' records.
-#[allow(clippy::too_many_arguments)]
-fn assemble(
-    params: &RunParams,
-    meta: &super::corpus::SetupMeta,
-    clock: &Clock,
-    complete: bool,
-    failure: Option<String>,
-    v: &Validator<OpMeta>,
-    wrep: WriterReport,
-    stream: Vec<StreamRec>,
-    iv: VerifierOut,
-    bv: VerifierOut,
-    cold: Vec<ColdRec>,
-    generators: Vec<GenReport>,
-    round_trip: Vec<(String, bool)>,
-    hot_growth: Vec<Growth>,
-    samples: Vec<Sample>,
-    fin: Final,
-    queues_hwm: serde_json::Value,
+    meta: &SetupMeta,
+    raw: RawRun,
+    launch: LaunchFacts,
 ) -> Artifact {
-    let win = |ns: u64| ns >= clock.rel_ns(clock.warm_end) && ns < clock.rel_ns(clock.end);
+    let RawRun {
+        complete: raw_complete,
+        failure: raw_failure,
+        warm_end_ns,
+        end_ns,
+        counts,
+        parked_at_end,
+        writer: wrep,
+        stream,
+        interactive_refused,
+        bulk_refused,
+        bulk_verify_ns,
+        bulk_refused_by,
+        cold,
+        generators,
+        round_trip,
+        growth: hot_growth,
+        samples,
+        queues_hwm,
+        allocator_run_peak_bytes,
+        allocator_live_end_bytes,
+    } = raw;
+    let complete = raw_complete && launch.worker_ok();
+    let failure = raw_failure.or_else(|| launch.worker_failure());
+    let win = |ns: u64| ns >= warm_end_ns && ns < end_ns;
     let during: Vec<(u64, u64)> = stream.iter().map(|s| (s.start_ns, s.end_ns)).collect();
     let in_import = |ns: u64| during.iter().any(|&(a, b)| ns >= a && ns <= b);
     let ks: Vec<&KeyRec> = wrep
@@ -1155,13 +1117,20 @@ fn assemble(
         });
         imports.push(ImportOut {
             name: sec.name.clone(),
+            lateness_s: s
+                .as_ref()
+                .map(|s| s.start_ns.saturating_sub(s.scheduled_ns) as f64 / 1e9),
+            drained_past_window_s: s
+                .as_ref()
+                .map(|s| s.end_ns.saturating_sub(end_ns) as f64 / 1e9),
+            admitted_matches_frames: w.as_ref().is_some_and(|w| w.admitted == sec.frames),
             merge_peak_added_bytes: match (&s, &w) {
                 (Some(s), Some(w)) => Some(w.peak_bytes as i64 - s.live_before as i64),
                 _ => None,
             },
             stream: s,
-            verify_ns: bv.verify_ns.get(&k).copied().unwrap_or(0),
-            refused: bv.refused_by.get(&k).copied().unwrap_or(0),
+            verify_ns: bulk_verify_ns.get(&k).copied().unwrap_or(0),
+            refused: bulk_refused_by.get(&k).copied().unwrap_or(0),
             writer: w,
             keystrokes: keys,
             end_content_rule: sec.oracle.end_content_rule.clone(),
@@ -1170,9 +1139,8 @@ fn assemble(
     }
 
     // Correctness.
-    let counts = v.counts().clone();
-    let mut refused = iv.refused;
-    refused.extend(bv.refused);
+    let mut refused = interactive_refused;
+    refused.extend(bulk_refused);
     let import_oracle: Vec<(String, bool)> = imports
         .iter()
         .map(|i| {
@@ -1194,10 +1162,11 @@ fn assemble(
         && counts.duplicates == 0
         && wrep.anomalies.is_empty()
         && refused.is_empty()
-        && v.parked_len() == 0
+        && parked_at_end == 0
         && round_trip.iter().all(|r| r.1)
         && import_oracle.iter().all(|r| r.1)
         && end_content_failures.is_empty()
+        && imports.iter().all(|i| i.admitted_matches_frames)
         && counts.past_walks == 0;
     let correctness = Correctness {
         passed,
@@ -1205,56 +1174,40 @@ fn assemble(
         validator: counts,
         anomalies: wrep.anomalies,
         refused,
-        parked_at_end: v.parked_len(),
+        parked_at_end,
         round_trip,
         import_oracle,
         end_content_failures,
     };
 
-    // Gates.
-    let defaults = SetupParams::default();
-    let mut plan_reasons = Vec::new();
-    if meta.params != defaults {
-        plan_reasons.push("setup parameters differ from the plan's".to_string());
-    }
-    let n = meta.imports.len();
-    let window = 30.0 * 60.0;
-    let plan_run = RunParams {
-        warmup_secs: 120.0,
-        minutes: 30.0,
-        cold_open_ms: 1000,
-        lru: 16,
-        chunk_frames: params.chunk_frames,
-        import_at_s: default_import_at(window, n),
-        people: defaults.people,
-        agents: defaults.agents,
-        undo_p: 0.02,
-        redo_p: 0.25,
-        burst_keys: (20, 200),
+    // Gates: one eligibility check for both (module docs).
+    let reasons = super::harness::eligibility(params, meta, &launch, &stream);
+    let plan_defaults = meta.params == SetupParams::default() && {
+        let mut plan = RunParams::plan(meta.imports.len());
+        plan.people = params.people;
+        plan.agents = params.agents;
+        *params == plan
     };
-    if *params != plan_run {
-        plan_reasons.push("run parameters differ from the plan's (warm-up 120 s, 30 min, imports at minutes 5–25, cold open 1/s, LRU 16, bursts of 20–200, undo 2 %, redo 25 %)".to_string());
+    let eligibility = Eligibility {
+        eligible: reasons.is_empty(),
+        reasons: reasons.clone(),
+    };
+    let swap_used = swap_evidence(&launch.cgroup, &samples);
+    let mut identity = Vec::new();
+    if missing > 0 {
+        identity.push(format!(
+            "{missing} keystrokes scheduled in the window did not complete"
+        ));
     }
-    let plan_defaults = plan_reasons.is_empty();
-    let swap_used = samples
-        .iter()
-        .filter_map(|s| s.cgroup_swap_bytes)
-        .max()
-        .unwrap_or(0)
-        .max(fin.memory_swap_peak.unwrap_or(0))
-        .max(fin.memory_swap_current.unwrap_or(0));
     let (keystroke, memory_gate) = gate_verdicts(&GateInputs {
-        plan_reasons,
+        ineligible: reasons,
         complete,
         failure: failure.clone(),
         correctness_passed: correctness.passed,
         keystroke_p95_ns: groups["keystroke"].as_ref().map(|p| p.p95_ns),
-        keystrokes_missing: missing,
-        cgroup: fin.cgroup.is_some(),
-        memory_max: fin.memory_max,
-        memory_swap_max: fin.memory_swap_max,
-        vm_hwm_bytes: fin.vm_hwm_bytes,
-        oom_kill: fin.oom_kill,
+        keystroke_identity: identity,
+        vm_hwm_bytes: launch.seal.and_then(|s| s.vm_hwm_bytes),
+        oom_kill: launch.cgroup.oom_kill,
         swap_used,
     });
     let mut gates = BTreeMap::new();
@@ -1262,11 +1215,15 @@ fn assemble(
     gates.insert("whole_process_peak", memory_gate);
 
     let memory = serde_json::json!({
-        "allocator_whole_run_peak_bytes": crate::alloc_count::run_peak_bytes(),
-        "allocator_whole_run_peak_note": "alloc_count::run_peak_bytes: updated on every allocation, never reset; each import's own window peak is under imports",
-        "allocator_live_end_bytes": crate::alloc_count::live_bytes(),
+        "worker_sealed_vm_hwm_bytes": launch.seal.and_then(|s| s.vm_hwm_bytes),
+        "worker_seal": launch.seal,
+        "allocator_whole_run_peak_bytes": launch.seal.map_or(allocator_run_peak_bytes, |s| s.allocator_run_peak_bytes),
+        "allocator_whole_run_peak_note": "alloc_count::run_peak_bytes in the worker: updated on every allocation, never reset; each import's own window peak is under imports",
+        "allocator_live_end_bytes": allocator_live_end_bytes,
         "vm_rss_max_sampled_bytes": samples.iter().filter_map(|s| s.vm_rss_bytes).max(),
-        "final": fin,
+        "swap_evidence_bytes": swap_used,
+        "cgroup_final": launch.cgroup,
+        "cgroup_final_note": "read by the launcher after the worker exited; its vm_* fields are the launcher's own",
         "samples": samples,
         "redb_cache_bytes": store::CACHE_BYTES,
     });
@@ -1276,7 +1233,9 @@ fn assemble(
         generated_utc_date: date,
         generated_unix: unix,
         host: host_info(),
-        build: build_info(),
+        build: launch.build.clone(),
+        eligibility,
+        worker: launch.worker_record(),
         complete,
         failure,
         params: params.clone(),
@@ -1303,21 +1262,18 @@ fn assemble(
 mod verdict_tests {
     use super::*;
 
-    /// A complete plan run on the host that meets both gates.
+    /// An official, complete run that meets both gates.
     fn clean() -> GateInputs {
         GateInputs {
-            plan_reasons: Vec::new(),
+            ineligible: Vec::new(),
             complete: true,
             failure: None,
             correctness_passed: true,
             keystroke_p95_ns: Some(9_000_000),
-            keystrokes_missing: 0,
-            cgroup: true,
-            memory_max: Some(CGROUP_MAX),
-            memory_swap_max: Some(0),
+            keystroke_identity: Vec::new(),
             vm_hwm_bytes: Some(400_000_000),
             oom_kill: Some(0),
-            swap_used: 0,
+            swap_used: Some(0),
         }
     }
 
@@ -1333,7 +1289,8 @@ mod verdict_tests {
             fn(&mut GateInputs),
             (&'static str, &'static str),
         );
-        let cases: [Case; 13] = [
+        let off = |g: &mut GateInputs| g.ineligible.push("not Linux".into());
+        let cases: [Case; 17] = [
             ("clean", |_| {}, ("pass", "pass")),
             (
                 "slow keystrokes",
@@ -1345,14 +1302,15 @@ mod verdict_tests {
                 |g| g.keystroke_p95_ns = Some(16_000_000),
                 ("pass", "pass"),
             ),
+            // Blocker 2: a fast run off the host is never a keystroke pass.
             (
-                "incomplete",
-                |g| g.complete = false,
+                "fast but not official",
+                off,
                 ("not_evaluated", "not_evaluated"),
             ),
             (
-                "not the plan's load",
-                |g| g.plan_reasons.push("minutes".into()),
+                "incomplete",
+                |g| g.complete = false,
                 ("not_evaluated", "not_evaluated"),
             ),
             (
@@ -1362,7 +1320,7 @@ mod verdict_tests {
             ),
             (
                 "an unfinished keystroke",
-                |g| g.keystrokes_missing = 1,
+                |g| g.keystroke_identity.push("x".into()),
                 ("not_evaluated", "pass"),
             ),
             (
@@ -1370,20 +1328,20 @@ mod verdict_tests {
                 |g| g.keystroke_p95_ns = None,
                 ("not_evaluated", "pass"),
             ),
+            // Blocker 1: a missing reading is never a pass.
             (
-                "off Linux",
-                |g| {
-                    g.cgroup = false;
-                    g.memory_max = None;
-                    g.memory_swap_max = None;
-                    g.vm_hwm_bytes = None;
-                    g.oom_kill = None;
-                },
+                "memory.events unread",
+                |g| g.oom_kill = None,
                 ("pass", "not_evaluated"),
             ),
             (
-                "a wrong memory.max",
-                |g| g.memory_max = Some(u64::MAX),
+                "no swap evidence",
+                |g| g.swap_used = None,
+                ("pass", "not_evaluated"),
+            ),
+            (
+                "no seal",
+                |g| g.vm_hwm_bytes = None,
                 ("pass", "not_evaluated"),
             ),
             (
@@ -1391,14 +1349,30 @@ mod verdict_tests {
                 |g| g.vm_hwm_bytes = Some(600_000_001),
                 ("pass", "fail"),
             ),
+            (
+                "VmHWM at the threshold",
+                |g| g.vm_hwm_bytes = Some(600_000_000),
+                ("pass", "pass"),
+            ),
             ("an OOM kill", |g| g.oom_kill = Some(1), ("pass", "fail")),
             (
-                "swap used, in an incomplete run",
+                "an OOM kill ends the run",
                 |g| {
-                    g.swap_used = 4096;
+                    g.oom_kill = Some(1);
                     g.complete = false;
+                    g.vm_hwm_bytes = None;
                 },
                 ("not_evaluated", "fail"),
+            ),
+            ("swap used", |g| g.swap_used = Some(4096), ("pass", "fail")),
+            // Blocker 1: a breach off the host is a diagnostic, not a verdict.
+            (
+                "a breach on a run that is not official",
+                |g| {
+                    g.ineligible.push("not Linux".into());
+                    g.vm_hwm_bytes = Some(700_000_000);
+                },
+                ("not_evaluated", "not_evaluated"),
             ),
         ];
         for (name, edit, want) in cases {
@@ -1406,10 +1380,90 @@ mod verdict_tests {
             edit(&mut g);
             assert_eq!(verdicts(&g), want, "{name}");
         }
-        // A not_evaluated or failing verdict says why.
         let mut g = clean();
-        g.complete = false;
+        g.ineligible.push("not Linux".into());
+        g.vm_hwm_bytes = Some(700_000_000);
         let (k, m) = gate_verdicts(&g);
-        assert!(!k.reasons.is_empty() && !m.reasons.is_empty());
+        assert!(k.reasons.contains(&"not Linux".to_string()));
+        assert!(
+            m.reasons.contains(&"not Linux".to_string()),
+            "the reasons are kept"
+        );
+        assert_eq!(
+            m.diagnostic_breaches.len(),
+            1,
+            "the breach is reported as a diagnostic"
+        );
+        assert_eq!(m.measured, Some(700_000_000), "the raw value is kept");
+    }
+
+    #[test]
+    fn swap_evidence_needs_the_whole_run() {
+        let fin = |peak: Option<u64>, current: Option<u64>| Final {
+            memory_swap_peak: peak,
+            memory_swap_current: current,
+            ..sample::final_sample(&None)
+        };
+        let s = |b: Option<u64>| sample::Sample {
+            t_s: 0.0,
+            vm_rss_bytes: None,
+            heap_live_bytes: 0,
+            cgroup_current_bytes: None,
+            cgroup_swap_bytes: b,
+        };
+        assert_eq!(swap_evidence(&fin(Some(0), None), &[]), Some(0));
+        assert_eq!(
+            swap_evidence(&fin(Some(9), Some(0)), &[s(Some(0))]),
+            Some(9)
+        );
+        assert_eq!(
+            swap_evidence(&fin(None, Some(0)), &[s(Some(0)), s(Some(0))]),
+            Some(0)
+        );
+        assert_eq!(
+            swap_evidence(&fin(None, Some(0)), &[s(Some(0)), s(None)]),
+            None,
+            "a missing sample"
+        );
+        assert_eq!(
+            swap_evidence(&fin(None, None), &[s(Some(0))]),
+            None,
+            "no final reading"
+        );
+        assert_eq!(
+            swap_evidence(&fin(None, Some(0)), &[]),
+            None,
+            "no sample at all"
+        );
+    }
+
+    #[test]
+    fn mountinfo_finds_the_deepest_mount() {
+        let info = "22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n\
+                    25 22 0:21 / /tmp rw shared:2 - tmpfs tmpfs rw\n\
+                    26 22 8:2 / /srv/data\\040disk rw shared:3 - xfs /dev/sdb1 rw\n";
+        assert_eq!(
+            mount_fs_in(info, Path::new("/home/u")).as_deref(),
+            Some("ext4")
+        );
+        assert_eq!(
+            mount_fs_in(info, Path::new("/tmp/x")).as_deref(),
+            Some("tmpfs")
+        );
+        assert_eq!(
+            mount_fs_in(info, Path::new("/srv/data disk/db")).as_deref(),
+            Some("xfs")
+        );
+        assert_eq!(
+            mount_fs_in(info, Path::new("/srv/data")).as_deref(),
+            Some("ext4")
+        );
+    }
+
+    #[test]
+    fn the_trace_pins_are_compiled_in() {
+        for t in ["S1", "S2", "S3", "C1", "C2", "A1", "automerge-paper"] {
+            assert!(sha_for(TRACE_PINS, &format!("{t}.json")).is_some(), "{t}");
+        }
     }
 }

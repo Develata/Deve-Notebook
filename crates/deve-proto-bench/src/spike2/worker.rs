@@ -1,0 +1,733 @@
+//! The measured process of `spike2-run` (`docs/work/1b-b6.md`, "The run"):
+//! the worker, which the launcher ([`super::harness`]) starts as a child in
+//! the same cgroup (`spike2-run ... --worker --raw PATH`).
+//!
+//! # Threads
+//!
+//! - one generator per person and per agent, and the import streamer
+//!   ([`super::load`]);
+//! - two verifiers, interactive and bulk, each FIFO: stages 1–4 and 6;
+//! - the writer ([`super::writer`]): stages 5 and 7–12, commits,
+//!   materialization;
+//! - the reader: one cold open per second, materialized when opened,
+//!   through read transactions, concurrently with the writer (MVCC), with an
+//!   LRU of 16 replicas;
+//! - the sampler: memory once a second.
+//!
+//! # Memory policy
+//!
+//! The hot replicas stay resident; opened cold documents stay in the
+//! reader's LRU of 16, oldest evicted; an imported document is evicted when
+//! its import completes; the tree replica holds every node. Nothing reads
+//! the frame file or the corpus whole: imports stream in chunks, and cold
+//! documents are replayed one at a time.
+//!
+//! # The seal (B6 review, blocker 6)
+//!
+//! The worker writes the run-started marker before its first mutation,
+//! runs and drains the load, runs the correctness checks, streams its raw
+//! results to the raw file (one JSON line), frees everything it holds, and
+//! only then reads its own `VmHWM` and appends it as the last line, the
+//! seal. Percentiles, the artifact and its JSON are built by the launcher,
+//! outside the measured process, so the sealed `VmHWM` covers all of the
+//! worker's work and none of the report's.
+
+use super::corpus::{SetupMeta, client, parse_hex32, read_meta};
+use super::harness::RunParams;
+use super::ids::Repo;
+use super::load::{self, BulkMsg, Ctx, GenReport, Section, StreamRec, Submit};
+use super::rng::Rng;
+use super::sample::{self, Sample};
+use super::shared::{Class, Clock, HotView, Item, Level, OpMeta, Queues, Shared, Snapshot};
+use super::store::{self, DOC_OPS, META, hex, load_doc};
+use super::validate::{Counts, Validator, verify};
+use super::writer::{self, WriterCtx, WriterReport};
+use crate::args::Args;
+use anyhow::{Context, Result, bail};
+use deve_crdt::text::{EgWalkerText, TextReplica, to_string};
+use deve_model::{DocId, NodeId, OpId};
+use redb::{Database, ReadableDatabase, ReadableTable};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, VecDeque};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// The `meta` key of the run-started marker (B6 review 13).
+pub const RUN_STARTED: &str = "run-started";
+
+/// Whether the database carries the run-started marker.
+pub fn was_started(db: &Database) -> Result<bool> {
+    let txn = db.begin_read()?;
+    let m = txn.open_table(META)?;
+    Ok(m.get(RUN_STARTED)?.is_some())
+}
+
+/// Writes the run-started marker in its own committed transaction, before
+/// any mutation of the run, and refuses a database that carries one: a run
+/// takes only an unused setup database (or a fresh copy of one).
+pub fn mark_started(db: &Database) -> Result<()> {
+    if was_started(db)? {
+        bail!(
+            "the database was already used by a run (meta `{RUN_STARTED}`): run spike2-setup again, or use a fresh copy"
+        );
+    }
+    let txn = db.begin_write()?;
+    {
+        let mut m = txn.open_table(META)?;
+        let (unix, _) = crate::host::now_utc();
+        m.insert(RUN_STARTED, unix.to_be_bytes().as_slice())?;
+    }
+    txn.commit()?;
+    Ok(())
+}
+/// One cold open.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct ColdRec {
+    /// Scheduled, ns from the run's start.
+    pub scheduled_ns: u64,
+    /// Start of the read transaction to `visible()`, or for an LRU hit the
+    /// `visible()` call alone.
+    pub latency_ns: u64,
+    /// Characters.
+    pub chars: u64,
+    /// Ops replayed.
+    pub ops: u32,
+    /// Served from the LRU.
+    pub lru_hit: bool,
+    /// The `visible()` call alone (the cold document's materialization).
+    pub materialize_ns: u64,
+}
+
+/// One hot document's growth (`docs/work/1b-b6.md`, "Recorded alongside").
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Growth {
+    /// The setup label.
+    pub label: String,
+    /// The document.
+    pub doc: String,
+    /// Heap released by dropping a freshly loaded copy at the start: the
+    /// replica's size at load, measured as `released_bytes` is.
+    pub load_bytes: i64,
+    /// The raw heap delta of its first load, which also holds what redb's
+    /// read cache kept (diagnostic).
+    pub load_delta_bytes: i64,
+    /// Heap released by evicting it at the end.
+    pub released_bytes: i64,
+    /// Ops at the start.
+    pub ops_at_load: u32,
+    /// Ops at the end.
+    pub ops_at_end: u32,
+    /// Visible characters at the end.
+    pub chars_at_end: u64,
+    /// `(released_bytes − load_bytes) / (ops_at_end − ops_at_load)`.
+    pub bytes_per_op_added: Option<f64>,
+}
+
+/// Everything the worker measured, as it hands it to the launcher: the raw
+/// records, before any percentile.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct RawRun {
+    /// The run completed (every thread finished, every import completed).
+    pub complete: bool,
+    /// Why not.
+    pub failure: Option<String>,
+    /// The start of the measurement window, ns from the run's start.
+    pub warm_end_ns: u64,
+    /// The end of the window, ns from the run's start.
+    pub end_ns: u64,
+    /// The validator's counters.
+    pub counts: Counts,
+    /// Ops still parked at the end.
+    pub parked_at_end: usize,
+    /// The writer's records.
+    pub writer: WriterReport,
+    /// The streamer's records.
+    pub stream: Vec<StreamRec>,
+    /// Copies the interactive verifier refused.
+    pub interactive_refused: Vec<String>,
+    /// Copies the bulk verifier refused.
+    pub bulk_refused: Vec<String>,
+    /// Bulk verification time per import, ns.
+    pub bulk_verify_ns: BTreeMap<usize, u64>,
+    /// Bulk refusals per import.
+    pub bulk_refused_by: BTreeMap<usize, u64>,
+    /// Cold opens.
+    pub cold: Vec<ColdRec>,
+    /// The generators.
+    pub generators: Vec<GenReport>,
+    /// Each hot document replayed cold from redb equals the host's replica.
+    pub round_trip: Vec<(String, bool)>,
+    /// Growth per hot document.
+    pub growth: Vec<Growth>,
+    /// Memory samples, once a second.
+    pub samples: Vec<Sample>,
+    /// Queue high-water marks.
+    pub queues_hwm: serde_json::Value,
+    /// The allocator's whole-run peak when the raw results were taken.
+    pub allocator_run_peak_bytes: u64,
+    /// The allocator's live bytes then.
+    pub allocator_live_end_bytes: u64,
+}
+
+/// The worker's last line: its memory after everything it held was freed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Seal {
+    /// `VmHWM`, bytes (Linux): the worker's resident high-water mark over
+    /// its whole life, read after all its work.
+    pub vm_hwm_bytes: Option<u64>,
+    /// `VmRSS`, bytes, at the seal.
+    pub vm_rss_bytes: Option<u64>,
+    /// The allocator's whole-run peak at the seal.
+    pub allocator_run_peak_bytes: u64,
+    /// The allocator's live bytes at the seal.
+    pub allocator_live_bytes: u64,
+}
+/// The reader thread (module docs).
+fn reader(
+    shared: Arc<Shared>,
+    db: Arc<Database>,
+    cold: Vec<DocId>,
+    interval: Duration,
+    cap: usize,
+    seed: u64,
+) -> Result<Vec<ColdRec>> {
+    let clock = shared.clock;
+    let mut rng = Rng::derive(seed, "run-reader");
+    let mut lru: VecDeque<(DocId, EgWalkerText, u32)> = VecDeque::new();
+    let mut out = Vec::new();
+    if cold.is_empty() {
+        return Ok(out);
+    }
+    for k in 0u32.. {
+        let t = clock.t0 + interval * k;
+        if t >= clock.end || !shared.sleep_until(t) {
+            break;
+        }
+        let d = cold[rng.index(cold.len())];
+        let rec = if let Some(i) = lru.iter().position(|x| x.0 == d) {
+            let e = lru.remove(i).expect("found");
+            let t1 = Instant::now();
+            let visible = e.1.visible();
+            let lat = t1.elapsed().as_nanos() as u64;
+            let chars = std::hint::black_box(&visible).len() as u64;
+            drop(visible);
+            let ops = e.2;
+            lru.push_back(e);
+            ColdRec {
+                scheduled_ns: clock.rel_ns(t),
+                latency_ns: lat,
+                chars,
+                ops,
+                lru_hit: true,
+                materialize_ns: lat,
+            }
+        } else {
+            let t1 = Instant::now();
+            let txn = db.begin_read()?;
+            let l = load_doc(&txn.open_table(DOC_OPS)?, d)?;
+            let t2 = Instant::now();
+            let visible = l.text.visible();
+            let end = Instant::now();
+            let chars = std::hint::black_box(&visible).len() as u64;
+            drop(visible);
+            let mat = (end - t2).as_nanos() as u64;
+            let lat = (end - t1).as_nanos() as u64;
+            drop(txn);
+            lru.push_back((d, l.text, l.ops));
+            if lru.len() > cap {
+                lru.pop_front();
+            }
+            ColdRec {
+                scheduled_ns: clock.rel_ns(t),
+                latency_ns: lat,
+                chars,
+                ops: l.ops,
+                lru_hit: false,
+                materialize_ns: mat,
+            }
+        };
+        out.push(rec);
+    }
+    Ok(out)
+}
+
+/// Verifier statistics.
+#[derive(Default)]
+struct VerifierOut {
+    refused: Vec<String>,
+    verify_ns: BTreeMap<usize, u64>,
+    refused_by: BTreeMap<usize, u64>,
+}
+
+/// Runs the load on an open setup database, drains it, runs the
+/// correctness checks, and returns the raw results. The database must carry
+/// the run-started marker (`mark_started`), and `db` is the only handle.
+pub fn run(
+    params: &RunParams,
+    db: Arc<Database>,
+    frames: &std::path::Path,
+    meta: &SetupMeta,
+) -> Result<RawRun> {
+    let seed = meta.params.seed;
+    let repo = Repo::from_seed(seed);
+    let mut v: Validator<OpMeta> = Validator::open(db.clone())?;
+    if v.repo() != repo.id {
+        bail!("the database's repository is not the setup seed's");
+    }
+    // Hot replicas, loaded before the clock starts; their load size.
+    let hot: Vec<DocId> = meta
+        .hot
+        .iter()
+        .map(|h| parse_hex32(&h.doc).map(NodeId))
+        .collect::<Result<_>>()?;
+    if hot.is_empty() {
+        bail!("the setup has no hot document");
+    }
+    let mut loads = Vec::new();
+    let mut initial = Vec::new();
+    for d in &hot {
+        // The heap a replica holds at load is measured as at the end: the
+        // heap released by dropping it. The first load's raw delta also holds
+        // what redb's read cache kept, so the replica is loaded, dropped
+        // (measured), and loaded again.
+        let before = crate::alloc_count::live_bytes() as i64;
+        v.load_resident(*d)?;
+        let raw = crate::alloc_count::live_bytes() as i64 - before;
+        let held = crate::alloc_count::live_bytes() as i64;
+        drop(v.evict(d));
+        let released = held - crate::alloc_count::live_bytes() as i64;
+        let r = v.load_resident(*d)?;
+        loads.push((released, raw, r.ops));
+        initial.push((
+            r.frontier.iter().copied().collect::<Vec<OpId>>(),
+            r.text.visible().len() as u32,
+        ));
+    }
+    let cold: Vec<DocId> = {
+        let txn = db.begin_read()?;
+        let m = txn.open_table(META)?;
+        let b = m.get("cold-docs")?.context("no cold-docs in meta")?;
+        b.value()
+            .chunks_exact(32)
+            .map(|c| NodeId(c.try_into().expect("32 bytes")))
+            .collect()
+    };
+    let people: Vec<_> = meta
+        .people
+        .iter()
+        .map(|c| Ok(client(seed, &c.label, OpId(parse_hex32(&c.grant)?))))
+        .collect::<Result<_>>()?;
+    let agents: Vec<_> = meta
+        .agents
+        .iter()
+        .map(|c| Ok(client(seed, &c.label, OpId(parse_hex32(&c.grant)?))))
+        .collect::<Result<_>>()?;
+    let sections: Vec<Section> = meta
+        .imports
+        .iter()
+        .map(|s| Section {
+            offset: s.offset,
+            len: s.len,
+        })
+        .collect();
+    let import_docs: Vec<(DocId, String)> = meta
+        .imports
+        .iter()
+        .map(|s| Ok((NodeId(parse_hex32(&s.doc)?), s.name.clone())))
+        .collect::<Result<_>>()?;
+
+    // A database that was used by a run is refused before this point (the
+    // marker); an import already present would also mean that.
+    for (d, name) in &import_docs {
+        if v.state(&OpId(d.0))?.is_some() {
+            bail!("import {name} is already in the database: run spike2-setup again");
+        }
+    }
+
+    let t0 = Instant::now();
+    let warm_end = t0 + Duration::from_secs_f64(params.warmup_secs);
+    let clock = Clock {
+        t0,
+        warm_end,
+        end: warm_end + Duration::from_secs_f64(params.minutes * 60.0),
+    };
+    let n_clients = people.len() + agents.len();
+    let shared = Arc::new(Shared {
+        clock,
+        hot: initial
+            .into_iter()
+            .map(|(f, len)| {
+                Mutex::new(HotView::new(Snapshot {
+                    at: t0,
+                    frontier: Arc::new(f),
+                    len,
+                }))
+            })
+            .collect(),
+        resolved: (0..n_clients).map(|_| AtomicU64::new(0)).collect(),
+        failed: AtomicBool::new(false),
+        failure: Mutex::new(None),
+        interactive_chan: Level::default(),
+        bulk_chan: Level::default(),
+    });
+    // Both writer queues and both channels are bounded (writer module
+    // docs): 4096 interactive items, 8192 bulk items, 4096 frames per
+    // channel.
+    let queues = Arc::new(Queues::new(4096, 8192));
+    let cg = sample::cgroup_dir();
+    eprintln!(
+        "[run] {} hot, {} cold documents; warm-up {} s, window {} min; cgroup {:?}",
+        hot.len(),
+        cold.len(),
+        params.warmup_secs,
+        params.minutes,
+        cg
+    );
+
+    // Sampler.
+    let stop = Arc::new(AtomicBool::new(false));
+    let sampler = {
+        let (stop, sh, cg) = (stop.clone(), shared.clone(), cg.clone());
+        std::thread::Builder::new()
+            .name("sampler".into())
+            .spawn(move || {
+                let mut out: Vec<Sample> = Vec::new();
+                let mut k = 0u32;
+                while !stop.load(Ordering::SeqCst) {
+                    out.push(sample::sample(&cg, sh.clock.t0.elapsed().as_secs_f64()));
+                    k += 1;
+                    let next = sh.clock.t0 + Duration::from_secs(u64::from(k));
+                    while Instant::now() < next && !stop.load(Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                }
+                out
+            })?
+    };
+    // Reader.
+    let reader_h = {
+        let (sh, db) = (shared.clone(), db.clone());
+        let iv = Duration::from_millis(params.cold_open_ms.max(1));
+        let cap = params.lru;
+        std::thread::Builder::new()
+            .name("reader".into())
+            .spawn(move || reader(sh, db, cold, iv, cap, seed))?
+    };
+    // Verifiers.
+    let (itx, irx) = mpsc::sync_channel::<Submit>(4096);
+    let iver = {
+        let (sh, q, id, root) = (shared.clone(), queues.clone(), repo.id, repo.root_key());
+        std::thread::Builder::new()
+            .name("verify-interactive".into())
+            .spawn(move || {
+                let mut o = VerifierOut::default();
+                for s in irx {
+                    sh.interactive_chan.down();
+                    match verify(s.frame, &id, &root, s.meta) {
+                        Ok(mut x) => {
+                            x.meta.verified = Instant::now();
+                            if !q.push_interactive(Item::Op(x), &sh) {
+                                break;
+                            }
+                        }
+                        Err(e) => {
+                            o.refused.push(format!("{e:?}"));
+                            if let Some(c) = sh.resolved.get(s.meta.client as usize) {
+                                c.fetch_add(1, Ordering::SeqCst);
+                            }
+                        }
+                    }
+                }
+                q.close(false);
+                o
+            })?
+    };
+    let (btx, brx) = mpsc::sync_channel::<BulkMsg>(4096);
+    let bver = {
+        let (sh, q, id, root) = (shared.clone(), queues.clone(), repo.id, repo.root_key());
+        std::thread::Builder::new()
+            .name("verify-bulk".into())
+            .spawn(move || {
+                let mut o = VerifierOut::default();
+                for m in brx {
+                    match m {
+                        BulkMsg::Frame { frame, k, sent } => {
+                            sh.bulk_chan.down();
+                            let t = Instant::now();
+                            let meta = OpMeta {
+                                client: u16::MAX,
+                                class: Class::Import(k),
+                                scheduled: sent,
+                                woke: sent,
+                                sent,
+                                verified: sent,
+                            };
+                            let r = verify(frame, &id, &root, meta);
+                            *o.verify_ns.entry(k).or_default() += t.elapsed().as_nanos() as u64;
+                            match r {
+                                Ok(mut x) => {
+                                    x.meta.verified = Instant::now();
+                                    if !q.push_bulk(Item::Op(x), &sh) {
+                                        break;
+                                    }
+                                }
+                                Err(e) => {
+                                    o.refused.push(format!("import {k}: {e:?}"));
+                                    *o.refused_by.entry(k).or_default() += 1;
+                                }
+                            }
+                        }
+                        BulkMsg::End(k) => {
+                            if !q.push_bulk(Item::ImportEnd(k), &sh) {
+                                break;
+                            }
+                        }
+                    }
+                }
+                q.close(true);
+                o
+            })?
+    };
+    // Writer.
+    let (done_tx, done_rx) = mpsc::channel::<usize>();
+    let wctx = WriterCtx {
+        shared: shared.clone(),
+        queues: queues.clone(),
+        hot: hot.iter().enumerate().map(|(i, d)| (*d, i)).collect(),
+        hot_long: meta
+            .hot
+            .iter()
+            .map(|h| h.label.starts_with("trace:"))
+            .collect(),
+        imports: import_docs.clone(),
+        done: done_tx,
+    };
+    let writer_h = std::thread::Builder::new()
+        .name("writer".into())
+        .spawn(move || writer::run(wctx, v))?;
+    // Streamer.
+    let streamer_h = {
+        let sh = shared.clone();
+        let frames = frames.to_path_buf();
+        let at: Vec<Duration> = params
+            .import_at_s
+            .iter()
+            .map(|&s| Duration::from_secs_f64(s.max(0.0)))
+            .collect();
+        let chunk = params.chunk_frames;
+        std::thread::Builder::new()
+            .name("streamer".into())
+            .spawn(move || load::streamer(sh, frames, sections, at, chunk, btx, done_rx))?
+    };
+    // Generators.
+    let ctx = Ctx {
+        shared: shared.clone(),
+        repo: repo.clone(),
+        hot: hot.clone(),
+        seed,
+        undo_p: params.undo_p,
+        redo_p: params.redo_p,
+        burst_keys: params.burst_keys,
+    };
+    let mut gens = Vec::new();
+    for (i, w) in people.into_iter().enumerate() {
+        let (c, tx) = (ctx.clone(), itx.clone());
+        gens.push(
+            std::thread::Builder::new()
+                .name(format!("person-{i}"))
+                .spawn(move || load::person(c, i, i as u16, w, tx))?,
+        );
+    }
+    let n_people = meta.people.len();
+    let n_agents = agents.len();
+    for (i, w) in agents.into_iter().enumerate() {
+        let (c, tx) = (ctx.clone(), itx.clone());
+        gens.push(
+            std::thread::Builder::new()
+                .name(format!("agent-{i}"))
+                .spawn(move || load::agent(c, i, n_agents, (n_people + i) as u16, w, tx))?,
+        );
+    }
+    drop(itx);
+    drop(ctx);
+
+    // Shutdown, in dependency order.
+    let generators: Vec<GenReport> = gens
+        .into_iter()
+        .map(|h| h.join().expect("a generator panicked"))
+        .collect();
+    let stream = match streamer_h.join().expect("the streamer panicked") {
+        Ok(s) => s,
+        Err(e) => {
+            shared.fail(format!("streamer: {e:#}"));
+            Vec::new()
+        }
+    };
+    let iv = iver.join().expect("the interactive verifier panicked");
+    let bv = bver.join().expect("the bulk verifier panicked");
+    let (mut v, wrep, wres) = writer_h.join().expect("the writer panicked");
+    let cold_recs = match reader_h.join().expect("the reader panicked") {
+        Ok(r) => r,
+        Err(e) => {
+            shared.fail(format!("reader: {e:#}"));
+            Vec::new()
+        }
+    };
+    if wres.is_err() {
+        eprintln!(
+            "[run] writer failed: {:?}",
+            shared.failure.lock().expect("lock")
+        );
+    }
+
+    // Correctness at the end: each hot document replayed cold from redb
+    // must equal the host's replica; then its eviction measures growth.
+    let mut round_trip = Vec::new();
+    let mut growth = Vec::new();
+    for (i, d) in hot.iter().enumerate() {
+        let label = meta.hot[i].label.clone();
+        let host = to_string(&v.resident(d).context("hot replica")?.text.visible());
+        let cold_text = {
+            let txn = db.begin_read()?;
+            let l = load_doc(&txn.open_table(DOC_OPS)?, *d)?;
+            to_string(&l.text.visible())
+        };
+        round_trip.push((label.clone(), host == cold_text));
+        let chars_at_end = host.chars().count() as u64;
+        drop((host, cold_text));
+        let before = crate::alloc_count::live_bytes() as i64;
+        let r = v.evict(d).context("hot replica")?;
+        let ops_at_end = r.ops;
+        drop(r);
+        let released = before - crate::alloc_count::live_bytes() as i64;
+        let (load_bytes, load_delta_bytes, ops_at_load) = loads[i];
+        let added = ops_at_end.saturating_sub(ops_at_load);
+        growth.push(Growth {
+            label,
+            doc: hex(&d.0),
+            load_bytes,
+            load_delta_bytes,
+            released_bytes: released,
+            ops_at_load,
+            ops_at_end,
+            chars_at_end,
+            bytes_per_op_added: (added > 0)
+                .then(|| (released - load_bytes) as f64 / f64::from(added)),
+        });
+    }
+    stop.store(true, Ordering::SeqCst);
+    let samples = sampler.join().expect("the sampler panicked");
+    let complete = !shared.is_failed() && wres.is_ok() && stream.len() == meta.imports.len();
+    let failure = shared.failure.lock().expect("lock").clone().or_else(|| {
+        (stream.len() != meta.imports.len()).then(|| {
+            format!(
+                "{} of {} imports completed",
+                stream.len(),
+                meta.imports.len()
+            )
+        })
+    });
+    let (qi, qb) = queues.with(|q| (q.interactive_max, q.bulk_max));
+    let queues_hwm = serde_json::json!({
+        "interactive_channel": shared.interactive_chan.high_water(),
+        "interactive_channel_cap": 4096,
+        "interactive_queue": qi,
+        "interactive_queue_cap": 4096,
+        "bulk_channel": shared.bulk_chan.high_water(),
+        "bulk_channel_cap": 4096,
+        "bulk_queue": qb,
+        "bulk_queue_cap": 8192,
+        "note": "high-water marks; a channel's level counts a send blocked on a full channel",
+    });
+    let counts = v.counts().clone();
+    let parked_at_end = v.parked_len();
+    drop(v);
+    Ok(RawRun {
+        complete,
+        failure,
+        warm_end_ns: clock.rel_ns(clock.warm_end),
+        end_ns: clock.rel_ns(clock.end),
+        counts,
+        parked_at_end,
+        writer: wrep,
+        stream,
+        interactive_refused: iv.refused,
+        bulk_refused: bv.refused,
+        bulk_verify_ns: bv.verify_ns,
+        bulk_refused_by: bv.refused_by,
+        cold: cold_recs,
+        generators,
+        round_trip,
+        growth,
+        samples,
+        queues_hwm,
+        allocator_run_peak_bytes: crate::alloc_count::run_peak_bytes() as u64,
+        allocator_live_end_bytes: crate::alloc_count::live_bytes() as u64,
+    })
+}
+
+/// The worker's entry: `spike2-run ... --worker --raw PATH`. It opens the
+/// database, writes the run-started marker, runs the load, writes the raw
+/// results to `PATH`, frees them, and appends the seal (module docs).
+///
+/// # Errors
+///
+/// A database that was used by a run, setup errors before the load, and
+/// I/O errors on the raw file. A failure during the load is not an error:
+/// it is recorded in the raw results (`complete = false`).
+pub fn main(args: &Args) -> Result<()> {
+    let paths = super::harness::Paths::of(args);
+    let raw_path = PathBuf::from(args.get("raw").context("the worker needs `--raw PATH`")?);
+    let db = Arc::new(store::open(&paths.db)?);
+    let meta = read_meta(&db)?;
+    let params = RunParams::from_args(args, meta.imports.len())?;
+    mark_started(&db)?;
+    let raw = run(&params, db, &paths.frames, &meta)?;
+    write_raw(&raw_path, &raw)?;
+    drop(raw);
+    drop(meta);
+    let h = crate::measure::heap_sample();
+    let seal = Seal {
+        vm_hwm_bytes: h.vm_hwm_kb.map(|k| k * 1024),
+        vm_rss_bytes: h.vm_rss_kb.map(|k| k * 1024),
+        allocator_run_peak_bytes: crate::alloc_count::run_peak_bytes() as u64,
+        allocator_live_bytes: crate::alloc_count::live_bytes() as u64,
+    };
+    let mut f = std::fs::OpenOptions::new().append(true).open(&raw_path)?;
+    f.write_all(serde_json::to_string(&seal)?.as_bytes())?;
+    f.write_all(b"\n")?;
+    f.sync_all()?;
+    Ok(())
+}
+
+/// Streams `raw` to `path` as one JSON line, synced.
+fn write_raw(path: &Path, raw: &RawRun) -> Result<()> {
+    let f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .with_context(|| format!("creating {}", path.display()))?;
+    let mut w = std::io::BufWriter::new(f);
+    serde_json::to_writer(&mut w, raw)?;
+    w.write_all(b"\n")?;
+    let f = w.into_inner().map_err(|e| e.into_error())?;
+    f.sync_all()?;
+    Ok(())
+}
+
+/// Reads the raw file: the raw results and the seal, each if present.
+pub fn read_raw(path: &Path) -> Result<(Option<RawRun>, Option<Seal>)> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((None, None)),
+        Err(e) => return Err(e.into()),
+    };
+    let mut lines = text.lines();
+    let raw = lines.next().map(serde_json::from_str).transpose()?;
+    let seal = lines.next().map(serde_json::from_str).transpose()?;
+    Ok((raw, seal))
+}

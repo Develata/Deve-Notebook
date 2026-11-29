@@ -77,7 +77,7 @@ pub struct Ctx {
 }
 
 /// One generator's counts.
-#[derive(Clone, Debug, Default, serde::Serialize)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct GenReport {
     /// The client's label.
     pub label: String,
@@ -519,7 +519,7 @@ pub enum BulkMsg {
 }
 
 /// One import as the streamer saw it.
-#[derive(Clone, Debug, serde::Serialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct StreamRec {
     /// The import's index.
     pub k: usize,

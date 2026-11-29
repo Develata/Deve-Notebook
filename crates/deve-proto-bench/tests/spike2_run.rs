@@ -1,12 +1,12 @@
 //! B6.3 test (`docs/work/1b-b6.md`, B6.3): a tiny run, seconds long on a
-//! tiny corpus with synthetic traces, checks the artifact's shape and its
-//! correctness results. It needs no fetched traces.
+//! tiny corpus with synthetic traces, through the real binary's launcher
+//! and worker, checks the artifact's shape and its correctness results. It
+//! needs no fetched traces.
 
 use deve_proto_bench::spike2::corpus::{self, SetupParams, sha256_file};
-use deve_proto_bench::spike2::harness::{self, CERTIFIES, RunParams, SCHEMA, default_import_at};
-use deve_proto_bench::spike2::store;
+use deve_proto_bench::spike2::harness::{CERTIFIES, SCHEMA, default_import_at};
 use serde_json::Value;
-use std::sync::Arc;
+use std::process::Command;
 
 #[test]
 fn a_tiny_run_writes_a_complete_artifact() {
@@ -44,7 +44,7 @@ fn a_tiny_run_writes_a_complete_artifact() {
     };
     let db_path = dir.join("db.redb");
     let frames = dir.join("imports.frames");
-    let (meta, _) = corpus::setup(
+    let (_meta, _) = corpus::setup(
         &params,
         &db_path,
         &frames,
@@ -52,25 +52,64 @@ fn a_tiny_run_writes_a_complete_artifact() {
         &dir.join("traces.sha256"),
     )
     .unwrap();
-    let db = Arc::new(store::open(&db_path).unwrap());
     // Short bursts, every one undone and every undo redone, so the control
     // path runs (the plan's 2 % would not, here).
     let minutes = 0.1;
-    let run = RunParams {
-        warmup_secs: 1.0,
-        minutes,
-        cold_open_ms: 300,
-        lru: 2,
-        chunk_frames: 2,
-        import_at_s: default_import_at(minutes * 60.0, 2),
-        people: 3,
-        agents: 3,
-        undo_p: 1.0,
-        redo_p: 1.0,
-        burst_keys: (3, 8),
-    };
-    let art = harness::run(&run, db, &frames, &meta).unwrap();
-    let j: Value = serde_json::to_value(&art).unwrap();
+    let at: Vec<String> = default_import_at(minutes * 60.0, 2)
+        .iter()
+        .map(f64::to_string)
+        .collect();
+    let out = dir.join("run.json");
+    let flags: Vec<String> = [
+        "--db",
+        db_path.to_str().unwrap(),
+        "--frames",
+        frames.to_str().unwrap(),
+        "--out",
+        out.to_str().unwrap(),
+        "--warmup-secs",
+        "1",
+        "--minutes",
+        &minutes.to_string(),
+        "--cold-open-ms",
+        "300",
+        "--lru",
+        "2",
+        "--chunk-frames",
+        "2",
+        "--import-at",
+        &at.join(","),
+        "--undo-p",
+        "1",
+        "--redo-p",
+        "1",
+        "--burst-min",
+        "3",
+        "--burst-max",
+        "8",
+    ]
+    .iter()
+    .map(ToString::to_string)
+    .collect();
+    let exe = env!("CARGO_BIN_EXE_deve-proto-bench");
+    let status = Command::new(exe)
+        .arg("spike2-run")
+        .args(&flags)
+        .status()
+        .unwrap();
+    assert!(
+        status.success(),
+        "the launcher exits 0 for a complete, correct run"
+    );
+    let j: Value = serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
+    // A second run on the same database is refused (B6 review 13).
+    let again = Command::new(exe)
+        .arg("spike2-run")
+        .args(&flags)
+        .output()
+        .unwrap();
+    assert!(!again.status.success());
+    assert!(String::from_utf8_lossy(&again.stderr).contains("already used by a run"));
 
     assert_eq!(j["schema"], SCHEMA);
     assert_eq!(j["certifies"], CERTIFIES);
@@ -93,6 +132,18 @@ fn a_tiny_run_writes_a_complete_artifact() {
         "generators",
     ] {
         assert!(!j[key].is_null(), "missing `{key}`");
+    }
+    // The worker sealed its memory after its work; on Linux with a VmHWM.
+    assert_eq!(j["worker"]["exit"]["code"], 0);
+    assert!(!j["worker"]["seal"].is_null(), "the worker wrote its seal");
+    if cfg!(target_os = "linux") {
+        assert!(j["worker"]["seal"]["vm_hwm_bytes"].as_u64().unwrap() > 0);
+    }
+    assert_eq!(j["eligibility"]["eligible"], false);
+    assert!(!j["eligibility"]["reasons"].as_array().unwrap().is_empty());
+    for i in j["imports"].as_array().unwrap() {
+        assert_eq!(i["admitted_matches_frames"], true, "{i}");
+        assert!(i["lateness_s"].as_f64().is_some());
     }
     for gate in ["keystroke_materialization_p95", "whole_process_peak"] {
         let g = &j["gates"][gate];
@@ -163,6 +214,5 @@ fn a_tiny_run_writes_a_complete_artifact() {
     for i in imports {
         assert_eq!(i["writer"]["text_matches_oracle"], true, "{i}");
     }
-    drop(art);
     std::fs::remove_dir_all(&dir).unwrap();
 }

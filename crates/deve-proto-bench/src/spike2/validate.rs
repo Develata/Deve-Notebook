@@ -174,7 +174,7 @@ pub struct Decision<M> {
 }
 
 /// The counters of a validator since it was created or opened.
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Counts {
     /// Ops admitted.
     pub admitted: u64,
