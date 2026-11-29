@@ -1,0 +1,282 @@
+//! B6.4 tests: each B3 micro-benchmark runs on small synthetic documents and
+//! produces well-formed output; the `Revert` chain has the parity spec §2
+//! gives; the per-op intent rewrite leaves the replayed text unchanged. No
+//! fetched trace is needed.
+//!
+//! The heap counters are process-wide and tests run in parallel, so no test
+//! asserts a byte count; the scenarios' paths are asserted on the kernel's
+//! stats, inside the measurements.
+
+use deve_crdt::text::{EgWalkerText, ReferenceText, TextReplica, to_string};
+use deve_model::TextOp;
+use deve_proto_bench::b3::{
+    self, Params, SCHEMA, chain, intent_mem, loglog_slope, median, old_delete, retained, synth,
+};
+use deve_proto_bench::convert::convert;
+use deve_proto_bench::trace::TraceFile;
+use serde_json::Value;
+
+const CONCURRENT: &str = include_str!("fixtures/concurrent.json");
+
+fn doc(seed: u64, n: usize) -> Vec<deve_model::TextEvent> {
+    synth::document(seed, n)
+}
+
+#[test]
+fn chain_parity_against_the_reference() {
+    // Spec §2: c_j is effective iff L - j is even, x is undone iff L is odd.
+    for l in 1..=7 {
+        let events: Vec<_> = chain::events(l).into_iter().map(|(_, e)| e).collect();
+        let mut eg = EgWalkerText::new();
+        let mut reference = ReferenceText::default();
+        for e in &events {
+            eg.apply(e).unwrap();
+            reference.apply(e).unwrap();
+        }
+        eg.check_invariants().unwrap();
+        chain::check_parity(&eg, l).unwrap();
+        chain::check_parity(&reference, l).unwrap();
+        let text = to_string(&eg.visible());
+        assert_eq!(
+            text.ends_with('x'),
+            l.is_multiple_of(2),
+            "L = {l}: {text:?}"
+        );
+        assert_eq!(text.matches('y').count(), l as usize - 1);
+        let effective: Vec<bool> = {
+            let mut c = eg.control();
+            c.sort_by_key(|c| c.id);
+            c.iter().map(|c| !c.effective_on.is_empty()).collect()
+        };
+        let want: Vec<bool> = (1..=l).map(|j| (l - j).is_multiple_of(2)).collect();
+        assert_eq!(effective, want, "L = {l}");
+    }
+}
+
+#[test]
+fn chain_measurement_is_well_formed() {
+    let lengths = [2, 3, 4, 8];
+    let m = chain::measure(&lengths, 2).unwrap();
+    assert_eq!(m.runs.len(), lengths.len());
+    for (run, &l) in m.runs.iter().zip(&lengths) {
+        assert_eq!(run.l, l);
+        assert_eq!(run.link_ns.len(), 2);
+        assert!(run.link_ns.iter().all(|v| v.len() == l as usize));
+        assert!(run.edit_ns.iter().all(|v| v.len() == l as usize - 1));
+        assert_eq!(run.links.len(), l as usize);
+        assert!(run.links.iter().all(|s| s.stats.rebuilds == 1));
+        assert_eq!(run.chain_stats.rebuilds, u64::from(l));
+        assert_eq!(run.x_visible, l.is_multiple_of(2));
+        assert_eq!(run.link_summary.count, 2 * u64::from(l));
+        assert_eq!(
+            run.total_link_ns,
+            run.link_ns
+                .iter()
+                .map(|v| v.iter().sum::<u64>())
+                .collect::<Vec<_>>()
+        );
+    }
+    // The replayed counts are deterministic: link j rebuilds from the empty
+    // version and replays the 2j - 1 events before it (x, c1, then a y and
+    // a c per earlier link, and its own y), so the chain replays
+    // Σ (2j - 1) = L² events: an exponent of exactly 2.
+    for run in &m.runs {
+        for s in &run.links {
+            assert_eq!(s.stats.replayed, 2 * u64::from(s.j) - 1, "L = {}", run.l);
+        }
+        assert_eq!(run.chain_stats.replayed, u64::from(run.l).pow(2));
+    }
+    assert!((m.fit.replayed_exponent.unwrap() - 2.0).abs() < 1e-9);
+    assert!(m.fit.time_exponent_all.is_some());
+    assert!(m.fit.control_edges_exponent.unwrap() > 2.0);
+}
+
+#[test]
+fn old_delete_measurement_is_well_formed() {
+    let events = doc(7, 600);
+    let n = events.len();
+    let ks = [5, 50, 400, n + 1];
+    let m = old_delete::measure(&events, &ks, 2).unwrap();
+    assert_eq!(m.ks.len(), ks.len());
+    for r in &m.ks[..3] {
+        assert_eq!(r.status, old_delete::Status::Measured, "{r:?}");
+        let i = r.chosen_index.unwrap();
+        assert!(i <= n - r.k);
+        assert!(matches!(events[i].op, TextOp::Delete { .. }));
+        assert_eq!(r.distance, Some(n - i));
+        assert_eq!(r.samples.len(), 2);
+        for s in &r.samples {
+            assert_eq!(s.stats.rebuilds, 1);
+            assert!(s.stats.replayed >= (n - i) as u64);
+            assert!(s.internal_records_after.is_some());
+        }
+        assert!(r.cover_ops.unwrap() >= 1);
+        assert_eq!(r.ns_summary.as_ref().unwrap().count, 2);
+    }
+    let last = &m.ks[3];
+    assert_eq!(last.status, old_delete::Status::NotRun);
+    assert!(last.samples.is_empty() && last.ns_summary.is_none());
+}
+
+#[test]
+fn pick_delete_scans_toward_older_events() {
+    let events = doc(3, 200);
+    for k in 1..=events.len() {
+        match old_delete::pick_delete(&events, k) {
+            Some(i) => {
+                assert!(i <= events.len() - k);
+                assert!(matches!(events[i].op, TextOp::Delete { .. }));
+                assert!(
+                    events[i + 1..=events.len() - k]
+                        .iter()
+                        .all(|e| !matches!(e.op, TextOp::Delete { .. }))
+                );
+            }
+            None => assert!(
+                events[..=events.len() - k]
+                    .iter()
+                    .all(|e| !matches!(e.op, TextOp::Delete { .. }))
+            ),
+        }
+    }
+    assert_eq!(old_delete::pick_delete(&events, 0), None);
+    assert_eq!(old_delete::pick_delete(&events, events.len() + 1), None);
+}
+
+#[test]
+fn retained_measurement_is_well_formed() {
+    let events = doc(11, 500);
+    let m = retained::measure(&events).unwrap();
+    assert_eq!(m.events, events.len());
+    assert_eq!(m.undo.internal_base_after, Some(0));
+    assert!(m.undo.internal_records_after.is_some());
+    assert!(
+        m.root_insert_with_retained
+            .internal_records_before
+            .is_some()
+    );
+    assert_eq!(
+        m.root_insert_with_retained.stats.replayed,
+        events.len() as u64 + 1
+    );
+    assert_eq!(
+        m.root_insert_without_retained.stats.replayed,
+        events.len() as u64
+    );
+    assert!(
+        m.root_insert_without_retained
+            .internal_records_before
+            .is_none()
+    );
+}
+
+#[test]
+fn retained_rejects_a_document_that_does_not_start_with_a_root_insert() {
+    let mut events = doc(11, 50);
+    events.remove(0);
+    let err = retained::measure(&events).unwrap_err().to_string();
+    assert!(err.contains("not a root insert"), "{err}");
+}
+
+#[test]
+fn per_op_rewrite_keeps_the_text() {
+    let synthetic = doc(5, 800);
+    let trace = TraceFile::parse(CONCURRENT).unwrap();
+    let fixture = convert(&trace).unwrap().events;
+    for events in [&synthetic, &fixture] {
+        let per_op = intent_mem::per_op_intents(events);
+        assert_eq!(per_op.len(), events.len());
+        assert_eq!(intent_mem::distinct_keys(&per_op), events.len());
+        for (a, b) in events.iter().zip(&per_op) {
+            assert_eq!(
+                (a.id, a.author, &a.text_parents, &a.op),
+                (b.id, b.author, &b.text_parents, &b.op)
+            );
+        }
+        let text = |evs: &[deve_model::TextEvent]| to_string(&b3::replay(evs).unwrap().visible());
+        assert_eq!(text(events), text(&per_op));
+        assert_eq!(text(events), text(&intent_mem::single_intent(events)));
+    }
+    assert_eq!(
+        to_string(&b3::replay(&fixture).unwrap().visible()),
+        trace.end_content
+    );
+}
+
+#[test]
+fn intent_measurement_is_well_formed() {
+    let events = doc(5, 800);
+    let m = intent_mem::measure(&events, None).unwrap();
+    assert_eq!(m.events, events.len());
+    assert_eq!(m.per_op.intent_keys, events.len());
+    assert_eq!(m.per_txn.intent_keys, intent_mem::distinct_keys(&events));
+    assert!(m.single_intent.intent_keys <= 2);
+    assert_eq!(
+        m.extra_intent_keys,
+        m.per_op.intent_keys as i64 - m.per_txn.intent_keys as i64
+    );
+    assert_eq!(m.end_content_matched, None);
+}
+
+#[test]
+fn synthetic_document_is_deterministic_and_valid() {
+    assert_eq!(doc(42, 300), doc(42, 300));
+    assert_ne!(doc(42, 300), doc(43, 300));
+    let events = doc(42, 300);
+    assert_eq!(events.len(), 300);
+    assert!(events[0].text_parents.is_root());
+    assert!(events.iter().any(|e| matches!(e.op, TextOp::Delete { .. })));
+    b3::replay(&events).unwrap().check_invariants().unwrap();
+}
+
+#[test]
+fn fit_and_median() {
+    let cubic: Vec<(f64, f64)> = [8.0, 16.0, 32.0f64]
+        .iter()
+        .map(|&x| (x, x * x * x))
+        .collect();
+    assert!((loglog_slope(&cubic).unwrap() - 3.0).abs() < 1e-9);
+    assert_eq!(loglog_slope(&cubic[..1]), None);
+    assert_eq!(loglog_slope(&[(1.0, 1.0), (2.0, 0.0)]), None);
+    assert_eq!(median(&[5, 1, 3]), Some(3));
+    assert_eq!(median(&[4, 1, 3, 2]), Some(2));
+    assert_eq!(median(&[]), None);
+}
+
+#[test]
+fn artifact_end_to_end() {
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("b3-artifact");
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = dir.join("b3.json");
+    let args: Vec<String> = ["--quick", "--seed", "9", "--out"]
+        .iter()
+        .map(ToString::to_string)
+        .chain([out.display().to_string()])
+        .collect();
+    b3::cmd(&args).unwrap();
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    assert_eq!(v["schema"], SCHEMA);
+    assert_eq!(v["params"], serde_json::to_value(Params::quick(9)).unwrap());
+    assert_eq!(v["document"]["source"], "synthetic");
+    assert_eq!(v["document"]["synthetic_seed"], 9);
+    for key in [
+        "host",
+        "build",
+        "revert_chain",
+        "old_delete_undo",
+        "retained_rebuild",
+        "memory_per_intent",
+        "notes",
+    ] {
+        assert!(!v[key].is_null(), "{key}");
+    }
+    let runs = v["revert_chain"]["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), Params::quick(9).chain_lengths.len());
+    // The artifact round-trips through its own type.
+    let art: b3::B3Artifact = serde_json::from_value(v).unwrap();
+    assert_eq!(art.old_delete_undo.ks.len(), Params::quick(9).undo_ks.len());
+    assert!(
+        b3::cmd(&["--quick".to_string()]).is_err(),
+        "--out is required"
+    );
+}
