@@ -108,7 +108,7 @@ fn a_tiny_run_writes_a_complete_artifact() {
         "agent_block",
         "agent_long_branch",
         "agent_edit",
-        "import_op",
+        "import_op_whole_run",
         "cold_load",
         "cold_open_lru_hit",
     ] {
@@ -123,8 +123,11 @@ fn a_tiny_run_writes_a_complete_artifact() {
         assert!(j["groups"].get(g).is_some(), "missing group `{g}`");
     }
     let m = &j["host_internals"]["materializations"];
-    assert_eq!(m["import_final"], 2, "an import is materialized once: {m}");
-    assert!(m["hot_short"].as_u64().unwrap() > 0);
+    assert_eq!(
+        m["import_final_whole_run"], 2,
+        "an import is materialized once: {m}"
+    );
+    assert!(m["hot_short_whole_run"].as_u64().unwrap() > 0);
     assert!(
         j["host_internals"]["queues_high_water"]["interactive_queue"]
             .as_u64()
@@ -137,7 +140,12 @@ fn a_tiny_run_writes_a_complete_artifact() {
             > 0
     );
     assert!(j["hot_growth"][0]["chars_at_end"].as_u64().is_some());
-    assert!(j["groups"]["import_op"]["count"].as_u64().unwrap() > 0);
+    assert!(
+        j["groups"]["import_op_whole_run"]["count"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
     assert!(
         j["groups"]["control"]["count"].as_u64().unwrap_or(0) > 0,
         "no undo or redo ran: {}",

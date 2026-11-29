@@ -147,8 +147,6 @@ pub struct Shared {
     pub failed: AtomicBool,
     /// The failure, for the artifact.
     pub failure: Mutex<Option<String>>,
-    /// The whole-run allocator peak (module docs of `harness`, "Peaks").
-    pub run_peak: AtomicU64,
     /// The generators' channel: frames sent and not yet received (a blocked
     /// send counts), and its high-water mark.
     pub interactive_chan: Level,
@@ -171,24 +169,10 @@ impl Shared {
         self.failed.load(Ordering::SeqCst)
     }
 
-    /// Folds the allocator's current peak into `run_peak`. The sampler does
-    /// it once a second, and every window reset does it first.
-    pub fn fold_peak(&self) {
-        let p = crate::alloc_count::peak_bytes() as u64;
-        self.run_peak.fetch_max(p, Ordering::SeqCst);
-    }
-
-    /// Starts a new allocator peak window (an import's merge peak): folds
-    /// the current peak into `run_peak`, then resets the allocator's peak.
-    ///
-    /// **What `run_peak` guarantees.** Every peak the allocator reached
-    /// before a fold is in `run_peak`. The two steps are separate atomic
-    /// operations, so a new high reached by another thread between them
-    /// (nanoseconds) can be lost; closing that needs a never-reset counter
-    /// in `alloc_count`, outside this module. The windows only open and
-    /// close at an import's ends.
+    /// Starts a new allocator peak window (an import's merge peak). The
+    /// whole-run peak is `alloc_count::run_peak_bytes`, which the allocator
+    /// updates on every allocation and no window reset touches.
     pub fn reset_window_peak(&self) {
-        self.fold_peak();
         crate::alloc_count::reset_peak();
     }
 

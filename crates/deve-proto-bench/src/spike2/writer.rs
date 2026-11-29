@@ -7,13 +7,16 @@
 //!
 //! - **Interactive**, whenever an interactive op waits: every waiting
 //!   interactive op, up to 256 ops or 4 MiB of frames, in FIFO order.
-//! - **Bulk**, only when no interactive op waits: bulk ops in FIFO order,
-//!   taken one at a time while the transaction holds less than 64 KiB of
-//!   frames, has used less than 4 ms of writer time (from its start), and
-//!   the queue holds an op (not an import's end marker). The first op is
-//!   always taken. The 256-op and 4 MiB bounds are the interactive rule
-//!   only. The byte cut bounds a bulk commit's fsync, which the time cut
-//!   does not (coordinator decision after the Mac run of `8c0e81172`).
+//! - **Bulk**, only when no interactive op waits: bulk ops in FIFO order.
+//!   The first frame is always taken (it is dequeued before the transaction
+//!   opens, so no transaction is ever empty). Each later frame is taken only
+//!   if the queue holds an op (not an import's end marker), the projected
+//!   total stays at most 64 KiB, and the transaction has used less than
+//!   4 ms of writer time (from its start). A first frame over 64 KiB is
+//!   therefore committed alone, and counted as a single-frame exception.
+//!   The 256-op and 4 MiB bounds are the interactive rule only. The byte
+//!   cut bounds a bulk commit's fsync, which the time cut does not
+//!   (coordinator decision after the Mac run of `8c0e81172`).
 //!
 //! **Invariants.** Every op is in exactly one committed transaction; ops
 //! of one queue are judged in queue order; an import's end marker is handled
@@ -53,6 +56,14 @@ pub const BULK_SLICE: Duration = Duration::from_millis(4);
 /// Bulk transaction bound: frame bytes.
 pub const BULK_BYTES: usize = 64 << 10;
 
+/// Whether a bulk transaction that holds `taken` bytes of frames and has
+/// used `elapsed` of writer time takes a next frame of `len` bytes: the
+/// projected total stays within [`BULK_BYTES`] and the time within
+/// [`BULK_SLICE`]. The first frame is taken unconditionally (module docs).
+pub fn bulk_takes(taken: usize, len: usize, elapsed: Duration) -> bool {
+    elapsed < BULK_SLICE && taken + len <= BULK_BYTES
+}
+
 /// One committed transaction.
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct BatchRec {
@@ -72,6 +83,8 @@ pub struct BatchRec {
     pub materialize_ns: u64,
     /// Documents touched.
     pub docs: u16,
+    /// A bulk transaction of one frame over the 64 KiB cut.
+    pub oversize: bool,
 }
 
 /// One completed keystroke: when it was scheduled and where its time went.
@@ -112,8 +125,12 @@ pub struct ImportRec {
     pub k: usize,
     /// Ops admitted.
     pub admitted: u64,
-    /// Writer time in its transactions (apply, commit, materialize), ns.
+    /// Writer time in its transactions (apply, commit, materialize) and in
+    /// its completion (`finish_ns`), ns.
     pub writer_ns: u64,
+    /// The completion alone: the final materialization, the oracle
+    /// comparison and the eviction, ns.
+    pub finish_ns: u64,
     /// Its transactions.
     pub batches: u64,
     /// The host's text equals the setup oracle's replay of the same events.
@@ -151,9 +168,11 @@ pub struct WriterReport {
     pub imports: Vec<ImportRec>,
     /// Anomalies.
     pub anomalies: Vec<Anomaly>,
-    /// Each materialization's duration, by class: `hot_long` (S1, C2),
-    /// `hot_short`, `import_final`.
-    pub materialize: BTreeMap<String, Vec<u64>>,
+    /// Each materialization, by class (`hot_long` for S1 and C2,
+    /// `hot_short`, `import_final`): its start (ns from the run's start)
+    /// and duration, which ends when `visible()` returns, before its result
+    /// is freed.
+    pub materialize: BTreeMap<String, Vec<(u64, u64)>>,
 }
 
 /// The group name of a class.
@@ -210,10 +229,13 @@ fn run_inner(cx: &WriterCtx, v: &mut Validator<OpMeta>, rep: &mut WriterReport) 
         }
         // Interactive first; else an import's end marker at the bulk front;
         // else a bulk transaction.
+        // One value per round, never stored: the size of the variants is
+        // irrelevant.
+        #[allow(clippy::large_enum_variant)]
         enum Round {
             Interactive(Vec<Verified<OpMeta>>),
             Marker(usize),
-            Bulk,
+            Bulk(Verified<OpMeta>),
             Idle,
         }
         let round = cx.queues.with(|q| {
@@ -239,13 +261,17 @@ fn run_inner(cx: &WriterCtx, v: &mut Validator<OpMeta>, rep: &mut WriterReport) 
                         q.bulk.pop_front();
                         Round::Marker(k)
                     }
-                    Some(Item::Op(_)) => Round::Bulk,
+                    Some(Item::Op(_)) => match q.bulk.pop_front() {
+                        Some(Item::Op(o)) => Round::Bulk(o),
+                        _ => unreachable!(),
+                    },
                     None => Round::Idle,
                 }
             }
         });
         let start = Instant::now();
         out.clear();
+        let mut oversize = false;
         let (stats, bulk) = match round {
             Round::Idle => continue,
             Round::Marker(k) => {
@@ -256,24 +282,25 @@ fn run_inner(cx: &WriterCtx, v: &mut Validator<OpMeta>, rep: &mut WriterReport) 
                 let mut it = ops.into_iter();
                 (v.batch(|| it.next(), &mut out)?, false)
             }
-            Round::Bulk => {
+            Round::Bulk(first) => {
                 let queues = &cx.queues;
-                let mut taken = 0usize;
+                let mut taken = first.frame.len();
+                oversize = taken > BULK_BYTES;
+                let mut first = Some(first);
                 let next = || {
-                    if taken >= BULK_BYTES || start.elapsed() >= BULK_SLICE {
-                        return None;
+                    if let Some(f) = first.take() {
+                        return Some(f);
                     }
-                    let o = queues.with(|q| match q.bulk.front() {
-                        Some(Item::Op(_)) => match q.bulk.pop_front() {
-                            Some(Item::Op(o)) => Some(o),
-                            _ => unreachable!(),
-                        },
+                    queues.with(|q| match q.bulk.front() {
+                        Some(Item::Op(o)) if bulk_takes(taken, o.frame.len(), start.elapsed()) => {
+                            taken += o.frame.len();
+                            match q.bulk.pop_front() {
+                                Some(Item::Op(o)) => Some(o),
+                                _ => unreachable!(),
+                            }
+                        }
                         _ => None,
-                    });
-                    if let Some(o) = &o {
-                        taken += o.frame.len();
-                    }
-                    o
+                    })
                 };
                 (v.batch(next, &mut out)?, true)
             }
@@ -288,8 +315,12 @@ fn run_inner(cx: &WriterCtx, v: &mut Validator<OpMeta>, rep: &mut WriterReport) 
             };
             let r = v.resident(d).context("a touched document is resident")?;
             let t = Instant::now();
-            let len = r.text.visible().len() as u32;
+            // The B1/B2 pattern (`measure.rs`): keep the result, stop the
+            // clock, then use it and free it outside the timed interval.
+            let visible = r.text.visible();
             let at = Instant::now();
+            let len = std::hint::black_box(&visible).len() as u32;
+            drop(visible);
             let class = if cx.hot_long[h] {
                 "hot_long"
             } else {
@@ -298,7 +329,7 @@ fn run_inner(cx: &WriterCtx, v: &mut Validator<OpMeta>, rep: &mut WriterReport) 
             rep.materialize
                 .entry(class.into())
                 .or_default()
-                .push((at - t).as_nanos() as u64);
+                .push((clock.rel_ns(t), (at - t).as_nanos() as u64));
             done_at.insert(*d, at);
             {
                 let s = Snapshot {
@@ -323,6 +354,7 @@ fn run_inner(cx: &WriterCtx, v: &mut Validator<OpMeta>, rep: &mut WriterReport) 
             commit_ns: stats.commit_ns,
             materialize_ns,
             docs: stats.touched.len() as u16,
+            oversize,
         });
         if bulk
             && let Some(Decision { meta, .. }) = out.first()
@@ -336,16 +368,25 @@ fn run_inner(cx: &WriterCtx, v: &mut Validator<OpMeta>, rep: &mut WriterReport) 
             let m = d.meta;
             let terminal = match d.event {
                 Event::New(State::Admitted) | Event::Woken(State::Admitted) => {
-                    // No viewer: the op is done when its commit returns.
-                    let fin = d
-                        .doc
-                        .and_then(|x| done_at.get(&x).copied())
-                        .unwrap_or(t_commit);
                     let hot = d
                         .doc
                         .and_then(|x| cx.hot.get(&x).copied())
                         .map_or(u16::MAX, |h| h as u16);
-                    record(rep, &m, fin, start, &clock, hot);
+                    let done = d.doc.and_then(|x| done_at.get(&x).copied());
+                    match (m.class, done) {
+                        // An op on a document with a viewer ends at that
+                        // document's own materialization.
+                        (_, Some(fin)) => record(rep, &m, fin, start, &clock, hot),
+                        // A keystroke is always on a hot document: a missing
+                        // completion time is a bug, never a fallback.
+                        (Class::Keystroke, None) => rep.anomalies.push(Anomaly {
+                            class: group(m.class),
+                            event: "admitted without its document's materialization".into(),
+                        }),
+                        // No viewer (an import op, a creating move): the op
+                        // is done when its commit returns.
+                        (_, None) => record(rep, &m, t_commit, start, &clock, hot),
+                    }
                     if let Class::Import(k) = m.class {
                         import_recs.entry(k).or_default().admitted += 1;
                     }
@@ -436,10 +477,12 @@ fn finish_import(
         .context("an imported document is resident")?
         .text
         .visible();
+    let at = Instant::now();
+    std::hint::black_box(&chars);
     rep.materialize
         .entry("import_final".into())
         .or_default()
-        .push(t.elapsed().as_nanos() as u64);
+        .push((cx.shared.clock.rel_ns(t), (at - t).as_nanos() as u64));
     let text = to_string(&chars);
     drop(chars);
     let want = {
@@ -459,6 +502,30 @@ fn finish_import(
     ir.live_before_evict = crate::alloc_count::live_bytes() as u64;
     drop(v.evict(doc));
     ir.live_after_evict = crate::alloc_count::live_bytes() as u64;
+    // The completion runs on the only writer, so it is writer time.
+    ir.finish_ns = t.elapsed().as_nanos() as u64;
+    ir.writer_ns += ir.finish_ns;
     let _ = cx.done.send(k);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_bulk_cut_checks_the_projected_size_and_the_time() {
+        let fresh = Duration::ZERO;
+        assert!(bulk_takes(0, BULK_BYTES, fresh));
+        assert!(bulk_takes(63 << 10, 1 << 10, fresh), "exactly 64 KiB fits");
+        assert!(
+            !bulk_takes(63 << 10, 10 << 10, fresh),
+            "63 KiB then 10 KiB would exceed the cut"
+        );
+        assert!(!bulk_takes(10, 10, BULK_SLICE), "4 ms used: cut");
+        assert!(
+            !bulk_takes(BULK_BYTES + 1, 0, fresh),
+            "an oversize first frame stays alone"
+        );
+    }
 }

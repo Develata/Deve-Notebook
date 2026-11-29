@@ -23,11 +23,10 @@
 //! # Peaks
 //!
 //! The whole-run allocator peak (`memory.allocator_whole_run_peak_bytes`)
-//! is a maximum no window resets: the sampler folds the allocator's peak
-//! into it once a second, and each import window folds it before resetting
-//! the allocator's peak (`Shared::reset_window_peak`). Each import's own
-//! merge peak, the allocator's peak since that reset, is reported under
-//! `imports`.
+//! is `alloc_count::run_peak_bytes`, a maximum the allocator updates on
+//! every allocation and no window resets. Each import's own merge peak, the
+//! allocator's window peak since that import's start
+//! (`Shared::reset_window_peak`), is reported under `imports`.
 //!
 //! # Verdicts (conservative readings, reported)
 //!
@@ -307,8 +306,10 @@ fn reader(
         let rec = if let Some(i) = lru.iter().position(|x| x.0 == d) {
             let e = lru.remove(i).expect("found");
             let t1 = Instant::now();
-            let chars = e.1.visible().len() as u64;
+            let visible = e.1.visible();
             let lat = t1.elapsed().as_nanos() as u64;
+            let chars = std::hint::black_box(&visible).len() as u64;
+            drop(visible);
             let ops = e.2;
             lru.push_back(e);
             ColdRec {
@@ -324,9 +325,12 @@ fn reader(
             let txn = db.begin_read()?;
             let l = load_doc(&txn.open_table(DOC_OPS)?, d)?;
             let t2 = Instant::now();
-            let chars = l.text.visible().len() as u64;
-            let mat = t2.elapsed().as_nanos() as u64;
-            let lat = t1.elapsed().as_nanos() as u64;
+            let visible = l.text.visible();
+            let end = Instant::now();
+            let chars = std::hint::black_box(&visible).len() as u64;
+            drop(visible);
+            let mat = (end - t2).as_nanos() as u64;
+            let lat = (end - t1).as_nanos() as u64;
             drop(txn);
             lru.push_back((d, l.text, l.ops));
             if lru.len() > cap {
@@ -521,7 +525,6 @@ pub fn run(
         resolved: (0..n_clients).map(|_| AtomicU64::new(0)).collect(),
         failed: AtomicBool::new(false),
         failure: Mutex::new(None),
-        run_peak: AtomicU64::new(0),
         interactive_chan: Level::default(),
         bulk_chan: Level::default(),
     });
@@ -550,7 +553,6 @@ pub fn run(
                 let mut k = 0u32;
                 while !stop.load(Ordering::SeqCst) {
                     out.push(sample::sample(&cg, sh.clock.t0.elapsed().as_secs_f64()));
-                    sh.fold_peak();
                     k += 1;
                     let next = sh.clock.t0 + Duration::from_secs(u64::from(k));
                     while Instant::now() < next && !stop.load(Ordering::SeqCst) {
@@ -771,7 +773,6 @@ pub fn run(
                 .then(|| (released - load_bytes) as f64 / f64::from(added)),
         });
     }
-    shared.fold_peak();
     stop.store(true, Ordering::SeqCst);
     let samples = sampler.join().expect("the sampler panicked");
     let fin = sample::final_sample(&cg);
@@ -799,7 +800,7 @@ pub fn run(
     });
     Ok(assemble(
         params, meta, &clock, complete, failure, &v, wrep, stream, iv, bv, cold_recs, generators,
-        round_trip, growth, samples, fin, &shared, queues_hwm,
+        round_trip, growth, samples, fin, queues_hwm,
     ))
 }
 
@@ -945,7 +946,6 @@ fn assemble(
     hot_growth: Vec<Growth>,
     samples: Vec<Sample>,
     fin: Final,
-    shared: &Shared,
     queues_hwm: serde_json::Value,
 ) -> Artifact {
     let win = |ns: u64| ns >= clock.rel_ns(clock.warm_end) && ns < clock.rel_ns(clock.end);
@@ -1000,11 +1000,13 @@ fn assemble(
         });
         groups.insert(g.into(), percentiles(&v));
     }
+    // Imports may drain past the window, so their ops are reported over the
+    // whole run, and named so.
     let imp: Vec<u64> = wrep
         .groups
         .get("import_op")
         .map_or_else(Vec::new, |x| ns_list(x, |o| o.latency_ns));
-    groups.insert("import_op".into(), percentiles(&imp));
+    groups.insert("import_op_whole_run".into(), percentiles(&imp));
     let cl: Vec<u64> = cold
         .iter()
         .filter(|c| !c.lru_hit && win(c.scheduled_ns))
@@ -1013,7 +1015,7 @@ fn assemble(
     groups.insert("cold_load".into(), percentiles(&cl));
     let hits: Vec<u64> = cold
         .iter()
-        .filter(|c| c.lru_hit)
+        .filter(|c| c.lru_hit && win(c.scheduled_ns))
         .map(|c| c.latency_ns)
         .collect();
     groups.insert("cold_open_lru_hit".into(), percentiles(&hits));
@@ -1039,12 +1041,23 @@ fn assemble(
         "keystroke_batch".into(),
         percentiles(&ks.iter().map(|k| k.batch_ns).collect::<Vec<_>>()),
     );
-    for (bulk, name) in [(false, "interactive"), (true, "bulk")] {
+    // Every breakdown covers transactions that started in the window; bulk
+    // transactions are split into normal ones and single frames over the
+    // 64 KiB cut.
+    for (bulk, oversize, name) in [
+        (false, false, "interactive"),
+        (true, false, "bulk"),
+        (true, true, "bulk_oversize"),
+    ] {
         let b: Vec<&BatchRec> = wrep
             .batches
             .iter()
-            .filter(|b| b.bulk == bulk && (bulk || win(b.start_ns)))
+            .filter(|b| b.bulk == bulk && b.oversize == oversize && win(b.start_ns))
             .collect();
+        breakdowns.insert(
+            format!("batch_{name}_bytes"),
+            percentiles(&b.iter().map(|x| u64::from(x.bytes)).collect::<Vec<_>>()),
+        );
         breakdowns.insert(
             format!("batch_{name}_apply"),
             percentiles(&b.iter().map(|x| x.apply_ns).collect::<Vec<_>>()),
@@ -1075,24 +1088,34 @@ fn assemble(
         "commit_share": if sa + sc + sm > 0 { Some(sc as f64 / (sa + sc + sm) as f64) } else { None },
         "note": "interactive transactions started in the window; commit is the Durability::Immediate commit, fsync included",
     });
+    // Hot materializations by the window rule; an import's single final one
+    // over the whole run.
     for (class, v) in &wrep.materialize {
-        breakdowns.insert(format!("materialize_{class}"), percentiles(v));
+        let (name, d): (String, Vec<u64>) = if class == "import_final" {
+            (
+                format!("materialize_{class}_whole_run"),
+                v.iter().map(|x| x.1).collect(),
+            )
+        } else {
+            (
+                format!("materialize_{class}"),
+                v.iter().filter(|x| win(x.0)).map(|x| x.1).collect(),
+            )
+        };
+        breakdowns.insert(name, percentiles(&d));
     }
-    let cold_mat: Vec<u64> = cold.iter().map(|c| c.materialize_ns).collect();
-    breakdowns.insert("materialize_cold_open".into(), percentiles(&cold_mat));
-    let bb: Vec<u64> = wrep
-        .batches
+    let cold_mat: Vec<u64> = cold
         .iter()
-        .filter(|b| b.bulk)
-        .map(|b| u64::from(b.bytes))
+        .filter(|c| win(c.scheduled_ns))
+        .map(|c| c.materialize_ns)
         .collect();
-    breakdowns.insert("batch_bulk_bytes".into(), percentiles(&bb));
+    breakdowns.insert("materialize_cold_open".into(), percentiles(&cold_mat));
     let mut materializations: BTreeMap<String, usize> = wrep
         .materialize
         .iter()
-        .map(|(k, v)| (k.clone(), v.len()))
+        .map(|(k, v)| (format!("{k}_whole_run"), v.len()))
         .collect();
-    materializations.insert("cold_open".into(), cold.len());
+    materializations.insert("cold_open_whole_run".into(), cold.len());
     let host_internals = serde_json::json!({
         "materializations": materializations,
         "queues_high_water": queues_hwm,
@@ -1100,8 +1123,9 @@ fn assemble(
         "interactive_cut": { "ops": writer::MAX_OPS, "bytes": writer::MAX_BYTES },
     });
     let batch_counts = serde_json::json!({
-        "interactive": wrep.batches.iter().filter(|b| !b.bulk).count(),
-        "bulk": wrep.batches.iter().filter(|b| b.bulk).count(),
+        "interactive_whole_run": wrep.batches.iter().filter(|b| !b.bulk).count(),
+        "bulk_whole_run": wrep.batches.iter().filter(|b| b.bulk).count(),
+        "bulk_oversize_whole_run": wrep.batches.iter().filter(|b| b.oversize).count(),
         "ops": wrep.batches.iter().map(|b| u64::from(b.ops)).sum::<u64>(),
     });
 
@@ -1238,8 +1262,8 @@ fn assemble(
     gates.insert("whole_process_peak", memory_gate);
 
     let memory = serde_json::json!({
-        "allocator_whole_run_peak_bytes": shared.run_peak.load(Ordering::SeqCst),
-        "allocator_whole_run_peak_note": "folded once a second and before every import window's reset; each import's own peak is under imports",
+        "allocator_whole_run_peak_bytes": crate::alloc_count::run_peak_bytes(),
+        "allocator_whole_run_peak_note": "alloc_count::run_peak_bytes: updated on every allocation, never reset; each import's own window peak is under imports",
         "allocator_live_end_bytes": crate::alloc_count::live_bytes(),
         "vm_rss_max_sampled_bytes": samples.iter().filter_map(|s| s.vm_rss_bytes).max(),
         "final": fin,
