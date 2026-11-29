@@ -11,6 +11,9 @@ publish.workspace = true
 [dependencies]
 deve-model.workspace = true
 deve-crdt.workspace = true
+# B6: the codec, signing and stages 1-6 (docs/work/1b-b6.md, scope (a)).
+deve-ledger.workspace = true
+redb.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -218,7 +218,9 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "deve-crdt",
+ "deve-ledger",
  "deve-model",
+ "redb",
  "serde",
  "serde_json",
 ]
@@ -480,6 +482,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "60aa6af80be32871323012e02e6e65f8a7cc7890931ae421d217ad8fe0df2ccf"
 dependencies = [
  "rand_core 0.10.1",
+]
+
+[[package]]
+name = "redb"
+version = "5.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "11175cc688ba1b9d3cec4fe582fd82cb97e2a82e28ccc8101b7b8030a8003280"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

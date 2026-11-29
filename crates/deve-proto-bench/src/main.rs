@@ -8,77 +8,40 @@
 //!
 //! deve-proto-bench artifact --trace-dir DIR --out-dir DIR [--traces S1,S2,..]
 //!     [--cap-secs S] [--ref-cap-secs S] [--mem-cap-mb M] [--visible-every K]
-//!     [--no-reference] [--date YYYY-MM-DD]
+//!     [--no-reference] [--date YYYY-MM-DD] [--label L]
 //!   Driver: for each trace, runs `run` twice in child processes (egwalker,
 //!   then reference), strictly one at a time, and writes
-//!   OUT_DIR/<date>-b1-<trace>.json.
+//!   OUT_DIR/<date>-<L>-<trace>.json (L defaults to `b1`).
+//!
+//! deve-proto-bench spike2-setup ... | spike2-run ... | b3 ...
+//!   B6 (`docs/work/1b-b6.md`): the persistence prototype's setup and run,
+//!   and the B3 micro-benchmarks. See each module's docs.
 //! ```
 //!
 //! One trace per process, because peak figures cover a process's lifetime.
 
 use anyhow::{Context, Result, bail};
+use deve_proto_bench::args::Args;
 use deve_proto_bench::convert::IdScheme;
 use deve_proto_bench::measure::ReplayOptions;
 use deve_proto_bench::run::{Mode, ModeOutput, build_artifact, run_file};
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
 const ALL_TRACES: [&str; 8] = ["S1", "S2", "S3", "C1", "C2", "A1", "A2", "automerge-paper"];
 
-/// Parsed `--flag value` pairs and bare `--flag`s.
-struct Args {
-    values: HashMap<String, String>,
-    switches: Vec<String>,
-}
-
-impl Args {
-    fn parse(args: &[String]) -> Result<Self> {
-        let mut values = HashMap::new();
-        let mut switches = Vec::new();
-        let mut it = args.iter();
-        while let Some(a) = it.next() {
-            let Some(flag) = a.strip_prefix("--") else {
-                bail!("unexpected argument `{a}`");
-            };
-            if flag == "no-reference" {
-                switches.push(flag.to_string());
-            } else {
-                let v = it
-                    .next()
-                    .with_context(|| format!("`--{flag}` needs a value"))?;
-                values.insert(flag.to_string(), v.clone());
-            }
-        }
-        Ok(Self { values, switches })
-    }
-
-    fn get(&self, k: &str) -> Option<&str> {
-        self.values.get(k).map(String::as_str)
-    }
-
-    fn num<T: std::str::FromStr>(&self, k: &str, default: T) -> Result<T> {
-        self.get(k).map_or(Ok(default), |v| {
-            v.parse()
-                .map_err(|_| anyhow::anyhow!("bad value for `--{k}`: {v}"))
-        })
-    }
-
-    fn switch(&self, k: &str) -> bool {
-        self.switches.iter().any(|s| s == k)
-    }
-
-    fn opts(&self, cap_flag: &str, cap_default: f64) -> Result<ReplayOptions> {
-        let cap: f64 = self.num(cap_flag, cap_default)?;
-        let mem_mb: u64 = self.num("mem-cap-mb", 4096)?;
-        Ok(ReplayOptions {
-            cap: Duration::from_secs_f64(cap),
-            visible_every: self.num("visible-every", 100)?,
-            mem_cap_bytes: mem_mb * 1_000_000,
-            id_scheme: IdScheme::parse(self.get("id-scheme").unwrap_or("trace"))?,
-        })
-    }
+/// The B1 replay options from `--cap-secs` (or `cap_flag`), `--mem-cap-mb`,
+/// `--visible-every` and `--id-scheme`.
+fn opts(args: &Args, cap_flag: &str, cap_default: f64) -> Result<ReplayOptions> {
+    let cap: f64 = args.num(cap_flag, cap_default)?;
+    let mem_mb: u64 = args.num("mem-cap-mb", 4096)?;
+    Ok(ReplayOptions {
+        cap: Duration::from_secs_f64(cap),
+        visible_every: args.num("visible-every", 100)?,
+        mem_cap_bytes: mem_mb * 1_000_000,
+        id_scheme: IdScheme::parse(args.get("id-scheme").unwrap_or("trace"))?,
+    })
 }
 
 fn cmd_run(args: &Args) -> Result<()> {
@@ -92,7 +55,7 @@ fn cmd_run(args: &Args) -> Result<()> {
         },
         str::to_string,
     );
-    let opts = args.opts("cap-secs", 600.0)?;
+    let opts = opts(args, "cap-secs", 600.0)?;
     let sha = args.get("sha-file").map(PathBuf::from);
     let out = run_file(&trace, &name, sha.as_deref(), mode, &opts)?;
     println!("{}", serde_json::to_string(&out)?);
@@ -138,6 +101,10 @@ fn cmd_artifact(args: &Args) -> Result<()> {
     );
     let cap: f64 = args.num("cap-secs", 600.0)?;
     let ref_cap: f64 = args.num("ref-cap-secs", 300.0)?;
+    // The file-name prefix: `b1` for the B1 campaign, `b2` for a rerun after
+    // kernel work, and so on (B2 follow-up). The artifact's `schema` names
+    // its format, not the campaign, and does not change.
+    let label = args.get("label").unwrap_or("b1");
     std::fs::create_dir_all(&out_dir)?;
     for name in names {
         let path = trace_dir.join(format!("{name}.json"));
@@ -154,7 +121,10 @@ fn cmd_artifact(args: &Args) -> Result<()> {
             "trace" => String::new(),
             other => format!("-{other}"),
         };
-        let file = out_dir.join(format!("{}-b1-{name}{suffix}.json", art.generated_utc_date));
+        let file = out_dir.join(format!(
+            "{}-{label}-{name}{suffix}.json",
+            art.generated_utc_date
+        ));
         std::fs::write(&file, serde_json::to_string_pretty(&art)? + "\n")?;
         let a = &art.egwalker.apply_pass;
         eprintln!(
@@ -173,12 +143,18 @@ fn cmd_artifact(args: &Args) -> Result<()> {
 fn main() -> Result<()> {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let Some((cmd, rest)) = argv.split_first() else {
-        bail!("usage: deve-proto-bench run|artifact ... (see the crate README)");
+        bail!(
+            "usage: deve-proto-bench run|artifact|spike2-setup|spike2-run|b3 ... (see the crate README)"
+        );
     };
-    let args = Args::parse(rest)?;
     match cmd.as_str() {
-        "run" => cmd_run(&args),
-        "artifact" => cmd_artifact(&args),
-        other => bail!("unknown command `{other}` (run | artifact)"),
+        "run" => cmd_run(&Args::parse(rest, &[])?),
+        "artifact" => cmd_artifact(&Args::parse(rest, &["no-reference"])?),
+        "spike2-setup" => deve_proto_bench::spike2::cmd_setup(rest),
+        "spike2-run" => deve_proto_bench::spike2::cmd_run(rest),
+        "b3" => deve_proto_bench::b3::cmd(rest),
+        other => {
+            bail!("unknown command `{other}` (run | artifact | spike2-setup | spike2-run | b3)")
+        }
     }
 }
