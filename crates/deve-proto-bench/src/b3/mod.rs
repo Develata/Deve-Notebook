@@ -34,7 +34,9 @@ pub mod intent_mem;
 pub mod old_delete;
 pub mod old_text;
 pub mod retained;
+pub mod sha256;
 pub mod synth;
+pub mod table;
 
 use crate::alloc_count;
 use crate::args::Args;
@@ -121,10 +123,14 @@ pub struct DocumentInfo {
     pub file: Option<String>,
     /// Size of the trace file in bytes.
     pub file_bytes: Option<u64>,
-    /// SHA-256 as pinned in `traces.sha256` (not recomputed in Rust).
+    /// SHA-256 of the bytes actually read and parsed ([`sha256`]).
     pub sha256: Option<String>,
-    /// Where `sha256` came from.
-    pub sha256_source: Option<String>,
+    /// The digest pinned in `traces.sha256` next to the trace directory,
+    /// if that manifest was found and lists the file.
+    pub sha256_manifest: Option<String>,
+    /// Whether `sha256` equals `sha256_manifest` (`None` without a
+    /// manifest entry).
+    pub sha256_matches_manifest: Option<bool>,
     /// Conversion counts (intent per transaction).
     pub convert: Option<ConvertStats>,
     /// The seed of the synthetic document.
@@ -148,18 +154,34 @@ pub struct Document {
     pub end_content: Option<String>,
 }
 
-/// Reads `trace_dir/<name>.json` and converts it with [`convert`] (intent
-/// per transaction). The checksum is looked up in `traces.sha256` next to
-/// `trace_dir`, as `run::run_file` does.
+/// Reads `trace_dir/<name>.json` once and builds the document from those
+/// bytes ([`document_from_bytes`]). The pinned digest is looked up in
+/// `traces.sha256` next to `trace_dir`, as `run::run_file` does, and only
+/// compared: the recorded digest is the one of the bytes read.
 pub fn load_trace(trace_dir: &Path, name: &str) -> Result<Document> {
     let file = format!("{name}.json");
     let path = trace_dir.join(&file);
-    let json = std::fs::read_to_string(&path).with_context(|| format!("reading {path:?}"))?;
-    let file_bytes = json.len() as u64;
-    let sha_text = trace_dir
+    let bytes = std::fs::read(&path).with_context(|| format!("reading {path:?}"))?;
+    let manifest = trace_dir
         .parent()
         .map(|d| d.join("traces.sha256"))
         .and_then(|p| std::fs::read_to_string(p).ok());
+    document_from_bytes(name, &file, bytes, manifest.as_deref())
+}
+
+/// Builds the document of trace `name` from the file's bytes: hashes them,
+/// parses the same bytes, converts with [`convert`] (intent per
+/// transaction). `manifest` is the text of `traces.sha256`, if found.
+pub fn document_from_bytes(
+    name: &str,
+    file: &str,
+    bytes: Vec<u8>,
+    manifest: Option<&str>,
+) -> Result<Document> {
+    let file_bytes = bytes.len() as u64;
+    let digest = sha256::hex(&bytes);
+    let pinned = manifest.and_then(|t| sha_for(t, file));
+    let json = String::from_utf8(bytes).context("the trace is not UTF-8")?;
     let trace = TraceFile::parse(&json).context("parsing the trace JSON")?;
     drop(json);
     let conv = convert(&trace).context("converting the trace")?;
@@ -170,12 +192,11 @@ pub fn load_trace(trace_dir: &Path, name: &str) -> Result<Document> {
         info: DocumentInfo {
             source: "trace".to_string(),
             name: name.to_string(),
-            file: Some(file.clone()),
+            file: Some(file.to_string()),
             file_bytes: Some(file_bytes),
-            sha256: sha_text.as_deref().and_then(|t| sha_for(t, &file)),
-            sha256_source: Some(
-                "crates/deve-proto-bench/traces.sha256 (not recomputed in Rust)".to_string(),
-            ),
+            sha256_matches_manifest: pinned.as_deref().map(|p| p == digest),
+            sha256: Some(digest),
+            sha256_manifest: pinned,
             convert: Some(conv.stats.clone()),
             synthetic_seed: None,
             events: conv.events.len() as u64,
@@ -198,7 +219,8 @@ pub fn synthetic_document(seed: u64, events: usize) -> Document {
             file: None,
             file_bytes: None,
             sha256: None,
-            sha256_source: None,
+            sha256_manifest: None,
+            sha256_matches_manifest: None,
             convert: None,
             synthetic_seed: Some(seed),
             events: events.len() as u64,
@@ -235,6 +257,8 @@ pub struct B3Artifact {
     pub host: HostInfo,
     /// The build.
     pub build: BuildInfo,
+    /// The executable that ran.
+    pub binary: BinaryInfo,
     /// The parameters.
     pub params: Params,
     /// The document of measurements 2–4.
@@ -253,13 +277,44 @@ pub struct B3Artifact {
     pub notes: Vec<String>,
 }
 
+/// The executable that ran: its file name and the SHA-256 of its bytes,
+/// read back through `std::env::current_exe()` (B6 review, finding 18).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BinaryInfo {
+    /// File name of the executable (no directory).
+    pub file: Option<String>,
+    /// Size in bytes.
+    pub bytes: Option<u64>,
+    /// SHA-256 of those bytes; `None` if it could not be read.
+    pub sha256: Option<String>,
+}
+
+/// Collects [`BinaryInfo`]; every failure yields `None`.
+pub fn binary_info() -> BinaryInfo {
+    let exe = std::env::current_exe().ok();
+    let data = exe.as_ref().and_then(|p| std::fs::read(p).ok());
+    BinaryInfo {
+        file: exe
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|f| f.to_string_lossy().into_owned()),
+        bytes: data.as_ref().map(|d| d.len() as u64),
+        sha256: data.as_deref().map(sha256::hex),
+    }
+}
+
+/// B2's replica bytes for this document, if it is the exact C2 bytes B2
+/// measured: recognised by the digest of the bytes read, never by name.
+pub fn b2_reference(info: &DocumentInfo) -> Option<u64> {
+    (info.sha256.as_deref() == Some(intent_mem::B2_C2_SHA256))
+        .then_some(intent_mem::B2_C2_REPLICA_BYTES)
+}
+
 /// Runs the measurements. Measurement 4 runs first, while the process
 /// holds nothing but the events, then 3, 2, 2b and 1.
 pub fn run(params: &Params, doc: Document) -> Result<B3Artifact> {
     eprintln!("[b3] memory per intent on {}", doc.info.name);
-    // The B2 comparison applies only to the C2 trace itself.
-    let b2 = (doc.info.source == "trace" && doc.info.name == TRACE)
-        .then_some(intent_mem::B2_C2_REPLICA_BYTES);
+    let b2 = b2_reference(&doc.info);
     let memory_per_intent = intent_mem::measure(&doc.events, doc.end_content.as_deref(), b2)?;
     eprintln!("[b3] retained state alongside a rebuild");
     let retained_rebuild = retained::measure(&doc.events)?;
@@ -277,6 +332,7 @@ pub fn run(params: &Params, doc: Document) -> Result<B3Artifact> {
         generated_unix_secs: secs,
         host: host_info(),
         build: build_info(),
+        binary: binary_info(),
         params: params.clone(),
         document: doc.info,
         revert_chain,
@@ -295,7 +351,9 @@ fn notes() -> Vec<String> {
         "Heap figures come from the counting global allocator (alloc_count): live_before is sampled, the peak is reset to it, the apply runs, then peak and live are read. peak_over_before = peak - live_before; live_delta = live_after - live_before. Bytes requested, not RSS; capacity slack of growing Vecs and maps counts.",
         "Stats deltas are EgWalkerStats after minus before the apply. Every scenario asserts the stats show the path it claims (see each measurement's `assertions`).",
         "--seed drives only the synthetic document used when no --trace-dir is given; with --trace-dir nothing is random.",
-        "build.git_commit is HEAD when the run started. With build.git_source_dirty = true the binary was built from uncommitted changes on top of it, for example in a run made before the commit that adds this artifact.",
+        "build.git_commit is HEAD when the run started. With build.git_source_dirty = true the binary was built from uncommitted changes on top of it, for example in a run made before the commit that adds this artifact. binary.sha256 is the SHA-256 of the executable that ran.",
+        "document.sha256 is computed over the bytes actually read and parsed; sha256_manifest is the digest pinned in traces.sha256, only compared. The B2 comparison of measurement 4 is enabled by document.sha256, not by the file name.",
+        "Result tables in docs are generated from this JSON: `deve-proto-bench b3 --table PATH`.",
     ]
     .iter()
     .map(ToString::to_string)
@@ -303,9 +361,16 @@ fn notes() -> Vec<String> {
 }
 
 /// `deve-proto-bench b3 ...`: `--out PATH` (required), `--trace-dir DIR`,
-/// `--quick`, `--seed N`.
+/// `--quick`, `--seed N`. Or `--table PATH` alone: print the Markdown
+/// result tables of an existing artifact ([`table::markdown`]) on stdout.
 pub fn cmd(args: &[String]) -> Result<()> {
     let a = Args::parse(args, &["quick"])?;
+    if let Some(path) = a.get("table") {
+        let text = std::fs::read_to_string(path).with_context(|| format!("reading {path:?}"))?;
+        let art: B3Artifact = serde_json::from_str(&text).context("parsing the artifact")?;
+        print!("{}", table::markdown(&art));
+        return Ok(());
+    }
     let seed: u64 = a.num("seed", DEFAULT_SEED)?;
     let params = if a.switch("quick") {
         Params::quick(seed)

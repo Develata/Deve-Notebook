@@ -1,4 +1,13 @@
-//! Measurement 2: undoing an old delete, `k` events back.
+//! Measurement 2: an `Undo` of the transaction containing a delete `k`
+//! events back.
+//!
+//! **What is undone** (B6 review, finding 16). The `Undo` targets the
+//! chosen delete's intent, and [`crate::convert::convert`] gives one intent
+//! per transaction, so it undoes the whole transaction that contains the
+//! delete: every insert and delete of it (on C2 at `k = 100`, 15 deletes
+//! and 31 inserts). Times and replay lengths belong to that transaction,
+//! not to the delete alone; measurement 2b ([`super::old_text`]) isolates
+//! one delete with its own intent.
 //!
 //! **Construction.** The document is replayed once into a base replica.
 //! For each `k`, the delete is the event at index `n - k` (so `k` counts
@@ -9,22 +18,22 @@
 //! applied to a fresh clone of the base replica per sample, so the samples
 //! do not interact.
 //!
-//! **Why it costs a long replay** (kernel module docs, "Complexity",
-//! "Control op"; spec §3.3, "Equivalent representations"). A control op
-//! always goes through an internal state. The delete's exact targets are
-//! not kept across clearing, so the `Undo`'s `low` is at or below the
-//! insert of the oldest character the delete removed, and the base check
-//! puts the rebuild at or below that insert: the rebuild replays at least
-//! the `k` events after the delete, plus those between the deleted text's
-//! insert and the delete: most of the history if old text was deleted, a
-//! few events if the text was recent (as for every delete this rule picks
-//! on C2). The base replica has no internal state (a
-//! single head clears it; asserted), so the apply must rebuild.
+//! **Why it costs a replay** (kernel module docs, "Complexity", "Control
+//! op"; spec §3.3, "Equivalent representations"). A control op always goes
+//! through an internal state. Exact delete targets are not kept across
+//! clearing, so the `Undo`'s `low` is at or below the insert of the oldest
+//! character its cover can show or hide, and the base check puts the
+//! rebuild at or below it: the rebuild replays at least the `k` events
+//! after the delete, plus those between that insert and the delete: most
+//! of the history if old text was involved, a few events if it was recent
+//! (as for every transaction this rule picks on C2). The base replica has
+//! no internal state (a single head clears it; asserted), so the apply
+//! must rebuild.
 //!
-//! **Asserted per sample:** a `rebuilds` delta of 1 and a `replayed` delta
-//! of at least the real distance. The `Undo`'s cover, read from `undone()`
-//! after the first sample, must equal the intent's inserts and deletes in
-//! the document. A `k` for which any of this fails is recorded as
+//! **Asserted per sample:** a `rebuilds` delta of 1, a `replayed` delta of
+//! at least the real distance, and `undone()` after the apply is exactly
+//! the transaction's inserts and deletes, by `OpId`, each covered by this
+//! `Undo` alone. A `k` for which any of this fails is recorded as
 //! `did_not_occur` with the reason and no numbers.
 
 use super::{HeapWindow, StatsDelta, ensure_fresh, heads, heap_window, replay, timed_apply};
@@ -80,8 +89,16 @@ pub struct KResult {
     pub distance: Option<usize>,
     /// The chosen delete's length.
     pub delete_len: Option<u32>,
-    /// Inserts and deletes of its intent (the `Undo`'s cover).
+    /// Inserts and deletes of its intent (the `Undo`'s cover): the whole
+    /// transaction containing the delete.
     pub cover_ops: Option<usize>,
+    /// Deletes in the cover.
+    pub cover_deletes: Option<usize>,
+    /// Inserts in the cover.
+    pub cover_inserts: Option<usize>,
+    /// Event indices of the cover, ascending; asserted equal, as `OpId`s,
+    /// to the ops `undone()` reports after every sample.
+    pub cover_indices: Vec<usize>,
     /// The samples (empty unless measured).
     pub samples: Vec<Sample>,
     /// Percentiles of the samples' times.
@@ -91,6 +108,9 @@ pub struct KResult {
 /// Measurement 2.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OldDeleteMeasurement {
+    /// What the measurement is: an `Undo` of the transaction containing
+    /// the delete, not of the delete alone.
+    pub label: String,
     /// The construction, in words.
     pub construction: String,
     /// What is asserted.
@@ -123,6 +143,9 @@ fn not_run(k: usize, reason: String) -> KResult {
         distance: None,
         delete_len: None,
         cover_ops: None,
+        cover_deletes: None,
+        cover_inserts: None,
+        cover_indices: Vec::new(),
         samples: Vec::new(),
         ns_summary: None,
     }
@@ -155,11 +178,19 @@ pub fn measure(events: &[TextEvent], ks: &[usize], reps: usize) -> Result<OldDel
             author: del.author,
             intent: del.intent,
         };
-        let cover_ops = events
+        // The transaction's inserts and deletes: the `Undo` is at the
+        // document's frontier, so all of them are in its replay past.
+        let cover_indices: Vec<usize> = (0..n)
+            .filter(|&j| events[j].author == key.author && events[j].intent == key.intent)
+            .filter(|&j| matches!(events[j].op, TextOp::Insert { .. } | TextOp::Delete { .. }))
+            .collect();
+        let cover_ops = cover_indices.len();
+        let cover_deletes = cover_indices
             .iter()
-            .filter(|e| e.author == key.author && e.intent == key.intent)
-            .filter(|e| matches!(e.op, TextOp::Insert { .. } | TextOp::Delete { .. }))
+            .filter(|&&j| matches!(events[j].op, TextOp::Delete { .. }))
             .count();
+        let mut want: Vec<OpId> = cover_indices.iter().map(|&j| events[j].id).collect();
+        want.sort_unstable();
         let id = OpId::from_u64(UNDO_BASE + k as u64);
         ensure_fresh(events, id)?;
         let undo = TextEvent {
@@ -173,7 +204,7 @@ pub fn measure(events: &[TextEvent], ks: &[usize], reps: usize) -> Result<OldDel
         let distance = n - i;
         let mut samples = Vec::with_capacity(reps);
         let mut failure = None;
-        for rep in 0..reps {
+        for _ in 0..reps {
             let mut r = base.clone();
             let (res, heap) = heap_window(|| timed_apply(&mut r, &undo));
             let (ns, stats) =
@@ -184,19 +215,18 @@ pub fn measure(events: &[TextEvent], ks: &[usize], reps: usize) -> Result<OldDel
                 ));
                 break;
             }
-            if rep == 0 {
-                let covered = r
-                    .undone()
-                    .iter()
-                    .filter(|u| u.covered_by.contains(&id))
-                    .count();
-                if covered != cover_ops {
-                    failure = Some(format!(
-                        "the Undo covers {covered} ops, the intent has {cover_ops}"
-                    ));
-                    break;
-                }
+            // Exactly the transaction's ops are undone, each by this Undo
+            // alone (the base replica has no other control op).
+            let undone = r.undone();
+            let mut got: Vec<OpId> = undone.iter().map(|u| u.op).collect();
+            got.sort_unstable();
+            if got != want || undone.iter().any(|u| u.covered_by != [id]) {
+                failure = Some(format!(
+                    "undone() is not exactly the transaction's {cover_ops} ops covered by this Undo: {undone:?}"
+                ));
+                break;
             }
+            drop(undone);
             samples.push(Sample {
                 ns,
                 stats,
@@ -218,16 +248,20 @@ pub fn measure(events: &[TextEvent], ks: &[usize], reps: usize) -> Result<OldDel
             distance: Some(distance),
             delete_len: Some(len),
             cover_ops: Some(cover_ops),
+            cover_deletes: Some(cover_deletes),
+            cover_inserts: Some(cover_ops - cover_deletes),
+            cover_indices,
             ns_summary: percentiles(&times),
             samples,
         });
     }
     Ok(OldDeleteMeasurement {
-        construction: "replay the document once; per k pick the delete at index n-k, or the nearest older delete; apply Undo(its intent) by its author at the document frontier to a fresh clone per sample".to_string(),
+        label: "Undo of the transaction containing the delete k events back (its intent is the whole transaction's; see cover_deletes and cover_inserts). Measurement 2b isolates one delete.".to_string(),
+        construction: "replay the document once; per k pick the delete at index n-k, or the nearest older delete; apply Undo(its intent, i.e. its transaction) by its author at the document frontier to a fresh clone per sample".to_string(),
         assertions: vec![
             "the base replica holds no internal state".to_string(),
             "per sample: rebuilds delta 1, replayed delta >= the real distance".to_string(),
-            "the Undo's cover (from undone()) equals the intent's inserts and deletes".to_string(),
+            "per sample: undone() is exactly the transaction's inserts and deletes, by OpId, each covered by this Undo alone".to_string(),
         ],
         events: n,
         reps,

@@ -66,10 +66,17 @@ pub fn distinct_keys(events: &[TextEvent]) -> usize {
         .len()
 }
 
-/// The C2 replica's live heap after replay in B2, before B3 (`docs/work/
-/// 1b.md`, B2 results: "C2 0.217 s and 15.1 MB", decimal megabytes,
-/// rounded there to 0.1 MB).
-pub const B2_C2_REPLICA_BYTES: u64 = 15_100_000;
+/// The C2 replica's live heap after replay in B2, before B3: exactly
+/// `egwalker.apply_pass.replica_live_bytes` of the B2 artifact
+/// `docs/research/2026-11-22-b2-C2.json` (`docs/work/1b.md` rounds it to
+/// 15.1 MB). Same method: live heap after the replay minus the live heap
+/// before it, with the events already built.
+pub const B2_C2_REPLICA_BYTES: u64 = 15_107_713;
+
+/// SHA-256 of the C2 bytes B2 measured (`traces.sha256`, and the B2
+/// artifact's `trace.sha256`). The comparison is made only for a document
+/// whose bytes read hash to this.
+pub const B2_C2_SHA256: &str = "130f86013d72b558571d0a41edd9d56024a04b47311210dabeca99217b608154";
 
 /// The C2 replica after B3 against B2: the "+8.5 MB" of the B3 open
 /// follow-ups, split with the single-intent run.
@@ -77,7 +84,7 @@ pub const B2_C2_REPLICA_BYTES: u64 = 15_100_000;
 pub struct B2Comparison {
     /// What this is, and which part is inferred.
     pub note: String,
-    /// [`B2_C2_REPLICA_BYTES`] (rounded to 0.1 MB at the source).
+    /// [`B2_C2_REPLICA_BYTES`], exact, from the B2 artifact.
     pub b2_replica_bytes: u64,
     /// `per_txn.heap.live_delta` now.
     pub b3_replica_bytes: i64,
@@ -176,7 +183,7 @@ pub fn measure(
     let b2_comparison = b2_replica_bytes.map(|b2| {
         let b2_signed = i64::try_from(b2).unwrap_or(i64::MAX);
         B2Comparison {
-            note: "The +8.5 MB of the B3 open follow-ups is the C2 replica's live heap after B3 against B2 (15.1 MB in docs/work/1b.md, B2 results). Measured: b3_replica_bytes. Inferred, not measured directly: the split into the per-transaction intent keys (per_txn - single_intent, the intent_last hash map) and the other B3 structures (single_intent - B2's 15.1 MB, which also absorbs the 0.1 MB rounding of the B2 figure and any non-B3 change since B2).".to_string(),
+            note: "Enabled because document.sha256 equals the C2 digest B2 measured. The +8.5 MB of the B3 open follow-ups is the C2 replica's live heap after B3 against B2 (b2_replica_bytes = replica_live_bytes of docs/research/2026-11-22-b2-C2.json, exact; 15.1 MB in docs/work/1b.md). Measured: b3_replica_bytes, in this process; b2_replica_bytes in B2's own process and build. Inferred, not measured directly: the split into the per-transaction intent keys (per_txn - single_intent, the intent_last hash map) and the other B3 structures (single_intent - b2_replica_bytes, which also absorbs any non-B3 change since B2).".to_string(),
             b2_replica_bytes: b2,
             b3_replica_bytes: per_txn.heap.live_delta,
             growth_bytes: per_txn.heap.live_delta - b2_signed,

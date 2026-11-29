@@ -77,8 +77,22 @@ pub struct RetainedMeasurement {
     /// Peak during the root insert over the live heap before the `Undo`:
     /// both states, on top of the replica without either.
     pub peak_over_before_undo: i64,
-    /// `peak_over_before_undo / peak_over_before_without_retained`.
+    /// `peak_over_before_undo / peak_over_before_without_retained`. The
+    /// denominator is the baseline rebuild's extra peak over its own
+    /// live-before, not a replica size nor a process peak (B6 review,
+    /// finding 17).
     pub peak_ratio: Option<f64>,
+    /// Inferred, not observed: how much of the retained state was still
+    /// alive at the root insert's peak, `peak_over_before_with_retained -
+    /// (peak_over_before_without_retained - retained_bytes)`. It assumes
+    /// the rebuild's own allocation profile is the same in both applies
+    /// (the same replay, plus the `Undo`). About `retained_bytes` means
+    /// the retained state was alive at the peak; about 0 means it was
+    /// released before the rebuild peaked. The public API exposes nothing
+    /// during an `apply`, so the overlap cannot be checked directly; and
+    /// the heap counters are process-wide, so this is recorded, not
+    /// asserted (tests run measurements in parallel threads).
+    pub retained_alive_at_peak_bytes: i64,
 }
 
 fn applied(r: &mut EgWalkerText, e: &TextEvent, what: &str) -> Result<Applied> {
@@ -185,6 +199,8 @@ pub fn measure(events: &[TextEvent]) -> Result<RetainedMeasurement> {
         peak_over_before_without_retained: base_peak,
         peak_over_before_undo,
         peak_ratio: (base_peak > 0).then(|| peak_over_before_undo as f64 / base_peak as f64),
+        retained_alive_at_peak_bytes: with.heap.peak_over_before
+            - (base_peak - undo_applied.heap.live_delta),
         undo: undo_applied,
         root_insert_with_retained: with,
         root_insert_without_retained: without,

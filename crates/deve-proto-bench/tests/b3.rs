@@ -111,7 +111,21 @@ fn old_delete_measurement_is_well_formed() {
             assert!(s.stats.replayed >= (n - i) as u64);
             assert!(s.internal_records_after.is_some());
         }
-        assert!(r.cover_ops.unwrap() >= 1);
+        // The cover is the whole transaction (same author and intent) of
+        // the delete, by index, split into deletes and inserts.
+        let want: Vec<usize> = (0..n)
+            .filter(|&j| events[j].author == events[i].author)
+            .filter(|&j| events[j].intent == events[i].intent)
+            .collect();
+        assert_eq!(r.cover_indices, want);
+        assert!(r.cover_indices.contains(&i));
+        let dels = want
+            .iter()
+            .filter(|&&j| matches!(events[j].op, TextOp::Delete { .. }))
+            .count();
+        assert_eq!(r.cover_deletes, Some(dels));
+        assert_eq!(r.cover_inserts, Some(want.len() - dels));
+        assert_eq!(r.cover_ops, Some(want.len()));
         assert_eq!(r.ns_summary.as_ref().unwrap().count, 2);
     }
     let last = &m.ks[3];
@@ -344,4 +358,73 @@ fn artifact_end_to_end() {
         b3::cmd(&["--quick".to_string()]).is_err(),
         "--out is required"
     );
+    // The binary that ran is identified by the digest of its bytes.
+    assert_eq!(art.binary.sha256.as_ref().map(String::len), Some(64));
+    // The result tables come from the JSON, and `--table` reads it back.
+    let md = b3::table::markdown(&art);
+    for heading in [
+        "**1. Revert chain**",
+        "**2. Undo of the transaction containing",
+        "**2b.",
+        "**3.",
+        "**4.",
+    ] {
+        assert!(md.contains(heading), "{heading}");
+    }
+    assert!(md.contains(&format!("| {} |", art.revert_chain.runs[0].l)));
+    b3::cmd(&["--table".to_string(), out.display().to_string()]).unwrap();
+}
+
+#[test]
+fn sha256_matches_the_fips_vectors() {
+    use b3::sha256::hex;
+    // FIPS 180-4 examples (NIST CSRC "SHA256.pdf", "SHA256_2_block"), the
+    // empty message, and one million 'a' (NIST CAVS long message).
+    assert_eq!(
+        hex(b""),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+    assert_eq!(
+        hex(b"abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    // 56 bytes: the length field no longer fits, so padding takes two blocks.
+    assert_eq!(
+        hex(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+        "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+    );
+    assert_eq!(
+        hex(&vec![b'a'; 1_000_000]),
+        "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
+    );
+}
+
+#[test]
+fn trace_digest_is_of_the_bytes_read_and_gates_the_b2_comparison() {
+    let bytes = CONCURRENT.as_bytes().to_vec();
+    let digest = b3::sha256::hex(&bytes);
+    // A manifest that pins these bytes: recorded and matching.
+    let good = format!("{digest}  traces/C2.json\n");
+    let d = b3::document_from_bytes("C2", "C2.json", bytes.clone(), Some(&good)).unwrap();
+    assert_eq!(d.info.sha256.as_deref(), Some(digest.as_str()));
+    assert_eq!(d.info.sha256_matches_manifest, Some(true));
+    assert_eq!(d.info.file.as_deref(), Some("C2.json"));
+    // A file named C2.json whose bytes are not B2's, even with a manifest
+    // that claims the real C2 digest: the digest recorded is the computed
+    // one, the mismatch is flagged, and no B2 comparison is made.
+    let claim = format!("{}  traces/C2.json\n", intent_mem::B2_C2_SHA256);
+    let d = b3::document_from_bytes("C2", "C2.json", bytes.clone(), Some(&claim)).unwrap();
+    assert_eq!(d.info.sha256.as_deref(), Some(digest.as_str()));
+    assert_eq!(
+        d.info.sha256_manifest.as_deref(),
+        Some(intent_mem::B2_C2_SHA256)
+    );
+    assert_eq!(d.info.sha256_matches_manifest, Some(false));
+    assert_eq!(b3::b2_reference(&d.info), None);
+    let d = b3::document_from_bytes("C2", "C2.json", bytes, None).unwrap();
+    assert_eq!(d.info.sha256_matches_manifest, None);
+    // Only the exact digest enables it, with B2's exact baseline.
+    let mut info = d.info;
+    info.sha256 = Some(intent_mem::B2_C2_SHA256.to_string());
+    assert_eq!(b3::b2_reference(&info), Some(15_107_713));
 }
