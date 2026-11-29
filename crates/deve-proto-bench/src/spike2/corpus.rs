@@ -1,0 +1,1004 @@
+//! B6.2: `spike2-setup`, the corpus database and the import frame file
+//! (`docs/work/1b-b6.md`, "The load", "Setup"). A separate process, so that
+//! its buffers and JSON parsing stay out of the measured peak.
+//!
+//! # What it builds
+//!
+//! - **Grants:** one per person device, one per agent, and one per peer
+//!   that imports a trace (the hot traces S1 and C2 at setup, the import
+//!   traces at run time). The grants form one chain on the repository DAG.
+//!   A peer's authors are its trace's agents.
+//! - **Hot documents:** the long histories (S1, C2), converted to signed
+//!   ops, and `hot_short` documents of 20–50 KiB with short histories.
+//! - **Cold documents:** `cold_docs` documents of 2–50 KiB of text, sized
+//!   log-uniformly. ASCII with about 1.5 % CJK and 0.5 % characters outside
+//!   the BMP. Each is created by a creating move, written in 1–5 agent
+//!   blocks, then given 0–20 small person edits.
+//! - **The import frame file:** each import trace (S2, S3, C1, A1,
+//!   automerge-paper; A2 is excluded) as its peer's creating move followed
+//!   by its events, signed, with real hashed `OpId`s and parents.
+//!
+//! Every op is admitted through the store-backed validator, so the database
+//! is exactly what the validator would produce. Every random choice comes
+//! from the seed ([`super::rng`]).
+//!
+//! # Interpretations (conservative readings, reported)
+//!
+//! - "KB" in the document sizes is read as KiB (1,024 bytes), the larger
+//!   reading.
+//! - The creating moves form one chain on the tree DAG (each move's parents
+//!   are the tree frontier), so the tree kernel applies them in order; the
+//!   import peers' moves all name the corpus's final tree frontier.
+//!
+//! # The import oracle
+//!
+//! For each import trace, setup replays the same signed events (hashed
+//! `OpId`s) directly in an in-memory kernel and records the text in `meta`
+//! (`import-text:<name>`), which the run compares with the host's replica.
+//! It also compares the text with the trace's `endContent`:
+//!
+//! - **required** for a single-agent trace (S1, S2, S3, automerge-paper):
+//!   no concurrency, so tie-breaks cannot differ. A mismatch fails setup;
+//! - **expected** for C1 and C2 (`editing-traces` promises no concurrent
+//!   same-position inserts): recorded, and a mismatch is a correctness
+//!   failure the run reports;
+//! - **reported** for every other trace (A1).
+
+use super::frames::FrameWriter;
+use super::ids::{self, Device, Repo, Signed, Writer};
+use super::rng::Rng;
+use super::store::{self, META, content_digest, hex, text_event};
+use super::validate::{Decision, Event, Validator, verify};
+use crate::args::Args;
+use crate::convert::convert;
+use crate::run::sha_for;
+use crate::trace::TraceFile;
+use anyhow::{Context, Result, bail};
+use deve_crdt::text::{EgWalkerText, TextReplica, to_string};
+use deve_ledger::State;
+use deve_model::{
+    ActorId, ActorKind, AuthorEntry, Caps, DocId, Frontier, Grant, NodeId, NodeKind, NodeRef, OpId,
+    Payload, ProposalScope, Target, TextOp, TreeMove,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::time::Instant;
+
+/// The schema of the setup record in `meta` (`setup`).
+pub const SETUP_SCHEMA: &str = "deve-proto-bench/b6-setup/v1";
+
+/// The plan's hot traces.
+pub const HOT_TRACES: [&str; 2] = ["S1", "C2"];
+/// The plan's import traces (A2 excluded: its positions encode the
+/// exporting tool's tie-break, B1).
+pub const IMPORT_TRACES: [&str; 5] = ["S2", "S3", "C1", "A1", "automerge-paper"];
+
+/// Setup's parameters. Every scale parameter is a flag with the plan's
+/// value as default.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetupParams {
+    /// The seed of every random choice.
+    pub seed: u64,
+    /// Cold documents.
+    pub cold_docs: usize,
+    /// Smallest cold document, bytes.
+    pub cold_min_bytes: usize,
+    /// Largest cold document, bytes.
+    pub cold_max_bytes: usize,
+    /// Most agent blocks per document (at least 1).
+    pub max_blocks: usize,
+    /// Most person edits per document (at least 0).
+    pub max_person_edits: usize,
+    /// Hot documents from traces.
+    pub hot_traces: Vec<String>,
+    /// Hot documents with short histories.
+    pub hot_short: usize,
+    /// Smallest short hot document, bytes.
+    pub hot_min_bytes: usize,
+    /// Largest short hot document, bytes.
+    pub hot_max_bytes: usize,
+    /// Import traces for the frame file.
+    pub imports: Vec<String>,
+    /// People (person devices).
+    pub people: usize,
+    /// Agents.
+    pub agents: usize,
+}
+
+impl Default for SetupParams {
+    fn default() -> Self {
+        Self {
+            seed: 0xb6,
+            cold_docs: 10_000,
+            cold_min_bytes: 2 * 1024,
+            cold_max_bytes: 50 * 1024,
+            max_blocks: 5,
+            max_person_edits: 20,
+            hot_traces: HOT_TRACES.iter().map(ToString::to_string).collect(),
+            hot_short: 6,
+            hot_min_bytes: 20 * 1024,
+            hot_max_bytes: 50 * 1024,
+            imports: IMPORT_TRACES.iter().map(ToString::to_string).collect(),
+            people: 4,
+            agents: 8,
+        }
+    }
+}
+
+fn list(args: &Args, k: &str, default: &[String]) -> Vec<String> {
+    args.get(k).map_or_else(
+        || default.to_vec(),
+        |s| {
+            s.split(',')
+                .filter(|x| !x.is_empty())
+                .map(str::to_string)
+                .collect()
+        },
+    )
+}
+
+impl SetupParams {
+    /// The parameters from `--seed`, `--cold-docs`, `--cold-min-bytes`,
+    /// `--cold-max-bytes`, `--max-blocks`, `--max-person-edits`,
+    /// `--hot-traces`, `--hot-short`, `--hot-min-bytes`, `--hot-max-bytes`,
+    /// `--imports`, `--people` and `--agents`. A list flag takes
+    /// comma-separated names; an empty value means none.
+    pub fn from_args(args: &Args) -> Result<Self> {
+        let d = Self::default();
+        let p = Self {
+            seed: args.num("seed", d.seed)?,
+            cold_docs: args.num("cold-docs", d.cold_docs)?,
+            cold_min_bytes: args.num("cold-min-bytes", d.cold_min_bytes)?,
+            cold_max_bytes: args.num("cold-max-bytes", d.cold_max_bytes)?,
+            max_blocks: args.num("max-blocks", d.max_blocks)?,
+            max_person_edits: args.num("max-person-edits", d.max_person_edits)?,
+            hot_traces: list(args, "hot-traces", &d.hot_traces),
+            hot_short: args.num("hot-short", d.hot_short)?,
+            hot_min_bytes: args.num("hot-min-bytes", d.hot_min_bytes)?,
+            hot_max_bytes: args.num("hot-max-bytes", d.hot_max_bytes)?,
+            imports: list(args, "imports", &d.imports),
+            people: args.num("people", d.people)?,
+            agents: args.num("agents", d.agents)?,
+        };
+        if p.max_blocks == 0 || p.people == 0 || p.agents == 0 {
+            bail!("--max-blocks, --people and --agents must be at least 1");
+        }
+        if p.cold_min_bytes == 0 || p.cold_min_bytes > p.cold_max_bytes {
+            bail!("need 0 < --cold-min-bytes <= --cold-max-bytes");
+        }
+        if p.hot_min_bytes == 0 || p.hot_min_bytes > p.hot_max_bytes {
+            bail!("need 0 < --hot-min-bytes <= --hot-max-bytes");
+        }
+        if p.imports.iter().any(|t| t == "A2") {
+            bail!("A2 is excluded from spike 2 (docs/work/1b-b6.md)");
+        }
+        Ok(p)
+    }
+}
+
+/// A client's identity as recorded: its label (from which its device seed
+/// and actor are derived with the setup seed), actor and grant.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientRecord {
+    /// The label: `person-<i>`, `agent-<i>` or `peer-<trace>`.
+    pub label: String,
+    /// The actor, hex (for a peer, its first author).
+    pub actor: String,
+    /// The grant's `OpId`, hex.
+    pub grant: String,
+    /// Authors in the grant.
+    pub authors: usize,
+}
+
+/// One endContent comparison.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Oracle {
+    /// The trace name.
+    pub trace: String,
+    /// The trace file's SHA-256, checked against `traces.sha256`.
+    pub sha256: String,
+    /// Events (signed ops) converted.
+    pub events: u64,
+    /// Agents in the trace.
+    pub agents: u64,
+    /// `required`, `expected` or `reported` (module docs).
+    pub end_content_rule: String,
+    /// Whether the direct in-memory replay equals `endContent`.
+    pub end_content_matched: bool,
+    /// Characters of the replayed text.
+    pub replay_chars: u64,
+}
+
+/// A hot document.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HotDoc {
+    /// `trace:<name>` or `short-<i>`.
+    pub label: String,
+    /// Its `DocId`, hex.
+    pub doc: String,
+    /// Text ops at setup.
+    pub ops: u64,
+    /// Characters at setup.
+    pub chars: u64,
+}
+
+/// One import trace's section of the frame file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportSection {
+    /// The trace name.
+    pub name: String,
+    /// The document its creating move creates, hex.
+    pub doc: String,
+    /// Byte offset of the section.
+    pub offset: u64,
+    /// Byte length.
+    pub len: u64,
+    /// Frames: the creating move and the events.
+    pub frames: u64,
+    /// The oracle.
+    pub oracle: Oracle,
+}
+
+/// The setup record (`meta`, `setup`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetupMeta {
+    /// [`SETUP_SCHEMA`].
+    pub schema: String,
+    /// The parameters.
+    pub params: SetupParams,
+    /// Person devices.
+    pub people: Vec<ClientRecord>,
+    /// Agents.
+    pub agents: Vec<ClientRecord>,
+    /// Peers, one per hot or import trace.
+    pub peers: Vec<ClientRecord>,
+    /// Hot documents, traces first.
+    pub hot: Vec<HotDoc>,
+    /// The hot traces' endContent comparisons.
+    pub hot_oracles: Vec<Oracle>,
+    /// Cold documents (their IDs are in `meta`, `cold-docs`).
+    pub cold_docs: u64,
+    /// Cold text bytes in total.
+    pub cold_bytes: u64,
+    /// Cold text ops in total.
+    pub cold_ops: u64,
+    /// Ops in the database.
+    pub db_ops: u64,
+    /// The import sections.
+    pub imports: Vec<ImportSection>,
+}
+
+/// Lowercase-hex SHA-256 of a file, from `sha256sum` or `shasum -a 256`
+/// (the allowed dependencies have no plain SHA-256). A missing tool is an
+/// error, never a skipped check.
+pub fn sha256_file(path: &Path) -> Result<String> {
+    let tools: [(&str, &[&str]); 2] = [("sha256sum", &[]), ("shasum", &["-a", "256"])];
+    for (tool, args) in tools {
+        let Ok(out) = Command::new(tool).args(args).arg(path).output() else {
+            continue;
+        };
+        if out.status.success() {
+            let text = String::from_utf8(out.stdout)?;
+            let h = text
+                .split_whitespace()
+                .next()
+                .context("empty checksum output")?;
+            return Ok(h.to_ascii_lowercase());
+        }
+    }
+    bail!("no sha256sum or shasum to check {}", path.display())
+}
+
+/// The endContent rule of a trace (module docs).
+fn rule(name: &str, agents: u64) -> &'static str {
+    if agents <= 1 {
+        "required"
+    } else if name == "C1" || name == "C2" {
+        "expected"
+    } else {
+        "reported"
+    }
+}
+
+/// Reads and checks one trace file against the SHA file.
+fn read_trace(trace_dir: &Path, sha_text: &str, name: &str) -> Result<(TraceFile, String)> {
+    let file = format!("{name}.json");
+    let path = trace_dir.join(&file);
+    let want = sha_for(sha_text, &file)
+        .with_context(|| format!("no entry for traces/{file} in the SHA file"))?;
+    let got = sha256_file(&path)?;
+    if got != want.to_ascii_lowercase() {
+        bail!("{}: SHA-256 {got}, expected {want}", path.display());
+    }
+    let json =
+        std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    Ok((TraceFile::parse(&json)?, got))
+}
+
+/// Generated text of about `bytes` UTF-8 bytes: ASCII words, with about
+/// 1.5 % CJK and 0.5 % non-BMP characters.
+pub fn gen_text(rng: &mut Rng, bytes: usize) -> String {
+    const ASCII: &[u8] = b"etaoinshrdlucmfwypvbgkjqxz      ,.\n";
+    let mut s = String::with_capacity(bytes + 4);
+    while s.len() < bytes {
+        let r = rng.below(1000);
+        let c = if r < 15 {
+            char::from_u32(0x4e00 + rng.below(2000) as u32).expect("CJK range")
+        } else if r < 20 {
+            char::from_u32(0x1f600 + rng.below(0x50) as u32).expect("emoji range")
+        } else {
+            char::from(ASCII[rng.index(ASCII.len())])
+        };
+        s.push(c);
+    }
+    s
+}
+
+/// The device, actor and grant of every client, and the peers' grants.
+struct Clients {
+    people: Vec<Writer>,
+    agents: Vec<Writer>,
+    /// Per trace: the peer's device, grant, and its authors by agent index.
+    peers: BTreeMap<String, (Writer, Vec<ActorId>)>,
+}
+
+/// A client's grant: TEXT, plus TREE for creators, plus UNDO_OWN.
+fn client_grant(device: &Device, authors: &[ActorId], caps: u16, label: &str) -> Grant {
+    let mut entries: Vec<AuthorEntry> = authors
+        .iter()
+        .map(|&actor| AuthorEntry {
+            actor,
+            kind: ActorKind::Person,
+            label: String::new(),
+        })
+        .collect();
+    entries.sort_by_key(|a| a.actor);
+    Grant {
+        grantee: device.key,
+        authors: entries,
+        main: true,
+        proposals: ProposalScope::None,
+        caps: Caps(caps),
+        lease_term: 0,
+        enrolment: None,
+        label: label.to_string(),
+    }
+}
+
+/// The trace author of agent `k` of `trace`.
+pub fn trace_author(seed: u64, trace: &str, k: u64) -> ActorId {
+    ids::actor(seed, &format!("trace-{trace}-agent-{k}"))
+}
+
+/// The writer of `label` with `grant`.
+pub fn client(seed: u64, label: &str, grant: OpId) -> Writer {
+    Writer {
+        device: ids::device(seed, label),
+        author: ids::actor(seed, label),
+        grant,
+    }
+}
+
+/// The agent index behind `convert`'s `ActorId::from_u64(agent)`.
+fn agent_index(a: &ActorId) -> u64 {
+    u64::from_be_bytes(a.0[24..].try_into().expect("8 bytes"))
+}
+
+/// Signs a converted trace's events for `doc` under `peer`: each event's
+/// `OpId` becomes the hash of its body, and parents are rewritten in trace
+/// order through the map from sequence IDs to hashed IDs. Authors become
+/// [`trace_author`]s. Calls `emit` with each signed op in trace order.
+fn sign_trace(
+    repo: &Repo,
+    peer: &Writer,
+    authors: &[ActorId],
+    doc: DocId,
+    events: &[deve_model::TextEvent],
+    mut emit: impl FnMut(Signed) -> Result<()>,
+) -> Result<()> {
+    let mut map: std::collections::HashMap<OpId, OpId> =
+        std::collections::HashMap::with_capacity(events.len());
+    for e in events {
+        let parents: Frontier = e
+            .text_parents
+            .iter()
+            .map(|p| map.get(p).copied().context("a parent later in trace order"))
+            .collect::<Result<_>>()?;
+        let payload = match &e.op {
+            TextOp::Insert { pos, text } => Payload::Insert {
+                pos: *pos,
+                text: text.clone(),
+            },
+            TextOp::Delete { pos, len } => Payload::Delete {
+                pos: *pos,
+                len: *len,
+            },
+            other => bail!("a trace event that is not an insert or delete: {other:?}"),
+        };
+        let w = Writer {
+            author: authors[agent_index(&e.author) as usize],
+            ..peer.clone()
+        };
+        let s = w.text(repo, doc, e.intent, parents, payload);
+        map.insert(e.id, s.id);
+        emit(s)?;
+    }
+    Ok(())
+}
+
+/// The ingestion side of setup: pending frames, verified and admitted in
+/// batches.
+struct Ingest {
+    repo: Repo,
+    v: Validator<()>,
+    pending: Vec<Signed>,
+    pending_bytes: usize,
+    out: Vec<Decision<()>>,
+}
+
+impl Ingest {
+    /// Frames per transaction (a bound on setup's buffers, not a load
+    /// parameter).
+    const BATCH_FRAMES: usize = 8192;
+    const BATCH_BYTES: usize = 16 << 20;
+
+    fn push(&mut self, s: Signed) {
+        self.pending_bytes += s.frame.len();
+        self.pending.push(s);
+    }
+
+    fn full(&self) -> bool {
+        self.pending.len() >= Self::BATCH_FRAMES || self.pending_bytes >= Self::BATCH_BYTES
+    }
+
+    /// Verifies the pending frames (in parallel; the order of admission is
+    /// the pending order), admits them in one transaction, and evicts every
+    /// resident replica except `keep`. Every op must be admitted.
+    fn flush(&mut self, keep: Option<DocId>) -> Result<()> {
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        let pending = std::mem::take(&mut self.pending);
+        self.pending_bytes = 0;
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
+        let per = pending.len().div_ceil(threads);
+        let (repo, root) = (self.repo.id, self.repo.root_key());
+        let verified: Vec<_> = std::thread::scope(|sc| {
+            let hs: Vec<_> = pending
+                .chunks(per)
+                .map(|c| {
+                    sc.spawn(move || {
+                        c.iter()
+                            .map(|s| verify(s.frame.clone(), &repo, &root, ()))
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            hs.into_iter()
+                .flat_map(|h| h.join().expect("verifier thread"))
+                .collect()
+        });
+        let mut vs = Vec::with_capacity(verified.len());
+        for (i, r) in verified.into_iter().enumerate() {
+            vs.push(r.map_err(|e| anyhow::anyhow!("setup op {:?} refused: {e:?}", pending[i].id))?);
+        }
+        drop(pending);
+        self.out.clear();
+        let mut it = vs.into_iter();
+        self.v.batch(|| it.next(), &mut self.out)?;
+        if let Some(d) = self
+            .out
+            .iter()
+            .find(|d| d.event != Event::New(State::Admitted))
+        {
+            bail!("setup op {:?} was not admitted: {:?}", d.id, d.event);
+        }
+        let evict: Vec<DocId> = self
+            .v
+            .residents()
+            .copied()
+            .filter(|d| Some(*d) != keep)
+            .collect();
+        for d in evict {
+            self.v.evict(&d);
+        }
+        Ok(())
+    }
+}
+
+/// One generated document's history: a creating move, agent blocks, then
+/// person edits, as one chain (each op's parent is the one before it).
+/// Returns the signed ops (move first) and the final character count.
+#[allow(clippy::too_many_arguments)]
+fn gen_doc(
+    rng: &mut Rng,
+    repo: &Repo,
+    agent: &Writer,
+    people: &[Writer],
+    tree_parents: Frontier,
+    name: String,
+    bytes: usize,
+    max_blocks: usize,
+    max_edits: usize,
+) -> (Vec<Signed>, u64) {
+    let mv = agent.op(
+        repo,
+        Target::Tree,
+        ids::intent(rng),
+        tree_parents,
+        [agent.grant].into_iter().collect(),
+        Payload::Move(TreeMove {
+            child: NodeRef::New(NodeKind::Doc),
+            new_parent: NodeId::ROOT,
+            name,
+        }),
+    );
+    let doc = NodeId(mv.id.0);
+    let mut ops = vec![mv];
+    let mut tip = Frontier::root();
+    let mut len: u64 = 0;
+    let blocks = rng.range(1, max_blocks as u64) as usize;
+    for b in 0..blocks {
+        let share = bytes / blocks + usize::from(b < bytes % blocks);
+        let text = gen_text(rng, share.max(1));
+        let pos = rng.range(0, len) as u32;
+        let n = text.chars().count() as u64;
+        let s = agent.text(
+            repo,
+            doc,
+            ids::intent(rng),
+            tip,
+            Payload::Insert { pos, text },
+        );
+        tip = [s.id].into_iter().collect();
+        ops.push(s);
+        len += n;
+    }
+    for _ in 0..rng.range(0, max_edits as u64) {
+        let p = &people[rng.index(people.len())];
+        let payload = if len > 0 && rng.chance(0.4) {
+            let n = rng.range(1, 20.min(len));
+            Payload::Delete {
+                pos: rng.range(0, len - n) as u32,
+                len: n as u32,
+            }
+        } else {
+            let n = rng.range(1, 20) as usize;
+            let text: String = gen_text(rng, n).chars().take(n).collect();
+            Payload::Insert {
+                pos: rng.range(0, len) as u32,
+                text,
+            }
+        };
+        len = match &payload {
+            Payload::Delete { len: n, .. } => len - u64::from(*n),
+            Payload::Insert { text, .. } => len + text.chars().count() as u64,
+            _ => len,
+        };
+        let s = p.text(repo, doc, ids::intent(rng), tip, payload);
+        tip = [s.id].into_iter().collect();
+        ops.push(s);
+    }
+    (ops, len)
+}
+
+/// Runs setup: writes the database at `db_path` and the frame file at
+/// `frames_path`, reading traces from `trace_dir` checked against
+/// `sha_file`. Returns the setup record and the content digest.
+pub fn setup(
+    params: &SetupParams,
+    db_path: &Path,
+    frames_path: &Path,
+    trace_dir: &Path,
+    sha_file: &Path,
+) -> Result<(SetupMeta, [u8; 32])> {
+    let t0 = Instant::now();
+    let seed = params.seed;
+    let sha_text = if params.hot_traces.is_empty() && params.imports.is_empty() {
+        String::new()
+    } else {
+        std::fs::read_to_string(sha_file)
+            .with_context(|| format!("reading {}", sha_file.display()))?
+    };
+    let repo = Repo::from_seed(seed);
+    let db = Arc::new(store::create(db_path)?);
+    let mut ing = Ingest {
+        v: Validator::create(db.clone(), &repo.descriptor)?,
+        repo: repo.clone(),
+        pending: Vec::new(),
+        pending_bytes: 0,
+        out: Vec::new(),
+    };
+
+    // Traces are parsed once here; the hot ones are signed below and the
+    // imports go to the frame file. Peers are needed for their grants.
+    let mut traces: BTreeMap<String, (TraceFile, String)> = BTreeMap::new();
+    for name in params.hot_traces.iter().chain(&params.imports) {
+        if !traces.contains_key(name) {
+            traces.insert(name.clone(), read_trace(trace_dir, &sha_text, name)?);
+        }
+    }
+
+    // Grants: one chain on the repository DAG.
+    let mut tip = Frontier::root();
+    let mut grant =
+        |label: &str, device: &Device, authors: &[ActorId], caps: u16, ing: &mut Ingest| {
+            let s = ids::grant_op(
+                &repo,
+                tip.clone(),
+                client_grant(device, authors, caps, label),
+            );
+            tip = [s.id].into_iter().collect();
+            let id = s.id;
+            ing.push(s);
+            id
+        };
+    let mut people = Vec::new();
+    let mut records_people = Vec::new();
+    for i in 0..params.people {
+        let label = format!("person-{i}");
+        let w = client(seed, &label, OpId([0; 32]));
+        let g = grant(
+            &label,
+            &w.device,
+            &[w.author],
+            Caps::TEXT | Caps::UNDO_OWN,
+            &mut ing,
+        );
+        records_people.push(ClientRecord {
+            label,
+            actor: hex(&w.author.0),
+            grant: hex(&g.0),
+            authors: 1,
+        });
+        people.push(Writer { grant: g, ..w });
+    }
+    let mut agents = Vec::new();
+    let mut records_agents = Vec::new();
+    for i in 0..params.agents {
+        let label = format!("agent-{i}");
+        let w = client(seed, &label, OpId([0; 32]));
+        let caps = Caps::TEXT | Caps::TREE | Caps::UNDO_OWN;
+        let g = grant(&label, &w.device, &[w.author], caps, &mut ing);
+        records_agents.push(ClientRecord {
+            label,
+            actor: hex(&w.author.0),
+            grant: hex(&g.0),
+            authors: 1,
+        });
+        agents.push(Writer { grant: g, ..w });
+    }
+    let mut clients = Clients {
+        people,
+        agents,
+        peers: BTreeMap::new(),
+    };
+    let mut records_peers = Vec::new();
+    for (name, (trace, _)) in &traces {
+        let n_agents = convert(trace)?.stats.agents.max(1);
+        let authors: Vec<ActorId> = (0..n_agents).map(|k| trace_author(seed, name, k)).collect();
+        let label = format!("peer-{name}");
+        let device = ids::device(seed, &label);
+        let g = grant(&label, &device, &authors, Caps::TEXT | Caps::TREE, &mut ing);
+        records_peers.push(ClientRecord {
+            label,
+            actor: hex(&authors[0].0),
+            grant: hex(&g.0),
+            authors: authors.len(),
+        });
+        let w = Writer {
+            device,
+            author: authors[0],
+            grant: g,
+        };
+        clients.peers.insert(name.clone(), (w, authors));
+    }
+    ing.flush(None)?;
+    eprintln!(
+        "[setup] {} grants in {:.1} s",
+        ing.v.authority().governance_ops(),
+        t0.elapsed().as_secs_f64()
+    );
+
+    let mut hot = Vec::new();
+    let mut hot_oracles = Vec::new();
+    // Hot trace documents.
+    for name in &params.hot_traces {
+        let (trace, sha) = &traces[name];
+        let conv = convert(trace)?;
+        let (peer, authors) = &clients.peers[name];
+        let mv = peer.op(
+            &repo,
+            Target::Tree,
+            ids::intent(&mut Rng::derive(seed, &format!("move-{name}"))),
+            ing.v.tree_frontier().iter().copied().collect(),
+            [peer.grant].into_iter().collect(),
+            Payload::Move(TreeMove {
+                child: NodeRef::New(NodeKind::Doc),
+                new_parent: NodeId::ROOT,
+                name: format!("hot-{name}.md"),
+            }),
+        );
+        let doc = NodeId(mv.id.0);
+        ing.push(mv);
+        ing.flush(None)?;
+        sign_trace(&repo, peer, authors, doc, &conv.events, |s| {
+            ing.push(s);
+            if ing.full() {
+                ing.flush(Some(doc))?;
+            }
+            Ok(())
+        })?;
+        ing.flush(Some(doc))?;
+        let r = ing.v.resident(&doc).context("hot trace replica")?;
+        let text = to_string(&r.text.visible());
+        let rule = rule(name, conv.stats.agents);
+        let matched = text == trace.end_content;
+        if rule == "required" && !matched {
+            bail!("hot trace {name}: the replay differs from endContent (required)");
+        }
+        hot_oracles.push(Oracle {
+            trace: name.clone(),
+            sha256: sha.clone(),
+            events: conv.stats.events,
+            agents: conv.stats.agents,
+            end_content_rule: rule.to_string(),
+            end_content_matched: matched,
+            replay_chars: text.chars().count() as u64,
+        });
+        hot.push(HotDoc {
+            label: format!("trace:{name}"),
+            doc: hex(&doc.0),
+            ops: u64::from(r.ops),
+            chars: text.chars().count() as u64,
+        });
+        ing.v.evict(&doc);
+        eprintln!(
+            "[setup] hot {name}: {} ops in {:.1} s",
+            conv.stats.events,
+            t0.elapsed().as_secs_f64()
+        );
+    }
+
+    // Short hot documents, then cold documents: the same generator.
+    let mut gen_rng = Rng::derive(seed, "corpus");
+    let mut cold_ids: Vec<u8> = Vec::with_capacity(params.cold_docs * 32);
+    let (mut cold_bytes, mut cold_ops) = (0u64, 0u64);
+    let total = params.hot_short + params.cold_docs;
+    // The creating moves form one chain: each names the move before it,
+    // which is admitted earlier in the same or an earlier transaction.
+    let mut tree_tip: Frontier = ing.v.tree_frontier().iter().copied().collect();
+    for k in 0..total {
+        let is_hot = k < params.hot_short;
+        let (lo, hi) = if is_hot {
+            (params.hot_min_bytes, params.hot_max_bytes)
+        } else {
+            (params.cold_min_bytes, params.cold_max_bytes)
+        };
+        let bytes = gen_rng.log_uniform(lo as f64, hi as f64 + 1.0).floor() as usize;
+        let agent = &clients.agents[gen_rng.index(clients.agents.len())];
+        let name = if is_hot {
+            format!("hot-short-{k}.md")
+        } else {
+            format!("cold-{:05}.md", k - params.hot_short)
+        };
+        let (ops, chars) = gen_doc(
+            &mut gen_rng,
+            &repo,
+            agent,
+            &clients.people,
+            tree_tip.clone(),
+            name,
+            bytes,
+            params.max_blocks,
+            params.max_person_edits,
+        );
+        let doc = NodeId(ops[0].id.0);
+        let n_text = ops.len() as u64 - 1;
+        tree_tip = [ops[0].id].into_iter().collect();
+        for s in ops {
+            ing.push(s);
+        }
+        // Flush only between documents, so that a document is resident
+        // until its last op; every flush evicts all replicas.
+        if ing.full() {
+            ing.flush(None)?;
+        }
+        if is_hot {
+            hot.push(HotDoc {
+                label: format!("short-{k}"),
+                doc: hex(&doc.0),
+                ops: n_text,
+                chars,
+            });
+        } else {
+            cold_ids.extend_from_slice(&doc.0);
+            cold_bytes += bytes as u64;
+            cold_ops += n_text;
+        }
+        if (k + 1) % 1000 == 0 {
+            eprintln!(
+                "[setup] {} of {total} generated documents in {:.1} s",
+                k + 1,
+                t0.elapsed().as_secs_f64()
+            );
+        }
+    }
+
+    ing.flush(None)?;
+    debug_assert_eq!(
+        tree_tip.iter().collect::<Vec<_>>(),
+        ing.v.tree_frontier().iter().collect::<Vec<_>>()
+    );
+
+    // The import frame file and its oracle.
+    let mut fw = FrameWriter::create(frames_path)?;
+    let import_parents: Frontier = ing.v.tree_frontier().iter().copied().collect();
+    let mut imports = Vec::new();
+    let mut texts: Vec<(String, String)> = Vec::new();
+    for name in &params.imports {
+        let (trace, sha) = &traces[name];
+        let conv = convert(trace)?;
+        let (peer, authors) = &clients.peers[name];
+        let mv = peer.op(
+            &repo,
+            Target::Tree,
+            ids::intent(&mut Rng::derive(seed, &format!("move-{name}"))),
+            import_parents.clone(),
+            [peer.grant].into_iter().collect(),
+            Payload::Move(TreeMove {
+                child: NodeRef::New(NodeKind::Doc),
+                new_parent: NodeId::ROOT,
+                name: format!("import-{name}.md"),
+            }),
+        );
+        let doc = NodeId(mv.id.0);
+        let offset = fw.offset();
+        fw.push(&mv.frame)?;
+        let mut oracle = EgWalkerText::new();
+        let mut frames = 1u64;
+        sign_trace(&repo, peer, authors, doc, &conv.events, |s| {
+            fw.push(&s.frame)?;
+            let e = text_event(s.id, &s.op).context("a text op")?;
+            oracle
+                .apply(&e)
+                .map_err(|e| anyhow::anyhow!("import oracle replay of {name}: {e}"))?;
+            frames += 1;
+            Ok(())
+        })?;
+        let text = to_string(&oracle.visible());
+        let rule = rule(name, conv.stats.agents);
+        let matched = text == trace.end_content;
+        if rule == "required" && !matched {
+            bail!("import {name}: the replay differs from endContent (required)");
+        }
+        imports.push(ImportSection {
+            name: name.clone(),
+            doc: hex(&doc.0),
+            offset,
+            len: fw.offset() - offset,
+            frames,
+            oracle: Oracle {
+                trace: name.clone(),
+                sha256: sha.clone(),
+                events: conv.stats.events,
+                agents: conv.stats.agents,
+                end_content_rule: rule.to_string(),
+                end_content_matched: matched,
+                replay_chars: text.chars().count() as u64,
+            },
+        });
+        texts.push((name.clone(), text));
+        eprintln!(
+            "[setup] import {name}: {frames} frames, endContent {} ({rule}), {:.1} s",
+            if matched { "matches" } else { "differs" },
+            t0.elapsed().as_secs_f64()
+        );
+    }
+    fw.finish()?;
+    drop(traces);
+
+    let meta = SetupMeta {
+        schema: SETUP_SCHEMA.to_string(),
+        params: params.clone(),
+        people: records_people,
+        agents: records_agents,
+        peers: records_peers,
+        hot,
+        hot_oracles,
+        cold_docs: params.cold_docs as u64,
+        cold_bytes,
+        cold_ops,
+        db_ops: ing.v.counts().admitted,
+        imports,
+    };
+    let txn = db.begin_write()?;
+    {
+        let mut m = txn.open_table(META)?;
+        m.insert("setup", serde_json::to_vec(&meta)?.as_slice())?;
+        m.insert("cold-docs", cold_ids.as_slice())?;
+        for (name, text) in &texts {
+            m.insert(format!("import-text:{name}").as_str(), text.as_bytes())?;
+        }
+    }
+    txn.commit()?;
+    drop(ing);
+    let digest = content_digest(&db)?;
+    eprintln!(
+        "[setup] done in {:.1} s: {} ops, digest {}",
+        t0.elapsed().as_secs_f64(),
+        meta.db_ops,
+        hex(&digest)
+    );
+    Ok((meta, digest))
+}
+
+/// Reads the setup record of a database.
+pub fn read_meta(db: &redb::Database) -> Result<SetupMeta> {
+    use redb::{ReadableDatabase, ReadableTable};
+    let txn = db.begin_read()?;
+    let m = txn.open_table(META)?;
+    let v = m.get("setup")?.context("no setup record in meta")?;
+    let meta: SetupMeta = serde_json::from_slice(v.value())?;
+    if meta.schema != SETUP_SCHEMA {
+        bail!("setup schema {}, expected {SETUP_SCHEMA}", meta.schema);
+    }
+    Ok(meta)
+}
+
+/// Parses a 32-byte hex ID.
+pub fn parse_hex32(s: &str) -> Result<[u8; 32]> {
+    if s.len() != 64 {
+        bail!("bad hex id `{s}`");
+    }
+    let mut out = [0u8; 32];
+    for (i, b) in out.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&s[2 * i..2 * i + 2], 16)?;
+    }
+    Ok(out)
+}
+
+/// `deve-proto-bench spike2-setup [--out-dir DIR] [--db PATH] [--frames
+/// PATH] [--trace-dir DIR] [--sha-file PATH] [scale flags]`.
+pub fn cmd(args: &[String]) -> Result<()> {
+    let args = Args::parse(args, &[])?;
+    let params = SetupParams::from_args(&args)?;
+    let out_dir = PathBuf::from(args.get("out-dir").unwrap_or("target/spike2"));
+    std::fs::create_dir_all(&out_dir)?;
+    let db = args
+        .get("db")
+        .map_or_else(|| out_dir.join("spike2.redb"), PathBuf::from);
+    let frames = args
+        .get("frames")
+        .map_or_else(|| out_dir.join("imports.frames"), PathBuf::from);
+    let trace_dir = PathBuf::from(
+        args.get("trace-dir")
+            .unwrap_or("crates/deve-proto-bench/traces"),
+    );
+    let sha_file = args.get("sha-file").map_or_else(
+        || {
+            trace_dir
+                .parent()
+                .unwrap_or(Path::new("."))
+                .join("traces.sha256")
+        },
+        PathBuf::from,
+    );
+    let (meta, digest) = setup(&params, &db, &frames, &trace_dir, &sha_file)?;
+    let summary = serde_json::json!({
+        "db": db.display().to_string(),
+        "frames": frames.display().to_string(),
+        "content_digest": hex(&digest),
+        "db_ops": meta.db_ops,
+        "cold_docs": meta.cold_docs,
+        "cold_bytes": meta.cold_bytes,
+        "hot": meta.hot,
+        "hot_oracles": meta.hot_oracles,
+        "imports": meta.imports,
+    });
+    println!("{}", serde_json::to_string_pretty(&summary)?);
+    Ok(())
+}
