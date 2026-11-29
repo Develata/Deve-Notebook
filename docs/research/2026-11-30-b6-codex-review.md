@@ -77,3 +77,90 @@
 - **实际执行范围。** 我运行了 worktree 里已有的测试二进制，12 个不写文件的 B3 测试、authority interning 测试和 verdict 表测试通过。它们没有从审查 SHA 重新构建。会创建数据库或 artifact 的差分、重开、完整 workspace gates、Linux 文件锁与主机负载均未重跑。没有修改文件，也没有联系正式主机。
 
 **正式运行结论：先修复上述六项阻断，并用一份能核对输入身份、24,270 个计划按键、五次导入到达和进程最终峰值的诊断回执验证修复。届时这套 harness 适合执行 D39 的一次正式测量；主机能否达到 16 ms 和 600 MB，仍须由那次运行回答。**
+
+## Delta review of the fix round (2026-11-30)
+
+- **Scope:** `b6/spike2` `7c49e19fb..27a3b5cbc` and `b6/b3` `a46542b5c..a4a87ba28`, effort `high`. Codex ran 6 min 29 s and exited 0.
+- **Verdict:** **PASS, no blocker, for a Linux diagnostic run. BLOCK for the official run,** with 8 blockers:
+  1. an OOM-killed worker can lose its evidence;
+  2. the worker is not bound to the cgroup being read;
+  3. the database file's own mount is not checked;
+  4. the host and the binary are not identified;
+  5. the manifest and the load the worker actually ran can diverge;
+  6. results carry no run identity;
+  7. keystroke completeness does not reach the memory gate;
+  8. imports are still released serially, with an unauthorized 1 s grace.
+- **Also:** 6 should-fix items and 1 needs-verification.
+- **Prior findings:** 9 of the 19 are fixed and 10 partly fixed; none is unfixed.
+
+### Verbatim
+
+**Linux 短诊断运行：PASS / no blocker。正式主机运行：BLOCKER。** 当前版本可以在已知输入、独立输出路径和已核实的 Linux scope 上采集诊断数据。正式运行仍有两类决定性反例：合规性检查能把较轻的负载或非持久存储判为合格，worker 遭 OOM 时又可能丢失唯一能解释失败的回执。鉴于 D39 只允许一次正式测量，且测得门槛失败本身不能作为重跑理由，这些问题应在 B6.6 之前解决。[D39](../../docs/research/2026-11-18-decision-log.md:44) · [r2 重跑规则](../../docs/work/1b-b6.md:254)
+
+已核对 `spike2@27a3b5cbc`、`b3@a4a87ba28` 和 `main@2898e4cdc`。两份 delta 与 Git diff 逐字节一致，证据包中 spike2 的 21 个文件、B3 的 10 个文件也分别与目标 Git 对象一致。下文 `harness.rs` 等短文件名指 spike2 分支的 `crates/deve-proto-bench/src/spike2/`，`b3/` 指 B3 分支的同名源码目录。以下反例是从代码得到的可达路径，未将它们记成正式主机上已发生的事件。
+
+## 正式运行阻断项
+
+1. **BLOCKER | worker 被杀时，launcher 可能在读取 OOM 证据之前退出。** `harness.rs:956,968–975` 的顺序是等待子进程、解析 raw、读取 cgroup。`worker.rs:713–720,725–734` 将完整结果写成一行 JSON，读取时传播任何解析错误。若 worker 在写第一行中途被杀，文件存在且截断，`read_raw()?` 直接退出。此时子进程的退出状态其实已经拿到，但 artifact、`oom_kill` 和 cgroup 终值都丢了。若 raw 完整，launcher 也会先在同一受限 scope 中把整份文件读成 `String` 并反序列化，之后读出的 `memory.peak`、`anon` 和 `file` 已经包含报告解析的影响。正式五段导入共有 **611,735 帧**，raw 包含逐帧记录。**最小修复**是等待返回后立即采集退出状态和 cgroup 终值，再容错解析 raw；缺失、截断和解码失败都应生成失败回执。报告解析应在受测 scope 外执行。[launcher](../../crates/deve-proto-bench/src/spike2/harness.rs:968) · [raw 读取](../../crates/deve-proto-bench/src/spike2/worker.rs:725) · [Linux cgroup v2 计数语义](https://docs.kernel.org/admin-guide/cgroup-v2.html#memory-interface-files)
+
+2. **BLOCKER | 两个门采用 launcher 退出时看到的 cgroup，缺少 worker 与该 scope 的绑定。** `sample.rs:12–19` 把 `/proc/self/cgroup` 的路径直接拼到 `/sys/fs/cgroup`；`worker.rs:381,401` 没有把 worker 的 cgroup 身份或限额写入 seal，`harness.rs:848–863,971` 最终检查 launcher 自己的位置。普通 `fork/exec` 且无人迁移时，两者确实应相同。反例是 worker 被移入同级 scope，而 launcher 留在原处；此时按键负载可能在宽松限额下运行，结果却使用原 scope 的 `768000000/0`。子树 bind mount 或 cgroup namespace 还可能使直接拼接指向错误位置，或漏掉实际合格的 scope。另一个方向上，`oom_kill` 是层级计数，不标识受害 PID；历史事件或其他进程被杀，可能被归为本次 worker 的正式失败。没有 `memory.swap.peak` 时，`harness.rs:905–915` 的秒级零样本也无法独立证明两次采样之间一直为零。**最小修复**是使用本次专用的新 scope，由 scope 外观察者在启动时绑定 worker PID、cgroup 和初始计数，退出时从同一目录句柄取终值。把受害者未知、其他进程 OOM、worker OOM 分开。无 swap peak 时，需要能证明全程生效的零限额或等价证据。[采样路径](../../crates/deve-proto-bench/src/spike2/sample.rs:12) · [cgroup namespace 路径](https://man7.org/linux/man-pages/man7/cgroup_namespaces.7.html) · [内核对 OOM、swap 和组杀的定义](https://docs.kernel.org/admin-guide/cgroup-v2.html#memory-interface-files)
+
+3. **BLOCKER | 数据库实际可以在 tmpfs 或不持久的 overlay 上，两门仍可通过。** `harness.rs:607–609` 只 canonicalize 数据库的**父目录**。若 `/srv/db` 在 ext4，而 `/srv/db/run.redb` 是单文件 bind mount 或指向 tmpfs 文件的符号链接，检查得到 ext4。反向布置则会误拒真正位于磁盘的数据库。`harness.rs:633–651` 对同深度挂载选最后一行，忽略堆叠挂载的父子关系；`:865–869` 放过除 `tmpfs`、`ramfs` 外的一切类型，包括 `overlay,volatile`。Linux 明确说明 volatile overlay 会省略向 upper 文件系统的同步调用，这直接破坏了 16 ms 门所要求的持久化终点。**最小修复**是以实际打开的数据库文件取得 mount ID，再核对该挂载的 backing device、类型与选项；overlay 的 upper 层或持久性无法核实时保留诊断值。测试应包括文件级 bind、文件符号链接、堆叠挂载及 volatile overlay。[挂载检查](../../crates/deve-proto-bench/src/spike2/harness.rs:603) · [mountinfo 堆叠规则](https://man7.org/linux/man-pages/man5/proc_pid_mountinfo.5.html) · [statx 挂载标识](https://man7.org/linux/man-pages/man2/statx.2.html) · [OverlayFS volatile 语义](https://docs.kernel.org/filesystems/overlayfs.html#volatile-mount)
+
+4. **BLOCKER | 任一满足局部参数的 Linux 主机，以及从另一源码树构建的二进制，都可能取得正式资格。** `harness.rs:838–889` 没有检查 D39 指定的 `hostdare-e`；hostname 在 `:1388` 才写入报告。`src/host.rs:74–98` 的 SHA、dirty 和 rustc 均在运行时从当前工作目录或 `PATH` 取得，`profile` 仅由 `debug_assertions` 推断。把旧二进制放到干净的新 checkout 中运行即可产生错配，即使操作员没有改动任何源码。**最小修复**是把已核实的主机身份、被审提交及其构建产物摘要作为正式运行的输入，并与实际执行文件比对。r2 指定的磁盘、文件系统、其他负载等现场信息也应随运行保存。[资格判定](../../crates/deve-proto-bench/src/spike2/harness.rs:838) · [构建信息来源](../../crates/deve-proto-bench/src/host.rs:74) · [主机流程](../../docs/work/1b-b6.md:204)
+
+5. **BLOCKER | 默认参数、setup manifest 与 worker 实际使用的负载仍可分离。** 有两个不依赖性能波动的反例。
+   - **减少实际人数。** `harness.rs:882–885,945–947` 把 manifest 中的实际人数和 agent 数回填进计划值再比较；`worker.rs:539–554` 按实际列表启动线程。保留默认 `meta.params`，将 `meta.people` 从四条缩为一条，剩余人的计划与完成记录仍可逐项相等。把 `cold-docs` 中的一个合法 ID 重复 10,000 次，也能通过 `harness.rs:937–942` 的字节长度检查，但冷开负载会变成反复命中同一文档。
+   - **摘要与被解析字节可分离。** `corpus.rs:325–331` 先按路径启动摘要程序，随后第二次按路径打开 JSON。两次打开间替换文件，就能把第一份文件的 SHA 赋给第二份内容。`harness.rs:521–534` 只检查 manifest 中出现的 oracle，没有要求七个固定名字各出现一次并与对应 section 绑定。setup 已计算数据库内容摘要，但只输出到 setup 回执；launcher 没有消费它，也没有验证实际 frame 文件摘要。worker 在每段导入时重新按路径打开 frame 文件。
+   
+   **最小修复**是仿照 B3 对同一份字节做散列和解析；在 worker 峰值之外核对可信 setup 回执、DB 和 frame 摘要，并绑定传交给 worker 的文件身份。独立检查 4 人、8 agents、唯一冷 ID 集、七项 oracle、热文档实际初始 ops/大小。已复算仓库固定 traces，两份长历史的大小和五段帧数常量本身均正确。[资格回填](../../crates/deve-proto-bench/src/spike2/harness.rs:882) · [setup 摘要](../../crates/deve-proto-bench/src/spike2/corpus.rs:1096) · [B3 对同一份字节的处理](../../crates/deve-proto-bench/src/b3/mod.rs:181)
+
+6. **BLOCKER | raw、seal 和正式 launcher 没有运行身份，可以串用两次运行的结果。** `harness.rs:429–433,948–951` 从 `--out` 推导固定 raw 路径，并删除已有文件。`worker.rs:725–734` 按路径读取两行，均无 run ID。具体交错是，正式 worker A 已写完，launcher A 尚未读；另一个使用独立 DB、同一 `--out` 的诊断 launcher B 删除并重建 raw；A 随后读到 B 的结果。若 B 使用完整 corpus 和较短窗口，`harness.rs:1028–1037` 会使用 **B 的窗口**筛样本，而资格判定仍用 **A 的参数**。A 的正常退出码不能证明文件来自 A。失败时也可能留下上次的最终 artifact。**最小修复**是为每次调用独占创建输出，使用私有 raw 文件或继承的描述符，把 run ID、实际窗口和输入身份写入回执并校验，最后原子发布对应 artifact。[输出路径与启动](../../crates/deve-proto-bench/src/spike2/harness.rs:948) · [窗口来源](../../crates/deve-proto-bench/src/spike2/harness.rs:1028)
+
+7. **BLOCKER | 按键完整性只约束按键门，内存门仍能给不完整负载 `pass`。** `harness.rs:212–216` 只将身份错误加入按键门，`:238–270` 的内存门看不到它；`:1474–1483` 的测试明确要求“缺按键”甚至“无按键”时内存仍 `pass`。此外，计划侧 `window_keys` 到 `load.rs:470–479` 构造完操作才登记，所以生成侧和完成侧同时缺少一个人的负载时，两集合仍相等。**最小修复**是由独立计划提供正式期望集合及每人数量，把缺失、额外、重复和错归并入两门共用的负载完整性。固定种子的期望值已经可以复现，四人分别为 **6,151、6,271、5,862、5,986**，合计 **24,270**。[判定表中的反例](../../crates/deve-proto-bench/src/spike2/harness.rs:1474) · [固定种子回归](../../crates/deve-proto-bench/tests/spike2_schedule.rs:49)
+
+8. **BLOCKER | 导入仍由上一次回执串行放行，新设的 1 秒宽限会接受被推迟的负载。** `load.rs:773–781,799–811` 等待上一段 writer 回执后才能进入下一段；`harness.rs:109,889–897` 只拒绝迟到 **超过** 1 秒的运行。若第 5 分钟的导入直到第 10 分钟加 900 ms 才排空，第二段仍合格，这 900 ms 内原定的第二次到达没有发生。反过来，上一段很早就完成、仅 streamer 调度晚了 1.1 秒，也会被归为不可评估。当前 `start` 还取在打开文件和读取首块之前，不能据此知道首帧何时到达 bulk 队列。**最小修复**是记录独立的绝对到达事件、首帧提交和前段完成时间；暂时保留串行实现时，直接用前段完成是否越过下一次计划到达来标记阻塞。末段正常排空继续单列。D39/r2 没有规定这条 1 秒资格线。[streamer](../../crates/deve-proto-bench/src/spike2/load.rs:773) · [资格线](../../crates/deve-proto-bench/src/spike2/harness.rs:889)
+
+## 其余发现
+
+9. **SHOULD_FIX | worker 的大额报告分配已移出 seal 之后，但 seal 仍早于进程退出。** `worker.rs:691–705` 先写并释放 raw，再读 `VmHWM`，此后仍会打开文件、分配 seal 字符串、写入并同步。未发现旧版那样的大额后续分配，也没有证据表明这几步在本次负载上实际抬高了峰值。对于接近 600 MB 的读数，当前实现仍无法核对退出时高水位。**最小修复**是保留 D39 指定的 `/proc` 字段，同时在等待该 worker 时用 `wait4` 取得其退出资源用量，与 seal 一并记录。Linux man-pages 也明确标注了 `VmHWM` 的精度限制。[worker seal](../../crates/deve-proto-bench/src/spike2/worker.rs:695) · [proc_pid_status(5)](https://man7.org/linux/man-pages/man5/proc_pid_status.5.html) · [wait4(2)](https://man7.org/linux/man-pages/man2/wait4.2.html) · [ru_maxrss 单位](https://man7.org/linux/man-pages/man2/getrusage.2.html)
+
+10. **SHOULD_FIX | 等待控制操作的时间已计入延迟，但超时可以丢掉因果头后继续通过。** `load.rs:423–445,480–489` 的正常等待保留原计划时间 `t`，`writer.rs:452` 从 `t` 计到该文档完成，等待确实由主机承担。问题在超时分支：它清空 `view.head` 后继续发操作。agent 缺历史时，`shared.rs:111–115` 也会返回请求时点之后的快照。`harness.rs:1115–1122` 只报告这两类计数，`:1319–1329` 不据此否决；使用较旧但合法的父版本仍可能通过接纳和文本回放。**最小修复**是遇到无法覆盖的控制头或无法提供的陈旧版本时，将该次负载标为不完整，保留等待和迟到记录。另有一个独立的固定种子偏移：`load.rs:389,415` 在首次 burst 前多抽了一次随即覆盖的 intent。我按源码重放，person-0 首个实际 intent 从 `48071ad0…` 变为 `7b2d6b85…`；删除无用抽样即可恢复这部分内容序列。[人的等待与回退](../../crates/deve-proto-bench/src/spike2/load.rs:423) · [最终正确性判定](../../crates/deve-proto-bench/src/spike2/harness.rs:1319)
+
+11. **SHOULD_FIX | 全程 allocator peak 已修复，单次导入的窗口 peak 仍有竞态。** `src/alloc_count.rs:26–30` 在每次增加 live 时更新永不重置的 `RUN_PEAK`，旧 #7 的全程丢峰交错已关闭。但 `:108–109` 仍是分开的 `LIVE.load` 和 `PEAK.store`。若另一个线程在两者之间完成一次分配并维持该分配，旧 live 值可覆盖新 peak，甚至低于窗口开始时仍存活的字节数。`load.rs:778–780` 又单独读取 `live_before`。这影响 `merge_peak_added_bytes`，不影响 `VmHWM` 门。**最小修复**是让窗口基线、重置及跨边界分配有一致的交接语义，并加该交错的定向测试。[allocator](../../crates/deve-proto-bench/src/alloc_count.rs:108)
+
+12. **SHOULD_FIX | 差分测试仍不能发现少报一次重复响应。** `tests/spike2_authz.rs:750–759` 遍历 validator **实际输出**逐项比较，`:939` 最后只断言 `responses > 0`。若一个已存 op 的重送不产生任何响应，最终状态不变，其余响应均正确，测试仍可通过。固定重开见证在 `:1008–1010` 保留同一 `Arc<Database>`，验证了 validator 内存索引重建，未覆盖 redb 文件真正关闭再打开。**最小修复**是要求每个已验证 delivery index 恰好对应一次首判或重复响应，并让固定见证释放最后一个 DB 句柄后按路径重开。三类 walk 的正反例和同一撤销的身份绑定已实际补上。[逐次比较](../../crates/deve-proto-bench/tests/spike2_authz.rs:750) · [重开见证](../../crates/deve-proto-bench/tests/spike2_authz.rs:1006)
+
+13. **SHOULD_FIX | r2 的 Mac 时间表仍来自上一次运行。** 我用摘要与 artifact 相符的本地 B3 release 二进制执行 `b3 --table`，并直接重算 JSON 样本。新版记录 `low_power_mode=true`，`L=128` 中位总时间为 **35.267 ms**，全区间和 `L≥32` 指数为 **2.551、2.820**；`k=100000` 的三次旧删除事务 Undo 为 **141.573–141.967 ms**；2b 的 `k=0` 为 **230.402–230.458 ms**。r2 仍写 **14.8 ms、2.62、2.79、55.55–56.87 ms、约 92 ms**。覆盖集与 replay 数保持一致。**最小修复**是从已提交 JSON 更新结果表及引用这些耗时的正文，附上本次电源模式。现有记录不足以把全部时间差归因于电源模式。[r2 结果表](../../docs/work/1b-b6.md:271) · [新版拟合](../../docs/research/2026-11-29-b6-b3-mac.json:7063) · [新版旧删除样本](../../docs/research/2026-11-29-b6-b3-mac.json:7425)
+
+14. **SHOULD_FIX | 新旧 B3 artifact 同名 `v1`，新版读取器无法读取上一提交的真实 `v1`。** 我把 `a46542b5c` 已提交的 JSON 直接送入新版 `b3 --table /dev/stdin`，实际报错 `missing field 'cover_indices' at line 7165 column 7`。`b3/mod.rs:57,393–396` 保留旧 schema 名并按新结构严格反序列化。**最小修复**是给新结构升版，或让旧版缺少的证据显示为“未记录”，避免将历史缺值呈现为零或空覆盖集。[读取入口](../../crates/deve-proto-bench/src/b3/mod.rs:393) · [新增必需字段](../../crates/deve-proto-bench/src/b3/old_delete.rs:99)
+
+15. **NEEDS_VERIFICATION | Linux 诊断能看到总峰值，但当前采样无法定位所有阶段的 allocator/RSS 缺口。** `worker.rs:277–309` 在 sampler 启动前已恢复 validator，并完成八份热副本的加载、释放和重载；sampler 在 `:392–409` 才启动，又在 `:624–625` 停止，早于 raw 序列化。若峰值出现在启动重放或结果写出，seal 可以保留高水位，秒级序列却无法指出发生阶段。**最小修复**是在打开 DB 前、恢复后、热副本加载后、排空后及 raw 写完后记录带阶段名的 RSS/HWM 和 allocator 读数。主机上的差距及成因仍待诊断实测。[热副本加载](../../crates/deve-proto-bench/src/spike2/worker.rs:277) · [采样起点](../../crates/deve-proto-bench/src/spike2/worker.rs:392)
+
+## 前次 19 项逐项复核
+
+状态针对前次发现要求解决的问题。`fixed` 表示源码已关闭原反例，运行证据的边界另列于表后。
+
+| 旧编号 | 状态 | 新提交证据与结论 |
+|---|---|---|
+| 1 | partly fixed | `harness.rs:237–270,905–915` 保留缺值并区分诊断超限；`worker.rs:725–734` 的截断回执和全程 swap 证据仍有缺口。 |
+| 2 | partly fixed | `harness.rs:838–889` 已共用 Linux、限额及构建检查，普通 Mac 不能通过；实际挂载、指定主机和构建身份仍未绑定。 |
+| 3 | partly fixed | `harness.rs:460–462,502–595,1285,1328` 固定正式 chunk、形状和接纳数；`corpus.rs:325–331` 及 `harness.rs:882–885,937–942` 仍允许输入身份或负载错配。 |
+| 4 | partly fixed | `load.rs:773–811`、`harness.rs:889–897,1279–1285` 分开报告迟到和末段排空；上一段阻塞仍有 1 秒未授权宽限。 |
+| 5 | fixed | `writer.rs:328–341,383–396`、`worker.rs:213–217,229–238` 均在释放 `visible()` 前取结束时间；缺本热文档完成时间会留下异常。 |
+| 6 | partly fixed | `worker.rs:691–705` 已在 raw 写出和大对象释放后封账；`harness.rs:956–971` 尚缺退出高水位复核与可靠失败回执。 |
+| 7 | fixed | `src/alloc_count.rs:26–30,100–109` 的全程峰值在分配路径直接更新且永不重置。剩余竞态限于导入窗口。 |
+| 8 | fixed | `writer.rs:63–65,272–305,356–365` 保证首帧，后续按预计总字节及耗时切批，超大单帧独立标记。 |
+| 9 | partly fixed | `harness.rs:731–805` 能检出已登记按键的漏计、重复和错文档；`:1474–1483` 仍允许不完整负载取得内存 `pass`。 |
+| 10 | partly fixed | `shared.rs:94–115` 保留历史窗口左前驱；`load.rs:494–525` 保留控制头并从当前 view 取 Redo 父集。但 `:432–445` 的超时回退仍能丢头。 |
+| 11 | partly fixed | `tests/spike2_authz.rs:554–617,750–759,821–845,1006–1017` 已有正反例、首次判定位置、依赖闭包和同一撤销；缺逐 delivery 响应基数及真实文件重开。 |
+| 12 | partly fixed | `validate.rs:23–36`、`tests/spike2_support.rs:148–152,206–234` 明确并测试“仅根下创建、parked 不恢复”；治理文档 `1b-b6.md:39–41` 的认证范围仍比源码宽。最小修复是同步该支持矩阵。 |
+| 13 | fixed | `store.rs:72–81`、`frames.rs:23–29` 独占创建 setup 输出；`worker.rs:72–85,687–691` 在负载变更前提交一次性标记。第 6 项是新增的报告输出竞争。 |
+| 14 | fixed | `writer.rs:513–521` 把完成检查和 eviction 纳入该 import 的 writer 时间；`harness.rs:1131–1142,1228–1233` 对冷开分组一致应用窗口。 |
+| 15 | fixed | `corpus.rs:583–597,675–721,953–972` 跟踪实际 UTF-8 字节、限制编辑后的大小，并与内核 `visible()` 的字节数核对。 |
+| 16 | partly fixed | `b3/old_delete.rs:183–193,218–225,259–264` 逐 ID 核对整笔事务及其 Undo；`k=100` 确为 15 删、31 插。`1b-b6.md:272` 仍引用旧耗时。 |
+| 17 | fixed | `b3/retained.rs:85–95,185–203` 和 Mac JSON `:7975–7980` 给出 `68,720,037 / 45,846,917 = 1.498902`。两次 apply 各自的额外峰值均为 `45,846,917`；峰值时 retained 存活量明确标为推断。 |
+| 18 | partly fixed | `b3/mod.rs:181–185,297–306,332–334` 对实际输入和可执行文件散列，B2 基线为 `15,107,713` 字节。本地可执行文件摘要与 JSON 一致，`8660b899e` 到 `a4a87ba28` 只改 artifact；运行时 Git 查询仍不能独立证明构建来源。 |
+| 19 | fixed | `tests/spike2_schedule.rs:49–52` 已复现默认窗口 **3 Undo、0 Redo**；`harness.rs:1093–1113` 报告各类实际接纳数，`tests/spike2_run.rs:221–225` 要求独立诊断中的 Redo 与长分支见证。正式主机实际计数待测。 |
+
+**执行与覆盖边界。** 全程只读，未修改文件，未联系 `hostdare-e`。我运行了已有测试二进制中 8 个 spike2/allocator/计划测试和 14 个 B3 测试，均通过；它们没有从审查 SHA 重新构建。另行实算了本地 trace 摘要、事件数、B3 覆盖计数和时间范围，并与已提交 artifact 交叉核对。会写数据库或 artifact 的端到端、差分与重开测试、完整 workspace gates、真实 Linux mount/cgroup/OOM 场景均未执行。因此本审查能判断 harness 是否适合出具判定，不能判断主机本身能否达到 **16 ms / 600 MB**。
