@@ -259,6 +259,10 @@ pub struct B3Artifact {
     pub build: BuildInfo,
     /// The executable that ran.
     pub binary: BinaryInfo,
+    /// macOS Low Power Mode during the run (`pmset -g`, `lowpowermode`);
+    /// `None` elsewhere or if unknown. It slows every timed figure (on the
+    /// Mac, 2.3–2.8× here); counts and bytes do not depend on it.
+    pub low_power_mode: Option<bool>,
     /// The parameters.
     pub params: Params,
     /// The document of measurements 2–4.
@@ -303,6 +307,26 @@ pub fn binary_info() -> BinaryInfo {
     }
 }
 
+/// macOS Low Power Mode from `pmset -g`; `None` off macOS or on failure.
+pub fn low_power_mode() -> Option<bool> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let out = std::process::Command::new("pmset")
+        .arg("-g")
+        .output()
+        .ok()?;
+    let text = String::from_utf8(out.stdout).ok()?;
+    let line = text
+        .lines()
+        .find(|l| l.split_whitespace().next() == Some("lowpowermode"))?;
+    match line.split_whitespace().nth(1)? {
+        "0" => Some(false),
+        "1" => Some(true),
+        _ => None,
+    }
+}
+
 /// B2's replica bytes for this document, if it is the exact C2 bytes B2
 /// measured: recognised by the digest of the bytes read, never by name.
 pub fn b2_reference(info: &DocumentInfo) -> Option<u64> {
@@ -333,6 +357,7 @@ pub fn run(params: &Params, doc: Document) -> Result<B3Artifact> {
         host: host_info(),
         build: build_info(),
         binary: binary_info(),
+        low_power_mode: low_power_mode(),
         params: params.clone(),
         document: doc.info,
         revert_chain,

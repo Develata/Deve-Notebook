@@ -38,10 +38,11 @@ pub fn markdown(art: &B3Artifact) -> String {
     // `write!` to a `String` cannot fail.
     let _ = writeln!(
         s,
-        "Generated from the artifact: commit {}, source dirty {}, profile {}, document {} (sha256 {}).\n",
+        "Generated from the artifact: commit {}, source dirty {}, profile {}, low power mode {}, document {} (sha256 {}).\n",
         opt(art.build.git_commit.as_deref()),
         opt(art.build.git_source_dirty),
         art.build.profile,
+        opt(art.low_power_mode),
         art.document.name,
         opt(art.document.sha256.as_deref()),
     );
