@@ -1,0 +1,124 @@
+//! Memory sampling for `spike2-run` (`docs/work/1b-b6.md`, "Whole-process
+//! peak"): the process's own cgroup v2 files on Linux, `VmRSS` and `VmHWM`,
+//! and the counting allocator. Off Linux every cgroup and `/proc` value is
+//! `null`.
+
+use crate::measure::heap_sample;
+use serde::Serialize;
+use std::path::PathBuf;
+
+/// The process's cgroup v2 directory, from `/proc/self/cgroup` (the
+/// `0::<path>` line). `None` off Linux or without cgroup v2.
+pub fn cgroup_dir() -> Option<PathBuf> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let text = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+    let path = text.lines().find_map(|l| l.strip_prefix("0::"))?;
+    let dir = PathBuf::from("/sys/fs/cgroup").join(path.trim().trim_start_matches('/'));
+    dir.join("memory.current").exists().then_some(dir)
+}
+
+fn read(dir: &Option<PathBuf>, file: &str) -> Option<String> {
+    std::fs::read_to_string(dir.as_ref()?.join(file)).ok()
+}
+
+/// A single-number cgroup file; `max` reads as `u64::MAX`.
+fn number(dir: &Option<PathBuf>, file: &str) -> Option<u64> {
+    let s = read(dir, file)?;
+    let s = s.trim();
+    if s == "max" {
+        Some(u64::MAX)
+    } else {
+        s.parse().ok()
+    }
+}
+
+/// A `key value` cgroup file (`memory.events`, `memory.stat`).
+fn keyed(dir: &Option<PathBuf>, file: &str, key: &str) -> Option<u64> {
+    read(dir, file)?.lines().find_map(|l| {
+        let (k, v) = l.split_once(' ')?;
+        (k == key).then(|| v.trim().parse().ok()).flatten()
+    })
+}
+
+/// One sample, taken once a second.
+#[derive(Clone, Debug, Serialize)]
+pub struct Sample {
+    /// Seconds since the run's start.
+    pub t_s: f64,
+    /// `VmRSS`, bytes.
+    pub vm_rss_bytes: Option<u64>,
+    /// The counting allocator's live bytes.
+    pub heap_live_bytes: u64,
+    /// The cgroup's `memory.current`.
+    pub cgroup_current_bytes: Option<u64>,
+    /// The cgroup's `memory.swap.current`.
+    pub cgroup_swap_bytes: Option<u64>,
+}
+
+/// Takes a [`Sample`].
+pub fn sample(dir: &Option<PathBuf>, t_s: f64) -> Sample {
+    let h = heap_sample();
+    Sample {
+        t_s,
+        vm_rss_bytes: h.vm_rss_kb.map(|k| k * 1024),
+        heap_live_bytes: h.live_bytes,
+        cgroup_current_bytes: number(dir, "memory.current"),
+        cgroup_swap_bytes: number(dir, "memory.swap.current"),
+    }
+}
+
+/// The cgroup and process memory at the end of the run.
+#[derive(Clone, Debug, Serialize)]
+pub struct Final {
+    /// The cgroup directory, if any.
+    pub cgroup: Option<String>,
+    /// `memory.max` (`u64::MAX` for `max`).
+    pub memory_max: Option<u64>,
+    /// `memory.swap.max`.
+    pub memory_swap_max: Option<u64>,
+    /// `memory.peak`: includes the page cache of redb's reads (not gating).
+    pub memory_peak: Option<u64>,
+    /// `memory.current`.
+    pub memory_current: Option<u64>,
+    /// `memory.swap.current`.
+    pub memory_swap_current: Option<u64>,
+    /// `memory.swap.peak`, where the kernel has it.
+    pub memory_swap_peak: Option<u64>,
+    /// `memory.events`: `oom_kill`.
+    pub oom_kill: Option<u64>,
+    /// `memory.events`: `oom`.
+    pub oom: Option<u64>,
+    /// `memory.events`: `max`.
+    pub max_events: Option<u64>,
+    /// `memory.stat`: `anon`.
+    pub stat_anon: Option<u64>,
+    /// `memory.stat`: `file`.
+    pub stat_file: Option<u64>,
+    /// `VmHWM`, bytes: the process's resident peak.
+    pub vm_hwm_bytes: Option<u64>,
+    /// `VmRSS`, bytes.
+    pub vm_rss_bytes: Option<u64>,
+}
+
+/// Reads [`Final`].
+pub fn final_sample(dir: &Option<PathBuf>) -> Final {
+    let h = heap_sample();
+    Final {
+        cgroup: dir.as_ref().map(|d| d.display().to_string()),
+        memory_max: number(dir, "memory.max"),
+        memory_swap_max: number(dir, "memory.swap.max"),
+        memory_peak: number(dir, "memory.peak"),
+        memory_current: number(dir, "memory.current"),
+        memory_swap_current: number(dir, "memory.swap.current"),
+        memory_swap_peak: number(dir, "memory.swap.peak"),
+        oom_kill: keyed(dir, "memory.events", "oom_kill"),
+        oom: keyed(dir, "memory.events", "oom"),
+        max_events: keyed(dir, "memory.events", "max"),
+        stat_anon: keyed(dir, "memory.stat", "anon"),
+        stat_file: keyed(dir, "memory.stat", "file"),
+        vm_hwm_bytes: h.vm_hwm_kb.map(|k| k * 1024),
+        vm_rss_bytes: h.vm_rss_kb.map(|k| k * 1024),
+    }
+}

@@ -1,0 +1,415 @@
+//! The writer of `spike2-run` (`docs/work/1b-b6.md`, "Threads"): batching,
+//! the validator, commits, materialization, and the per-op records.
+//!
+//! # Batching
+//!
+//! Each round takes one of two kinds of transaction:
+//!
+//! - **Interactive**, whenever an interactive op waits: every waiting
+//!   interactive op, up to 256 ops or 4 MiB of frames, in FIFO order.
+//! - **Bulk**, only when no interactive op waits: bulk ops in FIFO order,
+//!   taken one at a time while the transaction has used less than 4 ms of
+//!   writer time (from its start), and the queue holds an op (not an import's
+//!   end marker). The 256-op and 4 MiB bounds are the interactive rule; a
+//!   bulk transaction is cut by time only (conservative reading, reported:
+//!   larger bulk transactions delay a waiting keystroke more, never less).
+//!
+//! **Invariants.** Every op is in exactly one committed transaction; ops
+//! of one queue are judged in queue order; an import's end marker is handled
+//! only after every op before it has committed.
+//!
+//! # After each commit
+//!
+//! Each document the batch touched is materialized once (`visible()`, a
+//! full copy). A hot document's new frontier and length are published to
+//! the clients' views. An op's latency ends when its document's
+//! materialization returns; it starts at the op's scheduled time.
+
+use super::shared::{Class, Item, OpMeta, Queues, Shared, Snapshot};
+use super::store::META;
+use super::validate::{Decision, Event, Validator, Verified};
+use anyhow::{Context, Result};
+use deve_crdt::text::{TextReplica, to_string};
+use deve_ledger::State;
+use deve_model::DocId;
+use redb::{ReadableDatabase, ReadableTable};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::Sender;
+use std::time::{Duration, Instant};
+
+/// Interactive transaction bound: ops.
+pub const MAX_OPS: usize = 256;
+/// Interactive transaction bound: frame bytes.
+pub const MAX_BYTES: usize = 4 << 20;
+/// Bulk transaction bound: writer time.
+pub const BULK_SLICE: Duration = Duration::from_millis(4);
+
+/// One committed transaction.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct BatchRec {
+    /// Bulk or interactive.
+    pub bulk: bool,
+    /// Its start, ns from the run's start.
+    pub start_ns: u64,
+    /// Ops.
+    pub ops: u32,
+    /// Frame bytes.
+    pub bytes: u32,
+    /// Validate and apply (stages 5–12, index writes).
+    pub apply_ns: u64,
+    /// The commit with `Durability::Immediate`.
+    pub commit_ns: u64,
+    /// Materializing the touched documents.
+    pub materialize_ns: u64,
+    /// Documents touched.
+    pub docs: u16,
+}
+
+/// One completed keystroke: when it was scheduled and where its time went.
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+pub struct KeyRec {
+    /// Its scheduled time, ns from the run's start.
+    pub scheduled_ns: u64,
+    /// Scheduled time to the end of its document's materialization.
+    pub latency_ns: u64,
+    /// Scheduled time to the send: the generator's delay, encode and sign.
+    pub generate_ns: u64,
+    /// Scheduled time to the generator's wake-up: the OS's part of
+    /// `generate_ns`.
+    pub wake_ns: u64,
+    /// Send to the end of stages 1–4 and 6: the verifier's queue and work.
+    pub verify_ns: u64,
+    /// Verified to the start of its transaction: the writer's queue.
+    pub queue_ns: u64,
+    /// Its transaction's start to the end of materialization.
+    pub batch_ns: u64,
+}
+
+/// One completed op of another group: scheduled time and latency.
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+pub struct OpRec {
+    /// Its scheduled time, ns from the run's start.
+    pub scheduled_ns: u64,
+    /// Latency, ns.
+    pub latency_ns: u64,
+}
+
+/// One import as the writer saw it.
+#[derive(Clone, Debug, Default, serde::Serialize)]
+pub struct ImportRec {
+    /// The import's index.
+    pub k: usize,
+    /// Ops admitted.
+    pub admitted: u64,
+    /// Writer time in its transactions (apply, commit, materialize), ns.
+    pub writer_ns: u64,
+    /// Its transactions.
+    pub batches: u64,
+    /// The host's text equals the setup oracle's replay of the same events.
+    pub text_matches_oracle: bool,
+    /// Characters of the host's text.
+    pub chars: u64,
+    /// The allocator's peak over the import (reset at its start).
+    pub peak_bytes: u64,
+    /// Live heap just before its replica was evicted.
+    pub live_before_evict: u64,
+    /// Live heap just after.
+    pub live_after_evict: u64,
+}
+
+/// An op that was not admitted on its first judgement, or a duplicate:
+/// generators only produce valid, new ops, so each is a bug.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct Anomaly {
+    /// The group.
+    pub class: String,
+    /// What happened.
+    pub event: String,
+}
+
+/// Everything the writer recorded.
+#[derive(Debug, Default)]
+pub struct WriterReport {
+    /// Every transaction.
+    pub batches: Vec<BatchRec>,
+    /// Completed keystrokes.
+    pub keystrokes: Vec<KeyRec>,
+    /// Completed ops of the other groups, by group name.
+    pub groups: BTreeMap<String, Vec<OpRec>>,
+    /// Imports.
+    pub imports: Vec<ImportRec>,
+    /// Anomalies.
+    pub anomalies: Vec<Anomaly>,
+}
+
+/// The group name of a class.
+pub fn group(c: Class) -> String {
+    match c {
+        Class::Keystroke => "keystroke".into(),
+        Class::Control => "control".into(),
+        Class::AgentBlock => "agent_block".into(),
+        Class::LongBranch => "agent_long_branch".into(),
+        Class::AgentEdit => "agent_edit".into(),
+        Class::Import(_) => "import_op".into(),
+    }
+}
+
+/// The writer's fixed inputs.
+pub struct WriterCtx {
+    /// Shared state.
+    pub shared: Arc<Shared>,
+    /// The queues.
+    pub queues: Arc<Queues>,
+    /// Hot documents and their view index.
+    pub hot: HashMap<DocId, usize>,
+    /// Each import's document and name.
+    pub imports: Vec<(DocId, String)>,
+    /// Signals the streamer that import `k` is complete.
+    pub done: Sender<usize>,
+}
+
+/// Runs the writer until both queues are closed and drained. Returns the
+/// validator (with its replicas) and the records. A failed commit or an
+/// unsupported op ends the run with an error.
+pub fn run(
+    cx: WriterCtx,
+    mut v: Validator<OpMeta>,
+) -> (Validator<OpMeta>, WriterReport, Result<()>) {
+    let mut rep = WriterReport::default();
+    let r = run_inner(&cx, &mut v, &mut rep);
+    if let Err(e) = &r {
+        cx.shared.fail(format!("writer: {e:#}"));
+    }
+    (v, rep, r)
+}
+
+fn run_inner(cx: &WriterCtx, v: &mut Validator<OpMeta>, rep: &mut WriterReport) -> Result<()> {
+    let sh = &cx.shared;
+    let clock = sh.clock;
+    let mut out: Vec<Decision<OpMeta>> = Vec::new();
+    let mut import_recs: BTreeMap<usize, ImportRec> = BTreeMap::new();
+    while cx.queues.wait() {
+        if sh.is_failed() {
+            break;
+        }
+        // Interactive first; else an import's end marker at the bulk front;
+        // else a bulk transaction.
+        enum Round {
+            Interactive(Vec<Verified<OpMeta>>),
+            Marker(usize),
+            Bulk,
+            Idle,
+        }
+        let round = cx.queues.with(|q| {
+            if !q.interactive.is_empty() {
+                let (mut ops, mut bytes) = (Vec::new(), 0usize);
+                while let Some(Item::Op(o)) = q.interactive.front() {
+                    if ops.len() == MAX_OPS
+                        || (!ops.is_empty() && bytes + o.frame.len() > MAX_BYTES)
+                    {
+                        break;
+                    }
+                    bytes += o.frame.len();
+                    let Some(Item::Op(o)) = q.interactive.pop_front() else {
+                        unreachable!()
+                    };
+                    ops.push(o);
+                }
+                Round::Interactive(ops)
+            } else {
+                match q.bulk.front() {
+                    Some(Item::ImportEnd(k)) => {
+                        let k = *k;
+                        q.bulk.pop_front();
+                        Round::Marker(k)
+                    }
+                    Some(Item::Op(_)) => Round::Bulk,
+                    None => Round::Idle,
+                }
+            }
+        });
+        let start = Instant::now();
+        out.clear();
+        let (stats, bulk) = match round {
+            Round::Idle => continue,
+            Round::Marker(k) => {
+                finish_import(cx, v, k, import_recs.entry(k).or_default())?;
+                continue;
+            }
+            Round::Interactive(ops) => {
+                let mut it = ops.into_iter();
+                (v.batch(|| it.next(), &mut out)?, false)
+            }
+            Round::Bulk => {
+                let queues = &cx.queues;
+                let next = || {
+                    if start.elapsed() >= BULK_SLICE {
+                        return None;
+                    }
+                    queues.with(|q| match q.bulk.front() {
+                        Some(Item::Op(_)) => match q.bulk.pop_front() {
+                            Some(Item::Op(o)) => Some(o),
+                            _ => unreachable!(),
+                        },
+                        _ => None,
+                    })
+                };
+                (v.batch(next, &mut out)?, true)
+            }
+        };
+        // Materialize each touched document once, and publish hot views.
+        let t_mat = Instant::now();
+        let mut done_at: HashMap<DocId, Instant> = HashMap::new();
+        for d in &stats.touched {
+            let r = v.resident(d).context("a touched document is resident")?;
+            let len = r.text.visible().len() as u32;
+            let at = Instant::now();
+            done_at.insert(*d, at);
+            if let Some(&h) = cx.hot.get(d) {
+                let s = Snapshot {
+                    at,
+                    frontier: Arc::new(r.frontier.iter().copied().collect()),
+                    len,
+                };
+                sh.hot[h]
+                    .lock()
+                    .expect("hot view")
+                    .publish(s, clock.warm_end);
+            }
+        }
+        let end = Instant::now();
+        let materialize_ns = (end - t_mat).as_nanos() as u64;
+        rep.batches.push(BatchRec {
+            bulk,
+            start_ns: clock.rel_ns(start),
+            ops: stats.ops as u32,
+            bytes: stats.bytes as u32,
+            apply_ns: stats.apply_ns,
+            commit_ns: stats.commit_ns,
+            materialize_ns,
+            docs: stats.touched.len() as u16,
+        });
+        if bulk
+            && let Some(Decision { meta, .. }) = out.first()
+            && let Class::Import(k) = meta.class
+        {
+            let ir = import_recs.entry(k).or_default();
+            ir.writer_ns += (end - start).as_nanos() as u64;
+            ir.batches += 1;
+        }
+        for d in out.drain(..) {
+            let m = d.meta;
+            let terminal = match d.event {
+                Event::New(State::Admitted) | Event::Woken(State::Admitted) => {
+                    let fin = d.doc.and_then(|x| done_at.get(&x).copied()).unwrap_or(end);
+                    record(rep, &m, fin, start, &clock);
+                    if let Class::Import(k) = m.class {
+                        import_recs.entry(k).or_default().admitted += 1;
+                    }
+                    if matches!(d.event, Event::Woken(_)) {
+                        rep.anomalies.push(Anomaly {
+                            class: group(m.class),
+                            event: "admitted after parking".into(),
+                        });
+                    }
+                    true
+                }
+                Event::New(State::Parked) => {
+                    rep.anomalies.push(Anomaly {
+                        class: group(m.class),
+                        event: "parked: MissingDependency".into(),
+                    });
+                    false
+                }
+                Event::New(st) | Event::Woken(st) => {
+                    rep.anomalies.push(Anomaly {
+                        class: group(m.class),
+                        event: format!("{st}"),
+                    });
+                    !st.is_pending()
+                }
+                Event::Duplicate(st) => {
+                    rep.anomalies.push(Anomaly {
+                        class: group(m.class),
+                        event: format!("duplicate:{st}"),
+                    });
+                    true
+                }
+            };
+            if terminal && let Some(c) = sh.resolved.get(m.client as usize) {
+                c.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+    rep.imports = import_recs.into_values().collect();
+    Ok(())
+}
+
+/// Records one admitted op's latency in its group.
+fn record(
+    rep: &mut WriterReport,
+    m: &OpMeta,
+    fin: Instant,
+    batch_start: Instant,
+    clock: &super::shared::Clock,
+) {
+    let lat = fin.saturating_duration_since(m.scheduled).as_nanos() as u64;
+    let scheduled_ns = clock.rel_ns(m.scheduled);
+    if m.class == Class::Keystroke {
+        rep.keystrokes.push(KeyRec {
+            scheduled_ns,
+            latency_ns: lat,
+            generate_ns: m.sent.saturating_duration_since(m.scheduled).as_nanos() as u64,
+            wake_ns: m.woke.saturating_duration_since(m.scheduled).as_nanos() as u64,
+            verify_ns: m.verified.saturating_duration_since(m.sent).as_nanos() as u64,
+            queue_ns: batch_start.saturating_duration_since(m.verified).as_nanos() as u64,
+            batch_ns: fin.saturating_duration_since(batch_start).as_nanos() as u64,
+        });
+    } else {
+        rep.groups.entry(group(m.class)).or_default().push(OpRec {
+            scheduled_ns,
+            latency_ns: lat,
+        });
+    }
+}
+
+/// Import `k` is complete: compare the host's text with the setup oracle's
+/// replay, read the import's allocator peak, evict its replica (the memory
+/// policy), and tell the streamer.
+fn finish_import(
+    cx: &WriterCtx,
+    v: &mut Validator<OpMeta>,
+    k: usize,
+    ir: &mut ImportRec,
+) -> Result<()> {
+    let (doc, name) = &cx.imports[k];
+    ir.k = k;
+    let text = to_string(
+        &v.resident(doc)
+            .context("an imported document is resident")?
+            .text
+            .visible(),
+    );
+    let want = {
+        let txn = v.db().begin_read()?;
+        let m = txn.open_table(META)?;
+        let key = format!("import-text:{name}");
+        let g = m
+            .get(key.as_str())?
+            .context("no oracle text for an import")?;
+        g.value() == text.as_bytes()
+    };
+    ir.text_matches_oracle = want;
+    ir.chars = text.chars().count() as u64;
+    drop(text);
+    ir.peak_bytes = crate::alloc_count::peak_bytes() as u64;
+    cx.shared.fold_peak();
+    crate::alloc_count::reset_peak();
+    ir.live_before_evict = crate::alloc_count::live_bytes() as u64;
+    drop(v.evict(doc));
+    ir.live_after_evict = crate::alloc_count::live_bytes() as u64;
+    let _ = cx.done.send(k);
+    Ok(())
+}
