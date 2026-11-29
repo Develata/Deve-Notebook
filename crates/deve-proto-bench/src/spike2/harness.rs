@@ -8,7 +8,7 @@
 //! - two verifiers, interactive and bulk, each FIFO: stages 1–4 and 6;
 //! - the writer ([`super::writer`]): stages 5 and 7–12, commits,
 //!   materialization;
-//! - the reader: one cold open per second, through read transactions,
+//! - the reader: one cold open per second, materialized when opened, through read transactions,
 //!   concurrently with the writer (MVCC), with an LRU of 16 replicas;
 //! - the sampler: memory once a second.
 //!
@@ -19,6 +19,15 @@
 //! its import completes; the tree replica holds every node. Nothing reads
 //! the frame file or the corpus whole: imports stream in chunks, and cold
 //! documents are replayed one at a time.
+//!
+//! # Peaks
+//!
+//! The whole-run allocator peak (`memory.allocator_whole_run_peak_bytes`)
+//! is a maximum no window resets: the sampler folds the allocator's peak
+//! into it once a second, and each import window folds it before resetting
+//! the allocator's peak (`Shared::reset_window_peak`). Each import's own
+//! merge peak, the allocator's peak since that reset, is reported under
+//! `imports`.
 //!
 //! # Verdicts (conservative readings, reported)
 //!
@@ -35,7 +44,7 @@ use super::ids::Repo;
 use super::load::{self, BulkMsg, Ctx, GenReport, Section, StreamRec, Submit};
 use super::rng::Rng;
 use super::sample::{self, Final, Sample};
-use super::shared::{Class, Clock, HotView, Item, OpMeta, Queues, Shared, Snapshot};
+use super::shared::{Class, Clock, HotView, Item, Level, OpMeta, Queues, Shared, Snapshot};
 use super::store::{self, DOC_OPS, META, hex, load_doc};
 use super::validate::{Counts, Validator, verify};
 use super::writer::{self, BatchRec, ImportRec, KeyRec, WriterCtx, WriterReport};
@@ -140,6 +149,8 @@ pub struct ColdRec {
     pub ops: u32,
     /// Served from the LRU.
     pub lru_hit: bool,
+    /// The `visible()` call alone (the cold document's materialization).
+    pub materialize_ns: u64,
 }
 
 /// One hot document's growth (`docs/work/1b-b6.md`, "Recorded alongside").
@@ -161,6 +172,8 @@ pub struct Growth {
     pub ops_at_load: u32,
     /// Ops at the end.
     pub ops_at_end: u32,
+    /// Visible characters at the end.
+    pub chars_at_end: u64,
     /// `(released_bytes − load_bytes) / (ops_at_end − ops_at_load)`.
     pub bytes_per_op_added: Option<f64>,
 }
@@ -261,6 +274,8 @@ pub struct Artifact {
     pub generators: Vec<GenReport>,
     /// Batches by kind: count, ops.
     pub batch_counts: serde_json::Value,
+    /// Materializations per class, queue high-water marks, the cuts.
+    pub host_internals: serde_json::Value,
 }
 
 fn ns_list<T>(v: &[T], f: impl Fn(&T) -> u64) -> Vec<u64> {
@@ -302,12 +317,15 @@ fn reader(
                 chars,
                 ops,
                 lru_hit: true,
+                materialize_ns: lat,
             }
         } else {
             let t1 = Instant::now();
             let txn = db.begin_read()?;
             let l = load_doc(&txn.open_table(DOC_OPS)?, d)?;
+            let t2 = Instant::now();
             let chars = l.text.visible().len() as u64;
+            let mat = t2.elapsed().as_nanos() as u64;
             let lat = t1.elapsed().as_nanos() as u64;
             drop(txn);
             lru.push_back((d, l.text, l.ops));
@@ -320,6 +338,7 @@ fn reader(
                 chars,
                 ops: l.ops,
                 lru_hit: false,
+                materialize_ns: mat,
             }
         };
         out.push(rec);
@@ -503,8 +522,13 @@ pub fn run(
         failed: AtomicBool::new(false),
         failure: Mutex::new(None),
         run_peak: AtomicU64::new(0),
+        interactive_chan: Level::default(),
+        bulk_chan: Level::default(),
     });
-    let queues = Arc::new(Queues::new(8192));
+    // Both writer queues and both channels are bounded (writer module
+    // docs): 4096 interactive items, 8192 bulk items, 4096 frames per
+    // channel.
+    let queues = Arc::new(Queues::new(4096, 8192));
     let cg = sample::cgroup_dir();
     eprintln!(
         "[run] {} hot, {} cold documents; warm-up {} s, window {} min; cgroup {:?}",
@@ -546,7 +570,7 @@ pub fn run(
             .spawn(move || reader(sh, db, cold, iv, cap, seed))?
     };
     // Verifiers.
-    let (itx, irx) = mpsc::channel::<Submit>();
+    let (itx, irx) = mpsc::sync_channel::<Submit>(4096);
     let iver = {
         let (sh, q, id, root) = (shared.clone(), queues.clone(), repo.id, repo.root_key());
         std::thread::Builder::new()
@@ -554,10 +578,13 @@ pub fn run(
             .spawn(move || {
                 let mut o = VerifierOut::default();
                 for s in irx {
+                    sh.interactive_chan.down();
                     match verify(s.frame, &id, &root, s.meta) {
                         Ok(mut x) => {
                             x.meta.verified = Instant::now();
-                            q.push_interactive(Item::Op(x));
+                            if !q.push_interactive(Item::Op(x), &sh) {
+                                break;
+                            }
                         }
                         Err(e) => {
                             o.refused.push(format!("{e:?}"));
@@ -581,6 +608,7 @@ pub fn run(
                 for m in brx {
                     match m {
                         BulkMsg::Frame { frame, k, sent } => {
+                            sh.bulk_chan.down();
                             let t = Instant::now();
                             let meta = OpMeta {
                                 client: u16::MAX,
@@ -622,6 +650,11 @@ pub fn run(
         shared: shared.clone(),
         queues: queues.clone(),
         hot: hot.iter().enumerate().map(|(i, d)| (*d, i)).collect(),
+        hot_long: meta
+            .hot
+            .iter()
+            .map(|h| h.label.starts_with("trace:"))
+            .collect(),
         imports: import_docs.clone(),
         done: done_tx,
     };
@@ -716,6 +749,7 @@ pub fn run(
             to_string(&l.text.visible())
         };
         round_trip.push((label.clone(), host == cold_text));
+        let chars_at_end = host.chars().count() as u64;
         drop((host, cold_text));
         let before = crate::alloc_count::live_bytes() as i64;
         let r = v.evict(d).context("hot replica")?;
@@ -732,6 +766,7 @@ pub fn run(
             released_bytes: released,
             ops_at_load,
             ops_at_end,
+            chars_at_end,
             bytes_per_op_added: (added > 0)
                 .then(|| (released - load_bytes) as f64 / f64::from(added)),
         });
@@ -750,9 +785,21 @@ pub fn run(
             )
         })
     });
+    let (qi, qb) = queues.with(|q| (q.interactive_max, q.bulk_max));
+    let queues_hwm = serde_json::json!({
+        "interactive_channel": shared.interactive_chan.high_water(),
+        "interactive_channel_cap": 4096,
+        "interactive_queue": qi,
+        "interactive_queue_cap": 4096,
+        "bulk_channel": shared.bulk_chan.high_water(),
+        "bulk_channel_cap": 4096,
+        "bulk_queue": qb,
+        "bulk_queue_cap": 8192,
+        "note": "high-water marks; a channel's level counts a send blocked on a full channel",
+    });
     Ok(assemble(
         params, meta, &clock, complete, failure, &v, wrep, stream, iv, bv, cold_recs, generators,
-        round_trip, growth, samples, fin, &shared,
+        round_trip, growth, samples, fin, &shared, queues_hwm,
     ))
 }
 
@@ -899,6 +946,7 @@ fn assemble(
     samples: Vec<Sample>,
     fin: Final,
     shared: &Shared,
+    queues_hwm: serde_json::Value,
 ) -> Artifact {
     let win = |ns: u64| ns >= clock.rel_ns(clock.warm_end) && ns < clock.rel_ns(clock.end);
     let during: Vec<(u64, u64)> = stream.iter().map(|s| (s.start_ns, s.end_ns)).collect();
@@ -924,6 +972,25 @@ fn assemble(
         .filter(|k| in_import(k.scheduled_ns))
         .collect();
     groups.insert("keystroke_during_import".into(), lat(&ki));
+    // By document: each hot document, and long histories (S1, C2) against
+    // short ones.
+    let long = |h: u16| {
+        meta.hot
+            .get(usize::from(h))
+            .is_some_and(|d| d.label.starts_with("trace:"))
+    };
+    for (i, d) in meta.hot.iter().enumerate() {
+        let v: Vec<&KeyRec> = ks
+            .iter()
+            .copied()
+            .filter(|k| usize::from(k.hot) == i)
+            .collect();
+        groups.insert(format!("keystroke_doc:{}", d.label), lat(&v));
+    }
+    let kl: Vec<&KeyRec> = ks.iter().copied().filter(|k| long(k.hot)).collect();
+    groups.insert("keystroke_long_history".into(), lat(&kl));
+    let kshort: Vec<&KeyRec> = ks.iter().copied().filter(|k| !long(k.hot)).collect();
+    groups.insert("keystroke_short_history".into(), lat(&kshort));
     for g in ["control", "agent_block", "agent_long_branch", "agent_edit"] {
         let v: Vec<u64> = wrep.groups.get(g).map_or_else(Vec::new, |x| {
             x.iter()
@@ -1007,6 +1074,30 @@ fn assemble(
         "apply_ns": sa, "commit_ns": sc, "materialize_ns": sm,
         "commit_share": if sa + sc + sm > 0 { Some(sc as f64 / (sa + sc + sm) as f64) } else { None },
         "note": "interactive transactions started in the window; commit is the Durability::Immediate commit, fsync included",
+    });
+    for (class, v) in &wrep.materialize {
+        breakdowns.insert(format!("materialize_{class}"), percentiles(v));
+    }
+    let cold_mat: Vec<u64> = cold.iter().map(|c| c.materialize_ns).collect();
+    breakdowns.insert("materialize_cold_open".into(), percentiles(&cold_mat));
+    let bb: Vec<u64> = wrep
+        .batches
+        .iter()
+        .filter(|b| b.bulk)
+        .map(|b| u64::from(b.bytes))
+        .collect();
+    breakdowns.insert("batch_bulk_bytes".into(), percentiles(&bb));
+    let mut materializations: BTreeMap<String, usize> = wrep
+        .materialize
+        .iter()
+        .map(|(k, v)| (k.clone(), v.len()))
+        .collect();
+    materializations.insert("cold_open".into(), cold.len());
+    let host_internals = serde_json::json!({
+        "materializations": materializations,
+        "queues_high_water": queues_hwm,
+        "bulk_cut": { "bytes": writer::BULK_BYTES, "writer_time_ns": writer::BULK_SLICE.as_nanos() as u64 },
+        "interactive_cut": { "ops": writer::MAX_OPS, "bytes": writer::MAX_BYTES },
     });
     let batch_counts = serde_json::json!({
         "interactive": wrep.batches.iter().filter(|b| !b.bulk).count(),
@@ -1147,7 +1238,8 @@ fn assemble(
     gates.insert("whole_process_peak", memory_gate);
 
     let memory = serde_json::json!({
-        "allocator_run_peak_bytes": shared.run_peak.load(Ordering::SeqCst),
+        "allocator_whole_run_peak_bytes": shared.run_peak.load(Ordering::SeqCst),
+        "allocator_whole_run_peak_note": "folded once a second and before every import window's reset; each import's own peak is under imports",
         "allocator_live_end_bytes": crate::alloc_count::live_bytes(),
         "vm_rss_max_sampled_bytes": samples.iter().filter_map(|s| s.vm_rss_bytes).max(),
         "final": fin,
@@ -1179,6 +1271,7 @@ fn assemble(
         correctness,
         generators,
         batch_counts,
+        host_internals,
     }
 }
 

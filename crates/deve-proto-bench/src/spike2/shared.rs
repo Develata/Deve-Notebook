@@ -147,8 +147,13 @@ pub struct Shared {
     pub failed: AtomicBool,
     /// The failure, for the artifact.
     pub failure: Mutex<Option<String>>,
-    /// The highest allocator peak seen before any reset (`alloc_count`).
+    /// The whole-run allocator peak (module docs of `harness`, "Peaks").
     pub run_peak: AtomicU64,
+    /// The generators' channel: frames sent and not yet received (a blocked
+    /// send counts), and its high-water mark.
+    pub interactive_chan: Level,
+    /// The streamer's channel, likewise.
+    pub bulk_chan: Level,
 }
 
 impl Shared {
@@ -166,10 +171,25 @@ impl Shared {
         self.failed.load(Ordering::SeqCst)
     }
 
-    /// Folds the allocator's current peak into `run_peak` (before a reset).
+    /// Folds the allocator's current peak into `run_peak`. The sampler does
+    /// it once a second, and every window reset does it first.
     pub fn fold_peak(&self) {
         let p = crate::alloc_count::peak_bytes() as u64;
         self.run_peak.fetch_max(p, Ordering::SeqCst);
+    }
+
+    /// Starts a new allocator peak window (an import's merge peak): folds
+    /// the current peak into `run_peak`, then resets the allocator's peak.
+    ///
+    /// **What `run_peak` guarantees.** Every peak the allocator reached
+    /// before a fold is in `run_peak`. The two steps are separate atomic
+    /// operations, so a new high reached by another thread between them
+    /// (nanoseconds) can be lost; closing that needs a never-reset counter
+    /// in `alloc_count`, outside this module. The windows only open and
+    /// close at an import's ends.
+    pub fn reset_window_peak(&self) {
+        self.fold_peak();
+        crate::alloc_count::reset_peak();
     }
 
     /// Sleeps until `t`, waking early only to notice a failure. Returns
@@ -203,6 +223,31 @@ impl Shared {
 /// How long before a scheduled time a generator stops sleeping and yields.
 pub const SPIN: Duration = Duration::from_millis(2);
 
+/// A queue level and its high-water mark.
+#[derive(Debug, Default)]
+pub struct Level {
+    now: AtomicU64,
+    max: AtomicU64,
+}
+
+impl Level {
+    /// One more item.
+    pub fn up(&self) {
+        let n = self.now.fetch_add(1, Ordering::SeqCst) + 1;
+        self.max.fetch_max(n, Ordering::SeqCst);
+    }
+
+    /// One fewer.
+    pub fn down(&self) {
+        self.now.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    /// The high-water mark.
+    pub fn high_water(&self) -> u64 {
+        self.max.load(Ordering::SeqCst)
+    }
+}
+
 /// An item of the writer's queues.
 ///
 /// Nearly every item is an op, so the size of the rare marker variant
@@ -215,14 +260,17 @@ pub enum Item {
     ImportEnd(usize),
 }
 
-/// The writer's two FIFO queues. The bulk queue is bounded, so the import
-/// streamer is throttled by the writer instead of buffering a trace.
+/// The writer's two FIFO queues. Both are bounded: a full queue blocks its
+/// verifier, which blocks its channel's producers, so a slow writer shows as
+/// generator lateness, which counts against the host (open loop), and the
+/// import streamer is throttled instead of buffering a trace.
 pub struct Queues {
     inner: Mutex<QInner>,
     /// Signalled when an item arrives or a producer closes.
     ready: Condvar,
     /// Signalled when bulk space frees.
     space: Condvar,
+    interactive_cap: usize,
     bulk_cap: usize,
 }
 
@@ -236,39 +284,60 @@ pub struct QInner {
     pub interactive_closed: bool,
     /// The bulk producer is done.
     pub bulk_closed: bool,
+    /// The interactive queue's high-water mark.
+    pub interactive_max: usize,
+    /// The bulk queue's high-water mark.
+    pub bulk_max: usize,
 }
 
 impl Queues {
-    /// Empty queues with a bulk capacity of `bulk_cap` items.
-    pub fn new(bulk_cap: usize) -> Self {
+    /// Empty queues with capacities of `interactive_cap` and `bulk_cap`
+    /// items.
+    pub fn new(interactive_cap: usize, bulk_cap: usize) -> Self {
         Self {
             inner: Mutex::new(QInner {
                 interactive: VecDeque::new(),
                 bulk: VecDeque::new(),
                 interactive_closed: false,
                 bulk_closed: false,
+                interactive_max: 0,
+                bulk_max: 0,
             }),
             ready: Condvar::new(),
             space: Condvar::new(),
+            interactive_cap,
             bulk_cap,
         }
     }
 
-    /// Appends an interactive item.
-    pub fn push_interactive(&self, item: Item) {
-        self.inner
-            .lock()
-            .expect("queue lock")
-            .interactive
-            .push_back(item);
-        self.ready.notify_one();
+    /// Appends an interactive item, waiting while the queue is full.
+    /// Returns `false` if `shared` failed meanwhile.
+    pub fn push_interactive(&self, item: Item, shared: &Shared) -> bool {
+        self.push(item, false, shared)
     }
 
-    /// Appends a bulk item, waiting while the bulk queue is full. Returns
-    /// `false` if `shared` failed meanwhile.
+    /// Appends a bulk item, waiting while the queue is full. Returns `false`
+    /// if `shared` failed meanwhile.
     pub fn push_bulk(&self, item: Item, shared: &Shared) -> bool {
+        self.push(item, true, shared)
+    }
+
+    fn push(&self, item: Item, bulk: bool, shared: &Shared) -> bool {
+        let cap = if bulk {
+            self.bulk_cap
+        } else {
+            self.interactive_cap
+        };
         let mut q = self.inner.lock().expect("queue lock");
-        while q.bulk.len() >= self.bulk_cap {
+        loop {
+            let len = if bulk {
+                q.bulk.len()
+            } else {
+                q.interactive.len()
+            };
+            if len < cap {
+                break;
+            }
             if shared.is_failed() {
                 return false;
             }
@@ -278,7 +347,13 @@ impl Queues {
                 .expect("queue lock")
                 .0;
         }
-        q.bulk.push_back(item);
+        if bulk {
+            q.bulk.push_back(item);
+            q.bulk_max = q.bulk_max.max(q.bulk.len());
+        } else {
+            q.interactive.push_back(item);
+            q.interactive_max = q.interactive_max.max(q.interactive.len());
+        }
         drop(q);
         self.ready.notify_one();
         true

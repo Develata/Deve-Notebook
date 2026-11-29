@@ -115,6 +115,28 @@ fn a_tiny_run_writes_a_complete_artifact() {
         assert!(j["groups"].get(group).is_some(), "missing group `{group}`");
     }
     assert!(j["groups"]["keystroke"]["count"].as_u64().unwrap() > 0);
+    for g in [
+        "keystroke_long_history",
+        "keystroke_short_history",
+        "keystroke_doc:trace:syn-conc",
+    ] {
+        assert!(j["groups"].get(g).is_some(), "missing group `{g}`");
+    }
+    let m = &j["host_internals"]["materializations"];
+    assert_eq!(m["import_final"], 2, "an import is materialized once: {m}");
+    assert!(m["hot_short"].as_u64().unwrap() > 0);
+    assert!(
+        j["host_internals"]["queues_high_water"]["interactive_queue"]
+            .as_u64()
+            .is_some()
+    );
+    assert!(
+        j["memory"]["allocator_whole_run_peak_bytes"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    assert!(j["hot_growth"][0]["chars_at_end"].as_u64().is_some());
     assert!(j["groups"]["import_op"]["count"].as_u64().unwrap() > 0);
     assert!(
         j["groups"]["control"]["count"].as_u64().unwrap_or(0) > 0,

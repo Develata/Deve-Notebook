@@ -46,7 +46,7 @@ use deve_model::{DocId, Frontier, IntentKey, OpId, Payload};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::{Receiver, Sender, SyncSender};
+use std::sync::mpsc::{Receiver, SyncSender};
 use std::time::{Duration, Instant};
 
 /// A signed frame on its way to a verifier.
@@ -147,8 +147,10 @@ fn keystroke_char(rng: &mut Rng) -> String {
 
 /// Sends `s`, stamped with `scheduled`. Returns `false` if the verifier is
 /// gone.
+#[allow(clippy::too_many_arguments)]
 fn send(
-    tx: &Sender<Submit>,
+    tx: &SyncSender<Submit>,
+    sh: &Shared,
     woke: Instant,
     client: u16,
     class: Class,
@@ -169,6 +171,9 @@ fn send(
         sent: now,
         verified: now,
     };
+    // Counted before the send, so a send blocked on a full channel shows in
+    // the level.
+    sh.interactive_chan.up();
     tx.send(Submit { frame, meta }).is_ok()
 }
 
@@ -177,7 +182,7 @@ fn send(
 /// intent per burst; 2 % of bursts undone at their end, a quarter of those
 /// redone (`Ctx::undo_p`, `Ctx::redo_p`); a move to another hot document about every 2 minutes (every
 /// 100–140 s, at a burst start); a sync every 50–300 ms.
-pub fn person(ctx: Ctx, i: usize, client: u16, w: Writer, tx: Sender<Submit>) -> GenReport {
+pub fn person(ctx: Ctx, i: usize, client: u16, w: Writer, tx: SyncSender<Submit>) -> GenReport {
     let sh = &ctx.shared;
     let clock = sh.clock;
     // Two streams: `rt` draws the schedule (times, burst lengths, which
@@ -280,7 +285,7 @@ pub fn person(ctx: Ctx, i: usize, client: u16, w: Writer, tx: Sender<Submit>) ->
                 r.keystrokes_in_window += 1;
             }
             typed += 1;
-            if !send(&tx, woke, client, Class::Keystroke, t, s.frame, &mut r) {
+            if !send(&tx, sh, woke, client, Class::Keystroke, t, s.frame, &mut r) {
                 return r;
             }
         }
@@ -311,7 +316,7 @@ pub fn person(ctx: Ctx, i: usize, client: u16, w: Writer, tx: Sender<Submit>) ->
                 sent += 1;
                 r.undos += 1;
                 let undo_id = undo.id;
-                if !send(&tx, woke, client, Class::Control, t, undo.frame, &mut r) {
+                if !send(&tx, sh, woke, client, Class::Control, t, undo.frame, &mut r) {
                     return r;
                 }
                 if rt.chance(ctx.redo_p) {
@@ -333,7 +338,7 @@ pub fn person(ctx: Ctx, i: usize, client: u16, w: Writer, tx: Sender<Submit>) ->
                         );
                         sent += 1;
                         r.redos += 1;
-                        if !send(&tx, woke, client, Class::Control, t, redo.frame, &mut r) {
+                        if !send(&tx, sh, woke, client, Class::Control, t, redo.frame, &mut r) {
                             return r;
                         }
                     }
@@ -356,7 +361,7 @@ pub fn agent(
     n_agents: usize,
     client: u16,
     w: Writer,
-    tx: Sender<Submit>,
+    tx: SyncSender<Submit>,
 ) -> GenReport {
     let sh = &ctx.shared;
     let clock = sh.clock;
@@ -491,7 +496,7 @@ pub fn agent(
                 tip = Some((s.id, new_len));
             }
         }
-        if !send(&tx, woke, client, class, t, s.frame, &mut r) {
+        if !send(&tx, sh, woke, client, class, t, s.frame, &mut r) {
             return r;
         }
     }
@@ -564,8 +569,7 @@ pub fn streamer(
         if !shared.sleep_until(scheduled) {
             break;
         }
-        shared.fold_peak();
-        crate::alloc_count::reset_peak();
+        shared.reset_window_peak();
         let live_before = crate::alloc_count::live_bytes() as u64;
         let start = Instant::now();
         let mut reader = ChunkReader::open(&frames, sec.offset, sec.len, chunk_frames)?;
@@ -574,6 +578,7 @@ pub fn streamer(
             let sent = Instant::now();
             for frame in chunk {
                 n += 1;
+                shared.bulk_chan.up();
                 if tx.send(BulkMsg::Frame { frame, k, sent }).is_err() {
                     return Ok(out);
                 }

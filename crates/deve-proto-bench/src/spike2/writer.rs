@@ -8,11 +8,12 @@
 //! - **Interactive**, whenever an interactive op waits: every waiting
 //!   interactive op, up to 256 ops or 4 MiB of frames, in FIFO order.
 //! - **Bulk**, only when no interactive op waits: bulk ops in FIFO order,
-//!   taken one at a time while the transaction has used less than 4 ms of
-//!   writer time (from its start), and the queue holds an op (not an import's
-//!   end marker). The 256-op and 4 MiB bounds are the interactive rule; a
-//!   bulk transaction is cut by time only (conservative reading, reported:
-//!   larger bulk transactions delay a waiting keystroke more, never less).
+//!   taken one at a time while the transaction holds less than 64 KiB of
+//!   frames, has used less than 4 ms of writer time (from its start), and
+//!   the queue holds an op (not an import's end marker). The first op is
+//!   always taken. The 256-op and 4 MiB bounds are the interactive rule
+//!   only. The byte cut bounds a bulk commit's fsync, which the time cut
+//!   does not (coordinator decision after the Mac run of `8c0e81172`).
 //!
 //! **Invariants.** Every op is in exactly one committed transaction; ops
 //! of one queue are judged in queue order; an import's end marker is handled
@@ -20,10 +21,14 @@
 //!
 //! # After each commit
 //!
-//! Each document the batch touched is materialized once (`visible()`, a
-//! full copy). A hot document's new frontier and length are published to
-//! the clients' views. An op's latency ends when its document's
-//! materialization returns; it starts at the op's scheduled time.
+//! Only documents with a viewer are materialized (`visible()`, a full
+//! copy): each hot document the batch touched, once, after which its new
+//! frontier and length are published to the clients' views. An imported
+//! document has no viewer while it streams: it is materialized once, when
+//! its import completes, for the oracle check. (Cold documents are
+//! materialized by the reader when opened.) An op's latency starts at its
+//! scheduled time and ends when its document's materialization returns, or,
+//! for a document with no viewer, when the commit returns.
 
 use super::shared::{Class, Item, OpMeta, Queues, Shared, Snapshot};
 use super::store::META;
@@ -45,6 +50,8 @@ pub const MAX_OPS: usize = 256;
 pub const MAX_BYTES: usize = 4 << 20;
 /// Bulk transaction bound: writer time.
 pub const BULK_SLICE: Duration = Duration::from_millis(4);
+/// Bulk transaction bound: frame bytes.
+pub const BULK_BYTES: usize = 64 << 10;
 
 /// One committed transaction.
 #[derive(Clone, Debug, serde::Serialize)]
@@ -85,6 +92,8 @@ pub struct KeyRec {
     pub queue_ns: u64,
     /// Its transaction's start to the end of materialization.
     pub batch_ns: u64,
+    /// Its hot document's index (setup order).
+    pub hot: u16,
 }
 
 /// One completed op of another group: scheduled time and latency.
@@ -142,6 +151,9 @@ pub struct WriterReport {
     pub imports: Vec<ImportRec>,
     /// Anomalies.
     pub anomalies: Vec<Anomaly>,
+    /// Each materialization's duration, by class: `hot_long` (S1, C2),
+    /// `hot_short`, `import_final`.
+    pub materialize: BTreeMap<String, Vec<u64>>,
 }
 
 /// The group name of a class.
@@ -164,6 +176,8 @@ pub struct WriterCtx {
     pub queues: Arc<Queues>,
     /// Hot documents and their view index.
     pub hot: HashMap<DocId, usize>,
+    /// Whether each hot document (setup order) has a long history.
+    pub hot_long: Vec<bool>,
     /// Each import's document and name.
     pub imports: Vec<(DocId, String)>,
     /// Signals the streamer that import `k` is complete.
@@ -235,7 +249,7 @@ fn run_inner(cx: &WriterCtx, v: &mut Validator<OpMeta>, rep: &mut WriterReport) 
         let (stats, bulk) = match round {
             Round::Idle => continue,
             Round::Marker(k) => {
-                finish_import(cx, v, k, import_recs.entry(k).or_default())?;
+                finish_import(cx, v, k, import_recs.entry(k).or_default(), rep)?;
                 continue;
             }
             Round::Interactive(ops) => {
@@ -244,30 +258,49 @@ fn run_inner(cx: &WriterCtx, v: &mut Validator<OpMeta>, rep: &mut WriterReport) 
             }
             Round::Bulk => {
                 let queues = &cx.queues;
+                let mut taken = 0usize;
                 let next = || {
-                    if start.elapsed() >= BULK_SLICE {
+                    if taken >= BULK_BYTES || start.elapsed() >= BULK_SLICE {
                         return None;
                     }
-                    queues.with(|q| match q.bulk.front() {
+                    let o = queues.with(|q| match q.bulk.front() {
                         Some(Item::Op(_)) => match q.bulk.pop_front() {
                             Some(Item::Op(o)) => Some(o),
                             _ => unreachable!(),
                         },
                         _ => None,
-                    })
+                    });
+                    if let Some(o) = &o {
+                        taken += o.frame.len();
+                    }
+                    o
                 };
                 (v.batch(next, &mut out)?, true)
             }
         };
-        // Materialize each touched document once, and publish hot views.
-        let t_mat = Instant::now();
+        // Materialize each touched document that has a viewer once, and
+        // publish its view.
+        let t_commit = Instant::now();
         let mut done_at: HashMap<DocId, Instant> = HashMap::new();
         for d in &stats.touched {
+            let Some(&h) = cx.hot.get(d) else {
+                continue;
+            };
             let r = v.resident(d).context("a touched document is resident")?;
+            let t = Instant::now();
             let len = r.text.visible().len() as u32;
             let at = Instant::now();
+            let class = if cx.hot_long[h] {
+                "hot_long"
+            } else {
+                "hot_short"
+            };
+            rep.materialize
+                .entry(class.into())
+                .or_default()
+                .push((at - t).as_nanos() as u64);
             done_at.insert(*d, at);
-            if let Some(&h) = cx.hot.get(d) {
+            {
                 let s = Snapshot {
                     at,
                     frontier: Arc::new(r.frontier.iter().copied().collect()),
@@ -280,7 +313,7 @@ fn run_inner(cx: &WriterCtx, v: &mut Validator<OpMeta>, rep: &mut WriterReport) 
             }
         }
         let end = Instant::now();
-        let materialize_ns = (end - t_mat).as_nanos() as u64;
+        let materialize_ns = (end - t_commit).as_nanos() as u64;
         rep.batches.push(BatchRec {
             bulk,
             start_ns: clock.rel_ns(start),
@@ -303,8 +336,16 @@ fn run_inner(cx: &WriterCtx, v: &mut Validator<OpMeta>, rep: &mut WriterReport) 
             let m = d.meta;
             let terminal = match d.event {
                 Event::New(State::Admitted) | Event::Woken(State::Admitted) => {
-                    let fin = d.doc.and_then(|x| done_at.get(&x).copied()).unwrap_or(end);
-                    record(rep, &m, fin, start, &clock);
+                    // No viewer: the op is done when its commit returns.
+                    let fin = d
+                        .doc
+                        .and_then(|x| done_at.get(&x).copied())
+                        .unwrap_or(t_commit);
+                    let hot = d
+                        .doc
+                        .and_then(|x| cx.hot.get(&x).copied())
+                        .map_or(u16::MAX, |h| h as u16);
+                    record(rep, &m, fin, start, &clock, hot);
                     if let Class::Import(k) = m.class {
                         import_recs.entry(k).or_default().admitted += 1;
                     }
@@ -354,6 +395,7 @@ fn record(
     fin: Instant,
     batch_start: Instant,
     clock: &super::shared::Clock,
+    hot: u16,
 ) {
     let lat = fin.saturating_duration_since(m.scheduled).as_nanos() as u64;
     let scheduled_ns = clock.rel_ns(m.scheduled);
@@ -366,6 +408,7 @@ fn record(
             verify_ns: m.verified.saturating_duration_since(m.sent).as_nanos() as u64,
             queue_ns: batch_start.saturating_duration_since(m.verified).as_nanos() as u64,
             batch_ns: fin.saturating_duration_since(batch_start).as_nanos() as u64,
+            hot,
         });
     } else {
         rep.groups.entry(group(m.class)).or_default().push(OpRec {
@@ -375,23 +418,30 @@ fn record(
     }
 }
 
-/// Import `k` is complete: compare the host's text with the setup oracle's
-/// replay, read the import's allocator peak, evict its replica (the memory
-/// policy), and tell the streamer.
+/// Import `k` is complete: materialize its document once and compare the
+/// text with the setup oracle's replay, read the import's allocator peak,
+/// evict its replica (the memory policy), and tell the streamer.
 fn finish_import(
     cx: &WriterCtx,
     v: &mut Validator<OpMeta>,
     k: usize,
     ir: &mut ImportRec,
+    rep: &mut WriterReport,
 ) -> Result<()> {
     let (doc, name) = &cx.imports[k];
     ir.k = k;
-    let text = to_string(
-        &v.resident(doc)
-            .context("an imported document is resident")?
-            .text
-            .visible(),
-    );
+    let t = Instant::now();
+    let chars = v
+        .resident(doc)
+        .context("an imported document is resident")?
+        .text
+        .visible();
+    rep.materialize
+        .entry("import_final".into())
+        .or_default()
+        .push(t.elapsed().as_nanos() as u64);
+    let text = to_string(&chars);
+    drop(chars);
     let want = {
         let txn = v.db().begin_read()?;
         let m = txn.open_table(META)?;
@@ -405,8 +455,7 @@ fn finish_import(
     ir.chars = text.chars().count() as u64;
     drop(text);
     ir.peak_bytes = crate::alloc_count::peak_bytes() as u64;
-    cx.shared.fold_peak();
-    crate::alloc_count::reset_peak();
+    cx.shared.reset_window_peak();
     ir.live_before_evict = crate::alloc_count::live_bytes() as u64;
     drop(v.evict(doc));
     ir.live_after_evict = crate::alloc_count::live_bytes() as u64;
