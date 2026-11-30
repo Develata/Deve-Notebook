@@ -212,6 +212,43 @@
 //! or still visible; 0 if a target is a base character already hidden in
 //! the effect version, which only lowers the base.
 //!
+//! # Reporting changes (Phase 1b, B6.7, D41)
+//!
+//! [`EgWalkerText::apply_reporting`] is `apply` with the document's edit
+//! log on (`doc` module docs, "Edit log"). Every change to the visible
+//! document of an apply is a call of `Doc::insert`, `Doc::reinsert` or
+//! `Doc::delete` on `self.doc`, whichever path it takes: the fast path
+//! (`Doc::insert`, `Doc::delete`), a walked insert or delete on a kept or a
+//! rebuilt state (`Walker::apply` with the document), or a control op
+//! (`Walker::apply_control` with an `Effect`, whose `change_eff` hides and
+//! shows runs with `Doc::delete` and `Doc::reinsert`). The document is the
+//! visible text, so the log, replayed in order, takes `visible()` from
+//! before the call to after it. After the apply commits, each logged edit
+//! is converted to a [`VisibleChange`]: an insert's character numbers to
+//! `VisibleChar`s as [`TextReplica::visible`] does it (a new insert's
+//! characters are in the store only after the commit). Each logged insert
+//! names the insert event its characters belong to (the walker knows it
+//! from the record it shows, `Rec::op`), so the conversion needs no
+//! character-number lookup. Adjacent edits are coalesced by the rules in
+//! `apply_reporting`'s docs; a control op's changes are not minimal.
+//!
+//! **No effect before validation.** No path changes `self.doc` before every
+//! check of the event has passed, so a rejected event logs nothing: the
+//! fast path checks the range and capacity before its edit; a kept state
+//! moves (`Walker::move_to`, which never sees the document) and moves back
+//! on error before any edit; a rebuild replays without the document
+//! (`rebuild` passes `None`) and is dropped on error; a control op is
+//! validated by `prepare_event` and the capacity check before
+//! `apply_control` runs, and nothing fails after that. `apply_reporting`
+//! asserts the empty log on `Err` in debug builds.
+//!
+//! **How many edits.** An insert reports exactly one. A delete reports one
+//! per maximal run of its targets that is contiguous in the visible
+//! document, possibly none (targets already hidden by a concurrent delete
+//! or an undo): on a walked delete, a concurrent insert that the prepare
+//! version does not have can sit between its targets. A control op can
+//! report many.
+//!
 //! # Complexity
 //!
 //! Notation: `N` is the document length, `S` its number of spans (runs of
@@ -247,6 +284,8 @@
 //!   undo of a delete of old text replays from that text's insert, which
 //!   can be most of the history (the "fetch by stable ID" base of spec
 //!   §3.3 would avoid it; not implemented).
+//! - **`apply_reporting`:** the apply, plus `O(1)` per logged edit and
+//!   `O(1)` amortized per reported character; no lookup and no full copy.
 //! - **`visible()`:** `O(N + S log |G| + E_s)`: one binary search per span
 //!   for its first event, then sequential over the events whose character
 //!   numbers the span covers, including delete and control events in
@@ -305,11 +344,11 @@ mod seq;
 mod store;
 mod walker;
 
-use super::{TextReplica, VisibleChar};
+use super::{TextReplica, VisibleChange, VisibleChar};
 use crate::{ControlState, ReplayError, UndoneOp};
 use control::Counts;
 use deve_model::{CharId, Frontier, TextEvent, TextOp};
-use doc::Doc;
+use doc::{Doc, Edit};
 use std::collections::{BTreeMap, BTreeSet};
 use store::{Chunked, Critical, Kind, Pending, Store};
 use walker::{Effect, Op, Walker};
@@ -595,6 +634,173 @@ impl EgWalkerText {
         Ok(())
     }
 
+    /// [`TextReplica::apply`], reporting the visible document's edits into
+    /// `changes`, which is cleared first (module docs, "Reporting
+    /// changes").
+    ///
+    /// Postcondition on `Ok`: applying `changes` in order (each at positions
+    /// in the sequence as it stands then, see [`VisibleChange`]) to
+    /// `visible()` as it was before the call gives `visible()` after it,
+    /// character IDs and authors included. An insert reports exactly one
+    /// edit; a delete one per maximal run of its targets that is contiguous
+    /// in the visible document, possibly none; a control op any number.
+    /// No change is empty. Two consecutive changes are never an insert that
+    /// continues the insert before it to the right (its `pos` at that
+    /// insert's end), nor two deletes at the same position or with the
+    /// second ending where the first starts. Other changes that could be
+    /// merged are left apart: a control op that shows `a` and then `b`,
+    /// both at position 0, reports two inserts.
+    ///
+    /// On `Err`: `changes` is empty, and the replica is unchanged as for
+    /// `apply`, with the same errors in the same order.
+    ///
+    /// Cost: that of `apply`, plus `O(1)` per edit the document made and
+    /// `O(1)` amortized per reported character; no character-number lookup
+    /// and no copy of the document. Plain `apply` does not log.
+    pub fn apply_reporting(
+        &mut self,
+        event: &TextEvent,
+        changes: &mut Vec<VisibleChange>,
+    ) -> Result<(), ReplayError> {
+        changes.clear();
+        self.doc.start_log(Vec::new());
+        let result = TextReplica::apply(self, event);
+        let log = self.doc.take_log().expect("the log was started above");
+        match result {
+            Ok(()) => {
+                // Committed: the event is the last one stored.
+                let applied =
+                    u32::try_from(self.store.len() - 1).expect("event indices fit in u32");
+                for &edit in &log {
+                    self.report(edit, applied, changes);
+                }
+            }
+            // Module docs, "No effect before validation".
+            Err(_) => debug_assert!(log.is_empty(), "a rejected event changed the document"),
+        }
+        result
+    }
+
+    /// Appends `edit` to `changes`, coalescing it with the last change
+    /// (**invariant C**: the rules in [`EgWalkerText::apply_reporting`]).
+    /// `applied` is the index of the event just applied, which an insert
+    /// with `event: None` belongs to.
+    ///
+    /// An insert that continues the last insert extends its characters in
+    /// place, so `k` single-character edits of one run cost `O(k)`
+    /// amortized. A delete is merged with the last delete, and again while
+    /// the new last pair merges: a control op hides characters in number
+    /// order, not in document order, so a merge can make the delete before
+    /// it adjacent (the log `Delete 0`, `Delete 1`, `Delete 0` on three
+    /// characters is one delete). An insert needs no such cascade: a
+    /// continued insert keeps its position, so the change before it is no
+    /// more adjacent to it than before.
+    fn report(&self, edit: Edit, applied: u32, changes: &mut Vec<VisibleChange>) {
+        match edit {
+            Edit::Insert {
+                pos,
+                event,
+                start,
+                len,
+            } => {
+                let continues = matches!(
+                    changes.last(),
+                    Some(VisibleChange::Insert { pos: p, chars })
+                        if u64::from(*p) + chars.len() as u64 == u64::from(pos)
+                );
+                if !continues {
+                    changes.push(VisibleChange::Insert {
+                        pos,
+                        chars: Vec::with_capacity(len as usize),
+                    });
+                }
+                let Some(VisibleChange::Insert { chars, .. }) = changes.last_mut() else {
+                    unreachable!("an insert was pushed or continued above");
+                };
+                self.push_event_chars(event.unwrap_or(applied), start, start + len, chars);
+            }
+            Edit::Delete { pos, len } => {
+                changes.push(VisibleChange::Delete { pos, len });
+                while let [
+                    ..,
+                    VisibleChange::Delete { pos: p, len: l },
+                    VisibleChange::Delete { pos, len },
+                ] = changes.as_mut_slice()
+                {
+                    // Deleting forward from the same position, or backward
+                    // up to it: both are one delete. The total is at most
+                    // the document length, so it fits.
+                    if *p != *pos && *pos + *len != *p {
+                        break;
+                    }
+                    *p = (*p).min(*pos);
+                    *l += *len;
+                    changes.pop();
+                }
+            }
+        }
+    }
+
+    /// Appends the characters numbered `start .. end` to `out`, in number
+    /// order. Precondition: `start < end` and every one of them is in the
+    /// store. Cost: one lookup, then sequential over the events whose
+    /// character numbers the range covers.
+    fn push_chars(&self, start: u32, end: u32, out: &mut Vec<VisibleChar>) {
+        debug_assert!(start < end);
+        let mut n = start;
+        let mut e = self.store.event_of_char(n);
+        loop {
+            let stop = end.min(self.store.rec(e).chars_start + self.store.rec(e).len);
+            self.push_event_chars(e, n, stop, out);
+            n = stop;
+            if n == end {
+                break;
+            }
+            // The range continues with the next insert's characters, which
+            // are numbered right after this one's.
+            e += 1;
+            while self.store.inserted(e) == 0 {
+                e += 1;
+            }
+        }
+    }
+
+    /// Appends the characters numbered `start .. end` of insert event `e`
+    /// to `out`. Precondition: `start ≤ end`, and they are characters of
+    /// `e`. Cost: `O(end − start)` amortized, no lookup.
+    fn push_event_chars(&self, e: u32, start: u32, end: u32, out: &mut Vec<VisibleChar>) {
+        let r = self.store.rec(e);
+        debug_assert!(
+            r.kind == Kind::Insert && r.chars_start <= start && end <= r.chars_start + r.len,
+            "characters {start}..{end} are not of event {e}"
+        );
+        let (op, author) = (self.store.id(e), self.store.author(e));
+        let mut offset = start - r.chars_start;
+        for piece in self.store.char_slices(start, end) {
+            // A slice iterator is exact-size, so `extend` writes without a
+            // capacity check per character.
+            out.extend(piece.iter().enumerate().map(|(k, &value)| VisibleChar {
+                id: CharId {
+                    op,
+                    offset: offset + k as u32,
+                },
+                value,
+                author,
+            }));
+            offset += piece.len() as u32;
+        }
+    }
+
+    /// How many character-number lookups (`Store::event_of_char`) this
+    /// replica has made, those of `visible()` included.
+    ///
+    /// Test probe, not stable API: it exposes an implementation detail and
+    /// may change or disappear without notice. Test builds only.
+    #[cfg(any(test, feature = "testkit"))]
+    #[doc(hidden)]
+    pub fn char_lookups(&self) -> u64 {
+        self.store.lookups()
+    }
     /// The position in `self.critical` of `k*`: the largest critical prefix
     /// whose frontier lies in `Events(parents)`. The empty prefix always
     /// qualifies. `parents` is ascending.
@@ -1117,38 +1323,7 @@ impl TextReplica for EgWalkerText {
     fn visible(&self) -> Vec<VisibleChar> {
         let mut out = Vec::with_capacity(self.doc.len());
         for span in self.doc.spans() {
-            let end = span.start + span.len;
-            let mut n = span.start;
-            let mut e = self.store.event_of_char(n);
-            loop {
-                let r = self.store.rec(e);
-                let (op, author) = (self.store.id(e), self.store.author(e));
-                let stop = end.min(r.chars_start + r.len);
-                let mut offset = n - r.chars_start;
-                for piece in self.store.char_slices(n, stop) {
-                    // A slice iterator is exact-size, so `extend` writes
-                    // without a capacity check per character.
-                    out.extend(piece.iter().enumerate().map(|(k, &value)| VisibleChar {
-                        id: CharId {
-                            op,
-                            offset: offset + k as u32,
-                        },
-                        value,
-                        author,
-                    }));
-                    offset += piece.len() as u32;
-                }
-                n = stop;
-                if n == end {
-                    break;
-                }
-                // The span continues with the next insert's characters,
-                // which are numbered right after this one's.
-                e += 1;
-                while self.store.inserted(e) == 0 {
-                    e += 1;
-                }
-            }
+            self.push_chars(span.start, span.start + span.len, &mut out);
         }
         out
     }
