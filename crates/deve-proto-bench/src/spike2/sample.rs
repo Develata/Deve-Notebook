@@ -7,16 +7,44 @@ use crate::measure::heap_sample;
 use serde::Serialize;
 use std::path::PathBuf;
 
-/// The process's cgroup v2 directory, from `/proc/self/cgroup` (the
-/// `0::<path>` line). `None` off Linux or without cgroup v2.
-pub fn cgroup_dir() -> Option<PathBuf> {
+/// The process's cgroup v2 path as `/proc/self/cgroup` shows it (the
+/// `0::<path>` line). In a container with its own cgroup namespace (Docker)
+/// it is `/`; in a systemd scope it is the scope's path. `None` off Linux or
+/// without cgroup v2.
+pub fn cgroup_path() -> Option<String> {
     if !cfg!(target_os = "linux") {
         return None;
     }
     let text = std::fs::read_to_string("/proc/self/cgroup").ok()?;
     let path = text.lines().find_map(|l| l.strip_prefix("0::"))?;
-    let dir = PathBuf::from("/sys/fs/cgroup").join(path.trim().trim_start_matches('/'));
+    Some(path.trim().to_string())
+}
+
+/// The process's cgroup v2 directory: [`cgroup_path`] under
+/// `/sys/fs/cgroup`, which in a cgroup namespace is the namespace's root.
+pub fn cgroup_dir() -> Option<PathBuf> {
+    let path = cgroup_path()?;
+    let dir = PathBuf::from("/sys/fs/cgroup").join(path.trim_start_matches('/'));
     dir.join("memory.current").exists().then_some(dir)
+}
+
+/// A process's `VmHWM` and `VmRSS`, bytes, from `/proc/<pid>/status`
+/// (Linux; `(None, None)` elsewhere).
+pub fn proc_memory(pid: u32) -> (Option<u64>, Option<u64>) {
+    if !cfg!(target_os = "linux") {
+        return (None, None);
+    }
+    let Ok(text) = std::fs::read_to_string(format!("/proc/{pid}/status")) else {
+        return (None, None);
+    };
+    let field = |name: &str| {
+        text.lines()
+            .find_map(|l| l.strip_prefix(name))
+            .and_then(|r| r.trim().strip_suffix("kB"))
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map(|k| k * 1024)
+    };
+    (field("VmHWM:"), field("VmRSS:"))
 }
 
 fn read(dir: &Option<PathBuf>, file: &str) -> Option<String> {

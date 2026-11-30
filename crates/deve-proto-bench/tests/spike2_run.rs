@@ -104,14 +104,60 @@ fn a_tiny_run_writes_a_complete_artifact() {
         "the launcher exits 0 for a complete, correct run"
     );
     let j: Value = serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
-    // A second run on the same database is refused (B6 review 13).
+    // An existing artifact is never overwritten (B6 delta review 6), and a
+    // second run on the same database is refused (B6 review 13).
     let again = Command::new(exe)
         .arg("spike2-run")
         .args(&flags)
         .output()
         .unwrap();
     assert!(!again.status.success());
+    assert!(String::from_utf8_lossy(&again.stderr).contains("exists"));
+    let out2 = dir.join("run2.json");
+    let flags2: Vec<String> = flags
+        .iter()
+        .map(|f| {
+            if *f == out.to_str().unwrap() {
+                out2.to_str().unwrap().to_string()
+            } else {
+                f.clone()
+            }
+        })
+        .collect();
+    let again = Command::new(exe)
+        .arg("spike2-run")
+        .args(&flags2)
+        .output()
+        .unwrap();
+    assert!(!again.status.success());
     assert!(String::from_utf8_lossy(&again.stderr).contains("already used by a run"));
+    assert!(!out2.exists());
+    // The run's identity: its raw file carries its run ID.
+    let run_id = j["worker"]["run_id"].as_str().unwrap().to_string();
+    assert!(dir.join(format!("run.json.{run_id}.raw.jsonl")).exists());
+    assert!(
+        j["worker"]["identity_failures"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(j["worker"]["raw_errors"].as_array().unwrap().is_empty());
+    let phases: Vec<&str> = j["memory"]["worker_phases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["phase"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        phases,
+        [
+            "before_db_open",
+            "after_recovery",
+            "after_hot_load",
+            "after_drain",
+            "after_raw_written"
+        ]
+    );
 
     assert_eq!(j["schema"], SCHEMA);
     assert_eq!(j["certifies"], CERTIFIES);

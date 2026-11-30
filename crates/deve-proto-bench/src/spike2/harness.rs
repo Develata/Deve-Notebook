@@ -3,13 +3,45 @@
 //!
 //! # Launcher and worker (B6 review, blocker 6)
 //!
-//! `spike2-run` is the launcher. It checks the inputs (below), then starts
-//! the same binary as a child, `spike2-run ... --worker --raw PATH`, inside
-//! its own cgroup: the worker ([`super::worker`]) is the measured process.
-//! After the worker exits, the launcher records its exit status (a signal
-//! suggests an OOM kill), reads the cgroup's final `memory.peak`,
-//! `memory.events` and swap, and only then builds the percentiles and the
-//! artifact. The memory gate reads the worker's sealed `VmHWM`.
+//! `spike2-run` is the launcher. It refuses an existing `--out`, draws a run
+//! ID, checks the inputs (below), reads the cgroup at launch (path, limits,
+//! `memory.events`), then starts the same binary as a child,
+//! `spike2-run ... --worker --raw <out>.<run-id>.raw.jsonl --run-id ID`, in
+//! the same cgroup: the worker ([`super::worker`]) is the measured process.
+//!
+//! 1. The worker writes its raw results and its seal (both carry the run
+//!    ID, its cgroup path and its window), prints `sealed`, and waits on
+//!    stdin. The launcher reads the worker's `VmHWM` and `VmRSS` from
+//!    `/proc/<pid>/status` (the exit reading), then closes stdin.
+//! 2. As soon as `wait` returns, the launcher records the exit status and
+//!    the cgroup's final values, before it reads anything else.
+//! 3. Only then does it parse the raw file, streamed and tolerantly: a
+//!    missing, truncated or undecodable file still gives a failure artifact
+//!    with the exit status and the cgroup evidence. It checks the worker's
+//!    identity against its own (run ID, window, database, cgroup path at the
+//!    worker's start and seal, generators), builds the percentiles, writes
+//!    the artifact to a new temporary file and links it to `--out`, which
+//!    must not exist.
+//!
+//! The memory gate reads the higher of the sealed and the exit `VmHWM`.
+//!
+//! # Procedure
+//!
+//! Each official run is one fresh cgroup, created for it alone, holding
+//! the launcher and so the worker:
+//!
+//! - **a Docker container** (the official run, D40):
+//!   `docker run --rm --memory=768000000 --memory-swap=768000000 -v <fresh
+//!   volume>:/data …`. The container has its own cgroup namespace, so
+//!   `/proc/self/cgroup` reads `0::/`, and `/sys/fs/cgroup` is the
+//!   container's own cgroup;
+//! - **a systemd scope**: `systemd-run --user --scope --unit=<unique> -p
+//!   MemoryMax=768000000 -p MemorySwapMax=0 …`, one fresh unit per run;
+//!   `/proc/self/cgroup` reads the scope's path.
+//!
+//! Neither is required by name: eligibility reads only the cgroup's files.
+//! A fresh cgroup makes the `oom_kill` delta between launch and the end
+//! attributable ([`oom_attribution`]).
 //!
 //! **Exit code.** 0 means the run completed, every correctness check
 //! passed, and the artifact was written; the verdicts live in the
@@ -22,8 +54,10 @@
 //! shows its measured value as `not_evaluated`, with the reasons. A run is
 //! official only if all of these hold:
 //!
-//! - Linux; the worker's cgroup has `memory.max` 768000000 and
-//!   `memory.swap.max` 0;
+//! - Linux; the cgroup has `memory.max` 768000000 and `memory.swap.max` 0,
+//!   both at launch and at the end; the worker's cgroup path at its start
+//!   and at its seal is the launcher's; no OOM kill of another process and
+//!   no kill of unknown cause ([`oom_attribution`]);
 //! - the database's filesystem, read from `/proc/self/mountinfo`, is not
 //!   tmpfs or ramfs;
 //! - a release build with `git_source_dirty = false`;
@@ -51,10 +85,10 @@
 //!   is `fail` on an official run; on any other run it is reported in
 //!   `diagnostic_breaches`, and the verdict stays `not_evaluated` with its
 //!   reasons. Otherwise `pass` needs an official, complete, correct run, a
-//!   sealed `VmHWM` within the threshold, `oom_kill == 0` read from
-//!   `memory.events`, and evidence that the whole run used no swap
-//!   (`memory.swap.peak` 0, or else every sample's and the final
-//!   `memory.swap.current` 0).
+//!   `VmHWM` within the threshold, an `oom_kill` delta of 0 read from
+//!   `memory.events` at launch and at the end, and evidence that the whole
+//!   run used no swap (`memory.swap.peak` 0, or else `memory.swap.max` 0 at
+//!   launch and at the end).
 //!
 //! # Peaks
 //!
@@ -426,10 +460,10 @@ impl Paths {
         }
     }
 
-    /// The worker's raw file, next to the artifact.
-    pub fn raw(&self) -> PathBuf {
+    /// A file next to the artifact for run `run_id`: `<out>.<run_id>.<ext>`.
+    pub fn beside_out(&self, run_id: &str, ext: &str) -> PathBuf {
         let mut name = self.out.file_name().unwrap_or_default().to_os_string();
-        name.push(".raw.jsonl");
+        name.push(format!(".{run_id}.{ext}"));
         self.out.with_file_name(name)
     }
 }
@@ -680,6 +714,69 @@ pub struct LaunchFacts {
     pub raw_written: bool,
     /// The worker's seal.
     pub seal: Option<Seal>,
+    /// This run's ID.
+    pub run_id: String,
+    /// The cgroup as the launcher read it before starting the worker.
+    pub launch_cgroup: LaunchCgroup,
+    /// The worker's `VmHWM` and `VmRSS` after its seal, read by the
+    /// launcher from `/proc/<pid>/status` while the worker waited.
+    pub exit_reading: Option<ExitReading>,
+    /// Why the raw results or the seal could not be read, if they could not.
+    pub raw_errors: Vec<String>,
+    /// Where the worker's record of itself differs from the launcher's.
+    pub identity_failures: Vec<String>,
+}
+
+/// The cgroup at launch (B6 delta review 2).
+#[derive(Clone, Debug, Serialize)]
+pub struct LaunchCgroup {
+    /// The launcher's cgroup path (`/proc/self/cgroup`).
+    pub path: Option<String>,
+    /// The cgroup's files at launch (its `vm_*` fields are the launcher's).
+    pub at_launch: Final,
+}
+
+/// The worker's memory read from outside after its seal.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct ExitReading {
+    /// `VmHWM`, bytes.
+    pub vm_hwm_bytes: Option<u64>,
+    /// `VmRSS`, bytes.
+    pub vm_rss_bytes: Option<u64>,
+}
+
+/// How an OOM kill in the cgroup is attributed (B6 delta review 2), from
+/// the worker's exit and the `oom_kill` delta between launch and the end:
+///
+/// | The worker | `oom_kill` delta | Reading |
+/// |---|---|---|
+/// | killed by a signal | > 0 | the worker was OOM-killed: a breach |
+/// | exited normally | > 0 | another process was OOM-killed: ineligible |
+/// | exited normally | 0 | no OOM kill |
+/// | anything else, or an unread counter | | unknown victim: ineligible |
+///
+/// Returns the delta and, when the run is ineligible, why.
+pub fn oom_attribution(
+    exit: &WorkerExit,
+    at_launch: Option<u64>,
+    at_end: Option<u64>,
+) -> (Option<u64>, Option<String>) {
+    let delta = match (at_launch, at_end) {
+        (Some(a), Some(b)) => Some(b.saturating_sub(a)),
+        _ => None,
+    };
+    let why = match (exit.signal, delta) {
+        (_, None) => Some("memory.events oom_kill was not read at launch and at the end: the OOM victim is unknown".to_string()),
+        (Some(_), Some(d)) if d > 0 => None,
+        (None, Some(d)) if d > 0 => Some(format!(
+            "another process in the cgroup was OOM-killed (oom_kill +{d}) while the worker exited normally"
+        )),
+        (Some(s), Some(_)) => Some(format!(
+            "the worker was killed by signal {s} with no OOM kill recorded: unknown cause"
+        )),
+        (None, Some(_)) => None,
+    };
+    (delta, why)
 }
 
 impl LaunchFacts {
@@ -715,9 +812,14 @@ impl LaunchFacts {
     /// The worker's record for the artifact.
     pub fn worker_record(&self) -> serde_json::Value {
         serde_json::json!({
+            "run_id": self.run_id,
             "exit": self.worker_exit,
             "raw_written": self.raw_written,
+            "raw_errors": self.raw_errors,
+            "identity_failures": self.identity_failures,
             "seal": self.seal,
+            "exit_reading": self.exit_reading,
+            "launch_cgroup": self.launch_cgroup,
         })
     }
 }
@@ -845,23 +947,36 @@ pub fn eligibility(
     if !launch.linux {
         r.push("not Linux".to_string());
     }
-    match &launch.cgroup.cgroup {
-        None => r.push("no cgroup v2 for the process".to_string()),
-        Some(_) => {
-            if launch.cgroup.memory_max != Some(CGROUP_MAX) {
-                r.push(format!(
-                    "memory.max is {:?}, not {CGROUP_MAX}",
-                    launch.cgroup.memory_max
-                ));
-            }
-            if launch.cgroup.memory_swap_max != Some(0) {
-                r.push(format!(
-                    "memory.swap.max is {:?}, not 0",
-                    launch.cgroup.memory_swap_max
-                ));
+    // The cgroup, at launch and at the end (it must not change).
+    for (when, fin) in [
+        ("at launch", &launch.launch_cgroup.at_launch),
+        ("at the end", &launch.cgroup),
+    ] {
+        match &fin.cgroup {
+            None => r.push(format!("no cgroup v2 for the process {when}")),
+            Some(_) => {
+                if fin.memory_max != Some(CGROUP_MAX) {
+                    r.push(format!(
+                        "memory.max is {:?} {when}, not {CGROUP_MAX}",
+                        fin.memory_max
+                    ));
+                }
+                if fin.memory_swap_max != Some(0) {
+                    r.push(format!(
+                        "memory.swap.max is {:?} {when}, not 0",
+                        fin.memory_swap_max
+                    ));
+                }
             }
         }
     }
+    let (_, oom) = oom_attribution(
+        &launch.worker_exit,
+        launch.launch_cgroup.at_launch.oom_kill,
+        launch.cgroup.oom_kill,
+    );
+    r.extend(oom);
+    r.extend(launch.identity_failures.iter().cloned());
     match launch.db_fs.as_deref() {
         None => r.push("the database's filesystem is unknown".to_string()),
         Some(fs @ ("tmpfs" | "ramfs")) => r.push(format!("the database is on {fs}")),
@@ -900,19 +1015,14 @@ pub fn eligibility(
 }
 
 /// The most swap the whole run used, if there is evidence for the whole
-/// run: `memory.swap.peak` where the kernel has it, else every sample's and
-/// the final `memory.swap.current` (sampled, so only with all of them).
-pub fn swap_evidence(fin: &Final, samples: &[sample::Sample]) -> Option<u64> {
-    if let Some(p) = fin.memory_swap_peak {
+/// run (B6 delta review 2): `memory.swap.peak` where the kernel has it;
+/// else 0 if `memory.swap.max` was 0 both at launch and at the end, so no
+/// swap was possible; else `None`.
+pub fn swap_evidence(at_launch: &Final, at_end: &Final) -> Option<u64> {
+    if let Some(p) = at_end.memory_swap_peak {
         return Some(p);
     }
-    let sampled: Option<Vec<u64>> = samples.iter().map(|s| s.cgroup_swap_bytes).collect();
-    let sampled = sampled?;
-    let end = fin.memory_swap_current?;
-    if sampled.is_empty() {
-        return None;
-    }
-    Some(sampled.into_iter().max().unwrap_or(0).max(end))
+    (at_launch.memory_swap_max == Some(0) && at_end.memory_swap_max == Some(0)).then_some(0)
 }
 
 /// `deve-proto-bench spike2-run [--out-dir DIR] [--db PATH] [--frames PATH]
@@ -924,6 +1034,19 @@ pub fn cmd(args: &[String]) -> Result<()> {
         return super::worker::main(&parsed);
     }
     let paths = Paths::of(&parsed);
+    if paths.out.exists() {
+        bail!(
+            "{} exists: every run publishes a new artifact",
+            paths.out.display()
+        );
+    }
+    // A run ID: the launcher's start time and process ID.
+    let run_id = {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        format!("{nanos:x}-{}", std::process::id())
+    };
     // Inputs, checked here, before the worker and outside its peak.
     let (meta, input_failures) = {
         let db = store::open(&paths.db)?;
@@ -945,47 +1068,89 @@ pub fn cmd(args: &[String]) -> Result<()> {
     let mut params = RunParams::from_args(&parsed, meta.imports.len())?;
     params.people = meta.people.len();
     params.agents = meta.agents.len();
-    let raw_path = paths.raw();
-    if raw_path.exists() {
-        std::fs::remove_file(&raw_path)?;
-    }
+    let raw_path = paths.beside_out(&run_id, "raw.jsonl");
+    let db_canonical = paths.db.canonicalize()?.display().to_string();
+    // The cgroup at launch: its path, limits and OOM counter.
+    let launch_cgroup = LaunchCgroup {
+        path: sample::cgroup_path(),
+        at_launch: sample::final_sample(&sample::cgroup_dir()),
+    };
     eprintln!(
-        "[run] launcher: {} input check(s) failed; starting the worker",
+        "[run] launcher {run_id}: {} input check(s) failed; starting the worker",
         input_failures.len()
     );
-    let status = std::process::Command::new(std::env::current_exe()?)
+    let mut child = std::process::Command::new(std::env::current_exe()?)
         .arg("spike2-run")
         .args(args)
         .arg("--worker")
         .arg("--raw")
         .arg(&raw_path)
-        .status()
+        .arg("--run-id")
+        .arg(&run_id)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
         .context("starting the worker")?;
+    let pid = child.id();
+    // The handshake: once the worker reports its seal, read its memory from
+    // outside while it waits, then let it exit.
+    let mut line = String::new();
+    if let Some(out) = child.stdout.take() {
+        let _ = std::io::BufRead::read_line(&mut std::io::BufReader::new(out), &mut line);
+    }
+    let exit_reading = (line.trim() == "sealed").then(|| {
+        let (vm_hwm_bytes, vm_rss_bytes) = sample::proc_memory(pid);
+        ExitReading {
+            vm_hwm_bytes,
+            vm_rss_bytes,
+        }
+    });
+    drop(child.stdin.take());
+    let status = child.wait().context("waiting for the worker")?;
+    // Immediately: the exit status and the cgroup's final values, before
+    // anything of the raw results is read (B6 delta review 1).
+    let cgroup_end = sample::final_sample(&sample::cgroup_dir());
     #[cfg(unix)]
     let signal = std::os::unix::process::ExitStatusExt::signal(&status);
     #[cfg(not(unix))]
     let signal = None;
-    let (raw, seal) = super::worker::read_raw(&raw_path)?;
+    let worker_exit = WorkerExit {
+        code: status.code(),
+        signal,
+    };
+    // Then the raw results, tolerantly and streamed.
+    let (raw, seal) = super::worker::read_raw(&raw_path);
+    let mut raw_errors = Vec::new();
+    let raw = raw.map_err(|e| raw_errors.push(e)).ok();
+    let seal = seal.map_err(|e| raw_errors.push(e)).ok();
+    let identity_failures = raw.as_ref().map_or_else(Vec::new, |r| {
+        identity_checks(
+            &r.identity,
+            seal.as_ref(),
+            &run_id,
+            &params,
+            &db_canonical,
+            &launch_cgroup,
+            (meta.people.len(), meta.agents.len()),
+        )
+    });
     let launch = LaunchFacts {
         linux: cfg!(target_os = "linux"),
-        cgroup: sample::final_sample(&sample::cgroup_dir()),
+        cgroup: cgroup_end,
         db_fs: mount_fs(&paths.db),
         build: build_info(),
         input_failures,
-        worker_exit: WorkerExit {
-            code: status.code(),
-            signal,
-        },
+        worker_exit,
         raw_written: raw.is_some(),
         seal,
+        run_id: run_id.clone(),
+        launch_cgroup,
+        exit_reading,
+        raw_errors,
+        identity_failures,
     };
     let art = assemble(&params, &meta, raw.unwrap_or_default(), launch);
-    let file = std::fs::File::create(&paths.out)
-        .with_context(|| format!("writing {}", paths.out.display()))?;
-    let mut w = std::io::BufWriter::new(file);
-    serde_json::to_writer_pretty(&mut w, &art)?;
-    std::io::Write::write_all(&mut w, b"\n")?;
-    std::io::Write::flush(&mut w)?;
+    publish(&paths, &run_id, &art)?;
     eprintln!("[run] wrote {}", paths.out.display());
     if !art.complete {
         bail!("the run did not complete: {:?}", art.failure);
@@ -995,6 +1160,87 @@ pub fn cmd(args: &[String]) -> Result<()> {
     }
     Ok(())
 }
+
+/// Where the worker's record of itself differs from the launcher's (B6
+/// delta review 2 and 6): the run ID in the raw results and the seal, the
+/// measurement window, the database, the cgroup path at the worker's start
+/// and at its seal, and the generators started.
+pub fn identity_checks(
+    id: &super::worker::WorkerIdentity,
+    seal: Option<&Seal>,
+    run_id: &str,
+    params: &RunParams,
+    db: &str,
+    launch: &LaunchCgroup,
+    generators: (usize, usize),
+) -> Vec<String> {
+    let mut bad = Vec::new();
+    if id.run_id != run_id {
+        bad.push(format!("raw results of run {}, not {run_id}", id.run_id));
+    }
+    if let Some(s) = seal
+        && s.run_id != run_id
+    {
+        bad.push(format!("a seal of run {}, not {run_id}", s.run_id));
+    }
+    let warm = std::time::Duration::from_secs_f64(params.warmup_secs);
+    let end = warm + std::time::Duration::from_secs_f64(params.minutes * 60.0);
+    if (id.warm_end_ns, id.end_ns) != (warm.as_nanos() as u64, end.as_nanos() as u64) {
+        bad.push(format!(
+            "the worker's window [{}, {}) ns is not the parameters' [{}, {})",
+            id.warm_end_ns,
+            id.end_ns,
+            warm.as_nanos(),
+            end.as_nanos()
+        ));
+    }
+    if id.db != db {
+        bad.push(format!("the worker opened {}, not {db}", id.db));
+    }
+    if id.cgroup != launch.path {
+        bad.push(format!(
+            "the worker started in cgroup {:?}, the launcher is in {:?}",
+            id.cgroup, launch.path
+        ));
+    }
+    if let Some(s) = seal
+        && s.cgroup != launch.path
+    {
+        bad.push(format!(
+            "the worker sealed in cgroup {:?}, the launcher is in {:?}",
+            s.cgroup, launch.path
+        ));
+    }
+    if id.generators != generators {
+        bad.push(format!(
+            "the worker started {:?} people and agents, the setup has {generators:?}",
+            id.generators
+        ));
+    }
+    bad
+}
+
+/// Publishes the artifact atomically: written to a new temporary file next
+/// to `--out`, synced, then linked to `--out`, which fails if `--out`
+/// exists (no overwrite), and the temporary name is removed.
+fn publish(paths: &Paths, run_id: &str, art: &Artifact) -> Result<()> {
+    let tmp = paths.beside_out(run_id, "tmp");
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .with_context(|| format!("creating {}", tmp.display()))?;
+    let mut w = std::io::BufWriter::new(file);
+    serde_json::to_writer_pretty(&mut w, art)?;
+    std::io::Write::write_all(&mut w, b"\n")?;
+    let file = w.into_inner().map_err(|e| e.into_error())?;
+    file.sync_all()?;
+    std::fs::hard_link(&tmp, &paths.out)
+        .with_context(|| format!("publishing {} (it must not exist)", paths.out.display()))?;
+    std::fs::remove_file(&tmp)?;
+    Ok(())
+}
+
 /// Builds the artifact from the worker's raw results and the launcher's
 /// facts (the launcher process, after the worker exited).
 pub fn assemble(
@@ -1024,9 +1270,22 @@ pub fn assemble(
         queues_hwm,
         allocator_run_peak_bytes,
         allocator_live_end_bytes,
+        identity: _,
+        mut phases,
     } = raw;
-    let complete = raw_complete && launch.worker_ok();
-    let failure = raw_failure.or_else(|| launch.worker_failure());
+    if let Some(p) = launch.seal.as_ref().and_then(|s| s.phase.clone()) {
+        phases.push(p);
+    }
+    let complete = raw_complete
+        && launch.worker_ok()
+        && launch.raw_errors.is_empty()
+        && launch.identity_failures.is_empty();
+    let failure = raw_failure
+        .or_else(|| launch.worker_failure())
+        .or_else(|| (!launch.raw_errors.is_empty()).then(|| launch.raw_errors.join("; ")))
+        .or_else(|| {
+            (!launch.identity_failures.is_empty()).then(|| launch.identity_failures.join("; "))
+        });
     let win = |ns: u64| ns >= warm_end_ns && ns < end_ns;
     let during: Vec<(u64, u64)> = stream.iter().map(|s| (s.start_ns, s.end_ns)).collect();
     let in_import = |ns: u64| during.iter().any(|&(a, b)| ns >= a && ns <= b);
@@ -1352,7 +1611,21 @@ pub fn assemble(
         eligible: reasons.is_empty(),
         reasons: reasons.clone(),
     };
-    let swap_used = swap_evidence(&launch.cgroup, &samples);
+    let swap_used = swap_evidence(&launch.launch_cgroup.at_launch, &launch.cgroup);
+    let (oom_delta, _) = oom_attribution(
+        &launch.worker_exit,
+        launch.launch_cgroup.at_launch.oom_kill,
+        launch.cgroup.oom_kill,
+    );
+    // The worker's high-water mark: its seal, or the launcher's reading
+    // after the seal if higher (it can only be).
+    let vm_hwm = [
+        launch.seal.as_ref().and_then(|s| s.vm_hwm_bytes),
+        launch.exit_reading.and_then(|e| e.vm_hwm_bytes),
+    ]
+    .into_iter()
+    .flatten()
+    .max();
     let (keystroke, memory_gate) = gate_verdicts(&GateInputs {
         ineligible: reasons,
         complete,
@@ -1360,8 +1633,8 @@ pub fn assemble(
         correctness_passed: correctness.passed,
         keystroke_p95_ns: groups["keystroke"].as_ref().map(|p| p.p95_ns),
         keystroke_identity: identity,
-        vm_hwm_bytes: launch.seal.and_then(|s| s.vm_hwm_bytes),
-        oom_kill: launch.cgroup.oom_kill,
+        vm_hwm_bytes: vm_hwm,
+        oom_kill: oom_delta,
         swap_used,
     });
     let mut gates = BTreeMap::new();
@@ -1369,9 +1642,13 @@ pub fn assemble(
     gates.insert("whole_process_peak", memory_gate);
 
     let memory = serde_json::json!({
-        "worker_sealed_vm_hwm_bytes": launch.seal.and_then(|s| s.vm_hwm_bytes),
+        "worker_vm_hwm_bytes": vm_hwm,
+        "worker_sealed_vm_hwm_bytes": launch.seal.as_ref().and_then(|s| s.vm_hwm_bytes),
+        "worker_exit_reading": launch.exit_reading,
         "worker_seal": launch.seal,
-        "allocator_whole_run_peak_bytes": launch.seal.map_or(allocator_run_peak_bytes, |s| s.allocator_run_peak_bytes),
+        "worker_phases": phases,
+        "oom_kill_delta": oom_delta,
+        "allocator_whole_run_peak_bytes": launch.seal.as_ref().map_or(allocator_run_peak_bytes, |s| s.allocator_run_peak_bytes),
         "allocator_whole_run_peak_note": "alloc_count::run_peak_bytes in the worker: updated on every allocation, never reset; each import's own window peak is under imports",
         "allocator_live_end_bytes": allocator_live_end_bytes,
         "vm_rss_max_sampled_bytes": samples.iter().filter_map(|s| s.vm_rss_bytes).max(),
@@ -1553,42 +1830,153 @@ mod verdict_tests {
 
     #[test]
     fn swap_evidence_needs_the_whole_run() {
-        let fin = |peak: Option<u64>, current: Option<u64>| Final {
+        let fin = |peak: Option<u64>, max: Option<u64>| Final {
             memory_swap_peak: peak,
-            memory_swap_current: current,
+            memory_swap_max: max,
             ..sample::final_sample(&None)
         };
-        let s = |b: Option<u64>| sample::Sample {
-            t_s: 0.0,
-            vm_rss_bytes: None,
-            heap_live_bytes: 0,
-            cgroup_current_bytes: None,
-            cgroup_swap_bytes: b,
-        };
-        assert_eq!(swap_evidence(&fin(Some(0), None), &[]), Some(0));
         assert_eq!(
-            swap_evidence(&fin(Some(9), Some(0)), &[s(Some(0))]),
-            Some(9)
-        );
-        assert_eq!(
-            swap_evidence(&fin(None, Some(0)), &[s(Some(0)), s(Some(0))]),
+            swap_evidence(&fin(None, Some(0)), &fin(Some(0), Some(0))),
             Some(0)
         );
         assert_eq!(
-            swap_evidence(&fin(None, Some(0)), &[s(Some(0)), s(None)]),
-            None,
-            "a missing sample"
+            swap_evidence(&fin(None, Some(0)), &fin(Some(9), Some(0))),
+            Some(9)
         );
         assert_eq!(
-            swap_evidence(&fin(None, None), &[s(Some(0))]),
-            None,
-            "no final reading"
+            swap_evidence(&fin(None, Some(0)), &fin(None, Some(0))),
+            Some(0),
+            "no peak file, but swap was impossible throughout"
         );
         assert_eq!(
-            swap_evidence(&fin(None, Some(0)), &[]),
+            swap_evidence(&fin(None, Some(4096)), &fin(None, Some(0))),
             None,
-            "no sample at all"
+            "swap allowed at launch"
         );
+        assert_eq!(
+            swap_evidence(&fin(None, Some(0)), &fin(None, None)),
+            None,
+            "unread at the end"
+        );
+    }
+
+    #[test]
+    fn an_oom_kill_is_attributed_by_exit_and_delta() {
+        let killed = WorkerExit {
+            code: None,
+            signal: Some(9),
+        };
+        let exited = WorkerExit {
+            code: Some(0),
+            signal: None,
+        };
+        assert_eq!(
+            oom_attribution(&killed, Some(2), Some(3)),
+            (Some(1), None),
+            "the worker's OOM"
+        );
+        let (d, why) = oom_attribution(&exited, Some(2), Some(3));
+        assert_eq!(d, Some(1));
+        assert!(why.unwrap().contains("another process"));
+        assert_eq!(
+            oom_attribution(&exited, Some(2), Some(2)),
+            (Some(0), None),
+            "no OOM"
+        );
+        assert!(
+            oom_attribution(&killed, Some(2), Some(2))
+                .1
+                .unwrap()
+                .contains("unknown cause")
+        );
+        assert!(
+            oom_attribution(&exited, None, Some(0))
+                .1
+                .unwrap()
+                .contains("unknown")
+        );
+    }
+
+    #[test]
+    fn the_worker_identity_must_match_the_launcher() {
+        let params = RunParams::plan(5);
+        let warm = std::time::Duration::from_secs(120);
+        let end = warm + std::time::Duration::from_secs(1800);
+        let id = super::super::worker::WorkerIdentity {
+            run_id: "r1".into(),
+            cgroup: Some("/".into()),
+            db: "/data/db.redb".into(),
+            frames_file: None,
+            warm_end_ns: warm.as_nanos() as u64,
+            end_ns: end.as_nanos() as u64,
+            generators: (4, 8),
+        };
+        let launch = LaunchCgroup {
+            path: Some("/".into()),
+            at_launch: sample::final_sample(&None),
+        };
+        let seal = Seal {
+            run_id: "r1".into(),
+            cgroup: Some("/".into()),
+            ..Seal::default()
+        };
+        let check = |id: &super::super::worker::WorkerIdentity, seal: &Seal| {
+            identity_checks(
+                id,
+                Some(seal),
+                "r1",
+                &params,
+                "/data/db.redb",
+                &launch,
+                (4, 8),
+            )
+        };
+        assert!(check(&id, &seal).is_empty());
+        let other = super::super::worker::WorkerIdentity {
+            run_id: "r0".into(),
+            ..id.clone()
+        };
+        assert_eq!(check(&other, &seal).len(), 1, "results of another run");
+        let moved = Seal {
+            cgroup: Some("/other.scope".into()),
+            ..seal.clone()
+        };
+        assert_eq!(
+            check(&id, &moved).len(),
+            1,
+            "the worker moved to another cgroup"
+        );
+        let short = super::super::worker::WorkerIdentity {
+            end_ns: id.end_ns - 1,
+            ..id.clone()
+        };
+        assert_eq!(check(&short, &seal).len(), 1, "another window");
+        let fewer = super::super::worker::WorkerIdentity {
+            generators: (1, 8),
+            ..id.clone()
+        };
+        assert_eq!(check(&fewer, &seal).len(), 1, "fewer people");
+    }
+
+    #[test]
+    fn a_truncated_raw_file_is_reported_not_fatal() {
+        let dir = std::env::temp_dir().join(format!("deve-b6-raw-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("raw.jsonl");
+        let (r, s) = super::super::worker::read_raw(&p);
+        assert!(r.is_err() && s.is_err(), "missing");
+        let full = serde_json::to_string(&RawRun::default()).unwrap();
+        std::fs::write(&p, &full[..full.len() / 2]).unwrap();
+        let (r, s) = super::super::worker::read_raw(&p);
+        assert!(r.is_err() && s.is_err(), "truncated");
+        std::fs::write(&p, format!("{full}\n")).unwrap();
+        let (r, s) = super::super::worker::read_raw(&p);
+        assert!(r.is_ok() && s.is_err(), "no seal");
+        let seal = serde_json::to_string(&Seal::default()).unwrap();
+        std::fs::write(&p, format!("{full}\n{seal}\n")).unwrap();
+        let (r, s) = super::super::worker::read_raw(&p);
+        assert!(r.is_ok() && s.is_ok());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

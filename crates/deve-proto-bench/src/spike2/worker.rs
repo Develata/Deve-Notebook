@@ -171,11 +171,19 @@ pub struct RawRun {
     pub allocator_run_peak_bytes: u64,
     /// The allocator's live bytes then.
     pub allocator_live_end_bytes: u64,
+    /// The worker's identity and inputs.
+    pub identity: WorkerIdentity,
+    /// Phase-tagged memory readings, up to the drain.
+    pub phases: Vec<PhaseReading>,
 }
 
 /// The worker's last line: its memory after everything it held was freed.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Seal {
+    /// The run this seal belongs to (the launcher's run ID).
+    pub run_id: String,
+    /// The worker's cgroup path at the seal (`/proc/self/cgroup`).
+    pub cgroup: Option<String>,
     /// `VmHWM`, bytes (Linux): the worker's resident high-water mark over
     /// its whole life, read after all its work.
     pub vm_hwm_bytes: Option<u64>,
@@ -185,6 +193,59 @@ pub struct Seal {
     pub allocator_run_peak_bytes: u64,
     /// The allocator's live bytes at the seal.
     pub allocator_live_bytes: u64,
+    /// The memory reading after the raw results were written and freed.
+    pub phase: Option<PhaseReading>,
+}
+
+/// A phase-tagged memory reading of the worker (B6 delta review 15).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhaseReading {
+    /// The phase: `before_db_open`, `after_recovery`, `after_hot_load`,
+    /// `after_drain`, `after_raw_written`.
+    pub phase: String,
+    /// `VmRSS`, bytes (Linux).
+    pub vm_rss_bytes: Option<u64>,
+    /// `VmHWM`, bytes (Linux).
+    pub vm_hwm_bytes: Option<u64>,
+    /// The allocator's live bytes.
+    pub alloc_live_bytes: u64,
+    /// The allocator's window peak (reset only by imports).
+    pub alloc_peak_bytes: u64,
+    /// The allocator's whole-run peak.
+    pub alloc_run_peak_bytes: u64,
+}
+
+/// A [`PhaseReading`] now.
+pub fn phase(name: &str) -> PhaseReading {
+    let h = crate::measure::heap_sample();
+    PhaseReading {
+        phase: name.to_string(),
+        vm_rss_bytes: h.vm_rss_kb.map(|k| k * 1024),
+        vm_hwm_bytes: h.vm_hwm_kb.map(|k| k * 1024),
+        alloc_live_bytes: crate::alloc_count::live_bytes() as u64,
+        alloc_peak_bytes: crate::alloc_count::peak_bytes() as u64,
+        alloc_run_peak_bytes: crate::alloc_count::run_peak_bytes() as u64,
+    }
+}
+
+/// Who the worker is and what it ran, as it records it: the launcher checks
+/// each field against its own (B6 delta review 2 and 6).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkerIdentity {
+    /// The launcher's run ID, as the worker was given it.
+    pub run_id: String,
+    /// The worker's cgroup path at its start.
+    pub cgroup: Option<String>,
+    /// The canonical path of the database it opened.
+    pub db: String,
+    /// The frame file's `(device, inode)` it opened, every time.
+    pub frames_file: Option<(u64, u64)>,
+    /// The start of the measurement window, ns from the run's start.
+    pub warm_end_ns: u64,
+    /// Its end.
+    pub end_ns: u64,
+    /// Generators started: people, agents.
+    pub generators: (usize, usize),
 }
 /// The reader thread (module docs).
 fn reader(
@@ -271,10 +332,12 @@ pub fn run(
     db: Arc<Database>,
     frames: &std::path::Path,
     meta: &SetupMeta,
+    mut phases: Vec<PhaseReading>,
 ) -> Result<RawRun> {
     let seed = meta.params.seed;
     let repo = Repo::from_seed(seed);
     let mut v: Validator<OpMeta> = Validator::open(db.clone())?;
+    phases.push(phase("after_recovery"));
     if v.repo() != repo.id {
         bail!("the database's repository is not the setup seed's");
     }
@@ -307,6 +370,7 @@ pub fn run(
             r.text.visible().len() as u32,
         ));
     }
+    phases.push(phase("after_hot_load"));
     let cold: Vec<DocId> = {
         let txn = db.begin_read()?;
         let m = txn.open_table(META)?;
@@ -648,7 +712,25 @@ pub fn run(
     let counts = v.counts().clone();
     let parked_at_end = v.parked_len();
     drop(v);
+    phases.push(phase("after_drain"));
+    let identity = WorkerIdentity {
+        warm_end_ns: clock.rel_ns(clock.warm_end),
+        end_ns: clock.rel_ns(clock.end),
+        generators: (
+            generators
+                .iter()
+                .filter(|g| g.label.starts_with("person-"))
+                .count(),
+            generators
+                .iter()
+                .filter(|g| g.label.starts_with("agent-"))
+                .count(),
+        ),
+        ..WorkerIdentity::default()
+    };
     Ok(RawRun {
+        identity,
+        phases,
         complete,
         failure,
         warm_end_ns: clock.rel_ns(clock.warm_end),
@@ -682,27 +764,50 @@ pub fn run(
 /// I/O errors on the raw file. A failure during the load is not an error:
 /// it is recorded in the raw results (`complete = false`).
 pub fn main(args: &Args) -> Result<()> {
+    let phases = vec![phase("before_db_open")];
+    let cgroup_at_start = sample::cgroup_path();
     let paths = super::harness::Paths::of(args);
     let raw_path = PathBuf::from(args.get("raw").context("the worker needs `--raw PATH`")?);
+    let run_id = args
+        .get("run-id")
+        .context("the worker needs `--run-id ID`")?
+        .to_string();
+    let db_canonical = paths.db.canonicalize()?.display().to_string();
     let db = Arc::new(store::open(&paths.db)?);
     let meta = read_meta(&db)?;
     let params = RunParams::from_args(args, meta.imports.len())?;
     mark_started(&db)?;
-    let raw = run(&params, db, &paths.frames, &meta)?;
+    let mut raw = run(&params, db, &paths.frames, &meta, phases)?;
+    raw.identity.run_id = run_id.clone();
+    raw.identity.cgroup = cgroup_at_start;
+    raw.identity.db = db_canonical;
     write_raw(&raw_path, &raw)?;
     drop(raw);
     drop(meta);
-    let h = crate::measure::heap_sample();
+    let after = phase("after_raw_written");
     let seal = Seal {
-        vm_hwm_bytes: h.vm_hwm_kb.map(|k| k * 1024),
-        vm_rss_bytes: h.vm_rss_kb.map(|k| k * 1024),
-        allocator_run_peak_bytes: crate::alloc_count::run_peak_bytes() as u64,
-        allocator_live_bytes: crate::alloc_count::live_bytes() as u64,
+        run_id,
+        cgroup: sample::cgroup_path(),
+        vm_hwm_bytes: after.vm_hwm_bytes,
+        vm_rss_bytes: after.vm_rss_bytes,
+        allocator_run_peak_bytes: after.alloc_run_peak_bytes,
+        allocator_live_bytes: after.alloc_live_bytes,
+        phase: Some(after),
     };
     let mut f = std::fs::OpenOptions::new().append(true).open(&raw_path)?;
     f.write_all(serde_json::to_string(&seal)?.as_bytes())?;
     f.write_all(b"\n")?;
     f.sync_all()?;
+    drop(f);
+    // The handshake (B6 delta review 9): tell the launcher the seal is
+    // written, then stay alive until it closes stdin, so it can read this
+    // process's `/proc/<pid>/status` after all of its work.
+    let mut out = std::io::stdout().lock();
+    out.write_all(b"sealed\n")?;
+    out.flush()?;
+    drop(out);
+    let mut sink = Vec::new();
+    std::io::Read::read_to_end(&mut std::io::stdin().lock(), &mut sink)?;
     Ok(())
 }
 
@@ -721,15 +826,23 @@ fn write_raw(path: &Path, raw: &RawRun) -> Result<()> {
     Ok(())
 }
 
-/// Reads the raw file: the raw results and the seal, each if present.
-pub fn read_raw(path: &Path) -> Result<(Option<RawRun>, Option<Seal>)> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((None, None)),
-        Err(e) => return Err(e.into()),
+/// Reads the raw file tolerantly, streaming it (no whole-file `String`):
+/// the raw results and the seal, each, or why it could not be read. A
+/// missing, truncated or undecodable file is reported, never an error.
+pub fn read_raw(path: &Path) -> (Result<RawRun, String>, Result<Seal, String>) {
+    let f = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) => {
+            let why = format!("raw file {}: {e}", path.display());
+            return (Err(why.clone()), Err(why));
+        }
     };
-    let mut lines = text.lines();
-    let raw = lines.next().map(serde_json::from_str).transpose()?;
-    let seal = lines.next().map(serde_json::from_str).transpose()?;
-    Ok((raw, seal))
+    let mut de = serde_json::Deserializer::from_reader(std::io::BufReader::new(f));
+    let raw = RawRun::deserialize(&mut de).map_err(|e| format!("raw results: {e}"));
+    let seal = if raw.is_ok() {
+        Seal::deserialize(&mut de).map_err(|e| format!("seal: {e}"))
+    } else {
+        Err("seal: unreadable after the raw results".to_string())
+    };
+    (raw, seal)
 }
