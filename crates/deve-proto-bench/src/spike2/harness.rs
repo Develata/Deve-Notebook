@@ -130,7 +130,7 @@
 //!    ```text
 //!    mkdir -p "$EV/host" "$EV/volume" "$EV/report"
 //!    pmset -g > "$EV/host/pmset-before.txt"
-//!    docker --context desktop-linux context show > "$EV/host/docker-context.txt"
+//!    docker context inspect desktop-linux > "$EV/host/docker-context.json"
 //!    docker --context desktop-linux version > "$EV/host/docker-version.txt"
 //!    ```
 //!
