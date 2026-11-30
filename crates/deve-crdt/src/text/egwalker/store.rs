@@ -288,6 +288,30 @@ pub(super) struct Store {
     /// tested without four billion characters.
     #[cfg(any(test, feature = "testkit"))]
     limit: Option<usize>,
+    /// Test-only count of [`Store::event_of_char`] calls, so that tests can
+    /// bound the lookups of a code path (B6.7 review, finding 1).
+    #[cfg(any(test, feature = "testkit"))]
+    lookups: LookupCount,
+}
+
+/// A counter that clones by value. Atomic only so that `Store` stays
+/// `Sync`; nothing reads it concurrently. Test builds only.
+#[cfg(any(test, feature = "testkit"))]
+#[derive(Default)]
+struct LookupCount(std::sync::atomic::AtomicU64);
+
+#[cfg(any(test, feature = "testkit"))]
+impl Clone for LookupCount {
+    fn clone(&self) -> Self {
+        Self(std::sync::atomic::AtomicU64::new(self.get()))
+    }
+}
+
+#[cfg(any(test, feature = "testkit"))]
+impl LookupCount {
+    fn get(&self) -> u64 {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
 }
 
 impl Store {
@@ -409,12 +433,22 @@ impl Store {
     /// `chars_start` equals the next event's, so a delete is never the last
     /// such event unless `n` is past every character.
     pub(super) fn event_of_char(&self, n: u32) -> u32 {
+        #[cfg(any(test, feature = "testkit"))]
+        self.lookups
+            .0
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let first_above = self.starts.partition_point(|&start| start <= n);
         let e = u32::try_from(first_above).expect("event indices fit in u32") - 1;
         debug_assert!(
             self.rec(e).kind == Kind::Insert && n - self.rec(e).chars_start < self.rec(e).len
         );
         e
+    }
+
+    /// How many times [`Store::event_of_char`] ran. Test support.
+    #[cfg(any(test, feature = "testkit"))]
+    pub(super) fn lookups(&self) -> u64 {
+        self.lookups.get()
     }
 
     /// Whether one more event with `inserted` characters and `parents`

@@ -14,6 +14,8 @@ deve-crdt.workspace = true
 # B6: the codec, signing and stages 1-6 (docs/work/1b-b6.md, scope (a)).
 deve-ledger.workspace = true
 redb.workspace = true
+# B6.7 (D41): the hot documents' viewer text.
+ropey.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
