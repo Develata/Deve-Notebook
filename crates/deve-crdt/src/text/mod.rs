@@ -28,6 +28,33 @@ pub struct VisibleChar {
     pub author: ActorId,
 }
 
+/// One edit of the visible document, reported by
+/// [`EgWalkerText::apply_reporting`] (Phase 1b, B6.7, D41).
+///
+/// **Sequential positions.** A list of changes is applied in order, each at
+/// positions in the sequence as it stands after the changes before it (not
+/// as it was before the first). So applying the list reported by one call
+/// to `visible()` as it was before that call gives `visible()` after it,
+/// character IDs and authors included.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum VisibleChange {
+    /// `chars` now occupy positions `pos .. pos + chars.len()`; the
+    /// characters from `pos` on before the change follow them.
+    Insert {
+        /// Where the first inserted character now is.
+        pos: u32,
+        /// The inserted characters, in document order; never empty.
+        chars: Vec<VisibleChar>,
+    },
+    /// The `len` characters at positions `pos .. pos + len` are gone.
+    Delete {
+        /// The first removed position.
+        pos: u32,
+        /// How many characters were removed; never 0.
+        len: u32,
+    },
+}
+
 /// A text replica that accepts events in any causal order.
 ///
 /// `Default` builds the empty document, so generic tests can make fresh

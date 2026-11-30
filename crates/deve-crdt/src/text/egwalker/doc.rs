@@ -23,6 +23,17 @@
 //! position, merging with the span on either side (D2); the caller inserts
 //! only on a net hidden-to-visible change of the whole event, so a number
 //! is never inserted twice (D3).
+//!
+//! **Edit log (Phase 1b, B6.7, D41).** [`Doc::start_log`] turns on a log of
+//! [`Edit`]s, which `EgWalkerText::apply_reporting` converts into the
+//! visible document's changes. **Invariant (L):** every change to the
+//! character sequence goes through [`Doc::insert`], [`Doc::reinsert`] or
+//! [`Doc::delete`], and each records exactly the edit it makes, at the
+//! position it makes it, once at its entry. `boundary` and the merge at the
+//! end of `delete` change the tree, never the sequence, and record nothing.
+//! So, with the log on, replaying the logged edits in order on the sequence
+//! as it was when the log started gives the sequence now. With the log off
+//! (always, outside `apply_reporting`) recording is one branch.
 
 use super::seq::{Cursor, Item, Seq};
 
@@ -47,10 +58,23 @@ fn id(s: &usize) -> usize {
     *s
 }
 
+/// One change to the character sequence, as [`Doc`] made it: positions are
+/// in the sequence as it stood just before the edit.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Edit {
+    /// The characters numbered `start .. start + len` now occupy positions
+    /// `pos .. pos + len`.
+    Insert { pos: u32, start: u32, len: u32 },
+    /// The `len` characters at positions `pos .. pos + len` are gone.
+    Delete { pos: u32, len: u32 },
+}
+
 /// The visible document.
 #[derive(Clone, Debug)]
 pub(super) struct Doc {
     seq: Seq<Span>,
+    /// The edit log (module docs, "Edit log"); `None` when off.
+    log: Option<Vec<Edit>>,
 }
 
 impl Default for Doc {
@@ -63,7 +87,30 @@ impl Doc {
     /// An empty document whose tree nodes hold at most `cap` entries (tests
     /// use small values to exercise splits).
     pub(super) fn with_capacity(cap: usize) -> Self {
-        Self { seq: Seq::new(cap) }
+        Self {
+            seq: Seq::new(cap),
+            log: None,
+        }
+    }
+
+    /// Turns the edit log on, appending to `buf` (normally empty, so its
+    /// capacity is reused). Precondition: the log is off.
+    pub(super) fn start_log(&mut self, buf: Vec<Edit>) {
+        debug_assert!(self.log.is_none(), "the edit log is already on");
+        self.log = Some(buf);
+    }
+
+    /// Turns the edit log off and returns it (`None` if it was off).
+    pub(super) fn take_log(&mut self) -> Option<Vec<Edit>> {
+        self.log.take()
+    }
+
+    /// Records `edit` if the log is on (invariant (L)).
+    #[inline]
+    fn record(&mut self, edit: impl FnOnce() -> Edit) {
+        if let Some(log) = &mut self.log {
+            log.push(edit());
+        }
     }
 
     /// Number of visible characters.
@@ -106,6 +153,11 @@ impl Doc {
     /// can continue into them (D2).
     pub(super) fn insert(&mut self, pos: usize, start: u32, len: u32) {
         debug_assert!(pos <= self.len() && len > 0);
+        self.record(|| Edit::Insert {
+            pos: to_u32(pos),
+            start,
+            len,
+        });
         let c = self.boundary(pos);
         if let Some(p) = self.seq.prev(c) {
             let prev = *self.seq.get(p);
@@ -122,6 +174,11 @@ impl Doc {
     /// spans before and after them where they continue each other (D2).
     pub(super) fn reinsert(&mut self, pos: usize, start: u32, len: u32) {
         debug_assert!(pos <= self.len() && len > 0);
+        self.record(|| Edit::Insert {
+            pos: to_u32(pos),
+            start,
+            len,
+        });
         let c = self.boundary(pos);
         let prev = self.seq.prev(c).filter(|&p| {
             let s = self.seq.get(p);
@@ -154,6 +211,10 @@ impl Doc {
     /// and `pos + len ≤ len()`.
     pub(super) fn delete(&mut self, pos: usize, len: usize) -> u32 {
         debug_assert!(len > 0 && pos + len <= self.len());
+        self.record(|| Edit::Delete {
+            pos: to_u32(pos),
+            len: to_u32(len),
+        });
         let mut left = len;
         let mut min = u32::MAX;
         while left > 0 {
@@ -216,6 +277,13 @@ impl Doc {
     }
 }
 
+/// A position or length in the document. The document holds distinct
+/// character numbers below `u32::MAX` (store module docs, "Numbering"), so
+/// both fit.
+fn to_u32(n: usize) -> u32 {
+    u32::try_from(n).expect("document positions fit in u32")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -271,6 +339,79 @@ mod tests {
                         prop_assert_eq!(flatten(&doc), model.clone());
                         prop_assert_eq!(doc.len(), model.len());
                     }
+                    Ok(())
+                },
+            )
+            .unwrap();
+    }
+
+    /// Invariant (L): with the log on, replaying the logged edits on the
+    /// sequence as it was when the log started gives the sequence now, for
+    /// random inserts, reinserts of deleted numbers and deletes; with the
+    /// log off nothing is recorded.
+    #[test]
+    fn the_edit_log_replays_to_the_document() {
+        let mut runner = TestRunner::new(Config {
+            cases: 64,
+            rng_seed: RngSeed::Fixed(0xd0c_0002),
+            failure_persistence: None,
+            ..Config::default()
+        });
+        let op = (0..3u8, 0..1000usize, 1..5u32, 0..1000usize);
+        runner
+            .run(
+                &(
+                    3..6usize,
+                    proptest::collection::vec(op, 0..200),
+                    0..200usize,
+                ),
+                |(cap, ops, log_from)| {
+                    let mut doc = Doc::with_capacity(cap);
+                    let mut gone: Vec<u32> = Vec::new();
+                    let mut next = 0u32;
+                    let mut snapshot = None;
+                    for (step, (kind, p, l, pick)) in ops.into_iter().enumerate() {
+                        if step == log_from {
+                            snapshot = Some(flatten(&doc));
+                            doc.start_log(Vec::new());
+                        }
+                        let len = doc.len();
+                        match kind {
+                            0 => {
+                                doc.insert(p % (len + 1), next, l);
+                                next += l;
+                            }
+                            1 if !gone.is_empty() => {
+                                let n = gone.swap_remove(pick % gone.len());
+                                doc.reinsert(p % (len + 1), n, 1);
+                            }
+                            _ if len > 0 => {
+                                let pos = p % len;
+                                let l = (l as usize).min(len - pos);
+                                let before = flatten(&doc);
+                                doc.delete(pos, l);
+                                gone.extend_from_slice(&before[pos..pos + l]);
+                            }
+                            _ => {}
+                        }
+                    }
+                    let log = doc.take_log();
+                    prop_assert_eq!(log.is_some(), snapshot.is_some());
+                    if let (Some(mut text), Some(log)) = (snapshot, log) {
+                        for edit in log {
+                            match edit {
+                                Edit::Insert { pos, start, len } => {
+                                    let pos = pos as usize;
+                                    text.splice(pos..pos, start..start + len);
+                                }
+                                Edit::Delete { pos, len } => {
+                                    text.drain(pos as usize..(pos + len) as usize);
+                                }
+                            }
+                        }
+                        prop_assert_eq!(text, flatten(&doc));
+                    }
+                    prop_assert!(doc.take_log().is_none());
                     Ok(())
                 },
             )
