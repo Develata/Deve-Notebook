@@ -164,3 +164,95 @@
 | 19 | fixed | `tests/spike2_schedule.rs:49–52` 已复现默认窗口 **3 Undo、0 Redo**；`harness.rs:1093–1113` 报告各类实际接纳数，`tests/spike2_run.rs:221–225` 要求独立诊断中的 Redo 与长分支见证。正式主机实际计数待测。 |
 
 **执行与覆盖边界。** 全程只读，未修改文件，未联系 `hostdare-e`。我运行了已有测试二进制中 8 个 spike2/allocator/计划测试和 14 个 B3 测试，均通过；它们没有从审查 SHA 重新构建。另行实算了本地 trace 摘要、事件数、B3 覆盖计数和时间范围，并与已提交 artifact 交叉核对。会写数据库或 artifact 的端到端、差分与重开测试、完整 workspace gates、真实 Linux mount/cgroup/OOM 场景均未执行。因此本审查能判断 harness 是否适合出具判定，不能判断主机本身能否达到 **16 ms / 600 MB**。
+
+## Second delta review (2026-11-30)
+
+- **Scope:** `b6/spike2` `27a3b5cbc..d4a9f9932` and `b6/b3` `a4a87ba28..a4d2422c5`, effort `high`. Codex took about 40 min and exited 0.
+- **Threat model given to the reviewer:** an honest operator following the documented procedure; deliberate tampering is out of scope.
+- **Verdict:** **BLOCK for the D40 official run.** There are 6 blockers:
+  1. evidence is lost when the documented output path is in the container's writable layer;
+  2. the exit and OOM evidence are not persisted before the raw file is parsed;
+  3. an import's completion time is taken on the receiving thread;
+  4. nothing tells an official run from a diagnostic one;
+  5. the build's provenance is not verified;
+  6. a memory pass is possible without the parent's read after the seal.
+- **Also:** 3 should-fix items (the build command and a preflight; OOM attribution needs `SIGKILL`; fsync of the parent directory), 1 nice-to-have, and 1 needs-verification (a rehearsal with the final image).
+- **Prior findings:** of the 15, 7 are fixed and 8 partly fixed.
+- **Confirmed sound:** the container's cgroup path `/`, and the ext4 volume passing the mount check.
+
+### Verbatim
+
+**结论：D40 正式运行仍有阻断项，不建议消耗这次只跑一次的机会。** 容器内的 cgroup 路径 `/` **不是**阻断项；按契约配置的 ext4 named volume 也可以通过数据库挂载检查。真正的问题是：照文档操作可能在容器退出时丢掉 JSON 和 raw；launcher 没有先持久化退出与 OOM 证据；导入完成时间取错了线程；此外，主机角色、构建来源和最后一次 `VmHWM` 读数仍有误判路径。另有一个确定的可复现性缺口：**只执行文档写出的 `--locked` release 构建，不会自动得到正式资格。**
+
+以下均为**只读源码审查**，不是 D40 实测。为使行号可定位：`H`、`W`、`L`、`Y`、`S`、`C` 分别指 `snapshots/spike2/crates/deve-proto-bench/src/spike2/` 下的 `harness.rs`、`worker.rs`、`load.rs`、`writer.rs`、`sample.rs`、`corpus.rs`；`host.rs`、`alloc_count.rs` 在同一 crate 的 `src/`。`J` 指 `snapshots/b3/docs/research/2026-11-29-b6-b3-mac.json`。
+
+### 发现（按严重性）
+
+| 级别 | 位置与证据 | 诚实运行的失败机制与影响 | 最小修复 |
+|---|---|---|---|
+| **BLOCKER** | `spec/1b-b6.md:223`、`:231`；`H:471`、`:487`、`:1288`；`W:792`、`:832` | 示例只把 named volume 挂到 `/data`，却要求把 JSON 写到相对路径 `docs/research/…`。若镜像工作目录是常见的仓库目录，操作者即使把 DB 和 frames 正确放在 `/data`，JSON 和紧邻它的 raw 仍在容器可写层；程序能打印“wrote”，随后 `--rm` 删除容器及这两份证据。另一个不需崩溃的反例是输出父目录不存在或不可写：launcher 的前检只查最终文件是否已存在，worker 已标记数据库用过，到写 raw 才失败。Docker 明确区分自动删除的容器文件系统与保留的 named volume。([docs.docker.com](https://docs.docker.com/reference/cli/docker/container/run/)) | 把正式命令写完整：setup 与 run 指向同一 `/data`，预建持久化证据目录，显式传 `--out-dir /data --out /data/evidence/<run>.json`；退出后再复制到仓库。标记 DB 前验证输出目录可创建文件及硬链接。 |
+| **BLOCKER** | `H:1382`、`:1395`、`:1428`、`:1510`；`W:849` | worker 退出后，代码确实**先取了**退出状态和 cgroup 终值；但这些值仍只在 launcher 内存。随后 launcher 在同一个 768 MB cgroup 中反序列化完整 `RawRun`、聚合、发布。流式读取省去了整文件 `String`，没有省去完整结果对象。若此阶段 launcher 被杀或 VM 中断，即使卷上的 raw 完好，也不能从 raw 还原 worker 的退出信号和当时的 `oom_kill` 差值。若 launcher 先于 worker 被杀，则连这次采集都不会发生。这里没有声称正式输入必然导致第二次 OOM。([docs.kernel.org](https://docs.kernel.org/admin-guide/cgroup-v2.html)) | 至少在读 raw 前把 run ID、退出状态、首末 cgroup 读数写成小回执并同步到持久卷；大报告移到限额外生成。若要求覆盖 launcher 本身被杀，退出观察者也必须位于受测 cgroup 外。 |
+| **BLOCKER** | `Y:519`、`:521`；`L:832`、`:843`；`H:1247`、`:1260` | writer 只发送导入编号 `k`；`end_ns` 是 **streamer 收到回执、重新获得 CPU 之后**的时间。反例：writer 在下一次计划到达前 1 ms 完成，streamer 在计划到达后 1 ms 恢复。前一次导入没有阻塞下一次，代码却将其标为 blocked，使两个正式门都变成 `not_evaluated`。`finish_ns` 是耗时，不是同一时钟上的完成时刻，不能补证。 | writer 在完成点用共享时钟生成时间戳，随 `k` 发回；以该时间与下一次 `scheduled_ns` 比较。保留接收、首次入队时刻作独立诊断。加一个“按时完成、迟收回执”的定向用例。 |
+| **BLOCKER** | `spec/1b-b6.md:206`、`:213`；`H:1165`、`:1213`、`:1906`；`host.rs:80` | D40 是唯一正式机，而同一份文档还让操作者在 `hostdare-e` 做一次**非门控**运行。代码没有角色输入；Linux、内存限额、构建和负载等局部条件相同就可正式出判。只要诊断机也提供匹配的 checkout，其单核引起的迟延就可能被发布为正式 `fail`。反过来，D40 漏设 cpuset 也不会因此失去资格。不是要求操作者伪造机器。 | 默认 diagnostic，诊断模式无条件禁止正式 verdict；D40 入口显式选择 official 并预检 arm64、有效 cpuset、限额。宿主 Low Power Mode 等容器不能自证的事实，随 run ID 记录宿主侧证据。 |
+| **BLOCKER** | `host.rs:80`、`:96`、`:104`；`H:1213`、`:1231`；`spec/1b-b6.md:218` | 编译进二进制的是一个**提交字符串**；源码清洁度却在**运行时**从当前 checkout 读取。诚实反例：在有一个未提交测试改动的树里用正确 HEAD 编译，之后还原文件，把之前的二进制装进同 SHA 的干净镜像。两项检查都通过，正式门测的却不是指定源码。无需故意伪造 SHA。`option_env!` 的确只在编译期取值。([doc.rust-lang.org](https://doc.rust-lang.org/std/macro.option_env.html)) | 官方构建从该 bundle 的全新 checkout 开始，构建前拒绝脏输入，自动取得完整 HEAD，并记录实际编译器、profile 和二进制摘要；正式入口验证这份构建回执。 |
+| **BLOCKER** | `W:804`、`:823`；`H:1371`、`:903`、`:1922`；`S:34` | 握手方向是 **worker 向 stdout 写 `sealed\n`，然后在 stdin 等 EOF**。正常路径上，父进程可以在子进程仍存活时读 `/proc/<pid>/status`。但父读失败返回 `None`，`worker_ok()` 不要求父读成功，最后把 seal 和父读取值 `flatten().max()`。若 seal 读数在门限下、写入并同步 seal 时跨过门限，而父读恰好不可用，仍可能给内存 `pass`。没有证据说明这次 D40 实际会跨线；缺证仍可通过是确定的。([man7.org](https://man7.org/linux/man-pages/man5/proc_pid_status.5.html)) | 正常完成的内存 **pass** 必须有 seal 后的有效父读数，或等价的退出峰值证据。任一可信读数已经超线仍可判 `fail`；读数缺失且未见超线只能 `not_evaluated`。 |
+| **SHOULD_FIX** | `spec/1b-b6.md:218`；`host.rs:104`；`H:1213`、`:1417`、`:1429` | 文档写了 pinned、`--locked`、release，却没有提供编译期 `DEVE_BUILD_COMMIT`。普通干净环境照做，编译成功，两门最终因缺 SHA 而 `not_evaluated`；`docker run -e` 补救已来不及。拒判本身正确，问题是可预知的错误直到用掉一次性 DB 后才显露；若完整性和正确性通过，CLI 还可退出 0。([doc.rust-lang.org](https://doc.rust-lang.org/std/macro.option_env.html)) | 给出从干净 checkout 构建的完整命令，如 `DEVE_BUILD_COMMIT="$(git rev-parse HEAD)" cargo build --locked --release -p deve-proto-bench`；正式入口在启动 worker 前预检。命令成功与两门通过要分开报告。 |
+| **SHOULD_FIX** | `H:877`、`:891`、`:1400`、`:1484` | `oom_kill` 是计数，不含受害 PID。代码把“**任意**退出信号且差值为正”归作 worker OOM，并用 `saturating_sub` 将终值小于初值变成零；无 raw 时还跳过 worker 身份核对。专用、新建且无人迁移的 D40 已排除了多数混淆，所以不把故意迁移或制造另一受害者列为 blocker。但一个 `SIGTERM` 本身不能证明 worker 被 OOM killer 杀死。([docs.kernel.org](https://docs.kernel.org/admin-guide/cgroup-v2.html)) | 计数倒退判 unknown；至少要求 `SIGKILL` 才视为相容，并把“专用组内推定”与“受害 PID 已确认”分开记录；首末绑定同一 cgroup 身份。 |
+| **SHOULD_FIX** | `H:1510`、`:1522` | `create_new`、文件 `sync_all`、同目录 `hard_link` 的确防止覆盖既有报告。但成功返回前没有同步父目录；**不覆盖**不等于 VM 异常断电后最终文件名已经持久化。([man7.org](https://man7.org/linux/man-pages/man2/fsync.2.html)) | 发布最终链接后同步父目录；对需要独立恢复的退出回执同样处理。 |
+| **NICE_TO_HAVE** | `C:1134`、`:1199`；`H:583`、`:638`、`:1323` | setup 的逻辑内容摘要没有被 launcher 独立消费；热文档初始 ops、尺寸来自 manifest，不是从 worker 将打开的 DB 独立重算。现有检查已排除多项真实错配。没有找到按文档在新卷正常 setup、无人改库仍能利用此缺口的具体反例，故不把篡改 manifest/DB 当 blocker。 | 如需更强的输入证明，在限额外验证独立 setup 回执和 DB 内容摘要，不把扫描成本计入 worker。 |
+| **NEEDS_VERIFICATION** | `spec/1b-b6.md:209`、`:218`、`:223` | bundle 中没有可核对的 D40 镜像定义或该镜像的运行回执。文档所记两项限额探测不是对 Git、构建、输入、procfs、输出持久化的联合验收。 | 用**最终镜像、相同入口/用户/工作目录、一次性测试卷**做只读资格预检和独立的输出留存演练，不消耗正式 setup。逐项条件见下表。 |
+
+### 上轮 15 项复核
+
+状态表示**该项原问题是否关闭**，不等于修复代码已经实机通过。
+
+| ID | 状态 | 快照证据与判定 |
+|---|---|---|
+| B1 | **PARTLY FIXED** | `H:1382` 先 wait 和采末值，`W:849` 分别返回 raw、seal 的解析结果，`H:1395` 保留错误。缺文件、坏第一段、完整 raw 加截断 seal 不再因 `?` 提前退出；但回执持久化和限额外解析未完成。 |
+| B2 | **PARTLY FIXED** | `S:25` 正确处理命名空间 `/`；`W:780`、`:804` 与 `H:1484` 核对 worker 起点和 seal 路径；`H:1175` 检查首末限额，`H:1272` 不再靠秒级零样本推断零 swap。无 raw 的身份缺口和 OOM 受害者推断仍在。 |
+| B3 | **FIXED**（D40 威胁模型） | `H:730` 对 **DB 文件** canonicalize 和 stat；`H:746` 用设备号和解码后的路径匹配 mountinfo；`H:1205` 采用磁盘文件系统白名单。原先的“父目录 ext4、文件实际在 tmpfs/overlay”反例不再成立。这不是对 named volume 来源的认证。([man7.org](https://man7.org/linux/man-pages/man5/proc_pid_mountinfo.5.html)) |
+| B4 | **PARTLY FIXED** | `host.rs:104` 与 `H:1213` 排除多数旧 SHA 二进制，但 `H:1165` 没有 D40/诊断角色，`host.rs:80` 不能证明构建时源码清洁。 |
+| B5 | **PARTLY FIXED** | `C:354` 对同一份字节散列和解析；`H:583` 核对七项 oracle、分段绑定、固定帧数和唯一冷 ID；`H:1323` 核对 frames 摘要与设备/inode；`H:1224`、`:1498` 核对 4/8 及 worker 身份。剩余是数据库初态对 manifest 的独立验证。 |
+| B6 | **FIXED**（串用与覆盖） | `H:1294`、`:1336` 产生并传递时间加 PID 的 run ID；`W:798`、`:804`、`:832` 将 ID 写入结果与 seal，并独占创建 raw；`H:1462` 核对 ID，`:1522` 以硬链接拒绝覆盖。即使撞名也应失败而不是复用旧结果。输出留存是另一个问题。 |
+| B7 | **FIXED** | `H:950` 从 setup seed 和每人的 `person_plan` 独立于发送记录生成窗口期望集；`H:981`、`:1018` 比较计划、完成身份及重复，`:1796`、`:1803` 汇入共同的不完整原因；`H:252` 两门都不能因共同漏记按键而 `pass`。这不证明 `person_plan` 自身符合外部参考实现。 |
+| B8 | **PARTLY FIXED** | `H:1260` 已取消一秒宽限，只比较相邻段，使用严格 `>`，不会把最后一段跨窗口误称为阻塞下一段。`L:843` 的完成时刻仍取自接收线程。 |
+| 9 | **PARTLY FIXED** | `W:823`、`H:1371` 新增了有效的正常握手；`H:903`、`:1922` 却仍允许缺少 seal 后父读数的内存 `pass`。 |
+| 10 | **FIXED** | `L:393`、`:447`、`:647` 的缺历史/控制回执超时分支停止相应生成并记不完整，不再清空因果头继续；`H:1803`、`:1892` 把它传到正确性和两门。 |
+| 11 | **PARTLY FIXED** | `src/alloc_count.rs:109` 在 store 后再次 `fetch_max`，能补回仍存活的分配；交接期间已分配又释放的瞬时峰仍可能漏掉，窗口基线也不是同一原子快照。影响单次导入诊断，不是全程 `RUN_PEAK` 或 `VmHWM` 门。 |
+| 12 | **FIXED** | `tests/spike2_authz.rs:750`、`:804` 不再只遍历实际输出，而是核对每项已验证 delivery 的响应；`:1019` 的固定见证按文件路径重开 DB。这里核对的是测试内容，未执行测试。 |
+| 13 | **PARTLY FIXED** | `spec/1b-b6.md:280` 已注明新版 artifact、构建来源及 Low Power Mode off；`J:23`、`:7063`、`:7425` 可对照。尚有小而确定的误差：全区间指数 `2.564859…` 保留两位为 **2.56**，不是 `spec/1b-b6.md:286` 的 **2.57**；跨轮“约 25%”也不能由这一份 JSON 单独验证。最小修复是从表生成器转录数值，并指明比较轮次。 |
+| 14 | **FIXED** | B3 快照 `crates/deve-proto-bench/src/b3/table.rs:25` 区分旧记录与新结构；`crates/deve-proto-bench/tests/b3.rs:390` 用真实旧版 fixture 和摘要约束兼容性，而非用当前结构伪造旧输入。 |
+| 15 | **FIXED**（埋点）；**实测待验** | `W:780`、`:341`、`:374`、`:727`、`:804` 分别记录打开 DB 前、恢复后、热副本后、排空后和 raw 写完后，`H:1949` 汇入报告。阶段边界已有证据位；阶段间瞬时峰和 Linux 上的真实 RSS/allocator 差距仍不能从源码得出。 |
+
+### D40 资格与可行性
+
+**YES** 表示契约中的布置与实现相容，不表示本次已实测；**NO** 表示仅照已写出的命令、没有额外镜像准备或参数，不能满足；**UNKNOWN** 表示需要最终镜像、输入或一次真实运行。表中特意区分**拒绝启动、失去正式资格、门不能通过、仅作诊断**，因为代码对这四种情况的行为不同。
+
+| 条件 | 实施位置 | 可满足？ | 依据／必须核验的事实 |
+|---|---|---:|---|
+| Linux；D40 是指定的 Debian 13/arm64 Docker Desktop，虚拟机有 CPU 0、1，Mac 未开低电量模式 | `H:1172`；`spec/1b-b6.md:206` | **YES**（配置）；**UNKNOWN**（实际） | Docker 命令明确选 `--cpuset-cpus=0,1`。程序硬查的只有 Linux，不硬查发行版、D40 身份、有效 CPU 集或宿主电源模式。不能以 `eligible=true` 反证这些环境要求。([docs.docker.com](https://docs.docker.com/reference/cli/docker/container/run/)) |
+| cgroup v2 可定位；`0::/` 对应容器自己的 `/sys/fs/cgroup` | `S:13`、`:25`；`H:1175` | **YES** | 代码去掉路径开头的 `/` 再 join，结果是 `/sys/fs/cgroup` 本身，并检查 `memory.current` 是否存在。不会把它拼成宿主机路径。前提是镜像启动时确有对应的 cgroupfs 挂载。([docs.kernel.org](https://docs.kernel.org/admin-guide/cgroup-v2.html)) |
+| 启动和结束时均为 `memory.max=768000000`、`memory.swap.max=0` | `S:134`；`H:1175` | **YES** | 官方命令将 memory 与 memory-swap 设为相同值；契约还记载了这两个文件的探测值。代码要求**两端**精确相等，不接受 `max` 或 768 MiB 的近似值。([docs.docker.com](https://docs.docker.com/reference/cli/docker/container/run/)) |
+| `memory.events` 的 `oom_kill` 首末可读，退出状态可解释 | `S:134`；`H:877`、`:1198` | **UNKNOWN** | 最终运行用户须可读两次计数。正差加正常退出→归入其他进程、失格；零差加信号→原因未知、失格；正差加信号→实现认定 breach，归因局限见上。历史非零而本轮零差不会直接造成失败。([docs.kernel.org](https://docs.kernel.org/admin-guide/cgroup-v2.html)) |
+| 有覆盖全程的零 swap 证据 | `H:1272`、`:1914`、`:285` | **YES** | 首选 `memory.swap.peak`；无该文件时接受首末 `memory.swap.max=0`。在专用、运行中不改限额的 D40 与契约相容；不是依靠瞬时 `memory.swap.current=0`。([docs.kernel.org](https://docs.kernel.org/admin-guide/cgroup-v2.html)) |
+| 数据库实际文件位于可认可的磁盘挂载 | `H:707`、`:730`、`:746`、`:1205` | **YES** | 必须把实际 DB 指到 `/data`。容器由其自己的 `/proc/self/mountinfo` 取得挂载点、类型和 `major:minor`，与该文件 `st_dev` 匹配；ext4 在白名单内。cgroup 路径 `/` 不参与这个判断。若 DB 留在默认 overlay，同一个 Docker 命令仍会失格。`findmnt -T` 是文档的独立检查，不是代码实现。([man7.org](https://man7.org/linux/man-pages/man5/proc_pid_mountinfo.5.html)) |
+| 已正确 setup 的新 DB、可打开的 frames、可写 DB；不得重复消费 | `H:1288`、`:1305`、`:1323`；`W:788`、`:792` | **UNKNOWN** | 新建空卷**不等于**已做 setup。须先把 setup 结果放进同一卷，把相同路径交给 launcher/worker，并保留正确属主和权限。已用过的 DB 会被拒绝。 |
+| SHA 工具、七份正确 trace、对应 oracle 与分段 | `C:289`、`:310`、`:354`；`H:156`、`:583` | **UNKNOWN** | setup 须能读到实际 trace，且有可执行 `sha256sum` 或 `shasum`；launcher 也须能计算 frames 摘要。正式检查用**编译内置**的 pins，不因操作者改传 `--sha-file` 而放宽。热 oracle 是 S1/C2；五个 import 的名字、顺序、分段归属、帧数均须吻合。 |
+| setup 是默认参数、输入形状正确 | `C:117`；`H:583`、`:638`、`:1240` | **YES**（默认 setup） | 包括默认 seed、两份长热文档和六份短热文档、热文档 ops/尺寸条件、10,000 个不重复冷 ID、冷尺寸范围与统计、五段导入。不可只提供一份自称默认的任意 manifest；也不可把已有检查误说成已独立扫描全部 DB 内容。 |
+| frame 内容和 worker 读取的文件身份一致 | `H:1323`、`:1454`；`W:792`；`L:843` | **YES** | 启动时对比 frames 摘要及散列前后文件身份，向 worker 传设备/inode；同一不变卷、同一文件满足。只复制 DB、漏带或混用 `imports.frames` 不能算正式输入。 |
+| 构建时有完整 `DEVE_BUILD_COMMIT`，与运行时 Git HEAD 精确一致 | `host.rs:96`、`:104`；`H:1213` | **NO**（仅文档构建）；**UNKNOWN**（现成镜像） | `--locked --release` 不会设置这个变量，运行时 `-e` 也无效。镜像只有在**构建时**已嵌入对应完整提交时才可能通过。([doc.rust-lang.org](https://doc.rust-lang.org/std/macro.option_env.html)) |
+| 运行时 Git 可用且指定源码范围干净 | `host.rs:80`、`:96`；`H:1234` | **UNKNOWN** | 不能只复制 release 二进制。运行用户的 `PATH` 须有 Git，工作目录须使 `rev-parse HEAD` 和 scoped `git status` 成功，`.git`、对象、权限和仓库所有权配置都须可用。建议从仓库根运行。检查使用 `--untracked-files=no`，并非全树构建证明。 |
+| release、锁文件、指定工具链 | `host.rs:96`；`H:1231`；`snapshots/spike2/rust-toolchain.toml:2`；`spec/1b-b6.md:218` | **UNKNOWN** | 构建阶段须有可用的 **Rust 1.97.0**、锁定依赖及可在目标 arm64 镜像执行的产物。硬门用 `debug_assertions` 区分 profile；既不验证实际编译器，也不验证是否用了 `--locked`。运行时 `rustc -V` 是信息字段，**运行镜像无 rustc 本身不会失格**。 |
+| 完整正式负载参数与生成器数 | `H:538`、`:1224`、`:1243`、`:1498` | **YES** | 默认 4 人、8 agents、120 s 热身、30 min 窗口、在第 5/10/15/20/25 分钟安排导入、每秒冷开、LRU 16、chunk 1024、burst 20–200、undo 2%、redo 25%、60 s 长分支。实际参数必须等于 plan，worker 启动的生成器必须与 setup 相符。 |
+| raw、seal、DB、窗口和 cgroup 属于本次 worker | `H:1336`、`:1454`、`:1462`、`:1484`；`W:798`、`:804` | **YES**（正常继承） | launcher 生成 run ID；核对 raw/seal、canonical DB 路径、窗口、文件、worker 起点及 seal 的 cgroup 路径。在不迁移进程的专用容器里，父子同为 `/` 完全正常。raw 缺失时不能声称已完成这些身份核对。([docs.kernel.org](https://docs.kernel.org/admin-guide/cgroup-v2.html)) |
+| 没有被上一段导入阻塞的到达 | `H:1247`、`:1260`；`L:832` | **UNKNOWN** | 这是运行结果，不是镜像属性；当前实现还混入接收线程调度延迟。 |
+| worker 完整退出、raw 和 seal 可解码、能采 worker `VmHWM` | `W:804`、`:823`、`:849`；`S:34`；`H:903`、`:1371`、`:1922` | **UNKNOWN** | 镜像须允许父进程读活着的子进程 `/proc/<pid>/status`，且该文件有可解析 `VmHWM`。worker 写 stdout，launcher 关闭 stdin，不需要人工输入或 TTY。结束码 0、raw 和 seal 皆有才算正常完成；当前实现对内存 pass 错误地允许只用 seal。`VmRSS` 不是门。([man7.org](https://man7.org/linux/man-pages/man5/proc_pid_status.5.html)) |
+| 窗口期望按键、负载完整性、运行内正确性 | `H:950`、`:981`、`:1796`、`:1871`；`H:252` | **UNKNOWN** | 期望集和完成记录须匹配，不能漏、重或出现意外身份；生成器不能报告不完整。另查 rejected/parked/duplicates、writer 异常与拒绝、最终 parked、往返与导入 oracle、最终文本、实际接纳帧数和不应发生的 past walk。都需要真实运行。 |
+| 正式门本身 | `H:147`、`:252`、`:285`、`:1906` | **UNKNOWN** | 按键 p95 ≤16 ms；worker `VmHWM` ≤600,000,000 字节、无本轮 OOM、无 swap。`eligibility.eligible` 不等于两门通过；在其余正式资格成立时，已证实的内存 breach 即便运行不完整仍可出 `fail`。`memory.peak`、`memory.stat`、磁盘型号等诊断字段不是独立硬门。 |
+| JSON/raw 可成功发布，并在 `--rm` 后取回 | `H:471`、`:487`、`:1510`；`spec/1b-b6.md:223` | **NO**（按示例仅挂 `/data`，输出在仓库）；**YES**（显式置于持久卷） | 最终名须不存在，目录须可写、空间足够、支持硬链接。DB 在卷上并不能保护放在别处的证据。这是交付成功的前提，不在 `eligibility()` 中。([docs.docker.com](https://docs.docker.com/reference/cli/docker/container/run/)) |
+
+**最终判定：D40 有 blocker。** 应先修持久输出与退出回执、writer 完成时间、正式/诊断角色、构建来源验证，以及 seal 后缺读数仍可通过的路径。**不需要为容器的 `0::/` 改写 cgroup 路径，也没有理由仅因 Docker 根文件系统是 overlay 就拒绝 `/data` 上的 ext4 DB。**
+
+**`hostdare-e`：只作诊断，不门控。** 通过可以记作补充证据，失败不能否决 D40；当前实现不会自动保证这一点。
+
+**未覆盖：**未修改文件，未构建或运行 Cargo、Docker、测试或基准，未联系 `hostdare-e`；未验证最终镜像、真实卷、procfs 可读性、断电恢复、实际 OOM 受害者或 16 ms／600 MB 结果。既有探测与 JSON 只作为已提交记录使用，没有当作本轮实测。
