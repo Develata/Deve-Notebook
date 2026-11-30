@@ -277,6 +277,8 @@ fn a_tiny_run_writes_a_complete_artifact() {
     );
     assert_eq!(o["host_evidence"]["low_power_mode"], false);
     assert_eq!(o["timing"], "d41-viewer-rope");
+    assert_eq!(o["evidence_errors"], serde_json::json!([]));
+    assert_eq!(o["container_state"]["exit_code"], 0);
     // The same receipt with Low Power Mode on after the run, and no
     // container state: each is a reason (fourth check 2, 4).
     std::fs::write(host.join("pmset-after.txt"), " lowpowermode         1\n").unwrap();

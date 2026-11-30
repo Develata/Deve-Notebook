@@ -624,6 +624,9 @@ pub struct Artifact {
     pub container_state: Option<receipt::ContainerState>,
     /// What the operator recorded on the host (`--host-evidence`).
     pub host_evidence: Option<receipt::HostEvidence>,
+    /// Evidence given to the report that could not be read or is invalid
+    /// (each also an eligibility reason).
+    pub evidence_errors: Vec<String>,
     /// The report process.
     pub report: serde_json::Value,
     /// Whether the run is official (module docs, "Eligibility").
@@ -2473,6 +2476,7 @@ pub fn assemble(
         }),
         container_state: launch.container_state.clone(),
         host_evidence: launch.host_evidence.clone(),
+        evidence_errors: launch.evidence_errors.clone(),
         report: serde_json::json!({
             "binary_sha256": std::env::current_exe().ok().and_then(|p| super::corpus::sha256_file(&p).ok()),
             "note": "the report's own binary; it parses the raw results and reads nothing of the run's machine",
