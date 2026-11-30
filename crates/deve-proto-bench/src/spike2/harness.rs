@@ -79,10 +79,15 @@
 //!   the plan: 10,000 distinct cold documents, all within 2–50 KiB; the hot
 //!   documents S1, C2 and six short ones with their initial sizes and op
 //!   counts; the five import sections with their frame counts;
-//! - no import started more than 1 s after its scheduled arrival (imports
-//!   keep their absolute times; one blocked by the previous import is
-//!   late). An import that drains past the end of the window is reported
-//!   separately, and is not lateness.
+//! - no import was blocked: imports keep their absolute arrival times, and
+//!   one whose previous import completed after its scheduled arrival makes
+//!   the run ineligible ([`blocked_imports`]; no grace). A streamer that
+//!   wakes late on its own is recorded, not gating; an import that drains
+//!   past the end of the window is reported separately.
+//! - the load is complete: the keystrokes the launcher plans independently
+//!   ([`planned_keystrokes`]) are the ones the generators registered and
+//!   the ones that completed, per person and by identity, and no generator
+//!   stopped early. An incomplete load is also a correctness failure.
 //!
 //! # Verdicts
 //!
@@ -108,8 +113,8 @@
 //! start (`Shared::reset_window_peak`), is reported under `imports`.
 
 use super::corpus::{IMPORT_TRACES, SetupMeta, SetupParams, read_meta};
-use super::load::GenReport;
 use super::load::StreamRec;
+use super::load::{GenReport, PersonEv, PersonSchedule, person_plan};
 use super::sample::{self, Final};
 use super::store::{self, META};
 use super::validate::Counts;
@@ -122,7 +127,7 @@ use crate::stats::{Percentiles, percentiles};
 use anyhow::{Context, Result, bail};
 use redb::{ReadableDatabase, ReadableTable};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// The artifact's schema.
@@ -148,9 +153,6 @@ pub const CGROUP_MAX: u64 = 768_000_000;
 pub const CHUNK_FRAMES: usize = 1024;
 /// The largest chunk any run accepts, so a chunk never holds a section.
 pub const MAX_CHUNK_FRAMES: usize = 65_536;
-/// An import blocked this long past its scheduled arrival makes the run
-/// ineligible.
-pub const MAX_IMPORT_LATENESS_NS: u64 = 1_000_000_000;
 /// The trace pins, compiled in: an official run's traces must match them
 /// whatever `--sha-file` setup was given.
 pub const TRACE_PINS: &str = include_str!("../../traces.sha256");
@@ -233,8 +235,10 @@ pub struct GateInputs {
     pub correctness_passed: bool,
     /// The p95 of the window's keystrokes.
     pub keystroke_p95_ns: Option<u64>,
-    /// What the keystroke identity check found wrong (empty if nothing).
-    pub keystroke_identity: Vec<String>,
+    /// What makes the load incomplete (empty if nothing): keystrokes
+    /// missing, extra, doubled or misattributed against the independent
+    /// plan, a generator that stopped early. Both gates (B6 delta review 7).
+    pub load_incomplete: Vec<String>,
     /// The worker's sealed `VmHWM`, bytes.
     pub vm_hwm_bytes: Option<u64>,
     /// `memory.events` `oom_kill`, read by the launcher after the worker.
@@ -253,8 +257,8 @@ pub fn gate_verdicts(g: &GateInputs) -> (Gate, Gate) {
     if !g.correctness_passed {
         common.push("a correctness check failed".to_string());
     }
+    common.extend(g.load_incomplete.iter().cloned());
     let mut kr = common.clone();
-    kr.extend(g.keystroke_identity.iter().cloned());
     if g.keystroke_p95_ns.is_none() {
         kr.push("no keystroke in the window".to_string());
     }
@@ -329,9 +333,18 @@ pub fn gate_verdicts(g: &GateInputs) -> (Gate, Gate) {
 pub struct ImportOut {
     /// The trace.
     pub name: String,
-    /// How long after its scheduled arrival it started, s (blocked by the
-    /// previous import; over 1 s makes the run ineligible).
-    pub lateness_s: Option<f64>,
+    /// Its scheduled arrival, s from the run's start.
+    pub scheduled_s: Option<f64>,
+    /// When its first frame was enqueued, s from the run's start.
+    pub first_enqueued_s: Option<f64>,
+    /// When the writer completed it, s from the run's start.
+    pub completed_s: Option<f64>,
+    /// The previous import completed after this one's scheduled arrival:
+    /// the arrival was blocked, and the run is ineligible.
+    pub blocked: bool,
+    /// How late the streamer started it when not blocked, s (its own
+    /// wake-up; recorded, not gating).
+    pub wake_late_s: Option<f64>,
     /// How long it ran past the end of the window, s (draining; not
     /// lateness).
     pub drained_past_window_s: Option<f64>,
@@ -929,6 +942,73 @@ impl LaunchFacts {
     }
 }
 
+/// The keystrokes the people's schedules put in the window, as
+/// `(client, seq)`, computed by the launcher from [`person_plan`] alone (B6
+/// delta review 7): the seed, the window and the schedule parameters, never
+/// the generators' own records. `seq` counts a person's ops (keystrokes,
+/// undos, redos) from 1, as the generator numbers them.
+pub fn planned_keystrokes(meta: &SetupMeta, params: &RunParams) -> BTreeSet<(u16, u32)> {
+    let warm = std::time::Duration::from_secs_f64(params.warmup_secs);
+    let end = warm + std::time::Duration::from_secs_f64(params.minutes * 60.0);
+    let sched = PersonSchedule {
+        n_hot: meta.hot.len(),
+        end,
+        burst_keys: params.burst_keys,
+        undo_p: params.undo_p,
+        redo_p: params.redo_p,
+    };
+    let mut out = BTreeSet::new();
+    for i in 0..meta.people.len() {
+        let mut seq = 0u32;
+        for (t, ev) in person_plan(meta.params.seed, i, &sched) {
+            match ev {
+                PersonEv::Key { .. } => {
+                    seq += 1;
+                    if t >= warm && t < end {
+                        out.insert((i as u16, seq));
+                    }
+                }
+                PersonEv::Undo { .. } | PersonEv::Redo { .. } => seq += 1,
+                PersonEv::Sync | PersonEv::Burst { .. } => {}
+            }
+        }
+    }
+    out
+}
+
+/// The planned keystrokes against what the generators registered and what
+/// completed: what differs, per person and as sets.
+pub fn plan_against(
+    planned: &BTreeSet<(u16, u32)>,
+    generators: &[GenReport],
+    completed: &[&KeyRec],
+) -> Vec<String> {
+    let mut bad = Vec::new();
+    let registered: BTreeSet<(u16, u32)> = generators
+        .iter()
+        .flat_map(|g| g.window_keys.iter().map(move |&(s, _)| (g.client, s)))
+        .collect();
+    let done: BTreeSet<(u16, u32)> = completed.iter().map(|k| (k.client, k.seq)).collect();
+    for (name, set) in [("registered", &registered), ("completed", &done)] {
+        let missing = planned.difference(set).count();
+        let extra = set.difference(planned).count();
+        if missing + extra > 0 {
+            bad.push(format!(
+                "{missing} planned keystrokes not {name}, {extra} {name} but not planned"
+            ));
+        }
+    }
+    let people: BTreeSet<u16> = planned.iter().map(|k| k.0).collect();
+    for c in people {
+        let p = planned.iter().filter(|k| k.0 == c).count();
+        let d = completed.iter().filter(|k| k.client == c).count();
+        if p != d {
+            bad.push(format!("person {c}: {p} keystrokes planned, {d} completed"));
+        }
+    }
+    bad
+}
+
 /// The keystroke identity check: the keystrokes scheduled in the window
 /// (from the generators) against those completed in it (admitted and
 /// materialized, from the writer), compared as sets of `(client, seq)` and
@@ -1164,17 +1244,25 @@ pub fn eligibility(
         r.push("run parameters differ from the plan's (warm-up 120 s, 30 min, imports at minutes 5–25, cold open 1/s, LRU 16, chunk 1024, bursts of 20–200, undo 2 %, redo 25 %, long branch every 60 s)".to_string());
     }
     r.extend(launch.input_failures.iter().cloned());
-    for s in stream {
-        let late = s.start_ns.saturating_sub(s.scheduled_ns);
-        if late > MAX_IMPORT_LATENESS_NS {
-            r.push(format!(
-                "import {} started {:.2} s after its scheduled arrival",
-                s.k,
-                late as f64 / 1e9
-            ));
-        }
+    for k in blocked_imports(stream) {
+        r.push(format!(
+            "import {k} was blocked: the previous import completed after its scheduled arrival"
+        ));
     }
     r
+}
+
+/// The imports whose scheduled arrival was blocked (B6 delta review 8):
+/// the previous import completed after it. Imports are released one at a
+/// time, so a blocked arrival did not happen when the plan says. No grace:
+/// the plan has none. A streamer that wakes late on its own is not
+/// blocked; an import that drains past the window is a separate field.
+pub fn blocked_imports(stream: &[StreamRec]) -> Vec<usize> {
+    stream
+        .windows(2)
+        .filter(|w| w[1].k == w[0].k + 1 && w[0].end_ns > w[1].scheduled_ns)
+        .map(|w| w[1].k)
+        .collect()
 }
 
 /// The most swap the whole run used, if there is evidence for the whole
@@ -1712,11 +1800,23 @@ pub fn assemble(
         &wrep.keystrokes_unmaterialized,
         &meta.hot.iter().map(|h| h.label.clone()).collect::<Vec<_>>(),
     );
+    let planned = planned_keystrokes(meta, params);
+    let mut load_incomplete = identity;
+    load_incomplete.extend(plan_against(&planned, &generators, &ks));
+    load_incomplete.extend(generators.iter().filter_map(|g| g.incomplete.clone()));
+    keystroke_counts["planned_in_window"] = serde_json::json!(planned.len());
+    keystroke_counts["planned_per_person"] = serde_json::json!(
+        (0..meta.people.len() as u16)
+            .map(|c| planned.iter().filter(|k| k.0 == c).count())
+            .collect::<Vec<_>>()
+    );
+    keystroke_counts["load_incomplete"] = serde_json::json!(load_incomplete);
     keystroke_counts["completed_warmup"] = serde_json::json!(warm.len());
     keystroke_counts["ops_by_class"] = serde_json::Value::Object(ops_by_class);
     keystroke_counts["concurrency"] = concurrency;
 
     // Imports.
+    let blocked = blocked_imports(&stream);
     let mut imports = Vec::new();
     for (k, sec) in meta.imports.iter().enumerate() {
         let s = stream.iter().find(|s| s.k == k).cloned();
@@ -1731,8 +1831,16 @@ pub fn assemble(
         });
         imports.push(ImportOut {
             name: sec.name.clone(),
-            lateness_s: s
+            scheduled_s: s.as_ref().map(|s| s.scheduled_ns as f64 / 1e9),
+            first_enqueued_s: s
                 .as_ref()
+                .and_then(|s| s.first_enqueued_ns)
+                .map(|x| x as f64 / 1e9),
+            completed_s: s.as_ref().map(|s| s.end_ns as f64 / 1e9),
+            blocked: blocked.contains(&k),
+            wake_late_s: s
+                .as_ref()
+                .filter(|_| !blocked.contains(&k))
                 .map(|s| s.start_ns.saturating_sub(s.scheduled_ns) as f64 / 1e9),
             drained_past_window_s: s
                 .as_ref()
@@ -1781,7 +1889,7 @@ pub fn assemble(
         && import_oracle.iter().all(|r| r.1)
         && end_content_failures.is_empty()
         && imports.iter().all(|i| i.admitted_matches_frames)
-        && generators.iter().all(|g| g.incomplete.is_none())
+        && load_incomplete.is_empty()
         && counts.past_walks == 0;
     let correctness = Correctness {
         passed,
@@ -1824,7 +1932,7 @@ pub fn assemble(
         failure: failure.clone(),
         correctness_passed: correctness.passed,
         keystroke_p95_ns: groups["keystroke"].as_ref().map(|p| p.p95_ns),
-        keystroke_identity: identity,
+        load_incomplete: load_incomplete.clone(),
         vm_hwm_bytes: vm_hwm,
         oom_kill: oom_delta,
         swap_used,
@@ -1893,7 +2001,7 @@ mod verdict_tests {
             failure: None,
             correctness_passed: true,
             keystroke_p95_ns: Some(9_000_000),
-            keystroke_identity: Vec::new(),
+            load_incomplete: Vec::new(),
             vm_hwm_bytes: Some(400_000_000),
             oom_kill: Some(0),
             swap_used: Some(0),
@@ -1943,8 +2051,8 @@ mod verdict_tests {
             ),
             (
                 "an unfinished keystroke",
-                |g| g.keystroke_identity.push("x".into()),
-                ("not_evaluated", "pass"),
+                |g| g.load_incomplete.push("x".into()),
+                ("not_evaluated", "not_evaluated"),
             ),
             (
                 "no keystroke",
@@ -2246,6 +2354,28 @@ mod verdict_tests {
         let e = rec(1, 0);
         let (_, wrong) = keystroke_identity(&[g], &[&e, &d], &[], &labels);
         assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
+    #[test]
+    fn an_import_is_blocked_only_by_the_previous_ones_completion() {
+        let rec = |k: usize, scheduled_ns: u64, start_ns: u64, end_ns: u64| StreamRec {
+            k,
+            scheduled_ns,
+            start_ns,
+            end_ns,
+            frames: 1,
+            first_enqueued_ns: Some(start_ns),
+            live_before: 0,
+            file_id: None,
+        };
+        // Import 1 is scheduled at 10 s; import 0 completed at 10.9 s: blocked,
+        // with no grace. Import 2 woke 2 s late on its own: not blocked.
+        let s = [
+            rec(0, 5_000_000_000, 5_000_000_000, 10_900_000_000),
+            rec(1, 10_000_000_000, 10_900_000_000, 12_000_000_000),
+            rec(2, 15_000_000_000, 17_000_000_000, 18_000_000_000),
+        ];
+        assert_eq!(blocked_imports(&s), vec![1]);
     }
 
     #[test]

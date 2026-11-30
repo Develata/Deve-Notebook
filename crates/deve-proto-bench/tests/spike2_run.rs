@@ -191,7 +191,8 @@ fn a_tiny_run_writes_a_complete_artifact() {
     assert!(!j["eligibility"]["reasons"].as_array().unwrap().is_empty());
     for i in j["imports"].as_array().unwrap() {
         assert_eq!(i["admitted_matches_frames"], true, "{i}");
-        assert!(i["lateness_s"].as_f64().is_some());
+        assert!(i["scheduled_s"].as_f64().is_some() && i["first_enqueued_s"].as_f64().is_some());
+        assert_eq!(i["blocked"], false, "{i}");
     }
     for gate in ["keystroke_materialization_p95", "whole_process_peak"] {
         let g = &j["gates"][gate];
@@ -265,6 +266,9 @@ fn a_tiny_run_writes_a_complete_artifact() {
         assert_eq!(kc[k], 0, "{k}: {kc}");
     }
     assert_eq!(kc["scheduled_in_window"], kc["completed_in_window"]);
+    // The launcher's independent plan (B6 delta review 7) agrees.
+    assert_eq!(kc["planned_in_window"], kc["completed_in_window"]);
+    assert!(kc["load_incomplete"].as_array().unwrap().is_empty(), "{kc}");
     let by = &kc["ops_by_class"];
     for k in ["undo", "redo", "agent_long_branch"] {
         assert!(by[k]["whole_run"].as_u64().unwrap() > 0, "no {k}: {by}");

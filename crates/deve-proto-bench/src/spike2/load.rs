@@ -422,6 +422,13 @@ pub fn person(ctx: Ctx, i: usize, client: u16, w: Writer, tx: SyncSender<Submit>
                 cursor = rc.range(0, u64::from(view.len().unwrap_or(0))) as u32;
             }
             PersonEv::Key { .. } => {
+                // Registered when the schedule reaches it, before anything
+                // is built or sent (B6 delta review 7): a keystroke the
+                // generator fails to make is still counted as planned.
+                if clock.in_window(t) {
+                    r.keystrokes_in_window += 1;
+                    r.window_keys.push((seq + 1, doc as u16));
+                }
                 if !sh.sleep_until(t) {
                     return r;
                 }
@@ -477,10 +484,6 @@ pub fn person(ctx: Ctx, i: usize, client: u16, w: Writer, tx: SyncSender<Submit>
                 sent += 1;
                 seq += 1;
                 r.keystrokes += 1;
-                if clock.in_window(t) {
-                    r.keystrokes_in_window += 1;
-                    r.window_keys.push((seq, doc as u16));
-                }
                 if !send(
                     &tx,
                     sh,
@@ -741,12 +744,16 @@ pub struct StreamRec {
     pub k: usize,
     /// Its scheduled start, ns from the run's start.
     pub scheduled_ns: u64,
-    /// Its actual start (the previous import may run late).
+    /// When the streamer started it: its scheduled time, or later if the
+    /// previous import completed later (blocked) or the streamer woke late.
     pub start_ns: u64,
     /// When the writer reported it complete.
     pub end_ns: u64,
     /// Frames streamed.
     pub frames: u64,
+    /// When its first frame was enqueued for the bulk verifier, ns from the
+    /// run's start.
+    pub first_enqueued_ns: Option<u64>,
     /// Live heap bytes just before it started (after the peak reset).
     pub live_before: u64,
     /// The frame file's `(device, inode)` this import opened.
@@ -801,6 +808,7 @@ pub fn streamer(
             );
         }
         let mut n = 0u64;
+        let mut first_enqueued = None;
         while let Some(chunk) = reader.next_chunk()? {
             let sent = Instant::now();
             for frame in chunk {
@@ -808,6 +816,9 @@ pub fn streamer(
                 shared.bulk_chan.up();
                 if tx.send(BulkMsg::Frame { frame, k, sent }).is_err() {
                     return Ok(out);
+                }
+                if first_enqueued.is_none() {
+                    first_enqueued = Some(clock.rel_ns(Instant::now()));
                 }
             }
             if shared.is_failed() {
@@ -831,6 +842,7 @@ pub fn streamer(
             start_ns: clock.rel_ns(start),
             end_ns: clock.rel_ns(Instant::now()),
             frames: n,
+            first_enqueued_ns: first_enqueued,
             live_before,
             file_id: reader.id,
         });
