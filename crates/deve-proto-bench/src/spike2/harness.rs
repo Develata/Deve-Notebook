@@ -95,15 +95,19 @@
 //!   every correctness check passed, and every keystroke scheduled in the
 //!   window completed (by identity, [`super::writer`]); then `pass` iff
 //!   p95 ≤ 16 ms.
-//! - **Memory:** a missing reading is never a pass. A measured breach
-//!   (sealed `VmHWM` over 600,000,000 bytes, `oom_kill` above 0, swap used)
-//!   is `fail` on an official run; on any other run it is reported in
+//! - **Memory:** a missing reading is never a pass. A measured breach in
+//!   any reading (the sealed `VmHWM` or the launcher's read of it after the
+//!   seal over 600,000,000 bytes, `oom_kill` above 0, swap used) is `fail`
+//!   on an official run; on any other run it is reported in
 //!   `diagnostic_breaches`, and the verdict stays `not_evaluated` with its
-//!   reasons. Otherwise `pass` needs an official, complete, correct run, a
-//!   `VmHWM` within the threshold, an `oom_kill` delta of 0 read from
-//!   `memory.events` at launch and at the end, and evidence that the whole
-//!   run used no swap (`memory.swap.peak` 0, or else `memory.swap.max` 0 at
-//!   launch and at the end).
+//!   reasons. Otherwise `pass` needs an official, complete, correct run,
+//!   both the sealed `VmHWM` and the launcher's read after the seal, both
+//!   within the threshold (B6 second delta review 6), an `oom_kill` delta of
+//!   0 read from `memory.events` at launch and at the end, and evidence that
+//!   the whole run used no swap (`memory.swap.peak` 0, or else
+//!   `memory.swap.max` 0 at launch and at the end). Only a worker killed by
+//!   SIGKILL while `oom_kill` rose is a worker OOM kill, and its victim is
+//!   recorded as presumed, never confirmed ([`oom_attribution`]).
 //!
 //! # Peaks
 //!
@@ -241,6 +245,10 @@ pub struct GateInputs {
     pub load_incomplete: Vec<String>,
     /// The worker's sealed `VmHWM`, bytes.
     pub vm_hwm_bytes: Option<u64>,
+    /// The worker's `VmHWM` as the launcher read it from
+    /// `/proc/<pid>/status` after the seal (B6 second delta review 6): a
+    /// pass needs it.
+    pub parent_vm_hwm_bytes: Option<u64>,
     /// `memory.events` `oom_kill`, read by the launcher after the worker.
     pub oom_kill: Option<u64>,
     /// The most swap the whole run used, if there is evidence for the whole
@@ -287,17 +295,26 @@ pub fn gate_verdicts(g: &GateInputs) -> (Gate, Gate) {
     if g.vm_hwm_bytes.is_none() {
         mr.push("no sealed VmHWM from the worker".to_string());
     }
+    if g.parent_vm_hwm_bytes.is_none() {
+        mr.push("no VmHWM read by the launcher after the worker's seal".to_string());
+    }
     if g.oom_kill.is_none() {
         mr.push("memory.events oom_kill was not read".to_string());
     }
     if g.swap_used.is_none() {
         mr.push("no evidence that the whole run used no swap".to_string());
     }
+    // A breach in any reading counts, whatever else is missing.
     let mut breach = Vec::new();
-    if let Some(h) = g.vm_hwm_bytes
-        && h > PEAK_BYTES
-    {
-        breach.push(format!("VmHWM {h} > {PEAK_BYTES}"));
+    for (who, h) in [
+        ("sealed", g.vm_hwm_bytes),
+        ("launcher-read", g.parent_vm_hwm_bytes),
+    ] {
+        if let Some(h) = h
+            && h > PEAK_BYTES
+        {
+            breach.push(format!("{who} VmHWM {h} > {PEAK_BYTES}"));
+        }
     }
     if let Some(k) = g.oom_kill
         && k > 0
@@ -320,7 +337,10 @@ pub fn gate_verdicts(g: &GateInputs) -> (Gate, Gate) {
     let memory = Gate {
         definition: MEMORY_GATE,
         threshold: PEAK_BYTES,
-        measured: g.vm_hwm_bytes,
+        measured: [g.vm_hwm_bytes, g.parent_vm_hwm_bytes]
+            .into_iter()
+            .flatten()
+            .max(),
         verdict: mv,
         reasons,
         diagnostic_breaches: diagnostic,
@@ -866,38 +886,83 @@ pub struct ExitReading {
     pub vm_rss_bytes: Option<u64>,
 }
 
-/// How an OOM kill in the cgroup is attributed (B6 delta review 2), from
-/// the worker's exit and the `oom_kill` delta between launch and the end:
+/// The `oom_kill` counter of `memory.events` between launch and the end,
+/// attributed (B6 delta review 2, second delta review 8).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OomReading {
+    /// End minus launch; `None` if either was not read or the counter went
+    /// backwards.
+    pub delta: Option<u64>,
+    /// The worker was OOM-killed: it died of SIGKILL and the counter rose.
+    pub worker_oom_killed: bool,
+    /// Who the victim was, and how that is known. The harness reads no
+    /// kernel log, so it never confirms the victim: with a cgroup dedicated
+    /// to the run (the launcher and the worker), the worker is *presumed*.
+    pub victim: Option<String>,
+    /// Why this makes the run ineligible, if it does.
+    pub ineligible: Option<String>,
+}
+
+/// What [`OomReading::victim`] says of a worker OOM kill.
+pub const OOM_VICTIM_PRESUMED: &str = "the worker, presumed: the cgroup is dedicated to the run (the launcher and the worker), and no kernel log is read to confirm it";
+
+/// How an OOM kill in the cgroup is attributed, from the worker's exit and
+/// the `oom_kill` delta between launch and the end:
 ///
 /// | The worker | `oom_kill` delta | Reading |
 /// |---|---|---|
-/// | killed by a signal | > 0 | the worker was OOM-killed: a breach |
+/// | killed by SIGKILL | > 0 | the worker was OOM-killed (presumed): a breach |
+/// | killed by another signal | > 0 | unknown: ineligible |
+/// | killed by a signal | 0 | unknown cause: ineligible |
 /// | exited normally | > 0 | another process was OOM-killed: ineligible |
 /// | exited normally | 0 | no OOM kill |
-/// | anything else, or an unread counter | | unknown victim: ineligible |
-///
-/// Returns the delta and, when the run is ineligible, why.
+/// | anything | unread, or the counter went backwards | unknown: ineligible |
 pub fn oom_attribution(
     exit: &WorkerExit,
     at_launch: Option<u64>,
     at_end: Option<u64>,
-) -> (Option<u64>, Option<String>) {
+) -> OomReading {
+    const SIGKILL: i32 = 9;
     let delta = match (at_launch, at_end) {
-        (Some(a), Some(b)) => Some(b.saturating_sub(a)),
-        _ => None,
-    };
-    let why = match (exit.signal, delta) {
-        (_, None) => Some("memory.events oom_kill was not read at launch and at the end: the OOM victim is unknown".to_string()),
-        (Some(_), Some(d)) if d > 0 => None,
-        (None, Some(d)) if d > 0 => Some(format!(
-            "another process in the cgroup was OOM-killed (oom_kill +{d}) while the worker exited normally"
+        (Some(a), Some(b)) if b >= a => Ok(b - a),
+        (Some(a), Some(b)) => Err(format!(
+            "memory.events oom_kill went backwards ({a} at launch, {b} at the end): unknown"
         )),
-        (Some(s), Some(_)) => Some(format!(
-            "the worker was killed by signal {s} with no OOM kill recorded: unknown cause"
-        )),
-        (None, Some(_)) => None,
+        _ => Err(
+            "memory.events oom_kill was not read at launch and at the end: the OOM victim is unknown"
+                .to_string(),
+        ),
     };
-    (delta, why)
+    let mut r = OomReading::default();
+    match (exit.signal, delta) {
+        (_, Err(why)) => r.ineligible = Some(why),
+        (Some(SIGKILL), Ok(d)) if d > 0 => {
+            r.delta = Some(d);
+            r.worker_oom_killed = true;
+            r.victim = Some(OOM_VICTIM_PRESUMED.to_string());
+        }
+        (Some(s), Ok(d)) if d > 0 => {
+            r.delta = Some(d);
+            r.ineligible = Some(format!(
+                "the worker was killed by signal {s} (not SIGKILL) while oom_kill rose by {d}: unknown"
+            ));
+        }
+        (Some(s), Ok(d)) => {
+            r.delta = Some(d);
+            r.ineligible = Some(format!(
+                "the worker was killed by signal {s} with no OOM kill recorded: unknown cause"
+            ));
+        }
+        (None, Ok(d)) if d > 0 => {
+            r.delta = Some(d);
+            r.victim = Some("another process in the cgroup".to_string());
+            r.ineligible = Some(format!(
+                "another process in the cgroup was OOM-killed (oom_kill +{d}) while the worker exited normally"
+            ));
+        }
+        (None, Ok(d)) => r.delta = Some(d),
+    }
+    r
 }
 
 impl LaunchFacts {
@@ -1198,12 +1263,14 @@ pub fn eligibility(
             }
         }
     }
-    let (_, oom) = oom_attribution(
-        &launch.worker_exit,
-        launch.launch_cgroup.at_launch.oom_kill,
-        launch.cgroup.oom_kill,
+    r.extend(
+        oom_attribution(
+            &launch.worker_exit,
+            launch.launch_cgroup.at_launch.oom_kill,
+            launch.cgroup.oom_kill,
+        )
+        .ineligible,
     );
-    r.extend(oom);
     r.extend(launch.identity_failures.iter().cloned());
     match &launch.db_mount {
         None => r.push("the database file's mount is unknown".to_string()),
@@ -1526,7 +1593,21 @@ fn publish(paths: &Paths, run_id: &str, art: &Artifact) -> Result<()> {
     std::fs::hard_link(&tmp, &paths.out)
         .with_context(|| format!("publishing {} (it must not exist)", paths.out.display()))?;
     std::fs::remove_file(&tmp)?;
-    Ok(())
+    // The link is durable only once its directory is (B6 second delta
+    // review 9).
+    sync_parent(&paths.out)
+}
+
+/// `fsync`s the directory holding `path`, so a new name in it is durable.
+/// A bare file name's directory is `.`.
+pub fn sync_parent(path: &Path) -> Result<()> {
+    let dir = match path.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => Path::new("."),
+    };
+    std::fs::File::open(dir)
+        .and_then(|d| d.sync_all())
+        .with_context(|| format!("syncing directory {}", dir.display()))
 }
 
 /// Builds the artifact from the worker's raw results and the launcher's
@@ -1917,20 +1998,17 @@ pub fn assemble(
         reasons: reasons.clone(),
     };
     let swap_used = swap_evidence(&launch.launch_cgroup.at_launch, &launch.cgroup);
-    let (oom_delta, _) = oom_attribution(
+    let oom = oom_attribution(
         &launch.worker_exit,
         launch.launch_cgroup.at_launch.oom_kill,
         launch.cgroup.oom_kill,
     );
-    // The worker's high-water mark: its seal, or the launcher's reading
-    // after the seal if higher (it can only be).
-    let vm_hwm = [
-        launch.seal.as_ref().and_then(|s| s.vm_hwm_bytes),
-        launch.exit_reading.and_then(|e| e.vm_hwm_bytes),
-    ]
-    .into_iter()
-    .flatten()
-    .max();
+    let oom_delta = oom.delta;
+    // The worker's high-water mark: the higher of its seal and the
+    // launcher's reading after the seal (it can only be higher).
+    let sealed_hwm = launch.seal.as_ref().and_then(|s| s.vm_hwm_bytes);
+    let parent_hwm = launch.exit_reading.and_then(|e| e.vm_hwm_bytes);
+    let vm_hwm = [sealed_hwm, parent_hwm].into_iter().flatten().max();
     let (keystroke, memory_gate) = gate_verdicts(&GateInputs {
         ineligible: reasons,
         complete,
@@ -1938,7 +2016,8 @@ pub fn assemble(
         correctness_passed: correctness.passed,
         keystroke_p95_ns: groups["keystroke"].as_ref().map(|p| p.p95_ns),
         load_incomplete: load_incomplete.clone(),
-        vm_hwm_bytes: vm_hwm,
+        vm_hwm_bytes: sealed_hwm,
+        parent_vm_hwm_bytes: parent_hwm,
         oom_kill: oom_delta,
         swap_used,
     });
@@ -1953,6 +2032,7 @@ pub fn assemble(
         "worker_seal": launch.seal,
         "worker_phases": phases,
         "oom_kill_delta": oom_delta,
+        "oom": oom,
         "allocator_whole_run_peak_bytes": launch.seal.as_ref().map_or(allocator_run_peak_bytes, |s| s.allocator_run_peak_bytes),
         "allocator_whole_run_peak_note": "alloc_count::run_peak_bytes in the worker: updated on every allocation, never reset; each import's own window peak is under imports",
         "allocator_live_end_bytes": allocator_live_end_bytes,
@@ -2008,6 +2088,7 @@ mod verdict_tests {
             keystroke_p95_ns: Some(9_000_000),
             load_incomplete: Vec::new(),
             vm_hwm_bytes: Some(400_000_000),
+            parent_vm_hwm_bytes: Some(400_100_000),
             oom_kill: Some(0),
             swap_used: Some(0),
         }
@@ -2026,7 +2107,7 @@ mod verdict_tests {
             (&'static str, &'static str),
         );
         let off = |g: &mut GateInputs| g.ineligible.push("not Linux".into());
-        let cases: [Case; 17] = [
+        let cases: [Case; 21] = [
             ("clean", |_| {}, ("pass", "pass")),
             (
                 "slow keystrokes",
@@ -2080,14 +2161,44 @@ mod verdict_tests {
                 |g| g.vm_hwm_bytes = None,
                 ("pass", "not_evaluated"),
             ),
+            // Second delta review 6: no pass without the launcher's read.
+            (
+                "no launcher read after the seal",
+                |g| g.parent_vm_hwm_bytes = None,
+                ("pass", "not_evaluated"),
+            ),
+            (
+                "no reading at all",
+                |g| {
+                    g.vm_hwm_bytes = None;
+                    g.parent_vm_hwm_bytes = None;
+                },
+                ("pass", "not_evaluated"),
+            ),
             (
                 "VmHWM over",
                 |g| g.vm_hwm_bytes = Some(600_000_001),
                 ("pass", "fail"),
             ),
             (
+                "the launcher's read over, the seal within",
+                |g| g.parent_vm_hwm_bytes = Some(600_000_001),
+                ("pass", "fail"),
+            ),
+            (
+                "a sealed breach without the launcher's read",
+                |g| {
+                    g.vm_hwm_bytes = Some(600_000_001);
+                    g.parent_vm_hwm_bytes = None;
+                },
+                ("pass", "fail"),
+            ),
+            (
                 "VmHWM at the threshold",
-                |g| g.vm_hwm_bytes = Some(600_000_000),
+                |g| {
+                    g.vm_hwm_bytes = Some(600_000_000);
+                    g.parent_vm_hwm_bytes = Some(600_000_000);
+                },
                 ("pass", "pass"),
             ),
             ("an OOM kill", |g| g.oom_kill = Some(1), ("pass", "fail")),
@@ -2097,6 +2208,7 @@ mod verdict_tests {
                     g.oom_kill = Some(1);
                     g.complete = false;
                     g.vm_hwm_bytes = None;
+                    g.parent_vm_hwm_bytes = None;
                 },
                 ("not_evaluated", "fail"),
             ),
@@ -2175,31 +2287,50 @@ mod verdict_tests {
             code: Some(0),
             signal: None,
         };
-        assert_eq!(
-            oom_attribution(&killed, Some(2), Some(3)),
-            (Some(1), None),
+        let terminated = WorkerExit {
+            code: None,
+            signal: Some(15),
+        };
+        let r = oom_attribution(&killed, Some(2), Some(3));
+        assert_eq!(r.delta, Some(1));
+        assert!(
+            r.worker_oom_killed && r.ineligible.is_none(),
             "the worker's OOM"
         );
-        let (d, why) = oom_attribution(&exited, Some(2), Some(3));
-        assert_eq!(d, Some(1));
-        assert!(why.unwrap().contains("another process"));
+        assert_eq!(r.victim.as_deref(), Some(OOM_VICTIM_PRESUMED));
+        // Second delta review 8: only SIGKILL is an OOM kill.
+        let r = oom_attribution(&terminated, Some(2), Some(3));
+        assert!(!r.worker_oom_killed);
+        assert!(r.ineligible.unwrap().contains("not SIGKILL"));
+        let r = oom_attribution(&exited, Some(2), Some(3));
+        assert_eq!(r.delta, Some(1));
+        assert!(!r.worker_oom_killed);
+        assert!(r.ineligible.unwrap().contains("another process"));
         assert_eq!(
             oom_attribution(&exited, Some(2), Some(2)),
-            (Some(0), None),
+            OomReading {
+                delta: Some(0),
+                ..OomReading::default()
+            },
             "no OOM"
         );
         assert!(
             oom_attribution(&killed, Some(2), Some(2))
-                .1
+                .ineligible
                 .unwrap()
                 .contains("unknown cause")
         );
         assert!(
             oom_attribution(&exited, None, Some(0))
-                .1
+                .ineligible
                 .unwrap()
                 .contains("unknown")
         );
+        // A counter that went backwards is unknown, never a delta of 0.
+        let r = oom_attribution(&killed, Some(3), Some(2));
+        assert_eq!(r.delta, None);
+        assert!(!r.worker_oom_killed);
+        assert!(r.ineligible.unwrap().contains("backwards"));
     }
 
     #[test]
