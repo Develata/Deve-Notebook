@@ -236,12 +236,51 @@ pub fn run(
     mut v: Validator<OpMeta>,
     mut ropes: Vec<Rope>,
 ) -> (Validator<OpMeta>, WriterReport, Vec<Rope>, Result<()>) {
+    let mut guard = WriterGuard::new(cx.shared.clone(), cx.queues.clone());
     let mut rep = WriterReport::default();
     let r = run_inner(&cx, &mut v, &mut ropes, &mut rep);
     if let Err(e) = &r {
         cx.shared.fail(format!("writer: {e:#}"));
+        cx.queues.wake_all();
     }
+    guard.returned = true;
     (v, rep, ropes, r)
+}
+
+/// Ends the run if the writer ends without returning (a panic): it sets
+/// the shared failure and wakes every queue waiter, so the verifiers stop
+/// pushing (their `push` returns `false` once the run failed, full queue
+/// or not), drop their channels, and the streamer's blocked `send` returns
+/// (B6 fourth check 3). Nothing then waits on a writer that is gone.
+pub struct WriterGuard {
+    shared: Arc<Shared>,
+    queues: Arc<Queues>,
+    /// Set when the writer returns normally.
+    pub returned: bool,
+}
+
+impl WriterGuard {
+    /// A guard for a writer over `shared` and `queues`.
+    pub fn new(shared: Arc<Shared>, queues: Arc<Queues>) -> Self {
+        Self {
+            shared,
+            queues,
+            returned: false,
+        }
+    }
+}
+
+impl Drop for WriterGuard {
+    fn drop(&mut self) {
+        if std::thread::panicking() || !self.returned {
+            self.shared.fail(if std::thread::panicking() {
+                "writer: panicked".to_string()
+            } else {
+                "writer: ended without returning".to_string()
+            });
+            self.queues.wake_all();
+        }
+    }
 }
 
 fn run_inner(
@@ -551,6 +590,88 @@ fn finish_import(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicU64};
+    use std::sync::{Mutex, mpsc};
+
+    /// B6 fourth check 3: a writer that panics while the bulk queue is full
+    /// must not hang the verifier blocked in `push_bulk`, nor the streamer
+    /// blocked in its `send` behind it.
+    #[test]
+    fn a_writer_panic_wakes_a_full_bulk_queue() {
+        let now = Instant::now();
+        let shared = Arc::new(Shared {
+            clock: super::super::shared::Clock {
+                t0: now,
+                warm_end: now,
+                end: now,
+            },
+            hot: Vec::new(),
+            resolved: Vec::<AtomicU64>::new(),
+            failed: AtomicBool::new(false),
+            failure: Mutex::new(None),
+            interactive_chan: Default::default(),
+            bulk_chan: Default::default(),
+        });
+        let queues = Arc::new(Queues::new(4, 1));
+        assert!(
+            queues.push_bulk(Item::ImportEnd(0), &shared),
+            "the queue is now full"
+        );
+        let (tx, rx) = mpsc::sync_channel::<usize>(1);
+        let (done_tx, done_rx) = mpsc::channel::<&'static str>();
+        // The bulk verifier: blocks in `push_bulk` on the full queue.
+        let verifier = {
+            let (sh, q, d) = (shared.clone(), queues.clone(), done_tx.clone());
+            std::thread::spawn(move || {
+                while let Ok(k) = rx.recv() {
+                    if !q.push_bulk(Item::ImportEnd(k), &sh) {
+                        break;
+                    }
+                }
+                let _ = d.send("verifier");
+            })
+        };
+        // The streamer: blocks in `send` once the channel is full.
+        let streamer = {
+            let d = done_tx.clone();
+            std::thread::spawn(move || {
+                for k in 1..100 {
+                    if tx.send(k).is_err() {
+                        break;
+                    }
+                }
+                let _ = d.send("streamer");
+            })
+        };
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(done_rx.try_recv().is_err(), "both are blocked");
+        // The writer panics.
+        let writer = {
+            let (sh, q) = (shared.clone(), queues.clone());
+            std::thread::spawn(move || {
+                let _g = WriterGuard::new(sh, q);
+                panic!("injected writer failure");
+            })
+        };
+        assert!(writer.join().is_err());
+        let mut done = Vec::new();
+        for _ in 0..2 {
+            done.push(
+                done_rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("a producer still waits on the dead writer"),
+            );
+        }
+        done.sort_unstable();
+        assert_eq!(done, ["streamer", "verifier"]);
+        verifier.join().unwrap();
+        streamer.join().unwrap();
+        assert!(shared.is_failed());
+        assert_eq!(
+            shared.failure.lock().unwrap().as_deref(),
+            Some("writer: panicked")
+        );
+    }
 
     #[test]
     fn the_bulk_cut_checks_the_projected_size_and_the_time() {

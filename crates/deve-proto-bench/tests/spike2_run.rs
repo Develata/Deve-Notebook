@@ -232,7 +232,19 @@ fn a_tiny_run_writes_a_complete_artifact() {
     std::fs::write(&fake, serde_json::to_vec(&rc).unwrap()).unwrap();
     let host = dir.join("host");
     std::fs::create_dir_all(&host).unwrap();
-    std::fs::write(host.join("pmset.txt"), " lowpowermode         0\n").unwrap();
+    for f in ["pmset-before.txt", "pmset-after.txt"] {
+        std::fs::write(host.join(f), " lowpowermode         0\n").unwrap();
+    }
+    // The container's state, bound to the run by the launcher's hostname.
+    let hostname = rc["host"]["hostname"].as_str().unwrap().to_string();
+    let bound = dir.join("bound-state.json");
+    std::fs::write(
+        &bound,
+        format!(
+            r#"[{{"Id":"{hostname}0123","State":{{"Status":"exited","OOMKilled":false,"ExitCode":0}}}}]"#
+        ),
+    )
+    .unwrap();
     let off = dir.join("run-official-noraw.json");
     let r = Command::new(exe)
         .args(["spike2-report", "--receipt"])
@@ -241,6 +253,8 @@ fn a_tiny_run_writes_a_complete_artifact() {
         .arg(dir.join("gone.raw.jsonl"))
         .arg("--host-evidence")
         .arg(&host)
+        .arg("--container-state")
+        .arg(&bound)
         .arg("--out")
         .arg(&off)
         .output()
@@ -262,6 +276,48 @@ fn a_tiny_run_writes_a_complete_artifact() {
         "the breach is kept: {m}"
     );
     assert_eq!(o["host_evidence"]["low_power_mode"], false);
+    assert_eq!(o["timing"], "d41-viewer-rope");
+    // The same receipt with Low Power Mode on after the run, and no
+    // container state: each is a reason (fourth check 2, 4).
+    std::fs::write(host.join("pmset-after.txt"), " lowpowermode         1\n").unwrap();
+    let off2 = dir.join("run-official-noraw-2.json");
+    let r = Command::new(exe)
+        .args(["spike2-report", "--receipt"])
+        .arg(&fake)
+        .arg("--raw")
+        .arg(dir.join("gone.raw.jsonl"))
+        .arg("--host-evidence")
+        .arg(&host)
+        .arg("--out")
+        .arg(&off2)
+        .output()
+        .unwrap();
+    assert!(!r.status.success());
+    let o: Value = serde_json::from_slice(&std::fs::read(&off2).unwrap()).unwrap();
+    let reasons = o["eligibility"]["reasons"].to_string();
+    for want in [
+        "Low Power Mode (pmset-after.txt)",
+        "changed around the run",
+        "no valid container state",
+    ] {
+        assert!(reasons.contains(want), "{want}: {reasons}");
+    }
+    // A receipt of another timing is refused, with no artifact (fourth
+    // check 5).
+    let mut old = rc.clone();
+    old["timing"] = "d39-visible".into();
+    let oldp = dir.join("old.receipt.json");
+    std::fs::write(&oldp, serde_json::to_vec(&old).unwrap()).unwrap();
+    let r = Command::new(exe)
+        .args(["spike2-report", "--receipt"])
+        .arg(&oldp)
+        .arg("--out")
+        .arg(dir.join("old.json"))
+        .output()
+        .unwrap();
+    assert!(!r.status.success());
+    assert!(String::from_utf8_lossy(&r.stderr).contains("refusing"));
+    assert!(!dir.join("old.json").exists());
     // A missing receipt (B6 third check 2): an infrastructure-failure
     // artifact from the container's state, with no verdict.
     let state = dir.join("container-state.json");
@@ -303,10 +359,17 @@ fn a_tiny_run_writes_a_complete_artifact() {
         serde_json::to_vec(&reserved).unwrap(),
     )
     .unwrap();
+    // An empty container state (a failed `docker inspect` redirected) is
+    // an evidence error in the artifact, not a reason to stop before the
+    // reserved receipt (fourth check 2).
+    let empty = dir.join("empty-state.json");
+    std::fs::write(&empty, "").unwrap();
     let infra2 = dir.join("run-infra2.json");
     let r = Command::new(exe)
         .args(["spike2-report", "--receipt"])
         .arg(dir.join("r9.receipt.json"))
+        .arg("--container-state")
+        .arg(&empty)
         .arg("--out")
         .arg(&infra2)
         .output()
@@ -315,6 +378,8 @@ fn a_tiny_run_writes_a_complete_artifact() {
     let i: Value = serde_json::from_slice(&std::fs::read(&infra2).unwrap()).unwrap();
     assert_eq!(i["schema"], INFRA_SCHEMA);
     assert_eq!(i["reserved_receipt"]["phase"], "reserved");
+    assert_eq!(i["evidence_errors"].as_array().unwrap().len(), 1, "{i}");
+    assert_eq!(i["timing"], "d41-viewer-rope");
     // An existing artifact is never overwritten (B6 delta review 6), and a
     // second run on the same database is refused (B6 review 13).
     let again = Command::new(exe)
@@ -510,6 +575,13 @@ fn a_tiny_run_writes_a_complete_artifact() {
         .collect();
     assert!(
         !reasons.iter().any(|r| r.contains("frame file")),
+        "{reasons:?}"
+    );
+    // The import schedule is met and known (fourth check 1).
+    assert!(
+        !reasons.iter().any(|r| r.contains("was blocked")
+            || r.contains("completion record")
+            || r.contains("the plan's arrival")),
         "{reasons:?}"
     );
     assert!(

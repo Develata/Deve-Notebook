@@ -349,6 +349,13 @@ impl Queues {
         true
     }
 
+    /// Wakes every waiter (B6 fourth check 3): producers waiting for space
+    /// re-check the run's failure, the writer re-checks its queues.
+    pub fn wake_all(&self) {
+        self.ready.notify_all();
+        self.space.notify_all();
+    }
+
     /// Marks a producer done.
     pub fn close(&self, bulk: bool) {
         let mut q = self.inner.lock().expect("queue lock");

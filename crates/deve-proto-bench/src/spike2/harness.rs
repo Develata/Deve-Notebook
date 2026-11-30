@@ -26,8 +26,12 @@
 //!    (run ID, cgroup path, window), prints `sealed`, and then only blocks
 //!    on stdin until EOF and exits. The launcher reads the worker's `VmHWM`
 //!    and `VmRSS` from `/proc/<pid>/status` (the exit reading) and its
-//!    cgroup again while it blocks, so that reading is final (B6 third
-//!    check 4), then closes stdin.
+//!    cgroup again while it blocks, reads `/proc/<pid>/status` once more
+//!    just before it closes stdin (`exit_reading_before_close`; B6 fourth
+//!    check 6), then closes stdin. The memory gate takes the highest of
+//!    the seal and both readings. Why nothing after `sealed` can raise the
+//!    peak is argued in [`super::worker`], "The seal"; no `wait4` peak is
+//!    read (it needs libc or `unsafe`).
 //! 4. As soon as `wait` returns, the launcher reads the cgroup's final
 //!    values and writes the final receipt ([`receipt::RunReceipt`]: the run
 //!    ID, role, exit status and signal, the cgroup at launch and at the end,
@@ -72,10 +76,14 @@
 //! (`/proc/self/cgroup` reads `0::/`, `/sys/fs/cgroup` is the container's
 //! cgroup), holding the launcher and the worker, on a fresh named volume
 //! (ext4). Setup and the report run in separate containers without limits
-//! on the same volume. The measured container is kept after it exits
-//! (no `--rm`) so its state can be read from outside. With
-//! `RUN=<run name>`, `IMAGE=deve-spike2:<commit>`, `VOL=spike2-$RUN` and
-//! `EV=<host evidence directory>/$RUN`:
+//! on the same volume. Every docker command names the Docker Desktop
+//! context and the platform. The measured container is kept after it exits
+//! (no `--rm`); its ID is written on the host (`--cidfile`); its state is
+//! read from outside, checked, and saved before the container is removed,
+//! and it is removed only then. With `RUN=<run name>`,
+//! `IMAGE=deve-spike2:<commit>`, `VOL=spike2-$RUN` and
+//! `EV=<host evidence directory>/$RUN` (the commands are written for zsh
+//! or bash; `jq` is on the host):
 //!
 //! 1. **Build** from a fresh `git clone` at the commit (a clone, not a
 //!    `git worktree`: a worktree's `.git` points at a host path the image
@@ -88,7 +96,7 @@
 //!
 //!    ```text
 //!    git clone <repo> spike2-src && cd spike2-src && git checkout <commit>
-//!    docker build --platform linux/arm64 -t "$IMAGE" -f - . <<'EOF'
+//!    docker --context desktop-linux build --platform linux/arm64 -t "$IMAGE" -f - . <<'EOF'
 //!    FROM rust:1.97.0-trixie
 //!    WORKDIR /src
 //!    COPY . .
@@ -109,53 +117,71 @@
 //!    directory on the volume:
 //!
 //!    ```text
-//!    docker volume create "$VOL"
-//!    docker run --platform linux/arm64 --rm -v "$VOL":/data -v <traces>:/traces:ro "$IMAGE" \
+//!    docker --context desktop-linux volume create "$VOL"
+//!    docker --context desktop-linux run --platform linux/arm64 --rm -v "$VOL":/data -v <traces>:/traces:ro "$IMAGE" \
 //!      sh -c 'mkdir -p /data/evidence && /src/target/release/deve-proto-bench spike2-setup --out-dir /data --trace-dir /traces --sha-file /src/crates/deve-proto-bench/traces.sha256'
 //!    ```
 //!
-//! 3. **Host evidence**, on the host, before the run (the report reads Low
-//!    Power Mode from `pmset -g`; an official verdict needs it off):
+//! 3. **Host evidence before the run**, on the host, before the setup is
+//!    consumed (the report needs Low Power Mode off in both `pmset`
+//!    readings, before and after, for an official verdict, and records any
+//!    change):
 //!
 //!    ```text
-//!    mkdir -p "$EV/host" "$EV/volume"
-//!    pmset -g > "$EV/host/pmset.txt"
-//!    docker context show > "$EV/host/docker-context.txt"
-//!    docker version > "$EV/host/docker-version.txt"
+//!    mkdir -p "$EV/host" "$EV/volume" "$EV/report"
+//!    pmset -g > "$EV/host/pmset-before.txt"
+//!    docker --context desktop-linux context show > "$EV/host/docker-context.txt"
+//!    docker --context desktop-linux version > "$EV/host/docker-version.txt"
 //!    ```
 //!
 //! 4. **Run**, official, in the limited container (`--memory-swap` equal to
-//!    `--memory` gives `memory.swap.max` 0), kept after it exits; its state
-//!    and its output are then recorded from outside, and only then is it
-//!    removed. The launcher prints the run ID and the receipt's path
-//!    (`/data/evidence/<run-id>.receipt.json`) on its output:
+//!    `--memory` gives `memory.swap.max` 0), kept after it exits. The
+//!    launcher prints the run ID and the receipt's path
+//!    (`/data/evidence/<run-id>.receipt.json`) on its output. Then, on the
+//!    host: the container's state is read into a temporary file, checked
+//!    (it parses, and holds `State.ExitCode` and `State.OOMKilled`), and
+//!    only then moved to `container-state.json`; its output is saved; and
+//!    only after both does `rm` remove it. If any step fails, the chain
+//!    stops and the container stays, to be inspected again.
 //!
 //!    ```text
-//!    docker run --platform linux/arm64 --name "spike2-$RUN" \
+//!    docker --context desktop-linux run --platform linux/arm64 --cidfile "$EV/host/cid" \
 //!      --memory=768000000 --memory-swap=768000000 --cpuset-cpus=0,1 -v "$VOL":/data "$IMAGE" \
 //!      /src/target/release/deve-proto-bench spike2-run --role official --build-receipt /build-receipt.json \
 //!      --out-dir /data --out /data/evidence/$RUN.json
-//!    docker inspect "spike2-$RUN" > "$EV/host/container-state.json"
-//!    docker logs "spike2-$RUN" > "$EV/host/container-logs.txt" 2>&1
-//!    docker rm "spike2-$RUN"
+//!    CID="$(cat "$EV/host/cid")"
+//!    docker --context desktop-linux inspect "$CID" > "$EV/host/container-state.tmp" \
+//!      && jq -e '.[0].State | (.ExitCode | type == "number") and (.OOMKilled | type == "boolean")' \
+//!           "$EV/host/container-state.tmp" \
+//!      && mv "$EV/host/container-state.tmp" "$EV/host/container-state.json" \
+//!      && docker --context desktop-linux logs "$CID" > "$EV/host/container-logs.txt" 2>&1 \
+//!      && docker --context desktop-linux rm "$CID"
+//!    pmset -g > "$EV/host/pmset-after.txt"
 //!    ```
 //!
 //! 5. **Report**, unlimited, on the same volume, with the host evidence
-//!    mounted read-only (if the receipt is missing, add `--out
-//!    /data/evidence/$RUN.json` and point `--receipt` at the path the
-//!    launcher announced; the report then writes an infrastructure-failure
-//!    artifact):
+//!    mounted read-only. The report checks the container's state against
+//!    the receipt (its ID against the launcher's hostname, its exit code,
+//!    its OOM flag) and records any evidence it cannot read as an error in
+//!    the artifact:
 //!
 //!    ```text
-//!    docker run --platform linux/arm64 --rm -v "$VOL":/data -v "$EV/host":/host:ro "$IMAGE" \
+//!    docker --context desktop-linux run --platform linux/arm64 --rm -v "$VOL":/data -v "$EV/host":/host:ro "$IMAGE" \
 //!      /src/target/release/deve-proto-bench spike2-report --receipt /data/evidence/<run-id>.receipt.json \
 //!      --container-state /host/container-state.json --host-evidence /host
 //!    ```
 //!
+//!    If the receipt is missing (the launcher's output names the path it
+//!    announced), add `--out /data/evidence/$RUN.json`: the report then
+//!    writes an infrastructure-failure artifact from the reserved receipt
+//!    and the container's state. If the volume is full, write the artifact
+//!    to a host directory instead, with `-v "$EV/report":/report` and
+//!    `--out /report/$RUN.json`.
+//!
 //! 6. **Copy the evidence out** (the artifact, the receipt, the raw file):
 //!
 //!    ```text
-//!    docker run --platform linux/arm64 --rm -v "$VOL":/data -v "$EV/volume":/out "$IMAGE" cp -a /data/evidence/. /out/
+//!    docker --context desktop-linux run --platform linux/arm64 --rm -v "$VOL":/data -v "$EV/volume":/out "$IMAGE" cp -a /data/evidence/. /out/
 //!    ```
 //!
 //! A non-gating Linux run elsewhere (hostdare-e) uses `--role diagnostic`,
@@ -203,7 +229,9 @@
 //!   counts; the five import sections with their frame counts;
 //! - no import was blocked: imports keep their absolute arrival times, and
 //!   one whose previous import completed after its scheduled arrival makes
-//!   the run ineligible ([`blocked_imports`]; no grace). A streamer that
+//!   the run ineligible ([`import_schedule_check`]: every scheduled import
+//!   against its successor's scheduled arrival; a missing completion
+//!   record makes eligibility unknown; no grace). A streamer that
 //!   wakes late on its own is recorded, not gating; an import that drains
 //!   past the end of the window is reported separately.
 //! - the load is complete: the keystrokes the launcher plans independently
@@ -214,9 +242,16 @@
 //!   blocked and whether the load was complete are unknown, so the run is
 //!   ineligible and neither gate gives `pass` or `fail`; a breach and the
 //!   OOM evidence are kept as diagnostics (B6 third check 3);
-//! - where the container's state is given, its exit code and its OOM flag
-//!   agree with the receipt; for an official run, the host evidence shows
-//!   Low Power Mode off (`pmset -g`, D40).
+//! - the container's state (`docker inspect`, `--container-state`) is the
+//!   run's (its ID starts with the hostname the launcher recorded), and
+//!   its exit code and OOM flag agree with the receipt; an official run
+//!   needs it. Evidence given to the report but unreadable or invalid is
+//!   an error recorded in the artifact, and makes the run ineligible;
+//! - for an official run, the host evidence shows Low Power Mode off in
+//!   both `pmset -g` readings, before the run and after it
+//!   (`pmset-before.txt`, `pmset-after.txt`; D40), with no change;
+//! - the receipt's timing is this binary's ([`TIMING`], D41); the report
+//!   refuses any other.
 //!
 //! # Verdicts
 //!
@@ -269,7 +304,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// The artifact's schema.
-pub const SCHEMA: &str = "deve-proto-bench/b6-spike2/v1";
+pub const SCHEMA: &str = "deve-proto-bench/b6-spike2/v2";
+
+/// The keystroke interval this binary measures (B6 fourth check 5): it
+/// ends at the viewer-text update (D41), not at a full `visible()` (D39).
+/// Receipts and artifacts carry it, and the report refuses a receipt with
+/// any other.
+pub const TIMING: &str = "d41-viewer-rope";
 
 /// The plan's statement of what a PASS certifies, verbatim
 /// (`docs/work/1b-b6.md`, "Scope").
@@ -561,6 +602,10 @@ pub struct Correctness {
 pub struct Artifact {
     /// [`SCHEMA`].
     pub schema: &'static str,
+    /// [`TIMING`].
+    pub timing: &'static str,
+    /// The keystroke interval's definition ([`KEYSTROKE_GATE`]).
+    pub timing_definition: &'static str,
     /// UTC date and Unix seconds.
     pub generated_utc_date: String,
     /// Unix seconds.
@@ -999,6 +1044,8 @@ pub struct LaunchFacts {
     pub container_state: Option<receipt::ContainerState>,
     /// The host evidence (`--host-evidence`).
     pub host_evidence: Option<receipt::HostEvidence>,
+    /// Evidence given to the report that could not be read or is invalid.
+    pub evidence_errors: Vec<String>,
 }
 
 /// The cgroup at launch (B6 delta review 2).
@@ -1374,6 +1421,7 @@ pub fn eligibility(
     meta: &SetupMeta,
     launch: &LaunchFacts,
     stream: &[StreamRec],
+    window: (u64, u64),
 ) -> Vec<String> {
     let rc = &launch.receipt;
     let mut r = Vec::new();
@@ -1458,42 +1506,104 @@ pub fn eligibility(
     if !launch.raw_written {
         r.push("the raw results are missing or unreadable: whether an import was blocked, and whether the load was complete, is unknown".to_string());
     }
-    // The container from outside, where given (B6 third check 2).
-    if let Some(c) = &launch.container_state {
-        r.extend(c.disagreements(rc));
+    // Evidence given but unreadable or invalid (B6 fourth check 2).
+    r.extend(
+        launch
+            .evidence_errors
+            .iter()
+            .map(|e| format!("evidence error: {e}")),
+    );
+    // The container from outside (B6 third check 2, fourth check 2): bound
+    // to the run, its exit and OOM flag agreeing with the receipt; an
+    // official verdict needs it.
+    match &launch.container_state {
+        Some(c) => r.extend(c.disagreements(rc)),
+        None if rc.role == Role::Official => r.push(
+            "no valid container state (--container-state): the container's exit is not evidenced from outside".to_string(),
+        ),
+        None => {}
     }
     // The host's Low Power Mode (D40), from the host evidence: an official
-    // verdict needs it off and recorded (B6 third check 6).
+    // verdict needs it off before and after the run (B6 third check 6,
+    // fourth check 4).
     if rc.role == Role::Official {
-        match launch.host_evidence.as_ref().and_then(|h| h.low_power_mode) {
-            Some(false) => {}
-            Some(true) => r.push("the host was in Low Power Mode (host evidence)".to_string()),
-            None => r.push(
-                "the host's Low Power Mode is unknown: no `pmset -g` output in --host-evidence"
-                    .to_string(),
-            ),
+        match &launch.host_evidence {
+            Some(h) => r.extend(h.power_failures()),
+            None => r.push("the host's Low Power Mode is unknown: no --host-evidence".to_string()),
         }
     }
-    for k in blocked_imports(stream) {
-        r.push(format!(
-            "import {k} was blocked: the previous import completed after its scheduled arrival"
-        ));
+    if launch.raw_written {
+        let check = import_schedule_check(&import_arrivals_ns(params, window.0), window.1, stream);
+        for k in check.blocked {
+            r.push(format!(
+                "import {k} was blocked: the previous import completed after its scheduled arrival"
+            ));
+        }
+        r.extend(check.unknown);
     }
     r
 }
 
-/// The imports whose scheduled arrival was blocked (B6 delta review 8):
-/// the previous import completed after it, by the writer's own completion
-/// stamp (`completed_ns`), not by when the streamer received it. Imports are released one at a
-/// time, so a blocked arrival did not happen when the plan says. No grace:
-/// the plan has none. A streamer that wakes late on its own is not
-/// blocked; an import that drains past the window is a separate field.
-pub fn blocked_imports(stream: &[StreamRec]) -> Vec<usize> {
-    stream
-        .windows(2)
-        .filter(|w| w[1].k == w[0].k + 1 && w[0].completed_ns > w[1].scheduled_ns)
-        .map(|w| w[1].k)
+/// Each import's scheduled arrival, ns from the run's start: the window's
+/// start plus its offset, as the streamer schedules it.
+pub fn import_arrivals_ns(params: &RunParams, warm_end_ns: u64) -> Vec<u64> {
+    params
+        .import_at_s
+        .iter()
+        .map(|&s| warm_end_ns + std::time::Duration::from_secs_f64(s.max(0.0)).as_nanos() as u64)
         .collect()
+}
+
+/// The import schedule against the streamer's records (B6 delta review 8,
+/// fourth check 1).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ImportCheck {
+    /// Imports whose scheduled arrival was blocked.
+    pub blocked: Vec<usize>,
+    /// Why the schedule's eligibility is unknown, if it is.
+    pub unknown: Vec<String>,
+}
+
+/// Checks every scheduled import `k` that has a successor, from the
+/// schedule (`arrivals_ns`, ns from the run's start), never from adjacent
+/// records alone: `k + 1` was blocked if `k`'s completion stamp
+/// (`completed_ns`, the writer's) is after `k + 1`'s scheduled arrival.
+/// Imports are released one at a time, so a blocked arrival did not
+/// happen when the plan says; there is no grace. If `k` has no completion
+/// record while `k + 1` was scheduled inside the window (before `end_ns`),
+/// whether `k + 1` was blocked is unknown, and so is the run's
+/// eligibility. A record whose scheduled arrival is not the plan's (by
+/// more than 1 µs) also makes it unknown. A streamer that wakes late on its
+/// own is not blocked; an import that drains past the window is a
+/// separate field.
+pub fn import_schedule_check(
+    arrivals_ns: &[u64],
+    end_ns: u64,
+    stream: &[StreamRec],
+) -> ImportCheck {
+    let mut c = ImportCheck::default();
+    for s in stream {
+        match arrivals_ns.get(s.k) {
+            Some(&a) if a.abs_diff(s.scheduled_ns) <= 1_000 => {}
+            planned => c.unknown.push(format!(
+                "import {}'s record says scheduled at {} ns, the plan's arrival is {planned:?}",
+                s.k, s.scheduled_ns
+            )),
+        }
+    }
+    for k in 0..arrivals_ns.len().saturating_sub(1) {
+        let next = arrivals_ns[k + 1];
+        match stream.iter().find(|s| s.k == k) {
+            Some(s) if s.completed_ns > next => c.blocked.push(k + 1),
+            Some(_) => {}
+            None if next < end_ns => c.unknown.push(format!(
+                "import {k} has no completion record while import {} was scheduled in the window: whether it was blocked is unknown",
+                k + 1
+            )),
+            None => {}
+        }
+    }
+    c
 }
 
 /// The most swap the whole run used, if there is evidence for the whole
@@ -1618,6 +1728,8 @@ pub fn cmd(args: &[String]) -> Result<()> {
     let mut rc = RunReceipt {
         schema: receipt::RUN_RECEIPT_SCHEMA.to_string(),
         phase: receipt::RECEIPT_RESERVED.to_string(),
+        timing: TIMING.to_string(),
+        timing_definition: KEYSTROKE_GATE.to_string(),
         role,
         run_id: run_id.clone(),
         launched_unix,
@@ -1643,6 +1755,7 @@ pub fn cmd(args: &[String]) -> Result<()> {
         worker_cgroup_at_seal: None,
         handshake: String::new(),
         exit_reading: None,
+        exit_reading_before_close: None,
         worker_exit: WorkerExit::default(),
         cgroup_end: sample::final_sample(&None),
     };
@@ -1709,6 +1822,16 @@ pub fn cmd(args: &[String]) -> Result<()> {
     } else {
         None
     };
+    // Once more, just before closing the worker's stdin (B6 fourth check
+    // 6): the worker is still blocked in its read, so this is its last
+    // reading before it exits.
+    let exit_reading_before_close = sealed.then(|| {
+        let (vm_hwm_bytes, vm_rss_bytes) = sample::proc_memory(pid);
+        ExitReading {
+            vm_hwm_bytes,
+            vm_rss_bytes,
+        }
+    });
     drop(child.stdin.take());
     let status = child.wait().context("waiting for the worker")?;
     // Immediately: the exit status and the cgroup's final values.
@@ -1731,6 +1854,7 @@ pub fn cmd(args: &[String]) -> Result<()> {
     rc.worker_cgroup_at_seal = worker_cgroup_at_seal;
     rc.handshake = handshake;
     rc.exit_reading = exit_reading;
+    rc.exit_reading_before_close = exit_reading_before_close;
     rc.worker_exit = worker_exit;
     rc.cgroup_end = cgroup_end;
     receipt::finish_receipt(&receipt_tmp, &receipt_path, &rc)?;
@@ -2159,7 +2283,8 @@ pub fn assemble(
     keystroke_counts["concurrency"] = concurrency;
 
     // Imports.
-    let blocked = blocked_imports(&stream);
+    let blocked =
+        import_schedule_check(&import_arrivals_ns(params, warm_end_ns), end_ns, &stream).blocked;
     let mut imports = Vec::new();
     for (k, sec) in meta.imports.iter().enumerate() {
         let s = stream.iter().find(|s| s.k == k).cloned();
@@ -2256,7 +2381,8 @@ pub fn assemble(
     };
 
     // Gates: one eligibility check for both (module docs).
-    let reasons = super::harness::eligibility(params, meta, &launch, &stream);
+    let reasons =
+        super::harness::eligibility(params, meta, &launch, &stream, (warm_end_ns, end_ns));
     let plan_defaults =
         meta.params == SetupParams::default() && *params == RunParams::plan(meta.imports.len());
     let eligibility = Eligibility {
@@ -2274,7 +2400,11 @@ pub fn assemble(
     // The worker's high-water mark: the higher of its seal and the
     // launcher's reading after the seal (it can only be higher).
     let sealed_hwm = launch.seal.as_ref().and_then(|s| s.vm_hwm_bytes);
-    let parent_hwm = rc.exit_reading.and_then(|e| e.vm_hwm_bytes);
+    let parent_hwm = [rc.exit_reading, rc.exit_reading_before_close]
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.vm_hwm_bytes)
+        .max();
     let vm_hwm = [sealed_hwm, parent_hwm].into_iter().flatten().max();
     let (keystroke, memory_gate) = gate_verdicts(&GateInputs {
         ineligible: reasons,
@@ -2296,6 +2426,7 @@ pub fn assemble(
         "worker_vm_hwm_bytes": vm_hwm,
         "worker_sealed_vm_hwm_bytes": launch.seal.as_ref().and_then(|s| s.vm_hwm_bytes),
         "worker_exit_reading": rc.exit_reading,
+        "worker_exit_reading_before_close": rc.exit_reading_before_close,
         "worker_seal": launch.seal,
         "worker_phases": phases,
         "oom_kill_delta": oom_delta,
@@ -2318,6 +2449,8 @@ pub fn assemble(
     let (unix, date) = now_utc();
     Artifact {
         schema: SCHEMA,
+        timing: TIMING,
+        timing_definition: KEYSTROKE_GATE,
         generated_utc_date: date,
         generated_unix: unix,
         host: rc.host.clone(),
@@ -2806,13 +2939,59 @@ mod verdict_tests {
             rec(1, 10_000_000_000, 10_900_000_000, 12_000_000_000),
             rec(2, 15_000_000_000, 17_000_000_000, 18_000_000_000),
         ];
-        assert_eq!(blocked_imports(&s), vec![1]);
+        let at = [5_000_000_000, 10_000_000_000, 15_000_000_000];
+        let end = 20_000_000_000;
+        let check = |s: &[StreamRec]| import_schedule_check(&at, end, s);
+        assert_eq!(check(&s).blocked, vec![1]);
+        assert!(check(&s).unknown.is_empty());
         // Completed on time (9.9 s, before the next arrival at 10 s), but
         // the streamer received the report late (10.2 s): not blocked.
         let mut late_receipt = s.clone();
         late_receipt[0].completed_ns = 9_900_000_000;
         late_receipt[0].end_ns = 10_200_000_000;
-        assert_eq!(blocked_imports(&late_receipt), Vec::<usize>::new());
+        assert_eq!(check(&late_receipt), ImportCheck::default());
+        // The reviewer's case (fourth check 1): S2 (import 0) completes
+        // late, then S3's (import 1) commit fails, so it has no record. The
+        // schedule still sees import 1 blocked, and import 2's eligibility
+        // as unknown; adjacent records alone saw nothing.
+        let cut = [s[0].clone()];
+        let c = check(&cut);
+        assert_eq!(c.blocked, vec![1]);
+        assert_eq!(c.unknown.len(), 1, "{c:?}");
+        // Completed on time but the next record is missing: unknown.
+        let c = check(&late_receipt[..1]);
+        assert!(c.blocked.is_empty());
+        assert_eq!(c.unknown.len(), 1);
+        // A successor scheduled after the window: no claim.
+        assert_eq!(
+            import_schedule_check(&at, 12_000_000_000, &late_receipt[..1]),
+            ImportCheck::default()
+        );
+        // A record at another time than the plan's: unknown.
+        let mut moved = late_receipt.clone();
+        moved[2].scheduled_ns += 5_000;
+        assert_eq!(check(&moved).unknown.len(), 1);
+        // And the gates: with the memory breach of that run, its
+        // ineligibility keeps the breach a diagnostic, never an official
+        // `fail`.
+        let mut g = clean();
+        g.complete = false;
+        g.ineligible = c_reasons(&check(&cut));
+        g.vm_hwm_bytes = Some(700_000_000);
+        g.parent_vm_hwm_bytes = Some(700_000_000);
+        let (_, m) = gate_verdicts(&g);
+        assert_eq!(m.verdict, "not_evaluated");
+        assert!(!m.diagnostic_breaches.is_empty());
+    }
+
+    fn c_reasons(c: &ImportCheck) -> Vec<String> {
+        let mut r: Vec<String> = c
+            .blocked
+            .iter()
+            .map(|k| format!("import {k} blocked"))
+            .collect();
+        r.extend(c.unknown.iter().cloned());
+        r
     }
 
     #[test]

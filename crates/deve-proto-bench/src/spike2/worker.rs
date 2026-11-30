@@ -32,7 +32,25 @@
 //! seal. It prints `ready` before that reading (with its stdout and stdin
 //! handles set up) and `sealed` after the seal is synced; after `sealed`
 //! it only blocks on stdin until EOF and exits, so the launcher's read of
-//! its `VmHWM` while it blocks is final. Percentiles, the artifact and its JSON are built by the report
+//! its `VmHWM` while it blocks is final.
+//!
+//! **No allocation path after `sealed`** (B6 fourth check 6). After the
+//! flush of `sealed`, the worker runs only a loop of `Read::read` on the
+//! `StdinLock` taken before the seal's reading, into a one-byte array on
+//! the stack. `stdin()` built its `BufReader` (its 8 KiB buffer allocated
+//! once, then) at that earlier call; a read smaller than that buffer goes
+//! through `fill_buf`, a `read(2)` into the existing buffer. The launcher
+//! never writes to the pipe, so the only result is EOF (0 bytes, nothing
+//! written into the buffer's pages) or `EINTR`, which the loop retries
+//! without allocating. On EOF the function returns `Ok(())`: the stdout
+//! and stdin locks are dropped (no allocation), `main` returns, and the
+//! runtime's exit flushes an already-empty stdout buffer. Only a read
+//! error allocates (its `anyhow` error), and that run then ends with an
+//! error exit. So, of the worker's resident memory, nothing grows after
+//! the seal's reading except the seal's own serialization and the file
+//! append before `sealed`, which the launcher's readings cover. This is an
+//! argument from the source of Rust 1.97.0's `std::io::stdio`, not a
+//! measurement. Percentiles, the artifact and its JSON are built by the report
 //! (`spike2-run --mode report`), in another process outside the measured
 //! cgroup, so the sealed `VmHWM` covers all of the worker's work and none
 //! of the report's.
@@ -689,7 +707,15 @@ pub fn run(
     };
     let iv = iver.join().expect("the interactive verifier panicked");
     let bv = bver.join().expect("the bulk verifier panicked");
-    let (mut v, wrep, ropes, wres) = writer_h.join().expect("the writer panicked");
+    // A writer panic has already failed the run and woken every queue
+    // waiter (`writer::WriterGuard`); the worker then ends with an error,
+    // and the report builds the failure artifact from the receipt.
+    let Ok((mut v, wrep, ropes, wres)) = writer_h.join() else {
+        bail!(
+            "the writer panicked: {:?}",
+            shared.failure.lock().expect("lock")
+        );
+    };
     let cold_recs = match reader_h.join().expect("the reader panicked") {
         Ok(r) => r,
         Err(e) => {

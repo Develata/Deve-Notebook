@@ -41,7 +41,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// The run receipt's schema.
-pub const RUN_RECEIPT_SCHEMA: &str = "deve-proto-bench/b6-spike2-receipt/v1";
+pub const RUN_RECEIPT_SCHEMA: &str = "deve-proto-bench/b6-spike2-receipt/v2";
 /// A receipt written before the worker starts, to reserve its space.
 pub const RECEIPT_RESERVED: &str = "reserved";
 /// A receipt written after the worker exited.
@@ -495,6 +495,10 @@ pub struct RunReceipt {
     /// [`RECEIPT_RESERVED`] while the worker runs (the worker's fields are
     /// placeholders), [`RECEIPT_FINAL`] once it has exited.
     pub phase: String,
+    /// The keystroke interval's definition measured ([`harness::TIMING`]).
+    pub timing: String,
+    /// Its text ([`harness::KEYSTROKE_GATE`]).
+    pub timing_definition: String,
     /// The run's role.
     pub role: Role,
     /// The run ID.
@@ -548,6 +552,9 @@ pub struct RunReceipt {
     pub handshake: String,
     /// The worker's `VmHWM` and `VmRSS` read by the launcher after the seal.
     pub exit_reading: Option<ExitReading>,
+    /// The same, read once more just before the launcher closed the
+    /// worker's stdin (B6 fourth check 6).
+    pub exit_reading_before_close: Option<ExitReading>,
     /// How the worker ended.
     pub worker_exit: WorkerExit,
     /// The cgroup read as soon as the worker had exited (its `vm_*` fields
@@ -599,6 +606,13 @@ impl ContainerState {
         };
         let s = |p: &str| c.pointer(p).and_then(|x| x.as_str()).map(str::to_string);
         let i = |p: &str| c.pointer(p).and_then(serde_json::Value::as_i64);
+        if i("/State/ExitCode").is_none()
+            || c.pointer("/State/OOMKilled")
+                .and_then(serde_json::Value::as_bool)
+                .is_none()
+        {
+            bail!("no State.ExitCode or State.OOMKilled: not the state of an exited container");
+        }
         Ok(Self {
             id: s("/Id"),
             name: s("/Name"),
@@ -618,11 +632,20 @@ impl ContainerState {
         })
     }
 
-    /// Where it disagrees with the receipt: the launcher's exit code (0
-    /// when the worker exited 0, else 1) and an OOM kill Docker saw that
-    /// the receipt's `oom_kill` delta does not show.
+    /// Where it disagrees with the receipt: the container is not the run's
+    /// (its ID does not start with the hostname the launcher recorded,
+    /// which Docker sets to the container's short ID), the launcher's exit
+    /// code (0 when the worker exited 0, else 1), and an OOM kill Docker
+    /// saw that the receipt's `oom_kill` delta does not show.
     pub fn disagreements(&self, rc: &RunReceipt) -> Vec<String> {
         let mut bad = Vec::new();
+        let hostname = rc.host.get("hostname").and_then(serde_json::Value::as_str);
+        match (self.id.as_deref(), hostname) {
+            (Some(id), Some(h)) if !h.is_empty() && id.starts_with(h) => {}
+            (id, h) => bad.push(format!(
+                "the container {id:?} is not the run's: the launcher's hostname is {h:?}"
+            )),
+        }
         let want = if rc.worker_exit.code == Some(0) { 0 } else { 1 };
         if self.exit_code != Some(want) {
             bad.push(format!(
@@ -647,18 +670,27 @@ impl ContainerState {
     }
 }
 
-/// What the operator recorded on the host before the run (B6 third check
-/// 6), from `--host-evidence DIR`: each regular file in `DIR` (not
-/// recursive, at most 1 MiB each, as text), and Low Power Mode as found in
-/// a `pmset -g` output among them.
+/// The `pmset -g` readings an official run needs: before the run (before
+/// the setup is consumed) and after it (B6 fourth check 4).
+pub const PMSET_FILES: [&str; 2] = ["pmset-before.txt", "pmset-after.txt"];
+
+/// What the operator recorded on the host around the run (B6 third check
+/// 6, fourth check 4), from `--host-evidence DIR`: each regular file in
+/// `DIR` (not recursive, at most 1 MiB each, as text), and Low Power Mode
+/// from every `pmset -g` output among them.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct HostEvidence {
     /// The directory.
     pub dir: String,
     /// File name to content.
     pub files: std::collections::BTreeMap<String, String>,
-    /// `lowpowermode` from a `pmset -g` output, if one was found.
+    /// `lowpowermode` per file that holds a `pmset -g` output.
+    pub low_power_readings: std::collections::BTreeMap<String, bool>,
+    /// On if any reading is on, off if every reading is off, `None` if
+    /// there is none.
     pub low_power_mode: Option<bool>,
+    /// The readings differ: the mode changed around the run.
+    pub low_power_changed: bool,
 }
 
 impl HostEvidence {
@@ -679,19 +711,57 @@ impl HostEvidence {
             };
             files.insert(name, text);
         }
-        let low_power_mode = files.values().find_map(|t| {
-            t.lines().find_map(|l| {
-                let mut it = l.split_whitespace();
-                (it.next() == Some("lowpowermode"))
-                    .then(|| it.next().map(|x| x == "1"))
-                    .flatten()
+        let low_power_readings: std::collections::BTreeMap<String, bool> = files
+            .iter()
+            .filter_map(|(name, t)| {
+                t.lines()
+                    .find_map(|l| {
+                        let mut it = l.split_whitespace();
+                        (it.next() == Some("lowpowermode"))
+                            .then(|| it.next().map(|x| x == "1"))
+                            .flatten()
+                    })
+                    .map(|on| (name.clone(), on))
             })
-        });
+            .collect();
+        let low_power_mode =
+            (!low_power_readings.is_empty()).then(|| low_power_readings.values().any(|&on| on));
+        let low_power_changed =
+            low_power_readings.values().any(|&on| on) && low_power_readings.values().any(|&on| !on);
         Ok(Self {
             dir: dir.display().to_string(),
             files,
+            low_power_readings,
             low_power_mode,
+            low_power_changed,
         })
+    }
+
+    /// Why the host evidence does not show Low Power Mode off before and
+    /// after the run ([`PMSET_FILES`]), for an official verdict.
+    pub fn power_failures(&self) -> Vec<String> {
+        let mut bad = Vec::new();
+        for f in PMSET_FILES {
+            match self.low_power_readings.get(f) {
+                Some(false) => {}
+                Some(true) => bad.push(format!("the host was in Low Power Mode ({f})")),
+                None => bad.push(format!(
+                    "the host's Low Power Mode is unknown: no `pmset -g` output in {f}"
+                )),
+            }
+        }
+        for (f, &on) in &self.low_power_readings {
+            if on && !PMSET_FILES.contains(&f.as_str()) {
+                bad.push(format!("the host was in Low Power Mode ({f})"));
+            }
+        }
+        if self.low_power_changed {
+            bad.push(format!(
+                "the host's Low Power Mode changed around the run: {:?}",
+                self.low_power_readings
+            ));
+        }
+        bad
     }
 }
 
@@ -717,35 +787,63 @@ pub struct InfraFailure {
     pub receipt: serde_json::Value,
     /// The reserved receipt (`phase = reserved`), if one was found.
     pub reserved_receipt: Option<RunReceipt>,
-    /// The container's state from outside, if given.
+    /// The container's state from outside, if given and valid.
     pub container_state: Option<ContainerState>,
-    /// The host evidence, if given.
+    /// The host evidence, if given and readable.
     pub host_evidence: Option<HostEvidence>,
+    /// Evidence that was given but could not be read or is not valid.
+    pub evidence_errors: Vec<String>,
+    /// The keystroke interval's definition this binary measures
+    /// ([`harness::TIMING`]).
+    pub timing: &'static str,
     /// Both gates: `not_evaluated`, with evidence of a breach as a
-    /// diagnostic.
+    /// diagnostic, and their definitions.
     pub gates: serde_json::Value,
 }
 
-/// Reads a receipt: `Ok` only for a whole final one.
-fn read_receipt(path: &Path) -> std::result::Result<RunReceipt, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let r: RunReceipt =
-        serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-    if r.schema != RUN_RECEIPT_SCHEMA {
-        return Err(format!(
-            "{}: schema {}, not {RUN_RECEIPT_SCHEMA}",
-            path.display(),
-            r.schema
-        ));
-    }
+/// Reads a receipt. The outer `Err` refuses it: a receipt of another
+/// schema or timing (B6 fourth check 5), which this binary must not read
+/// as its own. The inner `Err` is a missing, damaged or only reserved
+/// receipt: an infrastructure failure.
+fn read_receipt(path: &Path) -> Result<std::result::Result<RunReceipt, String>> {
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) => return Ok(Err(format!("{}: {e}", path.display()))),
+    };
+    let v: serde_json::Value = match serde_json::from_slice(&bytes) {
+        Ok(v) => v,
+        Err(e) => return Ok(Err(format!("{}: {e}", path.display()))),
+    };
+    check_versions(&v).with_context(|| format!("refusing {}", path.display()))?;
+    let r: RunReceipt = match serde_json::from_value(v) {
+        Ok(r) => r,
+        Err(e) => return Ok(Err(format!("{}: {e}", path.display()))),
+    };
     if r.phase != RECEIPT_FINAL {
-        return Err(format!(
+        return Ok(Err(format!(
             "{}: phase {}, not {RECEIPT_FINAL}",
             path.display(),
             r.phase
-        ));
+        )));
     }
-    Ok(r)
+    Ok(Ok(r))
+}
+
+/// A receipt this binary may read: [`RUN_RECEIPT_SCHEMA`] and the timing
+/// it measures ([`harness::TIMING`]).
+pub fn check_versions(v: &serde_json::Value) -> Result<()> {
+    let schema = v.get("schema").and_then(serde_json::Value::as_str);
+    if schema != Some(RUN_RECEIPT_SCHEMA) {
+        bail!("receipt schema {schema:?}, this report reads {RUN_RECEIPT_SCHEMA}");
+    }
+    let timing = v.get("timing").and_then(serde_json::Value::as_str);
+    if timing != Some(harness::TIMING) {
+        bail!(
+            "receipt timing {timing:?}, this report knows only {:?}",
+            harness::TIMING
+        );
+    }
+    Ok(())
 }
 
 /// `spike2-report --receipt PATH [--raw PATH] [--out PATH]
@@ -765,22 +863,32 @@ pub fn cmd_report(args: &Args) -> Result<()> {
         args.get("receipt")
             .context("the report needs --receipt PATH")?,
     );
-    let container_state = args
-        .get("container-state")
-        .map(|p| {
-            std::fs::read_to_string(p)
-                .with_context(|| format!("reading {p}"))
-                .and_then(|t| ContainerState::parse(&t).with_context(|| format!("parsing {p}")))
-        })
-        .transpose()?;
-    let host_evidence = args
-        .get("host-evidence")
-        .map(|d| HostEvidence::read(Path::new(d)))
-        .transpose()?;
-    let receipt = match read_receipt(&receipt_path) {
+    // Evidence given but unreadable or invalid is recorded, never a reason
+    // to stop before the receipt is read (B6 fourth check 2).
+    let mut evidence_errors = Vec::new();
+    let container_state = args.get("container-state").and_then(|p| {
+        std::fs::read_to_string(p)
+            .map_err(anyhow::Error::from)
+            .and_then(|t| ContainerState::parse(&t))
+            .map_err(|e| evidence_errors.push(format!("--container-state {p}: {e:#}")))
+            .ok()
+    });
+    let host_evidence = args.get("host-evidence").and_then(|d| {
+        HostEvidence::read(Path::new(d))
+            .map_err(|e| evidence_errors.push(format!("--host-evidence {d}: {e:#}")))
+            .ok()
+    });
+    let receipt = match read_receipt(&receipt_path)? {
         Ok(r) => r,
         Err(why) => {
-            return infra_failure(args, &receipt_path, why, container_state, host_evidence);
+            return infra_failure(
+                args,
+                &receipt_path,
+                why,
+                container_state,
+                host_evidence,
+                evidence_errors,
+            );
         }
     };
     let raw_path = args
@@ -835,6 +943,7 @@ pub fn cmd_report(args: &Args) -> Result<()> {
         identity_failures,
         container_state,
         host_evidence,
+        evidence_errors,
         receipt,
     };
     let params = launch.receipt.params.clone();
@@ -858,6 +967,7 @@ fn infra_failure(
     why: String,
     container_state: Option<ContainerState>,
     host_evidence: Option<HostEvidence>,
+    evidence_errors: Vec<String>,
 ) -> Result<()> {
     let out = PathBuf::from(args.get("out").with_context(|| {
         format!("the receipt cannot be used ({why}): an infrastructure-failure artifact needs --out PATH")
@@ -882,7 +992,7 @@ fn infra_failure(
                 .ok()
                 .and_then(|b| serde_json::from_slice(&b).ok())
         });
-    if container_state.is_none() && reserved.is_none() {
+    if container_state.is_none() && reserved.is_none() && evidence_errors.is_empty() {
         bail!(
             "the receipt cannot be used ({why}), and there is no container state (--container-state) or reserved receipt to report from"
         );
@@ -892,9 +1002,10 @@ fn infra_failure(
         breaches.push("Docker reports an OOM kill in the container (State.OOMKilled)".to_string());
     }
     let reason = format!("no usable receipt ({why}): an infrastructure failure, never a verdict");
-    let gate = |name: &str| {
+    let gate = |name: &str, definition: &str| {
         serde_json::json!({
             "gate": name,
+            "definition": definition,
             "verdict": "not_evaluated",
             "reasons": [reason],
             "diagnostic_breaches": breaches,
@@ -914,9 +1025,11 @@ fn infra_failure(
         reserved_receipt: reserved,
         container_state,
         host_evidence,
+        evidence_errors,
+        timing: harness::TIMING,
         gates: serde_json::json!({
-            "keystroke_materialization_p95": gate("keystroke_materialization_p95"),
-            "whole_process_peak": gate("whole_process_peak"),
+            "keystroke_materialization_p95": gate("keystroke_materialization_p95", harness::KEYSTROKE_GATE),
+            "whole_process_peak": gate("whole_process_peak", harness::MEMORY_GATE),
         }),
     };
     harness::publish(&out, &run_id, &art)?;
@@ -1103,6 +1216,11 @@ mod tests {
         assert_eq!(c.cpuset_cpus.as_deref(), Some("0,1"));
         assert_eq!(c.finished_at.as_deref(), Some("t"));
         assert!(ContainerState::parse("[]").is_err());
+        assert!(ContainerState::parse("").is_err());
+        assert!(
+            ContainerState::parse(r#"[{"Id":"c0","State":{"ExitCode":0}}]"#).is_err(),
+            "no OOMKilled: not an exited container's state"
+        );
         let dir = std::env::temp_dir().join(format!("deve-b6-host-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -1115,7 +1233,19 @@ mod tests {
             "System-wide power settings:\n lowpowermode         1\n",
         )
         .unwrap();
-        assert_eq!(HostEvidence::read(&dir).unwrap().low_power_mode, Some(true));
+        let h = HostEvidence::read(&dir).unwrap();
+        assert_eq!(h.low_power_mode, Some(true));
+        assert_eq!(h.power_failures().len(), 3, "before, after, and on");
+        std::fs::remove_file(dir.join("pmset.txt")).unwrap();
+        for f in PMSET_FILES {
+            std::fs::write(dir.join(f), " lowpowermode 0\n").unwrap();
+        }
+        let h = HostEvidence::read(&dir).unwrap();
+        assert!(h.power_failures().is_empty(), "{:?}", h.power_failures());
+        std::fs::write(dir.join(PMSET_FILES[1]), " lowpowermode 1\n").unwrap();
+        let h = HostEvidence::read(&dir).unwrap();
+        assert!(h.low_power_changed);
+        assert_eq!(h.power_failures().len(), 2, "on after, and changed");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
