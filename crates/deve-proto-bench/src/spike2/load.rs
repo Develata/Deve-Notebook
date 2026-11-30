@@ -1,0 +1,870 @@
+//! The load generators of `spike2-run` (`docs/work/1b-b6.md`, "The run"):
+//! people, agents and the import streamer, each on its own open-loop
+//! schedule.
+//!
+//! # The open-loop schedule
+//!
+//! Each generator draws its event times from its own RNG stream, as a
+//! function of the seed and of earlier draws only, never of the host's
+//! responses. It sleeps until an event's scheduled time, then builds, signs
+//! and sends the op, and stamps it with that scheduled time. A generator
+//! that wakes late, or a host that is slow, therefore shows as latency: the
+//! measurement starts at the schedule, not at the send.
+//!
+//! **Precondition:** the times of one generator are non-decreasing.
+//! **Postcondition:** every op whose scheduled time is before the end of
+//! the window is sent; none after it.
+//!
+//! # Views (validity by construction)
+//!
+//! Every client edits against its own view: a committed version the host
+//! published (frontier and visible length, [`super::shared::Snapshot`]),
+//! plus the client's own ops since, which form one chain on it. The next
+//! op's parents are the last own op if its resulting length is known, else
+//! the synced frontier; its positions are drawn inside the length of exactly
+//! that parent version. So every generated op is valid at its parents, and
+//! concurrency comes from views that lag the host.
+//!
+//! - **People** sync every 50–300 ms. A sync replaces the view with the
+//!   host's current version, but only when none of the person's ops is in
+//!   flight (all resolved by the writer): otherwise the view's own chain
+//!   would be dropped while its ops are not in the host version yet. A
+//!   deferred sync is retried at the next tick (conservative reading,
+//!   reported).
+//! - **Agents** sync before each block, to a version 0–10 s stale, then
+//!   chain their small edits on the block.
+//! - **After a control op** (`Undo`, `Revert`) the client keeps its causal
+//!   head: the next op's parents are the control op, or a later sync's
+//!   frontier, which covers it. The length after a control op is unknown
+//!   without a kernel, so before its next primary op a person waits until
+//!   its ops are all resolved and syncs ([`person`]); the op keeps its
+//!   scheduled time.
+//! - **Stale views** come from the published history ([`super::shared::HotView`]),
+//!   which keeps the latest snapshot at or before any time in its window.
+//!   Each generator counts the ops whose parents lagged the host's current
+//!   frontier and those that merge several heads, so the run's concurrency
+//!   is visible.
+
+use super::corpus::gen_text;
+use super::frames::ChunkReader;
+use super::ids::{self, Repo, Writer};
+use super::rng::Rng;
+use super::shared::{Class, OpMeta, Shared, Snapshot};
+use deve_model::{DocId, Frontier, IntentKey, OpId, Payload};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
+use std::time::{Duration, Instant};
+
+/// A signed frame on its way to a verifier.
+pub struct Submit {
+    /// The frame.
+    pub frame: Vec<u8>,
+    /// Its metadata.
+    pub meta: OpMeta,
+}
+
+/// What every generator needs.
+#[derive(Clone)]
+pub struct Ctx {
+    /// Shared state.
+    pub shared: Arc<Shared>,
+    /// The repository.
+    pub repo: Repo,
+    /// The hot documents, in setup order.
+    pub hot: Vec<DocId>,
+    /// The run's seed.
+    pub seed: u64,
+    /// The share of bursts undone at their end (the plan: 0.02).
+    pub undo_p: f64,
+    /// The share of undos redone (the plan: 0.25).
+    pub redo_p: f64,
+    /// Keystrokes per burst, smallest and largest (the plan: 20 and 200).
+    pub burst_keys: (u64, u64),
+    /// The period of the long-branch pattern (the plan: 60 s).
+    pub long_branch_every: Duration,
+}
+
+/// One generator's counts.
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct GenReport {
+    /// The client's label.
+    pub label: String,
+    /// The client's index (people first, then agents).
+    pub client: u16,
+    /// Each keystroke scheduled in the window: its sequence number (per
+    /// client, from 1) and its hot document's index.
+    pub window_keys: Vec<(u32, u16)>,
+    /// Ops whose parents are not the host's current frontier when the op is
+    /// made: the view lagged.
+    pub stale_parents: u64,
+    /// Ops whose parents merge two or more heads.
+    pub multi_head_parents: u64,
+    /// Agent blocks whose requested stale version was older than every
+    /// kept snapshot.
+    pub snapshot_gaps: u64,
+    /// Keystrokes that first waited for the host's version to cover the
+    /// person's own control op.
+    pub cover_waits: u64,
+    /// Waits that gave up: the generator stopped there (none is expected).
+    pub cover_timeouts: u64,
+    /// Why the generator stopped before the end of its schedule, if it did:
+    /// its load is incomplete (B6 delta review 10).
+    pub incomplete: Option<String>,
+    /// Ops sent.
+    pub sent: u64,
+    /// Keystrokes sent, and those scheduled in the window.
+    pub keystrokes: u64,
+    /// Keystrokes scheduled in the measurement window.
+    pub keystrokes_in_window: u64,
+    /// Bursts started.
+    pub bursts: u64,
+    /// Bursts undone.
+    pub undos: u64,
+    /// Undos redone with a `Revert`.
+    pub redos: u64,
+    /// Syncs done.
+    pub syncs: u64,
+    /// Syncs deferred because an op was in flight.
+    pub syncs_deferred: u64,
+    /// Moves to another hot document.
+    pub switches: u64,
+    /// Agent blocks.
+    pub blocks: u64,
+    /// Long-branch blocks.
+    pub long_branch: u64,
+    /// Agent small edits.
+    pub edits: u64,
+    /// The largest delay from a scheduled time to the send, ns.
+    pub max_send_delay_ns: u64,
+}
+
+/// A client's view of one document (module docs, "Views").
+struct View {
+    synced: Arc<Vec<OpId>>,
+    synced_len: u32,
+    /// The client's causal head since the sync: its last own op, with the
+    /// length of the version it ends, or `None` for the length after a
+    /// control op (unknown without a kernel). `None` when there is no own op
+    /// since the sync.
+    head: Option<(OpId, Option<u32>)>,
+}
+
+impl View {
+    fn of(s: &Snapshot) -> Self {
+        Self {
+            synced: s.frontier.clone(),
+            synced_len: s.len,
+            head: None,
+        }
+    }
+
+    /// The parents that keep the client's causal head.
+    fn parents(&self) -> Frontier {
+        match self.head {
+            Some((id, _)) => [id].into_iter().collect(),
+            None => self.synced.iter().copied().collect(),
+        }
+    }
+
+    /// The length of the version [`View::parents`] names, if known.
+    fn len(&self) -> Option<u32> {
+        match self.head {
+            Some((_, len)) => len,
+            None => Some(self.synced_len),
+        }
+    }
+}
+
+fn dur(secs: f64) -> Duration {
+    Duration::from_secs_f64(secs.max(0.0))
+}
+
+/// One character as a person types it: ASCII mostly, some CJK and non-BMP.
+fn keystroke_char(rng: &mut Rng) -> String {
+    super::corpus::gen_char(rng).to_string()
+}
+
+/// Counts the concurrency an op carries (B6 review 10): parents that are
+/// not the host's current frontier (a stale view), and parents that merge
+/// several heads.
+fn note_parents(sh: &Shared, h: usize, parents: &Frontier, r: &mut GenReport) {
+    if parents.len() > 1 {
+        r.multi_head_parents += 1;
+    }
+    let current = sh.hot[h].lock().expect("hot view").current.frontier.clone();
+    if !parents.iter().eq(current.iter()) {
+        r.stale_parents += 1;
+    }
+}
+
+/// Sends `frame`, stamped with `scheduled`. Returns `false` if the verifier
+/// is gone.
+#[allow(clippy::too_many_arguments)]
+fn send(
+    tx: &SyncSender<Submit>,
+    sh: &Shared,
+    woke: Instant,
+    client: u16,
+    seq: u32,
+    class: Class,
+    scheduled: Instant,
+    frame: Vec<u8>,
+    r: &mut GenReport,
+) -> bool {
+    let now = Instant::now();
+    r.sent += 1;
+    r.max_send_delay_ns = r
+        .max_send_delay_ns
+        .max(now.saturating_duration_since(scheduled).as_nanos() as u64);
+    let meta = OpMeta {
+        client,
+        seq,
+        class,
+        scheduled,
+        woke,
+        sent: now,
+        verified: now,
+    };
+    // Counted before the send, so a send blocked on a full channel shows in
+    // the level.
+    sh.interactive_chan.up();
+    tx.send(Submit { frame, meta }).is_ok()
+}
+
+/// One event of a person's schedule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PersonEv {
+    /// A sync tick.
+    Sync,
+    /// A burst begins (at the previous burst's last event, when its pause
+    /// is drawn); `switch`: the person moves to another hot document.
+    Burst {
+        /// Whether the person switches documents first.
+        switch: bool,
+    },
+    /// Keystroke `k` of burst `burst`.
+    Key {
+        /// The burst.
+        burst: u32,
+        /// Its position in the burst.
+        k: u32,
+    },
+    /// The undo of burst `burst`.
+    Undo {
+        /// The burst.
+        burst: u32,
+    },
+    /// The redo of burst `burst`'s undo.
+    Redo {
+        /// The burst.
+        burst: u32,
+    },
+}
+
+/// The schedule parameters of a person.
+#[derive(Clone, Copy, Debug)]
+pub struct PersonSchedule {
+    /// Hot documents (a switch needs two).
+    pub n_hot: usize,
+    /// The end of the window, from the run's start.
+    pub end: Duration,
+    /// Keystrokes per burst, smallest and largest.
+    pub burst_keys: (u64, u64),
+    /// The share of bursts undone.
+    pub undo_p: f64,
+    /// The share of undos redone.
+    pub redo_p: f64,
+}
+
+/// The whole schedule of person `i` (module docs, "The open-loop
+/// schedule"): a pure function of the seed, `i` and `p`, so it can be
+/// checked offline (the fixed-seed regression of B6 review 9).
+///
+/// **Postcondition:** the times, offsets from the run's start, are
+/// non-decreasing, and every keystroke, undo and redo is before `p.end`.
+/// The draws are those of one stream (`run-person-<i>-time`) in this order:
+/// the first switch, sync and burst times; then per burst the switch, its
+/// length, each gap with the syncs due before it, the undo and redo
+/// decisions and gaps, and the pause.
+pub fn person_plan(seed: u64, i: usize, p: &PersonSchedule) -> Vec<(Duration, PersonEv)> {
+    let mut rt = Rng::derive(seed, &format!("run-person-{i}-time"));
+    let mut out = Vec::new();
+    let end = p.end;
+    let mut next_switch = dur(rt.uniform(100.0, 140.0));
+    let mut next_sync = dur(rt.uniform(0.05, 0.3));
+    let mut burst_start = dur(rt.uniform(0.0, 2.0));
+    let mut last = Duration::ZERO;
+    let mut burst = 0u32;
+    let mut syncs_until = |t: Duration, rt: &mut Rng, out: &mut Vec<(Duration, PersonEv)>| {
+        while next_sync <= t && next_sync < end {
+            out.push((next_sync, PersonEv::Sync));
+            next_sync += dur(rt.uniform(0.05, 0.3));
+        }
+    };
+    let (lo, hi) = (
+        p.burst_keys.0.max(1),
+        p.burst_keys.1.max(p.burst_keys.0.max(1)),
+    );
+    while burst_start < end {
+        let switch = burst_start >= next_switch && p.n_hot > 1;
+        if switch {
+            next_switch += dur(rt.uniform(100.0, 140.0));
+        }
+        out.push((last, PersonEv::Burst { switch }));
+        let n = rt.range(lo, hi);
+        let mut t = burst_start;
+        let mut typed = 0;
+        for k in 0..n {
+            if k > 0 {
+                t += dur(rt.exp(0.2));
+            }
+            if t >= end {
+                break;
+            }
+            syncs_until(t, &mut rt, &mut out);
+            out.push((t, PersonEv::Key { burst, k: k as u32 }));
+            typed += 1;
+        }
+        if typed > 0 && rt.chance(p.undo_p) {
+            t += dur(rt.exp(0.2));
+            if t < end {
+                syncs_until(t, &mut rt, &mut out);
+                out.push((t, PersonEv::Undo { burst }));
+                if rt.chance(p.redo_p) {
+                    t += dur(rt.exp(0.2));
+                    if t < end {
+                        syncs_until(t, &mut rt, &mut out);
+                        out.push((t, PersonEv::Redo { burst }));
+                    }
+                }
+            }
+        }
+        last = t;
+        burst_start = t + dur(rt.uniform(2.0, 20.0));
+        burst += 1;
+    }
+    out
+}
+
+/// A person: bursts of 20–200 keystrokes at about 5 per second (exponential
+/// gaps of mean 200 ms), about 10 % backspaces, then a 2–20 s pause; one
+/// intent per burst; 2 % of bursts undone at their end, a quarter of those
+/// redone (`Ctx::undo_p`, `Ctx::redo_p`); a move to another hot document
+/// about every 2 minutes (every 100–140 s, at a burst start); a sync every
+/// 50–300 ms. The schedule is [`person_plan`]; content draws come from a
+/// second stream.
+///
+/// **After a control op** the person keeps its causal head: the next op's
+/// parents are the control op (or a later sync's frontier, which covers
+/// it). A primary op needs the length of its parent version, unknown after
+/// a control op, so the person first waits until its ops are all resolved
+/// and syncs to the host's version, which then covers its head; the op
+/// keeps its scheduled time, so the wait counts as latency.
+pub fn person(ctx: Ctx, i: usize, client: u16, w: Writer, tx: SyncSender<Submit>) -> GenReport {
+    let sh = &ctx.shared;
+    let clock = sh.clock;
+    let plan = person_plan(
+        ctx.seed,
+        i,
+        &PersonSchedule {
+            n_hot: ctx.hot.len(),
+            end: clock.end - clock.t0,
+            burst_keys: ctx.burst_keys,
+            undo_p: ctx.undo_p,
+            redo_p: ctx.redo_p,
+        },
+    );
+    let mut rc = Rng::derive(ctx.seed, &format!("run-person-{i}-content"));
+    let mut r = GenReport {
+        label: format!("person-{i}"),
+        client,
+        ..GenReport::default()
+    };
+    let n_hot = ctx.hot.len();
+    let mut doc = rc.index(n_hot);
+    let current = |doc: usize| sh.hot[doc].lock().expect("hot view").current.clone();
+    let mut view = View::of(&current(doc));
+    let mut sent = 0u64;
+    let mut seq = 0u32;
+    let mut cursor: u32 = 0;
+    // Set at each burst's start, which precedes its keystrokes; no draw
+    // here, so the content stream starts with the first burst's intent.
+    let mut intent = deve_model::IntentId([0; 16]);
+    let mut undo_of: Option<OpId> = None;
+    let resolved = |sent: u64| sh.resolved[client as usize].load(Ordering::SeqCst) == sent;
+    for (off, ev) in plan {
+        let t = clock.t0 + off;
+        match ev {
+            PersonEv::Sync => {
+                if !sh.sleep_until(t) {
+                    return r;
+                }
+                if resolved(sent) {
+                    view = View::of(&current(doc));
+                    cursor = cursor.min(view.synced_len);
+                    r.syncs += 1;
+                } else {
+                    r.syncs_deferred += 1;
+                }
+            }
+            PersonEv::Burst { switch } => {
+                if switch {
+                    doc = (doc + 1 + rc.index(n_hot - 1)) % n_hot;
+                    // Another document: its view is independent of in-flight
+                    // ops on the old one.
+                    view = View::of(&current(doc));
+                    r.switches += 1;
+                }
+                intent = ids::intent(&mut rc);
+                r.bursts += 1;
+                cursor = rc.range(0, u64::from(view.len().unwrap_or(0))) as u32;
+            }
+            PersonEv::Key { .. } => {
+                // Registered when the schedule reaches it, before anything
+                // is built or sent (B6 delta review 7): a keystroke the
+                // generator fails to make is still counted as planned.
+                if clock.in_window(t) {
+                    r.keystrokes_in_window += 1;
+                    r.window_keys.push((seq + 1, doc as u16));
+                }
+                if !sh.sleep_until(t) {
+                    return r;
+                }
+                let woke = Instant::now();
+                if view.len().is_none() {
+                    // Wait for the host's version to cover the head (above).
+                    r.cover_waits += 1;
+                    let give_up = clock.end + Duration::from_secs(60);
+                    while !resolved(sent) {
+                        if sh.is_failed() {
+                            return r;
+                        }
+                        if Instant::now() > give_up {
+                            // Dropping the head would make a keystroke
+                            // concurrent with the person's own ops: the load
+                            // is incomplete, and the person stops.
+                            r.cover_timeouts += 1;
+                            r.incomplete = Some(format!(
+                                "person {i}: its own ops were not resolved within 60 s after the window"
+                            ));
+                            return r;
+                        }
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    view = View::of(&current(doc));
+                }
+                let len = view.len().expect("a known length");
+                let parents = view.parents();
+                cursor = cursor.min(len);
+                let (payload, new_len) = if cursor > 0 && rc.chance(0.1) {
+                    cursor -= 1;
+                    (
+                        Payload::Delete {
+                            pos: cursor,
+                            len: 1,
+                        },
+                        len - 1,
+                    )
+                } else {
+                    let text = keystroke_char(&mut rc);
+                    cursor += 1;
+                    (
+                        Payload::Insert {
+                            pos: cursor - 1,
+                            text,
+                        },
+                        len + 1,
+                    )
+                };
+                note_parents(sh, doc, &parents, &mut r);
+                let s = w.text(&ctx.repo, ctx.hot[doc], intent, parents, payload);
+                view.head = Some((s.id, Some(new_len)));
+                sent += 1;
+                seq += 1;
+                r.keystrokes += 1;
+                if !send(
+                    &tx,
+                    sh,
+                    woke,
+                    client,
+                    seq,
+                    Class::Keystroke,
+                    t,
+                    s.frame,
+                    &mut r,
+                ) {
+                    return r;
+                }
+            }
+            PersonEv::Undo { .. } | PersonEv::Redo { .. } => {
+                if !sh.sleep_until(t) {
+                    return r;
+                }
+                let woke = Instant::now();
+                // The burst's ops are all in the past of the head: the head
+                // is its last keystroke, or a later sync that covers it.
+                let parents = view.parents();
+                let (payload, class) = match (ev, undo_of) {
+                    (PersonEv::Redo { .. }, Some(u)) => {
+                        (Payload::Revert { targets: vec![u] }, Class::Redo)
+                    }
+                    (PersonEv::Redo { .. }, None) => continue,
+                    _ => (
+                        Payload::Undo {
+                            target: IntentKey {
+                                author: w.author,
+                                intent,
+                            },
+                        },
+                        Class::Undo,
+                    ),
+                };
+                note_parents(sh, doc, &parents, &mut r);
+                let s = w.text(
+                    &ctx.repo,
+                    ctx.hot[doc],
+                    ids::intent(&mut rc),
+                    parents,
+                    payload,
+                );
+                view.head = Some((s.id, None));
+                if class == Class::Undo {
+                    undo_of = Some(s.id);
+                    r.undos += 1;
+                } else {
+                    undo_of = None;
+                    r.redos += 1;
+                }
+                sent += 1;
+                seq += 1;
+                if !send(&tx, sh, woke, client, seq, class, t, s.frame, &mut r) {
+                    return r;
+                }
+            }
+        }
+    }
+    r
+}
+
+/// An agent on hot document `i mod n`: a 1–4 KiB block every 10–20 s as
+/// one insert, computed against a view 0–10 s stale; 1–5 small edits of
+/// 1–20 characters between blocks; and the long-branch pattern: at each
+/// `long_branch_every` (the plan: each minute) `k ≥ 1` of the window, agent
+/// `(k − 1) mod agents` writes an extra block based on the version recorded
+/// at the end of the warm-up.
+///
+/// **Stale views.** A block's view is the newest published version at or
+/// before `t − s` (`HotView::at_or_before`, which keeps the predecessor of
+/// its window); when none is that old, the oldest kept is used and the gap
+/// is counted.
+pub fn agent(
+    ctx: Ctx,
+    i: usize,
+    n_agents: usize,
+    client: u16,
+    w: Writer,
+    tx: SyncSender<Submit>,
+) -> GenReport {
+    let sh = &ctx.shared;
+    let clock = sh.clock;
+    // The schedule (`rt`) and the content (`rc`) draw from separate streams,
+    // as for a person.
+    let mut rt = Rng::derive(ctx.seed, &format!("run-agent-{i}-time"));
+    let mut rc = Rng::derive(ctx.seed, &format!("run-agent-{i}-content"));
+    let mut r = GenReport {
+        label: format!("agent-{i}"),
+        client,
+        ..GenReport::default()
+    };
+    let h = i % ctx.hot.len();
+    let d = ctx.hot[h];
+    // Every scheduled event, merged in time order: blocks with their edits
+    // are planned one interval ahead; long-branch blocks are fixed.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Ev {
+        Block,
+        Edit,
+        Long,
+    }
+    let every = ctx.long_branch_every.max(Duration::from_millis(1));
+    let mut long: Vec<Instant> = (1..)
+        .map(|k: u32| (k, clock.warm_end + every * k))
+        .take_while(|&(_, t)| t < clock.end)
+        .filter(|&(k, _)| (k as usize - 1) % n_agents == i)
+        .map(|(_, t)| t)
+        .collect();
+    long.reverse();
+    let mut planned: Vec<(Instant, Ev)> = Vec::new();
+    let first = rt.uniform(10.0, 20.0);
+    let mut next_block = clock.t0 + dur(rt.uniform(0.0, first));
+    // Before the first block, edits go against the current version.
+    let mut tip: Option<(OpId, u32)> = None;
+    let mut seq = 0u32;
+    loop {
+        if planned.is_empty() {
+            if next_block >= clock.end && long.is_empty() {
+                break;
+            }
+            let gap = rt.uniform(10.0, 20.0);
+            let after = next_block + dur(gap);
+            let mut edits: Vec<Instant> = (0..rt.range(1, 5))
+                .map(|_| next_block + dur(rt.uniform(0.0, gap)))
+                .collect();
+            edits.sort();
+            planned.push((next_block, Ev::Block));
+            planned.extend(edits.into_iter().map(|t| (t, Ev::Edit)));
+            planned.reverse();
+            next_block = after;
+        }
+        let (mut t, mut ev) = *planned.last().expect("non-empty");
+        if let Some(&lt) = long.last()
+            && lt <= t
+        {
+            (t, ev) = (lt, Ev::Long);
+            long.pop();
+        } else {
+            planned.pop();
+        }
+        if t >= clock.end {
+            // Every long-branch time is before the end, and one at or before
+            // `t` would have been taken instead: none is left.
+            debug_assert!(long.is_empty());
+            break;
+        }
+        if !sh.sleep_until(t) {
+            return r;
+        }
+        let woke = Instant::now();
+        let (parents, len, class) = match ev {
+            Ev::Block | Ev::Long => {
+                let (snap, gap) = {
+                    let v = sh.hot[h].lock().expect("hot view");
+                    if ev == Ev::Long {
+                        (v.warm.clone(), false)
+                    } else {
+                        let stale = dur(rc.uniform(0.0, 10.0)).min(t - clock.t0);
+                        v.at_or_before(t - stale)
+                    }
+                };
+                if gap {
+                    // The requested stale version is not kept: a newer one
+                    // would hide the intended concurrency. The load is
+                    // incomplete, and the agent stops.
+                    r.snapshot_gaps += 1;
+                    r.incomplete =
+                        Some(format!("agent {i}: no published version at its staleness"));
+                    return r;
+                }
+                let class = if ev == Ev::Long {
+                    Class::LongBranch
+                } else {
+                    Class::AgentBlock
+                };
+                (
+                    snap.frontier.iter().copied().collect::<Frontier>(),
+                    snap.len,
+                    class,
+                )
+            }
+            Ev::Edit => match tip {
+                Some((id, len)) => ([id].into_iter().collect(), len, Class::AgentEdit),
+                None => {
+                    let c = sh.hot[h].lock().expect("hot view").current.clone();
+                    (
+                        c.frontier.iter().copied().collect(),
+                        c.len,
+                        Class::AgentEdit,
+                    )
+                }
+            },
+        };
+        let (payload, new_len) = match class {
+            Class::AgentEdit if len >= 1 && rc.chance(0.5) => {
+                let n = rc.range(1, 20.min(u64::from(len))) as u32;
+                let pos = rc.range(0, u64::from(len - n)) as u32;
+                (Payload::Delete { pos, len: n }, len - n)
+            }
+            Class::AgentEdit => {
+                let n = rc.range(1, 20) as usize;
+                let text: String = gen_text(&mut rc, n).chars().take(n).collect();
+                let k = text.chars().count() as u32;
+                let pos = rc.range(0, u64::from(len)) as u32;
+                (Payload::Insert { pos, text }, len + k)
+            }
+            _ => {
+                let bytes = rc.range(1024, 4096) as usize;
+                let text = gen_text(&mut rc, bytes);
+                let k = text.chars().count() as u32;
+                let pos = rc.range(0, u64::from(len)) as u32;
+                (Payload::Insert { pos, text }, len + k)
+            }
+        };
+        note_parents(sh, h, &parents, &mut r);
+        let s = w.text(&ctx.repo, d, ids::intent(&mut rc), parents, payload);
+        match class {
+            Class::LongBranch => r.long_branch += 1,
+            Class::AgentBlock => {
+                r.blocks += 1;
+                tip = Some((s.id, new_len));
+            }
+            _ => {
+                r.edits += 1;
+                tip = Some((s.id, new_len));
+            }
+        }
+        seq += 1;
+        if !send(&tx, sh, woke, client, seq, class, t, s.frame, &mut r) {
+            return r;
+        }
+    }
+    r
+}
+
+/// A message to the bulk verifier.
+pub enum BulkMsg {
+    /// A frame of import `k`, sent at `sent`.
+    Frame {
+        /// The frame.
+        frame: Vec<u8>,
+        /// The import.
+        k: usize,
+        /// When the streamer queued it.
+        sent: Instant,
+    },
+    /// The end of import `k`.
+    End(usize),
+}
+
+/// One import as the streamer saw it.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct StreamRec {
+    /// The import's index.
+    pub k: usize,
+    /// Its scheduled start, ns from the run's start.
+    pub scheduled_ns: u64,
+    /// When the streamer started it: its scheduled time, or later if the
+    /// previous import completed later (blocked) or the streamer woke late.
+    pub start_ns: u64,
+    /// When the writer completed it, stamped by the writer at the
+    /// completion point, ns from the run's start.
+    pub completed_ns: u64,
+    /// When the streamer received that report (a diagnostic: it includes the
+    /// streamer's own scheduling delay).
+    pub end_ns: u64,
+    /// Frames streamed.
+    pub frames: u64,
+    /// When its first frame was enqueued for the bulk verifier, ns from the
+    /// run's start.
+    pub first_enqueued_ns: Option<u64>,
+    /// Live heap bytes just before it started (after the peak reset).
+    pub live_before: u64,
+    /// The frame file's `(device, inode)` this import opened.
+    pub file_id: Option<(u64, u64)>,
+}
+
+/// An import section to stream.
+#[derive(Clone, Debug)]
+pub struct Section {
+    /// Byte offset in the frame file.
+    pub offset: u64,
+    /// Byte length.
+    pub len: u64,
+}
+
+/// The import streamer: at each time of `at` (from the start of the
+/// window), streams one section from the frame file in chunks of
+/// `chunk_frames` onto the bulk queue, then waits until the writer reports
+/// the import complete. Imports never overlap: one that is due while the
+/// previous runs starts when it ends (its lateness is recorded).
+///
+/// Before each import the allocator's peak is folded into the run peak and
+/// reset, so the writer can read the import's own peak at its end.
+#[allow(clippy::too_many_arguments)]
+pub fn streamer(
+    shared: Arc<Shared>,
+    frames: PathBuf,
+    sections: Vec<Section>,
+    at: Vec<Duration>,
+    chunk_frames: usize,
+    expected_file: Option<(u64, u64)>,
+    tx: SyncSender<BulkMsg>,
+    done: Receiver<(usize, Instant)>,
+) -> anyhow::Result<Vec<StreamRec>> {
+    let clock = shared.clock;
+    let mut out = Vec::new();
+    for (k, (sec, off)) in sections.iter().zip(at).enumerate() {
+        let scheduled = clock.warm_end + off;
+        if !shared.sleep_until(scheduled) {
+            break;
+        }
+        shared.reset_window_peak();
+        let live_before = crate::alloc_count::live_bytes() as u64;
+        let start = Instant::now();
+        let mut reader = ChunkReader::open(&frames, sec.offset, sec.len, chunk_frames)?;
+        // The file the launcher hashed, not another at the same path.
+        if expected_file.is_some() && reader.id != expected_file {
+            anyhow::bail!(
+                "the frame file is {:?}, not the {:?} the launcher verified",
+                reader.id,
+                expected_file
+            );
+        }
+        let mut n = 0u64;
+        let mut first_enqueued = None;
+        while let Some(chunk) = reader.next_chunk()? {
+            let sent = Instant::now();
+            for frame in chunk {
+                n += 1;
+                shared.bulk_chan.up();
+                if tx.send(BulkMsg::Frame { frame, k, sent }).is_err() {
+                    if shared.is_failed() {
+                        return Ok(out);
+                    }
+                    anyhow::bail!(
+                        "import {k}: the bulk verifier is gone (its receiver disconnected)"
+                    );
+                }
+                if first_enqueued.is_none() {
+                    first_enqueued = Some(clock.rel_ns(Instant::now()));
+                }
+            }
+            if shared.is_failed() {
+                return Ok(out);
+            }
+        }
+        if tx.send(BulkMsg::End(k)).is_err() {
+            if shared.is_failed() {
+                return Ok(out);
+            }
+            anyhow::bail!("import {k}: the bulk verifier is gone (its receiver disconnected)");
+        }
+        let completed = loop {
+            match done.recv_timeout(Duration::from_millis(200)) {
+                Ok((j, at)) if j == k => break at,
+                Ok((j, _)) => anyhow::bail!("import {j} completed while {k} streamed"),
+                Err(_) if shared.is_failed() => return Ok(out),
+                Err(RecvTimeoutError::Timeout) => {}
+                // The writer's sender is gone (it ended, or panicked)
+                // without completing this import: the run fails, no retry
+                // (B6 third check 7).
+                Err(RecvTimeoutError::Disconnected) => anyhow::bail!(
+                    "import {k}: the writer disconnected before reporting its completion"
+                ),
+            }
+        };
+        out.push(StreamRec {
+            k,
+            scheduled_ns: clock.rel_ns(scheduled),
+            start_ns: clock.rel_ns(start),
+            completed_ns: clock.rel_ns(completed),
+            end_ns: clock.rel_ns(Instant::now()),
+            frames: n,
+            first_enqueued_ns: first_enqueued,
+            live_before,
+            file_id: reader.id,
+        });
+    }
+    Ok(out)
+}
