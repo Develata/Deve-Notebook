@@ -3,7 +3,7 @@
 Phase 1b benchmark entry (`docs/work/1b.md`, B1). Not shipped. It replays editing traces
 through the 1a text kernel (`deve_crdt::text::EgWalkerText`), measures latency, memory and
 correctness, evaluates the B2 triggers, and writes one JSON artifact per trace to
-`docs/research/`. Numbers from the Mac are indicative; spike 2 reruns on the Debian host (F14).
+`docs/research/`. Numbers from the Mac are indicative.
 
 ## Traces
 
@@ -120,6 +120,20 @@ trigger does not fire. Megabytes are decimal (10^6 bytes).
 | T3 | replica live heap after replay > 40 MB, or peak growth during replay > 80 MB over the live heap after conversion |
 
 Each artifact lists every threshold, the measured value and the verdict.
+
+## B6: spike 2 and the B3 micro-benchmarks
+
+**Spike 2** (`docs/work/1b-b6.md`) has five subcommands:
+
+- `spike2-setup` builds the corpus and the import frames, in its own process.
+- `spike2-run --role official|diagnostic` is the measured launcher and worker. It writes a receipt.
+- `spike2-report` builds the artifact from the receipt outside the cgroup.
+- `spike2-build-receipt` records the build provenance.
+- `spike2-run --mode host-preflight` checks the host evidence.
+
+The official container procedure (D40) is authoritative in the module docs of `src/spike2/harness.rs`. The official run passed on 2026-12-01: `docs/research/2026-12-01-b6-spike2-official.json`.
+
+**`b3`** runs the B3 micro-benchmarks (B6.4).
 
 ## Concurrent load shape (for B6; B1 only records it)
 

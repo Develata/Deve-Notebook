@@ -33,6 +33,8 @@ Dated research behind the re-architecture (ADR 0016–0020). Evidence, not live 
 | `2026-11-23-b3-u4-codex-review.md` | GPT-6.2 review of B3 U4, test infrastructure (2 blockers in the gates) |
 | `2026-11-30-b6-codex-review.md` | GPT-6.2 reviews of the B6 spike 2 harness: the initial review (6 blockers), a delta review and two checks; each was answered by a fix round |
 | `2026-11-30-b6-spike2-diag.json`, `…-diag.receipt.json` | B6 Linux diagnostic run in the D40 container: `VmHWM` 438 MB, keystroke p95 23.9 ms (full `visible()` of long documents; led to D41) |
+| `2026-12-01-b6-spike2-official.json`, `…-official.receipt.json` | **B6 spike 2 official run** (D40 container, D41 timing): keystroke p95 8.14 ms, `VmHWM` 412.6 MB, both gates pass. Home directory redacted to `~` in the committed copies |
+| `2026-12-01-b6-b3-container.json` | B6.4 B3 micro-benchmarks in the D40 container (2 cores) |
 | `2026-11-30-b6-spike2-diag2.json`, `…-diag2.receipt.json` | B6 second Linux diagnostic, D41 end: keystroke p95 6.71 ms, `VmHWM` 420 MB |
 | `2026-11-30-b6-t1b-codex-review.md` | GPT-6.2 review of B6.7 `apply_reporting` (2 blockers: lookups per re-shown edit, the C2 check missing) |
 | `2026-11-29-b6-b3-mac.json` | B6.4 B3 micro-benchmarks on the Mac (schema v2) |
