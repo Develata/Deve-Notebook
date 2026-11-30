@@ -559,7 +559,7 @@ pub fn run(
             })?
     };
     // Writer.
-    let (done_tx, done_rx) = mpsc::channel::<usize>();
+    let (done_tx, done_rx) = mpsc::channel::<(usize, Instant)>();
     let wctx = WriterCtx {
         shared: shared.clone(),
         queues: queues.clone(),

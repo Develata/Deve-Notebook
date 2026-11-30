@@ -337,8 +337,11 @@ pub struct ImportOut {
     pub scheduled_s: Option<f64>,
     /// When its first frame was enqueued, s from the run's start.
     pub first_enqueued_s: Option<f64>,
-    /// When the writer completed it, s from the run's start.
+    /// When the writer completed it, s from the run's start (stamped by the
+    /// writer).
     pub completed_s: Option<f64>,
+    /// When the streamer received the completion, s (a diagnostic).
+    pub received_s: Option<f64>,
     /// The previous import completed after this one's scheduled arrival:
     /// the arrival was blocked, and the run is ineligible.
     pub blocked: bool,
@@ -1253,14 +1256,15 @@ pub fn eligibility(
 }
 
 /// The imports whose scheduled arrival was blocked (B6 delta review 8):
-/// the previous import completed after it. Imports are released one at a
+/// the previous import completed after it, by the writer's own completion
+/// stamp (`completed_ns`), not by when the streamer received it. Imports are released one at a
 /// time, so a blocked arrival did not happen when the plan says. No grace:
 /// the plan has none. A streamer that wakes late on its own is not
 /// blocked; an import that drains past the window is a separate field.
 pub fn blocked_imports(stream: &[StreamRec]) -> Vec<usize> {
     stream
         .windows(2)
-        .filter(|w| w[1].k == w[0].k + 1 && w[0].end_ns > w[1].scheduled_ns)
+        .filter(|w| w[1].k == w[0].k + 1 && w[0].completed_ns > w[1].scheduled_ns)
         .map(|w| w[1].k)
         .collect()
 }
@@ -1836,7 +1840,8 @@ pub fn assemble(
                 .as_ref()
                 .and_then(|s| s.first_enqueued_ns)
                 .map(|x| x as f64 / 1e9),
-            completed_s: s.as_ref().map(|s| s.end_ns as f64 / 1e9),
+            completed_s: s.as_ref().map(|s| s.completed_ns as f64 / 1e9),
+            received_s: s.as_ref().map(|s| s.end_ns as f64 / 1e9),
             blocked: blocked.contains(&k),
             wake_late_s: s
                 .as_ref()
@@ -2362,6 +2367,7 @@ mod verdict_tests {
             k,
             scheduled_ns,
             start_ns,
+            completed_ns: end_ns,
             end_ns,
             frames: 1,
             first_enqueued_ns: Some(start_ns),
@@ -2376,6 +2382,12 @@ mod verdict_tests {
             rec(2, 15_000_000_000, 17_000_000_000, 18_000_000_000),
         ];
         assert_eq!(blocked_imports(&s), vec![1]);
+        // Completed on time (9.9 s, before the next arrival at 10 s), but
+        // the streamer received the report late (10.2 s): not blocked.
+        let mut late_receipt = s.clone();
+        late_receipt[0].completed_ns = 9_900_000_000;
+        late_receipt[0].end_ns = 10_200_000_000;
+        assert_eq!(blocked_imports(&late_receipt), Vec::<usize>::new());
     }
 
     #[test]

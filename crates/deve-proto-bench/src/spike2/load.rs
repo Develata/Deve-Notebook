@@ -747,7 +747,11 @@ pub struct StreamRec {
     /// When the streamer started it: its scheduled time, or later if the
     /// previous import completed later (blocked) or the streamer woke late.
     pub start_ns: u64,
-    /// When the writer reported it complete.
+    /// When the writer completed it, stamped by the writer at the
+    /// completion point, ns from the run's start.
+    pub completed_ns: u64,
+    /// When the streamer received that report (a diagnostic: it includes the
+    /// streamer's own scheduling delay).
     pub end_ns: u64,
     /// Frames streamed.
     pub frames: u64,
@@ -786,7 +790,7 @@ pub fn streamer(
     chunk_frames: usize,
     expected_file: Option<(u64, u64)>,
     tx: SyncSender<BulkMsg>,
-    done: Receiver<usize>,
+    done: Receiver<(usize, Instant)>,
 ) -> anyhow::Result<Vec<StreamRec>> {
     let clock = shared.clock;
     let mut out = Vec::new();
@@ -828,18 +832,19 @@ pub fn streamer(
         if tx.send(BulkMsg::End(k)).is_err() {
             return Ok(out);
         }
-        loop {
+        let completed = loop {
             match done.recv_timeout(Duration::from_millis(200)) {
-                Ok(j) if j == k => break,
-                Ok(j) => anyhow::bail!("import {j} completed while {k} streamed"),
+                Ok((j, at)) if j == k => break at,
+                Ok((j, _)) => anyhow::bail!("import {j} completed while {k} streamed"),
                 Err(_) if shared.is_failed() => return Ok(out),
                 Err(_) => {}
             }
-        }
+        };
         out.push(StreamRec {
             k,
             scheduled_ns: clock.rel_ns(scheduled),
             start_ns: clock.rel_ns(start),
+            completed_ns: clock.rel_ns(completed),
             end_ns: clock.rel_ns(Instant::now()),
             frames: n,
             first_enqueued_ns: first_enqueued,

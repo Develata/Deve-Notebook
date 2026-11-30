@@ -208,7 +208,7 @@ pub struct WriterCtx {
     /// Each import's document and name.
     pub imports: Vec<(DocId, String)>,
     /// Signals the streamer that import `k` is complete.
-    pub done: Sender<usize>,
+    pub done: Sender<(usize, Instant)>,
 }
 
 /// Runs the writer until both queues are closed and drained. Returns the
@@ -518,7 +518,9 @@ fn finish_import(
     // The completion runs on the only writer, so it is writer time.
     ir.finish_ns = t.elapsed().as_nanos() as u64;
     ir.writer_ns += ir.finish_ns;
-    let _ = cx.done.send(k);
+    // The completion time is stamped here, on the writer, at the completion
+    // point (B6 second delta review 3), not when the streamer receives it.
+    let _ = cx.done.send((k, Instant::now()));
     Ok(())
 }
 
