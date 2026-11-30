@@ -28,9 +28,10 @@
 //! runs and drains the load, runs the correctness checks, streams its raw
 //! results to the raw file (one JSON line), frees everything it holds, and
 //! only then reads its own `VmHWM` and appends it as the last line, the
-//! seal. Percentiles, the artifact and its JSON are built by the launcher,
-//! outside the measured process, so the sealed `VmHWM` covers all of the
-//! worker's work and none of the report's.
+//! seal. Percentiles, the artifact and its JSON are built by the report
+//! (`spike2-run --mode report`), in another process outside the measured
+//! cgroup, so the sealed `VmHWM` covers all of the worker's work and none
+//! of the report's.
 
 use super::corpus::{SetupMeta, client, parse_hex32, read_meta};
 use super::harness::RunParams;

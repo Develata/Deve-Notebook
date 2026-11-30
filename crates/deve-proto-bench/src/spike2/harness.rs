@@ -60,11 +60,13 @@
 //! on the same volume. With `IMAGE=deve-spike2:<commit>` and
 //! `VOL=spike2-<run>`:
 //!
-//! 1. **Build** from a fresh clone at the commit, with nothing changed or
-//!    added (the build receipt refuses otherwise). The image keeps the
-//!    checkout, its `.git`, git, `sha256sum` and the toolchain
-//!    (`rust:1.97.0-trixie` is Debian 13 with git and coreutils;
-//!    `rust-toolchain.toml` pins 1.97.0):
+//! 1. **Build** from a fresh `git clone` at the commit (a clone, not a
+//!    `git worktree`: a worktree's `.git` points at a host path the image
+//!    does not have), with nothing changed or added: the build receipt
+//!    refuses otherwise. The image keeps the checkout with its `.git`, and
+//!    needs rustup, git and coreutils (`sha256sum`) on Debian 13; the base
+//!    image below is one such (its tag is not verified here;
+//!    `rust-toolchain.toml` pins 1.97.0, which rustup installs):
 //!
 //!    ```text
 //!    git clone <repo> spike2-src && cd spike2-src && git checkout <commit>
@@ -72,8 +74,7 @@
 //!    FROM rust:1.97.0-trixie
 //!    WORKDIR /src
 //!    COPY . .
-//!    RUN test -z "$(git status --porcelain --untracked-files=all)" \
-//!     && DEVE_BUILD_COMMIT="$(git rev-parse HEAD)" cargo build --locked --release -p deve-proto-bench \
+//!    RUN DEVE_BUILD_COMMIT="$(git rev-parse HEAD)" cargo build --locked --release -p deve-proto-bench \
 //!     && target/release/deve-proto-bench spike2-run --mode build-receipt --repo /src --out /build-receipt.json
 //!    EOF
 //!    ```
@@ -81,12 +82,15 @@
 //!    The receipt is `/build-receipt.json` in the image, for the binary
 //!    `/src/target/release/deve-proto-bench`, which every step below runs.
 //!
-//! 2. **Setup**, unlimited, with the fetched traces mounted read-only; it
-//!    also creates the evidence directory:
+//! 2. **Setup**, unlimited, with the traces mounted read-only from
+//!    `<traces>`, a host directory holding the fetched traces (the crate
+//!    README's fetch step; a fresh clone has none, and Docker would mount
+//!    a missing directory as an empty one). It also creates the evidence
+//!    directory:
 //!
 //!    ```text
 //!    docker volume create "$VOL"
-//!    docker run --rm -v "$VOL":/data -v "$PWD/crates/deve-proto-bench/traces":/traces:ro "$IMAGE" \
+//!    docker run --rm -v "$VOL":/data -v <traces>:/traces:ro "$IMAGE" \
 //!      sh -c 'mkdir -p /data/evidence && /src/target/release/deve-proto-bench spike2-setup --out-dir /data --trace-dir /traces --sha-file /src/crates/deve-proto-bench/traces.sha256'
 //!    ```
 //!

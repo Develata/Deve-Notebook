@@ -8,7 +8,7 @@
 //! - [`ids`] and [`rng`]: deterministic identities, signed ops, the PRNG;
 //! - [`corpus`]: `spike2-setup`, the corpus and the import frame file;
 //! - [`frames`]: the frame file;
-//! - [`harness`]: `spike2-run`, the launcher and its artifact, with
+//! - [`harness`]: `spike2-run`, the launcher, and the artifact, with
 //!   [`worker`] (the measured process), [`load`] (the generators),
 //!   [`writer`], [`shared`] and [`sample`];
 //! - [`receipt`]: the run's role and preflight, the build receipt, the run
@@ -16,7 +16,9 @@
 //!   `--mode report`, exposed as [`cmd_build_receipt`] and [`cmd_report`]).
 //!
 //! `spike2-setup` builds the corpus database and the import frame file in
-//! its own process; `spike2-run` is the measured process.
+//! its own process; `spike2-run` launches the measured process (the
+//! worker) and writes a receipt; the report builds the artifact in another
+//! process, outside the measured cgroup.
 
 pub mod authority;
 pub mod corpus;
