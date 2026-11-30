@@ -1101,7 +1101,8 @@ impl Walker {
                     changed.1 += take as usize;
                 }
                 (false, true) => {
-                    doc.reinsert(at, char_number(k), take);
+                    // A `Char` key: `r.op` is the insert holding it.
+                    doc.reinsert(at, r.op, char_number(k), take);
                     changed.0 += take as usize;
                 }
                 _ => {}

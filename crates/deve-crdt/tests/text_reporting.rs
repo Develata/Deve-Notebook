@@ -8,9 +8,11 @@
 //!   it was before the call ([`apply_changes`]), give `visible()` after it,
 //!   character IDs and authors included. An insert reports exactly one
 //!   change, an `Insert` of its own characters; a delete reports only
-//!   `Delete`s, removing at most its length (one per maximal run of its
-//!   targets that is contiguous in the visible document, possibly none);
-//!   no change is empty.
+//!   `Delete`s, exactly one per maximal run of characters it removed that
+//!   is contiguous in the text before it (counted independently, by
+//!   `CharId`, from `visible()` before and after), possibly none; no
+//!   change is empty, and no two consecutive changes break the kernel's
+//!   coalescing rules (invariant C of `apply_reporting`).
 //! - **On `Err`:** the changes are empty (the vector is passed in
 //!   non-empty, so it must be cleared), and `visible()`, `undone()`,
 //!   `control()` and `stats()` are unchanged. The rejected event is offered
@@ -36,13 +38,22 @@
 //! # Errors
 //!
 //! Before each event of the random histories, at the same parents as that
-//! event (so through the same path: fast path, kept state, rebuild or
-//! control op): an out-of-range insert and an out-of-range delete for a
-//! primary event, an invalid `Revert` for a control op, an unknown parent,
-//! and, on a clone with the capacity limit lowered to 0, the event itself
+//! event: an out-of-range insert and an out-of-range delete for a primary
+//! event, an invalid `Revert` for a control op, an unknown parent, and, on
+//! a clone with the capacity limit lowered to 0, the event itself
 //! (`CapacityExceeded`). The clone then gets its limit back and applies the
-//! event, which must report correctly and give the same text. The tests
-//! assert that each error was exercised on each path.
+//! event, which must report correctly and give the same text.
+//!
+//! Each rejection is counted at the stage that rejects it ([`stage`]): an
+//! unknown parent and an invalid `Revert` in validation, before any path is
+//! chosen; a control op's capacity before its internal state is chosen;
+//! and a primary op's range and capacity checks on its path. A primary
+//! op's path depends only on its parents and the replica's state (fast iff
+//! optimized and `k*` is the whole graph, kept iff the kept state's base is
+//! at most `k*`, else a rebuild), and a rejected event changes neither, so
+//! an out-of-range or over-capacity primary op takes the path of the valid
+//! event with its parents, which the test observes right after. The tests
+//! assert that every stage rejected something.
 //!
 //! # Path coverage
 //!
@@ -55,8 +66,7 @@
 //! undo layer has no kept-state primary op). The sweeps also assert that
 //! some delete reported two or more changes and some none, that some
 //! control op reported several, and that control ops showed and hid
-//! characters. Every check also asserts that no two consecutive changes
-//! make one (the kernel's coalescing, invariant C).
+//! characters.
 
 use deve_crdt::ReplayError;
 use deve_crdt::testkit::{
@@ -65,7 +75,7 @@ use deve_crdt::testkit::{
 };
 use deve_crdt::text::{EgWalkerStats, EgWalkerText, TextReplica, VisibleChange, VisibleChar};
 use deve_model::{ActorId, CharId, Frontier, IntentId, IntentKey, OpId, TextEvent, TextOp};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::time::Instant;
 
 // ===========================================================================
@@ -298,10 +308,8 @@ struct Tally {
     deletes_several: u64,
     /// Control ops that reported two or more changes.
     controls_several: u64,
-    /// Rejected events per path: out of range (primary) or invalid revert
-    /// (control), and capacity.
-    invalid: [u64; 6],
-    capacity: [u64; 6],
+    /// Rejected events by the stage that rejected them ([`stage`]).
+    rejected: BTreeMap<&'static str, u64>,
     /// Characters control ops showed and hid.
     shown: u64,
     hidden: u64,
@@ -313,13 +321,24 @@ impl Tally {
         self.hidden += s.chars_hidden;
     }
 
+    /// Asserts that every stage in `stages` rejected something.
+    fn assert_rejected_at(&self, stages: &[&str]) {
+        for st in stages {
+            assert!(
+                self.rejected.get(st).is_some_and(|&n| n > 0),
+                "nothing rejected at stage {st:?}: {:?}",
+                self.rejected
+            );
+        }
+    }
+
     fn assert_covers_everything(&self) {
         eprintln!("{self:?}");
         for (k, path) in PATHS.iter().enumerate() {
             assert!(self.paths[k] > 0, "no event on path {path:?}");
-            assert!(self.capacity[k] > 0, "no capacity error on path {path:?}");
-            assert!(self.invalid[k] > 0, "no invalid event on path {path:?}");
         }
+        self.assert_rejected_at(&PRIMARY_STAGES);
+        self.assert_rejected_at(&CONTROL_STAGES);
         assert!(self.deletes_none > 0, "no delete reported nothing");
         assert!(
             self.deletes_several > 0,
@@ -334,6 +353,59 @@ impl Tally {
             "control ops showed or hid nothing"
         );
     }
+}
+
+/// The stages a primary op can be rejected at.
+const PRIMARY_STAGES: [&str; 9] = [
+    "validation: unknown parent",
+    "range check: fast path",
+    "range check: kept state, moved back",
+    "range check: rebuilt state, dropped",
+    "range check: unoptimized state, moved back",
+    "capacity: fast path",
+    "capacity: kept state, moved back",
+    "capacity: rebuilt state, dropped",
+    "capacity: unoptimized state, moved back",
+];
+
+/// The stages only a control op can be rejected at.
+const CONTROL_STAGES: [&str; 2] = [
+    "validation: invalid Revert",
+    "capacity: control op, before its state is chosen",
+];
+
+/// The stage that rejected `err`, for an event offered with the parents of
+/// a valid event that then took `path` (module docs, "Errors").
+fn stage(err: &ReplayError, control: bool, path: Path) -> &'static str {
+    match (err, control, path) {
+        (ReplayError::MissingParent { .. }, ..) => PRIMARY_STAGES[0],
+        (ReplayError::InvalidRevert(_), ..) => CONTROL_STAGES[0],
+        (ReplayError::CapacityExceeded(_), true, _) => CONTROL_STAGES[1],
+        (ReplayError::OutOfRange { .. }, false, Path::Fast) => PRIMARY_STAGES[1],
+        (ReplayError::OutOfRange { .. }, false, Path::Kept) => PRIMARY_STAGES[2],
+        (ReplayError::OutOfRange { .. }, false, Path::Rebuilt) => PRIMARY_STAGES[3],
+        (ReplayError::OutOfRange { .. }, false, Path::Unoptimized) => PRIMARY_STAGES[4],
+        (ReplayError::CapacityExceeded(_), false, Path::Fast) => PRIMARY_STAGES[5],
+        (ReplayError::CapacityExceeded(_), false, Path::Kept) => PRIMARY_STAGES[6],
+        (ReplayError::CapacityExceeded(_), false, Path::Rebuilt) => PRIMARY_STAGES[7],
+        (ReplayError::CapacityExceeded(_), false, Path::Unoptimized) => PRIMARY_STAGES[8],
+        _ => panic!("unexpected rejection {err:?} of a control op {control} on {path:?}"),
+    }
+}
+
+/// The number of maximal runs of characters of `before` that are missing
+/// from `after`, by `CharId`: what a delete must report, independently of
+/// the kernel (review, finding 3).
+fn removed_runs(before: &[VisibleChar], after: &[VisibleChar]) -> usize {
+    let kept: HashSet<CharId> = after.iter().map(|c| c.id).collect();
+    let mut runs = 0;
+    let mut in_run = false;
+    for c in before {
+        let gone = !kept.contains(&c.id);
+        runs += usize::from(gone && !in_run);
+        in_run = gone;
+    }
+    runs
 }
 
 /// Everything an `Err` must leave unchanged that the API shows.
@@ -369,8 +441,7 @@ fn report_ok(
          got {text:?}\nwant {after:?}\n{}",
         context()
     );
-    // Coalesced: no two consecutive changes make one (so a delete reports
-    // one change per run of its targets that is contiguous in the text).
+    // Invariant C: no two consecutive changes merge by the kernel's rules.
     for pair in changes.windows(2) {
         let one = match pair {
             [
@@ -399,6 +470,13 @@ fn report_ok(
             );
         }
         TextOp::Delete { len, .. } => {
+            let runs = removed_runs(before, &after);
+            assert!(
+                changes.len() == runs,
+                "a delete removed {runs} runs in {} changes: {changes:?}\n{}",
+                changes.len(),
+                context()
+            );
             let mut total = 0u64;
             for c in &changes {
                 let VisibleChange::Delete { len, .. } = c else {
@@ -424,13 +502,16 @@ fn report_err(
     bad: &TextEvent,
     is_expected: impl Fn(&ReplayError) -> bool,
     context: &dyn Fn() -> String,
-) {
+) -> ReplayError {
     let was = observe(r);
     let mut changes = stale();
-    match r.apply_reporting(bad, &mut changes) {
+    let err = match r.apply_reporting(bad, &mut changes) {
         Ok(()) => panic!("accepted an invalid event {bad:?}\n{}", context()),
-        Err(e) => assert!(is_expected(&e), "unexpected error {e:?}\n{}", context()),
-    }
+        Err(e) => {
+            assert!(is_expected(&e), "unexpected error {e:?}\n{}", context());
+            e
+        }
+    };
     assert!(
         changes.is_empty(),
         "an error reported {changes:?}\n{}",
@@ -441,6 +522,7 @@ fn report_err(
         "an error changed the replica\n{}",
         context()
     );
+    err
 }
 
 /// A fresh op ID, outside every generated history's `1..=steps`.
@@ -475,6 +557,7 @@ fn check_history(
         let control = matches!(event.op, TextOp::Undo { .. } | TextOp::Revert { .. });
 
         // Errors at the same parents, on the replica itself.
+        let mut errors = Vec::new();
         let invalid: Vec<TextOp> = if control {
             vec![TextOp::Revert {
                 targets: Vec::new(),
@@ -493,7 +576,7 @@ fn check_history(
         };
         for op in invalid {
             let bad = with_op(event, fresh_id(&mut ids), op);
-            report_err(
+            errors.push(report_err(
                 &mut r,
                 &bad,
                 |e| {
@@ -503,28 +586,28 @@ fn check_history(
                     )
                 },
                 &context,
-            );
+            ));
         }
         let orphan = TextEvent {
             text_parents: Frontier::from_iter([fresh_id(&mut ids)]),
             ..with_op(event, fresh_id(&mut ids), event.op.clone())
         };
-        report_err(
+        errors.push(report_err(
             &mut r,
             &orphan,
             |e| matches!(e, ReplayError::MissingParent { .. }),
             &context,
-        );
+        ));
 
         // Capacity, on a clone, which then applies the event after all.
         let mut full = r.clone();
         full.set_capacity_limit(0);
-        report_err(
+        errors.push(report_err(
             &mut full,
             event,
             |e| matches!(e, ReplayError::CapacityExceeded(_)),
             &context,
-        );
+        ));
         full.set_capacity_limit(u32::MAX as usize);
 
         // The event itself.
@@ -532,8 +615,12 @@ fn check_history(
         let (changes, after) = report_ok(&mut r, &before, event, &context);
         let p = classify(optimized, event, &stats, &r.stats());
         tally.paths[p] += 1;
-        tally.capacity[p] += 1;
-        tally.invalid[p] += 1;
+        for e in &errors {
+            *tally
+                .rejected
+                .entry(stage(e, control, PATHS[p]))
+                .or_default() += 1;
+        }
         match event.op {
             TextOp::Delete { .. } if changes.is_empty() => tally.deletes_none += 1,
             TextOp::Delete { .. } if changes.len() >= 2 => tally.deletes_several += 1,
@@ -607,8 +694,9 @@ fn concurrent_histories_report_their_changes() {
     eprintln!("{tally:?}");
     assert_eq!(tally.paths[3] + tally.paths[4], 0, "control ops");
     for k in [0, 1, 2, 5] {
-        assert!(tally.paths[k] > 0 && tally.capacity[k] > 0 && tally.invalid[k] > 0);
+        assert!(tally.paths[k] > 0, "no event on path {:?}", PATHS[k]);
     }
+    tally.assert_rejected_at(&PRIMARY_STAGES);
     assert!(tally.deletes_none > 0 && tally.deletes_several > 0);
 }
 
@@ -694,6 +782,141 @@ fn a_delete_around_a_concurrent_insert_reports_two_changes() {
                 })
                 .collect::<Vec<_>>()
         );
+    }
+}
+
+fn ev(id: u64, key: IntentKey, parents: &[u64], op: TextOp) -> TextEvent {
+    TextEvent {
+        id: OpId::from_u64(id),
+        author: key.author,
+        intent: key.intent,
+        text_parents: parents.iter().map(|&p| OpId::from_u64(p)).collect(),
+        auth_deps: Frontier::root(),
+        op,
+    }
+}
+
+fn ins(pos: u32, text: &str) -> TextOp {
+    TextOp::Insert {
+        pos,
+        text: text.into(),
+    }
+}
+
+/// Review, finding 3: `abc`, then concurrently an insert of `x` at 2 and a
+/// delete of `abc`, the insert delivered first. Before the delete the text
+/// is `abxc`, and its targets are the two runs `ab` and `c`: two changes,
+/// on both modes.
+#[test]
+fn a_delete_of_two_runs_reports_two_changes() {
+    let k = UNDO_KEYS[0];
+    let events = [
+        ev(1, k, &[], ins(0, "abc")),
+        ev(2, k, &[1], ins(2, "x")),
+        ev(3, k, &[1], TextOp::Delete { pos: 0, len: 3 }),
+    ];
+    for mut r in [EgWalkerText::new(), EgWalkerText::without_optimizations()] {
+        let mut changes = Vec::new();
+        for e in &events {
+            r.apply_reporting(e, &mut changes).unwrap();
+        }
+        assert_eq!(
+            changes,
+            [
+                VisibleChange::Delete { pos: 0, len: 2 },
+                VisibleChange::Delete { pos: 1, len: 1 },
+            ]
+        );
+        assert_eq!(r.visible().len(), 1);
+    }
+}
+
+/// Review, finding 1: `k` single-character appends of one intent, an
+/// `Undo` of it and a `Revert` of the `Undo`. The `Revert` shows the `k`
+/// characters again through `k` separate document edits (the walker keeps
+/// one record per insert), and reports one `Insert` of all `k`. Reporting
+/// must add no character-number lookup to what plain `apply` makes, on
+/// both modes; before the fix it added `k`.
+#[test]
+fn reporting_a_revert_makes_no_lookup() {
+    const K: u64 = 300;
+    let (typist, undoer) = (UNDO_KEYS[0], UNDO_KEYS[2]);
+    let mut events: Vec<TextEvent> = (1..=K)
+        .map(|i| {
+            let parents: &[u64] = if i == 1 { &[] } else { &[i - 1] };
+            ev(i, typist, parents, ins(u32::try_from(i - 1).unwrap(), "a"))
+        })
+        .collect();
+    events.push(ev(K + 1, undoer, &[K], TextOp::Undo { target: typist }));
+    events.push(ev(
+        K + 2,
+        undoer,
+        &[K + 1],
+        TextOp::Revert {
+            targets: vec![OpId::from_u64(K + 1)],
+        },
+    ));
+    let (revert, history) = events.split_last().unwrap();
+    for optimized in [true, false] {
+        let mut r = if optimized {
+            EgWalkerText::new()
+        } else {
+            EgWalkerText::without_optimizations()
+        };
+        for e in history {
+            r.apply(e).unwrap();
+        }
+        assert!(r.visible().is_empty());
+        let mut plain = r.clone();
+        let base = plain.char_lookups();
+        plain.apply(revert).unwrap();
+        let by_apply = plain.char_lookups() - base;
+        let base = r.char_lookups();
+        let mut changes = Vec::new();
+        r.apply_reporting(revert, &mut changes).unwrap();
+        let by_reporting = r.char_lookups() - base;
+        assert_eq!(
+            by_reporting, by_apply,
+            "optimized {optimized}: reporting added lookups"
+        );
+        let [VisibleChange::Insert { pos: 0, chars }] = changes.as_slice() else {
+            panic!("optimized {optimized}: {changes:?}");
+        };
+        assert_eq!(*chars, r.visible());
+        assert_eq!(chars.len() as u64, K);
+        assert_eq!(r.stats().chars_shown, K);
+    }
+}
+
+/// Review, finding 4: an intent inserts `a` at 0, then `b` at 0; an `Undo`
+/// and a `Revert` show them again in character-number order, `a` then `b`,
+/// both at 0. That is two inserts (a merge would prepend); the contract
+/// holds, and the API docs say such changes are not merged.
+#[test]
+fn a_revert_may_report_inserts_that_could_be_merged() {
+    let (typist, undoer) = (UNDO_KEYS[0], UNDO_KEYS[2]);
+    let events = [
+        ev(1, typist, &[], ins(0, "a")),
+        ev(2, typist, &[1], ins(0, "b")),
+        ev(3, undoer, &[2], TextOp::Undo { target: typist }),
+        ev(
+            4,
+            undoer,
+            &[3],
+            TextOp::Revert {
+                targets: vec![OpId::from_u64(3)],
+            },
+        ),
+    ];
+    for mut r in [EgWalkerText::new(), EgWalkerText::without_optimizations()] {
+        let mut changes = Vec::new();
+        let mut text = Vec::new();
+        for e in &events {
+            r.apply_reporting(e, &mut changes).unwrap();
+            apply_changes(&mut text, &changes);
+            assert_eq!(text, r.visible());
+        }
+        assert_eq!(changes.len(), 2, "{changes:?}");
     }
 }
 

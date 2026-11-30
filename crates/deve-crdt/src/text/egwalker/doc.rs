@@ -63,8 +63,15 @@ fn id(s: &usize) -> usize {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Edit {
     /// The characters numbered `start .. start + len` now occupy positions
-    /// `pos .. pos + len`.
-    Insert { pos: u32, start: u32, len: u32 },
+    /// `pos .. pos + len`. They belong to the insert event `event`, or to
+    /// the event being applied if `None` ([`Doc::insert`]), so the reporter
+    /// decodes them without a character-number lookup.
+    Insert {
+        pos: u32,
+        event: Option<u32>,
+        start: u32,
+        len: u32,
+    },
     /// The `len` characters at positions `pos .. pos + len` are gone.
     Delete { pos: u32, len: u32 },
 }
@@ -150,11 +157,13 @@ impl Doc {
     /// Inserts the characters `start .. start + len` at visible position
     /// `pos ≤ len()`. Precondition: they are new (D3) and numbered above
     /// every character already present, so that only the span before them
-    /// can continue into them (D2).
+    /// can continue into them (D2). So they are characters of the event
+    /// being applied, which the log records as `event: None`.
     pub(super) fn insert(&mut self, pos: usize, start: u32, len: u32) {
         debug_assert!(pos <= self.len() && len > 0);
         self.record(|| Edit::Insert {
             pos: to_u32(pos),
+            event: None,
             start,
             len,
         });
@@ -172,10 +181,13 @@ impl Doc {
     /// Inserts the characters `start .. start + len`, which are not
     /// present (D3), at visible position `pos ≤ len()`, merging with the
     /// spans before and after them where they continue each other (D2).
-    pub(super) fn reinsert(&mut self, pos: usize, start: u32, len: u32) {
+    /// Precondition: they are characters of the insert event `event` (for
+    /// the log only).
+    pub(super) fn reinsert(&mut self, pos: usize, event: u32, start: u32, len: u32) {
         debug_assert!(pos <= self.len() && len > 0);
         self.record(|| Edit::Insert {
             pos: to_u32(pos),
+            event: Some(event),
             start,
             len,
         });
@@ -383,7 +395,7 @@ mod tests {
                             }
                             1 if !gone.is_empty() => {
                                 let n = gone.swap_remove(pick % gone.len());
-                                doc.reinsert(p % (len + 1), n, 1);
+                                doc.reinsert(p % (len + 1), 0, n, 1);
                             }
                             _ if len > 0 => {
                                 let pos = p % len;
@@ -400,7 +412,9 @@ mod tests {
                     if let (Some(mut text), Some(log)) = (snapshot, log) {
                         for edit in log {
                             match edit {
-                                Edit::Insert { pos, start, len } => {
+                                Edit::Insert {
+                                    pos, start, len, ..
+                                } => {
                                     let pos = pos as usize;
                                     text.splice(pos..pos, start..start + len);
                                 }
