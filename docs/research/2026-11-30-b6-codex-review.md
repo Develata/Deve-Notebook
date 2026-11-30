@@ -414,3 +414,66 @@
 | 6. `sealed` 至退出的峰值 | **partly fixed** | 新增关闭 stdin 前的第二次父进程读数，并将可用读数取最大值；仍缺同一 PID 的退出峰值对照。[最后一次采样](../../crates/deve-proto-bench/src/spike2/harness.rs:1828) · [报告取最大值](../../crates/deve-proto-bench/src/spike2/harness.rs:2405) |
 
 **验证边界。** 全程只读。运行了工作树中已有测试二进制的四项定向测试，覆盖导入阻塞、正式预检、判定表和 writer panic，全部通过；未从当前 SHA 重建。旧诊断 JSON 的实际值是 **6,709,900 ns** 和 **420,192,256 字节**，两门均为 `not_evaluated`，符合其 diagnostic 角色。本次没有执行正式运行、重建最终镜像、运行完整 Cargo gates，或在真实容器中注入 OOM、断连、电源切换。**当前决定是暂缓正式运行，先关闭前三项会改变判定或销毁终态证据的路径。**
+
+## Fix checks after the fifth check (2026-11-30)
+
+- **`70ac52651..d828dbcd8`:**
+  - fixed: items 1 and 2;
+  - partly fixed: item 3 (readings at the ends don't cover the window) and item 4 (the plan's procedure text). The plan text was synced in `7facb1d1e`.
+- **`d828dbcd8..3a172bbaf`:**
+  - partly fixed: the window sampler. A toggle between samples can't be seen. The sampler's first and last samples aren't confirmed synchronously. The bounds cross the VM and host clocks.
+  - Answered by a synchronous first and last sample, host-side run bounds, a 15 s gap limit, and an operating condition the operator confirms: on AC, with no power-mode automation.
+- **Checked by Claude on this Mac:**
+  - plain `pmset -g` prints `lowpowermode 0`, and the sampler's `awk` reads it;
+  - the Docker VM's `date +%s` equals the host's.
+
+### Verbatim: fix check of `d828dbcd8`
+
+**仍有 1 个 BLOCKER，来自原第 3 项。** 两种供电配置的首尾检查已经修好，但宿主在测量窗口内自动开启、随后恢复低电量模式时，报告仍可能给出正式 `fail`。原第 1、2 项已修复，第 4 项只剩流程文档不一致。没有发现这四个文件引入其他达到退出标准的回归。
+
+已核对 `b6/spike2` 的 HEAD 为 `d828dbcd8`，工作树干净。证据包中的补丁与指定 Git 差异逐字节一致，r3 副本也与 `be14e7c1e:docs/work/1b-b6.md` 一致。
+
+| 原项 | 状态 | `d828dbcd8` 的证据 |
+|---|---|---|
+| 1. 已知负载不完整与内存门 | **已修复** | 报告收集每个生成器的 `incomplete`，将它列入两门共用的资格原因。即使 `VmHWM=610000000`，内存门也返回 `not_evaluated`，并将越线保留在 `diagnostic_breaches`。判定表覆盖了这一组合。[收集负载缺失](../../crates/deve-proto-bench/src/spike2/harness.rs:2328) · [资格原因](../../crates/deve-proto-bench/src/spike2/harness.rs:1589) · [内存判定](../../crates/deve-proto-bench/src/spike2/harness.rs:531) · [组合测试](../../crates/deve-proto-bench/src/spike2/harness.rs:2659) |
+| 2. 容器终态与 cidfile | **已修复** | 流程对同一 CID 先 `wait`，再验证完整 `.Id`、`exited` 和字段类型，成功保存状态和日志后才 `rm`。我执行了文档原样的 `jq` 谓词：运行中快照、错误 CID 均被拒绝，同一 CID 的 `exited / 137 / OOMKilled=true` 被接受。Docker `wait` 将容器退出码写到 stdout，因此正常取到非零退出码仍会继续取证。报告端独立复核终态和 CID，缺少 cidfile 也会取消正式资格。[操作链](../../crates/deve-proto-bench/src/spike2/harness.rs:163) · [报告复核](../../crates/deve-proto-bench/src/spike2/receipt.rs:642) · [错误进入资格判定](../../crates/deve-proto-bench/src/spike2/harness.rs:1543) · [Docker CLI 的 wait 实现](https://github.com/docker/cli/blob/master/cli/command/container/wait.go) |
+| 3. 两端及窗口内的低电量模式 | **部分修复** | 首尾两份 `pmset -g custom` 都必须在 `Battery Power` 和 `AC Power` 下明确给出 `lowpowermode 0`。这堵住了原先“电池配置为开，测量中短暂断电”的反例。但 `low_power_changed` 仅根据已收集的值中是否同时出现 `0` 和 `1` 计算，窗口内没有观测。[采集起点](../../crates/deve-proto-bench/src/spike2/harness.rs:138) · [采集终点](../../crates/deve-proto-bench/src/spike2/harness.rs:172) · [变化判定](../../crates/deve-proto-bench/src/spike2/receipt.rs:790) · [逐配置检查](../../crates/deve-proto-bench/src/spike2/receipt.rs:802) |
+| 4. 宿主预检与 context 命令 | **部分修复** | 预检已验证电源内容、context 数组里的 `Name` 和 `Endpoints.docker.Host`，以及版本输出中以 `Server: Docker Desktop` 开头的行。报告重做这些检查。本机 `context inspect` 的真实输出符合解析路径；沙箱拒绝 daemon 连接时，`docker version` 只打印 Client 段，按代码会被拒绝。剩余差异是 r3 仍写 `docker context show`。[预检实现](../../crates/deve-proto-bench/src/spike2/receipt.rs:855) · [报告复查](../../crates/deve-proto-bench/src/spike2/harness.rs:1568) · [Docker context inspect](https://docs.docker.com/reference/cli/docker/context/inspect/) · [Docker Desktop 的 version 输出示例](https://docs.docker.com/reference/cli/docker/version/) |
+
+**BLOCKER | 原第 3 项残留：两端均为零，窗口中仍可开启低电量模式。** 具体场景是 Mac 已配置日常电量自动化。开始时两个配置都是 `0`，运行中电量跌破阈值，自动化开启低电量模式，结束前接回电源，自动化恢复原配置。已有 macOS 工具明确实现了这一完整行为，操作者无需改动取证文件。Apple 的 `pmset` 手册说明 `-g custom` 读取各电源的配置，`-g batt` 读取电池状态；两次调用都没有提供期间的变化历史。因此这次运行和全程关闭会留下相同的四个模式值。若实测按键 p95 为 17 ms 且其余检查通过，报告会给正式 `fail`，而 r3 第 224 行要求这次运行失去正式资格。这个反例未在目标 Mac 上制造。最小修复是把“测量期间两种配置保持不变”落实为正式操作条件，开始前确认并暂停会改写模式的自动化；若允许它们运行，则需记录覆盖窗口的有效模式变化，记录中断或曾开启都应取消资格。[正式资格入口](../../crates/deve-proto-bench/src/spike2/harness.rs:1568) · [按键判定](../../crates/deve-proto-bench/src/spike2/harness.rs:473) · [Apple 的 pmset 手册](https://github.com/apple-oss-distributions/PowerManagement/blob/main/pmset/pmset.1) · [自动开启及接电恢复的实现说明](https://www.sakesalverda.nl/powermode/support) · [Apple 的有效模式变化通知](https://developer.apple.com/documentation/foundation/nsnotification/name-swift.struct/nsprocessinfopowerstatedidchange)
+
+**SHOULD_FIX | 原第 4 项残留：r3 的命令摘要与权威流程不同。** r3 第 235 行写的是 `docker context show`，它只输出当前 context 名称；实际步骤用 `docker context inspect desktop-linux` 取得含 endpoint 的 JSON。只照摘要采集证据会在预检阶段被拒绝，尚未消耗正式运行。最小修复是同步 r3 第 235、240 行，把 context 命令和前后两次电源采集命令写成与模块文档一致。[r3 流程摘要](../work/1b-b6.md) · [权威流程](../../crates/deve-proto-bench/src/spike2/harness.rs:138) · [Docker context show](https://docs.docker.com/reference/cli/docker/context/show/)
+
+**队列与验证范围。** `push` 在检查容量前先读失败标志，满队列被唤醒后会重新检查；正常路径仍在同一把锁下检查容量、`push_back` 并更新高水位。writer 的 panic guard 先标记失败，再唤醒等待者。我直接运行了现有本地测试二进制中的四项只读测试，writer panic 唤醒、门判定表、容器状态、分配置电源解析均通过。没有重新构建或运行会写文件的集成测试，也没有启动 D40 正式负载。当前沙箱中的 `pmset -g custom` 只返回 AC 段，预检会按设计拒绝这份证据。未修改文件。[队列实现](../../crates/deve-proto-bench/src/spike2/shared.rs:321) · [panic guard](../../crates/deve-proto-bench/src/spike2/writer.rs:273) · [唤醒测试](../../crates/deve-proto-bench/src/spike2/writer.rs:600)
+
+**最终判定：`d828dbcd8` 暂不适合正式运行，须先补齐测量窗口内低电量模式保持关闭的条件。**
+
+### Verbatim: fix check of `3a172bbaf`
+
+**原 BLOCKER 部分修复，仍然阻塞正式运行。** `3a172bbaf` 能拒绝采样时读到的 `1`，但一次完整的“开启再关闭”仍可发生在两个合法样本之间。已核对干净的 `b6/spike2@3a172bbaf`，证据包中的补丁和 r3 规范分别与指定 Git diff 和 `be14e7c1e` 的原文一致。
+
+### BLOCKER 1｜采样间隙仍可产生错误的正式判定
+
+假设测量期间相邻两行是 `1000 0` 和 `1010 0`。电量自动化在 `1001` 开启低电量模式，在 `1009` 恢复。前后两次配置检查、全部样本和收据边界都可以通过。若其余条件满足、D41 按键 p95 为 17 ms，代码会给出正式 `fail`，而 r3 第 224 行要求这次运行失去正式资格。这个反例不需要漏采、时钟偏差或操作者改动文件。[采样命令 harness.rs:169](../../crates/deve-proto-bench/src/spike2/harness.rs:169) · [间隔检查 receipt.rs:767](../../crates/deve-proto-bench/src/spike2/receipt.rs:767) · [正式判定 harness.rs:491](../../crates/deve-proto-bench/src/spike2/harness.rs:491)
+
+10 秒是每轮查询后的休眠时间。报告只拒绝时间倒退或间隔 **大于** 30 秒，因此恰好 30 秒也通过。单元测试明确接受 20 秒空档，集成测试则从收据时间直接合成全零文件。最小修复是把运行期间保持两种电源配置不变列为正式操作条件，启动前确认并暂停会改写模式的自动化。若要允许自动化继续运行，就需要能检出期间每次切换的证据，并在记录中断时取消资格。[单元测试 receipt.rs:1536](../../crates/deve-proto-bench/src/spike2/receipt.rs:1536) · [集成测试 spike2_run.rs:241](../../crates/deve-proto-bench/tests/spike2_run.rs:241)
+
+### BLOCKER 2｜正式运行可以先消耗 setup，事后才发现没有取得窗口证据
+
+预检读取 `pmset -g custom`，后台采样改读普通 `pmset -g`。我在当前 arm64 Mac 的只读审查环境中分别执行了两条命令。`custom` 的 AC 配置显示 `lowpowermode 0`，普通 `-g` 只显示 `SleepDisabled 0`，文档中的 `awk` 实际返回空串。Apple 的手册说明普通 `-g` 查询当前设置；其实现允许当前设置不可读时省略整段输出，在部分机型上还会使用 `powermode` 字段。目标 Mac 的普通登录终端是否出现同样结果，尚未实测。[预检 harness.rs:137](../../crates/deve-proto-bench/src/spike2/harness.rs:137) · [Apple `pmset` 手册](https://github.com/apple-oss-distributions/PowerManagement/blob/main/pmset/pmset.1#L143-L152) · [Apple 当前设置读取实现](https://github.com/apple-oss-distributions/PowerManagement/blob/main/pmset/pmset.m#L1414-L1426) · [Apple 字段选择实现](https://github.com/apple-oss-distributions/PowerManagement/blob/main/pmset/pmset.m#L1063-L1072)
+
+**启动顺序和路径可以正常工作，但没有首尾样本就绪确认。** 主机先建 `$EV/host`，后台进程向其中追加文件，报告再把同一目录挂到 `/host:ro`。若实际读数有效且调度及时，可以生成合格文件。具体的失败场景是预检通过后，实时查询持续缺字段，`printf` 每轮仍写入“时间戳加空格”，前台照常启动 Docker。首样本也可能因调度而晚于启动。末端在容器退出、取证后再 `sleep 10; kill`，给了采样机会，但没有确认末行已经写入。报告会正确拒绝缺文件、空文件、缺值、首样本过晚或末样本过早，给出 `not_evaluated`。达到阻塞门槛的原因是这次正式运行所缺的证据事后无法补采。最小修复是启动前同步写入并校验首个有效零样本，退出后同步取末样本，确认写入并等待采样器退出。[启动 harness.rs:169](../../crates/deve-proto-bench/src/spike2/harness.rs:169) · [停止及挂载 harness.rs:184](../../crates/deve-proto-bench/src/spike2/harness.rs:184) · [缺值和边界处理 receipt.rs:723](../../crates/deve-proto-bench/src/spike2/receipt.rs:723)
+
+### 收据边界与时钟
+
+| 检查 | 结论 | 证据 |
+|---|---|---|
+| `launched_unix` 起界 | **通过。** launcher 在预检及派生 worker 之前取时，覆盖测量开始。 | [取时 harness.rs:1727](../../crates/deve-proto-bench/src/spike2/harness.rs:1727) · [启动 worker harness.rs:1851](../../crates/deve-proto-bench/src/spike2/harness.rs:1851) |
+| `ended_unix` 止界 | **通过。** 最终收据在 `child.wait()` 返回后重新取时，覆盖 worker 的全部测量。 | [等待退出 harness.rs:1918](../../crates/deve-proto-bench/src/spike2/harness.rs:1918) · [最终取时 harness.rs:1933](../../crates/deve-proto-bench/src/spike2/harness.rs:1933) |
+| 与主机 `date +%s` 比较 | **纪元和单位通过；同一时钟检查未通过。** 收据在 Linux VM 内取 `SystemTime` 的 Unix 整秒，采样在 macOS 取 Unix 整秒。Docker 明确说明 VM 有独立时钟，流程没有测量两者偏差。 | [host.rs:109](../../crates/deve-proto-bench/src/host.rs:109) · [边界比较 receipt.rs:752](../../crates/deve-proto-bench/src/spike2/receipt.rs:752) · [Docker 对 Mac 与 VM 时钟的说明](https://www.docker.com/blog/addressing-time-drift-in-docker-desktop-for-mac/) |
+
+**SHOULD_FIX｜跨时钟比较可能误拒已有完整记录。** 例如主机在 `1000` 已采首样本，launcher 在主机时间 `1001` 启动，若 VM 慢 3 秒，收据会写 `998`，报告便把首样本判为过晚。这个场景保留了原始证据，结果是 `not_evaluated`。最小修复是用同一主机时钟记录绑定本次运行的 Docker 调用前、返回后边界，并据此检查主机样本覆盖。目标 D40 VM 的实际偏差未测量。[比较位置 receipt.rs:754](../../crates/deve-proto-bench/src/spike2/receipt.rs:754)
+
+本次只读核对了指定修复、相关判定路径和主机查询。未运行 Cargo 测试或 D40 正式负载，未切换真实电源模式，也未复审其余基准逻辑。
+
+**最终判定：不适合正式运行。**
