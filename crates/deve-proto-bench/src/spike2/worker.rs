@@ -7,8 +7,9 @@
 //! - one generator per person and per agent, and the import streamer
 //!   ([`super::load`]);
 //! - two verifiers, interactive and bulk, each FIFO: stages 1–4 and 6;
-//! - the writer ([`super::writer`]): stages 5 and 7–12, commits,
-//!   materialization;
+//! - the writer ([`super::writer`]): stages 5 and 7–12, commits, the hot
+//!   documents' viewer texts (ropes kept from the kernel's reported
+//!   changes, B6.7), an import's final materialization;
 //! - the reader: one cold open per second, materialized when opened,
 //!   through read transactions, concurrently with the writer (MVCC), with an
 //!   LRU of 16 replicas;
@@ -131,6 +132,22 @@ pub struct Growth {
     pub bytes_per_op_added: Option<f64>,
 }
 
+/// The hot documents' viewer texts (B6.7, D41): ropes kept from the
+/// kernel's reported changes.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ViewerRec {
+    /// The allocator's live bytes after building the ropes at hot load
+    /// minus before (each `visible()` used to build one is freed by then).
+    pub build_alloc_delta_bytes: i64,
+    /// At hot load, each rope equals its document's `visible()`.
+    pub at_load: Vec<(String, bool)>,
+    /// At the end of the run, after the window, each rope equals its
+    /// document's `visible()`.
+    pub at_end: Vec<(String, bool)>,
+    /// Each rope's characters at the end.
+    pub chars_at_end: Vec<(String, u64)>,
+}
+
 /// Everything the worker measured, as it hands it to the launcher: the raw
 /// records, before any percentile.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -165,6 +182,9 @@ pub struct RawRun {
     pub generators: Vec<GenReport>,
     /// Each hot document replayed cold from redb equals the host's replica.
     pub round_trip: Vec<(String, bool)>,
+    /// The hot documents' viewer texts (B6.7, D41).
+    #[serde(default)]
+    pub viewer: ViewerRec,
     /// Growth per hot document.
     pub growth: Vec<Growth>,
     /// Memory samples, once a second.
@@ -375,6 +395,24 @@ pub fn run(
             r.text.visible().len() as u32,
         ));
     }
+    // The viewer texts (B6.7, D41): one rope per hot document, built from
+    // and checked against `visible()`; from now on the hot documents'
+    // applies report their changes.
+    let mut viewer = ViewerRec::default();
+    let before = crate::alloc_count::live_bytes() as i64;
+    let mut ropes = Vec::with_capacity(hot.len());
+    for (i, d) in hot.iter().enumerate() {
+        let visible = v.resident(d).context("hot replica")?.text.visible();
+        let rope = super::viewer::rope_of(&visible);
+        viewer.at_load.push((
+            meta.hot[i].label.clone(),
+            super::viewer::rope_equals(&rope, &visible),
+        ));
+        drop(visible);
+        ropes.push(rope);
+    }
+    viewer.build_alloc_delta_bytes = crate::alloc_count::live_bytes() as i64 - before;
+    v.report_changes(hot.iter().copied());
     phases.push(phase("after_hot_load"));
     let cold: Vec<DocId> = {
         let txn = db.begin_read()?;
@@ -578,7 +616,7 @@ pub fn run(
     };
     let writer_h = std::thread::Builder::new()
         .name("writer".into())
-        .spawn(move || writer::run(wctx, v))?;
+        .spawn(move || writer::run(wctx, v, ropes))?;
     // Streamer.
     let streamer_h = {
         let sh = shared.clone();
@@ -651,7 +689,7 @@ pub fn run(
     };
     let iv = iver.join().expect("the interactive verifier panicked");
     let bv = bver.join().expect("the bulk verifier panicked");
-    let (mut v, wrep, wres) = writer_h.join().expect("the writer panicked");
+    let (mut v, wrep, ropes, wres) = writer_h.join().expect("the writer panicked");
     let cold_recs = match reader_h.join().expect("the reader panicked") {
         Ok(r) => r,
         Err(e) => {
@@ -672,7 +710,19 @@ pub fn run(
     let mut growth = Vec::new();
     for (i, d) in hot.iter().enumerate() {
         let label = meta.hot[i].label.clone();
-        let host = to_string(&v.resident(d).context("hot replica")?.text.visible());
+        let host_visible = v.resident(d).context("hot replica")?.text.visible();
+        // The viewer text against `visible()`, after the window (B6.7).
+        if let Some(rope) = ropes.get(i) {
+            viewer.at_end.push((
+                label.clone(),
+                super::viewer::rope_equals(rope, &host_visible),
+            ));
+            viewer
+                .chars_at_end
+                .push((label.clone(), rope.len_chars() as u64));
+        }
+        let host = to_string(&host_visible);
+        drop(host_visible);
         let cold_text = {
             let txn = db.begin_read()?;
             let l = load_doc(&txn.open_table(DOC_OPS)?, *d)?;
@@ -763,6 +813,7 @@ pub fn run(
         cold: cold_recs,
         generators,
         round_trip,
+        viewer,
         growth,
         samples,
         queues_hwm,

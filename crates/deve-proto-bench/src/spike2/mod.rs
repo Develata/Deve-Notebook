@@ -10,7 +10,8 @@
 //! - [`frames`]: the frame file;
 //! - [`harness`]: `spike2-run`, the launcher, and the artifact, with
 //!   [`worker`] (the measured process), [`load`] (the generators),
-//!   [`writer`], [`shared`] and [`sample`];
+//!   [`writer`], [`shared`], [`sample`] and [`viewer`] (the hot
+//!   documents' viewer texts, B6.7);
 //! - [`receipt`]: the run's role and preflight, the build receipt, the run
 //!   receipt and the report (`spike2-run --mode build-receipt` and
 //!   `--mode report`, exposed as [`cmd_build_receipt`] and [`cmd_report`]).
@@ -32,6 +33,7 @@ pub mod sample;
 pub mod shared;
 pub mod store;
 pub mod validate;
+pub mod viewer;
 pub mod worker;
 pub mod writer;
 

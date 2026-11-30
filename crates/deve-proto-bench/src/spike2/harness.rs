@@ -223,7 +223,11 @@
 //! - **Keystroke:** `not_evaluated` unless the run is official, complete,
 //!   every correctness check passed, and every keystroke scheduled in the
 //!   window completed (by identity, [`super::writer`]); then `pass` iff
-//!   p95 ≤ 16 ms.
+//!   p95 ≤ 16 ms. A keystroke ends when its commit has returned and its
+//!   changes, reported by the kernel, have been applied to its document's
+//!   viewer text (D41; [`super::viewer`]); each hot document's viewer text
+//!   must equal its `visible()` at load and after the window (a
+//!   correctness check).
 //! - **Memory:** a missing reading is never a pass. A measured breach in
 //!   any reading (the sealed `VmHWM` or the launcher's read of it after the
 //!   seal over 600,000,000 bytes, `oom_kill` above 0, swap used) is `fail`
@@ -271,8 +275,10 @@ pub const SCHEMA: &str = "deve-proto-bench/b6-spike2/v1";
 /// (`docs/work/1b-b6.md`, "Scope").
 pub const CERTIFIES: &str = "Under the load below, Op v1 frames that are:\n\n- signed and validated by the path in (a);\n- stored in redb with `Durability::Immediate`;\n- served from hot replicas in memory, with cold documents replayed from redb;\n\nfit the two gates. A PASS certifies neither `deve_ledger::Ledger` at scale nor the Phase 2 host.";
 
-/// The keystroke gate, as fixed by the plan.
-pub const KEYSTROKE_GATE: &str = "Keystroke materialization, p95 ≤ 16 ms. The set: every person keystroke, a one-character Insert or Delete, in the measurement window. Agent blocks, control ops and imports are reported as separate groups. Start: the keystroke's scheduled time in the open-loop schedule. A late generator therefore counts against the host. End: the transaction holding the op has committed with `Durability::Immediate`, and its document's `visible()` has been produced at a version that includes the op. Inside the interval: encode and sign, queueing, stages 1–12, the kernel apply, the fsync and the materialization.";
+/// The keystroke gate, as fixed by the plan, with its end as D41 replaced
+/// it (`docs/work/1b-b6.md`, "Gates" and "B6.7"; every other part is
+/// unchanged).
+pub const KEYSTROKE_GATE: &str = "Keystroke materialization, p95 ≤ 16 ms. The set: every person keystroke, a one-character Insert or Delete, in the measurement window. Agent blocks, control ops and imports are reported as separate groups. Start: the keystroke's scheduled time in the open-loop schedule. A late generator therefore counts against the host. End (D41, which replaces D39's \"its document's `visible()` has been produced\"). Both must hold: the transaction holding the op has committed with `Durability::Immediate`; the op's visible changes, reported by the kernel, have been applied to that document's viewer text. Inside the interval: encode and sign, queueing, stages 1–12, the kernel apply, the fsync and the materialization.";
 
 /// The memory gate, as fixed by the plan.
 pub const MEMORY_GATE: &str = "Whole-process peak ≤ 600 MB. The cgroup: a systemd scope with `MemoryMax=768000000` (768 MB, decimal) and `MemorySwapMax=0`. Pass: the measured process's `VmHWM` is at most 600,000,000 bytes; `memory.events` shows `oom_kill 0`; no swap is used.";
@@ -537,6 +543,11 @@ pub struct Correctness {
     pub parked_at_end: usize,
     /// Each hot document replayed cold from redb equals the host's replica.
     pub round_trip: Vec<(String, bool)>,
+    /// At hot load, each hot document's viewer text (rope) equals its
+    /// `visible()` (B6.7, D41).
+    pub viewer_at_load: Vec<(String, bool)>,
+    /// At the end of the run, after the window, the same.
+    pub viewer_at_end: Vec<(String, bool)>,
     /// Each import's text equals the setup oracle's in-memory replay.
     pub import_oracle: Vec<(String, bool)>,
     /// endContent results that are required or expected and failed.
@@ -1863,6 +1874,7 @@ pub fn assemble(
         cold,
         generators,
         round_trip,
+        viewer,
         growth: hot_growth,
         samples,
         queues_hwm,
@@ -2069,8 +2081,19 @@ pub fn assemble(
         "commit_share": if sa + sc + sm > 0 { Some(sc as f64 / (sa + sc + sm) as f64) } else { None },
         "note": "interactive transactions started in the window; commit is the Durability::Immediate commit, fsync included",
     });
-    // Hot materializations by the window rule; an import's single final one
-    // over the whole run.
+    // Hot viewer-text updates by the window rule (B6.7, D41).
+    for (class, v) in &wrep.viewer_update {
+        breakdowns.insert(
+            class.clone(),
+            percentiles(
+                &v.iter()
+                    .filter(|x| win(x.0))
+                    .map(|x| x.1)
+                    .collect::<Vec<_>>(),
+            ),
+        );
+    }
+    // An import's single final materialization, over the whole run.
     for (class, v) in &wrep.materialize {
         let (name, d): (String, Vec<u64>) = if class == "import_final" {
             (
@@ -2097,6 +2120,9 @@ pub fn assemble(
         .map(|(k, v)| (format!("{k}_whole_run"), v.len()))
         .collect();
     materializations.insert("cold_open_whole_run".into(), cold.len());
+    for (k, v) in &wrep.viewer_update {
+        materializations.insert(format!("{k}_whole_run"), v.len());
+    }
     let host_internals = serde_json::json!({
         "materializations": materializations,
         "queues_high_water": queues_hwm,
@@ -2197,6 +2223,11 @@ pub fn assemble(
         .filter(|o| o.end_content_rule != "reported" && !o.end_content_matched)
         .map(|o| format!("{} ({})", o.trace, o.end_content_rule))
         .collect();
+    // The viewer texts equal `visible()` at hot load and at the end, for
+    // every hot document (B6.7, D41).
+    let viewer_ok = [&viewer.at_load, &viewer.at_end]
+        .iter()
+        .all(|c| c.len() == meta.hot.len() && c.iter().all(|r| r.1));
     let passed = counts.rejected.is_empty()
         && counts.parked == 0
         && counts.duplicates == 0
@@ -2204,6 +2235,7 @@ pub fn assemble(
         && refused.is_empty()
         && parked_at_end == 0
         && round_trip.iter().all(|r| r.1)
+        && viewer_ok
         && import_oracle.iter().all(|r| r.1)
         && end_content_failures.is_empty()
         && imports.iter().all(|i| i.admitted_matches_frames)
@@ -2217,6 +2249,8 @@ pub fn assemble(
         refused,
         parked_at_end,
         round_trip,
+        viewer_at_load: viewer.at_load.clone(),
+        viewer_at_end: viewer.at_end.clone(),
         import_oracle,
         end_content_failures,
     };
@@ -2275,6 +2309,11 @@ pub fn assemble(
         "cgroup_final_note": "read by the launcher after the worker exited; its vm_* fields are the launcher's own",
         "samples": samples,
         "redb_cache_bytes": store::CACHE_BYTES,
+        "viewer_ropes": {
+            "build_alloc_delta_bytes": viewer.build_alloc_delta_bytes,
+            "chars_at_end": viewer.chars_at_end,
+            "note": "the allocator's live bytes after building the hot documents' ropes at load minus before; each rope's characters at the end (B6.7, D41)",
+        },
     });
     let (unix, date) = now_utc();
     Artifact {

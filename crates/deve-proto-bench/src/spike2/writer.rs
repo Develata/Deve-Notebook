@@ -1,5 +1,6 @@
 //! The writer of `spike2-run` (`docs/work/1b-b6.md`, "Threads"): batching,
-//! the validator, commits, materialization, and the per-op records.
+//! the validator, commits, the hot documents' viewer texts, and the per-op
+//! records.
 //!
 //! # Batching
 //!
@@ -24,14 +25,17 @@
 //!
 //! # After each commit
 //!
-//! Only documents with a viewer are materialized (`visible()`, a full
-//! copy): each hot document the batch touched, once, after which its new
-//! frontier and length are published to the clients' views. An imported
-//! document has no viewer while it streams: it is materialized once, when
-//! its import completes, for the oracle check. (Cold documents are
-//! materialized by the reader when opened.) An op's latency starts at its
-//! scheduled time and ends when its document's materialization returns, or,
-//! for a document with no viewer, when the commit returns.
+//! Only hot documents have a viewer text (B6.7, D41): a rope
+//! ([`super::viewer`]) kept from the changes the kernel reported for the
+//! batch's applies (`apply_reporting`). Each hot document the batch touched
+//! has its changes applied to its rope, once, in apply order, after which
+//! its new frontier and length are published to the clients' views. An
+//! imported document has no viewer while it streams: it is materialized
+//! once (`visible()`), when its import completes, for the oracle check.
+//! (Cold documents are materialized by the reader when opened.) An op's
+//! latency starts at its scheduled time and ends right after its
+//! document's rope update, which follows the commit's return, or, for a
+//! document with no viewer, when the commit returns.
 
 use super::shared::{Class, Item, OpMeta, Queues, Shared, Snapshot};
 use super::store::META;
@@ -46,6 +50,8 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
+
+use ropey::Rope;
 
 /// Interactive transaction bound: ops.
 pub const MAX_OPS: usize = 256;
@@ -79,7 +85,8 @@ pub struct BatchRec {
     pub apply_ns: u64,
     /// The commit with `Durability::Immediate`.
     pub commit_ns: u64,
-    /// Materializing the touched documents.
+    /// After the commit: updating the touched hot documents' viewer texts
+    /// and publishing their views (B6.7, D41; was a full `visible()`).
     pub materialize_ns: u64,
     /// Documents touched.
     pub docs: u16,
@@ -92,7 +99,8 @@ pub struct BatchRec {
 pub struct KeyRec {
     /// Its scheduled time, ns from the run's start.
     pub scheduled_ns: u64,
-    /// Scheduled time to the end of its document's materialization.
+    /// Scheduled time to the end of its document's viewer-text update
+    /// (D41), which follows the commit's return.
     pub latency_ns: u64,
     /// Scheduled time to the send: the generator's delay, encode and sign.
     pub generate_ns: u64,
@@ -103,7 +111,7 @@ pub struct KeyRec {
     pub verify_ns: u64,
     /// Verified to the start of its transaction: the writer's queue.
     pub queue_ns: u64,
-    /// Its transaction's start to the end of materialization.
+    /// Its transaction's start to the end of its viewer-text update.
     pub batch_ns: u64,
     /// Its hot document's index (setup order).
     pub hot: u16,
@@ -172,12 +180,18 @@ pub struct WriterReport {
     pub imports: Vec<ImportRec>,
     /// Anomalies.
     pub anomalies: Vec<Anomaly>,
-    /// Keystrokes admitted without their document's materialization, as
+    /// Keystrokes admitted without their document's viewer-text update, as
     /// `(client, seq)` (a bug; none is expected).
     pub keystrokes_unmaterialized: Vec<(u16, u32)>,
-    /// Each materialization, by class (`hot_long` for S1 and C2,
-    /// `hot_short`, `import_final`): its start (ns from the run's start)
-    /// and duration, which ends when `visible()` returns, before its result
+    /// Each viewer-text update, by class (`viewer_update_hot_long` for S1
+    /// and C2, `viewer_update_hot_short`): its start (ns from the run's
+    /// start) and duration, from taking the batch's reported changes to the
+    /// end of their application to the rope (B6.7, D41).
+    #[serde(default)]
+    pub viewer_update: BTreeMap<String, Vec<(u64, u64)>>,
+    /// Each materialization, by class (`import_final`): its start (ns from
+    /// the run's start) and duration, which ends when `visible()` returns,
+    /// before its result
     /// is freed.
     pub materialize: BTreeMap<String, Vec<(u64, u64)>>,
 }
@@ -214,19 +228,28 @@ pub struct WriterCtx {
 /// Runs the writer until both queues are closed and drained. Returns the
 /// validator (with its replicas) and the records. A failed commit or an
 /// unsupported op ends the run with an error.
+///
+/// `ropes` holds each hot document's viewer text (setup order); they are
+/// returned for the end-of-run check.
 pub fn run(
     cx: WriterCtx,
     mut v: Validator<OpMeta>,
-) -> (Validator<OpMeta>, WriterReport, Result<()>) {
+    mut ropes: Vec<Rope>,
+) -> (Validator<OpMeta>, WriterReport, Vec<Rope>, Result<()>) {
     let mut rep = WriterReport::default();
-    let r = run_inner(&cx, &mut v, &mut rep);
+    let r = run_inner(&cx, &mut v, &mut ropes, &mut rep);
     if let Err(e) = &r {
         cx.shared.fail(format!("writer: {e:#}"));
     }
-    (v, rep, r)
+    (v, rep, ropes, r)
 }
 
-fn run_inner(cx: &WriterCtx, v: &mut Validator<OpMeta>, rep: &mut WriterReport) -> Result<()> {
+fn run_inner(
+    cx: &WriterCtx,
+    v: &mut Validator<OpMeta>,
+    ropes: &mut [Rope],
+    rep: &mut WriterReport,
+) -> Result<()> {
     let sh = &cx.shared;
     let clock = sh.clock;
     let mut out: Vec<Decision<OpMeta>> = Vec::new();
@@ -313,28 +336,29 @@ fn run_inner(cx: &WriterCtx, v: &mut Validator<OpMeta>, rep: &mut WriterReport) 
                 (v.batch(next, &mut out)?, true)
             }
         };
-        // Materialize each touched document that has a viewer once, and
-        // publish its view.
+        // Apply each touched hot document's reported changes to its viewer
+        // text once, and publish its view (B6.7, D41).
         let t_commit = Instant::now();
         let mut done_at: HashMap<DocId, Instant> = HashMap::new();
         for d in &stats.touched {
             let Some(&h) = cx.hot.get(d) else {
                 continue;
             };
-            let r = v.resident(d).context("a touched document is resident")?;
             let t = Instant::now();
-            // The B1/B2 pattern (`measure.rs`): keep the result, stop the
-            // clock, then use it and free it outside the timed interval.
-            let visible = r.text.visible();
+            let changes = v.take_reported(d);
+            let rope = ropes.get_mut(h).context("a hot document's viewer text")?;
+            super::viewer::apply_changes(rope, &changes)
+                .with_context(|| format!("the viewer text of hot document {h}"))?;
             let at = Instant::now();
-            let len = std::hint::black_box(&visible).len() as u32;
-            drop(visible);
+            let len = rope.len_chars() as u32;
+            drop(changes);
+            let r = v.resident(d).context("a touched document is resident")?;
             let class = if cx.hot_long[h] {
-                "hot_long"
+                "viewer_update_hot_long"
             } else {
-                "hot_short"
+                "viewer_update_hot_short"
             };
-            rep.materialize
+            rep.viewer_update
                 .entry(class.into())
                 .or_default()
                 .push((clock.rel_ns(t), (at - t).as_nanos() as u64));
@@ -383,7 +407,7 @@ fn run_inner(cx: &WriterCtx, v: &mut Validator<OpMeta>, rep: &mut WriterReport) 
                     let done = d.doc.and_then(|x| done_at.get(&x).copied());
                     match (m.class, done) {
                         // An op on a document with a viewer ends at that
-                        // document's own materialization.
+                        // document's own viewer-text update.
                         (_, Some(fin)) => record(rep, &m, fin, start, &clock, hot),
                         // A keystroke is always on a hot document: a missing
                         // completion time is a bug, never a fallback.
@@ -391,7 +415,7 @@ fn run_inner(cx: &WriterCtx, v: &mut Validator<OpMeta>, rep: &mut WriterReport) 
                             rep.keystrokes_unmaterialized.push((m.client, m.seq));
                             rep.anomalies.push(Anomaly {
                                 class: group(m.class),
-                                event: "admitted without its document's materialization".into(),
+                                event: "admitted without its document's viewer-text update".into(),
                             });
                         }
                         // No viewer (an import op, a creating move): the op

@@ -82,7 +82,7 @@ use super::store::{
 };
 use anyhow::{Context, Result, anyhow, bail};
 use deve_crdt::ReplayError;
-use deve_crdt::text::{EgWalkerText, TextReplica};
+use deve_crdt::text::{EgWalkerText, TextReplica, VisibleChange};
 use deve_crdt::tree::{MoveTree, TreeReplica};
 use deve_ledger::{
     Descriptor, Error, Level, Rejection, State, Unauthorized, check_binding, decode_body,
@@ -359,6 +359,14 @@ pub struct Validator<M> {
     waiting: HashMap<OpId, Vec<OpId>>,
     arrivals: u64,
     counts: Counts,
+    /// Documents whose applies report their visible changes (B6.7, D41):
+    /// the hot documents, which have a viewer text.
+    reporting: HashSet<DocId>,
+    /// Their reported changes since the last [`Validator::take_reported`],
+    /// per document, in apply order.
+    reported: HashMap<DocId, Vec<VisibleChange>>,
+    /// One apply's changes.
+    scratch: Vec<VisibleChange>,
 }
 
 impl<M: Clone> Validator<M> {
@@ -454,7 +462,26 @@ impl<M: Clone> Validator<M> {
             waiting: HashMap::new(),
             arrivals: 0,
             counts: Counts::default(),
+            reporting: HashSet::new(),
+            reported: HashMap::new(),
+            scratch: Vec::new(),
         })
+    }
+
+    /// Makes the applies to `docs` report their visible changes
+    /// (`EgWalkerText::apply_reporting`); other documents keep plain
+    /// `apply`.
+    pub fn report_changes(&mut self, docs: impl IntoIterator<Item = DocId>) {
+        self.reporting.extend(docs);
+    }
+
+    /// The changes reported for `doc` since the last call, in apply order
+    /// (empty if none).
+    pub fn take_reported(&mut self, doc: &DocId) -> Vec<VisibleChange> {
+        self.reported
+            .get_mut(doc)
+            .map(std::mem::take)
+            .unwrap_or_default()
     }
 
     /// The pinned `RepoId`.
@@ -1044,7 +1071,20 @@ impl<M: Clone> Validator<M> {
                 }
                 let event = text_event(v.id, op).context("a text op")?;
                 let r = self.residents.get_mut(&d).expect("inserted above");
-                match r.text.apply(&event) {
+                let applied = if self.reporting.contains(&d) {
+                    // On `Err` the kernel reports nothing (its contract).
+                    let res = r.text.apply_reporting(&event, &mut self.scratch);
+                    if res.is_ok() {
+                        self.reported
+                            .entry(d)
+                            .or_default()
+                            .append(&mut self.scratch);
+                    }
+                    res
+                } else {
+                    r.text.apply(&event)
+                };
+                match applied {
                     Ok(()) => {
                         for p in op.parents.iter() {
                             r.frontier.remove(p);

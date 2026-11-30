@@ -435,7 +435,17 @@ fn a_tiny_run_writes_a_complete_artifact() {
         m["import_final_whole_run"], 2,
         "an import is materialized once: {m}"
     );
-    assert!(m["hot_short_whole_run"].as_u64().unwrap() > 0);
+    assert!(m["viewer_update_hot_short_whole_run"].as_u64().unwrap() > 0);
+    assert!(
+        m.get("hot_short_whole_run").is_none(),
+        "no full visible() per batch: {m}"
+    );
+    assert!(
+        j["breakdowns"]["viewer_update_hot_short"]["count"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
     assert!(
         j["host_internals"]["queues_high_water"]["interactive_queue"]
             .as_u64()
@@ -517,6 +527,25 @@ fn a_tiny_run_writes_a_complete_artifact() {
     let c = &j["correctness"];
     assert_eq!(c["passed"], true, "{c}");
     assert_eq!(c["past_walks"], 0);
+    // The viewer texts (B6.7, D41): each hot document's rope equals its
+    // visible() at load and after the window.
+    for k in ["viewer_at_load", "viewer_at_end"] {
+        let v = c[k].as_array().unwrap();
+        assert_eq!(v.len(), 3, "{k}: {v:?}");
+        assert!(v.iter().all(|r| r[1] == true), "{k}: {v:?}");
+    }
+    let ropes = &j["memory"]["viewer_ropes"];
+    assert!(
+        ropes["build_alloc_delta_bytes"].as_i64().unwrap() > 0,
+        "{ropes}"
+    );
+    assert_eq!(ropes["chars_at_end"].as_array().unwrap().len(), 3);
+    assert!(
+        j["gates"]["keystroke_materialization_p95"]["definition"]
+            .as_str()
+            .unwrap()
+            .contains("viewer text")
+    );
     assert_eq!(j["hot_growth"].as_array().unwrap().len(), 3);
     let imports = j["imports"].as_array().unwrap();
     assert_eq!(imports.len(), 2);
