@@ -558,6 +558,9 @@ fn check_history(
 
         // Errors at the same parents, on the replica itself.
         let mut errors = Vec::new();
+        // Each bad op with the one error it must get: out of range for a
+        // primary op (an insert past the end, a delete longer than the
+        // text), an invalid `Revert` only for a control op.
         let invalid: Vec<TextOp> = if control {
             vec![TextOp::Revert {
                 targets: Vec::new(),
@@ -576,26 +579,38 @@ fn check_history(
         };
         for op in invalid {
             let bad = with_op(event, fresh_id(&mut ids), op);
-            errors.push(report_err(
-                &mut r,
-                &bad,
-                |e| {
-                    matches!(
-                        e,
-                        ReplayError::OutOfRange { .. } | ReplayError::InvalidRevert(_)
-                    )
-                },
-                &context,
-            ));
+            let expected = |e: &ReplayError| match (&bad.op, e) {
+                (TextOp::Revert { .. }, ReplayError::InvalidRevert(id)) => control && *id == bad.id,
+                (
+                    TextOp::Insert { .. },
+                    ReplayError::OutOfRange {
+                        event, pos, len: 0, ..
+                    },
+                ) => !control && *event == bad.id && *pos == u32::MAX,
+                (
+                    TextOp::Delete { .. },
+                    ReplayError::OutOfRange {
+                        event, pos: 0, len, ..
+                    },
+                ) => !control && *event == bad.id && *len == u32::MAX,
+                _ => false,
+            };
+            errors.push(report_err(&mut r, &bad, expected, &context));
         }
+        let missing = fresh_id(&mut ids);
         let orphan = TextEvent {
-            text_parents: Frontier::from_iter([fresh_id(&mut ids)]),
+            text_parents: Frontier::from_iter([missing]),
             ..with_op(event, fresh_id(&mut ids), event.op.clone())
         };
         errors.push(report_err(
             &mut r,
             &orphan,
-            |e| matches!(e, ReplayError::MissingParent { .. }),
+            |e| {
+                *e == ReplayError::MissingParent {
+                    event: orphan.id,
+                    parent: missing,
+                }
+            },
             &context,
         ));
 
@@ -605,7 +620,7 @@ fn check_history(
         errors.push(report_err(
             &mut full,
             event,
-            |e| matches!(e, ReplayError::CapacityExceeded(_)),
+            |e| *e == ReplayError::CapacityExceeded(event.id),
             &context,
         ));
         full.set_capacity_limit(u32::MAX as usize);

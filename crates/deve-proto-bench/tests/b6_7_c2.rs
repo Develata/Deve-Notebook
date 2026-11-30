@@ -4,22 +4,27 @@
 //! from the reported changes alone; at the end the viewer must equal the
 //! trace's `endContent`, character by character, and `visible()`.
 //!
-//! The trace is fetched, never committed (`README.md`, pinned in
-//! `traces.sha256`): check it with `shasum -a 256 -c traces.sha256` before
-//! the run. The test is ignored by default and skips with a message when
-//! `traces/C2.json` is absent. Run it in release:
+//! The trace is fetched, never committed (`README.md`). The test is
+//! ignored by default; when ignored tests are requested it needs the trace
+//! and cannot pass without it: a missing `traces/C2.json` fails, the
+//! SHA-256 of the bytes read must equal its `traces.sha256` pin, and the
+//! event count and final length must be C2's (160,700 and 528,700). Run it
+//! in release:
 //!
 //! ```text
 //! cargo test --release -p deve-proto-bench --test b6_7_c2 -- --ignored --nocapture
 //! ```
 
 use deve_crdt::text::{EgWalkerText, VisibleChange};
+use deve_proto_bench::b3::sha256;
 use deve_proto_bench::convert::convert;
 use deve_proto_bench::trace::TraceFile;
 use std::path::Path;
 use std::time::Instant;
 
-/// Most characters per viewer chunk before it is split.
+/// The split threshold: an insert that leaves a chunk longer than this
+/// splits it once, in half. It is not a bound on chunk length (one insert
+/// can add more than `CHUNK` characters, and a half can still exceed it).
 const CHUNK: usize = 2048;
 
 /// A viewer text: chunks of characters, so that an edit costs a scan of
@@ -134,26 +139,37 @@ fn viewer_applies_changes_in_sequence() {
     assert_eq!(v.text().last(), Some(&'z'));
 }
 
+/// C2's converted events and `endContent` characters (README.md, trace
+/// table).
+const C2_EVENTS: usize = 160_700;
+const C2_CHARS: usize = 528_700;
+
 #[test]
 #[ignore = "needs the fetched C2 trace; run in release by hand"]
 fn c2_viewer_text_from_reported_changes_equals_end_content() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let path = dir.join("traces/C2.json");
-    if !path.exists() {
-        eprintln!(
-            "SKIPPED: {} is absent (fetch it as in README.md)",
+    // Ignored tests run only when requested, and then the trace is
+    // required: a missing file fails instead of skipping.
+    let bytes = std::fs::read(&path).unwrap_or_else(|e| {
+        panic!(
+            "{} is required for this test (fetch it as in README.md): {e}",
             path.display()
-        );
-        return;
-    }
-    let pinned = std::fs::read_to_string(dir.join("traces.sha256"))
-        .unwrap()
+        )
+    });
+    let pins = std::fs::read_to_string(dir.join("traces.sha256")).unwrap();
+    let pinned = pins
         .lines()
-        .find(|l| l.ends_with("traces/C2.json"))
-        .map(|l| l.split_whitespace().next().unwrap().to_owned());
-    eprintln!("C2 pinned SHA-256 (check with shasum): {pinned:?}");
+        .find_map(|l| {
+            let (digest, file) = l.split_once(char::is_whitespace)?;
+            (file.trim() == "traces/C2.json").then_some(digest)
+        })
+        .expect("traces.sha256 pins traces/C2.json");
+    let got_digest = sha256::hex(&bytes);
+    assert_eq!(got_digest, pinned, "C2.json differs from its pin");
+    eprintln!("C2 SHA-256 {got_digest} matches traces.sha256");
 
-    let trace = TraceFile::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let trace = TraceFile::parse(std::str::from_utf8(&bytes).unwrap()).unwrap();
     let converted = convert(&trace).unwrap();
     let mut replica = EgWalkerText::new();
     let mut viewer = Viewer::default();
@@ -182,6 +198,8 @@ fn c2_viewer_text_from_reported_changes_equals_end_content() {
         got.len(),
         want.len()
     );
+    assert_eq!(converted.events.len(), C2_EVENTS, "C2 event count");
+    assert_eq!(got.len(), C2_CHARS, "C2 final length");
     assert!(
         first_diff.is_none() && got.len() == want.len(),
         "the viewer differs from endContent: first difference at {first_diff:?}, \
