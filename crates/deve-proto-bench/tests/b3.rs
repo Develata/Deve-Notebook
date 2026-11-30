@@ -117,8 +117,8 @@ fn old_delete_measurement_is_well_formed() {
             .filter(|&j| events[j].author == events[i].author)
             .filter(|&j| events[j].intent == events[i].intent)
             .collect();
-        assert_eq!(r.cover_indices, want);
-        assert!(r.cover_indices.contains(&i));
+        assert_eq!(r.cover_indices.as_ref(), Some(&want));
+        assert!(want.contains(&i));
         let dels = want
             .iter()
             .filter(|&&j| matches!(events[j].op, TextOp::Delete { .. }))
@@ -359,7 +359,13 @@ fn artifact_end_to_end() {
         "--out is required"
     );
     // The binary that ran is identified by the digest of its bytes.
-    assert_eq!(art.binary.sha256.as_ref().map(String::len), Some(64));
+    assert_eq!(
+        art.binary
+            .as_ref()
+            .and_then(|b| b.sha256.as_ref())
+            .map(String::len),
+        Some(64)
+    );
     // The result tables come from the JSON, and `--table` reads it back.
     let md = b3::table::markdown(&art);
     for heading in [
@@ -373,6 +379,50 @@ fn artifact_end_to_end() {
     }
     assert!(md.contains(&format!("| {} |", art.revert_chain.runs[0].l)));
     b3::cmd(&["--table".to_string(), out.display().to_string()]).unwrap();
+}
+
+/// Delta review, finding 14: the reader takes the v1 artifact committed at
+/// `a46542b5c` (kept verbatim as a fixture). Fields v1 lacks show as "not
+/// recorded", never as zero or empty, and v1's copied manifest digest is
+/// not passed off as a digest of the bytes read.
+#[test]
+fn table_reads_the_v1_artifact() {
+    let v1 = include_str!("fixtures/b3-v1-a46542b5c.json");
+    let art = b3::table::read(v1).unwrap();
+    assert_eq!(art.schema, b3::SCHEMA_V1);
+    assert!(art.binary.is_none() && art.low_power_mode.is_none());
+    assert_eq!(art.document.sha256, None);
+    assert_eq!(
+        art.document.sha256_manifest.as_deref(),
+        Some(intent_mem::B2_C2_SHA256)
+    );
+    assert_eq!(art.document.sha256_matches_manifest, None);
+    assert!(art.old_delete_undo.label.is_none());
+    for k in &art.old_delete_undo.ks {
+        assert!(k.cover_indices.is_none() && k.cover_deletes.is_none());
+        assert!(k.cover_ops.is_some(), "v1 recorded cover_ops");
+    }
+    assert_eq!(art.retained_rebuild.retained_alive_at_peak_bytes, None);
+    // What v1 did record comes through unchanged.
+    assert_eq!(art.old_delete_undo.ks[0].cover_ops, Some(46));
+    assert_eq!(art.memory_per_intent.per_txn.heap.live_delta, 23_630_464);
+    assert_eq!(art.revert_chain.runs.len(), 5);
+
+    let md = b3::table::markdown(&art);
+    let nr = b3::table::NOT_RECORDED;
+    assert!(md.contains(&format!("binary sha256 {nr}")), "{md}");
+    assert!(md.contains(&format!("low power mode {nr}")));
+    assert!(md.contains(&format!("sha256 of the bytes read {nr}")));
+    assert!(md.contains(&format!("| 46 ({nr} + {nr}) |")));
+    assert!(md.contains(&format!(
+        "retained bytes alive at the peak, inferred (MB) | {nr} |"
+    )));
+    assert!(!md.contains("(0 + 0)") && !md.contains("| 0.00 |"));
+
+    // An unknown schema is refused.
+    let mut v: Value = serde_json::from_str(v1).unwrap();
+    v["schema"] = Value::from("deve-proto-bench/b6-b3/v9");
+    assert!(b3::table::read(&v.to_string()).is_err());
 }
 
 #[test]

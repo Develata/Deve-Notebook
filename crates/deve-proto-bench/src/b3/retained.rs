@@ -91,8 +91,10 @@ pub struct RetainedMeasurement {
     /// released before the rebuild peaked. The public API exposes nothing
     /// during an `apply`, so the overlap cannot be checked directly; and
     /// the heap counters are process-wide, so this is recorded, not
-    /// asserted (tests run measurements in parallel threads).
-    pub retained_alive_at_peak_bytes: i64,
+    /// asserted (tests run measurements in parallel threads). `None` in a
+    /// v1 artifact, which did not record it.
+    #[serde(default)]
+    pub retained_alive_at_peak_bytes: Option<i64>,
 }
 
 fn applied(r: &mut EgWalkerText, e: &TextEvent, what: &str) -> Result<Applied> {
@@ -199,8 +201,9 @@ pub fn measure(events: &[TextEvent]) -> Result<RetainedMeasurement> {
         peak_over_before_without_retained: base_peak,
         peak_over_before_undo,
         peak_ratio: (base_peak > 0).then(|| peak_over_before_undo as f64 / base_peak as f64),
-        retained_alive_at_peak_bytes: with.heap.peak_over_before
-            - (base_peak - undo_applied.heap.live_delta),
+        retained_alive_at_peak_bytes: Some(
+            with.heap.peak_over_before - (base_peak - undo_applied.heap.live_delta),
+        ),
         undo: undo_applied,
         root_insert_with_retained: with,
         root_insert_without_retained: without,

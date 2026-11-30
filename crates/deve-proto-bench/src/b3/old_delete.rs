@@ -43,6 +43,9 @@ use deve_crdt::text::TextReplica;
 use deve_model::{IntentId, IntentKey, OpId, TextEvent, TextOp};
 use serde::{Deserialize, Serialize};
 
+/// What this measurement is (B6 review, finding 16).
+pub const LABEL: &str = "Undo of the transaction containing the delete k events back (its intent is the whole transaction's; see cover_deletes and cover_inserts). Measurement 2b isolates one delete.";
+
 /// Base of the IDs and intents of the `Undo`s this measurement adds.
 const UNDO_BASE: u64 = 1 << 60;
 
@@ -92,13 +95,18 @@ pub struct KResult {
     /// Inserts and deletes of its intent (the `Undo`'s cover): the whole
     /// transaction containing the delete.
     pub cover_ops: Option<usize>,
-    /// Deletes in the cover.
+    /// Deletes in the cover (`None`: not run, or a v1 artifact, which did
+    /// not record it).
+    #[serde(default)]
     pub cover_deletes: Option<usize>,
-    /// Inserts in the cover.
+    /// Inserts in the cover (as `cover_deletes`).
+    #[serde(default)]
     pub cover_inserts: Option<usize>,
     /// Event indices of the cover, ascending; asserted equal, as `OpId`s,
-    /// to the ops `undone()` reports after every sample.
-    pub cover_indices: Vec<usize>,
+    /// to the ops `undone()` reports after every sample (as
+    /// `cover_deletes`).
+    #[serde(default)]
+    pub cover_indices: Option<Vec<usize>>,
     /// The samples (empty unless measured).
     pub samples: Vec<Sample>,
     /// Percentiles of the samples' times.
@@ -109,8 +117,9 @@ pub struct KResult {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OldDeleteMeasurement {
     /// What the measurement is: an `Undo` of the transaction containing
-    /// the delete, not of the delete alone.
-    pub label: String,
+    /// the delete, not of the delete alone (`None` in a v1 artifact).
+    #[serde(default)]
+    pub label: Option<String>,
     /// The construction, in words.
     pub construction: String,
     /// What is asserted.
@@ -145,7 +154,7 @@ fn not_run(k: usize, reason: String) -> KResult {
         cover_ops: None,
         cover_deletes: None,
         cover_inserts: None,
-        cover_indices: Vec::new(),
+        cover_indices: None,
         samples: Vec::new(),
         ns_summary: None,
     }
@@ -250,13 +259,13 @@ pub fn measure(events: &[TextEvent], ks: &[usize], reps: usize) -> Result<OldDel
             cover_ops: Some(cover_ops),
             cover_deletes: Some(cover_deletes),
             cover_inserts: Some(cover_ops - cover_deletes),
-            cover_indices,
+            cover_indices: Some(cover_indices),
             ns_summary: percentiles(&times),
             samples,
         });
     }
     Ok(OldDeleteMeasurement {
-        label: "Undo of the transaction containing the delete k events back (its intent is the whole transaction's; see cover_deletes and cover_inserts). Measurement 2b isolates one delete.".to_string(),
+        label: Some(LABEL.to_string()),
         construction: "replay the document once; per k pick the delete at index n-k, or the nearest older delete; apply Undo(its intent, i.e. its transaction) by its author at the document frontier to a fresh clone per sample".to_string(),
         assertions: vec![
             "the base replica holds no internal state".to_string(),

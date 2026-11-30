@@ -53,8 +53,15 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-/// Artifact schema tag.
-pub const SCHEMA: &str = "deve-proto-bench/b6-b3/v1";
+/// Artifact schema tag. v2 (B6 review, findings 16–18 and the delta
+/// review's finding 14) adds `binary`, `low_power_mode`,
+/// `document.sha256_manifest` and `sha256_matches_manifest`, measurement
+/// 2's `label` and cover fields, and measurement 3's
+/// `retained_alive_at_peak_bytes`; and `document.sha256` became the digest
+/// of the bytes read. [`table::read`] still reads v1.
+pub const SCHEMA: &str = "deve-proto-bench/b6-b3/v2";
+/// The first schema, written up to commit `a46542b5c`.
+pub const SCHEMA_V1: &str = "deve-proto-bench/b6-b3/v1";
 /// The seed used when `--seed` is not given.
 pub const DEFAULT_SEED: u64 = 0xB3;
 /// The trace measurements 2–4 use with `--trace-dir`.
@@ -257,11 +264,14 @@ pub struct B3Artifact {
     pub host: HostInfo,
     /// The build.
     pub build: BuildInfo,
-    /// The executable that ran.
-    pub binary: BinaryInfo,
+    /// The executable that ran (`None` in a v1 artifact).
+    #[serde(default)]
+    pub binary: Option<BinaryInfo>,
     /// macOS Low Power Mode during the run (`pmset -g`, `lowpowermode`);
-    /// `None` elsewhere or if unknown. It slows every timed figure (on the
-    /// Mac, 2.3–2.8× here); counts and bytes do not depend on it.
+    /// `None` elsewhere, if unknown, or in a v1 artifact. It slows every
+    /// timed figure (on the Mac, 2.3–2.8× in the B6 runs); counts and bytes
+    /// do not depend on it.
+    #[serde(default)]
     pub low_power_mode: Option<bool>,
     /// The parameters.
     pub params: Params,
@@ -356,7 +366,7 @@ pub fn run(params: &Params, doc: Document) -> Result<B3Artifact> {
         generated_unix_secs: secs,
         host: host_info(),
         build: build_info(),
-        binary: binary_info(),
+        binary: Some(binary_info()),
         low_power_mode: low_power_mode(),
         params: params.clone(),
         document: doc.info,
@@ -392,8 +402,7 @@ pub fn cmd(args: &[String]) -> Result<()> {
     let a = Args::parse(args, &["quick"])?;
     if let Some(path) = a.get("table") {
         let text = std::fs::read_to_string(path).with_context(|| format!("reading {path:?}"))?;
-        let art: B3Artifact = serde_json::from_str(&text).context("parsing the artifact")?;
-        print!("{}", table::markdown(&art));
+        print!("{}", table::markdown(&table::read(&text)?));
         return Ok(());
     }
     let seed: u64 = a.num("seed", DEFAULT_SEED)?;

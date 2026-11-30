@@ -3,9 +3,50 @@
 //! --table PATH` prints them. Times are in milliseconds, bytes in decimal
 //! megabytes (10⁶), both with the sample range where there are several
 //! samples.
+//!
+//! [`read`] takes schema v2 and v1 (delta review, finding 14). A field v1
+//! did not record is shown as "not recorded", never as zero or empty.
 
-use super::B3Artifact;
+use super::{B3Artifact, SCHEMA, SCHEMA_V1};
+use anyhow::{Context, Result, bail};
+use serde_json::Value;
 use std::fmt::Write;
+
+/// What the tables print for a field the artifact did not record.
+pub const NOT_RECORDED: &str = "not recorded";
+
+/// Parses an artifact of schema v2 or v1.
+///
+/// v1 differs in meaning as well as in fields: its `document.sha256` was
+/// copied from `traces.sha256`, not computed over the bytes read. So for
+/// v1 that value moves to `sha256_manifest`, and `sha256` (the digest of
+/// the bytes read) becomes not recorded. Every field v1 lacks is optional
+/// in the v2 types and reads as `None`.
+pub fn read(json: &str) -> Result<B3Artifact> {
+    let mut v: Value = serde_json::from_str(json).context("parsing the artifact JSON")?;
+    let schema = v["schema"].as_str().unwrap_or_default().to_string();
+    if schema == SCHEMA_V1 {
+        let doc = v["document"]
+            .as_object_mut()
+            .context("a v1 artifact without a document")?;
+        // Only a true v1 document has `sha256_source`. The artifacts of
+        // `40a37e580`–`a4a87ba28` carry the v1 tag with v2 content (the
+        // computed digest and `sha256_manifest`); they read unchanged.
+        if doc.remove("sha256_source").is_some() {
+            let pinned = doc.remove("sha256").unwrap_or(Value::Null);
+            doc.insert("sha256_manifest".to_string(), pinned);
+            doc.insert("sha256".to_string(), Value::Null);
+        }
+    } else if schema != SCHEMA {
+        bail!("unknown artifact schema {schema:?} (expected {SCHEMA} or {SCHEMA_V1})");
+    }
+    serde_json::from_value(v).context("reading the artifact")
+}
+
+/// `v`, or [`NOT_RECORDED`].
+fn nr<T: std::fmt::Display>(v: Option<T>) -> String {
+    v.map_or_else(|| NOT_RECORDED.to_string(), |x| x.to_string())
+}
 
 fn ms(ns: u64) -> String {
     format!("{:.3}", ns as f64 / 1e6)
@@ -38,13 +79,16 @@ pub fn markdown(art: &B3Artifact) -> String {
     // `write!` to a `String` cannot fail.
     let _ = writeln!(
         s,
-        "Generated from the artifact: commit {}, source dirty {}, profile {}, low power mode {}, document {} (sha256 {}).\n",
-        opt(art.build.git_commit.as_deref()),
-        opt(art.build.git_source_dirty),
+        "Generated from the artifact ({}): commit {}, source dirty {}, profile {}, binary sha256 {}, low power mode {}, document {} (sha256 of the bytes read {}; manifest {}).\n",
+        art.schema,
+        nr(art.build.git_commit.as_deref()),
+        nr(art.build.git_source_dirty),
         art.build.profile,
-        opt(art.low_power_mode),
+        nr(art.binary.as_ref().and_then(|b| b.sha256.as_deref())),
+        nr(art.low_power_mode),
         art.document.name,
-        opt(art.document.sha256.as_deref()),
+        nr(art.document.sha256.as_deref()),
+        nr(art.document.sha256_manifest.as_deref()),
     );
 
     let c = &art.revert_chain;
@@ -80,7 +124,13 @@ pub fn markdown(art: &B3Artifact) -> String {
     );
 
     let d = &art.old_delete_undo;
-    let _ = writeln!(s, "**2. {}** ({} samples)\n", d.label, d.reps);
+    // The heading describes the measurement, which v1 ran the same way; v1
+    // only lacked the label field.
+    let _ = writeln!(
+        s,
+        "**2. Undo of the transaction containing the delete k events back** ({} samples)\n",
+        d.reps
+    );
     let _ = writeln!(
         s,
         "| k | status | delete index | distance | cover (deletes + inserts) | replayed | time (ms) | peak over live-before (MB) |"
@@ -89,16 +139,25 @@ pub fn markdown(art: &B3Artifact) -> String {
     for k in &d.ks {
         let replayed: Vec<u64> = k.samples.iter().map(|x| x.stats.replayed).collect();
         let peaks: Vec<i64> = k.samples.iter().map(|x| x.heap.peak_over_before).collect();
+        // A `k` that was not run has no cover; a measured one without the
+        // split is a v1 artifact, which did not record it.
+        let cover = match k.chosen_index {
+            None => "–".to_string(),
+            Some(_) => format!(
+                "{} ({} + {})",
+                nr(k.cover_ops),
+                nr(k.cover_deletes),
+                nr(k.cover_inserts)
+            ),
+        };
         let _ = writeln!(
             s,
-            "| {} | {:?} | {} | {} | {} ({} + {}) | {} | {} | {} |",
+            "| {} | {:?} | {} | {} | {} | {} | {} | {} |",
             k.k,
             k.status,
             opt(k.chosen_index),
             opt(k.distance),
-            opt(k.cover_ops),
-            opt(k.cover_deletes),
-            opt(k.cover_inserts),
+            cover,
             span(&replayed),
             range_ms(k.samples.iter().map(|x| x.ns)),
             span_mb(&peaks),
@@ -158,7 +217,8 @@ pub fn markdown(art: &B3Artifact) -> String {
         ),
         (
             "retained bytes alive at the peak, inferred (MB)",
-            mb(r.retained_alive_at_peak_bytes),
+            r.retained_alive_at_peak_bytes
+                .map_or_else(|| NOT_RECORDED.to_string(), mb),
         ),
     ] {
         let _ = writeln!(s, "| {name} | {v} |");
