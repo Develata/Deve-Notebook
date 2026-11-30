@@ -316,3 +316,58 @@
 先关闭发现 **1–4**，再用最终镜像完成发现 **8** 的独立演练，并记录发现 **6** 的宿主条件。届时这轮窄审查才支持启动 D40，实际的 16 ms 和 600 MB 结果由正式运行给出。
 
 **未覆盖**：没有修改文件，没有运行 Cargo 构建、测试或基准。Docker daemon 只读查询被本机 socket 权限拒绝，镜像 manifest 查询也被网络权限阻止。未验证精确基础镜像标签、最终镜像构建、真实 ext4 卷、procfs 握手、OOM 受害者、断电留存或正式负载的门控结果。
+
+## Fourth check: the D41 integration (2026-11-30)
+
+- **Scope:** `b6/spike2` `50565277d..f0e7f1ef1`, with gpt-6.2-sol at effort `high`. Codex ran 401 s and exited 0.
+- **Verdict: BLOCK, with 2 blockers.**
+  1. When an import's completion record is missing (a writer failure mid-import), the blocked-import check sees only completed pairs. A run whose eligibility is unknown could then still get an official memory fail.
+  2. The two procedure texts disagree (`--rm` in the plan), and `docker inspect`/`rm` are not tied together.
+- **Should-fix:**
+  - a writer panic can hang the run;
+  - pin the Docker context, and take power evidence at both ends;
+  - put the D41 definition into the plan's Gates section and the receipts.
+- **Needs verification:** a read of the peak at exit.
+- **D41 itself passes:** every hot-document op is reported and applied in order, the timing ends after the fsynced commit and the rope update, and the ropes are checked at load and at the end.
+
+### Verbatim
+
+**BLOCK｜`f0e7f1ef1` 还不适合启动 D40 正式运行。** D41 的热文档更新和按键计时通过静态审查。阻断点在判门和取证：一次已失格的运行仍可能得到正式内存 `fail`，正式流程也仍有丢失容器退出证据的路径。
+
+已核对 `b6/spike2` 的 `HEAD` 为 `f0e7f1ef17e55b931a139f1bc86a72c6b4c89c59`，工作树干净。指定范围有八个 `spike2` 源文件变更。仓库根目录没有匹配的测试，但实际 diff 修改了 crate 下的 `crates/deve-proto-bench/tests/spike2_run.rs`，本审查也读取了它。以下源码行号均指该提交。
+
+## 发现
+
+1. **BLOCKER** — **raw 可以完整写出，但导入记录缺一项时，仍可能误判正式内存 `fail`。** 假设 S2 到第 10 分钟后才完成，随后 S3 的 redb 提交报错。writer 设置失败状态，streamer 返回已完成的 S2 记录，worker 仍可以写出 `complete=false` 的 raw 和 seal。`blocked_imports` 只比较相邻的两条**已完成**记录，缺少 S3 就看不到它已被阻塞。raw 可解码，首条导入也保留了正确的文件身份，因此这两项检查都无法补上资格缺口。若 `VmHWM` 超过 600 MB，其余资格检查通过，JSON 会给出正式内存 `fail`。**最小修复**是将每次导入的完成戳与计划中下一次的到达时间比较，并在缺少必要记录时将资格标为未知，保留越线诊断。用这条反例补测。[load.rs:833](../../crates/deve-proto-bench/src/spike2/load.rs:833) · [worker.rs:756](../../crates/deve-proto-bench/src/spike2/worker.rs:756) · [harness.rs:1456](../../crates/deve-proto-bench/src/spike2/harness.rs:1456) · [harness.rs:1491](../../crates/deve-proto-bench/src/spike2/harness.rs:1491) · [harness.rs:465](../../crates/deve-proto-bench/src/spike2/harness.rs:465)
+
+2. **BLOCKER** — **照任一份随附流程操作，仍可能丢掉容器外的退出证据。** 主计划仍写 `docker run --rm`，容器退出时会被自动移除。源码操作指南保留容器，但 `inspect`、`logs` 和 `rm` 是彼此独立的命令。若 launcher 未留下最终回执、第一次 `inspect` 短暂失败，下一条 `rm` 仍可能成功。重定向留下的空 JSON 又会让 `spike2-report` 在读取预留回执前退出。即使 `inspect` 成功，Docker 卷满时，默认写回同一卷的报告仍可能发布失败。**最小修复**是统一两份流程，启动时在宿主保存容器 ID，成功保存并校验退出证据后才删除容器。让 report 把辅助证据读取错误写入失败件，并为卷满场景提供独立文件系统上的 `--out`。[1b-b6.md:220](../../docs/work/1b-b6.md:220) · [harness.rs:127](../../crates/deve-proto-bench/src/spike2/harness.rs:127) · [receipt.rs:763](../../crates/deve-proto-bench/src/spike2/receipt.rs:763) · [Docker `--rm` 与 `--cidfile`](https://docs.docker.com/reference/cli/docker/container/run/) · [Linux `fsync` 的 `ENOSPC`](https://man7.org/linux/man-pages/man2/fsync.2.html)
+
+3. **SHOULD_FIX** — **writer 在 streamer 等待完成通知之前退出，运行仍可能挂住。** 若 writer 在一段大导入中途 panic，完成通知的发送端会断开，但 panic 绕过了 writer 的 `Err` 分支。bulk 队列填满后，verifier 卡在 `push_bulk`，streamer 随后卡在同步 `send`，到不了新增的 `recv_timeout(Disconnected)` 分支。worker 又先等 streamer，之后才 join writer。**最小修复**是在 writer 异常退出时立即设置共享失败状态，并唤醒队列等待者，覆盖队列尚有空间和已经填满两种情形。[writer.rs:234](../../crates/deve-proto-bench/src/spike2/writer.rs:234) · [shared.rs:315](../../crates/deve-proto-bench/src/spike2/shared.rs:315) · [load.rs:816](../../crates/deve-proto-bench/src/spike2/load.rs:816) · [worker.rs:678](../../crates/deve-proto-bench/src/spike2/worker.rs:678)
+
+4. **SHOULD_FIX** — **报告可以把另一套 Docker 环境的运行认作 D40。** 指南显式指定了 `linux/arm64`，但命令仍随当前 Docker context。若 Mac 上另一个本地容器引擎也提供相同的架构、文件系统和 cgroup 读数，预检可以通过。报告记录 context 和版本，却只用 `pmset` 判宿主资格。`--container-state` 可省略，即使提供，检查也只比较退出码和单向 OOM 证据。若 Mac 在运行中切换电源，单次启动前采样也无法说明整个窗口的电源模式。**最小修复**是对所有命令显式使用已核实的 Docker Desktop context，将该容器的已退出状态与运行身份绑定，并在消耗 fresh setup 前校验电源模式。若运行中允许切换电源，保留模式变化记录。[harness.rs:117](../../crates/deve-proto-bench/src/spike2/harness.rs:117) · [harness.rs:1461](../../crates/deve-proto-bench/src/spike2/harness.rs:1461) · [receipt.rs:624](../../crates/deve-proto-bench/src/spike2/receipt.rs:624) · [Docker Desktop for Mac 的 context](https://docs.docker.com/desktop/setup/install/mac-permission-requirements/) · [Apple 的电源模式说明](https://support.apple.com/en-euro/101613)
+
+5. **SHOULD_FIX** — **D41 定义没有贯穿文档和证据格式。** 当前 harness 和正常报告准确表达了 D41 的两个结束条件，仍使用 16 ms 门槛。回执没有记录门定义或计时版本，基础设施失败件只写门名。工作项的 B6.7 段正确，但前面的 Gates 和 Known risk 仍把完整 `visible()` 写成当前结束点。一个实际后果是，误用 `50565277d` 的 `--mode report` 可读取相同 v1 schema 的新证据。旧 reader 会忽略新增字段，用旧定义解释 rope 延迟，也不会检查新增的 viewer 正确性结果。**最小修复**是把 D41 结束条件写进主 Gates 段，将旧定义标为历史，并用有版本的回执或明确的计时版本拒绝这类混读。[harness.rs:278](../../crates/deve-proto-bench/src/spike2/harness.rs:278) · [receipt.rs:492](../../crates/deve-proto-bench/src/spike2/receipt.rs:492) · [receipt.rs:894](../../crates/deve-proto-bench/src/spike2/receipt.rs:894) · [1b-b6.md:135](../../docs/work/1b-b6.md:135) · [1b-b6.md:274](../../docs/work/1b-b6.md:274)
+
+6. **NEEDS_VERIFICATION** — **`sealed` 后的读数仍早于 worker 退出。** 原反例中的 stdin 延迟初始化已移到 seal 读数前。父进程收到 `sealed` 时，worker 仍可能尚未进入首次阻塞 `read`。两份 `VmHWM` 都不覆盖这之后的读取和进程退出路径。若这些路径带来新的驻留页，且峰值恰处于门槛附近，才会影响 verdict。本轮没有观测到这种增长。**最小验证**是在最终 Linux 镜像中保留两份 `/proc` 读数，再用针对该 worker PID 的 `wait4` 记录退出 `ru_maxrss` 并核对三者。[worker.rs:859](../../crates/deve-proto-bench/src/spike2/worker.rs:859) · [harness.rs:1699](../../crates/deve-proto-bench/src/spike2/harness.rs:1699) · [Rust 1.97.0 标准 I/O 源码](https://github.com/rust-lang/rust/blob/1.97.0/library/std/src/io/stdio.rs) · [Linux `wait4`](https://man7.org/linux/man-pages/man2/wait4.2.html) · [Linux `ru_maxrss`](https://man7.org/linux/man-pages/man2/getrusage.2.html)
+
+## 第三轮 1–7 复核
+
+| 原项 | 状态 | HEAD 证据 |
+|---|---|---|
+| 1. 派生文件名超长 | **已修复** | `receipt.rs:360–423` 只用 run ID 派生文件名，以最长后缀探测创建和硬链接，并单独探测 `--out`。原来的长 basename 反例已关闭。[ext4 文件名上限](https://docs.kernel.org/filesystems/ext4/directory.html) |
+| 2. 退出回执和容器外证据 | **部分修复** | `receipt.rs:430–470` 在启动前写入并同步预留文件，退出后覆盖、同步、rename、同步目录。`receipt.rs:854–927` 能用容器状态或预留文件生成失败件。文档和异常流程仍有发现 2 的缺口。 |
+| 3. 缺 raw 被判正式门失败 | **已修复原反例** | `receipt.rs:798–838` 将缺失或不可解码的整份 raw 标为未读到。`harness.rs:1456–1459,465–471` 令两门均为 `not_evaluated`，保留越线诊断。raw 可读但导入证据不全另见发现 1。 |
+| 4. 最后一次 worker 内存增长 | **部分修复** | `worker.rs:859–898` 提前初始化并使用 stdout、初始化并锁定 stdin，改用固定栈缓冲。原来的首次 `stdin()` 分配路径已关闭，退出读数仍待核验。 |
+| 5. 构建前检查清洁度 | **已修复文档流程** | `harness.rs:84–101` 在 Docker 构建步骤中先检查 Git 清洁度，再执行 `--locked --release` 并立即签回执。`receipt.rs:242–273` 复查 HEAD 和清洁度，并记录二进制摘要。预期 SHA 由外层 `git checkout <commit>` 选定，独立签发命令仍只能证明签发时的 checkout。 |
+| 6. D40 宿主条件 | **部分修复** | `harness.rs:117–152,1465–1474` 记录 `pmset`、context 和版本，Low Power Mode 开启或未知时取消正式资格。当前 context 仍未固定，电源证据只采启动前一次。 |
+| 7. 导入区间和断连 | **部分修复** | `harness.rs:1900–1904,2167–2191` 使用 `completed_ns` 划分导入期间按键和跨窗排空，单独保留收信时刻。`load.rs:821–854` 关闭了已进入完成等待后的无限重试，发送阶段仍有发现 3 的挂起路径。 |
+
+## D41 集成判定
+
+- **操作覆盖和顺序正确。** Insert、Delete、Undo、Revert 走同一热文档 `apply_reporting` 路径，agent block 是 Insert。每次成功 apply 把该次变更按原序追加到文档自己的向量。普通准入和唤醒准入都会登记 `touched`，重复 op 在进入 kernel 前返回。对同一文档的 `A₁ → B₁ → A₂` 批次，A 的 rope 依次应用 `A₁`、`A₂`，B 的 rope 应用 `B₁`。跨文档更新顺序不会改变任一 rope 的位置坐标。`touched` 去重，`take_reported` 取走向量，提交失败则退出该路径。按给定 kernel 契约，未发现漏用、重复应用或错序路径。[store.rs:412](../../crates/deve-proto-bench/src/spike2/store.rs:412) · [validate.rs:598](../../crates/deve-proto-bench/src/spike2/validate.rs:598) · [validate.rs:1072](../../crates/deve-proto-bench/src/spike2/validate.rs:1072)
+- **实际计时符合 D41。** `Durability::Immediate` 的 `commit()` 成功返回后，同一 writer 同步更新 rope，紧接着取该文档的结束戳。`record` 从按键计划时间计算延迟。同文档同批次的按键共享该结束戳，前面的按键也承担同批后续变更的应用时间。计时覆盖了事务提交和该文档的 rope 更新。[writer.rs:306](../../crates/deve-proto-bench/src/spike2/writer.rs:306) · [writer.rs:467](../../crates/deve-proto-bench/src/spike2/writer.rs:467) · [redb 5.0.0 `Durability::Immediate`](https://docs.rs/redb/5.0.0/redb/enum.Durability.html#variant.Immediate)
+- **加载和排空后均检查 viewer。** 两处按字符顺序与 `visible()` 比较，Ropey 的编辑坐标也是字符索引。报告要求两组检查都覆盖全部热文档且全部相等，否则 `correctness.passed=false`，两门均无法给出 `pass`。当前报告的结束条件准确，载体之间的定义和版本问题见发现 5。[worker.rs:398](../../crates/deve-proto-bench/src/spike2/worker.rs:398) · [worker.rs:707](../../crates/deve-proto-bench/src/spike2/worker.rs:707) · [harness.rs:2226](../../crates/deve-proto-bench/src/spike2/harness.rs:2226) · [Ropey 1.6.1 编辑 API](https://docs.rs/ropey/1.6.1/ropey/struct.Rope.html#editing-operations)
+
+**D40 启动判定仍为 BLOCK。** 关闭两个阻断项后，应在最终 arm64 镜像和一次性卷上演练正常报告、缺回执、缺 raw、导入中断和宿主取证，再使用正式 setup。
+
+**覆盖范围。** 本轮只读核对了指定 diff、相关调用路径、随附文档、测试源码和外部一手资料，`git diff --check` 通过。当前 Mac 的 `pmset -g` 显示 `lowpowermode 0`，Docker 客户端显示 `desktop-linux`，daemon socket 拒绝访问。未修改文件，未运行 Cargo 构建、测试或基准，也未复审 `apply_reporting` 内核。最终基础镜像及其 arm64 manifest、真实 ext4 卷、退出时 RSS、OOM 与磁盘故障恢复、以及正式负载的 16 ms 和 600 MB 结果均未验收。
