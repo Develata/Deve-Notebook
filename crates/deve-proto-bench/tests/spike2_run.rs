@@ -232,16 +232,33 @@ fn a_tiny_run_writes_a_complete_artifact() {
     std::fs::write(&fake, serde_json::to_vec(&rc).unwrap()).unwrap();
     let host = dir.join("host");
     std::fs::create_dir_all(&host).unwrap();
-    for f in ["pmset-before.txt", "pmset-after.txt"] {
-        std::fs::write(host.join(f), " lowpowermode         0\n").unwrap();
+    let custom = |b: u8, a: u8| {
+        format!("Battery Power:\n lowpowermode         {b}\nAC Power:\n lowpowermode         {a}\n")
+    };
+    for f in ["pmset-custom-before.txt", "pmset-custom-after.txt"] {
+        std::fs::write(host.join(f), custom(0, 0)).unwrap();
     }
-    // The container's state, bound to the run by the launcher's hostname.
+    std::fs::write(
+        host.join("docker-context.json"),
+        r#"[{"Name":"desktop-linux","Endpoints":{"docker":{"Host":"unix:///x/docker.sock"}}}]"#,
+    )
+    .unwrap();
+    std::fs::write(
+        host.join("docker-version.txt"),
+        "Client:\n Version: 29\n\nServer: Docker Desktop 4.50.0 (1)\n",
+    )
+    .unwrap();
+    // The container's state, bound to the run by the launcher's hostname
+    // and by the cidfile's full ID.
     let hostname = rc["host"]["hostname"].as_str().unwrap().to_string();
+    let full_id = format!("{hostname}0123");
+    let cidfile = dir.join("cid");
+    std::fs::write(&cidfile, format!("{full_id}\n")).unwrap();
     let bound = dir.join("bound-state.json");
     std::fs::write(
         &bound,
         format!(
-            r#"[{{"Id":"{hostname}0123","State":{{"Status":"exited","OOMKilled":false,"ExitCode":0}}}}]"#
+            r#"[{{"Id":"{full_id}","State":{{"Status":"exited","OOMKilled":false,"ExitCode":0}}}}]"#
         ),
     )
     .unwrap();
@@ -255,6 +272,8 @@ fn a_tiny_run_writes_a_complete_artifact() {
         .arg(&host)
         .arg("--container-state")
         .arg(&bound)
+        .arg("--cid")
+        .arg(&cidfile)
         .arg("--out")
         .arg(&off)
         .output()
@@ -279,9 +298,10 @@ fn a_tiny_run_writes_a_complete_artifact() {
     assert_eq!(o["timing"], "d41-viewer-rope");
     assert_eq!(o["evidence_errors"], serde_json::json!([]));
     assert_eq!(o["container_state"]["exit_code"], 0);
-    // The same receipt with Low Power Mode on after the run, and no
-    // container state: each is a reason (fourth check 2, 4).
-    std::fs::write(host.join("pmset-after.txt"), " lowpowermode         1\n").unwrap();
+    // The same receipt with Low Power Mode on for battery after the run,
+    // and no container state: each is a reason (fourth check 2, fifth
+    // check 3).
+    std::fs::write(host.join("pmset-custom-after.txt"), custom(1, 0)).unwrap();
     let off2 = dir.join("run-official-noraw-2.json");
     let r = Command::new(exe)
         .args(["spike2-report", "--receipt"])
@@ -298,9 +318,10 @@ fn a_tiny_run_writes_a_complete_artifact() {
     let o: Value = serde_json::from_slice(&std::fs::read(&off2).unwrap()).unwrap();
     let reasons = o["eligibility"]["reasons"].to_string();
     for want in [
-        "Low Power Mode (pmset-after.txt)",
+        "Low Power Mode is on for Battery Power (pmset-custom-after.txt)",
         "changed around the run",
         "no valid container state",
+        "no cidfile",
     ] {
         assert!(reasons.contains(want), "{want}: {reasons}");
     }
@@ -408,6 +429,46 @@ fn a_tiny_run_writes_a_complete_artifact() {
     assert!(dir.join(format!("{run_id}.raw.jsonl")).exists());
     assert_eq!(receipt, dir.join(format!("{run_id}.receipt.json")));
     assert!(!dir.join(format!("{run_id}.receipt.tmp")).exists());
+    // Fifth check 1, through the report: the run's own raw results with
+    // every import on time and one agent that stopped early. The known
+    // incomplete load is among the eligibility reasons, and neither gate
+    // gives a verdict (the memory breach case is in the verdict table).
+    let raw_text = std::fs::read_to_string(dir.join(format!("{run_id}.raw.jsonl"))).unwrap();
+    let mut lines = raw_text.lines();
+    let mut raw: Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+    let seal = lines.next().unwrap();
+    let gens = raw["generators"].as_array_mut().unwrap();
+    let last = gens.len() - 1;
+    gens[last]["incomplete"] = "stopped early (injected)".into();
+    let stopped = dir.join("agent-stopped.raw.jsonl");
+    std::fs::write(&stopped, format!("{raw}\n{seal}\n")).unwrap();
+    let st = dir.join("run-agent-stopped.json");
+    let r = Command::new(exe)
+        .args(["spike2-report", "--receipt"])
+        .arg(&receipt)
+        .arg("--raw")
+        .arg(&stopped)
+        .arg("--out")
+        .arg(&st)
+        .output()
+        .unwrap();
+    assert!(!r.status.success(), "an incomplete load fails correctness");
+    let s: Value = serde_json::from_slice(&std::fs::read(&st).unwrap()).unwrap();
+    let rs = s["eligibility"]["reasons"].to_string();
+    assert!(
+        rs.contains("the load is incomplete: stopped early (injected)"),
+        "{rs}"
+    );
+    assert!(
+        !rs.contains("was blocked") && !rs.contains("completion record"),
+        "{rs}"
+    );
+    for i in s["imports"].as_array().unwrap() {
+        assert_eq!(i["blocked"], false);
+    }
+    for gate in ["keystroke_materialization_p95", "whole_process_peak"] {
+        assert_eq!(s["gates"][gate]["verdict"], "not_evaluated", "{gate}");
+    }
     assert_eq!(j["worker"]["handshake"], "sealed");
     assert!(
         j["worker"]["identity_failures"]

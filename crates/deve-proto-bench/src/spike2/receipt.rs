@@ -9,6 +9,10 @@
 //!   build, it refuses a checkout with any change or untracked file, or at
 //!   another commit than the one compiled in, and records the commit, the
 //!   toolchain, the profile and the binary's SHA-256.
+//! - `spike2-run --mode host-preflight --host-evidence DIR`
+//!   ([`cmd_host_preflight`]): checks the host evidence taken before the
+//!   setup is consumed (Low Power Mode off for both power profiles, the
+//!   Docker Desktop context and server).
 //! - `spike2-run [--role diagnostic|official] ...` (the launcher,
 //!   [`super::harness::cmd`]) reserves a [`RunReceipt`] before the worker
 //!   starts ([`reserve_receipt`]), writes the final one over it as soon as
@@ -632,6 +636,28 @@ impl ContainerState {
         })
     }
 
+    /// Why this is not the evidence of the run's exited container (B6 fifth
+    /// check 2): its status is not `exited` (a snapshot of a running
+    /// container), or its full ID is not the cidfile's.
+    pub fn evidence_errors(&self, cid: Option<&str>) -> Vec<String> {
+        let mut bad = Vec::new();
+        if self.status.as_deref() != Some("exited") {
+            bad.push(format!(
+                "the container's state is {:?}, not \"exited\": not its final state",
+                self.status
+            ));
+        }
+        if let Some(cid) = cid
+            && self.id.as_deref() != Some(cid)
+        {
+            bad.push(format!(
+                "the container state is of {:?}, the cidfile names {cid}",
+                self.id
+            ));
+        }
+        bad
+    }
+
     /// Where it disagrees with the receipt: the container is not the run's
     /// (its ID does not start with the hostname the launcher recorded,
     /// which Docker sets to the container's short ID), the launcher's exit
@@ -670,24 +696,58 @@ impl ContainerState {
     }
 }
 
-/// The `pmset -g` readings an official run needs: before the run (before
-/// the setup is consumed) and after it (B6 fourth check 4).
-pub const PMSET_FILES: [&str; 2] = ["pmset-before.txt", "pmset-after.txt"];
+/// The `pmset -g custom` readings an official run needs: before the setup
+/// is consumed and after the run (B6 fifth check 3). Each must show
+/// `lowpowermode 0` in both [`PMSET_PROFILES`], so a switch of power
+/// source during the window cannot turn Low Power Mode on.
+pub const PMSET_CUSTOM_FILES: [&str; 2] = ["pmset-custom-before.txt", "pmset-custom-after.txt"];
+
+/// The power profiles of `pmset -g custom` that must both be checked.
+pub const PMSET_PROFILES: [&str; 2] = ["Battery Power", "AC Power"];
+
+/// `lowpowermode` per section of a `pmset -g` output: the section is the
+/// last unindented line ending in `:` before it (`"Battery Power"`, `"AC
+/// Power"`), or `""` before any (a plain `pmset -g`). Only an explicit
+/// `0` or `1` is read; anything else is `None` (unknown).
+pub fn pmset_low_power(text: &str) -> std::collections::BTreeMap<String, Option<bool>> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut section = String::new();
+    for line in text.lines() {
+        if !line.starts_with(char::is_whitespace)
+            && let Some(s) = line.trim_end().strip_suffix(':')
+        {
+            section = s.to_string();
+            continue;
+        }
+        let mut it = line.split_whitespace();
+        if it.next() == Some("lowpowermode") {
+            let v = match (it.next(), it.next()) {
+                (Some("0"), None) => Some(false),
+                (Some("1"), None) => Some(true),
+                _ => None,
+            };
+            out.insert(section.clone(), v);
+        }
+    }
+    out
+}
 
 /// What the operator recorded on the host around the run (B6 third check
-/// 6, fourth check 4), from `--host-evidence DIR`: each regular file in
-/// `DIR` (not recursive, at most 1 MiB each, as text), and Low Power Mode
-/// from every `pmset -g` output among them.
+/// 6, fourth check 4, fifth check 3–4), from `--host-evidence DIR`: each
+/// regular file in `DIR` (not recursive, at most 1 MiB each, as text), and
+/// Low Power Mode from every `pmset` output among them.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct HostEvidence {
     /// The directory.
     pub dir: String,
     /// File name to content.
     pub files: std::collections::BTreeMap<String, String>,
-    /// `lowpowermode` per file that holds a `pmset -g` output.
-    pub low_power_readings: std::collections::BTreeMap<String, bool>,
-    /// On if any reading is on, off if every reading is off, `None` if
-    /// there is none.
+    /// Per file that holds a `pmset` output: `lowpowermode` per section
+    /// ([`pmset_low_power`]); `None` where the value is not `0` or `1`.
+    pub low_power_readings:
+        std::collections::BTreeMap<String, std::collections::BTreeMap<String, Option<bool>>>,
+    /// On if any reading is on; off if every reading is an explicit off;
+    /// `None` otherwise (no reading, or an unknown one).
     pub low_power_mode: Option<bool>,
     /// The readings differ: the mode changed around the run.
     pub low_power_changed: bool,
@@ -711,23 +771,23 @@ impl HostEvidence {
             };
             files.insert(name, text);
         }
-        let low_power_readings: std::collections::BTreeMap<String, bool> = files
+        let low_power_readings: std::collections::BTreeMap<_, _> = files
             .iter()
-            .filter_map(|(name, t)| {
-                t.lines()
-                    .find_map(|l| {
-                        let mut it = l.split_whitespace();
-                        (it.next() == Some("lowpowermode"))
-                            .then(|| it.next().map(|x| x == "1"))
-                            .flatten()
-                    })
-                    .map(|on| (name.clone(), on))
-            })
+            .map(|(name, t)| (name.clone(), pmset_low_power(t)))
+            .filter(|(_, r)| !r.is_empty())
             .collect();
-        let low_power_mode =
-            (!low_power_readings.is_empty()).then(|| low_power_readings.values().any(|&on| on));
-        let low_power_changed =
-            low_power_readings.values().any(|&on| on) && low_power_readings.values().any(|&on| !on);
+        let all: Vec<Option<bool>> = low_power_readings
+            .values()
+            .flat_map(|r| r.values().copied())
+            .collect();
+        let low_power_mode = if all.contains(&Some(true)) {
+            Some(true)
+        } else if !all.is_empty() && all.iter().all(|v| *v == Some(false)) {
+            Some(false)
+        } else {
+            None
+        };
+        let low_power_changed = all.contains(&Some(true)) && all.contains(&Some(false));
         Ok(Self {
             dir: dir.display().to_string(),
             files,
@@ -737,22 +797,44 @@ impl HostEvidence {
         })
     }
 
-    /// Why the host evidence does not show Low Power Mode off before and
-    /// after the run ([`PMSET_FILES`]), for an official verdict.
-    pub fn power_failures(&self) -> Vec<String> {
+    /// Why the `pmset -g custom` output `file` does not show `lowpowermode
+    /// 0` in both [`PMSET_PROFILES`].
+    fn custom_failures(&self, file: &str) -> Vec<String> {
         let mut bad = Vec::new();
-        for f in PMSET_FILES {
-            match self.low_power_readings.get(f) {
-                Some(false) => {}
-                Some(true) => bad.push(format!("the host was in Low Power Mode ({f})")),
+        for p in PMSET_PROFILES {
+            match self.low_power_readings.get(file).and_then(|r| r.get(p)) {
+                Some(Some(false)) => {}
+                Some(Some(true)) => bad.push(format!("Low Power Mode is on for {p} ({file})")),
+                Some(None) => bad.push(format!(
+                    "the {p} lowpowermode in {file} is neither 0 nor 1: unknown"
+                )),
                 None => bad.push(format!(
-                    "the host's Low Power Mode is unknown: no `pmset -g` output in {f}"
+                    "the host's Low Power Mode for {p} is unknown: no `pmset -g custom` reading in {file}"
                 )),
             }
         }
-        for (f, &on) in &self.low_power_readings {
-            if on && !PMSET_FILES.contains(&f.as_str()) {
-                bad.push(format!("the host was in Low Power Mode ({f})"));
+        bad
+    }
+
+    /// Why the host evidence does not show Low Power Mode off for the
+    /// whole run, for an official verdict: both profiles off in both
+    /// `pmset -g custom` readings ([`PMSET_CUSTOM_FILES`]), no reading on
+    /// or unknown anywhere, and no change.
+    pub fn power_failures(&self) -> Vec<String> {
+        let mut bad = Vec::new();
+        for f in PMSET_CUSTOM_FILES {
+            bad.extend(self.custom_failures(f));
+        }
+        for (f, r) in &self.low_power_readings {
+            if PMSET_CUSTOM_FILES.contains(&f.as_str()) {
+                continue;
+            }
+            for (s, v) in r {
+                match v {
+                    Some(false) => {}
+                    Some(true) => bad.push(format!("Low Power Mode is on ({f} {s})")),
+                    None => bad.push(format!("an unknown lowpowermode in {f} {s}")),
+                }
             }
         }
         if self.low_power_changed {
@@ -763,8 +845,67 @@ impl HostEvidence {
         }
         bad
     }
+
+    /// The host preflight (B6 fifth check 4), on the evidence taken before
+    /// the setup is consumed: `pmset-custom-before.txt` shows
+    /// `lowpowermode 0` in both profiles; `docker-context.json` is the
+    /// `desktop-linux` context with a local socket endpoint (`unix://`);
+    /// `docker-version.txt` has a `Server: Docker Desktop` section (the
+    /// daemon answered).
+    pub fn preflight_failures(&self) -> Vec<String> {
+        let mut bad = self.custom_failures(PMSET_CUSTOM_FILES[0]);
+        match self.files.get("docker-context.json") {
+            None => bad.push("no docker-context.json".to_string()),
+            Some(t) => {
+                let v: Option<serde_json::Value> = serde_json::from_str(t).ok();
+                let c = v.as_ref().and_then(|v| v.get(0));
+                let name = c.and_then(|c| c.get("Name")).and_then(|x| x.as_str());
+                let host = c
+                    .and_then(|c| c.pointer("/Endpoints/docker/Host"))
+                    .and_then(|x| x.as_str());
+                if name != Some("desktop-linux") {
+                    bad.push(format!(
+                        "docker-context.json names {name:?}, not \"desktop-linux\""
+                    ));
+                }
+                if !host.is_some_and(|h| h.starts_with("unix://")) {
+                    bad.push(format!(
+                        "docker-context.json's endpoint is {host:?}, not a local socket (unix://)"
+                    ));
+                }
+            }
+        }
+        match self.files.get("docker-version.txt") {
+            Some(t) if t.lines().any(|l| l.starts_with("Server: Docker Desktop")) => {}
+            Some(_) => bad.push(
+                "docker-version.txt has no `Server: Docker Desktop` section: the daemon did not answer, or is not Docker Desktop"
+                    .to_string(),
+            ),
+            None => bad.push("no docker-version.txt".to_string()),
+        }
+        bad
+    }
 }
 
+/// `spike2-run --mode host-preflight --host-evidence DIR` (B6 fifth check
+/// 4): checks the host evidence taken before the run
+/// ([`HostEvidence::preflight_failures`]), before the setup is consumed.
+/// Exits non-zero, listing what fails.
+pub fn cmd_host_preflight(args: &Args) -> Result<()> {
+    let dir = args
+        .get("host-evidence")
+        .context("--mode host-preflight needs --host-evidence DIR")?;
+    let h = HostEvidence::read(Path::new(dir))?;
+    let bad = h.preflight_failures();
+    if !bad.is_empty() {
+        bail!(
+            "the host preflight failed; do not start the run:\n- {}",
+            bad.join("\n- ")
+        );
+    }
+    println!("host preflight ok: {dir}");
+    Ok(())
+}
 /// The schema of an infrastructure-failure artifact.
 pub const INFRA_SCHEMA: &str = "deve-proto-bench/b6-spike2-infrastructure-failure/v1";
 
@@ -847,8 +988,8 @@ pub fn check_versions(v: &serde_json::Value) -> Result<()> {
 }
 
 /// `spike2-report --receipt PATH [--raw PATH] [--out PATH]
-/// [--container-state PATH] [--host-evidence DIR]` (also `spike2-run --mode
-/// report ...`): the artifact from a run receipt and its raw results (by
+/// [--container-state PATH] [--cid PATH] [--host-evidence DIR]` (also
+/// `spike2-run --mode report ...`): the artifact from a run receipt and its raw results (by
 /// default the paths the receipt names), published to `--out` (by default
 /// the receipt's), which must not exist. `--container-state` is the
 /// measured container's `docker inspect` output; `--host-evidence` a
@@ -878,6 +1019,23 @@ pub fn cmd_report(args: &Args) -> Result<()> {
             .map_err(|e| evidence_errors.push(format!("--host-evidence {d}: {e:#}")))
             .ok()
     });
+    // The container's full ID from the cidfile `docker run` wrote.
+    let cid = args.get("cid").and_then(|p| {
+        match std::fs::read_to_string(p).map(|s| s.trim().to_string()) {
+            Ok(s) if !s.is_empty() => Some(s),
+            Ok(_) => {
+                evidence_errors.push(format!("--cid {p}: empty"));
+                None
+            }
+            Err(e) => {
+                evidence_errors.push(format!("--cid {p}: {e}"));
+                None
+            }
+        }
+    });
+    if let Some(c) = &container_state {
+        evidence_errors.extend(c.evidence_errors(cid.as_deref()));
+    }
     let receipt = match read_receipt(&receipt_path)? {
         Ok(r) => r,
         Err(why) => {
@@ -944,6 +1102,7 @@ pub fn cmd_report(args: &Args) -> Result<()> {
         container_state,
         host_evidence,
         evidence_errors,
+        cid,
         receipt,
     };
     let params = launch.receipt.params.clone();
@@ -1208,44 +1367,120 @@ mod tests {
     #[test]
     fn container_state_and_host_evidence_are_read() {
         let c = ContainerState::parse(
-            r#"[{"Id":"c0","State":{"OOMKilled":false,"ExitCode":0,"FinishedAt":"t"},"HostConfig":{"Memory":768000000,"CpusetCpus":"0,1"}}]"#,
+            r#"[{"Id":"c0","State":{"Status":"exited","OOMKilled":false,"ExitCode":0,"FinishedAt":"t"},"HostConfig":{"Memory":768000000,"CpusetCpus":"0,1"}}]"#,
         )
         .unwrap();
         assert_eq!(c.exit_code, Some(0));
         assert_eq!(c.oom_killed, Some(false));
         assert_eq!(c.cpuset_cpus.as_deref(), Some("0,1"));
         assert_eq!(c.finished_at.as_deref(), Some("t"));
+        assert!(c.evidence_errors(Some("c0")).is_empty());
+        assert_eq!(c.evidence_errors(Some("c1")).len(), 1, "another cidfile");
+        // The reviewer's snapshot (fifth check 2): a running container
+        // passes the type checks, never the status check.
+        let running = ContainerState::parse(
+            r#"[{"Id":"c0","State":{"Status":"running","OOMKilled":false,"ExitCode":0}}]"#,
+        )
+        .unwrap();
+        assert_eq!(running.evidence_errors(Some("c0")).len(), 1);
         assert!(ContainerState::parse("[]").is_err());
         assert!(ContainerState::parse("").is_err());
         assert!(
             ContainerState::parse(r#"[{"Id":"c0","State":{"ExitCode":0}}]"#).is_err(),
             "no OOMKilled: not an exited container's state"
         );
+    }
+
+    /// `pmset -g custom` as this Mac prints it (abridged).
+    fn custom(battery: &str, ac: &str) -> String {
+        format!(
+            "Battery Power:\n Sleep On Power Button 1\n lowpowermode         {battery}\n standby              1\nAC Power:\n Sleep On Power Button 1\n lowpowermode         {ac}\n sleep                0\n"
+        )
+    }
+
+    #[test]
+    fn pmset_readings_are_explicit_and_per_profile() {
+        let r = pmset_low_power(&custom("0", "1"));
+        assert_eq!(r.get("Battery Power"), Some(&Some(false)));
+        assert_eq!(r.get("AC Power"), Some(&Some(true)));
+        // Only an explicit 0 or 1 is read.
+        for odd in ["", "2", "off", "0 0"] {
+            let r = pmset_low_power(&format!("AC Power:\n lowpowermode {odd}\n"));
+            assert_eq!(r.get("AC Power"), Some(&None), "{odd:?}");
+        }
+        // A plain `pmset -g`: no section.
+        let r =
+            pmset_low_power("System-wide power settings:\nCurrently in use:\n lowpowermode 0\n");
+        assert_eq!(r.get("Currently in use"), Some(&Some(false)));
+        // No reading at all (the restricted session's output).
+        assert!(pmset_low_power("System-wide power settings:\n SleepDisabled 0\n").is_empty());
+    }
+
+    #[test]
+    fn host_evidence_covers_both_profiles_at_both_ends() {
         let dir = std::env::temp_dir().join(format!("deve-b6-host-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("docker-version.txt"), "Client: x\n").unwrap();
         let h = HostEvidence::read(&dir).unwrap();
         assert_eq!(h.low_power_mode, None);
-        assert_eq!(h.files.len(), 1);
-        std::fs::write(
-            dir.join("pmset.txt"),
-            "System-wide power settings:\n lowpowermode         1\n",
-        )
-        .unwrap();
-        let h = HostEvidence::read(&dir).unwrap();
-        assert_eq!(h.low_power_mode, Some(true));
-        assert_eq!(h.power_failures().len(), 3, "before, after, and on");
-        std::fs::remove_file(dir.join("pmset.txt")).unwrap();
-        for f in PMSET_FILES {
-            std::fs::write(dir.join(f), " lowpowermode 0\n").unwrap();
-        }
+        assert_eq!(h.power_failures().len(), 4, "two profiles, two ends");
+        let [before, after] = PMSET_CUSTOM_FILES;
+        std::fs::write(dir.join(before), custom("0", "0")).unwrap();
+        std::fs::write(dir.join(after), custom("0", "0")).unwrap();
         let h = HostEvidence::read(&dir).unwrap();
         assert!(h.power_failures().is_empty(), "{:?}", h.power_failures());
-        std::fs::write(dir.join(PMSET_FILES[1]), " lowpowermode 1\n").unwrap();
+        assert_eq!(h.low_power_mode, Some(false));
+        // The reviewer's case (fifth check 3): AC off, battery on. Two
+        // plain readings on AC would both say 0; the profiles do not.
+        std::fs::write(dir.join(before), custom("1", "0")).unwrap();
         let h = HostEvidence::read(&dir).unwrap();
+        let bad = h.power_failures();
+        assert!(
+            bad.iter()
+                .any(|b| b.contains("Battery Power") && b.contains(before)),
+            "{bad:?}"
+        );
         assert!(h.low_power_changed);
-        assert_eq!(h.power_failures().len(), 2, "on after, and changed");
+        // An unknown value is a failure, never a pass.
+        std::fs::write(dir.join(before), custom("0", "x")).unwrap();
+        assert!(
+            !HostEvidence::read(&dir)
+                .unwrap()
+                .power_failures()
+                .is_empty()
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_host_preflight_checks_power_context_and_server() {
+        let dir = std::env::temp_dir().join(format!("deve-b6-hostpre-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fails = || HostEvidence::read(&dir).unwrap().preflight_failures();
+        assert_eq!(fails().len(), 4, "{:?}", fails());
+        std::fs::write(dir.join(PMSET_CUSTOM_FILES[0]), custom("0", "0")).unwrap();
+        std::fs::write(
+            dir.join("docker-context.json"),
+            r#"[{"Name":"desktop-linux","Endpoints":{"docker":{"Host":"unix:///Users/x/.docker/run/docker.sock"}}}]"#,
+        )
+        .unwrap();
+        // The client answered, the daemon did not: no server section.
+        std::fs::write(dir.join("docker-version.txt"), "Client:\n Version: 29\n").unwrap();
+        assert_eq!(fails().len(), 1, "{:?}", fails());
+        std::fs::write(
+            dir.join("docker-version.txt"),
+            "Client:\n Version: 29\n\nServer: Docker Desktop 4.50.0 (1)\n Engine:\n",
+        )
+        .unwrap();
+        assert!(fails().is_empty(), "{:?}", fails());
+        // Another context, or a remote endpoint.
+        std::fs::write(
+            dir.join("docker-context.json"),
+            r#"[{"Name":"colima","Endpoints":{"docker":{"Host":"tcp://10.0.0.2:2375"}}}]"#,
+        )
+        .unwrap();
+        assert_eq!(fails().len(), 2, "{:?}", fails());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

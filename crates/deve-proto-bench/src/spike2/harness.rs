@@ -122,27 +122,38 @@
 //!      sh -c 'mkdir -p /data/evidence && /src/target/release/deve-proto-bench spike2-setup --out-dir /data --trace-dir /traces --sha-file /src/crates/deve-proto-bench/traces.sha256'
 //!    ```
 //!
-//! 3. **Host evidence before the run**, on the host, before the setup is
-//!    consumed (the report needs Low Power Mode off in both `pmset`
-//!    readings, before and after, for an official verdict, and records any
-//!    change):
+//! 3. **Host evidence and preflight**, before the setup is consumed. Low
+//!    Power Mode is read per power profile (`pmset -g custom`: an official
+//!    verdict needs `lowpowermode 0` for both "Battery Power" and "AC
+//!    Power", before and after the run, so a switch of power source in the
+//!    window cannot turn it on); the power source is recorded
+//!    (`pmset -g batt`). The host preflight then checks this evidence
+//!    ([`receipt::cmd_host_preflight`]: both profiles off, the
+//!    `desktop-linux` context with a local socket endpoint, a `Server:
+//!    Docker Desktop` section) and exits non-zero if anything fails; do
+//!    not start the run then:
 //!
 //!    ```text
 //!    mkdir -p "$EV/host" "$EV/volume" "$EV/report"
-//!    pmset -g > "$EV/host/pmset-before.txt"
+//!    pmset -g custom > "$EV/host/pmset-custom-before.txt"
+//!    pmset -g batt > "$EV/host/pmset-batt-before.txt"
 //!    docker context inspect desktop-linux > "$EV/host/docker-context.json"
 //!    docker --context desktop-linux version > "$EV/host/docker-version.txt"
+//!    docker --context desktop-linux run --platform linux/arm64 --rm -v "$EV/host":/host:ro "$IMAGE" \
+//!      /src/target/release/deve-proto-bench spike2-run --mode host-preflight --host-evidence /host
 //!    ```
 //!
 //! 4. **Run**, official, in the limited container (`--memory-swap` equal to
 //!    `--memory` gives `memory.swap.max` 0), kept after it exits. The
 //!    launcher prints the run ID and the receipt's path
 //!    (`/data/evidence/<run-id>.receipt.json`) on its output. Then, on the
-//!    host: the container's state is read into a temporary file, checked
-//!    (it parses, and holds `State.ExitCode` and `State.OOMKilled`), and
-//!    only then moved to `container-state.json`; its output is saved; and
-//!    only after both does `rm` remove it. If any step fails, the chain
-//!    stops and the container stays, to be inspected again.
+//!    host: `docker wait` blocks until the container has exited; its state
+//!    is read into a temporary file and checked (it parses; its full `Id`
+//!    is the cidfile's; `State.Status` is `exited`; `State.ExitCode` and
+//!    `State.OOMKilled` have their types); only then is it moved to
+//!    `container-state.json`, its output saved, and the container removed.
+//!    If any step fails, the chain stops and the container stays, to be
+//!    inspected again. The power readings are then taken again:
 //!
 //!    ```text
 //!    docker --context desktop-linux run --platform linux/arm64 --cidfile "$EV/host/cid" \
@@ -150,25 +161,29 @@
 //!      /src/target/release/deve-proto-bench spike2-run --role official --build-receipt /build-receipt.json \
 //!      --out-dir /data --out /data/evidence/$RUN.json
 //!    CID="$(cat "$EV/host/cid")"
-//!    docker --context desktop-linux inspect "$CID" > "$EV/host/container-state.tmp" \
-//!      && jq -e '.[0].State | (.ExitCode | type == "number") and (.OOMKilled | type == "boolean")' \
+//!    docker --context desktop-linux wait "$CID" > "$EV/host/container-wait.txt" \
+//!      && docker --context desktop-linux inspect "$CID" > "$EV/host/container-state.tmp" \
+//!      && jq -e --arg cid "$CID" '.[0] | .Id == $cid and .State.Status == "exited"
+//!           and (.State.ExitCode | type == "number") and (.State.OOMKilled | type == "boolean")' \
 //!           "$EV/host/container-state.tmp" \
 //!      && mv "$EV/host/container-state.tmp" "$EV/host/container-state.json" \
 //!      && docker --context desktop-linux logs "$CID" > "$EV/host/container-logs.txt" 2>&1 \
 //!      && docker --context desktop-linux rm "$CID"
-//!    pmset -g > "$EV/host/pmset-after.txt"
+//!    pmset -g custom > "$EV/host/pmset-custom-after.txt"
+//!    pmset -g batt > "$EV/host/pmset-batt-after.txt"
 //!    ```
 //!
 //! 5. **Report**, unlimited, on the same volume, with the host evidence
 //!    mounted read-only. The report checks the container's state against
-//!    the receipt (its ID against the launcher's hostname, its exit code,
-//!    its OOM flag) and records any evidence it cannot read as an error in
-//!    the artifact:
+//!    the cidfile (full ID, `exited`) and the receipt (its ID against the
+//!    launcher's hostname, its exit code, its OOM flag), and records any
+//!    evidence it cannot read or that does not hold as an error in the
+//!    artifact:
 //!
 //!    ```text
 //!    docker --context desktop-linux run --platform linux/arm64 --rm -v "$VOL":/data -v "$EV/host":/host:ro "$IMAGE" \
 //!      /src/target/release/deve-proto-bench spike2-report --receipt /data/evidence/<run-id>.receipt.json \
-//!      --container-state /host/container-state.json --host-evidence /host
+//!      --container-state /host/container-state.json --cid /host/cid --host-evidence /host
 //!    ```
 //!
 //!    If the receipt is missing (the launcher's output names the path it
@@ -237,19 +252,27 @@
 //! - the load is complete: the keystrokes the launcher plans independently
 //!   ([`planned_keystrokes`]) are the ones the generators registered and
 //!   the ones that completed, per person and by identity, and no generator
-//!   stopped early. An incomplete load is also a correctness failure.
+//!   stopped early. A known incomplete load is an eligibility reason (B6
+//!   fifth check 1), so a breach with it stays a diagnostic, and also a
+//!   correctness failure.
 //! - the raw results were read: without them, whether an import was
 //!   blocked and whether the load was complete are unknown, so the run is
 //!   ineligible and neither gate gives `pass` or `fail`; a breach and the
 //!   OOM evidence are kept as diagnostics (B6 third check 3);
-//! - the container's state (`docker inspect`, `--container-state`) is the
-//!   run's (its ID starts with the hostname the launcher recorded), and
-//!   its exit code and OOM flag agree with the receipt; an official run
-//!   needs it. Evidence given to the report but unreadable or invalid is
-//!   an error recorded in the artifact, and makes the run ineligible;
-//! - for an official run, the host evidence shows Low Power Mode off in
-//!   both `pmset -g` readings, before the run and after it
-//!   (`pmset-before.txt`, `pmset-after.txt`; D40), with no change;
+//! - the container's state (`docker inspect` after `docker wait`,
+//!   `--container-state`) is the run's exited container: its status is
+//!   `exited`, its full ID is the cidfile's (`--cid`) and starts with the
+//!   hostname the launcher recorded, and its exit code and OOM flag agree
+//!   with the receipt; an official run needs it and the cidfile. Evidence
+//!   given to the report but unreadable or invalid is an error recorded in
+//!   the artifact, and makes the run ineligible;
+//! - for an official run, the host evidence shows `lowpowermode 0` for
+//!   both power profiles ("Battery Power", "AC Power") in both `pmset -g
+//!   custom` readings, before the setup is consumed and after the run
+//!   (`pmset-custom-before.txt`, `pmset-custom-after.txt`; D40), no other
+//!   reading on or unknown, and no change; and the host preflight's
+//!   Docker checks hold (the `desktop-linux` context on a local socket, a
+//!   Docker Desktop server);
 //! - the receipt's timing is this binary's ([`TIMING`], D41); the report
 //!   refuses any other.
 //!
@@ -503,7 +526,9 @@ pub fn gate_verdicts(g: &GateInputs) -> (Gate, Gate) {
     {
         breach.push(format!("swap used: {s} bytes"));
     }
-    let official = g.ineligible.is_empty();
+    // A known incomplete load is never official either (B6 fifth check 1;
+    // the report also lists it among the eligibility reasons).
+    let official = g.ineligible.is_empty() && g.load_incomplete.is_empty();
     let (mv, reasons, diagnostic) = if !breach.is_empty() && official {
         ("fail", breach, Vec::new())
     } else if !mr.is_empty() || !breach.is_empty() {
@@ -627,6 +652,8 @@ pub struct Artifact {
     /// Evidence given to the report that could not be read or is invalid
     /// (each also an eligibility reason).
     pub evidence_errors: Vec<String>,
+    /// The container's full ID from the cidfile (`--cid`).
+    pub container_cid: Option<String>,
     /// The report process.
     pub report: serde_json::Value,
     /// Whether the run is official (module docs, "Eligibility").
@@ -1049,6 +1076,8 @@ pub struct LaunchFacts {
     pub host_evidence: Option<receipt::HostEvidence>,
     /// Evidence given to the report that could not be read or is invalid.
     pub evidence_errors: Vec<String>,
+    /// The container's full ID from the cidfile (`--cid`).
+    pub cid: Option<String>,
 }
 
 /// The cgroup at launch (B6 delta review 2).
@@ -1425,6 +1454,7 @@ pub fn eligibility(
     launch: &LaunchFacts,
     stream: &[StreamRec],
     window: (u64, u64),
+    load_incomplete: &[String],
 ) -> Vec<String> {
     let rc = &launch.receipt;
     let mut r = Vec::new();
@@ -1516,9 +1546,9 @@ pub fn eligibility(
             .iter()
             .map(|e| format!("evidence error: {e}")),
     );
-    // The container from outside (B6 third check 2, fourth check 2): bound
-    // to the run, its exit and OOM flag agreeing with the receipt; an
-    // official verdict needs it.
+    // The container from outside (B6 third check 2, fourth check 2, fifth
+    // check 2): bound to the run, exited, its exit and OOM flag agreeing
+    // with the receipt; an official verdict needs it and the cidfile.
     match &launch.container_state {
         Some(c) => r.extend(c.disagreements(rc)),
         None if rc.role == Role::Official => r.push(
@@ -1526,12 +1556,21 @@ pub fn eligibility(
         ),
         None => {}
     }
+    if rc.role == Role::Official && launch.cid.is_none() {
+        r.push(
+            "no cidfile (--cid): the container state is not tied to the run's container"
+                .to_string(),
+        );
+    }
     // The host's Low Power Mode (D40), from the host evidence: an official
     // verdict needs it off before and after the run (B6 third check 6,
     // fourth check 4).
     if rc.role == Role::Official {
         match &launch.host_evidence {
-            Some(h) => r.extend(h.power_failures()),
+            Some(h) => {
+                r.extend(h.power_failures());
+                r.extend(h.preflight_failures());
+            }
             None => r.push("the host's Low Power Mode is unknown: no --host-evidence".to_string()),
         }
     }
@@ -1544,6 +1583,18 @@ pub fn eligibility(
         }
         r.extend(check.unknown);
     }
+    // A known incomplete load (a generator that stopped early, a keystroke
+    // missing against the plan) is a reason too (B6 fifth check 1). Without
+    // the raw results it is unknown, a reason above, not a list of misses.
+    if launch.raw_written {
+        r.extend(
+            load_incomplete
+                .iter()
+                .map(|x| format!("the load is incomplete: {x}")),
+        );
+    }
+    let mut seen = BTreeSet::new();
+    r.retain(|x| seen.insert(x.clone()));
     r
 }
 
@@ -1635,7 +1686,10 @@ pub fn cmd(args: &[String]) -> Result<()> {
         None | Some("run") => {}
         Some("report") => return receipt::cmd_report(&parsed),
         Some("build-receipt") => return receipt::cmd_build_receipt(&parsed),
-        Some(m) => bail!("--mode {m}: it is `run`, `report` or `build-receipt`"),
+        Some("host-preflight") => return receipt::cmd_host_preflight(&parsed),
+        Some(m) => {
+            bail!("--mode {m}: it is `run`, `report`, `build-receipt` or `host-preflight`")
+        }
     }
     let role = Role::of(&parsed)?;
     let paths = Paths::of(&parsed);
@@ -2384,8 +2438,14 @@ pub fn assemble(
     };
 
     // Gates: one eligibility check for both (module docs).
-    let reasons =
-        super::harness::eligibility(params, meta, &launch, &stream, (warm_end_ns, end_ns));
+    let reasons = super::harness::eligibility(
+        params,
+        meta,
+        &launch,
+        &stream,
+        (warm_end_ns, end_ns),
+        &load_incomplete,
+    );
     let plan_defaults =
         meta.params == SetupParams::default() && *params == RunParams::plan(meta.imports.len());
     let eligibility = Eligibility {
@@ -2477,6 +2537,7 @@ pub fn assemble(
         container_state: launch.container_state.clone(),
         host_evidence: launch.host_evidence.clone(),
         evidence_errors: launch.evidence_errors.clone(),
+        container_cid: launch.cid.clone(),
         report: serde_json::json!({
             "binary_sha256": std::env::current_exe().ok().and_then(|p| super::corpus::sha256_file(&p).ok()),
             "note": "the report's own binary; it parses the raw results and reads nothing of the run's machine",
@@ -2538,7 +2599,7 @@ mod verdict_tests {
             (&'static str, &'static str),
         );
         let off = |g: &mut GateInputs| g.ineligible.push("not Linux".into());
-        let cases: [Case; 21] = [
+        let cases: [Case; 22] = [
             ("clean", |_| {}, ("pass", "pass")),
             (
                 "slow keystrokes",
@@ -2591,6 +2652,17 @@ mod verdict_tests {
                 "no seal",
                 |g| g.vm_hwm_bytes = None,
                 ("pass", "not_evaluated"),
+            ),
+            // Fifth check 1: an incomplete load (an agent that stopped
+            // early) with a memory breach is never an official `fail`.
+            (
+                "an incomplete load with a breach",
+                |g| {
+                    g.load_incomplete.push("agent 7 stopped early".into());
+                    g.vm_hwm_bytes = Some(610_000_000);
+                    g.parent_vm_hwm_bytes = Some(610_000_000);
+                },
+                ("not_evaluated", "not_evaluated"),
             ),
             // Second delta review 6: no pass without the launcher's read.
             (

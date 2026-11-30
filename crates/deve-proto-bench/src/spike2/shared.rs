@@ -320,6 +320,11 @@ impl Queues {
         };
         let mut q = self.inner.lock().expect("queue lock");
         loop {
+            // The failure first: once the run failed, nothing is queued,
+            // full queue or not (B6 fifth check 4).
+            if shared.is_failed() {
+                return false;
+            }
             let len = if bulk {
                 q.bulk.len()
             } else {
@@ -327,9 +332,6 @@ impl Queues {
             };
             if len < cap {
                 break;
-            }
-            if shared.is_failed() {
-                return false;
             }
             q = self
                 .space
