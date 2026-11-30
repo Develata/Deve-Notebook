@@ -1,7 +1,7 @@
 //! B6.3 test (`docs/work/1b-b6.md`, B6.3): a tiny run, seconds long on a
-//! tiny corpus with synthetic traces, through the real binary's launcher
-//! and worker, checks the artifact's shape and its correctness results. It
-//! needs no fetched traces.
+//! tiny corpus with synthetic traces, through the real binary's launcher,
+//! worker and report, checks the artifact's shape and its correctness
+//! results. It needs no fetched traces.
 
 use deve_proto_bench::spike2::corpus::{self, SetupParams, sha256_file};
 use deve_proto_bench::spike2::harness::{CERTIFIES, SCHEMA, default_import_at};
@@ -94,16 +94,110 @@ fn a_tiny_run_writes_a_complete_artifact() {
     .map(ToString::to_string)
     .collect();
     let exe = env!("CARGO_BIN_EXE_deve-proto-bench");
-    let status = Command::new(exe)
+    let with_out = |flags: &[String], o: &std::path::Path| -> Vec<String> {
+        flags
+            .iter()
+            .map(|f| {
+                if *f == out.to_str().unwrap() {
+                    o.to_str().unwrap().to_string()
+                } else {
+                    f.clone()
+                }
+            })
+            .collect()
+    };
+    // Refusals that must leave the database unused (B6 second delta review
+    // 1, 4): an output directory that does not exist, and an official run
+    // whose preflight fails (on any test host: no build receipt, and no
+    // 768 MB cgroup with two CPUs).
+    let missing = with_out(&flags, &dir.join("no-such-dir").join("run.json"));
+    let refused = Command::new(exe)
+        .arg("spike2-run")
+        .args(&missing)
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("does not exist"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    let refused = Command::new(exe)
         .arg("spike2-run")
         .args(&flags)
-        .status()
+        .args(["--role", "official"])
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    let err = String::from_utf8_lossy(&refused.stderr);
+    assert!(err.contains("an official run cannot start"), "{err}");
+    assert!(err.contains("no build receipt"), "{err}");
+    assert!(!out.exists());
+    // The run: the launcher writes the receipt and prints its path.
+    let run = Command::new(exe)
+        .arg("spike2-run")
+        .args(&flags)
+        .output()
         .unwrap();
     assert!(
-        status.success(),
-        "the launcher exits 0 for a complete, correct run"
+        run.status.success(),
+        "the launcher exits 0 when the worker exited 0: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let receipt = std::path::PathBuf::from(String::from_utf8(run.stdout).unwrap().trim());
+    assert!(receipt.exists(), "{}", receipt.display());
+    assert!(!out.exists(), "the launcher parses nothing");
+    // The report, in another process: the artifact.
+    let report = Command::new(exe)
+        .args(["spike2-run", "--mode", "report", "--receipt"])
+        .arg(&receipt)
+        .output()
+        .unwrap();
+    assert!(
+        report.status.success(),
+        "the report exits 0 for a complete, correct run: {}",
+        String::from_utf8_lossy(&report.stderr)
     );
     let j: Value = serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
+    assert_eq!(j["role"], "diagnostic");
+    assert_eq!(j["worker"]["handshake"], "sealed");
+    // A report never overwrites an artifact.
+    let again = Command::new(exe)
+        .args(["spike2-run", "--mode", "report", "--receipt"])
+        .arg(&receipt)
+        .output()
+        .unwrap();
+    assert!(!again.status.success());
+    assert!(String::from_utf8_lossy(&again.stderr).contains("exists"));
+    // Raw results missing (B6 second delta review 2): a failure artifact
+    // from the receipt alone, and a non-zero exit.
+    let noraw = dir.join("run-noraw.json");
+    let failed = Command::new(exe)
+        .args(["spike2-run", "--mode", "report", "--receipt"])
+        .arg(&receipt)
+        .arg("--raw")
+        .arg(dir.join("gone.raw.jsonl"))
+        .arg("--out")
+        .arg(&noraw)
+        .output()
+        .unwrap();
+    assert!(!failed.status.success());
+    let f: Value = serde_json::from_slice(&std::fs::read(&noraw).unwrap()).unwrap();
+    assert_eq!(f["complete"], false);
+    assert!(
+        f["failure"].as_str().is_some_and(|s| !s.is_empty()),
+        "{}",
+        f["failure"]
+    );
+    assert!(!f["worker"]["raw_errors"].as_array().unwrap().is_empty());
+    assert_eq!(
+        f["worker"]["exit"]["code"], 0,
+        "the exit comes from the receipt"
+    );
+    assert_eq!(f["run"]["run_id"], j["run"]["run_id"]);
+    for gate in ["keystroke_materialization_p95", "whole_process_peak"] {
+        assert_eq!(f["gates"][gate]["verdict"], "not_evaluated", "{gate}");
+    }
     // An existing artifact is never overwritten (B6 delta review 6), and a
     // second run on the same database is refused (B6 review 13).
     let again = Command::new(exe)
@@ -114,16 +208,7 @@ fn a_tiny_run_writes_a_complete_artifact() {
     assert!(!again.status.success());
     assert!(String::from_utf8_lossy(&again.stderr).contains("exists"));
     let out2 = dir.join("run2.json");
-    let flags2: Vec<String> = flags
-        .iter()
-        .map(|f| {
-            if *f == out.to_str().unwrap() {
-                out2.to_str().unwrap().to_string()
-            } else {
-                f.clone()
-            }
-        })
-        .collect();
+    let flags2 = with_out(&flags, &out2);
     let again = Command::new(exe)
         .arg("spike2-run")
         .args(&flags2)
@@ -135,6 +220,7 @@ fn a_tiny_run_writes_a_complete_artifact() {
     // The run's identity: its raw file carries its run ID.
     let run_id = j["worker"]["run_id"].as_str().unwrap().to_string();
     assert!(dir.join(format!("run.json.{run_id}.raw.jsonl")).exists());
+    assert_eq!(receipt, dir.join(format!("run.json.{run_id}.receipt.json")));
     assert!(
         j["worker"]["identity_failures"]
             .as_array()
@@ -298,6 +384,14 @@ fn a_tiny_run_writes_a_complete_artifact() {
     assert!(
         reasons.iter().any(|r| r.contains("people")),
         "the plan's 4 people: {reasons:?}"
+    );
+    assert!(
+        reasons.iter().any(|r| r.contains("diagnostic run")),
+        "{reasons:?}"
+    );
+    assert!(
+        reasons.iter().any(|r| r.contains("no build receipt")),
+        "{reasons:?}"
     );
     let c = &j["correctness"];
     assert_eq!(c["passed"], true, "{c}");

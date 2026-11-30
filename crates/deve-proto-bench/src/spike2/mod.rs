@@ -10,7 +10,10 @@
 //! - [`frames`]: the frame file;
 //! - [`harness`]: `spike2-run`, the launcher and its artifact, with
 //!   [`worker`] (the measured process), [`load`] (the generators),
-//!   [`writer`], [`shared`] and [`sample`].
+//!   [`writer`], [`shared`] and [`sample`];
+//! - [`receipt`]: the run's role and preflight, the build receipt, the run
+//!   receipt and the report (`spike2-run --mode build-receipt` and
+//!   `--mode report`, exposed as [`cmd_build_receipt`] and [`cmd_report`]).
 //!
 //! `spike2-setup` builds the corpus database and the import frame file in
 //! its own process; `spike2-run` is the measured process.
@@ -21,6 +24,7 @@ pub mod frames;
 pub mod harness;
 pub mod ids;
 pub mod load;
+pub mod receipt;
 pub mod rng;
 pub mod sample;
 pub mod shared;
@@ -39,4 +43,16 @@ pub fn cmd_setup(args: &[String]) -> Result<()> {
 /// `deve-proto-bench spike2-run ...` (B6.3).
 pub fn cmd_run(args: &[String]) -> Result<()> {
     harness::cmd(args)
+}
+
+/// `deve-proto-bench spike2-report --receipt PATH [--raw PATH] [--out
+/// PATH]`, the same as `spike2-run --mode report ...`.
+pub fn cmd_report(args: &[String]) -> Result<()> {
+    receipt::cmd_report(&crate::args::Args::parse(args, &[])?)
+}
+
+/// `deve-proto-bench spike2-build-receipt --out PATH [--repo DIR]`, the
+/// same as `spike2-run --mode build-receipt ...`.
+pub fn cmd_build_receipt(args: &[String]) -> Result<()> {
+    receipt::cmd_build_receipt(&crate::args::Args::parse(args, &[])?)
 }

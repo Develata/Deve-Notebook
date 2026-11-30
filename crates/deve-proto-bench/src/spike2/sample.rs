@@ -12,10 +12,20 @@ use std::path::PathBuf;
 /// it is `/`; in a systemd scope it is the scope's path. `None` off Linux or
 /// without cgroup v2.
 pub fn cgroup_path() -> Option<String> {
+    cgroup_path_in("/proc/self/cgroup")
+}
+
+/// Another process's cgroup v2 path, from `/proc/<pid>/cgroup`, as the
+/// launcher reads the worker's from outside (Linux; `None` elsewhere).
+pub fn cgroup_path_of(pid: u32) -> Option<String> {
+    cgroup_path_in(&format!("/proc/{pid}/cgroup"))
+}
+
+fn cgroup_path_in(file: &str) -> Option<String> {
     if !cfg!(target_os = "linux") {
         return None;
     }
-    let text = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+    let text = std::fs::read_to_string(file).ok()?;
     let path = text.lines().find_map(|l| l.strip_prefix("0::"))?;
     Some(path.trim().to_string())
 }
