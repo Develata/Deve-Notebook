@@ -256,3 +256,63 @@
 **`hostdare-e`：只作诊断，不门控。** 通过可以记作补充证据，失败不能否决 D40；当前实现不会自动保证这一点。
 
 **未覆盖：**未修改文件，未构建或运行 Cargo、Docker、测试或基准，未联系 `hostdare-e`；未验证最终镜像、真实卷、procfs 可读性、断电恢复、实际 OOM 受害者或 16 ms／600 MB 结果。既有探测与 JSON 只作为已提交记录使用，没有当作本轮实测。
+
+## Third check (2026-11-30)
+
+- **Scope:** `b6/spike2` `d4a9f9932..50565277d`, with gpt-6.2-sol at effort `high`. Codex ran 413 s and exited 0.
+- **Verdict: BLOCK, with 4 blockers.**
+  1. A long output name gives a receipt file name over 255 bytes.
+  2. There is no exit record from outside the container if the launcher dies before its receipt.
+  3. A missing raw file loses the reasons a run is ineligible, so the run could be given an official memory fail.
+  4. The worker's last memory growth could come after the parent's read.
+- **Also:** 3 should-fix items (build-time cleanliness, host conditions for D40, the import report interval and disconnects) and 1 needs-verification (the image rehearsal).
+- **Prior items:** of the nine, 5 are fixed and 4 partly fixed.
+- **Report soundness:** the reviewer confirms the report cannot give a pass from a receipt alone.
+
+### Verbatim
+
+**BLOCK｜`50565277d` 仍不适合启动 D40 正式运行。** 第三轮修复了导入阻塞时间的来源、诊断角色默认值、正常退出后的回执持久化，以及内存门缺少任一读数仍能通过的问题。仍有四条阻断路径：合法输出名能让退出回执写不出来，launcher 中断后没有独立的退出证据，报告缺少 raw 时能把失格运行判为正式内存失败，以及最后一次内存读数仍可能早于 worker 的最后一次内存增长。
+
+已核对 `b6/spike2@50565277d` 工作树干净，`main@eb9b651f9` 与指定基线一致，所给补丁与 `git diff d4a9f9932..50565277d` 逐字节一致。以下行号指审查分支 HEAD，主线计划单独注明。
+
+## B / 对抗性发现
+
+1. **BLOCKER — 输出探测通过，退出回执仍可能因文件名超长而丢失。** `probe_out_dir` 测试的最长后缀是 `.probe-link`，实际的 `.receipt.json` 更长。以 18 字节 run ID 和 225 字节输出 basename 为例，探测链接名是 255 字节，raw 名是 254 字节，receipt 名是 257 字节。ext4 允许前两者，拒绝第三者。操作者可按文档选一个合法文件名，worker 也可正常跑完，launcher 却在数据库已被标记使用后才首次尝试创建 receipt。report 随即失去必需的输入。**最小修复**：在打开数据库前验证实际派生路径，或让 raw、receipt 和临时文件使用仅由 run ID 派生的短文件名。[探测路径](../../crates/deve-proto-bench/src/spike2/receipt.rs#L353) · [回执派生与发布](../../crates/deve-proto-bench/src/spike2/harness.rs#L1519) · [ext4 文件名上限](https://docs.kernel.org/filesystems/ext4/directory.html)
+
+2. **BLOCKER — 唯一退出观察者仍在受测容器内。** 正常路径确实是 `wait`、采 cgroup 末值、写 receipt、同步文件和目录，然后退出。若 worker 已经退出而 launcher 在同步前被杀，或者 launcher 先于 worker 消失，卷上可能只有 raw、半份 receipt，甚至没有可恢复的退出记录。磁盘耗尽也有同样的证据缺口：探测只写入几字节并删除，raw 可以用掉余量，随后 receipt 写入失败。当前 `--rm` 流程没有容器外的持久退出记录可补证。**最小修复**：启动前在限额外持久登记 run ID 和容器身份，独立记录容器退出及可取得的 OOM 证据，并让 report 能据此生成基础设施失败件。为小回执预留写入空间，并以同步后发布的方式避免把半份 JSON 留在最终路径。[等待与持久化](../../crates/deve-proto-bench/src/spike2/harness.rs#L1578) · [回执写入](../../crates/deve-proto-bench/src/spike2/receipt.rs#L395) · [Docker `--rm`](https://docs.docker.com/reference/cli/docker/container/run/) · [Linux cgroup v2 OOM 行为](https://docs.kernel.org/admin-guide/cgroup-v2.html#memory-interface-files)
+
+3. **BLOCKER — 同一份 receipt 可以因 raw 丢失而从失格变成正式内存 `fail`。** 反例是一次第 5 分钟导入越过第 10 分钟到达点，worker 最终正常退出，launcher 也读到超过 600 MB 的 `VmHWM`。raw 完好时，`blocked_imports` 使该次失格，内存门为 `not_evaluated`。若 raw 丢失，或操作者误传了不存在的 `--raw`，report 用空 `RawRun` 继续，空导入列表消除了失格理由。`complete=false` 能阻止 `pass`，但只要 `ineligible` 为空，内存越线仍优先给出正式 `fail`。这会把同一次失格运行变成按计划不能因失败而重跑的结果。**最小修复**：将导入资格区分为已满足、已违反和未知。缺 raw 时保留越线和 OOM 证据，资格记为未知。若要让某类提前 OOM 直接判门，应明确它在缺少导入证据时适用的条件。[缺 raw 的处理](../../crates/deve-proto-bench/src/spike2/receipt.rs#L510) · [资格判断](../../crates/deve-proto-bench/src/spike2/harness.rs#L1393) · [内存判门优先级](../../crates/deve-proto-bench/src/spike2/harness.rs#L410)
+
+4. **BLOCKER — 两份 `VmHWM` 都存在，仍可能漏掉退出前的新峰值。** worker `flush("sealed\n")` 后才首次调用 `stdin()`。父进程可以先读到通知并抓取 `VmHWM`，随后 worker 才初始化 Rust 的缓冲 stdin、等待 EOF 并退出。若后续触页使峰值跨过 600 MB，两份必需读数都可能仍在阈值内。源码确认这个调度顺序可发生，尚无证据表明本次负载会处于这个临界区间。**最小修复**：在发送 `sealed` 前完成握手所需的初始化，并在 Linux 上保存该 worker 的 `wait4` 退出峰值作为最后一道校验。保留计划规定的两次 `/proc` 读数。[worker 握手](../../crates/deve-proto-bench/src/spike2/worker.rs#L820) · [父进程采样](../../crates/deve-proto-bench/src/spike2/harness.rs#L1559) · [Rust 1.97.0 的 `stdin()` 实现](https://github.com/rust-lang/rust/blob/1.97.0/library/std/src/io/stdio.rs#L319-L327) · [Linux `wait4`](https://man7.org/linux/man-pages/man2/wait4.2.html)
+
+5. **SHOULD_FIX — 构建回执绑定了可执行文件，清洁度仍只在构建后检查。** `spike2-build-receipt` 和 `--mode build-receipt` 等价。正式入口核对当前二进制的 SHA-256、编译进的提交和 release 状态。独立回执命令仍可为一个旧二进制签发回执：在同一 HEAD 有未提交改动时编译，随后恢复源码，误用先前的二进制生成 receipt，所有现有字段都能匹配。`rustc -V` 与命令字符串也是事后记录。**最小修复**：在同一个 Docker 构建步骤中，构建前检查预期完整 SHA 和清洁度，从空构建目录执行锁定构建，构建后立即签发回执。做成这样后，移除运行时 Git HEAD 与 dirty 门是合理的，运行目录只能说明当下 checkout 的状态。[构建回执实现](../../crates/deve-proto-bench/src/spike2/receipt.rs#L194) · [运行时校验](../../crates/deve-proto-bench/src/spike2/receipt.rs#L124) · [Rust `option_env!`](https://doc.rust-lang.org/std/macro.option_env.html) · [Git `status`](https://git-scm.com/docs/git-status)
+
+6. **SHOULD_FIX — 当前命令可通过容器预检，却漏掉 D40 的宿主条件。** 主线计划要求 Mac 关闭低电量模式。新流程没有这一步，Linux 容器中的 `low_power_mode` 固定为 `null`。操作者照新命令在低电量模式下运行，仍可得到正式 verdict。命令也依赖当前 Docker context 和平台默认值。**最小修复**：正式命令显式指向已确认的 Docker Desktop context 和 `linux/arm64`，在启动前检查宿主电源模式，将结果与 run ID 一起保留。[D40 命令](../../crates/deve-proto-bench/src/spike2/harness.rs#L54) · [宿主字段](../../crates/deve-proto-bench/src/spike2/harness.rs#L1244) · [Docker CLI 环境变量](https://docs.docker.com/reference/cli/docker/#environment-variables)
+
+7. **SHOULD_FIX — 导入边界的 verdict 已改正，报告区间和断连处理仍有缺口。** 报告的导入期间按键集合和 `drained_past_window_s` 仍使用 streamer 收信时刻 `end_ns`。writer 按时完成而 streamer 晚获调度时，报告会把之后的按键算进来，甚至误报排空跨窗。另一个异常路径是 writer 发送端断开却未设置 `shared.fail`，例如线程 panic。`Disconnected` 会被当作可重试错误无限循环，worker 又先 join streamer。**最小修复**：用 `completed_ns` 截断导入诊断区间，单独保留收信时间。断连立即结束该次运行并记录缺失的完成回执。[完成回执接收](../../crates/deve-proto-bench/src/spike2/load.rs#L835) · [join 顺序](../../crates/deve-proto-bench/src/spike2/worker.rs#L637) · [导入报告区间](../../crates/deve-proto-bench/src/spike2/harness.rs#L2031)
+
+8. **NEEDS_VERIFICATION — 文档里的 fresh clone 加 `COPY . .` 可以通过 clean 检查，最终镜像尚未验收。** `docker build -f - .` 的 `.` 是本地目录上下文，stdin 只提供 Dockerfile。指定提交没有 `.dockerignore`。正常 fresh clone 的 `.git` 是随上下文复制的真实目录，`COPY` 到 `/src` 并不会使 Git 状态变脏。构建生成的 `target/` 被 Git 忽略，`/build-receipt.json` 又在工作树之外。换成链接 worktree、远程 Git 上下文默认丢掉 `.git`，或自行把 Dockerfile 放进工作树，都可能改变结果。**最小验证**：用文档原命令构建最终 arm64 镜像，核对容器内 HEAD、空 `git status`、工具链和二进制摘要，再用一次性卷验收 preflight、seal、正常 report、缺 raw 的失败件及 `--rm` 后取证。[Docker 构建命令](../../crates/deve-proto-bench/src/spike2/harness.rs#L63) · [Git 清洁度检查](../../crates/deve-proto-bench/src/spike2/receipt.rs#L230) · [Docker 本地与 Git 构建上下文](https://docs.docker.com/build/concepts/context/) · [Docker `COPY` 语义](https://docs.docker.com/reference/dockerfile/#copy)
+
+## A / 上轮九项复核
+
+`H`、`R`、`W`、`L`、`Y` 分别指 `spike2/` 下的 `harness.rs`、`receipt.rs`、`worker.rs`、`load.rs`、`writer.rs`。
+
+| 上轮 | 状态 | HEAD 证据 |
+|---|---|---|
+| 1. 持久输出与写入前检 | **部分修复** | `H:89–116` 把三份证据写入 `/data/evidence` 并安排取回。`H:1460–1488` 在打开数据库前探测创建、硬链接、删除及目录同步。实际 receipt 名未覆盖，见发现 1。 |
+| 2. 退出证据先持久化 | **部分修复** | `H:1579–1624` 在 wait 后取末值并同步 receipt，无 raw 解析。`R:481–556` 可在限额外用有效 receipt 生成缺 raw 的失败件。launcher 丢失及缺 raw 导致资格变化仍有问题。 |
+| 3. 导入完成点 | **已修复** | `Y:515–523` 在最终物化、核对和驱逐后打时间戳。`L:835–848` 匹配导入编号并保留收信时刻。`H:1408–1413` 用严格 `>` 比较 writer 完成与下一计划到达。两者在同一进程用同一个 `Instant` 原点。缺字段会导致 raw 解析失败，缺一整段使 `W:703–712` 标记运行不完整。单线程顺序和编号检查约束正常路径。Linux 上 Rust `Instant` 使用单调时钟，墙钟调整不进入比较。[Rust `Instant`](https://doc.rust-lang.org/stable/std/time/struct.Instant.html) |
+| 4. 正式与诊断角色 | **部分修复** | `R:49–64` 默认 diagnostic，`H:1318–1324` 保证诊断角色永远失格。`H:1462–1488` 与 `R:300–336` 在开库前检查 `aarch64`、有效 CPU 数恰好为 2、两项内存限额及构建回执。D40 宿主条件仍缺记录，见发现 6。[Linux `cpuset.cpus.effective`](https://docs.kernel.org/admin-guide/cgroup-v2.html#cpuset-interface-files) |
+| 5. 构建来源 | **部分修复** | `main.rs:155–158` 提供入口，`R:230–263` 检查当下 checkout 并记录二进制摘要，`R:124–183` 在运行时核对。旧二进制仍可被事后签发，见发现 5。 |
+| 6. 内存门要求 seal 后父读数 | **已修复原反例** | `H:374–417,2138–2151` 同时要求 seal 的值和父进程的值，缺一份便无法通过。两份读数之后的退出窗口是发现 4。 |
+| 7. 构建命令和启动前检 | **已修复** | `H:72–78` 显式设置 `DEVE_BUILD_COMMIT`，使用 `--locked --release` 并生成回执。`H:1462–1488` 在开库前拒绝无效构建。最终镜像尚待演练。 |
+| 8. OOM 信号和倒退计数 | **已修复原反例** | `H:991–1035` 仅在 `SIGKILL` 且计数上升时推定 worker OOM，倒退或读不到判 unknown。`R:526–538` 在没有 raw 时仍核对父进程看见的 worker cgroup。内核计数涵盖该组被任何 OOM killer 杀掉的进程，代码也将受害者标为推定。[Linux `memory.events`](https://docs.kernel.org/admin-guide/cgroup-v2.html#memory-interface-files) |
+| 9. 发布后同步父目录 | **已修复** | `H:1708–1736` 同步报告文件、发布硬链接并同步目录。`R:395–406` 同步回执文件和目录。正常流程中，回执的目录同步也覆盖同目录的 raw 文件名。[Linux `fsync`](https://man7.org/linux/man-pages/man2/fsync.2.html) |
+
+## C / 正式运行判定
+
+**现有 report 无法仅凭有效 receipt 给出 `pass`。** 缺少可解码的 raw 或 seal 会让 `complete=false`，两门都无法通过。诊断角色即使用正式镜像生成报告也无法升级。找到的报告错误是**缺证时可能给出正式内存 `fail`**，以及两份内存读数都存在时仍可能遗漏退出峰值。
+
+先关闭发现 **1–4**，再用最终镜像完成发现 **8** 的独立演练，并记录发现 **6** 的宿主条件。届时这轮窄审查才支持启动 D40，实际的 16 ms 和 600 MB 结果由正式运行给出。
+
+**未覆盖**：没有修改文件，没有运行 Cargo 构建、测试或基准。Docker daemon 只读查询被本机 socket 权限拒绝，镜像 manifest 查询也被网络权限阻止。未验证精确基础镜像标签、最终镜像构建、真实 ext4 卷、procfs 握手、OOM 受害者、断电留存或正式负载的门控结果。
