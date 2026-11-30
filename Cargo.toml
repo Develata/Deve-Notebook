@@ -38,6 +38,12 @@ anyhow = "1"
 # and Apple targets. Memory: the read cache, set explicitly (64 MiB in B6; the
 # default is 1 GiB), plus a write transaction's dirty pages.
 redb = "5.0.0"
+# Bench only (deve-proto-bench, docs/work/1b-b6.md B6.7, D41): the viewer
+# text each hot document keeps, updated from `apply_reporting`'s changes.
+# Architecture §5 names it. 1.6.1 is the latest stable release (2.0 is in
+# beta); it indexes by char, matching F1's Unicode scalar positions. Memory:
+# about the text's UTF-8 bytes plus a small tree overhead per 1 KiB chunk.
+ropey = "1.6.1"
 
 [workspace.lints.rust]
 unsafe_code = "deny"
