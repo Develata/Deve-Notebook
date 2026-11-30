@@ -107,8 +107,11 @@ pub struct GenReport {
     /// Keystrokes that first waited for the host's version to cover the
     /// person's own control op.
     pub cover_waits: u64,
-    /// Waits that gave up (none is expected).
+    /// Waits that gave up: the generator stopped there (none is expected).
     pub cover_timeouts: u64,
+    /// Why the generator stopped before the end of its schedule, if it did:
+    /// its load is incomplete (B6 delta review 10).
+    pub incomplete: Option<String>,
     /// Ops sent.
     pub sent: u64,
     /// Keystrokes sent, and those scheduled in the window.
@@ -386,7 +389,9 @@ pub fn person(ctx: Ctx, i: usize, client: u16, w: Writer, tx: SyncSender<Submit>
     let mut sent = 0u64;
     let mut seq = 0u32;
     let mut cursor: u32 = 0;
-    let mut intent = ids::intent(&mut rc);
+    // Set at each burst's start, which precedes its keystrokes; no draw
+    // here, so the content stream starts with the first burst's intent.
+    let mut intent = deve_model::IntentId([0; 16]);
     let mut undo_of: Option<OpId> = None;
     let resolved = |sent: u64| sh.resolved[client as usize].load(Ordering::SeqCst) == sent;
     for (off, ev) in plan {
@@ -430,19 +435,18 @@ pub fn person(ctx: Ctx, i: usize, client: u16, w: Writer, tx: SyncSender<Submit>
                             return r;
                         }
                         if Instant::now() > give_up {
+                            // Dropping the head would make a keystroke
+                            // concurrent with the person's own ops: the load
+                            // is incomplete, and the person stops.
                             r.cover_timeouts += 1;
-                            break;
+                            r.incomplete = Some(format!(
+                                "person {i}: its own ops were not resolved within 60 s after the window"
+                            ));
+                            return r;
                         }
                         std::thread::sleep(Duration::from_millis(1));
                     }
-                    let next = View::of(&current(doc));
-                    if resolved(sent) {
-                        view = next;
-                    } else {
-                        // Not covered in time: go back to the last synced
-                        // version, whose length is known (counted).
-                        view.head = None;
-                    }
+                    view = View::of(&current(doc));
                 }
                 let len = view.len().expect("a known length");
                 let parents = view.parents();
@@ -642,7 +646,13 @@ pub fn agent(
                     }
                 };
                 if gap {
+                    // The requested stale version is not kept: a newer one
+                    // would hide the intended concurrency. The load is
+                    // incomplete, and the agent stops.
                     r.snapshot_gaps += 1;
+                    r.incomplete =
+                        Some(format!("agent {i}: no published version at its staleness"));
+                    return r;
                 }
                 let class = if ev == Ev::Long {
                     Class::LongBranch

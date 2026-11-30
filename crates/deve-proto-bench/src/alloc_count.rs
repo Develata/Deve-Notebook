@@ -105,8 +105,17 @@ pub fn run_peak_bytes() -> usize {
 
 /// Sets the peak to the current live byte count, so the next
 /// [`peak_bytes`] covers only what happens from now on.
+///
+/// **Approximate across threads.** The load and the store are two atomic
+/// operations: an allocation by another thread between them can be
+/// overwritten by an older live count. The second `fetch_max` restores the
+/// peak to at least the live count after the store, which bounds the loss
+/// to an allocation that was also freed in that window. A window peak is
+/// therefore approximate under concurrency; [`run_peak_bytes`] and the
+/// process's `VmHWM` are not affected.
 pub fn reset_peak() {
     PEAK.store(LIVE.load(Relaxed), Relaxed);
+    PEAK.fetch_max(LIVE.load(Relaxed), Relaxed);
 }
 
 #[cfg(test)]

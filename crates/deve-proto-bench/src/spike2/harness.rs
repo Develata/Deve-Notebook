@@ -1326,6 +1326,7 @@ pub fn assemble(
         && import_oracle.iter().all(|r| r.1)
         && end_content_failures.is_empty()
         && imports.iter().all(|i| i.admitted_matches_frames)
+        && generators.iter().all(|g| g.incomplete.is_none())
         && counts.past_walks == 0;
     let correctness = Correctness {
         passed,

@@ -747,12 +747,15 @@ fn run(h: &History, order_name: &str, order: &[usize], seed: u64) -> (BTreeMap<O
     let mut expected: Vec<Option<Response>> = Vec::with_capacity(order.len());
     let mut compared = 0usize;
     let mut responses = 0usize;
+    // Responses per delivery index: every verified copy gets exactly one.
+    let mut answered: Vec<u32> = vec![0; order.len()];
     let mut check =
         |out: &[Decision<usize>], expected: &[Option<Response>], compared: &mut usize| {
             for d in &out[*compared..] {
                 if let Some(got) = as_response(&d.event) {
                     let want = expected[d.meta].expect("a copy the validator accepted");
                     assert_eq!(got, want, "{order_name}: delivery {} ({:?})", d.meta, d.id);
+                    answered[d.meta] += 1;
                     responses += 1;
                 }
             }
@@ -799,6 +802,14 @@ fn run(h: &History, order_name: &str, order: &[usize], seed: u64) -> (BTreeMap<O
     }
     flush(&mut v, &mut pending, &mut out);
     check(&out, &expected, &mut compared);
+    for (k, e) in expected.iter().enumerate() {
+        let want = u32::from(e.is_some());
+        assert_eq!(
+            answered[k], want,
+            "{order_name}: delivery {k} got {} responses",
+            answered[k]
+        );
+    }
     let mut states = BTreeMap::new();
     for s in &h.frames {
         let want = ledger.state(&s.id);
@@ -1005,8 +1016,9 @@ fn a_reopened_validator_keeps_the_revocation_it_admitted() {
     };
     deliver(&mut v, &mut ledger, &[&g, &m, &t0, &r]);
     assert_eq!(v.state(&r.id).unwrap(), Some(State::Admitted));
-    let db = v.db().clone();
+    // Drop the last handle: the file is closed, then reopened by path.
     drop(v);
+    let db = Arc::new(store::open(&path).unwrap());
     let mut v: Validator<()> = Validator::open(db).unwrap();
     deliver(&mut v, &mut ledger, &[&revoked, &concurrent]);
     let revoked_state = State::Rejected(deve_ledger::Rejection::Unauthorized(
