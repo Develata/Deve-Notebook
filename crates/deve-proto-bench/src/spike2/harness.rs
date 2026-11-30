@@ -153,9 +153,21 @@
 //!    `State.OOMKilled` have their types); only then is it moved to
 //!    `container-state.json`, its output saved, and the container removed.
 //!    If any step fails, the chain stops and the container stays, to be
-//!    inspected again. The power readings are then taken again:
+//!    inspected again. The power readings are then taken again. Around all
+//!    of it, a host-side sampler appends `<unix seconds> <lowpowermode>`
+//!    from plain `pmset -g` (the effective mode) every 10 s to
+//!    `pmset-window.txt`: started before the measured `docker run`,
+//!    stopped after the post-run readings and a further 10 s, so one
+//!    sample falls after the run's end. An official verdict needs every
+//!    sample exactly `0`, the first at or before the launcher's start and
+//!    the last at or after its end (the receipt's `launched_unix` and
+//!    `ended_unix`), and no gap over 30 s
+//!    ([`receipt::window_failures`]); this sees an automation that turns
+//!    Low Power Mode on and off again inside the window:
 //!
 //!    ```text
+//!    ( while :; do printf '%s %s\n' "$(date +%s)" "$(pmset -g | awk '/lowpowermode/{print $2}')"; sleep 10; done ) \
+//!      >> "$EV/host/pmset-window.txt" & PMSET_PID=$!
 //!    docker --context desktop-linux run --platform linux/arm64 --cidfile "$EV/host/cid" \
 //!      --memory=768000000 --memory-swap=768000000 --cpuset-cpus=0,1 -v "$VOL":/data "$IMAGE" \
 //!      /src/target/release/deve-proto-bench spike2-run --role official --build-receipt /build-receipt.json \
@@ -171,6 +183,7 @@
 //!      && docker --context desktop-linux rm "$CID"
 //!    pmset -g custom > "$EV/host/pmset-custom-after.txt"
 //!    pmset -g batt > "$EV/host/pmset-batt-after.txt"
+//!    sleep 10; kill "$PMSET_PID"
 //!    ```
 //!
 //! 5. **Report**, unlimited, on the same volume, with the host evidence
@@ -270,7 +283,12 @@
 //!   both power profiles ("Battery Power", "AC Power") in both `pmset -g
 //!   custom` readings, before the setup is consumed and after the run
 //!   (`pmset-custom-before.txt`, `pmset-custom-after.txt`; D40), no other
-//!   reading on or unknown, and no change; and the host preflight's
+//!   reading on or unknown, and no change; the window sampler's
+//!   `pmset-window.txt` shows the effective mode `0` in every sample,
+//!   from at or before the launch to at or after the end, with no gap over
+//!   30 s (a missing file, a `1`, a gap, a late start, an early stop or an
+//!   unparseable line is a reason; the samples are kept in the artifact);
+//!   and the host preflight's
 //!   Docker checks hold (the `desktop-linux` context on a local socket, a
 //!   Docker Desktop server);
 //! - the receipt's timing is this binary's ([`TIMING`], D41); the report
@@ -1570,6 +1588,13 @@ pub fn eligibility(
             Some(h) => {
                 r.extend(h.power_failures());
                 r.extend(h.preflight_failures());
+                // The effective mode through the whole run (fix
+                // verification of the fifth check).
+                r.extend(receipt::window_failures(
+                    h.files.get(receipt::PMSET_WINDOW_FILE).map(String::as_str),
+                    rc.launched_unix,
+                    rc.ended_unix,
+                ));
             }
             None => r.push("the host's Low Power Mode is unknown: no --host-evidence".to_string()),
         }

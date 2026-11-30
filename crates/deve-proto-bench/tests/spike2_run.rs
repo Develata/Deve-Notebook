@@ -238,6 +238,18 @@ fn a_tiny_run_writes_a_complete_artifact() {
     for f in ["pmset-custom-before.txt", "pmset-custom-after.txt"] {
         std::fs::write(host.join(f), custom(0, 0)).unwrap();
     }
+    // The window sampler's file, every 10 s from before the launch to
+    // after the end, all off.
+    let (t0, t1) = (
+        rc["launched_unix"].as_u64().unwrap(),
+        rc["ended_unix"].as_u64().unwrap(),
+    );
+    let window: String = (0..)
+        .map(|i| t0 - 5 + 10 * i)
+        .take_while(|&t| t < t1 + 15)
+        .map(|t| format!("{t} 0\n"))
+        .collect();
+    std::fs::write(host.join("pmset-window.txt"), window).unwrap();
     std::fs::write(
         host.join("docker-context.json"),
         r#"[{"Name":"desktop-linux","Endpoints":{"docker":{"Host":"unix:///x/docker.sock"}}}]"#,

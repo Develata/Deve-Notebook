@@ -507,9 +507,12 @@ pub struct RunReceipt {
     pub role: Role,
     /// The run ID.
     pub run_id: String,
-    /// When the launcher started, Unix seconds.
+    /// When the launcher started, Unix seconds (wall clock): the run's
+    /// start for the power window.
     pub launched_unix: u64,
-    /// When it wrote the receipt, Unix seconds.
+    /// When the worker had exited and the launcher wrote the final
+    /// receipt, Unix seconds (wall clock): the run's end for the power
+    /// window.
     pub ended_unix: u64,
     /// The database, canonical.
     pub db: String,
@@ -701,6 +704,76 @@ impl ContainerState {
 /// `lowpowermode 0` in both [`PMSET_PROFILES`], so a switch of power
 /// source during the window cannot turn Low Power Mode on.
 pub const PMSET_CUSTOM_FILES: [&str; 2] = ["pmset-custom-before.txt", "pmset-custom-after.txt"];
+
+/// The window sampler's file (B6 fifth check, fix verification): one line
+/// `<unix seconds> <lowpowermode>` from plain `pmset -g` (the effective
+/// mode) every 10 s, from before the measured `docker run` to after the
+/// post-run readings.
+pub const PMSET_WINDOW_FILE: &str = "pmset-window.txt";
+
+/// The longest gap allowed between two window samples, s.
+pub const PMSET_WINDOW_MAX_GAP_S: u64 = 30;
+
+/// Why the window samples (`text`, the sampler's file; `None` if missing)
+/// do not show Low Power Mode off for the whole run from `start` to `end`
+/// (Unix seconds, the receipt's launch and exit): every line must be
+/// `<seconds> 0` exactly (a `1` is on; anything else is unknown), the
+/// first sample at or before `start`, the last at or after `end`, and no
+/// gap between consecutive samples over [`PMSET_WINDOW_MAX_GAP_S`].
+pub fn window_failures(text: Option<&str>, start: u64, end: u64) -> Vec<String> {
+    let Some(text) = text else {
+        return vec![format!(
+            "no {PMSET_WINDOW_FILE}: Low Power Mode during the window is unknown"
+        )];
+    };
+    let mut bad = Vec::new();
+    let mut times = Vec::new();
+    for (n, line) in text
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| !l.trim().is_empty())
+    {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        let t = f.first().and_then(|t| t.parse::<u64>().ok());
+        match (t, f.get(1).copied(), f.len()) {
+            (Some(t), Some("0"), 2) => times.push(t),
+            (Some(t), Some("1"), 2) => {
+                times.push(t);
+                bad.push(format!(
+                    "Low Power Mode was on at {t} ({PMSET_WINDOW_FILE})"
+                ));
+            }
+            _ => bad.push(format!(
+                "{PMSET_WINDOW_FILE} line {}: {line:?} is not `<seconds> 0|1`: unknown",
+                n + 1
+            )),
+        }
+    }
+    match (times.first(), times.last()) {
+        (Some(&first), Some(&last)) => {
+            if first > start {
+                bad.push(format!(
+                    "the window samples start at {first}, after the run's start at {start}"
+                ));
+            }
+            if last < end {
+                bad.push(format!(
+                    "the window samples end at {last}, before the run's end at {end}"
+                ));
+            }
+        }
+        _ => bad.push(format!("{PMSET_WINDOW_FILE} holds no sample")),
+    }
+    for w in times.windows(2) {
+        if w[1] < w[0] || w[1] - w[0] > PMSET_WINDOW_MAX_GAP_S {
+            bad.push(format!(
+                "a gap in the window samples from {} to {} (over {PMSET_WINDOW_MAX_GAP_S} s, or backwards)",
+                w[0], w[1]
+            ));
+        }
+    }
+    bad
+}
 
 /// The power profiles of `pmset -g custom` that must both be checked.
 pub const PMSET_PROFILES: [&str; 2] = ["Battery Power", "AC Power"];
@@ -1450,6 +1523,49 @@ mod tests {
                 .is_empty()
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_power_window_must_cover_the_run_with_zeros() {
+        let (start, end) = (1_000, 1_100);
+        let samples = |vals: &[(u64, &str)]| {
+            vals.iter()
+                .map(|(t, v)| format!("{t} {v}\n"))
+                .collect::<String>()
+        };
+        let ok: Vec<(u64, &str)> = (0..13).map(|i| (995 + 10 * i, "0")).collect();
+        assert_eq!(*ok.last().unwrap(), (1_115, "0"));
+        let f = |t: &str| window_failures(Some(t), start, end);
+        assert!(f(&samples(&ok)).is_empty(), "{:?}", f(&samples(&ok)));
+        // A single `1` mid-window.
+        let mut on = ok.clone();
+        on[5].1 = "1";
+        assert_eq!(f(&samples(&on)).len(), 1);
+        // A gap: one sample missing between 1035 and 1055 (20 s is fine),
+        // three missing (40 s) is not.
+        let mut gap = ok.clone();
+        gap.remove(5);
+        assert!(f(&samples(&gap)).is_empty());
+        gap.drain(4..6);
+        assert_eq!(f(&samples(&gap)).len(), 1, "{:?}", f(&samples(&gap)));
+        // A late start, an early stop.
+        assert_eq!(f(&samples(&ok[1..])).len(), 1, "late start");
+        assert_eq!(f(&samples(&ok[..ok.len() - 2])).len(), 1, "early stop");
+        // Unparseable lines are unknown: no value (an empty `awk` output),
+        // another value, a bad time.
+        for line in ["1040 ", "1040 2", "1040 0 0", "x 0", "1040 off"] {
+            let mut t = samples(&ok);
+            t.push_str(line);
+            t.push('\n');
+            let bad = f(&t);
+            assert!(
+                bad.iter().any(|b| b.contains("unknown")),
+                "{line:?}: {bad:?}"
+            );
+        }
+        // A missing or empty file.
+        assert_eq!(window_failures(None, start, end).len(), 1);
+        assert_eq!(f("").len(), 1);
     }
 
     #[test]
