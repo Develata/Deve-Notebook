@@ -7,33 +7,48 @@
 //! ID, probes the output directory, and for `--role official` runs the
 //! preflight, all before it opens the database ([`receipt`]). It then
 //! checks the inputs (below), reads the cgroup at launch (path, limits,
-//! `memory.events`), and starts the same binary as a child,
-//! `spike2-run ... --worker --raw <out>.<run-id>.raw.jsonl --run-id ID`, in
-//! the same cgroup: the worker ([`super::worker`]) is the measured process,
-//! and the first to write to the database (its run-started marker).
+//! `memory.events`), reserves the receipt, and starts the same binary as a
+//! child, `spike2-run ... --worker --raw <dir>/<run-id>.raw.jsonl --run-id
+//! ID`, in the same cgroup: the worker ([`super::worker`]) is the measured
+//! process, and the first to write to the database (its run-started
+//! marker). Every file the run derives is named from the run ID alone,
+//! `<run-id>.<ext>` in the directory of `--out` ([`receipt::DERIVED_EXTS`];
+//! B6 third check 1), and the probe uses names as long as the longest.
 //!
-//! 1. The launcher reads the worker's cgroup from `/proc/<pid>/cgroup` as
+//! 1. Before the worker starts, the launcher writes the whole receipt with
+//!    the worker's fields as placeholders (`phase: reserved`), plus 64 KiB
+//!    of padding, to `<run-id>.receipt.tmp`, and syncs it and its directory:
+//!    the final receipt has its space even if the worker fills the disk.
+//! 2. The launcher reads the worker's cgroup from `/proc/<pid>/cgroup` as
 //!    soon as it has started.
-//! 2. The worker writes its raw results and its seal (both carry the run
-//!    ID, its cgroup path and its window), prints `sealed`, and waits on
-//!    stdin. The launcher reads the worker's `VmHWM` and `VmRSS` from
-//!    `/proc/<pid>/status` (the exit reading) and its cgroup again, then
-//!    closes stdin.
-//! 3. As soon as `wait` returns, the launcher reads the cgroup's final
-//!    values and writes the run receipt, `<out>.<run-id>.receipt.json`
-//!    ([`receipt::RunReceipt`]: the run ID, role, exit status and signal,
-//!    the cgroup at launch and at the end, its reads of the worker's memory
-//!    and cgroup, the host, the build and the build receipt check, the
-//!    inputs), syncs it and its directory, prints its path on stdout, and
-//!    exits. It parses nothing of the worker's output.
-//! 4. The report, `spike2-run --mode report --receipt <receipt>`, runs in
-//!    another process outside the measured cgroup. It parses the raw file,
-//!    streamed and tolerantly (a missing, truncated or undecodable file
-//!    still gives a failure artifact from the receipt), checks the worker's
-//!    identity against the launcher's (run ID, window, database, cgroup
-//!    path, generators), builds the percentiles, writes the artifact to a
-//!    new temporary file, links it to `--out` (by default the launcher's),
-//!    which must not exist, and syncs the directory.
+//! 3. The worker writes its raw results, prints `ready` (its stdout and
+//!    stdin handles now set up), reads its own memory, appends its seal
+//!    (run ID, cgroup path, window), prints `sealed`, and then only blocks
+//!    on stdin until EOF and exits. The launcher reads the worker's `VmHWM`
+//!    and `VmRSS` from `/proc/<pid>/status` (the exit reading) and its
+//!    cgroup again while it blocks, so that reading is final (B6 third
+//!    check 4), then closes stdin.
+//! 4. As soon as `wait` returns, the launcher reads the cgroup's final
+//!    values and writes the final receipt ([`receipt::RunReceipt`]: the run
+//!    ID, role, exit status and signal, the cgroup at launch and at the end,
+//!    its reads of the worker's memory and cgroup, the host, the build and
+//!    the build receipt check, the inputs; `phase: final`) over the
+//!    reserved file, syncs it, renames it to `<run-id>.receipt.json`, syncs
+//!    the directory, prints the receipt's path on stdout, and exits. It
+//!    parses nothing of the worker's output.
+//! 5. The report, `spike2-report --receipt <receipt>` (or `spike2-run --mode
+//!    report`), runs in another process outside the measured cgroup. It
+//!    parses the raw file, streamed and tolerantly (a missing, truncated or
+//!    undecodable file still gives a failure artifact from the receipt),
+//!    checks the worker's identity against the launcher's (run ID, window,
+//!    database, cgroup path, generators), builds the percentiles, writes the
+//!    artifact to a new temporary file, links it to `--out` (by default the
+//!    launcher's), which must not exist, and syncs the directory. With
+//!    `--container-state` (the measured container's `docker inspect`) and
+//!    `--host-evidence DIR` it records both, and checks the container's
+//!    exit code and OOM flag against the receipt. If the receipt is missing
+//!    or only reserved, it writes an infrastructure-failure artifact from
+//!    the container state and the reserved receipt, never a verdict.
 //!
 //! **Exit codes.** The launcher exits 0 when the worker exited 0 and the
 //! receipt is written; it cannot know more. The report exits 0 when the run
@@ -57,25 +72,30 @@
 //! (`/proc/self/cgroup` reads `0::/`, `/sys/fs/cgroup` is the container's
 //! cgroup), holding the launcher and the worker, on a fresh named volume
 //! (ext4). Setup and the report run in separate containers without limits
-//! on the same volume. With `IMAGE=deve-spike2:<commit>` and
-//! `VOL=spike2-<run>`:
+//! on the same volume. The measured container is kept after it exits
+//! (no `--rm`) so its state can be read from outside. With
+//! `RUN=<run name>`, `IMAGE=deve-spike2:<commit>`, `VOL=spike2-$RUN` and
+//! `EV=<host evidence directory>/$RUN`:
 //!
 //! 1. **Build** from a fresh `git clone` at the commit (a clone, not a
 //!    `git worktree`: a worktree's `.git` points at a host path the image
-//!    does not have), with nothing changed or added: the build receipt
-//!    refuses otherwise. The image keeps the checkout with its `.git`, and
-//!    needs rustup, git and coreutils (`sha256sum`) on Debian 13; the base
-//!    image below is one such (its tag is not verified here;
-//!    `rust-toolchain.toml` pins 1.97.0, which rustup installs):
+//!    does not have). The `RUN` step refuses a tree with any change or
+//!    untracked file before it builds, and the build receipt checks again
+//!    after. The image keeps the checkout with its `.git`, and needs
+//!    rustup, git and coreutils (`sha256sum`) on Debian 13; the base image
+//!    below is one such (its tag is not verified here; `rust-toolchain.toml`
+//!    pins 1.97.0, which rustup installs):
 //!
 //!    ```text
 //!    git clone <repo> spike2-src && cd spike2-src && git checkout <commit>
-//!    docker build -t "$IMAGE" -f - . <<'EOF'
+//!    docker build --platform linux/arm64 -t "$IMAGE" -f - . <<'EOF'
 //!    FROM rust:1.97.0-trixie
 //!    WORKDIR /src
 //!    COPY . .
-//!    RUN DEVE_BUILD_COMMIT="$(git rev-parse HEAD)" cargo build --locked --release -p deve-proto-bench \
-//!     && target/release/deve-proto-bench spike2-run --mode build-receipt --repo /src --out /build-receipt.json
+//!    RUN git rev-parse HEAD >/dev/null \
+//!     && test -z "$(git status --porcelain --untracked-files=all)" \
+//!     && DEVE_BUILD_COMMIT="$(git rev-parse HEAD)" cargo build --locked --release -p deve-proto-bench \
+//!     && target/release/deve-proto-bench spike2-build-receipt --repo /src --out /build-receipt.json
 //!    EOF
 //!    ```
 //!
@@ -86,34 +106,56 @@
 //!    `<traces>`, a host directory holding the fetched traces (the crate
 //!    README's fetch step; a fresh clone has none, and Docker would mount
 //!    a missing directory as an empty one). It also creates the evidence
-//!    directory:
+//!    directory on the volume:
 //!
 //!    ```text
 //!    docker volume create "$VOL"
-//!    docker run --rm -v "$VOL":/data -v <traces>:/traces:ro "$IMAGE" \
+//!    docker run --platform linux/arm64 --rm -v "$VOL":/data -v <traces>:/traces:ro "$IMAGE" \
 //!      sh -c 'mkdir -p /data/evidence && /src/target/release/deve-proto-bench spike2-setup --out-dir /data --trace-dir /traces --sha-file /src/crates/deve-proto-bench/traces.sha256'
 //!    ```
 //!
-//! 3. **Run**, official, in the limited container (`--memory-swap` equal to
-//!    `--memory` gives `memory.swap.max` 0); it prints the receipt's path:
+//! 3. **Host evidence**, on the host, before the run (the report reads Low
+//!    Power Mode from `pmset -g`; an official verdict needs it off):
 //!
 //!    ```text
-//!    docker run --rm --memory=768000000 --memory-swap=768000000 --cpuset-cpus=0,1 -v "$VOL":/data "$IMAGE" \
+//!    mkdir -p "$EV/host" "$EV/volume"
+//!    pmset -g > "$EV/host/pmset.txt"
+//!    docker context show > "$EV/host/docker-context.txt"
+//!    docker version > "$EV/host/docker-version.txt"
+//!    ```
+//!
+//! 4. **Run**, official, in the limited container (`--memory-swap` equal to
+//!    `--memory` gives `memory.swap.max` 0), kept after it exits; its state
+//!    and its output are then recorded from outside, and only then is it
+//!    removed. The launcher prints the run ID and the receipt's path
+//!    (`/data/evidence/<run-id>.receipt.json`) on its output:
+//!
+//!    ```text
+//!    docker run --platform linux/arm64 --name "spike2-$RUN" \
+//!      --memory=768000000 --memory-swap=768000000 --cpuset-cpus=0,1 -v "$VOL":/data "$IMAGE" \
 //!      /src/target/release/deve-proto-bench spike2-run --role official --build-receipt /build-receipt.json \
-//!      --out-dir /data --out /data/evidence/<run>.json
+//!      --out-dir /data --out /data/evidence/$RUN.json
+//!    docker inspect "spike2-$RUN" > "$EV/host/container-state.json"
+//!    docker logs "spike2-$RUN" > "$EV/host/container-logs.txt" 2>&1
+//!    docker rm "spike2-$RUN"
 //!    ```
 //!
-//! 4. **Report**, unlimited, on the same volume:
+//! 5. **Report**, unlimited, on the same volume, with the host evidence
+//!    mounted read-only (if the receipt is missing, add `--out
+//!    /data/evidence/$RUN.json` and point `--receipt` at the path the
+//!    launcher announced; the report then writes an infrastructure-failure
+//!    artifact):
 //!
 //!    ```text
-//!    docker run --rm -v "$VOL":/data "$IMAGE" \
-//!      /src/target/release/deve-proto-bench spike2-run --mode report --receipt /data/evidence/<run>.json.<run-id>.receipt.json
+//!    docker run --platform linux/arm64 --rm -v "$VOL":/data -v "$EV/host":/host:ro "$IMAGE" \
+//!      /src/target/release/deve-proto-bench spike2-report --receipt /data/evidence/<run-id>.receipt.json \
+//!      --container-state /host/container-state.json --host-evidence /host
 //!    ```
 //!
-//! 5. **Copy the evidence out** (the artifact, the receipt, the raw file):
+//! 6. **Copy the evidence out** (the artifact, the receipt, the raw file):
 //!
 //!    ```text
-//!    docker run --rm -v "$VOL":/data -v "$PWD/evidence":/out "$IMAGE" cp -a /data/evidence/. /out/
+//!    docker run --platform linux/arm64 --rm -v "$VOL":/data -v "$EV/volume":/out "$IMAGE" cp -a /data/evidence/. /out/
 //!    ```
 //!
 //! A non-gating Linux run elsewhere (hostdare-e) uses `--role diagnostic`,
@@ -168,6 +210,13 @@
 //!   ([`planned_keystrokes`]) are the ones the generators registered and
 //!   the ones that completed, per person and by identity, and no generator
 //!   stopped early. An incomplete load is also a correctness failure.
+//! - the raw results were read: without them, whether an import was
+//!   blocked and whether the load was complete are unknown, so the run is
+//!   ineligible and neither gate gives `pass` or `fail`; a breach and the
+//!   OOM evidence are kept as diagnostics (B6 third check 3);
+//! - where the container's state is given, its exit code and its OOM flag
+//!   agree with the receipt; for an official run, the host evidence shows
+//!   Low Power Mode off (`pmset -g`, D40).
 //!
 //! # Verdicts
 //!
@@ -449,8 +498,8 @@ pub struct ImportOut {
     /// How late the streamer started it when not blocked, s (its own
     /// wake-up; recorded, not gating).
     pub wake_late_s: Option<f64>,
-    /// How long it ran past the end of the window, s (draining; not
-    /// lateness).
+    /// How long it ran past the end of the window, s, to the writer's
+    /// completion stamp (draining; not lateness).
     pub drained_past_window_s: Option<f64>,
     /// The writer admitted every frame of its section.
     pub admitted_matches_frames: bool,
@@ -464,7 +513,8 @@ pub struct ImportOut {
     pub writer: Option<ImportRec>,
     /// Peak heap added over the live heap before it: `peak − live_before`.
     pub merge_peak_added_bytes: Option<i64>,
-    /// Keystrokes scheduled during it (window only).
+    /// Keystrokes scheduled during it, from its start to the writer's
+    /// completion stamp (window only).
     pub keystrokes: Option<Percentiles>,
     /// The setup's endContent rule and result for this trace.
     pub end_content_rule: String,
@@ -514,6 +564,10 @@ pub struct Artifact {
     /// The run as the launcher's receipt records it: its ID, paths, inputs,
     /// the build receipt check and the official preflight.
     pub run: serde_json::Value,
+    /// The measured container's state from outside (`--container-state`).
+    pub container_state: Option<receipt::ContainerState>,
+    /// What the operator recorded on the host (`--host-evidence`).
+    pub host_evidence: Option<receipt::HostEvidence>,
     /// The report process.
     pub report: serde_json::Value,
     /// Whether the run is official (module docs, "Eligibility").
@@ -592,13 +646,6 @@ impl Paths {
                 .get("out")
                 .map_or_else(|| out_dir.join("spike2-run.json"), PathBuf::from),
         }
-    }
-
-    /// A file next to the artifact for run `run_id`: `<out>.<run_id>.<ext>`.
-    pub fn beside_out(&self, run_id: &str, ext: &str) -> PathBuf {
-        let mut name = self.out.file_name().unwrap_or_default().to_os_string();
-        name.push(format!(".{run_id}.{ext}"));
-        self.out.with_file_name(name)
     }
 }
 
@@ -937,6 +984,10 @@ pub struct LaunchFacts {
     pub raw_errors: Vec<String>,
     /// Where the worker's record of itself differs from the launcher's.
     pub identity_failures: Vec<String>,
+    /// The measured container's state from outside (`--container-state`).
+    pub container_state: Option<receipt::ContainerState>,
+    /// The host evidence (`--host-evidence`).
+    pub host_evidence: Option<receipt::HostEvidence>,
 }
 
 /// The cgroup at launch (B6 delta review 2).
@@ -1391,6 +1442,27 @@ pub fn eligibility(
         r.push("run parameters differ from the plan's (warm-up 120 s, 30 min, imports at minutes 5–25, cold open 1/s, LRU 16, chunk 1024, bursts of 20–200, undo 2 %, redo 25 %, long branch every 60 s)".to_string());
     }
     r.extend(rc.input_failures.iter().cloned());
+    // Without the raw results, whether an import was blocked (and whether
+    // the load was complete) is unknown, not "none" (B6 third check 3).
+    if !launch.raw_written {
+        r.push("the raw results are missing or unreadable: whether an import was blocked, and whether the load was complete, is unknown".to_string());
+    }
+    // The container from outside, where given (B6 third check 2).
+    if let Some(c) = &launch.container_state {
+        r.extend(c.disagreements(rc));
+    }
+    // The host's Low Power Mode (D40), from the host evidence: an official
+    // verdict needs it off and recorded (B6 third check 6).
+    if rc.role == Role::Official {
+        match launch.host_evidence.as_ref().and_then(|h| h.low_power_mode) {
+            Some(false) => {}
+            Some(true) => r.push("the host was in Low Power Mode (host evidence)".to_string()),
+            None => r.push(
+                "the host's Low Power Mode is unknown: no `pmset -g` output in --host-evidence"
+                    .to_string(),
+            ),
+        }
+    }
     for k in blocked_imports(stream) {
         r.push(format!(
             "import {k} was blocked: the previous import completed after its scheduled arrival"
@@ -1516,21 +1588,59 @@ pub fn cmd(args: &[String]) -> Result<()> {
     let mut params = RunParams::from_args(&parsed, meta.imports.len())?;
     params.people = meta.people.len();
     params.agents = meta.agents.len();
-    let raw_path = paths.beside_out(&run_id, "raw.jsonl");
-    let receipt_path = paths.beside_out(&run_id, "receipt.json");
+    // Names derived from the run ID alone (B6 third check 1).
+    let raw_path = receipt::derived(&paths.out, &run_id, "raw.jsonl");
+    let receipt_path = receipt::derived(&paths.out, &run_id, "receipt.json");
+    let receipt_tmp = receipt::derived(&paths.out, &run_id, "receipt.tmp");
+    eprintln!(
+        "[run] run {run_id} ({role:?}): raw results {}, receipt {}",
+        raw_path.display(),
+        receipt_path.display()
+    );
     let db_canonical = paths.db.canonicalize()?.display().to_string();
-    let host = host_block();
-    let build = build_info();
-    let db_mount = mount_fs(&paths.db);
     // The cgroup at launch: its path, limits and OOM counter, just before
     // the worker starts.
     let launch_cgroup = LaunchCgroup {
         path: sample::cgroup_path(),
         at_launch: sample::final_sample(&sample::cgroup_dir()),
     };
+    let mut rc = RunReceipt {
+        schema: receipt::RUN_RECEIPT_SCHEMA.to_string(),
+        phase: receipt::RECEIPT_RESERVED.to_string(),
+        role,
+        run_id: run_id.clone(),
+        launched_unix,
+        ended_unix: launched_unix,
+        db: db_canonical,
+        frames: paths.frames.display().to_string(),
+        out: paths.out.display().to_string(),
+        raw: raw_path.display().to_string(),
+        params,
+        meta,
+        host: host_block(),
+        build: build_info(),
+        build_check,
+        official_preflight,
+        linux: cfg!(target_os = "linux"),
+        db_mount: mount_fs(&paths.db),
+        frames_sha256,
+        frames_file,
+        input_failures,
+        launch_cgroup,
+        worker_pid: 0,
+        worker_cgroup_at_spawn: None,
+        worker_cgroup_at_seal: None,
+        handshake: String::new(),
+        exit_reading: None,
+        worker_exit: WorkerExit::default(),
+        cgroup_end: sample::final_sample(&None),
+    };
+    // The receipt's space, reserved before the worker can fill the disk
+    // (B6 third check 2).
+    receipt::reserve_receipt(&receipt_tmp, &rc)?;
     eprintln!(
-        "[run] launcher {run_id} ({role:?}): {} input check(s) failed; starting the worker",
-        input_failures.len()
+        "[run] launcher {run_id}: {} input check(s) failed; starting the worker",
+        rc.input_failures.len()
     );
     let mut child = std::process::Command::new(std::env::current_exe()?)
         .arg("spike2-run")
@@ -1557,12 +1667,25 @@ pub fn cmd(args: &[String]) -> Result<()> {
     // killed before its seal still has this reading.
     let worker_cgroup_at_spawn = sample::cgroup_path_of(pid);
     // The handshake: once the worker reports its seal, read its memory and
-    // its cgroup from outside while it waits, then let it exit.
+    // its cgroup from outside while it waits, then let it exit. It prints
+    // `ready`, then `sealed`; the last line read is kept.
     let mut handshake = String::new();
     if let Some(out) = child.stdout.take() {
-        let _ = std::io::BufRead::read_line(&mut std::io::BufReader::new(out), &mut handshake);
+        let mut out = std::io::BufReader::new(out);
+        loop {
+            let mut line = String::new();
+            match std::io::BufRead::read_line(&mut out, &mut line) {
+                Ok(n) if n > 0 => {
+                    handshake = line.trim().to_string();
+                    if handshake == "sealed" {
+                        break;
+                    }
+                }
+                _ => break,
+            }
+        }
     }
-    let sealed = handshake.trim() == "sealed";
+    let sealed = handshake == "sealed";
     let exit_reading = sealed.then(|| {
         let (vm_hwm_bytes, vm_rss_bytes) = sample::proc_memory(pid);
         ExitReading {
@@ -1587,43 +1710,22 @@ pub fn cmd(args: &[String]) -> Result<()> {
         code: status.code(),
         signal,
     };
-    // Then the receipt, synced with its directory, and nothing else: the
-    // raw results are parsed by the report, outside this cgroup (B6 second
-    // delta review 2).
-    let rc = RunReceipt {
-        schema: receipt::RUN_RECEIPT_SCHEMA.to_string(),
-        role,
-        run_id: run_id.clone(),
-        launched_unix,
-        ended_unix: now_utc().0,
-        db: db_canonical,
-        frames: paths.frames.display().to_string(),
-        out: paths.out.display().to_string(),
-        raw: raw_path.display().to_string(),
-        params,
-        meta,
-        host,
-        build,
-        build_check,
-        official_preflight,
-        linux: cfg!(target_os = "linux"),
-        db_mount,
-        frames_sha256,
-        frames_file,
-        input_failures,
-        launch_cgroup,
-        worker_pid: pid,
-        worker_cgroup_at_spawn,
-        worker_cgroup_at_seal,
-        handshake: handshake.trim().to_string(),
-        exit_reading,
-        worker_exit,
-        cgroup_end,
-    };
-    receipt::write_new_json(&receipt_path, &rc)?;
+    // Then the receipt, written over its reserved space, synced, renamed
+    // and its directory synced, and nothing else: the raw results are
+    // parsed by the report, outside this cgroup (B6 second delta review 2).
+    rc.phase = receipt::RECEIPT_FINAL.to_string();
+    rc.ended_unix = now_utc().0;
+    rc.worker_pid = pid;
+    rc.worker_cgroup_at_spawn = worker_cgroup_at_spawn;
+    rc.worker_cgroup_at_seal = worker_cgroup_at_seal;
+    rc.handshake = handshake;
+    rc.exit_reading = exit_reading;
+    rc.worker_exit = worker_exit;
+    rc.cgroup_end = cgroup_end;
+    receipt::finish_receipt(&receipt_tmp, &receipt_path, &rc)?;
     println!("{}", receipt_path.display());
     eprintln!(
-        "[run] wrote the receipt {}; next, outside this cgroup: spike2-run --mode report --receipt {}",
+        "[run] wrote the receipt {}; next, outside this cgroup: spike2-report --receipt {}",
         receipt_path.display(),
         receipt_path.display()
     );
@@ -1634,6 +1736,7 @@ pub fn cmd(args: &[String]) -> Result<()> {
     }
     Ok(())
 }
+
 /// Where the worker's record of itself differs from the launcher's (B6
 /// delta review 2 and 6): the run ID in the raw results and the seal, the
 /// measurement window, the database, the cgroup path at the worker's start
@@ -1702,13 +1805,11 @@ pub fn identity_checks(
 }
 
 /// Publishes the artifact atomically: written to a new temporary file next
-/// to `out` (`<out>.<run_id>.tmp`), synced, then linked to `out`, which
+/// to `out` (`<run_id>.artifact.tmp`), synced, then linked to `out`, which
 /// fails if `out` exists (no overwrite); the temporary name is removed and
 /// the directory synced.
-pub fn publish(out: &Path, run_id: &str, art: &Artifact) -> Result<()> {
-    let mut name = out.file_name().unwrap_or_default().to_os_string();
-    name.push(format!(".{run_id}.tmp"));
-    let tmp = out.with_file_name(name);
+pub fn publish<T: Serialize>(out: &Path, run_id: &str, art: &T) -> Result<()> {
+    let tmp = receipt::derived(out, run_id, "artifact.tmp");
     let file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -1784,7 +1885,10 @@ pub fn assemble(
             (!launch.identity_failures.is_empty()).then(|| launch.identity_failures.join("; "))
         });
     let win = |ns: u64| ns >= warm_end_ns && ns < end_ns;
-    let during: Vec<(u64, u64)> = stream.iter().map(|s| (s.start_ns, s.end_ns)).collect();
+    let during: Vec<(u64, u64)> = stream
+        .iter()
+        .map(|s| (s.start_ns, s.completed_ns))
+        .collect();
     let in_import = |ns: u64| during.iter().any(|&(a, b)| ns >= a && ns <= b);
     let ks: Vec<&KeyRec> = wrep
         .keystrokes
@@ -2037,7 +2141,7 @@ pub fn assemble(
         let keys = s.as_ref().and_then(|s| {
             percentiles(
                 &ks.iter()
-                    .filter(|x| x.scheduled_ns >= s.start_ns && x.scheduled_ns <= s.end_ns)
+                    .filter(|x| x.scheduled_ns >= s.start_ns && x.scheduled_ns <= s.completed_ns)
                     .map(|x| x.latency_ns)
                     .collect::<Vec<_>>(),
             )
@@ -2058,7 +2162,7 @@ pub fn assemble(
                 .map(|s| s.start_ns.saturating_sub(s.scheduled_ns) as f64 / 1e9),
             drained_past_window_s: s
                 .as_ref()
-                .map(|s| s.end_ns.saturating_sub(end_ns) as f64 / 1e9),
+                .map(|s| s.completed_ns.saturating_sub(end_ns) as f64 / 1e9),
             admitted_matches_frames: w.as_ref().is_some_and(|w| w.admitted == sec.frames),
             merge_peak_added_bytes: match (&s, &w) {
                 (Some(s), Some(w)) => Some(w.peak_bytes as i64 - s.live_before as i64),
@@ -2195,6 +2299,8 @@ pub fn assemble(
             "build_check": rc.build_check,
             "official_preflight": rc.official_preflight,
         }),
+        container_state: launch.container_state.clone(),
+        host_evidence: launch.host_evidence.clone(),
         report: serde_json::json!({
             "binary_sha256": std::env::current_exe().ok().and_then(|p| super::corpus::sha256_file(&p).ok()),
             "note": "the report's own binary; it parses the raw results and reads nothing of the run's machine",

@@ -1,22 +1,30 @@
-//! B6 second delta review 1, 2, 4, 5: the run's role and preflight, the
-//! output directory probe, the build receipt, the run receipt, and the
-//! report (module docs of [`super::harness`], "Procedure").
+//! B6 second delta review 1, 2, 4, 5 and third check 1–3, 6: the run's
+//! role and preflight, the output directory probe, the build receipt, the
+//! run receipt, and the report (module docs of [`super::harness`],
+//! "Procedure").
 //!
-//! - `spike2-run --mode build-receipt --out PATH [--repo DIR]` (the build
+//! - `spike2-build-receipt --out PATH [--repo DIR]` (also `spike2-run
+//!   --mode build-receipt`; the build
 //!   receipt, [`cmd_build_receipt`]): made in the checkout right after the
 //!   build, it refuses a checkout with any change or untracked file, or at
 //!   another commit than the one compiled in, and records the commit, the
 //!   toolchain, the profile and the binary's SHA-256.
 //! - `spike2-run [--role diagnostic|official] ...` (the launcher,
-//!   [`super::harness::cmd`]) writes a [`RunReceipt`] next to the raw
-//!   results as soon as the worker has exited, syncs it and its directory,
-//!   and exits. It parses nothing of the worker's output.
-//! - `spike2-run --mode report --receipt PATH [--raw PATH] [--out PATH]`
-//!   (the report, [`cmd_report`]), in a process outside the measured
-//!   cgroup, reads the receipt and the raw results and publishes the
-//!   artifact. Everything about the run comes from the receipt: its role,
-//!   host, build, cgroup readings and the worker's exit. A missing or
-//!   damaged raw file still gives a failure artifact, from the receipt.
+//!   [`super::harness::cmd`]) reserves a [`RunReceipt`] before the worker
+//!   starts ([`reserve_receipt`]), writes the final one over it as soon as
+//!   the worker has exited, renames it into place, syncs it and its
+//!   directory ([`finish_receipt`]), and exits. It parses nothing of the
+//!   worker's output.
+//! - `spike2-report --receipt PATH [--raw PATH] [--out PATH]
+//!   [--container-state PATH] [--host-evidence DIR]` (also `spike2-run
+//!   --mode report`; the report, [`cmd_report`]), in a process outside the
+//!   measured cgroup, reads the receipt and the raw results and publishes
+//!   the artifact. Everything about the run comes from the receipt: its
+//!   role, host, build, cgroup readings and the worker's exit; the
+//!   container's state and the host evidence are recorded and checked. A
+//!   missing or damaged raw file still gives a failure artifact, from the
+//!   receipt; a missing or reserved-only receipt gives an
+//!   infrastructure-failure artifact ([`InfraFailure`]).
 
 use super::corpus::{SetupMeta, sha256_file};
 use super::harness::{
@@ -34,6 +42,10 @@ use std::process::Command;
 
 /// The run receipt's schema.
 pub const RUN_RECEIPT_SCHEMA: &str = "deve-proto-bench/b6-spike2-receipt/v1";
+/// A receipt written before the worker starts, to reserve its space.
+pub const RECEIPT_RESERVED: &str = "reserved";
+/// A receipt written after the worker exited.
+pub const RECEIPT_FINAL: &str = "final";
 /// The build receipt's schema.
 pub const BUILD_RECEIPT_SCHEMA: &str = "deve-proto-bench/b6-spike2-build-receipt/v1";
 /// The official run's architecture (the Mac's Debian 13 container, D40).
@@ -345,11 +357,30 @@ pub fn parent_dir(path: &Path) -> &Path {
     }
 }
 
+/// The files a run derives in its output directory, named from the run ID
+/// alone (B6 third check 1): `<run-id>.<ext>`, never from `--out`, so their
+/// length does not depend on the operator's file name.
+pub const DERIVED_EXTS: [&str; 4] = ["raw.jsonl", "receipt.json", "receipt.tmp", "artifact.tmp"];
+
+/// `<dir of out>/<run_id>.<ext>`.
+pub fn derived(out: &Path, run_id: &str, ext: &str) -> PathBuf {
+    parent_dir(out).join(format!("{run_id}.{ext}"))
+}
+
+/// The probe's names: as long as the longest derived name, padded.
+fn probe_exts() -> (String, String) {
+    let longest = DERIVED_EXTS.iter().map(|e| e.len()).max().unwrap_or(0);
+    let pad = |s: &str| format!("{s}{}", "-".repeat(longest.saturating_sub(s.len())));
+    (pad("probe"), pad("link"))
+}
+
 /// Probes the output directory before anything is used (B6 second delta
-/// review 1): it must exist, and a new file must be creatable, linkable and
-/// removable in it (the raw results, the receipt and the artifact are
-/// created there, and the artifact is published by a hard link). The probe
-/// files are `<out>.<run_id>.probe` and `.probe-link`.
+/// review 1, third check 1): it must exist; a file must be creatable,
+/// linkable and removable in it under names as long as the longest derived
+/// name ([`DERIVED_EXTS`]); and `out` itself must be creatable (it is
+/// created and removed at once, never left behind). The raw results, the
+/// receipt and the artifact are created there, and the artifact is
+/// published by a hard link.
 pub fn probe_out_dir(out: &Path, run_id: &str) -> Result<()> {
     let dir = parent_dir(out);
     if !dir.is_dir() {
@@ -358,12 +389,8 @@ pub fn probe_out_dir(out: &Path, run_id: &str) -> Result<()> {
             dir.display()
         );
     }
-    let beside = |ext: &str| {
-        let mut name = out.file_name().unwrap_or_default().to_os_string();
-        name.push(format!(".{run_id}.{ext}"));
-        out.with_file_name(name)
-    };
-    let (probe, link) = (beside("probe"), beside("probe-link"));
+    let (pe, le) = probe_exts();
+    let (probe, link) = (derived(out, run_id, &pe), derived(out, run_id, &le));
     let mut f = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -387,9 +414,61 @@ pub fn probe_out_dir(out: &Path, run_id: &str) -> Result<()> {
     })?;
     unlinked.with_context(|| format!("removing {}", link.display()))?;
     removed.with_context(|| format!("removing {}", probe.display()))?;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(out)
+        .with_context(|| format!("creating {} (the artifact's name)", out.display()))?;
+    std::fs::remove_file(out).with_context(|| format!("removing {}", out.display()))?;
     harness::sync_parent(out)
 }
 
+/// The space reserved for the final receipt beyond the reserved one's own
+/// size, bytes.
+pub const RECEIPT_RESERVE_PAD: usize = 64 * 1024;
+
+/// Reserves the receipt (B6 third check 2): `value` (the receipt with the
+/// worker's fields not yet known, `phase = reserved`) is written in full
+/// to the new file `tmp`, followed by [`RECEIPT_RESERVE_PAD`] bytes of
+/// spaces, and synced with its directory, before the worker starts. The
+/// final receipt is later written over it ([`finish_receipt`]).
+pub fn reserve_receipt<T: Serialize>(tmp: &Path, value: &T) -> Result<()> {
+    let mut bytes = serde_json::to_vec_pretty(value)?;
+    let pad = RECEIPT_RESERVE_PAD.max(bytes.len());
+    bytes.resize(bytes.len() + pad, b' ');
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(tmp)
+        .with_context(|| format!("reserving the receipt {}", tmp.display()))?;
+    f.write_all(&bytes)
+        .with_context(|| format!("reserving the receipt {}", tmp.display()))?;
+    f.sync_all()?;
+    harness::sync_parent(tmp)
+}
+
+/// Writes the final receipt over the reserved file `tmp` (in place, from
+/// offset 0, then cut to its length), syncs it, renames it to `path`, and
+/// syncs the directory: the final name only ever holds a whole receipt.
+pub fn finish_receipt<T: Serialize>(tmp: &Path, path: &Path, value: &T) -> Result<()> {
+    let mut bytes = serde_json::to_vec_pretty(value)?;
+    bytes.push(b'\n');
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .open(tmp)
+        .with_context(|| format!("opening the reserved receipt {}", tmp.display()))?;
+    f.write_all(&bytes)
+        .with_context(|| format!("writing the receipt {}", tmp.display()))?;
+    f.set_len(bytes.len() as u64)?;
+    f.sync_all()?;
+    drop(f);
+    if path.exists() {
+        bail!("{} exists", path.display());
+    }
+    std::fs::rename(tmp, path)
+        .with_context(|| format!("renaming {} to {}", tmp.display(), path.display()))?;
+    harness::sync_parent(path)
+}
 /// Writes `value` as JSON to a new file at `path` (never over an existing
 /// one), syncs it, then syncs its directory.
 pub fn write_new_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
@@ -413,6 +492,9 @@ pub fn write_new_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
 pub struct RunReceipt {
     /// [`RUN_RECEIPT_SCHEMA`].
     pub schema: String,
+    /// [`RECEIPT_RESERVED`] while the worker runs (the worker's fields are
+    /// placeholders), [`RECEIPT_FINAL`] once it has exited.
+    pub phase: String,
     /// The run's role.
     pub role: Role,
     /// The run ID.
@@ -473,28 +555,234 @@ pub struct RunReceipt {
     pub cgroup_end: Final,
 }
 
-/// `spike2-run --mode report --receipt PATH [--raw PATH] [--out PATH]`: the
-/// artifact from a run receipt and its raw results (by default the paths
-/// the receipt names), published to `--out` (by default the receipt's),
-/// which must not exist. Exits non-zero, after writing the artifact, if the
-/// run did not complete or a correctness check failed.
+/// The measured container as `docker inspect` saw it from outside, after
+/// it exited (B6 third check 2): the fields the report uses, from the
+/// first element of the inspect output.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContainerState {
+    /// The container's ID.
+    pub id: Option<String>,
+    /// Its name.
+    pub name: Option<String>,
+    /// Its image.
+    pub image: Option<String>,
+    /// Its platform.
+    pub platform: Option<String>,
+    /// `State.Status`.
+    pub status: Option<String>,
+    /// `State.OOMKilled`: Docker saw an OOM kill in the container.
+    pub oom_killed: Option<bool>,
+    /// `State.ExitCode`: the launcher's exit code.
+    pub exit_code: Option<i64>,
+    /// `State.Error`.
+    pub error: Option<String>,
+    /// `State.StartedAt`.
+    pub started_at: Option<String>,
+    /// `State.FinishedAt`.
+    pub finished_at: Option<String>,
+    /// `HostConfig.Memory`.
+    pub memory: Option<i64>,
+    /// `HostConfig.MemorySwap`.
+    pub memory_swap: Option<i64>,
+    /// `HostConfig.CpusetCpus`.
+    pub cpuset_cpus: Option<String>,
+}
+
+impl ContainerState {
+    /// The fields of `docker inspect` output (an array of one object, or
+    /// the object).
+    pub fn parse(text: &str) -> Result<Self> {
+        let v: serde_json::Value = serde_json::from_str(text)?;
+        let c = match &v {
+            serde_json::Value::Array(a) => a.first().context("an empty docker inspect array")?,
+            o => o,
+        };
+        let s = |p: &str| c.pointer(p).and_then(|x| x.as_str()).map(str::to_string);
+        let i = |p: &str| c.pointer(p).and_then(serde_json::Value::as_i64);
+        Ok(Self {
+            id: s("/Id"),
+            name: s("/Name"),
+            image: s("/Image"),
+            platform: s("/Platform"),
+            status: s("/State/Status"),
+            oom_killed: c
+                .pointer("/State/OOMKilled")
+                .and_then(serde_json::Value::as_bool),
+            exit_code: i("/State/ExitCode"),
+            error: s("/State/Error"),
+            started_at: s("/State/StartedAt"),
+            finished_at: s("/State/FinishedAt"),
+            memory: i("/HostConfig/Memory"),
+            memory_swap: i("/HostConfig/MemorySwap"),
+            cpuset_cpus: s("/HostConfig/CpusetCpus"),
+        })
+    }
+
+    /// Where it disagrees with the receipt: the launcher's exit code (0
+    /// when the worker exited 0, else 1) and an OOM kill Docker saw that
+    /// the receipt's `oom_kill` delta does not show.
+    pub fn disagreements(&self, rc: &RunReceipt) -> Vec<String> {
+        let mut bad = Vec::new();
+        let want = if rc.worker_exit.code == Some(0) { 0 } else { 1 };
+        if self.exit_code != Some(want) {
+            bad.push(format!(
+                "the container exited with {:?}, the receipt implies {want}",
+                self.exit_code
+            ));
+        }
+        let receipt_oom = harness::oom_attribution(
+            &rc.worker_exit,
+            rc.launch_cgroup.at_launch.oom_kill,
+            rc.cgroup_end.oom_kill,
+        )
+        .delta
+        .is_some_and(|d| d > 0);
+        if self.oom_killed == Some(true) && !receipt_oom {
+            bad.push(
+                "Docker reports an OOM kill in the container that the receipt's oom_kill delta does not show"
+                    .to_string(),
+            );
+        }
+        bad
+    }
+}
+
+/// What the operator recorded on the host before the run (B6 third check
+/// 6), from `--host-evidence DIR`: each regular file in `DIR` (not
+/// recursive, at most 1 MiB each, as text), and Low Power Mode as found in
+/// a `pmset -g` output among them.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct HostEvidence {
+    /// The directory.
+    pub dir: String,
+    /// File name to content.
+    pub files: std::collections::BTreeMap<String, String>,
+    /// `lowpowermode` from a `pmset -g` output, if one was found.
+    pub low_power_mode: Option<bool>,
+}
+
+impl HostEvidence {
+    /// Reads `dir`.
+    pub fn read(dir: &Path) -> Result<Self> {
+        let mut files = std::collections::BTreeMap::new();
+        for e in std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
+            let e = e?;
+            if !e.file_type()?.is_file() {
+                continue;
+            }
+            let name = e.file_name().to_string_lossy().into_owned();
+            let bytes = std::fs::read(e.path())?;
+            let text = if bytes.len() > 1 << 20 {
+                format!("({} bytes, not recorded)", bytes.len())
+            } else {
+                String::from_utf8_lossy(&bytes).into_owned()
+            };
+            files.insert(name, text);
+        }
+        let low_power_mode = files.values().find_map(|t| {
+            t.lines().find_map(|l| {
+                let mut it = l.split_whitespace();
+                (it.next() == Some("lowpowermode"))
+                    .then(|| it.next().map(|x| x == "1"))
+                    .flatten()
+            })
+        });
+        Ok(Self {
+            dir: dir.display().to_string(),
+            files,
+            low_power_mode,
+        })
+    }
+}
+
+/// The schema of an infrastructure-failure artifact.
+pub const INFRA_SCHEMA: &str = "deve-proto-bench/b6-spike2-infrastructure-failure/v1";
+
+/// The artifact of a run whose receipt is missing or partial (B6 third
+/// check 2): built from the container's state and whatever else exists.
+/// It never carries a verdict.
+#[derive(Clone, Debug, Serialize)]
+pub struct InfraFailure {
+    /// [`INFRA_SCHEMA`].
+    pub schema: &'static str,
+    /// Unix seconds.
+    pub generated_unix: u64,
+    /// UTC date.
+    pub generated_utc_date: String,
+    /// Always false.
+    pub complete: bool,
+    /// What failed.
+    pub failure: String,
+    /// The receipt path looked for, and why it could not be used.
+    pub receipt: serde_json::Value,
+    /// The reserved receipt (`phase = reserved`), if one was found.
+    pub reserved_receipt: Option<RunReceipt>,
+    /// The container's state from outside, if given.
+    pub container_state: Option<ContainerState>,
+    /// The host evidence, if given.
+    pub host_evidence: Option<HostEvidence>,
+    /// Both gates: `not_evaluated`, with evidence of a breach as a
+    /// diagnostic.
+    pub gates: serde_json::Value,
+}
+
+/// Reads a receipt: `Ok` only for a whole final one.
+fn read_receipt(path: &Path) -> std::result::Result<RunReceipt, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let r: RunReceipt =
+        serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    if r.schema != RUN_RECEIPT_SCHEMA {
+        return Err(format!(
+            "{}: schema {}, not {RUN_RECEIPT_SCHEMA}",
+            path.display(),
+            r.schema
+        ));
+    }
+    if r.phase != RECEIPT_FINAL {
+        return Err(format!(
+            "{}: phase {}, not {RECEIPT_FINAL}",
+            path.display(),
+            r.phase
+        ));
+    }
+    Ok(r)
+}
+
+/// `spike2-report --receipt PATH [--raw PATH] [--out PATH]
+/// [--container-state PATH] [--host-evidence DIR]` (also `spike2-run --mode
+/// report ...`): the artifact from a run receipt and its raw results (by
+/// default the paths the receipt names), published to `--out` (by default
+/// the receipt's), which must not exist. `--container-state` is the
+/// measured container's `docker inspect` output; `--host-evidence` a
+/// directory of what the operator recorded on the host. If the receipt is
+/// missing or partial, an infrastructure-failure artifact is built instead
+/// (it then needs `--out`), from the container state, the reserved receipt
+/// (`<run-id>.receipt.tmp` beside it) and the host evidence. Exits non-zero,
+/// after writing the artifact, if the run did not complete or a
+/// correctness check failed.
 pub fn cmd_report(args: &Args) -> Result<()> {
     let receipt_path = PathBuf::from(
         args.get("receipt")
-            .context("--mode report needs --receipt PATH")?,
+            .context("the report needs --receipt PATH")?,
     );
-    let receipt: RunReceipt = serde_json::from_slice(
-        &std::fs::read(&receipt_path)
-            .with_context(|| format!("reading {}", receipt_path.display()))?,
-    )
-    .with_context(|| format!("parsing {}", receipt_path.display()))?;
-    if receipt.schema != RUN_RECEIPT_SCHEMA {
-        bail!(
-            "{}: schema {}, not {RUN_RECEIPT_SCHEMA}",
-            receipt_path.display(),
-            receipt.schema
-        );
-    }
+    let container_state = args
+        .get("container-state")
+        .map(|p| {
+            std::fs::read_to_string(p)
+                .with_context(|| format!("reading {p}"))
+                .and_then(|t| ContainerState::parse(&t).with_context(|| format!("parsing {p}")))
+        })
+        .transpose()?;
+    let host_evidence = args
+        .get("host-evidence")
+        .map(|d| HostEvidence::read(Path::new(d)))
+        .transpose()?;
+    let receipt = match read_receipt(&receipt_path) {
+        Ok(r) => r,
+        Err(why) => {
+            return infra_failure(args, &receipt_path, why, container_state, host_evidence);
+        }
+    };
     let raw_path = args
         .get("raw")
         .map_or_else(|| PathBuf::from(&receipt.raw), PathBuf::from);
@@ -545,6 +833,8 @@ pub fn cmd_report(args: &Args) -> Result<()> {
         seal,
         raw_errors,
         identity_failures,
+        container_state,
+        host_evidence,
         receipt,
     };
     let params = launch.receipt.params.clone();
@@ -559,6 +849,82 @@ pub fn cmd_report(args: &Args) -> Result<()> {
         bail!("a correctness check failed (see `correctness` in the artifact)");
     }
     Ok(())
+}
+
+/// The infrastructure-failure artifact (see [`cmd_report`]).
+fn infra_failure(
+    args: &Args,
+    receipt_path: &Path,
+    why: String,
+    container_state: Option<ContainerState>,
+    host_evidence: Option<HostEvidence>,
+) -> Result<()> {
+    let out = PathBuf::from(args.get("out").with_context(|| {
+        format!("the receipt cannot be used ({why}): an infrastructure-failure artifact needs --out PATH")
+    })?);
+    if out.exists() {
+        bail!(
+            "{} exists: every report publishes a new artifact",
+            out.display()
+        );
+    }
+    // The reserved receipt beside a final name that is missing.
+    let reserved_path = receipt_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.strip_suffix(".receipt.json"))
+        .map(|id| receipt_path.with_file_name(format!("{id}.receipt.tmp")));
+    let reserved: Option<RunReceipt> = [Some(receipt_path.to_path_buf()), reserved_path]
+        .into_iter()
+        .flatten()
+        .find_map(|p| {
+            std::fs::read(&p)
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+        });
+    if container_state.is_none() && reserved.is_none() {
+        bail!(
+            "the receipt cannot be used ({why}), and there is no container state (--container-state) or reserved receipt to report from"
+        );
+    }
+    let mut breaches = Vec::new();
+    if container_state.as_ref().and_then(|c| c.oom_killed) == Some(true) {
+        breaches.push("Docker reports an OOM kill in the container (State.OOMKilled)".to_string());
+    }
+    let reason = format!("no usable receipt ({why}): an infrastructure failure, never a verdict");
+    let gate = |name: &str| {
+        serde_json::json!({
+            "gate": name,
+            "verdict": "not_evaluated",
+            "reasons": [reason],
+            "diagnostic_breaches": breaches,
+        })
+    };
+    let run_id = reserved
+        .as_ref()
+        .map_or_else(|| "unknown".to_string(), |r| r.run_id.clone());
+    let (unix, date) = now_utc();
+    let art = InfraFailure {
+        schema: INFRA_SCHEMA,
+        generated_unix: unix,
+        generated_utc_date: date,
+        complete: false,
+        failure: reason.clone(),
+        receipt: serde_json::json!({"path": receipt_path.display().to_string(), "error": why}),
+        reserved_receipt: reserved,
+        container_state,
+        host_evidence,
+        gates: serde_json::json!({
+            "keystroke_materialization_p95": gate("keystroke_materialization_p95"),
+            "whole_process_peak": gate("whole_process_peak"),
+        }),
+    };
+    harness::publish(&out, &run_id, &art)?;
+    eprintln!(
+        "[report] wrote the infrastructure-failure artifact {}",
+        out.display()
+    );
+    bail!("{reason}")
 }
 
 #[cfg(test)]
@@ -683,7 +1049,73 @@ mod tests {
         std::fs::create_dir_all(out.parent().unwrap()).unwrap();
         probe_out_dir(&out, "r1").unwrap();
         let left: Vec<_> = std::fs::read_dir(out.parent().unwrap()).unwrap().collect();
-        assert!(left.is_empty(), "the probe files are removed");
+        assert!(
+            left.is_empty(),
+            "the probe files and the out probe are removed"
+        );
+        // The probe's names are as long as the longest derived name.
+        let (pe, le) = probe_exts();
+        let longest = DERIVED_EXTS.iter().map(|e| e.len()).max().unwrap();
+        assert_eq!((pe.len(), le.len()), (longest, longest));
+        assert_eq!(
+            derived(&out, "r1", "raw.jsonl"),
+            out.parent().unwrap().join("r1.raw.jsonl"),
+            "derived from the run ID, not from --out"
+        );
+        // An existing --out is refused by the probe too.
+        std::fs::write(&out, b"x").unwrap();
+        assert!(probe_out_dir(&out, "r2").is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_receipt_is_reserved_then_replaced_whole() {
+        let dir = std::env::temp_dir().join(format!("deve-b6-reserve-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (tmp, fin) = (dir.join("r.receipt.tmp"), dir.join("r.receipt.json"));
+        let big = serde_json::json!({"phase": "reserved", "x": "a".repeat(1000)});
+        reserve_receipt(&tmp, &big).unwrap();
+        let reserved = std::fs::metadata(&tmp).unwrap().len();
+        assert!(reserved >= (RECEIPT_RESERVE_PAD + 1000) as u64);
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&tmp).unwrap()).unwrap();
+        assert_eq!(v["phase"], "reserved", "padding is JSON whitespace");
+        assert!(reserve_receipt(&tmp, &big).is_err(), "never over a file");
+        let small = serde_json::json!({"phase": "final"});
+        finish_receipt(&tmp, &fin, &small).unwrap();
+        assert!(!tmp.exists());
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&fin).unwrap()).unwrap();
+        assert_eq!(
+            v, small,
+            "cut to its length, no leftover of the reserved one"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn container_state_and_host_evidence_are_read() {
+        let c = ContainerState::parse(
+            r#"[{"Id":"c0","State":{"OOMKilled":false,"ExitCode":0,"FinishedAt":"t"},"HostConfig":{"Memory":768000000,"CpusetCpus":"0,1"}}]"#,
+        )
+        .unwrap();
+        assert_eq!(c.exit_code, Some(0));
+        assert_eq!(c.oom_killed, Some(false));
+        assert_eq!(c.cpuset_cpus.as_deref(), Some("0,1"));
+        assert_eq!(c.finished_at.as_deref(), Some("t"));
+        assert!(ContainerState::parse("[]").is_err());
+        let dir = std::env::temp_dir().join(format!("deve-b6-host-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("docker-version.txt"), "Client: x\n").unwrap();
+        let h = HostEvidence::read(&dir).unwrap();
+        assert_eq!(h.low_power_mode, None);
+        assert_eq!(h.files.len(), 1);
+        std::fs::write(
+            dir.join("pmset.txt"),
+            "System-wide power settings:\n lowpowermode         1\n",
+        )
+        .unwrap();
+        assert_eq!(HostEvidence::read(&dir).unwrap().low_power_mode, Some(true));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

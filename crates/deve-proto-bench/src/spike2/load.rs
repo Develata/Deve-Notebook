@@ -54,7 +54,7 @@ use deve_model::{DocId, Frontier, IntentKey, OpId, Payload};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::{Receiver, SyncSender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
 
 /// A signed frame on its way to a verifier.
@@ -819,7 +819,12 @@ pub fn streamer(
                 n += 1;
                 shared.bulk_chan.up();
                 if tx.send(BulkMsg::Frame { frame, k, sent }).is_err() {
-                    return Ok(out);
+                    if shared.is_failed() {
+                        return Ok(out);
+                    }
+                    anyhow::bail!(
+                        "import {k}: the bulk verifier is gone (its receiver disconnected)"
+                    );
                 }
                 if first_enqueued.is_none() {
                     first_enqueued = Some(clock.rel_ns(Instant::now()));
@@ -830,14 +835,23 @@ pub fn streamer(
             }
         }
         if tx.send(BulkMsg::End(k)).is_err() {
-            return Ok(out);
+            if shared.is_failed() {
+                return Ok(out);
+            }
+            anyhow::bail!("import {k}: the bulk verifier is gone (its receiver disconnected)");
         }
         let completed = loop {
             match done.recv_timeout(Duration::from_millis(200)) {
                 Ok((j, at)) if j == k => break at,
                 Ok((j, _)) => anyhow::bail!("import {j} completed while {k} streamed"),
                 Err(_) if shared.is_failed() => return Ok(out),
-                Err(_) => {}
+                Err(RecvTimeoutError::Timeout) => {}
+                // The writer's sender is gone (it ended, or panicked)
+                // without completing this import: the run fails, no retry
+                // (B6 third check 7).
+                Err(RecvTimeoutError::Disconnected) => anyhow::bail!(
+                    "import {k}: the writer disconnected before reporting its completion"
+                ),
             }
         };
         out.push(StreamRec {

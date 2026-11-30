@@ -4,7 +4,8 @@
 //! results. It needs no fetched traces.
 
 use deve_proto_bench::spike2::corpus::{self, SetupParams, sha256_file};
-use deve_proto_bench::spike2::harness::{CERTIFIES, SCHEMA, default_import_at};
+use deve_proto_bench::spike2::harness::{CERTIFIES, RunParams, SCHEMA, default_import_at};
+use deve_proto_bench::spike2::receipt::INFRA_SCHEMA;
 use serde_json::Value;
 use std::process::Command;
 
@@ -198,6 +199,122 @@ fn a_tiny_run_writes_a_complete_artifact() {
     for gate in ["keystroke_materialization_p95", "whole_process_peak"] {
         assert_eq!(f["gates"][gate]["verdict"], "not_evaluated", "{gate}");
     }
+    // The reviewer's counterexample (B6 third check 3): a receipt that is
+    // otherwise official, with a launcher-read VmHWM over 600 MB, and the
+    // raw results missing. The breach is kept, but never as an official
+    // `fail`: whether an import was blocked is unknown.
+    let mut rc: Value = serde_json::from_slice(&std::fs::read(&receipt).unwrap()).unwrap();
+    let limited = serde_json::json!({
+        "cgroup": "/sys/fs/cgroup", "memory_max": 768_000_000u64, "memory_swap_max": 0,
+        "oom_kill": 0, "oom": 0,
+    });
+    for (f, v) in limited.as_object().unwrap() {
+        rc["launch_cgroup"]["at_launch"][f] = v.clone();
+        rc["cgroup_end"][f] = v.clone();
+    }
+    rc["role"] = "official".into();
+    rc["official_preflight"] = serde_json::json!([]);
+    rc["linux"] = true.into();
+    rc["db_mount"] = serde_json::json!({
+        "path": "/data/spike2.redb", "device": "254:1", "mount_point": "/data",
+        "fstype": "ext4", "super_options": "rw",
+    });
+    rc["build_check"] = serde_json::json!({
+        "path": "/build-receipt.json", "receipt": null, "running_binary_sha256": null,
+        "compiled_commit": null, "running_profile": "release", "failures": [],
+    });
+    rc["build"]["profile"] = "release".into();
+    rc["meta"]["params"] = serde_json::to_value(SetupParams::default()).unwrap();
+    rc["params"] = serde_json::to_value(RunParams::plan(2)).unwrap();
+    rc["input_failures"] = serde_json::json!([]);
+    rc["exit_reading"]["vm_hwm_bytes"] = 700_000_000u64.into();
+    let fake = dir.join("fake.receipt.json");
+    std::fs::write(&fake, serde_json::to_vec(&rc).unwrap()).unwrap();
+    let host = dir.join("host");
+    std::fs::create_dir_all(&host).unwrap();
+    std::fs::write(host.join("pmset.txt"), " lowpowermode         0\n").unwrap();
+    let off = dir.join("run-official-noraw.json");
+    let r = Command::new(exe)
+        .args(["spike2-report", "--receipt"])
+        .arg(&fake)
+        .arg("--raw")
+        .arg(dir.join("gone.raw.jsonl"))
+        .arg("--host-evidence")
+        .arg(&host)
+        .arg("--out")
+        .arg(&off)
+        .output()
+        .unwrap();
+    assert!(!r.status.success());
+    let o: Value = serde_json::from_slice(&std::fs::read(&off).unwrap()).unwrap();
+    let reasons = o["eligibility"]["reasons"].as_array().unwrap();
+    assert_eq!(reasons.len(), 1, "{reasons:?}");
+    assert!(
+        reasons[0]
+            .as_str()
+            .unwrap()
+            .contains("raw results are missing")
+    );
+    let m = &o["gates"]["whole_process_peak"];
+    assert_eq!(m["verdict"], "not_evaluated", "{m}");
+    assert!(
+        m["diagnostic_breaches"].to_string().contains("700000000"),
+        "the breach is kept: {m}"
+    );
+    assert_eq!(o["host_evidence"]["low_power_mode"], false);
+    // A missing receipt (B6 third check 2): an infrastructure-failure
+    // artifact from the container's state, with no verdict.
+    let state = dir.join("container-state.json");
+    std::fs::write(
+        &state,
+        r#"[{"Id":"c0","Name":"/spike2-x","State":{"Status":"exited","OOMKilled":true,"ExitCode":137,"StartedAt":"s","FinishedAt":"f"},"HostConfig":{"Memory":768000000,"MemorySwap":768000000,"CpusetCpus":"0,1"}}]"#,
+    )
+    .unwrap();
+    let infra = dir.join("run-infra.json");
+    let r = Command::new(exe)
+        .args(["spike2-report", "--receipt"])
+        .arg(dir.join("lost.receipt.json"))
+        .arg("--container-state")
+        .arg(&state)
+        .arg("--out")
+        .arg(&infra)
+        .output()
+        .unwrap();
+    assert!(!r.status.success());
+    let i: Value = serde_json::from_slice(&std::fs::read(&infra).unwrap()).unwrap();
+    assert_eq!(i["schema"], INFRA_SCHEMA);
+    assert_eq!(i["complete"], false);
+    assert_eq!(i["container_state"]["oom_killed"], true);
+    assert_eq!(i["container_state"]["exit_code"], 137);
+    for gate in ["keystroke_materialization_p95", "whole_process_peak"] {
+        assert_eq!(i["gates"][gate]["verdict"], "not_evaluated", "{gate}");
+    }
+    assert!(
+        i["gates"]["whole_process_peak"]["diagnostic_breaches"]
+            .to_string()
+            .contains("OOM")
+    );
+    // Only a reserved receipt left (the launcher died during the run): an
+    // infrastructure failure that carries it.
+    let mut reserved = rc.clone();
+    reserved["phase"] = "reserved".into();
+    std::fs::write(
+        dir.join("r9.receipt.tmp"),
+        serde_json::to_vec(&reserved).unwrap(),
+    )
+    .unwrap();
+    let infra2 = dir.join("run-infra2.json");
+    let r = Command::new(exe)
+        .args(["spike2-report", "--receipt"])
+        .arg(dir.join("r9.receipt.json"))
+        .arg("--out")
+        .arg(&infra2)
+        .output()
+        .unwrap();
+    assert!(!r.status.success());
+    let i: Value = serde_json::from_slice(&std::fs::read(&infra2).unwrap()).unwrap();
+    assert_eq!(i["schema"], INFRA_SCHEMA);
+    assert_eq!(i["reserved_receipt"]["phase"], "reserved");
     // An existing artifact is never overwritten (B6 delta review 6), and a
     // second run on the same database is refused (B6 review 13).
     let again = Command::new(exe)
@@ -219,8 +336,12 @@ fn a_tiny_run_writes_a_complete_artifact() {
     assert!(!out2.exists());
     // The run's identity: its raw file carries its run ID.
     let run_id = j["worker"]["run_id"].as_str().unwrap().to_string();
-    assert!(dir.join(format!("run.json.{run_id}.raw.jsonl")).exists());
-    assert_eq!(receipt, dir.join(format!("run.json.{run_id}.receipt.json")));
+    // Names derived from the run ID alone (B6 third check 1), and the
+    // reserved receipt renamed to its final name.
+    assert!(dir.join(format!("{run_id}.raw.jsonl")).exists());
+    assert_eq!(receipt, dir.join(format!("{run_id}.receipt.json")));
+    assert!(!dir.join(format!("{run_id}.receipt.tmp")).exists());
+    assert_eq!(j["worker"]["handshake"], "sealed");
     assert!(
         j["worker"]["identity_failures"]
             .as_array()

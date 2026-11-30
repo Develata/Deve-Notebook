@@ -28,7 +28,10 @@
 //! runs and drains the load, runs the correctness checks, streams its raw
 //! results to the raw file (one JSON line), frees everything it holds, and
 //! only then reads its own `VmHWM` and appends it as the last line, the
-//! seal. Percentiles, the artifact and its JSON are built by the report
+//! seal. It prints `ready` before that reading (with its stdout and stdin
+//! handles set up) and `sealed` after the seal is synced; after `sealed`
+//! it only blocks on stdin until EOF and exits, so the launcher's read of
+//! its `VmHWM` while it blocks is final. Percentiles, the artifact and its JSON are built by the report
 //! (`spike2-run --mode report`), in another process outside the measured
 //! cgroup, so the sealed `VmHWM` covers all of the worker's work and none
 //! of the report's.
@@ -802,6 +805,14 @@ pub fn main(args: &Args) -> Result<()> {
     write_raw(&raw_path, &raw)?;
     drop(raw);
     drop(meta);
+    // The handshake's handles, set up before the seal's reading (B6 third
+    // check 4): stdout's buffer is allocated and touched by a first line,
+    // stdin's is allocated and locked, and the read buffer is on the stack.
+    let mut out = std::io::stdout().lock();
+    out.write_all(b"ready\n")?;
+    out.flush()?;
+    let mut input = std::io::stdin().lock();
+    let mut byte = [0u8; 1];
     let after = phase("after_raw_written");
     let seal = Seal {
         run_id,
@@ -817,15 +828,22 @@ pub fn main(args: &Args) -> Result<()> {
     f.write_all(b"\n")?;
     f.sync_all()?;
     drop(f);
-    // The handshake (B6 delta review 9): tell the launcher the seal is
-    // written, then stay alive until it closes stdin, so it can read this
-    // process's `/proc/<pid>/status` after all of its work.
-    let mut out = std::io::stdout().lock();
+    // The handshake (B6 delta review 9, third check 4): tell the launcher
+    // the seal is written, then do nothing but block on stdin until EOF and
+    // return, so the launcher's read of `/proc/<pid>/status` comes after
+    // all of this process's work. Nothing below allocates or touches new
+    // memory: the loop reads into the stack byte through the handle set up
+    // above, and returning only frees.
     out.write_all(b"sealed\n")?;
     out.flush()?;
-    drop(out);
-    let mut sink = Vec::new();
-    std::io::Read::read_to_end(&mut std::io::stdin().lock(), &mut sink)?;
+    loop {
+        match std::io::Read::read(&mut input, &mut byte) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
     Ok(())
 }
 
