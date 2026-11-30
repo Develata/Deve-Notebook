@@ -333,6 +333,7 @@ pub fn run(
     frames: &std::path::Path,
     meta: &SetupMeta,
     mut phases: Vec<PhaseReading>,
+    expected_frames: Option<(u64, u64)>,
 ) -> Result<RawRun> {
     let seed = meta.params.seed;
     let repo = Repo::from_seed(seed);
@@ -586,7 +587,18 @@ pub fn run(
         let chunk = params.chunk_frames;
         std::thread::Builder::new()
             .name("streamer".into())
-            .spawn(move || load::streamer(sh, frames, sections, at, chunk, btx, done_rx))?
+            .spawn(move || {
+                load::streamer(
+                    sh,
+                    frames,
+                    sections,
+                    at,
+                    chunk,
+                    expected_frames,
+                    btx,
+                    done_rx,
+                )
+            })?
     };
     // Generators.
     let ctx = Ctx {
@@ -714,6 +726,7 @@ pub fn run(
     drop(v);
     phases.push(phase("after_drain"));
     let identity = WorkerIdentity {
+        frames_file: stream.first().and_then(|s| s.file_id),
         warm_end_ns: clock.rel_ns(clock.warm_end),
         end_ns: clock.rel_ns(clock.end),
         generators: (
@@ -777,7 +790,11 @@ pub fn main(args: &Args) -> Result<()> {
     let meta = read_meta(&db)?;
     let params = RunParams::from_args(args, meta.imports.len())?;
     mark_started(&db)?;
-    let mut raw = run(&params, db, &paths.frames, &meta, phases)?;
+    let expected_frames = match (args.get("frames-dev"), args.get("frames-ino")) {
+        (Some(d), Some(i)) => Some((d.parse()?, i.parse()?)),
+        _ => None,
+    };
+    let mut raw = run(&params, db, &paths.frames, &meta, phases, expected_frames)?;
     raw.identity.run_id = run_id.clone();
     raw.identity.cgroup = cgroup_at_start;
     raw.identity.db = db_canonical;

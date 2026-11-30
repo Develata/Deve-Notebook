@@ -749,6 +749,8 @@ pub struct StreamRec {
     pub frames: u64,
     /// Live heap bytes just before it started (after the peak reset).
     pub live_before: u64,
+    /// The frame file's `(device, inode)` this import opened.
+    pub file_id: Option<(u64, u64)>,
 }
 
 /// An import section to stream.
@@ -775,6 +777,7 @@ pub fn streamer(
     sections: Vec<Section>,
     at: Vec<Duration>,
     chunk_frames: usize,
+    expected_file: Option<(u64, u64)>,
     tx: SyncSender<BulkMsg>,
     done: Receiver<usize>,
 ) -> anyhow::Result<Vec<StreamRec>> {
@@ -789,6 +792,14 @@ pub fn streamer(
         let live_before = crate::alloc_count::live_bytes() as u64;
         let start = Instant::now();
         let mut reader = ChunkReader::open(&frames, sec.offset, sec.len, chunk_frames)?;
+        // The file the launcher hashed, not another at the same path.
+        if expected_file.is_some() && reader.id != expected_file {
+            anyhow::bail!(
+                "the frame file is {:?}, not the {:?} the launcher verified",
+                reader.id,
+                expected_file
+            );
+        }
         let mut n = 0u64;
         while let Some(chunk) = reader.next_chunk()? {
             let sent = Instant::now();
@@ -821,6 +832,7 @@ pub fn streamer(
             end_ns: clock.rel_ns(Instant::now()),
             frames: n,
             live_before,
+            file_id: reader.id,
         });
     }
     Ok(out)

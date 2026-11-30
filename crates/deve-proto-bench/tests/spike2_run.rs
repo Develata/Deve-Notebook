@@ -270,6 +270,31 @@ fn a_tiny_run_writes_a_complete_artifact() {
         assert!(by[k]["whole_run"].as_u64().unwrap() > 0, "no {k}: {by}");
     }
     assert!(j["host"].get("low_power_mode").is_some());
+    // Host and binary identity (B6 delta review 4), and the frame file the
+    // launcher hashed is the one setup wrote and the worker read (5).
+    assert_eq!(j["host"]["binary_sha256"].as_str().map(str::len), Some(64));
+    for k in [
+        "machine_id",
+        "in_container",
+        "cpuset_cpus_effective",
+        "cpus_online",
+    ] {
+        assert!(j["host"].get(k).is_some(), "host.{k}");
+    }
+    let reasons: Vec<&str> = j["eligibility"]["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r.as_str().unwrap())
+        .collect();
+    assert!(
+        !reasons.iter().any(|r| r.contains("frame file")),
+        "{reasons:?}"
+    );
+    assert!(
+        reasons.iter().any(|r| r.contains("people")),
+        "the plan's 4 people: {reasons:?}"
+    );
     let c = &j["correctness"];
     assert_eq!(c["passed"], true, "{c}");
     assert_eq!(c["past_walks"], 0);

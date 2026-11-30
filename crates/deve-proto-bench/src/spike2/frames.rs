@@ -52,9 +52,26 @@ impl FrameWriter {
     }
 }
 
+/// A file's `(device, inode)` on Unix: which file was opened, whatever its
+/// path; `None` elsewhere.
+pub fn file_id(m: &std::fs::Metadata) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some((m.dev(), m.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = m;
+        None
+    }
+}
+
 /// Reads the frames of one section, `[offset, offset + len)`, in chunks of
 /// at most `chunk_frames` frames. Memory: a 256 KiB read buffer and one chunk.
 pub struct ChunkReader {
+    /// The opened file's `(device, inode)` (Unix).
+    pub id: Option<(u64, u64)>,
     file: BufReader<File>,
     remaining: u64,
     chunk_frames: usize,
@@ -65,8 +82,10 @@ impl ChunkReader {
     /// A reader of the section of `path` at `offset` with `len` bytes.
     pub fn open(path: &Path, offset: u64, len: u64, chunk_frames: usize) -> Result<Self> {
         let mut file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
+        let id = file_id(&file.metadata()?);
         file.seek(SeekFrom::Start(offset))?;
         Ok(Self {
+            id,
             file: BufReader::with_capacity(256 * 1024, file),
             remaining: len,
             chunk_frames: chunk_frames.max(1),

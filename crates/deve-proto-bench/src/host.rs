@@ -34,6 +34,11 @@ pub struct BuildInfo {
     pub rustc: Option<String>,
     /// `release` unless `debug_assertions` were on in this build.
     pub profile: String,
+    /// The commit the operator compiled in at build time
+    /// (`DEVE_BUILD_COMMIT`); `None` if it was not set. B6's official run
+    /// requires it to equal `git_commit`.
+    #[serde(default)]
+    pub build_commit: Option<String>,
 }
 
 fn run(cmd: &str, args: &[&str]) -> Option<String> {
@@ -96,6 +101,7 @@ pub fn build_info() -> BuildInfo {
         } else {
             "release".to_string()
         },
+        build_commit: option_env!("DEVE_BUILD_COMMIT").map(str::to_string),
     }
 }
 

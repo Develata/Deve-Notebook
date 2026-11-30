@@ -58,17 +58,27 @@
 //!   both at launch and at the end; the worker's cgroup path at its start
 //!   and at its seal is the launcher's; no OOM kill of another process and
 //!   no kill of unknown cause ([`oom_attribution`]);
-//! - the database's filesystem, read from `/proc/self/mountinfo`, is not
-//!   tmpfs or ramfs;
-//! - a release build with `git_source_dirty = false`;
-//! - the plan's parameters, with the fixed chunk size of 1024 frames;
+//! - the database file's own mount ([`mount_fs`]: the file canonicalized,
+//!   its device matched in `/proc/self/mountinfo`) is one of
+//!   [`DB_FILESYSTEMS`] (ext4, xfs, btrfs, f2fs; a Docker named volume is
+//!   ext4);
+//! - a release build with `git_source_dirty = false`, whose compiled
+//!   `DEVE_BUILD_COMMIT` equals the checkout's commit. The hostname,
+//!   `/etc/machine-id` (a container may lack one), whether the run is in a
+//!   container, the binary's SHA-256, `cpuset.cpus.effective` and the online
+//!   CPUs are recorded, not gating; systemd is not required;
+//! - the plan's parameters, with the fixed chunk size of 1024 frames, and
+//!   the plan's 4 people and 8 agents (constants, never manifest values);
 //! - the verified inputs ([`input_checks`], run by the launcher before the
 //!   worker starts, so they stay out of the measured peak): every trace's
-//!   SHA-256 as setup read it equals the pin compiled into this binary
-//!   (`traces.sha256`), and the setup manifest matches the plan: 10,000 cold
-//!   documents, all within 2–50 KiB; the hot documents S1, C2 and six short
-//!   ones with their initial sizes and op counts; the five import sections
-//!   with their frame counts;
+//!   SHA-256, as setup hashed the very bytes it parsed, equals the pin
+//!   compiled into this binary (`traces.sha256`); the seven trace oracles,
+//!   each once, bound to its document or section; the frame file's SHA-256,
+//!   recomputed, equals setup's, and the worker opens the same file
+//!   (`(device, inode)`, checked at each open); the setup manifest matches
+//!   the plan: 10,000 distinct cold documents, all within 2–50 KiB; the hot
+//!   documents S1, C2 and six short ones with their initial sizes and op
+//!   counts; the five import sections with their frame counts;
 //! - no import started more than 1 s after its scheduled arrival (imports
 //!   keep their absolute times; one blocked by the previous import is
 //!   late). An import that drains past the end of the window is reported
@@ -549,8 +559,55 @@ const IMPORT_FRAMES: [(&str, u64); 5] = [
 /// The inputs of an official run, checked against D39's (module docs,
 /// "Eligibility"); returns what differs. Reads only the setup record and
 /// the cold-document list.
-pub fn input_checks(meta: &SetupMeta, cold_ids_len: usize) -> Vec<String> {
+pub fn input_checks(
+    meta: &SetupMeta,
+    cold_ids: &[[u8; 32]],
+    frames_sha256: Option<&str>,
+) -> Vec<String> {
     let mut bad = Vec::new();
+    let cold_ids_len = cold_ids.len();
+    // Each of the seven traces once, bound to its document or section.
+    let hot_traces: Vec<&str> = meta.hot_oracles.iter().map(|o| o.trace.as_str()).collect();
+    if hot_traces != ["S1", "C2"] {
+        bad.push(format!(
+            "hot trace oracles {hot_traces:?}, the plan's are [\"S1\", \"C2\"]"
+        ));
+    }
+    for i in &meta.imports {
+        if i.oracle.trace != i.name {
+            bad.push(format!(
+                "import section {} carries the oracle of {}",
+                i.name, i.oracle.trace
+            ));
+        }
+    }
+    let mut all: Vec<&str> = hot_traces.clone();
+    all.extend(meta.imports.iter().map(|i| i.oracle.trace.as_str()));
+    let distinct: std::collections::BTreeSet<&str> = all.iter().copied().collect();
+    if all.len() != 7 || distinct.len() != 7 {
+        bad.push(format!(
+            "{} trace oracles ({} distinct), the plan's are 7",
+            all.len(),
+            distinct.len()
+        ));
+    }
+    // The frame file the launcher hashed is the one setup wrote.
+    match frames_sha256 {
+        Some(h) if h == meta.frames_sha256 => {}
+        Some(h) => bad.push(format!(
+            "the frame file's SHA-256 is {h}, setup recorded {}",
+            meta.frames_sha256
+        )),
+        None => bad.push("the frame file was not hashed".to_string()),
+    }
+    let unique: std::collections::BTreeSet<&[u8; 32]> = cold_ids.iter().collect();
+    if unique.len() != cold_ids_len {
+        bad.push(format!(
+            "{} cold IDs, {} distinct",
+            cold_ids_len,
+            unique.len()
+        ));
+    }
     // Traces: the bytes setup read, against the compiled pins.
     for o in meta
         .hot_oracles
@@ -631,21 +688,49 @@ pub fn input_checks(meta: &SetupMeta, cold_ids_len: usize) -> Vec<String> {
     bad
 }
 
-/// The filesystem type of the mount holding `path` (Linux, from
-/// `/proc/self/mountinfo`: the longest mount point that is a prefix of the
-/// canonical path); `None` off Linux or if it cannot be read.
-pub fn mount_fs(path: &Path) -> Option<String> {
+/// The filesystems an official run's database may be on: local disk
+/// filesystems with a real `fsync` (B6 delta review 3). tmpfs, ramfs and
+/// overlay (volatile or not) are not among them.
+pub const DB_FILESYSTEMS: [&str; 4] = ["ext4", "xfs", "btrfs", "f2fs"];
+
+/// The mount holding a file, from `/proc/self/mountinfo`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DbMount {
+    /// The canonical path of the file (symlinks resolved).
+    pub path: String,
+    /// The file's device, `major:minor`.
+    pub device: String,
+    /// The mount point.
+    pub mount_point: String,
+    /// The filesystem type.
+    pub fstype: String,
+    /// The superblock options (`overlay`'s `volatile` would be here).
+    pub super_options: String,
+}
+
+/// The mount holding the database file itself (Linux): the file is
+/// canonicalized (symlinks resolved), its device (`st_dev`) is matched
+/// against mountinfo's `major:minor`, and among those mounts the longest
+/// mount point that is a prefix of the path is taken, the last listed on a
+/// tie (stacked mounts list the top one last). `None` off Linux or if
+/// anything cannot be read.
+pub fn mount_fs(db: &Path) -> Option<DbMount> {
     if !cfg!(target_os = "linux") {
         return None;
     }
-    let dir = path.parent().unwrap_or(path).canonicalize().ok()?;
+    let path = db.canonicalize().ok()?;
+    let dev = super::frames::file_id(&std::fs::metadata(&path).ok()?)?.0;
+    // Linux's `dev_t` encoding (glibc `gnu_dev_major` / `gnu_dev_minor`).
+    let major = ((dev >> 8) & 0xfff) | ((dev >> 32) & !0xfff);
+    let minor = (dev & 0xff) | ((dev >> 12) & !0xff);
     let text = std::fs::read_to_string("/proc/self/mountinfo").ok()?;
-    mount_fs_in(&text, &dir)
+    mount_for(&text, &path, &format!("{major}:{minor}"))
 }
 
-/// [`mount_fs`] over the text of a `mountinfo` file. Mount points escape
+/// [`mount_fs`] over the text of a `mountinfo` file, for the file at the
+/// canonical `path` on device `device` (`major:minor`). Mount points escape
 /// space, tab, newline and backslash as three octal digits.
-pub fn mount_fs_in(mountinfo: &str, dir: &Path) -> Option<String> {
+pub fn mount_for(mountinfo: &str, path: &Path, device: &str) -> Option<DbMount> {
     let unescape = |s: &str| {
         let mut out = String::new();
         let mut it = s.chars().peekable();
@@ -664,22 +749,38 @@ pub fn mount_fs_in(mountinfo: &str, dir: &Path) -> Option<String> {
         }
         out
     };
-    let mut best: Option<(usize, String)> = None;
+    let mut best: Option<(usize, DbMount)> = None;
     for line in mountinfo.lines() {
         let Some((pre, post)) = line.split_once(" - ") else {
             continue;
         };
-        let (Some(point), Some(fstype)) = (pre.split(' ').nth(4), post.split(' ').next()) else {
+        let fields: Vec<&str> = pre.split(' ').collect();
+        let post: Vec<&str> = post.split(' ').collect();
+        let (Some(&dev), Some(&point), Some(&fstype)) =
+            (fields.get(2), fields.get(4), post.first())
+        else {
             continue;
         };
+        if dev != device {
+            continue;
+        }
         let point = unescape(point);
-        let fstype = fstype.to_string();
         let p = Path::new(&point);
-        if dir.starts_with(p) {
-            let depth = p.components().count();
-            if best.as_ref().is_none_or(|b| depth >= b.0) {
-                best = Some((depth, fstype));
-            }
+        if !path.starts_with(p) {
+            continue;
+        }
+        let depth = p.components().count();
+        if best.as_ref().is_none_or(|b| depth >= b.0) {
+            best = Some((
+                depth,
+                DbMount {
+                    path: path.display().to_string(),
+                    device: device.to_string(),
+                    mount_point: point.clone(),
+                    fstype: fstype.to_string(),
+                    super_options: post.get(2).copied().unwrap_or_default().to_string(),
+                },
+            ));
         }
     }
     best.map(|b| b.1)
@@ -702,8 +803,12 @@ pub struct LaunchFacts {
     /// The cgroup at the end, read after the worker exited (its `VmHWM`
     /// fields are the launcher's own and are not used).
     pub cgroup: Final,
-    /// The filesystem type of the database's directory.
-    pub db_fs: Option<String>,
+    /// The mount holding the database file.
+    pub db_mount: Option<DbMount>,
+    /// The frame file's SHA-256 as the launcher recomputed it.
+    pub frames_sha256: Option<String>,
+    /// The frame file's `(device, inode)` the launcher hashed.
+    pub frames_file: Option<(u64, u64)>,
     /// The build.
     pub build: BuildInfo,
     /// What differs from D39's inputs ([`input_checks`]).
@@ -930,8 +1035,48 @@ pub fn host_block() -> serde_json::Value {
     } else {
         None
     };
+    let read = |p: &str| {
+        std::fs::read_to_string(p)
+            .ok()
+            .map(|s| s.trim().to_string())
+    };
+    let binary_sha256 = std::env::current_exe()
+        .ok()
+        .and_then(|p| std::fs::read(p).ok())
+        .and_then(|b| super::corpus::sha256_bytes(&b).ok());
+    let cgroup = sample::cgroup_dir();
     if let Some(m) = v.as_object_mut() {
         m.insert("low_power_mode".into(), serde_json::json!(lpm));
+        // Identity (B6 delta review 4; D40): recorded, not gating. A
+        // container may lack a machine ID.
+        m.insert(
+            "machine_id".into(),
+            serde_json::json!(read("/etc/machine-id")),
+        );
+        m.insert(
+            "in_container".into(),
+            serde_json::json!({
+                "dockerenv": Path::new("/.dockerenv").exists(),
+                "proc_1_cgroup": read("/proc/1/cgroup"),
+            }),
+        );
+        m.insert("binary_sha256".into(), serde_json::json!(binary_sha256));
+        m.insert(
+            "cpuset_cpus_effective".into(),
+            serde_json::json!(
+                cgroup
+                    .as_ref()
+                    .and_then(|d| read(&d.join("cpuset.cpus.effective").display().to_string()))
+            ),
+        );
+        m.insert(
+            "cpus_online".into(),
+            serde_json::json!(read("/sys/devices/system/cpu/online")),
+        );
+        m.insert(
+            "available_parallelism".into(),
+            serde_json::json!(std::thread::available_parallelism().map(|n| n.get()).ok()),
+        );
     }
     v
 }
@@ -977,10 +1122,31 @@ pub fn eligibility(
     );
     r.extend(oom);
     r.extend(launch.identity_failures.iter().cloned());
-    match launch.db_fs.as_deref() {
-        None => r.push("the database's filesystem is unknown".to_string()),
-        Some(fs @ ("tmpfs" | "ramfs")) => r.push(format!("the database is on {fs}")),
+    match &launch.db_mount {
+        None => r.push("the database file's mount is unknown".to_string()),
+        Some(m) if !DB_FILESYSTEMS.contains(&m.fstype.as_str()) => r.push(format!(
+            "the database is on {} ({}), not one of {DB_FILESYSTEMS:?}",
+            m.fstype, m.mount_point
+        )),
         Some(_) => {}
+    }
+    // The binary: compiled from the commit the run reports, clean.
+    match &launch.build.build_commit {
+        None => r.push("no build commit compiled in (DEVE_BUILD_COMMIT)".to_string()),
+        Some(c) if launch.build.git_commit.as_deref() != Some(c.as_str()) => r.push(format!(
+            "built from {c}, but the checkout is at {:?}",
+            launch.build.git_commit
+        )),
+        Some(_) => {}
+    }
+    // The load the worker actually ran: the plan's constants, never values
+    // read back from the manifest.
+    let d = SetupParams::default();
+    if (params.people, params.agents) != (d.people, d.agents) {
+        r.push(format!(
+            "{} people and {} agents, the plan's are {} and {}",
+            params.people, params.agents, d.people, d.agents
+        ));
     }
     if launch.build.profile != "release" {
         r.push(format!("a {} build, not release", launch.build.profile));
@@ -994,10 +1160,7 @@ pub fn eligibility(
     if meta.params != SetupParams::default() {
         r.push("setup parameters differ from the plan's".to_string());
     }
-    let mut plan = RunParams::plan(meta.imports.len());
-    plan.people = params.people;
-    plan.agents = params.agents;
-    if *params != plan {
+    if *params != RunParams::plan(meta.imports.len()) {
         r.push("run parameters differ from the plan's (warm-up 120 s, 30 min, imports at minutes 5–25, cold open 1/s, LRU 16, chunk 1024, bursts of 20–200, undo 2 %, redo 25 %, long branch every 60 s)".to_string());
     }
     r.extend(launch.input_failures.iter().cloned());
@@ -1048,6 +1211,8 @@ pub fn cmd(args: &[String]) -> Result<()> {
         format!("{nanos:x}-{}", std::process::id())
     };
     // Inputs, checked here, before the worker and outside its peak.
+    let frames_file: Option<(u64, u64)>;
+    let frames_sha256: Option<String>;
     let (meta, input_failures) = {
         let db = store::open(&paths.db)?;
         if super::worker::was_started(&db)? {
@@ -1057,12 +1222,24 @@ pub fn cmd(args: &[String]) -> Result<()> {
             );
         }
         let meta = read_meta(&db)?;
-        let cold_len = {
+        let cold: Vec<[u8; 32]> = {
             let txn = db.begin_read()?;
             let m = txn.open_table(META)?;
-            m.get("cold-docs")?.map_or(0, |b| b.value().len() / 32)
+            m.get("cold-docs")?.map_or_else(Vec::new, |b| {
+                b.value()
+                    .chunks_exact(32)
+                    .map(|c| c.try_into().expect("32 bytes"))
+                    .collect()
+            })
         };
-        let failures = input_checks(&meta, cold_len);
+        // The frame file: its identity, its digest, and its identity again
+        // (the file hashed is the one the worker will be told to open).
+        let id_before = super::frames::file_id(&std::fs::metadata(&paths.frames)?);
+        let digest = super::corpus::sha256_file(&paths.frames).ok();
+        let id_after = super::frames::file_id(&std::fs::metadata(&paths.frames)?);
+        frames_file = id_before.filter(|_| id_before == id_after);
+        frames_sha256 = digest;
+        let failures = input_checks(&meta, &cold, frames_sha256.as_deref());
         (meta, failures)
     };
     let mut params = RunParams::from_args(&parsed, meta.imports.len())?;
@@ -1087,6 +1264,14 @@ pub fn cmd(args: &[String]) -> Result<()> {
         .arg(&raw_path)
         .arg("--run-id")
         .arg(&run_id)
+        .args(frames_file.map_or_else(Vec::new, |(d, i)| {
+            vec![
+                "--frames-dev".to_string(),
+                d.to_string(),
+                "--frames-ino".to_string(),
+                i.to_string(),
+            ]
+        }))
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .spawn()
@@ -1132,12 +1317,15 @@ pub fn cmd(args: &[String]) -> Result<()> {
             &db_canonical,
             &launch_cgroup,
             (meta.people.len(), meta.agents.len()),
+            frames_file,
         )
     });
     let launch = LaunchFacts {
         linux: cfg!(target_os = "linux"),
         cgroup: cgroup_end,
-        db_fs: mount_fs(&paths.db),
+        db_mount: mount_fs(&paths.db),
+        frames_sha256,
+        frames_file,
         build: build_info(),
         input_failures,
         worker_exit,
@@ -1165,6 +1353,7 @@ pub fn cmd(args: &[String]) -> Result<()> {
 /// delta review 2 and 6): the run ID in the raw results and the seal, the
 /// measurement window, the database, the cgroup path at the worker's start
 /// and at its seal, and the generators started.
+#[allow(clippy::too_many_arguments)]
 pub fn identity_checks(
     id: &super::worker::WorkerIdentity,
     seal: Option<&Seal>,
@@ -1173,8 +1362,15 @@ pub fn identity_checks(
     db: &str,
     launch: &LaunchCgroup,
     generators: (usize, usize),
+    frames_file: Option<(u64, u64)>,
 ) -> Vec<String> {
     let mut bad = Vec::new();
+    if id.frames_file != frames_file {
+        bad.push(format!(
+            "the worker read frame file {:?}, the launcher verified {frames_file:?}",
+            id.frames_file
+        ));
+    }
     if id.run_id != run_id {
         bad.push(format!("raw results of run {}, not {run_id}", id.run_id));
     }
@@ -1601,12 +1797,8 @@ pub fn assemble(
 
     // Gates: one eligibility check for both (module docs).
     let reasons = super::harness::eligibility(params, meta, &launch, &stream);
-    let plan_defaults = meta.params == SetupParams::default() && {
-        let mut plan = RunParams::plan(meta.imports.len());
-        plan.people = params.people;
-        plan.agents = params.agents;
-        *params == plan
-    };
+    let plan_defaults =
+        meta.params == SetupParams::default() && *params == RunParams::plan(meta.imports.len());
     let eligibility = Eligibility {
         eligible: reasons.is_empty(),
         reasons: reasons.clone(),
@@ -1929,6 +2121,7 @@ mod verdict_tests {
                 "/data/db.redb",
                 &launch,
                 (4, 8),
+                None,
             )
         };
         assert!(check(&id, &seal).is_empty());
@@ -1980,26 +2173,39 @@ mod verdict_tests {
     }
 
     #[test]
-    fn mountinfo_finds_the_deepest_mount() {
-        let info = "22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n\
-                    25 22 0:21 / /tmp rw shared:2 - tmpfs tmpfs rw\n\
-                    26 22 8:2 / /srv/data\\040disk rw shared:3 - xfs /dev/sdb1 rw\n";
-        assert_eq!(
-            mount_fs_in(info, Path::new("/home/u")).as_deref(),
-            Some("ext4")
-        );
-        assert_eq!(
-            mount_fs_in(info, Path::new("/tmp/x")).as_deref(),
-            Some("tmpfs")
-        );
-        assert_eq!(
-            mount_fs_in(info, Path::new("/srv/data disk/db")).as_deref(),
-            Some("xfs")
-        );
-        assert_eq!(
-            mount_fs_in(info, Path::new("/srv/data")).as_deref(),
-            Some("ext4")
-        );
+    fn the_database_files_own_mount_is_found() {
+        let info = "\
+22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw
+25 22 0:21 / /tmp rw shared:2 - tmpfs tmpfs rw
+26 22 8:2 / /srv/data\\040disk rw shared:3 - xfs /dev/sdb1 rw
+30 22 0:50 /db.redb /srv/db/run.redb rw shared:4 - tmpfs tmpfs rw
+31 22 8:1 / /srv rw shared:5 - ext4 /dev/sda1 rw
+32 31 0:60 / /srv rw shared:6 - tmpfs tmpfs rw
+40 22 0:70 / /merged rw shared:7 - overlay overlay rw,lowerdir=/l,upperdir=/u,workdir=/w,volatile
+1234 1200 254:1 /docker/volumes/spike2/_data /data rw,relatime - ext4 /dev/vda1 rw,discard
+";
+        let fs = |p: &str, dev: &str| mount_for(info, Path::new(p), dev).map(|m| m.fstype);
+        // A Docker named volume (D40): ext4, accepted.
+        assert_eq!(fs("/data/spike2.redb", "254:1").as_deref(), Some("ext4"));
+        // A file bind mount from tmpfs, inside a directory on ext4: the
+        // file's own device finds tmpfs.
+        assert_eq!(fs("/srv/db/run.redb", "0:50").as_deref(), Some("tmpfs"));
+        // A symlink is resolved before the lookup: its target's path and
+        // device decide (here a file on /tmp).
+        assert_eq!(fs("/tmp/real.redb", "0:21").as_deref(), Some("tmpfs"));
+        // Stacked mounts on one mount point: the device picks the layer.
+        assert_eq!(fs("/srv/x.redb", "0:60").as_deref(), Some("tmpfs"));
+        assert_eq!(fs("/srv/x.redb", "8:1").as_deref(), Some("ext4"));
+        // An escaped mount point, and the deepest prefix.
+        assert_eq!(fs("/srv/data disk/db", "8:2").as_deref(), Some("xfs"));
+        assert_eq!(fs("/home/u/db", "8:1").as_deref(), Some("ext4"));
+        // A volatile overlay is found as overlay, and overlay is not allowed.
+        let o = mount_for(info, Path::new("/merged/db"), "0:70").unwrap();
+        assert_eq!(o.fstype, "overlay");
+        assert!(o.super_options.contains("volatile"));
+        assert!(!DB_FILESYSTEMS.contains(&o.fstype.as_str()));
+        // A device no mount lists: unknown.
+        assert_eq!(fs("/data/x", "9:9"), None);
     }
 
     #[test]

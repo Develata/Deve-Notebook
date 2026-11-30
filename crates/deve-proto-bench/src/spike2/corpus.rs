@@ -282,6 +282,8 @@ pub struct SetupMeta {
     pub db_ops: u64,
     /// The import sections.
     pub imports: Vec<ImportSection>,
+    /// The SHA-256 of the whole frame file, as written (B6 delta review 5).
+    pub frames_sha256: String,
 }
 
 /// Lowercase-hex SHA-256 of a file, from `sha256sum` or `shasum -a 256`
@@ -305,6 +307,38 @@ pub fn sha256_file(path: &Path) -> Result<String> {
     bail!("no sha256sum or shasum to check {}", path.display())
 }
 
+/// Lowercase-hex SHA-256 of `bytes`, piped on stdin into `sha256sum` or
+/// `shasum -a 256` (no new crate). A missing tool is an error.
+pub fn sha256_bytes(bytes: &[u8]) -> Result<String> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let tools: [(&str, &[&str]); 2] = [("sha256sum", &[]), ("shasum", &["-a", "256"])];
+    for (tool, args) in tools {
+        let Ok(mut child) = Command::new(tool)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
+            continue;
+        };
+        let mut stdin = child.stdin.take().context("the hash tool's stdin")?;
+        stdin.write_all(bytes)?;
+        drop(stdin);
+        let out = child.wait_with_output()?;
+        if out.status.success() {
+            let text = String::from_utf8(out.stdout)?;
+            let h = text
+                .split_whitespace()
+                .next()
+                .context("empty checksum output")?;
+            return Ok(h.to_ascii_lowercase());
+        }
+    }
+    bail!("no sha256sum or shasum to hash {} bytes", bytes.len())
+}
+
 /// The endContent rule of a trace (module docs).
 fn rule(name: &str, agents: u64) -> &'static str {
     if agents <= 1 {
@@ -322,13 +356,15 @@ fn read_trace(trace_dir: &Path, sha_text: &str, name: &str) -> Result<(TraceFile
     let path = trace_dir.join(&file);
     let want = sha_for(sha_text, &file)
         .with_context(|| format!("no entry for traces/{file} in the SHA file"))?;
-    let got = sha256_file(&path)?;
+    // One read: the bytes that are hashed are the bytes that are parsed.
+    let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+    let got = sha256_bytes(&bytes)?;
     if got != want.to_ascii_lowercase() {
         bail!("{}: SHA-256 {got}, expected {want}", path.display());
     }
     let json =
-        std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-    Ok((TraceFile::parse(&json)?, got))
+        std::str::from_utf8(&bytes).with_context(|| format!("{} is not UTF-8", path.display()))?;
+    Ok((TraceFile::parse(json)?, got))
 }
 
 const ASCII: &[u8] = b"etaoinshrdlucmfwypvbgkjqxz      ,.\n";
@@ -1052,6 +1088,7 @@ pub fn setup(
     }
     fw.finish()?;
     drop(traces);
+    let frames_sha256 = sha256_file(frames_path)?;
 
     let meta = SetupMeta {
         schema: SETUP_SCHEMA.to_string(),
@@ -1076,6 +1113,7 @@ pub fn setup(
         cold_ops,
         db_ops: ing.v.counts().admitted,
         imports,
+        frames_sha256,
     };
     let txn = db.begin_write()?;
     {
