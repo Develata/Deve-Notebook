@@ -31,6 +31,10 @@ Dated research behind the re-architecture (ADR 0016–0020). Evidence, not live 
 | `2026-11-23-b3-u2-codex-review.md` | GPT-6.2 review of B3 U2, undo in EgWalkerText (2 blockers: control-pool capacity, written obligations; equivalent representations accepted) |
 | `2026-11-23-b3-u3-codex-review.md` | GPT-6.2 review of B3 U3, tree undo and V4 (PASS; 5 should-fix) |
 | `2026-11-23-b3-u4-codex-review.md` | GPT-6.2 review of B3 U4, test infrastructure (2 blockers in the gates) |
+| `2026-11-30-b6-codex-review.md` | GPT-6.2 reviews of the B6 spike 2 harness: the initial review (6 blockers), a delta review and two checks; each was answered by a fix round |
+| `2026-11-30-b6-spike2-diag.json`, `…-diag.receipt.json` | B6 Linux diagnostic run in the D40 container: `VmHWM` 438 MB, keystroke p95 23.9 ms (full `visible()` of long documents; led to D41) |
+| `2026-11-30-b6-t1b-codex-review.md` | GPT-6.2 review of B6.7 `apply_reporting` (2 blockers: lookups per re-shown edit, the C2 check missing) |
+| `2026-11-29-b6-b3-mac.json` | B6.4 B3 micro-benchmarks on the Mac (schema v2) |
 | `2026-11-24-adr0024-r5-codex-review.md` | GPT-6.2 review of ADR 0024 r5 under D37 (3 blockers: receipt matching, delivery proofs after a revocation, one grant per digest; answered in r6) |
 | `2026-11-24-b5-l4-codex-review.md` | GPT-6.2 code review of the B5 implementation, L4 (not ready on 1 blocker: the test-only decoder is public; no consensus defect; the vectors were recomputed in full) |
 | `2026-11-24-b5-vectors/` | B5 L0: Op v1 test vectors encoded independently from the signed-off spec (18 ops, every payload kind, G-1). The cross-checks against the reviewers' values agree in full |
