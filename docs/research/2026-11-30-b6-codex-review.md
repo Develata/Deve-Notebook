@@ -371,3 +371,46 @@
 **D40 启动判定仍为 BLOCK。** 关闭两个阻断项后，应在最终 arm64 镜像和一次性卷上演练正常报告、缺回执、缺 raw、导入中断和宿主取证，再使用正式 setup。
 
 **覆盖范围。** 本轮只读核对了指定 diff、相关调用路径、随附文档、测试源码和外部一手资料，`git diff --check` 通过。当前 Mac 的 `pmset -g` 显示 `lowpowermode 0`，Docker 客户端显示 `desktop-linux`，daemon socket 拒绝访问。未修改文件，未运行 Cargo 构建、测试或基准，也未复审 `apply_reporting` 内核。最终基础镜像及其 arm64 manifest、真实 ext4 卷、退出时 RSS、OOM 与磁盘故障恢复、以及正式负载的 16 ms 和 600 MB 结果均未验收。
+
+## Fifth check, before the official run (2026-11-30)
+
+- **Scope:** `b6/spike2` `f0e7f1ef1..70ac52651`, with gpt-6.2-astra at effort `high`. Codex ran about 7 min and exited 0.
+- **Exit bar:** a finding blocks only if it gives a wrong official verdict, or loses evidence, under the documented procedure.
+- **Verdict: BLOCK, with 3 blockers.**
+  1. An early-stopped generator is not among the eligibility reasons, so a breach could become an official memory fail.
+  2. The inspect validation accepts a container that is still running, so the evidence of its exit could be lost.
+  3. Two `pmset -g` snapshots can't cover a power-source switch in the window.
+- **Should-fix:** validate the host evidence before the setup is consumed.
+- **Needs verification:** a reading of the peak at exit.
+- **State of this Mac,** checked by Claude: `pmset -g custom` shows `lowpowermode 0` for both battery and AC, and AC is attached.
+
+### Verbatim
+
+**BLOCKER — `b6/spike2@70ac52651` 暂不适合消耗唯一一次正式运行。** 我找到三条符合退出标准的路径：报告能把已知不完整的负载判成正式内存 `fail`，退出取证流程能在保存终态前删除容器，两次电源快照也能漏掉测量窗口内的低电量模式。三项均不需要篡改文件。
+
+已核实工作树干净，六文件补丁与指定 Git diff 逐字节一致，r3 副本也与 `be14e7c1e:docs/work/1b-b6.md` 逐字节一致。以下以该 r3 和 `harness.rs` 的操作步骤为准。
+
+### 发现
+
+1. **BLOCKER | 已知负载不完整，仍能得到正式内存 `fail`。** `harness.rs:237` 明确把“没有生成器提前停止”列为正式资格。实际存在这样的路径：一个 agent 落后到取不到计划中的历史版本，在 `load.rs:651–658` 写入 `incomplete` 后单独返回；其余生成器和五次导入仍可完成，raw、seal 和回执均可正常写出。报告在 `harness.rs:2274–2276` 已经知道负载不完整，却没有把这条原因放进 `eligibility.reasons`。若 worker 同时测得 `VmHWM=610000000`，`:506–509` 仍会产生 `eligible=true`、按键 `not_evaluated`、内存正式 `fail`。这在 r3 下会影响是否允许重跑。**最小修复**是把已知的 `load_incomplete` 纳入两门共用的资格原因，保留实际峰值和诊断越线。增加“五次导入按时、一个 agent 提前停止、内存越线”的组合测试。现有判定表只单测了负载不完整和内存越线。[资格契约](../../crates/deve-proto-bench/src/spike2/harness.rs:237) · [生成器提前返回](../../crates/deve-proto-bench/src/spike2/load.rs:651) · [组装资格与门输入](../../crates/deve-proto-bench/src/spike2/harness.rs:2386) · [内存判定](../../crates/deve-proto-bench/src/spike2/harness.rs:506)
+
+2. **BLOCKER | `docker inspect` 的校验接受运行中快照，随后可能丢失真正的退出证据。** 我把 `Status="running", ExitCode=0, OOMKilled=false` 的快照喂给 `harness.rs:154` 原样的 `jq` 谓词，结果是 `true`。Rust 解析器也只要求退出码和 OOM 标志类型正确；虽读取 `Status`，核对回执时却不用它。具体时序是前台 `docker run` 的连接中断，操作者按下一行用已保存的 CID 取证，`inspect` 此时拍到 `running`。`docker logs` 读取当时已有的日志。若容器随后才退出、恰在 `rm` 前停止，删除就会成功。此时宿主只有提前拍的快照；若 launcher 最终遭 OOM 且只留下预留回执，真正的 Docker 终态便无法重取。**最小修复**是在同一 CID 上先执行 `docker wait`，再要求 inspect 的完整 `.Id` 等于 cidfile、`.State.Status == "exited"`，之后才保存日志和删除；报告也应拒绝非终态。正常非零退出仍须走完整取证链。[操作链](../../crates/deve-proto-bench/src/spike2/harness.rs:148) · [解析与核对](../../crates/deve-proto-bench/src/spike2/receipt.rs:609) · [Docker Engine 状态字段](https://raw.githubusercontent.com/moby/moby/master/api/docs/v1.56.yaml) · [Docker wait](https://docs.docker.com/reference/cli/docker/container/wait/) · [Docker logs 的快照语义](https://docs.docker.com/reference/cli/docker/container/logs/)
+
+3. **BLOCKER | 两端电源读数都是 `0`，窗口中仍可能启用过低电量模式。** r3:224 要求正式机在运行中关闭 Low Power Mode。流程仅在启动前及 `inspect/logs/rm` 后执行 `pmset -g`，报告用读数是否同时出现过 `true` 和 `false` 推断模式变化。若 Mac 配置为接电关闭、用电池开启，运行中供电中断、结束前恢复，两份文件都会正确记录 `lowpowermode 0`，报告也会给出 `low_power_changed=false`。若受影响的按键使 p95 超过 16 ms，报告会给正式 `fail`。Apple 明确说明 `pmset -g` 显示当前生效配置，且电池与适配器可以分别设置模式。**最小修复**是在消耗 setup 前验证当前模式，并覆盖窗口内的电源切换。对这个反例，预检 `pmset -g custom`，确认可能使用的两种供电配置均关闭低电量模式，且运行期间保持配置不变即可；若允许配置变化，则需保存覆盖窗口的变化记录。[采样流程](../../crates/deve-proto-bench/src/spike2/harness.rs:125) · [变化判定](../../crates/deve-proto-bench/src/spike2/receipt.rs:714) · [Apple 的 pmset 手册](https://github.com/apple-oss-distributions/PowerManagement/blob/main/pmset/pmset.1) · [Apple 对不同供电模式的说明](https://support.apple.com/en-euro/101613)
+
+4. **SHOULD_FIX | 启动前的宿主取证命令只保存输出，不验证内容。** 本次受限会话里，`pmset -g` 实际返回 **0**，却只打印 `System-wide power settings` 和 `SleepDisabled`，没有 `lowpowermode`。这不能证明正式宿主终端也会如此，但证明仅检查命令成功仍可能消耗 fresh setup，直到报告阶段才得到 `unknown`。同样，本机 `docker context inspect desktop-linux` 返回了含 `Name`、`Endpoints.docker.Host` 的 JSON 数组，而 daemon socket 权限拒绝后，`docker version` 仍已打印 Client 段。报告不校验这两份 Docker 文件。旧诊断里的正常版本输出确有独立的 `Server: Docker Desktop …` 段。**最小修复**是在启动前验证一条可识别的 `lowpowermode 0`、预期的本地 context endpoint，以及成功取得的 Desktop 服务端信息；电源解析只接受明确的 `0`、`1`，其余值归入未知。同步修正 r3:235 的 `context show`，使它与实际使用的 `context inspect desktop-linux` 一致。[宿主命令](../../crates/deve-proto-bench/src/spike2/harness.rs:130) · [当前解析器](../../crates/deve-proto-bench/src/spike2/receipt.rs:718) · [Docker context 输出格式](https://docs.docker.com/engine/manage-resources/contexts/) · [Docker Desktop 上的 version 输出示例](https://docs.docker.com/reference/cli/docker/version/)
+
+5. **NEEDS_VERIFICATION | 最后一次 `VmHWM` 仍早于 worker 退出。** launcher 在 `harness.rs:1831–1839` 先读 `/proc`，再关闭 stdin 并 `wait`。worker 随后从阻塞读取返回并退出。源码缩小了这段路径，但“没有新的堆分配”不足以证明退出代码不会使新页驻留。本轮没有观察到退出峰值增长，也没有证据将其升级为实际误判。**最小验证**是在最终 Linux 镜像的一次诊断中，对同一 worker PID 取得退出 `ru_maxrss`，将 KiB 转成字节，与 seal 和两次父进程读数比较。[worker 退出路径](../../crates/deve-proto-bench/src/spike2/worker.rs:914) · [launcher 读数与等待顺序](../../crates/deve-proto-bench/src/spike2/harness.rs:1831) · [Linux wait4](https://man7.org/linux/man-pages/man2/wait4.2.html) · [Linux ru_maxrss 的单位](https://man7.org/linux/man-pages/man2/getrusage.2.html)
+
+### 上一轮六项状态
+
+| 项 | 状态 | 当前代码与文档证据 |
+|---|---|---|
+| 1. S2 晚完成、S3 缺记录 | **fixed** | 现在逐一用计划中的后继到达时间比较 writer 完成戳。原反例会同时得到“S3 被阻塞”和“再下一项资格未知”，越线留作诊断；已有原反例测试。上面的发现 1 来自独立的生成器资格路径。[实现](../../crates/deve-proto-bench/src/spike2/harness.rs:1597) · [反例测试](../../crates/deve-proto-bench/src/spike2/harness.rs:2957) |
+| 2. 容器外退出证据及卷满退路 | **partly fixed** | r3:237 和源码流程均已保留受测容器并使用 cidfile。普通 inspect 失败会阻止 `rm`；辅助证据解析失败可写入失败件；卷满有宿主 `--out`。剩余缺口是发现 2 的非终态快照。[流程与异卷输出](../../crates/deve-proto-bench/src/spike2/harness.rs:153) · [辅助证据错误处理](../../crates/deve-proto-bench/src/spike2/receipt.rs:866) |
+| 3. writer panic 导致 streamer 挂住 | **fixed** | 就原死锁而言，guard 在展开时设置共享失败并唤醒队列，满队列的 verifier 能退出并释放接收端；对应测试通过。有一处注释说得过强：队列尚有空间时 `push` 仍可能成功，直至生产者结束或队列填满。可把失败检查移到容量判断之前，使行为与注释一致。[guard](../../crates/deve-proto-bench/src/spike2/writer.rs:273) · [队列判断顺序](../../crates/deve-proto-bench/src/spike2/shared.rs:321) · [满队列测试](../../crates/deve-proto-bench/src/spike2/writer.rs:600) |
+| 4. D40 环境、容器身份和电源模式 | **partly fixed** | 操作命令固定了 `desktop-linux`，报告要求容器状态，并以完整 ID 的前缀匹配 launcher hostname。旧诊断中的 12 字符 hostname 与实际完整 ID 相符。终态验证、启动前校验和窗口电源覆盖仍有上述缺口。[身份比较](../../crates/deve-proto-bench/src/spike2/receipt.rs:640) · [正式资格入口](../../crates/deve-proto-bench/src/spike2/harness.rs:1522) |
+| 5. D41 与旧证据混读 | **fixed** | r3:147–152 给出两个结束条件，r3:289 将旧风险标为历史。writer 在提交返回、该文档的 rope 更新完成后取戳。回执和 artifact 升至 v2，当前 reader 检查 schema 和 timing；也核实了 `50565277d` 的旧 reader 会拒绝 v2。另有一处非门控文案可修：r3:95 的线程概述仍沿用整文档 `visible()`。[writer 取戳](../../crates/deve-proto-bench/src/spike2/writer.rs:378) · [回执版本检查](../../crates/deve-proto-bench/src/spike2/receipt.rs:834) · [r3 Gates](../work/1b-b6.md) |
+| 6. `sealed` 至退出的峰值 | **partly fixed** | 新增关闭 stdin 前的第二次父进程读数，并将可用读数取最大值；仍缺同一 PID 的退出峰值对照。[最后一次采样](../../crates/deve-proto-bench/src/spike2/harness.rs:1828) · [报告取最大值](../../crates/deve-proto-bench/src/spike2/harness.rs:2405) |
+
+**验证边界。** 全程只读。运行了工作树中已有测试二进制的四项定向测试，覆盖导入阻塞、正式预检、判定表和 writer panic，全部通过；未从当前 SHA 重建。旧诊断 JSON 的实际值是 **6,709,900 ns** 和 **420,192,256 字节**，两门均为 `not_evaluated`，符合其 diagnostic 角色。本次没有执行正式运行、重建最终镜像、运行完整 Cargo gates，或在真实容器中注入 OOM、断连、电源切换。**当前决定是暂缓正式运行，先关闭前三项会改变判定或销毁终态证据的路径。**
