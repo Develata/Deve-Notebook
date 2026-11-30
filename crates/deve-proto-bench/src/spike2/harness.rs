@@ -144,36 +144,57 @@
 //!    ```
 //!
 //! 4. **Run**, official, in the limited container (`--memory-swap` equal to
-//!    `--memory` gives `memory.swap.max` 0), kept after it exits. The
-//!    launcher prints the run ID and the receipt's path
-//!    (`/data/evidence/<run-id>.receipt.json`) on its output. Then, on the
-//!    host: `docker wait` blocks until the container has exited; its state
-//!    is read into a temporary file and checked (it parses; its full `Id`
-//!    is the cidfile's; `State.Status` is `exited`; `State.ExitCode` and
-//!    `State.OOMKilled` have their types); only then is it moved to
+//!    `--memory` gives `memory.swap.max` 0), kept after it exits.
+//!
+//!    **Operating condition.** During an official run the Mac stays on AC
+//!    power, and no automation that changes the power mode is active
+//!    (Shortcuts automations, third-party power utilities). The operator
+//!    confirms both before starting, and the procedure records it in
+//!    `operator-confirmation.txt` (the two lines below, exactly); the
+//!    report requires it for an official verdict.
+//!
+//!    **The power window.** `take` appends one sample, `<unix seconds>
+//!    <lowpowermode>`, from plain `pmset -g` (the mode in effect). A first
+//!    sample is taken synchronously, and the run does not start (the setup
+//!    is not consumed) unless it ends in ` 0`. A background loop then
+//!    samples every 10 s; a last sample is taken synchronously after the
+//!    evidence chain, and only then is the loop stopped. The run's bounds
+//!    are the host's clock: `run-start.txt` immediately before the
+//!    measured `docker run`, `run-end.txt` immediately after `docker wait`
+//!    returns. An official verdict needs every sample exactly `0`, the
+//!    first at or before `run-start.txt`, the last at or after
+//!    `run-end.txt`, and no gap over 15 s (a 10 s sleep plus the query)
+//!    ([`receipt::HostEvidence::window_reasons`]); this sees an automation
+//!    that turns Low Power Mode on and off again inside the window. The
+//!    receipt's own times (the VM's clock) are recorded beside the host
+//!    bounds, for information only.
+//!
+//!    **Exit evidence.** The launcher prints the run ID and the receipt's
+//!    path (`/data/evidence/<run-id>.receipt.json`) on its output. Then, on
+//!    the host: `docker wait` blocks until the container has exited; its
+//!    state is read into a temporary file and checked (it parses; its full
+//!    `Id` is the cidfile's; `State.Status` is `exited`; `State.ExitCode`
+//!    and `State.OOMKilled` have their types); only then is it moved to
 //!    `container-state.json`, its output saved, and the container removed.
 //!    If any step fails, the chain stops and the container stays, to be
-//!    inspected again. The power readings are then taken again. Around all
-//!    of it, a host-side sampler appends `<unix seconds> <lowpowermode>`
-//!    from plain `pmset -g` (the effective mode) every 10 s to
-//!    `pmset-window.txt`: started before the measured `docker run`,
-//!    stopped after the post-run readings and a further 10 s, so one
-//!    sample falls after the run's end. An official verdict needs every
-//!    sample exactly `0`, the first at or before the launcher's start and
-//!    the last at or after its end (the receipt's `launched_unix` and
-//!    `ended_unix`), and no gap over 30 s
-//!    ([`receipt::window_failures`]); this sees an automation that turns
-//!    Low Power Mode on and off again inside the window:
+//!    inspected again. The power profiles are then read again:
 //!
 //!    ```text
-//!    ( while :; do printf '%s %s\n' "$(date +%s)" "$(pmset -g | awk '/lowpowermode/{print $2}')"; sleep 10; done ) \
-//!      >> "$EV/host/pmset-window.txt" & PMSET_PID=$!
+//!    printf '%s\n' 'on-ac-power-throughout: yes' 'no-power-mode-automation: yes' \
+//!      > "$EV/host/operator-confirmation.txt"
+//!    take() { printf '%s %s\n' "$(date +%s)" "$(pmset -g | awk '/lowpowermode/{print $2}')"; }
+//!    take >> "$EV/host/pmset-window.txt"
+//!    tail -n 1 "$EV/host/pmset-window.txt" | grep -q ' 0$' \
+//!      || echo 'STOP: Low Power Mode is not 0; do not run the lines below' >&2
+//!    ( while :; do sleep 10; take; done ) >> "$EV/host/pmset-window.txt" & PMSET_PID=$!
+//!    date +%s > "$EV/host/run-start.txt"
 //!    docker --context desktop-linux run --platform linux/arm64 --cidfile "$EV/host/cid" \
 //!      --memory=768000000 --memory-swap=768000000 --cpuset-cpus=0,1 -v "$VOL":/data "$IMAGE" \
 //!      /src/target/release/deve-proto-bench spike2-run --role official --build-receipt /build-receipt.json \
 //!      --out-dir /data --out /data/evidence/$RUN.json
 //!    CID="$(cat "$EV/host/cid")"
 //!    docker --context desktop-linux wait "$CID" > "$EV/host/container-wait.txt" \
+//!      && date +%s > "$EV/host/run-end.txt" \
 //!      && docker --context desktop-linux inspect "$CID" > "$EV/host/container-state.tmp" \
 //!      && jq -e --arg cid "$CID" '.[0] | .Id == $cid and .State.Status == "exited"
 //!           and (.State.ExitCode | type == "number") and (.State.OOMKilled | type == "boolean")' \
@@ -181,10 +202,14 @@
 //!      && mv "$EV/host/container-state.tmp" "$EV/host/container-state.json" \
 //!      && docker --context desktop-linux logs "$CID" > "$EV/host/container-logs.txt" 2>&1 \
 //!      && docker --context desktop-linux rm "$CID"
+//!    take >> "$EV/host/pmset-window.txt"
+//!    kill "$PMSET_PID"; wait "$PMSET_PID" 2>/dev/null
 //!    pmset -g custom > "$EV/host/pmset-custom-after.txt"
 //!    pmset -g batt > "$EV/host/pmset-batt-after.txt"
-//!    sleep 10; kill "$PMSET_PID"
 //!    ```
+//!
+//!    If the check prints `STOP`, the setup has not been consumed: stop
+//!    there and run none of the lines below it.
 //!
 //! 5. **Report**, unlimited, on the same volume, with the host evidence
 //!    mounted read-only. The report checks the container's state against
@@ -285,9 +310,12 @@
 //!   (`pmset-custom-before.txt`, `pmset-custom-after.txt`; D40), no other
 //!   reading on or unknown, and no change; the window sampler's
 //!   `pmset-window.txt` shows the effective mode `0` in every sample,
-//!   from at or before the launch to at or after the end, with no gap over
-//!   30 s (a missing file, a `1`, a gap, a late start, an early stop or an
-//!   unparseable line is a reason; the samples are kept in the artifact);
+//!   from at or before the host's `run-start.txt` to at or after its
+//!   `run-end.txt` (both required), with no gap over 15 s (a missing file
+//!   or bound, a `1`, a gap, a late start, an early stop or an unparseable
+//!   line is a reason; the samples are kept in the artifact); the
+//!   operator's `operator-confirmation.txt` confirms AC power throughout
+//!   and no power-mode automation;
 //!   and the host preflight's
 //!   Docker checks hold (the `desktop-linux` context on a local socket, a
 //!   Docker Desktop server);
@@ -1588,13 +1616,13 @@ pub fn eligibility(
             Some(h) => {
                 r.extend(h.power_failures());
                 r.extend(h.preflight_failures());
-                // The effective mode through the whole run (fix
-                // verification of the fifth check).
-                r.extend(receipt::window_failures(
-                    h.files.get(receipt::PMSET_WINDOW_FILE).map(String::as_str),
-                    rc.launched_unix,
-                    rc.ended_unix,
-                ));
+                // The effective mode through the whole run, on the host's
+                // clock (fix checks of `d828dbcd8` and `3a172bbaf`); the
+                // receipt's times (the VM's clock) are recorded beside it
+                // in the artifact, not compared.
+                r.extend(h.window_reasons());
+                // The operating condition, confirmed by the operator.
+                r.extend(h.confirmation_failures());
             }
             None => r.push("the host's Low Power Mode is unknown: no --host-evidence".to_string()),
         }
@@ -2550,6 +2578,8 @@ pub fn assemble(
             "raw": launch.raw_path,
             "launched_unix": rc.launched_unix,
             "receipt_written_unix": rc.ended_unix,
+            "host_run_bounds": launch.host_evidence.as_ref().and_then(|h| h.run_bounds().ok()),
+            "bounds_note": "host_run_bounds (run-start.txt, run-end.txt, the host's clock) bound the power window; launched_unix and receipt_written_unix are the VM's clock, for information only",
             "db": rc.db,
             "db_mount": rc.db_mount,
             "frames": rc.frames,

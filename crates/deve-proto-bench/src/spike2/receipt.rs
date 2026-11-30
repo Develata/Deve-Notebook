@@ -711,8 +711,24 @@ pub const PMSET_CUSTOM_FILES: [&str; 2] = ["pmset-custom-before.txt", "pmset-cus
 /// post-run readings.
 pub const PMSET_WINDOW_FILE: &str = "pmset-window.txt";
 
-/// The longest gap allowed between two window samples, s.
-pub const PMSET_WINDOW_MAX_GAP_S: u64 = 30;
+/// The longest gap allowed between two window samples, s: the sampler's
+/// 10 s sleep plus the query's time.
+pub const PMSET_WINDOW_MAX_GAP_S: u64 = 15;
+
+/// The run's bounds on the host's clock (fix check of `3a172bbaf`): `date
+/// +%s` immediately before the measured `docker run`, and immediately
+/// after `docker wait` returns. The window samples are checked against
+/// these, never against the receipt's times, which are the VM's clock.
+pub const RUN_BOUND_FILES: [&str; 2] = ["run-start.txt", "run-end.txt"];
+
+/// The operator's confirmation of the operating condition (fix check of
+/// `3a172bbaf`): the file and the two lines it must hold, exactly.
+pub const OPERATOR_CONFIRMATION_FILE: &str = "operator-confirmation.txt";
+/// The lines [`OPERATOR_CONFIRMATION_FILE`] must hold.
+pub const OPERATOR_CONFIRMATION_LINES: [&str; 2] = [
+    "on-ac-power-throughout: yes",
+    "no-power-mode-automation: yes",
+];
 
 /// Why the window samples (`text`, the sampler's file; `None` if missing)
 /// do not show Low Power Mode off for the whole run from `start` to `end`
@@ -917,6 +933,52 @@ impl HostEvidence {
             ));
         }
         bad
+    }
+
+    /// The run's bounds on the host's clock ([`RUN_BOUND_FILES`]), or why
+    /// they are unknown.
+    pub fn run_bounds(&self) -> std::result::Result<(u64, u64), Vec<String>> {
+        let read = |f: &str| match self.files.get(f).map(|t| t.trim().parse::<u64>()) {
+            Some(Ok(t)) => Ok(t),
+            Some(Err(_)) => Err(format!(
+                "{f} is not one Unix time: the run's bounds are unknown"
+            )),
+            None => Err(format!("no {f}: the run's bounds on the host are unknown")),
+        };
+        match (read(RUN_BOUND_FILES[0]), read(RUN_BOUND_FILES[1])) {
+            (Ok(s), Ok(e)) if s <= e => Ok((s, e)),
+            (Ok(s), Ok(e)) => Err(vec![format!(
+                "the run ends at {e}, before its start at {s}"
+            )]),
+            (a, b) => Err([a.err(), b.err()].into_iter().flatten().collect()),
+        }
+    }
+
+    /// Why the window samples do not show Low Power Mode off for the whole
+    /// run, on the host's clock: the host bounds must be known
+    /// ([`HostEvidence::run_bounds`]) and covered ([`window_failures`]).
+    pub fn window_reasons(&self) -> Vec<String> {
+        match self.run_bounds() {
+            Ok((s, e)) => {
+                window_failures(self.files.get(PMSET_WINDOW_FILE).map(String::as_str), s, e)
+            }
+            Err(why) => why,
+        }
+    }
+
+    /// Why the operator's confirmation of the operating condition (AC
+    /// power throughout, no power-mode automation) is missing.
+    pub fn confirmation_failures(&self) -> Vec<String> {
+        match self.files.get(OPERATOR_CONFIRMATION_FILE) {
+            None => vec![format!(
+                "no {OPERATOR_CONFIRMATION_FILE}: the operating condition (AC power, no power-mode automation) is not confirmed"
+            )],
+            Some(t) => OPERATOR_CONFIRMATION_LINES
+                .iter()
+                .filter(|l| !t.lines().any(|x| x.trim() == **l))
+                .map(|l| format!("{OPERATOR_CONFIRMATION_FILE} does not confirm `{l}`"))
+                .collect(),
+        }
     }
 
     /// The host preflight (B6 fifth check 4), on the evidence taken before
@@ -1541,13 +1603,16 @@ mod tests {
         let mut on = ok.clone();
         on[5].1 = "1";
         assert_eq!(f(&samples(&on)).len(), 1);
-        // A gap: one sample missing between 1035 and 1055 (20 s is fine),
-        // three missing (40 s) is not.
+        // A gap: 15 s is fine, 16 s is not.
         let mut gap = ok.clone();
-        gap.remove(5);
-        assert!(f(&samples(&gap)).is_empty());
-        gap.drain(4..6);
-        assert_eq!(f(&samples(&gap)).len(), 1, "{:?}", f(&samples(&gap)));
+        gap[5].0 += 5;
+        assert!(
+            f(&samples(&gap)).is_empty(),
+            "15 s: {:?}",
+            f(&samples(&gap))
+        );
+        gap[5].0 += 1;
+        assert_eq!(f(&samples(&gap)).len(), 1, "16 s: {:?}", f(&samples(&gap)));
         // A late start, an early stop.
         assert_eq!(f(&samples(&ok[1..])).len(), 1, "late start");
         assert_eq!(f(&samples(&ok[..ok.len() - 2])).len(), 1, "early stop");
@@ -1566,6 +1631,57 @@ mod tests {
         // A missing or empty file.
         assert_eq!(window_failures(None, start, end).len(), 1);
         assert_eq!(f("").len(), 1);
+    }
+
+    #[test]
+    fn the_window_is_checked_against_the_host_bounds() {
+        let dir = std::env::temp_dir().join(format!("deve-b6-bounds-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let reasons = || HostEvidence::read(&dir).unwrap().window_reasons();
+        // Samples every 10 s from 1000 to 1100.
+        let window: String = (0..=10)
+            .map(|i| format!("{} 0\n", 1_000 + 10 * i))
+            .collect();
+        std::fs::write(dir.join(PMSET_WINDOW_FILE), &window).unwrap();
+        // Missing host bounds: ineligible.
+        assert_eq!(reasons().len(), 2, "{:?}", reasons());
+        std::fs::write(dir.join(RUN_BOUND_FILES[0]), "1000\n").unwrap();
+        assert_eq!(reasons().len(), 1, "{:?}", reasons());
+        // Covered by the host bounds: fine (whatever the VM's clock said).
+        std::fs::write(dir.join(RUN_BOUND_FILES[1]), "1100\n").unwrap();
+        assert!(reasons().is_empty(), "{:?}", reasons());
+        // Not covered: the run ended on the host after the last sample.
+        std::fs::write(dir.join(RUN_BOUND_FILES[1]), "1101\n").unwrap();
+        assert_eq!(reasons().len(), 1, "{:?}", reasons());
+        // Bounds that do not parse, or run backwards.
+        std::fs::write(dir.join(RUN_BOUND_FILES[1]), "soon\n").unwrap();
+        assert_eq!(reasons().len(), 1);
+        std::fs::write(dir.join(RUN_BOUND_FILES[1]), "999\n").unwrap();
+        assert_eq!(reasons().len(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_operator_must_confirm_the_operating_condition() {
+        let dir = std::env::temp_dir().join(format!("deve-b6-confirm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fails = || HostEvidence::read(&dir).unwrap().confirmation_failures();
+        assert_eq!(fails().len(), 1, "missing");
+        std::fs::write(
+            dir.join(OPERATOR_CONFIRMATION_FILE),
+            "on-ac-power-throughout: yes\n",
+        )
+        .unwrap();
+        assert_eq!(fails().len(), 1, "half");
+        std::fs::write(
+            dir.join(OPERATOR_CONFIRMATION_FILE),
+            OPERATOR_CONFIRMATION_LINES.join("\n"),
+        )
+        .unwrap();
+        assert!(fails().is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -238,18 +238,19 @@ fn a_tiny_run_writes_a_complete_artifact() {
     for f in ["pmset-custom-before.txt", "pmset-custom-after.txt"] {
         std::fs::write(host.join(f), custom(0, 0)).unwrap();
     }
-    // The window sampler's file, every 10 s from before the launch to
-    // after the end, all off.
-    let (t0, t1) = (
-        rc["launched_unix"].as_u64().unwrap(),
-        rc["ended_unix"].as_u64().unwrap(),
-    );
-    let window: String = (0..)
-        .map(|i| t0 - 5 + 10 * i)
-        .take_while(|&t| t < t1 + 15)
-        .map(|t| format!("{t} 0\n"))
-        .collect();
+    // The window sampler's file, every 10 s from the host's run start to
+    // its end, all off, with the host bounds and the operator's
+    // confirmation. The bounds are the host's, not the receipt's.
+    let (t0, t1) = (1_800_000_000u64, 1_800_000_100u64);
+    let window: String = (0..=10).map(|i| format!("{} 0\n", t0 + 10 * i)).collect();
     std::fs::write(host.join("pmset-window.txt"), window).unwrap();
+    std::fs::write(host.join("run-start.txt"), format!("{t0}\n")).unwrap();
+    std::fs::write(host.join("run-end.txt"), format!("{t1}\n")).unwrap();
+    std::fs::write(
+        host.join("operator-confirmation.txt"),
+        "on-ac-power-throughout: yes\nno-power-mode-automation: yes\n",
+    )
+    .unwrap();
     std::fs::write(
         host.join("docker-context.json"),
         r#"[{"Name":"desktop-linux","Endpoints":{"docker":{"Host":"unix:///x/docker.sock"}}}]"#,
