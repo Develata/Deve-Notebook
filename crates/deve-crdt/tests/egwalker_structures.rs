@@ -493,3 +493,84 @@ fn rebuild_splits_a_large_base_run() {
     }
     assert_eq!(r.internal_base(), Some(300), "rebuilt from {{300}}");
 }
+
+/// Replicas that mostly type backwards (inserts at position 0, Phase 2 P0)
+/// on concurrent branches, so the internal state holds long chains of
+/// left-child edges and `integrate` climbs them through the walker. Event
+/// `i` has ID `i + 1`.
+fn backward_branches(
+    replicas: usize,
+    steps: usize,
+    merge_percent: u64,
+    seed: u64,
+) -> Vec<TextEvent> {
+    let mut rng = Rng::new(seed);
+    let mut events: Vec<TextEvent> = Vec::new();
+    let mut parent_idx: Vec<Vec<usize>> = Vec::new();
+    // Per replica: the indices of the events it has seen.
+    let mut seen: Vec<Vec<usize>> = vec![Vec::new(); replicas];
+    for _ in 0..steps {
+        let r = usize::try_from(rng.below(replicas as u64)).unwrap();
+        if rng.below(100) < merge_percent {
+            let other = usize::try_from(rng.below(replicas as u64)).unwrap();
+            let mut union: Vec<usize> = seen[r].iter().chain(&seen[other]).copied().collect();
+            union.sort_unstable();
+            union.dedup();
+            seen[r] = union;
+            continue;
+        }
+        let mut mine = seen[r].clone();
+        mine.sort_unstable();
+        // The replica's text at its version, to keep positions in range.
+        let mut view = ReferenceText::default();
+        for &i in &mine {
+            view.apply(&events[i]).unwrap();
+        }
+        let len = u32::try_from(view.visible().len()).unwrap();
+        let named: std::collections::HashSet<usize> = mine
+            .iter()
+            .flat_map(|&i| parent_idx[i].iter().copied())
+            .collect();
+        let heads: Vec<usize> = mine.into_iter().filter(|i| !named.contains(i)).collect();
+        let parents: Vec<u64> = heads.iter().map(|&i| i as u64 + 1).collect();
+        let id = events.len() as u64 + 1;
+        let author = r as u64 + 1;
+        let roll = rng.below(100);
+        let ev = if roll < 15 && len > 0 {
+            let pos = u32::try_from(rng.below(u64::from(len))).unwrap();
+            let n = 1 + u32::try_from(rng.below(u64::from((len - pos).min(3)))).unwrap();
+            del(id, author, &parents, pos, n)
+        } else {
+            let pos = if roll < 80 {
+                0
+            } else {
+                u32::try_from(rng.below(u64::from(len) + 1)).unwrap()
+            };
+            let text = ["z", "y", "xw"][usize::try_from(rng.below(3)).unwrap()];
+            ins(id, author, &parents, pos, text)
+        };
+        events.push(ev);
+        parent_idx.push(heads);
+        seen[r].push(events.len() - 1);
+    }
+    events
+}
+
+/// Backward typing on long branches, in creation order and in random causal
+/// orders, at node capacities 3–5: the kernel against the reference, with
+/// every invariant, (W6) `left_stops` included, checked along the way.
+#[test]
+fn backward_typing_branches_match_the_reference() {
+    let mut orders = Rng::new(0x90_0000_0001);
+    let mut most = 0;
+    for seed in 0..10u64 {
+        let replicas = 2 + usize::try_from(seed % 3).unwrap();
+        let events = backward_branches(replicas, 250, 3, 0x90_1000 + seed);
+        let cap = 3 + usize::try_from(seed % 3).unwrap();
+        let creation: Vec<usize> = (0..events.len()).collect();
+        most = most.max(compare(&events, &creation, cap, 20));
+        let order = random_delivery_order(&events, &mut orders);
+        most = most.max(compare(&events, &order, cap, 20));
+    }
+    assert!(most > 50, "the internal state stayed small: {most} records");
+}
