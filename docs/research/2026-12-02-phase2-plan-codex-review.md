@@ -4,8 +4,10 @@
 - **Reviewer:** Codex CLI, `gpt-6.2-sol`, reasoning effort `high`, read-only sandbox. Exit 0, 336 s.
 - **Verdict: BLOCK.** There are 6 blockers, 8 should-fix items and 2 to verify.
 - **Disposition:**
-  - Claude checked every finding against the cited sources: B5 §A.7's fixpoint rule, ADR 0024 decision 6, and the encoding in B6 `authority.rs`.
-  - All were accepted.
+  - **Verified against the cited text:** B1 (B5 §A.7's fixpoint rule, `ledger.rs` `settle`), B2 (ADR 0024 decision 6), B4 (B5 G4 and G9), S9 (`ledger_holds.rs`, `ledger_scenarios.rs`), S13 (the `authority.rs` encoding) and S14 (ADR 0025 §4, the STORE cases).
+  - **Accepted on reasoning:** B3, B5, B6, S7, S8, S10, S11 and S12. Their citations are documents read earlier in the session, and the failure scenarios follow from them.
+  - **Not verified:** V15 and V16, and the external links (redb, Cargo, Tokio, RFC 9106, OpenSSH). They are accepted as cautions.
+  - All 16 findings were accepted.
   - r2 maps each one to its change: `docs/work/2.md`, "Changes in r2".
 - **Paths:** home-directory paths in the output are redacted to `~`.
 
