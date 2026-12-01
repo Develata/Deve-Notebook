@@ -9,6 +9,9 @@
   - **Claude verified** Codex's redb locking claim against the 5.0.0 source and CHANGELOG. 5.0.0 takes OFD byte-range locks, and architecture §5 is corrected.
   - **Claude verified** Opus's claims about redb's `ephemeral_savepoint` and `restore_savepoint` (`transactions.rs:1219`, `:1262`).
   - **Claude read** the brute-force check's output (`n7.log`).
+- **Later rounds:**
+  - The narrow re-review and two confirmations followed (sections 3–5). The last passed with no blocker on `52f7cbd4c`, which closes the design review.
+  - Each blocker found was verified by Claude against the cited text and fixed. The fixes are in the plan's "Changes after the design review of r4".
 - **Evidence kept:** `2026-12-02-phase2-r4-design-review/` holds the Opus reviewer's brute-force check of the reachability index, its two mutants, and the output log.
 - **Paths:** home-directory and scratch paths are redacted.
 
@@ -199,3 +202,51 @@ I reviewed commit 35c369986 and found no blocker. There are six SHOULD_FIX findi
 - ADR 0025, only skimmed.
 
 **PASS / no blocker.** Finding 1 should be amended before P1 runs, because the switch criterion is fixed in advance.
+
+## 3. Narrow re-review of the fixes, `35c369986..a24a6f803` (Codex `gpt-6.2-sol`, high): BLOCK (verbatim)
+
+**BLOCK。** 已核对 `main@a24a6f803`、指定 Git diff 和附件副本。B2、B3 已解决，B1 仍有 A1 反例。新增的唤醒顺序还会让本可结算的请求一直返回 `waiting`。
+
+###### 前轮阻塞项
+
+- **BLOCKER · B1 PARTIAL** — [S2 请求日志](docs/work/2.md#L234-L239)保存了数据库实例、请求 ID 和规范化字节，[P6](docs/work/2.md#L406-L411)也加入了真实 CLI 重启用例。但[去重键](docs/work/2.md#L94)还包含创建设备键。请求在键 A 下提交、丢回复，重启后会话绑定到 B，即使重发相同字节也会查错命名空间，可能再次执行。最小修复是持久化原创建键，重发前验证实例和会话绑定，无法恢复绑定时保留条目。只有匹配原键、请求 ID 和摘要的终态回执才可清除条目。P6 加入换键重连用例。 [ADR 0024 决定 6](docs/adr/0024-remote-client-mode.md#L211-L226)
+- **B2 RESOLVED** — [Q4](docs/work/2.md#L94)将本机会话取键限定在 Phase 2。本地之外的入口从冻结交付证明取原创建键及结算 origin，转交旧键条目仍落在原命名空间。 [ADR 0024 决定 4、6](docs/adr/0024-remote-client-mode.md#L150-L156) · [结算归属](docs/adr/0024-remote-client-mode.md#L211-L217)
+- **B3 RESOLVED** — [P4](docs/work/2.md#L320-L328)把解密核对放在 owner CLI 的创建、恢复和重试路径，host 打开时校验公开 descriptor 与固定的 `RepoId`。密钥文件先完整写入并同步，再无替换发布。计划也覆盖了两类初始化竞争和首个 Grant 提交前后的 kill 边界。
+
+###### 增量发现
+
+- **BLOCKER** — [S1 唤醒顺序](docs/work/2.md#L195-L207)。已 parked 的 `P` 等待 `A`，原子请求 `[A, B]` 中 `B` 又依赖 `P`。按新增顺序，试判 `B` 时 `P` 仍未被唤醒，请求返回 `waiting` 并回滚 `A`，原样重发会重复这一结果。B5 在 `A` 接纳后会重判 `P`，合法的 `P` 本可满足 `B`。最小修复是在私有 trial 内先处理后续请求 op 所需的因果唤醒，整体失败时一并回滚，并加入此向量。 [B5 §A.7](docs/work/1b-b5.md#L224-L243) · [ADR 0024 决定 6](docs/adr/0024-remote-client-mode.md#L196-L210)
+- **SHOULD_FIX** — [S1 savepoint](docs/work/2.md#L207)在 `ExclusiveWriter` 可用。redb 5.0.0 要求先取 savepoint，再打开任何数据表，即使开表只是查去重记录。`MultiWriter` 禁用 ephemeral savepoint，`restore_savepoint(&mut self, …)` 中途失败会毒化事务。写明顺序和失败路径，释放表句柄后再恢复，恢复成功后才可写拒绝回执。 [redb `transactions.rs:1207–1265`](https://github.com/cberner/redb/blob/v5.0.0/src/transactions.rs#L1207-L1265)
+- **SHOULD_FIX** — [S1 停机规则](docs/work/2.md#L208-L212)与 A1、订阅恢复方向相容。redb 的提交调用报错时，事务可能已经完整耐久化。[P5](docs/work/2.md#L383-L388)却把停机用例列在“同一个存活 host”下，且一次注错可以只覆盖回滚分支。把用例移到 P6，分别注入未耐久和已耐久后报错，断言旧 host 不发终态回执或事件，真实 CLI 重发只产生一次效果，旧游标能补回已提交事件。若只能重取快照，保证应表述为恢复到已提交视图。 [redb `transactions.rs:1644–1659`](https://github.com/cberner/redb/blob/v5.0.0/src/transactions.rs#L1644-L1659) · [ADR 0024 决定 3](docs/adr/0024-remote-client-mode.md#L68-L85)
+- **SHOULD_FIX** — [Q6 与 S2 身份绑定](docs/work/2.md#L227-L233)。挑战证明另一设备键的持有，与同 UID 信任模型相容。边界在于 Q4 的普通命令由 host 键签名，若采用另一设备的 Grant，B5 会返回 `SignerMismatch`。将普通命令限定为 host 自有键绑定，另一键走 P4 的客户端签名路径。根签名只免除会话设备 Grant 要求，仍须走完整 B5 校验，例如根签但引用非 Grant 的 `Revocation` 必须拒绝。挑战消息应绑定独立用途、`RepoId` 和本次会话的新鲜挑战。 [Q6](docs/work/2.md#L96) · [B5 §B.1、§B.4](docs/work/1b-b5.md#L288-L296) · [签名者检查](docs/work/1b-b5.md#L369-L379) · [ADR 0024 决定 4](docs/adr/0024-remote-client-mode.md#L88-L99)
+- **SHOULD_FIX** — [S1 索引验收](docs/work/2.md#L157-L181)。一个根有 \(m\) 个直接子节点时，按当前扩链规则至少需要 \(m\) 条链，按分叉顶点计却只有一个分叉点。另有“probe 数与历史无关”和 `O(d log k)` 两种口径。按根和额外分支计数，并区分逻辑查询次数、底层索引访问次数和 A3 的历史重验数，否则 P1 可能按不同口径淘汰同一候选。
+- **SHOULD_FIX** — [架构 §5](docs/architecture.md#L84)已修正常规锁机制，还需限定精确表述。Linux/macOS 的原生路径用 `F_OFD_SETLK`，Windows 用 `LockFileEx`。可写 `ExclusiveWriter` 分三段加锁，留出后端保留字节，锁冲突映射为 `DatabaseAlreadyOpen`。范围锁返回 `Unsupported` 时才尝试整文件回退。Linux 另有一次短暂的 `File::try_lock` 旧版兼容探测，两种锁都不支持时源码甚至允许无锁打开。最小修复是说明这些边界，并把 Q10 的独占保证限定在支持锁的文件系统上。双进程测试验证的是排他打开及释放后的重开。 [range_lock.rs:161–196、334–429](https://github.com/cberner/redb/blob/v5.0.0/src/tree_store/page_store/file_backend/range_lock.rs#L334-L429) · [optimized.rs:81–120、216–229](https://github.com/cberner/redb/blob/v5.0.0/src/tree_store/page_store/file_backend/optimized.rs#L81-L120) · [page_manager.rs:712–775](https://github.com/cberner/redb/blob/v5.0.0/src/tree_store/page_store/page_manager.rs#L712-L775) · [CHANGELOG.md:60–66](https://github.com/cberner/redb/blob/v5.0.0/CHANGELOG.md#L60-L66) · [双进程测试](crates/deve-proto-bench/tests/redb_lock.rs#L50-L63)
+
+###### 前轮 SHOULD_FIX 复验
+
+| 结果 | 条目 |
+|---|---|
+| 已覆盖 | 拒绝回执耐久化及依赖用例、A3 冷暖追加观测与阈值、读侧限额和交接、批次交接和 P6 锁用例、B6 反例和尾延迟归属、P8 映射与 checkout 验收。 [S1](docs/work/2.md#L147-L151) · [P2](docs/work/2.md#L301-L308) · [P6](docs/work/2.md#L419-L427) · [P7/P8](docs/work/2.md#L445-L465) |
+| 部分覆盖 | 无有效设备 Grant 时的恢复已加用例，签名边界见上。A4 已要求比较 H/E 和回执内错误码，但清单还未逐项标 H/E/L。Q1 和远程 WSS 范围已修，Q5 的旧文仍粘在 `\| P4 \|` 之后，且 P4 错误码仍与 Q5 的两类解密错误冲突。最小修复是补齐标注、删掉尾部旧文，并让 P4 按 Q5 分别验收。 [Q5](docs/work/2.md#L95) · [S2 命令表](docs/work/2.md#L254-L267) · [P4 错误码](docs/work/2.md#L336-L340) · [age 0.12.1 错误类型](https://docs.rs/age/0.12.1/age/enum.DecryptError.html) |
+
+**NEEDS_VERIFICATION** — 本次只读复审未运行构建、真实 CLI/host 崩溃注入、双平台 IPC 或锁测试，也未重跑索引穷举、性能基准或验证断电恢复。范围限于指定 diff 及其与所列契约的衔接。
+
+**BLOCK**
+
+## 4. Confirmation of the blocker fixes, `a24a6f803..10851d850` (Codex `gpt-6.2-sol`, medium): BLOCK (verbatim)
+
+1. **B1 — RESOLVED。** CLI journal 持久化原 creating key，重发前核对数据库实例与会话绑定。换钥后若无法恢复原绑定，条目保留，重发停止。终态回执也须匹配原 key、请求 ID 和摘要，符合 ADR 0024 决议 6 的去重约定。[S2 §1](~/gitclone/Deve-Notebook/docs/work/2.md:250) · [ADR 0024](~/gitclone/Deve-Notebook/docs/adr/0024-remote-client-mode.md:218)
+
+2. **唤醒 — NOT RESOLVED。BLOCKER** — S1 的提前唤醒修复了原 `[A, B]` 案例。容量以内，只要提交前排空延后队列，B5 的最终状态与重评顺序无关。容量边界上，设文档 X 只余一个字符额度，`B` 和等待 `A` 的 `P` 各写一个字符，且 `B` 不依赖 `P`。按参考账本逐操作跑定点，`A` 先唤醒 `P`，随后 `B` 被 hold，整单拒绝。新规则让 `B` 先占额度，整单可提交。A.7 允许不同到达顺序产生不同结果，这里却是同一输入顺序下调度策略改变了终态回执。最小修复是每步跑完定点。若要优先保障请求内操作，须明确并批准批次调度语义。[S1](~/gitclone/Deve-Notebook/docs/work/2.md:202) · [B5 A.7](~/gitclone/Deve-Notebook/docs/work/1b-b5.md:241) · [参考账本](~/gitclone/Deve-Notebook/crates/deve-ledger/src/ledger.rs:436)
+
+3. **新增 BLOCKER** — P1 的链数验收公式会误判合法合流。按 `x,y,u,v` 插入，`x,y` 为根，`u` 依赖 `x`，`v` 依赖 `x,y`。`u` 延长 `x` 的链，`v` 延长 `y` 的链，实际是两条。按新增的 `m−1` 规则，`x` 有两个子节点，会多算一条。按实际选中的续链接计数 `k = 节点数 − 续链接数` 即可。另核对了 redb 5.0.0 的 savepoint 前置条件，与修订一致。[S1 验收条件](~/gitclone/Deve-Notebook/docs/work/2.md:178) · [redb 官方 API](https://docs.rs/redb/5.0.0/redb/struct.WriteTransaction.html#method.ephemeral_savepoint)
+
+BLOCK
+
+## 5. Confirmation, `10851d850..52f7cbd4c` (Codex `gpt-6.2-sol`, medium): PASS / no blocker (verbatim)
+
+1. Finding 1: **RESOLVED**。每个请求 op 判定后，试算先按参考 `settle` 的到达顺序跑完整不动点，再判定下一 op。被唤醒的请求外 op 可以先占容量，并通过请求内 op 的结果影响回执，符合 B5 A.7 / G10。`waiting` 和 `rejected` 都回滚整个试算，符合 ADR 0024 决策 6。[试算规则](~/gitclone/Deve-Notebook/docs/work/2.md:204) · [参考实现](~/gitclone/Deve-Notebook/crates/deve-ledger/src/ledger.rs:477) · [Rust `pop_first`]​(https://doc.rust-lang.org/stable/std/collections/struct.BTreeSet.html#method.pop_first) · [B5 A.7](~/gitclone/Deve-Notebook/docs/work/1b-b5.md:243) · [ADR 0024](~/gitclone/Deve-Notebook/docs/adr/0024-remote-client-mode.md:206)
+2. Finding 2: **RESOLVED**。每个 admitted op 要么新开一条链，要么延长一条链。`k = admitted ops − 实际延长次数` 按索引实际选择计数，因此合并子节点延长任一父节点的链时都只扣一次。[链数公式](~/gitclone/Deve-Notebook/docs/work/2.md:180)
+3. 未发现此 diff 引入的新阻塞。本次仅核对设计文本与参考实现，未运行 Phase 2 的实现或验收测试。
+
+PASS / no blocker
