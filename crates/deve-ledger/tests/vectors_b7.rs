@@ -38,13 +38,14 @@ const VECTORS_B7_JSON: &str = include_str!(concat!(
 const FIXTURE_ROWS: [&str; 6] = ["m3", "m4", "m5", "tu", "AN2", "AN4"];
 
 /// The hand-built ops, in dependency order.
-const HAND_BUILT: [&str; 5] = ["b7rv", "b7d", "b7u1", "b7u2", "b7an"];
+const HAND_BUILT: [&str; 6] = ["b7rv", "b7d", "b7u1", "b7u2", "b7u3", "b7an"];
 
-/// Every op the file depends on or holds, in a causal order.
-const DELIVERY: [&str; 19] = [
-    "g1", "g2", "c0", "t0", "tX", "k1", "m1", "m2", "m3", "m4", "m5", "tu", "AN2", "AN4", "b7rv",
-    "b7d", "b7u1", "b7u2", "b7an",
+/// Every op the file depends on or holds, in a causal order, in three
+/// stages: up to the moves `tu` undoes, then `tu`, then the rest.
+const BEFORE_UNDO: [&str; 11] = [
+    "g1", "g2", "c0", "t0", "tX", "k1", "m1", "m2", "m3", "m4", "m5",
 ];
+const AFTER_UNDO: [&str; 8] = ["AN2", "AN4", "b7rv", "b7d", "b7u1", "b7u2", "b7u3", "b7an"];
 
 fn vectors_b7() -> serde_json::Value {
     serde_json::from_str(VECTORS_B7_JSON).expect("vectors_b7.json parses")
@@ -94,7 +95,7 @@ impl B7 {
                 name: "\u{e9}t\u{e9}".to_owned(),
             }),
         );
-        // b7u1: Insert{2, U+00E9 U+20AC U+1D11E} in c0, parents {t0}.
+        // b7u1: Insert{2, U+00E9 U+20AC U+1D11E "z"} in c0, parents {t0}.
         b7.add(
             "b7u1",
             Target::Doc(c0),
@@ -103,10 +104,10 @@ impl B7 {
             &[],
             Payload::Insert {
                 pos: 2,
-                text: "\u{e9}\u{20ac}\u{1d11e}".to_owned(),
+                text: "\u{e9}\u{20ac}\u{1d11e}z".to_owned(),
             },
         );
-        // b7u2: Delete{3, 1} in c0, parents {b7u1}.
+        // b7u2: Delete{3, 1} in c0 (the U+20AC), parents {b7u1}.
         let b7u1 = b7.id("b7u1");
         b7.add(
             "b7u2",
@@ -115,6 +116,16 @@ impl B7 {
             &[b7u1],
             &[],
             Payload::Delete { pos: 3, len: 1 },
+        );
+        // b7u3: Delete{4, 1} in c0 (the "z", after U+1D11E), parents {b7u2}.
+        let b7u2 = b7.id("b7u2");
+        b7.add(
+            "b7u3",
+            Target::Doc(c0),
+            7006,
+            &[b7u2],
+            &[],
+            Payload::Delete { pos: 4, len: 1 },
         );
         // b7an: Anchor "b7", "frontière U+1D11E", frontier {m1, tX}, with
         // auth_deps {m1, tX}.
@@ -269,6 +280,12 @@ fn vector_bytes_decode_directly() {
 
 /// The file covers each gap of L0, case by case, and L0's own ops cover
 /// none of them (so the gap was real).
+///
+/// Each case lists its **instances**, ops of the uncovered encoding, and
+/// its **companions**, ops that exercise it without being one: the moves a
+/// tree `Undo` covers, and the deletes whose positions count an inserted
+/// text's scalars. Every instance must satisfy the case's predicate, and
+/// every companion its own relation to the instances.
 #[test]
 fn cases_cover_the_l0_gaps() {
     let v = vectors_b7();
@@ -295,65 +312,142 @@ fn cases_cover_the_l0_gaps() {
     ];
     let cases = v["cases"].as_object().unwrap();
     assert_eq!(cases.len(), checks.len());
+    let names = |case: &str, field: &str| -> Vec<String> {
+        cases[case][field]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n.as_str().unwrap().to_owned())
+            .collect()
+    };
     let l0 = support::vectors();
     for (case, holds) in checks {
-        let names = cases[case].as_array().unwrap();
-        assert!(!names.is_empty(), "{case}");
-        let first = names[0].as_str().unwrap();
-        assert!(holds(&b7.get(first).op), "{case}: {first}");
-        assert!(
-            holds(&decode(v["ops"][first]["body"].as_str().unwrap())),
-            "{case}: {first} from the file"
-        );
+        let instances = names(case, "instances");
+        assert!(!instances.is_empty(), "{case}");
+        for name in &instances {
+            assert!(holds(&b7.get(name).op), "{case}: {name}");
+            assert!(
+                holds(&decode(v["ops"][name]["body"].as_str().unwrap())),
+                "{case}: {name} from the file"
+            );
+        }
         for (name, op) in l0["ops"].as_object().unwrap() {
             assert!(
                 !holds(&decode(op["body"].as_str().unwrap())),
                 "{case}: L0 already has {name}"
             );
         }
+        let companions = names(case, "companions");
+        for name in &companions {
+            assert!(!holds(&b7.get(name).op), "{case}: {name} is a companion");
+        }
+        match case {
+            // The tree `Undo` covers its companions: tree moves of its
+            // target author and intent.
+            "undo_tree" => {
+                let Payload::Undo { target } = &b7.get(&instances[0]).op.payload else {
+                    unreachable!()
+                };
+                assert_eq!(companions, ["m4", "m5"]);
+                for name in &companions {
+                    let op = &b7.get(name).op;
+                    assert!(matches!(op.payload, Payload::Move(_)), "{name}");
+                    assert_eq!((op.author, op.intent), (target.author, target.intent));
+                }
+            }
+            // Deletes in the inserted text's document, each on the version
+            // its predecessor left: b7u1 ← b7u2 ← b7u3.
+            "insert_non_ascii" => {
+                assert_eq!(companions, ["b7u2", "b7u3"]);
+                let mut prev = b7.get(&instances[0]);
+                for name in &companions {
+                    let op = &b7.get(name).op;
+                    assert!(matches!(op.payload, Payload::Delete { .. }), "{name}");
+                    assert_eq!(op.target, prev.op.target, "{name}");
+                    assert_eq!(op.parents.iter().copied().collect::<Vec<_>>(), [prev.id]);
+                    prev = b7.get(name);
+                }
+            }
+            _ => assert!(companions.is_empty(), "{case}"),
+        }
     }
-    // `b7d`'s name and `b7an`'s message are UTF-8 counted in bytes; `b7u1`'s
-    // `str` is 9 bytes for 3 scalars, and positions count scalars (F1).
-    let b7u1 = &b7.get("b7u1").body;
+    // Text is UTF-8 counted in bytes, positions count scalars (F1).
+    // `b7u1`: tag 01, pos u32 2, str length u32 10, then C3 A9, E2 82 AC,
+    // F0 9D 84 9E, 7A.
     assert!(
-        // tag 01, pos u32 2, str length u32 9, then C3 A9, E2 82 AC, F0 9D 84 9E.
-        b7u1.ends_with(&unhex("010000000200000009c3a9e282acf09d849e")),
-        "b7u1 payload: Insert, pos 2, a 9-byte str"
+        b7.get("b7u1")
+            .body
+            .ends_with(&unhex("01000000020000000ac3a9e282acf09d849e7a")),
+        "b7u1 payload: Insert, pos 2, a 10-byte str"
     );
+    // `b7u3` deletes position 4 of "ab" U+00E9 U+1D11E "z": the "z" as a
+    // scalar position, which is UTF-16 unit 5.
+    let version = "ab\u{e9}\u{1d11e}z";
+    assert_eq!(version.chars().nth(4), Some('z'));
+    assert_eq!(
+        version.chars().take(4).map(char::len_utf16).sum::<usize>(),
+        5
+    );
+    assert_eq!(
+        b7.get("b7u3").op.payload,
+        Payload::Delete { pos: 4, len: 1 }
+    );
+}
+
+/// The tree entries of `m1` and `c0`, as `(parent, name)`.
+fn placed(l: &Ledger, b7: &B7) -> [(NodeId, String); 2] {
+    let nodes = l.tree().nodes();
+    ["m1", "c0"].map(|n| {
+        let e = &nodes[&node(&b7.world, n)];
+        (e.parent, e.name.clone())
+    })
 }
 
 /// Delivered with their closure in a causal order to a ledger pinned to
 /// `R1`, every op is admitted except `AN4` (`InvalidAnchor:NotAntichain`,
-/// §F); then the kernels show what each case encodes: `m3` and `b7d` are
-/// directories, `b7rv` re-applies the moves `tu` undid with level
-/// `UNDO_OWN` (undo spec V3), `b7u2` deletes the U+20AC of `b7u1`, and
-/// `b7an`'s two-element frontier is admitted.
+/// §F). The kernels show what each case encodes:
+///
+/// - the tree `Undo` and `Revert` each change the tree: after `m5`, `m1` and
+///   `c0` are under `m3`; `tu` undoes intent p10 (`m4`, `m5`), putting `m1`
+///   back under `ROOT` as "b.md" (`m2`) and `c0` as "notes.md" (`c0`); `b7rv`
+///   reverts `tu`, so both are under `m3` again, with level `UNDO_OWN`
+///   (undo spec V3);
+/// - `m3` and `b7d` are directories;
+/// - `b7u2` deletes the U+20AC of `b7u1` and `b7u3` its "z", at scalar
+///   position 4 (UTF-16 unit 5);
+/// - `b7an`'s two-element frontier is admitted.
 #[test]
 fn ledger_admits_each_case() {
     let b7 = B7::build();
     let mut l: Ledger = ledger(&[1]);
-    for name in DELIVERY {
+    let deliver = |l: &mut Ledger, name: &str| {
         let want = if name == "AN4" {
             "new:InvalidAnchor:NotAntichain"
         } else {
             "new:admitted"
         };
         assert_eq!(l.deliver(&frame(b7.get(name))).to_string(), want, "{name}");
-    }
-
-    let nodes = l.tree().nodes();
+    };
     let m3 = node(&b7.world, "m3");
-    let b7d = NodeId(b7.id("b7d").0);
-    assert_eq!(l.node_kind(&m3), Some(NodeKind::Dir));
-    assert_eq!(l.node_kind(&b7d), Some(NodeKind::Dir));
-    assert_eq!(nodes[&b7d].parent, m3);
-    assert_eq!(nodes[&b7d].name, "\u{e9}t\u{e9}");
-    // `tu` undid intent p10 (`m4`, `m5`); `b7rv` reverts `tu`, so both
-    // moves stand again: `m1` and `c0` are under `m3`.
-    for (n, name) in [("m1", "a.md"), ("c0", "notes.md")] {
-        let entry = &nodes[&node(&b7.world, n)];
-        assert_eq!((entry.parent, entry.name.as_str()), (m3, name), "{n}");
+    let root = NodeId::ROOT;
+
+    for name in BEFORE_UNDO {
+        deliver(&mut l, name);
     }
+    let under_m3 = [(m3, "a.md".to_owned()), (m3, "notes.md".to_owned())];
+    assert_eq!(placed(&l, &b7), under_m3, "after m5");
+
+    deliver(&mut l, "tu");
+    assert_eq!(
+        placed(&l, &b7),
+        [(root, "b.md".to_owned()), (root, "notes.md".to_owned())],
+        "after tu"
+    );
+
+    for name in AFTER_UNDO {
+        deliver(&mut l, name);
+    }
+    assert_eq!(placed(&l, &b7), under_m3, "after b7rv");
     assert_eq!(
         l.control_level(&b7.id("tu")),
         Some((Level::UndoOwn, actor("P")))
@@ -363,9 +457,16 @@ fn ledger_admits_each_case() {
         Some((Level::UndoOwn, actor("P")))
     );
 
+    let nodes = l.tree().nodes();
+    let b7d = NodeId(b7.id("b7d").0);
+    assert_eq!(l.node_kind(&m3), Some(NodeKind::Dir));
+    assert_eq!(l.node_kind(&b7d), Some(NodeKind::Dir));
+    assert_eq!(nodes[&b7d].parent, m3);
+    assert_eq!(nodes[&b7d].name, "\u{e9}t\u{e9}");
+
     // Document c0, restricted to `t0`, `tX` and `b7u1` (the diagnostic text
-    // also holds `k1`'s proposal "z"): "Xab", then U+00E9 U+1D11E; U+20AC,
-    // `CharId (b7u1, 1)`, is deleted.
+    // also holds `k1`'s proposal "z"): "Xab", then U+00E9 U+1D11E. U+20AC,
+    // `CharId (b7u1, 1)`, and "z", `(b7u1, 3)`, are deleted.
     let c0 = node(&b7.world, "c0");
     let mine = [b7.id("t0"), b7.id("tX"), b7.id("b7u1")];
     let visible: Vec<_> = l
@@ -379,16 +480,11 @@ fn ledger_admits_each_case() {
     assert_eq!(text, "Xab\u{e9}\u{1d11e}");
     let b7u1 = b7.id("b7u1");
     let ids: Vec<CharId> = visible.iter().map(|c| c.id).collect();
-    assert!(ids.contains(&CharId {
-        op: b7u1,
-        offset: 0
-    }));
-    assert!(!ids.contains(&CharId {
-        op: b7u1,
-        offset: 1
-    }));
-    assert!(ids.contains(&CharId {
-        op: b7u1,
-        offset: 2
-    }));
+    for (offset, present) in [(0, true), (1, false), (2, true), (3, false)] {
+        assert_eq!(
+            ids.contains(&CharId { op: b7u1, offset }),
+            present,
+            "(b7u1, {offset})"
+        );
+    }
 }

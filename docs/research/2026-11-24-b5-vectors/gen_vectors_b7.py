@@ -14,7 +14,7 @@ output. Hashing is SHA-256 (hashlib) and signing is Ed25519 (the
 
 Inputs are explicit (the OPS table below), not parsed from the spec:
   - §F rows transcribed with every field, keeping their §F intent numbers;
-  - five hand-built ops (`b7*`), with intent numbers 7001–7005, outside the
+  - six hand-built ops (`b7*`), with intent numbers 7001–7006, outside the
     fixture table's numbering.
 
 Cross-checks, all required for exit status 0:
@@ -117,33 +117,47 @@ OPS = [
     # b7d: a creating Move of a Dir under a non-root directory, with a
     # non-ASCII name (5 bytes, 3 scalars).
     ("b7d", dict(target="Tree", branch="MAIN", who=("D1", "P", "g1"), intent=7002,
-                 parents=["b7rv"], deps=[], payload=("MoveNew", "Dir", "m3", "été"))),
-    # b7u1: an Insert of U+00E9 (2 bytes), U+20AC (3 bytes) and U+1D11E
-    # (4 bytes, outside the BMP) at scalar position 2 of "ab".
+                 parents=["b7rv"], deps=[], payload=("MoveNew", "Dir", "m3",
+                                                   "\N{LATIN SMALL LETTER E WITH ACUTE}t"
+                                                   "\N{LATIN SMALL LETTER E WITH ACUTE}"))),
+    # b7u1: an Insert of U+00E9 (2 bytes), U+20AC (3 bytes), U+1D11E
+    # (4 bytes, outside the BMP) and "z" at scalar position 2 of "ab".
     ("b7u1", dict(target=("Doc", "c0"), branch="MAIN", who=("D1", "P", "g1"), intent=7003,
-                  parents=["t0"], deps=[], payload=("Insert", 2, "é€\U0001d11e"))),
-    # b7u2: a Delete of scalar position 3 of "abé€\U0001d11e", the U+20AC.
+                  parents=["t0"], deps=[],
+                  payload=("Insert", 2, "\N{LATIN SMALL LETTER E WITH ACUTE}\N{EURO SIGN}"
+                                        "\N{MUSICAL SYMBOL G CLEF}z"))),
+    # b7u2: a Delete of scalar position 3 of "ab" U+00E9 U+20AC U+1D11E "z",
+    # the U+20AC (position 3 in UTF-16 units too).
     ("b7u2", dict(target=("Doc", "c0"), branch="MAIN", who=("D1", "P", "g1"), intent=7004,
                   parents=["b7u1"], deps=[], payload=("Delete", 3, 1))),
+    # b7u3: a Delete of scalar position 4 of "ab" U+00E9 U+1D11E "z", the
+    # "z", after the character outside the BMP: position 5 in UTF-16 units.
+    ("b7u3", dict(target=("Doc", "c0"), branch="MAIN", who=("D1", "P", "g1"), intent=7006,
+                  parents=["b7u2"], deps=[], payload=("Delete", 4, 1))),
     # b7an: a two-element frontier, admitted on MAIN, with a non-ASCII
     # message that has a character outside the BMP.
     ("b7an", dict(target="Repo", branch="MAIN", who=("D1", "P", "g1"), intent=7005, parents=[],
                   deps=["m1", "tX"],
-                  payload=("Anchor", "b7", "frontière \U0001d11e", ["m1", "tX"]))),
+                  payload=("Anchor", "b7",
+                           "fronti\N{LATIN SMALL LETTER E WITH GRAVE}re \N{MUSICAL SYMBOL G CLEF}",
+                           ["m1", "tX"]))),
 ]
 
 L0_DEPS = ["g1", "g2", "c0", "t0", "tX", "k1", "m1", "m2"]
 SF_ROWS = ["m3", "m4", "m5", "tu", "AN2", "AN4"]
-NEW_OPS = SF_ROWS + ["b7rv", "b7d", "b7u1", "b7u2", "b7an"]
+NEW_OPS = SF_ROWS + ["b7rv", "b7d", "b7u1", "b7u2", "b7u3", "b7an"]
 # §F intent names of the §F rows' numbers, for the check against L0's table.
 SF_INTENT_NAMES = {1: "g1", 2: "g2", 6: "c0", 7: "t0", 8: "tX", 12: "a1", 31: "m1", 33: "m2",
                    34: "m3", 35: "p10", 36: "tu", 47: "AN2", 49: "AN4"}
+# Per case: the ops that are an instance of the uncovered encoding, and the
+# companion ops that exercise it without being one (the deletes whose
+# positions count the inserted scalars; the moves the tree Undo covers).
 CASES = {
-    "move_new_dir": ["m3", "b7d"],
-    "undo_tree": ["tu"],
-    "revert_tree": ["b7rv"],
-    "anchor_nonempty_frontier": ["AN2", "AN4", "b7an"],
-    "insert_non_ascii": ["b7u1", "b7u2"],
+    "move_new_dir": {"instances": ["m3", "b7d"], "companions": []},
+    "undo_tree": {"instances": ["tu"], "companions": ["m4", "m5"]},
+    "revert_tree": {"instances": ["b7rv"], "companions": []},
+    "anchor_nonempty_frontier": {"instances": ["AN2", "AN4", "b7an"], "companions": []},
+    "insert_non_ascii": {"instances": ["b7u1"], "companions": ["b7u2", "b7u3"]},
 }
 
 
@@ -329,8 +343,18 @@ def main():
             "b7d's payload is Move New Dir (03 00 01) under m3, name of 5 bytes")
     verdict(enc.out["tu"]["body"][34] == T_TREE, "tu's target tag is Tree (01, no DocId)")
     verdict(enc.out["b7rv"]["body"][34] == T_TREE, "b7rv's target tag is Tree (01, no DocId)")
-    verdict(text("é€\U0001d11e") == bytes.fromhex("00000009c3a9e282acf09d849e"),
-            "b7u1's text: 9 UTF-8 bytes for 3 scalars")
+    verdict(enc.out["b7u1"]["body"].endswith(
+                bytes.fromhex("01" "00000002" "0000000a" "c3a9" "e282ac" "f09d849e" "7a")),
+            "b7u1's payload: Insert at 2, a str of 10 UTF-8 bytes for 4 scalars")
+    # b7u3's position counts scalars, not UTF-16 units: in the version it
+    # edits, "z" is scalar 4 but UTF-16 unit 5.
+    version = "ab\N{LATIN SMALL LETTER E WITH ACUTE}\N{MUSICAL SYMBOL G CLEF}z"
+    utf16_units = len(version[:4].encode("utf-16-be")) // 2
+    verdict(version[4] == "z" and utf16_units == 5
+            and enc.out["b7u3"]["body"].endswith(bytes.fromhex("02" "00000004" "00000001")),
+            "b7u3 deletes scalar 4 (\"z\", UTF-16 unit 5)")
+    verdict(len("fronti\N{LATIN SMALL LETTER E WITH GRAVE}re \N{MUSICAL SYMBOL G CLEF}"
+                .encode("utf-8")) == 15, "b7an's message: 15 bytes, 11 scalars")
 
     out = {
         "spec": "docs/work/1b-b5.md r9 (D35, erratum D36)",
