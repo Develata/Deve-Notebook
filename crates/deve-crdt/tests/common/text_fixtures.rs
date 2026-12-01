@@ -110,7 +110,7 @@ pub fn text_fixtures() -> Vec<TextFixture> {
         ids: Some(vec![ch(2, 0), ch(1, 0)]),
     });
 
-    // Positions count Unicode scalar values (provisional unit). U+1F44D
+    // Positions count Unicode scalar values (F1, frozen in Op v1). U+1F44D
     // THUMBS UP SIGN followed by U+1F3FD skin tone modifier is two scalars.
     out.push(TextFixture {
         name: "spike 1: emoji with a modifier counts as two scalars",

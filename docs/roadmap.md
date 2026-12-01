@@ -33,7 +33,7 @@
   - 与 Loro 的差异单独记录，作为 ADR 0017 退路条件的证据，不作为本实现对错的裁决。（已记录：Loro 1.18.0 按普通 Fugue 排序，退路撤销，Loro 只在 FugueMax 与普通 Fugue 一致的历史上作对照，D28。）
 - 并行可选：Lean 规格与 Sal 精化尝试（spike 7）。
 
-### Phase 1b — 持久化原型与格式冻结
+### Phase 1b — 持久化原型与格式冻结（已完成，2026-12-01：Op v1 冻结，ADR 0025，D42；spike 2 正式运行通过）
 
 - 一个**可丢弃**的持久化原型：真实 Op 编码与签名、redb 存储、受限内存的进程；1b 的第一个 work item 是基准入口 `deve-proto-bench`（新 workspace 成员）和一份场景清单：列出 Eg-walker 作者公开的 S1–A2 轨迹（注明原始或预处理版本及来源提交）、automerge-paper 轨迹、并发负载的人数、agent 数与持续时间，以及运行命令。每次运行输出一份 JSON 工件（负载参数、阈值、结果、是否通过），存入 `docs/research/`，并引用 1a 的通过记录。
 - 验收门（全部通过才冻结 Op v1；D31 起 spike 3 改为规则 v2 的门，见 Phase 5b）：

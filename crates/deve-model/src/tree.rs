@@ -4,9 +4,9 @@ use crate::{ActorId, Frontier, IntentId, IntentKey, NodeId, OpId};
 
 /// One move of one node, as the ledger stores it.
 ///
-/// The move-op algorithm needs a total order consistent with causality. In
-/// Phase 1a it is derived from the op graph rather than stored: see
-/// `docs/work/1a-semantics.md` (an open format question for Phase 1b).
+/// The move-op algorithm needs a total order consistent with causality. It is
+/// derived from the op graph rather than stored (F6, frozen in Op v1: ADR
+/// 0025; `docs/work/1a-semantics.md`).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct TreeEvent {
     /// The op's ID.

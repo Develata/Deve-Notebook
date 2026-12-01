@@ -43,8 +43,8 @@ Sources:
 
 Fixed already:
 
-- **Position unit (provisional).** Positions and lengths count Unicode scalar values (`char`).
-- **Character IDs (provisional).** Character `i` of an insert op `o` is `CharId { op: o, offset: i }`.
+- **Position unit (frozen in Op v1, ADR 0025).** Positions and lengths count Unicode scalar values (`char`).
+- **Character IDs (frozen in Op v1, ADR 0025).** Character `i` of an insert op `o` is `CharId { op: o, offset: i }`.
 - **Validation.**
   - An insert needs `pos ≤ visible length` of its parent version.
   - A delete needs `pos + len ≤ visible length`.
@@ -60,7 +60,7 @@ Fixed already:
 ## 3. File tree (move operation, [T])
 
 - **State.** A map from each placed node to `(parent, name)`, plus the log of applied moves. Reserved nodes `ROOT` and `TRASH` have no parent and are never listed. `nodes()` lists every node that is currently placed.
-- **Timestamps (provisional: derived, not stored).**
+- **Timestamps (derived, not stored; frozen in Op v1, ADR 0025).**
   - For a set of tree events, `lamport(e) = 1 + max{lamport(p) : p ∈ e.parents}`, with the maximum over the empty set being 0.
   - The timestamp is `ts(e) = (lamport(e), e.id)`, ordered lexicographically.
   - This order is total, because IDs are unique. It is consistent with causality, because a parent has a smaller `lamport`. It is the order [T] needs: "globally unique and totally ordered" (§3.1, p. 4).

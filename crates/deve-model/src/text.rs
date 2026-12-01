@@ -23,7 +23,7 @@ pub struct TextEvent {
 }
 
 /// A positional edit. Positions and lengths count Unicode scalar values
-/// (provisional position unit, see the crate docs).
+/// (F1, frozen in Op v1: ADR 0025).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum TextOp {
     /// Insert `text` so that its first character lands at visible position
