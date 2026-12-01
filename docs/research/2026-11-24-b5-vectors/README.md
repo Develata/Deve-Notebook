@@ -66,7 +66,7 @@
   | `b7d` | B7 | `Move` New `Dir`, non-root parent, non-ASCII name | Tree | New Dir under `m3`, name "été" (U+00E9 t U+00E9, 5 bytes) | 7002 | {`b7rv`} | — |
   | `b7u1` | B7 | `Insert` outside ASCII and the BMP | Doc(`c0`) | Insert{2, U+00E9 U+20AC U+1D11E} (9 bytes, 3 scalars) | 7003 | {`t0`} | — |
   | `b7u2` | B7 | scalar positions after multi-byte text | Doc(`c0`) | Delete{3, 1}, the U+20AC | 7004 | {`b7u1`} | — |
-  | `b7an` | B7 | two-element frontier, admitted, non-ASCII message | Repo | Anchor "b7", "frontière U+1D11E" (U+00E8 is 2 bytes, U+1D11E 4), {`m1`, `tX`} | 7005 | — | {`m1`, `tX`} |
+  | `b7an` | B7 | two-element frontier, admitted, non-ASCII message | Repo | Anchor "b7", message `fronti` U+00E8 `re` U+0020 U+1D11E (15 bytes, 10 scalars), {`m1`, `tX`} | 7005 | — | {`m1`, `tX`} |
 
   The §F rows keep their §F intent numbers. The hand-built `b7*` ops number from 7001, outside the fixture table's numbering and the Rust tests' other hand-built ranges. Their dependencies `g1`, `g2`, `c0`, `t0`, `tX`, `k1`, `m1` and `m2` are L0 ops.
 - **Expected outcomes,** derived from the spec: every op passes stages 1–4 and 6. On a ledger pinned to `R1`, delivered with its closure, `AN4` is `InvalidAnchor:NotAntichain` (§F) and every other op is admitted. `b7rv` is authorized because `edge(P, tu) = level(tu) = UNDO_OWN` (undo spec V3), and `g1` carries every capability.
