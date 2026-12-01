@@ -34,6 +34,7 @@ Dated research behind the re-architecture (ADR 0016–0020). Evidence, not live 
 | `2026-11-30-b6-codex-review.md` | GPT-6.2 reviews of the B6 spike 2 harness: the initial review (6 blockers), a delta review and two checks; each was answered by a fix round |
 | `2026-11-30-b6-spike2-diag.json`, `…-diag.receipt.json` | B6 Linux diagnostic run in the D40 container: `VmHWM` 438 MB, keystroke p95 23.9 ms (full `visible()` of long documents; led to D41) |
 | `2026-12-01-adr0025-codex-review.md` | GPT-6.2 review of ADR 0025 r1, the Op v1 freeze. 3 blockers, all misstatements with no byte changes; answered in r2. B7 tests mergeable after fixes |
+| `2026-12-02-phase2-plan-codex-review.md` | GPT-6.2 review of the Phase 2 plan r1 (`docs/work/2.md`). BLOCK: 6 blockers, 8 should-fix and 2 to verify, all accepted and answered in r2 |
 | `2026-12-01-b6-spike2-official.json`, `…-official.receipt.json` | **B6 spike 2 official run** (D40 container, D41 timing): keystroke p95 8.14 ms, `VmHWM` 412.6 MB, both gates pass. Home directory redacted to `~` in the committed copies |
 | `2026-12-01-b6-b3-container.json` | B6.4 B3 micro-benchmarks in the D40 container (2 cores) |
 | `2026-11-30-b6-spike2-diag2.json`, `…-diag2.receipt.json` | B6 second Linux diagnostic, D41 end: keystroke p95 6.71 ms, `VmHWM` 420 MB |
