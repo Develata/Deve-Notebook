@@ -146,7 +146,7 @@ fn main() -> Result<()> {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let Some((cmd, rest)) = argv.split_first() else {
         bail!(
-            "usage: deve-proto-bench run|artifact|spike2-setup|spike2-run|spike2-report|spike2-build-receipt|b3 ... (see the crate README)"
+            "usage: deve-proto-bench run|artifact|spike2-setup|spike2-run|spike2-report|spike2-build-receipt|b3|p0 ... (see the crate README)"
         );
     };
     match cmd.as_str() {
@@ -157,9 +157,10 @@ fn main() -> Result<()> {
         "spike2-report" => deve_proto_bench::spike2::cmd_report(rest),
         "spike2-build-receipt" => deve_proto_bench::spike2::cmd_build_receipt(rest),
         "b3" => deve_proto_bench::b3::cmd(rest),
+        "p0" => deve_proto_bench::p0::cmd(rest),
         other => {
             bail!(
-                "unknown command `{other}` (run | artifact | spike2-setup | spike2-run | spike2-report | spike2-build-receipt | b3)"
+                "unknown command `{other}` (run | artifact | spike2-setup | spike2-run | spike2-report | spike2-build-receipt | b3 | p0)"
             )
         }
     }

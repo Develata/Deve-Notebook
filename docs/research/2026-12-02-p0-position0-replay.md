@@ -1,0 +1,71 @@
+# P0: the replay cost of inserts at position 0 (2026-12-02)
+
+Phase 2's P0 (`docs/work/2.md`) measured B6.4's open follow-up: a run of inserts at position 0 looked quadratic during a rebuild (`1b-b6.md`).
+
+**Result: reproduced and located.**
+
+- A rebuild after `k` inserts at position 0 costs about `k^2.2`. The same `k` typed forward costs about `k^1.1`, and both rebuilds replay exactly the same number of events.
+- **The cause** is the right-child test in the kernel's walker (`Walker::has_right_child`). It climbs from the right origin along left-child edges, one `BTreeMap` lookup per step. Typing backwards makes that path as long as the run.
+- **A fix item follows** (`docs/work/2.md`, P0 pass rule).
+
+## Setup
+
+- **Command:** `deve-proto-bench p0 --trace-dir traces --out <file> --reps 3`. The source is `crates/deve-proto-bench/src/p0.rs`, on measurement 2b (`b3/old_text.rs`) with a typing direction.
+- **Construction:** delete the oldest surviving character; insert `k` one-character edits, each on the previous one, either forward (edit `e` at position `e`) or at position 0; then time the `Undo` of the delete. The `Undo` does exactly one rebuild, which replays the insert, the delete and the `k` edits, plus C2's history on C2.
+- **Assertions per sample:**
+  - the setup's ops all take the fast path;
+  - the `Undo` does one rebuild, replays at least `age + 1 + k` events, and shows exactly one character.
+- **Documents:**
+  - **C2**, B6's original case, with `k` up to 10⁴;
+  - **one character**, which isolates the edits, with `k` up to 10⁵.
+- **Machine:** this Mac (arm64), release build, 3 samples per `k`. The artifact is `2026-12-02-p0-position0-replay.json`.
+
+## Results (median of 3)
+
+**One character:**
+
+| `k` | Forward | At position 0 | Events replayed (both) |
+|---|---|---|---|
+| 100 | 0.02 ms | 0.09 ms | 102 |
+| 1,000 | 0.15 ms | 8.10 ms | 1,002 |
+| 3,000 | 0.46 ms | 82.4 ms | 3,002 |
+| 10,000 | 1.82 ms | 1,157 ms | 10,002 |
+| 30,000 | 5.72 ms | 16,774 ms | 30,002 |
+| 100,000 | 20.4 ms | 227,957 ms | 100,002 |
+| **Exponent** (fit over `k` ≥ 10³) | **1.08** | **2.24** | 1.00 |
+
+**C2** (160,679 events before the edits):
+
+| `k` | Forward | At position 0 |
+|---|---|---|
+| 0 | 74.7 ms | 77.2 ms |
+| 1,000 | 76.8 ms | 99.3 ms |
+| 3,000 | 82.2 ms | 229.3 ms |
+| 10,000 | 103.3 ms | 1,728 ms |
+
+B6.4 saw 2.6–3.2 s at `k = 10⁴` on C2, the same order.
+
+## Cause
+
+- **Profile.** macOS `sample`, at `k = 16,000` on one character, with a symbolized build. 4,610 of 4,673 samples are in `Walker::lookup` called from `Walker::apply`, mostly in its `BTreeMap::range(..=k)` search. `has_right_child` and `char_parent` are inlined into `apply`.
+- **Mechanism** (`crates/deve-crdt/src/text/egwalker/walker.rs`, `integrate` and `has_right_child`):
+  - When a character is inserted between `L` and `R`, Fugue makes it a right child of `L` if `L` has no right child, and otherwise a left child of `R`.
+  - The walker answers "has `L` a right child" by climbing from `R` along left-child edges until it reaches a right child, then comparing that node's parent with `L`. Each step is a `lookup`.
+  - Typing at position 0 makes each new character a left child of the previous one, so the climb from the current first character passes the whole run. That is `O(k)` steps per insert, and `O(k² log k)` for the rebuild.
+- **Scope:**
+  - The fast path never calls this, so live typing and cold loads, which replay on the fast path, are unaffected.
+  - A rebuild is affected (undoing an old op, as here).
+  - So is any walker replay that crosses a long left-child path, such as merging concurrent edits.
+
+## The fix item (to follow)
+
+- **Change:** cache the climb.
+  - A character's tree position never changes once it is inserted. So the node where the climb from a character stops is fixed.
+  - For a new left child of `R` it is the stopping node of `R`; for a right child, it is the character itself.
+  - Keeping it for left-child record heads, which are rare in forward typing, turns the climb into one lookup.
+  - Splits and merges keep it valid: split tails and merged continuations are right children.
+- **Gates (AGENTS.md):**
+  - the existing differential suites against `ReferenceText`;
+  - the debug oracle that already compares every right-child decision with the 1a full scan (`has_right_child_by_scan`);
+  - P0 re-run as the complexity evidence;
+  - a cross-model review.

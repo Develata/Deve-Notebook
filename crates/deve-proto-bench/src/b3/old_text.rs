@@ -130,8 +130,29 @@ fn event(id: u64, author: ActorId, intent: u64, parents: Frontier, op: TextOp) -
     }
 }
 
-/// Measures every `k` in `ks`, `reps ≥ 1` samples each.
+/// Where the `k` typed edits go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Typing {
+    /// Edit `e` at position `e`: typing forward, as measurement 2b does.
+    Forward,
+    /// Every edit at position 0: typing backwards. B6.4 saw the rebuild's
+    /// replay of these become about quadratic (module docs); Phase 2's P0
+    /// measures it (`docs/work/2.md`, P0).
+    AtZero,
+}
+
+/// Measures every `k` in `ks`, `reps ≥ 1` samples each, typing forward.
 pub fn measure(events: &[TextEvent], ks: &[usize], reps: usize) -> Result<OldTextMeasurement> {
+    measure_with(events, ks, reps, Typing::Forward)
+}
+
+/// [`measure`], with the typed edits placed by `typing`.
+pub fn measure_with(
+    events: &[TextEvent],
+    ks: &[usize],
+    reps: usize,
+    typing: Typing,
+) -> Result<OldTextMeasurement> {
     ensure!(reps >= 1, "at least one rep");
     let base = replay(events).context("replaying the document")?;
     let n = events.len();
@@ -159,18 +180,23 @@ pub fn measure(events: &[TextEvent], ks: &[usize], reps: usize) -> Result<OldTex
     for &k in ks {
         // The edits get IDs above the Undo's; the trace's IDs are far below.
         let first_edit = ID_BASE + 4;
-        // Edit `e` goes to position `e`: the document has at least `e`
-        // visible characters then (the previous edits), so it is in range.
+        // Forward: edit `e` goes to position `e`; the document has at least
+        // `e` visible characters then (the previous edits), so it is in
+        // range. At zero: position 0 is always in range.
         let edits: Vec<TextEvent> = (0..k as u64)
             .map(|e| {
                 let parent = if e == 0 { del_id } else { first_edit + e - 1 };
+                let pos = match typing {
+                    Typing::Forward => u32::try_from(e)?,
+                    Typing::AtZero => 0,
+                };
                 Ok(event(
                     first_edit + e,
                     typist,
                     first_edit + e,
                     Frontier::from([OpId::from_u64(parent)]),
                     TextOp::Insert {
-                        pos: u32::try_from(e)?,
+                        pos,
                         text: "z".to_string(),
                     },
                 ))
@@ -238,8 +264,12 @@ pub fn measure(events: &[TextEvent], ks: &[usize], reps: usize) -> Result<OldTex
             samples,
         });
     }
+    let typed = match typing {
+        Typing::Forward => "typing forward from position 0",
+        Typing::AtZero => "each at position 0 (typing backwards)",
+    };
     Ok(OldTextMeasurement {
-        construction: "replay the document; pick the visible character with the smallest insert index (first position); per k and sample, on a fresh clone: Delete it (len 1, fresh author and intent, at the frontier), k one-character inserts typing forward from position 0 on the head, then the measured Undo of the delete's intent".to_string(),
+        construction: format!("replay the document; pick the visible character with the smallest insert index (first position); per k and sample, on a fresh clone: Delete it (len 1, fresh author and intent, at the frontier), k one-character inserts {typed} on the head, then the measured Undo of the delete's intent"),
         assertions: vec![
             "the delete and the k edits: fast_path delta 1 + k, rebuilds 0; no internal state before the Undo".to_string(),
             "the Undo: rebuilds 1, replayed >= insert_age + 1 + k, chars_shown 1, chars_hidden 0".to_string(),
