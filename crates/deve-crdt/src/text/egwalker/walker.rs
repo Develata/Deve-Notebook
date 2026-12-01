@@ -189,6 +189,15 @@
 //!   the base (`egwalker` module docs, "Base check", point 1), so no other
 //!   count is needed. The effect counts are the replica's, and for events
 //!   from the base they equal the counts computed from those events alone.
+//! - **(W6) climb stops:** `left_stops` has exactly one entry per record
+//!   whose head is a left child, from that head key to the node where the
+//!   climb from the head's parent along left-child edges stops (the first
+//!   node on it that is not a left child). Only `integrate` makes left
+//!   children; a left-child head is never merged away ([`mergeable`] asks
+//!   the later record to be a right child) and a split keeps the head, so
+//!   the map changes only when `integrate` adds a left-child record. Tree
+//!   positions never change, so an entry never goes stale. Like the
+//!   records, the map is a function of the character-level state.
 //!
 //! Because the records are a function of the character-level state (W3),
 //! and that state and `pc` are functions of `P` and the applied events (I2,
@@ -221,8 +230,11 @@
 //!   holds one entry per push until duplicates are popped, so a wide DAG can
 //!   make `M` quadratic in the events visited (B2 review). Then one shift
 //!   per differing event;
-//! - integrate: `O(K log K)` for the region, `O(h · B log R)` for the right
-//!   child test.
+//! - integrate: `O(K log K)` for the region, and one `left_stops` lookup
+//!   plus one locate for the right child test. Walking the climb instead
+//!   costs `O(h · B log R)`, with `h` the climb's length; P0 measured it as
+//!   `O(k² log k)` for a replay of `k` inserts at position 0, which (W6)
+//!   removes. A left-child record costs one `left_stops` entry.
 
 use super::control::{self, Flip};
 use super::doc::Doc;
@@ -473,6 +485,10 @@ pub(super) struct Walker {
     seq: Seq<Rec>,
     /// Head key of every record → its leaf (W2).
     keymap: BTreeMap<Key, u32>,
+    /// Head key of every left-child record → where the climb from it along
+    /// left-child edges stops (W6). Sparse: typing forward makes right
+    /// children.
+    left_stops: BTreeMap<Key, Key>,
     /// The prepare version is `prefix(base) ∪ Events(prepare)`.
     prepare: Vec<u32>,
     /// `(delete event, end of its ranges in pool)`, ascending (W4).
@@ -510,6 +526,7 @@ impl Walker {
             base,
             seq: Seq::new(cap),
             keymap: BTreeMap::new(),
+            left_stops: BTreeMap::new(),
             prepare: Vec::new(),
             targets: Vec::new(),
             pool: Vec::new(),
@@ -1202,6 +1219,13 @@ impl Walker {
         } else {
             (left, Side::Right)
         };
+        // (W6): a left child's climb continues into its parent's, so it
+        // stops where the climb from `R` stops. Read before the insertion,
+        // which cannot change it (tree positions never change).
+        let left_stop = match parent {
+            Parent::Of(r) if side == Side::Left => Some(self.climb_stop(r)),
+            _ => None,
+        };
 
         let me = CharId {
             op: op.id,
@@ -1255,7 +1279,7 @@ impl Walker {
             }
         }
 
-        self.insert_rec(
+        let at = self.insert_rec(
             slot,
             Rec {
                 key: Key::Char(op.chars_start),
@@ -1270,7 +1294,11 @@ impl Walker {
                 side,
                 right_origin: right,
             },
-        )
+        );
+        if let Some(stop) = left_stop {
+            self.left_stops.insert(Key::Char(op.chars_start), stop);
+        }
+        at
     }
 
     /// Whether `L` (`left`) has a right child in `tree(P)`, where `right` is
@@ -1288,14 +1316,39 @@ impl Walker {
     /// emulated tree (module docs, "Emulation"), so the climb stops there.
     /// 1a scanned every record instead ([`Walker::has_right_child_by_scan`],
     /// kept as a debug oracle).
+    ///
+    /// The climb's stopping node comes from (W6) in one map lookup, so the
+    /// test costs one `char_parent` whatever the length of the climb (P0,
+    /// `docs/research/2026-12-02-p0-position0-replay.md`: walking it made a
+    /// replay of `k` inserts at position 0 cost `O(k² log k)`).
     fn has_right_child(&self, left: Parent, right: Option<Key>) -> bool {
-        let Some(mut k) = right else {
+        let Some(r) = right else {
             // A right child would follow `L`, so a next node would exist.
             return false;
         };
+        let stop = self.climb_stop(r);
+        debug_assert_eq!(stop, self.climb_stop_by_walk(r), "(W6) cache");
+        match self.char_parent(stop) {
+            (p, Side::Right) => p == left,
+            (_, Side::Left) => unreachable!("the climb stops at a right child (W6)"),
+        }
+    }
+
+    /// Where the climb from `k` along left-child edges stops: the first node
+    /// on it that is not a left child, `k` included (W6). Only the head of a
+    /// left-child record is a left child (a record's other characters are
+    /// right children of their predecessors, and a base character's parent
+    /// is opaque), and those heads are exactly the keys of `left_stops`.
+    fn climb_stop(&self, k: Key) -> Key {
+        self.left_stops.get(&k).copied().unwrap_or(k)
+    }
+
+    /// [`Walker::climb_stop`] by walking the climb, one `char_parent` per
+    /// step: the definition, kept as the oracle for (W6).
+    fn climb_stop_by_walk(&self, mut k: Key) -> Key {
         loop {
             match self.char_parent(k) {
-                (p, Side::Right) => return p == left,
+                (_, Side::Right) => return k,
                 (Parent::Of(up), Side::Left) => k = up,
                 (_, Side::Left) => unreachable!("left children have a character parent"),
             }
@@ -1361,6 +1414,25 @@ impl Walker {
         }
         if count != self.keymap.len() {
             return Err("keymap has entries for no record".into());
+        }
+        // (W6): one entry per left-child record, each the walked climb's stop.
+        let mut lefts = 0;
+        for r in self.seq.iter().filter(|r| r.side == Side::Left) {
+            lefts += 1;
+            let Parent::Of(up) = r.parent else {
+                return Err(format!("{:?}: a left child without a parent", r.key));
+            };
+            let walked = self.climb_stop_by_walk(up);
+            if self.left_stops.get(&r.key) != Some(&walked) {
+                return Err(format!(
+                    "{:?}: left_stops {:?}, climb stops at {walked:?}",
+                    r.key,
+                    self.left_stops.get(&r.key)
+                ));
+            }
+        }
+        if lefts != self.left_stops.len() {
+            return Err("left_stops has entries for no left-child record".into());
         }
         if self
             .targets

@@ -69,3 +69,16 @@ B6.4 saw 2.6–3.2 s at `k = 10⁴` on C2, the same order.
   - the debug oracle that already compares every right-child decision with the 1a full scan (`has_right_child_by_scan`);
   - P0 re-run as the complexity evidence;
   - a cross-model review.
+
+## After the fix (P0a, same command and machine)
+
+The artifact is `2026-12-02-p0a-after-fix.json`. Medians are of 3 samples:
+
+| Case | Before | After |
+|---|---|---|
+| One character, `k = 10⁵`, at position 0 | 227,957 ms (exponent 2.24) | 28.2 ms (exponent 1.04) |
+| One character, `k = 10⁵`, forward | 20.4 ms (1.08) | 23.9 ms (1.04) |
+| C2, `k = 10⁴`, at position 0 | 1,728 ms | 93.6 ms |
+| C2, `k = 10⁴`, forward | 103.3 ms | 88.5 ms |
+
+Inserting at position 0 is now as cheap as typing forward. The forward numbers moved within run-to-run noise.

@@ -1,0 +1,2511 @@
+{
+  "description": "docs/work/2.md P0: undo of a fresh delete after k typed inserts, forward and at position 0, on C2 and a one-character document",
+  "release_build": true,
+  "reps": 3,
+  "series": [
+    {
+      "document": "one-char",
+      "typing": "Forward",
+      "time_exponent": 1.0401077050226897,
+      "replayed_exponent": 0.9996061663007801,
+      "fit_from": 1000,
+      "measurement": {
+        "construction": "replay the document; pick the visible character with the smallest insert index (first position); per k and sample, on a fresh clone: Delete it (len 1, fresh author and intent, at the frontier), k one-character inserts typing forward from position 0 on the head, then the measured Undo of the delete's intent",
+        "assertions": [
+          "the delete and the k edits: fast_path delta 1 + k, rebuilds 0; no internal state before the Undo",
+          "the Undo: rebuilds 1, replayed >= insert_age + 1 + k, chars_shown 1, chars_hidden 0"
+        ],
+        "events": 1,
+        "target": {
+          "position": 0,
+          "insert_index": 0,
+          "insert_age": 1,
+          "visible_chars": 1
+        },
+        "reps": 3,
+        "ks": [
+          {
+            "k": 0,
+            "min_replayed": 2,
+            "samples": [
+              {
+                "ns": 35250,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 2,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 2,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 108475982,
+                  "peak": 108476906,
+                  "live_after": 108476886,
+                  "peak_over_before": 924,
+                  "live_delta": 904
+                },
+                "internal_base_after": 0
+              },
+              {
+                "ns": 1166,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 2,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 2,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 108475982,
+                  "peak": 108476906,
+                  "live_after": 108476886,
+                  "peak_over_before": 924,
+                  "live_delta": 904
+                },
+                "internal_base_after": 0
+              },
+              {
+                "ns": 708,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 2,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 2,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 108475982,
+                  "peak": 108476906,
+                  "live_after": 108476886,
+                  "peak_over_before": 924,
+                  "live_delta": 904
+                },
+                "internal_base_after": 0
+              }
+            ],
+            "ns_summary": {
+              "count": 3,
+              "p50_ns": 1166,
+              "p95_ns": 35250,
+              "p99_ns": 35250,
+              "max_ns": 35250,
+              "sum_ns": 37124
+            }
+          },
+          {
+            "k": 100,
+            "min_replayed": 102,
+            "samples": [
+              {
+                "ns": 36625,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 102,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 102,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 108552370,
+                  "peak": 108570142,
+                  "live_after": 108570122,
+                  "peak_over_before": 17772,
+                  "live_delta": 17752
+                },
+                "internal_base_after": 0
+              },
+              {
+                "ns": 17000,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 102,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 102,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 108552370,
+                  "peak": 108570142,
+                  "live_after": 108570122,
+                  "peak_over_before": 17772,
+                  "live_delta": 17752
+                },
+                "internal_base_after": 0
+              },
+              {
+                "ns": 13500,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 102,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 102,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 108552370,
+                  "peak": 108570142,
+                  "live_after": 108570122,
+                  "peak_over_before": 17772,
+                  "live_delta": 17752
+                },
+                "internal_base_after": 0
+              }
+            ],
+            "ns_summary": {
+              "count": 3,
+              "p50_ns": 17000,
+              "p95_ns": 36625,
+              "p99_ns": 36625,
+              "max_ns": 36625,
+              "sum_ns": 67125
+            }
+          },
+          {
+            "k": 300,
+            "min_replayed": 302,
+            "samples": [
+              {
+                "ns": 44667,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 302,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 302,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 108743234,
+                  "peak": 108791966,
+                  "live_after": 108791946,
+                  "peak_over_before": 48732,
+                  "live_delta": 48712
+                },
+                "internal_base_after": 0
+              },
+              {
+                "ns": 40375,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 302,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 302,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 108743234,
+                  "peak": 108791966,
+                  "live_after": 108791946,
+                  "peak_over_before": 48732,
+                  "live_delta": 48712
+                },
+                "internal_base_after": 0
+              },
+              {
+                "ns": 36500,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 302,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 302,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 108743234,
+                  "peak": 108791966,
+                  "live_after": 108791946,
+                  "peak_over_before": 48732,
+                  "live_delta": 48712
+                },
+                "internal_base_after": 0
+              }
+            ],
+            "ns_summary": {
+              "count": 3,
+              "p50_ns": 40375,
+              "p95_ns": 44667,
+              "p99_ns": 44667,
+              "max_ns": 44667,
+              "sum_ns": 121542
+            }
+          },
+          {
+            "k": 1000,
+            "min_replayed": 1002,
+            "samples": [
+              {
+                "ns": 204458,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 1002,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 1002,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 109187846,
+                  "peak": 109344242,
+                  "live_after": 109344222,
+                  "peak_over_before": 156396,
+                  "live_delta": 156376
+                },
+                "internal_base_after": 0
+              },
+              {
+                "ns": 195625,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 1002,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 1002,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 109187846,
+                  "peak": 109344242,
+                  "live_after": 109344222,
+                  "peak_over_before": 156396,
+                  "live_delta": 156376
+                },
+                "internal_base_after": 0
+              },
+              {
+                "ns": 197042,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 1002,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 1002,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 109187846,
+                  "peak": 109344242,
+                  "live_after": 109344222,
+                  "peak_over_before": 156396,
+                  "live_delta": 156376
+                },
+                "internal_base_after": 0
+              }
+            ],
+            "ns_summary": {
+              "count": 3,
+              "p50_ns": 197042,
+              "p95_ns": 204458,
+              "p99_ns": 204458,
+              "max_ns": 204458,
+              "sum_ns": 597125
+            }
+          },
+          {
+            "k": 3000,
+            "min_replayed": 3002,
+            "samples": [
+              {
+                "ns": 630459,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 3002,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 3002,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 110833566,
+                  "peak": 111306506,
+                  "live_after": 111306486,
+                  "peak_over_before": 472940,
+                  "live_delta": 472920
+                },
+                "internal_base_after": 0
+              },
+              {
+                "ns": 588042,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 3002,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 3002,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 110833566,
+                  "peak": 111306506,
+                  "live_after": 111306486,
+                  "peak_over_before": 472940,
+                  "live_delta": 472920
+                },
+                "internal_base_after": 0
+              },
+              {
+                "ns": 580708,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 3002,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 3002,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 110833566,
+                  "peak": 111306506,
+                  "live_after": 111306486,
+                  "peak_over_before": 472940,
+                  "live_delta": 472920
+                },
+                "internal_base_after": 0
+              }
+            ],
+            "ns_summary": {
+              "count": 3,
+              "p50_ns": 588042,
+              "p95_ns": 630459,
+              "p99_ns": 630459,
+              "max_ns": 630459,
+              "sum_ns": 1799209
+            }
+          },
+          {
+            "k": 10000,
+            "min_replayed": 10002,
+            "samples": [
+              {
+                "ns": 2298917,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 10002,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 10002,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 116788606,
+                  "peak": 118381806,
+                  "live_after": 118381786,
+                  "peak_over_before": 1593200,
+                  "live_delta": 1593180
+                },
+                "internal_base_after": 0
+              },
+              {
+                "ns": 1728500,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 10002,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 10002,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 116788606,
+                  "peak": 118381806,
+                  "live_after": 118381786,
+                  "peak_over_before": 1593200,
+                  "live_delta": 1593180
+                },
+                "internal_base_after": 0
+              },
+              {
+                "ns": 1852250,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 10002,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 10002,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 116788606,
+                  "peak": 118381806,
+                  "live_after": 118381786,
+                  "peak_over_before": 1593200,
+                  "live_delta": 1593180
+                },
+                "internal_base_after": 0
+              }
+            ],
+            "ns_summary": {
+              "count": 3,
+              "p50_ns": 1852250,
+              "p95_ns": 2298917,
+              "p99_ns": 2298917,
+              "max_ns": 2298917,
+              "sum_ns": 5879667
+            }
+          },
+          {
+            "k": 30000,
+            "min_replayed": 30002,
+            "samples": [
+              {
+                "ns": 7151917,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 30002,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 30002,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 130494150,
+                  "peak": 135159498,
+                  "live_after": 135159478,
+                  "peak_over_before": 4665348,
+                  "live_delta": 4665328
+                },
+                "internal_base_after": 0
+              },
+              {
+                "ns": 5589375,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 30002,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 30002,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 130494150,
+                  "peak": 135159498,
+                  "live_after": 135159478,
+                  "peak_over_before": 4665348,
+                  "live_delta": 4665328
+                },
+                "internal_base_after": 0
+              },
+              {
+                "ns": 6338542,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 30002,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 30002,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 130494150,
+                  "peak": 135159498,
+                  "live_after": 135159478,
+                  "peak_over_before": 4665348,
+                  "live_delta": 4665328
+                },
+                "internal_base_after": 0
+              }
+            ],
+            "ns_summary": {
+              "count": 3,
+              "p50_ns": 6338542,
+              "p95_ns": 7151917,
+              "p99_ns": 7151917,
+              "max_ns": 7151917,
+              "sum_ns": 19079834
+            }
+          },
+          {
+            "k": 100000,
+            "min_replayed": 100002,
+            "samples": [
+              {
+                "ns": 24274875,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 100002,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 100002,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 183248702,
+                  "peak": 198942530,
+                  "live_after": 198942510,
+                  "peak_over_before": 15693828,
+                  "live_delta": 15693808
+                },
+                "internal_base_after": 0
+              },
+              {
+                "ns": 22076917,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 100002,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 100002,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 183248702,
+                  "peak": 198942530,
+                  "live_after": 198942510,
+                  "peak_over_before": 15693828,
+                  "live_delta": 15693808
+                },
+                "internal_base_after": 0
+              },
+              {
+                "ns": 23901542,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 100002,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 100002,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 183248702,
+                  "peak": 198942530,
+                  "live_after": 198942510,
+                  "peak_over_before": 15693828,
+                  "live_delta": 15693808
+                },
+                "internal_base_after": 0
+              }
+            ],
+            "ns_summary": {
+              "count": 3,
+              "p50_ns": 23901542,
+              "p95_ns": 24274875,
+              "p99_ns": 24274875,
+              "max_ns": 24274875,
+              "sum_ns": 70253334
+            }
+          }
+        ]
+      }
+    },
+    {
+      "document": "C2",
+      "typing": "Forward",
+      "time_exponent": -0.007189290611492366,
+      "replayed_exponent": 0.02370589129399489,
+      "fit_from": 1000,
+      "measurement": {
+        "construction": "replay the document; pick the visible character with the smallest insert index (first position); per k and sample, on a fresh clone: Delete it (len 1, fresh author and intent, at the frontier), k one-character inserts typing forward from position 0 on the head, then the measured Undo of the delete's intent",
+        "assertions": [
+          "the delete and the k edits: fast_path delta 1 + k, rebuilds 0; no internal state before the Undo",
+          "the Undo: rebuilds 1, replayed >= insert_age + 1 + k, chars_shown 1, chars_hidden 0"
+        ],
+        "events": 160700,
+        "target": {
+          "position": 507564,
+          "insert_index": 22,
+          "insert_age": 160678,
+          "visible_chars": 528700
+        },
+        "reps": 3,
+        "ks": [
+          {
+            "k": 0,
+            "min_replayed": 160679,
+            "samples": [
+              {
+                "ns": 90321708,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 160679,
+                  "clears": 1,
+                  "retreats": 137600,
+                  "advances": 137600,
+                  "bases_rejected": 24229,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 155111519,
+                  "peak": 178457975,
+                  "live_after": 178457955,
+                  "peak_over_before": 23346456,
+                  "live_delta": 23346436
+                },
+                "internal_base_after": 22
+              },
+              {
+                "ns": 89191584,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 160679,
+                  "clears": 1,
+                  "retreats": 137600,
+                  "advances": 137600,
+                  "bases_rejected": 24229,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 155111519,
+                  "peak": 178457975,
+                  "live_after": 178457955,
+                  "peak_over_before": 23346456,
+                  "live_delta": 23346436
+                },
+                "internal_base_after": 22
+              },
+              {
+                "ns": 87362792,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 160679,
+                  "clears": 1,
+                  "retreats": 137600,
+                  "advances": 137600,
+                  "bases_rejected": 24229,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 155111519,
+                  "peak": 178457975,
+                  "live_after": 178457955,
+                  "peak_over_before": 23346456,
+                  "live_delta": 23346436
+                },
+                "internal_base_after": 22
+              }
+            ],
+            "ns_summary": {
+              "count": 3,
+              "p50_ns": 89191584,
+              "p95_ns": 90321708,
+              "p99_ns": 90321708,
+              "max_ns": 90321708,
+              "sum_ns": 266876084
+            }
+          },
+          {
+            "k": 100,
+            "min_replayed": 160779,
+            "samples": [
+              {
+                "ns": 87236875,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 160779,
+                  "clears": 1,
+                  "retreats": 137600,
+                  "advances": 137600,
+                  "bases_rejected": 24329,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 155185391,
+                  "peak": 178544815,
+                  "live_after": 178544795,
+                  "peak_over_before": 23359424,
+                  "live_delta": 23359404
+                },
+                "internal_base_after": 22
+              },
+              {
+                "ns": 88048166,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 160779,
+                  "clears": 1,
+                  "retreats": 137600,
+                  "advances": 137600,
+                  "bases_rejected": 24329,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 155185391,
+                  "peak": 178544815,
+                  "live_after": 178544795,
+                  "peak_over_before": 23359424,
+                  "live_delta": 23359404
+                },
+                "internal_base_after": 22
+              },
+              {
+                "ns": 87760125,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 160779,
+                  "clears": 1,
+                  "retreats": 137600,
+                  "advances": 137600,
+                  "bases_rejected": 24329,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 155185391,
+                  "peak": 178544815,
+                  "live_after": 178544795,
+                  "peak_over_before": 23359424,
+                  "live_delta": 23359404
+                },
+                "internal_base_after": 22
+              }
+            ],
+            "ns_summary": {
+              "count": 3,
+              "p50_ns": 87760125,
+              "p95_ns": 88048166,
+              "p99_ns": 88048166,
+              "max_ns": 88048166,
+              "sum_ns": 263045166
+            }
+          },
+          {
+            "k": 300,
+            "min_replayed": 160979,
+            "samples": [
+              {
+                "ns": 89058750,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 160979,
+                  "clears": 1,
+                  "retreats": 137600,
+                  "advances": 137600,
+                  "bases_rejected": 24529,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 155330303,
+                  "peak": 178718391,
+                  "live_after": 178718371,
+                  "peak_over_before": 23388088,
+                  "live_delta": 23388068
+                },
+                "internal_base_after": 22
+              },
+              {
+                "ns": 86675000,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 160979,
+                  "clears": 1,
+                  "retreats": 137600,
+                  "advances": 137600,
+                  "bases_rejected": 24529,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 155330303,
+                  "peak": 178718391,
+                  "live_after": 178718371,
+                  "peak_over_before": 23388088,
+                  "live_delta": 23388068
+                },
+                "internal_base_after": 22
+              },
+              {
+                "ns": 90831417,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 160979,
+                  "clears": 1,
+                  "retreats": 137600,
+                  "advances": 137600,
+                  "bases_rejected": 24529,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 155330303,
+                  "peak": 178718391,
+                  "live_after": 178718371,
+                  "peak_over_before": 23388088,
+                  "live_delta": 23388068
+                },
+                "internal_base_after": 22
+              }
+            ],
+            "ns_summary": {
+              "count": 3,
+              "p50_ns": 89058750,
+              "p95_ns": 90831417,
+              "p99_ns": 90831417,
+              "max_ns": 90831417,
+              "sum_ns": 266565167
+            }
+          },
+          {
+            "k": 1000,
+            "min_replayed": 161679,
+            "samples": [
+              {
+                "ns": 92993209,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 161679,
+                  "clears": 1,
+                  "retreats": 137600,
+                  "advances": 137600,
+                  "bases_rejected": 25229,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 155882299,
+                  "peak": 179374243,
+                  "live_after": 179374223,
+                  "peak_over_before": 23491944,
+                  "live_delta": 23491924
+                },
+                "internal_base_after": 22
+              },
+              {
+                "ns": 89976167,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 161679,
+                  "clears": 1,
+                  "retreats": 137600,
+                  "advances": 137600,
+                  "bases_rejected": 25229,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 155882299,
+                  "peak": 179374243,
+                  "live_after": 179374223,
+                  "peak_over_before": 23491944,
+                  "live_delta": 23491924
+                },
+                "internal_base_after": 22
+              },
+              {
+                "ns": 87584125,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 161679,
+                  "clears": 1,
+                  "retreats": 137600,
+                  "advances": 137600,
+                  "bases_rejected": 25229,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 155882299,
+                  "peak": 179374243,
+                  "live_after": 179374223,
+                  "peak_over_before": 23491944,
+                  "live_delta": 23491924
+                },
+                "internal_base_after": 22
+              }
+            ],
+            "ns_summary": {
+              "count": 3,
+              "p50_ns": 89976167,
+              "p95_ns": 92993209,
+              "p99_ns": 92993209,
+              "max_ns": 92993209,
+              "sum_ns": 270553501
+            }
+          },
+          {
+            "k": 3000,
+            "min_replayed": 163679,
+            "samples": [
+              {
+                "ns": 87678542,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 163679,
+                  "clears": 1,
+                  "retreats": 137600,
+                  "advances": 137600,
+                  "bases_rejected": 27229,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 157506051,
+                  "peak": 181294239,
+                  "live_after": 181294219,
+                  "peak_over_before": 23788188,
+                  "live_delta": 23788168
+                },
+                "internal_base_after": 22
+              },
+              {
+                "ns": 89180875,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 163679,
+                  "clears": 1,
+                  "retreats": 137600,
+                  "advances": 137600,
+                  "bases_rejected": 27229,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 157506051,
+                  "peak": 181294239,
+                  "live_after": 181294219,
+                  "peak_over_before": 23788188,
+                  "live_delta": 23788168
+                },
+                "internal_base_after": 22
+              },
+              {
+                "ns": 88846584,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 163679,
+                  "clears": 1,
+                  "retreats": 137600,
+                  "advances": 137600,
+                  "bases_rejected": 27229,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 157506051,
+                  "peak": 181294239,
+                  "live_after": 181294219,
+                  "peak_over_before": 23788188,
+                  "live_delta": 23788168
+                },
+                "internal_base_after": 22
+              }
+            ],
+            "ns_summary": {
+              "count": 3,
+              "p50_ns": 88846584,
+              "p95_ns": 89180875,
+              "p99_ns": 89180875,
+              "max_ns": 89180875,
+              "sum_ns": 265706001
+            }
+          },
+          {
+            "k": 10000,
+            "min_replayed": 170679,
+            "samples": [
+              {
+                "ns": 91149500,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 170679,
+                  "clears": 1,
+                  "retreats": 137600,
+                  "advances": 137600,
+                  "bases_rejected": 34229,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 163076195,
+                  "peak": 187930467,
+                  "live_after": 187930447,
+                  "peak_over_before": 24854272,
+                  "live_delta": 24854252
+                },
+                "internal_base_after": 22
+              },
+              {
+                "ns": 88486375,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 170679,
+                  "clears": 1,
+                  "retreats": 137600,
+                  "advances": 137600,
+                  "bases_rejected": 34229,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 163076195,
+                  "peak": 187930467,
+                  "live_after": 187930447,
+                  "peak_over_before": 24854272,
+                  "live_delta": 24854252
+                },
+                "internal_base_after": 22
+              },
+              {
+                "ns": 87167542,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 170679,
+                  "clears": 1,
+                  "retreats": 137600,
+                  "advances": 137600,
+                  "bases_rejected": 34229,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 163076195,
+                  "peak": 187930467,
+                  "live_after": 187930447,
+                  "peak_over_before": 24854272,
+                  "live_delta": 24854252
+                },
+                "internal_base_after": 22
+              }
+            ],
+            "ns_summary": {
+              "count": 3,
+              "p50_ns": 88486375,
+              "p95_ns": 91149500,
+              "p99_ns": 91149500,
+              "max_ns": 91149500,
+              "sum_ns": 266803417
+            }
+          }
+        ]
+      }
+    },
+    {
+      "document": "one-char",
+      "typing": "AtZero",
+      "time_exponent": 1.0366238634056124,
+      "replayed_exponent": 0.9996061663007801,
+      "fit_from": 1000,
+      "measurement": {
+        "construction": "replay the document; pick the visible character with the smallest insert index (first position); per k and sample, on a fresh clone: Delete it (len 1, fresh author and intent, at the frontier), k one-character inserts each at position 0 (typing backwards) on the head, then the measured Undo of the delete's intent",
+        "assertions": [
+          "the delete and the k edits: fast_path delta 1 + k, rebuilds 0; no internal state before the Undo",
+          "the Undo: rebuilds 1, replayed >= insert_age + 1 + k, chars_shown 1, chars_hidden 0"
+        ],
+        "events": 1,
+        "target": {
+          "position": 0,
+          "insert_index": 0,
+          "insert_age": 1,
+          "visible_chars": 1
+        },
+        "reps": 3,
+        "ks": [
+          {
+            "k": 0,
+            "min_replayed": 2,
+            "samples": [
+              {
+                "ns": 3917,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 2,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 2,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 108485938,
+                  "peak": 108486862,
+                  "live_after": 108486842,
+                  "peak_over_before": 924,
+                  "live_delta": 904
+                },
+                "internal_base_after": 0
+              },
+              {
+                "ns": 1125,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 2,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 2,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 108485938,
+                  "peak": 108486862,
+                  "live_after": 108486842,
+                  "peak_over_before": 924,
+                  "live_delta": 904
+                },
+                "internal_base_after": 0
+              },
+              {
+                "ns": 875,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 2,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 2,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 108485938,
+                  "peak": 108486862,
+                  "live_after": 108486842,
+                  "peak_over_before": 924,
+                  "live_delta": 904
+                },
+                "internal_base_after": 0
+              }
+            ],
+            "ns_summary": {
+              "count": 3,
+              "p50_ns": 1125,
+              "p95_ns": 3917,
+              "p99_ns": 3917,
+              "max_ns": 3917,
+              "sum_ns": 5917
+            }
+          },
+          {
+            "k": 100,
+            "min_replayed": 102,
+            "samples": [
+              {
+                "ns": 30833,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 102,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 102,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 108564262,
+                  "peak": 108580874,
+                  "live_after": 108580854,
+                  "peak_over_before": 16612,
+                  "live_delta": 16592
+                },
+                "internal_base_after": 0
+              },
+              {
+                "ns": 20750,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 102,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 102,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 108564262,
+                  "peak": 108580874,
+                  "live_after": 108580854,
+                  "peak_over_before": 16612,
+                  "live_delta": 16592
+                },
+                "internal_base_after": 0
+              },
+              {
+                "ns": 18291,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 102,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 102,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 108564262,
+                  "peak": 108580874,
+                  "live_after": 108580854,
+                  "peak_over_before": 16612,
+                  "live_delta": 16592
+                },
+                "internal_base_after": 0
+              }
+            ],
+            "ns_summary": {
+              "count": 3,
+              "p50_ns": 20750,
+              "p95_ns": 30833,
+              "p99_ns": 30833,
+              "max_ns": 30833,
+              "sum_ns": 69874
+            }
+          },
+          {
+            "k": 300,
+            "min_replayed": 302,
+            "samples": [
+              {
+                "ns": 68208,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 302,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 302,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 108757334,
+                  "peak": 108799250,
+                  "live_after": 108799230,
+                  "peak_over_before": 41916,
+                  "live_delta": 41896
+                },
+                "internal_base_after": 0
+              },
+              {
+                "ns": 64750,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 302,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 302,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 108757334,
+                  "peak": 108799250,
+                  "live_after": 108799230,
+                  "peak_over_before": 41916,
+                  "live_delta": 41896
+                },
+                "internal_base_after": 0
+              },
+              {
+                "ns": 60250,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 302,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 302,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 108757334,
+                  "peak": 108799250,
+                  "live_after": 108799230,
+                  "peak_over_before": 41916,
+                  "live_delta": 41896
+                },
+                "internal_base_after": 0
+              }
+            ],
+            "ns_summary": {
+              "count": 3,
+              "p50_ns": 64750,
+              "p95_ns": 68208,
+              "p99_ns": 68208,
+              "max_ns": 68208,
+              "sum_ns": 193208
+            }
+          },
+          {
+            "k": 1000,
+            "min_replayed": 1002,
+            "samples": [
+              {
+                "ns": 255083,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 1002,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 1002,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 109208322,
+                  "peak": 109336574,
+                  "live_after": 109336554,
+                  "peak_over_before": 128252,
+                  "live_delta": 128232
+                },
+                "internal_base_after": 0
+              },
+              {
+                "ns": 233000,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 1002,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 1002,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 109208322,
+                  "peak": 109336574,
+                  "live_after": 109336554,
+                  "peak_over_before": 128252,
+                  "live_delta": 128232
+                },
+                "internal_base_after": 0
+              },
+              {
+                "ns": 227458,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 1002,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 1002,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 109208322,
+                  "peak": 109336574,
+                  "live_after": 109336554,
+                  "peak_over_before": 128252,
+                  "live_delta": 128232
+                },
+                "internal_base_after": 0
+              }
+            ],
+            "ns_summary": {
+              "count": 3,
+              "p50_ns": 233000,
+              "p95_ns": 255083,
+              "p99_ns": 255083,
+              "max_ns": 255083,
+              "sum_ns": 715541
+            }
+          },
+          {
+            "k": 3000,
+            "min_replayed": 3002,
+            "samples": [
+              {
+                "ns": 758083,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 3002,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 3002,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 110875294,
+                  "peak": 111259334,
+                  "live_after": 111259314,
+                  "peak_over_before": 384040,
+                  "live_delta": 384020
+                },
+                "internal_base_after": 0
+              },
+              {
+                "ns": 754792,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 3002,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 3002,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 110875294,
+                  "peak": 111259334,
+                  "live_after": 111259314,
+                  "peak_over_before": 384040,
+                  "live_delta": 384020
+                },
+                "internal_base_after": 0
+              },
+              {
+                "ns": 795583,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 3002,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 3002,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 110875294,
+                  "peak": 111259334,
+                  "live_after": 111259314,
+                  "peak_over_before": 384040,
+                  "live_delta": 384020
+                },
+                "internal_base_after": 0
+              }
+            ],
+            "ns_summary": {
+              "count": 3,
+              "p50_ns": 758083,
+              "p95_ns": 795583,
+              "p99_ns": 795583,
+              "max_ns": 795583,
+              "sum_ns": 2308458
+            }
+          },
+          {
+            "k": 10000,
+            "min_replayed": 10002,
+            "samples": [
+              {
+                "ns": 2167250,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 10002,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 10002,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 116905538,
+                  "peak": 118198566,
+                  "live_after": 118198546,
+                  "peak_over_before": 1293028,
+                  "live_delta": 1293008
+                },
+                "internal_base_after": 0
+              },
+              {
+                "ns": 2721333,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 10002,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 10002,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 116905538,
+                  "peak": 118198566,
+                  "live_after": 118198546,
+                  "peak_over_before": 1293028,
+                  "live_delta": 1293008
+                },
+                "internal_base_after": 0
+              },
+              {
+                "ns": 2201667,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 10002,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 10002,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 116905538,
+                  "peak": 118198566,
+                  "live_after": 118198546,
+                  "peak_over_before": 1293028,
+                  "live_delta": 1293008
+                },
+                "internal_base_after": 0
+              }
+            ],
+            "ns_summary": {
+              "count": 3,
+              "p50_ns": 2201667,
+              "p95_ns": 2721333,
+              "p99_ns": 2721333,
+              "max_ns": 2721333,
+              "sum_ns": 7090250
+            }
+          },
+          {
+            "k": 30000,
+            "min_replayed": 30002,
+            "samples": [
+              {
+                "ns": 8961750,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 30002,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 30002,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 130799762,
+                  "peak": 134557778,
+                  "live_after": 134557758,
+                  "peak_over_before": 3758016,
+                  "live_delta": 3757996
+                },
+                "internal_base_after": 0
+              },
+              {
+                "ns": 7512208,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 30002,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 30002,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 130799762,
+                  "peak": 134557778,
+                  "live_after": 134557758,
+                  "peak_over_before": 3758016,
+                  "live_delta": 3757996
+                },
+                "internal_base_after": 0
+              },
+              {
+                "ns": 7887333,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 30002,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 30002,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 130799762,
+                  "peak": 134557778,
+                  "live_after": 134557758,
+                  "peak_over_before": 3758016,
+                  "live_delta": 3757996
+                },
+                "internal_base_after": 0
+              }
+            ],
+            "ns_summary": {
+              "count": 3,
+              "p50_ns": 7887333,
+              "p95_ns": 8961750,
+              "p99_ns": 8961750,
+              "max_ns": 8961750,
+              "sum_ns": 24361291
+            }
+          },
+          {
+            "k": 100000,
+            "min_replayed": 100002,
+            "samples": [
+              {
+                "ns": 27262792,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 100002,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 100002,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 184269430,
+                  "peak": 196936826,
+                  "live_after": 196936806,
+                  "peak_over_before": 12667396,
+                  "live_delta": 12667376
+                },
+                "internal_base_after": 0
+              },
+              {
+                "ns": 28248500,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 100002,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 100002,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 184269430,
+                  "peak": 196936826,
+                  "live_after": 196936806,
+                  "peak_over_before": 12667396,
+                  "live_delta": 12667376
+                },
+                "internal_base_after": 0
+              },
+              {
+                "ns": 28513917,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 100002,
+                  "clears": 1,
+                  "retreats": 0,
+                  "advances": 0,
+                  "bases_rejected": 100002,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 184269430,
+                  "peak": 196936826,
+                  "live_after": 196936806,
+                  "peak_over_before": 12667396,
+                  "live_delta": 12667376
+                },
+                "internal_base_after": 0
+              }
+            ],
+            "ns_summary": {
+              "count": 3,
+              "p50_ns": 28248500,
+              "p95_ns": 28513917,
+              "p99_ns": 28513917,
+              "max_ns": 28513917,
+              "sum_ns": 84025209
+            }
+          }
+        ]
+      }
+    },
+    {
+      "document": "C2",
+      "typing": "AtZero",
+      "time_exponent": 0.023079639056907245,
+      "replayed_exponent": 0.02370589129399489,
+      "fit_from": 1000,
+      "measurement": {
+        "construction": "replay the document; pick the visible character with the smallest insert index (first position); per k and sample, on a fresh clone: Delete it (len 1, fresh author and intent, at the frontier), k one-character inserts each at position 0 (typing backwards) on the head, then the measured Undo of the delete's intent",
+        "assertions": [
+          "the delete and the k edits: fast_path delta 1 + k, rebuilds 0; no internal state before the Undo",
+          "the Undo: rebuilds 1, replayed >= insert_age + 1 + k, chars_shown 1, chars_hidden 0"
+        ],
+        "events": 160700,
+        "target": {
+          "position": 507564,
+          "insert_index": 22,
+          "insert_age": 160678,
+          "visible_chars": 528700
+        },
+        "reps": 3,
+        "ks": [
+          {
+            "k": 0,
+            "min_replayed": 160679,
+            "samples": [
+              {
+                "ns": 89683542,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 160679,
+                  "clears": 1,
+                  "retreats": 137600,
+                  "advances": 137600,
+                  "bases_rejected": 24229,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 155120707,
+                  "peak": 178467163,
+                  "live_after": 178467143,
+                  "peak_over_before": 23346456,
+                  "live_delta": 23346436
+                },
+                "internal_base_after": 22
+              },
+              {
+                "ns": 88576166,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 160679,
+                  "clears": 1,
+                  "retreats": 137600,
+                  "advances": 137600,
+                  "bases_rejected": 24229,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 155120707,
+                  "peak": 178467163,
+                  "live_after": 178467143,
+                  "peak_over_before": 23346456,
+                  "live_delta": 23346436
+                },
+                "internal_base_after": 22
+              },
+              {
+                "ns": 88539709,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 160679,
+                  "clears": 1,
+                  "retreats": 137600,
+                  "advances": 137600,
+                  "bases_rejected": 24229,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 155120707,
+                  "peak": 178467163,
+                  "live_after": 178467143,
+                  "peak_over_before": 23346456,
+                  "live_delta": 23346436
+                },
+                "internal_base_after": 22
+              }
+            ],
+            "ns_summary": {
+              "count": 3,
+              "p50_ns": 88576166,
+              "p95_ns": 89683542,
+              "p99_ns": 89683542,
+              "max_ns": 89683542,
+              "sum_ns": 266799417
+            }
+          },
+          {
+            "k": 100,
+            "min_replayed": 160779,
+            "samples": [
+              {
+                "ns": 86736417,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 160779,
+                  "clears": 1,
+                  "retreats": 137600,
+                  "advances": 137600,
+                  "bases_rejected": 24329,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 155275383,
+                  "peak": 178633599,
+                  "live_after": 178633579,
+                  "peak_over_before": 23358216,
+                  "live_delta": 23358196
+                },
+                "internal_base_after": 22
+              },
+              {
+                "ns": 85756541,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 160779,
+                  "clears": 1,
+                  "retreats": 137600,
+                  "advances": 137600,
+                  "bases_rejected": 24329,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 155275383,
+                  "peak": 178633599,
+                  "live_after": 178633579,
+                  "peak_over_before": 23358216,
+                  "live_delta": 23358196
+                },
+                "internal_base_after": 22
+              },
+              {
+                "ns": 91515083,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 160779,
+                  "clears": 1,
+                  "retreats": 137600,
+                  "advances": 137600,
+                  "bases_rejected": 24329,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 155275383,
+                  "peak": 178633599,
+                  "live_after": 178633579,
+                  "peak_over_before": 23358216,
+                  "live_delta": 23358196
+                },
+                "internal_base_after": 22
+              }
+            ],
+            "ns_summary": {
+              "count": 3,
+              "p50_ns": 86736417,
+              "p95_ns": 91515083,
+              "p99_ns": 91515083,
+              "max_ns": 91515083,
+              "sum_ns": 264008041
+            }
+          },
+          {
+            "k": 300,
+            "min_replayed": 160979,
+            "samples": [
+              {
+                "ns": 88351875,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 160979,
+                  "clears": 1,
+                  "retreats": 137600,
+                  "advances": 137600,
+                  "bases_rejected": 24529,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 155421879,
+                  "peak": 178803051,
+                  "live_after": 178803031,
+                  "peak_over_before": 23381172,
+                  "live_delta": 23381152
+                },
+                "internal_base_after": 22
+              },
+              {
+                "ns": 88572000,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 160979,
+                  "clears": 1,
+                  "retreats": 137600,
+                  "advances": 137600,
+                  "bases_rejected": 24529,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 155421879,
+                  "peak": 178803051,
+                  "live_after": 178803031,
+                  "peak_over_before": 23381172,
+                  "live_delta": 23381152
+                },
+                "internal_base_after": 22
+              },
+              {
+                "ns": 94245209,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 160979,
+                  "clears": 1,
+                  "retreats": 137600,
+                  "advances": 137600,
+                  "bases_rejected": 24529,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 155421879,
+                  "peak": 178803051,
+                  "live_after": 178803031,
+                  "peak_over_before": 23381172,
+                  "live_delta": 23381152
+                },
+                "internal_base_after": 22
+              }
+            ],
+            "ns_summary": {
+              "count": 3,
+              "p50_ns": 88572000,
+              "p95_ns": 94245209,
+              "p99_ns": 94245209,
+              "max_ns": 94245209,
+              "sum_ns": 271169084
+            }
+          },
+          {
+            "k": 1000,
+            "min_replayed": 161679,
+            "samples": [
+              {
+                "ns": 87505417,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 161679,
+                  "clears": 1,
+                  "retreats": 137600,
+                  "advances": 137600,
+                  "bases_rejected": 25229,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 155983271,
+                  "peak": 179447635,
+                  "live_after": 179447615,
+                  "peak_over_before": 23464364,
+                  "live_delta": 23464344
+                },
+                "internal_base_after": 22
+              },
+              {
+                "ns": 88805375,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 161679,
+                  "clears": 1,
+                  "retreats": 137600,
+                  "advances": 137600,
+                  "bases_rejected": 25229,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 155983271,
+                  "peak": 179447635,
+                  "live_after": 179447615,
+                  "peak_over_before": 23464364,
+                  "live_delta": 23464344
+                },
+                "internal_base_after": 22
+              },
+              {
+                "ns": 89079667,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 161679,
+                  "clears": 1,
+                  "retreats": 137600,
+                  "advances": 137600,
+                  "bases_rejected": 25229,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 155983271,
+                  "peak": 179447635,
+                  "live_after": 179447615,
+                  "peak_over_before": 23464364,
+                  "live_delta": 23464344
+                },
+                "internal_base_after": 22
+              }
+            ],
+            "ns_summary": {
+              "count": 3,
+              "p50_ns": 88805375,
+              "p95_ns": 89079667,
+              "p99_ns": 89079667,
+              "max_ns": 89079667,
+              "sum_ns": 265390459
+            }
+          },
+          {
+            "k": 3000,
+            "min_replayed": 163679,
+            "samples": [
+              {
+                "ns": 88424125,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 163679,
+                  "clears": 1,
+                  "retreats": 137600,
+                  "advances": 137600,
+                  "bases_rejected": 27229,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 157623259,
+                  "peak": 181322735,
+                  "live_after": 181322715,
+                  "peak_over_before": 23699476,
+                  "live_delta": 23699456
+                },
+                "internal_base_after": 22
+              },
+              {
+                "ns": 89153000,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 163679,
+                  "clears": 1,
+                  "retreats": 137600,
+                  "advances": 137600,
+                  "bases_rejected": 27229,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 157623259,
+                  "peak": 181322735,
+                  "live_after": 181322715,
+                  "peak_over_before": 23699476,
+                  "live_delta": 23699456
+                },
+                "internal_base_after": 22
+              },
+              {
+                "ns": 88541542,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 163679,
+                  "clears": 1,
+                  "retreats": 137600,
+                  "advances": 137600,
+                  "bases_rejected": 27229,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 157623259,
+                  "peak": 181322735,
+                  "live_after": 181322715,
+                  "peak_over_before": 23699476,
+                  "live_delta": 23699456
+                },
+                "internal_base_after": 22
+              }
+            ],
+            "ns_summary": {
+              "count": 3,
+              "p50_ns": 88541542,
+              "p95_ns": 89153000,
+              "p99_ns": 89153000,
+              "max_ns": 89153000,
+              "sum_ns": 266118667
+            }
+          },
+          {
+            "k": 10000,
+            "min_replayed": 170679,
+            "samples": [
+              {
+                "ns": 93017250,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 170679,
+                  "clears": 1,
+                  "retreats": 137600,
+                  "advances": 137600,
+                  "bases_rejected": 34229,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 163252407,
+                  "peak": 187805167,
+                  "live_after": 187805147,
+                  "peak_over_before": 24552760,
+                  "live_delta": 24552740
+                },
+                "internal_base_after": 22
+              },
+              {
+                "ns": 93572708,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 170679,
+                  "clears": 1,
+                  "retreats": 137600,
+                  "advances": 137600,
+                  "bases_rejected": 34229,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 163252407,
+                  "peak": 187805167,
+                  "live_after": 187805147,
+                  "peak_over_before": 24552760,
+                  "live_delta": 24552740
+                },
+                "internal_base_after": 22
+              },
+              {
+                "ns": 95120625,
+                "stats": {
+                  "fast_path": 0,
+                  "walked": 1,
+                  "rebuilds": 1,
+                  "replayed": 170679,
+                  "clears": 1,
+                  "retreats": 137600,
+                  "advances": 137600,
+                  "bases_rejected": 34229,
+                  "chars_shown": 1,
+                  "chars_hidden": 0,
+                  "control_edges": 2
+                },
+                "heap": {
+                  "live_before": 163252407,
+                  "peak": 187805167,
+                  "live_after": 187805147,
+                  "peak_over_before": 24552760,
+                  "live_delta": 24552740
+                },
+                "internal_base_after": 22
+              }
+            ],
+            "ns_summary": {
+              "count": 3,
+              "p50_ns": 93572708,
+              "p95_ns": 95120625,
+              "p99_ns": 95120625,
+              "max_ns": 95120625,
+              "sum_ns": 281710583
+            }
+          }
+        ]
+      }
+    }
+  ]
+}
