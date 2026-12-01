@@ -115,8 +115,9 @@ struct Stats {
     finals: BTreeMap<(&'static str, String), usize>,
     /// Ops generated, by class (each history counted once).
     generated: BTreeMap<&'static str, usize>,
-    /// Admitted ops whose grant has an admitted revocation outside their
-    /// ledger past (§B.4, "Concurrent revocation is accepted").
+    /// Admitted ops whose grant has an admitted revocation concurrent with
+    /// them: neither is in the other's ledger past (§B.4, "Concurrent
+    /// revocation is accepted").
     concurrent_revocations: usize,
     /// Stored ops whose kept signature is the second valid one.
     second_kept: usize,
@@ -154,6 +155,7 @@ impl Stats {
                 run.state(r) == Some(State::Admitted)
                     && matches!(&u.op(r).payload, Payload::Revocation(rv) if rv.grant == g)
                     && !lp.contains(r)
+                    && !u.ledger_past(r).contains(id)
             });
             if concurrent {
                 self.concurrent_revocations += 1;
