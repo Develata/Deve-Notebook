@@ -65,3 +65,84 @@
 - 指定的 `uv run` 在取得只读缓存锁时失败。我随后核实缓存解释器加载的是 **`cryptography==44.0.0`**，用它直接运行同一脚本的 `--check`，退出 0，完整 JSON 逐字节一致。另用原 L0 编码器从 B5 表重新编码 `m3/m4/m5/tu/AN2/AN4`，六行的 body、`OpId` 和签名全部匹配。B7 的 11 个向量也全部通过 Rust 编码器逐字节比对。
 - 对 envelope 顺序、载荷 tag、四个保留 kind、签名域和 D36 的 anchor 错误优先级，未发现字节分歧。严格验签路径先重压缩公钥检查规范编码，再调用固定版本 dalek 的 `verify_strict`；上游源码确认其检查小阶点并按字节比较重算的 `R`。[项目验签实现:44](../../crates/deve-ledger/src/crypto.rs:44) · [dalek 2.2.0 源码](https://docs.rs/ed25519-dalek/2.2.0/src/ed25519_dalek/verifying.rs.html#357-379) · [RFC 8032 §5.1.7](https://www.rfc-editor.org/rfc/rfc8032#section-5.1.7)
 - 未发现仍需在 v1 新增字段才能满足的 F1–F15 项。F11、F14 以及路线图和 compaction 交接与 D31/D35/D40 一致。此次未重新运行整个 workspace、忽略的重型 P3、Phase 1a 全部穷举或 Docker 性能负载。spike 2 的判断来自提交中的官方回执。两个工作树在审查结束时均无跟踪文件变更。
+
+## Narrow check of r2 (2026-12-01)
+
+- **Verdict on ADR r2:** not ready, with one blocker. Two absolute statements were left on the dependents of unsupported versions and of static rejections. The check also listed should-fix items: the verdict's domain, `auth_deps` in the closure, the label rules, the evidence count, and the wording on concurrent revocation.
+- **Verdict on the B7 tests (`368a2e41f`): PASS, no blocker.** They were merged as `e3399fac0`.
+- **The answer:** r3 (`5eaa60618`).
+
+### Verbatim
+
+**ADR 0025 r2 暂不宜提交所有者批准。B7 测试分支 `368a2e41f` 在本次窄审范围内 `PASS / no blocker`，可以合并。** 三项原 BLOCKER 中，根签授权例外和 `auth_deps` 的目标种类限制已修复。stage 7 的主规则也已写对，但 ADR 另外两处仍会让实现者对同一操作给出不同结果。`b7u3` 的标量位置、完整 body、`OpId` 和签名均已核实。
+
+审查基线为 `main@03d8e8477` 和 `b7/tests@368a2e41f`。主工作树中的两份受审文档与 `5ed2fc6c0` 相同。已按要求使用 `gpt-6.2-astra`、`high` 独立复核，全程只读。
+
+## 仍成立的发现
+
+| 级别 | 位置与证据 | 失败机制与影响 | 最小修正 |
+|---|---|---|---|
+| **BLOCKER** | ADR 对不支持版本的后继仍写 “are not admitted and wait”，对静态拒绝的后继仍写 “the ops that depend on them park”。同一 ADR 的 stage 7、架构校验行和实现却都先查已记录拒绝，再查 held，最后查缺件。[ADR:127](../../docs/adr/0025-op-v1.md:127) · [ADR:177](../../docs/adr/0025-op-v1.md:177) · [架构:60](../../docs/architecture.md:60) · [ledger.rs:267](../../crates/deve-ledger/src/ledger.rs:267) | 取 `x8d`，保留 `parents={t0}`，将 `auth_deps` 改为 `{x8,k3}` 后正常重签。`x8` 静态拒绝、未存储，`k3` 的 `Unauthorized:Revoked` 已记录。后继应得终局 `DependsOnRejected`。把 `x8` 换成副本不支持的 `n2`，结果相同。若另一依赖是 held，则应得 `DependsOnHeld`。前一类由 P3 覆盖，后一类有直接状态断言。[B5 夹具:477](../../docs/work/1b-b5.md:477) · [P3:430](../../crates/deve-ledger/tests/p3_arrival_order.rs:430) · [held 断言:308](../../crates/deve-ledger/tests/ledger_holds.rs:308) | 第 127、177 行统一写成“该依赖视为缺失，后继按 stage 7 的优先级裁决”。保留已正确的第 129–135 行。 |
+| **SHOULD_FIX** | §5 将同一仓库、完整历史上的承诺写成每个 op 都有 “admitted, or rejected with its code”。[ADR:194](../../docs/adr/0025-op-v1.md:194) | “完整”若指原始帧全部送达，纯 v1 夹具也是反例。`uRoot` 在 stage 3 静态拒绝，`dURoot` 即使收齐所有帧也持续 parked。第 198 行已正确区分副本状态，但第 195 行仍暗示每个 op 都有二值终局。[B5:522](../../docs/work/1b-b5.md:522) · [dURoot:528](../../docs/work/1b-b5.md:528) | 限定为“对相同仓库和因果历史，凡能得出 v1 有效性裁决，其结果和拒绝码跨版本不变”。保留纯 v1 版本的物化承诺。 |
+| **SHOULD_FIX** | 架构 §4 已允许任何种类的 `auth_deps`，但同一行仍说它“只参与有效性判定”。B5 的版本对两组边取闭包，anchor 命名 `view(closure(F), b)`。[架构:53](../../docs/architecture.md:53) · [B5:319](../../docs/work/1b-b5.md:319) · [B5:352](../../docs/work/1b-b5.md:352) | 已接纳的 `AN2` 以 `{k1}` 为 frontier。`k1` 经文本父边到 `t0`，再经 `t0.auth_deps` 到建文档的 `c0`。若构造 anchor 版本时只走 `parents`，分支视图会漏掉创建文档的树操作。文本位置沿 `parents` 解释这一点原文是正确的。[t0:464](../../docs/work/1b-b5.md:464) · [k1:470](../../docs/work/1b-b5.md:470) · [AN2:507](../../docs/work/1b-b5.md:507) | 写成“`auth_deps` 参与账本因果闭包；文本位置仅沿 `parents` 解释”。 |
+| **SHOULD_FIX** | 展示段最后一句是 “A client must not rename historical ops with a later grant”。上一行把展示字段统称为 grant 的 `kind`、`label`。B5 分别规定 `authors[].kind/label` 和顶层设备 `label`。[ADR:222](../../docs/adr/0025-op-v1.md:222) · [B5 字段:361](../../docs/work/1b-b5.md:361) · [B5 G7:385](../../docs/work/1b-b5.md:385) | 若后继 grant 修改同一 actor 的标签，在包含该 grant 的版本 `V` 中，actor 展示可随 G7 的胜出 grant 改变。旧 op 的**签名设备名**仍取该 op 引用的 grant。宽泛的禁止改名会让两个客户端在同一个 `V` 显示不同的 actor。 | 分开写这两条选择规则，把“不得用后续 grant 改名”明确限定为旧 op 的签名设备名。 |
+| **SHOULD_FIX** | 冻结证据段仍写 “B7 adds 11 ops” 和 “The other rows’ `OpId`s are pinned through the vectors and the encoder”。当前 B7 是 6 个 §F 行加 6 个手工 op，共 **12** 个。[ADR:39](../../docs/adr/0025-op-v1.md:39) · [ADR:43](../../docs/adr/0025-op-v1.md:43) · [B7 名录:38](../../crates/deve-ledger/tests/vectors_b7.rs:38) | 例如 `k4` 不在 L0 或 B7 的独立字节表，也不在三个硬编码散列中。夹具构造器从当前 body 调用 `op_id(&body)`。它的预期拒绝码可以抓到判定回归，却无法单凭该断言抓到保持拒绝码不变的字节漂移。[夹具构造:188](../../crates/deve-ledger/tests/support/mod.rs:188) · [散列锚点:113](../../crates/deve-ledger/tests/fixture_rows.rs:113) | 数量改为 12。说明向量逐字节锁定其所列操作，三个专门断言锁定指定散列，其余行由冻结输入和编码规则推导。无需增加 76 个散列。 |
+| **NICE_TO_HAVE** | “A revocation concurrent with an op … so the op stays valid” 仍容易被读成并发足以保证接纳。[ADR:120](../../docs/adr/0025-op-v1.md:120) | `k2` 与 `r1` 并发，仍因作者未获授权而拒绝。§3 后面的七步授权算法本身正确。[B5:469](../../docs/work/1b-b5.md:469) · [B5:476](../../docs/work/1b-b5.md:476) | 写成“并发吊销本身不会触发 `Revoked`”。 |
+
+## 上轮发现逐项状态
+
+| 上轮发现 | 状态 | 核对证据 |
+|---|---|---|
+| BLOCKER · 缺件与 stage 7 优先级 | **partly fixed** | 主段落与架构均已是 `DependsOnRejected → DependsOnHeld → MissingDependency`，全已接纳则继续 stage 8。版本 0 和未知非零版本也已分开。遗留绝对表述见上文第一项。[ADR:125](../../docs/adr/0025-op-v1.md:125) · [B5:224](../../docs/work/1b-b5.md:224) |
+| BLOCKER · 根签 grant 被授权全称量词排除 | **fixed** | `g1` 无 grant、无依赖，根签可通过。stage 10 先判 `RootOnly` / `RootCannotWrite`，其他种类依次检查过去、Grant 类型、签名者、作者、分支、能力、对**该 grant** 的吊销。`w` 得 `CapabilityNotGranted`，控制 op 的能力取 undo V3 等级。[ADR:148](../../docs/adr/0025-op-v1.md:148) · [authz.rs:90](../../crates/deve-ledger/src/authz.rs:90) · [g1:458](../../docs/work/1b-b5.md:458) · [w:488](../../docs/work/1b-b5.md:488) |
+| BLOCKER · `auth_deps` 被限制为身份或授权种类 | **fixed** | 两份文档均允许任意种类、要求与 `parents` 不相交。`t0 → c0`、`g7 → tX` 两个反例已直接写入 ADR。架构对版本闭包用途的剩余问题见上文。[ADR:112](../../docs/adr/0025-op-v1.md:112) · [架构:53](../../docs/architecture.md:53) |
+| SHOULD_FIX · 外部编辑基线 `F_B` | **fixed** | 取上次成功投影记录的 frontier；从当时版本计算则先取分支视图，再取文档自身 DAG 的 heads。Readers 表保留首次发布例外，ADR 0022 明确禁止虚构 `edit_base`。[ADR:114](../../docs/adr/0025-op-v1.md:114) · [Readers:232](../../docs/adr/0025-op-v1.md:232) · [ADR 0022:92](../../docs/adr/0022-projection-dialect-and-byte-fidelity.md:92) |
+| SHOULD_FIX · 跨版本承诺及物化引用 | **partly fixed** | 已允许 `n3` 从 parked 转为 `RulesVersionRegression`，并保留 D31 的有效性后分类。物化正确引用 1a 文本与树语义、D32 签署的 B3 r5；B3 第 37 行明确给出覆盖 1a 的顺序。只剩“每个 op 都有裁决”的定义域问题。[ADR:194](../../docs/adr/0025-op-v1.md:194) · [物化引用:208](../../docs/adr/0025-op-v1.md:208) · [B3:37](../../docs/work/1b-undo.md:37) · [D31 分类:62](../../docs/work/epochs-v2.md:62) |
+| SHOULD_FIX · 冻结证据覆盖被写大 | **partly fixed** | 三个硬编码散列、P3 默认 40 个历史各 12 种顺序、oracle 在 stage 11 共用 `deve-crdt`，现均写对。其余行的散列和 B7 数量仍需修正。[ADR:41](../../docs/adr/0025-op-v1.md:41) · [P3:39](../../crates/deve-ledger/tests/p3_arrival_order.rs:39) · [oracle:12](../../crates/deve-ledger/tests/oracle/mod.rs:12) |
+| SHOULD_FIX · spike 2 混用诊断与正式运行 | **fixed** | 正式 JSON 的三个 p50 为 **106,041 / 148,625 / 1,641,209 ns**，与 ADR 的 0.106 / 0.149 / 1.641 ms 一致。正式门槛为 p95 **8.139149 ms**、`VmHWM` **412,643,328 bytes**，均通过。[ADR:18](../../docs/adr/0025-op-v1.md:18) · [正式门槛:243](../../docs/research/2026-12-01-b6-spike2-official.json:243) · [apply:514](../../docs/research/2026-12-01-b6-spike2-official.json:514) · [commit:530](../../docs/research/2026-12-01-b6-spike2-official.json:530) · [verify:570](../../docs/research/2026-12-01-b6-spike2-official.json:570) |
+| SHOULD_FIX · 门槛表缺 spike 1 | **fixed** | 已补 Phase 1a 通过记录。ADR 0017 第 23 行也明确 spike 3 随 D31 移到 v2、须在首次发布前通过。[ADR:17](../../docs/adr/0025-op-v1.md:17) · [1a 验收:11](../../docs/work/1a.md:11) · [ADR 0017:23](../../docs/adr/0017-signed-op-dag-ledger-with-published-crdts.md:23) |
+| SHOULD_FIX · 32,000 heads 被当作硬阈值 | **fixed** | writer 现在按实际编码 body 是否 **超过 1,048,576 bytes** 决定拒签，头数只是估算。先前 32,000 个父的 `Delete` 反例不会被此规则误拒。[ADR:172](../../docs/adr/0025-op-v1.md:172) · [B5 G9:57](../../docs/work/1b-b5.md:57) |
+| SHOULD_FIX · 展示冻结边界 | **partly fixed** | 已保留签名字段、G7 选择规则和客户端布局自由。末句仍需把历史设备名与版本内 actor 标签分开。[ADR:219](../../docs/adr/0025-op-v1.md:219) · [B5:385](../../docs/work/1b-b5.md:385) |
+| SHOULD_FIX · 树 `Undo` / `Revert` 两次空操作可通过 | **fixed** | 同一账本依次断言 `m5` 后两节点在 `m3` 下，`tu` 后回到 `ROOT/b.md`、`ROOT/notes.md`，`b7rv` 后恢复。两次空操作会在中间断言立即失败。[vectors_b7.rs:438](../../crates/deve-ledger/tests/vectors_b7.rs:438) |
+| SHOULD_FIX · P3 并发计数仅查单向不可达 | **fixed** | 同时要求两个 op 均 admitted、吊销指向同一 grant，以及 `!lp.contains(r)`、`!u.ledger_past(r).contains(id)`。覆盖测试还断言计数大于零。[并发谓词:149](../../crates/deve-ledger/tests/p3_arrival_order.rs:149) · [覆盖断言:448](../../crates/deve-ledger/tests/p3_arrival_order.rs:448) |
+| SHOULD_FIX · E1 的 stage 6 结论过宽 | **fixed** | E1 已限定为通过新仓库 stage 4 的 body。旧签名在 R1 得 `WrongRepository`、在指定 R2 得 `BadSignature`，同一 body 重签后通过验签。若 grantee 恰为新 root，stage 4 先给 `Malformed{grantee}`；该分支由规范和实现支持，ADR 只把前两种情形归于 B7 测试。[E1:51](../../docs/adr/0025-op-v1.md:51) · [绑定实现:142](../../crates/deve-ledger/src/check.rs:142) · [重签对照:94](../../crates/deve-ledger/tests/repo_rewrite.rs:94) |
+| NICE_TO_HAVE · 实例与配套操作、Unicode、README | **fixed** | 每个列出的 instance 都对手工 op 和 JSON 解码结果检查谓词。`b7u2`、`b7u3` 列为 companions，并检查同文档和逐级父链。`frontière 𝄞` 实测为 **15 个 UTF-8 字节、11 个标量**。[分类断言:325](../../crates/deve-ledger/tests/vectors_b7.rs:325) · [父链:361](../../crates/deve-ledger/tests/vectors_b7.rs:361) · [README:70](../../docs/research/2026-11-24-b5-vectors/README.md:70) |
+
+D36 的 anchor 优先级也核对一致。规范、决策记录和实现依次为 `NotInPast → NotAntichain → NotVisible`。`AN6` 同时违反后两项，预期为 `NotAntichain`。本次未发现 r2 改变这一顺序。[D36:49](../../docs/research/2026-11-18-decision-log.md:49) · [B5:346](../../docs/work/1b-b5.md:346) · [views.rs:193](../../crates/deve-ledger/src/views.rs:193)
+
+## `b7u3` 的独立核验
+
+**向量正确，Rust 编码逐字节匹配。** `t0` 留下 `ab`，`b7u1` 在位置 2 插入 `é€𝄞z`，`b7u2` 删除位置 3 的 `€`。因此 `b7u3` 唯一父版本是 `abé𝄞z`。按 B5 的零起始标量位置，`z` 在 **4**；按 UTF-16，U+1D11E 占两个码元，`z` 在 **5**。所以 `Delete{4,1}` 删除的字符身份是 **`(b7u1,3)`**。Rust 的终态断言同时验证 `𝄞` 仍可见、这个 `z` 已消失。[B5 F1–F3:97](../../docs/work/1b-b5.md:97) · [生成器输入:126](../../docs/research/2026-11-24-b5-vectors/gen_vectors_b7.py:126) · [字符身份断言:480](../../crates/deve-ledger/tests/vectors_b7.rs:480) · [Unicode 标准 §3.9.2，D91](https://www.unicode.org/versions/Unicode16.0.0/core-spec/chapter-3/#D91)
+
+我另按 B5 字段顺序在内存中拼装了完整 envelope，核对了唯一父 `b7u2`、空 `auth_deps`、intent `7006`，再独立计算散列和签名。结果为 **245 bytes**，payload 为 `02 00000004 00000001`，`OpId` 为 `1bddbd3ca2c0688cbb6722adf3909bb546ec3bfdcb77eb959c3b75ccb8571c71`。完整 body 和签名均与 JSON 相等。Rust 的 `ops_match_byte_for_byte` 将 `b7u3` 纳入循环，分别比较 body、长度、`OpId` 和签名。[JSON:117](../../docs/research/2026-11-24-b5-vectors/vectors_b7.json:117) · [Rust 构造:120](../../crates/deve-ledger/tests/vectors_b7.rs:120) · [逐字节断言:209](../../crates/deve-ledger/tests/vectors_b7.rs:209)
+
+**验证边界。** 本次用已缓存的 `cryptography==44.0.0` 直接运行生成器 `--check`，完整 JSON 逐字节复现。另直接重跑了所给构建目录中的四个 Rust 测试二进制，合计 **12 通过、1 个重型 P3 默认忽略**。`cargo fmt --all --check` 通过，两个指定 diff 的 `git diff --check` 通过。Rust 的重新编译由用户提供的 `cargo test --locked` 回执支持，本次只读复验未重新构建，也未运行全 workspace、Clippy 或 Docker 性能负载。两个工作树均无文件改动。
+
+## Fix check of r3 (2026-12-01)
+
+- **Verdict: PASS, no blocker.**
+  - Items 1, 2, 3 and 6 are fixed; items 4 and 5 are partly fixed.
+  - Two should-fix items remain: the label rules miss `ROOT`, and one sentence overstates which byte drift is caught.
+  - Both are applied before owner approval, with the reviewer's minimal fixes.
+
+### Verbatim
+
+**PASS / no blocker。** 原先关于 stage 7 的阻断项已修复。六项中，第 1、2、3、6 项 **fixed**，第 4、5 项 **partly fixed**。剩余两处分别涉及根签操作的展示和字节回归的证据范围。
+
+已核实 `main@e3399fac0` 包含 `5eaa60618`，两份受审文档与该提交一致。以下仅审查 `03d8e8477..5eaa60618` 的修订。全程只读，未重审或运行 B7 测试。本次运行的 `gpt-6.2-astra / high` 配置未能独立核实。
+
+| 项目 | 状态 | 核对证据 |
+|---|---|---|
+| 1. 缺失依赖与 stage 7 | **fixed** | 两处旧表述均已改为 “that dependency counts as missing”。对已到达 stage 7 的后继，缺件与已记录拒绝并存时得 `DependsOnRejected`，缺件与 held 并存且无已记录拒绝时得 `DependsOnHeld`，只剩缺件才得 `MissingDependency`。实现遍历两组直接依赖，遇拒绝立即返回，遍历结束后先判 held 再判 missing。[ADR:127](../../docs/adr/0025-op-v1.md:127) · [ADR:177](../../docs/adr/0025-op-v1.md:177) · [B5:224](../../docs/work/1b-b5.md:224) · [ledger.rs:267](../../crates/deve-ledger/src/ledger.rs:267) |
+| 2. §5 的裁决定義域 | **fixed** | “wherever a rules-1 validity verdict can be reached” 已限定跨版本承诺。`uRoot` 有静态拒绝裁决，`dURoot` 即使收齐夹具仍可 parked。§5 也保留了纯 v1 版本的物化承诺，并允许 `n3` 在支持其依赖版本后从 parked 转为 `RulesVersionRegression`。[ADR:194](../../docs/adr/0025-op-v1.md:194) · [B5:522](../../docs/work/1b-b5.md:522) · [B5:528](../../docs/work/1b-b5.md:528) · [B5:603](../../docs/work/1b-b5.md:603) |
+| 3. `auth_deps` 与位置解释 | **fixed** | 架构现写明“版本与锚点都沿两组依赖取闭包。文本位置只沿 `parents` 解释”。对 `AN2`，从 frontier `{k1}` 沿文本父边到 `t0`，再沿 `t0.auth_deps` 到创建文档的 `c0`，符合 B5 的 `view(closure(F), b)`。实现也分别计算两种过去。Eg-walker 原论文 §2.3 确认，事件的父版本决定文本操作的位置解释基准。[架构:53](../../docs/architecture.md:53) · [B5:319](../../docs/work/1b-b5.md:319) · [B5:352](../../docs/work/1b-b5.md:352) · [B5:507](../../docs/work/1b-b5.md:507) · [state.rs:274](../../crates/deve-ledger/src/state.rs:274) · [Eg-walker 原论文 §2.3](https://api.repository.cam.ac.uk/server/api/core/bitstreams/5b788146-546f-46f7-a40c-fe8bb94034f2/content#page=4) |
+| 4. actor 与签名设备标签 | **partly fixed** | 对引用 grant 的操作，两条规则已分清。actor 取版本内命名该 actor 的因果极大 grants，再取其中 `OpId` 最小者的作者条目；设备取该 op 引用的 grant 的顶层 `label`。但新增的两句都漏了根签操作的适用边界，见下方发现。[ADR:224](../../docs/adr/0025-op-v1.md:224) · [B5:385](../../docs/work/1b-b5.md:385) |
+| 5. 12 个向量与其余行的证据 | **partly fixed** | 直接读取 B7 JSON 的 `ops`，共 12 项。其中 `m3`、`m4`、`m5`、`tu`、`AN2`、`AN4` 是六个 §F 行，另有六个 `b7*` 操作。三个硬编码 `OpId` 确为 `uRoot`、`uE`、`dURoot`，其余夹具由构造器对实际 body 调用 `op_id(&body)`。第 43 行新增的 “would show only” 仍有反例。[ADR:39](../../docs/adr/0025-op-v1.md:39) · [B7 JSON:67](../../docs/research/2026-11-24-b5-vectors/vectors_b7.json:67) · [fixture_rows.rs:113](../../crates/deve-ledger/tests/fixture_rows.rs:113) · [构造器:195](../../crates/deve-ledger/tests/support/mod.rs:195) |
+| 6. 并发吊销 | **fixed** | “does not by itself cause `Revoked`” 与授权算法一致。`k1` 和 `k2` 均与吊销其 grant 的 `r1` 并发，`k1` 接纳，`k2` 得 `AuthorNotGranted`。对照行 `k3` 把 `r1` 纳入过去，前序检查通过，才得 `Revoked`。[ADR:120](../../docs/adr/0025-op-v1.md:120) · [B5:369](../../docs/work/1b-b5.md:369) · [B5:469](../../docs/work/1b-b5.md:469) · [B5:476](../../docs/work/1b-b5.md:476) · [authz.rs:111](../../crates/deve-ledger/src/authz.rs:111) |
+
+**r3 新增的两处误述**
+
+- **SHOULD_FIX** — ADR 第 224–225 行把 grant 标签规则写成适用于任意 actor 和签名设备。取首个已接纳的 `g1` 即可构成反例。它的作者是 `ActorId::ROOT`，`grant=None`，而且任何 grant 都不能把 ROOT 列入 `authors`。照新文字实现，客户端展示仓库所有者时会查找一个不存在的作者条目和设备标签。最小修正是限定 actor 的 grant 选择规则适用于非 ROOT，补明 ROOT 显示为仓库所有者，再把设备规则限定为“对引用 grant 的 op”。[ADR:224](../../docs/adr/0025-op-v1.md:224) · [B5 的 ROOT 展示规则:385](../../docs/work/1b-b5.md:385) · [g1:458](../../docs/work/1b-b5.md:458) · [check.rs:49](../../crates/deve-ledger/src/check.rs:49)
+- **SHOULD_FIX** — ADR 第 43 行称，保持所有裁决的字节漂移 “would show only in the vectors and the three anchors”。`rcpt` 不在两份整 op 向量或三个散列锚点中。若在其保留标签 `0x13` 后追加一个零字节，stage 3 仍返回 `ReservedKind`；夹具测试 `pinned_open_bytes` 却会因 body 长度断言失败。该句因此会误导读者判断哪些回归能被现有测试捕获。最小修正是删除这句，保留前面关于向量、散列锚点和推导的说明。[ADR:43](../../docs/adr/0025-op-v1.md:43) · [夹具字节约定:22](../../crates/deve-ledger/tests/common/fixtures.rs:22) · [长度断言:90](../../crates/deve-ledger/tests/fixture_rows.rs:90) · [保留标签的尾随字节对照:390](../../crates/deve-ledger/tests/encoding_vectors.rs:390)
+
+**所有者批准建议：暂不按 r3 原文批准；修正上述两处措辞即可提交批准。**
