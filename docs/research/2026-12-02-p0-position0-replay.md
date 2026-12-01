@@ -34,7 +34,7 @@ Phase 2's P0 (`docs/work/2.md`) measured B6.4's open follow-up: a run of inserts
 | 100,000 | 20.4 ms | 227,957 ms | 100,002 |
 | **Exponent** (fit over `k` ≥ 10³) | **1.08** | **2.24** | 1.00 |
 
-**C2** (160,679 events before the edits):
+**C2** (160,700 events; at `k = 0` the rebuild replays 160,679, from prefix 22 plus the new delete):
 
 | `k` | Forward | At position 0 |
 |---|---|---|
@@ -53,9 +53,9 @@ B6.4 saw 2.6–3.2 s at `k = 10⁴` on C2, the same order.
   - The walker answers "has `L` a right child" by climbing from `R` along left-child edges until it reaches a right child, then comparing that node's parent with `L`. Each step is a `lookup`.
   - Typing at position 0 makes each new character a left child of the previous one, so the climb from the current first character passes the whole run. That is `O(k)` steps per insert, and `O(k² log k)` for the rebuild.
 - **Scope:**
-  - The fast path never calls this, so live typing and cold loads, which replay on the fast path, are unaffected.
-  - A rebuild is affected (undoing an old op, as here).
-  - So is any walker replay that crosses a long left-child path, such as merging concurrent edits.
+  - The fast path never calls this. That path applies ordinary inserts and deletes one after another, each on the full current version.
+  - **A rebuild** calls it, as when undoing an old op here.
+  - **Any walker replay** that crosses a long left-child path calls it. That includes merging concurrent edits, control ops, and a cold load that meets a concurrent op whose parent version is an early prefix.
 
 ## The fix item (to follow)
 
@@ -81,4 +81,21 @@ The artifact is `2026-12-02-p0a-after-fix.json`. Medians are of 3 samples:
 | C2, `k = 10⁴`, at position 0 | 1,728 ms | 93.6 ms |
 | C2, `k = 10⁴`, forward | 103.3 ms | 88.5 ms |
 
-Inserting at position 0 is now as cheap as typing forward. The forward numbers moved within run-to-run noise.
+**What changed.** The climb no longer costs a lookup per step, so the cost no longer grows with the length of a left-child chain.
+
+- The fitted exponent over the measured range is 1.04.
+- The replay is still `Ω(k log k)`: each insert updates the record tree up to its root, and the maps have logarithmic cost.
+- `O(k² log k)` before and `Ω(k log k)` after are both bounds from reading the code, not from measurement.
+
+**Forward typing, before and after,** was compared separately. Two binaries were built from the kernel at `5a41373b8` and at `cccb93991`, then run interleaved for 20 rounds of 3 samples each: the one-character document, `k = 10⁵`, typing forward.
+
+| Kernel | Median | p10 | p90 |
+|---|---|---|---|
+| Before | 20.23 ms | 19.11 ms | 23.93 ms |
+| After | 21.09 ms | 19.30 ms | 23.59 ms |
+
+The median is 4.2% higher after the fix, with p10 and p90 overlapping. The 17% difference between the two artifacts above came from separate runs, and is not this measurement.
+
+**Memory.** A left-child record costs one `left_stops` entry. In the `k = 10⁵` position-0 case, the Undo window's extra peak heap grew from 9,239,044 to 12,667,396 bytes, which is 3.27 MiB (the artifacts' heap windows).
+
+**Review.** The fix passed a cross-model review (Codex `gpt-6.2-astra`, max). The review found no blocker, and its wording corrections are applied here and in the kernel's docs: `docs/research/2026-12-02-p0a-codex-review.md`.

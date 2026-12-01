@@ -60,10 +60,11 @@
 //!
 //! The tree structure is stored per record: the first character's parent
 //! (the root, a character, or [`Parent::Opaque`] for base characters), its
-//! side, and the right origin of the insert. Character `k ≥ 1` of a record
-//! is implicitly the right child of character `k − 1` with the same right
-//! origin, which is exactly the shape a multi-character insert has
-//! (`docs/work/1a-semantics.md` §2). Splitting and merging records keeps
+//! side, and the right origin of the insert. Character `k ≥ 1` of an
+//! insert's record is implicitly the right child of character `k − 1` with
+//! the same right origin, which is exactly the shape a multi-character
+//! insert has (`docs/work/1a-semantics.md` §2). Every base character's
+//! parent is opaque, inner ones included. Splitting and merging records keeps
 //! that shape, so they never change what the sequence means. Undo never
 //! moves a character (spec §3.1): it changes states, never the tree.
 //!
@@ -126,6 +127,14 @@
 //!    A gap-`q` character may be hidden or shown by later control ops; it
 //!    is a real record with its true tree data either way, so this changes
 //!    nothing above.
+//!
+//!    The emulated tree is not the true tree. A later character's parent
+//!    edge can differ: from one insert `ab` as the base, an `x` inserted
+//!    between them is a left child of `b` in the true tree (`b` is `a`'s
+//!    right child), but a right child of `a` in the emulation (`b` is
+//!    opaque). What agrees is the order inside every gap, and so the
+//!    visible output. The right-child test and (W6) are statements about
+//!    the emulated tree the walker holds.
 //! 4. **States.** A base character's state needs no undo data: it is never
 //!    undone, and the deletes after `C` that target it are never undone. So
 //!    its prepare delete count is the number of deletes in `P \ C` that
@@ -149,7 +158,8 @@
 //! - **`seq`**: the records in an order-statistic B-tree ([`Seq`]) whose
 //!   summary is `(prepare-visible, effect-visible)` characters, so "the
 //!   `v`-th prepare-visible character" and "the effect index of a record"
-//!   are `O(log R)` ([E] §3.4).
+//!   cost `O(B · (H_w + 1))`, the tree's actual height times its node
+//!   capacity ("Complexity"; [E] §3.4 has `O(log R)` for a balanced tree).
 //! - **`keymap`**: `head key → leaf`, for every record. A key names one
 //!   character (`Key::Base(position)` or `Key::Char(number)`); the record
 //!   holding key `k` is the one whose head is the greatest key `≤ k`, found
@@ -190,9 +200,10 @@
 //!   count is needed. The effect counts are the replica's, and for events
 //!   from the base they equal the counts computed from those events alone.
 //! - **(W6) climb stops:** `left_stops` has exactly one entry per record
-//!   whose head is a left child, from that head key to the node where the
-//!   climb from the head's parent along left-child edges stops (the first
-//!   node on it that is not a left child). Only `integrate` makes left
+//!   whose head is a left child in the walker's emulated tree ("Base
+//!   characters", point 3), from that head key to the node where the climb
+//!   from the head's parent along left-child edges stops (the first node
+//!   on it that is not a left child). Only `integrate` makes left
 //!   children; a left-child head is never merged away ([`mergeable`] asks
 //!   the later record to be a right child) and a split keeps the head, so
 //!   the map changes only when `integrate` adds a left-child record. Tree
@@ -1365,11 +1376,12 @@ impl Walker {
 
     // -- Checks ---------------------------------------------------------------
 
-    /// Checks (W1)–(W5), and (I2), (I3) and (I5) against a direct
+    /// Checks (W1)–(W6), and (I2), (I3) and (I5) against a direct
     /// recomputation. `doc` must be the visible text of the effect version,
     /// which must be every applied event, and `e_count(i)` the replica's
     /// effect count of event `i` (`control` module docs). Test support
-    /// only: it walks per character.
+    /// only: it walks per character, and (W6) walks each left-child climb,
+    /// so a left-child chain of length `h` costs `Θ(h²)` steps per check.
     pub(super) fn check(
         &self,
         store: &Store,
