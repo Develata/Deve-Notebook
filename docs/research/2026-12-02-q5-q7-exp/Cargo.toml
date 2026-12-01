@@ -1,0 +1,8 @@
+[workspace]
+resolver = "2"
+members = ["size-base", "size-age", "size-min", "size-ws", "bench"]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"
