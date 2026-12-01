@@ -412,7 +412,7 @@ These go beyond ADR 0019:
 - the gate, root generations and the crash-safe order;
 - anchors are permanent and cannot name a reclaimed version.
 
-Proposed home: a new ADR, "Epochs, main line and reclaim", proposed with the Op v1 ADR at B7 (Q6).
+Proposed home: a new ADR, "Epochs, main line and reclaim", which D31 moved to the rules v2 work (`epochs-v2.md`); the Op v1 ADR (0025) does not cover it.
 
 ## 12. Owner questions (with defaults)
 
