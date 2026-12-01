@@ -41,3 +41,38 @@
 
   The reviewers' encoders and this script are independent implementations of the same text. Their agreement on these values is cross-model evidence that the layout, the domain tags and the intent numbering are read the same way.
 - **Use.** L2's codec must reproduce every entry byte for byte. The L4 reviewer recomputes the file independently.
+
+## B7 vectors: the encodings L0 does not cover (2026-12-01)
+
+- **What.** L0's 18 ops have no creating `Move` of a `Dir`, no `Undo` or `Revert` on `Tree`, no `Anchor` with a non-empty frontier, and no `Insert` outside ASCII. [`gen_vectors_b7.py`](gen_vectors_b7.py) encodes 11 ops that cover them into [`vectors_b7.json`](vectors_b7.json). L0's `gen_vectors.py` and `vectors.json` are unchanged.
+- **How.** It is a second encoder, written for B7 from the spec ([1b-b5.md](../../work/1b-b5.md) r9, D35, erratum D36), §A.1–§A.6, §B.3 and §F. It imports nothing from `gen_vectors.py` and reads no Rust code or output. Its inputs are an explicit table in the script, not parsed from the spec, so a later spec edit does not change its output. Run it from the repository root:
+
+  ```bash
+  uv run --no-project --with cryptography==44.0.0 python docs/research/2026-11-24-b5-vectors/gen_vectors_b7.py --check
+  ```
+
+  Without `--check` it writes `vectors_b7.json`; with it, it compares its output with that file byte for byte. It exits 0 only if every cross-check below agrees.
+- **Inputs.** Keys, actors, branches and `R1` are §F's "Setup". An intent number `n` is `IntentId::from_u64(n)`. Signer/author/grant are `D1/P/g1` and the branch is `MAIN` unless stated.
+
+  | Op | Source | Case | Target | Payload | Intent | Parents | `auth_deps` |
+  |---|---|---|---|---|---|---|---|
+  | `m3` | §F | `Move` New `Dir` | Tree | New Dir under `ROOT`, name "d" | 34 | {`m2`} | — |
+  | `m4` | §F | dependency of `tu` | Tree | Existing `m1` under `m3`, "a.md" | 35 (`p10`) | {`m3`} | — |
+  | `m5` | §F | dependency of `tu` | Tree | Existing `c0` under `m3`, "notes.md" | 35 (`p10`) | {`m4`} | — |
+  | `tu` | §F | `Undo` on `Tree` | Tree | Undo (P, 35) | 36 | {`m5`} | — |
+  | `AN2` | §F | one-element frontier | Repo, branch `B` | Anchor "n2", "", {`k1`} | 47 | — | {`k1`} |
+  | `AN4` | §F | two-element frontier | Repo | Anchor "n4", "", {`t0`, `tX`} | 49 | — | {`tX`} |
+  | `b7rv` | B7 | `Revert` on `Tree` | Tree | Revert {`tu`} | 7001 | {`tu`} | — |
+  | `b7d` | B7 | `Move` New `Dir`, non-root parent, non-ASCII name | Tree | New Dir under `m3`, name "été" (U+00E9 t U+00E9, 5 bytes) | 7002 | {`b7rv`} | — |
+  | `b7u1` | B7 | `Insert` outside ASCII and the BMP | Doc(`c0`) | Insert{2, U+00E9 U+20AC U+1D11E} (9 bytes, 3 scalars) | 7003 | {`t0`} | — |
+  | `b7u2` | B7 | scalar positions after multi-byte text | Doc(`c0`) | Delete{3, 1}, the U+20AC | 7004 | {`b7u1`} | — |
+  | `b7an` | B7 | two-element frontier, admitted, non-ASCII message | Repo | Anchor "b7", "frontière U+1D11E" (U+00E8 is 2 bytes, U+1D11E 4), {`m1`, `tX`} | 7005 | — | {`m1`, `tX`} |
+
+  The §F rows keep their §F intent numbers. The hand-built `b7*` ops number from 7001, outside the fixture table's numbering and the Rust tests' other hand-built ranges. Their dependencies `g1`, `g2`, `c0`, `t0`, `tX`, `k1`, `m1` and `m2` are L0 ops.
+- **Expected outcomes,** derived from the spec: every op passes stages 1–4 and 6. On a ledger pinned to `R1`, delivered with its closure, `AN4` is `InvalidAnchor:NotAntichain` (§F) and every other op is admitted. `b7rv` is authorized because `edge(P, tu) = level(tu) = UNDO_OWN` (undo spec V3), and `g1` carries every capability.
+- **Cross-checks,** all agreeing when the file was generated:
+  - the eight L0 dependencies, re-encoded by this script, equal `vectors.json` byte for byte (body, `OpId`, signature). The two scripts are separate encoders of the same text;
+  - every §F intent number used equals L0's published number, and the six keys and `R1` equal L0's;
+  - every signature verifies under `TAG_OP_SIG` and not over the bare body;
+  - byte checks of the traps in §A.6: `m3` and `b7d` end in `03 00 01` (Move, New, Dir) followed by their parent and name; `tu` and `b7rv` have target tag `01` with no `DocId`; `b7u1`'s `str` length is 9.
+- **Use.** `crates/deve-ledger/tests/vectors_b7.rs` builds the same ops with `deve_ledger::encode`, from the frozen fixture rows and its own transcription of the `b7*` inputs, and must reproduce every body, `OpId` and signature byte for byte. It also decodes the file's bytes, runs stages 1–4 and 6, and delivers each op to a ledger.
