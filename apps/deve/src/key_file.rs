@@ -199,12 +199,18 @@ impl Directory {
 
     fn clean_temps(&self, stem: &[u8]) -> io::Result<()> {
         let mut names = Vec::new();
-        let mut stream = DirStream::open(&self.0)?;
+        let mut stream = DirStream::open(self)?;
         while let Some(name) = stream.next()? {
             if name
                 .to_bytes()
                 .strip_prefix(stem)
-                .is_some_and(|tail| tail.ends_with(b".tmp"))
+                .and_then(|tail| tail.strip_suffix(b".tmp"))
+                .is_some_and(|hex| {
+                    hex.len() == 16
+                        && hex
+                            .iter()
+                            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte))
+                })
             {
                 names.push(name.to_owned());
             }
@@ -243,9 +249,10 @@ pub(crate) fn status_ok(status: libc::c_int) -> io::Result<()> {
 struct DirStream(NonNull<libc::DIR>);
 
 impl DirStream {
-    fn open(directory: &File) -> io::Result<Self> {
-        let fd = directory.try_clone()?;
-        // SAFETY: fd is live. fdopendir owns the duplicate only on success.
+    fn open(directory: &Directory) -> io::Result<Self> {
+        // Open a new file description so each scan has its own read position.
+        let fd = directory.open_at(c".", libc::O_RDONLY | libc::O_DIRECTORY)?;
+        // SAFETY: fd is live. fdopendir takes ownership only on success.
         #[allow(unsafe_code)]
         let stream = unsafe { libc::fdopendir(fd.as_raw_fd()) };
         let stream = NonNull::new(stream).ok_or_else(io::Error::last_os_error)?;
@@ -336,6 +343,51 @@ mod tests {
     }
 
     #[test]
+    fn cleaning_temps_preserves_a_sibling_publication() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path();
+        let stale = path.join(".root.0123456789abcdef.tmp");
+        let unrelated = [
+            path.join(".root.age.0123456789abcdef.tmp"),
+            path.join(".root.0123456789abcde.tmp"),
+            path.join(".root.0123456789abcdef0.tmp"),
+            path.join(".root.fedcba987654321A.tmp"),
+            path.join(".root.0123456789abcdeg.tmp"),
+        ];
+        for name in std::iter::once(&stale).chain(&unrelated) {
+            fs::write(name, []).unwrap();
+        }
+
+        let directory = Directory::open(path).unwrap();
+        directory.clean_temps(b".root.").unwrap();
+
+        assert!(!stale.exists());
+        for name in unrelated {
+            assert!(name.is_file(), "removed {}", name.display());
+        }
+    }
+
+    #[test]
+    fn each_scan_of_a_directory_sees_its_entries() {
+        let scratch = tempfile::tempdir().unwrap();
+        fs::write(scratch.path().join("key"), []).unwrap();
+        let directory = Directory::open(scratch.path()).unwrap();
+        let scan = || {
+            let mut stream = DirStream::open(&directory).unwrap();
+            let mut entries = Vec::new();
+            while let Some(name) = stream.next().unwrap() {
+                entries.push(name.to_owned());
+            }
+            entries.sort_unstable();
+            entries
+        };
+
+        let first = scan();
+        assert!(first.iter().any(|name| name.as_c_str() == c"key"));
+        assert_eq!(scan(), first);
+    }
+
+    #[test]
     fn a_second_creator_cannot_clean_a_live_temp() {
         if create_device_in_worker() {
             return;
@@ -414,15 +466,16 @@ mod tests {
 
     #[test]
     fn publication_follows_the_open_directory_after_rename() {
+        let stale = ".key.0123456789abcdef.tmp";
         let scratch = tempfile::tempdir().unwrap();
         let outside = scratch.path().join("original");
         let moved = scratch.path().join("moved");
         fs::create_dir(&outside).unwrap();
-        fs::write(outside.join(".key.abandoned.tmp"), []).unwrap();
+        fs::write(outside.join(stale), []).unwrap();
         let directory = Directory::open(&outside).unwrap();
         fs::rename(&outside, &moved).unwrap();
         fs::create_dir(&outside).unwrap();
-        fs::write(outside.join(".key.abandoned.tmp"), b"untouched").unwrap();
+        fs::write(outside.join(stale), b"untouched").unwrap();
         directory
             .publish(
                 c"key",
@@ -432,11 +485,8 @@ mod tests {
             )
             .unwrap();
         assert_eq!(fs::read(moved.join("key")).unwrap(), b"secret");
-        assert!(!moved.join(".key.abandoned.tmp").exists());
+        assert!(!moved.join(stale).exists());
         assert!(!outside.join("key").exists());
-        assert_eq!(
-            fs::read(outside.join(".key.abandoned.tmp")).unwrap(),
-            b"untouched"
-        );
+        assert_eq!(fs::read(outside.join(stale)).unwrap(), b"untouched");
     }
 }

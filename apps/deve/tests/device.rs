@@ -112,29 +112,40 @@ fn refuses_fifo_without_waiting_for_a_writer() {
 }
 
 #[cfg(target_os = "macos")]
-fn chmod_acl(path: &Path, args: &[&str]) {
-    let result = std::process::Command::new("/bin/chmod")
-        .args(args)
-        .arg(path)
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "chmod ACL failed: {}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+fn set_macos_acl(path: &Path, entry: &str) {
+    use std::ffi::CString;
+    use std::io;
+    use std::os::fd::AsRawFd;
+
+    #[allow(unsafe_code)]
+    unsafe extern "C" {
+        fn acl_from_text(text: *const libc::c_char) -> *mut libc::c_void;
+        fn acl_set_fd(fd: libc::c_int, acl: *mut libc::c_void) -> libc::c_int;
+        fn acl_free(acl: *mut libc::c_void) -> libc::c_int;
+    }
+
+    let file = fs::File::open(path).unwrap();
+    let text = CString::new(format!("!#acl 1\n{entry}")).unwrap();
+    // SAFETY: text is NUL-terminated, file is live, and the non-null ACL is
+    // owned by this function until acl_free.
+    #[allow(unsafe_code)]
+    unsafe {
+        let acl = acl_from_text(text.as_ptr());
+        assert!(!acl.is_null(), "{entry}: {}", io::Error::last_os_error());
+        let status = acl_set_fd(file.as_raw_fd(), acl);
+        let error = io::Error::last_os_error();
+        acl_free(acl);
+        assert_eq!(status, 0, "{}: {error}", path.display());
+    }
 }
 
 #[cfg(target_os = "macos")]
 #[test]
 fn macos_inherited_acl_is_refused_on_directory_and_file() {
     let scratch = private_scratch();
-    chmod_acl(
+    set_macos_acl(
         scratch.path(),
-        &[
-            "+a",
-            "group:everyone allow read,file_inherit,directory_inherit",
-        ],
+        "group::everyone::allow,file_inherit,directory_inherit:read",
     );
     let dir = scratch.path().join("device");
     assert!(matches!(
@@ -146,17 +157,33 @@ fn macos_inherited_acl_is_refused_on_directory_and_file() {
 
     let key = dir.join("device.key");
     write_private(&key, include_bytes!("fixtures/rfc8410-v1.pem"));
-    chmod_acl(&dir, &["-N"]);
+    set_macos_acl(&dir, "");
     assert_eq!(key.metadata().unwrap().mode() & 0o777, 0o600);
     assert!(matches!(
         DeviceKey::open_or_create(&dir),
         Err(DeviceKeyError::InsecureFile)
     ));
 
-    chmod_acl(&key, &["-N"]);
-    chmod_acl(&key, &["+a", "group:everyone deny execute"]);
+    set_macos_acl(&key, "group::everyone::deny:execute");
     assert_eq!(
         DeviceKey::open_or_create(&dir).unwrap().public_key(),
+        RFC_PUBLIC_KEY
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_owner_allow_acl_is_accepted_on_directory_and_file() {
+    let dir = private_scratch();
+    let key = dir.path().join("device.key");
+    write_private(&key, include_bytes!("fixtures/rfc8410-v1.pem"));
+    let owner = dir.path().metadata().unwrap().uid();
+    let entry = format!("user:::{owner}:allow:read");
+    set_macos_acl(dir.path(), &entry);
+    set_macos_acl(&key, &entry);
+
+    assert_eq!(
+        DeviceKey::open_or_create(dir.path()).unwrap().public_key(),
         RFC_PUBLIC_KEY
     );
 }

@@ -5,11 +5,12 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
+use deve_ledger::TAG_OP_SIG;
 use deve_model::SignerKey;
 use ed25519::pkcs8::{
     DecodePrivateKey, EncodePrivateKey, KeypairBytes, spki::der::pem::LineEnding,
 };
-use ed25519_dalek::SigningKey;
+use ed25519_dalek::{Signer, SigningKey};
 use thiserror::Error;
 use zeroize::Zeroizing;
 
@@ -116,9 +117,11 @@ impl KeyStore for DeviceKey {
     }
 
     fn sign(&self, domain: Domain, message: &[u8]) -> Result<[u8; 64], SignError> {
-        match domain {
-            Domain::OpSig => Ok(deve_ledger::sign_op(self.0.as_bytes(), message)),
-        }
+        let tag = match domain {
+            Domain::OpSig => TAG_OP_SIG,
+        };
+        let tagged = [tag, message].concat();
+        Ok(self.0.sign(&tagged).to_bytes())
     }
 }
 

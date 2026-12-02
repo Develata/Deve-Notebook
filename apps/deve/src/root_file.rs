@@ -22,6 +22,13 @@ pub const MAX_PAYLOAD_BYTES: usize = 4096;
 const MAX_CIPHERTEXT_BYTES: usize = 8192;
 const WRITE_LOG_N: u8 = 17;
 
+#[cfg(test)]
+thread_local! {
+    // Substitute the encrypted bytes while leaving the read-back expectation intact.
+    static SEAL_PAYLOAD_OVERRIDE: std::cell::Cell<Option<&'static [u8]>> =
+        const { std::cell::Cell::new(None) };
+}
+
 /// The work factor an unlock is allowed to use.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum UnlockOptions {
@@ -64,6 +71,10 @@ pub enum RootFileError {
     /// No root file exists at the supplied path.
     #[error("root file is missing")]
     MissingFile,
+    /// The parent path contains a symlink loop or cannot be opened as a
+    /// directory without following its final component.
+    #[error("unsafe or unsupported root file parent path: {0}")]
+    UnsafePath(#[source] io::Error),
     /// An existing destination opens to a different payload.
     #[error("existing root file contains a different payload")]
     AlreadyExists,
@@ -154,7 +165,7 @@ fn seal_at<const LOG_N: u8>(
     if passphrase.expose_secret().is_empty() {
         return Err(RootFileError::EmptyPassphrase);
     }
-    let directory = Directory::open(parent_directory(path))?;
+    let directory = open_parent(path)?;
     directory.publish(
         &filename(path)?,
         |file| {
@@ -167,6 +178,10 @@ fn seal_at<const LOG_N: u8>(
         |file| {
             // Serialize the write KDF and the read-back KDF under one guard.
             let lock = UnlockLock::acquire().map_err(RootFileError::Lock)?;
+            #[cfg(test)]
+            let payload = SEAL_PAYLOAD_OVERRIDE
+                .with(|override_payload| override_payload.take())
+                .unwrap_or(payload);
             encrypt::<LOG_N>(&mut *file, payload, passphrase.clone())?;
             Ok(lock)
         },
@@ -210,16 +225,23 @@ pub fn open(
     passphrase: Passphrase,
     options: UnlockOptions,
 ) -> Result<Zeroizing<Vec<u8>>, RootFileError> {
-    let file = Directory::open(parent_directory(path))
-        .and_then(|directory| directory.open_input(&filename(path)?))
-        .map_err(|error| {
-            if error.kind() == io::ErrorKind::NotFound {
+    let file = open_parent(path)
+        .and_then(|directory| directory.open_input(&filename(path)?).map_err(Into::into))
+        .map_err(|error| match error {
+            RootFileError::Io(error) if error.kind() == io::ErrorKind::NotFound => {
                 RootFileError::MissingFile
-            } else {
-                error.into()
             }
+            error => error,
         })?;
     read(file, passphrase, options)
+}
+
+fn open_parent(path: &Path) -> Result<Directory, RootFileError> {
+    Directory::open(parent_directory(path)).map_err(|error| match error.raw_os_error() {
+        // O_DIRECTORY | O_NOFOLLOW can reject a symlink with either errno.
+        Some(libc::ELOOP | libc::ENOTDIR) => RootFileError::UnsafePath(error),
+        _ => error.into(),
+    })
 }
 
 fn read(
@@ -548,26 +570,25 @@ mod tests {
     }
 
     #[test]
-    fn root_publication_refuses_a_symlink_target_directory() {
+    fn root_file_refuses_a_symlink_parent_as_an_unsafe_path() {
         let scratch = tempfile::tempdir().unwrap();
         let dir = scratch.path().join("dir");
         fs::create_dir(&dir).unwrap();
         let alias = scratch.path().join("alias");
         std::os::unix::fs::symlink(&dir, &alias).unwrap();
-        assert!(matches!(
-            seal_at::<4>(
-                &alias.join("root.age"),
-                SAMPLE,
-                passphrase(),
-                UnlockOptions::Standard
-            ),
-            Err(RootFileError::Io(_))
-        ));
+        let path = alias.join("root.age");
+        let sealed = seal_at::<4>(&path, SAMPLE, passphrase(), UnlockOptions::Standard);
+        let opened = open(&path, passphrase(), UnlockOptions::Standard);
+        assert!(
+            matches!(sealed, Err(RootFileError::UnsafePath(_)))
+                && matches!(opened, Err(RootFileError::UnsafePath(_))),
+            "seal: {sealed:?}, open: {opened:?}"
+        );
         assert!(!dir.join("root.age").exists());
     }
 
     #[test]
-    fn finish_failure_and_readback_mismatch_prevent_publication() {
+    fn finish_failure_prevents_publication() {
         struct FailAfterHeader<'a> {
             file: &'a mut File,
             remaining: usize,
@@ -609,22 +630,22 @@ mod tests {
             matches!(failed, Err(RootFileError::Io(error)) if error.to_string() == "injected failure writing final chunk")
         );
         assert!(!scratch.path().join("finish.age").exists());
+    }
 
-        let name = c"mismatch.age";
-        let directory = Directory::open(scratch.path()).unwrap();
-        let mismatch = directory.publish(
-            name,
-            |_| panic!("no existing file"),
-            |file| {
-                let lock = UnlockLock::acquire().map_err(RootFileError::Lock)?;
-                encrypt::<4>(file, SAMPLE, passphrase())?;
-                Ok(lock)
-            },
-            |file, lock| verify_temporary(file, b"wrong payload", passphrase(), &lock),
+    #[test]
+    fn seal_at_refuses_to_publish_after_a_readback_mismatch() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("mismatch.age");
+        SEAL_PAYLOAD_OVERRIDE.with(|payload| payload.set(Some(b"wrong payload")));
+        let result = seal_at::<4>(&path, SAMPLE, passphrase(), UnlockOptions::Standard);
+
+        assert!(
+            matches!(result, Err(RootFileError::VerificationMismatch)),
+            "{result:?}, final exists: {}",
+            path.exists()
         );
-        assert!(matches!(mismatch, Err(RootFileError::VerificationMismatch)));
-        assert!(!scratch.path().join("mismatch.age").exists());
-        assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 2);
+        assert!(!path.exists());
+        assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 1);
     }
 
     #[test]
