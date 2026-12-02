@@ -37,7 +37,7 @@
     - Making expiry a replicated fact still takes a root-signed `Revocation{LeaseExpired}`.
   - **Rejected alternatives:** counting from first receipt gives a late replica a new term; counting from issue needs a signed `issued_at`, a format change.
 
-**Points to write into the specs once the owner has looked:**
+**Adopted by the owner (D46),** and written into S2 §2, S2 §1.3 and §1.6, and S1 §3. Q-S2-2 is decided as recommended. The points that were written in:
 
 1. **S2's stale-base section,** with the rules above.
 2. **S1 §3's `RequestRecord`:** an optional typed `detail` on committed records too.
