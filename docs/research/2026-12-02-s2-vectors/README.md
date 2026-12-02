@@ -2,7 +2,7 @@
 
 - **What.** The request digest of both write forms, and the local session proof, as the draft [2-s2.md](../../work/2-s2.md) §1 defines them.
   - **Signed entries:** E1–E4.
-  - **Commands:** C1–C4, using `doc.edit` with provisional args.
+  - **Commands:** C1–C5, using `doc.edit` with provisional args. Since study 2 (2026-12-03), its input is tagged splices or whole content.
   - **The session proof:** S1.
 - **How.** [`gen_vectors.py`](gen_vectors.py) encodes from §1 alone. It uses `hashlib` for SHA-256 and `cryptography` 44.0.0 for Ed25519 (RFC 8032, deterministic), and reads no Rust code or output.
   - **Signed entries** use L0's published frames `g1` and `g2` ([`../2026-11-24-b5-vectors/vectors.json`](../2026-11-24-b5-vectors/vectors.json)), read as data. The script recomputes their `OpId`s first.
@@ -27,6 +27,12 @@
   | C2 | C1's author |
   | C3 | C1's `merge` flag |
   | C4 | C1's text, in another Unicode form of the same character |
+  | C5 | C1's input as whole content instead of splices |
 
-- **Evidence class: single implementation.** The vectors show how §1 reads to one encoder. The Rust encoder in `deve-model` must reproduce them byte for byte (P5, P6), and the joint cross-model review of S1 and S2 may recompute them.
-- **Provisional.** C1–C4 use `doc.edit` args that the catalog section has not fixed yet. They are regenerated before sign-off if those args differ.
+- **Evidence class: reproduced by an independent encoder, in part** ([study 2](../2026-12-03-s2-study2.md)).
+  - E1–E4, and C1–C4 before the input tag, were reproduced byte for byte by Codex's own encoder.
+  - After the tag, C1 and C5 equal Codex's independent results.
+  - The new C2–C4 are this script's alone.
+
+  The Rust encoder in `deve-model` must reproduce every vector (P5, P6).
+- **Provisional.** C1–C5 use `doc.edit` args that the catalog section has not fixed yet. They are regenerated before sign-off if those args differ.
