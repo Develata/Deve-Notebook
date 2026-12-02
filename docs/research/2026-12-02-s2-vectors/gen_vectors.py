@@ -113,12 +113,21 @@ def command(repo, method, method_version, author, args):
     )
 
 
-def doc_edit_args(doc, branch, base, intent_id, merge, splices):
-    """The provisional `doc.edit` args of §1's vector table."""
+INPUT_SPLICES = 0x01
+INPUT_WHOLE = 0x02
+
+
+def doc_edit_args(doc, branch, base, intent_id, merge, splices=None, whole=None):
+    """`doc.edit`'s args (S2 §1.10, §6): the input is tagged splices or
+    whole content, after the merge flag."""
     out = doc + branch + idset(base) + intent_id + u8(1 if merge else 0)
-    out += u32(len(splices))
-    for pos, length, text in splices:
-        out += u32(pos) + u32(length) + string(text)
+    if whole is None:
+        out += u8(INPUT_SPLICES) + u32(len(splices))
+        for pos, length, text in splices:
+            out += u32(pos) + u32(length) + string(text)
+    else:
+        assert splices is None
+        out += u8(INPUT_WHOLE) + string(whole)
     return out
 
 
@@ -229,6 +238,12 @@ def main():
         p,
         dict(base_args, splices=[(0, 0, "hi "), (3, 2, "é")]),
         "C1 with the second text as e + U+0301 (no Unicode normalization)",
+    )
+    put_cmd(
+        "C5",
+        p,
+        dict(base_args, splices=None, whole="hi éc\n"),
+        "C1's base and intent with a whole-content input \"hi éc\\n\"",
     )
 
     # Local session proof: D2's key binds a session of R1.
