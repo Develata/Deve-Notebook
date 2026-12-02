@@ -2,16 +2,18 @@
 
 Phase 2's P1 (`docs/work/2.md`) measures S1's candidate index for `ledger_past` and `replay_past` and applies S1's acceptance criterion to it.
 
-**Status:** the method was fixed and committed (`408dd3735`) before any number was measured. The results are same-model, mechanical checks: they go to S1's cross-model review with S1, and settle nothing on their own.
+**Status:** the method was fixed and committed (`408dd3735`) before any number was measured. The results are same-model, mechanical checks. They go to a cross-model review together with S1, and settle nothing on their own.
 
 ## Results (2026-12-02)
 
 **The shared representation S passes S1's criterion on the stream as specified,** on every input and under both chain policies.
 
 - **The criterion's numbers:** at most 0.51 rows and 124 bytes per op, on average over L and R together, against limits of 4 and 256.
-- **Concurrent documents exceed the bound.** The stream passes because sequential histories sit near the 32-byte floor. Measured alone, the two concurrency-heavy documents of spike 2 cost 375 and 274 bytes per op.
+  - These are logical bytes. The size stored in redb, with its row and page overhead, was not measured.
+  - The margin, about 2×, is of the same order as that overhead.
+- **Concurrent documents exceed the bound.** The stream passes because sequential histories sit near the 32-byte floor. Measured alone, the two concurrency-heavy documents of spike 2 cost 375 and 274 bytes per op, and hold 28% of the ops.
 - **The flat representation F fails by two orders of magnitude:** 174 to 1,250 rows per op.
-- **Checking a repository-wide anchor** literally, by the plan's `O(|F|·d + |F|²)`, costs about 1.5 × 10⁸ trie node reads.
+- **Checking a repository-wide anchor** literally, by the plan's `O(|F|·d + |F|²)`, costs about 7.7 × 10⁸ trie node reads under the method's chain policy, and 1.5 × 10⁸ under the own-DAG variant.
 
 Each point follows, then the deviations from the method.
 
@@ -28,6 +30,15 @@ Each point follows, then the deviations from the method.
 
   - **The database:** 1,108,076 admitted ops, 466,400 of them from setup.
   - **No `Revert`:** this run made 3 undos and no redos, so it has no `Revert` op.
+  - **The inputs cannot be regenerated.** Spike 2's DAG depends on timing, so another run gives a different DAG. The files, kept locally under `target/p1/` and not committed (3.2 GB), have these SHA-256 digests:
+
+    | File | SHA-256 |
+    |---|---|
+    | `spike2.redb` | `747502acf55d7b41cf5484269db0f8083f7f2cb07945203789b53c4a3ae9afc1` |
+    | `setup.redb` | `680f230d3021a31a348c3c7794134aaaec98ea564175c502db10acce85acbe70` |
+    | `imports.frames` | `49e024512e9da019167a7b22c03dcaafa2bade21d3f6053c175887104fb312d7` |
+
+    The frame file's digest equals B6's official one, so setup is the same.
 - **The measurement** was built at `d655e3de7` with `DEVE_BUILD_COMMIT` set. It ran as `p1 --db … --setup … --out … --n7`, taking 411 s with a peak RSS of 1.16 GB (the prototype's, not a store's).
   - The artifact is `2026-12-02-p1-reachability.json`.
   - A first run at `1632da94b` gave identical numbers apart from timings.
@@ -74,7 +85,9 @@ All checks agree with the bitmask reference, with 0 failures:
 - **Per index:** S on I0 interleaved is 61.2 bytes per op for L and 57.5 for R.
 - **Where S's bytes go:**
   - A plain extension stores only its 16-byte record per index.
-  - A changed entry costs one leaf and copies the path above it: up to `⌈log₂ k⌉` branches of 32 bytes, about 500 bytes per index at `k ≈ 3 × 10⁴`.
+  - A changed entry costs one leaf and copies the path above it.
+    - **The worst case** is `⌈log₂ k⌉` branches of 32 bytes: 15 branches, or 496 bytes, at `k ≈ 3 × 10⁴`.
+    - **Measured on C2:** 1.21 new leaves per op and 10.1 new branches. That is 8.4 branches, about 285 bytes, per changed entry.
   - So S's cost follows merges and new chains, not history length.
 
 **Per window and per document (I0, interleaved).**
@@ -183,6 +196,17 @@ Under the method's policy, a document's first op can extend the tree's chain. Th
 | **The trie keeps the first argument's leaf when values tie** | This is a fix found by the trie's unit test. Before it, an equal merge could copy branches. The numbers here are after the fix |
 | **I6 has no breadth-first check** | The search check is skipped for I6 in the artifact. `cargo test` checks I6 at 40 documents |
 | **The entry scan's reference check, its mutant, and the per-document and per-window numbers** | Added after the first full run, at the advisor's review. The first run's storage numbers are unchanged |
+| **The search check samples evenly spaced ops** | So it need not include the anchors, I3's join, or the first ops naming a post-anchor grant. The exhaustive and random checks cover those shapes on small histories |
+
+**By evidence:**
+
+- **Verified:** every number in the tables above, from the artifact.
+- **Inferred:** why F fails, and where the chains come from.
+- **Not measured:**
+  - the stored size in redb;
+  - R's query cost;
+  - revocation probes with `r > 0`;
+  - a tree `Move`'s queries.
 
 ## Method (fixed before the run)
 
