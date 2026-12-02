@@ -25,6 +25,7 @@ fn main() {
             drop(db);
         }
         "commits" => commits(&args[2], args[3] == "1", args[4].parse().unwrap()),
+        "trial" => trial(&args[2], args[3].as_str(), args[4].parse().unwrap()),
         _ => panic!("mode"),
     }
 }
@@ -73,6 +74,39 @@ fn child(path: &str, quick: bool) {
     println!("ready");
     std::io::stdout().flush().unwrap();
     std::thread::sleep(std::time::Duration::from_secs(600));
+}
+
+/// `trial <db> <kept|restored> <n>`: a savepoint before a 300-byte write, then
+/// either a commit (`kept`) or a restore and a 100-byte record (`restored`).
+/// Each case is one Immediate transaction, quick_repair off.
+fn trial(path: &str, mode: &str, n: u64) {
+    let db = Database::create(path).unwrap();
+    let mut ts = Vec::new();
+    for i in 0..n {
+        let t = Instant::now();
+        let mut tx = db.begin_write().unwrap();
+        let sp = tx.ephemeral_savepoint().unwrap();
+        {
+            let mut t = tx.open_table(T).unwrap();
+            t.insert(i, [0u8; 300].as_slice()).unwrap();
+        }
+        if mode == "restored" {
+            tx.restore_savepoint(&sp).unwrap();
+            let mut r = tx.open_table(REC).unwrap();
+            r.insert(i, [0u8; 100].as_slice()).unwrap();
+        }
+        drop(sp);
+        tx.commit().unwrap();
+        ts.push(t.elapsed().as_secs_f64() * 1e3);
+    }
+    ts.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let p = |q: f64| ts[((ts.len() - 1) as f64 * q) as usize];
+    println!(
+        "trial {mode} n={n} p50_ms {:.2} p95_ms {:.2} max_ms {:.2}",
+        p(0.5),
+        p(0.95),
+        ts[ts.len() - 1]
+    );
 }
 
 fn commits(path: &str, quick: bool, n: u64) {

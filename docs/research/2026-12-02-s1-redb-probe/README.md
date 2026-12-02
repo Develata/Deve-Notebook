@@ -36,4 +36,12 @@ CARGO_TARGET_DIR=/tmp/redbprobe cargo build --release --offline
 | A fresh file | off | 4.00 ms | 4.13 ms | 7.99 ms |
 | A fresh file | on | 8.00 ms | 8.93 ms | 16.30 ms |
 
+**Savepoint cost.** `redbprobe trial <db> <kept|restored> 300`, on the 2.28 GB clone, `quick_repair` off. Each case is a savepoint, a 300-byte write, then either a commit or a restore, a 100-byte record and a commit.
+
+| Path | p50 | p95 | max |
+|---|---|---|---|
+| Kept | 4.00 ms | 4.24 ms | 7.71 ms |
+| Restored | 4.03 ms | 5.11 ms | 7.86 ms |
+| No savepoint (`commits`, the same run) | 4.03 ms | 5.04 ms | 10.87 ms |
+
 **Evidence class:** single runs on one machine. Linux numbers come from P6, in the D40 container.
