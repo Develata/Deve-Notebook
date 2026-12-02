@@ -376,7 +376,9 @@ fn production_card_restore_writes_logn17_and_preserves_identity() {
 #[test]
 fn file_and_card_restore_share_a_pin_and_check_existing_targets() {
     let scratch = tempdir().unwrap();
-    let backup = scratch.path().join("backup.age");
+    let backups = scratch.path().join("backups");
+    fs::create_dir(&backups).unwrap();
+    let backup = backups.join("backup.age");
     let restored = scratch.path().join("restored.age");
     let target = scratch.path().join("other.age");
     let payload = RootPayload::decode(R1).unwrap();
@@ -464,10 +466,13 @@ fn file_and_card_restore_share_a_pin_and_check_existing_targets() {
 }
 
 #[test]
-fn restore_accepts_user_named_backups() {
+fn restore_accepts_user_named_backups_through_an_ancestor_symlink() {
     let scratch = tempdir().unwrap();
-    let backups = scratch.path().join("backups");
-    fs::create_dir(&backups).unwrap();
+    let real = scratch.path().join("real");
+    fs::create_dir_all(real.join("backups")).unwrap();
+    let alias = scratch.path().join("alias");
+    symlink(&real, &alias).unwrap();
+    let backups = alias.join("backups");
     let pin = RootPayload::decode(R1).unwrap().repo_id();
     let options = UnlockOptions::Standard;
     let mut encrypted = Vec::new();
@@ -510,59 +515,138 @@ fn restore_fixture(source: &Path, destination: &Path) -> Result<(), FileRestoreE
     )
 }
 
-fn assert_refuses_destination_name(name: &str) {
-    let scratch = tempdir().unwrap();
-    let directory = scratch.path().join("real/state");
-    fs::create_dir_all(&directory).unwrap();
-    let alias = scratch.path().join("alias");
-    symlink(scratch.path().join("real"), &alias).unwrap();
-    let source = alias.join("state").join(name);
-    let destination = directory.join("root.age");
+fn assert_refuses_restore_source(source: &Path, destination: &Path) {
     let mut encrypted = Vec::new();
     encrypt::<4>(&mut encrypted, R1, passphrase()).unwrap();
-    fs::write(&source, &encrypted).unwrap();
-    // This backup is valid ciphertext but would be refused as a lock file.
-    fs::set_permissions(&source, fs::Permissions::from_mode(0o644)).unwrap();
+    fs::write(source, &encrypted).unwrap();
     let source_inode = source.metadata().unwrap().ino();
-    assert_eq!(destination.exists(), name == "root.age");
+    let destination_existed = destination.exists();
 
-    let result = restore_fixture(&source, &destination);
+    let result = restore_fixture(source, destination);
 
-    let backup = fs::read(&source);
+    let backup = fs::read(source);
     assert!(
         backup.as_ref().is_ok_and(|bytes| bytes == &encrypted),
-        "{name}: source bytes changed or missing ({:?}), restore: {result:?}, destination exists: {}",
-        backup.err(),
-        destination.exists()
+        "{source:?}: source bytes changed or missing ({:?}), restore: {result:?}",
+        backup.err()
+    );
+    assert_eq!(source.metadata().unwrap().ino(), source_inode);
+    assert_eq!(destination.exists(), destination_existed, "{result:?}");
+    assert!(
+        !destination.with_file_name(".root.age.lock").exists(),
+        "{result:?}"
     );
     assert!(
         matches!(&result, Err(FileRestoreError::File(RootFileError::Io(error)))
             if error.kind() == io::ErrorKind::InvalidInput),
-        "{name}: {result:?}"
+        "{source:?}: {result:?}"
     );
-    assert_eq!(source.metadata().unwrap().ino(), source_inode);
-    assert_eq!(destination.exists(), name == "root.age");
-    let entries: Vec<_> = fs::read_dir(&directory)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name())
-        .collect();
-    assert_eq!(entries, [name], "restore created a lock or destination");
 }
 
 #[test]
-fn restore_refuses_its_temporary_names_before_publication() {
-    assert_refuses_destination_name(".root.age.0123456789abcdef.tmp");
-    assert_refuses_destination_name(".ROOT.AGE.0123456789ABCDEF.TMP");
+fn restore_refuses_a_source_in_the_destination_directory() {
+    let scratch = tempdir().unwrap();
+    assert_refuses_restore_source(
+        &scratch.path().join("backup.age"),
+        &scratch.path().join("root.age"),
+    );
 }
 
 #[test]
-fn restore_refuses_its_lock_name_before_publication() {
-    assert_refuses_destination_name(".ROOT.AGE.lock");
+fn restore_refuses_a_source_in_the_destination_directory_through_an_ancestor_alias() {
+    let scratch = tempdir().unwrap();
+    let real = scratch.path().join("real");
+    fs::create_dir_all(real.join("state")).unwrap();
+    let alias = scratch.path().join("alias");
+    symlink(&real, &alias).unwrap();
+    assert_refuses_restore_source(
+        &alias.join("state/backup.age"),
+        &real.join("state/root.age"),
+    );
+}
+
+#[test]
+fn restore_refuses_its_temporary_names_in_another_directory() {
+    let scratch = tempdir().unwrap();
+    let backups = scratch.path().join("backups");
+    fs::create_dir(&backups).unwrap();
+    let destination = scratch.path().join("root.age");
+    for name in [
+        ".root.age.0123456789abcdef.tmp",
+        ".ROOT.AGE.0123456789ABCDEF.TMP",
+    ] {
+        assert_refuses_restore_source(&backups.join(name), &destination);
+    }
+}
+
+#[test]
+fn restore_refuses_its_lock_name_in_another_directory() {
+    let scratch = tempdir().unwrap();
+    let backups = scratch.path().join("backups");
+    fs::create_dir(&backups).unwrap();
+    assert_refuses_restore_source(
+        &backups.join(".ROOT.AGE.lock"),
+        &scratch.path().join("root.age"),
+    );
 }
 
 #[test]
 fn restore_refuses_its_final_name_before_publication() {
-    assert_refuses_destination_name("root.age");
+    let scratch = tempdir().unwrap();
+    let root = scratch.path().join("root.age");
+    assert_refuses_restore_source(&root, &root);
+}
+
+#[test]
+fn restore_refuses_a_symlink_or_non_directory_as_its_source_parent() {
+    let scratch = tempdir().unwrap();
+    let backups = scratch.path().join("backups");
+    fs::create_dir(&backups).unwrap();
+    let backup = backups.join("backup.age");
+    root_file::seal_at::<4>(&backup, R1, passphrase(), UnlockOptions::Standard).unwrap();
+    let alias = scratch.path().join("alias");
+    symlink(&backups, &alias).unwrap();
+    let cycle = scratch.path().join("cycle");
+    symlink(&cycle, &cycle).unwrap();
+    let destination = scratch.path().join("root.age");
+
+    for (parent, expected_errnos) in [
+        (alias, &[libc::ENOTDIR, libc::ELOOP][..]),
+        (backup, &[libc::ENOTDIR][..]),
+        (cycle.join("backups"), &[libc::ELOOP][..]),
+    ] {
+        let result = restore_fixture(&parent.join("backup.age"), &destination);
+        assert!(
+            matches!(&result, Err(FileRestoreError::File(RootFileError::UnsafePath(error)))
+                if error.raw_os_error().is_some_and(|errno| expected_errnos.contains(&errno))),
+            "{parent:?}: {result:?}"
+        );
+        assert!(!destination.exists());
+        assert!(!scratch.path().join(".root.age.lock").exists());
+    }
+}
+
+#[test]
+fn restore_limits_source_ciphertext_before_parsing() {
+    let scratch = tempdir().unwrap();
+    let backups = scratch.path().join("backups");
+    fs::create_dir(&backups).unwrap();
+    let source = backups.join("backup.age");
+    let destination = scratch.path().join("root.age");
+    let bytes = [b'X'; 8_193];
+
+    fs::write(&source, &bytes[..8_192]).unwrap();
+    assert!(matches!(
+        restore_fixture(&source, &destination),
+        Err(FileRestoreError::File(RootFileError::MalformedHeader))
+    ));
+    fs::write(&source, bytes).unwrap();
+    assert!(matches!(
+        restore_fixture(&source, &destination),
+        Err(FileRestoreError::File(RootFileError::CiphertextTooLarge))
+    ));
+    assert!(!destination.exists());
+    assert!(!scratch.path().join(".root.age.lock").exists());
 }
 
 #[test]
@@ -634,7 +718,9 @@ fn restore_refuses_source_paths_with_trailing_separators() {
 #[test]
 fn restore_refuses_a_noncanonical_destination() {
     let scratch = tempdir().unwrap();
-    let source = scratch.path().join("backup.age");
+    let backups = scratch.path().join("backups");
+    fs::create_dir(&backups).unwrap();
+    let source = backups.join("backup.age");
     let destination = scratch.path().join("Root.age");
     let pin = RootPayload::decode(R1).unwrap().repo_id();
     let options = UnlockOptions::Standard;

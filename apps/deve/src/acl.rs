@@ -209,32 +209,33 @@ mod tests {
         };
 
         let undefined = u32::MAX;
-        let base = [(1, 6, undefined), (4, 0, undefined), (32, 0, undefined)];
+        // A Linux ACL with these owner, mask and other entries reports mode 0600.
+        let base = [
+            (1, 6, undefined),
+            (2, 0, 1001),
+            (4, 0, undefined),
+            (8, 0, 1000),
+            (16, 0, undefined),
+            (32, 0, undefined),
+        ];
         assert!(!check(&base).unwrap());
-        for (tag, id) in [(2, 1001), (4, undefined), (16, undefined), (32, undefined)] {
-            let mut grants = base.to_vec();
-            grants.insert(1, (tag, 4, id));
-            assert!(check(&grants).unwrap());
+        for (index, name) in [
+            "ACL_USER",
+            "ACL_GROUP_OBJ",
+            "ACL_GROUP",
+            "ACL_MASK",
+            "ACL_OTHER",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut grant = base;
+            grant[index + 1].1 = 4;
+            assert!(check(&grant).unwrap(), "non-zero {name}");
         }
-        let named_owner = [
-            (1, 6, undefined),
-            (2, 4, 1000),
-            (4, 0, undefined),
-            (16, 0, undefined),
-            (32, 0, undefined),
-        ];
+        let mut named_owner = base;
+        named_owner[1] = (2, 4, 1000);
         assert!(!check(&named_owner).unwrap());
-        let named_group = [
-            (1, 6, undefined),
-            (4, 0, undefined),
-            (8, 4, 1000),
-            (16, 0, undefined),
-            (32, 0, undefined),
-        ];
-        assert!(check(&named_group).unwrap(), "named group with a zero mask");
-        let mut named_other = named_owner;
-        named_other[1] = (2, 0, 1001);
-        assert!(!check(&named_other).unwrap());
         assert!(check(&[(64, 0, undefined)]).is_err());
         assert!(check(&[(1, 8, undefined)]).is_err());
         assert!(posix_allows_others(&[2, 0, 0, 0, 1], 1000).is_err());

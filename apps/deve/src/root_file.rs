@@ -234,6 +234,8 @@ pub fn open_or_create_for_init(
 
 /// Restore a backup to a new root file, binding it to a separately trusted
 /// repository ID. The destination may use a new passphrase.
+/// The backup must be in a different directory and its filename must avoid
+/// the destination's reserved lock and temporary forms.
 pub fn restore(
     source: &Path,
     destination: &Path,

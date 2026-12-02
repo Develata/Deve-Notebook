@@ -147,16 +147,16 @@ impl Directory {
         check_final_name(final_name)?;
         let destination = self.0.metadata()?;
         let source = source_dir.0.metadata()?;
-        if (destination.dev(), destination.ino()) != (source.dev(), source.ino()) {
-            return Ok(());
+        if (destination.dev(), destination.ino()) == (source.dev(), source.ino()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "restore source is in the destination directory",
+            ));
         }
 
         let name = source_name.to_bytes().to_ascii_lowercase();
         let stem = publication_stem(final_name);
-        if name == final_name.to_bytes()
-            || name.strip_prefix(stem.as_slice()) == Some(b"lock")
-            || is_temp_name(&name, &stem)
-        {
+        if name.strip_prefix(stem.as_slice()) == Some(b"lock") || is_temp_name(&name, &stem) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "restore source uses a name reserved by the destination",
