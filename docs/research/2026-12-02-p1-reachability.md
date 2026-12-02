@@ -178,7 +178,7 @@ Under the method's policy, a document's first op can extend the tree's chain. Th
 
 - **S meets the criterion as written.** The headroom depends on the share of concurrent documents:
   - a stream made only of C2-like documents would cost about 375 bytes per op;
-  - whether S1 bounds the stream or each document is a reading of the criterion for the owner. The metric here is unchanged.
+  - the owner read the bound as an average over the whole stream (D44, 2026-12-02), so these documents do not fail the index alone. The metric here is unchanged.
 - **The chain policy should allow only own-DAG parents** (proposal):
   - it costs 6 extra chains on 1.1 × 10⁶ ops;
   - it keeps S's storage the same;
