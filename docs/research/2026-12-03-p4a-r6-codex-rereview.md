@@ -1,0 +1,22 @@
+**BLOCK** — `main` HEAD `f8a6e217b` 的 P4 §A r6 仍有一个可丢失唯一根密钥备份的反例。ASCII 大小写检查挡住了上轮的原始例子，但 ext4 的文件名等价规则仍可让恢复源进入目标清理流程。另有四项 `SHOULD_FIX`。本次审阅未修改文件。
+
+### BLOCKER
+
+- **BLOCKER** — [2-p4.md:100](~/gitclone/Deve-Notebook/docs/work/2-p4.md:100)、[2-p4.md:58](~/gitclone/Deve-Notebook/docs/work/2-p4.md:58) — **反例**：在启用 `casefold` 的 ext4 目录中，唯一备份的实际文件名是 `.root.age.0123456789abcdef.tmp`。恢复时使用 `.root.age.0123456789abcdef.t\u{200B}mp` 指向它，目标 `root.age` 尚不存在。— **机制**：ext4 查找时忽略 U+200B，两个拼写打开同一个普通文件。r6 的 ASCII 比较保留 U+200B，因而放行。清理器枚举到实际存储的 ASCII 文件名，在发布前删除它。— **影响**：清理后、发布前若写入失败或进程被杀，唯一备份消失，目标也没有创建。— **最小修复**：保留已打开的源文件和目录描述符，按文件系统实际解析的对象判断源是否与目标最终文件、锁文件或清理候选重叠，在发布锁或清理产生副作用前拒绝。补一项真实 `casefold` 目录回归，确认 Unicode 别名确实打开同一个文件，并断言拒绝后源字节完整、目标和锁均未创建。[ext4 官方文档](https://docs.kernel.org/admin-guide/ext4.html#case-insensitive-file-name-lookups) · [Linux 归一化代码](https://raw.githubusercontent.com/torvalds/linux/master/fs/unicode/mkutf8data.c) · [Unicode 12.1 字符属性](https://www.unicode.org/Public/12.1.0/ucd/DerivedCoreProperties.txt) · [候选清理流程](~/gitclone/Deve-Notebook-p4a/apps/deve/src/key_file.rs:245)
+
+### SHOULD_FIX
+
+- **SHOULD_FIX** — [2-p4.md:323](~/gitclone/Deve-Notebook/docs/work/2-p4.md:323) — **反例**：从 HEAD 的实现记录追查 `09911a10b`，只能找到 r5 的 `0d9338ab5` 和更旧的运行。— **机制**：r6 的日志存在，实现记录缺少对应条目。— **影响**：单独审阅 HEAD 时，无法把 r6 验收绑定到准确的实现 SHA。— **最小修复**：补上 `09911a10b` 条目，记录完整 SHA、归档与运行命令、镜像及 ID、平台和 UID、日志路径与大小，以及 `67 passed / 0 failed / 0 ignored / exit 0`。明确区分重叠用例、ACL 字节夹具和真实 xattr 用例，并标明日志头、正文和尾部的位置。[日志头](~/gitclone/Deve-Notebook-p4a/target/p4a-evidence/linux-09911a10b.log:1) · [退出状态](~/gitclone/Deve-Notebook-p4a/target/p4a-evidence/linux-09911a10b.log:442)
+- **SHOULD_FIX** — [2-p4.md:210](~/gitclone/Deve-Notebook/docs/work/2-p4.md:210)、[2-p4.md:224](~/gitclone/Deve-Notebook/docs/work/2-p4.md:224) — **反例**：pin 文件存在但损坏，descriptor 确实缺失。— **机制**：正文规定解析失败必须报错，但未明确由谁读取和解析。公开入口收到的是已解析的 `Option<RepoId>` 和 `Option<Descriptor>`，无法区分调用方传来的 `None` 是确实缺失还是吞掉了错误。— **影响**：调用方可能错误进入采用或生成分支。— **最小修复**：写明调用方在调用前读取、解析并原样传播错误，只有确实缺失才传 `None`。唯一公开入口在库内解析预期身份、拒绝冲突并检查根文件身份。[候选入口契约](~/gitclone/Deve-Notebook-p4a/apps/deve/src/root_file.rs:173) · [B5 §B.2](~/gitclone/Deve-Notebook/docs/work/1b-b5.md:300)
+- **SHOULD_FIX** — [2-p4.md:93](~/gitclone/Deve-Notebook/docs/work/2-p4.md:93)、[2-p4.md:145](~/gitclone/Deve-Notebook/docs/work/2-p4.md:145) — **反例**：源为 `alias/state/backup.age`，其中 `alias` 是祖先软链接，`state` 是实际目录。另一个边界输入是 8,193 字节的源。— **机制**：恢复源清单未说明 `O_NOFOLLOW` 只约束父目录路径的最后一段，且把 8 KiB 的接受上限写成了读取上限。— **影响**：实现可能拒绝候选测试允许的祖先别名，或在读完前 8,192 字节时无法判断源是否超限。— **最小修复**：明确父目录末段使用 `O_DIRECTORY | O_NOFOLLOW`，祖先受 §A.3 的信任前提约束，`UnsafePath` 对应 §A.4 的 `ENOTDIR`／`ELOOP`。完整引用 §A.4 的读取规则，最多读取 8,193 字节，最多接受 8,192 字节。保留加密备份对设备密钥权限检查的豁免。[Linux `open(2)`](https://man7.org/linux/man-pages/man2/open.2.html#DESCRIPTION) · [候选祖先别名测试](~/gitclone/Deve-Notebook-p4a/apps/deve/src/root_file_acceptance.rs:513)
+- **SHOULD_FIX** — [2-p4.md:119](~/gitclone/Deve-Notebook/docs/work/2-p4.md:119)、[2-p4.md:122](~/gitclone/Deve-Notebook/docs/work/2-p4.md:122) — **反例**：文件为 `0600`，`ACL_GROUP_OBJ` 的原始权限是读，`ACL_MASK` 为零。— **机制**：存在 mask 时，Linux 的组模式位反映 mask，`0600` 仍可与非零 `ACL_GROUP_OBJ` 并存。— **影响**：实现者若依赖 mode 检查，会漏掉规格要求拒绝的 ACL。— **最小修复**：删除“0600 已保证所属组条目为零”的解释，明确独立拒绝非零的 `ACL_GROUP_OBJ`、`ACL_GROUP`、`ACL_MASK`，以及 UID 不等于被检查对象所有者的非零 `ACL_USER`。允许命名所有者本人的条目。[Linux `posix_acl_equiv_mode` 与访问检查](https://linux.googlesource.com/linux/kernel/git/torvalds/linux/%2B/aaed66fadba2d2de8fe0daa0aa3eac827d2076b9/fs/posix_acl.c)
+
+### 已核实
+
+- 评审包的 r6、r5 和差异与指定 Git 对象逐字节一致。D47 在规格和 Q5 中一致，解锁锁按 OS 用户隔离，多用户同时派生超出 768 MB 目标。上轮 `NICE_TO_HAVE` 已关闭，r5 记录准确区分了日志头、测试正文和退出状态尾部。[D47](~/gitclone/Deve-Notebook/docs/research/2026-11-18-decision-log.md:55) · [r5 日志说明](~/gitclone/Deve-Notebook/docs/work/2-p4.md:332)
+- `08-linux-09911a10b.log` 与现场日志逐字节一致，均为 16,891 字节。现存 `linux-src` 的 796 个条目与该 SHA 的 `git archive` 逐项相符，无多余或缺失条目。日志头记录完整 SHA、命令、镜像和时间，测试汇总为 `48 + 0 + 6 + 11 + 1 + 1 = 67`，零失败、零忽略，尾部退出状态为 `0`。[现场日志](~/gitclone/Deve-Notebook-p4a/target/p4a-evidence/linux-09911a10b.log:1)
+- 日志中的 final、lock、temp 重叠用例均通过。对应断言核对源字节、inode 和目录内容，覆盖 ASCII 大小写及祖先路径别名。FIFO 和源软链接用例也通过。ACL 的命名所有者允许、命名组零 mask 拒绝由字节夹具验证。真实 `fsetxattr` 用例验证的是另一 UID 的非零命名用户权限在零 mask 下仍被拒绝。[重叠用例日志](~/gitclone/Deve-Notebook-p4a/target/p4a-evidence/linux-09911a10b.log:358) · [ACL 字节夹具](~/gitclone/Deve-Notebook-p4a/apps/deve/src/acl.rs:219) · [真实 xattr 用例日志](~/gitclone/Deve-Notebook-p4a/target/p4a-evidence/linux-09911a10b.log:422)
+
+### 未验证
+
+- 未重跑 Docker、Linux 测试或 workspace gates。ext4 数据丢失反例由内核查找语义和实际清理顺序推导，未在挂载的 `casefold` 卷实跑。候选代码可读，本轮只用它核对接口和日志中用例的断言，未做完整代码审阅。
