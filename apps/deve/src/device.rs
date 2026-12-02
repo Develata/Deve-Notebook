@@ -73,7 +73,8 @@ pub enum DeviceKeyError {
 
 impl DeviceKey {
     /// Open the device's key, creating it in the caller's private directory
-    /// if needed. The caller controls the directory's ancestors.
+    /// if needed. The caller controls the directory's ancestors. The path
+    /// must not end in `/` or `/.`.
     pub fn open_or_create(directory: &Path) -> Result<Self, DeviceKeyError> {
         let parent = parent_directory(directory);
         let directory = Directory::open_or_create_private(directory).map_err(|error| {
@@ -89,7 +90,7 @@ impl DeviceKey {
             .publish(
                 c"device.key",
                 |mut file| read_key(&mut file),
-                |file| {
+                Ok(|file: &mut File| {
                     check_key_file(file)?;
                     // Even a contender that found a just-created directory must
                     // persist its parent entry before publishing a key inside it.
@@ -99,7 +100,7 @@ impl DeviceKey {
                     let pem = encode(&SigningKey::from_bytes(&seed))?;
                     file.write_all(pem.as_bytes())?;
                     Ok(())
-                },
+                }),
                 |file, ()| read_key(file),
             )
             .map_err(|error| match error {

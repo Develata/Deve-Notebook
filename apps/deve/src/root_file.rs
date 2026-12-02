@@ -118,9 +118,12 @@ pub enum InitRootError {
     /// The root file could not be opened or published.
     #[error(transparent)]
     File(#[from] RootFileError),
-    /// The existing root payload failed its self-check.
+    /// The existing payload was invalid or did not match the trusted pin.
     #[error(transparent)]
     Payload(#[from] PayloadError),
+    /// The pinned root identity needs to be restored before init can proceed.
+    #[error("root file is missing for the pinned identity; restore it before retrying init")]
+    IdentityNeedsRestore,
 }
 
 impl From<io::Error> for InitRootError {
@@ -144,32 +147,48 @@ pub fn seal(path: &Path, payload: &[u8], passphrase: Passphrase) -> Result<(), R
     seal_at::<WRITE_LOG_N>(path, payload, passphrase, UnlockOptions::Standard)
 }
 
-/// Create or adopt the root file at init's own local path and return its identity.
-/// The caller controls the parent directory and its ancestors. Even before a pin
-/// exists, retries and concurrent initializations can adopt the published identity.
+/// Open the root file at init's own local path and return its identity.
+/// The caller controls the parent directory and its ancestors. Without a pin,
+/// init may adopt an existing identity or create one. With a pin, the file's
+/// public descriptor must derive that pin, and a missing file requires restore.
 /// Use [`restore`] with a trusted pin for a backup from another location.
 pub fn open_or_create_for_init(
     path: &Path,
+    pinned: Option<RepoId>,
     passphrase: Passphrase,
     options: UnlockOptions,
 ) -> Result<RootPayload, InitRootError> {
-    let directory = open_parent(path)?;
+    let directory = open_parent(path).map_err(|error| match error {
+        RootFileError::Io(error) if pinned.is_some() && error.kind() == io::ErrorKind::NotFound => {
+            InitRootError::IdentityNeedsRestore
+        }
+        error => error.into(),
+    })?;
+    let write = |file: &mut File| {
+        if passphrase.expose_secret().is_empty() {
+            return Err(RootFileError::EmptyPassphrase.into());
+        }
+        #[cfg(test)]
+        crate::test_support::checkpoint("generating");
+        let payload = RootPayload::generate()?;
+        let bytes = payload.encode();
+        let lock = write_temporary::<WRITE_LOG_N>(file, &bytes, passphrase.clone())?;
+        Ok((payload, bytes, lock))
+    };
     directory.publish(
         &filename(path)?,
         |file| {
             let bytes = read(file, passphrase.clone(), options)?;
-            Ok(RootPayload::decode(&bytes)?)
-        },
-        |file| {
-            if passphrase.expose_secret().is_empty() {
-                return Err(RootFileError::EmptyPassphrase.into());
+            let payload = RootPayload::decode(&bytes)?;
+            if let Some(pinned) = pinned {
+                payload.verify_pin(pinned)?;
             }
-            #[cfg(test)]
-            crate::test_support::checkpoint("generating");
-            let payload = RootPayload::generate()?;
-            let bytes = payload.encode();
-            let lock = write_temporary::<WRITE_LOG_N>(file, &bytes, passphrase.clone())?;
-            Ok((payload, bytes, lock))
+            Ok(payload)
+        },
+        if pinned.is_some() {
+            Err(InitRootError::IdentityNeedsRestore)
+        } else {
+            Ok(write)
         },
         |file, (payload, bytes, lock)| {
             verify_temporary(file, &bytes, passphrase.clone(), &lock)?;
@@ -226,7 +245,7 @@ fn seal_at<const LOG_N: u8>(
             }
             Ok(())
         },
-        |file| write_temporary::<LOG_N>(file, payload, passphrase.clone()),
+        Ok(|file: &mut File| write_temporary::<LOG_N>(file, payload, passphrase.clone())),
         |file, lock| verify_temporary(file, payload, passphrase.clone(), &lock),
     )
 }
@@ -518,7 +537,7 @@ mod tests {
             open_bytes(&scratch, &short_salt, passphrase(), UnlockOptions::Standard).unwrap_err();
         assert!(matches!(error, RootFileError::MalformedHeader), "{error:?}");
 
-        for invalid in [b"018".as_slice(), b"+4", b"4x", b"0", b"256"] {
+        for invalid in [b"018".as_slice(), b"+4", b"4x", b"0"] {
             let mut bytes = original.clone();
             bytes.splice(salt_end + 1..args_end, invalid.iter().copied());
             let error =
@@ -527,6 +546,35 @@ mod tests {
                 matches!(error, RootFileError::MalformedHeader),
                 "logN bytes {invalid:?}: {error:?}"
             );
+        }
+    }
+
+    #[test]
+    fn work_factor_outside_u8_is_a_malformed_header() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mut bytes = ciphertext(SAMPLE);
+        let stanza_end = line_start(&bytes, 2) - 1;
+        assert!(bytes[..stanza_end].ends_with(b" 4"));
+        bytes.splice(stanza_end - 1..stanza_end, *b"256");
+        for options in [UnlockOptions::Standard, UnlockOptions::AllowLogN18] {
+            let error = open_bytes(&scratch, &bytes, passphrase(), options).unwrap_err();
+            assert!(matches!(error, RootFileError::MalformedHeader), "{error:?}");
+        }
+    }
+
+    #[test]
+    fn short_scrypt_body_is_malformed_even_when_work_factor_exceeds_cap() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mut bytes = ciphertext(SAMPLE);
+        let body_start = line_start(&bytes, 2);
+        let body_end = line_start(&bytes, 3) - 1;
+        assert!(bytes[..body_start].ends_with(b" 4\n"));
+        // A canonical unpadded base64 body for 31 bytes rather than 32.
+        bytes.splice(body_start..body_end, [b'A'; 42]);
+        bytes.splice(body_start - 2..body_start - 1, *b"19");
+        for options in [UnlockOptions::Standard, UnlockOptions::AllowLogN18] {
+            let error = open_bytes(&scratch, &bytes, passphrase(), options).unwrap_err();
+            assert!(matches!(error, RootFileError::MalformedHeader), "{error:?}");
         }
     }
 
@@ -712,7 +760,7 @@ mod tests {
         let failed: Result<(), RootFileError> = directory.publish(
             name,
             |_| panic!("no existing file"),
-            |file| {
+            Ok(|file: &mut File| {
                 encrypt::<4>(
                     FailAfterHeader {
                         file,
@@ -721,7 +769,7 @@ mod tests {
                     SAMPLE,
                     passphrase(),
                 )
-            },
+            }),
             |_, ()| panic!("failed finish cannot reach verification"),
         );
         assert!(

@@ -4,10 +4,9 @@ use std::ffi::{CStr, CString};
 use std::fs::{DirBuilder, File, OpenOptions, Permissions};
 use std::io::{self, Seek};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd};
-#[cfg(feature = "owner")]
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::ptr::NonNull;
 
 pub(crate) fn uid() -> u32 {
@@ -32,10 +31,39 @@ pub(crate) fn filename(path: &Path) -> io::Result<CString> {
     CString::new(name.as_bytes()).map_err(io::Error::other)
 }
 
+fn check_directory_path(path: &Path) -> io::Result<()> {
+    // Inspect the spelling before path normalization or kernel resolution.
+    let bytes = path.as_os_str().as_bytes();
+    if bytes.ends_with(b"/") || bytes.ends_with(b"/.") {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a key directory path must not end with '/' or '/.'",
+        ));
+    }
+    Ok(())
+}
+
+fn check_final_name(name: &CStr) -> io::Result<()> {
+    let bytes = name.to_bytes();
+    if bytes.is_empty()
+        || bytes.starts_with(b".")
+        || !bytes
+            .iter()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"._-".contains(byte))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a lowercase ASCII key filename using [a-z0-9._-] without a leading dot",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) struct Directory(File);
 
 impl Directory {
     pub(crate) fn open(path: &Path) -> io::Result<Self> {
+        check_directory_path(path)?;
         OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
@@ -44,14 +72,13 @@ impl Directory {
     }
 
     pub(crate) fn open_or_create_private(path: &Path) -> io::Result<Self> {
-        // Strip terminal '/' or '/.' so O_NOFOLLOW checks the actual entry.
-        let path = path.components().collect::<PathBuf>();
-        let created = match DirBuilder::new().mode(0o700).create(&path) {
+        check_directory_path(path)?;
+        let created = match DirBuilder::new().mode(0o700).create(path) {
             Ok(()) => true,
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => false,
             Err(error) => return Err(error),
         };
-        let directory = Self::open(&path)?;
+        let directory = Self::open(path)?;
         let metadata = directory.0.metadata()?;
         if metadata.uid() != uid()
             || metadata.mode() & 0o077 != 0
@@ -76,6 +103,7 @@ impl Directory {
     }
 
     pub(crate) fn open_input(&self, name: &CStr) -> io::Result<File> {
+        check_final_name(name)?;
         // A FIFO must not block before the caller checks its type.
         self.open_at(name, libc::O_RDONLY | libc::O_NONBLOCK)
     }
@@ -128,20 +156,15 @@ impl Directory {
         Ok(file)
     }
 
+    /// A writer supplied as `Err` refuses a missing final under the lock.
     pub(crate) fn publish<T, S, E: From<io::Error>>(
         &self,
         final_name: &CStr,
         existing: impl FnOnce(File) -> Result<T, E>,
-        write: impl FnOnce(&mut File) -> Result<S, E>,
+        write: Result<impl FnOnce(&mut File) -> Result<S, E>, E>,
         verify: impl FnOnce(&mut File, S) -> Result<T, E>,
     ) -> Result<T, E> {
-        if final_name.to_bytes().starts_with(b".") {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "a key filename must not start with a dot",
-            )
-            .into());
-        }
+        check_final_name(final_name)?;
         let stem = [b".".as_slice(), final_name.to_bytes(), b"."].concat();
         let lock_name = CString::new([stem.as_slice(), b"lock"].concat()).unwrap();
         let _lock = self.lock(&lock_name)?;
@@ -162,6 +185,7 @@ impl Directory {
             }
         }
 
+        let write = write?;
         self.clean_temps(&stem)?;
         let (mut temp, mut file) = self.create_temp(&stem)?;
         file.set_permissions(Permissions::from_mode(0o600))?;
@@ -334,6 +358,7 @@ mod tests {
     use std::fs;
     use std::io::Write;
     use std::os::unix::process::ExitStatusExt;
+    use std::path::PathBuf;
 
     fn create_device_in_worker() -> bool {
         let Some((scratch, slot)) = worker() else {
@@ -383,10 +408,32 @@ mod tests {
         let directory = Directory::open(scratch.path()).unwrap();
         for name in [c".root.age.lock", c".root.age.0123456789abcdef.tmp"] {
             let result: io::Result<()> =
-                directory.publish(name, |_| Ok(()), |_| Ok(()), |_, ()| Ok(()));
+                directory.publish(name, |_| Ok(()), Ok(|_: &mut File| Ok(())), |_, ()| Ok(()));
             assert!(matches!(result, Err(error) if error.kind() == io::ErrorKind::InvalidInput));
         }
         assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn key_open_and_publication_refuse_a_case_alias() {
+        let scratch = tempfile::tempdir().unwrap();
+        let alias = c"Device.key";
+        // Keep the test independent of the volume's case-sensitivity setting.
+        fs::write(scratch.path().join("Device.key"), b"existing key").unwrap();
+        let directory = Directory::open(scratch.path()).unwrap();
+        let opened = directory.open_input(alias);
+        let published: io::Result<()> =
+            directory.publish(alias, |_| Ok(()), Ok(|_: &mut File| Ok(())), |_, ()| Ok(()));
+        assert!(
+            matches!(&opened, Err(error) if error.kind() == io::ErrorKind::InvalidInput)
+                && matches!(&published, Err(error) if error.kind() == io::ErrorKind::InvalidInput),
+            "open: {opened:?}, publish: {published:?}"
+        );
+        assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 1);
+        assert_eq!(
+            fs::read(scratch.path().join("Device.key")).unwrap(),
+            b"existing key"
+        );
     }
 
     #[test]
@@ -529,7 +576,7 @@ mod tests {
             .publish(
                 c"key",
                 |_| panic!("the bound directory has no final key"),
-                |file| file.write_all(b"secret"),
+                Ok(|file: &mut File| file.write_all(b"secret")),
                 |_, ()| Ok(()),
             )
             .unwrap();

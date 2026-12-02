@@ -230,7 +230,7 @@ fn linux_posix_acl_xattr_is_refused_even_with_a_zero_mask() {
 }
 
 #[test]
-fn directory_file_and_link_permissions_are_checked_before_parsing() {
+fn directory_and_file_permissions_are_checked_before_parsing() {
     let scratch = tempdir().unwrap();
     let dir = scratch.path().join("device");
     fs::create_dir(&dir).unwrap();
@@ -248,23 +248,58 @@ fn directory_file_and_link_permissions_are_checked_before_parsing() {
         DeviceKey::open_or_create(&dir),
         Err(DeviceKeyError::InsecureFile)
     ));
+}
 
-    fs::rename(&path, dir.join("target")).unwrap();
-    fs::set_permissions(dir.join("target"), fs::Permissions::from_mode(0o600)).unwrap();
-    symlink("target", &path).unwrap();
+#[test]
+fn refuses_key_file_symlink() {
+    let dir = private_scratch();
+    write_private(
+        &dir.path().join("target"),
+        include_bytes!("fixtures/rfc8410-v1.pem"),
+    );
+    symlink("target", dir.path().join("device.key")).unwrap();
     assert!(matches!(
-        DeviceKey::open_or_create(&dir),
+        DeviceKey::open_or_create(dir.path()),
         Err(DeviceKeyError::InsecureFile)
     ));
+}
 
+#[test]
+fn refuses_directory_symlink() {
+    let scratch = private_scratch();
     let alias = scratch.path().join("alias");
-    symlink(&dir, &alias).unwrap();
-    for path in [&alias, &alias.join(""), &alias.join(".")] {
-        assert!(matches!(
-            DeviceKey::open_or_create(path),
-            Err(DeviceKeyError::InsecureDirectory)
-        ));
+    symlink(scratch.path(), &alias).unwrap();
+    assert!(matches!(
+        DeviceKey::open_or_create(&alias),
+        Err(DeviceKeyError::InsecureDirectory)
+    ));
+}
+
+#[test]
+fn refuses_directory_paths_ending_in_slash() {
+    assert_refuses_directory_suffix("/");
+}
+
+#[test]
+fn refuses_directory_paths_ending_in_slash_dot() {
+    assert_refuses_directory_suffix("/.");
+}
+
+fn assert_refuses_directory_suffix(suffix: &str) {
+    let scratch = private_scratch();
+    let alias = scratch.path().join("alias");
+    symlink(scratch.path(), &alias).unwrap();
+    for target in [scratch.path(), &alias, &scratch.path().join("missing")] {
+        let mut raw = target.as_os_str().to_owned();
+        raw.push(suffix);
+        let result = DeviceKey::open_or_create(Path::new(&raw));
+        assert!(
+            matches!(&result, Err(DeviceKeyError::Io(error)) if error.kind() == std::io::ErrorKind::InvalidInput),
+            "{raw:?}: {:?}",
+            result.err()
+        );
     }
+    assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 1);
 }
 
 #[test]
