@@ -6,9 +6,13 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::Path;
 
 use deve_app::device::{DeviceKey, DeviceKeyError, Domain, KeyStore};
-use deve_model::SignerKey;
+use deve_model::{
+    ActorId, BranchId, DocId, Frontier, IntentId, Op, OpId, Payload, RepoId, SignerKey, Target,
+};
+use ed25519::pkcs8::PrivateKeyInfo;
 use ed25519::pkcs8::{
-    DecodePrivateKey, EncodePrivateKey, KeypairBytes, PublicKeyBytes, spki::der::pem::LineEnding,
+    EncodePrivateKey, KeypairBytes, PublicKeyBytes,
+    spki::der::{SecretDocument, Tag, pem::LineEnding},
 };
 use tempfile::{TempDir, tempdir};
 use zeroize::Zeroizing;
@@ -38,17 +42,164 @@ fn round_trip_and_signature() {
     assert_eq!(fs::metadata(&dir).unwrap().mode() & 0o7777, 0o700);
     assert_eq!(fs::metadata(&path).unwrap().mode() & 0o7777, 0o600);
     let pem = Zeroizing::new(fs::read_to_string(path).unwrap());
-    let stored = KeypairBytes::from_pkcs8_pem(&pem).unwrap();
+    let (label, der) = SecretDocument::from_pem(&pem).unwrap();
+    assert_eq!(label, "PRIVATE KEY");
+    let stored = PrivateKeyInfo::try_from(der.as_bytes()).unwrap();
     assert!(stored.public_key.is_none(), "writer emits PKCS#8 v1");
+    // The fixed v1 SEQUENCE starts with the ASN.1 INTEGER 0, independently
+    // of the decoded version above (which PrivateKeyInfo derives from fields).
+    assert_eq!(
+        &der.as_bytes()[..5],
+        &[Tag::Sequence.octet(), 46, Tag::Integer.octet(), 1, 0]
+    );
     let reopened = DeviceKey::open_or_create(&dir).unwrap();
     let public = first.public_key();
     assert_eq!(public, reopened.public_key());
     assert!(deve_ledger::key_is_valid(&public));
 
-    let message = b"an op body";
-    let signature = reopened.sign(Domain::OpSig, message);
-    deve_ledger::verify_op(message, &public, &signature).unwrap();
-    assert!(deve_ledger::verify_ed25519(message, &public, &signature).is_err());
+    let grant = OpId([5; 32]);
+    let mut op = Op {
+        rules: deve_ledger::RULES_V1,
+        repo: RepoId([1; 32]),
+        target: Target::Doc(DocId::from_u64(2)),
+        branch: BranchId::MAIN,
+        signer: public,
+        author: ActorId([3; 32]),
+        grant: Some(grant),
+        intent: IntentId([4; 16]),
+        parents: Frontier::root(),
+        auth_deps: Frontier::from([grant]),
+        payload: Payload::Insert {
+            pos: 0,
+            text: String::new(),
+        },
+    };
+    let overhead = deve_ledger::encode(&op).len();
+    op.payload = Payload::Insert {
+        pos: 0,
+        text: "a".repeat(deve_ledger::MAX_BODY_LEN - overhead),
+    };
+    let message = deve_ledger::encode(&op);
+    assert_eq!(message.len(), 1024 * 1024);
+    assert_eq!(deve_ledger::decode_body(&message).unwrap().op, op);
+    deve_ledger::check_static(&op, deve_ledger::op_id(&message)).unwrap();
+    let signature = reopened.sign(Domain::OpSig, &message).unwrap();
+    deve_ledger::verify_op(&message, &public, &signature).unwrap();
+    assert!(deve_ledger::verify_ed25519(&message, &public, &signature).is_err());
+}
+
+#[test]
+fn refuses_fifo_without_waiting_for_a_writer() {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = private_scratch();
+    let fifo = dir.path().join("device.key");
+    let name = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+    // SAFETY: name is a valid C string in this test's private directory.
+    #[allow(unsafe_code)]
+    let status = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
+    assert_eq!(status, 0);
+    let path = dir.path().to_owned();
+    let (done, result) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(DeviceKey::open_or_create(&path)).unwrap());
+    assert!(matches!(
+        result
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap(),
+        Err(DeviceKeyError::InsecureFile)
+    ));
+}
+
+#[cfg(target_os = "macos")]
+fn chmod_acl(path: &Path, args: &[&str]) {
+    let result = std::process::Command::new("/bin/chmod")
+        .args(args)
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "chmod ACL failed: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_inherited_acl_is_refused_on_directory_and_file() {
+    let scratch = private_scratch();
+    chmod_acl(
+        scratch.path(),
+        &[
+            "+a",
+            "group:everyone allow read,file_inherit,directory_inherit",
+        ],
+    );
+    let dir = scratch.path().join("device");
+    assert!(matches!(
+        DeviceKey::open_or_create(&dir),
+        Err(DeviceKeyError::InsecureDirectory)
+    ));
+    assert_eq!(dir.metadata().unwrap().mode() & 0o777, 0o700);
+    assert!(fs::read_dir(&dir).unwrap().next().is_none());
+
+    let key = dir.join("device.key");
+    write_private(&key, include_bytes!("fixtures/rfc8410-v1.pem"));
+    chmod_acl(&dir, &["-N"]);
+    assert_eq!(key.metadata().unwrap().mode() & 0o777, 0o600);
+    assert!(matches!(
+        DeviceKey::open_or_create(&dir),
+        Err(DeviceKeyError::InsecureFile)
+    ));
+
+    chmod_acl(&key, &["-N"]);
+    chmod_acl(&key, &["+a", "group:everyone deny execute"]);
+    assert_eq!(
+        DeviceKey::open_or_create(&dir).unwrap().public_key(),
+        RFC_PUBLIC_KEY
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_posix_acl_xattr_is_refused_even_with_a_zero_mask() {
+    use std::os::fd::AsRawFd;
+
+    let dir = private_scratch();
+    let key = dir.path().join("device.key");
+    write_private(&key, include_bytes!("fixtures/rfc8410-v1.pem"));
+    let file = fs::File::open(&key).unwrap();
+    let other = file.metadata().unwrap().uid() ^ 1;
+    let mut acl = 2_u32.to_le_bytes().to_vec();
+    for (tag, permission, id) in [
+        (1_u16, 6_u16, u32::MAX),
+        (2, 4, other),
+        (4, 0, u32::MAX),
+        (16, 0, u32::MAX),
+        (32, 0, u32::MAX),
+    ] {
+        acl.extend(tag.to_le_bytes());
+        acl.extend(permission.to_le_bytes());
+        acl.extend(id.to_le_bytes());
+    }
+    // SAFETY: the file is live and acl is valid for reads up to its length.
+    #[allow(unsafe_code)]
+    let status = unsafe {
+        libc::fsetxattr(
+            file.as_raw_fd(),
+            c"system.posix_acl_access".as_ptr(),
+            acl.as_ptr().cast(),
+            acl.len(),
+            0,
+        )
+    };
+    assert_eq!(status, 0, "{}", std::io::Error::last_os_error());
+    assert_eq!(key.metadata().unwrap().mode() & 0o777, 0o600);
+    assert!(matches!(
+        DeviceKey::open_or_create(dir.path()),
+        Err(DeviceKeyError::InsecureFile)
+    ));
 }
 
 #[test]
@@ -122,4 +273,18 @@ fn version_two_requires_the_embedded_public_key_to_match() {
         DeviceKey::open_or_create(dir.path()),
         Err(DeviceKeyError::InvalidKey)
     ));
+}
+
+#[test]
+fn independently_generated_device_keys_are_distinct() {
+    let first = private_scratch();
+    let second = private_scratch();
+    assert_ne!(
+        DeviceKey::open_or_create(first.path())
+            .unwrap()
+            .public_key(),
+        DeviceKey::open_or_create(second.path())
+            .unwrap()
+            .public_key(),
+    );
 }

@@ -1,10 +1,14 @@
-//! Shared Unix key-file publication and no-follow opens.
+//! Descriptor-relative Unix key-file publication.
 
-use std::ffi::OsString;
-use std::fs::{self, File, OpenOptions, Permissions};
-use std::io;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::ffi::{CStr, CString};
+use std::fs::{DirBuilder, File, OpenOptions, Permissions};
+use std::io::{self, Seek};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd};
+#[cfg(feature = "owner")]
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::ptr::NonNull;
 
 pub(crate) fn uid() -> u32 {
     // SAFETY: getuid takes no arguments and reads process state only.
@@ -14,105 +18,425 @@ pub(crate) fn uid() -> u32 {
     }
 }
 
-pub(crate) fn open_directory(path: &Path) -> io::Result<File> {
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY)
-        .open(path)
-}
-
 pub(crate) fn parent_directory(path: &Path) -> &Path {
     path.parent()
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."))
 }
 
-pub(crate) fn open_input(path: &Path) -> io::Result<File> {
-    // Opening a FIFO must not block before the caller can check the file type.
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-}
-
-pub(crate) enum Publication {
-    Created,
-    Existing,
-}
-
-pub(crate) fn publish<E: From<io::Error>>(
-    parent: &File,
-    path: &Path,
-    write: impl FnOnce(&mut File) -> Result<(), E>,
-) -> Result<Publication, E> {
-    // Precondition: the caller controls the directory namespace and passes
-    // its open handle. The temp lock is held through the namespace fsync.
-    let (temp, mut file) = create_temp(path)?;
-    let mut temp = Temp(Some(temp));
-    file.lock()?;
-    file.set_permissions(Permissions::from_mode(0o600))?;
-    write(&mut file)?;
-    file.sync_all()?;
-
-    let result = match fs::hard_link(temp.path(), path) {
-        Ok(()) => Publication::Created,
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Publication::Existing,
-        Err(error) => return Err(error.into()),
-    };
-    temp.remove()?;
-    parent.sync_all()?;
-    // Postcondition: final was never replaced. A link we created points to
-    // synced content, and the directory is synced with the temp name gone.
-    Ok(result)
-}
-
-fn create_temp(path: &Path) -> io::Result<(PathBuf, File)> {
-    let final_name = path
+#[cfg(feature = "owner")]
+pub(crate) fn filename(path: &Path) -> io::Result<CString> {
+    let name = path
         .file_name()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "expected a key filename"))?;
-    loop {
-        let mut suffix = [0; 8];
-        getrandom::getrandom(&mut suffix).map_err(io::Error::other)?;
-        let mut name = OsString::from(".");
-        name.push(final_name);
-        name.push(".");
-        for byte in suffix {
-            name.push(format!("{byte:02x}"));
-        }
-        name.push(".tmp");
-        let temp = path.with_file_name(name);
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .mode(0o600)
-            .open(&temp)
-        {
-            Ok(file) => return Ok((temp, file)),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+    CString::new(name.as_bytes()).map_err(io::Error::other)
+}
+
+pub(crate) struct Directory(File);
+
+impl Directory {
+    pub(crate) fn open(path: &Path) -> io::Result<Self> {
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(path)
+            .map(Self)
+    }
+
+    pub(crate) fn open_or_create_private(path: &Path) -> io::Result<Self> {
+        // Strip terminal '/' or '/.' so O_NOFOLLOW checks the actual entry.
+        let path = path.components().collect::<PathBuf>();
+        let created = match DirBuilder::new().mode(0o700).create(&path) {
+            Ok(()) => true,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => false,
             Err(error) => return Err(error),
+        };
+        let directory = Self::open(&path)?;
+        let metadata = directory.0.metadata()?;
+        if metadata.uid() != uid()
+            || metadata.mode() & 0o077 != 0
+            || crate::acl::allows_others(&directory.0)?
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "expected a private directory owned by the current UID",
+            ));
         }
+        if created {
+            directory.0.set_permissions(Permissions::from_mode(0o700))?;
+        }
+        Ok(directory)
+    }
+
+    pub(crate) fn sync(&self) -> io::Result<()> {
+        self.0.sync_all()
+    }
+
+    pub(crate) fn open_input(&self, name: &CStr) -> io::Result<File> {
+        // A FIFO must not block before the caller checks its type.
+        self.open_at(name, libc::O_RDONLY | libc::O_NONBLOCK)
+    }
+
+    fn open_at(&self, name: &CStr, flags: libc::c_int) -> io::Result<File> {
+        // SAFETY: the directory and NUL-terminated name are valid for the call.
+        // On success openat transfers ownership of a fresh descriptor.
+        #[allow(unsafe_code)]
+        unsafe {
+            let fd = libc::openat(
+                self.0.as_raw_fd(),
+                name.as_ptr(),
+                flags | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                libc::c_uint::from(0o600_u16),
+            );
+            if fd == -1 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(File::from_raw_fd(fd))
+            }
+        }
+    }
+
+    pub(crate) fn lock(&self, name: &CStr) -> io::Result<File> {
+        let flags = libc::O_RDWR | libc::O_NONBLOCK | libc::O_CREAT;
+        let file = match self.open_at(name, flags | libc::O_EXCL) {
+            Ok(file) => {
+                file.set_permissions(Permissions::from_mode(0o600))?;
+                file
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                self.open_at(name, libc::O_RDWR | libc::O_NONBLOCK)?
+            }
+            Err(error) => return Err(error),
+        };
+        let metadata = file.metadata()?;
+        if !metadata.is_file()
+            || metadata.uid() != uid()
+            || metadata.mode() & 0o7777 != 0o600
+            || crate::acl::allows_others(&file)?
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "expected a private regular lock file owned by the current UID",
+            ));
+        }
+        #[cfg(test)]
+        crate::test_support::observe_contention(name, &file);
+        file.lock()?;
+        Ok(file)
+    }
+
+    pub(crate) fn publish<T, S, E: From<io::Error>>(
+        &self,
+        final_name: &CStr,
+        existing: impl FnOnce(File) -> Result<T, E>,
+        write: impl FnOnce(&mut File) -> Result<S, E>,
+        verify: impl FnOnce(&mut File, S) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let stem = [b".".as_slice(), final_name.to_bytes(), b"."].concat();
+        let lock_name = CString::new([stem.as_slice(), b"lock"].concat()).unwrap();
+        let _lock = self.lock(&lock_name)?;
+
+        match self.open_input(final_name) {
+            Ok(file) => {
+                let result = existing(file);
+                self.clean_temps(&stem)?;
+                // Persist a final link left by a process killed before fsync.
+                self.sync()?;
+                return result;
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => {
+                self.clean_temps(&stem)?;
+                self.sync()?;
+                return Err(error.into());
+            }
+        }
+
+        self.clean_temps(&stem)?;
+        let (mut temp, mut file) = self.create_temp(&stem)?;
+        #[cfg(test)]
+        crate::test_support::checkpoint("temp-created");
+        file.set_permissions(Permissions::from_mode(0o600))?;
+        let state = write(&mut file)?;
+        file.sync_all()?;
+        file.rewind()?;
+        let result = verify(&mut file, state)?;
+
+        self.link(temp.name(), final_name)?;
+        #[cfg(test)]
+        crate::test_support::checkpoint("linked");
+        temp.remove()?;
+        self.sync()?;
+        Ok(result)
+    }
+
+    fn create_temp(&self, stem: &[u8]) -> io::Result<(Temp<'_>, File)> {
+        loop {
+            let mut suffix = [0; 8];
+            getrandom::getrandom(&mut suffix).map_err(io::Error::other)?;
+            let mut name = stem.to_vec();
+            for byte in suffix {
+                name.extend(format!("{byte:02x}").bytes());
+            }
+            name.extend(b".tmp");
+            let name = CString::new(name).unwrap();
+            let flags = libc::O_RDWR | libc::O_CREAT | libc::O_EXCL;
+            match self.open_at(&name, flags) {
+                Ok(file) => {
+                    return Ok((
+                        Temp {
+                            directory: self,
+                            name: Some(name),
+                        },
+                        file,
+                    ));
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    fn clean_temps(&self, stem: &[u8]) -> io::Result<()> {
+        let mut names = Vec::new();
+        let mut stream = DirStream::open(&self.0)?;
+        while let Some(name) = stream.next()? {
+            if name
+                .to_bytes()
+                .strip_prefix(stem)
+                .is_some_and(|tail| tail.ends_with(b".tmp"))
+            {
+                names.push(name.to_owned());
+            }
+        }
+        // Leave the directory unchanged during iteration.
+        for name in names {
+            self.unlink(&name)?;
+        }
+        Ok(())
+    }
+
+    fn link(&self, source: &CStr, target: &CStr) -> io::Result<()> {
+        let fd = self.0.as_raw_fd();
+        // SAFETY: both names are valid C strings and fd is the live directory.
+        #[allow(unsafe_code)]
+        let status = unsafe { libc::linkat(fd, source.as_ptr(), fd, target.as_ptr(), 0) };
+        status_ok(status)
+    }
+
+    fn unlink(&self, name: &CStr) -> io::Result<()> {
+        // SAFETY: name is a valid C string and fd is the live directory.
+        #[allow(unsafe_code)]
+        let status = unsafe { libc::unlinkat(self.0.as_raw_fd(), name.as_ptr(), 0) };
+        status_ok(status)
     }
 }
 
-struct Temp(Option<PathBuf>);
-
-impl Temp {
-    fn path(&self) -> &Path {
-        self.0.as_deref().expect("temporary name is present")
-    }
-
-    fn remove(&mut self) -> io::Result<()> {
-        fs::remove_file(self.path())?;
-        self.0 = None;
+pub(crate) fn status_ok(status: libc::c_int) -> io::Result<()> {
+    if status == -1 {
+        Err(io::Error::last_os_error())
+    } else {
         Ok(())
     }
 }
 
-impl Drop for Temp {
-    fn drop(&mut self) {
-        if let Some(path) = self.0.take() {
-            let _ = fs::remove_file(path);
+struct DirStream(NonNull<libc::DIR>);
+
+impl DirStream {
+    fn open(directory: &File) -> io::Result<Self> {
+        let fd = directory.try_clone()?;
+        // SAFETY: fd is live. fdopendir owns the duplicate only on success.
+        #[allow(unsafe_code)]
+        let stream = unsafe { libc::fdopendir(fd.as_raw_fd()) };
+        let stream = NonNull::new(stream).ok_or_else(io::Error::last_os_error)?;
+        let _ = fd.into_raw_fd();
+        Ok(Self(stream))
+    }
+
+    fn next(&mut self) -> io::Result<Option<&CStr>> {
+        errno::set_errno(errno::Errno(0));
+        // SAFETY: the stream is open for exclusive iteration. A non-null
+        // result holds a NUL-terminated d_name valid until the next read.
+        #[allow(unsafe_code)]
+        unsafe {
+            let entry = libc::readdir(self.0.as_ptr());
+            if entry.is_null() {
+                return match errno::errno().0 {
+                    0 => Ok(None),
+                    error => Err(io::Error::from_raw_os_error(error)),
+                };
+            }
+            // POSIX may return a variable-length record. Avoid forming a
+            // reference to the full d_name array in libc's Rust definition.
+            let name = std::ptr::addr_of!((*entry).d_name).cast::<libc::c_char>();
+            Ok(Some(CStr::from_ptr(name)))
         }
+    }
+}
+
+impl Drop for DirStream {
+    fn drop(&mut self) {
+        // SAFETY: this stream owns the fd transferred to fdopendir.
+        #[allow(unsafe_code)]
+        unsafe {
+            libc::closedir(self.0.as_ptr());
+        }
+    }
+}
+
+struct Temp<'a> {
+    directory: &'a Directory,
+    name: Option<CString>,
+}
+
+impl Temp<'_> {
+    fn name(&self) -> &CStr {
+        self.name.as_deref().expect("temporary name is present")
+    }
+
+    fn remove(&mut self) -> io::Result<()> {
+        self.directory.unlink(self.name())?;
+        self.name = None;
+        Ok(())
+    }
+}
+
+impl Drop for Temp<'_> {
+    fn drop(&mut self) {
+        if let Some(name) = self.name.take() {
+            let _ = self.directory.unlink(&name);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::device::{DeviceKey, KeyStore};
+    use crate::test_support::{Process, wait_until, worker};
+    use std::fs;
+    use std::io::Write;
+    use std::os::unix::process::ExitStatusExt;
+
+    fn create_device_in_worker() -> bool {
+        let Some((scratch, slot)) = worker() else {
+            return false;
+        };
+        let key = DeviceKey::open_or_create(&scratch.join("device")).unwrap();
+        fs::write(scratch.join(format!("{slot}.pub")), key.public_key().0).unwrap();
+        true
+    }
+
+    fn temp_names(dir: &Path) -> Vec<PathBuf> {
+        fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "tmp"))
+            .collect()
+    }
+
+    #[test]
+    fn a_second_creator_cannot_clean_a_live_temp() {
+        if create_device_in_worker() {
+            return;
+        }
+        let scratch = tempfile::tempdir().unwrap();
+        let scratch = scratch.path();
+        let device = scratch.join("device");
+        let test = "key_file::tests::a_second_creator_cannot_clean_a_live_temp";
+        let mut first = Process::spawn(test, scratch, "first", "temp-created", "");
+        wait_until(|| scratch.join("first.temp-created").exists());
+        let temps = temp_names(&device);
+        assert_eq!(temps.len(), 1);
+        let name = temps[0].file_name().unwrap().to_str().unwrap();
+        let random = name
+            .strip_prefix(".device.key.")
+            .unwrap()
+            .strip_suffix(".tmp")
+            .unwrap();
+        assert_eq!(random.len(), 16);
+        assert!(
+            random
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        );
+        let mut second = Process::spawn(test, scratch, "second", "", ".device.key.lock");
+        wait_until(|| scratch.join("second.blocked").exists());
+        assert!(temps[0].is_file());
+        assert!(!device.join("device.key").exists());
+        fs::write(scratch.join("first.continue"), []).unwrap();
+        first.wait_success();
+        second.wait_success();
+        assert_eq!(
+            fs::read(scratch.join("first.pub")).unwrap(),
+            fs::read(scratch.join("second.pub")).unwrap()
+        );
+        assert!(temp_names(&device).is_empty());
+    }
+
+    #[test]
+    fn retry_cleans_temps_after_sigkill_before_and_after_link() {
+        if create_device_in_worker() {
+            return;
+        }
+        for stage in ["temp-created", "linked"] {
+            let scratch = tempfile::tempdir().unwrap();
+            let scratch = scratch.path();
+            let device = scratch.join("device");
+            let final_path = device.join("device.key");
+            let lock_path = device.join(".device.key.lock");
+            let test = "key_file::tests::retry_cleans_temps_after_sigkill_before_and_after_link";
+            let mut creator = Process::spawn(test, scratch, "creator", stage, "");
+            wait_until(|| scratch.join(format!("creator.{stage}")).exists());
+            let temps = temp_names(&device);
+            assert_eq!(temps.len(), 1);
+            let lock_inode = lock_path.metadata().unwrap().ino();
+            let final_inode = if stage == "linked" {
+                let inode = final_path.metadata().unwrap().ino();
+                assert_eq!(temps[0].metadata().unwrap().ino(), inode);
+                assert_eq!(final_path.metadata().unwrap().nlink(), 2);
+                Some(inode)
+            } else {
+                assert!(!final_path.exists());
+                None
+            };
+            assert_eq!(creator.kill().signal(), Some(libc::SIGKILL));
+            assert!(temps[0].exists());
+            DeviceKey::open_or_create(&device).unwrap();
+            assert!(temp_names(&device).is_empty());
+            assert_eq!(lock_path.metadata().unwrap().ino(), lock_inode);
+            if let Some(inode) = final_inode {
+                assert_eq!(final_path.metadata().unwrap().ino(), inode);
+                assert_eq!(final_path.metadata().unwrap().nlink(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn publication_follows_the_open_directory_after_rename() {
+        let scratch = tempfile::tempdir().unwrap();
+        let outside = scratch.path().join("original");
+        let moved = scratch.path().join("moved");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join(".key.abandoned.tmp"), []).unwrap();
+        let directory = Directory::open(&outside).unwrap();
+        fs::rename(&outside, &moved).unwrap();
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join(".key.abandoned.tmp"), b"untouched").unwrap();
+        directory
+            .publish(
+                c"key",
+                |_| panic!("the bound directory has no final key"),
+                |file| file.write_all(b"secret"),
+                |_, ()| Ok(()),
+            )
+            .unwrap();
+        assert_eq!(fs::read(moved.join("key")).unwrap(), b"secret");
+        assert!(!moved.join(".key.abandoned.tmp").exists());
+        assert!(!outside.join("key").exists());
+        assert_eq!(
+            fs::read(outside.join(".key.abandoned.tmp")).unwrap(),
+            b"untouched"
+        );
     }
 }

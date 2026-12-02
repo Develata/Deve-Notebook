@@ -8,6 +8,7 @@
   at commit `b57a5ad77a981e743f4167ab2f7927a55c1e82a8`.
 - `root-payload-v1.bin` is the draft v1 L0 R1 payload, with version encoded
   as a big-endian integer. Its repository ID comes from the L0 vector.
+  SHA-256 `ef626b6f9428e00e4d6fbcc041540b735b92558103e0d92ec3623b488a7056fe`.
 - `go-logn18.age` seals the R1 payload. `go-logn18.passphrase` contains
   the public test passphrase followed by a newline.
 

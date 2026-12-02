@@ -1,36 +1,92 @@
-//! Cross-process serialization of root key unlocks (P4 §A.4).
+//! Cross-process serialization of root key derivations (P4 §A.4).
 
-use std::fs::{File, OpenOptions};
+use std::ffi::{CStr, OsStr};
+use std::fs::File;
 use std::io;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::Path;
+use std::mem::MaybeUninit;
+use std::os::unix::ffi::OsStrExt;
+use std::path::PathBuf;
+use std::ptr;
 
-use crate::key_file::uid;
+use crate::key_file::{Directory, uid};
 
 /// The exclusive lock for a root-key derivation. Dropping it releases the lock.
-pub struct UnlockLock {
+pub(crate) struct UnlockLock {
     _file: File,
 }
 
 impl UnlockLock {
-    /// Wait for the machine's unlock lock. All contenders must use the same
-    /// caller-controlled path and leave the lock file in place.
-    pub fn acquire(path: &Path) -> io::Result<Self> {
-        let file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path)?;
-        let metadata = file.metadata()?;
-        if !metadata.is_file() || metadata.uid() != uid() || metadata.mode() & 0o077 != 0 {
+    pub(crate) fn acquire() -> io::Result<Self> {
+        #[cfg(not(test))]
+        let root = account_home()?.join(".deve");
+        #[cfg(test)]
+        let root = crate::test_support::state_root();
+
+        let directory = Directory::open_or_create_private(&root)?;
+        let file = directory.lock(c"unlock.lock")?;
+        Ok(Self { _file: file })
+    }
+}
+
+// P7 will specify the state root. Use the OS account record for now, so
+// repository paths and changes to HOME or XDG_STATE_HOME cannot split the lock.
+fn account_home() -> io::Result<PathBuf> {
+    let mut buffer = vec![0_u8; 1024];
+    loop {
+        let mut account = MaybeUninit::<libc::passwd>::uninit();
+        let mut result = ptr::null_mut();
+        // SAFETY: getpwuid_r writes to account and result using the supplied
+        // buffer. On success a non-null result owns no separate allocation.
+        #[allow(unsafe_code)]
+        let status = unsafe {
+            libc::getpwuid_r(
+                uid(),
+                account.as_mut_ptr(),
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+                &mut result,
+            )
+        };
+        if status == libc::ERANGE && buffer.len() < 1024 * 1024 {
+            buffer.resize(buffer.len() * 2, 0);
+            continue;
+        }
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status));
+        }
+        if result.is_null() {
             return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "the unlock lock must be a private regular file owned by the current UID",
+                io::ErrorKind::NotFound,
+                "no OS account for current UID",
             ));
         }
-        file.lock()?;
-        Ok(Self { _file: file })
+        // SAFETY: successful getpwuid_r supplied a live account in the output.
+        // pw_dir is a C string in the buffer and is copied before it is dropped.
+        #[allow(unsafe_code)]
+        let home = unsafe {
+            let path = (*result).pw_dir;
+            if path.is_null() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "OS account has no home",
+                ));
+            }
+            PathBuf::from(OsStr::from_bytes(CStr::from_ptr(path).to_bytes()))
+        };
+        if !home.is_absolute() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "OS account home is not absolute",
+            ));
+        }
+        return Ok(home);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn os_account_home_is_absolute() {
+        assert!(super::account_home().unwrap().is_absolute());
     }
 }

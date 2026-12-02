@@ -27,9 +27,11 @@ ed25519.workspace = true
 ed25519-dalek = { workspace = true, features = ["pkcs8", "pem"] }
 getrandom.workspace = true
 libc.workspace = true
+errno.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+sha2.workspace = true
 
 [[example]]
 name = "key_evidence"

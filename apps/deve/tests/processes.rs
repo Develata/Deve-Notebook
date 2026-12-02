@@ -1,4 +1,4 @@
-//! Cross-process device publication and unlock locking.
+//! Cross-process device publication.
 #![cfg(unix)]
 
 use std::fs;
@@ -75,35 +75,6 @@ fn processes_share_one_device_key() {
             winner.0
         );
     }
-    assert_eq!(fs::read_dir(device_dir).unwrap().count(), 1);
-}
-
-#[cfg(feature = "owner")]
-#[test]
-fn unlock_lock_waits_across_processes() {
-    use deve_app::unlock::UnlockLock;
-
-    if let Some(scratch) = std::env::var_os(SCRATCH) {
-        let scratch = Path::new(&scratch);
-        let lock_path = scratch.join("unlock");
-        let file = fs::OpenOptions::new().write(true).open(&lock_path).unwrap();
-        assert!(matches!(
-            file.try_lock(),
-            Err(std::fs::TryLockError::WouldBlock)
-        ));
-        fs::write(scratch.join("blocked"), []).unwrap();
-        let _guard = UnlockLock::acquire(&lock_path).unwrap();
-        fs::write(scratch.join("acquired"), []).unwrap();
-        return;
-    }
-    let scratch = tempdir().unwrap();
-    let scratch = scratch.path();
-    let guard = UnlockLock::acquire(&scratch.join("unlock")).unwrap();
-    let mut process = child("unlock_lock_waits_across_processes", scratch, 0);
-    wait_until(|| scratch.join("blocked").exists());
-    assert!(process.try_wait().unwrap().is_none());
-    assert!(!scratch.join("acquired").exists());
-    drop(guard);
-    wait_for_success(&mut process);
-    assert!(scratch.join("acquired").exists());
+    assert!(device_dir.join(".device.key.lock").is_file());
+    assert_eq!(fs::read_dir(device_dir).unwrap().count(), 2);
 }

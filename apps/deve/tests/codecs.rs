@@ -4,6 +4,7 @@
 use deve_app::paper_card::{CardError, PaperCard};
 use deve_app::root_payload::{PayloadError, RootPayload};
 use deve_model::RepoId;
+use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 const R1: &[u8] = include_bytes!("fixtures/root-payload-v1.bin");
@@ -16,6 +17,10 @@ fn payload() -> RootPayload {
 fn root_payload_vector_and_pin() {
     let encoded = payload().encode();
     assert!(&encoded[..] == R1, "draft R1 payload vector mismatch");
+    assert_eq!(
+        format!("{:x}", Sha256::digest(R1)),
+        "ef626b6f9428e00e4d6fbcc041540b735b92558103e0d92ec3623b488a7056fe",
+    );
     let decoded = RootPayload::decode(R1).unwrap();
     assert_eq!(decoded.nonce(), [0; 16]);
     assert_eq!(decoded.public_key(), deve_ledger::public_key(&[1; 32]));
@@ -42,6 +47,21 @@ fn root_payload_refuses_bad_fields() {
         assert_eq!(RootPayload::decode(&bytes).err().unwrap(), expected);
         bytes[offset] = R1[offset];
     }
+    bytes.swap(23, 24);
+    assert_eq!(
+        RootPayload::decode(&bytes).err(),
+        Some(PayloadError::Version(256))
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn generated_root_keys_and_descriptor_nonces_are_independent() {
+    let a = RootPayload::generate().unwrap();
+    let b = RootPayload::generate().unwrap();
+    assert_ne!(a.public_key(), b.public_key());
+    assert_ne!(a.nonce(), b.nonce());
+    assert_ne!(a.repo_id(), b.repo_id());
 }
 
 #[test]

@@ -6,10 +6,12 @@ use std::path::Path;
 
 use age::secrecy::ExposeSecret;
 use age::{DecryptError, Decryptor, Encryptor, scrypt};
+use deve_model::RepoId;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
-use crate::key_file::{Publication, open_directory, open_input, parent_directory, publish};
+use crate::key_file::{Directory, filename, parent_directory};
+use crate::root_payload::{PayloadError, RootPayload};
 use crate::unlock::UnlockLock;
 
 /// An owned passphrase that age clears when dropped.
@@ -62,9 +64,12 @@ pub enum RootFileError {
     /// No root file exists at the supplied path.
     #[error("root file is missing")]
     MissingFile,
-    /// The destination contains an existing root file.
-    #[error("root file already exists")]
+    /// An existing destination opens to a different payload.
+    #[error("existing root file contains a different payload")]
     AlreadyExists,
+    /// The ciphertext exceeds the input limit.
+    #[error("root file ciphertext exceeds 8192 bytes")]
+    CiphertextTooLarge,
     /// The plaintext exceeds the format's size limit.
     #[error("root file payload exceeds 4096 bytes")]
     PayloadTooLarge,
@@ -74,12 +79,26 @@ pub enum RootFileError {
     /// The age writer could not initialize encryption.
     #[error("could not initialize age encryption")]
     Encrypt,
-    /// The caller's unlock lock could not be opened or acquired.
+    /// The new file decrypted to a different payload before publication.
+    #[error("new root file did not verify against its payload")]
+    VerificationMismatch,
+    /// The per-user unlock lock could not be opened or acquired.
     #[error("could not acquire the root unlock lock: {0}")]
     Lock(#[source] io::Error),
     /// A root file filesystem operation failed.
     #[error("root file I/O failed: {0}")]
     Io(#[from] io::Error),
+}
+
+/// Failure restoring a root file from an encrypted backup.
+#[derive(Debug, Error)]
+pub enum FileRestoreError {
+    /// The backup could not be opened, or the restored file could not be published.
+    #[error(transparent)]
+    File(#[from] RootFileError),
+    /// The backup payload was invalid or did not match the trusted pin.
+    #[error(transparent)]
+    Payload(#[from] PayloadError),
 }
 
 fn work_factor_hint(log_n: u8, cap: u8) -> &'static str {
@@ -90,17 +109,44 @@ fn work_factor_hint(log_n: u8, cap: u8) -> &'static str {
     }
 }
 
-/// Seal opaque bytes at logN 17 and publish the root file in a
-/// caller-controlled directory. An existing file is opened and reported as
-/// [`RootFileError::AlreadyExists`], with its bytes left intact.
+/// Seal opaque bytes at logN 17 in a caller-controlled directory.
+/// If the destination exists, it must open with this passphrase and contain
+/// the same bytes. Use a restore entry point to check a repository pin.
 pub fn seal(path: &Path, payload: &[u8], passphrase: Passphrase) -> Result<(), RootFileError> {
-    seal_at::<WRITE_LOG_N>(path, payload, passphrase)
+    seal_at::<WRITE_LOG_N>(path, payload, passphrase, UnlockOptions::Standard)
+}
+
+/// Restore a backup to a new root file, binding it to a separately trusted
+/// repository ID. The destination may use a new passphrase.
+pub fn restore(
+    source: &Path,
+    destination: &Path,
+    pinned: RepoId,
+    source_passphrase: Passphrase,
+    destination_passphrase: Passphrase,
+    options: UnlockOptions,
+) -> Result<(), FileRestoreError> {
+    let bytes = open(source, source_passphrase, options)?;
+    let payload = RootPayload::decode(&bytes)?;
+    payload.verify_pin(pinned)?;
+    seal_payload(destination, &payload, destination_passphrase, options)?;
+    Ok(())
+}
+
+pub(crate) fn seal_payload(
+    path: &Path,
+    payload: &RootPayload,
+    passphrase: Passphrase,
+    options: UnlockOptions,
+) -> Result<(), RootFileError> {
+    seal_at::<WRITE_LOG_N>(path, &payload.encode(), passphrase, options)
 }
 
 fn seal_at<const LOG_N: u8>(
     path: &Path,
     payload: &[u8],
     passphrase: Passphrase,
+    options: UnlockOptions,
 ) -> Result<(), RootFileError> {
     if payload.len() > MAX_PAYLOAD_BYTES {
         return Err(RootFileError::PayloadTooLarge);
@@ -108,16 +154,38 @@ fn seal_at<const LOG_N: u8>(
     if passphrase.expose_secret().is_empty() {
         return Err(RootFileError::EmptyPassphrase);
     }
-    let directory = open_directory(parent_directory(path))?;
-    match publish(&directory, path, |file| {
-        encrypt::<LOG_N>(file, payload, passphrase)
-    })? {
-        Publication::Created => Ok(()),
-        Publication::Existing => {
-            open_regular(path)?;
-            Err(RootFileError::AlreadyExists)
-        }
+    let directory = Directory::open(parent_directory(path))?;
+    directory.publish(
+        &filename(path)?,
+        |file| {
+            let existing = read(file, passphrase.clone(), options)?;
+            if existing.as_slice() != payload {
+                return Err(RootFileError::AlreadyExists);
+            }
+            Ok(())
+        },
+        |file| {
+            // Serialize the write KDF and the read-back KDF under one guard.
+            let lock = UnlockLock::acquire().map_err(RootFileError::Lock)?;
+            encrypt::<LOG_N>(&mut *file, payload, passphrase.clone())?;
+            Ok(lock)
+        },
+        |file, lock| verify_temporary(file, payload, passphrase.clone(), &lock),
+    )
+}
+
+fn verify_temporary(
+    file: &mut File,
+    payload: &[u8],
+    passphrase: Passphrase,
+    lock: &UnlockLock,
+) -> Result<(), RootFileError> {
+    let ciphertext = read_ciphertext(file)?;
+    let plaintext = decrypt(parse(&ciphertext)?, passphrase, WRITE_LOG_N, lock)?;
+    if plaintext.as_slice() != payload {
+        return Err(RootFileError::VerificationMismatch);
     }
+    Ok(())
 }
 
 fn encrypt<const LOG_N: u8>(
@@ -135,53 +203,73 @@ fn encrypt<const LOG_N: u8>(
     Ok(())
 }
 
-/// Open opaque bytes with the supplied cap. The machine's unlock lock is
+/// Open opaque bytes with the supplied cap. The OS user's unlock lock is
 /// held from before age creates its scrypt identity through authentication.
 pub fn open(
     path: &Path,
     passphrase: Passphrase,
-    lock_path: &Path,
     options: UnlockOptions,
 ) -> Result<Zeroizing<Vec<u8>>, RootFileError> {
-    let file = open_regular(path)?;
-    // Bound input to the upstream parser. A valid one-stanza file for
-    // 4 KiB of plaintext fits comfortably inside this limit.
-    let mut ciphertext = Vec::new();
-    file.take((MAX_CIPHERTEXT_BYTES + 1) as u64)
-        .read_to_end(&mut ciphertext)?;
-    if ciphertext.len() > MAX_CIPHERTEXT_BYTES {
-        return Err(RootFileError::PayloadTooLarge);
-    }
-    let decryptor = Decryptor::new_buffered(ciphertext.as_slice())
-        .map_err(|_| RootFileError::MalformedHeader)?;
-    if !decryptor.is_scrypt() {
-        return Err(RootFileError::MalformedHeader);
-    }
-    let _lock = UnlockLock::acquire(lock_path).map_err(RootFileError::Lock)?;
-    decrypt(decryptor, passphrase, options.cap())
+    let file = Directory::open(parent_directory(path))
+        .and_then(|directory| directory.open_input(&filename(path)?))
+        .map_err(|error| {
+            if error.kind() == io::ErrorKind::NotFound {
+                RootFileError::MissingFile
+            } else {
+                error.into()
+            }
+        })?;
+    read(file, passphrase, options)
 }
 
-fn open_regular(path: &Path) -> Result<File, RootFileError> {
-    let file = open_input(path).map_err(|error| {
-        if error.kind() == io::ErrorKind::NotFound {
-            RootFileError::MissingFile
-        } else {
-            error.into()
-        }
-    })?;
+fn read(
+    file: File,
+    passphrase: Passphrase,
+    options: UnlockOptions,
+) -> Result<Zeroizing<Vec<u8>>, RootFileError> {
     if !file.metadata()?.is_file() {
         return Err(
             io::Error::new(io::ErrorKind::InvalidInput, "expected a regular root file").into(),
         );
     }
-    Ok(file)
+    let ciphertext = read_ciphertext(file)?;
+    let decryptor = parse(&ciphertext)?;
+    let lock = UnlockLock::acquire().map_err(RootFileError::Lock)?;
+    decrypt(decryptor, passphrase, options.cap(), &lock)
+}
+
+fn read_ciphertext(input: impl Read) -> Result<Vec<u8>, RootFileError> {
+    // Bound input to the upstream parser. A valid one-stanza file for
+    // 4 KiB of plaintext fits comfortably inside this limit.
+    let mut ciphertext = Vec::new();
+    input
+        .take((MAX_CIPHERTEXT_BYTES + 1) as u64)
+        .read_to_end(&mut ciphertext)?;
+    if ciphertext.len() > MAX_CIPHERTEXT_BYTES {
+        return Err(RootFileError::CiphertextTooLarge);
+    }
+    Ok(ciphertext)
+}
+
+fn parse(ciphertext: &[u8]) -> Result<Decryptor<&[u8]>, RootFileError> {
+    let decryptor = Decryptor::new_buffered(ciphertext).map_err(|error| match error {
+        DecryptError::Io(error) if error.kind() != io::ErrorKind::UnexpectedEof => error.into(),
+        _ => RootFileError::MalformedHeader,
+    })?;
+    if !decryptor.is_scrypt() {
+        return Err(RootFileError::MalformedHeader);
+    }
+    Ok(decryptor)
 }
 
 fn decrypt(
     decryptor: Decryptor<&[u8]>,
     passphrase: Passphrase,
     cap: u8,
+    _lock: &UnlockLock,
 ) -> Result<Zeroizing<Vec<u8>>, RootFileError> {
+    #[cfg(test)]
+    crate::test_support::checkpoint("deriving");
     let mut identity = scrypt::Identity::new(passphrase);
     // In age 0.12.1, scrypt::Identity::unwrap_stanza validates the stanza
     // and returns ExcessiveWork here before dispatching the selected KDF.
@@ -195,6 +283,7 @@ fn decrypt(
                 log_n: required,
                 cap,
             },
+            DecryptError::Io(error) => error.into(),
             _ => RootFileError::MalformedHeader,
         })?;
 
@@ -239,7 +328,7 @@ mod tests {
     ) -> Result<Zeroizing<Vec<u8>>, RootFileError> {
         let root = scratch.path().join("test.age");
         fs::write(&root, bytes).unwrap();
-        open(&root, passphrase, &scratch.path().join("unlock"), options)
+        open(&root, passphrase, options)
     }
 
     fn flip_base64(byte: &mut u8) {
@@ -277,8 +366,11 @@ mod tests {
         flip_base64(&mut bad_mac[first_mac_char]);
         let mut bad_payload = original.clone();
         *bad_payload.last_mut().unwrap() ^= 1;
+        let mut trailing = original.clone();
+        trailing.push(0);
         let truncated = &original[..original.len() - 1];
-        for bytes in [&bad_mac, &bad_payload, truncated] {
+        let no_chunks = &original[..line_start(&original, 4) + 16];
+        for bytes in [&bad_mac, &bad_payload, &trailing, truncated, no_chunks] {
             assert!(matches!(
                 open_bytes(&scratch, bytes, passphrase(), UnlockOptions::Standard),
                 Err(RootFileError::DamagedAfterUnwrap)
@@ -293,7 +385,6 @@ mod tests {
             open(
                 &scratch.path().join("missing"),
                 passphrase(),
-                &scratch.path().join("unlock"),
                 UnlockOptions::Standard,
             ),
             Err(RootFileError::MissingFile)
@@ -306,17 +397,63 @@ mod tests {
         other_stanza[stanza + 3..stanza + 9].copy_from_slice(b"X25519");
         let mut second_stanza = original.clone();
         second_stanza.splice(mac..mac, original[stanza..mac].iter().copied());
+        let mut bad_scrypt_arg = original.clone();
+        bad_scrypt_arg[stanza + b"-> scrypt ".len()] = b'!';
         for bytes in [
             b"not an age file".as_slice(),
             &original[..mac],
+            &original[..line_start(&original, 4) + 15],
             &other_stanza,
             &second_stanza,
+            &bad_scrypt_arg,
         ] {
             assert!(matches!(
                 open_bytes(&scratch, bytes, passphrase(), UnlockOptions::Standard),
                 Err(RootFileError::MalformedHeader)
             ));
         }
+    }
+
+    #[test]
+    fn bounds_ciphertext_before_parsing_and_propagates_io() {
+        let scratch = tempfile::tempdir().unwrap();
+        let bytes = vec![b'X'; MAX_CIPHERTEXT_BYTES + 1];
+        assert!(matches!(
+            open_bytes(&scratch, &bytes, passphrase(), UnlockOptions::Standard),
+            Err(RootFileError::CiphertextTooLarge)
+        ));
+        assert!(matches!(
+            open_bytes(
+                &scratch,
+                &bytes[..MAX_CIPHERTEXT_BYTES],
+                passphrase(),
+                UnlockOptions::Standard
+            ),
+            Err(RootFileError::MalformedHeader)
+        ));
+        let mut input = io::repeat(b'X');
+        let mut count = 0;
+        let counting = |buffer: &mut [u8]| {
+            let len = input.read(buffer)?;
+            count += len;
+            Ok(len)
+        };
+        struct Reader<F>(F);
+        impl<F: FnMut(&mut [u8]) -> io::Result<usize>> Read for Reader<F> {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                (self.0)(buffer)
+            }
+        }
+        assert!(matches!(
+            read_ciphertext(Reader(counting)),
+            Err(RootFileError::CiphertextTooLarge)
+        ));
+        assert_eq!(count, MAX_CIPHERTEXT_BYTES + 1);
+        let error = |_: &mut [u8]| Err(io::Error::other("read failure"));
+        assert!(matches!(
+            read_ciphertext(Reader(error)),
+            Err(RootFileError::Io(_))
+        ));
     }
 
     #[test]
@@ -385,25 +522,109 @@ mod tests {
     fn publication_never_replaces_existing_root_file() {
         let scratch = tempfile::tempdir().unwrap();
         let path = scratch.path().join("root.age");
-        seal_at::<4>(&path, SAMPLE, passphrase()).unwrap();
+        seal_at::<4>(&path, SAMPLE, passphrase(), UnlockOptions::Standard).unwrap();
         let original = fs::read(&path).unwrap();
+        seal_at::<4>(&path, SAMPLE, passphrase(), UnlockOptions::Standard).unwrap();
         assert!(matches!(
-            seal_at::<4>(&path, b"different payload", passphrase()),
+            seal_at::<4>(
+                &path,
+                b"different payload",
+                passphrase(),
+                UnlockOptions::Standard
+            ),
             Err(RootFileError::AlreadyExists)
         ));
+        assert!(matches!(
+            seal_at::<4>(
+                &path,
+                SAMPLE,
+                Passphrase::from("wrong"),
+                UnlockOptions::Standard
+            ),
+            Err(RootFileError::WrongPassphraseOrDamagedStanza)
+        ));
         assert_eq!(fs::read(path).unwrap(), original);
-        assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 2);
     }
 
     #[test]
-    fn publication_uses_the_caller_controlled_target_directory() {
+    fn root_publication_refuses_a_symlink_target_directory() {
         let scratch = tempfile::tempdir().unwrap();
         let dir = scratch.path().join("dir");
         fs::create_dir(&dir).unwrap();
         let alias = scratch.path().join("alias");
         std::os::unix::fs::symlink(&dir, &alias).unwrap();
-        seal_at::<4>(&alias.join("root.age"), SAMPLE, passphrase()).unwrap();
-        assert!(dir.join("root.age").is_file());
+        assert!(matches!(
+            seal_at::<4>(
+                &alias.join("root.age"),
+                SAMPLE,
+                passphrase(),
+                UnlockOptions::Standard
+            ),
+            Err(RootFileError::Io(_))
+        ));
+        assert!(!dir.join("root.age").exists());
+    }
+
+    #[test]
+    fn finish_failure_and_readback_mismatch_prevent_publication() {
+        struct FailAfterHeader<'a> {
+            file: &'a mut File,
+            remaining: usize,
+        }
+        impl Write for FailAfterHeader<'_> {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                if self.remaining == 0 {
+                    return Err(io::Error::other("injected failure writing final chunk"));
+                }
+                let len = self.file.write(&bytes[..bytes.len().min(self.remaining)])?;
+                self.remaining -= len;
+                Ok(len)
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                self.file.flush()
+            }
+        }
+        let scratch = tempfile::tempdir().unwrap();
+        let directory = Directory::open(scratch.path()).unwrap();
+        let header_and_nonce = line_start(&ciphertext(SAMPLE), 4) + 16;
+        let name = c"finish.age";
+        let failed: Result<(), RootFileError> = directory.publish(
+            name,
+            |_| panic!("no existing file"),
+            |file| {
+                encrypt::<4>(
+                    FailAfterHeader {
+                        file,
+                        remaining: header_and_nonce,
+                    },
+                    SAMPLE,
+                    passphrase(),
+                )
+            },
+            |_, ()| panic!("failed finish cannot reach verification"),
+        );
+        assert!(
+            matches!(failed, Err(RootFileError::Io(error)) if error.to_string() == "injected failure writing final chunk")
+        );
+        assert!(!scratch.path().join("finish.age").exists());
+
+        let name = c"mismatch.age";
+        let directory = Directory::open(scratch.path()).unwrap();
+        let mismatch = directory.publish(
+            name,
+            |_| panic!("no existing file"),
+            |file| {
+                let lock = UnlockLock::acquire().map_err(RootFileError::Lock)?;
+                encrypt::<4>(file, SAMPLE, passphrase())?;
+                Ok(lock)
+            },
+            |file, lock| verify_temporary(file, b"wrong payload", passphrase(), &lock),
+        );
+        assert!(matches!(mismatch, Err(RootFileError::VerificationMismatch)));
+        assert!(!scratch.path().join("mismatch.age").exists());
+        assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 2);
     }
 
     #[test]
@@ -428,3 +649,7 @@ mod tests {
             + 1
     }
 }
+
+#[cfg(test)]
+#[path = "root_file_acceptance.rs"]
+mod acceptance;

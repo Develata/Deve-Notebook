@@ -38,6 +38,16 @@ pub enum PayloadError {
 }
 
 impl RootPayload {
+    /// Generate a new Ed25519 seed and descriptor nonce from the OS RNG.
+    #[cfg(unix)]
+    pub fn generate() -> std::io::Result<Self> {
+        let mut seed = Zeroizing::new([0; 32]);
+        let mut nonce = [0; 16];
+        getrandom::getrandom(seed.as_mut()).map_err(std::io::Error::other)?;
+        getrandom::getrandom(&mut nonce).map_err(std::io::Error::other)?;
+        Ok(Self::from_seed(&seed, nonce))
+    }
+
     /// Derive the public descriptor and its ID from a seed and descriptor nonce.
     pub fn from_seed(seed: &[u8; 32], nonce: [u8; 16]) -> Self {
         let public_key = public_key(seed);

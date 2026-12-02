@@ -1,0 +1,241 @@
+//! ACL checks on the same file descriptors used for key access.
+
+use std::fs::File;
+use std::io;
+
+#[cfg(target_os = "macos")]
+pub(crate) fn allows_others(file: &File) -> io::Result<bool> {
+    macos::allows_others(file)
+}
+
+#[cfg(target_os = "macos")]
+mod macos {
+    use super::*;
+    use std::os::fd::AsRawFd;
+    use std::ptr::{self, NonNull};
+
+    use libc::{c_int, c_void};
+
+    const ALLOW: c_int = 1;
+    const DENY: c_int = 2;
+    const FIRST_ENTRY: c_int = 0;
+    const NEXT_ENTRY: c_int = -1;
+
+    // Darwin sys/acl.h and membership.h. The ACL and its entries are opaque.
+    #[allow(unsafe_code)]
+    unsafe extern "C" {
+        fn acl_get_fd(fd: c_int) -> *mut c_void;
+        fn acl_free(object: *mut c_void) -> c_int;
+        fn acl_get_entry(acl: *mut c_void, index: c_int, entry: *mut *mut c_void) -> c_int;
+        fn acl_get_tag_type(entry: *mut c_void, tag: *mut c_int) -> c_int;
+        fn acl_get_permset_mask_np(entry: *mut c_void, mask: *mut u64) -> c_int;
+        fn acl_get_qualifier(entry: *mut c_void) -> *mut c_void;
+        fn mbr_uid_to_uuid(uid: libc::uid_t, uuid: *mut u8) -> c_int;
+    }
+
+    struct AclObject(NonNull<c_void>);
+
+    impl Drop for AclObject {
+        fn drop(&mut self) {
+            // SAFETY: this object owns an allocation from the Darwin ACL API.
+            #[allow(unsafe_code)]
+            unsafe {
+                acl_free(self.0.as_ptr());
+            }
+        }
+    }
+
+    pub(super) fn allows_others(file: &File) -> io::Result<bool> {
+        // SAFETY: the descriptor is live. acl_get_fd returns an owned extended
+        // ACL, and acl_get_entry borrows entries from it until the ACL is freed.
+        #[allow(unsafe_code)]
+        unsafe {
+            let Some(acl) = NonNull::new(acl_get_fd(file.as_raw_fd())).map(AclObject) else {
+                let error = io::Error::last_os_error();
+                return match error.raw_os_error() {
+                    Some(libc::ENOENT) => Ok(false),
+                    _ => Err(error),
+                };
+            };
+            let mut index = FIRST_ENTRY;
+            let mut owner = None;
+            loop {
+                let mut entry = ptr::null_mut();
+                if acl_get_entry(acl.0.as_ptr(), index, &mut entry) == -1 {
+                    let error = io::Error::last_os_error();
+                    // Darwin reports EINVAL when this valid iterator is exhausted.
+                    return match error.raw_os_error() {
+                        Some(libc::EINVAL) => Ok(false),
+                        _ => Err(error),
+                    };
+                }
+                index = NEXT_ENTRY;
+                let mut tag = 0;
+                crate::key_file::status_ok(acl_get_tag_type(entry, &mut tag))?;
+                match tag {
+                    DENY => continue,
+                    ALLOW => {}
+                    _ => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "unknown ACL tag",
+                        ));
+                    }
+                }
+                let mut mask = 0;
+                crate::key_file::status_ok(acl_get_permset_mask_np(entry, &mut mask))?;
+                if mask == 0 {
+                    continue;
+                }
+                let owner = match &mut owner {
+                    Some(uuid) => uuid,
+                    slot @ None => {
+                        let mut uuid = [0_u8; 16];
+                        let status = mbr_uid_to_uuid(crate::key_file::uid(), uuid.as_mut_ptr());
+                        if status != 0 {
+                            return Err(io::Error::from_raw_os_error(status));
+                        }
+                        slot.insert(uuid)
+                    }
+                };
+                let qualifier = NonNull::new(acl_get_qualifier(entry))
+                    .map(AclObject)
+                    .ok_or_else(io::Error::last_os_error)?;
+                let principal = &*qualifier.0.cast::<[u8; 16]>().as_ptr();
+                if principal != owner {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn allows_others(file: &File) -> io::Result<bool> {
+    use std::os::fd::AsRawFd;
+
+    // Linux limits xattrs to 64 KiB. Query the size first so the common case
+    // (no ACL) allocates nothing and a changed size fails closed.
+    let read_acl = |buffer: &mut [u8]| {
+        // SAFETY: fd is live, the name is NUL terminated, and buffer is valid
+        // for writes up to its length (a zero length only queries the size).
+        #[allow(unsafe_code)]
+        let size = unsafe {
+            libc::fgetxattr(
+                file.as_raw_fd(),
+                c"system.posix_acl_access".as_ptr(),
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+            )
+        };
+        usize::try_from(size).map_err(|_| io::Error::last_os_error())
+    };
+    let size = match read_acl(&mut []) {
+        Ok(size @ 1..=65536) => size,
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid ACL size",
+            ));
+        }
+        Err(error) if error.raw_os_error() == Some(libc::ENODATA) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let mut bytes = vec![0; size];
+    let len = read_acl(&mut bytes)?;
+    posix_allows_others(&bytes[..len], crate::key_file::uid())
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn posix_allows_others(bytes: &[u8], owner: u32) -> io::Result<bool> {
+    const ACL_USER_OBJ: u16 = 0x01;
+    const ACL_USER: u16 = 0x02;
+    const ACL_GROUP_OBJ: u16 = 0x04;
+    const ACL_GROUP: u16 = 0x08;
+    const ACL_MASK: u16 = 0x10;
+    const ACL_OTHER: u16 = 0x20;
+
+    let malformed = || io::Error::new(io::ErrorKind::InvalidData, "invalid POSIX ACL");
+    let entries = bytes
+        .strip_prefix(&2_u32.to_le_bytes())
+        .ok_or_else(malformed)?;
+    let (entries, trailing) = entries.as_chunks::<8>();
+    if entries.is_empty() || !trailing.is_empty() {
+        return Err(malformed());
+    }
+
+    let mut grants = false;
+    for &[tag_lo, tag_hi, perm_lo, perm_hi, a, b, c, d] in entries {
+        let tag = u16::from_le_bytes([tag_lo, tag_hi]);
+        let permissions = u16::from_le_bytes([perm_lo, perm_hi]);
+        let id = u32::from_le_bytes([a, b, c, d]);
+        if permissions > 7 {
+            return Err(malformed());
+        }
+        let other = match tag {
+            ACL_USER_OBJ => false,
+            ACL_USER => id != owner,
+            ACL_GROUP_OBJ | ACL_GROUP | ACL_MASK | ACL_OTHER => true,
+            _ => return Err(malformed()),
+        };
+        // Refuse a named/group grant even when a zero mask would hide it.
+        grants |= other && permissions != 0;
+    }
+    Ok(grants)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub(crate) fn allows_others(_: &File) -> io::Result<bool> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "cannot verify key file ACLs on this platform",
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn linux_acl_wire_format_and_permissions() {
+        let check = |entries: &[(u16, u16, u32)]| {
+            let mut acl = 2_u32.to_le_bytes().to_vec();
+            for &(tag, permissions, id) in entries {
+                acl.extend(tag.to_le_bytes());
+                acl.extend(permissions.to_le_bytes());
+                acl.extend(id.to_le_bytes());
+            }
+            posix_allows_others(&acl, 1000)
+        };
+
+        let undefined = u32::MAX;
+        let base = [(1, 6, undefined), (4, 0, undefined), (32, 0, undefined)];
+        assert!(!check(&base).unwrap());
+        for (tag, id) in [
+            (2, 1001),
+            (4, undefined),
+            (8, 1000),
+            (16, undefined),
+            (32, undefined),
+        ] {
+            let mut grants = base.to_vec();
+            grants.insert(1, (tag, 4, id));
+            assert!(check(&grants).unwrap());
+        }
+        let named_owner = [
+            (1, 6, undefined),
+            (2, 4, 1000),
+            (4, 0, undefined),
+            (16, 0, undefined),
+            (32, 0, undefined),
+        ];
+        assert!(!check(&named_owner).unwrap());
+        let mut named_other = named_owner;
+        named_other[1] = (2, 0, 1001);
+        assert!(!check(&named_other).unwrap());
+        assert!(check(&[(64, 0, undefined)]).is_err());
+        assert!(check(&[(1, 8, undefined)]).is_err());
+        assert!(posix_allows_others(&[2, 0, 0, 0, 1], 1000).is_err());
+        assert!(posix_allows_others(&[1, 0, 0, 0, 1], 1000).is_err());
+    }
+}

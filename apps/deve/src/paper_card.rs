@@ -96,17 +96,19 @@ impl PaperCard {
     }
 
     /// Recover the root identified by the trusted pin and publish its
-    /// encrypted file. If a file exists, the caller can open it separately.
+    /// encrypted file. An existing file must open to the same root identity
+    /// with this passphrase and the supplied unlock options.
     #[cfg(unix)]
     pub fn restore(
         &self,
         pinned: RepoId,
         path: &std::path::Path,
         passphrase: crate::root_file::Passphrase,
+        options: crate::root_file::UnlockOptions,
     ) -> Result<(), RestoreError> {
         let payload = self.decode()?;
         payload.verify_pin(pinned)?;
-        crate::root_file::seal(path, &payload.encode()[..], passphrase)?;
+        crate::root_file::seal_payload(path, &payload, passphrase, options)?;
         Ok(())
     }
 }

@@ -15,19 +15,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             root_file::seal(Path::new(path), payload, passphrase)?;
             println!("sealed R1 at logN 17");
         }
-        [command, path, lock] if command == "open17" || command == "open18" => {
+        [command, path] if command == "open17" || command == "open18" => {
             let options = if command == "open18" {
                 UnlockOptions::AllowLogN18
             } else {
                 UnlockOptions::Standard
             };
-            let bytes = root_file::open(Path::new(path), passphrase, Path::new(lock), options)?;
+            let bytes = root_file::open(Path::new(path), passphrase, options)?;
             if bytes.as_slice() != payload {
                 return Err("unlock did not recover the fixture payload".into());
             }
             println!("unlocked and verified the R1 payload");
         }
-        _ => return Err("expected seal17 FILE, open17 FILE LOCK, or open18 FILE LOCK".into()),
+        _ => return Err("expected seal17 FILE, open17 FILE, or open18 FILE".into()),
     }
     Ok(())
 }
