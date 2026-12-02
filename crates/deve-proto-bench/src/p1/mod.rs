@@ -21,9 +21,80 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
+use std::collections::HashMap;
+
 use crate::args::Args;
 use index::{Choice, Cost, Index, Policy};
-use input::{Input, Kind, Rng};
+use input::{Dag, Input, Kind, Rng};
+
+/// One DAG's share of the cost, summed over both indexes.
+#[derive(Default, Clone, Copy)]
+struct DagCost {
+    ops: u64,
+    s_bytes: u64,
+    s_rows: u64,
+    f_rows: u64,
+    multi_parent: u64,
+}
+
+impl DagCost {
+    fn json(&self) -> Value {
+        let n = self.ops.max(1) as f64;
+        json!({
+            "ops": self.ops,
+            "s_bytes_mean": round(self.s_bytes as f64 / n),
+            "s_rows_mean": round(self.s_rows as f64 / n),
+            "f_rows_mean": round(self.f_rows as f64 / n),
+            "ops_with_several_parents": self.multi_parent,
+        })
+    }
+}
+
+/// The cost by kind of DAG, and the documents with the highest S bytes
+/// per op among those with at least 1,000 ops.
+fn by_dag(per: &HashMap<Dag, DagCost>) -> Value {
+    let mut kinds: [(&str, DagCost); 3] = [
+        ("repository", DagCost::default()),
+        ("tree", DagCost::default()),
+        ("documents", DagCost::default()),
+    ];
+    for (d, c) in per {
+        let k = match d {
+            Dag::Repo => 0,
+            Dag::Tree => 1,
+            Dag::Doc(_) => 2,
+        };
+        let a = &mut kinds[k].1;
+        a.ops += c.ops;
+        a.s_bytes += c.s_bytes;
+        a.s_rows += c.s_rows;
+        a.f_rows += c.f_rows;
+        a.multi_parent += c.multi_parent;
+    }
+    let mut docs: Vec<(u32, DagCost)> = per
+        .iter()
+        .filter_map(|(d, c)| match d {
+            Dag::Doc(i) if c.ops >= 1000 => Some((*i, *c)),
+            _ => None,
+        })
+        .collect();
+    docs.sort_by(|a, b| {
+        let ka = a.1.s_bytes as f64 / a.1.ops as f64;
+        let kb = b.1.s_bytes as f64 / b.1.ops as f64;
+        kb.total_cmp(&ka).then(a.0.cmp(&b.0))
+    });
+    let over = per
+        .iter()
+        .filter(|(d, c)| matches!(d, Dag::Doc(_)) && c.s_bytes > 256 * c.ops)
+        .map(|(_, c)| c.ops)
+        .collect::<Vec<_>>();
+    json!({
+        "kinds": kinds.iter().map(|(n, c)| json!({ "kind": n, "cost": c.json() })).collect::<Vec<_>>(),
+        "documents_over_256_bytes_per_op": over.len(),
+        "ops_in_documents_over_256": over.iter().sum::<u64>(),
+        "top_documents_by_s_bytes": docs.iter().take(10).map(|(i, c)| json!({ "doc": i, "cost": c.json() })).collect::<Vec<_>>(),
+    })
+}
 
 /// Mean and maximum of a series.
 #[derive(Clone, Copy, Default)]
@@ -154,6 +225,9 @@ pub fn measure(input: &Input, samples: usize, seed: u64, policy: Policy) -> Resu
     let checkpoints: Vec<usize> = (1..=10).map(|q| (n * q / 10).max(1)).collect();
     let mut prefixes = Vec::new();
     let mut last_k = (0usize, 0usize, 0usize);
+    // Sums at the previous checkpoint: S bytes, S rows, F rows.
+    let mut last_sums = (0u128, 0u128, 0u128);
+    let mut per_dag: HashMap<Dag, DagCost> = HashMap::new();
     for (i, node) in input.nodes.iter().enumerate() {
         let v = i as u32;
         let deps = node.deps();
@@ -167,6 +241,12 @@ pub fn measure(input: &Input, samples: usize, seed: u64, policy: Policy) -> Resu
         sum_f_bytes.add(cl.f_bytes() + cr.f_bytes());
         lshape.add(&deps);
         rshape.add(&node.parents);
+        let dc = per_dag.entry(node.dag).or_default();
+        dc.ops += 1;
+        dc.s_bytes += cl.s_bytes() + cr.s_bytes();
+        dc.s_rows += u64::from(cl.leaves + cr.leaves);
+        dc.f_rows += u64::from(cl.f_rows + cr.f_rows);
+        dc.multi_parent += u64::from(node.parents.len() > 1);
 
         // The admission's queries, on the ledger index unless noted.
         let mut queries = 0u64;
@@ -269,8 +349,14 @@ pub fn measure(input: &Input, samples: usize, seed: u64, policy: Policy) -> Resu
                 "s_bytes_sum": sum_bytes.json(),
                 "f_rows_sum": sum_f_rows.json(),
                 "f_bytes_sum": sum_f_bytes.json(),
+                "window_mean": {
+                    "s_bytes": round((sum_bytes.sum - last_sums.0) as f64 / window as f64),
+                    "s_rows": round((sum_rows.sum - last_sums.1) as f64 / window as f64),
+                    "f_rows": round((sum_f_rows.sum - last_sums.2) as f64 / window as f64),
+                },
             }));
             last_k = (ops, kl, kr);
+            last_sums = (sum_bytes.sum, sum_rows.sum, sum_f_rows.sum);
         }
     }
     let build_secs = t0.elapsed().as_secs_f64();
@@ -307,6 +393,7 @@ pub fn measure(input: &Input, samples: usize, seed: u64, policy: Policy) -> Resu
             "f_bytes": sum_f_bytes.json(),
         },
         "criterion_s_sum": verdict,
+        "by_dag": by_dag(&per_dag),
         "queries": {
             "logical_per_admission": qs.per_admission.json(),
             "grant_probes": qs.grant_probes.json(),
@@ -376,27 +463,12 @@ fn anchor_check(
         .map(|&b| u64::from(l.arena.size(l.trie[b as usize])))
         .sum();
     let scan = if scan_count <= *budget {
-        let mut on_chain: std::collections::HashMap<u32, u32> = Default::default();
-        for &a in f {
-            if on_chain
-                .insert(l.chain[a as usize], l.pos[a as usize])
-                .is_some()
-            {
-                bail!("{name}: anchor {v}'s frontier has two ops on one chain");
-            }
+        let (antichain, scanned) = l.antichain_by_scan(f);
+        if !antichain {
+            bail!("{name}: anchor {v}'s frontier is not an antichain (scan)");
         }
-        let mut es = Vec::new();
-        for &b in f {
-            es.clear();
-            l.arena.entries(l.trie[b as usize], &mut es);
-            for &(c, val) in &es {
-                if c != l.chain[b as usize] && on_chain.get(&c).is_some_and(|&p| val >= p) {
-                    bail!("{name}: anchor {v}'s frontier is not an antichain (scan)");
-                }
-            }
-        }
-        *budget -= scan_count;
-        json!({ "executed": true, "entries": scan_count })
+        *budget -= scanned;
+        json!({ "executed": true, "entries": scanned })
     } else {
         json!({ "executed": false, "entries": scan_count })
     };

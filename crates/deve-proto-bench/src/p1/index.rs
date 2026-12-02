@@ -48,6 +48,8 @@ pub enum Mutant {
     AnyTail,
     /// An extending op keeps its predecessor's trie and merges nothing.
     KeepBase,
+    /// The antichain scan omits its same-chain check.
+    ScanNoChainCheck,
 }
 
 /// What one admission stored and cost, in one index.
@@ -243,6 +245,41 @@ impl Index {
             }
         }
         (false, probes)
+    }
+
+    /// Whether the distinct ops `f` form an antichain, by scanning each op's
+    /// table entries. Two ops on one chain are comparable. Otherwise `a` is
+    /// in the past of `b ≠ a` exactly when `T(b)[chain(a)] ≥ pos(a)` with
+    /// `chain(a) ≠ chain(b)`, an entry that `b`'s trie holds exactly. Costs
+    /// the sum of the tries' sizes, not `|f|²`. Returns the answer and the
+    /// entries scanned.
+    pub fn antichain_by_scan(&self, f: &[u32]) -> (bool, u64) {
+        let mut on_chain: std::collections::HashMap<u32, u32> =
+            std::collections::HashMap::with_capacity(f.len());
+        for &a in f {
+            let dup = on_chain
+                .insert(self.chain[a as usize], self.pos[a as usize])
+                .is_some();
+            if dup && self.mutant != Mutant::ScanNoChainCheck {
+                return (false, 0);
+            }
+        }
+        let mut scanned = 0u64;
+        let mut es = Vec::new();
+        for &b in f {
+            es.clear();
+            self.arena.entries(self.trie[b as usize], &mut es);
+            for &(c, val) in &es {
+                if c == self.chain[b as usize] {
+                    continue;
+                }
+                scanned += 1;
+                if on_chain.get(&c).is_some_and(|&p| val >= p) {
+                    return (false, scanned);
+                }
+            }
+        }
+        (true, scanned)
     }
 
     /// Whether any revocation is in the strict past of an op with direct

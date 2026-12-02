@@ -16,7 +16,7 @@ use redb::{ReadableDatabase, ReadableTable};
 use crate::spike2::store::{DOC_OPS, REJECTED_LOG, decode_stored};
 
 /// The DAG an op belongs to.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Dag {
     /// Governance.
     Repo,

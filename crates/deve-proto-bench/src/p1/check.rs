@@ -29,15 +29,18 @@ pub enum Variant {
     KeepBase,
     /// The union skips branches with equal prefix and bit.
     SkipEqualRegion,
+    /// The antichain scan omits its same-chain check.
+    ScanNoChainCheck,
 }
 
 impl Variant {
     /// Every mutant.
-    pub const MUTANTS: [Variant; 4] = [
+    pub const MUTANTS: [Variant; 5] = [
         Variant::AnyTail,
         Variant::LastRevocation,
         Variant::KeepBase,
         Variant::SkipEqualRegion,
+        Variant::ScanNoChainCheck,
     ];
 
     fn index(self) -> Index {
@@ -45,6 +48,7 @@ impl Variant {
         match self {
             Variant::AnyTail => ix.mutant = Mutant::AnyTail,
             Variant::KeepBase => ix.mutant = Mutant::KeepBase,
+            Variant::ScanNoChainCheck => ix.mutant = Mutant::ScanNoChainCheck,
             Variant::SkipEqualRegion => ix.arena.mutant = TrieMutant::SkipEqualRegion,
             Variant::Correct | Variant::LastRevocation => {}
         }
@@ -206,7 +210,8 @@ fn compare(
             } else {
                 0
             };
-            let got = if fs.iter().any(|&g| !ix.in_past(&deps[o], g).0) {
+            let not_in_past = fs.iter().any(|&g| !ix.in_past(&deps[o], g).0);
+            let got = if not_in_past {
                 1
             } else if fs.iter().any(|&b| {
                 fs.iter().any(|&a| {
@@ -217,7 +222,18 @@ fn compare(
             } else {
                 0
             };
+            // The same order, with `NotAntichain` by the entry scan.
+            let scanned = if not_in_past {
+                1
+            } else if !ix.antichain_by_scan(&fs).0 {
+                2
+            } else {
+                0
+            };
             if got != truth {
+                t.failures += 1;
+            }
+            if scanned != truth {
                 t.failures += 1;
             }
             t.anchors += 1;
