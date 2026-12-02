@@ -1,11 +1,13 @@
 //! The binary age wrapper for opaque root payloads (P4 §A.4).
 
+use std::ffi::CStr;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::Path;
 
 use age::secrecy::ExposeSecret;
 use age::{DecryptError, Decryptor, Encryptor, scrypt};
+use deve_ledger::{Descriptor, repo_id};
 use deve_model::RepoId;
 use thiserror::Error;
 use zeroize::Zeroizing;
@@ -112,6 +114,11 @@ pub enum FileRestoreError {
     Payload(#[from] PayloadError),
 }
 
+/// The persisted descriptor does not derive the persisted pin.
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error("persisted repository descriptor does not match the pinned repository ID")]
+pub struct IdentityConflict;
+
 /// Failure creating or adopting the root file at init's own location.
 #[derive(Debug, Error)]
 pub enum InitRootError {
@@ -121,8 +128,11 @@ pub enum InitRootError {
     /// The existing payload was invalid or did not match the trusted pin.
     #[error(transparent)]
     Payload(#[from] PayloadError),
-    /// The pinned root identity needs to be restored before init can proceed.
-    #[error("root file is missing for the pinned identity; restore it before retrying init")]
+    /// The persisted pin and descriptor identify different repositories.
+    #[error(transparent)]
+    IdentityConflict(#[from] IdentityConflict),
+    /// The expected root identity needs to be restored before init can proceed.
+    #[error("root file is missing for the expected identity; restore it before retrying init")]
     IdentityNeedsRestore,
 }
 
@@ -147,19 +157,36 @@ pub fn seal(path: &Path, payload: &[u8], passphrase: Passphrase) -> Result<(), R
     seal_at::<WRITE_LOG_N>(path, payload, passphrase, UnlockOptions::Standard)
 }
 
+/// Resolve the expected repository ID from persisted, trusted local state.
+/// The descriptor derives its ID according to B5 §B.2.
+pub fn resolve_expected_identity(
+    pinned: Option<RepoId>,
+    descriptor: Option<Descriptor>,
+) -> Result<Option<RepoId>, IdentityConflict> {
+    let derived = descriptor.map(|descriptor| repo_id(&descriptor.root_key, &descriptor.nonce));
+    match (pinned, derived) {
+        (Some(pinned), Some(derived)) if pinned != derived => Err(IdentityConflict),
+        (pinned, derived) => Ok(pinned.or(derived)),
+    }
+}
+
 /// Open the root file at init's own local path and return its identity.
-/// The caller controls the parent directory and its ancestors. Without a pin,
-/// init may adopt an existing identity or create one. With a pin, the file's
-/// public descriptor must derive that pin, and a missing file requires restore.
+/// The caller controls the parent directory and its ancestors and supplies any
+/// persisted pin and descriptor. Either makes the identity expected. Init may
+/// adopt or create an identity only when both inputs are absent.
 /// Use [`restore`] with a trusted pin for a backup from another location.
 pub fn open_or_create_for_init(
     path: &Path,
     pinned: Option<RepoId>,
+    descriptor: Option<Descriptor>,
     passphrase: Passphrase,
     options: UnlockOptions,
 ) -> Result<RootPayload, InitRootError> {
+    let expected = resolve_expected_identity(pinned, descriptor)?;
     let directory = open_parent(path).map_err(|error| match error {
-        RootFileError::Io(error) if pinned.is_some() && error.kind() == io::ErrorKind::NotFound => {
+        RootFileError::Io(error)
+            if expected.is_some() && error.kind() == io::ErrorKind::NotFound =>
+        {
             InitRootError::IdentityNeedsRestore
         }
         error => error.into(),
@@ -180,12 +207,12 @@ pub fn open_or_create_for_init(
         |file| {
             let bytes = read(file, passphrase.clone(), options)?;
             let payload = RootPayload::decode(&bytes)?;
-            if let Some(pinned) = pinned {
-                payload.verify_pin(pinned)?;
+            if let Some(expected) = expected {
+                payload.verify_pin(expected)?;
             }
             Ok(payload)
         },
-        if pinned.is_some() {
+        if expected.is_some() {
             Err(InitRootError::IdentityNeedsRestore)
         } else {
             Ok(write)
@@ -207,7 +234,7 @@ pub fn restore(
     destination_passphrase: Passphrase,
     options: UnlockOptions,
 ) -> Result<(), FileRestoreError> {
-    let bytes = open(source, source_passphrase, options)?;
+    let bytes = read_path(source, source_passphrase, options, Directory::open_read)?;
     let payload = RootPayload::decode(&bytes)?;
     payload.verify_pin(pinned)?;
     seal_payload(destination, &payload, destination_passphrase, options)?;
@@ -301,8 +328,17 @@ pub fn open(
     passphrase: Passphrase,
     options: UnlockOptions,
 ) -> Result<Zeroizing<Vec<u8>>, RootFileError> {
+    read_path(path, passphrase, options, Directory::open_input)
+}
+
+fn read_path(
+    path: &Path,
+    passphrase: Passphrase,
+    options: UnlockOptions,
+    open_input: fn(&Directory, &CStr) -> io::Result<File>,
+) -> Result<Zeroizing<Vec<u8>>, RootFileError> {
     let file = open_parent(path)
-        .and_then(|directory| directory.open_input(&filename(path)?).map_err(Into::into))
+        .and_then(|directory| open_input(&directory, &filename(path)?).map_err(Into::into))
         .map_err(|error| match error {
             RootFileError::Io(error) if error.kind() == io::ErrorKind::NotFound => {
                 RootFileError::MissingFile

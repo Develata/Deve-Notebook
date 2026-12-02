@@ -6,7 +6,7 @@ use std::io::{self, Seek};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Component, Path};
 use std::ptr::NonNull;
 
 pub(crate) fn uid() -> u32 {
@@ -38,6 +38,15 @@ fn check_directory_path(path: &Path) -> io::Result<()> {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "a key directory path must not end with '/' or '/.'",
+        ));
+    }
+    if path
+        .components()
+        .any(|component| component == Component::ParentDir)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a key directory path must not contain '..'",
         ));
     }
     Ok(())
@@ -104,6 +113,11 @@ impl Directory {
 
     pub(crate) fn open_input(&self, name: &CStr) -> io::Result<File> {
         check_final_name(name)?;
+        self.open_read(name)
+    }
+
+    /// Open a basename, including a user-named restore source.
+    pub(crate) fn open_read(&self, name: &CStr) -> io::Result<File> {
         // A FIFO must not block before the caller checks its type.
         self.open_at(name, libc::O_RDONLY | libc::O_NONBLOCK)
     }
@@ -412,6 +426,24 @@ mod tests {
             assert!(matches!(result, Err(error) if error.kind() == io::ErrorKind::InvalidInput));
         }
         assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn refuses_parent_component_after_a_directory_symlink() {
+        let scratch = tempfile::tempdir().unwrap();
+        let target = scratch.path().join("parent").join("child");
+        fs::create_dir_all(&target).unwrap();
+        let alias = scratch.path().join("alias");
+        std::os::unix::fs::symlink(&target, &alias).unwrap();
+
+        let result = Directory::open(&alias.join(".."));
+        assert!(matches!(result, Err(error) if error.kind() == io::ErrorKind::InvalidInput));
+    }
+
+    #[test]
+    fn refuses_parent_component_inside_a_relative_directory_path() {
+        let result = Directory::open(Path::new("src/../src"));
+        assert!(matches!(result, Err(error) if error.kind() == io::ErrorKind::InvalidInput));
     }
 
     #[test]

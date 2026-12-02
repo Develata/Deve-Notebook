@@ -74,7 +74,7 @@ pub enum DeviceKeyError {
 impl DeviceKey {
     /// Open the device's key, creating it in the caller's private directory
     /// if needed. The caller controls the directory's ancestors. The path
-    /// must not end in `/` or `/.`.
+    /// must not end in `/` or `/.` or contain a `..` component.
     pub fn open_or_create(directory: &Path) -> Result<Self, DeviceKeyError> {
         let parent = parent_directory(directory);
         let directory = Directory::open_or_create_private(directory).map_err(|error| {

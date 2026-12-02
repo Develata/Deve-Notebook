@@ -7,12 +7,13 @@ use std::os::unix::process::ExitStatusExt;
 use crate::paper_card::{CardError, PaperCard, RestoreError};
 use crate::root_payload::{PayloadError, RootPayload};
 use crate::test_support::{Process, wait_until, worker};
+use deve_ledger::Descriptor;
 use deve_model::RepoId;
 use tempfile::tempdir;
 
 use super::{
-    self as root_file, FileRestoreError, InitRootError, Passphrase, RootFileError, UnlockOptions,
-    encrypt, open_or_create_for_init,
+    self as root_file, FileRestoreError, IdentityConflict, InitRootError, Passphrase,
+    RootFileError, UnlockOptions, encrypt, open_or_create_for_init,
 };
 
 const R1: &[u8] = include_bytes!("../tests/fixtures/root-payload-v1.bin");
@@ -22,12 +23,20 @@ fn passphrase() -> Passphrase {
     Passphrase::from(include_str!("../tests/fixtures/go-logn18.passphrase").trim_end())
 }
 
+fn descriptor(payload: &RootPayload) -> Descriptor {
+    Descriptor {
+        root_key: payload.public_key(),
+        nonce: payload.nonce(),
+    }
+}
+
 #[test]
 fn init_retry_adopts_the_root_published_before_a_pin() {
     if let Some((scratch, _)) = worker() {
         let root = scratch.join("root.age");
         let payload =
-            open_or_create_for_init(&root, None, passphrase(), UnlockOptions::Standard).unwrap();
+            open_or_create_for_init(&root, None, None, passphrase(), UnlockOptions::Standard)
+                .unwrap();
         fs::write(scratch.join("pin"), payload.repo_id().0).unwrap();
         return;
     }
@@ -68,11 +77,11 @@ fn pinned_init_refuses_another_repository_and_accepts_the_matching_identity() {
     let original = fs::read(&root).unwrap();
 
     assert!(matches!(
-        open_or_create_for_init(&root, Some(pinned), passphrase(), options),
+        open_or_create_for_init(&root, Some(pinned), None, passphrase(), options),
         Err(InitRootError::Payload(PayloadError::PinMismatch))
     ));
     let matched =
-        open_or_create_for_init(&root, Some(other.repo_id()), passphrase(), options).unwrap();
+        open_or_create_for_init(&root, Some(other.repo_id()), None, passphrase(), options).unwrap();
     assert_eq!(matched.repo_id(), other.repo_id());
     assert_eq!(matched.public_key(), other.public_key());
     assert_eq!(matched.nonce(), other.nonce());
@@ -85,13 +94,14 @@ fn pinned_init_requires_restore_before_generating_or_publishing() {
         let root = scratch.join("root.age");
         let pin = RootPayload::decode(R1).unwrap().repo_id();
         let options = UnlockOptions::Standard;
-        let result = open_or_create_for_init(&root, Some(pin), passphrase(), options);
+        let result = open_or_create_for_init(&root, Some(pin), None, passphrase(), options);
         assert!(!root.exists(), "pinned init published a new identity");
         assert!(matches!(result, Err(InitRootError::IdentityNeedsRestore)));
         assert!(matches!(
             open_or_create_for_init(
                 &scratch.join("missing").join("root.age"),
                 Some(pin),
+                None,
                 passphrase(),
                 options,
             ),
@@ -110,10 +120,109 @@ fn pinned_init_requires_restore_before_generating_or_publishing() {
 }
 
 #[test]
+fn descriptor_only_init_requires_restore_before_generating_or_publishing() {
+    if let Some((scratch, _)) = worker() {
+        let root = scratch.join("root.age");
+        let descriptor = descriptor(&RootPayload::decode(R1).unwrap());
+        let result = open_or_create_for_init(
+            &root,
+            None,
+            Some(descriptor),
+            passphrase(),
+            UnlockOptions::Standard,
+        );
+        assert!(
+            !root.exists(),
+            "descriptor-only init published a new identity"
+        );
+        assert!(matches!(result, Err(InitRootError::IdentityNeedsRestore)));
+        return;
+    }
+    let scratch = tempdir().unwrap();
+    let scratch = scratch.path();
+    let test = "root_file::acceptance::descriptor_only_init_requires_restore_before_generating_or_publishing";
+    Process::spawn(test, scratch, "retry", "", "").wait_success();
+    assert!(!scratch.join("retry.temp-created").exists());
+    assert!(!scratch.join("retry.generating").exists());
+    assert!(!scratch.join("root.age").exists());
+}
+
+#[test]
+fn descriptor_only_init_refuses_another_repository() {
+    let scratch = tempdir().unwrap();
+    let root = scratch.path().join("root.age");
+    let expected = RootPayload::decode(R1).unwrap();
+    let other = RootPayload::from_seed(&[2; 32], [5; 16]);
+    let options = UnlockOptions::Standard;
+    assert_ne!(expected.repo_id(), other.repo_id());
+    root_file::seal_at::<4>(&root, &other.encode(), passphrase(), options).unwrap();
+    let original = fs::read(&root).unwrap();
+
+    assert!(matches!(
+        open_or_create_for_init(
+            &root,
+            None,
+            Some(descriptor(&expected)),
+            passphrase(),
+            options
+        ),
+        Err(InitRootError::Payload(PayloadError::PinMismatch))
+    ));
+    assert_eq!(fs::read(&root).unwrap(), original);
+}
+
+#[test]
+fn init_refuses_a_conflicting_pin_and_descriptor_before_opening_the_root() {
+    let scratch = tempdir().unwrap();
+    let root = scratch.path().join("root.age");
+    fs::write(&root, b"malformed root").unwrap();
+    let expected = RootPayload::decode(R1).unwrap();
+    let other = RootPayload::from_seed(&[2; 32], [5; 16]);
+    assert_ne!(expected.repo_id(), other.repo_id());
+
+    assert!(matches!(
+        open_or_create_for_init(
+            &root,
+            Some(other.repo_id()),
+            Some(descriptor(&expected)),
+            passphrase(),
+            UnlockOptions::Standard,
+        ),
+        Err(InitRootError::IdentityConflict(IdentityConflict))
+    ));
+    // Init can only open the root after acquiring this publication lock.
+    assert!(!scratch.path().join(".root.age.lock").exists());
+}
+
+#[test]
+fn init_treats_an_agreeing_pin_and_descriptor_as_a_pin() {
+    let scratch = tempdir().unwrap();
+    let root = scratch.path().join("root.age");
+    let expected = RootPayload::decode(R1).unwrap();
+    let pin = Some(expected.repo_id());
+    let descriptor = Some(descriptor(&expected));
+    let options = UnlockOptions::Standard;
+    root_file::seal_at::<4>(&root, R1, passphrase(), options).unwrap();
+
+    let matched = open_or_create_for_init(&root, pin, descriptor, passphrase(), options).unwrap();
+    assert_eq!(matched.repo_id(), expected.repo_id());
+    assert_eq!(matched.public_key(), expected.public_key());
+    assert_eq!(matched.nonce(), expected.nonce());
+
+    fs::remove_file(&root).unwrap();
+    assert!(matches!(
+        open_or_create_for_init(&root, pin, descriptor, passphrase(), options),
+        Err(InitRootError::IdentityNeedsRestore)
+    ));
+    assert!(!root.exists());
+}
+
+#[test]
 fn concurrent_inits_return_one_identity() {
     if let Some((scratch, slot)) = worker() {
         let payload = open_or_create_for_init(
             &scratch.join("root.age"),
+            None,
             None,
             passphrase(),
             UnlockOptions::Standard,
@@ -147,6 +256,7 @@ fn init_retry_with_wrong_passphrase_refuses_without_generating() {
         let result = open_or_create_for_init(
             &scratch.join("root.age"),
             None,
+            None,
             Passphrase::from("wrong"),
             UnlockOptions::Standard,
         );
@@ -179,7 +289,7 @@ fn init_refuses_an_authenticated_payload_with_a_wrong_repo_id() {
     root_file::seal_at::<4>(&root, &malformed, passphrase(), UnlockOptions::Standard).unwrap();
     let original = fs::read(&root).unwrap();
     assert!(matches!(
-        open_or_create_for_init(&root, None, passphrase(), UnlockOptions::Standard),
+        open_or_create_for_init(&root, None, None, passphrase(), UnlockOptions::Standard),
         Err(InitRootError::Payload(PayloadError::RepoMismatch))
     ));
     assert_eq!(fs::read(&root).unwrap(), original);
@@ -350,6 +460,57 @@ fn file_and_card_restore_share_a_pin_and_check_existing_targets() {
     assert_eq!(fs::read(&restored).unwrap(), original);
     let bytes = root_file::open(&restored, new_passphrase(), options).unwrap();
     assert!(bytes.as_slice() == card.decode().unwrap().encode().as_slice());
+}
+
+#[test]
+fn restore_accepts_user_named_backups() {
+    let scratch = tempdir().unwrap();
+    let pin = RootPayload::decode(R1).unwrap().repo_id();
+    let options = UnlockOptions::Standard;
+    let mut encrypted = Vec::new();
+    encrypt::<4>(&mut encrypted, R1, passphrase()).unwrap();
+    for (name, destination) in [
+        ("Root.age", "uppercase.age"),
+        ("root backup.age", "spaces.age"),
+        ("root (1).age", "parentheses.age"),
+    ] {
+        let source = scratch.path().join(name);
+        let destination = scratch.path().join(destination);
+        fs::write(&source, &encrypted).unwrap();
+        assert!(matches!(
+            root_file::open(&source, passphrase(), options),
+            Err(RootFileError::Io(error)) if error.kind() == io::ErrorKind::InvalidInput
+        ));
+        root_file::restore(
+            &source,
+            &destination,
+            pin,
+            passphrase(),
+            passphrase(),
+            options,
+        )
+        .unwrap_or_else(|error| panic!("restoring {name}: {error}"));
+        let restored = root_file::open(&destination, passphrase(), options).unwrap();
+        assert!(restored.as_slice() == R1, "wrong payload from {name}");
+    }
+}
+
+#[test]
+fn restore_refuses_a_noncanonical_destination() {
+    let scratch = tempdir().unwrap();
+    let source = scratch.path().join("backup.age");
+    let destination = scratch.path().join("Root.age");
+    let pin = RootPayload::decode(R1).unwrap().repo_id();
+    let options = UnlockOptions::Standard;
+    root_file::seal_at::<4>(&source, R1, passphrase(), options).unwrap();
+
+    assert!(matches!(
+        root_file::restore(&source, &destination, pin, passphrase(), passphrase(), options),
+        Err(FileRestoreError::File(RootFileError::Io(error)))
+            if error.kind() == io::ErrorKind::InvalidInput
+    ));
+    assert!(!destination.exists());
+    assert!(!scratch.path().join(".Root.age.lock").exists());
 }
 
 #[test]
