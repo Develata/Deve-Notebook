@@ -135,6 +135,11 @@ The official container procedure (D40) is authoritative in the module docs of `s
 
 **`b3`** runs the B3 micro-benchmarks (B6.4).
 
+## Phase 2
+
+- **`p0`** measures the replay of inserts at position 0 (`docs/research/2026-12-02-p0-position0-replay.md`).
+- **`p1`** is a discardable prototype of S1's reachability index (`src/p1/`). It runs the correctness checks and measures a spike 2 database and the adversarial inputs: `p1 --db <run.redb> --setup <setup.redb> --out <file> [--n7] [--quick]`. The method and results are in `docs/research/2026-12-02-p1-reachability.md`.
+
 ## Concurrent load shape (for B6; B1 only records it)
 
 - 4 people and 8 agents for 30 minutes after a warm-up, over 8 hot documents and 10,000 cold ones.
