@@ -1,0 +1,29 @@
+**BLOCKER。`7f06dcc92` 的 P4 §A 暂不宜签核。** 最直接的反例是两个正常运行的创建进程就能破坏发布协议。另有三项需要在落盘格式定稿前解决，分别涉及恢复时信任哪个 `RepoId`、不同仓库的解锁如何互斥，以及版本字段的字节序。
+
+### BLOCKER
+
+1. **清理者可以删除活跃创建者的临时文件。** A 已独占创建临时文件，但尚未执行 `File::lock`。此时 B 能成功加锁，并按 §A.2 删除它。A 仍能通过打开的文件描述符写入和 `fsync`，随后按路径执行 `link` 却会得到 `ENOENT`。最小修复是让创建与清理先取得同一把稳定的发布锁，再创建或扫描临时文件。验收应把 A 确定性地停在“创建成功、尚未加锁”处。还要覆盖 `link` 成功后进程退出、重试时最终文件和临时名同时存在的情况。[§A.2 发布协议](~/gitclone/Deve-Notebook-p4a/docs/work/2-p4.md:28) · [P4 重试契约](~/gitclone/Deve-Notebook-p4a/docs/work/2.md:368) · [unlink 的打开文件语义](https://man7.org/linux/man-pages/man2/unlink.2.html)
+
+2. **恢复可能选中另一份完全有效的根身份。** §A.4 对文件规定了调用方核对 pin，§A.5 对纸卡只要求与卡上自带的 `RepoId` 重算一致。恢复仓库 A 时拿错仓库 B 的完整有效卡，现有卡片检查会全部通过。反过来，拿对了 A 的卡，但目标已有 B 的根文件，§A.2 又统一要求打开胜者。最小修复是让恢复入口在发布前核对可信的预期 `RepoId`。若纸卡本身承担首次信任来源，应由调用方明确选择。遇到 `EEXIST`，仅当已有文件可用本次口令打开且身份与预期一致，才算幂等成功。验收分别使用“错卡”和“目标已有另一仓库的有效文件”。[§A.4 文件 pin](~/gitclone/Deve-Notebook-p4a/docs/work/2-p4.md:84) · [§A.5 纸卡恢复](~/gitclone/Deve-Notebook-p4a/docs/work/2-p4.md:97) · [B5 §B.2 信任来源](~/gitclone/Deve-Notebook-p4a/docs/work/1b-b5.md:302)
+
+3. **由调用方各自命名锁文件，推不出整机解锁串行。** 两个仓库各传一个锁路径，两个进程就能同时取得排他锁并执行 `logN=18`。Q5 已测得单次峰值约 270 MB，这个差异直接关系到 768 MB 主机预算。最小修复是规定共享该预算的所有入口如何取得同一个稳定锁对象，锁的生命周期独立于仓库和根文件。用两个不同仓库、两个真实进程验证进入文件指定 KDF 的并发峰值为 1。[§A.4 解锁锁](~/gitclone/Deve-Notebook-p4a/docs/work/2-p4.md:88) · [Q5](~/gitclone/Deve-Notebook-p4a/docs/work/2.md:95)
+
+4. **根载荷 v1 有两种可由正文合理推出的编码。** `version` 只写了 `u16`。大端和小端编码都保持 105 字节，也会得到相同 `R1`，因为版本字段不参与 `RepoId` 计算。两个各自通过往返测试的恢复工具因此可能互拒备份。最小修复是在 §A.4 明确沿用 B5 的定宽大端规则，并给出独立生成的完整载荷测试向量或其公开摘要，同时拒绝字节序颠倒的版本。[§A.4 字段表](~/gitclone/Deve-Notebook-p4a/docs/work/2-p4.md:75) · [B5 §A.1](~/gitclone/Deve-Notebook-p4a/docs/work/1b-b5.md:64)
+
+5. **macOS 上，UID 和 `0700`/`0600` 不能单独证明设备私钥仅所有者可读。** 目录和文件可以保留这组 BSD 模式位，同时由 ACL 允许另一用户遍历目录、读取文件。子文件还可能继承目录的授权。此时 §A.3 的全部明文检查都能通过。最小修复是在首次写入私钥前及重新打开时，检查实际目录和文件的有效权限，拒绝向其他主体开放读取或写入的 ACL，并补一个带继承授权的 macOS 用例。[§A.3 权限契约](~/gitclone/Deve-Notebook-p4a/docs/work/2-p4.md:42) · [Apple 的 ACL 判定与继承顺序](https://developer.apple.com/library/archive/documentation/FileManagement/Conceptual/FileSystemProgrammingGuide/FileSystemDetails/FileSystemDetails.html)
+
+### SHOULD_FIX
+
+| 问题 | 反例、影响与最小修复 |
+|---|---|
+| **4 KiB 只约束明文** | `age` 0.12.1 在检查 scrypt 参数前就把文件头读入可增长的 `Vec`。超长且未完成的头可以先耗尽内存。给整个加密文件另设上限，在交给 `Decryptor` 前最多读取上限加一字节。对允许的单 stanza 格式，8 KiB 足以容纳 4 KiB 明文。读取还应验证最终认证块和真实 EOF。 [§A.4](~/gitclone/Deve-Notebook-p4a/docs/work/2-p4.md:59) · [固定版头解析器](https://raw.githubusercontent.com/str4d/rage/v0.12.1/age/src/format.rs) · [age STREAM 格式](https://c2sp.org/age#payload) |
+| **根文件发布缺少加密完成条件** | 固定版 `age` 需要显式调用 `StreamWriter::finish()` 才写出最终认证块。底层文件 `fsync` 可以成功，而密文仍然截断。规定 `finish` 成功、底层缓冲落盘、临时文件按 P4 解密并核对身份后，才允许 `link`。注入 `finish` 错误时最终名应不存在。 [§A.2 第三步](~/gitclone/Deve-Notebook-p4a/docs/work/2-p4.md:30) · [P4 创建一致性](~/gitclone/Deve-Notebook-p4a/docs/work/2.md:374) · [age 写入契约](https://docs.rs/age/0.12.1/src/age/protocol.rs.html#126-142) |
+| **PKCS#8 往返测试抓不到写错版本** | `ed25519-dalek` 2.2.0 默认编码 `SigningKey` 时会附带公钥，得到 v2，本库也能读回来。应独立解析写出物，断言 ASN.1 版本整数为 0 且无公钥。读取侧分别覆盖 RFC §10.3 两个示例，以及 v2 内嵌公钥不匹配。将本项目接受的 DER-in-PEM 范围写明，RFC 7468 的文本封装也允许 BER。 [§A.3 写入规则](~/gitclone/Deve-Notebook-p4a/docs/work/2-p4.md:40) · [dalek 2.2.0 编码路径](https://github.com/dalek-cryptography/curve25519-dalek/blob/ed25519-2.2.0/ed25519-dalek/src/signing.rs#L637-L698) · [RFC 8410 §10.3](https://www.rfc-editor.org/rfc/rfc8410.html#section-10.3) · [RFC 7468 §10](https://www.rfc-editor.org/rfc/rfc7468.html#section-10) |
+| **错误分类有阶段空档** | 合法头之后的 payload nonce 截断时，`Decryptor::new` 会在尝试口令之前返回 `UnexpectedEof`。此外，`ExcessiveWork.target` 是库校准出的目标值，可能不同于配置上限。应按读取阶段映射错误，区分解包前截断、解包后认证损坏及底层 I/O，并从调用配置填写 cap。超限验收使用独立于耗时的断言，分别覆盖默认拒绝 18、显式放宽后仍拒绝 19。 [§A.4 错误表](~/gitclone/Deve-Notebook-p4a/docs/work/2-p4.md:63) · [读取 nonce 的顺序](https://docs.rs/age/0.12.1/src/age/protocol.rs.html#226-235) · [固定版 scrypt 上限检查](https://github.com/str4d/rage/blob/v0.12.1/age/src/native/scrypt.rs#L195-L229) |
+| **Go 互操作遗漏空口令，取证可能记录根种子** | Rust `age` 0.12.1 写入口令可以为空，Go `age` 1.3.2 的 `NewScryptIdentity` 明确拒绝空串。应在创建和重加密入口拒绝空口令。§A.6 的“记录输出”也应改为让 Go 解密后的字节直接进入合成测试载荷的相等性检查，只记录版本、实际 `logN`、退出状态和比较结果。 [§A.6 互操作](~/gitclone/Deve-Notebook-p4a/docs/work/2-p4.md:111) · [Rust 口令入口](https://github.com/str4d/rage/blob/v0.12.1/age/src/native/scrypt.rs#L101-L110) · [Go 口令入口](https://github.com/FiloSottile/age/blob/v1.3.2/scrypt.go#L113-L121) |
+| **设备文件的路径检查与实际打开对象可能脱节** | `O_NOFOLLOW` 只约束最后一个路径分量。先检查目录、再按完整路径打开文件，可能选中另一目录。普通阻塞打开还可能在 FIFO 上等候，无法执行后续的“非普通文件即拒绝”。从可信状态目录取得并保留目录描述符，相对它打开、检查和发布。补目录链接和 FIFO 用例。 [§A.3](~/gitclone/Deve-Notebook-p4a/docs/work/2-p4.md:39) · [open 的路径语义](https://man7.org/linux/man-pages/man2/open.2.html) · [FIFO 打开语义](https://man7.org/linux/man-pages/man7/fifo.7.html) |
+| **密钥生成和签名失败缺少契约** | 两个独立设备产生同一固定种子，仍能通过现列的往返和同设备竞争测试。应承接 Q8，明确新根种子、设备种子和新描述符 nonce 来自 OS 随机源，取熵失败时不发布。另将 `KeyStore::sign` 改为可返回错误，否则已承诺的系统钥匙串后端无法表达拒签或密钥不可用。用 B5 最大合法 body 验证原始带标签消息的签名。 [Q8](~/gitclone/Deve-Notebook-p4a/docs/work/2.md:98) · [KeyStore 契约](~/gitclone/Deve-Notebook-p4a/docs/work/2-p4.md:49) · [B5 大小边界](~/gitclone/Deve-Notebook-p4a/docs/work/1b-b5.md:687) · [签名库的 `try_sign`](https://docs.rs/signature/2.2.0/signature/trait.Signer.html#tymethod.try_sign) |
+
+**NICE_TO_HAVE。** 服务端依赖验收可把 `cargo tree` 的 `-e normal` 改为 `-e normal,build`。目前若误把 `age` 加入无条件构建依赖，现有检查依然可以通过。[§A.6 构建验收](~/gitclone/Deve-Notebook-p4a/docs/work/2-p4.md:136) · [Cargo 依赖边类型](https://doc.rust-lang.org/cargo/commands/cargo-tree.html#tree-options)
+
+**已核实与 NEEDS_VERIFICATION。** 我在内存中独立推导了 L0 的 Ed25519 公钥并复算 `RepoId`，结果与 B5 公开向量中的完整 `R1` 相符。magic 为 23 字节，载荷合计 105 字节。以上并发和权限反例属于规格推演。真实进程竞争与 kill、macOS ACL、双向 Go 互操作及 RSS 均未在本轮执行。本轮只读指定工作树与公开上游，跳过了 `apps/deve` 实现，未写文件。工作树内未找到单独的 `codex-reviewer` 章程文件，评审采用了委派明确给出的四级和反例格式。[B5 描述符](~/gitclone/Deve-Notebook-p4a/docs/work/1b-b5.md:300)
