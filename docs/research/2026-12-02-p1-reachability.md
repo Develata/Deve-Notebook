@@ -2,7 +2,187 @@
 
 Phase 2's P1 (`docs/work/2.md`) measures S1's candidate index for `ledger_past` and `replay_past` and applies S1's acceptance criterion to it.
 
-**Status:** the method below was fixed and committed before any number was measured. The results section follows in a later commit.
+**Status:** the method was fixed and committed (`408dd3735`) before any number was measured. The results are same-model, mechanical checks: they go to S1's cross-model review with S1, and settle nothing on their own.
+
+## Results (2026-12-02)
+
+**The shared representation S passes S1's criterion on the stream as specified,** on every input and under both chain policies.
+
+- **The criterion's numbers:** at most 0.51 rows and 124 bytes per op, on average over L and R together, against limits of 4 and 256.
+- **Concurrent documents exceed the bound.** The stream passes because sequential histories sit near the 32-byte floor. Measured alone, the two concurrency-heavy documents of spike 2 cost 375 and 274 bytes per op.
+- **The flat representation F fails by two orders of magnitude:** 174 to 1,250 rows per op.
+- **Checking a repository-wide anchor** literally, by the plan's `O(|F|·d + |F|²)`, costs about 1.5 × 10⁸ trie node reads.
+
+Each point follows, then the deviations from the method.
+
+### Inputs and provenance (verified)
+
+- **The spike 2 run** was diagnostic, run natively on this Mac with the plan's load and parameters. Its binary was built at `5f2a333e8` with a clean tree; the run ID was `18ed69b19b46fac0-77911`.
+  - Its report's correctness check passed: 641,676 ops admitted, none rejected or parked.
+  - **Representative of B6's official run:**
+
+    | Run | Interactive ops sent | Several parents | Stale parents |
+    |---|---|---|---|
+    | This run | 29,941 | 3,251 (10.86%) | 22.19% |
+    | B6 official | 29,941 | 3,225 (10.77%) | 21.27% |
+
+  - **The database:** 1,108,076 admitted ops, 466,400 of them from setup.
+  - **No `Revert`:** this run made 3 undos and no redos, so it has no `Revert` op.
+- **The measurement** was built at `d655e3de7` with `DEVE_BUILD_COMMIT` set. It ran as `p1 --db … --setup … --out … --n7`, taking 411 s with a peak RSS of 1.16 GB (the prototype's, not a store's).
+  - The artifact is `2026-12-02-p1-reachability.json`.
+  - A first run at `1632da94b` gave identical numbers apart from timings.
+
+### Correctness (verified)
+
+All checks agree with the bitmask reference, with 0 failures:
+
+| Check | Coverage |
+|---|---|
+| Exhaustive, every query | All DAGs of up to 5 vertices and every chain assignment: 14,528 assignments at 5 vertices; tables, membership, every revocation set, every anchor frontier, both anchor checks |
+| Exhaustive, table and membership | 6 vertices: 1,244,160 assignments. 7 vertices: 232,882,176 assignments, with 7.05 × 10⁹ table entries and 1.14 × 10¹⁰ memberships. The assignment counts equal Opus's (`n7.log`) |
+| Random histories | 20,000 histories of up to 64 ops with both dependency kinds, L and R, each by the policy and at random: 6.1 × 10⁷ table entries, 1.1 × 10⁸ memberships, 8.5 × 10⁷ revocation and 8.5 × 10⁷ anchor checks |
+| Large inputs | 300 sampled ops per spike 2 input and I5, against a breadth-first search: every chain's entry, with the prefix invariant, in both indexes, and 64 memberships each |
+
+**Every mutant is caught:**
+
+| Mutant | Failures (exhaustive, 5 vertices) | Failures (random) |
+|---|---|---|
+| Extending any chain's tail | 313,357 | 1,554,536 |
+| The last revoking position | 26,616 | 151,721 |
+| Keeping the base trie at an increase | 52,812 | 1,124,974 |
+| Skipping equal branch regions | 103 | 274,302 |
+| The entry scan without its same-chain check | 29,060 | 2,025 |
+
+### Storage
+
+**S and F, summed over L and R, under the method's policy.** Means are per admitted op.
+
+| Input | Ops | Chains (L) | S rows, mean (max) | S bytes, mean (max) | F rows, mean (max) |
+|---|---|---|---|---|---|
+| I0, interleaved | 1,108,076 | 30,334 | 0.31 (6) | 118.7 (1,312) | 231 (23,602) |
+| I0, log-blocked | 1,108,076 | 30,334 | 0.31 (6) | 114.9 (1,280) | 174 (23,603) |
+| I1, repository-wide anchors | 1,108,084 | 30,335 | 0.32 (10,009) | 119.5 (504,144) | 424 (37,633) |
+| I2, periodic anchors | 1,108,186 | 30,335 | 0.32 (658) | 119.4 (34,112) | 231 (23,602) |
+| I3, concurrent anchors | 1,108,079 | 30,318 | 0.32 (10,017) | 119.9 (561,616) | 336 (37,613) |
+| I4, cross-document | 1,108,076 | 29,912 | 0.32 (7) | 123.1 (63,600) | 296 (29,405) |
+| I5, long governance chain | 201,119 | 1,117 | 0.51 (1,998) | 67.9 (96,352) | 1.7 (1,998) |
+| I6, anchor over 10⁴ documents | 40,002 | 10,000 | 0.50 (9,999) | 99.7 (479,952) | 1,250 (9,999) |
+
+- **Under the own-DAG policy:**
+  - S's means move by at most 3 bytes on the spike 2 inputs and I5; on I6 they fall from 100 to 56;
+  - F falls to 174 rows on I0 and I2, 195–401 on I1, I3 and I4, and 0.75 on I6.
+- **Per index:** S on I0 interleaved is 61.2 bytes per op for L and 57.5 for R.
+- **Where S's bytes go:**
+  - A plain extension stores only its 16-byte record per index.
+  - A changed entry costs one leaf and copies the path above it: up to `⌈log₂ k⌉` branches of 32 bytes, about 500 bytes per index at `k ≈ 3 × 10⁴`.
+  - So S's cost follows merges and new chains, not history length.
+
+**Per window and per document (I0, interleaved).**
+
+- **Means per tenth of the stream:** 61, 145, 218, 204, 101, 81, 78, 112, 155 and 32 bytes per op. In the log-blocked order, one window reaches 380.
+- **By document:**
+
+  | Document | Ops | Several parents | S bytes per op | F rows per op |
+  |---|---|---|---|---|
+  | Document | Ops | Several parents | S bytes per op, method / own-DAG | F rows per op, method / own-DAG |
+  |---|---|---|---|---|
+  | C2 (hot, 3 agents) | 166,392 | 91,530 | 375 / 375 | 838 / 838 |
+  | C1 (import, 2 agents) | 146,075 | 56,450 | 274 / 273 | 621 / 366 |
+  | Next highest | 6,913 | 938 | 124 / 124 | 29 / 29 |
+
+  The two documents are identified by their op counts: C2's 160,700 trace events plus the run's edits, and C1's 146,075 events.
+  - Under the own-DAG policy, they are the only documents over 256 bytes per op.
+  - Under the method's policy, 17 documents are over 256, holding 312,482 ops.
+- **No input sustains forks and merges on a wide document beyond these two traces.** I5 has three one-off forks; its forked document costs 202–251 bytes per op. A more concurrent document than C2 was not measured, and would be expected to exceed 256.
+
+**Why F fails (inferred from the per-document and window numbers):**
+
+- F copies the whole table at each chain start.
+- In C1 and C2, short concurrent branches start chains all the time, and each new chain's table holds every chain of the document's history: up to 23,604 entries.
+- This is the "chains are never retired" risk in S1, at full force. Codex's estimate of about 22 rows per op is far below it.
+
+### Chains
+
+- **The ledger index:** 30,334 chains on I0 (30,340 under the own-DAG policy), 27.4 per 10³ ops overall.
+  - They are made in bursts. In the log-blocked order: 67 per 10³ ops in the first tenth and 71 in the fourth, against 0 to 5 in the last three tenths.
+  - Against them, 150,447 ops have several own-DAG parents and 150,515 have several children. Several dependencies in L is nearly every op, so own-DAG parents are the comparable count.
+- **The replay index:** 30,340 chains.
+- **Where the chains come from (inferred):** a merge can extend one of its parents' chains, so the chains come from fork children and from each document's first op. About 10⁴ of them are the documents' first ops.
+
+### Queries
+
+- **Logical queries per admission:** at most 4 (grant, revocation, creating move, or an anchor's two checks); 2.99 on average.
+- **Grant and creating-move membership:** 1.0 probes on average and 2 at most.
+- **Trie node reads per probe:**
+  - per query, averaged over its probes: at most 16, and 1.4 to 12.7 on average;
+  - the bound is structural: a PATRICIA path over keys below `k` has at most `⌈log₂ k⌉ + 1` nodes, 16 at `k = 30,340`;
+  - so a probe costs `O(log k)`, and membership costs `O(d · log k)`.
+- **Not exercised on the large inputs:**
+  - **revocations:** every query found `r = 0`, because no admitted op names a revoked grant;
+  - **`Revert` targets:** there are none in this run;
+  - **a tree `Move`'s `replay_past` queries:** not modelled.
+
+  R's query cost is therefore unmeasured. Only its storage and its agreement with the search are.
+
+### Anchors
+
+**Scaling (I6).** One anchor over `|F|` document heads, with `d = |F| + 1` dependencies. Trie node reads cover all three checks.
+
+| `\|F\|` | `NotInPast` probes | `NotAntichain`, literal lookups | Entry scan, method policy | Entry scan, own-DAG | Node reads, method / own-DAG | Seconds, method / own-DAG |
+|---|---|---|---|---|---|---|
+| 8 | 44 | 56 | 28 | 16 | 154 / 84 | < 0.001 |
+| 64 | 2,144 | 4,032 | 2,016 | 128 | 18,606 / 6,048 | < 0.001 |
+| 512 | 131,840 | 261,632 | 130,816 | 1,024 | 1.6 × 10⁶ / 3.9 × 10⁵ | 0.005 / 0.001 |
+| 4,096 | 8.4 × 10⁶ | 1.7 × 10⁷ | 8.4 × 10⁶ | 8,192 | 1.3 × 10⁸ / 2.5 × 10⁷ | 0.37 / 0.03 |
+| 10⁴ | 5.0 × 10⁷ | 1.0 × 10⁸ | 5.0 × 10⁷ | 20,000 | 8.3 × 10⁸ / 1.5 × 10⁸ | 2.4 / 0.20 |
+
+- **On spike 2,** a repository-wide anchor (`|F|` = 10,009 to 10,019) costs:
+  - under the own-DAG policy, 1.5 × 10⁸ node reads (0.24–0.25 s here), with an entry scan of 3.0–4.6 × 10⁴ entries;
+  - under the method's policy, 7.7 × 10⁸ (2.4–2.5 s), with an entry scan of 2.6 × 10⁷ entries.
+
+  These are in-memory times. A disk store pays a page access per node read, so they understate.
+- **Which anchors were checked:**
+  - In I1 only the first anchor is repository-wide. Ops naming the post-anchor grant cover the old heads, so the later frontiers have 18, 5 and 3 ops.
+  - In I2 the literal checks ran for 16 of 110 anchors under the method's policy, and 17 under own-DAG, within the per-input budget. Under own-DAG, the entry scan ran for all of them.
+- **The entry scan** is checked against the reference exhaustively and at random (Correctness), and its mutant is caught.
+  - It costs the sum of the frontier's table sizes, not `|F|²`.
+  - `NotInPast` has a similar shortcut that was not measured: a frontier op that is itself a dependency is in the past without a probe.
+
+### Build work
+
+The merge steps per admission in L are a mean of 10–24, and at most 167 on I0.
+
+At a repository-wide anchor (I1, I2, I3):
+
+| Policy | Merge steps at the anchor |
+|---|---|
+| Own-DAG | 2.4–3.9 × 10⁵ |
+| Method | 9.5–9.7 × 10⁷ |
+
+Under the method's policy, a document's first op can extend the tree's chain. The tree's history then breaks into many chains, every document's table grows with the number of documents, and an anchor merges about 10⁴ tables of about 10⁴ entries each.
+
+### For S1 and the owner
+
+- **S meets the criterion as written.** The headroom depends on the share of concurrent documents:
+  - a stream made only of C2-like documents would cost about 375 bytes per op;
+  - whether S1 bounds the stream or each document is a reading of the criterion for the owner. The metric here is unchanged.
+- **The chain policy should allow only own-DAG parents** (proposal):
+  - it costs 6 extra chains on 1.1 × 10⁶ ops;
+  - it keeps S's storage the same;
+  - it cuts the anchor's merge work about 400-fold and its check about 5-fold.
+- **For `NotAntichain`, use the entry scan rather than the literal `|F|²` check** (proposal). Even then, `NotInPast` keeps a repository-wide anchor at about 5 × 10⁷ probes unless the dependency shortcut is used.
+- **Lower bytes per changed entry** would need a wider node or per-document chain numbering. Both are untested here.
+- **F is not viable.**
+
+### Deviations from the fixed method
+
+| Deviation | Why |
+|---|---|
+| **A second chain policy (own-DAG only),** reported beside the method's | It was added after the quick synthetic run showed the method's policy breaking the tree into many chains. The method's policy stays the primary result |
+| **A per-input budget of 8 × 10⁸ lookups for the literal anchor checks** | Running them literally for all of I2's 110 anchors would take about 10¹⁰ lookups. Anchors beyond the budget record the formula counts, marked as not executed |
+| **The trie keeps the first argument's leaf when values tie** | This is a fix found by the trie's unit test. Before it, an equal merge could copy branches. The numbers here are after the fix |
+| **I6 has no breadth-first check** | The search check is skipped for I6 in the artifact. `cargo test` checks I6 at 40 documents |
+| **The entry scan's reference check, its mutant, and the per-document and per-window numbers** | Added after the first full run, at the advisor's review. The first run's storage numbers are unchanged |
 
 ## Method (fixed before the run)
 
