@@ -31,13 +31,13 @@ pub(crate) fn filename(path: &Path) -> io::Result<CString> {
     CString::new(name.as_bytes()).map_err(io::Error::other)
 }
 
-fn check_directory_path(path: &Path) -> io::Result<()> {
+pub(crate) fn check_path(path: &Path) -> io::Result<()> {
     // Inspect the spelling before path normalization or kernel resolution.
     let bytes = path.as_os_str().as_bytes();
     if bytes.ends_with(b"/") || bytes.ends_with(b"/.") {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "a key directory path must not end with '/' or '/.'",
+            "a key path must not end with '/' or '/.'",
         ));
     }
     if path
@@ -46,7 +46,7 @@ fn check_directory_path(path: &Path) -> io::Result<()> {
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "a key directory path must not contain '..'",
+            "a key path must not contain '..'",
         ));
     }
     Ok(())
@@ -68,11 +68,26 @@ fn check_final_name(name: &CStr) -> io::Result<()> {
     Ok(())
 }
 
+fn publication_stem(name: &CStr) -> Vec<u8> {
+    [b".".as_slice(), name.to_bytes(), b"."].concat()
+}
+
+fn is_temp_name(name: &[u8], stem: &[u8]) -> bool {
+    name.strip_prefix(stem)
+        .and_then(|tail| tail.strip_suffix(b".tmp"))
+        .is_some_and(|hex| {
+            hex.len() == 16
+                && hex
+                    .iter()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte))
+        })
+}
+
 pub(crate) struct Directory(File);
 
 impl Directory {
     pub(crate) fn open(path: &Path) -> io::Result<Self> {
-        check_directory_path(path)?;
+        check_path(path)?;
         OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
@@ -81,7 +96,7 @@ impl Directory {
     }
 
     pub(crate) fn open_or_create_private(path: &Path) -> io::Result<Self> {
-        check_directory_path(path)?;
+        check_path(path)?;
         let created = match DirBuilder::new().mode(0o700).create(path) {
             Ok(()) => true,
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => false,
@@ -120,6 +135,34 @@ impl Directory {
     pub(crate) fn open_read(&self, name: &CStr) -> io::Result<File> {
         // A FIFO must not block before the caller checks its type.
         self.open_at(name, libc::O_RDONLY | libc::O_NONBLOCK)
+    }
+
+    #[cfg(feature = "owner")]
+    pub(crate) fn check_restore_source(
+        &self,
+        final_name: &CStr,
+        source_dir: &Self,
+        source_name: &CStr,
+    ) -> io::Result<()> {
+        check_final_name(final_name)?;
+        let destination = self.0.metadata()?;
+        let source = source_dir.0.metadata()?;
+        if (destination.dev(), destination.ino()) != (source.dev(), source.ino()) {
+            return Ok(());
+        }
+
+        let name = source_name.to_bytes().to_ascii_lowercase();
+        let stem = publication_stem(final_name);
+        if name == final_name.to_bytes()
+            || name.strip_prefix(stem.as_slice()) == Some(b"lock")
+            || is_temp_name(&name, &stem)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "restore source uses a name reserved by the destination",
+            ));
+        }
+        Ok(())
     }
 
     fn open_at(&self, name: &CStr, flags: libc::c_int) -> io::Result<File> {
@@ -179,7 +222,7 @@ impl Directory {
         verify: impl FnOnce(&mut File, S) -> Result<T, E>,
     ) -> Result<T, E> {
         check_final_name(final_name)?;
-        let stem = [b".".as_slice(), final_name.to_bytes(), b"."].concat();
+        let stem = publication_stem(final_name);
         let lock_name = CString::new([stem.as_slice(), b"lock"].concat()).unwrap();
         let _lock = self.lock(&lock_name)?;
 
@@ -249,17 +292,7 @@ impl Directory {
         let mut names = Vec::new();
         let mut stream = DirStream::open(self)?;
         while let Some(name) = stream.next()? {
-            if name
-                .to_bytes()
-                .strip_prefix(stem)
-                .and_then(|tail| tail.strip_suffix(b".tmp"))
-                .is_some_and(|hex| {
-                    hex.len() == 16
-                        && hex
-                            .iter()
-                            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte))
-                })
-            {
+            if is_temp_name(name.to_bytes(), stem) {
                 names.push(name.to_owned());
             }
         }

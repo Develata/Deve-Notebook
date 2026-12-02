@@ -211,13 +211,7 @@ mod tests {
         let undefined = u32::MAX;
         let base = [(1, 6, undefined), (4, 0, undefined), (32, 0, undefined)];
         assert!(!check(&base).unwrap());
-        for (tag, id) in [
-            (2, 1001),
-            (4, undefined),
-            (8, 1000),
-            (16, undefined),
-            (32, undefined),
-        ] {
+        for (tag, id) in [(2, 1001), (4, undefined), (16, undefined), (32, undefined)] {
             let mut grants = base.to_vec();
             grants.insert(1, (tag, 4, id));
             assert!(check(&grants).unwrap());
@@ -230,6 +224,14 @@ mod tests {
             (32, 0, undefined),
         ];
         assert!(!check(&named_owner).unwrap());
+        let named_group = [
+            (1, 6, undefined),
+            (4, 0, undefined),
+            (8, 4, 1000),
+            (16, 0, undefined),
+            (32, 0, undefined),
+        ];
+        assert!(check(&named_group).unwrap(), "named group with a zero mask");
         let mut named_other = named_owner;
         named_other[1] = (2, 0, 1001);
         assert!(!check(&named_other).unwrap());

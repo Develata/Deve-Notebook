@@ -12,7 +12,7 @@ use deve_model::RepoId;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
-use crate::key_file::{Directory, filename, parent_directory};
+use crate::key_file::{Directory, check_path, filename, parent_directory};
 use crate::root_payload::{PayloadError, RootPayload};
 use crate::unlock::UnlockLock;
 
@@ -159,7 +159,7 @@ pub fn seal(path: &Path, payload: &[u8], passphrase: Passphrase) -> Result<(), R
 
 /// Resolve the expected repository ID from persisted, trusted local state.
 /// The descriptor derives its ID according to B5 §B.2.
-pub fn resolve_expected_identity(
+fn resolve_expected_identity(
     pinned: Option<RepoId>,
     descriptor: Option<Descriptor>,
 ) -> Result<Option<RepoId>, IdentityConflict> {
@@ -171,10 +171,18 @@ pub fn resolve_expected_identity(
 }
 
 /// Open the root file at init's own local path and return its identity.
-/// The caller controls the parent directory and its ancestors and supplies any
-/// persisted pin and descriptor. Either makes the identity expected. Init may
-/// adopt or create an identity only when both inputs are absent.
+/// The caller controls the parent directory and its ancestors, reads and parses
+/// the trusted pin and descriptor before calling, and propagates read or parse
+/// errors. Pass `None` only for a genuinely absent input. Either existing input
+/// makes the identity expected. Init may adopt or create an identity only when
+/// both inputs are absent.
 /// Use [`restore`] with a trusted pin for a backup from another location.
+///
+/// Identity resolution is part of this entry point.
+///
+/// ```compile_fail,E0603
+/// use deve_app::root_file::resolve_expected_identity;
+/// ```
 pub fn open_or_create_for_init(
     path: &Path,
     pinned: Option<RepoId>,
@@ -234,10 +242,30 @@ pub fn restore(
     destination_passphrase: Passphrase,
     options: UnlockOptions,
 ) -> Result<(), FileRestoreError> {
-    let bytes = read_path(source, source_passphrase, options, Directory::open_read)?;
+    check_path(source).map_err(RootFileError::from)?;
+    let source_dir = open_parent(source).map_err(missing_file)?;
+    let source_name = filename(source).map_err(RootFileError::from)?;
+    let file = source_dir
+        .open_read(&source_name)
+        .map_err(|error| missing_file(error.into()))?;
+    let bytes = read(file, source_passphrase, options)?;
     let payload = RootPayload::decode(&bytes)?;
     payload.verify_pin(pinned)?;
-    seal_payload(destination, &payload, destination_passphrase, options)?;
+
+    let payload = payload.encode();
+    check_seal_input(&payload, &destination_passphrase)?;
+    let destination_dir = open_parent(destination)?;
+    let destination_name = filename(destination).map_err(RootFileError::from)?;
+    destination_dir
+        .check_restore_source(&destination_name, &source_dir, &source_name)
+        .map_err(RootFileError::from)?;
+    seal_in::<WRITE_LOG_N>(
+        &destination_dir,
+        &destination_name,
+        &payload,
+        destination_passphrase,
+        options,
+    )?;
     Ok(())
 }
 
@@ -256,15 +284,30 @@ fn seal_at<const LOG_N: u8>(
     passphrase: Passphrase,
     options: UnlockOptions,
 ) -> Result<(), RootFileError> {
+    check_seal_input(payload, &passphrase)?;
+    let directory = open_parent(path)?;
+    seal_in::<LOG_N>(&directory, &filename(path)?, payload, passphrase, options)
+}
+
+fn check_seal_input(payload: &[u8], passphrase: &Passphrase) -> Result<(), RootFileError> {
     if payload.len() > MAX_PAYLOAD_BYTES {
         return Err(RootFileError::PayloadTooLarge);
     }
     if passphrase.expose_secret().is_empty() {
         return Err(RootFileError::EmptyPassphrase);
     }
-    let directory = open_parent(path)?;
+    Ok(())
+}
+
+fn seal_in<const LOG_N: u8>(
+    directory: &Directory,
+    name: &CStr,
+    payload: &[u8],
+    passphrase: Passphrase,
+    options: UnlockOptions,
+) -> Result<(), RootFileError> {
     directory.publish(
-        &filename(path)?,
+        name,
         |file| {
             let existing = read(file, passphrase.clone(), options)?;
             if existing.as_slice() != payload {
@@ -328,24 +371,19 @@ pub fn open(
     passphrase: Passphrase,
     options: UnlockOptions,
 ) -> Result<Zeroizing<Vec<u8>>, RootFileError> {
-    read_path(path, passphrase, options, Directory::open_input)
+    let file = open_parent(path)
+        .and_then(|directory| directory.open_input(&filename(path)?).map_err(Into::into))
+        .map_err(missing_file)?;
+    read(file, passphrase, options)
 }
 
-fn read_path(
-    path: &Path,
-    passphrase: Passphrase,
-    options: UnlockOptions,
-    open_input: fn(&Directory, &CStr) -> io::Result<File>,
-) -> Result<Zeroizing<Vec<u8>>, RootFileError> {
-    let file = open_parent(path)
-        .and_then(|directory| open_input(&directory, &filename(path)?).map_err(Into::into))
-        .map_err(|error| match error {
-            RootFileError::Io(error) if error.kind() == io::ErrorKind::NotFound => {
-                RootFileError::MissingFile
-            }
-            error => error,
-        })?;
-    read(file, passphrase, options)
+fn missing_file(error: RootFileError) -> RootFileError {
+    match error {
+        RootFileError::Io(error) if error.kind() == io::ErrorKind::NotFound => {
+            RootFileError::MissingFile
+        }
+        error => error,
+    }
 }
 
 fn open_parent(path: &Path) -> Result<Directory, RootFileError> {
