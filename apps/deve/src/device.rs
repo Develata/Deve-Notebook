@@ -14,7 +14,7 @@ use ed25519_dalek::{Signer, SigningKey};
 use thiserror::Error;
 use zeroize::Zeroizing;
 
-use crate::key_file::{Directory, parent_directory, uid};
+use crate::key_file::{Directory, LeftoverTemps, parent_directory, uid};
 
 const MAX_PEM_BYTES: usize = 64 * 1024;
 
@@ -89,6 +89,7 @@ impl DeviceKey {
         directory
             .publish(
                 c"device.key",
+                LeftoverTemps::Remove,
                 |mut file| read_key(&mut file),
                 Ok(|file: &mut File| {
                     check_key_file(file)?;

@@ -97,7 +97,8 @@ impl PaperCard {
 
     /// Recover the root identified by the trusted pin and publish its
     /// encrypted file. An existing file must open to the same root identity
-    /// with this passphrase and the supplied unlock options.
+    /// with this passphrase and the supplied unlock options. Restore leaves
+    /// pre-existing temporary files in place.
     #[cfg(unix)]
     pub fn restore(
         &self,
@@ -108,7 +109,7 @@ impl PaperCard {
     ) -> Result<(), RestoreError> {
         let payload = self.decode()?;
         payload.verify_pin(pinned)?;
-        crate::root_file::seal_payload(path, &payload, passphrase, options)?;
+        crate::root_file::restore_payload(path, &payload, passphrase, options)?;
         Ok(())
     }
 }

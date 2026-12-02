@@ -12,7 +12,7 @@ use deve_model::RepoId;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
-use crate::key_file::{Directory, check_path, filename, parent_directory};
+use crate::key_file::{Directory, LeftoverTemps, check_path, filename, parent_directory};
 use crate::root_payload::{PayloadError, RootPayload};
 use crate::unlock::UnlockLock;
 
@@ -212,6 +212,7 @@ pub fn open_or_create_for_init(
     };
     directory.publish(
         &filename(path)?,
+        LeftoverTemps::Remove,
         |file| {
             let bytes = read(file, passphrase.clone(), options)?;
             let payload = RootPayload::decode(&bytes)?;
@@ -235,7 +236,8 @@ pub fn open_or_create_for_init(
 /// Restore a backup to a new root file, binding it to a separately trusted
 /// repository ID. The destination may use a new passphrase.
 /// The backup must be in a different directory and its filename must avoid
-/// the destination's reserved lock and temporary forms.
+/// the destination's reserved lock and temporary forms. Restore leaves
+/// pre-existing temporary files in place.
 pub fn restore(
     source: &Path,
     destination: &Path,
@@ -250,20 +252,22 @@ pub fn restore(
     let file = source_dir
         .open_read(&source_name)
         .map_err(|error| missing_file(error.into()))?;
+    let destination_dir = open_parent(destination)?;
+    let destination_name = filename(destination).map_err(RootFileError::from)?;
+    destination_dir
+        .check_restore_source(&destination_name, &source_dir, &source_name)
+        .map_err(RootFileError::from)?;
+
     let bytes = read(file, source_passphrase, options)?;
     let payload = RootPayload::decode(&bytes)?;
     payload.verify_pin(pinned)?;
 
     let payload = payload.encode();
     check_seal_input(&payload, &destination_passphrase)?;
-    let destination_dir = open_parent(destination)?;
-    let destination_name = filename(destination).map_err(RootFileError::from)?;
-    destination_dir
-        .check_restore_source(&destination_name, &source_dir, &source_name)
-        .map_err(RootFileError::from)?;
     seal_in::<WRITE_LOG_N>(
         &destination_dir,
         &destination_name,
+        LeftoverTemps::Preserve,
         &payload,
         destination_passphrase,
         options,
@@ -271,13 +275,23 @@ pub fn restore(
     Ok(())
 }
 
-pub(crate) fn seal_payload(
+pub(crate) fn restore_payload(
     path: &Path,
     payload: &RootPayload,
     passphrase: Passphrase,
     options: UnlockOptions,
 ) -> Result<(), RootFileError> {
-    seal_at::<WRITE_LOG_N>(path, &payload.encode(), passphrase, options)
+    let payload = payload.encode();
+    check_seal_input(&payload, &passphrase)?;
+    let directory = open_parent(path)?;
+    seal_in::<WRITE_LOG_N>(
+        &directory,
+        &filename(path)?,
+        LeftoverTemps::Preserve,
+        &payload,
+        passphrase,
+        options,
+    )
 }
 
 fn seal_at<const LOG_N: u8>(
@@ -288,7 +302,14 @@ fn seal_at<const LOG_N: u8>(
 ) -> Result<(), RootFileError> {
     check_seal_input(payload, &passphrase)?;
     let directory = open_parent(path)?;
-    seal_in::<LOG_N>(&directory, &filename(path)?, payload, passphrase, options)
+    seal_in::<LOG_N>(
+        &directory,
+        &filename(path)?,
+        LeftoverTemps::Remove,
+        payload,
+        passphrase,
+        options,
+    )
 }
 
 fn check_seal_input(payload: &[u8], passphrase: &Passphrase) -> Result<(), RootFileError> {
@@ -304,12 +325,14 @@ fn check_seal_input(payload: &[u8], passphrase: &Passphrase) -> Result<(), RootF
 fn seal_in<const LOG_N: u8>(
     directory: &Directory,
     name: &CStr,
+    leftovers: LeftoverTemps,
     payload: &[u8],
     passphrase: Passphrase,
     options: UnlockOptions,
 ) -> Result<(), RootFileError> {
     directory.publish(
         name,
+        leftovers,
         |file| {
             let existing = read(file, passphrase.clone(), options)?;
             if existing.as_slice() != payload {
@@ -835,6 +858,7 @@ mod tests {
         let name = c"finish.age";
         let failed: Result<(), RootFileError> = directory.publish(
             name,
+            LeftoverTemps::Remove,
             |_| panic!("no existing file"),
             Ok(|file: &mut File| {
                 encrypt::<4>(

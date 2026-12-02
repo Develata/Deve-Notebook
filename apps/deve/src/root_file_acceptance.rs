@@ -336,8 +336,14 @@ fn production_card_restore_writes_logn17_and_preserves_identity() {
         Err(RestoreError::Payload(PayloadError::PinMismatch))
     ));
     assert!(!root.exists());
+    let leftover = scratch.path().join(".root.age.0123456789abcdef.tmp");
+    fs::write(&leftover, b"left by an earlier publication").unwrap();
     card.restore(pin, &root, passphrase(), UnlockOptions::Standard)
         .unwrap();
+    assert_eq!(
+        fs::read(&leftover).expect("card restore removed a pre-existing temporary file"),
+        b"left by an earlier publication"
+    );
 
     // Optional copy of public-vector ciphertext for the manual Go CLI check.
     if let Some(path) = std::env::var_os("DEVE_P4A_EVIDENCE_CIPHERTEXT") {
@@ -515,7 +521,43 @@ fn restore_fixture(source: &Path, destination: &Path) -> Result<(), FileRestoreE
     )
 }
 
-fn assert_refuses_restore_source(source: &Path, destination: &Path) {
+#[test]
+fn restore_preserves_leftovers_until_init() {
+    let scratch = tempdir().unwrap();
+    let backups = scratch.path().join("backups");
+    fs::create_dir(&backups).unwrap();
+    let source = backups.join("backup.age");
+    let destination = scratch.path().join("root.age");
+    root_file::seal_at::<4>(&source, R1, passphrase(), UnlockOptions::Standard).unwrap();
+
+    let leftover = scratch.path().join(".root.age.0123456789abcdef.tmp");
+    let original = b"left by an earlier publication";
+    fs::write(&leftover, original).unwrap();
+    for stage in ["first restore", "restore retry"] {
+        restore_fixture(&source, &destination).unwrap();
+        assert_eq!(
+            fs::read(&leftover).unwrap_or_else(|error| panic!("{stage}: {error}")),
+            original,
+            "{stage} changed the leftover"
+        );
+        // The backup directory, final file, lock and pre-existing leftover.
+        assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 4, "{stage}");
+    }
+
+    let pin = RootPayload::decode(R1).unwrap().repo_id();
+    let adopted = open_or_create_for_init(
+        &destination,
+        Some(pin),
+        None,
+        passphrase(),
+        UnlockOptions::Standard,
+    )
+    .unwrap();
+    assert!(adopted.encode().as_slice() == R1);
+    assert!(!leftover.exists());
+}
+
+fn assert_refuses_restore_source(source: &Path, destination: &Path) -> FileRestoreError {
     let mut encrypted = Vec::new();
     encrypt::<4>(&mut encrypted, R1, passphrase()).unwrap();
     fs::write(source, &encrypted).unwrap();
@@ -541,15 +583,20 @@ fn assert_refuses_restore_source(source: &Path, destination: &Path) {
             if error.kind() == io::ErrorKind::InvalidInput),
         "{source:?}: {result:?}"
     );
+    result.unwrap_err()
 }
 
 #[test]
 fn restore_refuses_a_source_in_the_destination_directory() {
+    if let Some((scratch, _)) = worker() {
+        assert_refuses_restore_source(&scratch.join("backup.age"), &scratch.join("root.age"));
+        return;
+    }
     let scratch = tempdir().unwrap();
-    assert_refuses_restore_source(
-        &scratch.path().join("backup.age"),
-        &scratch.path().join("root.age"),
-    );
+    let test = "root_file::acceptance::restore_refuses_a_source_in_the_destination_directory";
+    let mut restore = Process::spawn(test, scratch.path(), "restore", "", "");
+    restore.wait_success();
+    assert!(!scratch.path().join("restore.deriving").exists());
 }
 
 #[test]
@@ -559,9 +606,15 @@ fn restore_refuses_a_source_in_the_destination_directory_through_an_ancestor_ali
     fs::create_dir_all(real.join("state")).unwrap();
     let alias = scratch.path().join("alias");
     symlink(&real, &alias).unwrap();
-    assert_refuses_restore_source(
+    let error = assert_refuses_restore_source(
         &alias.join("state/backup.age"),
         &real.join("state/root.age"),
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("Retry from a separate backup directory"),
+        "{error}"
     );
 }
 
@@ -588,6 +641,27 @@ fn restore_refuses_its_lock_name_in_another_directory() {
         &backups.join(".ROOT.AGE.lock"),
         &scratch.path().join("root.age"),
     );
+}
+
+#[test]
+fn restore_accepts_another_finals_lock_and_temporary_names() {
+    let scratch = tempdir().unwrap();
+    let backups = scratch.path().join("backups");
+    fs::create_dir(&backups).unwrap();
+    let destination = scratch.path().join("root.age");
+    let mut encrypted = Vec::new();
+    encrypt::<4>(&mut encrypted, R1, passphrase()).unwrap();
+    let names = [".other.age.lock", ".other.age.0123456789abcdef.tmp"];
+    let results = names.map(|name| {
+        let source = backups.join(name);
+        fs::write(&source, &encrypted).unwrap();
+        let result = restore_fixture(&source, &destination);
+        assert_eq!(fs::read(source).unwrap(), encrypted);
+        result
+    });
+    assert!(results.iter().all(Result::is_ok), "{names:?}: {results:?}");
+    let restored = root_file::open(&destination, passphrase(), UnlockOptions::Standard).unwrap();
+    assert!(restored.as_slice() == R1);
 }
 
 #[test]
@@ -671,7 +745,9 @@ fn restore_refuses_a_symlink_source() {
 #[test]
 fn restore_refuses_a_fifo_source_without_waiting_for_a_writer() {
     let scratch = tempdir().unwrap();
-    let source = scratch.path().join("backup.age");
+    let backups = scratch.path().join("backups");
+    fs::create_dir(&backups).unwrap();
+    let source = backups.join("backup.age");
     let destination = scratch.path().join("root.age");
     let fifo = std::ffi::CString::new(source.as_os_str().as_encoded_bytes()).unwrap();
     // SAFETY: fifo is a valid C string in this test's private directory.

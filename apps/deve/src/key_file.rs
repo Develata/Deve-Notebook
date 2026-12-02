@@ -83,6 +83,13 @@ fn is_temp_name(name: &[u8], stem: &[u8]) -> bool {
         })
 }
 
+#[derive(PartialEq, Eq)]
+pub(crate) enum LeftoverTemps {
+    Remove,
+    #[cfg(feature = "owner")]
+    Preserve,
+}
+
 pub(crate) struct Directory(File);
 
 impl Directory {
@@ -150,7 +157,7 @@ impl Directory {
         if (destination.dev(), destination.ino()) == (source.dev(), source.ino()) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "restore source is in the destination directory",
+                "restore source is in the destination directory. Retry from a separate backup directory",
             ));
         }
 
@@ -214,9 +221,11 @@ impl Directory {
     }
 
     /// A writer supplied as `Err` refuses a missing final under the lock.
+    /// Restore preserves leftovers because its source may alias one.
     pub(crate) fn publish<T, S, E: From<io::Error>>(
         &self,
         final_name: &CStr,
+        leftovers: LeftoverTemps,
         existing: impl FnOnce(File) -> Result<T, E>,
         write: Result<impl FnOnce(&mut File) -> Result<S, E>, E>,
         verify: impl FnOnce(&mut File, S) -> Result<T, E>,
@@ -226,24 +235,24 @@ impl Directory {
         let lock_name = CString::new([stem.as_slice(), b"lock"].concat()).unwrap();
         let _lock = self.lock(&lock_name)?;
 
-        match self.open_input(final_name) {
-            Ok(file) => {
-                let result = existing(file);
+        let existing = match self.open_input(final_name) {
+            Ok(file) => Some(existing(file)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => Some(Err(error.into())),
+        };
+        if let Some(result) = existing {
+            if leftovers == LeftoverTemps::Remove {
                 self.clean_temps(&stem)?;
-                // Persist a final link left by a process killed before fsync.
-                self.sync()?;
-                return result;
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => {
-                self.clean_temps(&stem)?;
-                self.sync()?;
-                return Err(error.into());
-            }
+            // Persist a final link left by a process killed before fsync.
+            self.sync()?;
+            return result;
         }
 
         let write = write?;
-        self.clean_temps(&stem)?;
+        if leftovers == LeftoverTemps::Remove {
+            self.clean_temps(&stem)?;
+        }
         let (mut temp, mut file) = self.create_temp(&stem)?;
         file.set_permissions(Permissions::from_mode(0o600))?;
         #[cfg(test)]
@@ -454,8 +463,13 @@ mod tests {
         let scratch = tempfile::tempdir().unwrap();
         let directory = Directory::open(scratch.path()).unwrap();
         for name in [c".root.age.lock", c".root.age.0123456789abcdef.tmp"] {
-            let result: io::Result<()> =
-                directory.publish(name, |_| Ok(()), Ok(|_: &mut File| Ok(())), |_, ()| Ok(()));
+            let result: io::Result<()> = directory.publish(
+                name,
+                LeftoverTemps::Remove,
+                |_| Ok(()),
+                Ok(|_: &mut File| Ok(())),
+                |_, ()| Ok(()),
+            );
             assert!(matches!(result, Err(error) if error.kind() == io::ErrorKind::InvalidInput));
         }
         assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 0);
@@ -487,8 +501,13 @@ mod tests {
         fs::write(scratch.path().join("Device.key"), b"existing key").unwrap();
         let directory = Directory::open(scratch.path()).unwrap();
         let opened = directory.open_input(alias);
-        let published: io::Result<()> =
-            directory.publish(alias, |_| Ok(()), Ok(|_: &mut File| Ok(())), |_, ()| Ok(()));
+        let published: io::Result<()> = directory.publish(
+            alias,
+            LeftoverTemps::Remove,
+            |_| Ok(()),
+            Ok(|_: &mut File| Ok(())),
+            |_, ()| Ok(()),
+        );
         assert!(
             matches!(&opened, Err(error) if error.kind() == io::ErrorKind::InvalidInput)
                 && matches!(&published, Err(error) if error.kind() == io::ErrorKind::InvalidInput),
@@ -640,6 +659,7 @@ mod tests {
         directory
             .publish(
                 c"key",
+                LeftoverTemps::Remove,
                 |_| panic!("the bound directory has no final key"),
                 Ok(|file: &mut File| file.write_all(b"secret")),
                 |_, ()| Ok(()),
