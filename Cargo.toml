@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/deve-model", "crates/deve-crdt", "crates/deve-ledger", "crates/deve-proto-bench"]
+members = ["apps/deve", "crates/deve-model", "crates/deve-crdt", "crates/deve-ledger", "crates/deve-proto-bench"]
 # Evidence tools with heavy dependencies stay out of the workspace gates.
 exclude = ["tools/loro-diff"]
 resolver = "3"
@@ -27,6 +27,26 @@ deve-ledger = { path = "crates/deve-ledger" }
 # rest. Measured in L2 (docs/work/1b-b5-impl.md).
 sha2 = "0.10"
 ed25519-dalek = "2.2"
+# P4 §A: PKCS#8/PEM support is selected in apps/deve for the device file.
+# Its DER/PEM buffers are transient and the key stays a single signing key.
+# Enable wiping of the PKCS#8 intermediate seed and DER buffer in dalek's
+# existing ed25519 dependency. This adds no package to the dependency graph.
+ed25519 = { version = "2.2", default-features = false, features = ["zeroize"] }
+# Owner only: interoperable binary root file. Scrypt dominates unlock memory
+# (128/256 MiB working array at logN 17/18); age also adds code and dependencies.
+age = { version = "=0.12.1", default-features = false }
+# Owner only: English BIP-39 raw-entropy recovery. Static word list, short
+# mnemonic/entropy buffers, and zeroization of the mnemonic on drop.
+bip39 = { version = "=3.0.0", default-features = false, features = ["zeroize"] }
+# Existing OS RNG for seeds, nonces and temporary names. Fills caller-owned
+# fixed-size buffers and adds no application PRNG state.
+getrandom = { version = "0.2", features = ["std"] }
+# Unix file-open flags and UID checks missing from std. No application heap.
+libc = "0.2"
+# Already transitive through dalek and age. Wipes owned secret buffers on drop.
+zeroize = "1"
+# Existing dev-only dependency for isolated filesystem/process tests.
+tempfile = "3"
 # Bench only (deve-proto-bench, docs/work/1b.md B1): trace and artifact JSON,
 # and binary error handling. Not in any shipped binary.
 serde = { version = "1", features = ["derive"] }
@@ -67,3 +87,16 @@ incremental = false
 [profile.test]
 debug = 1
 incremental = false
+
+# P4 §A.6 exercises production scrypt factors in the debug test build.
+[profile.dev.package.scrypt]
+opt-level = 3
+
+[profile.dev.package.salsa20]
+opt-level = 3
+
+[profile.dev.package.pbkdf2]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3

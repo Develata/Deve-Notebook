@@ -1,0 +1,39 @@
+[package]
+name = "deve"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+name = "deve_app"
+
+[features]
+default = ["owner"]
+owner = ["dep:age", "dep:bip39"]
+
+[dependencies]
+deve-ledger.workspace = true
+deve-model.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+bip39 = { workspace = true, optional = true }
+
+[target.'cfg(unix)'.dependencies]
+age = { workspace = true, optional = true }
+ed25519.workspace = true
+ed25519-dalek = { workspace = true, features = ["pkcs8", "pem"] }
+getrandom.workspace = true
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[[example]]
+name = "key_evidence"
+required-features = ["owner"]
+
+[lints]
+workspace = true
