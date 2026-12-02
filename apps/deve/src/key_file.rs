@@ -69,7 +69,10 @@ impl Directory {
     }
 
     pub(crate) fn sync(&self) -> io::Result<()> {
-        self.0.sync_all()
+        self.0.sync_all()?;
+        #[cfg(test)]
+        crate::test_support::checkpoint("directory-synced");
+        Ok(())
     }
 
     pub(crate) fn open_input(&self, name: &CStr) -> io::Result<File> {
@@ -132,6 +135,13 @@ impl Directory {
         write: impl FnOnce(&mut File) -> Result<S, E>,
         verify: impl FnOnce(&mut File, S) -> Result<T, E>,
     ) -> Result<T, E> {
+        if final_name.to_bytes().starts_with(b".") {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a key filename must not start with a dot",
+            )
+            .into());
+        }
         let stem = [b".".as_slice(), final_name.to_bytes(), b"."].concat();
         let lock_name = CString::new([stem.as_slice(), b"lock"].concat()).unwrap();
         let _lock = self.lock(&lock_name)?;
@@ -154,9 +164,9 @@ impl Directory {
 
         self.clean_temps(&stem)?;
         let (mut temp, mut file) = self.create_temp(&stem)?;
+        file.set_permissions(Permissions::from_mode(0o600))?;
         #[cfg(test)]
         crate::test_support::checkpoint("temp-created");
-        file.set_permissions(Permissions::from_mode(0o600))?;
         let state = write(&mut file)?;
         file.sync_all()?;
         file.rewind()?;
@@ -319,7 +329,7 @@ impl Drop for Temp<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::device::{DeviceKey, KeyStore};
+    use crate::device::{DeviceKey, DeviceKeyError, KeyStore};
     use crate::test_support::{Process, wait_until, worker};
     use std::fs;
     use std::io::Write;
@@ -365,6 +375,45 @@ mod tests {
         for name in unrelated {
             assert!(name.is_file(), "removed {}", name.display());
         }
+    }
+
+    #[test]
+    fn publication_rejects_names_reserved_for_locks_and_temps() {
+        let scratch = tempfile::tempdir().unwrap();
+        let directory = Directory::open(scratch.path()).unwrap();
+        for name in [c".root.age.lock", c".root.age.0123456789abcdef.tmp"] {
+            let result: io::Result<()> =
+                directory.publish(name, |_| Ok(()), |_| Ok(()), |_, ()| Ok(()));
+            assert!(matches!(result, Err(error) if error.kind() == io::ErrorKind::InvalidInput));
+        }
+        assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn device_temp_permissions_are_checked_before_writing() {
+        if let Some((scratch, _)) = worker() {
+            assert!(matches!(
+                DeviceKey::open_or_create(&scratch.join("device")),
+                Err(DeviceKeyError::InsecureFile)
+            ));
+            return;
+        }
+        let scratch = tempfile::tempdir().unwrap();
+        let scratch = scratch.path();
+        let device = scratch.join("device");
+        let test = "key_file::tests::device_temp_permissions_are_checked_before_writing";
+        let mut creator = Process::spawn(test, scratch, "creator", "temp-created", "");
+        wait_until(|| scratch.join("creator.temp-created").exists());
+        let temps = temp_names(&device);
+        assert_eq!(temps.len(), 1);
+        let temp = File::open(&temps[0]).unwrap();
+        temp.set_permissions(Permissions::from_mode(0o644)).unwrap();
+        fs::write(scratch.join("creator.continue"), []).unwrap();
+        creator.wait_success();
+        // Keep a descriptor open to detect writes even after the temp name is removed.
+        assert_eq!(temp.metadata().unwrap().len(), 0);
+        assert!(temp_names(&device).is_empty());
+        assert!(!device.join("device.key").exists());
     }
 
     #[test]

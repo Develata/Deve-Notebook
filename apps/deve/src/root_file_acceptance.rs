@@ -1,7 +1,8 @@
-//! Go age fixture, the production writer, and file/card restore.
+//! Go age fixture, the production writer, init adoption, and file/card restore.
 use std::fs;
 use std::io;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::process::ExitStatusExt;
 
 use crate::paper_card::{CardError, PaperCard, RestoreError};
 use crate::root_payload::{PayloadError, RootPayload};
@@ -10,7 +11,8 @@ use deve_model::RepoId;
 use tempfile::tempdir;
 
 use super::{
-    self as root_file, FileRestoreError, Passphrase, RootFileError, UnlockOptions, encrypt,
+    self as root_file, FileRestoreError, InitRootError, Passphrase, RootFileError, UnlockOptions,
+    encrypt, open_or_create_for_init,
 };
 
 const R1: &[u8] = include_bytes!("../tests/fixtures/root-payload-v1.bin");
@@ -18,6 +20,114 @@ const GO18: &[u8] = include_bytes!("../tests/fixtures/go-logn18.age");
 
 fn passphrase() -> Passphrase {
     Passphrase::from(include_str!("../tests/fixtures/go-logn18.passphrase").trim_end())
+}
+
+#[test]
+fn init_retry_adopts_the_root_published_before_a_pin() {
+    if let Some((scratch, _)) = worker() {
+        let root = scratch.join("root.age");
+        let payload =
+            open_or_create_for_init(&root, passphrase(), UnlockOptions::Standard).unwrap();
+        fs::write(scratch.join("pin"), payload.repo_id().0).unwrap();
+        return;
+    }
+    let scratch = tempdir().unwrap();
+    let scratch = scratch.path();
+    let root = scratch.join("root.age");
+    let test = "root_file::acceptance::init_retry_adopts_the_root_published_before_a_pin";
+    let mut creator = Process::spawn(test, scratch, "creator", "linked", "");
+    wait_until(|| scratch.join("creator.linked").exists());
+    assert_eq!(creator.kill().signal(), Some(libc::SIGKILL));
+    assert!(!scratch.join("pin").exists());
+
+    let original = fs::read(&root).unwrap();
+    let inode = root.metadata().unwrap().ino();
+    assert_eq!(root.metadata().unwrap().nlink(), 2);
+    let mut retry = Process::spawn(test, scratch, "retry", "", "");
+    retry.wait_success();
+
+    let bytes = root_file::open(&root, passphrase(), UnlockOptions::Standard).unwrap();
+    let payload = RootPayload::decode(&bytes).unwrap();
+    assert_eq!(fs::read(scratch.join("pin")).unwrap(), payload.repo_id().0);
+    assert!(!scratch.join("retry.generating").exists());
+    assert!(scratch.join("retry.directory-synced").is_file());
+    assert_eq!(fs::read(&root).unwrap(), original);
+    assert_eq!(root.metadata().unwrap().ino(), inode);
+    assert_eq!(root.metadata().unwrap().nlink(), 1);
+}
+
+#[test]
+fn concurrent_inits_return_one_identity() {
+    if let Some((scratch, slot)) = worker() {
+        let payload = open_or_create_for_init(
+            &scratch.join("root.age"),
+            passphrase(),
+            UnlockOptions::Standard,
+        )
+        .unwrap();
+        fs::write(scratch.join(format!("{slot}.pin")), payload.repo_id().0).unwrap();
+        return;
+    }
+    let scratch = tempdir().unwrap();
+    let scratch = scratch.path();
+    let test = "root_file::acceptance::concurrent_inits_return_one_identity";
+    let mut first = Process::spawn(test, scratch, "first", "temp-created", "");
+    wait_until(|| scratch.join("first.temp-created").exists());
+    let mut second = Process::spawn(test, scratch, "second", "", ".root.age.lock");
+    wait_until(|| scratch.join("second.blocked").exists());
+    fs::write(scratch.join("first.continue"), []).unwrap();
+    first.wait_success();
+    second.wait_success();
+
+    assert!(scratch.join("first.generating").is_file());
+    assert!(!scratch.join("second.generating").exists());
+    assert_eq!(
+        fs::read(scratch.join("first.pin")).unwrap(),
+        fs::read(scratch.join("second.pin")).unwrap()
+    );
+}
+
+#[test]
+fn init_retry_with_wrong_passphrase_refuses_without_generating() {
+    if let Some((scratch, _)) = worker() {
+        let result = open_or_create_for_init(
+            &scratch.join("root.age"),
+            Passphrase::from("wrong"),
+            UnlockOptions::Standard,
+        );
+        assert!(matches!(
+            result,
+            Err(InitRootError::File(
+                RootFileError::WrongPassphraseOrDamagedStanza
+            ))
+        ));
+        return;
+    }
+    let scratch = tempdir().unwrap();
+    let scratch = scratch.path();
+    let root = scratch.join("root.age");
+    root_file::seal_at::<4>(&root, R1, passphrase(), UnlockOptions::Standard).unwrap();
+    let original = fs::read(&root).unwrap();
+    let test = "root_file::acceptance::init_retry_with_wrong_passphrase_refuses_without_generating";
+    let mut retry = Process::spawn(test, scratch, "retry", "", "");
+    retry.wait_success();
+    assert!(!scratch.join("retry.generating").exists());
+    assert_eq!(fs::read(&root).unwrap(), original);
+}
+
+#[test]
+fn init_refuses_an_authenticated_payload_with_a_wrong_repo_id() {
+    let scratch = tempdir().unwrap();
+    let root = scratch.path().join("root.age");
+    let mut malformed = R1.to_vec();
+    *malformed.last_mut().unwrap() ^= 1;
+    root_file::seal_at::<4>(&root, &malformed, passphrase(), UnlockOptions::Standard).unwrap();
+    let original = fs::read(&root).unwrap();
+    assert!(matches!(
+        open_or_create_for_init(&root, passphrase(), UnlockOptions::Standard),
+        Err(InitRootError::Payload(PayloadError::RepoMismatch))
+    ));
+    assert_eq!(fs::read(&root).unwrap(), original);
 }
 
 #[test]

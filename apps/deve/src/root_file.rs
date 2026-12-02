@@ -112,6 +112,23 @@ pub enum FileRestoreError {
     Payload(#[from] PayloadError),
 }
 
+/// Failure creating or adopting the root file at init's own location.
+#[derive(Debug, Error)]
+pub enum InitRootError {
+    /// The root file could not be opened or published.
+    #[error(transparent)]
+    File(#[from] RootFileError),
+    /// The existing root payload failed its self-check.
+    #[error(transparent)]
+    Payload(#[from] PayloadError),
+}
+
+impl From<io::Error> for InitRootError {
+    fn from(error: io::Error) -> Self {
+        Self::File(error.into())
+    }
+}
+
 fn work_factor_hint(log_n: u8, cap: u8) -> &'static str {
     if log_n == 18 && cap == 17 {
         " (enable with UnlockOptions::AllowLogN18)"
@@ -125,6 +142,40 @@ fn work_factor_hint(log_n: u8, cap: u8) -> &'static str {
 /// the same bytes. Use a restore entry point to check a repository pin.
 pub fn seal(path: &Path, payload: &[u8], passphrase: Passphrase) -> Result<(), RootFileError> {
     seal_at::<WRITE_LOG_N>(path, payload, passphrase, UnlockOptions::Standard)
+}
+
+/// Create or adopt the root file at init's own local path and return its identity.
+/// The caller controls the parent directory and its ancestors. Even before a pin
+/// exists, retries and concurrent initializations can adopt the published identity.
+/// Use [`restore`] with a trusted pin for a backup from another location.
+pub fn open_or_create_for_init(
+    path: &Path,
+    passphrase: Passphrase,
+    options: UnlockOptions,
+) -> Result<RootPayload, InitRootError> {
+    let directory = open_parent(path)?;
+    directory.publish(
+        &filename(path)?,
+        |file| {
+            let bytes = read(file, passphrase.clone(), options)?;
+            Ok(RootPayload::decode(&bytes)?)
+        },
+        |file| {
+            if passphrase.expose_secret().is_empty() {
+                return Err(RootFileError::EmptyPassphrase.into());
+            }
+            #[cfg(test)]
+            crate::test_support::checkpoint("generating");
+            let payload = RootPayload::generate()?;
+            let bytes = payload.encode();
+            let lock = write_temporary::<WRITE_LOG_N>(file, &bytes, passphrase.clone())?;
+            Ok((payload, bytes, lock))
+        },
+        |file, (payload, bytes, lock)| {
+            verify_temporary(file, &bytes, passphrase.clone(), &lock)?;
+            Ok(payload)
+        },
+    )
 }
 
 /// Restore a backup to a new root file, binding it to a separately trusted
@@ -175,18 +226,24 @@ fn seal_at<const LOG_N: u8>(
             }
             Ok(())
         },
-        |file| {
-            // Serialize the write KDF and the read-back KDF under one guard.
-            let lock = UnlockLock::acquire().map_err(RootFileError::Lock)?;
-            #[cfg(test)]
-            let payload = SEAL_PAYLOAD_OVERRIDE
-                .with(|override_payload| override_payload.take())
-                .unwrap_or(payload);
-            encrypt::<LOG_N>(&mut *file, payload, passphrase.clone())?;
-            Ok(lock)
-        },
+        |file| write_temporary::<LOG_N>(file, payload, passphrase.clone()),
         |file, lock| verify_temporary(file, payload, passphrase.clone(), &lock),
     )
+}
+
+fn write_temporary<const LOG_N: u8>(
+    file: &mut File,
+    payload: &[u8],
+    passphrase: Passphrase,
+) -> Result<UnlockLock, RootFileError> {
+    // Serialize the write KDF and the read-back KDF under one guard.
+    let lock = UnlockLock::acquire().map_err(RootFileError::Lock)?;
+    #[cfg(test)]
+    let payload = SEAL_PAYLOAD_OVERRIDE
+        .with(|override_payload| override_payload.take())
+        .unwrap_or(payload);
+    encrypt::<LOG_N>(file, payload, passphrase)?;
+    Ok(lock)
 }
 
 fn verify_temporary(
@@ -279,6 +336,15 @@ fn parse(ciphertext: &[u8]) -> Result<Decryptor<&[u8]>, RootFileError> {
         _ => RootFileError::MalformedHeader,
     })?;
     if !decryptor.is_scrypt() {
+        return Err(RootFileError::MalformedHeader);
+    }
+    // The parsed v1 header has one stanza. age 0.12.1 accepts a numeric
+    // prefix for logN, so also check that its entire token is decimal.
+    let log_n = ciphertext
+        .split(|&byte| byte == b'\n')
+        .nth(1)
+        .and_then(|line| line.rsplit(|&byte| byte == b' ').next());
+    if !log_n.is_some_and(|token| token.iter().all(u8::is_ascii_digit)) {
         return Err(RootFileError::MalformedHeader);
     }
     Ok(decryptor)
@@ -437,6 +503,34 @@ mod tests {
     }
 
     #[test]
+    fn malformed_scrypt_salt_length_and_logn_are_header_errors() {
+        let scratch = tempfile::tempdir().unwrap();
+        let original = ciphertext(SAMPLE);
+        let args_start = line_start(&original, 1) + b"-> scrypt ".len();
+        let args_end = line_start(&original, 2) - 1;
+        let salt_end = args_end - b" 4".len();
+        assert_eq!(&original[salt_end..args_end], b" 4");
+
+        let mut short_salt = original.clone();
+        // Canonical unpadded base64, but for 15 bytes instead of 16.
+        short_salt.splice(args_start..salt_end, [b'A'; 20]);
+        let error =
+            open_bytes(&scratch, &short_salt, passphrase(), UnlockOptions::Standard).unwrap_err();
+        assert!(matches!(error, RootFileError::MalformedHeader), "{error:?}");
+
+        for invalid in [b"018".as_slice(), b"+4", b"4x", b"0", b"256"] {
+            let mut bytes = original.clone();
+            bytes.splice(salt_end + 1..args_end, invalid.iter().copied());
+            let error =
+                open_bytes(&scratch, &bytes, passphrase(), UnlockOptions::Standard).unwrap_err();
+            assert!(
+                matches!(error, RootFileError::MalformedHeader),
+                "logN bytes {invalid:?}: {error:?}"
+            );
+        }
+    }
+
+    #[test]
     fn bounds_ciphertext_before_parsing_and_propagates_io() {
         let scratch = tempfile::tempdir().unwrap();
         let bytes = vec![b'X'; MAX_CIPHERTEXT_BYTES + 1];
@@ -487,10 +581,14 @@ mod tests {
         // The body and MAC still correspond to logN 4. The requested
         // factor must be refused before any attempt to unwrap that body.
         bytes.splice(stanza_end - 1..stanza_end, *b"19");
-        assert!(matches!(
-            open_bytes(&scratch, &bytes, passphrase(), UnlockOptions::AllowLogN18),
-            Err(RootFileError::WorkFactorAboveCap { log_n: 19, cap: 18 })
-        ));
+        for options in [UnlockOptions::Standard, UnlockOptions::AllowLogN18] {
+            let error = open_bytes(&scratch, &bytes, passphrase(), options).unwrap_err();
+            assert!(matches!(
+                error,
+                RootFileError::WorkFactorAboveCap { log_n: 19, cap } if cap == options.cap()
+            ));
+            assert!(!error.to_string().contains("AllowLogN18"), "{error}");
+        }
     }
 
     #[test]
