@@ -1,0 +1,21 @@
+t0: body_len=247 (fixture says 247), kind=0x01, parents=0, auth_deps=1
+  Insert: pos=0, text_bytes=2, fixed part = body - text - 32*(parents+auth_deps) = 213
+  t0 with text replaced by 1,048,331 'a': body = 1048576 (B5 line 687 says 1,048,576)
+r1: body_len=206 (fixture says 206), kind=0x12, parents=1, auth_deps=0
+g1: body_len=276 (fixture says 276), kind=0x11, parents=0, auth_deps=0
+Insert fixed part from B5 §A.3/§A.6 widths: 213
+Revocation fixed part (no deps): 174; with one dep: 206
+signed-entry request overhead: 39
+r1 frame=274, list<blob> item=278; max revocations per 16 MiB entry = 60349; 60349 -> 16777061 bytes, 60350 -> 16777339 bytes (limit 16777216)
+g1 frame=344; 45,000 copies -> request 15660039 bytes; hex OpIds 2880000 bytes; op pages of 1,024 = 44
+registration: max heads = 524287; 524287 -> 16777188 bytes; 524288 -> 16777220 bytes
+JSON array of 40,000 hex OpIds = 2680001 bytes; heads in 2 MiB alone = 31300
+base64 of 65,536 bytes = 87384
+  inline op JSON shape {"op_id":"%s","flag"... = 96 bytes; x1,024 = 98304
+  inline op JSON shape {"op":"%s","new":fal... = 86 bytes; x1,024 = 88064
+  inline op JSON shape ["%s","duplicate"],... = 81 bytes; x1,024 = 82944
+1,024 x 100 + base64(64 KiB) = 189784 <= 256 KiB (262144)
+Insert chunk text capacity with 1 deps = 1048331 bytes
+Insert chunk text capacity with 2 deps = 1048299 bytes
+Insert chunk text capacity with 3 deps = 1048267 bytes
+Insert chunk text capacity with 100 deps = 1045163 bytes

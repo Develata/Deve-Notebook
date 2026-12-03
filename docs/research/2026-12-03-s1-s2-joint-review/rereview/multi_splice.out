@@ -1,0 +1,4 @@
+vector abcd [(1,0,X),(1,2,'')]: reverse-list -> aXd ; sort-by-start -> acd
+vector ab [(1,0,X),(1,0,Y)]: reverse-list -> aXYb
+abcd [(1,2,''),(1,0,X)] ordered? False
+ordered two-splice requests over bases of 1-4 chars: 745, reverse-list mismatches vs meaning: 0

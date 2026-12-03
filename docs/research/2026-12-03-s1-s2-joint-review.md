@@ -625,3 +625,304 @@ The other eight are real defects at should-fix level. Each is still fixed in r2.
 3. **C3 also needs a code change:** `Ledger::settle` wakes in `OpId` order. It lands as its own item, with a differential test that wakes two ops competing for room on one dependency, and a cross-model review.
 4. **One narrow re-review of r2** covers all 14 reviewer blockers and every fix. `codex-reviewer` takes Claude-origin fixes; Opus takes study-origin fixes, and fixes settled in the new study.
 5. **Then sign-off.** The stop rule applies (`review-convergence-stop-rule`).
+
+## 4. Narrow re-review of r2 (`7da7a8022`)
+
+- **Codex** (`gpt-6.2-astra`, max, read-only; exit 0, 2,031 s) on C1–C31 and the fix text of groups J, O, T, A, K, C and X: **BLOCK,** 12 new blockers; C1–C31: 15 resolved, 15 partly, 1 not.
+- **Opus,** fresh, on the first round's B1, S1–S10, NV and N items, D50's seven rules as written, and the other D46- and D48-origin fixes: **PASS / no blocker,** with SF1 (the rest of B1) and SF2 (the revocations' `parents`). Its models are in `2026-12-03-s1-s2-joint-review/rereview/`.
+
+### 4.1 Codex (verbatim)
+
+**BLOCK — S1、S2 r2 仍不宜联合签核。** 最直接的反例是，一次未结算的编辑可以在重跑后插入两次，一笔本应 `waiting` 的请求可以被永久拒绝，旧基线回放可以把提案分支的字符带进 `MAIN`。此外，合法的 JSON-RPC 调用可以使强制回执超过传输上限。
+
+C1–C31 的逐项结果为 **15 项 RESOLVED，15 项 PARTLY，1 项 NOT**。审查前后均核实分支为 `main`，HEAD 为 `7da7a802214c8d7bb6feb7f2b348515638b4d93e`，含未跟踪文件的工作树检查均为空。指定四文件的 `git diff --check` 通过。全程只读，未调用其他 AI。
+
+##### 阻断项
+
+以下反例是对规格允许的执行顺序、数据布局和字节上限的推导。实际运行过的复算列在文末。
+
+1. **BLOCKER — J/O，接管已发布文件时缺少目录持久化。** 创建者在 `link` 成功、目录 `fsync` 前被杀，后继 CLI 可以看到 `.req` 并直接发送。若 host 已提交，客户端随后断电，唯一的请求名仍可能消失。`.rej` 有更直接的丢稿路径：后继 CLI 看见已存在的 `.rej`，原样保留，删除 `.req` 并同步 `journal/`，却未同步 `rejected/`。S1 的 `init` 重跑会同步已有库的目录，普通 `open` 却可在相同窗口开始服务。最小修复是在接管可见文件后、发送或删除原件前，同步对应父目录；普通开库也应经过发布锁和目录同步。测试须覆盖发布者退出后由第二个进程接管。文件本身的 `fsync` 不保证目录项持久。[S2 发布与接管](~/gitclone/Deve-Notebook/docs/work/2-s2.md:303) · [S1 建库与普通打开](~/gitclone/Deve-Notebook/docs/work/2-s1.md:22) · [Linux `fsync(2)`](https://man7.org/linux/man-pages/man2/fsync.2.html)
+
+2. **BLOCKER — J，已有 `.rej` 可能对应另一次判决。** 原请求以 `BaseConflict` 被拒，CLI 写完 `.rej` 后、删除 `.req` 前退出。host 恢复到较早备份，同一请求在另一当前 Frontier 上再次被拒。S2 明确允许这两份回执的指纹和 detail 不同，CLI 却仅凭 `(creating_key, request_id)` 保留旧文件，再删除原条目。这样留存的错误和冲突位置与本次回执不符。最小修复是核对完整四元组、材料和回执指纹；只复用完全匹配的记录，判决变化时持久保存新判决后再出队。[S2 回执指纹](~/gitclone/Deve-Notebook/docs/work/2-s2.md:221) · [S2 拒绝记录](~/gitclone/Deve-Notebook/docs/work/2-s2.md:317) · [ADR 0024 决策 6](~/gitclone/Deve-Notebook/docs/adr/0024-remote-client-mode.md:218)
+
+3. **BLOCKER — J，`abandon` 可绕过拒绝材料保存，也可放弃后才发生首次发送。** 对只有 stdin 副本的条目，若 `status` 返回 `rejected`，第 348 行要求显示状态后直接删除，绕过第 316 行的 `.rej` 持久化。另一个交错是重发者先 `open`，放弃者随后锁定并 `unlink`，重发者最后对仍打开的旧 inode 取得锁并发送。此时放弃发生时请求还没到 host。最小修复是让匹配的终局统一走既有出队流程，并在稳定 journal 锁下完成“打开、非阻塞加条目锁、核对目录项身份”。ADR 明许显式放弃 `waiting`；扩展到 `unknown`、无法绑定等状态仍是 Q-S2-3 的待决建议。[S2 并发与放弃](~/gitclone/Deve-Notebook/docs/work/2-s2.md:323) · [Q-S2-3](~/gitclone/Deve-Notebook/docs/work/2-s2.md:477) · [计划出队条件](~/gitclone/Deve-Notebook/docs/work/2.md:322) · [Linux `flock(2)`](https://man7.org/linux/man-pages/man2/flock.2.html)
+
+4. **BLOCKER — J，旧请求能发出但尚未结算时，重跑仍可重复写入。** 一个 `doc.edit --merge` 插入 `X`，因 `ClockUnavailable` 留在 journal。用户重跑，CLI 成功重发旧条目，又收到同一非终局答复。第 337 行允许新命令继续，第 341 行的确认只覆盖“不能发送”的条目。时钟恢复后，两个不同 ID、不同 intent 的请求均可提交，得到 `XX`。最小修复是让重跑能明确指回旧动作；对相同方法和目标、仍未结算的旧动作统一要求显式选择新建，同时允许补交缺失依赖等无关写继续。[S2 恢复规则](~/gitclone/Deve-Notebook/docs/work/2-s2.md:332) · [可重试的时钟错误](~/gitclone/Deve-Notebook/docs/work/2-s2.md:717)
+
+5. **BLOCKER — K，`rejected_seen` 不能判断“仅在拒绝条目中见过”。** 同一创建 key 先提交 `[P, 坏签名帧]`，其中 `P` 缺 `X`，整笔拒绝并记录 `P`。再单独提交 `[P]`，它得到 `waiting`，回滚后只留下摘要。此时提交依赖 `P` 的 `Q`，第 181 行会永久记录 `DependsOnRejectedRequest`。但 `P` 也出现在独立的 `waiting` 条目，交付 `X` 后重发 `[P]` 即可接纳。r1 的 held 优先级和独立 parked 两例已修好，这个反例仍违反 ADR 决策 6 的“only”。最小修复是保留足以辨别非拒绝条目成员的证据；若希望采用“曾被拒绝且没有独立账本副本”的语义，需要所有者明确修改该判据。[S2 判决](~/gitclone/Deve-Notebook/docs/work/2-s2.md:175) · [claim 与 `rejected_seen`](~/gitclone/Deve-Notebook/docs/work/2-s2.md:247) · [ADR 判据](~/gitclone/Deve-Notebook/docs/adr/0024-remote-client-mode.md:200)
+
+6. **BLOCKER — K，最终 `OpId` 状态无法生成逐次 `new/duplicate`。** 在空库提交 `[g1,g1]`，B5 的两次交付分别返回 `New`、`Duplicate`。S2 第 178 行要求在最后一帧后按 `OpId` 读取其余状态，两次查到的都是同一条 admitted 记录；若 `g1` 原已存在，正确答案又是两个 `duplicate`。回执和永久记录却要求每次出现都保留正确标志。最小修复是 trial 逐帧保留 B5 的交付标志，仅以最终 fixpoint 决定整笔能否提交。用空库和已有 `g1` 的库分别验收同一输入。[S2 trial](~/gitclone/Deve-Notebook/docs/work/2-s2.md:175) · [S1 逐次记录](~/gitclone/Deve-Notebook/docs/work/2-s1.md:169) · [实际 B5 交付返回值](~/gitclone/Deve-Notebook/crates/deve-ledger/src/ledger.rs:420)
+
+7. **BLOCKER — C/R，未限长的 call ID 使规定的分页回执无法发送。** 我复算了 S2 的 45,000 个 `g1` 样例，规范请求为 **15,660,039 字节**，回执有 44 页。用 2,050,000 个 ASCII 字节作 `request.status` 的字符串 ID，完整入站消息为 **2,050,186 字节**，低于 2 MiB。出站仅回显 ID 加强制内联的 1,024 个十六进制 `OpId` 就有 **2,115,536 字节**，已经超过 2,097,152，还没计标志和 JSON 结构。换短 ID 能另行取回回执，但本次合法调用没有合规响应。最小修复是在执行前限制 call ID 的编码字节数，并规定超限的连接级行为，再按完整响应重算上界。[S2 内联页](~/gitclone/Deve-Notebook/docs/work/2-s2.md:207) · [S2 call ID 与双向上限](~/gitclone/Deve-Notebook/docs/work/2-s2.md:821) · [JSON-RPC 2.0 响应 ID 规则](https://www.jsonrpc.org/specification#response_object)
+
+8. **BLOCKER — T，旧基线回放可以把提案字符带进 `MAIN`。** B5 的 `k1` 在提案分支向 `ab` 开头插入 `z`。取一个合法 `MAIN` 文本 op `m`，令 `parents={t0}`、`auth_deps={k1}`，在末尾插入 `M`。B5 的父项可见性约束只检查 `parents`。在基线 `{m}`，`MAIN` 视图为 `abM`；按 S1 第 375 行把同文档 `closure(B)` 的 op 全部喂给只暴露当前态的副本，得到 `zabM`。基线过期后，删除 `[0,1)` 会选错字符 ID 或报出虚假冲突。最小修复是按 `seq` 回放 `view(closure(base), branch)` 内属于目标 DAG 的 op，或从明确的可见 heads 物化；把跨分支 `auth_deps` 加入旧基线用例。[S1 旧基线回放](~/gitclone/Deve-Notebook/docs/work/2-s1.md:375) · [S2 的 `B` 定义](~/gitclone/Deve-Notebook/docs/work/2-s2.md:518) · [B5 可见性](~/gitclone/Deve-Notebook/docs/work/1b-b5.md:314) · [`k1` fixture](~/gitclone/Deve-Notebook/docs/work/1b-b5.md:470)
+
+9. **BLOCKER — A，改指别名可以绕过删除旧绑定所需的授权。** 设 `n→A`，会话仅获分支 `B` 的 grant。按 r2，该会话不能 `remove(n,A)`，却能 `put(n, expected=A, to=B)`，随后 `remove(n,B)`。这既能改变无权管理的绑定，也能将它删除。D48 接纳的研究要求对涉及分支持有有效 grant。最小修复是创建检查新分支，删除检查实际旧分支，改指在同一 CAS 事务内检查新旧双方。现有 grant 足以表达该规则。[S2 别名授权](~/gitclone/Deve-Notebook/docs/work/2-s2.md:1083) · [D48 采用的别名规则](~/gitclone/Deve-Notebook/docs/research/2026-12-03-s2-study2.md:215)
+
+10. **BLOCKER — C，合法输入能产生无法按 S1 编码的树错误。** B5 的 `c0` 是 `ROOT` 下正常放置的文档。请求在 `c0` 下创建子节点时，S2 指定 `NodeNotPlaced{parent}`。S1 要求这个 detail 指出路径上位于 `TRASH` 或没有 position 的节点；本例整条路径都正常，不存在可填写的节点。`move` 和 `restore` 的目的地也可触发。最小修复是区分“已放置但不是目录”和“路径断开”，给前者分配能只携带目标 ID 的稳定错误及 detail，并同步 §8。[S2 树命令](~/gitclone/Deve-Notebook/docs/work/2-s2.md:686) · [S1 detail 必填内容](~/gitclone/Deve-Notebook/docs/work/2-s1.md:193) · [`c0` fixture](~/gitclone/Deve-Notebook/docs/work/1b-b5.md:463)
+
+11. **BLOCKER — T，强制写入的单条 `delivery` 可超过 redb 的值上限。** 一次补交共同依赖，可以在同一 fixpoint 唤醒此前独立投递的任意多个仓库 DAG grant；每份入站请求的上限约束不了已存 pending 的总数。仅 100,663,297 个新接纳的 `OpId` 就需 **3,221,225,504 字节**，超过 redb 5.0.0 的 **3,221,225,472** 字节上限。S1 要求同一事务写入一条完整 `delivery`，重试仍会失败。客户端超预算后 reset 发生得太晚。最小修复是允许超预算的事务持久记录新的提交号、前缀指纹和缓存淘汰边界，使旧游标走 reset 与快照；可用很小的注入预算验收。[S1 单行布局](~/gitclone/Deve-Notebook/docs/work/2-s1.md:246) · [S2 提交边界](~/gitclone/Deve-Notebook/docs/work/2-s2.md:907) · [redb 5.0.0 `ValueTooLarge`](https://docs.rs/redb/5.0.0/redb/enum.Error.html#variant.ValueTooLarge)
+
+12. **BLOCKER — C/X，无可用时钟时，允许接纳的写没有合法 `received` 值。** 注入不可读或早于 Unix epoch 的时钟，提交现成的签名条目 `g1`，或使用零期限 grant 执行命令。S2 允许这种接纳，`ClockUnavailable` 只适用于因无时钟而排除的有期限候选；S1 的 op 和请求记录却都强制写入来自 host 时钟的 `u64` Unix 毫秒。最小修复是在 schema v1 为“接收时间不可得”给出显式编码，并分别测试签名条目、零期限命令和有期限命令。[S1 op 时间](~/gitclone/Deve-Notebook/docs/work/2-s1.md:133) · [S1 请求时间](~/gitclone/Deve-Notebook/docs/work/2-s1.md:163) · [S2 无时钟规则](~/gitclone/Deve-Notebook/docs/work/2-s2.md:714)
+
+##### 其余规格问题
+
+| 级别 | 位置与反例 | 影响与最小修复 |
+|---|---|---|
+| SHOULD_FIX | J。两个原已孤立的别名 CAS 按 `seq` 为 1、2。恢复进程甲锁住 1 后暂停，乙跳过 1，先发送 2。[S2 并发恢复](~/gitclone/Deve-Notebook/docs/work/2-s2.md:322) | 2 可能永久得到 `AliasChanged`，尽管按创建顺序两笔原可成功。串行协调同一实例的孤儿恢复扫描，遇到已答 `waiting` 的条目仍可继续。 |
+| SHOULD_FIX | J。第 357 行把“commit 后崩溃”都写为重发得到原回执。若提交的是 claim，期间依赖到达，重发会重新判决。计划也把缺少最后事务的恢复一概写为 `unknown`。[S2 崩溃表](~/gitclone/Deve-Notebook/docs/work/2-s2.md:351) · [计划恢复测试](~/gitclone/Deve-Notebook/docs/work/2.md:500) | 两处会导出错误测试。按备份实有的 `absent / waiting / terminal` 分列，把“原回执”限定为终局提交。 |
+| SHOULD_FIX | O。S1 已规定任一 restore 错误都停机，计划仍声称所有失败都会 poison。redb 可在修改前返回 `InvalidSavepoint`。此外，遇到不支持锁的文件系统时，可写 open 本身就可能执行修复。[S1 开库](~/gitclone/Deve-Notebook/docs/work/2-s1.md:29) · [计划 savepoint](~/gitclone/Deve-Notebook/docs/work/2.md:248) · [redb 恢复源码](https://raw.githubusercontent.com/cberner/redb/v5.0.0/src/transactions.rs) · [redb 锁实现](https://raw.githubusercontent.com/cberner/redb/v5.0.0/src/tree_store/page_store/page_manager.rs) | 将计划改为“丢弃事务并停机”，并明确在可能改库的 open 之前验证锁支持，或由底层在锁不可用时直接拒绝打开。 |
+| SHOULD_FIX | C。D49 把 P4 的稳定码字符串交给 S2。实际代码能返回 `CiphertextTooLarge`，§8 的 CLI-only 清单却没有对应项。[D49](~/gitclone/Deve-Notebook/docs/research/2026-11-18-decision-log.md:70) · [P4 失败类别](~/gitclone/Deve-Notebook/docs/work/2-p4.md:164) · [实际读取路径](~/gitclone/Deve-Notebook/apps/deve/src/root_file.rs:446) · [S2 清单](~/gitclone/Deve-Notebook/docs/work/2-s2.md:1178) | 两个 CLI 都可处理同一错误却给出不同 `--json` 码。补齐 P4 已有类别到稳定码及 L 类别的映射。 |
+| SHOULD_FIX | X。§1.6 仍称 `heads(B ∪ ops)` 总能作下一基线；对 `anchor.create`，它会给出不可用的 `{anchor}`，§2.7 已正确规定应保留原基线。[S2 §1.6](~/gitclone/Deve-Notebook/docs/work/2-s2.md:241) · [S2 §2.7](~/gitclone/Deve-Notebook/docs/work/2-s2.md:751) | 按 §1.6 实现的客户端会在下一次编辑收到 `UnknownBase`。让 §1.6 引用 §2.7 的治理命令例外。 |
+| NICE_TO_HAVE | A。两页之间别名表从 A 改为 B 再改回 A，内容指纹相同，因而不能兑现“任何修改均使游标失效”。[S1 别名页](~/gitclone/Deve-Notebook/docs/work/2-s1.md:373) · [S2 别名指纹](~/gitclone/Deve-Notebook/docs/work/2-s2.md:1089) | 两页仍属同一可见映射，C19 的一致性问题已解决。将承诺收窄为“续页时表内容不同则失效”即可。 |
+
+##### C1–C31 逐项结论
+
+表中行号均指指定提交的 [S1](~/gitclone/Deve-Notebook/docs/work/2-s1.md)、[S2](~/gitclone/Deve-Notebook/docs/work/2-s2.md) 和 [P1 记录](~/gitclone/Deve-Notebook/docs/research/2026-12-02-p1-reachability.md)。`RESOLVED` 指 r1 所列问题在规格层得到解决。C22、C23 原问题已解决，同一修订引出的新反例已单列。
+
+| finding | 判定 | r2 位置与依据 |
+|---|---|---|
+| C1 | PARTLY | S2 314–327。常规拒绝路径先存材料；接管未同步的 `.rej`、复用不同判决和 `abandon` 仍有缺口。 |
+| C2 | RESOLVED | S2 282–298、325–329。校验覆盖整条记录，另核文件名、外层身份、仓库和规范请求摘要。 |
+| C3 | PARTLY | S1 307–315、492。按 `OpId` 唤醒是可恢复且符合 B5 的替代方案。**SHOULD_FIX**，两个 pending 争最后一个名额时，当前参考实现仍按到达索引取首项；须完成已列出的改动与差分测试。[实际 `Ledger::settle`](~/gitclone/Deve-Notebook/crates/deve-ledger/src/ledger.rs:477) |
+| C4 | RESOLVED | S1 142、236、494。`control_levels` 提供旧控制 op 的作者和级别，并指定重开与重建后的嵌套 `Revert` 用例。 |
+| C5 | PARTLY | S2 175–185、247–254。held 的优先级和独立 parked 记录已修；独立 `waiting` 条目的成员不可辨。 |
+| C6 | PARTLY | S1 22–31、489。临时库先提交 `meta`，解决原来的无版本正式库；普通 open 接管发布名时仍有持久化窗口。 |
+| C7 | RESOLVED | S1 39–42；S2 157、170、873。每次打开有独立 pin，两种写传输都在查询回执前核对外层仓库。 |
+| C8 | PARTLY | S1 72–76；S2 1083–1087。别名与回执同事务，零 op、零事件明确；改指未授权旧分支仍可成功。 |
+| C9 | PARTLY | S2 207–229、821–829。ops、detail 和 missing 已可分页；未限长的 call ID 仍能使一页超限。 |
+| C10 | RESOLVED | S1 148–173、501。永久回执的长 detail 分为 64 KiB 值，同事务写入。P2 的峰值内存验证已有独立验收项。 |
+| C11 | RESOLVED | S2 995–1018；计划 Q13。host 可签发 Frontier 引用，客户端注册有明确的 524,287-head 产品上限，恢复可用指纹。 |
+| C12 | RESOLVED | S2 1066–1079；计划 416。默认原子执行，实帧超限则发送前拒绝，明确选择 `--batch` 才允许部分完成。 |
+| C13 | RESOLVED | S1 112–118、132、237–243。相关计数拓宽为 `u64`，溢出有停止规则，不会绕回已有键。 |
+| C14 | PARTLY | S2 298、322–334。发布序号可恢复；并发恢复者仍能颠倒两个原孤儿请求的发送顺序。 |
+| C15 | PARTLY | S2 299–310、348–350、477–480。清理活跃临时文件的问题已修；放弃后的旧 inode、匹配拒绝的处理及可放弃状态仍有问题。 |
+| C16 | PARTLY | S2 337–344。不能绑定旧 key 时已有新动作确认；旧条目能发出但获可重试答复时可重复执行。 |
+| C17 | PARTLY | S1 411–420；S2 357、448–449。主体恢复规则已区分三态，局部崩溃表及计划验收仍以偏概全。 |
+| C18 | PARTLY | S1 216–223、241–246、311–316。提高限额有提交号，前驱指纹有存处，重建原子；单笔超预算的 delivery 仍无可落盘表示。 |
+| C19 | RESOLVED | S1 372–373；S2 1089。内容指纹能防止把两个不同映射的页面拼在一起；恢复后旧 Frontier 的失效也已命名。 |
+| C20 | PARTLY | S1 30–31、281–284。拒绝无锁文件系统、restore 出错即停已经写入；还需修正可写 open 的检查顺序和计划 252 的 poison 断言。 |
+| C21 | RESOLVED | S2 800–823。子协议协商与 `hello` 分开，版本不合在写前关闭，重复在途 ID 关闭连接，notification 不回响应。[RFC 6455 §4.2.2](https://www.rfc-editor.org/rfc/rfc6455.html#section-4.2.2) · [JSON-RPC 2.0](https://www.jsonrpc.org/specification) |
+| C22 | RESOLVED | S2 68–69、177、372、428、437。多作者、命令侧 B5 原码、同体坏签名的逐帧拒绝均已覆盖。有效重复帧的逐次标志是上述新缺陷。 |
+| C23 | RESOLVED | S1 87、163；S2 247。变长键例外、claim 的本机时间及更新时间已对齐。缺失时钟的编码是另一个问题。 |
+| C24 | RESOLVED | S1 338–341、498。同 DAG 候选平局选最早接纳，即最小 `seq`，与 P1 实现相符。[P1 选链代码](~/gitclone/Deve-Notebook/crates/deve-proto-bench/src/p1/index.rs:149) |
+| C25 | PARTLY | S1 400–403；P1 142、156。**SHOULD_FIX**。首个大锚点有 50,105,054 次 probe、100,170,072 次逐对 lookup、29,785 个扫描条目；0.252 秒计了三段，扫描未增加节点访问计数。调用数的三分之二不能推出节点读取的三分之二，缓存命中也不产生磁盘 I/O。删去这两个数量断言，三段分开计量。[P1 计时](~/gitclone/Deve-Notebook/crates/deve-proto-bench/src/p1/mod.rs:427) · [扫描实现](~/gitclone/Deve-Notebook/crates/deve-proto-bench/src/p1/trie.rs:376) |
+| C26 | RESOLVED | S1 345–351、398–399。根据存储的表大小选择两个精确检查中较便宜者，小 Frontier 不再必须随历史做完整扫描。 |
+| C27 | RESOLVED | S1 240、344、496。键改为 `(grant,chain)`，按 grant 范围枚举相关链，多次撤销同一 grant 的同一链只占一行。 |
+| C28 | PARTLY | P1 55、268–270、340；S1 238、352–355。大输入 oracle 已正确改为栈遍历、核对 S 的 L/R 两索引。**SHOULD_FIX**，按 S1 实列，一条 branch 的键和字段至少 `8+8+1+16+8=41` 字节，36 是沿用 P1 模型的单位，另有 `OpId` 键等成本。P2 应分别报 D44 原指标、完整逻辑行字节和 redb 实存页，不能用约 185 代替后两项。 |
+| C29 | PARTLY | S1 61–64、271、442–448。缓存配置、fresh 样本和 keystroke p95 的口径已修。**SHOULD_FIX**，`1/p50` 仍被称为吞吐上限；串行 100 次提交若 49 次 1 ms、51 次 4 ms，p50 为 4 ms，实得约 395 次/秒，超过所谓 250。保留为倒数估算，删除“低于上限”的推论。[原探针](~/gitclone/Deve-Notebook/docs/research/2026-12-02-s1-redb-probe/README.md:23) |
+| C30 | NOT | **NEEDS_VERIFICATION**。S1 384–391、500 已给出正确验收方法，但当前 B6 冷加载还走 `apply`，没有可信回放在三种历史长度上做到零重校验、且保留相同字符身份与 undo 状态的实证。完成已列 P2 对照即可；此项本身不阻断规格。[B6 冷加载](~/gitclone/Deve-Notebook/crates/deve-proto-bench/src/spike2/store.rs:473) |
+| C31 | RESOLVED | S2 387–402。E4 的变异字节和 Q 的填充均可唯一复算；C1–C4 标为编码向量，C5 保留为 whole 输入。 |
+
+##### 独立核验及未覆盖范围
+
+我独立重编码了 E1–E4、C1–C5。九个长度和 SHA-256 全部吻合，99 字节会话消息的 Ed25519 签名也吻合。已提交的 P1 JSON 中，**24/24** 组通过 D44 原定平均指标，最大值为 **123.126 逻辑字节/op** 和 **0.508 个新增交叉链叶/op**。五节点内存枚举的 **32,768** 个图与 Frontier 组合中，两种 antichain 检查和直接祖先判定一致；**21,952** 个合法分支组合中，当前 heads 公式与显式可见 heads 一致。这个结果支持当前 heads 公式，旧基线回放仍有上列反例。[S2 向量](~/gitclone/Deve-Notebook/docs/work/2-s2.md:387) · [P1 原始结果](~/gitclone/Deve-Notebook/docs/research/2026-12-02-p1-reachability.json) · [S1 heads 公式](~/gitclone/Deve-Notebook/docs/work/2-s1.md:248)
+
+**未覆盖**：未重审 D50 七条规则本身，也未扩大到 D46、D48 所出章节的其余内容。计划的三处措辞变更只核对了与已采纳决定及本次范围的衔接。未运行 Cargo 构建、全量 P1 枚举、真实双进程崩溃或断电试验、3 GiB 写入、P2/P5/P6/P7 实现验收，亦未测量吞吐、RSS 或冷回放性能。
+### 4.2 Opus (verbatim)
+
+#### Opus narrow re-review: S1 and S2 r2, the study-origin parts
+
+- **Reviewer:** a fresh Opus, independent and adversarial, read-only. No other AI agent or AI CLI was run.
+- **Artifact:** `main` at `7da7a802214c8d7bb6feb7f2b348515638b4d93e`. Both before and after the review, `git rev-parse HEAD` gave that SHA and `git status --porcelain` was empty. The change under review is `git diff 73552aa08 7da7a8022 -- docs/work/2-s1.md docs/work/2-s2.md docs/work/2.md` (660 insertions, 200 deletions).
+- **Evidence classes:**
+  - **verified:** a `file:line`, a primary source, or a script in `rereview-opus-scratch/` with its output;
+  - **inferred:** a reading of the specs;
+  - **unverified:** neither.
+- **Scratch** (`<scratch>/joint-review/rereview-opus-scratch/`). Every script prints every line cited here.
+  - `arith.py` / `arith.out`: D50's byte arithmetic, recomputed from B5 §A.3 and §A.6 and the B5 fixtures.
+  - `chunk_model.py` / `chunk_model.out`: an independent Fugue-style list CRDT with versions, for the chunked inserts, with two mutants.
+  - `multi_splice.py` / `multi_splice.out`: the multi-splice order rule, on the same model.
+  - `detail_enc.py` / `detail_enc.out`: an encoder for S1 §3's record, pages and detail tags, written from S1 §3 alone.
+
+##### Verdict
+
+**PASS / no blocker.**
+
+- **The first round's blocker, B1, is partly resolved.**
+  - D50 fixed the two content choices and the page unit, and S1 §3 now gives a complete byte layout.
+  - What remains is narrower, and is a should-fix by the bar: a few field semantics are still open, and S1 itself says the layout is "not frozen yet" (SF1).
+- **The seven D50 rules are written faithfully,** and I found each one correct within what I checked. Two deviations from the study are improvements: the inline first pages, and checking a ref's containment when it is used rather than when it is registered.
+- **My models agree with the rules:**
+  - chunked inserts: 29,776 comparisons with 0 mismatches, and the spec's mutant reproduces `LXRY`;
+  - the multi-splice order: 745 ordered requests with 0 mismatches;
+  - every byte figure in D50 recomputes.
+- **What is left:** two should-fix findings (SF1 and SF2) and a group of nice-to-haves.
+
+##### 1. First-round findings (section 2 of the review record)
+
+| Finding | Status | r2 location and evidence |
+|---|---|---|
+| **B1** detail bytes | **PARTLY** | S1 §3: `RequestRecord`, `request_chunks`, the tag table and `Hunk`. S2 §1.5, §1.6, §2.4 and §2.7. **Fixed:** the `--merge` overlaps are in `B`'s coordinates, `visible_changed` is per DAG, and the page unit is set. The record decodes uniquely (`detail_enc.out`, four records round-trip). **Still open:** see SF1. |
+| **S1** multi-splice order | RESOLVED | S2 §2.2, "Several splices"; §4.2, "Lists"; the `doc.edit` row of §6; `SplicesOutOfOrder` in §8. **Verified** (`multi_splice.out`): `aXd`, and `acd` under sort-by-start; `aXYb`; `[(1,2,""),(1,0,X)]` out of order; 745 ordered two-splice requests, 0 mismatches. |
+| **S2** multi-DAG undo and redo against §2.3 | RESOLVED | S2 §2.3, "Control ops in a request"; §2.4; §2.9 (four round trips and one refusal). |
+| **S3** tree codes, restore | RESOLVED | S2 §2.5: `NodeNotInBase`, `NodeNotPlaced{node\|parent\|dst}`, `NotTrashedInBase`, restore's three ordered preconditions, `move(n, TRASH)` sharing delete's checks, and a refused move from under a trashed ancestor. A residue is in N-c. |
+| **S4** the limit raise has no commit number | RESOLVED | S1 §5 ("Every transaction that admits an op…"), §6 step 5 and §12. S2 §5.1. |
+| **S5(a)** `full(d)` | RESOLVED | S1 §7, "Building an op's trie". |
+| **S5(b)** revocation key | RESOLVED | S1 §4 `reach_L_revoke (grant, chain)`, and §7's revocation query. |
+| **S5(c)** tie-break | RESOLVED | S1 §7: P1's earliest admitted. Within one DAG that is the smallest `seq`. |
+| **S6** read-side structures | RESOLVED | S1 §4 `history_order`, `intents` and `heads`; S1 §8 on the heads at a read cut and on `B`'s view. I checked the `heads` branch rule against B5 §B.3 (`1b-b5.md:314–319`, rule 2): a `b` op's parents are on `b` or `MAIN`, so the rows of `b`, plus the `MAIN` rows that no `b` row has in its `replay_past`, are exactly the maximal elements of `view(·, b)`. |
+| **S7** "knows of" against "admitted" | RESOLVED | S2 §2.6; the plan's S2 item (`2.md:369–370`). |
+| **S8** `ClockUnavailable` recorded | RESOLVED | S2 §1.5 row 8a, §2.6 and §8. A zero-term grant needs no clock. |
+| **S9(a)** inserts over 1 MiB | RESOLVED | S2 §2.1 and §2.2, "Inserts too long for one body" (D50). |
+| **S9(b)** alias grant | RESOLVED | S2 §6.3, with `AliasReserved` and "not all zero". A residue is in N-i. |
+| **S9(c)** `redo.ops` across DAGs | RESOLVED | S2 §2.4: one `Revert` per DAG, and a `Revert` of a `Revert` only as a signed entry. Also the undo and redo row of §6. |
+| **S10** one code list | **PARTLY** | S2 §8 exists, and `PathNotADirectory` removes the collision. Still missing: N-c, and SF1(a), the code string. |
+| **NV1** stale-base cost | RESOLVED, as a P5 obligation | S1 §8 and S2 §2.9. |
+| **NV2** a 16 MiB request holds the writer | RESOLVED, as a P6 obligation | S2 §4.3, "Tests". |
+| **N1** lost escapes | RESOLVED | **Verified by byte dump:** `2-s2.md:853` has `doc`. `:859` has `F0 9F 99 82` against `🙂`, and `C3 A9` against `65 CC 81`. |
+| **N2** base64 citation | RESOLVED | §4.2 "Blobs": RFC 4648 §4's alphabet, canonical by §3.5. |
+| **N3** the `null` id | RESOLVED | §4.2 "Objects". |
+| **N4** C1 is not a valid edit | RESOLVED | §1.10: C1–C4 are encoding vectors only. |
+| **N5** `anchor.create` | PARTLY, as the disposition kept it | **The next base is resolved** (§2.7, governance-only commands). The anchor's own-DAG `parents` and any reduction of `B.base` are still unstated; the disposition graded them NICE. |
+| **N6** an edit whose base lacks the document | RESOLVED | §2.1 (`NodeNotInBase`). |
+| **N7** the predecessor fingerprint | RESOLVED | S1 §4 `counters`. |
+| **N8** a cursor ahead of the head | RESOLVED | S2 §5.1 and §5.4, `CursorInvalid{AheadOfHead}` in §8. |
+| **N9** a quiet subscriber | NOT | Optional by the disposition. |
+| **N10** what a batch's view change needs | RESOLVED | S1 §4 `delivery`, S2 §5.1. A wording residue is in N-d. |
+| **N11** `h` overflow | RESOLVED | S1 §3: every counter is a `u64`, and an overflow is `CounterOverflow`. |
+| **N12** human path output | NOT | Optional by the disposition; it would change D48. |
+| **N13** the order of `delete`'s checks | RESOLVED | §2.5: the `TRASH` check comes first. |
+
+##### 2. D50's seven rules as written
+
+| Rule | Faithful to study 3? | Correct? |
+|---|---|---|
+| **1. Multi-DAG control ops** (S2 §2.3, §2.4, §2.9) | **Yes:** `live(T₀) ‖ live(T₁)`, the real kernel, `C`'s reason, and the targets, coverage and parents from `B`. | **Yes, by reading.** Each of the four directions passes on exactly one side, and the unrelated trashed ancestor is dead on both. `T₁` needs only the request's own tree op applied to a clone of the resident tree replica, which the trial clones anyway. **Not modelled.** A residue on which document a refusal names is in SF1(e). |
+| **2. Admitted revocations** (S2 §2.6; the plan's S2 item) | **Yes,** including the Phase 5 policy. | **Yes.** Revocations are on the repository DAG, which has no stage-12 limit, so one can never be held. A parked one has passed stages 1–6 only (`1b-b5.md:216–228`). |
+| **3. Chunked inserts** (S2 §2.1, §2.2, §2.7, §2.9) | **Yes:** the parents, positions and `BaseNotRepresentable` as the study gives them. | **Yes.** **Verified** (`chunk_model.out`): the chunked encoding against one `Insert(k, Z)` on `H`, with one concurrent insert in any gap, up to two concurrent deletes, both same-gap orders, every composition of `XY` and `XYZ`, and a next splice on `{Delete, I_last}`: 29,776 comparisons, 0 mismatches. **The mutants:** later chunks that also take the `Delete` differ in 12,496 of them, and give `LXRY` on the spec's vector; every chunk on `H` at `k` differs in 18,636. **The fixed part** recomputes as 213 bytes, both from B5's field widths and from `t0`'s body. With one dependency a chunk holds 1,048,331 bytes, which matches `1b-b5.md:687` (`arith.out`). |
+| **4. Frontier refs** (S2 §5.3, §5.6, §6, §8; plan Q13) | **Yes, with one deviation.** `finish` checks length, digest and order, and containment is checked when the ref is used, not when it is registered. A ref is not bound to a read, so this is equivalent and simpler. | **Yes.** 524,287 heads take 16,777,188 bytes and 524,288 take 16,777,220. 40,000 heads take 2,680,001 bytes as JSON, and 2 MiB holds 31,300 (`arith.out`). One statement is too strong (N-a). |
+| **5. Revoking a device** (S2 §6.2, §1.8, §1.11; plan P4) | **Yes:** the empty-set case, resuming by original IDs, and the final check. | **Yes, by reading.** 60,349 revocations fit and 60,350 do not (16,777,061 and 16,777,339 bytes, from `r1`: a 206-byte body with one parent, `arith.out`). **Gap:** the revocations' parents are not fixed (SF2). |
+| **6. Trusted cold replay** (S1 §8, §9, §12) | **Yes,** with the acceptance as the study gives it. | **Yes, as a requirement for P2.** Undetectable damage is in N-g. |
+| **7. Record layout and paging** (S1 §2, §3, §5, §12; S2 §1.5–§1.8, §1.11, §8) | **Yes for the bytes:** the header, the cases, the chunk key and value, tags `0x0000`–`0x0013`, and `Hunk`'s order all match the study's §2. **Additions:** an inline first page with a detail of at most 64 KiB in every summary, and tag `0x0013` reused for `AliasNotAuthorized`. Both are compatible. | **Yes for the arithmetic.** 45,000 copies of `g1` make a 15,660,039-byte request, 2,880,000 bytes of hex IDs, and 44 pages. A 64 KiB detail is 87,384 bytes of base64. 1,024 ops of 81–96 bytes of JSON each, plus that base64, stay under 256 KiB. **Open:** some semantics (SF1). |
+| **The plan's three wording changes** (Q13, the signing authorization, P4) | **Yes.** | **Consistent** with S2 §5.6, §2.6 and §6.2. No stale "knows of" or "in one command" remains in `2.md`, ADR 0024, the architecture or the roadmap (`grep`). |
+
+##### 3. Findings
+
+###### SHOULD_FIX
+
+####### SF1. B1's residue: some permanent record bytes are still a choice, and the freeze has no deadline
+
+**Location.**
+
+- S1 §3: the tag table, `Hunk`, and "Not frozen yet"; the `rejected` case's `code: str`.
+- S2 §2.6 (the table of `SigningRefused`'s reasons), §2.7 and §8.
+
+**Mechanism.** Two faithful readings of r2 write different bytes for the same request. In `detail_enc.out` every pair differs, by a different SHA.
+
+- **(a) The `code` string of an S2 code with a sub-code.**
+  - S2 writes `NodeChanged{name}`, `SigningRefused{Revoked}`, `AliasNotAuthorized{…}`, `NodeNotPlaced{dst}` and `BaseConflict{…}`.
+  - It also writes `Unauthorized{Revoked}` (`2-s2.md:110`) for what B5 stores as `"Unauthorized:Revoked"` (`crates/deve-ledger/src/reject.rs:120–131`). B5 itself uses both forms: `"Unauthorized:Revoked"` and `"Malformed{undo-target}"` (`error.rs`, test `display_is_the_spec_name`).
+  - So the stored string can be `NodeChanged{name}` (75 bytes), `NodeChanged:name` (74) or `NodeChanged` with the field elsewhere (69).
+  - It is also unstated whether the sub-reason of `BaseConflict` and `SigningRefused` is in the string as well as in the detail.
+  - **This field is not in S1's "not frozen" list,** and every stale rename or move conflict writes it.
+- **(b) Tag `0x0004`.**
+  - **The case:** `B = abcde`, delete `[1,4)` under `--merge`; in `C`, `X` sits between `b` and `c`, and `c` is deleted.
+  - **Four readings, four different byte strings:**
+    - the gap `[2,2)` and the missing `[2,3)`, both `RunBroken`;
+    - the same two entries in the other order, since "by `splice_index`, then `lo`" ties;
+    - the intrusion as `GapBroken`;
+    - one merged range, `[2,3)`.
+- **(c) `Hunk` item 5: which anchors.** On S2 §2.7's own example (`B = a🙂bc`, delete `[1,3)`, `C = Qa🙂Xbc`), the anchors can be the failing gap's neighbours (`🙂`, `b`) or the run's outer neighbours in `C` (`a`, `c`). Both give 295 bytes, with different contents. A hunk also carries one reason and one failing range, and nothing says what it holds when one splice fails in two places, or for two reasons.
+- **(d) Tag `0x0013`.**
+  - **The grants:** "the grants considered" can be the near-candidates or every grant of the host key (131 and 172 bytes).
+  - **The reason:** with one candidate revoked and one expired, it can be `Revoked` or `LeaseExpired`.
+- **(e) Which nodes are named.**
+  - When several documents of a multi-DAG control request are dead on both sides, which one `0x0010`'s `doc` names, or which nodes `0x0012`'s list holds.
+  - `create`'s `NameExists` names "the node, and the one that holds the name", but the new node has no ID, since nothing was signed.
+- **(f) The freeze.**
+  - **What S1 says:** the tags, the page sizes and `Hunk` "freeze only once independent byte vectors reproduce them… (P2, P7)".
+  - **What the plan says:** "Data written from here on is real" (`2.md:33`), and S1 says "Schema v1 has no migrations".
+  - **Why that matters:** P4's `init`, in batch 2, writes a request record through `entry.submit`.
+  - **What is missing:** nothing orders the freeze before the first kept store.
+  - **And:** an "independent" vector cannot be independent while the semantics in (a)–(e) are open, since the author of the vector would choose them.
+
+**Why should-fix, not blocker.** An implementer can settle each point without a new decision. The content choices B1 sent to the owner are made. The deferral of the freeze is in D50 itself, which study 3 calls "proposed v1 parameters".
+
+**Impact.** Permanent receipts and conflict details whose bytes depend on who implemented P2. Clients may also be told different things.
+
+**Smallest repair.**
+
+- **In S1 §3:**
+  - the code string, as B5's `Name:Sub` (or braces), with the sub-reason in it and in the detail;
+  - `0x0004`: maximal missing runs, plus one `[g,g)` per intruded internal gap; reason by the rule that failed; sorted by `(splice_index, lo, hi)`;
+  - `Hunk`: one hunk per failure, with anchors defined as the nearest surviving `B` neighbours of the failing range;
+  - `0x0013`: the near-candidates only, and a reason priority (`LeaseExpired` before `Revoked`, or the reverse);
+  - the first failing document in request order;
+  - `create`'s holder only.
+- **As a sign-off condition:** the freeze, with independently reproduced vectors, comes before any non-test store is written, and so before P4's `init` in batch 2.
+
+**Evidence:** verified for the texts and the byte differences; the impact is inferred.
+
+####### SF2. S2 §6.2 does not give the revocations' `parents`, and siblings at `F` leave the governance DAG wider than G9
+
+**Location.**
+
+- S2 §6.2 says only "signs one `Revocation` for each".
+- §6 makes "a governance cut" the owner CLI's input for grants and revocations.
+- B5 G9 (`1b-b5.md:57`) bounds an op at about 32,000 parents.
+
+**Mechanism.** The natural build gives every revocation `parents = F`'s governance heads. Then one entry of `N` revocations leaves the repository DAG with `N` heads.
+
+- **When it bites:** from about 32,700 grants on, a later grant or revocation built on "the governance cut" cannot be encoded: its body would exceed 1 MiB, and B5 rejects it at stage 3 with `Malformed{size}`.
+- **Why it is reachable:** the default mode admits up to 60,349, and `--batch` exists precisely for more.
+- **Where it hurts most:** the recovery path, "no device with a valid grant" (plan P4), depends on the owner building a new grant.
+
+**Smallest repair.** In §6.2, chain the revocations of one entry or batch: the first on `F`, each later one on its predecessor. That still puts every grant of `F` in each revocation's past. The governance DAG then gains at most one head per request, and the size per revocation is unchanged, since `r1`'s shape has one parent. Alternatively, state how the CLI picks parents when a cut exceeds G9.
+
+**Evidence:** inferred, with G9 and `r1` verified (`arith.out`: a revocation is 174 bytes plus 32 per dependency).
+
+###### NICE_TO_HAVE
+
+- **N-a. §5.6 claims too much.** It says "A version the host has issued a ref for can be read however wide it is." That holds only while the ref is held. After expiry, eviction or a restart (note Q10's idle exit), a host-issued version wider than 524,287 heads cannot be named again.
+  - **Repair:** add "while the ref is held". Optionally, pin a ref that an open page cursor uses.
+  - The study's wording was "host 已能解析的切点" ("cuts the host can already resolve").
+- **N-b. §5.6, `frontier.finish`.** A digest mismatch, a set that is not strictly increasing, and a total that is not `4 + 32n` have no named codes. The study's "checks at finish" moved to the read; record that as a deliberate deviation.
+- **N-c. S10's residue, in §8.**
+  - **A splice beyond `B`'s length** (C1's own case, `2-s2.md:402`) has no code. It could be B5's `OutOfRange` on the built op, recorded, or `InvalidParams`, unrecorded.
+  - **A document as `dst` or `parent`** reads literally as `NodeNotPlaced{dst}`, whose text says "trashed or unplaced". It may instead be meant as B5's stage 11 `NotADirectory`.
+  - **The check order for `rename` and `move`** does not place `NameExists` and `WouldCreateCycle` relative to `NodeChanged`.
+- **N-d. S1 §4 `delivery`.** "Each touched DAG's heads before the commit" should name the `heads` rows of each touched `(dag, branch)`. A commit on `MAIN` changes every branch's view, and a branch view is rows plus R probes (§4).
+  - **Also:** say the generation a rebuild draws differs from the dropped one, for example random. Step 1 drops `counters`. The fingerprints already make a repeat safe.
+- **N-e. The receipt fingerprint is not stored.** Every summary, whether a first answer, a resend or `request.status`, re-hashes all pages. For the review's C10 case that is 3.2 GB, against "reads are short-lived" (S1 §8).
+  - **Repair:** store it at write time, outside the hashed value.
+- **N-f. S1 §9, the trusted replay.** Corruption that stays in range is undetectable without re-validation. A materialization failure, such as a position past the end, must surface as `StoreCorrupt`, not as a panic, and is not counted as re-validation. Say so.
+- **N-g. §1.3, the codes of a refused command.** It says a refused command takes "the codes of S2's signing-authorization section", but alias writes use `AliasNotAuthorized` (§6.3).
+- **N-h. §6.3, re-pointing an alias.** A `put` that re-points an alias checks only `to`'s branch, so a grant on `to` alone can move the alias away from `expected`'s branch. Study 2 says "the branch involved"; consider both branches.
+
+##### 4. Other D46- and D48-origin fixes in scope
+
+- **S2 §2**
+  - **What I checked:** §2.1's containment, `NodeNotInBase` and G9; §2.2's tables, now with the chunk and multi-splice rules; §2.5, against its vectors (`id1`/`id2`, restore to `E`/`D`, the cycle); §2.7's next base and the coordinates of its example. The example checks: the targets at `[2,3)` and `[4,5)`, the intruder at `[3,4)`, the gap `[2,2)`.
+  - **Result:** consistent, apart from SF1 and N-c.
+- **S2 §4.2 and §4.3**
+  - **What I checked:** the escapes (N1), the citation, `null`, the bounds `64 × 256 KiB = 16 MiB`, `RepositoryMismatch` at step 3a, and the reuse for frontier registrations.
+  - **Result:** consistent.
+- **S2 §5**
+  - **What I checked:** the commit number covering the limit raise; `AheadOfHead`; `FrontierUnknown` after a restore.
+  - **Result:** consistent.
+  - **The resume path** rebuilds a cursor's Frontier from the delivery cache: for each scope DAG, the heads stored before the first retained commit after `n` that touches it, else the current heads. This works whenever the cursor is still covered (inferred).
+- **S2 §6 and §7**
+  - **What I checked:** the catalog rows for `frontier.*`, `request.detail(section, page)`, `request.missing`, `stream.resume(…, frontier_fingerprint, …)`, the alias rules and `PathNotADirectory`.
+  - **Result:** consistent.
+- **S1's derived tables**
+  - **`heights` and `history_order`:** big-endian `u64` keys (B5 §A.1), so byte order is numeric order.
+  - **`intents`:** keyed `(author, intent, dag, OpId)`.
+  - **`heads`:** correct against B5 §B.3, see S6 above.
+  - **`delivery` and `counters`:** they hold the predecessor fingerprint, the next commit number and the generation.
+  - **Result:** consistent, apart from N-d.
+
+##### 5. Not covered
+
+- **Out of scope:** S2 §1, apart from the summary, paging and `waiting` parts of D50; §3, §4.1 and §8's non-D50 rows; and the rest of S1, including `control_levels`, the OpId wake order (C3), the create path, the binding and the journal.
+- **Not modelled, read only:**
+  - D50 rule 1 against a real tree kernel with undo;
+  - FugueMax's own sibling order: my model is plain Fugue with an ID order, run both ways;
+  - partial delivery of a chunk chain to a Phase 5 peer.
+- **Not run:** any Rust code. No S1 or S2 implementation exists. I also did not reproduce Codex's 1,434-comparison model.
+- **Not measured:** the peak memory, the writer time and the redb transaction size of a large paged detail, and cold-load costs. These are P2's and P6's.
+- **Partly read:**
+  - `1b-b5.md`: §A.1–§A.7 and §B.1–§B.4;
+  - ADR 0024: decision 6;
+  - ADR 0025: §5;
+  - study 2 and the S2 semantics study: only the cited rows.

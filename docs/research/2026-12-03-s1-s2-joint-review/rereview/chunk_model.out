@@ -1,0 +1,7 @@
+chunked vs single Insert: 29776 comparisons, 0 mismatches
+mutant A (later chunks also on the Delete): differs in 12496 of 29776
+mutant B (every chunk on H at k): differs in 18636 of 29776
+vector LbcR, bc -> XY, chunks [1,1], mode single: LXYR
+vector LbcR, bc -> XY, chunks [1,1], mode chunk: LXYR
+vector LbcR, bc -> XY, chunks [1,1], mode chunkA: LXRY
+vector LbcR, bc -> XY, chunks [1,1], mode chunkB: LXYR

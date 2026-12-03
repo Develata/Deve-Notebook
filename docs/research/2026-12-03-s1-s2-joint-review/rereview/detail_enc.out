@@ -1,0 +1,17 @@
+record  61 bytes decodes to {'form': 1, 'state': 1, 'op_count': 3, 'tag': 3, 'dbytes': 70, 'received': 1700000000000}
+record 115 bytes decodes to {'form': 2, 'state': 2, 'code': 'Unauthorized:Revoked', 'failing': (0, True), 'tag': 0, 'dbytes': 0, 'received': 1}
+record  70 bytes decodes to {'form': 1, 'state': 2, 'code': 'BaseConflict', 'tag': 16, 'dbytes': 900, 'received': 2}
+record  43 bytes decodes to {'form': 2, 'state': 3, 'received': 3}
+1,500 ops -> section-1 pages 2 ([1024, 476] entries); 70,000-byte detail -> section-2 pages [65536, 4464]; fingerprint 6a7a7a56be877b74
+Hunk, anchors = the failing range's neighbours: 295 bytes, sha ccface87e4447880
+Hunk, anchors = the run's outer neighbours:     295 bytes, sha e9a1a5e01b3d5e65; equal: False
+0x0004 gap,missing RunBroken     : 34 bytes, sha 64190ef5d67ba774
+0x0004 missing,gap (tie order)   : 34 bytes, sha a156775756138db2
+0x0004 gap as GapBroken          : 34 bytes, sha 3406ba00698cfae2
+0x0004 merged [2,3)              : 21 bytes, sha f41c2060f5bb58b1
+record with code 'NodeChanged{name}'   : 75 bytes, sha fa311b438ded8472
+record with code 'NodeChanged:name'    : 74 bytes, sha 3d86ceb8934a561f
+record with code 'NodeChanged'         : 69 bytes, sha 6637f48676caf24a
+0x0013 Revoked, the two candidates       : 131 bytes, sha a92a631455dd2e1c
+0x0013 LeaseExpired, the two candidates  : 131 bytes, sha 0707bf4c947a59c1
+0x0013 Revoked, every host-key grant     : 172 bytes, sha cd174321e9b1e6e5
