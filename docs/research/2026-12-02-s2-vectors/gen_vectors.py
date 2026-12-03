@@ -201,7 +201,7 @@ def main():
         "(the frame no longer verifies, which the digest does not check)",
     )
 
-    # Commands: `doc.edit` with the provisional args of §1's vector table.
+    # Commands: `doc.edit` with the args of S2 §6, as listed in §1.10.
     c0 = bytes.fromhex(l0["ops"]["c0"]["op_id"])
     t0 = bytes.fromhex(l0["ops"]["t0"]["op_id"])
     main_branch = bytes(16)

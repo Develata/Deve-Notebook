@@ -2,7 +2,7 @@
 
 - **What.** The request digest of both write forms, and the local session proof, as the draft [2-s2.md](../../work/2-s2.md) §1 defines them.
   - **Signed entries:** E1–E4.
-  - **Commands:** C1–C5, using `doc.edit` with provisional args. Since study 2 (2026-12-03), its input is tagged splices or whole content.
+  - **Commands:** C1–C5, using `doc.edit` with the args of S2 §6. Since study 2 (D48), its input is tagged splices or whole content.
   - **The session proof:** S1.
 - **How.** [`gen_vectors.py`](gen_vectors.py) encodes from §1 alone. It uses `hashlib` for SHA-256 and `cryptography` 44.0.0 for Ed25519 (RFC 8032, deterministic), and reads no Rust code or output.
   - **Signed entries** use L0's published frames `g1` and `g2` ([`../2026-11-24-b5-vectors/vectors.json`](../2026-11-24-b5-vectors/vectors.json)), read as data. The script recomputes their `OpId`s first.
