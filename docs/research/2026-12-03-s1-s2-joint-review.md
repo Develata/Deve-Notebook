@@ -16,8 +16,10 @@
   Detail the plan defers to P2, P5, P6 or P7 is a should-fix at most.
 - **Verdicts:**
   - **Codex: BLOCK,** 13 blockers. Every published vector, E1–E4, C1–C5 and the session proof, was reproduced by its own encoder, C2–C4 for the first time.
-  - **Opus: BLOCK,** 1 blocker. Its models found S1 §7's index exact (9,000 random histories, two mutants caught) and S2 §2.2's single-splice rules sound (15,168 requests, all twelve vectors).
+  - **Opus: BLOCK,** 1 blocker. Its models found S1 §7's index exact and S2 §2.2's single-splice rules sound (15,168 requests, all twelve vectors).
 - **Evidence kept:** `2026-12-03-s1-s2-joint-review/` holds the Opus reviewer's three models and their output.
+  - **A gap in it.** Some lines of the kept `.out` files cannot be produced by the kept scripts: the "larger" and mutant lines of `reach_model.out`, the mutant lines of `overlap_model.out`, and the `abcd` line of `splice_model.out`. The reviewer ran variants it did not keep.
+  - **Rerun by the verifier:** every line the kept scripts print reproduces. Its own harnesses reproduced the other claims, except one number: the mutant without the same-chain check failed 14,584 and 12,560 checks in two reconstructions, not 8,452. The model's power stands; the number does not.
 - **Disposition:** section 3, once Claude has verified each finding.
 - **Paths:** home-directory and scratch paths are redacted.
 
@@ -518,4 +520,108 @@ All in `<scratch>/joint-review/opus-scratch/`:
 
 ## 3. Disposition
 
-Pending: Claude verifies each finding against the cited files before any change.
+### How the findings were checked
+
+- **Two fresh Opus verifiers** checked every finding against the cited files: one took section 1, one section 2. Their reports are kept locally, not committed.
+  - They are the author's model family. So their grades did not set the scope: **every one of the 14 reviewer blockers is fixed,** and the narrow re-review covers all 14.
+- **Claude checked by hand:**
+  - ADR 0024 decision 6 (`adr/0024:194–221`) and gate A1 (`2.md:26`), against C1, C5, C9 and C14;
+  - B5's fixpoint rule (`1b-b5.md:243–265`), against C3.
+- **Claude's experiment for C3:**
+  - **The change:** `Ledger::settle` ordered its work list by `OpId` instead of by arrival, as a throwaway patch.
+  - **The result:** `cargo test --locked -p deve-ledger` passed, every suite 0 failed. The patch was reverted.
+  - **What it shows:** no existing test pins the arrival order. B5 fixes no order beyond the replica limits (`1b-b5.md:265`).
+- **The numbering:** C1–C13 are section 1's blockers 1–13. C14–C31 are its other items, in order. B1, S1–S10, NV1–NV2 and N1–N13 are section 2's.
+
+### Counts
+
+| | Blockers |
+|---|---|
+| The reviewers | 14 (Codex 13, Opus 1) |
+| Claude, after verification | 6: C1, C2, C3, C5(b), C9, B1 |
+
+The other eight are real defects at should-fix level. Each is still fixed in r2.
+
+### Fix groups
+
+| Group | Findings | Re-reviewed by |
+|---|---|---|
+| **J. The journal** (S2 §1.8) | C1, C2, C14, C15, C16, C17 | `codex-reviewer` |
+| **O. Create, open, binding** (S1 §1, S2 §1.5) | C6, C7, C20 | `codex-reviewer` |
+| **T. S1's derived tables and index** | C3, C4, C13, C18, C24–C29, S4, S5, S6 | `codex-reviewer`; S5(a) and S6 also Opus |
+| **A. Branch aliases** | C8, C19, S9(b) | both |
+| **K. Settlement** (S2 §1.5, §1.6) | C5, C22 (copy refusal) | `codex-reviewer` |
+| **C. One code list** | S10, S3, S8, C21, C22 (codes), N13 | both |
+| **R. Record and receipt layout** | B1, C9, C10 | after the study: Opus |
+| **D. Decided with Codex first** (D46, D48 or the plan changes, or no option dominates) | S2, S7, S9(a), C11, C12, C30, B1's content choices; the plan's wording on revoking a device | Opus |
+| **X. Text** | S1 (multi-splice order), S9(c), C23, C31, N1–N12; the stale `2-s2.md:361`; the stray header row of S1 §11 | the reviewer of the section |
+
+### One row per finding
+
+| Finding | Reviewer | Verified | Claude | Origin | Group |
+|---|---|---|---|---|---|
+| C1 a rejection can delete the only draft | BLOCKER | confirmed | BLOCKER | Claude | J |
+| C2 the journal check leaves the request ID unprotected | BLOCKER | confirmed | BLOCKER | Claude | J |
+| C3 pending arrival order lost at reopen | BLOCKER | confirmed, beyond the limits | BLOCKER; fix: wake in `OpId` order, in the reference and the store | Claude, against the plan | T |
+| C4 control ops' author and level | BLOCKER | partly: derivable | SHOULD_FIX; a derived table | Claude | T |
+| C5 `rejected_seen` | BLOCKER | (a) confirmed, (b) confirmed | (a) SHOULD_FIX, (b) BLOCKER | Claude | K |
+| C6 first creation of the store | BLOCKER | partly | SHOULD_FIX | Claude | O |
+| C7 repository binding | BLOCKER | (a) partly, (b) confirmed | SHOULD_FIX | Claude | O |
+| C8 alias writes | BLOCKER | confirmed | SHOULD_FIX | Claude, D48 | A |
+| C9 a receipt over 2 MiB | BLOCKER | confirmed | BLOCKER | Claude, D46 R1 | R |
+| C10 a detail over one redb value | BLOCKER | partly: beyond the server target | SHOULD_FIX | D46, Claude | R |
+| C11 a wide Frontier cannot be named | BLOCKER | confirmed | SHOULD_FIX | D48 | D |
+| C12 revoking a device over 16 MiB | BLOCKER | partly: over 60,349 grants | SHOULD_FIX | D48 | D |
+| C13 `u32` counters | BLOCKER | confirmed, unreachable | SHOULD_FIX; widen before schema v1 | Claude, D48 | T |
+| C14 journal creation order | SHOULD_FIX | confirmed | SHOULD_FIX | Claude | J |
+| C15 cleanup and `abandon` races | SHOULD_FIX | confirmed | SHOULD_FIX | Claude | J |
+| C16 re-run after `JournalKeyUnavailable` | SHOULD_FIX | confirmed | SHOULD_FIX | Claude | J |
+| C17 the recovery table | SHOULD_FIX | partly | SHOULD_FIX | Claude | J |
+| C18 raise, predecessor fingerprint, rebuild | SHOULD_FIX | confirmed | SHOULD_FIX | Claude, D48 | T |
+| C19 alias pages | SHOULD_FIX | confirmed | SHOULD_FIX | D48, Claude | A |
+| C20 redb locks and restore errors | SHOULD_FIX | partly | SHOULD_FIX | the plan, Claude | O |
+| C21 handshake and duplicate call IDs | SHOULD_FIX | confirmed | SHOULD_FIX | Claude | C |
+| C22 several authors, command codes, copy refusal | SHOULD_FIX | confirmed | SHOULD_FIX | Claude | C, K |
+| C23 layout rule against fields | NICE | confirmed | NICE | Claude | X |
+| C24 chain tie-break | SHOULD_FIX | confirmed | SHOULD_FIX | Claude | T |
+| C25 the 0.24 s figure | SHOULD_FIX | confirmed, conservative | NICE | Claude | T |
+| C26 the entry scan for small `F` | SHOULD_FIX | confirmed | SHOULD_FIX; take the cheaper exact check | Claude, against the plan | T |
+| C27 the revocation key | SHOULD_FIX | confirmed | SHOULD_FIX | Claude | T |
+| C28 P1's units and oracle | SHOULD_FIX | partly | NICE | Claude | T |
+| C29 the probe's extrapolation | SHOULD_FIX | confirmed | SHOULD_FIX | Claude | T |
+| C30 history checks on a cold load | NEEDS_VERIFICATION | confirmed gap | NV | Claude | D |
+| C31 vector inputs | NICE | confirmed (C1; C5 is valid) | NICE | Claude | X |
+| B1 the `detail` bytes | BLOCKER | confirmed | BLOCKER | D46, Claude | R, D |
+| S1 multi-splice order | SHOULD_FIX | confirmed | SHOULD_FIX | D46, D48 | X |
+| S2 multi-DAG undo and redo against §2.3 | SHOULD_FIX | confirmed | SHOULD_FIX | D46 | D |
+| S3 tree codes and restore | SHOULD_FIX | confirmed | SHOULD_FIX | D46 | C |
+| S4 the raise has no commit number | SHOULD_FIX | partly | SHOULD_FIX | Claude, D48 | T (with C18) |
+| S5 `full(d)`, revocation key, tie-break | SHOULD_FIX | (a) confirmed, (b) and (c) partly | SHOULD_FIX | the plan, Claude | T (with C24, C27) |
+| S6 read-side structures | SHOULD_FIX | confirmed; the read cut partly | SHOULD_FIX | D48, D46 | T |
+| S7 "knows of" against "admitted" | SHOULD_FIX | confirmed; the first repair is unsafe | SHOULD_FIX | D46 | D |
+| S8 `ClockUnavailable` recorded | SHOULD_FIX | confirmed | SHOULD_FIX | Claude | C |
+| S9 large inserts, alias grant, `redo.ops` | SHOULD_FIX | (a), (b) confirmed; (c) partly | (a), (b) SHOULD_FIX; (c) NICE | D46, D48 | D, A, X |
+| S10 one code list | SHOULD_FIX | confirmed | SHOULD_FIX | the plan | C |
+| NV1 stale-base command cost | NV | premise confirmed | NV; a P5 measurement | D46 | X |
+| NV2 a 16 MiB request holds the writer | NV | confirmed | NV; a P6 measurement | D48 | X |
+| N1 §4.2's lost escapes | NICE | confirmed | NICE | D48 | X |
+| N2 base64 citation | NICE | confirmed | NICE | D48 | X |
+| N3 the `null` id | NICE | confirmed | NICE | D48 | X |
+| N4 C1 is not a valid edit | NICE | partly (C1 only) | NICE | Claude | X |
+| N5 `anchor.create` and the next base | NICE | partly | SHOULD_FIX for the next base | D48, D46 | X |
+| N6 an edit whose base lacks the document | NICE | confirmed | NICE | D46 | X |
+| N7 the predecessor fingerprint | NICE | confirmed | with C18 | D48 | T |
+| N8 a cursor ahead of the head | NICE | confirmed | NICE | D48 | X |
+| N9 a quiet subscriber | NICE | confirmed | optional | D48 | — |
+| N10 what a batch's view change needs | NICE | confirmed | NICE | D48 | X |
+| N11 `h` overflow | NICE | confirmed | with C13 | D48 | T |
+| N12 human path output | NICE | confirmed | optional; would change D48 | D48 | — |
+| N13 the order of `delete`'s checks | NICE | confirmed | NICE | D46 | C |
+
+### The next steps
+
+1. **Groups J, O, T, A, K, C and X** are fixed in S1 and S2 r2.
+2. **Group D, and R's content choices,** go to a short study with Codex. Claude's positions are written first. The owner then sees the joint record, as with D46 and D48.
+3. **C3 also needs a code change:** `Ledger::settle` wakes in `OpId` order. It lands as its own item, with a differential test that wakes two ops competing for room on one dependency, and a cross-model review.
+4. **One narrow re-review of r2** covers all 14 reviewer blockers and every fix. `codex-reviewer` takes Claude-origin fixes; Opus takes study-origin fixes, and fixes settled in the new study.
+5. **Then sign-off.** The stop rule applies (`review-convergence-stop-rule`).
