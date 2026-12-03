@@ -1103,3 +1103,74 @@ section 2 page 0
 整数宽度、大小端、`str` 长度、option 判别字节按 S1 明引的 B5 §A.1 展开。夹具选择的 key、ID、摘要、时间、Frontier 和可见变化标志均已在上方给定。三条展示值按字段编码后，又从展示的十六进制重新展开，长度与指纹一致。[B5 原语](~/gitclone/Deve-Notebook/docs/work/1b-b5.md:62)
 
 **未覆盖**：未重审 r2 已判 RESOLVED 且与此次差异无关的 C 行，未重跑全量 B5、P1、Cargo 或旧请求摘要向量。未进行真实双进程、断电、跨挂载锁或 P2/P5/P6/P7 实现验收。三个字节样例验证记录布局及歧义，未构造对应的真实签名历史，也未测量 RSS、吞吐或冷回放性能。
+## 6. Fix verification of r4 (`431834004`)
+
+- **The round, by the owner's choice:** after three rounds with blockers (13, 12, 7), the last round verifies the fixes and checks the delta only. Defects in unchanged text are should-fix and close without another round.
+- **Codex** (`gpt-6.2-astra`, max, read-only; exit 0, 1,131 s): **BLOCK,** 5 blockers, all in text r4 added. Of section 5's 8 blocker rows, 5 resolved and 3 partly; of its 9 other rows, 7 resolved, 1 partly and 1 not (C3 and C30, which need code).
+
+### 6.1 Codex (verbatim)
+
+**BLOCK — S1/S2 r4 仍不能联合签核。** 有 5 个阻断项。其中，已提交的编辑仍可在用户只重跑一次时重复生效，`RequestConflict` 的归档流程不能可靠重入，新的 Hunk 布局还允许合法请求产生连 `u64` 都无法表示的回执。
+
+审查前后均确认分支为 `main`，HEAD 为 `431834004456d5c9f149fd6c67b771119fb5ad49`，含未跟踪文件的工作树状态均为空。指定四文件的 `git diff --check` 通过。第 5 节摘要写了 7 个 blocker，原表实际有 **8 行**。下文覆盖这 8 行、9 行“其余发现”和上轮全部 20 个 `PARTLY` 项。[第 5 节原表](~/gitclone/Deve-Notebook/docs/research/2026-12-03-s1-s2-joint-review.md:941)
+
+##### 阻断项
+
+1. **BLOCKER — 完成通知可以被无关命令消费，原编辑随后重复提交。** `doc.edit --merge` 插入一个 `X`，host 已提交但原 CLI 丢了回执。另一 CLI 用 `list --status` 出队并留下 `.done`。此时同实例中一次无关的 `init` 会打印、删除这张通知并继续。原用户随后只重跑一次编辑，扫描已空，CLI 以新 ID 再插入一个 `X`。host 对每个 ID 都只提交了一次，文档仍得到 `XX`。最小修复是让完成回执按原动作保留，允许重跑者凭原请求 ID 取回。无关扫描可以展示回执，只有对该动作的确认才能消费它。对仍命中原动作的写入，新建 ID 应沿用已有的 `--new-action` 确认。[完成通知的消费规则](~/gitclone/Deve-Notebook/docs/work/2-s2.md:345) · [恢复与重跑规则](~/gitclone/Deve-Notebook/docs/work/2-s2.md:372)
+
+2. **BLOCKER — `RequestConflict` 的固定归档名不能同时满足崩溃重试和 D51 的材料保留。** `abandon` 发布 `K-I-conflict.rej` 后、删除 `.req` 前被杀。再次 `abandon` 仍须无覆盖发布同名文件，会遇到 `EEXIST`。普通 `.rej` 的复用规则要求匹配终局回执指纹，这条路径明确没有指纹。即使把“文件已存在”当作成功，同一 `(K,I)` 先后出现两个不同的冲突摘要时，第二份材料也会被误认成第一份。最小修复是把冲突请求的 `repo` 和 `digest` 纳入归档身份，重试时校验完整四元组、内容校验和及错误码。匹配才复用，异件另存，持久化后再删 `.req`。[S2 发布规则](~/gitclone/Deve-Notebook/docs/work/2-s2.md:324) · [冲突归档](~/gitclone/Deve-Notebook/docs/work/2-s2.md:399) · [D51 增补](~/gitclone/Deve-Notebook/docs/research/2026-11-18-decision-log.md:53) · [Linux `link(2)`]((https://man7.org/linux/man-pages/man2/link.2.html))
+
+3. **BLOCKER — 每个 Hunk 重复整条 splice 的存活段，合法回执可超过 `detail_bytes: u64`。** 取一条旧文档的 `n` 个字符，在每个相邻字符间各插入一个新字符，再按旧基线用一个位置 splice 删除 `[0,n)`。规范产生 `n−1` 个断口，每个 Hunk 都要重写 `n` 个单字符存活段。每段至少 56 字节，来自两个 `u32` 端点、一个 `u64` 计数和一个 40 字节的 `Run`。取 `n = 600,000,000`，当前字符数为 `1,199,999,999`，用单父链即可让事件数和父链接数也低于 B5 上限。仅存活段就需要 **20,159,999,966,400,000,000 字节**，已超过 `u64::MAX`。分页解决不了头部长度无法编码的问题。最小修复是每个 splice 只编码一次完整存活段，各 Hunk 引用它，或只编码该断口所需的局部段和锚。应在冻结字节布局前修订向量。[Hunk 拆分与新覆盖规则](~/gitclone/Deve-Notebook/docs/work/2-s1.md:209) · [回执长度字段](~/gitclone/Deve-Notebook/docs/work/2-s1.md:167) · [B5 的实际容量限制](~/gitclone/Deve-Notebook/docs/work/1b-b5.md:229)
+
+4. **BLOCKER — 批量撤销重启后缺原动作身份，无法唯一确定“上一个已提交批次的链尾”。** `.cut` 保存仓库、实例、设备、`F` 和原因。原 `intent`、已提交批次的请求身份和链尾均未列入。设首批已提交并正常删除 `.req`，另一笔独立签名条目又用不同 `intent` 在相同 `F` 上撤销同一组 grant。B5 允许同一 grant 有多个撤销。此时杀掉批处理，重启者能看见两条合法链，也能判断哪些 grant 已撤销，但现存记录不能说明哪条链属于这个动作。任选链尾都会在一种合法历史中接错。最小修复是在 `.cut` 保存原 `intent` 并校验 `F`、原因，发送每批前持久记录其请求 ID、摘要和预期链尾，凭匹配终局推进后再释放该批的恢复材料。[命令输入含 intent](~/gitclone/Deve-Notebook/docs/work/2-s2.md:1128) · [链尾与 cut 文件](~/gitclone/Deve-Notebook/docs/work/2-s2.md:1155) · [B5 撤销有效性](~/gitclone/Deve-Notebook/docs/work/1b-b5.md:296)
+
+5. **BLOCKER — CLI 本地拒绝超宽撤销后，ADR 0025 要求保留的草稿没有来源。** 默认 `revoke device` 在签名和发送前返回 `BaseNotRepresentable`，因此没有 host 回执，也没有由终局拒绝生成的 `.rej`。S2 却规定此错误的草稿文件从 rejected record 生成。此时 CLI 退出，原 `F`、`intent`、设备和原因没有规定的恢复副本。最小修复是为本地 G9 拒绝直接保存这组未签名输入并报告路径，继续保留“零发送”的正确行为。[S2 本地 G9 拒绝](~/gitclone/Deve-Notebook/docs/work/2-s2.md:1156) · [S2 草稿来源](~/gitclone/Deve-Notebook/docs/work/2-s2.md:420) · [ADR 0025 的写端保稿要求](~/gitclone/Deve-Notebook/docs/adr/0025-op-v1.md:172)
+
+##### 其余需修订的 r4 差异
+
+| 级别 | 位置、反例、影响与最小修复 |
+|---|---|
+| **SHOULD_FIX** | S1 把数据库文件探锁的任何失败都映射为 `LocksUnsupported`，四行后又承诺第二个 host 收到 `StoreLocked`。在支持锁且已有 writer 的文件上，竞争者在预检就返回，走不到后面的错误映射。应把锁冲突映射为 `StoreLocked`，把经回退仍不支持锁映射为 `LocksUnsupported`。现有 B6 测试直接调用 redb，未经过此预检。[S1 打开规则](~/gitclone/Deve-Notebook/docs/work/2-s1.md:32) · [B6 测试入口](~/gitclone/Deve-Notebook/crates/deve-proto-bench/tests/redb_lock.rs:28) · [redb 5.0.0 加锁源码](https://github.com/cberner/redb/blob/v5.0.0/src/tree_store/page_store/page_manager.rs#L752-L772) |
+| **SHOULD_FIX** | 普通 open 只检查正式名存在，随后调用 `create_with_backend`。若 `ledger.redb` 已被截成零字节，redb 会先扩展文件、写新库头，应用随后才发现缺 `meta`。这会改变故障现场，也越过“只有 `init` 创建”的边界。持发布锁在同一 fd 上先拒绝零长度正式文件，测试应断言返回 `StoreCorrupt` 且大小仍为零。[S1 普通 open](~/gitclone/Deve-Notebook/docs/work/2-s1.md:29) · [redb builder](https://github.com/cberner/redb/blob/v5.0.0/src/db.rs#L2479-L2495) · [redb 初始化分支](https://github.com/cberner/redb/blob/v5.0.0/src/tree_store/page_store/page_manager.rs#L1176-L1195) |
+| **SHOULD_FIX** | `.done` 发布后、`.req` 删除前停机，再执行 `list --status`，同一终局会触发第二次无覆盖发布。若中间恢复了 host 备份，崩溃表所说的“得到同一回执”也未必成立。应给已有 `.done` 规定四元组和回执指纹的复用检查，两文件并存时按当前 host 判决处理，并标明旧通知所属的判决。[出队步骤](~/gitclone/Deve-Notebook/docs/work/2-s2.md:337) · [崩溃与恢复两条规则](~/gitclone/Deve-Notebook/docs/work/2-s2.md:414) |
+| **SHOULD_FIX** | `.done` 必须写原方法与目标，但 `.req` 对签名条目只保留规范帧和可选路径。设备 K 只有一项 grant G 时，相同 cut、intent、原因下，`revoke grant(G)` 与 `revoke device(K)` 可产生相同帧。代为出队的进程无法从帧恢复原目标是 G 还是 K。把原 CLI 方法与带类型的目标保存在 `.req` 的校验范围内即可。[条目字段](~/gitclone/Deve-Notebook/docs/work/2-s2.md:288) · [通知字段](~/gitclone/Deve-Notebook/docs/work/2-s2.md:345) · [目标定义](~/gitclone/Deve-Notebook/docs/work/2-s2.md:382) |
+| **SHOULD_FIX** | S1 新增的“被唤醒的请求 op 列一次”对 `[P,P,X]` 有歧义。若旧 `P` 已 parked，两次 `P` 帧都返回 `duplicate`，`X` 才唤醒它。回执必须有三项 `[duplicate, duplicate, new]`，提交事件里 `P` 首次接纳一次。将“一次”限定为“每次帧出现各一项，唤醒不额外加项”。[S1 新句](~/gitclone/Deve-Notebook/docs/work/2-s1.md:86) · [S1 按出现次数存储](~/gitclone/Deve-Notebook/docs/work/2-s1.md:176) · [S2 逐帧规则](~/gitclone/Deve-Notebook/docs/work/2-s2.md:177) |
+| **NICE_TO_HAVE** | 重建时与旧 generation 比较，能保证与可读取的上一代不同。只剩主表时，旧值所在的派生 `counters` 已不存在，无法执行这次比较，也无法严格证明所有旧 cursor 失效。应明确“旧值可读时排除该值，只剩主表时生成全新随机值”的保证范围。前缀和 Frontier 指纹仍可校验游标内容。[S1 重建](~/gitclone/Deve-Notebook/docs/work/2-s1.md:237) · [S2 游标承诺](~/gitclone/Deve-Notebook/docs/work/2-s2.md:1005) · [计划的纯主表重建](~/gitclone/Deve-Notebook/docs/work/2.md:387) |
+| **NICE_TO_HAVE** | S2 §1.12 仍把“仅匹配终局才能出队”引作现行计划，实际计划已列出 D51 的三种例外。r4 变更摘要也写“七个”，同表却列到 blocker 8。这会误导后续验收清单。把前者标为旧计划措辞，把后者改为八行。[S2 §1.12](~/gitclone/Deve-Notebook/docs/work/2-s2.md:548) · [现行计划](~/gitclone/Deve-Notebook/docs/work/2.md:322) · [r4 摘要](~/gitclone/Deve-Notebook/docs/work/2-s2.md:1396) |
+
+##### 第 5 节逐项判定
+
+**原阻断表的 8 行**
+
+| 原行 | r4 判定及位置 | 同一处涉及的上轮 `PARTLY` 项 |
+|---|---|---|
+| 945　重跑重复写 | **PARTLY**。同路径改指会要求确认。单次状态查询后立即重跑也有通知保护，但无关命令仍能提前消费通知。[S2 §1.8](~/gitclone/Deve-Notebook/docs/work/2-s2.md:374) | **#4、C16 均 PARTLY** |
+| 946　首次创建恢复目录 | **RESOLVED**。在原例已有持久 state root 的条件下，创建者和接管者都须先同步它，才可使用 `journal/` 或 `rejected/`。[S2 目录规则](~/gitclone/Deve-Notebook/docs/work/2-s2.md:287) · [首次拒绝用例](~/gitclone/Deve-Notebook/docs/work/2-s2.md:516) | **C1 RESOLVED**。**#1 发布接管 RESOLVED**，包括下一行的开库窗口 |
+| 947　普通 open 与发布竞态 | **RESOLVED**。正式名存在性检查、目录同步和实际 redb open 都在发布锁内。名字不存在就结束本次 open。[S1 §1](~/gitclone/Deve-Notebook/docs/work/2-s1.md:29) | **C6 RESOLVED** |
+| 948　旁文件探锁 | **RESOLVED**，就原单 writer 反例。现在探测数据文件，redb 使用同一打开文件。竞争时的错误码另见上表。任一 savepoint restore 错误仍会丢弃事务并停机。[S1 数据文件](~/gitclone/Deve-Notebook/docs/work/2-s1.md:32) · [restore 错误](~/gitclone/Deve-Notebook/docs/work/2-s1.md:306) | **O（restore poison 与锁前置）、C20 均 RESOLVED** |
+| 949　撤销 G9 与跨批 parents | **PARTLY**。从冻结 `r1` 复算，32,762 个父项的 body 为 1,048,558 字节，32,763 个为 **1,048,590**，正确地在签名前拒绝。正常连续运行的跨批父项已定，重启后仍可能认错链尾。[r1 原始夹具](~/gitclone/Deve-Notebook/docs/research/2026-11-24-b5-vectors/vectors.json:168) · [S2 §6.2](~/gitclone/Deve-Notebook/docs/work/2-s2.md:1154) | **SF2 PARTLY** |
+| 950　撤销 cut 文件串实例 | **PARTLY**。跨仓库、同仓库不同路径的命名碰撞已修，删除持锁并同步目录。同实例、同设备的原动作与批次身份仍不足。[S2 cut 文件](~/gitclone/Deve-Notebook/docs/work/2-s2.md:1163) | — |
+| 951　P6 无法构造 command claim | **RESOLVED**。多 op 命令验证终局原子性，多帧签名条目先产生 `waiting`，补依赖后再测终局。恢复断言按无记录、claim、终局三态区分。[P6 两组用例](~/gitclone/Deve-Notebook/docs/work/2.md:495) · [计划恢复规则](~/gitclone/Deve-Notebook/docs/work/2.md:324) | **J（crash 与 restore 三态）、C17 均 RESOLVED** |
+| 952　`unplaced → TRASH` | **RESOLVED**。新增格明确返回 `TargetTrashed`。E12 的祖先恢复后入垃圾箱，纯文本 undo 的 `T₀ = T₁`，符合 D50 的两侧存活判据。[状态表](~/gitclone/Deve-Notebook/docs/work/2-s2.md:714) · [E12 验收例](~/gitclone/Deve-Notebook/docs/work/2-s2.md:868) | **SF1(e) RESOLVED**，同名 holder 部分见下表 |
+
+**“其余发现”的 9 行**
+
+| 原行 | r4 判定及位置 | 同一处涉及的上轮 `PARTLY` 项 |
+|---|---|---|
+| 958　孤儿顺序与锁交接 | **RESOLVED**。`list --status`、`abandon` 和恢复共用实例锁。检查结果随仍上锁的条目返回，删除前没有交接空窗。[实例锁](~/gitclone/Deve-Notebook/docs/work/2-s2.md:316) · [检查出口](~/gitclone/Deve-Notebook/docs/work/2-s2.md:364) | **J（孤儿恢复顺序）、C14、#3、C15 均 RESOLVED** |
+| 959　Hunk 段界与锚 | **RESOLVED**，就字节歧义。`aXYb` 只能编码为一个侵入段、两个 run，detail 为 **424 字节**。`a🙂bc` 的两个存活目标也与 S2 示例相符。新布局的长度溢出见阻断项 3。[S1 两个向量](~/gitclone/Deve-Notebook/docs/work/2-s1.md:222) · [S2 示例](~/gitclone/Deve-Notebook/docs/work/2-s2.md:847) | **SF1(c) RESOLVED** |
+| 960　占名节点与重合角色 | **RESOLVED**。列出所有 holder，按原始 ID 排序去重，`WouldCreateCycle(n,n)` 只列一个节点。[S1 节点布局](~/gitclone/Deve-Notebook/docs/work/2-s1.md:198) · [S2 create](~/gitclone/Deve-Notebook/docs/work/2-s2.md:768) | **SF1(e) RESOLVED** |
+| 961　被唤醒的请求帧 | **PARTLY**。原例 `[P,X]` 的回执与事件已正确区分，`[P,P,X]` 仍需补足逐次出现的措辞。[S1 §2](~/gitclone/Deve-Notebook/docs/work/2-s1.md:86) | — |
+| 962　P4 稳定码 | **RESOLVED**，规格层。实际 `decode()` 先核对卡内 repo，`restore()` 随后调用 `verify_pin()`。末级 symlink 的 `ELOOP`、FIFO 的文件类型检查和普通 I/O 也已分别指定。[S2 码表](~/gitclone/Deve-Notebook/docs/work/2-s2.md:1298) · [纸卡实现](~/gitclone/Deve-Notebook/apps/deve/src/paper_card.rs:89) · [FIFO 检查](~/gitclone/Deve-Notebook/apps/deve/src/root_file.rs:427) · [Linux `open(2)`](https://man7.org/linux/man-pages/man2/open.2.html) | **C（P4 稳定码）RESOLVED** |
+| 963　计划遗漏 D51 | **RESOLVED**。主数据清单已列 live claim 的 op ID，计划也列全三种显式放弃条件。新增冲突归档的崩溃问题见阻断项 2。[计划主数据](~/gitclone/Deve-Notebook/docs/work/2.md:37) · [出队条件](~/gitclone/Deve-Notebook/docs/work/2.md:322) | — |
+| 964　损坏基本名后反复写 `.rej` | **RESOLVED**。先核验并复用已有后缀。原例已有合格 `-1.rej` 时不会生成 `-2.rej`。[S2 复用规则](~/gitclone/Deve-Notebook/docs/work/2-s2.md:354) | — |
+| 965　过期 ref 与 generation | **PARTLY**。重注册上限已正确限定为 524,287 heads。已知上一代时会重抽，纯主表重建仍缺少比较值。[S2 ref 上限](~/gitclone/Deve-Notebook/docs/work/2-s2.md:1095) · [S1 generation](~/gitclone/Deve-Notebook/docs/work/2-s1.md:243) | **N-a RESOLVED，N-d PARTLY** |
+| 966　C3 与 C30 实证 | **NOT**，两项所需的实现证据均未补齐。规格已列出验收条件，代码现状见下节。[S1 唤醒验收](~/gitclone/Deve-Notebook/docs/work/2-s1.md:520) · [冷加载验收](~/gitclone/Deve-Notebook/docs/work/2-s1.md:528) | **C3 PARTLY，C30 仍为 NOT** |
+
+##### Outside the delta
+
+- **NEEDS_VERIFICATION — C3。** 当前 `Ledger::settle` 仍从 `BTreeSet<usize>` 弹出最小到达索引。当两个 op 争最后一个容量名额，到达顺序与 `OpId` 顺序相反时，两种调度可以选出不同胜者。按 S1 已列的独立工作项更新参考实现，并以两种到达顺序做差分。[参考队列](~/gitclone/Deve-Notebook/crates/deve-ledger/src/ledger.rs:477) · [S1 验收](~/gitclone/Deve-Notebook/docs/work/2-s1.md:333)
+- **NEEDS_VERIFICATION — C30。** 当前 B6 冷加载仍对每条历史记录调用 `text.apply`，不能据此证明零历史复验。验收仍需可信回放入口，以及 10³、10⁴、10⁵ 三档的热冷对照和下一次追加结果。[冷加载循环](~/gitclone/Deve-Notebook/crates/deve-proto-bench/src/spike2/store.rs:473) · [S1 冷加载指标](~/gitclone/Deve-Notebook/docs/work/2-s1.md:408)
+- **SHOULD_FIX — P7 首次建立 state root 的前提。** r4 已修好持久根目录下首次创建 `journal/`、`rejected/` 的原例。现有 unlock 路径本身可以新建 `~/.deve`，对应 helper 没有同步其父目录。若 P7 接管这样一个新根，仅同步根内条目不能保证根名在断电后可达。P7 应在首次依赖该根前确立其父目录项已持久。[根目录调用](~/gitclone/Deve-Notebook/apps/deve/src/unlock.rs:19) · [目录创建实现](~/gitclone/Deve-Notebook/apps/deve/src/key_file.rs:105) · [Linux `fsync(2)`](https://man7.org/linux/man-pages/man2/fsync.2.html)
+
+**验证边界。** 实际复算了第 5 节三条记录的长度和 SHA-256 指纹、`r1` 的 G9 临界值及 Hunk 长度下界。并发、断电和跨批反例均为规格允许的执行顺序推导。未运行 Rust 工作区测试、真实断电或挂载实验、P2/P4/P6/P7 端到端验收，也未对 r4 以外的文本作全面审计。
