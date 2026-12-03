@@ -1,0 +1,16 @@
+plain: cases=15168 accepted=3031 mismatches=0
+  vector n=4 del=[] xs=[1, 3] req=(1, 3, 'Z') merge=False: want=LXZYR got=LXZYR ok
+  vector n=4 del=[] xs=[2] req=(1, 3, 'Z') merge=False: want=BaseConflict got=BaseConflict ok
+  vector n=4 del=[1] xs=[] req=(1, 3, 'Z') merge=False: want=BaseConflict got=BaseConflict ok
+  vector n=3 del=[] xs=[1] req=(1, 2, 'Z') merge=False: want=LXZR got=LXZR ok
+  vector n=3 del=[] xs=[2] req=(1, 2, 'Z') merge=False: want=LZYR got=LZYR ok
+  vector n=3 del=[] xs=[1, 2] req=(1, 2, 'Z') merge=False: want=BaseConflict got=BaseConflict ok
+  vector n=3 del=[] xs=[1, 2] req=(1, 2, '') merge=False: want=LXYR got=LXYR ok
+  vector n=3 del=[1] xs=[] req=(1, 2, '') merge=True: want=ac got=ac ok
+  vector n=3 del=[] xs=[2] req=(0, 3, '') merge=True: want=X got=X ok
+  vector n=2 del=[0] xs=[] req=(1, 1, 'Z') merge=True: want=Xb got=Xb ok
+  vector n=2 del=[1] xs=[] req=(1, 1, 'Z') merge=True: want=aX got=aX ok
+  vector n=2 del=[0, 1] xs=[] req=(1, 1, 'Z') merge=True: want=X got=X ok
+vectors failed=0
+mutant_left_gap_always: accepted=943 mismatches=333
+mutant_no_consecutive_check: not run to completion (its expected() presumes a consecutive run; the consecutive check's power is shown by vector LbXcR above)

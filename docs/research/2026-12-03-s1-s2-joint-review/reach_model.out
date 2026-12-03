@@ -1,0 +1,5 @@
+variant=s1_as_specified histories=3000 failures=0
+python3 -I reach_model.py  1.20s user 0.01s system 99% cpu 1.215 total
+variant=merge_tables_only histories=3000 failures=149431
+variant=s1_as_specified larger: histories=6000 n=20..40 failures=0
+mutant_scan_without_same_chain_check: failures=8452

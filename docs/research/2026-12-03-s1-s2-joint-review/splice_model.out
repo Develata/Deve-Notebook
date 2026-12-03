@@ -1,0 +1,4 @@
+rev_list: ordered two-splice requests=259 mismatches=0
+desc_start: ordered two-splice requests=259 mismatches=55
+  first mismatch: B=[] splices=[(0, 0, 'X'), (0, 0, 'Y')] meaning=['X', 'Y'] got=['Y', 'X']
+B=abcd splices [(1, 0, 'X'), (1, 2, '')] meaning ['a', 'X', 'd'] rev_list ['a', 'X', 'd'] desc_start ['a', 'c', 'd']
