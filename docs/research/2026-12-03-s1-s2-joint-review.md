@@ -1174,3 +1174,8 @@ section 2 page 0
 - **SHOULD_FIX — P7 首次建立 state root 的前提。** r4 已修好持久根目录下首次创建 `journal/`、`rejected/` 的原例。现有 unlock 路径本身可以新建 `~/.deve`，对应 helper 没有同步其父目录。若 P7 接管这样一个新根，仅同步根内条目不能保证根名在断电后可达。P7 应在首次依赖该根前确立其父目录项已持久。[根目录调用](~/gitclone/Deve-Notebook/apps/deve/src/unlock.rs:19) · [目录创建实现](~/gitclone/Deve-Notebook/apps/deve/src/key_file.rs:105) · [Linux `fsync(2)`](https://man7.org/linux/man-pages/man2/fsync.2.html)
 
 **验证边界。** 实际复算了第 5 节三条记录的长度和 SHA-256 指纹、`r1` 的 G9 临界值及 Hunk 长度下界。并发、断电和跨批反例均为规格允许的执行顺序推导。未运行 Rust 工作区测试、真实断电或挂载实验、P2/P4/P6/P7 端到端验收，也未对 r4 以外的文本作全面审计。
+
+## 7. Sign-off
+
+- **r5** (`14570df2d`, status lines `7337063ff`) answers section 6: its five blockers, its should-fix and nice rows, and the P7 note. Claude read the whole r5 delta and ran the mechanical checks (table columns, the code list, `git diff --check`).
+- **The owner signed off S1 and S2 at r5** (D52, 2026-12-03), without a further review round. D52 lists what stays open.

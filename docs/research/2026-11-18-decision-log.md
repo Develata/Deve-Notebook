@@ -41,6 +41,25 @@ Status legend: **Decided** (owner confirmed in discussion) · **Leaning** (propo
 - D29 Phase 1b plan accepted (owner, 2026-11-22). The owner accepted `docs/work/1b.md` and every default of F1–F15. This is acceptance for implementation, not the format freeze, which stays B7. F11 and F12 remain open to the ADR 0024 r3 review and the undo and compaction specs. Those specs need cross-model review and owner sign-off before implementation.
 - D30 Phase 1b owner checkpoint (owner, 2026-11-22). The owner accepted every default of the checkpoint in `docs/work/1b.md`, after both specs were rejected twice by cross-model review and ADR 0024 r3 came back BLOCK. (1) Undo horizon freezes: no control op, direct or through a `Revert` chain, changes the undo state of a primary op below the horizon, so an undo older than the horizon cannot be redone. (2) A version below the latest seal can be named only by referencing its original anchor. (3) Redo is a `Revert` of specific undo ops; this replaces B3's earlier wording "undo of undo". (4) F12 adds `Undo`, `Revert`, `AdoptionReceipt` and `ArchiveReceipt`, and folds membership and lease into grants and revocations. F7: a creating move encodes `child = New`, and the node ID is derived after hashing. (5) D26 is narrowed: remote mode loses nothing that reached the outbox; an edit signed but not yet persisted may be lost. (6) ADR 0024 is revised to r4 now. This item had no stated default; Claude read the acceptance as "revise now", since F15 requires it before the freeze.
 - D31 Epochs move to rules version 2 (owner, 2026-11-22; option B of `docs/work/1b.md`). Four cross-model rounds on the compaction protocol kept finding new classes of blocker, and a separate assessment found that v1 ops need no epoch fields for later compaction if every signed original is kept. Op v1 therefore freezes without the epoch protocol: `Barrier`, `EpochManifest` and `ArchiveReceipt` are reserved kinds and invalid under rules v1; rules v1 keeps every signed original and does no hot-layer reclaim; the undo horizon is empty. A version-monotonic rule is added: no dependency of an op (own-DAG parent or `auth_deps`) may carry a higher rules version than the op, and a replica that meets an unknown version stops admitting and materializing what depends on it. Rules v2 introduces the epoch protocol, designed with a model-checked protocol model first; spike 3 becomes its gate and must pass before the first release (Phase 5b). Accepted costs: ADR 0017's freeze gate and the roadmap's Phase 1b gate are amended; under v1 an op signed with a stolen key concurrently with its revocation is never bounded (a stated v1 product limit, removed by v2 before release); disk grows without reclaim until v2.
+- D52 S1 and S2 signed off at r5 (owner, 2026-12-03; `docs/work/2-s1.md`, `docs/work/2-s2.md` at `7337063ff`). This closes batch 1's joint cross-model review (record `2026-12-03-s1-s2-joint-review.md`).
+  - **The review history:**
+
+    | Round | Codex | Opus |
+    |---|---|---|
+    | r1 joint review | BLOCK, 13 blockers (5 confirmed on verification) | BLOCK, 1 |
+    | r2 re-review | BLOCK, 12 | PASS |
+    | r3 re-review | BLOCK, 7 | not run again |
+    | r4 fix verification (owner: fixes and delta only) | BLOCK, 5, all in r4's own text | not run again |
+
+    Each fix pass's blockers came from text the previous pass added. The owner signed off at r5 without a further round.
+  - **r5 had same-model checks only.** Its fixes rest on P2, P6 and P7's tests, which the specs' §12 and §1.11 list.
+  - **Open at sign-off:**
+    - **C3:** `Ledger::settle` wakes in `OpId` order. It needs its own item, with a differential test and a cross-model review.
+    - **C30:** a trusted cold replay of admitted logs. P2 proves zero re-validation, through a `deve-crdt` entry with property tests and a cross-model review.
+    - **Byte vectors** for the record, detail and page layouts. They freeze before any store that is not a test store, so before P4's `init` in batch 2.
+    - **The new code strings.** They can be renamed until P5 first records them.
+    - **P7:** fsync the parent of a newly created state root. `apps/deve`'s unlock path does not do this yet.
+  - **Batch 2** waits for the owner's authorization (D16).
 - D51 Two journal and settlement points from the re-review of S1 and S2 r2 (owner, 2026-12-03; record `2026-12-03-s1-s2-joint-review.md`, section 4):
   - **Q-S2-4: ADR 0024 decision 6 stays as accepted.** A `waiting` claim also records the `OpId`s of its ops, removed when the claim turns terminal. An op counts as "seen only in an earlier rejected entry" when it is in the key's `rejected_seen`, is not stored in the ledger, and is in no live `waiting` claim of that key.
     - **Why.** A wrong `waiting` can be abandoned. A wrong terminal `rejected` cannot.
