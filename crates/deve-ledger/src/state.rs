@@ -24,7 +24,9 @@
 //!   `level = Some(level(c))`, fixed when it was admitted (undo spec V3,
 //!   retention); every other record has `None`.
 //! - **S6, revocations.** `revocations[g]` lists every admitted
-//!   `Revocation` naming `g`.
+//!   `Revocation` naming `g`, in admission order. That can differ from
+//!   arrival order, since the fixpoint admits ops woken together in `OpId`
+//!   order.
 
 use crate::reject::State;
 use deve_model::{ActorId, Caps, Op, OpId, Payload};
@@ -186,8 +188,9 @@ impl Store {
 
     /// Called after `records[i]` was stored or changed state: the pending
     /// ops that name it as a dependency, in arrival order, which the
-    /// fixpoint must re-run (S4). If `records[i]` is now terminal its entry
-    /// is dropped, since it will never change again.
+    /// fixpoint must re-run (S4); the fixpoint itself orders them by
+    /// `OpId`. If `records[i]` is now terminal its entry is dropped, since
+    /// it will never change again.
     ///
     /// Cost: O(length of its entry). An entry gets O(1) per registered
     /// dependency, and an op changes state a bounded number of times
@@ -234,6 +237,9 @@ impl Store {
                 _ => None,
             };
             if let Some(g) = revoked {
+                // Appended in admission order, O(1). Stage 10 only asks
+                // whether any is in an op's past; the public query
+                // (`Ledger::revocations_of`) sorts by position.
                 self.revocations.entry(g).or_default().push(i);
             }
             let r = &mut self.records[i];

@@ -25,8 +25,19 @@
 //!
 //! Whenever an op is stored or its state changes, every pending (parked or
 //! held) op naming it as a dependency is re-run from stage 7, repeatedly,
-//! until no state changes ([`Ledger::settle`]). The work list is ordered by
-//! arrival, so the run is deterministic.
+//! until no state changes ([`Ledger::settle`]). It is one dynamic work
+//! list: each step re-runs the smallest `OpId` in the list as it is then,
+//! and ops woken by that step join the same list, so a smaller woken op
+//! runs before a larger one already waiting, and an op may run more than
+//! once. The run is deterministic, and which of the ops in the list runs
+//! first never depends on when each arrived.
+//!
+//! A persistent store keeps the settled states and restores them at a
+//! reopen; it never recomputes them. A later trigger, under the same
+//! limits, then runs the same list in the same order as this ledger does
+//! (`docs/work/2-s1.md` §6). That does not make the settled states a
+//! function of the stored set beyond the limits: an op judged when it is
+//! delivered can take room before one delivered later (below).
 //!
 //! **Quiescence (postcondition of every public method).** No pending op
 //! would change state if re-run from stage 7 now, except that an op held by
@@ -38,13 +49,18 @@
 //! document's hold is never cleared, so a `CapacityExceeded` op stays held,
 //! a `DependsOnHeld` op can only become rejected, and a parked op can only
 //! become held, rejected or admitted: every op changes state finitely often.
-//! A raise re-runs every held op once; from then on the same argument holds.
+//! A raise puts every held op in the initial work list; an op woken again
+//! during it can run again, and from then on the same argument holds.
 //!
 //! **Order independence.** Within the replica limits, nothing is ever held;
 //! stage 7 ranks a recorded rejection first, and every later stage reads
 //! only the op and its own past, which is fixed once its dependencies are
 //! admitted. So the settled state is a function of the stored set alone.
-//! Beyond the limits, which op holds depends on arrival order (G10).
+//! Beyond the limits, which op holds depends on arrival order (G10): an op
+//! judged when it is delivered can take room before one delivered later.
+//! Within one fixpoint, each step takes the smallest `OpId` in the list as
+//! it is then; that is not a promise about which op wins the room over the
+//! whole run, since an op woken later can be smaller than one already run.
 
 use crate::authz;
 use crate::check::check_binding;
@@ -468,15 +484,22 @@ impl Ledger {
 
     /// The fixpoint rule: re-runs each pending op of `work` from stage 7,
     /// and whenever an op's state changes, its pending dependents too, until
-    /// nothing changes. The work list is ordered by arrival.
+    /// nothing changes. The work list is ordered by `OpId`: the smallest
+    /// pending `OpId` in it re-runs first (module docs, "The fixpoint").
     ///
     /// **Precondition:** every state change not yet propagated is that of
     /// an op whose pending dependents are all in `work`. **Postcondition:**
-    /// quiescence (module docs). Each re-run costs one [`judge`]; an op is
-    /// re-run only when a dependency changed (or on a raise).
+    /// quiescence (module docs). Each re-run costs one [`judge`] and
+    /// O(log |work|) for the ordered set; an op is re-run only when a
+    /// dependency changed (or on a raise).
     fn settle(&mut self, work: impl IntoIterator<Item = usize>) {
-        let mut work: BTreeSet<usize> = work.into_iter().collect();
-        while let Some(i) = work.pop_first() {
+        // Keyed by `OpId` first, so the order is a function of the stored
+        // set, not of positions (which are arrival order, S1). The position
+        // rides along to avoid an index lookup; `OpId` is `Copy`.
+        let records = &self.store.records;
+        let mut work: BTreeSet<(OpId, usize)> =
+            work.into_iter().map(|i| (records[i].id, i)).collect();
+        while let Some((_, i)) = work.pop_first() {
             let old = self.store.records[i].state;
             if !old.is_pending() {
                 continue;
@@ -484,7 +507,9 @@ impl Ledger {
             let (new, level) = judge(&self.store, &mut self.replicas, &self.root_key, i);
             if new != old {
                 self.store.set_state(i, new, level);
-                work.extend(self.store.wake(i));
+                let woken = self.store.wake(i);
+                let records = &self.store.records;
+                work.extend(woken.into_iter().map(|j| (records[j].id, j)));
             }
         }
     }
@@ -640,10 +665,12 @@ impl Ledger {
     /// The admitted revocations naming `grant`, in arrival order. Stage 10
     /// counts only those in an op's own ledger past.
     pub fn revocations_of(&self, grant: &OpId) -> Vec<OpId> {
-        self.store
-            .revocations_of(grant)
-            .iter()
-            .map(|&i| self.store.records[i].id)
+        // The index is in admission order (S6); positions are arrival order.
+        let mut positions = self.store.revocations_of(grant).to_vec();
+        positions.sort_unstable();
+        positions
+            .into_iter()
+            .map(|i| self.store.records[i].id)
             .collect()
     }
 

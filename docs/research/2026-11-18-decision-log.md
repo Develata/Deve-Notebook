@@ -54,7 +54,7 @@ Status legend: **Decided** (owner confirmed in discussion) · **Leaning** (propo
     Each fix pass's blockers came from text the previous pass added. The owner signed off at r5 without a further round.
   - **r5 had same-model checks only.** Its fixes rest on P2, P6 and P7's tests, which the specs' §12 and §1.11 list.
   - **Open at sign-off:**
-    - **C3:** `Ledger::settle` wakes in `OpId` order. It needs its own item, with a differential test and a cross-model review.
+    - **C3:** `Ledger::settle` wakes in `OpId` order. **Closed 2026-12-04** (`2026-12-04-c3-codex-review.md`): three tests, a cross-model review, and S1 errata.
     - **C30:** a trusted cold replay of admitted logs. P2 proves zero re-validation, through a `deve-crdt` entry with property tests and a cross-model review.
     - **Byte vectors** for the record, detail and page layouts. They freeze before any store that is not a test store, so before P4's `init` in batch 2.
     - **The new code strings.** They can be renamed until P5 first records them.

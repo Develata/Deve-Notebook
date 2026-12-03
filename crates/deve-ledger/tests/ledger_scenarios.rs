@@ -562,6 +562,36 @@ fn retained_levels_kinds_revocations_and_views() {
     assert!(l.ops().all(|(id, s)| l.state(&id) == Some(s)));
 }
 
+/// `revocations_of` keeps arrival order when the fixpoint admits its
+/// revocations together in `OpId` order (joint review of S1+S2, C3 code
+/// review). `r1` and `r2` both revoke `g2` and park on it; `g2` wakes them
+/// in one fixpoint. Delivered `r2, r1`, the answer is `[r2, r1]` whichever
+/// `OpId` is smaller.
+#[test]
+fn revocations_of_keeps_arrival_order_when_woken_together() {
+    let world = World::build();
+    let (g2, r1) = (world.get("g2"), world.get("r1"));
+    let mut op = r1.op.clone();
+    let Payload::Revocation(rv) = &mut op.payload else {
+        panic!("r1 is a revocation");
+    };
+    rv.reason = deve_model::RevocationReason::LeaseExpired;
+    let r2 = signed(op, "R");
+    assert_ne!(r2.id, r1.id);
+
+    let mut l = ledger(&[1]);
+    for (s, want) in [
+        (&r2, "new:parked"),
+        (r1, "new:parked"),
+        (g2, "new:admitted"),
+    ] {
+        assert_eq!(l.deliver(&frame(s)).to_string(), want);
+    }
+    assert_eq!(l.state(&r1.id), Some(State::Admitted));
+    assert_eq!(l.state(&r2.id), Some(State::Admitted));
+    assert_eq!(l.revocations_of(&g2.id), [r2.id, r1.id]);
+}
+
 /// With `testkit` on, the walk diagnostic must not cost `Ledger` its `Sync`
 /// (L4 delta review): the counter is atomic.
 #[test]

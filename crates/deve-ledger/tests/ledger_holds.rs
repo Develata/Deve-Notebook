@@ -269,7 +269,9 @@ fn held_dependency_against_recorded_rejection_in_three_orders() {
 /// depends on `h` and on `m`, which is missing; `q` depends on `p` only.
 /// All three are held. After the raise `h` is admitted, and `p` and `q`
 /// are parked, because `p` still waits on `m`. Run in both arrival orders,
-/// including `q, p, h`, where the raise re-runs `q` and `p` before `h`.
+/// including `q, p, h`, where `q` and `p` arrive before `h`. The raise
+/// puts all three in one work list; each step takes the smallest `OpId`
+/// in it then, and an op woken again runs again.
 #[test]
 fn three_level_case() {
     let mut ops = Ops::new(&["g1", "c0", "t0", "tX"]);
@@ -494,6 +496,107 @@ fn raise_without_room_holds_again() {
     l.raise_limits();
     assert_eq!(l.state(&ops.id("tX")), Some(State::Admitted));
     assert!(!l.is_held(&doc));
+}
+
+/// Two ops woken together compete for the last room in one document
+/// (`docs/work/2-s1.md` §6; joint review, finding C3). With a first illegal
+/// total of 3, `d` inserts "a" (1, 1, 0), and either `x` or `y`, both on
+/// `{d}`, fits (2, 2, 1), but not both. Both arrive before `d`, park, and
+/// are woken by `d` in one fixpoint. The fixpoint runs its work list in
+/// `OpId` order, so the smaller `OpId` takes the room whichever arrived
+/// first: the settled states do not depend on the order of these two
+/// arrivals. An op that arrived after `d` would be judged at delivery and
+/// could take the room itself; this test is only about ops woken together.
+#[test]
+fn ops_woken_together_take_the_room_in_op_id_order() {
+    let mut ops = Ops::new(&["g1", "c0"]);
+    let c0 = ops.id("c0");
+    let d = text_op(&ops.world, "c0", insert(0, "a"), &[], &[c0], 1030);
+    let x = text_op(&ops.world, "c0", insert(1, "b"), &[d.id], &[], 1031);
+    let y = text_op(&ops.world, "c0", insert(1, "c"), &[d.id], &[], 1032);
+    ops.add("d", d);
+    ops.add("x", x);
+    ops.add("y", y);
+    let (first, second) = if ops.id("x") < ops.id("y") {
+        ("x", "y")
+    } else {
+        ("y", "x")
+    };
+
+    let mut settled = Vec::new();
+    for arrival in [["x", "y"], ["y", "x"]] {
+        let mut l = ledger(&[1]);
+        l.set_capacity_limit(3);
+        ops.deliver(
+            &mut l,
+            &[
+                ("g1", "new:admitted"),
+                ("c0", "new:admitted"),
+                (arrival[0], "new:parked"),
+                (arrival[1], "new:parked"),
+                ("d", "new:admitted"),
+            ],
+        );
+        let states = ops.states(&l);
+        assert_eq!(states[first], "admitted", "arrival {arrival:?}");
+        assert_eq!(
+            states[second], "held(CapacityExceeded)",
+            "arrival {arrival:?}"
+        );
+        assert!(l.is_held(&node(&ops.world, "c0")));
+        settled.push(states);
+    }
+    assert_eq!(settled[0], settled[1]);
+}
+
+/// A raise runs one dynamic work list, not the held ops first and their
+/// wake-ups after (C3 code review). `p` and `r` each insert one character
+/// on `{d}`, and `q` one on `{p}`, with `q < p < r` by `OpId` (intents are
+/// searched for that order; nothing else depends on them). Under a first
+/// illegal total of 2, all three are held. Raised to 4, there is room for
+/// two: the list runs `q` (still `DependsOnHeld`), then `p`, which wakes
+/// `q` back into the list ahead of `r`. So `p` and `q` are admitted and `r`
+/// holds; scanning the held ops before the wake-ups would admit `p` and `r`.
+/// They arrive `p, r, q`, so arrival order would also admit `p` and `r`.
+#[test]
+fn raise_runs_one_work_list_in_op_id_order() {
+    let mut ops = Ops::new(&["g1", "c0"]);
+    let c0 = ops.id("c0");
+    let d = text_op(&ops.world, "c0", insert(0, "a"), &[], &[c0], 1040);
+    let p = text_op(&ops.world, "c0", insert(1, "b"), &[d.id], &[], 1041);
+    let q = (1042..)
+        .map(|i| text_op(&ops.world, "c0", insert(2, "c"), &[p.id], &[], i))
+        .find(|q| q.id < p.id)
+        .expect("some intent gives q < p");
+    let r = (2042..)
+        .map(|i| text_op(&ops.world, "c0", insert(1, "z"), &[d.id], &[], i))
+        .find(|r| r.id > p.id)
+        .expect("some intent gives r > p");
+    ops.add("d", d);
+    ops.add("p", p);
+    ops.add("q", q);
+    ops.add("r", r);
+
+    let mut l = ledger(&[1]);
+    l.set_capacity_limit(2);
+    ops.deliver(
+        &mut l,
+        &[
+            ("g1", "new:admitted"),
+            ("c0", "new:admitted"),
+            ("d", "new:admitted"),
+            ("p", "new:held"),
+            ("r", "new:held"),
+            ("q", "new:held"),
+        ],
+    );
+    l.set_capacity_limit(4);
+    l.raise_limits();
+    let states = ops.states(&l);
+    assert_eq!(states["p"], "admitted");
+    assert_eq!(states["q"], "admitted");
+    assert_eq!(states["r"], "held(CapacityExceeded)");
+    assert_eq!(l.text(&node(&ops.world, "c0")).as_deref(), Some("abc"));
 }
 
 /// A grant is a governance op with no kernel: `signed` builds one by hand
