@@ -50,6 +50,7 @@ Status legend: **Decided** (owner confirmed in discussion) · **Leaning** (propo
     - an entry that can never be sent: `JournalKeyUnavailable`, `JournalInstanceMismatch` or `JournalCorrupt`.
 
     An `unknown` entry is resent instead, since a resend settles once. A terminal status leaves through the ordinary dequeue, and a `rejected` record is made durable first.
+  - **Added (owner, 2026-12-03, after the re-review of r3):** `abandon` also removes an entry answering `RequestConflict`, which can never settle. Its material is kept as a record first.
 - D50 Study 3's seven rules adopted (owner, 2026-12-03; Q-S3-1 of `2026-12-03-s1-s2-study3.md`). They settle the joint review's open points, and are written into S1 and S2 r2:
   - **Multi-DAG undo and redo:** a document control op passes §2.3 when its document is live before or after the request's own tree control op.
   - **Revocations before signing:** only admitted ones, in Phase 2; the plan's wording follows. Phase 5 decides the policy for a root-signed revocation that arrives before its dependencies.
