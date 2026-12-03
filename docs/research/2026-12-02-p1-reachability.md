@@ -52,7 +52,7 @@ All checks agree with the bitmask reference, with 0 failures:
 | Exhaustive, every query | All DAGs of up to 5 vertices and every chain assignment: 14,528 assignments at 5 vertices; tables, membership, every revocation set, every anchor frontier, both anchor checks |
 | Exhaustive, table and membership | 6 vertices: 1,244,160 assignments. 7 vertices: 232,882,176 assignments, with 7.05 × 10⁹ table entries and 1.14 × 10¹⁰ memberships. The assignment counts equal Opus's (`n7.log`) |
 | Random histories | 20,000 histories of up to 64 ops with both dependency kinds, L and R, each by the policy and at random: 6.1 × 10⁷ table entries, 1.1 × 10⁸ memberships, 8.5 × 10⁷ revocation and 8.5 × 10⁷ anchor checks |
-| Large inputs | 300 sampled ops per spike 2 input and I5, against a breadth-first search: every chain's entry, with the prefix invariant, in both indexes, and 64 memberships each |
+| Large inputs | 300 sampled ops per spike 2 input and I5, against a walk of the true past: S's entry for every chain, with the prefix invariant, in both indexes, and 64 memberships each |
 
 **Every mutant is caught:**
 
@@ -337,7 +337,7 @@ A3's historical re-validations are not modelled here.
   - the last revoking position per chain;
   - a merge that keeps the base trie at an increase, without merging the other dependencies;
   - a merge that skips a subtree because the key sets are equal rather than the nodes.
-- **Large inputs:** for 300 sampled ops per input, a breadth-first search computes the true past, and every chain's lookup is checked against it in both representations. Sampled membership queries, positive and negative, are checked the same way.
+- **Large inputs:** for 300 sampled ops per input, a walk with a stack computes the true past, and every chain's lookup in S is checked against it, in both indexes, L and R. Sampled membership queries, positive and negative, are checked the same way. F's lookups are not checked on large inputs (corrected 2026-12-03, joint review C28: this said "in both representations", and "breadth-first").
 - **Where it runs:**
   - the heavy enumeration runs in the `p1` subcommand, and its output goes in the artifact;
   - `cargo test` runs four vertices exhaustively, the random histories and the mutants, with fixed seeds.
