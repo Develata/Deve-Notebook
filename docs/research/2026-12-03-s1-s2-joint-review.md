@@ -926,3 +926,180 @@ C1–C31 的逐项结果为 **15 项 RESOLVED，15 项 PARTLY，1 项 NOT**。�
   - ADR 0024: decision 6;
   - ADR 0025: §5;
   - study 2 and the S2 semantics study: only the cited rows.
+
+## 5. Narrow re-review of r3 (`c5924fc84`)
+
+- **Codex** (`gpt-6.2-astra`, max, read-only; exit 0, 1,386 s) on the r3 delta, the round-2 items and an encoding probe: **BLOCK,** 7 new blockers. Of round 2's 12 blockers, 8 resolved and 4 partly. The probe encoded three records byte for byte; one layout ambiguity remains (`intruding_C` segments).
+- **Opus** was not run again: it passed r2, and r3's changes to its scope (SF1, SF2) went to Codex.
+
+### 5.1 Codex (verbatim)
+
+**BLOCK — S1 与 S2 r3 仍不能联合签核。** 一次已提交但丢了回执的编辑，仍可在重跑时写入两次。首次创建恢复目录时，唯一的 stdin 草稿仍有断电丢失窗口。另有一个可精确复算的边界：32,763 个合法治理 heads 就能使第一条撤销超过 Op v1 的 1 MiB 上限，即使整个请求远小于 16 MiB。
+
+审查前后均核实分支为 `main`，HEAD 为 `c5924fc8450743353659410c135480d608d01df3`，含未跟踪文件的工作树检查均为空。指定三文件的 `git diff --check` 通过。下列并发及断电反例是从规格允许的执行顺序推导的。帧长度、三个记录的字节及其指纹已实际复算。全程只读，未调用其他 AI agent 或 AI CLI。
+
+##### 阻断项
+
+| 级别 | 位置与证据 | 反例及影响 | 最小修复 |
+|---|---|---|---|
+| **BLOCKER** | S2 §1.8 的重跑保护与 `request list --status`。[恢复扫描](~/gitclone/Deve-Notebook/docs/work/2-s2.md:363) · [状态查询出队](~/gitclone/Deve-Notebook/docs/work/2-s2.md:382) | `doc.edit --merge` 插入 `X` 已提交，原 CLI 未收到回执。用户重跑时，另一个 CLI 恰好用 `list --status` 取得终局并删除 `.req`。重跑者随后扫描空目录，既不会触发 `RecoveredPending`，也没有条目可供同目标保护检查，于是用新 ID 再写一个 `X`。另一个不需要并发查询的例子是，旧请求两次得到 `ClockUnavailable`，同一个 `--path` 已从文档 A 改指 B。按“其他目标继续”，重跑可再留下一个请求，时钟恢复后 A、B 各收到一次编辑。 | 给“重试原动作”保留可用的原请求 ID。其他进程代为出队时，给恢复者留下可消费的完成回执。相同路径解析到新 ID 时，显式确认后才建立新动作。 |
+| **BLOCKER** | S2 §1.8 只同步 `.req`、`.rej` 所在的目录。现有设备密钥代码另行同步了新目录的父目录。[journal 布局](~/gitclone/Deve-Notebook/docs/work/2-s2.md:281) · [出队步骤](~/gitclone/Deve-Notebook/docs/work/2-s2.md:335) · [已有实现](~/gitclone/Deve-Notebook/apps/deve/src/device.rs:98) | 设 `journal/` 早已持久，`rejected/` 在首次拒绝时才创建。CLI 可以写好并同步 `.rej` 和 `rejected/`，删除 `.req` 并同步 `journal/`，却从未同步私有 state root 中新增的 `rejected/` 目录项。断电后可能两份材料都不可达。首次创建 `journal/` 后发送也有同类窗口。它直接影响 ADR 决策 6 对被拒材料的保证。[ADR 0024](~/gitclone/Deve-Notebook/docs/adr/0024-remote-client-mode.md:219) · [Linux `fsync(2)`](https://man7.org/linux/man-pages/man2/fsync.2.html) | 在首次创建或接管这些目录时，先使目录名在其父目录中持久，再允许首次发送或删除原件。加入“state root 已存在、`rejected/` 尚不存在”的用例。 |
+| **BLOCKER** | S1 §1 在目录同步后释放发布锁，随后才按名字打开 redb。[创建与打开](~/gitclone/Deve-Notebook/docs/work/2-s1.md:22) | 普通 open 先在尚无 `ledger.redb` 时同步目录、解锁。`init` 随后 `link` 出正式名，在同步目录前退出。普通 open 这时才打开正式名并开始服务。它同步的是发布**前**的目录，规范仍允许已对外确认写入的库在断电后失去正式名。 | 持发布锁确认正式名存在，并把同步与实际要打开的文件身份关联起来。最直接的是在锁内完成存在性检查、目录同步和 redb open。正式名不存在时结束本次普通 open。 |
+| **BLOCKER** | S1 §1 在 `.ledger.redb.lock` 上探测锁能力。redb 5.0.0 对数据库本体的两种锁都返回 `Unsupported` 时仍可成功打开。[S1](~/gitclone/Deve-Notebook/docs/work/2-s1.md:29) · [redb 5.0.0 源码](https://raw.githubusercontent.com/cberner/redb/v5.0.0/src/tree_store/page_store/page_manager.rs) | 在 Linux 上，数据库文件可以是单文件 bind mount，旁边的发布锁仍位于原文件系统。锁文件的探测成功不能证明数据文件支持锁。两个 host 可先后通过发布锁，再同时以无锁状态打开同一库，破坏单 writer 不变量。[Linux `mount(2)`](https://man7.org/linux/man-pages/man2/mount.2.html) | 在可能修复数据库之前，对实际数据库文件采用失败即拒绝的锁路径，并让 redb 使用已核实的同一文件。锁支持测试要覆盖锁文件与数据文件能力不同的情况。 |
+| **BLOCKER** | S2 §6.2 要求首条撤销以 `F` 的全部治理 heads 为 `parents`，并断言后来不会超过 G9。[撤销规则](~/gitclone/Deve-Notebook/docs/work/2-s2.md:1131) · [B5 字段](~/gitclone/Deve-Notebook/docs/work/1b-b5.md:101) · [ADR 0025 写入边界](~/gitclone/Deve-Notebook/docs/adr/0025-op-v1.md:172) | 让 `F` 有 32,763 个合法的并列 root-signed grant，其中只有一个属于待撤销设备。由实际 `r1` 复算，撤销 body 是 `174 + 32 × 32763 = 1,048,590` 字节，超过 G9 **14 字节**。单帧请求却只有 **1,048,701 字节**，会通过 §6.2 的 16 MiB 检查。`--batch` 的第一帧也一样。且每批都重新从 `F` 出发，不同批次的链尾仍可成为兄弟。 | 签名前逐 body 核对 G9，首条无法表示就按 ADR 返回 `BaseNotRepresentable`。能表示时，后续批次接上一已提交批次的链尾，目标 grant 集合仍固定在原 `F`。删除后续治理切点宽度的无条件保证。 |
+| **BLOCKER** | 批量撤销的恢复文件固定为全用户共享的 `journal/<device key>.cut`，文件只记 `F` 与设备 key。实例在本规格中还包括仓库和 store 路径。[实例定义](~/gitclone/Deve-Notebook/docs/work/2-s2.md:39) · [cut 文件](~/gitclone/Deve-Notebook/docs/work/2-s2.md:1138) | 两个仓库可以给同一设备 K 授权，也可以同时撤销 K。第一个仓库中断后，第二个仓库遇到同名 cut。拒绝覆盖会让无关仓库阻塞，复用会拿错治理切点，按设备名清理又可能删除另一实例唯一的恢复进度。同仓库不同路径的恢复副本也会撞名。 | 以 `(RepoId, instance, device)` 隔离恢复文件，校验其中的原动作身份、原因和切点。同一动作的继续与删除持同一把锁，删除后同步目录。 |
+| **BLOCKER** | P6 规定每个崩溃点重发一个 **multi-op command**，新增分支却要求该请求已有或刚写入 `waiting` claim。S2 明定只有签名条目能等待。[计划](~/gitclone/Deve-Notebook/docs/work/2.md:495) · [结算表](~/gitclone/Deve-Notebook/docs/work/2-s2.md:165) · [command 规则](~/gitclone/Deve-Notebook/docs/work/2-s2.md:192) | 通过正常入口无法为该 command 建立同摘要的 claim。先用 signed entry 占同一 ID，再发送 command，会因摘要不同得到 `RequestConflict`。此外，计划第 324 行仍要求缺原事务的备份一律答 `unknown`，与第 500 行允许备份持有早期 claim 冲突。[旧断言](~/gitclone/Deve-Notebook/docs/work/2.md:324) | 将用例分成两组：多 op command 验终局原子性，缺依赖的多帧 signed entry 验 `waiting → terminal`。第 324 行引用同一张三态恢复表。 |
+| **BLOCKER** | S2 §2.3 新定“取第一个两侧都不 live 的文档，并用表中 `C` 的原因”，但表少一格。[状态表](~/gitclone/Deve-Notebook/docs/work/2-s2.md:689) · [D50 规则](~/gitclone/Deve-Notebook/docs/work/2-s2.md:699) · [已冻结的 unplaced 用例 E12](~/gitclone/Deve-Notebook/docs/work/1b-undo.md:270) | 在 `B` 中，祖先目录的创建已被 undo，文档仍在历史中，但路径 unplaced。到 `C` 时该目录已恢复，又被移入 `TRASH`。现在请求只撤销文档的文本操作，故 `T₀ = T₁`，两侧都不 live。表有“原先 placed → trash”“原先 trash → trash”和“当前 unplaced”，没有“原先 unplaced → 当前 trash”。D50 要求拒绝，却取不到表中规定的终局原因。 | 补这一行并确定现有码，例如 `B` 已不 live、`C` 在垃圾箱时用 `TargetTrashed`。用 E12 的历史接一次 restore 和 trash move 验收。 |
+
+##### 其余发现
+
+| 级别 | 位置、反例与影响 | 最小修复 |
+|---|---|---|
+| **SHOULD_FIX** | S2 的恢复锁串行化了两个恢复扫描，但 `list --status` 和 `abandon` 也会占条目锁。状态查询先拿住原孤儿 `seq=1`，恢复者跳过它，先发 `seq=2`。若两笔是“创建别名 A、再把 A 改指 B”，第二笔可永久得到 `AliasChanged`。另有一处锁寿命歧义：完整性或绑 key 检查失败的通用规则要求释放锁，`abandon` 又要求据同一失败删除。若先放锁，已绑定原 key 的另一 CLI 可以在删除前接手。[取锁](~/gitclone/Deve-Notebook/docs/work/2-s2.md:330) · [失败出口](~/gitclone/Deve-Notebook/docs/work/2-s2.md:349) · [管理命令](~/gitclone/Deve-Notebook/docs/work/2-s2.md:382) | 让会占住孤儿的管理操作参加实例级协调。检查返回带锁的条目，由调用方选择保留、出队或按 D51 删除。 |
+| **SHOULD_FIX** | `Hunk` 的最近锚和 run 顺序已确定，`surviving_C`、`intruding_C` 的**段边界**仍不唯一。两个相邻侵入字符来自不同 op，可以是一段两 run，也可以是两段各一 run。下方两种编码相差 16 字节。另在 `a🙂bc` 例中，最近锚是 `🙂` 和 `b`，S2 却要求回报这两个锚本身所在的 surviving 段。两份文本对锚是否计入覆盖范围没有一致说明。[S1 Hunk](~/gitclone/Deve-Notebook/docs/work/2-s1.md:214) · [S2 示例](~/gitclone/Deve-Notebook/docs/work/2-s2.md:816) | 规定各类取 `C` 中最大连续段，明确 surviving 覆盖整条 splice 还是单个失败范围、锚何时计入。给内部断口和纯插入各固定一条向量。 |
+| **SHOULD_FIX** | S1 对 `NameExists` 只说记录占名者。S2 明许并发以及 undo 产生同名兄弟。若 `x` 已有两个 holder，第三次 `create(x)` 可记录不同 ID，产生不同永久回执。`WouldCreateCycle(n,n)` 也说明节点列表需要去重规则。[节点表](~/gitclone/Deve-Notebook/docs/work/2-s1.md:199) · [同名来源](~/gitclone/Deve-Notebook/docs/work/2-s2.md:752) | 固定为所有 holder 按原始 ID 排序去重，或明确只取最小 ID。对角色重合的节点统一去重。 |
+| **SHOULD_FIX** | S1 仍称“被唤醒的 op 永不进回执”。令持久的 `P` 已 parked、缺 `X`，提交 `[P,X]`。`P` 既是第一帧的 `duplicate`，也是被 `X` 唤醒的 op。按 S2 必须列入一次。计划原文已正确限定为“请求外”的唤醒项。[S1](~/gitclone/Deve-Notebook/docs/work/2-s1.md:82) · [S2](~/gitclone/Deve-Notebook/docs/work/2-s2.md:175) · [计划](~/gitclone/Deve-Notebook/docs/work/2.md:239) | 把限定词“请求外”补回 S1。该例的回执应为 `[P:duplicate, X:new]`，`P` 的首次 admission 仍进入提交事件。 |
+| **SHOULD_FIX** | P4 码表补了 `RootCiphertextTooLarge`，但把纸卡内部 `RepoMismatch` 写成外部 pin 错误。实际 `decode()` 比较卡面 repo 与 seed、nonce 的推导值，随后 `verify_pin()` 才比较可信 pin。码表还称路径拒绝当前均为 `Io(InvalidInput)`，而恢复源末级符号链接在 Linux 的 `O_NOFOLLOW` 路径返回 `ELOOP`，该处只特判 `NotFound`。[S2 码表](~/gitclone/Deve-Notebook/docs/work/2-s2.md:1272) · [纸卡校验](~/gitclone/Deve-Notebook/apps/deve/src/paper_card.rs:89) · [源文件打开](~/gitclone/Deve-Notebook/apps/deve/src/root_file.rs:249) · [Linux `open(2)`](https://man7.org/linux/man-pages/man2/open.2.html) | 分别写明 `CardRepoMismatch` 和 `RootPinMismatch` 的触发阶段。P7 在产生错误的位置映射路径拒绝，并分别覆盖末级 symlink、FIFO 和普通 I/O。 |
+| **SHOULD_FIX** | D51 已作出决定，计划的主数据清单仍遗漏 live claim 的成员，journal 段仍宣称只有匹配终局才能删除。按计划单独编写恢复或验收，会漏重建成员索引，或拒绝 D51 明许的 `abandon`。[计划主数据](~/gitclone/Deve-Notebook/docs/work/2.md:34) · [计划出队](~/gitclone/Deve-Notebook/docs/work/2.md:318) · [D51](~/gitclone/Deve-Notebook/docs/research/2026-11-18-decision-log.md:44) | 两处直接引用 D51，列出 claim 成员与两个允许显式放弃的类别。无需重开所有者决定。 |
+| **NICE_TO_HAVE** | `.rej` 基本名损坏时总取第一个空闲后缀。如果已写好 `-1.rej` 后在删 `.req` 前退出，下一次还会写 `-2.rej`。大 detail 可反复占盘。[拒绝记录复用](~/gitclone/Deve-Notebook/docs/work/2-s2.md:342) | 创建新后缀前，先复用已有且校验、四元组及指纹均匹配的后缀文件。 |
+| **NICE_TO_HAVE** | §5.6 已限定“ref 仍在时可读”，但仍笼统指示过期后重新注册。524,288-head 的 host ref 一旦过期，这条恢复路径会得到 `FrontierTooWide`。另有一个独立边界：随机 generation 可能等于旧值，无法严格兑现“所有旧 cursor 均失效”。[ref 恢复](~/gitclone/Deve-Notebook/docs/work/2-s2.md:1070) · [generation](~/gitclone/Deve-Notebook/docs/work/2-s1.md:231) | 限定可重注册的宽度，说明超宽切点须由 host 重新签发或已不可取得。重建时保留旧 generation 做一次不等检查。 |
+| **NEEDS_VERIFICATION** | C3 的参考队列仍按到达索引 `usize` 取首项。C30 的 B6 冷加载仍逐行调用 `text.apply`。前者在只剩一个容量名额时可产生不同胜者，后者不能证实零历史复验。[实际 `settle`](~/gitclone/Deve-Notebook/crates/deve-ledger/src/ledger.rs:477) · [实际冷加载](~/gitclone/Deve-Notebook/crates/deve-proto-bench/src/spike2/store.rs:473) | 完成已列出的 `OpId` 竞争差分，以及三种历史长度的热冷对照。这两项本身不阻断规格。 |
+
+##### §4.1 逐项处置
+
+行号均为指定 r3 提交的 [S1](~/gitclone/Deve-Notebook/docs/work/2-s1.md)、[S2](~/gitclone/Deve-Notebook/docs/work/2-s2.md) 和[计划](~/gitclone/Deve-Notebook/docs/work/2.md)。原判据见[评审记录 §4.1](~/gitclone/Deve-Notebook/docs/research/2026-12-03-s1-s2-joint-review.md:640)。
+
+| r2 blocker | 判定 | r3 位置与理由 |
+|---|---|---|
+| #1 发布接管 | **PARTLY** | S2 307、328–337 已修已有目录中的 `.req`、`.rej` 接管。首次目录持久化和 S1 29–34 的普通 open 仍有上述窗口。 |
+| #2 不同拒绝判决复用 | **RESOLVED** | S2 335–346。文件名含指纹，复用核对 checksum、四元组和指纹。恢复后的新判决会另存。 |
+| #3 `abandon` | **PARTLY** | S2 330–338、384–390。终局统一出队、拒绝先存材料、旧 inode 核对、D51 的范围均已修。检查失败到显式删除的锁寿命仍应统一。 |
+| #4 重跑重复写 | **PARTLY** | S2 365–377。相同已解析目标连续收到 `ClockUnavailable` 的原例已覆盖。状态查询代为出队、路径改指的重跑仍可重复。 |
+| #5 `rejected_seen` | **RESOLVED** | S2 181–187、250–259；S1 167、176、250、272。按 key 排除任意 ledger 状态及任一 live claim 的成员。多个 claim 含同一 `OpId` 也可区分。 |
+| #6 逐帧标志 | **RESOLVED** | S2 175–180、483；S1 174。空库 `[g1,g1]` 得 `new,duplicate`，已有 `g1` 得两个 `duplicate`，符合实际 `deliver`。[B5 实现](~/gitclone/Deve-Notebook/crates/deve-ledger/src/ledger.rs:420) |
+| #7 过长 call ID | **RESOLVED** | S2 217–225、883–886。按文中上界，`102400 + 87384 + 1024 + 128 = 190936` 字节，小于 256 KiB。合规响应可回显解码后的同一 ID，超长 ID 在执行前关闭。[JSON-RPC 2.0 §5](https://www.jsonrpc.org/specification#response_object) |
+| #8 旧基线串分支 | **RESOLVED** | S1 385、396、525；S2 575–578、848。先做 branch view，再按目标 DAG 与 `seq` 回放。`k1` 经 `auth_deps` 进入 closure，也进不了 `MAIN` 的 `abM`。[B5 可见性](~/gitclone/Deve-Notebook/docs/work/1b-b5.md:314) |
+| #9 别名改指授权 | **RESOLVED** | S2 1149–1156。改指在同一 CAS 事务内检查实际旧分支和新分支，仅有新分支 grant 的会话不能移走旧绑定。 |
+| #10 已放置文档充当目录 | **RESOLVED** | S1 201；S2 740–750、1208。`NotADirectoryTarget:parent` 或 `:dst` 只需实际目标 ID，覆盖 create、move、restore。 |
+| #11 单条 delivery 超限 | **RESOLVED** | S1 258–273、526；S2 974–981、1050。预算计入 heads 和 op 列表，超额事务保存提交号与完整前缀指纹，早期游标走 reset。 |
+| #12 无可用时钟 | **RESOLVED** | S1 137、168、263；S2 298、485、775–778、1125。op、回执和本地 journal 均能表示无时间。零期限 grant 与需要时钟的候选已有不同结果。 |
+
+| §4.1 其余问题表的行 | 判定 | r3 位置与理由 |
+|---|---|---|
+| J，孤儿恢复顺序 | **PARTLY** | S2 314–318、365、382–384。两个恢复扫描现已串行，观察者占住较早条目仍能使较晚 CAS 先发。 |
+| J，crash 与 restore 三态 | **PARTLY** | S2 392–405、计划 495–500 已区分三态。计划 324 的旧断言及 `command` 无法构造 claim 的验收仍在。 |
+| O，restore poison 与锁前置 | **PARTLY** | 计划 252、S1 298–303 对所有 restore 错误均丢弃事务并停机，符合 redb 的早期 `InvalidSavepoint` 出口。S1 29–35 仍在旁文件上探测锁。[redb 事务源码](https://raw.githubusercontent.com/cberner/redb/v5.0.0/src/transactions.rs) |
+| C，P4 稳定码 | **PARTLY** | S2 1253–1285。原缺项 `CiphertextTooLarge` 已有稳定码，纸卡错误与路径错误的映射说明仍有上述偏差。 |
+| X，治理命令的下一基线 | **RESOLVED** | S2 244、812–815。`anchor.create` 后沿用 `B`，不会把 `{anchor}` 当成下一次编辑的可见 base。 |
+| A，别名内容改回原值 | **RESOLVED** | S1 394；S2 1159。按续页时的内容指纹判断，A→B→A 两页可以属于同一映射。 |
+
+| r2 为 PARTLY / NOT 的 C 项 | 判定 | r3 位置与理由 |
+|---|---|---|
+| C1 | **PARTLY** | S2 281–286、335–346。拒绝先存材料的流程成立，首次创建 `rejected/` 的父目录持久化仍缺。 |
+| C3 | **PARTLY** | S1 326–329、514。规格确定 `OpId` 顺序，参考实现及差分证据待完成。 |
+| C5 | **RESOLVED** | S2 181–187、250–259、484；S1 250。held 优先级、独立 parked 与独立 waiting 成员三例均有规则。 |
+| C6 | **PARTLY** | S1 22–34、524。临时库先提交 `meta` 已修，普通 open 仍可打开目录同步之后才发布的名字。 |
+| C8 | **RESOLVED** | S1 76–80；S2 1149–1156。别名与回执同事务，且改指检查两侧授权。 |
+| C9 | **RESOLVED** | S2 210–231、884。ops、detail、missing 及回显 ID 都有界。实算 45,000 个 `g1` 为 15,660,039 字节、44 页。 |
+| C14 | **PARTLY** | S2 303、365、382。创建序号和恢复锁已明确，状态查询占锁的次序反例仍成立。 |
+| C15 | **PARTLY** | S2 324–355、384–388。清临时文件、inode 核对和终局出队已修，失败出口的锁交接仍不明确。 |
+| C16 | **PARTLY** | S2 369–377。保护已扩展到非终局结果，但仍依赖旧条目可见、且新解析目标相同。 |
+| C17 | **PARTLY** | S1 433–442；S2 392–405；计划 324、495–500。恢复主体正确，计划内部仍有相反预期。 |
+| C18 | **RESOLVED** | S1 231–239、258–273、330–335。提高限额可取提交号，重建原子，超预算 admission 有可持久表示。 |
+| C20 | **PARTLY** | S1 29–35、298–303；计划 252。restore 停机规则已修，锁探测与数据文件仍可能分离。 |
+| C25 | **RESOLVED** | S1 420–425、482。三项共享同一计时区间，已去掉按调用数分摊节点读数的断言。[实际计时](~/gitclone/Deve-Notebook/crates/deve-proto-bench/src/p1/mod.rs:427) |
+| C28 | **RESOLVED** | S1 371–375。明确区分 D44 模型指标、含键的逻辑行和 redb 实存页，约 185 只用于前者。 |
+| C29 | **RESOLVED** | S1 64–68、290、464–470。`1/p50` 已限定为倒数估算，持续吞吐仍须实测。 |
+| C30 | **NOT — NEEDS_VERIFICATION** | S1 405–413、522。已有正确的验收要求，当前 HEAD 的 B6 路径仍逐行 `apply`，没有三种历史长度的零复验证据。 |
+
+##### §4.2 逐项处置
+
+| 项目 | 判定 | r3 位置与理由 |
+|---|---|---|
+| SF1(a) 稳定码字符串 | **RESOLVED** | S1 163；S2 1192。`Name:Sub`、保留 B5 原拼写、`BaseConflict` 取首 hunk 原因均明确。只读探针指定的两节时，后两条错误串的完整依据不在手边。 |
+| SF1(b) 重叠拆分 | **RESOLVED，就原反例** | S1 207–214；S2 810。原例明确是 `[2,2)` 后接 `[2,3)`，均为 `RunBroken`，排序含 `hi`。 |
+| SF1(c) Hunk | **PARTLY** | S1 214–224；S2 818–825。每个失败范围一个 hunk、最近锚和顺序已定，段的分组和锚覆盖仍影响字节。 |
+| SF1(d) near-candidates 与原因 | **RESOLVED，就原两问** | S1 197；S2 783–792。先按 key、author、branch、capability 取候选，再报告撤销和期限。撤销与到期并存选 `Revoked`。零期限的 `expires_at` 映射宜在字段旁明写。 |
+| SF1(e) 命名的节点 | **PARTLY** | S1 199–206；S2 703、746、754。多个 dead 文档按原始 `DocId` 排序，create 不要求未创建节点的 ID。多个同名 holder 及 unplaced→trash 仍有缺口。 |
+| SF1(f) 冻结时点 | **RESOLVED，门槛已定义** | S1 225 明定独立字节向量早于任何非测试 store 和 P4 `init`。仓内旧编码器明确针对 r2，缺 r3 指纹字段，不能充当已过门槛的证据。[旧编码器](~/gitclone/Deve-Notebook/docs/research/2026-12-03-s1-s2-joint-review/rereview/detail_enc.py:17) |
+| SF2 撤销 parents | **PARTLY** | S2 1131–1142。批内的第二帧起已成链。首帧仍可越过 G9，批与批之间仍从原 `F` 分叉。 |
+| N-a | **PARTLY** | S2 1072–1076。持有期间的保证已收窄，超宽 ref 失效后的无条件重注册指示仍不成立。 |
+| N-b | **RESOLVED** | S2 1064–1073、1222、1234。长度或非严格递增为 `InvalidParams`，摘要不符为 `DigestMismatch`，containment 延至使用时也已说明。 |
+| N-c | **RESOLVED** | S2 629、740–753、1208–1209。越界 splice、已放置的非目录目标、rename/move 的字段检查与 cycle/name 顺序均有落点。 |
+| N-d | **PARTLY** | S1 231–237、262–273；S2 974–978。已按 `(dag,branch)` 保存旧 heads。随机 generation 尚不能保证与被丢弃值严格不同。 |
+| N-e | **RESOLVED** | S1 166；S2 224。指纹在写入时一次计算，存于自身哈希输入之外，读摘要无需重扫 detail。 |
+| N-f | **RESOLVED，规格层** | S1 405–412。物化失败返回 `StoreCorrupt` 并停机，禁止 panic。实际冷回放仍属 C30。 |
+| N-g | **RESOLVED** | S2 106、1155–1156。通用准入已覆盖别名专用拒绝码及缺时钟例外。 |
+| N-h | **RESOLVED** | S2 1150–1156。创建查新分支，删除查当前分支，改指依次查当前和新分支。 |
+
+##### 三条逐字节记录
+
+以下是可无损展开的十六进制。`xx*N` 表示字节 `xx` 重复十进制 `N` 次，空白仅用于分组。`requests` 与每个 page 都是**完整的表 value**，page 开头的 `01` 是页版本。
+
+三条记录使用同一 creating key `d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a`，request ID 依次为 `01*16`、`02*16`、`03*16`。`requests` 的键是 creating key 接 request ID。页键再接 section 字节和页号 `00*8`。三条均为 command，`received = Some(2000 ms)`。下列摘要及 op ID 是明确选定的编码夹具输入。
+
+**1. `committed`，tag `0x0003`，两个 DAG。** 请求 op 顺序为 `21*32`、`22*32`，两次交付均为 `new`。树发生可见变化，文档 `11*32` 没有。header 为 94 字节，两页分别为 67、77 字节。
+
+```text
+requests
+01 d1*32 01 01 0000000000000002 0003 000000000000004c
+b429501f3bf136950a2993dbdffef2503294932fcb35477aa661323c17075006
+01 00000000000007d0
+
+section 1 page 0
+01 21*32 01 22*32 01
+
+section 2 page 0
+01 0000000000000002 01 00*32 01 02 11*32 00
+```
+
+**2. `rejected`，`BaseConflict:GapBroken`，一个 Hunk。** `B=ab`，`a,b` 来自 `31*32` 的偏移 0、1。当前为 `aXYb`，`X,Y` 分别来自 `32*32`、`33*32`，后者接在前者之后。请求在旧位置 1 插入。`B`、`C`、当前文本 heads、树 heads 依次为 `{31*32}`、`{33*32}`、`{33*32}`、`{11*32}`。这里选一个侵入段 `[1,3)`，内含两个 run。header 为 113 字节，detail 为 424 字节，含版本的页为 425 字节。
+
+```text
+requests
+01 d2*32 01 02 00000016 42617365436f6e666c6963743a47617042726f6b656e
+00 0010 00000000000001a8
+157ad6235e1b114a2219f104f60c838c3dfe2f0ef8bef9672db8749132cda2f5
+01 00000000000007d0
+
+section 2 page 0
+01 11*32
+0000000000000001 31*32 0000000000000001 33*32
+0000000000000001 33*32 0000000000000001 11*32
+01 0000000000000001
+00000000 02 00000001 00000001 00000001 00000001
+01 31*32 00000000 01 31*32 00000001
+0000000000000000
+0000000000000001 00000001 00000003 0000000000000002
+32*32 00000000 00000001 33*32 00000000 00000001
+0000000000000000 0000000000000000
+```
+
+**3. `rejected`，`SigningRefused:Revoked`。** `41*32` 无期限，被 `43*32` 撤销。`42*32` 无撤销，截止于 Unix 第 1 秒，判决时为第 2 秒。原因字节为 `01`。header 为 113 字节，detail 为 131 字节，含版本的页为 132 字节。
+
+```text
+requests
+01 d3*32 01 02 00000016 5369676e696e67526566757365643a5265766f6b6564
+00 0013 0000000000000083
+93fc22b4871b298f03e0f1ebe87987fd85060f68a0224c84893c179f10d3bd56
+01 00000000000007d0
+
+section 2 page 0
+01 01 0000000000000002
+41*32 00 0000000000000001 43*32
+42*32 01 0000000000000001 0000000000000000
+```
+
+**仅凭 S1 §3 和 S2 §2.7，实际需要补判的字段如下。**
+
+| 字段 | 本次取值与核对结果 |
+|---|---|
+| 三条 `fingerprint` | 取 SHA-256，先哈希省略指纹字段的完整 header，保留其后的 `received`，再按 section 1、2 顺序接各页 **payload**，排除页版本。算法、顺序和 payload 边界须到 S2 §1.5 才完整。若把存储页的版本也纳入，第一条指纹即变为 `13ba9be258d85f83ea2a155f3aa3c25d487be3f2b8b9a0488a3dd65f14f371a4`。[指纹原文](~/gitclone/Deve-Notebook/docs/work/2-s2.md:224) |
+| 两条拒绝的 `code`、`failing` | 选择完整的 `BaseConflict:GapBroken`、`SigningRefused:Revoked`，签名前拒绝的 `failing` 均取 `00`。S1 §3 给出字符串和 option 的形状。原因也进入字符串、`BaseConflict` 取首 hunk、什么情况下有 failing op，分别须由 S2 §8 与 §1.6 确认。[码字符串](~/gitclone/Deve-Notebook/docs/work/2-s2.md:1192) · [失败项](~/gitclone/Deve-Notebook/docs/work/2-s2.md:246) |
+| 第二条的 `intruding_C` | 选一个最大连续段。若改为 `[1,2)` 和 `[2,3)` 两段，每段一个 run，两个字符、原因、锚和次序全相同，detail 变为 **440 字节**，指纹为 `ac11ddd127cfe66db28d3924e27e4b2d4e13f4d6cb1e1134af6148eb813f8436`。查阅其余章节后，这个差异仍然存在。 |
+| 第三条的 `expires_at` | 把零期限映射为 `None`，把非零期限映射为 `Some(Unix 秒)`。仅这两节给出 `option<u64>`，没有写明转换。§2.6 的签名谓词支持此取法。`Revoked` 优先以及两个候选的排列顺序由 S1 §3 直接确定。[期限规则](~/gitclone/Deve-Notebook/docs/work/2-s2.md:774) |
+| 第一条的请求 op 顺序 | 夹具显式给定树 op 在前。规范固定了 **detail** 按 DAG 排序，也要求 **op 页**保持请求顺序。若输入只有一条高层多 DAG `undo.intent`，这两节没有给出其生成 op 的枚举顺序。[op 页](~/gitclone/Deve-Notebook/docs/work/2-s1.md:174) · [多 DAG undo](~/gitclone/Deve-Notebook/docs/work/2-s2.md:715) |
+
+整数宽度、大小端、`str` 长度、option 判别字节按 S1 明引的 B5 §A.1 展开。夹具选择的 key、ID、摘要、时间、Frontier 和可见变化标志均已在上方给定。三条展示值按字段编码后，又从展示的十六进制重新展开，长度与指纹一致。[B5 原语](~/gitclone/Deve-Notebook/docs/work/1b-b5.md:62)
+
+**未覆盖**：未重审 r2 已判 RESOLVED 且与此次差异无关的 C 行，未重跑全量 B5、P1、Cargo 或旧请求摘要向量。未进行真实双进程、断电、跨挂载锁或 P2/P5/P6/P7 实现验收。三个字节样例验证记录布局及歧义，未构造对应的真实签名历史，也未测量 RSS、吞吐或冷回放性能。
