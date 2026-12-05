@@ -295,6 +295,33 @@ fn shared_writer_persists_large_command_records_and_exact_pages() {
         } else {
             assert_eq!(receipt.inline_detail, Some(numbered_op(1).0.to_vec()));
         }
+        if number == 0 {
+            for section in [Section::Ops, Section::Detail] {
+                let last = encoded
+                    .pages
+                    .iter()
+                    .filter(|page| page.section == section)
+                    .map(|page| page.number)
+                    .max()
+                    .unwrap();
+                assert!(last > 0, "expected multiple {section:?} pages");
+                assert_eq!(
+                    store
+                        .request_page(key, record.digest, fp, section, last + 1)
+                        .unwrap(),
+                    PageAnswer::NoSuchPage
+                );
+            }
+        }
+        if number == 1 {
+            assert_eq!(
+                store
+                    .request_page(key, record.digest, fp, Section::Ops, 0)
+                    .unwrap(),
+                PageAnswer::NoSuchPage
+            );
+        }
+        assert_eq!(Store::take_chunk_accesses(), 0);
         for page in encoded.pages {
             assert_eq!(
                 store
@@ -353,6 +380,15 @@ fn forty_five_thousand_copies_have_bounded_reads_and_isolated_page_damage() {
         RequestStatus::Receipt(receipt.clone())
     );
     assert_eq!(Store::take_chunk_accesses(), 1);
+    assert_eq!(receipt.detail_bytes, 0);
+    assert_eq!(
+        check
+            .store()
+            .request_page(key, digest, receipt.fingerprint, Section::Detail, 0)
+            .unwrap(),
+        PageAnswer::NoSuchPage
+    );
+    assert_eq!(Store::take_chunk_accesses(), 0);
     for page in &encoded.pages {
         assert_eq!(
             check

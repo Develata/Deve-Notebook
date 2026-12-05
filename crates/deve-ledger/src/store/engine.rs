@@ -397,8 +397,10 @@ impl Text {
             .all(|(next, limit)| next < limit);
         let result = self.replica.apply(event);
         if result.is_ok() {
-            // Validate before reporting a hold. The engine discards this
-            // transaction-local text replica if the configured limit filled.
+            // Validate before reporting a hold. Engine.docs is transaction-local
+            // and never written back, so the engine can discard this replica.
+            // Later ops on this document in the same transaction stop at the
+            // held check before loading a replica.
             if !room {
                 return Ok(Err(ReplayError::CapacityExceeded(event.id)));
             }

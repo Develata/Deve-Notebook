@@ -1,6 +1,6 @@
 //! D: a second write on the same handle exposes leaked trial state.
 
-use super::rules::{chain, committed, prepared, rejected};
+use super::rules::{chain, prepared, rejected};
 use super::*;
 use crate::harness::{frame, insert, node, signed, text_op};
 use crate::support::World;
@@ -18,6 +18,29 @@ fn creating_move_is_replayed_after_rejection_on_the_same_handle() {
         "Malformed{framing}",
         1,
         None,
+    );
+    assert_eq!(
+        check.batch_live(&[&m], None),
+        [Response::New(State::Admitted)]
+    );
+    check.reopen();
+}
+
+#[test]
+fn terminal_lookup_skips_creating_move_on_the_same_handle() {
+    let world = World::build();
+    let mut check = Check::new();
+    let [g, m] = ["g1", "c0"].map(|name| frame(world.get(name)));
+    check.batch(&[&g], None);
+    let key = request_key(0, 1);
+    let pin = repo("R1");
+    let frames: &[&[u8]] = &[&m, &[0]];
+    let first = check.settle_live(key, pin, frames, Some(100));
+    rejected(first.clone(), "Malformed{framing}", 1, None);
+    assert_eq!(check.settle_live(key, pin, frames, Some(200)), first);
+    assert_eq!(
+        check.settle_live(key, pin, &[&m], Some(300)),
+        Settlement::RequestConflict
     );
     assert_eq!(
         check.batch_live(&[&m], None),
@@ -78,6 +101,26 @@ fn capacity_hold_does_not_leak_on_the_same_handle() {
 }
 
 #[test]
+fn terminal_lookup_skips_capacity_hold_on_the_same_handle() {
+    let world = World::build();
+    let mut check = Check::with_options(Limits::uniform(3), 10_000);
+    prepared(&mut check, &world);
+    let big = text_op(&world, "c0", insert(0, "abc"), &[], &[world.id("c0")], 2101);
+    let big_frame = frame(&big);
+    let key = request_key(0, 1);
+    let pin = repo("R1");
+    let first = check.settle_live(key, pin, &[&big_frame], Some(100));
+    rejected(first.clone(), "CapacityExceeded", 0, Some(big.id));
+    assert_eq!(check.settle_live(key, pin, &[&big_frame], Some(200)), first);
+    let small = text_op(&world, "c0", insert(0, "a"), &[], &[world.id("c0")], 2102);
+    assert_eq!(
+        check.batch_live(&[&frame(&small)], None),
+        [Response::New(State::Admitted)]
+    );
+    check.reopen();
+}
+
+#[test]
 fn late_range_failure_rolls_back_text_and_woken_ops_on_the_same_handle() {
     let world = World::build();
     let mut check = Check::new();
@@ -102,8 +145,10 @@ fn late_range_failure_rolls_back_text_and_woken_ops_on_the_same_handle() {
     assert_eq!(ledger_tables(check.store()), old);
     assert_eq!(check.store().state(&p.id).unwrap(), Some(State::Parked));
     assert_eq!(check.store().text(&node(&world, "c0")).unwrap(), None);
-    let receipt = committed(check.settle_live(request_key(0, 2), repo("R1"), &[&x_frame], None));
-    assert_eq!(receipt.op_count, 1);
+    assert_eq!(
+        check.batch_live(&[&x_frame], None),
+        [Response::New(State::Admitted)]
+    );
     assert_eq!(check.store().state(&p.id).unwrap(), Some(State::Admitted));
     check.reopen();
 }
