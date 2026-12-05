@@ -1,4 +1,4 @@
-# P2e spec r1: Codex review (2026-12-06)
+# P2e spec: Codex reviews (2026-12-06)
 
 - **Under review:** `docs/work/2-p2e.md` r1 at `0b946b702`.
 - **Reviewer:** `codex-reviewer`, `gpt-6.2-astra`, reasoning effort max, read-only, with web search; exit 0, 951 s.
@@ -42,3 +42,49 @@ BLOCK — BLOCKER 3 · SHOULD_FIX 7 · NICE_TO_HAVE 1 · NEEDS_VERIFICATION 1
 
 - 本次为只读规格审查。未运行会写入 `target` 或测试数据库的 Cargo 门禁、故障注入及进程 kill，也未修改文件。
 - 未实测峰值内存、吞吐、P2b 全库恢复、P5 命令结算或 P6 的 IPC 与分页缓存。
+---
+
+# P2e spec r2: Codex's narrow re-review (2026-12-06)
+
+- **Under review:** `docs/work/2-p2e.md` r2 at `29160f17f`, the r1→r2 delta, with the r1 review above.
+- **Reviewer:** `codex-reviewer`, `gpt-6.2-astra`, reasoning effort max, read-only, with web search; exit 0, 874 s.
+- **Verdict: BLOCK,** 1 blocker and 4 should-fix. Of r1's findings, 1, 2, 4–8, 11 and 12 are resolved, and 3, 9 and 10 partly resolved.
+- **What r3 changed:** every finding is answered in r3's "Changes in r3" table.
+
+## Re-review (verbatim)
+
+BLOCK — BLOCKER 1 · SHOULD_FIX 4 · NICE 0 · NEEDS_VERIFICATION 0
+
+### 首轮 12 项复核（`0b946b702` → `29160f17f`）
+
+| r1 | 结论 | 核对结果 |
+|---|---|---|
+| 1 | RESOLVED | 提交前错误含 `CounterOverflow`，丢弃事务并停用句柄。`commit` 报错后由新句柄读取磁盘，允许整笔已持久化或整笔缺席，符合锁定版本的契约。[docs/work/2-p2e.md:67](~/gitclone/Deve-Notebook/docs/work/2-p2e.md:67) · [docs/work/2-p2e.md:68](~/gitclone/Deve-Notebook/docs/work/2-p2e.md:68) · [redb 5.0.0 `commit`](https://docs.rs/redb/5.0.0/redb/struct.WriteTransaction.html#method.commit) |
+| 2 | RESOLVED | 写入器复用调用方的表句柄，先读旧 section 3 并删除该请求的 `claim_ops` 键，再删旧页、写新记录。与 redb 对同时打开同一张表的限制相符。[docs/work/2-p2e.md:115](~/gitclone/Deve-Notebook/docs/work/2-p2e.md:115) · [docs/work/2-p2e.md:117](~/gitclone/Deve-Notebook/docs/work/2-p2e.md:117) · [redb 开表检查](https://docs.rs/redb/5.0.0/src/redb/transactions.rs.html#666-668) |
+| 3 | PARTLY | 正向路径已明确要求单事务，也增加了故障点。但故障可以先于错误实现的第一笔提交触发，拆事务变异仍属可选。[docs/work/2-p2e.md:64](~/gitclone/Deve-Notebook/docs/work/2-p2e.md:64) · [docs/work/2-p2e.md:218](~/gitclone/Deve-Notebook/docs/work/2-p2e.md:218) · [docs/work/2-p2e.md:253](~/gitclone/Deve-Notebook/docs/work/2-p2e.md:253) |
+| 4 | RESOLVED | 三种磁盘表头已分别规定。拒绝回执对外报告 `op_count=0`，拒绝记录不编码该字段，claim 不编码 detail 字段。冻结向量的只读 `--check` 通过。[docs/work/2-p2e.md:43](~/gitclone/Deve-Notebook/docs/work/2-p2e.md:43) · [docs/work/2-p2e.md:90](~/gitclone/Deve-Notebook/docs/work/2-p2e.md:90) |
+| 5 | RESOLVED | 副本恢复以成功的 `apply` 为触发条件，保留小副本克隆总预算。`[M,P]` 等待后在同一句柄再次投递同父同名的 `M`，能暴露残留的树事件。[docs/work/2-p2e.md:72](~/gitclone/Deve-Notebook/docs/work/2-p2e.md:72) · [docs/work/2-p2e.md:232](~/gitclone/Deve-Notebook/docs/work/2-p2e.md:232) |
+| 6 | RESOLVED | 模型逐 op 比较首次存储时间。具名用例验证无时钟唤醒后 `P.received` 仍为 100，也验证 claim 重判更新记录时间。[docs/work/2-p2e.md:164](~/gitclone/Deve-Notebook/docs/work/2-p2e.md:164) · [docs/work/2-p2e.md:206](~/gitclone/Deve-Notebook/docs/work/2-p2e.md:206) |
+| 7 | RESOLVED | 缩略 `delivery` 行省略 `ops` 和 `heads`，指纹仍覆盖全部首次接纳的 op。小预算用例还检查提交时间、驱逐边界及活句柄的保留字节数。[docs/work/2-p2e.md:136](~/gitclone/Deve-Notebook/docs/work/2-p2e.md:136) · [docs/work/2-p2e.md:242](~/gitclone/Deve-Notebook/docs/work/2-p2e.md:242) |
+| 8 | RESOLVED | 账本表逐字节不变的断言已限定到指定结算行。重建前删一条应有索引、添一条孤儿索引，能识别跳过 `claim_ops` 的实现。[docs/work/2-p2e.md:169](~/gitclone/Deve-Notebook/docs/work/2-p2e.md:169) · [docs/work/2-p2e.md:227](~/gitclone/Deve-Notebook/docs/work/2-p2e.md:227) |
+| 9 | PARTLY | 已规定读页上限，且增加了超过 64 KiB 的拒绝详情。损坏一页能抓到整份 `codec::decode`，仍测不出扫描全部页键后只解码目标页的实现。[docs/work/2-p2e.md:50](~/gitclone/Deve-Notebook/docs/work/2-p2e.md:50) · [docs/work/2-p2e.md:224](~/gitclone/Deve-Notebook/docs/work/2-p2e.md:224) · [docs/work/2-p2e.md:225](~/gitclone/Deve-Notebook/docs/work/2-p2e.md:225) |
+| 10 | PARTLY | 已覆盖授权撤销后重发已提交条目，也明确原 ID 回放旧拒绝。新 ID 确实应重新判定，但新增断言遗漏了以其他代码再次拒绝的合法结果。[docs/work/2-p2e.md:197](~/gitclone/Deve-Notebook/docs/work/2-p2e.md:197) · [docs/work/2-p2e.md:198](~/gitclone/Deve-Notebook/docs/work/2-p2e.md:198) |
+| 11 | RESOLVED | 独立重算的 E1–E4 摘要全部匹配。E1 与 E4 仅偏移 386 的一位不同，实际验签为 E1 通过、E4 失败。r2 用另一个有效签名检查同 ID 冲突、新 ID 得到 `Duplicate` 并保留原签名。[docs/work/2-p2e.md:193](~/gitclone/Deve-Notebook/docs/work/2-p2e.md:193) · [docs/work/2-p2e.md:194](~/gitclone/Deve-Notebook/docs/work/2-p2e.md:194) · [RFC 8032 §5.1.7](https://www.rfc-editor.org/rfc/rfc8032.html#section-5.1.7) |
+| 12 | RESOLVED | P2e 和总计划均把生产编码器落实到 P4b，限定在 `deve-model`、首个 root grant 结算前交付，并以 E1–E4 验收。`enrol::request_digest` 的域标签也已明确区分。[docs/work/2-p2e.md:299](~/gitclone/Deve-Notebook/docs/work/2-p2e.md:299) · [docs/work/2.md:139](~/gitclone/Deve-Notebook/docs/work/2.md:139) |
+
+### r2 新增问题
+
+1. **BLOCKER · 提交后故障的验收把已持久化的 `waiting` claim 当成终态。** C 组要求成功 `commit` 后报告错误时，重开重发一律走 4a。取缺少 `X` 的 `[P]`，让 claim 成功落盘后触发故障。重开先查状态应为 `waiting`，此时投递 `X` 再重发 `[P]`，必须重新试算并可首次提交。走 4a 就会跳过这次接纳。**最小修订**是按落盘记录的状态断言恢复结果：终态走 4a，claim 重判。提交前故障则比较事务前快照，已有 claim 及其页也应保留。[docs/work/2-p2e.md:65](~/gitclone/Deve-Notebook/docs/work/2-p2e.md:65) · [docs/work/2-p2e.md:219](~/gitclone/Deve-Notebook/docs/work/2-p2e.md:219) · [docs/work/2-s1.md:478](~/gitclone/Deve-Notebook/docs/work/2-s1.md:478) · [docs/work/2-s1.md:481](~/gitclone/Deve-Notebook/docs/work/2-s1.md:481) · [docs/work/2-s2.md:175](~/gitclone/Deve-Notebook/docs/work/2-s2.md:175)
+
+2. **SHOULD_FIX · 新故障点仍可错过两笔事务之间的窗口。** 对首次接纳的 `[g1]`，错误实现可依次执行“试算结束的故障点 → 事务 A 提交账本 → 事务 B 写回执并提交”。在第一个故障点中止，重开当然什么也看不到。如果另一个 `before commit` 用例选了 `waiting`，全部指定观测仍可通过，而 A、B 之间失败会留下有 `g1`、无回执的数据库。**最小修订**是把拆事务变异列为 C 组必败项，在首次接纳 `[g1]` 时让实际写 `requests` 的操作失败，检查重开后的 op、提交号、`delivery`、记录和页都等于前态。[docs/work/2-p2e.md:218](~/gitclone/Deve-Notebook/docs/work/2-p2e.md:218) · [docs/work/2-p2e.md:221](~/gitclone/Deve-Notebook/docs/work/2-p2e.md:221) · [docs/work/2-p2e.md:244](~/gitclone/Deve-Notebook/docs/work/2-p2e.md:244) · [docs/work/2-s1.md:314](~/gitclone/Deve-Notebook/docs/work/2-s1.md:314) · [docs/work/2-s2.md:274](~/gitclone/Deve-Notebook/docs/work/2-s2.md:274)
+
+3. **SHOULD_FIX · 外部依赖获接纳后，新 ID 仍可能得到另一种拒绝。** 现有夹具就有反例。同一创建者先提交 `[t0, 坏帧]`，使原本有效的 `t0` 随试算回滚。随后提交 `[rvt]`，因缺 `t0` 得到 `DependsOnRejectedRequest`。单独投递并接纳 `t0` 后，用新 ID 重发 `[rvt]` 会得到 `InvalidRevocation`，因为 `rvt` 试图撤销文本操作 `t0`。另外，阶段 4 的 `x8` 属于另一仓库，在当前 pin 下反复投递也无法接纳。**最小修订**是将静态拒绝独立成例。对可接纳的依赖，断言新 ID 按 B5 重判、原 ID 回放旧拒绝。若预期新 ID 提交，就选其余检查均通过的 dependent。[docs/work/2-p2e.md:198](~/gitclone/Deve-Notebook/docs/work/2-p2e.md:198) · [docs/work/2-s2.md:264](~/gitclone/Deve-Notebook/docs/work/2-s2.md:264) · [docs/work/1b-b5.md:479](~/gitclone/Deve-Notebook/docs/work/1b-b5.md:479) · [docs/work/1b-b5.md:516](~/gitclone/Deve-Notebook/docs/work/1b-b5.md:516)
+
+4. **SHOULD_FIX · 损坏版本字节无法证明读页上限。** 一个读实现可以先用现有 `suffixes` 枚举请求的全部页键，再只读取并校验目标页。这样其他页照常返回，坏页也返回 `StoreCorrupt`，完全符合 C 组的可见结果。对 44 页逐页查询，却会枚举约 `44 × 44` 个页键。**最小修订**是在 `testkit` 记录对 `request_chunks` 的逻辑访问，断言有效分页查询只访问目标键，状态查询只访问应内联的页。保留坏页用例验证错误返回。[docs/work/2-p2e.md:50](~/gitclone/Deve-Notebook/docs/work/2-p2e.md:50) · [docs/work/2-p2e.md:225](~/gitclone/Deve-Notebook/docs/work/2-p2e.md:225) · [docs/work/2-s2.md:220](~/gitclone/Deve-Notebook/docs/work/2-s2.md:220) · [docs/work/2-s2.md:228](~/gitclone/Deve-Notebook/docs/work/2-s2.md:228) · [crates/deve-ledger/src/store/disk.rs:144](~/gitclone/Deve-Notebook/crates/deve-ledger/src/store/disk.rs:144)
+
+5. **SHOULD_FIX · “之后每次调用都返回 `StoreStopped`”超出了现有 `Store` 接口。** 停机后调用 `repo()`，其签名直接返回 `RepoId`。传入 257 帧的 `deliver_batch` 会先返回 `BatchTooLarge`。`close()` 还承担释放锁的职责。照字面验收会迫使实现者改动已有公共 API。**最小修订**是限定哪些读写操作必须优先返回 `StoreStopped`，明确不可变身份访问器和 `close()` 的行为。若包含 `deliver_batch`，就在批量校验前检查停机状态。[docs/work/2-p2e.md:70](~/gitclone/Deve-Notebook/docs/work/2-p2e.md:70) · [docs/work/2-p2a.md:101](~/gitclone/Deve-Notebook/docs/work/2-p2a.md:101) · [docs/work/2-p2a.md:104](~/gitclone/Deve-Notebook/docs/work/2-p2a.md:104) · [crates/deve-ledger/src/store/mod.rs:232](~/gitclone/Deve-Notebook/crates/deve-ledger/src/store/mod.rs:232) · [crates/deve-ledger/src/store/mod.rs:252](~/gitclone/Deve-Notebook/crates/deve-ledger/src/store/mod.rs:252)
+
+### 未覆盖
+
+- 未重审 r1 未改且不与本次差异交互的条款。
+- P2e 尚待实现。未运行 Cargo 门禁、真实 redb I/O 故障、进程 kill 或性能测试。以上故障轨迹是对规格的反例推演，工作树保持干净。
