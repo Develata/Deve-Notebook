@@ -1,0 +1,1045 @@
+{
+  "about": "Independent byte vectors for S1 section 3's request records (requests and request_chunks), with the record-layout errata's decisions U1-U14 applied. Fixture bytes are opaque: SHA-256('fixture:' + label), truncated to the field's width. They are not real digests, keys or OpIds. See README.md.",
+  "spec": {
+    "s1": "docs/work/2-s1.md r5 (D52), section 3 and errata",
+    "s2": "docs/work/2-s2.md r5 (D52), sections 1.4-1.6, 2.6-2.7, 8",
+    "b5": "docs/work/1b-b5.md r9, section A.1",
+    "errata": "record-layout errata, draft of 2026-12-05: decisions U1-U14, C1-C4, S-a, S-b, amended by D1-D7"
+  },
+  "fingerprint_rule": "SHA-256(TAG_RECEIPT || R || S1 || S2), TAG_RECEIPT = 'deve-notebook.receipt' NUL; R = the requests value without its fingerprint and received fields; S1, S2 = the page payloads of sections 1 and 2, in page order, without page version bytes",
+  "tag_receipt_hex": "646576652d6e6f7465626f6f6b2e7265636569707400",
+  "fixture_rule": "bytes = SHA-256(UTF-8('fixture:' + label))[:width]",
+  "received_base_ms": 1796428800000,
+  "fixtures": {
+    "creating key (host key H)": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe",
+    "doc d1": "cceca7a4d1e2b986b95d50cdf573be14553c210d26a0473c01ed1dcb79240c3a",
+    "op u_doc (Undo on doc d1)": "fa6b5fd3502d5fceb3581f3888635eb0338edc07e4aed2ae387138928ee04067",
+    "op u_tree (Undo on the tree)": "6ceeef2f3a05b8ba749901e520ff96910be4b9b11d2e1131badb4c6d832b3136",
+    "request 1": "9194f6178a6ab0c60101f19a852b6244",
+    "digest 1": "6ac762d2159ff0b78d4a5bc2b398f207e57c51c29add8c514d409eaa87c894e0",
+    "op e_new (frame 0, stored by this request)": "5abd00d345dc5da24dbc51f1cfe78f3d31661ff90de505de3fe169a2b00bf4a9",
+    "op e_old (frame 1, already stored)": "a38d01c74c1ce9c70eb7b76b2b5b69d4a7bacf576be72c54ab612bd6fec18554",
+    "request 1b": "3b134132a1419051821353ec2de02dd4",
+    "digest 1b": "4d3762220720f281b800b5e837040c33f352bfc9dd352c55556c5b76c277e1af",
+    "op m_new (Move child New Doc)": "549c82fb7545b59e4339ffc4e7f0574ab3a2cbde3cec6a99da899a46c8e21ad9",
+    "request 2": "623ae66040c1e522bacb30e790fc3976",
+    "digest 2": "36d4e273a483c7b98087c6786b95375c2590fa5e52bda74ca0bf77682aca43c4",
+    "doc d0": "dae2a5718aeebc8af909dda582df1050c9e890ef02031c6020fdba4d997a68e9",
+    "op t0 (Insert 'ab')": "329afadfe65152baa04b081da57a445198437b88a50a26fec7efbea55f98380f",
+    "op x1 (Insert 'X' at 1)": "78607691fcd12439571e95a3582891c9925ca70054fbf81cf3632e759ebdcbd3",
+    "op y1 (Insert 'Y' at 2, parents {x1})": "899e4800841239bf357f969ea66ee43867354f7f15d481fe4c95c3aed1d0d088",
+    "op m0 (creating Move of d0)": "cac5b6ebcf783987e0415ec0cb99c5c4e2943a43b186bcfd98ca9d6a5ef69f6c",
+    "request 3": "2b31bc13d4514d7ed99747ff5cb0d567",
+    "digest 3": "69379d195dbe9ca5fe5d2fd1eeaf575ed085f490a1013f210b049073db828171",
+    "op g_rev (Grant, lease_term 0, revoked)": "f209452a640dbb943dd6566352483ef2b2c550e5477d971cab643d83a0dee118",
+    "op r_rev (Revocation of g_rev)": "1317f9f73ba028f31a816a5090cb31c1fee76171ce439ec96557bce15d22df9b",
+    "op g_exp (Grant, lease_term 1796428000)": "f5dcde9f8fabffb62d59b503c7c4e28551a713a9711ba11b43eb30c18ee93d8a",
+    "request 4": "d4ef16a90b835d89af57af2e08442578",
+    "digest 4": "e9fb3bced4cefb3eeb4e7c0ab4e889e2c5464859d6abe787f60b7657556e5111",
+    "op p1 (parked frame)": "76ab75a80c4b722a2c1882438463d76ae551b4faa6fbe903bfbcaaa79789b6a7",
+    "op p2 (parked frame)": "05da728424d261c66f41cd555afa0b7bce1bff48e0168d2fa0b90596f42e8a1f",
+    "request 5": "55b3993a39b6f1a273ecadbf592e25c1",
+    "digest 5": "3037c93f4f97cd58e9a28a4231a891521d5cea641be363809cbf45acb5e4450f",
+    "op f0 (frame 0, fine)": "46c03068a1e52360f6354d2ea544a9116aa0160930e1b1a9f4bc8c6beeee0214",
+    "op f1 (frame 1, Unauthorized:Revoked)": "44e2257fd4fe98235b6f9b9891a77d90fc7b38c176348d9186d55b09221f1afc",
+    "request 6": "cb61cf1c696b6b7cb6ea85cd2e6b0ca0",
+    "digest 6": "ca566f871b3477e69c10086f139c61309395751c76514e375ca6da59b1facd25",
+    "request 7": "1a639957255d4b16e066a91814d66410",
+    "digest 7": "9cda4456d420324c6f4e911683f934bce350906f2012eeedc4a32c73d318b73f",
+    "op t0b (Insert 'a\ud83d\ude42bc')": "2ed7602c91e696f920ec3e2a4327bfc938861dcba4fa0a32248aca6ece7e0332",
+    "op q1 (Insert 'Q' at 0)": "55ebee454a966cea1cba204fcf7d1b4df75e6510fe88d86124c14e0dac137748",
+    "op xb (Insert 'X' between \ud83d\ude42 and b)": "234f89ae99fdc746969308723c60ba191f67d154068dc39b87a8d660e3e9e66e",
+    "request X1": "36772c5dffcf164ffc876f052583203b",
+    "digest X1": "d77126534890d0f3af71a825fd6102f891be59fff87923cb917c3c90a00897de",
+    "op del (Delete [1,4) under --merge)": "24b5284472afe3de9198a375ec825364d7a9ec280aa65ce3ecf9508c2e02afed",
+    "request X2": "9cb868ab6e81a8e2f7232acef378153f",
+    "digest X2": "6ca3febbd018cb912444c0292bdb90d4b14f60961021d2b2c50b88af353ac602",
+    "op mv (Move of dir A to TRASH)": "c66fbee4230b1c2312cbe569a72b0c2fbff4321cfc7e3b94c826206ca3457dba",
+    "node A (directory holding d0)": "6ced79c2328ca01f46c54991046ca537c0fc8c7b3f939c8fc8dfcae4938a994a",
+    "request X3": "64a888b7ead533234f569c1a0d59b36d",
+    "digest X3": "6e48cf4cf823619a0783ffe3acd129dbfd9bd91152353b4596afedb80a6aa578",
+    "node n (named x in A)": "9f070c5d50c1f112f3b6256661023f945abe028729fc81bdce9cf9c2b17d6a0d",
+    "request X4": "f7136e3eed130a289ae39a29d5852bfe",
+    "digest X4": "7a0d547d92f6391a1cc234d022a5373cdae101a2094d25761ce32c97cc0224a7",
+    "request X5": "df47b246cac392497b3c1ec156258ec3",
+    "digest X5": "5edf49f8e2ae0bef1dc668cfd779b26724751eae45b392e44b0189f9442a6f2b",
+    "op r_rev2 (second Revocation of g_rev)": "538fe4596e64a40a03e3b44ef71a499a3680df04bb1a98438e32c9a1464b3cb0",
+    "request X6": "0d03fbdff477a9b9997ae64468705327",
+    "digest X6": "15f81b3f1c761cb277873909b237155aba5e5e60d2bf3bd7990476853278b66c",
+    "op d_op (built Delete of a replace)": "5fc42af015b9ec4c3af32e3938353a6a97f6415dbd741e7820ad631ad3fc4791",
+    "op i_op (built Insert of a replace, holds)": "2fa6ca8df8b08134f983e63f06285b1e0a721e8437e0867067d38974f1c6989f",
+    "request X7": "80dbe2c753533ce35b85f8bbaf6c8215",
+    "digest X7": "803ec4144f962dae7aecd154befcca5e9ac45f83f6899c70a2e50b778a859f71",
+    "doc d2": "2d33ce4ccb7451718c6e0cf7dfecfc6c7144fe74b9b6569dc4b484478470015e",
+    "op ta (Insert 'aa')": "bef0c3f80e09d47ebc1f6b9461dc62330cd0b27d3f4ad96a90f1f9536882d52f",
+    "op xa (Insert 'X' between the two a)": "20a05b228196d9f956dd445b0e5ee645f73906ec147091602caa47fe52413002",
+    "op m2 (creating Move of d2)": "18c90a7fade181bcca1007bd6bf8d6df7acfbf3ce15b4a810a7b0049e72bef93",
+    "request X8": "70c20db05950776dca27e6bb9d2d6a6e",
+    "digest X8": "8e83785d214e223d1cac39ecebc3d24742af3a9a2fbc109cc02abab87bb6a3a6"
+  },
+  "core": [
+    {
+      "name": "1-committed-visible-changed",
+      "summary": "committed command (undo across the tree and a document): ops [u_tree new, u_doc new], tree first (U13); detail 0x0003, input order [(Doc d1, unchanged), (Tree, changed)], encoded sorted by DAG bytes (tree first)",
+      "inputs": {
+        "creating_key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe",
+        "request_id": "9194f6178a6ab0c60101f19a852b6244",
+        "digest": "6ac762d2159ff0b78d4a5bc2b398f207e57c51c29add8c514d409eaa87c894e0",
+        "form": 1,
+        "state": 1,
+        "ops": [
+          [
+            "6ceeef2f3a05b8ba749901e520ff96910be4b9b11d2e1131badb4c6d832b3136",
+            true
+          ],
+          [
+            "fa6b5fd3502d5fceb3581f3888635eb0338edc07e4aed2ae387138928ee04067",
+            true
+          ]
+        ],
+        "detail_tag": 3,
+        "detail": {
+          "dags": [
+            [
+              "02cceca7a4d1e2b986b95d50cdf573be14553c210d26a0473c01ed1dcb79240c3a",
+              false
+            ],
+            [
+              "010000000000000000000000000000000000000000000000000000000000000000",
+              true
+            ]
+          ]
+        },
+        "received": 1796428800001
+      },
+      "requests": {
+        "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe9194f6178a6ab0c60101f19a852b6244",
+        "value_len": 94,
+        "hashed_prefix_len": 53,
+        "value": "016ac762d2159ff0b78d4a5bc2b398f207e57c51c29add8c514d409eaa87c894e0010100000000000000020003000000000000004cba2ebac97d98b1d685708239a6ce860b80cec9757768998ba5a5b7062812e74101000001a243802001"
+      },
+      "fingerprint": "ba2ebac97d98b1d685708239a6ce860b80cec9757768998ba5a5b7062812e741",
+      "fingerprint_input_len": 217,
+      "detail_len": 76,
+      "request_chunks": [
+        {
+          "section": 1,
+          "page": 0,
+          "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe9194f6178a6ab0c60101f19a852b6244010000000000000000",
+          "value_len": 67,
+          "value": "016ceeef2f3a05b8ba749901e520ff96910be4b9b11d2e1131badb4c6d832b313601fa6b5fd3502d5fceb3581f3888635eb0338edc07e4aed2ae387138928ee0406701"
+        },
+        {
+          "section": 2,
+          "page": 0,
+          "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe9194f6178a6ab0c60101f19a852b6244020000000000000000",
+          "value_len": 77,
+          "value": "0100000000000000020100000000000000000000000000000000000000000000000000000000000000000102cceca7a4d1e2b986b95d50cdf573be14553c210d26a0473c01ed1dcb79240c3a00"
+        }
+      ],
+      "detail_hex": "00000000000000020100000000000000000000000000000000000000000000000000000000000000000102cceca7a4d1e2b986b95d50cdf573be14553c210d26a0473c01ed1dcb79240c3a00"
+    },
+    {
+      "name": "1b-committed-signed-entry-duplicate",
+      "summary": "committed signed entry [e_new, e_old], e_old already stored: ops [e_new new, e_old duplicate]; detail 0x0000",
+      "inputs": {
+        "creating_key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe",
+        "request_id": "3b134132a1419051821353ec2de02dd4",
+        "digest": "4d3762220720f281b800b5e837040c33f352bfc9dd352c55556c5b76c277e1af",
+        "form": 2,
+        "state": 1,
+        "ops": [
+          [
+            "5abd00d345dc5da24dbc51f1cfe78f3d31661ff90de505de3fe169a2b00bf4a9",
+            true
+          ],
+          [
+            "a38d01c74c1ce9c70eb7b76b2b5b69d4a7bacf576be72c54ab612bd6fec18554",
+            false
+          ]
+        ],
+        "detail_tag": 0,
+        "detail": null,
+        "received": 1796428800011
+      },
+      "requests": {
+        "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe3b134132a1419051821353ec2de02dd4",
+        "value_len": 94,
+        "hashed_prefix_len": 53,
+        "value": "014d3762220720f281b800b5e837040c33f352bfc9dd352c55556c5b76c277e1af02010000000000000002000000000000000000006d79272a237f3929f7f2d2989290c9bb9bab3706ebc0efe106364c99e7ff738301000001a24380200b"
+      },
+      "fingerprint": "6d79272a237f3929f7f2d2989290c9bb9bab3706ebc0efe106364c99e7ff7383",
+      "fingerprint_input_len": 141,
+      "detail_len": 0,
+      "request_chunks": [
+        {
+          "section": 1,
+          "page": 0,
+          "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe3b134132a1419051821353ec2de02dd4010000000000000000",
+          "value_len": 67,
+          "value": "015abd00d345dc5da24dbc51f1cfe78f3d31661ff90de505de3fe169a2b00bf4a901a38d01c74c1ce9c70eb7b76b2b5b69d4a7bacf576be72c54ab612bd6fec1855400"
+        }
+      ]
+    },
+    {
+      "name": "2-committed-created-node",
+      "summary": "committed doc.create: ops [m_new new]; detail 0x0002 node = m_new",
+      "inputs": {
+        "creating_key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe",
+        "request_id": "623ae66040c1e522bacb30e790fc3976",
+        "digest": "36d4e273a483c7b98087c6786b95375c2590fa5e52bda74ca0bf77682aca43c4",
+        "form": 1,
+        "state": 1,
+        "ops": [
+          [
+            "549c82fb7545b59e4339ffc4e7f0574ab3a2cbde3cec6a99da899a46c8e21ad9",
+            true
+          ]
+        ],
+        "detail_tag": 2,
+        "detail": {
+          "node": "549c82fb7545b59e4339ffc4e7f0574ab3a2cbde3cec6a99da899a46c8e21ad9"
+        },
+        "received": 1796428800002
+      },
+      "requests": {
+        "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe623ae66040c1e522bacb30e790fc3976",
+        "value_len": 94,
+        "hashed_prefix_len": 53,
+        "value": "0136d4e273a483c7b98087c6786b95375c2590fa5e52bda74ca0bf77682aca43c40101000000000000000100020000000000000020deb1552753ae1ce42375ea2e7984eb8ee5542917157644e71456ff966331941e01000001a243802002"
+      },
+      "fingerprint": "deb1552753ae1ce42375ea2e7984eb8ee5542917157644e71456ff966331941e",
+      "fingerprint_input_len": 140,
+      "detail_len": 32,
+      "request_chunks": [
+        {
+          "section": 1,
+          "page": 0,
+          "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe623ae66040c1e522bacb30e790fc3976010000000000000000",
+          "value_len": 34,
+          "value": "01549c82fb7545b59e4339ffc4e7f0574ab3a2cbde3cec6a99da899a46c8e21ad901"
+        },
+        {
+          "section": 2,
+          "page": 0,
+          "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe623ae66040c1e522bacb30e790fc3976020000000000000000",
+          "value_len": 33,
+          "value": "01549c82fb7545b59e4339ffc4e7f0574ab3a2cbde3cec6a99da899a46c8e21ad9"
+        }
+      ],
+      "detail_hex": "549c82fb7545b59e4339ffc4e7f0574ab3a2cbde3cec6a99da899a46c8e21ad9"
+    },
+    {
+      "name": "3-rejected-base-conflict-gap-broken",
+      "summary": "rejected doc.edit, BaseConflict variant 1, S1's pure-insert vector: B = ab, insert at 1, C = aXYb; one failing splice with an empty surviving_C; one GapBroken hunk [1,1) whose intruding_C is one segment [1,3) with runs (x1,0,1), (y1,0,1)",
+      "inputs": {
+        "creating_key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe",
+        "request_id": "2b31bc13d4514d7ed99747ff5cb0d567",
+        "digest": "69379d195dbe9ca5fe5d2fd1eeaf575ed085f490a1013f210b049073db828171",
+        "form": 1,
+        "state": 2,
+        "code": "BaseConflict:GapBroken",
+        "failing": null,
+        "detail_tag": 16,
+        "detail": {
+          "doc": "dae2a5718aeebc8af909dda582df1050c9e890ef02031c6020fdba4d997a68e9",
+          "B": [
+            "329afadfe65152baa04b081da57a445198437b88a50a26fec7efbea55f98380f"
+          ],
+          "C": [
+            "899e4800841239bf357f969ea66ee43867354f7f15d481fe4c95c3aed1d0d088"
+          ],
+          "text_heads_C": [
+            "899e4800841239bf357f969ea66ee43867354f7f15d481fe4c95c3aed1d0d088"
+          ],
+          "tree_heads_C": [
+            "cac5b6ebcf783987e0415ec0cb99c5c4e2943a43b186bcfd98ca9d6a5ef69f6c"
+          ],
+          "variant": 1,
+          "splices": [
+            {
+              "splice_index": 0,
+              "surviving_C": []
+            }
+          ],
+          "hunks": [
+            {
+              "splice_index": 0,
+              "reason": 2,
+              "splice_lo": 1,
+              "splice_hi": 1,
+              "lo": 1,
+              "hi": 1,
+              "left": [
+                "char",
+                "329afadfe65152baa04b081da57a445198437b88a50a26fec7efbea55f98380f",
+                0
+              ],
+              "right": [
+                "char",
+                "329afadfe65152baa04b081da57a445198437b88a50a26fec7efbea55f98380f",
+                1
+              ],
+              "intruding_C": [
+                [
+                  1,
+                  3,
+                  [
+                    [
+                      "78607691fcd12439571e95a3582891c9925ca70054fbf81cf3632e759ebdcbd3",
+                      0,
+                      1
+                    ],
+                    [
+                      "899e4800841239bf357f969ea66ee43867354f7f15d481fe4c95c3aed1d0d088",
+                      0,
+                      1
+                    ]
+                  ]
+                ]
+              ],
+              "missing": [],
+              "candidate_starts": []
+            }
+          ]
+        },
+        "received": 1796428800003
+      },
+      "requests": {
+        "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe2b31bc13d4514d7ed99747ff5cb0d567",
+        "value_len": 113,
+        "hashed_prefix_len": 72,
+        "value": "0169379d195dbe9ca5fe5d2fd1eeaf575ed085f490a1013f210b049073db82817101020000001642617365436f6e666c6963743a47617042726f6b656e00001000000000000001b4e60340fa04097347ca443429252c9df06408f64d24b140ff1f24342f76a7597801000001a243802003"
+      },
+      "fingerprint": "e60340fa04097347ca443429252c9df06408f64d24b140ff1f24342f76a75978",
+      "fingerprint_input_len": 530,
+      "detail_len": 436,
+      "request_chunks": [
+        {
+          "section": 2,
+          "page": 0,
+          "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe2b31bc13d4514d7ed99747ff5cb0d567020000000000000000",
+          "value_len": 437,
+          "value": "01dae2a5718aeebc8af909dda582df1050c9e890ef02031c6020fdba4d997a68e90000000000000001329afadfe65152baa04b081da57a445198437b88a50a26fec7efbea55f98380f0000000000000001899e4800841239bf357f969ea66ee43867354f7f15d481fe4c95c3aed1d0d0880000000000000001899e4800841239bf357f969ea66ee43867354f7f15d481fe4c95c3aed1d0d0880000000000000001cac5b6ebcf783987e0415ec0cb99c5c4e2943a43b186bcfd98ca9d6a5ef69f6c010000000000000001000000000000000000000000000000000000000100000000020000000100000001000000010000000101329afadfe65152baa04b081da57a445198437b88a50a26fec7efbea55f98380f0000000001329afadfe65152baa04b081da57a445198437b88a50a26fec7efbea55f98380f0000000100000000000000010000000100000003000000000000000278607691fcd12439571e95a3582891c9925ca70054fbf81cf3632e759ebdcbd30000000000000001899e4800841239bf357f969ea66ee43867354f7f15d481fe4c95c3aed1d0d088000000000000000100000000000000000000000000000000"
+        }
+      ],
+      "detail_hex": "dae2a5718aeebc8af909dda582df1050c9e890ef02031c6020fdba4d997a68e90000000000000001329afadfe65152baa04b081da57a445198437b88a50a26fec7efbea55f98380f0000000000000001899e4800841239bf357f969ea66ee43867354f7f15d481fe4c95c3aed1d0d0880000000000000001899e4800841239bf357f969ea66ee43867354f7f15d481fe4c95c3aed1d0d0880000000000000001cac5b6ebcf783987e0415ec0cb99c5c4e2943a43b186bcfd98ca9d6a5ef69f6c010000000000000001000000000000000000000000000000000000000100000000020000000100000001000000010000000101329afadfe65152baa04b081da57a445198437b88a50a26fec7efbea55f98380f0000000001329afadfe65152baa04b081da57a445198437b88a50a26fec7efbea55f98380f0000000100000000000000010000000100000003000000000000000278607691fcd12439571e95a3582891c9925ca70054fbf81cf3632e759ebdcbd30000000000000001899e4800841239bf357f969ea66ee43867354f7f15d481fe4c95c3aed1d0d088000000000000000100000000000000000000000000000000",
+      "base_conflict_size": {
+        "doc_and_frontiers": 192,
+        "linear_bound_with_constant": 452,
+        "actual": 436
+      }
+    },
+    {
+      "name": "4-rejected-signing-refused",
+      "summary": "rejected doc.edit, SigningRefused: near-candidates g_rev (lease_term 0, so expires_at absent; revoked by r_rev) and g_exp (expires_at 1796428000 s, no revocation); reason Revoked, the first in order that applies; candidates sorted by grant ID",
+      "inputs": {
+        "creating_key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe",
+        "request_id": "d4ef16a90b835d89af57af2e08442578",
+        "digest": "e9fb3bced4cefb3eeb4e7c0ab4e889e2c5464859d6abe787f60b7657556e5111",
+        "form": 1,
+        "state": 2,
+        "code": "SigningRefused:Revoked",
+        "failing": null,
+        "detail_tag": 19,
+        "detail": {
+          "reason": 1,
+          "candidates": [
+            {
+              "grant": "f5dcde9f8fabffb62d59b503c7c4e28551a713a9711ba11b43eb30c18ee93d8a",
+              "expires_at": 1796428000,
+              "revocations": []
+            },
+            {
+              "grant": "f209452a640dbb943dd6566352483ef2b2c550e5477d971cab643d83a0dee118",
+              "expires_at": null,
+              "revocations": [
+                "1317f9f73ba028f31a816a5090cb31c1fee76171ce439ec96557bce15d22df9b"
+              ]
+            }
+          ]
+        },
+        "received": 1796428800004
+      },
+      "requests": {
+        "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fed4ef16a90b835d89af57af2e08442578",
+        "value_len": 113,
+        "hashed_prefix_len": 72,
+        "value": "01e9fb3bced4cefb3eeb4e7c0ab4e889e2c5464859d6abe787f60b7657556e51110102000000165369676e696e67526566757365643a5265766f6b65640000130000000000000083d64b47a728b2f33853c8f7047dfae3ee18d443bbe4e25318003f2be1ed66891301000001a243802004"
+      },
+      "fingerprint": "d64b47a728b2f33853c8f7047dfae3ee18d443bbe4e25318003f2be1ed668913",
+      "fingerprint_input_len": 225,
+      "detail_len": 131,
+      "request_chunks": [
+        {
+          "section": 2,
+          "page": 0,
+          "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fed4ef16a90b835d89af57af2e08442578020000000000000000",
+          "value_len": 132,
+          "value": "01010000000000000002f209452a640dbb943dd6566352483ef2b2c550e5477d971cab643d83a0dee1180000000000000000011317f9f73ba028f31a816a5090cb31c1fee76171ce439ec96557bce15d22df9bf5dcde9f8fabffb62d59b503c7c4e28551a713a9711ba11b43eb30c18ee93d8a01000000006b1350e00000000000000000"
+        }
+      ],
+      "detail_hex": "010000000000000002f209452a640dbb943dd6566352483ef2b2c550e5477d971cab643d83a0dee1180000000000000000011317f9f73ba028f31a816a5090cb31c1fee76171ce439ec96557bce15d22df9bf5dcde9f8fabffb62d59b503c7c4e28551a713a9711ba11b43eb30c18ee93d8a01000000006b1350e00000000000000000"
+    },
+    {
+      "name": "5-waiting-claim",
+      "summary": "waiting claim of a signed entry with frames [p2, p1, p2]: section 3 holds the OpIds sorted by raw bytes without duplicates, op_count 2",
+      "inputs": {
+        "creating_key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe",
+        "request_id": "55b3993a39b6f1a273ecadbf592e25c1",
+        "digest": "3037c93f4f97cd58e9a28a4231a891521d5cea641be363809cbf45acb5e4450f",
+        "form": 2,
+        "state": 3,
+        "claim_ops": [
+          "05da728424d261c66f41cd555afa0b7bce1bff48e0168d2fa0b90596f42e8a1f",
+          "76ab75a80c4b722a2c1882438463d76ae551b4faa6fbe903bfbcaaa79789b6a7",
+          "05da728424d261c66f41cd555afa0b7bce1bff48e0168d2fa0b90596f42e8a1f"
+        ],
+        "received": 1796428800005
+      },
+      "requests": {
+        "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe55b3993a39b6f1a273ecadbf592e25c1",
+        "value_len": 52,
+        "hashed_prefix_len": null,
+        "value": "013037c93f4f97cd58e9a28a4231a891521d5cea641be363809cbf45acb5e4450f0203000000000000000201000001a243802005"
+      },
+      "fingerprint": null,
+      "fingerprint_input_len": null,
+      "detail_len": 0,
+      "request_chunks": [
+        {
+          "section": 3,
+          "page": 0,
+          "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe55b3993a39b6f1a273ecadbf592e25c1030000000000000000",
+          "value_len": 65,
+          "value": "0105da728424d261c66f41cd555afa0b7bce1bff48e0168d2fa0b90596f42e8a1f76ab75a80c4b722a2c1882438463d76ae551b4faa6fbe903bfbcaaa79789b6a7"
+        }
+      ]
+    },
+    {
+      "name": "6-rejected-no-received",
+      "summary": "rejected signed entry [f0, f1], B5's Unauthorized:Revoked on frame 1, failing (1, f1); detail 0x0000; no usable clock, so received is absent",
+      "inputs": {
+        "creating_key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe",
+        "request_id": "cb61cf1c696b6b7cb6ea85cd2e6b0ca0",
+        "digest": "ca566f871b3477e69c10086f139c61309395751c76514e375ca6da59b1facd25",
+        "form": 2,
+        "state": 2,
+        "code": "Unauthorized:Revoked",
+        "failing": [
+          1,
+          "44e2257fd4fe98235b6f9b9891a77d90fc7b38c176348d9186d55b09221f1afc"
+        ],
+        "detail_tag": 0,
+        "detail": null,
+        "received": null
+      },
+      "requests": {
+        "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fecb61cf1c696b6b7cb6ea85cd2e6b0ca0",
+        "value_len": 140,
+        "hashed_prefix_len": 107,
+        "value": "01ca566f871b3477e69c10086f139c61309395751c76514e375ca6da59b1facd25020200000014556e617574686f72697a65643a5265766f6b656401000000010144e2257fd4fe98235b6f9b9891a77d90fc7b38c176348d9186d55b09221f1afc00000000000000000000ee36d3e3e94e27698739f22ac8f0c8898a29bc4475e0f160f85c11c318d71ec300"
+      },
+      "fingerprint": "ee36d3e3e94e27698739f22ac8f0c8898a29bc4475e0f160f85c11c318d71ec3",
+      "fingerprint_input_len": 129,
+      "detail_len": 0,
+      "request_chunks": [],
+      "rejected_seen": [
+        {
+          "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe46c03068a1e52360f6354d2ea544a9116aa0160930e1b1a9f4bc8c6beeee0214",
+          "value": "01cb61cf1c696b6b7cb6ea85cd2e6b0ca0"
+        },
+        {
+          "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe44e2257fd4fe98235b6f9b9891a77d90fc7b38c176348d9186d55b09221f1afc",
+          "value": "01cb61cf1c696b6b7cb6ea85cd2e6b0ca0"
+        }
+      ]
+    },
+    {
+      "name": "7-committed-two-pages",
+      "summary": "committed signed entry of 1,025 frames: op i (0..1023) is SHA-256('fixture:case7/op/%04d' % i), new; frame 1024 repeats op 0, duplicate; detail 0x0000",
+      "inputs": {
+        "creating_key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe",
+        "request_id": "1a639957255d4b16e066a91814d66410",
+        "digest": "9cda4456d420324c6f4e911683f934bce350906f2012eeedc4a32c73d318b73f",
+        "form": 2,
+        "state": 1,
+        "ops": {
+          "count": 1025,
+          "new": 1024,
+          "rule": "see summary"
+        },
+        "detail_tag": 0,
+        "detail": null,
+        "received": 1796428800007
+      },
+      "requests": {
+        "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe1a639957255d4b16e066a91814d66410",
+        "value_len": 94,
+        "hashed_prefix_len": 53
+      },
+      "fingerprint": "759fc72f5a95e3e4f748599bec5605606786ebba836a597a96292c1f0f0973c5",
+      "fingerprint_input_len": 33900,
+      "detail_len": 0,
+      "request_chunks": [
+        {
+          "section": 1,
+          "page": 0,
+          "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe1a639957255d4b16e066a91814d66410010000000000000000",
+          "value_len": 33793
+        },
+        {
+          "section": 1,
+          "page": 1,
+          "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe1a639957255d4b16e066a91814d66410010000000000000001",
+          "value_len": 34
+        }
+      ]
+    }
+  ],
+  "extra": [
+    {
+      "name": "X1-rejected-base-conflict-run-broken",
+      "summary": "S2 2.7's example: B = a\ud83d\ude42bc (t0b), deleting [1,3), C = Qa\ud83d\ude42Xbc; surviving_C [2,3) and [4,5); one RunBroken hunk [2,2) with intruding_C [3,4); C frontier {q1, xb} given unsorted",
+      "inputs": {
+        "creating_key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe",
+        "request_id": "36772c5dffcf164ffc876f052583203b",
+        "digest": "d77126534890d0f3af71a825fd6102f891be59fff87923cb917c3c90a00897de",
+        "form": 1,
+        "state": 2,
+        "code": "BaseConflict:RunBroken",
+        "failing": null,
+        "detail_tag": 16,
+        "detail": {
+          "doc": "dae2a5718aeebc8af909dda582df1050c9e890ef02031c6020fdba4d997a68e9",
+          "B": [
+            "2ed7602c91e696f920ec3e2a4327bfc938861dcba4fa0a32248aca6ece7e0332"
+          ],
+          "C": [
+            "55ebee454a966cea1cba204fcf7d1b4df75e6510fe88d86124c14e0dac137748",
+            "234f89ae99fdc746969308723c60ba191f67d154068dc39b87a8d660e3e9e66e"
+          ],
+          "text_heads_C": [
+            "55ebee454a966cea1cba204fcf7d1b4df75e6510fe88d86124c14e0dac137748",
+            "234f89ae99fdc746969308723c60ba191f67d154068dc39b87a8d660e3e9e66e"
+          ],
+          "tree_heads_C": [
+            "cac5b6ebcf783987e0415ec0cb99c5c4e2943a43b186bcfd98ca9d6a5ef69f6c"
+          ],
+          "variant": 1,
+          "splices": [
+            {
+              "splice_index": 0,
+              "surviving_C": [
+                [
+                  2,
+                  3,
+                  [
+                    [
+                      "2ed7602c91e696f920ec3e2a4327bfc938861dcba4fa0a32248aca6ece7e0332",
+                      1,
+                      1
+                    ]
+                  ]
+                ],
+                [
+                  4,
+                  5,
+                  [
+                    [
+                      "2ed7602c91e696f920ec3e2a4327bfc938861dcba4fa0a32248aca6ece7e0332",
+                      2,
+                      1
+                    ]
+                  ]
+                ]
+              ]
+            }
+          ],
+          "hunks": [
+            {
+              "splice_index": 0,
+              "reason": 1,
+              "splice_lo": 1,
+              "splice_hi": 3,
+              "lo": 2,
+              "hi": 2,
+              "left": [
+                "char",
+                "2ed7602c91e696f920ec3e2a4327bfc938861dcba4fa0a32248aca6ece7e0332",
+                1
+              ],
+              "right": [
+                "char",
+                "2ed7602c91e696f920ec3e2a4327bfc938861dcba4fa0a32248aca6ece7e0332",
+                2
+              ],
+              "intruding_C": [
+                [
+                  3,
+                  4,
+                  [
+                    [
+                      "234f89ae99fdc746969308723c60ba191f67d154068dc39b87a8d660e3e9e66e",
+                      0,
+                      1
+                    ]
+                  ]
+                ]
+              ],
+              "missing": [],
+              "candidate_starts": []
+            }
+          ]
+        },
+        "received": 1796428800101
+      },
+      "requests": {
+        "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe36772c5dffcf164ffc876f052583203b",
+        "value_len": 113,
+        "hashed_prefix_len": 72,
+        "value": "01d77126534890d0f3af71a825fd6102f891be59fff87923cb917c3c90a00897de01020000001642617365436f6e666c6963743a52756e42726f6b656e000010000000000000023c7e5043b45df81fb534bd737354ccfa995826f04e0467bc17c96d2b34de3b7cfc01000001a243802065"
+      },
+      "fingerprint": "7e5043b45df81fb534bd737354ccfa995826f04e0467bc17c96d2b34de3b7cfc",
+      "fingerprint_input_len": 666,
+      "detail_len": 572,
+      "request_chunks": [
+        {
+          "section": 2,
+          "page": 0,
+          "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe36772c5dffcf164ffc876f052583203b020000000000000000",
+          "value_len": 573,
+          "value": "01dae2a5718aeebc8af909dda582df1050c9e890ef02031c6020fdba4d997a68e900000000000000012ed7602c91e696f920ec3e2a4327bfc938861dcba4fa0a32248aca6ece7e03320000000000000002234f89ae99fdc746969308723c60ba191f67d154068dc39b87a8d660e3e9e66e55ebee454a966cea1cba204fcf7d1b4df75e6510fe88d86124c14e0dac1377480000000000000002234f89ae99fdc746969308723c60ba191f67d154068dc39b87a8d660e3e9e66e55ebee454a966cea1cba204fcf7d1b4df75e6510fe88d86124c14e0dac1377480000000000000001cac5b6ebcf783987e0415ec0cb99c5c4e2943a43b186bcfd98ca9d6a5ef69f6c010000000000000001000000000000000000000002000000020000000300000000000000012ed7602c91e696f920ec3e2a4327bfc938861dcba4fa0a32248aca6ece7e03320000000100000001000000040000000500000000000000012ed7602c91e696f920ec3e2a4327bfc938861dcba4fa0a32248aca6ece7e033200000002000000010000000000000001000000000100000001000000030000000200000002012ed7602c91e696f920ec3e2a4327bfc938861dcba4fa0a32248aca6ece7e033200000001012ed7602c91e696f920ec3e2a4327bfc938861dcba4fa0a32248aca6ece7e033200000002000000000000000100000003000000040000000000000001234f89ae99fdc746969308723c60ba191f67d154068dc39b87a8d660e3e9e66e000000000000000100000000000000000000000000000000"
+        }
+      ],
+      "detail_hex": "dae2a5718aeebc8af909dda582df1050c9e890ef02031c6020fdba4d997a68e900000000000000012ed7602c91e696f920ec3e2a4327bfc938861dcba4fa0a32248aca6ece7e03320000000000000002234f89ae99fdc746969308723c60ba191f67d154068dc39b87a8d660e3e9e66e55ebee454a966cea1cba204fcf7d1b4df75e6510fe88d86124c14e0dac1377480000000000000002234f89ae99fdc746969308723c60ba191f67d154068dc39b87a8d660e3e9e66e55ebee454a966cea1cba204fcf7d1b4df75e6510fe88d86124c14e0dac1377480000000000000001cac5b6ebcf783987e0415ec0cb99c5c4e2943a43b186bcfd98ca9d6a5ef69f6c010000000000000001000000000000000000000002000000020000000300000000000000012ed7602c91e696f920ec3e2a4327bfc938861dcba4fa0a32248aca6ece7e03320000000100000001000000040000000500000000000000012ed7602c91e696f920ec3e2a4327bfc938861dcba4fa0a32248aca6ece7e033200000002000000010000000000000001000000000100000001000000030000000200000002012ed7602c91e696f920ec3e2a4327bfc938861dcba4fa0a32248aca6ece7e033200000001012ed7602c91e696f920ec3e2a4327bfc938861dcba4fa0a32248aca6ece7e033200000002000000000000000100000003000000040000000000000001234f89ae99fdc746969308723c60ba191f67d154068dc39b87a8d660e3e9e66e000000000000000100000000000000000000000000000000",
+      "base_conflict_size": {
+        "doc_and_frontiers": 256,
+        "linear_bound_with_constant": 572,
+        "actual": 572
+      }
+    },
+    {
+      "name": "X2-committed-merge-overlaps",
+      "summary": "S1's --merge vector: overlaps [2,2) then [2,3), both RunBroken (input order reversed, and [2,3) given twice: D4 deduplicates identical tuples)",
+      "inputs": {
+        "creating_key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe",
+        "request_id": "9cb868ab6e81a8e2f7232acef378153f",
+        "digest": "6ca3febbd018cb912444c0292bdb90d4b14f60961021d2b2c50b88af353ac602",
+        "form": 1,
+        "state": 1,
+        "ops": [
+          [
+            "24b5284472afe3de9198a375ec825364d7a9ec280aa65ce3ecf9508c2e02afed",
+            true
+          ]
+        ],
+        "detail_tag": 4,
+        "detail": {
+          "overlaps": [
+            [
+              0,
+              2,
+              3,
+              1
+            ],
+            [
+              0,
+              2,
+              2,
+              1
+            ],
+            [
+              0,
+              2,
+              3,
+              1
+            ]
+          ]
+        },
+        "received": 1796428800102
+      },
+      "requests": {
+        "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe9cb868ab6e81a8e2f7232acef378153f",
+        "value_len": 94,
+        "hashed_prefix_len": 53,
+        "value": "016ca3febbd018cb912444c0292bdb90d4b14f60961021d2b2c50b88af353ac60201010000000000000001000400000000000000222930633821454dfeecacd256f70e543d494a87aedfdd50be6b61c1b84a43baab01000001a243802066"
+      },
+      "fingerprint": "2930633821454dfeecacd256f70e543d494a87aedfdd50be6b61c1b84a43baab",
+      "fingerprint_input_len": 142,
+      "detail_len": 34,
+      "request_chunks": [
+        {
+          "section": 1,
+          "page": 0,
+          "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe9cb868ab6e81a8e2f7232acef378153f010000000000000000",
+          "value_len": 34,
+          "value": "0124b5284472afe3de9198a375ec825364d7a9ec280aa65ce3ecf9508c2e02afed01"
+        },
+        {
+          "section": 2,
+          "page": 0,
+          "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe9cb868ab6e81a8e2f7232acef378153f020000000000000000",
+          "value_len": 35,
+          "value": "0100000000000000020000000000000002000000020100000000000000020000000301"
+        }
+      ],
+      "detail_hex": "00000000000000020000000000000002000000020100000000000000020000000301"
+    },
+    {
+      "name": "X3-rejected-moved-to-trash",
+      "summary": "BaseConflict variant 2: d0's directory A entered TRASH by mv; no hunks",
+      "inputs": {
+        "creating_key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe",
+        "request_id": "64a888b7ead533234f569c1a0d59b36d",
+        "digest": "6e48cf4cf823619a0783ffe3acd129dbfd9bd91152353b4596afedb80a6aa578",
+        "form": 1,
+        "state": 2,
+        "code": "BaseConflict:MovedToTrash",
+        "failing": null,
+        "detail_tag": 16,
+        "detail": {
+          "doc": "dae2a5718aeebc8af909dda582df1050c9e890ef02031c6020fdba4d997a68e9",
+          "B": [
+            "329afadfe65152baa04b081da57a445198437b88a50a26fec7efbea55f98380f"
+          ],
+          "C": [
+            "329afadfe65152baa04b081da57a445198437b88a50a26fec7efbea55f98380f",
+            "c66fbee4230b1c2312cbe569a72b0c2fbff4321cfc7e3b94c826206ca3457dba"
+          ],
+          "text_heads_C": [
+            "329afadfe65152baa04b081da57a445198437b88a50a26fec7efbea55f98380f"
+          ],
+          "tree_heads_C": [
+            "c66fbee4230b1c2312cbe569a72b0c2fbff4321cfc7e3b94c826206ca3457dba"
+          ],
+          "variant": 2,
+          "trash_node": "6ced79c2328ca01f46c54991046ca537c0fc8c7b3f939c8fc8dfcae4938a994a"
+        },
+        "received": 1796428800103
+      },
+      "requests": {
+        "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe64a888b7ead533234f569c1a0d59b36d",
+        "value_len": 116,
+        "hashed_prefix_len": 75,
+        "value": "016e48cf4cf823619a0783ffe3acd129dbfd9bd91152353b4596afedb80a6aa57801020000001942617365436f6e666c6963743a4d6f766564546f54726173680000100000000000000101145e36059de9a531b2fc137cf4003448a6ace2bc3d3903d13c44d4531d76a85201000001a243802067"
+      },
+      "fingerprint": "145e36059de9a531b2fc137cf4003448a6ace2bc3d3903d13c44d4531d76a852",
+      "fingerprint_input_len": 354,
+      "detail_len": 257,
+      "request_chunks": [
+        {
+          "section": 2,
+          "page": 0,
+          "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe64a888b7ead533234f569c1a0d59b36d020000000000000000",
+          "value_len": 258,
+          "value": "01dae2a5718aeebc8af909dda582df1050c9e890ef02031c6020fdba4d997a68e90000000000000001329afadfe65152baa04b081da57a445198437b88a50a26fec7efbea55f98380f0000000000000002329afadfe65152baa04b081da57a445198437b88a50a26fec7efbea55f98380fc66fbee4230b1c2312cbe569a72b0c2fbff4321cfc7e3b94c826206ca3457dba0000000000000001329afadfe65152baa04b081da57a445198437b88a50a26fec7efbea55f98380f0000000000000001c66fbee4230b1c2312cbe569a72b0c2fbff4321cfc7e3b94c826206ca3457dba026ced79c2328ca01f46c54991046ca537c0fc8c7b3f939c8fc8dfcae4938a994a"
+        }
+      ],
+      "detail_hex": "dae2a5718aeebc8af909dda582df1050c9e890ef02031c6020fdba4d997a68e90000000000000001329afadfe65152baa04b081da57a445198437b88a50a26fec7efbea55f98380f0000000000000002329afadfe65152baa04b081da57a445198437b88a50a26fec7efbea55f98380fc66fbee4230b1c2312cbe569a72b0c2fbff4321cfc7e3b94c826206ca3457dba0000000000000001329afadfe65152baa04b081da57a445198437b88a50a26fec7efbea55f98380f0000000000000001c66fbee4230b1c2312cbe569a72b0c2fbff4321cfc7e3b94c826206ca3457dba026ced79c2328ca01f46c54991046ca537c0fc8c7b3f939c8fc8dfcae4938a994a",
+      "base_conflict_size": {
+        "doc_and_frontiers": 224,
+        "linear_bound_with_constant": 257,
+        "actual": 257
+      }
+    },
+    {
+      "name": "X4-rejected-node-not-placed",
+      "summary": "move(n, D) refused with NodeNotPlaced:node: n (A/x in B and C) and A (ROOT/A in B, no position in C), sorted by node",
+      "inputs": {
+        "creating_key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe",
+        "request_id": "f7136e3eed130a289ae39a29d5852bfe",
+        "digest": "7a0d547d92f6391a1cc234d022a5373cdae101a2094d25761ce32c97cc0224a7",
+        "form": 1,
+        "state": 2,
+        "code": "NodeNotPlaced:node",
+        "failing": null,
+        "detail_tag": 18,
+        "detail": {
+          "nodes": [
+            {
+              "node": "9f070c5d50c1f112f3b6256661023f945abe028729fc81bdce9cf9c2b17d6a0d",
+              "B": [
+                "6ced79c2328ca01f46c54991046ca537c0fc8c7b3f939c8fc8dfcae4938a994a",
+                "x"
+              ],
+              "C": [
+                "6ced79c2328ca01f46c54991046ca537c0fc8c7b3f939c8fc8dfcae4938a994a",
+                "x"
+              ]
+            },
+            {
+              "node": "6ced79c2328ca01f46c54991046ca537c0fc8c7b3f939c8fc8dfcae4938a994a",
+              "B": [
+                "0000000000000000000000000000000000000000000000000000000000000000",
+                "A"
+              ],
+              "C": null
+            }
+          ]
+        },
+        "received": 1796428800104
+      },
+      "requests": {
+        "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fef7136e3eed130a289ae39a29d5852bfe",
+        "value_len": 109,
+        "hashed_prefix_len": 68,
+        "value": "017a0d547d92f6391a1cc234d022a5373cdae101a2094d25761ce32c97cc0224a70102000000124e6f64654e6f74506c616365643a6e6f646500001200000000000000bb2c6daf50b479e10787aa34e9042a722f8dc8566a4fe0e49e3b56b8d0ac554d2501000001a243802068"
+      },
+      "fingerprint": "2c6daf50b479e10787aa34e9042a722f8dc8566a4fe0e49e3b56b8d0ac554d25",
+      "fingerprint_input_len": 277,
+      "detail_len": 187,
+      "request_chunks": [
+        {
+          "section": 2,
+          "page": 0,
+          "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fef7136e3eed130a289ae39a29d5852bfe020000000000000000",
+          "value_len": 188,
+          "value": "0100000000000000026ced79c2328ca01f46c54991046ca537c0fc8c7b3f939c8fc8dfcae4938a994a0100000000000000000000000000000000000000000000000000000000000000000000000141009f070c5d50c1f112f3b6256661023f945abe028729fc81bdce9cf9c2b17d6a0d016ced79c2328ca01f46c54991046ca537c0fc8c7b3f939c8fc8dfcae4938a994a0000000178016ced79c2328ca01f46c54991046ca537c0fc8c7b3f939c8fc8dfcae4938a994a0000000178"
+        }
+      ],
+      "detail_hex": "00000000000000026ced79c2328ca01f46c54991046ca537c0fc8c7b3f939c8fc8dfcae4938a994a0100000000000000000000000000000000000000000000000000000000000000000000000141009f070c5d50c1f112f3b6256661023f945abe028729fc81bdce9cf9c2b17d6a0d016ced79c2328ca01f46c54991046ca537c0fc8c7b3f939c8fc8dfcae4938a994a0000000178016ced79c2328ca01f46c54991046ca537c0fc8c7b3f939c8fc8dfcae4938a994a0000000178"
+    },
+    {
+      "name": "X5-committed-two-pages-each",
+      "summary": "committed undo across 1,999 documents and the tree: 2,000 ops (op i = SHA-256('fixture:caseX5/op/%04d' % i), all new; by U13, op 0 stands for the tree's control op and op 1 + j for that of the j-th document in DocId order), detail 0x0003 with 2,000 DAGs (doc i = SHA-256('fixture:caseX5/doc/%04d' % i), changed when i is even; the tree changed): 68,008 bytes, so two detail pages",
+      "inputs": {
+        "creating_key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe",
+        "request_id": "df47b246cac392497b3c1ec156258ec3",
+        "digest": "5edf49f8e2ae0bef1dc668cfd779b26724751eae45b392e44b0189f9442a6f2b",
+        "form": 1,
+        "state": 1,
+        "ops": {
+          "count": 2000,
+          "new": 2000,
+          "rule": "see summary"
+        },
+        "detail_tag": 3,
+        "detail": {
+          "dags": {
+            "count": 2000,
+            "rule": "see summary"
+          }
+        },
+        "received": 1796428800105
+      },
+      "requests": {
+        "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fedf47b246cac392497b3c1ec156258ec3",
+        "value_len": 94,
+        "hashed_prefix_len": 53
+      },
+      "fingerprint": "bcf1d165464a51b8ddd38d267a8d8622f59169863a237909676f57699c097ac5",
+      "fingerprint_input_len": 134083,
+      "detail_len": 68008,
+      "request_chunks": [
+        {
+          "section": 1,
+          "page": 0,
+          "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fedf47b246cac392497b3c1ec156258ec3010000000000000000",
+          "value_len": 33793
+        },
+        {
+          "section": 1,
+          "page": 1,
+          "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fedf47b246cac392497b3c1ec156258ec3010000000000000001",
+          "value_len": 32209
+        },
+        {
+          "section": 2,
+          "page": 0,
+          "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fedf47b246cac392497b3c1ec156258ec3020000000000000000",
+          "value_len": 65537
+        },
+        {
+          "section": 2,
+          "page": 1,
+          "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fedf47b246cac392497b3c1ec156258ec3020000000000000001",
+          "value_len": 2473
+        }
+      ]
+    },
+    {
+      "name": "X6-rejected-signing-two-revocations",
+      "summary": "SigningRefused:Revoked with one near-candidate revoked twice; its revocations given in decreasing order and encoded increasing (DECISION U7)",
+      "inputs": {
+        "creating_key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe",
+        "request_id": "0d03fbdff477a9b9997ae64468705327",
+        "digest": "15f81b3f1c761cb277873909b237155aba5e5e60d2bf3bd7990476853278b66c",
+        "form": 1,
+        "state": 2,
+        "code": "SigningRefused:Revoked",
+        "failing": null,
+        "detail_tag": 19,
+        "detail": {
+          "reason": 1,
+          "candidates": [
+            {
+              "grant": "f209452a640dbb943dd6566352483ef2b2c550e5477d971cab643d83a0dee118",
+              "expires_at": null,
+              "revocations": [
+                "538fe4596e64a40a03e3b44ef71a499a3680df04bb1a98438e32c9a1464b3cb0",
+                "1317f9f73ba028f31a816a5090cb31c1fee76171ce439ec96557bce15d22df9b"
+              ]
+            }
+          ]
+        },
+        "received": 1796428800106
+      },
+      "requests": {
+        "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe0d03fbdff477a9b9997ae64468705327",
+        "value_len": 113,
+        "hashed_prefix_len": 72,
+        "value": "0115f81b3f1c761cb277873909b237155aba5e5e60d2bf3bd7990476853278b66c0102000000165369676e696e67526566757365643a5265766f6b65640000130000000000000072e2db1674bec8058fff1a04a19aaaccabe79ecb32dbb8a5e3f972fb9e9c908ed001000001a24380206a"
+      },
+      "fingerprint": "e2db1674bec8058fff1a04a19aaaccabe79ecb32dbb8a5e3f972fb9e9c908ed0",
+      "fingerprint_input_len": 208,
+      "detail_len": 114,
+      "request_chunks": [
+        {
+          "section": 2,
+          "page": 0,
+          "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe0d03fbdff477a9b9997ae64468705327020000000000000000",
+          "value_len": 115,
+          "value": "01010000000000000001f209452a640dbb943dd6566352483ef2b2c550e5477d971cab643d83a0dee1180000000000000000021317f9f73ba028f31a816a5090cb31c1fee76171ce439ec96557bce15d22df9b538fe4596e64a40a03e3b44ef71a499a3680df04bb1a98438e32c9a1464b3cb0"
+        }
+      ],
+      "detail_hex": "010000000000000001f209452a640dbb943dd6566352483ef2b2c550e5477d971cab643d83a0dee1180000000000000000021317f9f73ba028f31a816a5090cb31c1fee76171ce439ec96557bce15d22df9b538fe4596e64a40a03e3b44ef71a499a3680df04bb1a98438e32c9a1464b3cb0"
+    },
+    {
+      "name": "X7-rejected-command-built-op-held",
+      "summary": "doc.edit replace built [Delete d_op, Insert i_op]; i_op holds (CapacityExceeded), so the command is rejected with failing (1, i_op); detail 0x0000",
+      "inputs": {
+        "creating_key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe",
+        "request_id": "80dbe2c753533ce35b85f8bbaf6c8215",
+        "digest": "803ec4144f962dae7aecd154befcca5e9ac45f83f6899c70a2e50b778a859f71",
+        "form": 1,
+        "state": 2,
+        "code": "CapacityExceeded",
+        "failing": [
+          1,
+          "2fa6ca8df8b08134f983e63f06285b1e0a721e8437e0867067d38974f1c6989f"
+        ],
+        "detail_tag": 0,
+        "detail": null,
+        "received": 1796428800107
+      },
+      "requests": {
+        "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe80dbe2c753533ce35b85f8bbaf6c8215",
+        "value_len": 144,
+        "hashed_prefix_len": 103,
+        "value": "01803ec4144f962dae7aecd154befcca5e9ac45f83f6899c70a2e50b778a859f71010200000010436170616369747945786365656465640100000001012fa6ca8df8b08134f983e63f06285b1e0a721e8437e0867067d38974f1c6989f00000000000000000000adaf5fa574c91ef7539b41f8c3ce61a0fb46d37b52ea5b8bbce50ad3d29c323701000001a24380206b"
+      },
+      "fingerprint": "adaf5fa574c91ef7539b41f8c3ce61a0fb46d37b52ea5b8bbce50ad3d29c3237",
+      "fingerprint_input_len": 125,
+      "detail_len": 0,
+      "request_chunks": []
+    },
+    {
+      "name": "X8-rejected-ambiguous-slide",
+      "summary": "S2 2.2's slide vector: B = a1a2, draft 'a', C = a1Xa2; one AmbiguousSlide hunk, failing range [0,2) = [min start, max start + len) over candidate starts {0,1}, len 1",
+      "inputs": {
+        "creating_key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe",
+        "request_id": "70c20db05950776dca27e6bb9d2d6a6e",
+        "digest": "8e83785d214e223d1cac39ecebc3d24742af3a9a2fbc109cc02abab87bb6a3a6",
+        "form": 1,
+        "state": 2,
+        "code": "BaseConflict:AmbiguousSlide",
+        "failing": null,
+        "detail_tag": 16,
+        "detail": {
+          "doc": "2d33ce4ccb7451718c6e0cf7dfecfc6c7144fe74b9b6569dc4b484478470015e",
+          "B": [
+            "bef0c3f80e09d47ebc1f6b9461dc62330cd0b27d3f4ad96a90f1f9536882d52f"
+          ],
+          "C": [
+            "20a05b228196d9f956dd445b0e5ee645f73906ec147091602caa47fe52413002"
+          ],
+          "text_heads_C": [
+            "20a05b228196d9f956dd445b0e5ee645f73906ec147091602caa47fe52413002"
+          ],
+          "tree_heads_C": [
+            "18c90a7fade181bcca1007bd6bf8d6df7acfbf3ce15b4a810a7b0049e72bef93"
+          ],
+          "variant": 1,
+          "splices": [
+            {
+              "splice_index": 0,
+              "surviving_C": [
+                [
+                  0,
+                  1,
+                  [
+                    [
+                      "bef0c3f80e09d47ebc1f6b9461dc62330cd0b27d3f4ad96a90f1f9536882d52f",
+                      0,
+                      1
+                    ]
+                  ]
+                ]
+              ]
+            }
+          ],
+          "hunks": [
+            {
+              "splice_index": 0,
+              "reason": 3,
+              "splice_lo": 0,
+              "splice_hi": 1,
+              "lo": 0,
+              "hi": 2,
+              "left": [
+                "start"
+              ],
+              "right": [
+                "end"
+              ],
+              "intruding_C": [
+                [
+                  1,
+                  2,
+                  [
+                    [
+                      "20a05b228196d9f956dd445b0e5ee645f73906ec147091602caa47fe52413002",
+                      0,
+                      1
+                    ]
+                  ]
+                ]
+              ],
+              "missing": [],
+              "candidate_starts": [
+                0,
+                1
+              ]
+            }
+          ]
+        },
+        "received": 1796428800108
+      },
+      "requests": {
+        "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe70c20db05950776dca27e6bb9d2d6a6e",
+        "value_len": 118,
+        "hashed_prefix_len": 77,
+        "value": "018e83785d214e223d1cac39ecebc3d24742af3a9a2fbc109cc02abab87bb6a3a601020000001b42617365436f6e666c6963743a416d626967756f7573536c6964650000100000000000000184bf774890287ea9fb343b8a8884fdcfafa01ee2e32f5bbda6d22932899794b15401000001a24380206c"
+      },
+      "fingerprint": "bf774890287ea9fb343b8a8884fdcfafa01ee2e32f5bbda6d22932899794b154",
+      "fingerprint_input_len": 487,
+      "detail_len": 388,
+      "request_chunks": [
+        {
+          "section": 2,
+          "page": 0,
+          "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe70c20db05950776dca27e6bb9d2d6a6e020000000000000000",
+          "value_len": 389,
+          "value": "012d33ce4ccb7451718c6e0cf7dfecfc6c7144fe74b9b6569dc4b484478470015e0000000000000001bef0c3f80e09d47ebc1f6b9461dc62330cd0b27d3f4ad96a90f1f9536882d52f000000000000000120a05b228196d9f956dd445b0e5ee645f73906ec147091602caa47fe52413002000000000000000120a05b228196d9f956dd445b0e5ee645f73906ec147091602caa47fe52413002000000000000000118c90a7fade181bcca1007bd6bf8d6df7acfbf3ce15b4a810a7b0049e72bef9301000000000000000100000000000000000000000100000000000000010000000000000001bef0c3f80e09d47ebc1f6b9461dc62330cd0b27d3f4ad96a90f1f9536882d52f00000000000000010000000000000001000000000300000000000000010000000000000002000200000000000000010000000100000002000000000000000120a05b228196d9f956dd445b0e5ee645f73906ec147091602caa47fe524130020000000000000001000000000000000000000000000000020000000000000001"
+        }
+      ],
+      "detail_hex": "2d33ce4ccb7451718c6e0cf7dfecfc6c7144fe74b9b6569dc4b484478470015e0000000000000001bef0c3f80e09d47ebc1f6b9461dc62330cd0b27d3f4ad96a90f1f9536882d52f000000000000000120a05b228196d9f956dd445b0e5ee645f73906ec147091602caa47fe52413002000000000000000120a05b228196d9f956dd445b0e5ee645f73906ec147091602caa47fe52413002000000000000000118c90a7fade181bcca1007bd6bf8d6df7acfbf3ce15b4a810a7b0049e72bef9301000000000000000100000000000000000000000100000000000000010000000000000001bef0c3f80e09d47ebc1f6b9461dc62330cd0b27d3f4ad96a90f1f9536882d52f00000000000000010000000000000001000000000300000000000000010000000000000002000200000000000000010000000100000002000000000000000120a05b228196d9f956dd445b0e5ee645f73906ec147091602caa47fe524130020000000000000001000000000000000000000000000000020000000000000001",
+      "base_conflict_size": {
+        "doc_and_frontiers": 192,
+        "linear_bound_with_constant": 460,
+        "actual": 388
+      }
+    }
+  ]
+}

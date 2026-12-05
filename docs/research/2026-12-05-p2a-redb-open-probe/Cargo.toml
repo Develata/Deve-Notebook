@@ -1,0 +1,11 @@
+[package]
+name = "redbopen"
+version = "0.0.0"
+edition = "2024"
+publish = false
+[dependencies]
+redb = "=5.0.0"
+libc = "0.2"
+[profile.release]
+debug = false
+[workspace]
