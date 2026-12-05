@@ -94,6 +94,8 @@ impl Past {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Store {
     pub(crate) records: Vec<Record>,
+    #[cfg(feature = "testkit")]
+    pub(crate) admissions: Vec<(deve_model::Target, OpId)>,
     index: HashMap<OpId, usize>,
     waiting: HashMap<OpId, Vec<usize>>,
     revocations: HashMap<OpId, Vec<usize>>,
@@ -267,6 +269,8 @@ impl Store {
         debug_assert!(self.records[i].state.is_pending());
         if state == State::Admitted {
             let r = &self.records[i];
+            #[cfg(feature = "testkit")]
+            self.admissions.push((r.op.target, r.id));
             let parents: Vec<usize> = r.op.parents.iter().map(|p| self.admitted(p)).collect();
             let deps: Vec<usize> = r.dependencies().map(|d| self.admitted(d)).collect();
             let revoked = match &r.op.payload {

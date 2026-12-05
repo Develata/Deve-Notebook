@@ -1,0 +1,464 @@
+//! Delivery judgments, fixpoint and replica effects, inside one transaction.
+
+use super::bytes;
+use super::commits::Commit;
+use super::disk::{self, Key, OpRecord, Rows, Tab, Value, WriteRows};
+use super::lifecycle::Versions;
+use super::probes::{Context, decode_kept, dependencies};
+use super::{Clock, DeliveryBudget, Limits, Result, StoreError};
+use crate::rules::{self, kernel_rejection};
+use crate::{Decoded, Hold, Level, Response, State, check_binding, parse_frame, verify_op};
+use deve_crdt::ReplayError;
+use deve_crdt::text::{EgWalkerText, TextReplica};
+use deve_crdt::tree::{MoveTree, TreeReplica};
+use deve_model::{
+    DocId, Op, OpId, Payload, RepoId, SignerKey, Target, TextEvent, TextOp, TreeEvent, TreeOp,
+};
+use redb::{ReadableTable, WriteTransaction};
+use std::collections::{BTreeSet, HashMap, hash_map::Entry};
+
+pub(super) struct Engine<'a, 'db> {
+    rows: WriteRows<'db>,
+    settings: Settings<'a>,
+    tree: &'a mut MoveTree,
+    held: &'a mut BTreeSet<DocId>,
+    docs: HashMap<DocId, Text>,
+    commit: Commit,
+    changed: bool,
+}
+
+pub(super) struct Settings<'a> {
+    pub(super) versions: &'a Versions,
+    pub(super) repo: RepoId,
+    pub(super) root: SignerKey,
+    pub(super) limits: Limits,
+    pub(super) budget: DeliveryBudget,
+}
+
+impl<'a, 'db> Engine<'a, 'db> {
+    pub(super) fn new(
+        txn: &'db WriteTransaction,
+        settings: Settings<'a>,
+        tree: &'a mut MoveTree,
+        held: &'a mut BTreeSet<DocId>,
+    ) -> Result<Self> {
+        let commit = Commit::new(settings.budget);
+        Ok(Self {
+            rows: WriteRows::write(txn)?,
+            settings,
+            tree,
+            held,
+            docs: HashMap::new(),
+            commit,
+            changed: false,
+        })
+    }
+
+    pub(super) fn deliver(&mut self, wire: &[u8], clock: Clock<'_>) -> Result<Response> {
+        let frame = match parse_frame(wire) {
+            Ok(f) => f,
+            Err(e) => return Ok(Response::CopyRefused(e)),
+        };
+        let decoded = self
+            .settings
+            .versions
+            .incoming(frame.body)
+            .and_then(|decoded| {
+                check_binding(&decoded.op, &self.settings.repo, &self.settings.root)?;
+                Ok(decoded)
+            });
+        let Decoded { id, op } = match decoded {
+            Ok(d) => d,
+            Err(e) if e.is_copy_refused() => return Ok(Response::CopyRefused(e)),
+            Err(e) => return Ok(Response::Rejected(e)),
+        };
+        if let Some(record) = self.rows.record(&id)? {
+            let value = self.rows.frame(&id, &record)?;
+            let kept = parse_frame(bytes::payload(value.value())?)
+                .map_err(|_| StoreError::StoreCorrupt("kept frame"))?;
+            if kept.signature != frame.signature
+                && let Err(e) = verify_op(frame.body, &op.signer, frame.signature)
+            {
+                return Ok(Response::CopyRefused(e));
+            }
+            return Ok(Response::Duplicate(record.state));
+        }
+        if let Err(e) = verify_op(frame.body, &op.signer, frame.signature) {
+            return Ok(Response::CopyRefused(e));
+        }
+        self.changed = true;
+        let mut record = OpRecord {
+            header: disk::header(&op),
+            state: State::Parked,
+            seq: None,
+            received: clock(),
+        };
+        let stored_frame = bytes::value(wire);
+        let (state, level) = self.judge(id, &op)?;
+        record.state = state;
+        if state == State::Admitted {
+            self.admit(id, &op, &mut record, level, &stored_frame)?;
+        } else {
+            self.rows.put(Tab::Pending, &id.0, &stored_frame)?;
+            if state.is_pending() {
+                register(&mut self.rows, id, &op)?;
+            }
+        }
+        self.rows.put(Tab::Ops, &id.0, &record.encode())?;
+        let mut queue = BTreeSet::new();
+        self.wake(id, state, &mut queue)?;
+        self.settle(queue)?;
+        Ok(Response::New(state))
+    }
+
+    fn judge(&mut self, id: OpId, op: &Op) -> Result<(State, Option<Level>)> {
+        let cx = Context::new(&self.rows, self.settings.versions, id, op);
+        let level = match rules::before_apply(&cx, &id, op, &self.settings.root)? {
+            Ok(level) => level,
+            Err(state) => return Ok((state, None)),
+        };
+        let applied = match op.target {
+            Target::Repository => Ok(()),
+            Target::Tree => self.tree.apply(&tree_event(id, op)?),
+            Target::Doc(doc) => {
+                if self.held.contains(&doc) {
+                    return Ok((State::Held(Hold::CapacityExceeded), None));
+                }
+                let text = match self.docs.entry(doc) {
+                    Entry::Occupied(entry) => entry.into_mut(),
+                    Entry::Vacant(entry) => {
+                        entry.insert(load_text(&self.rows, self.settings.versions, doc)?)
+                    }
+                };
+                let applied = text.apply(&text_event(id, op)?, self.settings.limits)?;
+                if matches!(applied, Err(ReplayError::CapacityExceeded(_))) {
+                    let mut row = self.rows.docs(doc)?;
+                    row.held = true;
+                    row.put(&mut self.rows, doc)?;
+                    self.held.insert(doc);
+                    return Ok((State::Held(Hold::CapacityExceeded), None));
+                }
+                applied
+            }
+        };
+        Ok(match applied {
+            Ok(()) => (State::Admitted, level),
+            Err(
+                ReplayError::DuplicateEvent(_)
+                | ReplayError::MissingParent { .. }
+                | ReplayError::InvalidRevert(_),
+            ) => return Err(StoreError::StoreCorrupt("replica disagrees with ops")),
+            Err(error) => (State::Rejected(kernel_rejection(error)), None),
+        })
+    }
+
+    fn admit(
+        &mut self,
+        id: OpId,
+        op: &Op,
+        record: &mut OpRecord,
+        level: Option<Level>,
+        frame: &[u8],
+    ) -> Result<()> {
+        self.commit.admission(&self.rows, op, id)?;
+        let seq = match op.target {
+            Target::Doc(doc) => {
+                let mut row = self.rows.docs(doc)?;
+                let seq = row.next_seq;
+                row.next_seq = seq.checked_add(1).ok_or(StoreError::CounterOverflow)?;
+                row.put(&mut self.rows, doc)?;
+                seq
+            }
+            target => {
+                let start = disk::log_key(target, 0);
+                let end = disk::log_key(target, u64::MAX);
+                self.rows[Tab::DagLog]
+                    .range(start.as_slice()..=end.as_slice())?
+                    .next_back()
+                    .map(|row| {
+                        let (key, _) = row?;
+                        let key = bytes::fixed::<41>(key.value())?;
+                        u64::from_be_bytes(bytes::fixed(&key[33..])?)
+                            .checked_add(1)
+                            .ok_or(StoreError::CounterOverflow)
+                    })
+                    .transpose()?
+                    .unwrap_or(0)
+            }
+        };
+        self.rows
+            .put(Tab::DagLog, &disk::log_key(op.target, seq), frame)?;
+        record.seq = Some(seq);
+        project_admission(&mut self.rows, id, op, level)
+    }
+
+    fn wake(&mut self, id: OpId, state: State, queue: &mut BTreeSet<OpId>) -> Result<()> {
+        for waiter in self.rows.suffixes::<32>(Tab::Waiting, &id.0)? {
+            if !state.is_pending() {
+                self.rows
+                    .remove(Tab::Waiting, &disk::pair(&id.0, &waiter))?;
+            }
+            queue.insert(OpId(waiter));
+        }
+        Ok(())
+    }
+
+    fn settle(&mut self, mut queue: BTreeSet<OpId>) -> Result<()> {
+        while let Some(id) = queue.pop_first() {
+            let mut record = self
+                .rows
+                .record(&id)?
+                .ok_or(StoreError::StoreCorrupt("waiter"))?;
+            if !record.state.is_pending() {
+                continue;
+            }
+            let frame = self.rows.frame(&id, &record)?.value().to_vec();
+            let decoded = decode_kept(self.settings.versions, &frame)?;
+            if decoded.id != id {
+                return Err(StoreError::StoreCorrupt("pending OpId"));
+            }
+            let op = &decoded.op;
+            let (state, level) = self.judge(id, op)?;
+            if state == record.state {
+                continue;
+            }
+            record.state = state;
+            if !state.is_pending() {
+                for dep in dependencies(op) {
+                    self.rows.remove(Tab::Waiting, &disk::pair(&dep.0, &id.0))?;
+                }
+            }
+            if state == State::Admitted {
+                self.admit(id, op, &mut record, level, &frame)?;
+                self.rows.remove(Tab::Pending, &id.0)?;
+            }
+            self.rows.put(Tab::Ops, &id.0, &record.encode())?;
+            self.wake(id, state, &mut queue)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn raise(&mut self) -> Result<()> {
+        self.changed = true;
+        self.rows
+            .put(Tab::Meta, b"limits", &self.settings.limits.encode())?;
+        for doc in std::mem::take(self.held) {
+            let mut row = self.rows.docs(doc)?;
+            row.held = false;
+            row.put(&mut self.rows, doc)?;
+        }
+        let mut queue = BTreeSet::new();
+        for row in self.rows[Tab::Pending].iter()? {
+            let (key, _) = row?;
+            let id = OpId(bytes::fixed(key.value())?);
+            let record = self
+                .rows
+                .record(&id)?
+                .ok_or(StoreError::StoreCorrupt("pending frame has no op"))?;
+            if matches!(record.state, State::Held(_)) {
+                queue.insert(id);
+            }
+        }
+        self.settle(queue)
+    }
+
+    pub(super) fn finish(mut self, clock: Clock<'_>, retained_bytes: u64) -> Result<Option<u64>> {
+        if !self.changed {
+            return Ok(None);
+        }
+        Ok(Some(self.commit.write(
+            &mut self.rows,
+            clock,
+            retained_bytes,
+        )?))
+    }
+}
+
+pub(super) fn register(rows: &mut WriteRows<'_>, id: OpId, op: &Op) -> Result<()> {
+    for dep in dependencies(op) {
+        if !rows
+            .record(dep)?
+            .is_some_and(|r| r.state == State::Admitted)
+        {
+            rows.put(Tab::Waiting, &disk::pair(&dep.0, &id.0), &[])?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn project_admission(
+    rows: &mut WriteRows<'_>,
+    id: OpId,
+    op: &Op,
+    level: Option<Level>,
+) -> Result<()> {
+    if crate::views::has_view(op.target) {
+        let prefix = disk::heads_prefix(op.target, op.branch);
+        for parent in op.parents.iter() {
+            rows.remove(Tab::Heads, &disk::head_key(&prefix, *parent))?;
+        }
+        rows.put(Tab::Heads, &disk::head_key(&prefix, id), &[])?;
+    }
+    match &op.payload {
+        Payload::Grant(g) => rows.put(Tab::Grants, &disk::pair(&g.grantee.0, &id.0), &[])?,
+        Payload::Revocation(r) => {
+            rows.put(Tab::Revocations, &disk::pair(&r.grant.0, &id.0), &[])?
+        }
+        _ => {}
+    }
+    if let Some(level) = level {
+        let mut w = bytes::writer(34);
+        w.bytes(&op.author.0);
+        w.u8(match level {
+            Level::UndoOwn => 1,
+            Level::UndoAny => 2,
+        });
+        rows.put(Tab::Levels, &id.0, &w.finish())?;
+    }
+    Ok(())
+}
+
+pub(super) struct Text {
+    pub(super) replica: EgWalkerText,
+    totals: Limits,
+}
+
+impl Text {
+    fn empty() -> Self {
+        Self {
+            replica: EgWalkerText::new(),
+            totals: Limits::uniform(0),
+        }
+    }
+
+    fn apply(
+        &mut self,
+        event: &TextEvent,
+        limits: Limits,
+    ) -> Result<std::result::Result<(), ReplayError>> {
+        let chars = match &event.op {
+            TextOp::Insert { text, .. } => text.chars().count() as u64,
+            _ => 0,
+        };
+        let add = |a: u64, b: u64| a.checked_add(b).ok_or(StoreError::CounterOverflow);
+        let next = Limits {
+            events: add(self.totals.events, 1)?,
+            chars: add(self.totals.chars, chars)?,
+            parent_links: add(self.totals.parent_links, event.text_parents.len() as u64)?,
+        };
+        let room = next
+            .fields()
+            .into_iter()
+            .zip(limits.fields())
+            .all(|(next, limit)| next < limit);
+        if !room {
+            // The kernel must still judge validity before we report a hold.
+            // Its public API accepts a uniform test limit only. Use a trial
+            // when a configured component would fill, so no effect leaks.
+            return Ok(self
+                .replica
+                .clone()
+                .apply(event)
+                .and(Err(ReplayError::CapacityExceeded(event.id))));
+        }
+        let result = self.replica.apply(event);
+        if result.is_ok() {
+            self.totals = next;
+        }
+        Ok(result)
+    }
+}
+
+fn log<T: ReadableTable<Key, Value>>(
+    rows: &Rows<T>,
+    versions: &Versions,
+    target: Target,
+    mut replay: impl FnMut(Decoded) -> Result<()>,
+) -> Result<()> {
+    let first = disk::log_key(target, 0);
+    let last = disk::log_key(target, u64::MAX);
+    let mut seq = 0u64;
+    for row in rows[Tab::DagLog].range(first.as_slice()..=last.as_slice())? {
+        let (key, value) = row?;
+        let decoded = decode_kept(versions, value.value())?;
+        if key.value() != disk::log_key(target, seq) || decoded.op.target != target {
+            return Err(StoreError::StoreCorrupt("DAG replay sequence"));
+        }
+        replay(decoded)?;
+        seq = seq.checked_add(1).ok_or(StoreError::CounterOverflow)?;
+    }
+    Ok(())
+}
+
+pub(super) fn load_tree<T: ReadableTable<Key, Value>>(
+    rows: &Rows<T>,
+    versions: &Versions,
+    target: Target,
+) -> Result<MoveTree> {
+    let mut tree = MoveTree::default();
+    log(rows, versions, target, |d| {
+        tree.apply(&tree_event(d.id, &d.op)?)
+            .map_err(|_| StoreError::StoreCorrupt("tree replay"))
+    })?;
+    Ok(tree)
+}
+
+pub(super) fn load_text<T: ReadableTable<Key, Value>>(
+    rows: &Rows<T>,
+    versions: &Versions,
+    doc: DocId,
+) -> Result<Text> {
+    let mut text = Text::empty();
+    log(rows, versions, Target::Doc(doc), |d| {
+        text.apply(&text_event(d.id, &d.op)?, Limits::default())?
+            .map_err(|_| StoreError::StoreCorrupt("text replay"))
+    })?;
+    if text.totals.events != rows.docs(doc)?.next_seq {
+        return Err(StoreError::StoreCorrupt("docs sequence"));
+    }
+    Ok(text)
+}
+
+fn text_event(id: OpId, op: &Op) -> Result<TextEvent> {
+    let text = match &op.payload {
+        Payload::Insert { pos, text } => TextOp::Insert {
+            pos: *pos,
+            text: text.clone(),
+        },
+        Payload::Delete { pos, len } => TextOp::Delete {
+            pos: *pos,
+            len: *len,
+        },
+        Payload::Undo { target } => TextOp::Undo { target: *target },
+        Payload::Revert { targets } => TextOp::Revert {
+            targets: targets.clone(),
+        },
+        _ => return Err(StoreError::StoreCorrupt("text payload")),
+    };
+    Ok(TextEvent {
+        id,
+        author: op.author,
+        intent: op.intent,
+        text_parents: op.parents.clone(),
+        auth_deps: op.auth_deps.clone(),
+        op: text,
+    })
+}
+
+fn tree_event(id: OpId, op: &Op) -> Result<TreeEvent> {
+    let tree = match &op.payload {
+        Payload::Move(m) => TreeOp::Move(m.clone()),
+        Payload::Undo { target } => TreeOp::Undo { target: *target },
+        Payload::Revert { targets } => TreeOp::Revert {
+            targets: targets.clone(),
+        },
+        _ => return Err(StoreError::StoreCorrupt("tree payload")),
+    };
+    Ok(TreeEvent {
+        id,
+        author: op.author,
+        intent: op.intent,
+        parents: op.parents.clone(),
+        op: tree,
+    })
+}

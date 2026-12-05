@@ -79,6 +79,11 @@ impl Writer {
     pub(crate) fn finish(self) -> Vec<u8> {
         self.buf
     }
+
+    #[cfg(feature = "store")]
+    pub(crate) fn as_slice(&self) -> &[u8] {
+        &self.buf
+    }
 }
 
 /// Reads primitives from a byte string, failing with the field being read.

@@ -1,0 +1,345 @@
+//! The S1 redb ledger (P2a). The store owns its replicas and scheduling;
+//! B5's stage decisions use the same rules as the in-memory ledger.
+
+mod bytes;
+pub mod codec;
+mod commits;
+mod disk;
+mod engine;
+mod lifecycle;
+mod probes;
+mod reads;
+mod rebuild;
+#[cfg(test)]
+mod tests;
+
+#[cfg(feature = "testkit")]
+pub use reads::ReadView;
+
+use crate::{Descriptor, LedgerError, Response};
+use deve_crdt::tree::MoveTree;
+use deve_model::{DocId, RepoId, SignerKey};
+use redb::{Database, Durability, WriteTransaction};
+use std::collections::BTreeSet;
+use std::io;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+const BATCH_FRAMES: usize = 256;
+const BATCH_BYTES: usize = 4 * 1024 * 1024;
+const WRITER_SLICE: Duration = Duration::from_millis(4);
+
+/// A store failure is separate from a frame's B5 response.
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    /// No store has been published at this directory.
+    #[error("StoreMissing")]
+    StoreMissing,
+    /// Another open store owns the data-file lock.
+    #[error("StoreLocked")]
+    StoreLocked,
+    /// The lock operation did not complete safely.
+    #[error("LocksUnsupported: {0}")]
+    LocksUnsupported(#[source] io::Error),
+    /// Persisted bytes violate the store format or its invariants.
+    #[error("StoreCorrupt: {0}")]
+    StoreCorrupt(&'static str),
+    /// The stored schema version is unknown to this build.
+    #[error("SchemaUnsupported: {0}")]
+    SchemaUnsupported(u32),
+    /// The stored repository disagrees with the external pin.
+    #[error("PinMismatch")]
+    PinMismatch,
+    /// At least one configured capacity is below its stored value.
+    #[error("LimitsLowered")]
+    LimitsLowered,
+    /// This build has no decoder for the requested rules version.
+    #[error("no decoder for rules version {0}")]
+    NoDecoder(u16),
+    /// A persistent counter cannot advance.
+    #[error("CounterOverflow")]
+    CounterOverflow,
+    /// A write failure stopped this handle.
+    #[error("StoreStopped")]
+    StoreStopped,
+    /// The caller's explicit batch exceeds the frame or byte bound.
+    #[error("BatchTooLarge")]
+    BatchTooLarge,
+    /// The initial descriptor could not bind a valid repository.
+    #[error(transparent)]
+    Descriptor(#[from] LedgerError),
+    /// File publication or operating system I/O failed.
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    /// redb could not complete an operation.
+    #[error("redb: {0}")]
+    Redb(#[source] redb::Error),
+    /// The attempted commit failed and the handle stopped.
+    #[error("redb commit: {0}")]
+    Commit(#[source] redb::CommitError),
+}
+
+impl From<redb::Error> for StoreError {
+    fn from(e: redb::Error) -> Self {
+        Self::Redb(e)
+    }
+}
+
+macro_rules! redb_errors {
+    ($($ty:ty),* $(,)?) => {$(
+        impl From<$ty> for StoreError {
+            fn from(e: $ty) -> Self { redb::Error::from(e).into() }
+        }
+    )*};
+}
+
+redb_errors!(
+    redb::StorageError,
+    redb::DatabaseError,
+    redb::TableError,
+    redb::TransactionError,
+    redb::SetDurabilityError
+);
+
+/// Result of a store or record codec operation.
+pub type Result<T> = std::result::Result<T, StoreError>;
+
+/// First illegal total of each per-document counter (S1 §3).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Limits {
+    /// Number of text and control events.
+    pub events: u64,
+    /// Number of inserted Unicode scalars, including hidden ones.
+    pub chars: u64,
+    /// Number of own-DAG parent links.
+    pub parent_links: u64,
+}
+
+impl Limits {
+    /// Uses the same first illegal total for each counter.
+    pub const fn uniform(first_illegal: u64) -> Self {
+        Self {
+            events: first_illegal,
+            chars: first_illegal,
+            parent_links: first_illegal,
+        }
+    }
+
+    fn fields(self) -> [u64; 3] {
+        [self.events, self.chars, self.parent_links]
+    }
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self::uniform(u32::MAX.into())
+    }
+}
+
+/// Limits for the delivery cache. Byte limits count value bytes.
+#[derive(Clone, Copy, Debug)]
+pub struct DeliveryBudget {
+    /// Full values larger than this are abbreviated.
+    pub row_bytes: usize,
+    /// Oldest values are evicted to stay within this budget.
+    pub total_bytes: u64,
+    /// Maximum age from the recorded commit time, when both times exist.
+    pub max_age_ms: Option<u64>,
+}
+
+impl Default for DeliveryBudget {
+    fn default() -> Self {
+        Self {
+            row_bytes: 1024 * 1024,
+            total_bytes: 32 * 1024 * 1024,
+            max_age_ms: None,
+        }
+    }
+}
+
+/// Options supplied on each create and open.
+#[derive(Clone, Copy)]
+pub struct Options<'a> {
+    /// Per-document replica limits.
+    pub limits: Limits,
+    /// Ordinary rules versions to accept for delivery.
+    pub supported: &'a [u16],
+    /// Test-only versions using the rules-1 grammar.
+    #[cfg(feature = "testkit")]
+    pub simulated: &'a [u16],
+    /// Retention policy for the local delivery history.
+    pub delivery: DeliveryBudget,
+    /// Fills the buffer with OS entropy for publishing and for a new
+    /// delivery generation. The default reads the Unix entropy device.
+    pub entropy: fn(&mut [u8]) -> io::Result<()>,
+}
+
+impl Default for Options<'_> {
+    fn default() -> Self {
+        Self {
+            limits: Limits::default(),
+            supported: &[1],
+            #[cfg(feature = "testkit")]
+            simulated: &[],
+            delivery: DeliveryBudget::default(),
+            entropy: lifecycle::os_entropy,
+        }
+    }
+}
+
+/// Host-provided Unix milliseconds. Returns None when time is unusable.
+pub type Clock<'a> = &'a dyn Fn() -> Option<u64>;
+
+/// One open store, bound to a pinned repository.
+pub struct Store {
+    db: Database,
+    repo: RepoId,
+    root_key: SignerKey,
+    versions: lifecycle::Versions,
+    limits: Limits,
+    budget: DeliveryBudget,
+    retained_delivery_bytes: u64,
+    entropy: fn(&mut [u8]) -> io::Result<()>,
+    tree: MoveTree,
+    held: BTreeSet<DocId>,
+    stopped: bool,
+}
+
+impl Store {
+    /// Creates the store in an existing directory, or opens the already
+    /// published store under the same pin.
+    pub fn create(
+        directory: &Path,
+        descriptor: &Descriptor,
+        pin: RepoId,
+        options: Options<'_>,
+        clock: Clock<'_>,
+    ) -> Result<Self> {
+        lifecycle::create(directory, descriptor, pin, options, clock)
+    }
+
+    /// Opens an existing store and applies any configured limit raise.
+    pub fn open(
+        directory: &Path,
+        pin: RepoId,
+        options: Options<'_>,
+        clock: Clock<'_>,
+    ) -> Result<Self> {
+        lifecycle::open(directory, pin, options, clock)
+    }
+
+    /// The caller's validated repository pin.
+    pub fn repo(&self) -> RepoId {
+        self.repo
+    }
+    /// The root key of the bound descriptor.
+    pub fn root_key(&self) -> SignerKey {
+        self.root_key
+    }
+    /// Versions accepted by this handle, in ascending order.
+    pub fn supported_versions(&self) -> &[u16] {
+        &self.versions.supported
+    }
+
+    /// Delivers one frame, including its fixpoint, before returning.
+    pub fn deliver(&mut self, frame: &[u8], clock: Clock<'_>) -> Result<Response> {
+        self.run_delivery(clock, |engine| engine.deliver(frame, clock))
+    }
+
+    /// Delivers frames in order in one Immediate transaction. Each response
+    /// describes its frame at the end of that frame's fixpoint. A caller
+    /// chooses this batch's boundary within 256 frames and 4 MiB.
+    pub fn deliver_batch(&mut self, frames: &[&[u8]], clock: Clock<'_>) -> Result<Vec<Response>> {
+        if frames.len() > BATCH_FRAMES
+            || frames
+                .iter()
+                .fold(0usize, |sum, frame| sum.saturating_add(frame.len()))
+                > BATCH_BYTES
+        {
+            return Err(StoreError::BatchTooLarge);
+        }
+        self.run_delivery(clock, |engine| {
+            frames
+                .iter()
+                .map(|frame| engine.deliver(frame, clock))
+                .collect()
+        })
+    }
+
+    /// Drains queued frames in Immediate transactions. Each transaction is
+    /// bounded by 256 frames, 4 MiB and a soft 4 ms writer slice. The
+    /// current frame's fixpoint runs to completion before a cut.
+    ///
+    /// An oversized individual frame is judged alone and gets its B5
+    /// framing refusal. Earlier transactions remain durable on error.
+    pub fn deliver_queued(&mut self, frames: &[&[u8]], clock: Clock<'_>) -> Result<Vec<Response>> {
+        self.active()?;
+        let mut pending = frames.iter().copied().peekable();
+        let mut responses = Vec::with_capacity(frames.len());
+        while pending.peek().is_some() {
+            self.run_delivery(clock, |engine| {
+                let start = Instant::now();
+                let mut bytes = 0usize;
+                for i in 0..BATCH_FRAMES {
+                    let Some(&frame) = pending.peek() else { break };
+                    bytes = bytes.saturating_add(frame.len());
+                    if i != 0 && (bytes > BATCH_BYTES || start.elapsed() >= WRITER_SLICE) {
+                        break;
+                    }
+                    pending.next();
+                    responses.push(engine.deliver(frame, clock)?);
+                }
+                Ok(())
+            })?;
+        }
+        Ok(responses)
+    }
+
+    /// Closes redb and releases its lock.
+    pub fn close(self) -> Result<()> {
+        self.db.close()?;
+        Ok(())
+    }
+
+    fn active(&self) -> Result<()> {
+        if self.stopped {
+            Err(StoreError::StoreStopped)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn run_delivery<T>(
+        &mut self,
+        clock: Clock<'_>,
+        run: impl FnOnce(&mut engine::Engine<'_, '_>) -> Result<T>,
+    ) -> Result<T> {
+        self.active()?;
+        let result = (|| {
+            let txn = immediate(&self.db)?;
+            let settings = engine::Settings {
+                versions: &self.versions,
+                repo: self.repo,
+                root: self.root_key,
+                limits: self.limits,
+                budget: self.budget,
+            };
+            let mut engine = engine::Engine::new(&txn, settings, &mut self.tree, &mut self.held)?;
+            let output = run(&mut engine)?;
+            if let Some(retained_bytes) = engine.finish(clock, self.retained_delivery_bytes)? {
+                txn.commit().map_err(StoreError::Commit)?;
+                self.retained_delivery_bytes = retained_bytes;
+            }
+            Ok(output)
+        })();
+        // The resident tree and holds may now be ahead of durable state.
+        self.stopped = result.is_err();
+        result
+    }
+}
+
+fn immediate(db: &Database) -> Result<WriteTransaction> {
+    let mut txn = db.begin_write()?;
+    txn.set_durability(Durability::Immediate)?;
+    Ok(txn)
+}

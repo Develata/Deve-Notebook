@@ -1,0 +1,339 @@
+//! Publication, locking and opening checks (S1 §1).
+
+use super::bytes::{self, Reader};
+use super::disk::{ReadRows, Tab, WriteRows};
+use super::{Clock, Limits, Options, Result, Store, StoreError, commits, engine, immediate};
+use crate::{
+    Decoded, Descriptor, Error, LedgerError, RULES_V1, decode_body, key_is_valid, repo_id,
+    rules_version,
+};
+use deve_model::{RepoId, SignerKey, Target};
+use redb::{
+    Builder, Database, ReadableDatabase, ReadableTable, StorageBackend, backends::FileBackend,
+};
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::ops::Bound::Unbounded;
+use std::path::{Path, PathBuf};
+
+const FINAL: &str = "ledger.redb";
+const LOCK: &str = ".ledger.redb.lock";
+const CACHE_BYTES: usize = 64 * 1024 * 1024;
+
+pub(super) fn create(
+    directory: &Path,
+    descriptor: &Descriptor,
+    pin: RepoId,
+    options: Options<'_>,
+    clock: Clock<'_>,
+) -> Result<Store> {
+    let directory = directory.canonicalize()?;
+    let lock = publication_lock(&directory)?;
+    remove_leftovers(&directory)?;
+    let exists = directory.join(FINAL).try_exists()?;
+    if !exists {
+        if repo_id(&descriptor.root_key, &descriptor.nonce) != pin {
+            return Err(LedgerError::DescriptorMismatch.into());
+        }
+        if !key_is_valid(&descriptor.root_key) {
+            return Err(LedgerError::InvalidRootKey.into());
+        }
+    }
+    let versions = Versions::new(options)?;
+    if !exists {
+        initialize(&directory, descriptor, pin, options)?;
+    }
+    open_locked(&directory, lock, pin, options, versions, clock)
+}
+
+pub(super) fn open(
+    directory: &Path,
+    pin: RepoId,
+    options: Options<'_>,
+    clock: Clock<'_>,
+) -> Result<Store> {
+    let versions = Versions::new(options)?;
+    let directory = directory.canonicalize().map_err(missing)?;
+    let lock = publication_lock(&directory)?;
+    open_locked(&directory, lock, pin, options, versions, clock)
+}
+
+fn missing(error: io::Error) -> StoreError {
+    if error.kind() == io::ErrorKind::NotFound {
+        StoreError::StoreMissing
+    } else {
+        error.into()
+    }
+}
+
+fn publication_lock(directory: &Path) -> Result<File> {
+    let file = writable().create(true).open(directory.join(LOCK))?;
+    file.lock().map_err(StoreError::LocksUnsupported)?;
+    Ok(file)
+}
+
+fn writable() -> OpenOptions {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options
+}
+
+fn open_locked(
+    directory: &Path,
+    lock: File,
+    pin: RepoId,
+    options: Options<'_>,
+    versions: Versions,
+    clock: Clock<'_>,
+) -> Result<Store> {
+    let final_path = directory.join(FINAL);
+    fs::metadata(&final_path).map_err(missing)?;
+    sync_directory(directory)?;
+    let file = writable().open(final_path).map_err(missing)?;
+    if !file.metadata()?.is_file() || file.metadata()?.len() == 0 {
+        return Err(StoreError::StoreCorrupt("invalid ledger.redb file"));
+    }
+    let db = connect(file)?;
+    drop(lock);
+    let (root_key, old_limits, tree, held, retained_delivery_bytes) = {
+        let txn = db.begin_read()?;
+        // Check schema without requiring v1's other tables to be present.
+        let meta = txn
+            .open_table(Tab::Meta.definition())
+            .map_err(|error| match error {
+                redb::TableError::TableDoesNotExist(_) => StoreError::StoreCorrupt("meta"),
+                other => other.into(),
+            })?;
+        let schema = meta
+            .get(b"schema".as_slice())?
+            .ok_or(StoreError::StoreCorrupt("meta.schema"))?;
+        let schema = u32::from_be_bytes(bytes::fixed(bytes::payload(schema.value())?)?);
+        if schema != 1 {
+            return Err(StoreError::SchemaUnsupported(schema));
+        }
+        let rows = ReadRows::read(&txn)?;
+        let row = rows.required(Tab::Meta, b"descriptor")?;
+        let mut reader = Reader::versioned(row.value())?;
+        let root_key = SignerKey(reader.array()?);
+        let nonce = reader.array()?;
+        reader.finish()?;
+        let row = rows.required(Tab::Meta, b"repo")?;
+        let stored_id = RepoId(bytes::fixed(bytes::payload(row.value())?)?);
+        if repo_id(&root_key, &nonce) != stored_id {
+            return Err(StoreError::StoreCorrupt("descriptor binding"));
+        }
+        if stored_id != pin {
+            return Err(StoreError::PinMismatch);
+        }
+        if !key_is_valid(&root_key) {
+            return Err(LedgerError::InvalidRootKey.into());
+        }
+        let old = Limits::decode(rows.required(Tab::Meta, b"limits")?.value())?;
+        if options
+            .limits
+            .fields()
+            .into_iter()
+            .zip(old.fields())
+            .any(|(new, old)| new < old)
+        {
+            return Err(StoreError::LimitsLowered);
+        }
+        let tree = engine::load_tree(&rows, &versions, Target::Tree)?;
+        let held = super::reads::held_docs(&rows)?;
+        let retained_bytes = commits::retained_bytes(&rows)?;
+        (root_key, old, tree, held, retained_bytes)
+    };
+    let mut store = Store {
+        db,
+        repo: pin,
+        root_key,
+        versions,
+        limits: options.limits,
+        budget: options.delivery,
+        retained_delivery_bytes,
+        entropy: options.entropy,
+        tree,
+        held,
+        stopped: false,
+    };
+    if options.limits != old_limits {
+        store.run_delivery(clock, |engine| engine.raise())?;
+    }
+    Ok(store)
+}
+
+fn connect(file: File) -> Result<Database> {
+    let backend = FileBackend::new(file);
+    if !backend
+        .try_lock_range(Unbounded, Unbounded)
+        .map_err(|e| StoreError::LocksUnsupported(e.into()))?
+    {
+        return Err(StoreError::StoreLocked);
+    }
+    backend
+        .unlock_range(Unbounded, Unbounded)
+        .map_err(|e| StoreError::LocksUnsupported(e.into()))?;
+    Builder::new()
+        .set_cache_size(CACHE_BYTES)
+        .create_with_backend(backend)
+        .map_err(|e| match e {
+            redb::DatabaseError::DatabaseAlreadyOpen => StoreError::StoreLocked,
+            redb::DatabaseError::Storage(redb::StorageError::Corrupted(_)) => {
+                StoreError::StoreCorrupt("redb")
+            }
+            redb::DatabaseError::Storage(redb::StorageError::Io(ref err))
+                if err.kind() == io::ErrorKind::InvalidData =>
+            {
+                StoreError::StoreCorrupt("redb")
+            }
+            other => other.into(),
+        })
+}
+
+fn initialize(
+    directory: &Path,
+    descriptor: &Descriptor,
+    pin: RepoId,
+    options: Options<'_>,
+) -> Result<()> {
+    let mut suffix = [0; 8];
+    (options.entropy)(&mut suffix)?;
+    let path = directory.join(format!(
+        ".ledger.redb.{:016x}.tmp",
+        u64::from_be_bytes(suffix)
+    ));
+    let file = writable().create_new(true).open(&path)?;
+    let temp = Temp(path);
+    let db = connect(file)?;
+    let txn = immediate(&db)?;
+    {
+        let mut rows = WriteRows::write(&txn)?;
+        let mut value = bytes::writer(49);
+        value.bytes(&descriptor.root_key.0);
+        value.bytes(&descriptor.nonce);
+        rows.put(Tab::Meta, b"schema", &bytes::value(&1u32.to_be_bytes()))?;
+        rows.put(Tab::Meta, b"descriptor", &value.finish())?;
+        rows.put(Tab::Meta, b"repo", &bytes::value(&pin.0))?;
+        rows.put(Tab::Meta, b"limits", &options.limits.encode())?;
+        commits::reset(&mut rows, None, options.entropy)?;
+    }
+    txn.commit().map_err(StoreError::Commit)?;
+    db.close()?;
+    fs::hard_link(&temp.0, directory.join(FINAL))?;
+    fs::remove_file(&temp.0)?;
+    Ok(sync_directory(directory)?)
+}
+
+struct Temp(PathBuf);
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn remove_leftovers(directory: &Path) -> Result<()> {
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(hex) = name
+            .to_str()
+            .and_then(|n| n.strip_prefix(".ledger.redb."))
+            .and_then(|n| n.strip_suffix(".tmp"))
+        else {
+            continue;
+        };
+        if hex.len() == 16 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+fn sync_directory(directory: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        return OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(directory)?
+            .sync_all();
+    }
+    #[cfg(not(windows))]
+    File::open(directory)?.sync_all()
+}
+
+pub(super) fn os_entropy(buffer: &mut [u8]) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        File::open("/dev/urandom")?.read_exact(buffer)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = buffer;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "supply a platform entropy provider",
+        ))
+    }
+}
+
+pub(super) struct Versions {
+    pub(super) supported: Vec<u16>,
+    #[cfg(feature = "testkit")]
+    simulated: Vec<u16>,
+}
+
+impl Versions {
+    pub(super) fn new(options: Options<'_>) -> Result<Self> {
+        if let Some(&v) = options.supported.iter().find(|&&v| v != RULES_V1) {
+            return Err(StoreError::NoDecoder(v));
+        }
+        let mut supported = options.supported.to_vec();
+        #[cfg(feature = "testkit")]
+        {
+            if options.simulated.contains(&0) {
+                return Err(StoreError::NoDecoder(0));
+            }
+            supported.extend_from_slice(options.simulated);
+        }
+        supported.sort_unstable();
+        supported.dedup();
+        Ok(Self {
+            supported,
+            #[cfg(feature = "testkit")]
+            simulated: options.simulated.to_vec(),
+        })
+    }
+
+    pub(super) fn incoming(&self, body: &[u8]) -> std::result::Result<Decoded, Error> {
+        self.decode(rules_version(body, &self.supported)?, body)
+    }
+
+    pub(super) fn stored(&self, body: &[u8]) -> Result<Decoded> {
+        let version = u16::from_be_bytes(bytes::fixed(
+            body.get(..2)
+                .ok_or(StoreError::StoreCorrupt("rules prefix"))?,
+        )?);
+        self.decode(version, body)
+            .map_err(|_| StoreError::StoreCorrupt("stored op body"))
+    }
+
+    fn decode(&self, version: u16, body: &[u8]) -> std::result::Result<Decoded, Error> {
+        if version == RULES_V1 {
+            return decode_body(body);
+        }
+        #[cfg(feature = "testkit")]
+        if self.simulated.contains(&version) {
+            return crate::decode_body_with_rules1_grammar(body);
+        }
+        Err(Error::UnsupportedRules(version))
+    }
+}

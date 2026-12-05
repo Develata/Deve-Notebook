@@ -14,8 +14,11 @@ deve-crdt.workspace = true
 thiserror.workspace = true
 sha2.workspace = true
 ed25519-dalek.workspace = true
+redb = { workspace = true, optional = true }
 
 [features]
+store = ["dep:redb"]
+
 # Test support, not part of the API: the kernel's capacity seam
 # (`EgWalkerText::set_capacity_limit`, deve-crdt `testkit`), reached through
 # `Ledger::set_capacity_limit`, so the hold tests shrink and raise the
