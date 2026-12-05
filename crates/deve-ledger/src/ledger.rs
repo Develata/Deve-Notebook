@@ -64,7 +64,6 @@
 //! it is then; that is not a promise about which op wins the room over the
 //! whole run, since an op woken later can be smaller than one already run.
 
-use crate::authz;
 use crate::check::check_binding;
 use crate::crypto::{SIGNATURE_LEN, key_is_valid, verify_op};
 #[cfg(feature = "testkit")]
@@ -157,10 +156,10 @@ impl Replicas {
     /// Stages 11 and 12 for `op`, whose `OpId` is `id`, after it
     /// passed stages 7–10. On `Ok` the op is applied to its replica; on
     /// `Err` the replica is unchanged and the error is the op's state.
-    fn apply(&mut self, cx: &Context<'_>, op: &Op, id: OpId) -> Result<(), State> {
+    fn apply(&mut self, op: &Op, id: OpId) -> Result<(), State> {
         match op.target {
             Target::Repository => Ok(()),
-            Target::Tree => self.apply_tree(cx, op, id),
+            Target::Tree => self.apply_tree(op, id),
             Target::Doc(d) => self.apply_text(d, op, id),
         }
     }
@@ -216,16 +215,10 @@ impl Replicas {
         }
     }
 
-    /// A tree op. The tree never holds. A move runs the shared parent
-    /// pre-check before passing the event to the replica.
-    fn apply_tree(&mut self, cx: &Context<'_>, op: &Op, id: OpId) -> Result<(), State> {
+    /// A tree op. The tree never holds.
+    fn apply_tree(&mut self, op: &Op, id: OpId) -> Result<(), State> {
         let tree_op = match &op.payload {
-            Payload::Move(m) => {
-                rules::check_move_parent(cx, &id, m)
-                    .unwrap()
-                    .map_err(State::Rejected)?;
-                TreeOp::Move(m.clone())
-            }
+            Payload::Move(m) => TreeOp::Move(m.clone()),
             Payload::Undo { target } => TreeOp::Undo { target: *target },
             Payload::Revert { targets } => TreeOp::Revert {
                 targets: targets.clone(),
@@ -268,21 +261,11 @@ fn judge(
     let id = &record.id;
     let op = &record.op;
     let cx = Context::new(store, record);
-    if let Some(state) = rules::stage7(&cx, op).unwrap() {
-        return (state, None);
-    }
-    if let Err(r) = rules::check_rules_version(&cx, op).unwrap() {
-        return (State::Rejected(r), None);
-    }
-    let targets = match views::check_structure(&cx, id, op).unwrap() {
-        Ok(targets) => targets,
-        Err(r) => return (State::Rejected(r), None),
-    };
-    let level = match authz::authorize(&cx, id, op, root_key, targets).unwrap() {
+    let level = match rules::before_apply(&cx, id, op, root_key).unwrap() {
         Ok(level) => level,
-        Err(u) => return (State::Rejected(u.into()), None),
+        Err(state) => return (state, None),
     };
-    match replicas.apply(&cx, op, *id) {
+    match replicas.apply(op, *id) {
         Ok(()) => (State::Admitted, level),
         Err(state) => (state, None),
     }
@@ -582,6 +565,13 @@ impl Ledger {
     /// Every stored op and its state, in arrival order.
     pub fn ops(&self) -> impl Iterator<Item = (OpId, State)> + '_ {
         self.store.records.iter().map(|r| (r.id, r.state))
+    }
+
+    /// Test oracle for per-DAG sequence numbers and the ordered commit
+    /// stream. Each entry records the transition to admitted.
+    #[cfg(feature = "testkit")]
+    pub fn admissions(&self) -> &[(Target, OpId)] {
+        &self.store.admissions
     }
 
     /// The retained capability level and author of an admitted control op

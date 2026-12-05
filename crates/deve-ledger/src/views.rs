@@ -22,7 +22,7 @@ pub fn visible(op: &Op, branch: BranchId) -> bool {
     branch_visible(op.branch, branch)
 }
 
-fn branch_visible(written_on: BranchId, branch: BranchId) -> bool {
+pub(crate) fn branch_visible(written_on: BranchId, branch: BranchId) -> bool {
     written_on == BranchId::MAIN || written_on == branch
 }
 

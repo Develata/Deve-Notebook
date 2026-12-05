@@ -6,12 +6,14 @@ use crate::reject::{Hold, Rejection, State};
 use crate::state::Level;
 use deve_crdt::ReplayError;
 use deve_model::{
-    ActorId, BranchId, Frontier, Grant, NodeKind, NodeRef, Op, OpId, Target, TreeMove,
+    ActorId, BranchId, Frontier, Grant, NodeKind, NodeRef, Op, OpId, Payload, SignerKey, Target,
+    TreeMove,
 };
 use std::borrow::Borrow;
 
 /// The header of a stored op (S1 §3). The author of a control op is
 /// retained separately with its level.
+#[derive(PartialEq, Eq)]
 pub(crate) struct OpHeader {
     pub(crate) rules: u16,
     pub(crate) target: Target,
@@ -70,6 +72,36 @@ pub(crate) trait Probes {
 /// The outer result is the store read; the inner result is the rule's
 /// verdict for this op.
 pub(crate) type Decision<T, E, R = Rejection> = Result<Result<T, R>, E>;
+
+/// Decisions shared by both backends, in B5 stage order. On success
+/// the caller applies the op to its own replica.
+pub(crate) fn before_apply<P: Probes>(
+    probes: &P,
+    id: &OpId,
+    op: &Op,
+    root: &SignerKey,
+) -> Decision<Option<Level>, P::Error, State> {
+    if let Some(state) = stage7(probes, op)? {
+        return Ok(Err(state));
+    }
+    if let Err(reason) = check_rules_version(probes, op)? {
+        return Ok(Err(State::Rejected(reason)));
+    }
+    let targets = match crate::views::check_structure(probes, id, op)? {
+        Ok(targets) => targets,
+        Err(reason) => return Ok(Err(State::Rejected(reason))),
+    };
+    let level = match crate::authz::authorize(probes, id, op, root, targets)? {
+        Ok(level) => level,
+        Err(reason) => return Ok(Err(State::Rejected(reason.into()))),
+    };
+    if let Payload::Move(m) = &op.payload
+        && let Err(reason) = check_move_parent(probes, id, m)?
+    {
+        return Ok(Err(State::Rejected(reason)));
+    }
+    Ok(Ok(level))
+}
 
 /// Stage 7: rank a recorded rejection above a held dependency, and a
 /// held dependency above a missing or parked one. Stages 2–4 do not

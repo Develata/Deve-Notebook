@@ -7,7 +7,7 @@
 //! which is used as given and never recomputed.
 #![allow(dead_code)]
 
-use crate::common::fixtures::{
+use super::common::fixtures::{
     Child, Enrolment, FIXTURES, Fixture, INTENTS, Kind, Proposals, Reason, Target as FTarget,
 };
 use deve_ledger::{

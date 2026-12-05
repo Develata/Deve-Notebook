@@ -1,0 +1,264 @@
+use crate::harness::{descriptor, frame, insert, node, text_op};
+use crate::persistent::{Directory, NO_TIME, table_value, versioned};
+use crate::support::{World, repo};
+use deve_ledger::store::{Limits, Options, Store, StoreError};
+use deve_ledger::{Descriptor, Hold, LedgerError, Response, State, repo_id};
+use deve_model::SignerKey;
+use redb::{Database, TableDefinition};
+use std::fs;
+use std::path::Path;
+use std::sync::Barrier;
+
+const META: TableDefinition<&[u8], &[u8]> = TableDefinition::new("meta");
+const OPS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("ops");
+
+fn initialized(path: &Path, options: Options<'_>) -> Store {
+    Store::create(path, &descriptor(), repo("R1"), options, NO_TIME).unwrap()
+}
+
+fn overwrite_meta(path: &Path, key: &[u8], value: &[u8]) {
+    let db = Database::open(path.join("ledger.redb")).unwrap();
+    let txn = db.begin_write().unwrap();
+    txn.open_table(META).unwrap().insert(key, value).unwrap();
+    txn.commit().unwrap();
+    db.close().unwrap();
+}
+
+#[test]
+fn redelivery_with_a_missing_admitted_op_row_stops_the_store() {
+    let directory = Directory::new();
+    let world = World::build();
+    let options = Options::default();
+    let mut store = initialized(&directory.0, options);
+    for name in ["g1", "c0", "t0"] {
+        assert_eq!(
+            store.deliver(&frame(world.get(name)), NO_TIME).unwrap(),
+            Response::New(State::Admitted)
+        );
+    }
+    store.close().unwrap();
+
+    let db = Database::open(directory.0.join("ledger.redb")).unwrap();
+    let txn = db.begin_write().unwrap();
+    assert!(
+        txn.open_table(OPS)
+            .unwrap()
+            .remove(world.id("t0").0.as_slice())
+            .unwrap()
+            .is_some()
+    );
+    txn.commit().unwrap();
+    db.close().unwrap();
+
+    let mut store = Store::open(&directory.0, repo("R1"), options, NO_TIME).unwrap();
+    let t0 = frame(world.get("t0"));
+    assert!(matches!(
+        store.deliver(&t0, NO_TIME),
+        Err(StoreError::StoreCorrupt("replica disagrees with ops"))
+    ));
+    assert!(matches!(
+        store.deliver(&t0, NO_TIME),
+        Err(StoreError::StoreStopped)
+    ));
+}
+
+#[test]
+fn open_refusals_and_create_cleanup() {
+    let directory = Directory::new();
+    let path = &directory.0;
+    let pin = repo("R1");
+    let options = Options::default();
+    assert!(matches!(
+        Store::open(path, pin, options, NO_TIME),
+        Err(StoreError::StoreMissing)
+    ));
+    let files: Vec<_> = fs::read_dir(path)
+        .unwrap()
+        .map(|f| f.unwrap().file_name())
+        .collect();
+    assert_eq!(files, [".ledger.redb.lock"]);
+
+    let leftover = path.join(".ledger.redb.0123456789abcdef.tmp");
+    let unrelated = path.join(".ledger.redb.0123456789abcdeg.tmp");
+    fs::write(&leftover, b"abandoned data").unwrap();
+    fs::write(&unrelated, b"other").unwrap();
+    assert!(matches!(
+        Store::open(path, pin, options, NO_TIME),
+        Err(StoreError::StoreMissing)
+    ));
+    assert!(leftover.exists());
+    let store = initialized(path, options);
+    assert!(!leftover.exists());
+    assert!(unrelated.exists());
+    assert!(matches!(
+        Store::open(path, pin, options, NO_TIME),
+        Err(StoreError::StoreLocked)
+    ));
+    store.close().unwrap();
+    assert!(matches!(
+        Store::open(path, repo("R2"), options, NO_TIME),
+        Err(StoreError::PinMismatch)
+    ));
+
+    overwrite_meta(path, b"schema", &versioned(&2u32.to_be_bytes()));
+    assert!(matches!(
+        Store::open(path, pin, options, NO_TIME),
+        Err(StoreError::SchemaUnsupported(2))
+    ));
+    overwrite_meta(path, b"schema", &versioned(&1u32.to_be_bytes()));
+    overwrite_meta(path, b"descriptor", &versioned(&[0; 48]));
+    assert!(matches!(
+        Store::open(path, pin, options, NO_TIME),
+        Err(StoreError::StoreCorrupt(_))
+    ));
+    let invalid = Descriptor {
+        root_key: SignerKey([0; 32]),
+        nonce: [0; 16],
+    };
+    let bad = Directory::new();
+    assert!(matches!(
+        Store::create(
+            &bad.0,
+            &invalid,
+            repo_id(&invalid.root_key, &invalid.nonce),
+            options,
+            NO_TIME
+        ),
+        Err(StoreError::Descriptor(LedgerError::InvalidRootKey))
+    ));
+}
+
+#[test]
+fn empty_and_missing_meta_are_refused() {
+    let empty = Directory::new();
+    let file = empty.0.join("ledger.redb");
+    fs::write(&file, []).unwrap();
+    assert!(matches!(
+        Store::open(&empty.0, repo("R1"), Options::default(), NO_TIME),
+        Err(StoreError::StoreCorrupt(_))
+    ));
+    assert!(matches!(
+        Store::create(
+            &empty.0,
+            &descriptor(),
+            repo("R1"),
+            Options::default(),
+            NO_TIME
+        ),
+        Err(StoreError::StoreCorrupt(_))
+    ));
+    assert_eq!(fs::metadata(&file).unwrap().len(), 0);
+
+    Database::create(&file).unwrap().close().unwrap();
+    assert!(fs::metadata(&file).unwrap().len() > 0);
+    assert!(matches!(
+        Store::open(&empty.0, repo("R1"), Options::default(), NO_TIME),
+        Err(StoreError::StoreCorrupt("meta"))
+    ));
+}
+
+#[test]
+fn publication_races_create_one_bound_store() {
+    for both_create in [true, false] {
+        let directory = Directory::new();
+        let path = &directory.0;
+        let barrier = Barrier::new(2);
+        std::thread::scope(|s| {
+            let first = s.spawn(|| {
+                barrier.wait();
+                Store::create(path, &descriptor(), repo("R1"), Options::default(), NO_TIME)
+            });
+            let second = s.spawn(|| {
+                barrier.wait();
+                if both_create {
+                    Store::create(path, &descriptor(), repo("R1"), Options::default(), NO_TIME)
+                } else {
+                    Store::open(path, repo("R1"), Options::default(), NO_TIME)
+                }
+            });
+            let a = first.join().unwrap();
+            let b = second.join().unwrap();
+            let winner = match (a, b) {
+                (Ok(store), Err(StoreError::StoreLocked)) => store,
+                (Ok(store), Err(StoreError::StoreMissing)) if !both_create => store,
+                (Err(StoreError::StoreLocked), Ok(store)) if both_create => store,
+                _ => panic!("the race did not produce one open store"),
+            };
+            assert_eq!(winner.table_rows("meta").unwrap().len(), 4);
+            winner.close().unwrap();
+        });
+        Store::open(path, repo("R1"), Options::default(), NO_TIME)
+            .unwrap()
+            .close()
+            .unwrap();
+        let mut files: Vec<_> = fs::read_dir(path)
+            .unwrap()
+            .map(|f| f.unwrap().file_name())
+            .collect();
+        files.sort();
+        assert_eq!(files, [".ledger.redb.lock", "ledger.redb"]);
+    }
+}
+
+#[test]
+fn configured_limits_compare_every_component_and_raise_atomically() {
+    let directory = Directory::new();
+    let path = &directory.0;
+    let options = Options {
+        limits: Limits {
+            events: 10,
+            chars: 3,
+            parent_links: 10,
+        },
+        ..Options::default()
+    };
+    let mut store = initialized(path, options);
+    let world = World::build();
+    let big = text_op(&world, "c0", insert(0, "abc"), &[], &[world.id("c0")], 3030);
+    for name in ["g1", "c0"] {
+        store.deliver(&frame(world.get(name)), NO_TIME).unwrap();
+    }
+    assert_eq!(
+        store.deliver(&frame(&big), NO_TIME).unwrap(),
+        Response::New(State::Held(Hold::CapacityExceeded))
+    );
+    assert!(store.is_held(&node(&world, "c0")).unwrap());
+    let before = store.snapshot().unwrap();
+    let counters = store.table_rows("counters").unwrap();
+    store.close().unwrap();
+
+    let equal = Store::open(path, repo("R1"), options, NO_TIME).unwrap();
+    assert_eq!(equal.snapshot().unwrap(), before);
+    assert_eq!(equal.table_rows("counters").unwrap(), counters);
+    equal.close().unwrap();
+    for limits in [
+        Limits {
+            chars: 2,
+            ..options.limits
+        },
+        Limits {
+            events: 9,
+            chars: 4,
+            ..options.limits
+        },
+        Limits {
+            parent_links: 9,
+            ..options.limits
+        },
+    ] {
+        assert!(matches!(
+            Store::open(path, repo("R1"), Options { limits, ..options }, NO_TIME),
+            Err(StoreError::LimitsLowered)
+        ));
+    }
+    let limits = Limits {
+        chars: 4,
+        ..options.limits
+    };
+    let store = Store::open(path, repo("R1"), Options { limits, ..options }, NO_TIME).unwrap();
+    assert_eq!(store.state(&big.id).unwrap(), Some(State::Admitted));
+    assert_eq!(
+        table_value(&store, "meta", b"limits"),
+        versioned(&[10u64.to_be_bytes(), 4u64.to_be_bytes(), 10u64.to_be_bytes()].concat())
+    );
+}

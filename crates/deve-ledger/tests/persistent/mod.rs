@@ -1,0 +1,615 @@
+//! Compare the persistent store to a reference driven by the same frames.
+#![allow(dead_code)]
+
+use deve_ledger::store::{DeliveryBudget, Limits, Options, Store, StoreError};
+use deve_ledger::{Descriptor, LedgerError, Response, State};
+use deve_model::{BranchId, NodeId, OpId, Payload, RepoId, Target};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::ops::Deref;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+#[cfg(test)]
+use super::reference_crate::Ledger as Reference;
+
+pub const NO_TIME: &dyn Fn() -> Option<u64> = &|| None;
+static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
+
+pub struct Directory(pub PathBuf);
+
+impl Directory {
+    pub fn new() -> Self {
+        loop {
+            let path = std::env::temp_dir().join(format!(
+                "deve-ledger-store-{}-{}",
+                std::process::id(),
+                NEXT_DIR.fetch_add(1, Ordering::Relaxed)
+            ));
+            match fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => panic!("create test directory: {e}"),
+            }
+        }
+    }
+}
+
+impl Drop for Directory {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+pub struct Pair {
+    store: Option<Store>,
+    pub directory: Directory,
+    reference: Reference,
+    descriptor: Descriptor,
+    supported: Vec<u16>,
+    simulated: Vec<u16>,
+    active_limit: Limits,
+    configured: Limits,
+    branches: BTreeSet<BranchId>,
+    commit_number: u64,
+    prefix: Option<[u8; 32]>,
+}
+
+impl Pair {
+    pub fn new(
+        pin: RepoId,
+        descriptor: &Descriptor,
+        supported: &[u16],
+    ) -> Result<Self, LedgerError> {
+        let directory = Directory::new();
+        let reference = match Reference::new(pin, descriptor, supported) {
+            Ok(ledger) => ledger,
+            Err(error) => {
+                let outcome = Store::create(
+                    &directory.0,
+                    descriptor,
+                    pin,
+                    Options {
+                        supported,
+                        ..Options::default()
+                    },
+                    NO_TIME,
+                );
+                match (error, outcome.err()) {
+                    (LedgerError::NoDecoder(v), Some(StoreError::NoDecoder(w))) => assert_eq!(v, w),
+                    (other, Some(StoreError::Descriptor(actual))) => assert_eq!(other, actual),
+                    (want, got) => panic!("constructor refused differently: {want:?}, {got:?}"),
+                }
+                return Err(error);
+            }
+        };
+        Ok(Self {
+            store: None,
+            directory,
+            reference,
+            descriptor: *descriptor,
+            supported: supported.to_vec(),
+            simulated: Vec::new(),
+            active_limit: Limits::default(),
+            configured: Limits::default(),
+            branches: [BranchId::MAIN].into_iter().collect(),
+            commit_number: 0,
+            prefix: None,
+        })
+    }
+
+    fn options(&self) -> Options<'_> {
+        Options {
+            supported: &self.supported,
+            simulated: &self.simulated,
+            limits: self.active_limit,
+            delivery: DeliveryBudget {
+                row_bytes: 16 * 1024 * 1024,
+                total_bytes: u64::MAX,
+                max_age_ms: None,
+            },
+            ..Options::default()
+        }
+    }
+
+    fn ensure_store(&mut self) {
+        if self.store.is_none() {
+            self.active_limit = self.configured;
+            self.store = Some(
+                Store::create(
+                    &self.directory.0,
+                    &self.descriptor,
+                    self.repo(),
+                    self.options(),
+                    NO_TIME,
+                )
+                .unwrap(),
+            );
+        }
+    }
+
+    pub fn store(&self) -> &Store {
+        self.store.as_ref().unwrap()
+    }
+
+    pub fn deliver(&mut self, frame: &[u8]) -> Response {
+        self.batch(&[frame])[0]
+    }
+
+    pub fn batch(&mut self, frames: &[&[u8]]) -> Vec<Response> {
+        self.ensure_store();
+        for frame in frames {
+            if let Ok(parsed) = deve_ledger::parse_frame(frame)
+                && let Ok(decoded) = deve_ledger::decode_body_with_rules1_grammar(parsed.body)
+            {
+                self.branches.insert(decoded.op.branch);
+            }
+        }
+        let before = self.commit_input();
+        let expected: Vec<_> = frames.iter().map(|f| self.reference.deliver(f)).collect();
+        let store = self.store.as_mut().unwrap();
+        let got = if let [frame] = frames {
+            vec![store.deliver(frame, NO_TIME).unwrap()]
+        } else {
+            store.deliver_batch(frames, NO_TIME).unwrap()
+        };
+        assert_eq!(got, expected);
+        self.check_step(before);
+        got
+    }
+
+    pub fn set_capacity_limit(&mut self, first_illegal: usize) {
+        self.configured = Limits::uniform(first_illegal as u64);
+        self.reference.set_capacity_limit(first_illegal);
+    }
+
+    pub fn raise_limits(&mut self) {
+        self.ensure_store();
+        let before = self.commit_input();
+        self.reference.raise_limits();
+        self.active_limit = self.configured;
+        self.reopen();
+        self.check_step(before);
+    }
+
+    pub fn upgrade(&mut self, versions: &[u16]) -> Result<(), LedgerError> {
+        self.ensure_store();
+        let result = self.reference.upgrade(versions);
+        if let Err(LedgerError::NoDecoder(expected)) = result {
+            self.store.take().unwrap().close().unwrap();
+            assert!(matches!(
+                Store::open(&self.directory.0, self.repo(), Options { supported: versions, ..self.options() }, NO_TIME),
+                Err(StoreError::NoDecoder(actual)) if actual == expected
+            ));
+        } else {
+            self.supported.extend_from_slice(versions);
+        }
+        self.reopen();
+        self.compare();
+        result
+    }
+
+    pub fn upgrade_simulated(&mut self, versions: &[u16]) -> Result<(), LedgerError> {
+        let result = self.reference.upgrade_simulated(versions);
+        if result.is_ok() {
+            self.simulated.extend_from_slice(versions);
+        }
+        if self.store.is_some() {
+            if result == Err(LedgerError::NoDecoder(0)) {
+                self.store.take().unwrap().close().unwrap();
+                assert!(matches!(
+                    Store::open(
+                        &self.directory.0,
+                        self.repo(),
+                        Options {
+                            simulated: versions,
+                            ..self.options()
+                        },
+                        NO_TIME
+                    ),
+                    Err(StoreError::NoDecoder(0))
+                ));
+            }
+            self.reopen();
+            self.compare();
+        }
+        result
+    }
+
+    fn reopen(&mut self) {
+        if let Some(store) = self.store.take() {
+            store.close().unwrap();
+        }
+        self.store =
+            Some(Store::open(&self.directory.0, self.repo(), self.options(), NO_TIME).unwrap());
+    }
+
+    fn commit_input(&self) -> (usize, Heads) {
+        (self.admissions().len(), heads(&self.reference))
+    }
+
+    fn check_step(&mut self, (previous, heads): (usize, Heads)) {
+        let ids = &self.admissions()[previous..];
+        let mut expected = None;
+        if !ids.is_empty() {
+            let n = self.commit_number + 1;
+            let prev = self.prefix.unwrap_or_else(|| {
+                let generation = table_value(self.store(), "counters", b"generation");
+                Sha256::new()
+                    .chain_update(b"deve-notebook.delivery\0")
+                    .chain_update(&generation[1..])
+                    .finalize()
+                    .into()
+            });
+            let hash = fingerprint(prev, n, ids.iter().map(|(_, id)| *id));
+            let touched = ids
+                .iter()
+                .filter_map(|&(target, id)| {
+                    let op = self.op(&id).unwrap();
+                    (target != Target::Repository).then_some(dag_branch(target, op.branch))
+                })
+                .collect::<BTreeSet<_>>();
+            let row = delivery_value(hash, None, ids.iter().map(|(_, id)| *id), &heads, &touched);
+            expected = Some((n, row));
+            self.commit_number = n;
+            self.prefix = Some(hash);
+        }
+        self.compare_commit(&expected);
+        self.compare();
+        self.reopen();
+        self.compare_commit(&expected);
+        self.compare();
+    }
+
+    fn compare_commit(&self, expected: &Option<(u64, Vec<u8>)>) {
+        let next = table_value(self.store(), "counters", b"next_commit");
+        assert_eq!(
+            next,
+            [&[1][..], &(self.commit_number + 1).to_be_bytes()].concat()
+        );
+        if let Some((n, value)) = expected {
+            assert_eq!(
+                table_value(self.store(), "delivery", &n.to_be_bytes()),
+                *value,
+                "delivery {n}"
+            );
+        }
+    }
+
+    pub fn compare(&self) {
+        let persistent = self.store();
+        assert_eq!(persistent.repo(), self.repo());
+        assert_eq!(persistent.root_key(), self.root_key());
+        assert_eq!(persistent.supported_versions(), self.supported_versions());
+        let store = persistent.test_read().unwrap();
+        assert_eq!(store.snapshot().unwrap(), self.snapshot());
+        let mut all: Vec<_> = self.ops().collect();
+        all.sort_unstable_by_key(|(id, _)| *id);
+        assert_eq!(store.ops().unwrap(), all);
+
+        let mut keys = BTreeMap::new();
+        let mut seqs = BTreeMap::new();
+        let mut log = BTreeMap::new();
+        for &(target, id) in self.admissions() {
+            let dag = dag_bytes(target);
+            let seq = seqs.entry(dag).or_insert(0u64);
+            let mut key = dag.to_vec();
+            key.extend_from_slice(&seq.to_be_bytes());
+            let body = self.kept_body(&id).unwrap();
+            let sig = self.kept_signature(&id).unwrap();
+            let frame = deve_ledger::encode_frame(body, sig);
+            log.insert(key, versioned(&frame));
+            keys.insert(id, *seq);
+            *seq += 1;
+        }
+        assert_eq!(
+            store.table_rows("dag_log").unwrap(),
+            log.into_iter().collect::<Vec<_>>()
+        );
+        let mut pending = Vec::new();
+        let op_rows = store.table_rows("ops").unwrap();
+        assert_eq!(op_rows.len(), all.len());
+        let mut docs = BTreeSet::new();
+        for ((id, state), (key, value)) in all.into_iter().zip(op_rows) {
+            assert_eq!(key, id.0);
+            let op = self.op(&id).unwrap();
+            let body = self.kept_body(&id).unwrap();
+            let sig = self.kept_signature(&id).unwrap();
+            assert_eq!(store.state(&id).unwrap(), Some(state));
+            assert_eq!(store.kept_signature(&id).unwrap(), Some(*sig));
+            assert_eq!(store.kept_body(&id).unwrap().as_deref(), Some(body));
+            assert_eq!(store.op(&id).unwrap().as_ref(), Some(op));
+            assert_eq!(store.control_level(&id).unwrap(), self.control_level(&id));
+            for &branch in &self.branches {
+                assert_eq!(
+                    store.is_visible(&id, branch).unwrap(),
+                    self.is_visible(&id, branch)
+                );
+            }
+            if let Target::Doc(doc) = op.target {
+                docs.insert(doc);
+            }
+            if let Payload::Move(_) = op.payload {
+                let node = NodeId(id.0);
+                let kind = self.node_kind(&node);
+                assert_eq!(store.node_kind(&node).unwrap(), kind);
+                if kind == Some(deve_model::NodeKind::Doc) {
+                    docs.insert(node);
+                }
+            }
+            if let Payload::Grant(_) = op.payload {
+                let mut revocations = self.revocations_of(&id);
+                revocations.sort_unstable();
+                assert_eq!(store.revocations_of(&id).unwrap(), revocations);
+            }
+            let expected = op_row(op, state, keys.get(&id).copied());
+            assert_eq!(value, expected, "OpRecord for {id:?}");
+            if state != State::Admitted {
+                pending.push((
+                    id.0.to_vec(),
+                    versioned(&deve_ledger::encode_frame(body, sig)),
+                ));
+            }
+        }
+        assert_eq!(store.table_rows("pending_frames").unwrap(), pending);
+        for doc in docs {
+            assert_eq!(persistent.is_held(&doc).unwrap(), self.is_held(&doc));
+            assert_eq!(store.text(&doc).unwrap(), self.text(&doc));
+        }
+    }
+
+    pub fn rebuild(&mut self) {
+        self.compare_derived();
+        let old = table_value(self.store(), "counters", b"generation");
+        self.store.as_mut().unwrap().rebuild_derived().unwrap();
+        self.commit_number = 0;
+        self.prefix = None;
+        let generation = table_value(self.store(), "counters", b"generation");
+        assert_ne!(generation, old);
+        assert!(self.store().table_rows("delivery").unwrap().is_empty());
+        assert_eq!(
+            table_value(self.store(), "counters", b"next_commit"),
+            versioned(&1u64.to_be_bytes())
+        );
+        assert_eq!(
+            table_value(self.store(), "counters", b"evicted_through"),
+            versioned(&0u64.to_be_bytes())
+        );
+        let initial = Sha256::new()
+            .chain_update(b"deve-notebook.delivery\0")
+            .chain_update(&generation[1..])
+            .finalize();
+        assert_eq!(
+            table_value(self.store(), "counters", b"fp_evicted"),
+            versioned(&initial)
+        );
+        self.compare_derived();
+        self.reopen();
+        self.compare();
+        self.compare_derived();
+    }
+
+    pub fn compare_derived(&self) {
+        type Expected = std::collections::BTreeMap<Vec<u8>, Vec<u8>>;
+        let mut grants = Expected::new();
+        let mut revocations = Expected::new();
+        let mut levels = Expected::new();
+        let mut waiting = Expected::new();
+        let mut docs = BTreeMap::new();
+        for (id, state) in self.ops() {
+            let op = self.op(&id).unwrap();
+            if let Target::Doc(d) = op.target {
+                let total = docs.entry(d).or_insert(0u64);
+                *total += u64::from(state == State::Admitted);
+            }
+            if state == State::Admitted
+                && let Payload::Grant(g) = &op.payload
+            {
+                grants.insert([g.grantee.0, id.0].concat(), vec![]);
+                for rv in self.revocations_of(&id) {
+                    revocations.insert([id.0, rv.0].concat(), vec![]);
+                }
+            }
+            if let Some((level, author)) = self.control_level(&id) {
+                let mut value = versioned(&author.0);
+                value.push(if level == deve_ledger::Level::UndoOwn {
+                    1
+                } else {
+                    2
+                });
+                levels.insert(id.0.to_vec(), value);
+            }
+            if state.is_pending() {
+                for d in op.parents.iter().chain(op.auth_deps.iter()) {
+                    if self.state(d) != Some(State::Admitted) {
+                        waiting.insert([d.0, id.0].concat(), vec![]);
+                    }
+                }
+            }
+        }
+        let doc_rows: Expected = docs
+            .into_iter()
+            .filter_map(|(d, total)| {
+                let held = self.is_held(&d);
+                let mut value = versioned(&total.to_be_bytes());
+                value.push(u8::from(held));
+                (total > 0 || held).then_some((d.0.to_vec(), value))
+            })
+            .collect();
+        let heads = heads(&self.reference)
+            .into_iter()
+            .flat_map(|(key, ids)| {
+                ids.into_iter()
+                    .map(move |id| ([key.as_slice(), id.0.as_slice()].concat(), vec![]))
+            })
+            .collect();
+        for (table, want) in [
+            ("docs", doc_rows),
+            ("waiting", waiting),
+            ("grants_by_grantee", grants),
+            ("revocations_by_grant", revocations),
+            ("control_levels", levels),
+            ("heads", heads),
+        ] {
+            assert_eq!(
+                self.store().table_rows(table).unwrap(),
+                want.into_iter().collect::<Vec<_>>(),
+                "{table}"
+            );
+        }
+    }
+}
+
+// Reference-facing diagnostics and arrival order stay available to the
+// existing assertions. The actual store observes the mapped queries above.
+impl Deref for Pair {
+    type Target = Reference;
+    fn deref(&self) -> &Reference {
+        &self.reference
+    }
+}
+
+type Heads = BTreeMap<[u8; 49], BTreeSet<OpId>>;
+
+pub fn heads(reference: &Reference) -> Heads {
+    let mut result: Heads = BTreeMap::new();
+    for (id, state) in reference.ops() {
+        if state != State::Admitted {
+            continue;
+        }
+        let op = reference.op(&id).unwrap();
+        if op.target != Target::Repository {
+            result
+                .entry(dag_branch(op.target, op.branch))
+                .or_default()
+                .insert(id);
+        }
+    }
+    for (id, state) in reference.ops() {
+        if state != State::Admitted {
+            continue;
+        }
+        let op = reference.op(&id).unwrap();
+        if let Some(group) = result.get_mut(&dag_branch(op.target, op.branch)) {
+            for parent in op.parents.iter() {
+                group.remove(parent);
+            }
+        }
+    }
+    result
+}
+
+fn dag_bytes(target: Target) -> [u8; 33] {
+    let mut bytes = [0; 33];
+    if let Target::Doc(doc) = target {
+        bytes[0] = 2;
+        bytes[1..].copy_from_slice(&doc.0);
+    } else {
+        bytes[0] = u8::from(target == Target::Tree);
+    }
+    bytes
+}
+
+pub fn dag_branch(target: Target, branch: BranchId) -> [u8; 49] {
+    [dag_bytes(target).as_slice(), branch.0.as_slice()]
+        .concat()
+        .try_into()
+        .unwrap()
+}
+
+pub fn fingerprint(prev: [u8; 32], n: u64, ids: impl ExactSizeIterator<Item = OpId>) -> [u8; 32] {
+    let mut hash = Sha256::new()
+        .chain_update(b"deve-notebook.delivery\0")
+        .chain_update(prev)
+        .chain_update(n.to_be_bytes())
+        .chain_update((ids.len() as u64).to_be_bytes());
+    for id in ids {
+        hash.update(id.0);
+    }
+    hash.finalize().into()
+}
+
+pub fn delivery_value(
+    hash: [u8; 32],
+    time: Option<u64>,
+    ids: impl ExactSizeIterator<Item = OpId>,
+    before: &Heads,
+    touched: &BTreeSet<[u8; 49]>,
+) -> Vec<u8> {
+    let mut row = vec![1, 1];
+    row.extend_from_slice(&hash);
+    row.push(u8::from(time.is_some()));
+    if let Some(time) = time {
+        row.extend_from_slice(&time.to_be_bytes());
+    }
+    row.extend_from_slice(&(ids.len() as u32).to_be_bytes());
+    for id in ids {
+        row.extend_from_slice(&id.0);
+    }
+    row.extend_from_slice(&(touched.len() as u32).to_be_bytes());
+    for group in touched {
+        row.extend_from_slice(group);
+        row.extend_from_slice(&(before.get(group).map_or(0, BTreeSet::len) as u32).to_be_bytes());
+        for id in before.get(group).into_iter().flatten() {
+            row.extend_from_slice(&id.0);
+        }
+    }
+    row
+}
+
+pub fn table_value(store: &Store, table: &str, key: &[u8]) -> Vec<u8> {
+    store
+        .table_rows(table)
+        .unwrap()
+        .into_iter()
+        .find(|(k, _)| k == key)
+        .unwrap()
+        .1
+}
+
+pub fn versioned(bytes: &[u8]) -> Vec<u8> {
+    [&[1][..], bytes].concat()
+}
+
+fn op_row(op: &deve_model::Op, state: State, seq: Option<u64>) -> Vec<u8> {
+    use deve_model::{NodeKind, NodeRef};
+    let (kind, creates) = match &op.payload {
+        Payload::Insert { .. } => (1, 0),
+        Payload::Delete { .. } => (2, 0),
+        Payload::Move(m) => (
+            3,
+            match m.child {
+                NodeRef::New(NodeKind::Dir) => 1,
+                NodeRef::New(NodeKind::Doc) => 2,
+                NodeRef::Existing(_) => 0,
+            },
+        ),
+        Payload::Undo { .. } => (4, 0),
+        Payload::Revert { .. } => (5, 0),
+        Payload::Anchor(_) => (16, 0),
+        Payload::Grant(_) => (17, 0),
+        Payload::Revocation(_) => (18, 0),
+    };
+    let state_tag = match state {
+        State::Admitted => 0,
+        State::Parked => 1,
+        State::Held(_) => 2,
+        State::Rejected(_) => 3,
+    };
+    let reason = if state_tag >= 2 { state.reason() } else { None };
+    let mut value = vec![1, state_tag, u8::from(reason.is_some())];
+    if let Some(reason) = reason {
+        value.extend_from_slice(&(reason.len() as u32).to_be_bytes());
+        value.extend_from_slice(reason.as_bytes());
+    }
+    value.extend_from_slice(&op.rules.to_be_bytes());
+    value.extend_from_slice(&[kind, creates]);
+    value.extend_from_slice(&dag_branch(op.target, op.branch));
+    value.push(u8::from(seq.is_some()));
+    if let Some(seq) = seq {
+        value.extend_from_slice(&seq.to_be_bytes());
+    }
+    value.push(0);
+    value
+}

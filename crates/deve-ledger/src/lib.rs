@@ -23,8 +23,8 @@
 //! | 7–12 | dependencies, versions, structure, authorization, kernel, limits | [`Ledger::deliver`] |
 //!
 //! [`decode_frame`] runs stages 1–3 for a replica that supports rules 1
-//! only. Stages 11 and 12 call `deve-crdt`'s replicas. The crate holds no
-//! persistence (the redb prototype is B6) and no sync.
+//! only. Stages 11 and 12 call `deve-crdt`'s replicas. The optional
+//! `store` feature adds the persistent backend specified by S1 and P2a.
 
 mod authz;
 mod check;
@@ -40,6 +40,8 @@ mod ledger;
 mod reject;
 mod rules;
 mod state;
+#[cfg(feature = "store")]
+pub mod store;
 mod views;
 mod wire;
 

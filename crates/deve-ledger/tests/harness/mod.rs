@@ -8,8 +8,8 @@
 //! itself; it is not the P3 oracle (L3.5, a different writer).
 #![allow(dead_code)]
 
-use crate::common::fixtures::{FIXTURES, Fixture};
-use crate::support::{Signed, World, key, repo, row, seed};
+use super::common::fixtures::{FIXTURES, Fixture};
+use super::support::{Signed, World, key, repo, row, seed};
 use deve_ledger::{Descriptor, Ledger, TAG_OP_SIG, encode, encode_frame, op_id, sign_op};
 use deve_model::{Frontier, IntentId, NodeId, Op, OpId, Payload, Target};
 use std::collections::{HashMap, HashSet};
