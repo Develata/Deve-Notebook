@@ -38,6 +38,7 @@ mod hash;
 mod layout;
 mod ledger;
 mod reject;
+mod rules;
 mod state;
 mod views;
 mod wire;

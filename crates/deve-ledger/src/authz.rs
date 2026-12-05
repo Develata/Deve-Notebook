@@ -6,9 +6,10 @@
 //! (§B.4, "Concurrent revocation is accepted").
 
 use crate::reject::{Rejection, Unauthorized};
+use crate::rules::{Decision, Probes};
 use crate::state::Level;
-use crate::views::Context;
-use deve_model::{BranchId, Caps, Payload, ProposalScope, SignerKey};
+use deve_model::{BranchId, Caps, Op, OpId, Payload, ProposalScope, SignerKey};
+use std::borrow::Borrow;
 
 /// The capability level of a control op (undo spec V3), or `None` for a
 /// primary or governance op.
@@ -20,29 +21,33 @@ use deve_model::{BranchId, Caps, Payload, ProposalScope, SignerKey};
 ///   otherwise. `level(t)` and `t`'s author are the values retained when
 ///   `t` was admitted.
 ///
-/// **Precondition:** for a `Revert`, `targets` are the positions stage 9
+/// **Precondition:** for a `Revert`, `targets` are the IDs stage 9
 /// returned: admitted control ops, so each has a retained level.
-pub(crate) fn control_level(cx: &Context<'_>, targets: &[usize]) -> Option<Level> {
-    let op = cx.op;
-    match &op.payload {
+pub(crate) fn control_level<P: Probes>(
+    probes: &P,
+    op: &Op,
+    targets: &[OpId],
+) -> Result<Option<Level>, P::Error> {
+    Ok(match &op.payload {
         Payload::Undo { target } if target.author == op.author => Some(Level::UndoOwn),
         Payload::Undo { .. } => Some(Level::UndoAny),
-        Payload::Revert { .. } => targets
-            .iter()
-            .map(|&t| {
-                let (level, author) = cx
-                    .store
-                    .level(t)
+        Payload::Revert { .. } => {
+            let mut highest = None;
+            for t in targets {
+                let (level, author) = probes
+                    .retained_control_level(t)?
                     .expect("stage 9: a Revert target is an admitted control op");
-                if author == op.author {
+                let edge = if author == op.author {
                     level
                 } else {
                     Level::UndoAny
-                }
-            })
-            .max(),
+                };
+                highest = highest.max(Some(edge));
+            }
+            highest
+        }
         _ => None,
-    }
+    })
 }
 
 /// The capability bit `required(o)` of §B.1, for a kind that is not root
@@ -61,7 +66,7 @@ fn required(payload: &Payload, level: Option<Level>) -> u16 {
     }
 }
 
-/// Stage 10 for the op of `cx`, after stage 9 returned `targets`.
+/// Stage 10 for the op with this ID, after stage 9 returned `targets`.
 ///
 /// Root-signed kinds (`Grant`, `Revocation`) must be signed by `root_key`
 /// (`RootOnly`); every other kind must not be (`RootCannotWrite`). Then,
@@ -78,37 +83,40 @@ fn required(payload: &Payload, level: Option<Level>) -> u16 {
 ///
 /// Returns the op's control level (S5 retains it on admission).
 ///
-/// Cost: O(1) for a root-signed kind, which walks no past. Otherwise step 1
-/// walks `ledger_past(o)` once if stage 9 has not, then O(authors +
-/// proposals) for the grant and O(1) per admitted revocation of `g`.
-pub(crate) fn authorize(
-    cx: &mut Context<'_>,
+/// Root-signed kinds need no probes. For other kinds the grant fields
+/// take O(authors + proposals) to check, plus O(targets) for a `Revert`.
+pub(crate) fn authorize<P: Probes>(
+    probes: &P,
+    id: &OpId,
+    op: &Op,
     root_key: &SignerKey,
-    targets: &[usize],
-) -> Result<Option<Level>, Unauthorized> {
-    let (store, op) = (cx.store, cx.op);
+    targets: &[OpId],
+) -> Decision<Option<Level>, P::Error, Unauthorized> {
     if matches!(op.payload, Payload::Grant(_) | Payload::Revocation(_)) {
-        return if op.signer == *root_key {
+        return Ok(if op.signer == *root_key {
             Ok(None)
         } else {
             Err(Unauthorized::RootOnly)
-        };
+        });
     }
     if op.signer == *root_key {
-        return Err(Unauthorized::RootCannotWrite);
+        return Ok(Err(Unauthorized::RootCannotWrite));
     }
     let g = op
         .grant
         .expect("stage 3: every kind that is not root signed names a grant");
-    let gi = cx.in_ledger(&g).ok_or(Unauthorized::GrantNotInPast)?;
-    let Payload::Grant(grant) = &store.records[gi].op.payload else {
-        return Err(Unauthorized::NotAGrant);
+    if !probes.in_ledger_past(id, &g)? {
+        return Ok(Err(Unauthorized::GrantNotInPast));
+    }
+    let Some(grant) = probes.grant(&g)? else {
+        return Ok(Err(Unauthorized::NotAGrant));
     };
+    let grant = grant.borrow();
     if grant.grantee != op.signer {
-        return Err(Unauthorized::SignerMismatch);
+        return Ok(Err(Unauthorized::SignerMismatch));
     }
     if !grant.authors.iter().any(|a| a.actor == op.author) {
-        return Err(Unauthorized::AuthorNotGranted);
+        return Ok(Err(Unauthorized::AuthorNotGranted));
     }
     let covered = if op.branch == BranchId::MAIN {
         grant.main
@@ -120,18 +128,16 @@ pub(crate) fn authorize(
         }
     };
     if !covered {
-        return Err(Unauthorized::BranchNotGranted);
+        return Ok(Err(Unauthorized::BranchNotGranted));
     }
-    let level = control_level(cx, targets);
+    let level = control_level(probes, op, targets)?;
     if !grant.caps.contains(required(&op.payload, level)) {
-        return Err(Unauthorized::CapabilityNotGranted);
+        return Ok(Err(Unauthorized::CapabilityNotGranted));
     }
-    // Step 1 already walked `ledger_past(o)`, so this reads the kept set.
-    let past = cx.ledger();
-    if store.revocations_of(&g).iter().any(|&r| past.contains(r)) {
-        return Err(Unauthorized::Revoked);
+    if probes.revoked_in_ledger_past(id, &g)? {
+        return Ok(Err(Unauthorized::Revoked));
     }
-    Ok(level)
+    Ok(Ok(level))
 }
 
 impl From<Unauthorized> for Rejection {

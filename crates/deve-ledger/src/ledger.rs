@@ -12,14 +12,16 @@
 //! | 4 | repository binding | [`check_binding`] |
 //! | 5 | `OpId` known | the store, kept signature first |
 //! | 6 | strict signature | [`verify_op`] |
-//! | 7 | dependencies | [`stage7`] |
-//! | 8 | version monotonic | [`judge`] |
+//! | 7 | dependencies | [`rules::stage7`] |
+//! | 8 | version monotonic | [`rules::check_rules_version`] |
 //! | 9 | structure and references | [`views::check_structure`] |
 //! | 10 | authorization | [`authz::authorize`] |
 //! | 11, 12 | kernel semantics, replica limits | [`Replicas::apply`] |
 //!
-//! Stages 11 and 12 are one call of the kernel's `apply`, which reports its
-//! validity errors before `CapacityExceeded` and changes nothing on error.
+//! Stages 7–10 use shared rules over `OpId` probes. The tree move pre-check
+//! and the mapping of kernel errors are shared as well. The reference
+//! owns its walks and replicas. The kernel's `apply` reports validity
+//! errors before `CapacityExceeded` and changes nothing on error.
 //!
 //! # The fixpoint (§A.7, "Re-evaluation")
 //!
@@ -72,8 +74,9 @@ use crate::error::Error;
 use crate::frame::{Frame, parse_frame, rules_version};
 use crate::hash::repo_id;
 use crate::layout::RULES_V1;
-use crate::reject::{Hold, Rejection, Response, State};
-use crate::state::{Level, Store};
+use crate::reject::{Hold, Response, State};
+use crate::rules::{self, kernel_rejection};
+use crate::state::{Level, Store, created_kind};
 use crate::views::{self, Context};
 use deve_crdt::ReplayError;
 use deve_crdt::text::{EgWalkerText, TextReplica};
@@ -86,8 +89,8 @@ use deve_crdt::tree::TreeEntry;
 #[cfg(feature = "testkit")]
 use deve_crdt::{ControlState, UndoneOp};
 use deve_model::{
-    ActorId, BranchId, DocId, NodeId, NodeKind, NodeRef, Op, OpId, Payload, RepoId, SignerKey,
-    Target, TextEvent, TextOp, TreeEvent, TreeOp,
+    ActorId, BranchId, DocId, NodeId, NodeKind, Op, OpId, Payload, RepoId, SignerKey, Target,
+    TextEvent, TextOp, TreeEvent, TreeOp,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -151,14 +154,14 @@ impl Replicas {
         EgWalkerText::new()
     }
 
-    /// Stages 11 and 12 for the op of `cx`, whose `OpId` is `id`, after it
+    /// Stages 11 and 12 for `op`, whose `OpId` is `id`, after it
     /// passed stages 7–10. On `Ok` the op is applied to its replica; on
     /// `Err` the replica is unchanged and the error is the op's state.
-    fn apply(&mut self, cx: &mut Context<'_>, id: OpId) -> Result<(), State> {
-        match cx.op.target {
+    fn apply(&mut self, cx: &Context<'_>, op: &Op, id: OpId) -> Result<(), State> {
+        match op.target {
             Target::Repository => Ok(()),
-            Target::Tree => self.apply_tree(cx, id),
-            Target::Doc(d) => self.apply_text(d, cx.op, id),
+            Target::Tree => self.apply_tree(cx, op, id),
+            Target::Doc(d) => self.apply_text(d, op, id),
         }
     }
 
@@ -213,24 +216,14 @@ impl Replicas {
         }
     }
 
-    /// A tree op. The tree never holds. For a move, `NotADirectory` is
-    /// judged here, after the kernel's `UnknownNode` for the child and then
-    /// the new parent: the ledger answers it only when both ends are
-    /// created in the move's replay past, and otherwise lets the kernel
-    /// report `UnknownNode` in its own order.
-    fn apply_tree(&mut self, cx: &mut Context<'_>, id: OpId) -> Result<(), State> {
-        let op = cx.op;
+    /// A tree op. The tree never holds. A move runs the shared parent
+    /// pre-check before passing the event to the replica.
+    fn apply_tree(&mut self, cx: &Context<'_>, op: &Op, id: OpId) -> Result<(), State> {
         let tree_op = match &op.payload {
             Payload::Move(m) => {
-                let child_known = match m.child {
-                    NodeRef::New(_) => true,
-                    NodeRef::Existing(n) => cx.created_in_replay(n).is_some(),
-                };
-                let parent_is_doc = !m.new_parent.is_reserved()
-                    && cx.created_in_replay(m.new_parent) == Some(NodeKind::Doc);
-                if child_known && parent_is_doc {
-                    return Err(State::Rejected(Rejection::NotADirectory));
-                }
+                rules::check_move_parent(cx, &id, m)
+                    .unwrap()
+                    .map_err(State::Rejected)?;
                 TreeOp::Move(m.clone())
             }
             Payload::Undo { target } => TreeOp::Undo { target: *target },
@@ -252,55 +245,6 @@ impl Replicas {
     }
 }
 
-/// The stage-11 rejection for a kernel validity error.
-///
-/// The ledger's earlier stages exclude every other error: stage 5 and the
-/// replica invariants rule out `DuplicateEvent`, stage 7 `MissingParent`,
-/// stage 3 `EmptyOperation`, `ReservedNode` and (by the 1 MiB body bound)
-/// `InsertTooLong`, and `apply` never reports `Cycle`. Stage 9 already
-/// checked a `Revert`'s targets, so the kernel's `InvalidRevert` would mean
-/// the two disagree.
-fn kernel_rejection(e: ReplayError) -> Rejection {
-    match e {
-        ReplayError::OutOfRange { .. } => Rejection::OutOfRange,
-        ReplayError::EmptyUndo(_) => Rejection::EmptyUndo,
-        ReplayError::UnknownNode { .. } => Rejection::UnknownNode,
-        ReplayError::InvalidRevert(_) => {
-            debug_assert!(false, "stage 9 and the kernel disagree on a Revert");
-            Rejection::InvalidRevert
-        }
-        other => unreachable!("excluded by stages 3, 5 and 7: {other}"),
-    }
-}
-
-/// Stage 7: the dependencies (`parents ∪ auth_deps`), ranked as the spec
-/// orders them: any with a recorded rejection gives `DependsOnRejected`;
-/// else any held gives `DependsOnHeld`; else any not admitted (not stored,
-/// or parked) gives `MissingDependency`. `None` when all are admitted.
-///
-/// A dependency rejected at stages 2–4 is never stored, so it counts as
-/// missing (G10).
-fn stage7(store: &Store, op: &Op) -> Option<State> {
-    let (mut held, mut missing) = (false, false);
-    for d in op.parents.iter().chain(op.auth_deps.iter()) {
-        match store.get(d).map(|r| r.state) {
-            Some(State::Rejected(_)) => {
-                return Some(State::Rejected(Rejection::DependsOnRejected));
-            }
-            Some(State::Held(_)) => held = true,
-            Some(State::Admitted) => {}
-            Some(State::Parked) | None => missing = true,
-        }
-    }
-    if held {
-        Some(State::Held(Hold::DependsOnHeld))
-    } else if missing {
-        Some(State::Parked)
-    } else {
-        None
-    }
-}
-
 /// Stages 7–12 for the stored op at position `i`: its new state and, for an
 /// admitted control op, its level.
 ///
@@ -308,11 +252,12 @@ fn stage7(store: &Store, op: &Op) -> Option<State> {
 /// (the op is applied), and only a stage-12 `CapacityExceeded` marks a
 /// document held. Every other result leaves the replicas as they were.
 ///
-/// Cost: O(deps) for stages 7–8. Stages 9–10 walk the op's ledger past at
-/// most once, only when a check asks about it (never for a `Grant`, which
-/// costs O(parents)), and its replay past at most once (a `Revert`, or a
-/// move naming a created node): O(|past|) each (`views::Context`). Then one
-/// kernel `apply`.
+/// Cost: O(deps) for stages 7–8. The reference walks the ledger past on
+/// demand in stages 9–10, and the replay past on demand in stages 9 and 11.
+/// Each past is walked at most once, at O(|past| + links)
+/// (`views::Context`). An anchor also walks from the dependencies of
+/// its frontier's members. A grant reads only its direct dependencies
+/// and walks no past.
 fn judge(
     store: &Store,
     replicas: &mut Replicas,
@@ -320,28 +265,24 @@ fn judge(
     i: usize,
 ) -> (State, Option<Level>) {
     let record = &store.records[i];
+    let id = &record.id;
     let op = &record.op;
-    if let Some(state) = stage7(store, op) {
+    let cx = Context::new(store, record);
+    if let Some(state) = rules::stage7(&cx, op).unwrap() {
         return (state, None);
     }
-    // Stage 8: each direct dependency's rules version is at most the op's.
-    // By induction this holds over the whole past.
-    let regression = record
-        .dependencies()
-        .any(|d| store.records[store.admitted(d)].op.rules > op.rules);
-    if regression {
-        return (State::Rejected(Rejection::RulesVersionRegression), None);
+    if let Err(r) = rules::check_rules_version(&cx, op).unwrap() {
+        return (State::Rejected(r), None);
     }
-    let mut cx = Context::new(store, op);
-    let targets = match views::check_structure(&mut cx) {
+    let targets = match views::check_structure(&cx, id, op).unwrap() {
         Ok(targets) => targets,
         Err(r) => return (State::Rejected(r), None),
     };
-    let level = match authz::authorize(&mut cx, root_key, &targets) {
+    let level = match authz::authorize(&cx, id, op, root_key, targets).unwrap() {
         Ok(level) => level,
         Err(u) => return (State::Rejected(u.into()), None),
     };
-    match replicas.apply(&mut cx, record.id) {
+    match replicas.apply(&cx, op, *id) {
         Ok(()) => (State::Admitted, level),
         Err(state) => (state, None),
     }
@@ -618,7 +559,7 @@ impl Ledger {
     /// The recorded state of a stored op; `None` if it was never stored
     /// (never delivered, copy-refused, or rejected at stages 2–4).
     pub fn state(&self, id: &OpId) -> Option<State> {
-        self.store.get(id).map(|r| r.state)
+        self.store.op_state(id)
     }
 
     /// The kept signature of a stored op: the first copy that verified
@@ -646,20 +587,17 @@ impl Ledger {
     /// The retained capability level and author of an admitted control op
     /// (undo spec V3, retention); `None` for any other op.
     pub fn control_level(&self, id: &OpId) -> Option<(Level, ActorId)> {
-        self.store.lookup(id).and_then(|i| self.store.level(i))
+        self.store.level(id)
     }
 
     /// The kind of `node`, if an admitted move created it. Reserved nodes
     /// have no creating move.
     pub fn node_kind(&self, node: &NodeId) -> Option<NodeKind> {
         let r = self.store.get(&OpId(node.0))?;
-        match (&r.state, &r.op.payload) {
-            (State::Admitted, Payload::Move(m)) => match m.child {
-                NodeRef::New(kind) => Some(kind),
-                NodeRef::Existing(_) => None,
-            },
-            _ => None,
+        if r.state != State::Admitted {
+            return None;
         }
+        created_kind(&r.op.payload)
     }
 
     /// The admitted revocations naming `grant`, in arrival order. Stage 10
@@ -678,7 +616,7 @@ impl Ledger {
     /// governance op, which has no branch view, or an unknown `OpId`.
     pub fn is_visible(&self, id: &OpId, branch: BranchId) -> Option<bool> {
         let op = self.op(id)?;
-        views::has_view(op).then(|| views::visible(op, branch))
+        views::has_view(op.target).then(|| views::visible(op, branch))
     }
 
     /// Whether the document holds (§A.7): one of its own ops got
