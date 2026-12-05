@@ -1,6 +1,9 @@
 //! The in-memory store of the ledger: one record per stored `OpId`, the
 //! reverse dependency index the fixpoint walks, the retained control levels
 //! and the revocation index, and the two notions of past (undo spec §1).
+//! Arrival positions are private to the reference backend. The shared
+//! rules read this store through the `OpId` probes of
+//! [`Context`](crate::views::Context).
 //!
 //! # Invariants (between calls of the ledger's public methods)
 //!
@@ -29,7 +32,8 @@
 //!   order.
 
 use crate::reject::State;
-use deve_model::{ActorId, Caps, Op, OpId, Payload};
+use crate::rules::{OpHeader, OpKind};
+use deve_model::{ActorId, Caps, Frontier, Grant, NodeKind, NodeRef, Op, OpId, Payload, TreeMove};
 use std::collections::{HashMap, HashSet};
 
 /// The capability level of a control op (undo spec V3). Ordered:
@@ -148,6 +152,39 @@ impl Store {
         self.lookup(id).map(|i| &self.records[i])
     }
 
+    pub(crate) fn op_state(&self, id: &OpId) -> Option<State> {
+        self.get(id).map(|r| r.state)
+    }
+
+    /// The facts retained in a stored header (S1 §3).
+    pub(crate) fn header(&self, id: &OpId) -> Option<OpHeader> {
+        let op = &self.get(id)?.op;
+        let kind = match op.payload {
+            Payload::Insert { .. } => OpKind::Insert,
+            Payload::Delete { .. } => OpKind::Delete,
+            Payload::Move(_) => OpKind::Move,
+            Payload::Undo { .. } => OpKind::Undo,
+            Payload::Revert { .. } => OpKind::Revert,
+            Payload::Anchor(_) => OpKind::Anchor,
+            Payload::Grant(_) => OpKind::Grant,
+            Payload::Revocation(_) => OpKind::Revocation,
+        };
+        Some(OpHeader {
+            rules: op.rules,
+            target: op.target,
+            branch: op.branch,
+            kind,
+            creates: created_kind(&op.payload),
+        })
+    }
+
+    pub(crate) fn grant(&self, id: &OpId) -> Option<&Grant> {
+        match &self.get(id)?.op.payload {
+            Payload::Grant(grant) => Some(grant),
+            _ => None,
+        }
+    }
+
     /// The position of a dependency of an op that passed stage 7, which is
     /// therefore stored and admitted.
     pub(crate) fn admitted(&self, id: &OpId) -> usize {
@@ -250,7 +287,7 @@ impl Store {
         self.records[i].state = state;
     }
 
-    /// The admitted revocations naming `grant`, in arrival order (S6).
+    /// The admitted revocations naming `grant`, in admission order (S6).
     pub(crate) fn revocations_of(&self, grant: &OpId) -> &[usize] {
         self.revocations.get(grant).map_or(&[], Vec::as_slice)
     }
@@ -294,9 +331,33 @@ impl Store {
         self.past(roots, true)
     }
 
+    /// An admitted frontier is an antichain iff a single walk from the
+    /// dependencies of its members reaches none of the members.
+    pub(crate) fn is_antichain(&self, frontier: &Frontier) -> bool {
+        let positions: Vec<_> = frontier.iter().map(|id| self.admitted(id)).collect();
+        let below = self.past(
+            positions
+                .iter()
+                .flat_map(|&i| self.records[i].deps.iter().copied()),
+            false,
+        );
+        positions.iter().all(|&i| !below.contains(i))
+    }
+
     /// The retained level and author of an admitted control op (S5).
-    pub(crate) fn level(&self, i: usize) -> Option<(Level, ActorId)> {
-        let r = &self.records[i];
+    pub(crate) fn level(&self, id: &OpId) -> Option<(Level, ActorId)> {
+        let r = self.get(id)?;
         r.level.map(|l| (l, r.op.author))
+    }
+}
+
+/// The node kind recorded by a creating move.
+pub(crate) fn created_kind(payload: &Payload) -> Option<NodeKind> {
+    match payload {
+        Payload::Move(TreeMove {
+            child: NodeRef::New(kind),
+            ..
+        }) => Some(*kind),
+        _ => None,
     }
 }
