@@ -128,6 +128,8 @@ fn delivery_commit_error_latches_the_store() {
         tree: MoveTree::default(),
         held: BTreeSet::new(),
         stopped: false,
+        #[cfg(feature = "testkit")]
+        settlement_fault: Default::default(),
     };
     let body = grant_body(repo, root_key, 1);
     let frame = encode_frame(&body, &sign_op(&secret, &body));

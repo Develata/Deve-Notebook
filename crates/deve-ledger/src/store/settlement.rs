@@ -1,0 +1,359 @@
+//! One signed entry, its delivery trial, and its durable judgment.
+
+use super::codec::{
+    self, Detail, Failing, Form, HeaderOutcome, Outcome, ReceiptOp, RequestKey, RequestRecord,
+};
+use super::disk::{Tab, WriteRows};
+use super::engine::{self, Engine, Settings, TrialEffects};
+use super::lifecycle::Versions;
+use super::probes::{decode_kept, dependencies};
+use super::requests;
+use super::{Clock, Receipt, Result, Store, StoreError, immediate};
+use crate::{Hold, Response, State, op_id, parse_frame};
+use deve_model::{OpId, RepoId, Target};
+use redb::ReadableTable;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Answer to a signed-entry settlement call.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "One reply at a time, with no extra receipt allocation"
+)]
+pub enum Settlement {
+    /// The entry named a different repository.
+    RepositoryMismatch,
+    /// The entry contained no frames.
+    EmptySignedEntry,
+    /// The request key holds a record with a different digest.
+    RequestConflict,
+    /// The recorded terminal receipt, including on a resend.
+    Receipt(Receipt),
+    /// The entry claimed its ID while waiting on these dependencies.
+    Waiting {
+        /// All missing external dependencies, sorted and deduplicated.
+        missing: Vec<OpId>,
+    },
+}
+
+impl Store {
+    /// Settles a signed entry in one Immediate transaction. The caller supplies
+    /// a verified namespace and digest. Frames are judged in supplied order.
+    pub fn settle_signed_entry(
+        &mut self,
+        key: RequestKey,
+        repo: RepoId,
+        digest: [u8; 32],
+        frames: &[&[u8]],
+        clock: Clock<'_>,
+    ) -> Result<Settlement> {
+        self.active()?;
+        if repo != self.repo {
+            return Ok(Settlement::RepositoryMismatch);
+        }
+        if frames.is_empty() {
+            return Ok(Settlement::EmptySignedEntry);
+        }
+
+        let result = self.settle_transaction(key, digest, frames, clock);
+        // On a write error this handle cannot determine its durable state.
+        // Its replicas are no longer used, even when the failure preceded commit.
+        self.stopped = result.is_err();
+        result
+    }
+
+    fn settle_transaction(
+        &mut self,
+        key: RequestKey,
+        digest: [u8; 32],
+        frames: &[&[u8]],
+        clock: Clock<'_>,
+    ) -> Result<Settlement> {
+        let mut txn = immediate(&self.db)?;
+        let savepoint = txn.ephemeral_savepoint()?;
+        let settings = Settings {
+            versions: &self.versions,
+            repo: self.repo,
+            root: self.root_key,
+            limits: self.limits,
+            budget: self.budget,
+        };
+        let mut engine = Engine::new(&txn, settings, &mut self.tree, &mut self.held)?;
+        if let Some(header) = requests::lookup(&engine.rows[Tab::Requests], key)? {
+            let recorded = if header.digest != digest {
+                Some(Settlement::RequestConflict)
+            } else if let HeaderOutcome::Terminal(terminal) = header.outcome {
+                Some(Settlement::Receipt(requests::receipt(
+                    self.repo,
+                    key,
+                    digest,
+                    terminal,
+                    &engine.rows[Tab::Chunks],
+                )?))
+            } else {
+                None
+            };
+            if let Some(answer) = recorded {
+                drop(engine);
+                drop(savepoint);
+                txn.abort()?;
+                return Ok(answer);
+            }
+        }
+
+        engine.trial = Some(TrialEffects::default());
+        let trial = Trial::run(&mut engine, frames, clock)?;
+        let (outcome, missing) = trial.judge(&engine.rows, &self.versions, key)?;
+        let retained = self.retained_delivery_bytes;
+        let (answer, retained) = if matches!(&outcome, Outcome::Committed { .. }) {
+            drop(trial);
+            let record = signed_record(digest, outcome, clock);
+            let encoded = codec::encode(&record)?;
+            let header = requests::write_record(
+                &mut engine.rows,
+                key,
+                &encoded,
+                #[cfg(feature = "testkit")]
+                &mut self.settlement_fault,
+            )?;
+            let answer = settlement_answer(self.repo, key, header, None, &engine.rows)?;
+            let retained = engine.finish_settlement(clock, retained)?;
+            (answer, retained)
+        } else {
+            let effects = engine.trial.take().expect("settlement trial");
+            drop(engine);
+            #[cfg(feature = "testkit")]
+            self.settlement_fault
+                .check(super::SettlementFault::BeforeRestore)?;
+            txn.restore_savepoint(&savepoint)?;
+            #[cfg(feature = "testkit")]
+            self.settlement_fault
+                .check(super::SettlementFault::AfterRestore)?;
+
+            let mut rows = WriteRows::write(&txn)?;
+            if effects.tree_applied {
+                drop(std::mem::take(&mut self.tree));
+                self.tree = engine::load_tree(&rows, &self.versions, Target::Tree)?;
+            }
+            for doc in effects.new_holds {
+                self.held.remove(&doc);
+            }
+            let record = signed_record(digest, outcome, clock);
+            let encoded = codec::encode(&record)?;
+            let header = requests::write_record(
+                &mut rows,
+                key,
+                &encoded,
+                #[cfg(feature = "testkit")]
+                &mut self.settlement_fault,
+            )?;
+            if matches!(record.outcome, Outcome::Rejected { .. }) {
+                trial.write_rejected_seen(&mut rows, key)?;
+            }
+            let answer = settlement_answer(self.repo, key, header, missing, &rows)?;
+            (answer, retained)
+        };
+
+        drop(savepoint);
+        #[cfg(feature = "testkit")]
+        self.settlement_fault
+            .check(super::SettlementFault::BeforeCommit)?;
+        txn.commit().map_err(StoreError::Commit)?;
+        #[cfg(feature = "testkit")]
+        self.settlement_fault
+            .check(super::SettlementFault::AfterCommit)?;
+        self.retained_delivery_bytes = retained;
+        Ok(answer)
+    }
+}
+
+fn signed_record(digest: [u8; 32], outcome: Outcome, clock: Clock<'_>) -> RequestRecord {
+    RequestRecord {
+        digest,
+        form: Form::SignedEntry,
+        outcome,
+        received: clock(),
+    }
+}
+
+fn settlement_answer(
+    repo: RepoId,
+    key: RequestKey,
+    header: codec::Header,
+    missing: Option<Vec<OpId>>,
+    rows: &WriteRows<'_>,
+) -> Result<Settlement> {
+    match header.outcome {
+        HeaderOutcome::Terminal(terminal) => Ok(Settlement::Receipt(requests::receipt(
+            repo,
+            key,
+            header.digest,
+            terminal,
+            &rows[Tab::Chunks],
+        )?)),
+        HeaderOutcome::Waiting { .. } => Ok(Settlement::Waiting {
+            missing: missing.expect("waiting judgment has a missing list"),
+        }),
+    }
+}
+
+struct Trial {
+    occurrences: Vec<(Option<OpId>, Response)>,
+    ids: BTreeSet<OpId>,
+}
+
+impl Trial {
+    fn run(engine: &mut Engine<'_, '_>, frames: &[&[u8]], clock: Clock<'_>) -> Result<Self> {
+        let mut occurrences = Vec::with_capacity(frames.len());
+        let mut ids = BTreeSet::new();
+        for wire in frames {
+            let (id, response) = match parse_frame(wire) {
+                Ok(frame) => {
+                    let (id, response) = engine.deliver_framed(wire, frame, clock)?;
+                    (Some(id.unwrap_or_else(|| op_id(frame.body))), response)
+                }
+                Err(error) => (None, Response::CopyRefused(error)),
+            };
+            if let Some(id) = id {
+                ids.insert(id);
+            }
+            occurrences.push((id, response));
+        }
+        Ok(Self { occurrences, ids })
+    }
+
+    fn judge(
+        &self,
+        rows: &WriteRows<'_>,
+        versions: &Versions,
+        key: RequestKey,
+    ) -> Result<(Outcome, Option<Vec<OpId>>)> {
+        let mut hold = None;
+        let mut waiting = false;
+        let mut missing = BTreeSet::new();
+        let mut pending = BTreeMap::new();
+        for (index, &(id, response)) in self.occurrences.iter().enumerate() {
+            let state = match response {
+                Response::CopyRefused(error) | Response::Rejected(error) => {
+                    return Ok((rejected(index, id, error.to_string())?, None));
+                }
+                Response::New(state) | Response::Duplicate(state) => state,
+            };
+            let id = id.expect("stored frame passed framing");
+            // Terminal per-frame states are also final. Re-read pending ops
+            // after the full trial, once per distinct ID, including their deps.
+            let (state, rejected_dependency) = if state.is_pending() {
+                match pending.entry(id) {
+                    std::collections::btree_map::Entry::Occupied(entry) => *entry.get(),
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        *entry.insert(self.pending_state(rows, versions, key, id, &mut missing)?)
+                    }
+                }
+            } else {
+                (state, false)
+            };
+            if let State::Rejected(reason) = state {
+                return Ok((rejected(index, Some(id), reason.name().into())?, None));
+            }
+            if rejected_dependency {
+                return Ok((
+                    rejected(index, Some(id), "DependsOnRejectedRequest".into())?,
+                    None,
+                ));
+            }
+            match state {
+                State::Held(reason) => {
+                    hold.get_or_insert((index, id, reason));
+                }
+                State::Parked => waiting = true,
+                _ => {}
+            }
+        }
+
+        if let Some((index, id, reason)) = hold {
+            return Ok((rejected(index, Some(id), Hold::name(reason).into())?, None));
+        }
+        if waiting {
+            let outcome = Outcome::Waiting {
+                ops: self.ids.iter().copied().collect(),
+            };
+            return Ok((outcome, Some(missing.into_iter().collect())));
+        }
+
+        let ops = self
+            .occurrences
+            .iter()
+            .map(|&(id, response)| ReceiptOp {
+                id: id.expect("committed frame passed framing"),
+                new: matches!(response, Response::New(_)),
+            })
+            .collect();
+        Ok((
+            Outcome::Committed {
+                ops,
+                detail: Detail::None,
+            },
+            None,
+        ))
+    }
+
+    fn pending_state(
+        &self,
+        rows: &WriteRows<'_>,
+        versions: &Versions,
+        key: RequestKey,
+        id: OpId,
+        missing: &mut BTreeSet<OpId>,
+    ) -> Result<(State, bool)> {
+        let record = rows
+            .record(&id)?
+            .ok_or(StoreError::StoreCorrupt("trial op"))?;
+        if record.state.is_pending() {
+            let value = rows.frame(&id, &record)?;
+            let decoded = decode_kept(versions, value.value())?;
+            if decoded.id != id {
+                return Err(StoreError::StoreCorrupt("trial OpId"));
+            }
+            for dep in dependencies(&decoded.op).filter(|dep| !self.ids.contains(dep)) {
+                let stored = rows.record(dep)?;
+                if stored.is_none()
+                    && rows[Tab::RejectedSeen]
+                        .get(key.rejected_seen_key(*dep).as_slice())?
+                        .is_some()
+                    && !requests::claimed(rows, key, *dep)?
+                {
+                    return Ok((record.state, true));
+                }
+                if record.state == State::Parked
+                    && !stored.is_some_and(|r| r.state == State::Admitted)
+                {
+                    missing.insert(*dep);
+                }
+            }
+        }
+        Ok((record.state, false))
+    }
+
+    fn write_rejected_seen(&self, rows: &mut WriteRows<'_>, key: RequestKey) -> Result<()> {
+        for &id in &self.ids {
+            let row = key.rejected_seen_key(id);
+            if !rows
+                .record(&id)?
+                .is_some_and(|r| r.state == State::Admitted)
+                && rows[Tab::RejectedSeen].get(row.as_slice())?.is_none()
+            {
+                rows.put(Tab::RejectedSeen, &row, &key.rejected_seen_value())?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn rejected(index: usize, op: Option<OpId>, code: String) -> Result<Outcome> {
+    let index = u32::try_from(index).map_err(|_| StoreError::CounterOverflow)?;
+    Ok(Outcome::Rejected {
+        code,
+        failing: Some(Failing { index, op }),
+        detail: Detail::None,
+    })
+}

@@ -292,67 +292,177 @@ pub fn receipt_fingerprint(header_prefix: &[u8], pages: &[Page]) -> Result<[u8; 
     Ok(hash.finalize().into())
 }
 
-/// Decodes one record and its pages, checking exact page boundaries,
-/// canonical detail and the stored receipt fingerprint.
-pub fn decode(value: &[u8], pages: &[Page]) -> Result<RequestRecord> {
-    let all_pages = pages;
-    let mut header = Reader::versioned(value)?;
-    let digest = header.array()?;
-    let form = match header.u8()? {
+/// The state of a terminal receipt.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ReceiptState {
+    /// The request committed.
+    Committed,
+    /// The request was refused.
+    Rejected {
+        /// The recorded stable code.
+        code: String,
+        /// The first failing frame or built op, when present.
+        failing: Option<Failing>,
+    },
+}
+
+pub(super) struct Header {
+    pub(super) digest: [u8; 32],
+    pub(super) form: Form,
+    pub(super) outcome: HeaderOutcome,
+    pub(super) received: Option<u64>,
+}
+
+pub(super) enum HeaderOutcome {
+    Terminal(TerminalHeader),
+    Waiting { op_count: u64 },
+}
+
+pub(super) struct TerminalHeader {
+    pub(super) state: ReceiptState,
+    pub(super) op_count: u64,
+    pub(super) detail_tag: u16,
+    pub(super) detail_bytes: u64,
+    pub(super) fingerprint: [u8; 32],
+}
+
+pub(super) fn read_header(value: &[u8]) -> Result<Header> {
+    let mut r = Reader::versioned(value)?;
+    let digest = r.array()?;
+    let form = match r.u8()? {
         1 => Form::Command,
         2 => Form::SignedEntry,
         _ => return Err(bad("request form")),
     };
-    let mut pages = Pages(pages);
-    let outcome = match header.u8()? {
-        1 => {
-            let count = header.u64()?;
-            let ops = pages.read(Section::Ops, count, OPS_PER_PAGE, 33, |r| {
-                Ok(ReceiptOp {
-                    id: OpId(r.array()?),
-                    new: r.flag()?,
-                })
-            })?;
-            let detail = decode_receipt(&mut header, &mut pages)?;
-            Outcome::Committed { ops, detail }
-        }
+    let (state, op_count) = match r.u8()? {
+        1 => (ReceiptState::Committed, r.u64()?),
         2 => {
-            let code = header.str()?.to_owned();
-            let failing = header.option(|r| {
+            let code = r.str()?.to_owned();
+            let failing = r.option(|r| {
                 Ok(Failing {
                     index: r.u32()?,
                     op: r.option(|r| Ok(OpId(r.array()?)))?,
                 })
             })?;
             check_rejection(form, &code, failing)?;
-            let detail = decode_receipt(&mut header, &mut pages)?;
-            Outcome::Rejected {
-                code,
-                failing,
-                detail,
-            }
+            (ReceiptState::Rejected { code, failing }, 0)
         }
         3 if form == Form::SignedEntry => {
-            let count = header.u64()?;
-            let ops = pages.read(Section::Claim, count, OPS_PER_PAGE, 32, |r| {
-                Ok(OpId(r.array()?))
+            let op_count = r.u64()?;
+            let received = r.option(Reader::u64)?;
+            r.finish()?;
+            return Ok(Header {
+                digest,
+                form,
+                outcome: HeaderOutcome::Waiting { op_count },
+                received,
+            });
+        }
+        _ => return Err(bad("request state")),
+    };
+    let outcome = HeaderOutcome::Terminal(TerminalHeader {
+        state,
+        op_count,
+        detail_tag: r.u16()?,
+        detail_bytes: r.u64()?,
+        fingerprint: r.array()?,
+    });
+    let received = r.option(Reader::u64)?;
+    r.finish()?;
+    Ok(Header {
+        digest,
+        form,
+        outcome,
+        received,
+    })
+}
+
+impl Section {
+    fn layout(self) -> (usize, usize) {
+        match self {
+            Self::Ops => (OPS_PER_PAGE, 33),
+            Self::Detail => (DETAIL_PAGE_BYTES, 1),
+            Self::Claim => (OPS_PER_PAGE, 32),
+        }
+    }
+
+    pub(super) fn page_count(self, count: u64) -> u64 {
+        count.div_ceil(self.layout().0 as u64)
+    }
+
+    pub(super) fn page_len(self, count: u64, number: u64) -> Option<usize> {
+        let (capacity, width) = self.layout();
+        let remaining = count.checked_sub(number.checked_mul(capacity as u64)?)?;
+        (remaining != 0).then(|| remaining.min(capacity as u64) as usize * width)
+    }
+
+    pub(super) fn page_payload(self, value: &[u8], len: usize) -> Result<&[u8]> {
+        let payload = bytes::payload(value)?;
+        if payload.len() != len {
+            return Err(bad("request page layout"));
+        }
+        Ok(payload)
+    }
+}
+
+fn read_op(r: &mut Reader<'_>) -> Result<ReceiptOp> {
+    Ok(ReceiptOp {
+        id: OpId(r.array()?),
+        new: r.flag()?,
+    })
+}
+
+pub(super) fn read_ops_page(payload: &[u8]) -> Result<Vec<ReceiptOp>> {
+    let mut r = Reader::new(payload);
+    let ops = (0..payload.len() / Section::Ops.layout().1)
+        .map(|_| read_op(&mut r))
+        .collect::<Result<_>>()?;
+    r.finish()?;
+    Ok(ops)
+}
+
+/// Decodes one record and its pages, checking exact page boundaries,
+/// canonical detail and the stored receipt fingerprint.
+pub fn decode(value: &[u8], all_pages: &[Page]) -> Result<RequestRecord> {
+    let Header {
+        digest,
+        form,
+        outcome,
+        received,
+    } = read_header(value)?;
+    let mut pages = Pages(all_pages);
+    let outcome = match outcome {
+        HeaderOutcome::Terminal(terminal) => {
+            let ops = pages.read(Section::Ops, terminal.op_count, read_op)?;
+            let mut content = Vec::new();
+            pages.visit(Section::Detail, terminal.detail_bytes, |payload| {
+                content.extend_from_slice(payload);
+                Ok(())
             })?;
+            let detail = decode_detail(terminal.detail_tag, &content)?;
+            let offset = value.len() - 32 - if received.is_some() { 9 } else { 1 };
+            if receipt_fingerprint(&value[..offset], all_pages)? != terminal.fingerprint {
+                return Err(bad("receipt fingerprint"));
+            }
+            match terminal.state {
+                ReceiptState::Committed => Outcome::Committed { ops, detail },
+                ReceiptState::Rejected { code, failing } => Outcome::Rejected {
+                    code,
+                    failing,
+                    detail,
+                },
+            }
+        }
+        HeaderOutcome::Waiting { op_count } => {
+            let ops = pages.read(Section::Claim, op_count, |r| Ok(OpId(r.array()?)))?;
             if !ops.windows(2).all(|w| w[0] < w[1]) {
                 return Err(bad("claim order"));
             }
             Outcome::Waiting { ops }
         }
-        _ => return Err(bad("request state")),
     };
-    let received = header.option(Reader::u64)?;
-    header.finish()?;
     if !pages.0.is_empty() {
         return Err(bad("extra request pages"));
-    }
-    if let Some((offset, fp)) = terminal_hash(value, &outcome, received)?
-        && receipt_fingerprint(&value[..offset], all_pages)? != fp
-    {
-        return Err(bad("receipt fingerprint"));
     }
     Ok(RequestRecord {
         digest,
@@ -362,45 +472,16 @@ pub fn decode(value: &[u8], pages: &[Page]) -> Result<RequestRecord> {
     })
 }
 
-fn terminal_hash(
-    value: &[u8],
-    outcome: &Outcome,
-    received: Option<u64>,
-) -> Result<Option<(usize, [u8; 32])>> {
-    if matches!(outcome, Outcome::Waiting { .. }) {
-        return Ok(None);
-    }
-    let offset = value
-        .len()
-        .checked_sub(32 + if received.is_some() { 9 } else { 1 })
-        .ok_or_else(|| bad("receipt fingerprint"))?;
-    Ok(Some((offset, bytes::fixed(&value[offset..offset + 32])?)))
-}
-
-fn decode_receipt(header: &mut Reader<'_>, pages: &mut Pages<'_>) -> Result<Detail> {
-    let tag = header.u16()?;
-    let bytes = header.u64()?;
-    let _stored_fingerprint: [u8; 32] = header.array()?;
-    let mut content = Vec::new();
-    pages.visit(Section::Detail, bytes, DETAIL_PAGE_BYTES, 1, |payload| {
-        content.extend_from_slice(payload);
-        Ok(())
-    })?;
-    decode_detail(tag, &content)
-}
-
 struct Pages<'a>(&'a [Page]);
 
 impl Pages<'_> {
     fn visit(
         &mut self,
         section: Section,
-        mut count: u64,
-        capacity: usize,
-        width: usize,
+        count: u64,
         mut read: impl FnMut(&[u8]) -> Result<()>,
     ) -> Result<()> {
-        let len = count.div_ceil(capacity as u64);
+        let len = section.page_count(count);
         if len > self.0.len() as u64 {
             return Err(bad("missing request pages"));
         }
@@ -409,16 +490,13 @@ impl Pages<'_> {
                 .0
                 .split_first()
                 .ok_or_else(|| bad("missing request page"))?;
-            let units = count.min(capacity as u64);
-            let payload = bytes::payload(&page.value)?;
-            if page.section != section
-                || page.number != number
-                || payload.len() != units as usize * width
-            {
+            if page.section != section || page.number != number {
                 return Err(bad("request page layout"));
             }
-            read(payload)?;
-            count -= units;
+            let width = section
+                .page_len(count, number)
+                .ok_or_else(|| bad("request page layout"))?;
+            read(section.page_payload(&page.value, width)?)?;
             self.0 = tail;
         }
         Ok(())
@@ -428,12 +506,11 @@ impl Pages<'_> {
         &mut self,
         section: Section,
         count: u64,
-        capacity: usize,
-        width: usize,
         read: impl Fn(&mut Reader<'_>) -> Result<T>,
     ) -> Result<Vec<T>> {
+        let width = section.layout().1;
         let mut output = Vec::new();
-        self.visit(section, count, capacity, width, |payload| {
+        self.visit(section, count, |payload| {
             let mut r = Reader::new(payload);
             for _ in 0..payload.len() / width {
                 output.push(read(&mut r)?);
@@ -441,40 +518,5 @@ impl Pages<'_> {
             r.finish()
         })?;
         Ok(output)
-    }
-}
-
-#[cfg(feature = "testkit")]
-impl super::Store {
-    /// Standalone test write; settlement supplies its own transaction.
-    pub fn write_test_record(&mut self, key: RequestKey, record: &RequestRecord) -> Result<()> {
-        use super::disk::{Tab, WriteRows};
-        use super::immediate;
-        self.active()?;
-        let encoded = encode(record)?;
-        let txn = immediate(&self.db)?;
-        {
-            let mut rows = WriteRows::write(&txn)?;
-            let prefix = key.bytes();
-            for suffix in rows.suffixes::<9>(Tab::Chunks, &prefix)? {
-                let mut chunk_key = [0; 57];
-                chunk_key[..48].copy_from_slice(&prefix);
-                chunk_key[48..].copy_from_slice(&suffix);
-                rows.remove(Tab::Chunks, &chunk_key)?;
-            }
-            rows.put(Tab::Requests, &prefix, &encoded.value)?;
-            for page in encoded.pages {
-                rows.put(
-                    Tab::Chunks,
-                    &key.chunk_key(page.section, page.number),
-                    &page.value,
-                )?;
-            }
-        }
-        if let Err(e) = txn.commit() {
-            self.stopped = true;
-            return Err(StoreError::Commit(e));
-        }
-        Ok(())
     }
 }

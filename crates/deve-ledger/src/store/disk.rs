@@ -32,7 +32,7 @@ tables! {
     Requests = "requests", Chunks = "request_chunks", RejectedSeen = "rejected_seen",
     Aliases = "aliases", Docs = "docs", Waiting = "waiting", Grants = "grants_by_grantee",
     Revocations = "revocations_by_grant", Levels = "control_levels", Heads = "heads",
-    Counters = "counters", Delivery = "delivery",
+    Counters = "counters", Delivery = "delivery", ClaimOps = "claim_ops",
 }
 
 pub(super) type Key = &'static [u8];
@@ -95,6 +95,20 @@ impl<'a> WriteRows<'a> {
         self.0[tab as usize].retain(|_, _| false)?;
         Ok(())
     }
+
+    pub(super) fn claim_tables(
+        &mut self,
+    ) -> (&WriteTable<'a>, &WriteTable<'a>, &mut WriteTable<'a>) {
+        let [requests, chunks, claims] = self
+            .0
+            .get_disjoint_mut([
+                Tab::Requests as usize,
+                Tab::Chunks as usize,
+                Tab::ClaimOps as usize,
+            ])
+            .expect("distinct request tables");
+        (requests, chunks, claims)
+    }
 }
 
 impl<T: ReadableTable<Key, Value>> Rows<T> {
@@ -144,6 +158,10 @@ impl<T: ReadableTable<Key, Value>> Rows<T> {
     pub(super) fn suffixes<const N: usize>(&self, tab: Tab, prefix: &[u8]) -> Result<Vec<[u8; N]>> {
         let mut out = Vec::new();
         for result in self[tab].range(prefix..)? {
+            #[cfg(feature = "testkit")]
+            if matches!(tab, Tab::Chunks) {
+                super::testkit::chunk_access();
+            }
             let (key, _) = result?;
             let Some(suffix) = key.value().strip_prefix(prefix) else {
                 break;

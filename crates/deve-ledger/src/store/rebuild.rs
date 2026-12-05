@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, VecDeque};
 const DERIVED: &[Tab] = &[
     Tab::Docs,
     Tab::Waiting,
+    Tab::ClaimOps,
     Tab::Grants,
     Tab::Revocations,
     Tab::Levels,
@@ -47,6 +48,7 @@ impl Store {
         let held = {
             let mut rows = WriteRows::write(&txn)?;
             self.reproject(&mut rows)?;
+            super::requests::rebuild_claims(&mut rows)?;
             commits::reset(&mut rows, old, self.entropy)?;
             super::reads::held_docs(&rows)?
         };
