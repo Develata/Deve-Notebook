@@ -1,6 +1,6 @@
 # P2a redb open-path probe (2026-12-05)
 
-A standalone crate (its own `[workspace]` table, `redb = "=5.0.0"`, plus `libc`) that checks the redb 5.0.0 facts behind [2-s1.md](../../work/2-s1.md) §1, "Creating the store" and "Opening the store". Evidence, not repository tooling. `src/main.rs` holds the code: `probe()` is the candidate host lock probe, and `check_a` to `check_d` are the four checks.
+A standalone crate (its own `[workspace]` table, `redb = "=5.0.0"`, plus `libc`) that checks the redb 5.0.0 facts behind [2-s1.md](../../work/2-s1.md) §1, "Creating the store" and "Opening the store". Evidence, not repository tooling. `src/main.rs` holds the code: `probe_backend()` is the host lock probe (redb's own `FileBackend` calls) and `probe()` runs it on a `FileBackend` built from a dup of a `File`, the same open file description, and `check_a` to `check_d` are the four checks.
 
 ```bash
 cd docs/research/2026-12-05-p2a-redb-open-probe
@@ -39,10 +39,11 @@ a4 Database::open while d1 open: Err(DatabaseAlreadyOpen)
 
 OFD locks belong to the open file description. A lock held on the same description does not conflict with redb's (a2); a lock on any other description, even in the same process, does (a3, a4). A lock the caller left on that description is not protected from redb's own unlock (inferred from the source's `release_all_locks`; not separately checked).
 
-**(b) The lock, and how to probe "the same kind".** The call is `F_OFD_SETLK`, as above. The probe in `main.rs` takes `F_OFD_SETLK` `F_WRLCK` over [0, EOF) on the description it later hands to redb, then releases it with `F_UNLCK`:
+**(b) The lock, and how to probe "the same kind".** The call is `F_OFD_SETLK`, as above. The probe in `main.rs` is exactly redb's public `StorageBackend` API on the `FileBackend` that is later handed to redb: `try_lock_range(Unbounded, Unbounded)`, then `unlock_range(Unbounded, Unbounded)`. `Ok(false)` is Held (`StoreLocked`); any `Err`, including a failed unlock, is `LocksUnsupported(...)`; no result is ignored. Internally `FileBackend::try_lock` over the whole storage is `F_OFD_SETLK` [0, EOF), falling back to `flock` on `Unsupported` (`optimized.rs`), and `unlock_range` releases whichever was taken. The a5, c1 and d0 probes run on the same `FileBackend` value that is then passed to `create_with_backend`:
 
 ```
-a5 probe -> Free
+a5 probe_backend (try_lock_range + unlock_range, whole storage) -> Free
+a5 probe_backend again (idempotent) -> Free
 a5 after probe-release, redb on same description: Ok, t[7]=Some("seven")
 a6 probe on a second description while redb holds it (same process): Held
 a6 probe after redb dropped: Free
@@ -54,18 +55,18 @@ b2 redb open -> Err(DatabaseAlreadyOpen)
 b3 redb in other process: OFD probe -> Held
 b3 flock-only probe -> "WouldBlock"
 b4 after holder killed: probe -> Free
-b5 probe on a read-only description: Other("Bad file descriptor (os error 9)")
+b5 probe on a read-only description: LocksUnsupported("try_lock_range: Io(Os { code: 9, kind: Uncategorized, message: \"Bad file descriptor\" })")
 ```
 
-- Probe, release, then hand the same `File` to redb works (a5); nothing is left behind.
-- A [0, EOF) exclusive lock conflicts with every range redb takes, so it detects a redb holder in another process (b3) and any other OFD locker (b2).
-- On macOS `flock` and `fcntl` locks interact (b1: a flock holder blocks the OFD probe and redb; b2, b3: a flock-only probe sees an OFD or redb holder). That is a macOS fact. On Linux they are independent, so a flock-only probe would miss redb there (not tested).
-- The probe needs a writable description: on a read-only one `F_WRLCK` fails with `EBADF` (b5), which "any other reason" would turn into `LocksUnsupported`. The spec opens read+write, so this is a note, not a defect.
+- Probe, release, then hand the same `FileBackend` to redb works (a5, repeated probes included); nothing is left behind.
+- The whole-storage exclusive lock conflicts with every range redb takes, so it detects a redb holder in another process (b3) and any other OFD locker (b2).
+- On macOS `flock` and `fcntl` locks interact (b1: a flock holder blocks the OFD probe and redb; b2, b3: a flock-only probe sees an OFD or redb holder). That is a macOS fact. On local Linux file systems `flock` and OFD locks are independent, so a flock-only probe would miss redb there (not tested). That independence does not hold on NFS or SMB: the flock(2) man page says that on NFS `flock` is emulated with byte-range locks, so the two kinds can conflict. The `FileBackend` probe does not depend on either behaviour, because it makes the same calls redb will make.
+- The probe needs a writable description: on a read-only one `F_WRLCK` fails with `EBADF` (b5), which the probe reports as `LocksUnsupported` (any error is). The spec opens read+write, so this is a note, not a defect.
 
 **(c) A second process.** The probe binary spawned itself (`hold`), which opened with `Database::create` and slept:
 
 ```
-c1 probe while child holds -> Held
+c1 probe_backend while child holds -> Held
 c1 create_with_backend while child holds -> Err(DatabaseAlreadyOpen) / Display: Database already open. Cannot acquire lock.
 c2 Database::create while child holds -> Err(DatabaseAlreadyOpen)
 c2 Database::open while child holds -> Err(DatabaseAlreadyOpen)
@@ -80,7 +81,7 @@ The error is `DatabaseError::DatabaseAlreadyOpen`. The refused opens left the le
 
 ```
 d0 len before = 0
-d0 probe on zero-byte file -> Free; len after probe = 0
+d0 probe_backend on zero-byte file -> Free; len after probe = 0
 d1 create_with_backend on zero-byte file -> Ok
 d1 len after = 73728; magic = "redb\u{1a}\n\u{fffd}\r\n"
 d2 Database::open on zero-byte file -> Err(Storage(Io(Custom { kind: InvalidData, error: "Database file is empty and creating a new database was not requested" }))); len after = 0
@@ -98,8 +99,14 @@ d3 host check f.metadata().len()==0 on the open description: true
 ## S1 §1's assumptions
 
 1. **`create_with_backend` on a File opens an existing store without reinitializing, on the probed file.** Holds (a1). Rewording: the open still rewrites header bytes.
-2. **A probe "of the kind redb takes" separating `StoreLocked` from `LocksUnsupported`, with redb's fallback.** Holds on this Mac with an erratum: the kind is a whole-file-range open-file-description lock (`fcntl F_OFD_SETLK`), not `flock`, and `flock` is redb's fallback. The conflict half was run (b, c); the unsupported half was not.
+2. **A probe through redb's own `FileBackend::try_lock_range` and `unlock_range` over the whole storage, any error `LocksUnsupported`, `Ok(false)` `StoreLocked`.** Holds as written on this Mac (b, c; the probed backend then opens the store intact, a5). The conflict half was run; the error half only for `EBADF` (b5); the unsupported-file-system case was not.
 3. **A zero-byte `ledger.redb` is refused before redb touches it.** Holds as a host check; redb itself would initialize it (d1).
 4. **A second process gets `DatabaseAlreadyOpen`.** Holds (c1, c2), through `create_with_backend`, `create` and `open`.
 
-**Smallest erratum.** In §1's "check lock support" bullet, replace "the kind of lock redb takes" with: "an exclusive open-file-description byte-range lock over the whole file (`fcntl F_OFD_SETLK`, `F_WRLCK`, [0, EOF)), taken on the read+write description later given to redb and released before redb opens it; if the file system answers `EINVAL`, `ENOTSUP` or `EOPNOTSUPP`, the same try with `flock(LOCK_EX|LOCK_NB)`, as redb falls back. `LocksUnsupported` means both calls report unsupported." Where "without reinitializing" could be read as "without writing", add that the open may rewrite header bytes.
+**Erratum.** None required for assumptions 1, 3 and 4 beyond the wording note on 1 (the open may rewrite header bytes). For 2, the spec's description of the probe as redb's own `FileBackend` calls is accurate, and "the kind of lock redb takes" holds by construction. One addition is worth making: the probe needs a read+write description (b5: a read-only one fails with `EBADF`, reported as `LocksUnsupported`).
+
+## Changes in this revision
+
+- The probe is now redb's `try_lock_range` and `unlock_range` over `(Unbounded, Unbounded)` on the `FileBackend` passed to `create_with_backend`; the earlier hand-written `fcntl` probe is gone. Results (a)-(d) are unchanged. The b5 read-only case is now `LocksUnsupported(EBADF)` instead of `Other`.
+- The earlier proposed erratum (describe the lock as raw `F_OFD_SETLK` plus a hand-written `flock` fallback) is withdrawn: calling redb's own `FileBackend` makes the probe the same lock and the same fallback by construction.
+- The Linux flock/OFD remark is limited to local file systems; it does not hold on NFS or SMB.

@@ -1,9 +1,11 @@
 //! P2a open-path probe for redb 5.0.0 (S1 section 1). Evidence, not repository tooling.
 use redb::{
-    Builder, Database, ReadableDatabase, ReadableTable, TableDefinition, backends::FileBackend,
+    Builder, Database, ReadableDatabase, ReadableTable, StorageBackend, TableDefinition,
+    backends::FileBackend,
 };
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader};
+use std::ops::Bound;
 use std::os::unix::io::AsRawFd;
 use std::process::{Command, Stdio};
 
@@ -12,48 +14,28 @@ const T: TableDefinition<u64, &str> = TableDefinition::new("t");
 #[derive(Debug)]
 enum Probe {
     Free,
-    Held,        // a conflicting lock is held elsewhere
-    Unsupported, // neither OFD byte-range nor flock supported
-    Other(String),
+    Held,                    // StoreLocked: another holder (Ok(false))
+    LocksUnsupported(String), // any error, including a failed unlock
 }
 
-/// Probe with the kind of lock redb takes: an exclusive F_OFD_SETLK over [0, EOF) on this very
-/// description, released at once. Falls back to flock(LOCK_EX|LOCK_NB) as redb does on EINVAL/ENOTSUP.
-fn probe(f: &File) -> Probe {
-    unsafe {
-        let mut l: libc::flock = std::mem::zeroed();
-        l.l_type = libc::F_WRLCK as _;
-        l.l_whence = libc::SEEK_SET as _;
-        l.l_start = 0;
-        l.l_len = 0;
-        if libc::fcntl(f.as_raw_fd(), libc::F_OFD_SETLK, &mut l) == 0 {
-            l.l_type = libc::F_UNLCK as _;
-            if libc::fcntl(f.as_raw_fd(), libc::F_OFD_SETLK, &mut l) != 0 {
-                return Probe::Other(format!("unlock: {}", std::io::Error::last_os_error()));
-            }
-            return Probe::Free;
-        }
-        let e = std::io::Error::last_os_error();
-        match e.raw_os_error() {
-            Some(libc::EAGAIN) | Some(libc::EACCES) => Probe::Held,
-            Some(libc::EINVAL) | Some(libc::ENOTSUP) | Some(libc::EOPNOTSUPP) => {
-                match f.try_lock() {
-                    Ok(()) => {
-                        let _ = f.unlock();
-                        Probe::Free
-                    }
-                    Err(std::fs::TryLockError::WouldBlock) => Probe::Held,
-                    Err(std::fs::TryLockError::Error(e2))
-                        if e2.kind() == std::io::ErrorKind::Unsupported =>
-                    {
-                        Probe::Unsupported
-                    }
-                    Err(std::fs::TryLockError::Error(e2)) => Probe::Other(format!("flock: {e2}")),
-                }
-            }
-            _ => Probe::Other(format!("{e}")),
-        }
+/// The host's probe: redb's own `FileBackend::try_lock_range` over the whole storage, then
+/// `unlock_range` over the same range, on the backend later handed to redb. Every error is
+/// reported; the unlock result is not ignored.
+fn probe_backend(b: &FileBackend) -> Probe {
+    let whole = (Bound::Unbounded, Bound::Unbounded);
+    match b.try_lock_range(whole.0, whole.1) {
+        Ok(false) => Probe::Held,
+        Err(e) => Probe::LocksUnsupported(format!("try_lock_range: {e:?}")),
+        Ok(true) => match b.unlock_range(whole.0, whole.1) {
+            Ok(()) => Probe::Free,
+            Err(e) => Probe::LocksUnsupported(format!("unlock_range: {e:?}")),
+        },
     }
+}
+
+/// The same probe on a FileBackend built from a dup of `f`: the same open file description.
+fn probe(f: &File) -> Probe {
+    probe_backend(&FileBackend::new(f.try_clone().unwrap()))
 }
 
 fn rw(p: &str) -> File {
@@ -203,9 +185,10 @@ fn check_a(p: &str) {
     drop(r3);
     drop(d1);
     // a5: probe-release-then-redb on the same description
-    let f = rw(p);
-    println!("a5 probe -> {:?}", probe(&f));
-    let r = open_via_backend(f);
+    let b = FileBackend::new(rw(p));
+    println!("a5 probe_backend (try_lock_range + unlock_range, whole storage) -> {:?}", probe_backend(&b));
+    println!("a5 probe_backend again (idempotent) -> {:?}", probe_backend(&b));
+    let r = Builder::new().create_with_backend(b);
     println!(
         "a5 after probe-release, redb on same description: {}",
         match &r {
@@ -308,9 +291,9 @@ fn check_c(p: &str, me: &str) {
         .spawn()
         .unwrap();
     BufReader::new(c.stdout.take().unwrap()).lines().next();
-    let f = rw(p);
-    println!("c1 probe while child holds -> {:?}", probe(&f));
-    let r = open_via_backend(f);
+    let b = FileBackend::new(rw(p));
+    println!("c1 probe_backend while child holds -> {:?}", probe_backend(&b));
+    let r = Builder::new().create_with_backend(b);
     println!(
         "c1 create_with_backend while child holds -> {}",
         match &r {
@@ -355,13 +338,13 @@ fn check_c(p: &str, me: &str) {
 fn check_d(p: &str) {
     File::create(p).unwrap();
     println!("d0 len before = {}", std::fs::metadata(p).unwrap().len());
-    let f = rw(p);
+    let b = FileBackend::new(rw(p));
     println!(
-        "d0 probe on zero-byte file -> {:?}; len after probe = {}",
-        probe(&f),
+        "d0 probe_backend on zero-byte file -> {:?}; len after probe = {}",
+        probe_backend(&b),
         std::fs::metadata(p).unwrap().len()
     );
-    let r = open_via_backend(f);
+    let r = Builder::new().create_with_backend(b);
     println!(
         "d1 create_with_backend on zero-byte file -> {}",
         match &r {

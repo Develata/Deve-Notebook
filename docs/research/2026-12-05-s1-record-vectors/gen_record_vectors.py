@@ -73,6 +73,9 @@ ROOT = bytes(32)  # B5 A.2: ROOT is all 0x00
 
 # DECISION U1-U3: the receipt fingerprint is SHA-256(TAG_RECEIPT || R || S1 || S2).
 TAG_RECEIPT = b"deve-notebook.receipt\0"
+# S2 1.4 and 5.1 (errata after D52): the delivery cache's prefix fingerprint. Not used by these
+# vectors; it joins the prefix-freedom check, as S2 1.4 asks.
+TAG_DELIVERY = b"deve-notebook.delivery\0"
 
 # The other domain tags: B5 A.4's five and S2 1.4's two. All must be NUL-terminated
 # and prefix-free with TAG_RECEIPT (ADR 0025 section 6, as S2 1.4 asks of its own).
@@ -88,7 +91,7 @@ OTHER_TAGS = [
 
 
 def check_tags():
-    tags = OTHER_TAGS + [TAG_RECEIPT]
+    tags = OTHER_TAGS + [TAG_RECEIPT, TAG_DELIVERY]
     assert len(set(tags)) == len(tags)
     for t in tags:
         assert t.endswith(b"\0") and b"\0" not in t[:-1]
@@ -585,23 +588,79 @@ def decode_tree(b):
     return nodes
 
 
-def base_conflict_bound(d):
-    """The doc and Frontiers, and S1 section 3's linear bound with errata S-a's constant.
+def char_ids(runs):
+    """The CharIds (op, offset) a list of runs covers, in order."""
+    return [(op, off + i) for op, off, ln in runs for i in range(ln)]
 
-    S-a adds the constant S1's sum left out: 17 bytes for variant 1 (the variant byte and the two
-    Seq counts), 33 for variant 2 (the variant byte and the node).
+
+def base_conflict_bounds(d):
+    """S1 section 3's bound on a BaseConflict detail, as fixed in place after D52 (S-a and the bound).
+
+    Returns the doc-and-Frontiers part, the per-element bound, and the total formula's bound, after
+    checking the per-splice facts the total rests on. Each is counted beyond the doc and Frontiers,
+    then the doc-and-Frontiers part is added back.
     """
     fixed_part = 32 + sum(8 + 32 * len(set(d[k])) for k in ("B", "C", "text_heads_C", "tree_heads_C"))
     if d["variant"] == 2:
-        return fixed_part, fixed_part + 33
-    splices = len(d["splices"])
-    hunks = len(d["hunks"])
-    surviving = sum(hi - lo for s in d["splices"] for lo, hi, _ in s["surviving_C"])
-    intruding = sum(hi - lo for h in d["hunks"] for lo, hi, _ in h["intruding_C"])
-    missing = sum(m[0][2] for h in d["hunks"] for m in h["missing"])
-    starts = sum(len(h["candidate_starts"]) for h in d["hunks"])
-    stated = fixed_part + 17 + 12 * splices + 119 * hunks + 56 * surviving + 114 * missing + 56 * intruding + 4 * starts
-    return fixed_part, stated
+        return {"doc_and_frontiers": fixed_part, "per_element_bound": fixed_part + 33, "total_bound": fixed_part + 33}
+    splices = d["splices"]
+    hunks = d["hunks"]
+    k = len(splices)
+    # Per element: 17; 12 per failing splice; 119 per hunk; 114 per entry of a hunk's missing,
+    # counted in every hunk that lists it; 56 per surviving target; 56 per intruding character;
+    # 4 per candidate start.
+    entries = sum(len(h["missing"]) for h in hunks)
+    surviving = sum(hi - lo for sp in splices for lo, hi, _ in sp["surviving_C"])
+    intruding = [c for h in hunks for _, _, runs in h["intruding_C"] for c in char_ids(runs)]
+    assert len(set(intruding)) == len(intruding), "an intruding character is listed once in all"
+    starts = sum(len(h["candidate_starts"]) for h in hunks)
+    per_element = 17 + 12 * k + 119 * len(hunks) + 114 * entries + 56 * surviving + 56 * len(intruding) + 4 * starts
+    # Per failing splice s, with t_s targets (its own range, field 3) and slide length L_s.
+    T = 0
+    Lam = 0
+    for sp in splices:
+        hs = [h for h in hunks if h["splice_index"] == sp["splice_index"]]
+        assert hs, "a failing splice has a hunk"
+        t = hs[0]["splice_hi"] - hs[0]["splice_lo"]
+        assert all(h["splice_hi"] - h["splice_lo"] == t for h in hs)
+        surv = char_ids([r for _, _, runs in sp["surviving_C"] for r in runs])
+        assert len(set(surv)) == len(surv), "surviving characters listed once per splice"
+        assert len(hs) <= 2 * t + 2, "at most 2t + 2 hunks"
+        runs_missing = [c for h in hs if h["reason"] == REASON_RUN_BROKEN and h["lo"] < h["hi"] for m in h["missing"] for c in char_ids([m[0]])]
+        assert len(set(runs_missing)) == len(runs_missing) <= t, "run ranges list each target at most once"
+        gaps = [h for h in hs if h["lo"] == h["hi"]]
+        assert len(gaps) <= t + 1, "at most t + 1 gap ranges"
+        for h in gaps:
+            assert len(char_ids([m[0] for m in h["missing"]])) <= 2, "a gap range lists at most 2"
+        slides = [h for h in hs if h["reason"] == REASON_AMBIGUOUS_SLIDE]
+        assert len(slides) <= 1
+        L = 0
+        for h in slides:
+            L = h["hi"] - h["lo"]
+            slide_missing = char_ids([m[0] for m in h["missing"]])
+            assert len(slide_missing) <= L, "a slide range lists at most L"
+            assert len(h["candidate_starts"]) <= L + 1, "at most L + 1 candidate starts"
+            # S1 errata, a slide hunk's missing (extended): the splice's surviving_C covers the same failing
+            # range, so each character of the slide range is listed once, as surviving or as missing.
+            assert not set(surv) & set(slide_missing), "a slide character both surviving and missing"
+            assert len(surv) + len(slide_missing) <= L, "the slide range's characters, surviving or missing"
+        if not slides:
+            assert len(surv) <= t, "a splice without a slide lists only its targets as surviving"
+        T += t
+        Lam += L
+    I = len(intruding)
+    total = 17 + 12 * k + 119 * (2 * T + 2 * k) + 114 * (3 * T + 2 * k + Lam) + 56 * (T + I) + 4 * (Lam + k)
+    assert per_element <= total
+    return {
+        "doc_and_frontiers": fixed_part,
+        "per_element_bound": fixed_part + per_element,
+        "total_bound": fixed_part + total,
+        "k": k,
+        "T": T,
+        "I": I,
+        "Lambda": Lam,
+        "missing_entries": entries,
+    }
 
 
 def self_check(name, rec, out):
@@ -663,9 +722,10 @@ def self_check(name, rec, out):
     if rec.get("detail_tag") == TAG_BASE_CONFLICT:
         dec = decode_base_conflict(out["detail"])
         assert dec["doc"] == rec["detail"]["doc"]
-        fixed_part, bound = base_conflict_bound(rec["detail"])
-        assert len(out["detail"]) <= bound, "S-a: the linear bound with its constant"
-        out["bound"] = {"doc_and_frontiers": fixed_part, "linear_bound_with_constant": bound, "actual": len(out["detail"])}
+        b = base_conflict_bounds(rec["detail"])
+        assert len(out["detail"]) <= b["per_element_bound"] <= b["total_bound"], "S1 section 3's bound"
+        b["actual"] = len(out["detail"])
+        out["bound"] = b
     if rec.get("detail_tag") == TAG_SIGNING:
         dec = decode_signing(out["detail"])
         assert dec["reason"] == rec["detail"]["reason"]
@@ -753,7 +813,7 @@ def records():
 
     # 3. rejected BaseConflict, variant 1: S1's pure-insert vector.
     #    B = "ab" (t0, offsets 0, 1); insert at 1; C = "aXYb", X from x1, Y from y1 (y1 after x1).
-    d0 = fx("doc d0")
+    # B5 G3: the document's ID is its creating move's OpId, m0.
     t0 = fx("op t0 (Insert 'ab')")
     x1 = fx("op x1 (Insert 'X' at 1)")
     y1 = fx("op y1 (Insert 'Y' at 2, parents {x1})")
@@ -773,7 +833,7 @@ def records():
             "failing": None,  # DECISION U4: a command refused before signing has no failing op
             "detail_tag": TAG_BASE_CONFLICT,
             "detail": {
-                "doc": d0,
+                "doc": m0,
                 "B": [t0],
                 "C": [y1],
                 "text_heads_C": [y1],
@@ -897,7 +957,7 @@ def extra_records():
     recs = []
 
     # X1. S2 2.7's internal break: B = a🙂bc, delete [1,3), C = Qa🙂Xbc.
-    d0 = fx("doc d0")
+    # B5 G3: document d0's ID is its creating move's OpId, m0.
     t0b = fx("op t0b (Insert 'a\U0001F642bc')")
     q1 = fx("op q1 (Insert 'Q' at 0)")
     xb = fx("op xb (Insert 'X' between \U0001F642 and b)")
@@ -916,7 +976,7 @@ def extra_records():
             "failing": None,
             "detail_tag": TAG_BASE_CONFLICT,
             "detail": {
-                "doc": d0,
+                "doc": m0,
                 "B": [t0b],
                 "C": sorted([q1, xb], reverse=True),
                 "text_heads_C": sorted([q1, xb], reverse=True),
@@ -979,7 +1039,7 @@ def extra_records():
             "failing": None,
             "detail_tag": TAG_BASE_CONFLICT,
             "detail": {
-                "doc": d0,
+                "doc": m0,
                 "B": [t0],
                 "C": [t0, mv],
                 "text_heads_C": [t0],
@@ -1089,9 +1149,10 @@ def extra_records():
     # X8. DECISION D4: an AmbiguousSlide hunk. S2 2.2's vector: B = a1a2 (one op ta, offsets 0 and 1),
     #     the whole-content draft "a", C = a1Xa2. The diff deletes one "a"; its candidate starts are {0, 1},
     #     its deleted length 1, so the failing range is [0, 2). The splice's own range is taken as the
-    #     leftmost slide, [0, 1) (README, further ambiguity F1). Both anchors are the sentinels, so
-    #     intruding_C is X at [1, 2); the splice's surviving target a1 is at [0, 1) in C.
-    d2 = fx("doc d2")
+    #     leftmost slide, [0, 1) (S1 errata F1). Both anchors are the sentinels, so intruding_C is X at
+    #     [1, 2). The splice's surviving_C covers the failing range (S1 errata, a slide hunk's missing,
+    #     extended): a1 at [0, 1) and a2 at [2, 3) in C, two segments since X lies between them.
+    # B5 G3: the document's ID is its creating move's OpId, m2.
     ta = fx("op ta (Insert 'aa')")
     xa = fx("op xa (Insert 'X' between the two a)")
     m2 = fx("op m2 (creating Move of d2)")
@@ -1099,7 +1160,8 @@ def extra_records():
         {
             "name": "X8-rejected-ambiguous-slide",
             "summary": "S2 2.2's slide vector: B = a1a2, draft 'a', C = a1Xa2; one AmbiguousSlide hunk, failing range "
-            "[0,2) = [min start, max start + len) over candidate starts {0,1}, len 1",
+            "[0,2) = [min start, max start + len) over candidate starts {0,1}, len 1; surviving_C covers the failing "
+            "range: a1 at [0,1) and a2 at [2,3)",
             "creating_key": ck,
             "request_id": fx("request X8", 16),
             "digest": fx("digest X8"),
@@ -1109,13 +1171,13 @@ def extra_records():
             "failing": None,
             "detail_tag": TAG_BASE_CONFLICT,
             "detail": {
-                "doc": d2,
+                "doc": m2,
                 "B": [ta],
                 "C": [xa],
                 "text_heads_C": [xa],
                 "tree_heads_C": [m2],
                 "variant": 1,
-                "splices": [{"splice_index": 0, "surviving_C": [(0, 1, [(ta, 0, 1)])]}],
+                "splices": [{"splice_index": 0, "surviving_C": [(0, 1, [(ta, 0, 1)]), (2, 3, [(ta, 1, 1)])]}],
                 "hunks": [
                     {
                         "splice_index": 0,
@@ -1135,7 +1197,181 @@ def extra_records():
             "received": RECEIVED_BASE_MS + 108,
         }
     )
+
+    # X9. S1's size-bound errata row: B = LabR (t0l, offsets 0-3); d1l deletes a concurrently, so C = LbR.
+    #     Splices [(1, 1, ""), (2, 0, "X")]. Both hunks list a, one missing character in two hunks (F2).
+    #     Its detail is 699 bytes: 192 for the doc and four one-ID Frontiers, 17, 2 x 12, 2 x 119, 2 x 114.
+    t0l = fx("op t0l (Insert 'LabR')")
+    d1l = fx("op d1l (Delete of a, concurrent)")
+    m5 = fx("op m5 (creating Move of the LabR document)")
+    L_ = ("char", t0l, 0)
+    b_ = ("char", t0l, 2)
+    recs.append(
+        {
+            "name": "X9-rejected-missing-in-two-hunks",
+            "summary": "S1's size-bound vector: B = LabR, a deleted concurrently (C = LbR); the request deletes [1,2) "
+            "then inserts X at [2,2); a RunBroken hunk and a GapBroken hunk both list a in missing",
+            "creating_key": ck,
+            "request_id": fx("request X9", 16),
+            "digest": fx("digest X9"),
+            "form": FORM_COMMAND,
+            "state": STATE_REJECTED,
+            "code": "BaseConflict:RunBroken",
+            "failing": None,
+            "detail_tag": TAG_BASE_CONFLICT,
+            "detail": {
+                "doc": m5,
+                "B": [t0l],
+                "C": [d1l],
+                "text_heads_C": [d1l],
+                "tree_heads_C": [m5],
+                "variant": 1,
+                "splices": [{"splice_index": 0, "surviving_C": []}, {"splice_index": 1, "surviving_C": []}],
+                "hunks": [
+                    {
+                        "splice_index": 1,
+                        "reason": REASON_GAP_BROKEN,
+                        "splice_lo": 2,
+                        "splice_hi": 2,
+                        "lo": 2,
+                        "hi": 2,
+                        "left": L_,
+                        "right": b_,
+                        "intruding_C": [],
+                        "missing": [((t0l, 1, 1), L_, b_)],
+                        "candidate_starts": [],
+                    },
+                    {
+                        "splice_index": 0,
+                        "reason": REASON_RUN_BROKEN,
+                        "splice_lo": 1,
+                        "splice_hi": 2,
+                        "lo": 1,
+                        "hi": 2,
+                        "left": L_,
+                        "right": b_,
+                        "intruding_C": [],
+                        "missing": [((t0l, 1, 1), L_, b_)],
+                        "candidate_starts": [],
+                    },
+                ],
+            },
+            "received": RECEIVED_BASE_MS + 109,
+            "expect_detail_len": 699,
+        }
+    )
+
+    # X10. Finding 6: a slide hunk's missing uses its failing range (field 4). B = a1a2 (tc, offsets 0, 1),
+    #      draft "a", C = a1, a2 deleted by dc. The leftmost placement [0, 1) has no missing target, but the
+    #      failing range [0, 2) lists a2, between a1 and the end.
+    tc = fx("op tc (Insert 'aa')")
+    dc = fx("op dc (Delete of the second a, concurrent)")
+    m6 = fx("op m6 (creating Move of the aa document)")
+    recs.append(
+        {
+            "name": "X10-rejected-slide-missing",
+            "summary": "B = a1a2, draft 'a', C = a1 (a2 deleted); one AmbiguousSlide hunk, own range [0,1), failing "
+            "range [0,2), starts {0,1}, missing [((tc,1,1), a1, end)]; surviving_C, over the failing range, a1 at [0,1)",
+            "creating_key": ck,
+            "request_id": fx("request X10", 16),
+            "digest": fx("digest X10"),
+            "form": FORM_COMMAND,
+            "state": STATE_REJECTED,
+            "code": "BaseConflict:AmbiguousSlide",
+            "failing": None,
+            "detail_tag": TAG_BASE_CONFLICT,
+            "detail": {
+                "doc": m6,
+                "B": [tc],
+                "C": [dc],
+                "text_heads_C": [dc],
+                "tree_heads_C": [m6],
+                "variant": 1,
+                "splices": [{"splice_index": 0, "surviving_C": [(0, 1, [(tc, 0, 1)])]}],
+                "hunks": [
+                    {
+                        "splice_index": 0,
+                        "reason": REASON_AMBIGUOUS_SLIDE,
+                        "splice_lo": 0,
+                        "splice_hi": 1,
+                        "lo": 0,
+                        "hi": 2,
+                        "left": ("start",),
+                        "right": ("end",),
+                        "intruding_C": [],
+                        "missing": [((tc, 1, 1), ("char", tc, 0), ("end",))],
+                        "candidate_starts": [0, 1],
+                    }
+                ],
+            },
+            "received": RECEIVED_BASE_MS + 110,
+        }
+    )
+
+    # X11. D3: a run range whose two missing targets are contiguous offsets of one op merge into one run.
+    #      B = LabcR (tr, offsets 0-4); the request deletes [1,3), "ab"; dr deletes a and b concurrently, so
+    #      C = LcR. One RunBroken hunk [1,3), missing [((tr,1,2), L, c)], not two entries.
+    tr = fx("op tr (Insert 'LabcR')")
+    dr = fx("op dr (Delete of ab, concurrent)")
+    m7 = fx("op m7 (creating Move of the LabcR document)")
+    recs.append(
+        {
+            "name": "X11-rejected-missing-merged",
+            "summary": "B = LabcR, the request deletes [1,3), C = LcR (a and b deleted); one RunBroken hunk [1,3) whose "
+            "missing is one merged run (tr,1,2) between L and c (D3)",
+            "creating_key": ck,
+            "request_id": fx("request X11", 16),
+            "digest": fx("digest X11"),
+            "form": FORM_COMMAND,
+            "state": STATE_REJECTED,
+            "code": "BaseConflict:RunBroken",
+            "failing": None,
+            "detail_tag": TAG_BASE_CONFLICT,
+            "detail": {
+                "doc": m7,
+                "B": [tr],
+                "C": [dr],
+                "text_heads_C": [dr],
+                "tree_heads_C": [m7],
+                "variant": 1,
+                "splices": [{"splice_index": 0, "surviving_C": []}],
+                "hunks": [
+                    {
+                        "splice_index": 0,
+                        "reason": REASON_RUN_BROKEN,
+                        "splice_lo": 1,
+                        "splice_hi": 3,
+                        "lo": 1,
+                        "hi": 3,
+                        "left": ("char", tr, 0),
+                        "right": ("char", tr, 3),
+                        "intruding_C": [],
+                        "missing": [((tr, 1, 2), ("char", tr, 0), ("char", tr, 3))],
+                        "candidate_starts": [],
+                    }
+                ],
+            },
+            "received": RECEIVED_BASE_MS + 111,
+        }
+    )
     return recs
+
+
+def check_unmerged_refused():
+    """D3, the other way round: X11's missing given as two entries is refused, and two entries with
+    different anchors are accepted unmerged."""
+    z = fx_bulk("check/op")
+    L, c = ("char", z, 0), ("char", z, 3)
+    try:
+        check_missing_merged([((z, 1, 1), L, c), ((z, 2, 1), L, c)])
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError("two mergeable missing entries were accepted")
+    # Contiguous offsets of one op, with a surviving character of another op between them in B:
+    # the anchors differ, so the two entries stay apart.
+    x = ("char", fx_bulk("check/intruder"), 0)
+    check_missing_merged([((z, 1, 1), L, x), ((z, 2, 1), x, c)])
 
 
 # ---------------------------------------------------------------------------
@@ -1239,6 +1475,7 @@ def generate():
     FIXTURES.clear()
     check_tags()
     check_stated_element_sizes()
+    check_unmerged_refused()
     core = records()
     extra = extra_records()
     result = {"core": [], "extra": []}
@@ -1248,6 +1485,7 @@ def generate():
             self_check(rec["name"], rec, out)
             if "expect_detail_len" in rec:
                 assert len(out["detail"]) == rec["expect_detail_len"], (rec["name"], len(out["detail"]))
+            if rec["name"].startswith("3-"):
                 # Arithmetic on the layout change, not an encoding of r4's layout: r4 had no splice list
                 # (its Seq count, 8, and one splice entry, 12) and an empty surviving_C Seq (8) inside the hunk.
                 r4_len = len(out["detail"]) - 8 - 12 + 8
@@ -1303,8 +1541,8 @@ def summarize(doc):
             if "base_conflict_size" in e:
                 b = e["base_conflict_size"]
                 lines.append(
-                    "  BaseConflict size: actual %d; doc and Frontiers %d; linear bound with S-a's constant %d"
-                    % (b["actual"], b["doc_and_frontiers"], b["linear_bound_with_constant"])
+                    "  BaseConflict size: actual %d; doc and Frontiers %d; per-element bound %d; total bound %d"
+                    % (b["actual"], b["doc_and_frontiers"], b["per_element_bound"], b["total_bound"])
                 )
             if "rejected_seen" in e:
                 for r in e["rejected_seen"]:
