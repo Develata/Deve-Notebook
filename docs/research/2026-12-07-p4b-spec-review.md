@@ -4,7 +4,7 @@
 - **Independent review:** `codex-reviewer`, `gpt-6.2-astra`, reasoning effort max, read-only, without `--search` (its output carries citation markers, so search may have been on; not verified); exit 0, 6,719 s, over a 32-file bundle. **Verdict: BLOCK,** 4 blockers, 11 should-fix, 1 needs-verification.
 - **Same-model check:** a fresh Opus subagent, adversarial, on the parts Codex designed in the study (`init`'s files and steps, the identity reads, the entries). It is not an independent review (same family as the author). **Verdict: BLOCK,** 1 blocker, 11 should-fix or owner points, 4 nice-to-have.
 - **Claude's check:** every finding was checked against the code and the governing docs before r2. Each holds; the evidence class is given (verified in code or contract, or inferred). Codex 16 is an owner decision, not a defect.
-- **What r2 changed:** each finding is answered in r2's "Changes in r2" table.
+- **What r2 changed:** each finding is answered in r2's "Changes in r2" table. The re-review of r2 is at the end; r3 answers it in "Changes in r3".
 
 ## Claude's check of each finding
 
@@ -364,3 +364,109 @@ One blocker (B1), small to fix: with no first-request record and an existing led
   - **Can fail:** "re-grant after revocation", "create the store over a lost ledger", "governance heads from the DAG's own heads", "chain on the ledger's latest revocation".
   - **Vacuous or unobservable as written:** "re-sign on retry", "send before durable" (S8).
   - **Missing:** B1's deleted-record case, the property "every grant of `C(F)` is in each revocation's past", and an injectable entry bound (S9).
+
+
+## Re-review of r2
+
+- **Under review:** `docs/work/2-p4b.md` r2 at `cc571dfef`, narrow: the closure of r1's findings, and new blockers in r2's changes. The courier removed r2's "Changes in r2" table and the author's check from the bundle, as self-assessment.
+- **Reviewer:** `codex-reviewer`, `gpt-6.2-sol`, reasoning effort xhigh, read-only, with `--search`; exit 0, 523 s. **Verdict: BLOCK,** 3 blockers, 7 should-fix, 1 nice, 1 needs-verification (the implementation's evidence, which only the implementation can give). Of r1's 32 findings, 17 closed, 15 partial, none open.
+- **Claude's check:** every new finding holds.
+
+| # | Class | Holds? | Evidence |
+|---|---|---|---|
+| B1 | Blocker | Yes, inferred | S2 §1.8's journal recovery and `request resend` settle through the ordinary signed-entry entry; P2e's settlement deduplicates by request key only. r2's conditional operation covered `init`'s own send. |
+| B2 | Blocker | Yes, verified | `lifecycle.rs` `open` calls `canonicalize` again; `Store` keeps no directory to compare. Fixed by a second `realpath` after the open, rather than downgraded. |
+| B3 | Blocker | Yes, verified | S2 §6.2: `.cut-<k>` holds the request ID, digest and tails, not the frames; r2's resume rules named "already sent" and "not yet signed" only. |
+| S1 | Should-fix | Yes, verified | r2's step 3 walked all dependencies for every reading, which gives `{b}` for (b) on V1. |
+| S2 | Should-fix | Yes, verified | `key_file.rs` `open_or_create_private` creates the directory; r2 fsynced the configuration directory, not its parent. |
+| S3 | Should-fix | Yes, inferred | r2's step 3 refused before step 7's full check, reporting unverified identifiers. |
+| S4 | Should-fix | Yes, inferred | No r2 test reached "record, `unknown`, non-empty store". |
+| S5 | Should-fix | Yes, verified | Plan Q5: "`init` offers a restore drill that can be skipped." |
+| S6 | Should-fix | Yes, verified | `deve-model` has no dependency today; `--locked` needs `Cargo.lock`'s new edge. |
+| S7 | Should-fix | Yes, inferred | A commit whose receipt was lost leaves the same files as no send. |
+| N1 | Nice | Yes, verified | S2 §4.3: `write.finish` decodes the canonical request. |
+
+**Process.** This is the second round with blockers. By the convergence rule, the owner is offered one last round that verifies r3's fixes only, or sign-off on r3 as it is.
+
+### Re-review (verbatim, in Chinese)
+
+BLOCK
+
+#### r1 逐项关闭情况
+
+复审基线为 `cc571dfef`，对照 `c9ee17d4d`。下表行号均指提交中的 `docs/work/2-p4b.md`。`CLOSED` 表示规范层面的修复成立。代码行为和测试执行情况以实际证据为准。
+
+| ID | CLOSED / PARTIAL / OPEN | round-2 line | 证据 |
+|---|---|---|---|
+| Codex 1 | PARTIAL | 124–126、142–154、300–304 | 本地路径在同一独占句柄内检查空库，原来的双配置、丢记录、撤销后重跑反例被挡住。新增的 P7 通用日志重发仍可绕过门槛，见 B1。 |
+| Codex 2 | CLOSED | 137–139、305–307 | 有记录时只调用 `Store::open`，错目录在打开前拒绝。`lifecycle.rs:49–58,94–101` 的打开路径不会创建 `ledger.redb`。路径重新解析是另一条失败路径，见 B2。 |
+| Codex 3 | CLOSED | 262、267、269 | 要求独立新根和新 pin。B5 §B.2、§B.4 及 `authz.rs:88–100` 表明，即便旧根为新 `RepoId` 正确签名，授权阶段也会以 `RootOnly` 拒绝。可信内容迁移和 pin 分发留给人工演练。 |
+| Codex 4 | CLOSED | 53–55、61、65、293 | 按 S2 §1.2、§1.4 从冻结的 L0 帧独立重编码 E1–E4，字节和带标签摘要均 **4/4** 匹配，裸摘要 **0/4**。S1 正文 99 字节，标签 28 字节。实测单标签通过，裸正文、双标签及 `TAG_OP_SIG` 均拒绝。 |
+| Codex 5 | CLOSED | 83、102、146、167、295 | 双名提升已删除。`unknown` 首发前重新同步配置目录。`key_file.rs:238–249,261–269` 确认 §A.2 在采用现有目标和发布新目标时都同步目录。新建配置目录的父目录是另一层，见 S2。 |
+| Codex 6 | PARTIAL | 124、408 | 本地唯一 opener 与 P6 host 所有权已经划清，也列出了 host 已运行和中途重启的验收。P6 的原子操作只覆盖发送，当前描述不足以维持冻结时的空库条件，见 B1。 |
+| Codex 7 | CLOSED | 32–35、190、221、247–248 | 符合 S2 §1.2–§1.3。默认 host 会话可不 bind，证明绑定其他 key 后没有 author，根签条目仍使用提交会话的 key。`settlement.rs:40–49` 也把请求命名空间与帧分开接收。 |
+| Codex 8 | CLOSED | 238–239、323 | 已发送批次先按原记录处理。G1 完成、另一操作撤销 G2 后，未签名批次从 `F` 内按最新状态跳过 G2，G3 接本动作的尾。新增的已准备、未发送窗口见 B3。 |
+| Codex 9 | CLOSED | 99–100、141、180–189、310 | 正常发送路径明确对照记录、请求、grant 三处 `repo` 和 pin，并校验首授权形状。`settlement.rs:42–55` 证实本地入口拆参，因此这里的检查有实质作用。新增的提前返回路径见 S3。 |
+| Codex 10 | CLOSED | 66–72、326 | `op.rs:157` 能表达保留位，`check.rs:120–128` 不拒绝 `0x0021`，而 `decode.rs:279–296` 明确拒绝未知位。r2 把生产解码放在签名前，并要求签名次数为零。 |
+| Codex 11 | CLOSED | 227–232、321–322 | 生成的撤销固定空 `auth_deps`，G9 草稿可表达设备或 grant，超限断言零发送。按 B5 §A.3、§A.6 和 S2 §4.3、§6.2 复算，32,762/32,763 个头分别为 1,048,558/1,048,590 字节，60,349/60,350 条夹具撤销的完整请求分别为 16,777,061/16,777,339 字节。 |
+| Codex 12 | PARTIAL | 144–146、253–256、295、312 | 本地 `init` 已接入 presenter，先于发送，失败时零发送，独立重录才给 `Verified`。P7 的“只展示或要求演练”仍与计划 Q5 的可跳过演练不完全一致，见 S5。 |
+| Codex 13 | PARTIAL | 263–264 | 已要求独立备份恢复后比对旧 op 和回执，并明确无备份时历史未恢复。用一条非内容 op 仍可通过，因此只证明该 op 和回执可恢复，未证明笔记内容可恢复。 |
+| Codex 14 | CLOSED | 143–146、295–298、333–334 | 已提交重跑为零签名、零发送。`unknown` 重跑为零签名、一发送、逐字节相等。计数能识别仅比较确定性签名和去重回执看不出的重复调用。 [RFC 8032 §5.1.6](https://www.rfc-editor.org/rfc/rfc8032.html#section-5.1.6) |
+| Codex 15 | PARTIAL | 273–285、348–390 | 两条提交原文管道用替身实测均能通过干净输入、拒绝命中项，并传播上游退出码 7。独立步骤及失败即停的规定关闭了前序失败掩盖问题。若把命令拼成普通脚本只看总退出码，实测 `false` 后接 `true` 仍返回 0。Wasm 门槛和锁文件范围见 S6。 [GNU Bash 手册 §3.2.3–3.2.4](https://www.gnu.org/software/bash/manual/bash.pdf#page=16) |
+| Codex 16 | PARTIAL | 200–219、340、418、458 | V1 可区分 `parents` 与 `ledger_past`，负控以业主选定的定义为前提。勘误尚未写入，且阅读 (b) 的算法存在分歧，见 S1。 |
+| Opus B1 | PARTIAL | 124–126、142–154、300–304 | 本地复现路径已封闭。`engine.rs:123–133` 把保留的 op 写进 `ops`，`requests.rs:237–278` 把终态及 `waiting` claim 写进 `requests`。P7 仍有 B1 所述绕行。 |
+| Opus S1 | CLOSED | 99、131、152、308 | 有记录无 pin 时，在调用可能采用根身份的 §A.5 入口之前拒绝。Adopt 使用业主独立取得的可信 `RepoId`，与 `root_file.rs:162–169,186–228` 一致。 |
+| Opus S2 | PARTIAL | 138–139、164、305–307 | 新目录的 0700、父目录同步、静态 A/B 不匹配均有规则。`Store::open` 和 `Store::create` 仍会重新解析路径，见 B2。 |
+| Opus S3 | PARTIAL | 105–114、165–170、174 | 一名发布消除了提升和双记录冲突。恢复建议把“仅含 `meta`”误写成“不可能有备份”，也缺少确认首发从未发生的依据，见 S7。 |
+| Opus S4 | PARTIAL | 65、133、152、309 | 丢 key 时不生成替代 key，错误可携带恢复所需标识。当前提前返回可在验签前提供这些字段，换 key 后的步骤也需接上 adopt，见 S3。 |
+| Opus S5 | PARTIAL | 204–213、325、418 | V2 的单 grant、并发 Anchor 例子成立，较早 cut 的出口已写入。阅读 (c) 的“只有根能扩大”需要限定固定 `tip` 和新增已准入条目的条件，见 S1。 |
+| Opus S6 | PARTIAL | 214–219、283 | 共享 visited 集避免逐对调用 `probes.rs:60–85,110–122` 的整段遍历。旧 cut 扫全局索引的成本和阅读 (b) 的边集仍需写明，见 S1。 |
+| Opus S7 | PARTIAL | 233–241、323 | 已有 prepare/send、四元组匹配、批次顺序和 `tip` 内重规划。已持久化却未发送的批次、以及两份持久化记录之间的中断仍无恢复规则，见 B3。 |
+| Opus S8 | PARTIAL | 295–310、316、332–343 | 记录 seam、签名与发送计数、`{G}` 性质和多数负控已补。当前用例没有一个同时满足“有冻结记录、状态 `unknown`、库非空”，删掉第二道空库检查仍可能全绿，见 S4。 |
+| Opus S9 | CLOSED | 232、283、321–325 | 真实上限用纯 builder，小上限走真实 store。宽头使用无依赖的 root grants，避开 `probes.rs:60–85,110–112` 所示的逐条长链遍历。性能仍待实测。 |
+| Opus S10 | CLOSED | 120、152、264、313、422 | Adopt 建立可信 pin/descriptor，并只开已有库。给 `open_or_create_for_init` 提供预期 pin 会禁用生成分支。`Store::open` 不创建库，adopt 步骤无签名和提交。 |
+| Opus S11 | CLOSED | 138、152、289、305–306 | `LedgerLost` 用于 init，`StoreMissing` 保留 S1 §1 和 S2 §8 的 host 启动含义。 |
+| Opus N1 | PARTIAL | 103、409 | P7 日志复用首请求的 ID 和字节，`init.request` 保留为标记。仅把完成备注区分交给 method/target，仍不足以保证恢复调用走同一安全入口，见 B1。 |
+| Opus N2 | CLOSED | 124、408 | 本地持一个独占句柄，有 host 时由 host 开库并执行带条件的结算。具体持久化重放路径另见 B1。 |
+| Opus N3 | CLOSED | 84、130 | 已声明 `.init.lock` 永不删除。共同 root 路径、共同 store 文件分别受各自锁保护，符合 §A.2、S1 §1。 |
+| Opus N4 | CLOSED | 69、99–100、310、321 | 请求内部 `repo` 纳入验证，grant 超 G9 使用 `BaseNotRepresentable` 和 `0x0011` 的字段，两个原缺口均有验收用例。 |
+
+**逐个 kill 边界的静态核对。** `:160–163` 由 §A.2 的进程锁、文件发布及 §A.5 的根身份采用规则支撑。`:164–166` 依靠父目录同步、`lifecycle.rs:29–46,200–231` 的临时库发布，以及空库上允许首次冻结。`:167–168` 在记录链接后重用原字节，成功发送前补目录同步并等待 presenter。`:169–170` 由 `settlement.rs:104–166` 的请求记录与 op 同事务提交支撑，提交前查无记录，提交后读取已存回执。这些结论适用于路径稳定、单一 `Store` 句柄的本地流程。redb 的锁保护打开的数据库文件。 [redb 5.0.0 的 Exclusive writer 设计](https://github.com/cberner/redb/blob/v5.0.0/docs/design.md#exclusive-writer)
+
+#### 新发现
+
+#### BLOCKER
+
+- **BLOCKER B1 | P7 日志重发能提交第二份首授权** — **位置** `docs/work/2-p4b.md:103,114,124,146,408–409,458`。**契约** `docs/work/2.md` P4「并发 init 只产生一个结果」，`docs/work/2-s2.md` §1.5、§1.7–§1.8、§6 catalog。**反例与影响** 在 r2 规划的单 host 模式中，配置 A 已持久化自己的首请求及日志项，持有日志项锁，暂停在发送前。配置 B 的恢复扫描跳过 A 的在途日志项，随后在空库上提交自己的首授权。A 被杀后，`request resend` 或下一次写入的通用恢复会通过普通 signed-entry 入口重发 A 的请求。两个请求 ID 不同。P2e 的普通结算只按请求键查重，B5 也允许多个无父项的合法 grant，因此 A 的旧请求仍可提交，造成第二个 owner actor 或重新授权。当前 S2 勘误清单没有改变这条重发路由。**最小修复** 把 `init` 的首请求路由规则写进 S2 勘误，覆盖首次发送、通用恢复、显式重发和 multipart。host 在同一个写者操作中先返回匹配的终态，再对 `unknown` 检查空库后结算。另需明确 P6 的冻结承诺。若并发写入期间也要求冻结时为空，应定义排他窗口。若只保证结算时为空，应修正 `:114` 的承诺。用上述 A/B 交错做验收。
+
+- **BLOCKER B2 | 校验过的 `instance` 可以与实际打开的实例不同** — **位置** `docs/work/2-p4b.md:138–142,306–307`，`crates/deve-ledger/src/store/lifecycle.rs:30,55–58,94–101,125–134`。**契约** `docs/work/2-s1.md` §1，`docs/work/2-s2.md` §1.1、§1.7 规则 3、§1.8。**反例与影响** 冻结记录属于 A。预检确认 `realpath = A` 后，目录迁移把 A 换成了指向 B 的符号链接。B 是同 `RepoId` 下一个仅含 `meta` 的已有备份。即使把预检得到的绝对路径传进去，`Store::open` 还会重新解析它并打开 B。pin、`unknown` 和空库检查都能通过，最终把 A 的请求发送给 B。仅测试“移走后路径不存在”覆盖不到这一分支。**最小修复** 让 seam 在同一次打开中校验预期路径，把结算绑定到已检查的目录和数据库句柄。为打开期间目录替换定义拒绝条件，增加 A 被替换为指向已有 B 的断点测试，断言零发送。 [Linux `realpath(3)`](https://man7.org/linux/man-pages/man3/realpath.3.html)
+
+- **BLOCKER B3 | `prepare` 持久化后、首次 `send` 前没有确定的续跑规则** — **位置** `docs/work/2-p4b.md:233–240,323,409`。**契约** `docs/work/2-s2.md` §1.7 规则 2–3、§1.8 崩溃表、§6.2 的批次记录和续跑。**反例与影响** 第 `k` 批已签名，`.cut-<k>` 和日志项已持久化，进程在 send 前被杀。该批既不属于 `:238` 的“已经发送”，也不属于 `:239` 的“尚未签名”。如果只写完 `.cut-<k>` 就被杀，S2 定义的该文件还不含帧。实现可以因此卡住、重新签名，或尝试用未提交的尾准备下一批。`prepare` 的记录也没明确从哪里取得重跑时必须匹配的原 creating key 和 instance。**最小修复** 规定以哪份持久化记录为权威，以及只剩其中一份时如何恢复。已有完整冻结记录的批次按原 instance、key、ID、摘要和帧处理，无论首次 send 是否发生。只有匹配的 `committed` 才允许准备后继。增加两个断点，分别位于两份记录发布之间和两份均完成、发送尚未开始时。
+
+#### SHOULD_FIX
+
+- **SHOULD_FIX S1 | 治理头定义、算法和适用条件需要对齐** — **位置** `docs/work/2-p4b.md:199–219,418`。**契约** `docs/work/2-s2.md` §6.2，`docs/work/1b-b5.md` §A.3、§B.1、§B.3–§B.4。**反例与影响** V1 中 `b` 仅通过 `auth_deps` 依赖 `a`。按 `:217` 对所有候选遍历全部依赖，阅读 (b) 也会得到 `{b}`，与规定的 `{a,b}` 不符，导致签名字节不同。覆盖证明漏写了 `m = g` 的情况，`g` 此时通过成为新撤销的直接 parent 进入其 past。阅读 (c) 的宽度结论应限于固定 `tip` 上仅新增已准入 Anchor 的比较。对于显式 cut，一个设备 Anchor 可以把两个已经存在的并发根 grant 带入 `C(F)`，使头集合从一个变成两个。V2 在 `g` 为唯一初始头、每个 Anchor 直接以 `g` 为 parent 并使用该 grant 时成立。**最小修复** 将候选闭包与极大性遍历分开。`C(F)` 始终走两类边，(b) 的极大性只走 `parents`，(a)/(c) 走两类边。补全证明和 V2 的最小输入。对旧 cut 从已遍历的 `C(F)` 提取候选，或单列全局索引扫描成本。Q-P4b-2 仍由业主选择。
+
+- **SHOULD_FIX S2 | 配置目录自身的目录项没有明确持久化** — **位置** `docs/work/2-p4b.md:102,130,146,164,409`，`apps/deve/src/key_file.rs:105–130`。**契约** `docs/work/2-p4.md` §A.2，`docs/work/2-s2.md` §1.8「directories are durable before first use」。**反例与影响** 新配置目录和 store 位于不同父目录。`open_or_create_private` 创建配置目录，首发前只同步配置目录本身。断电后 store 的首授权可能留存，而配置目录的父目录项丢失，连同 pin 和冻结记录一起失去。重跑转为 `InitLedgerNotEmpty`，无法按原记录续跑。**最小修复** 增加与 store 目录相同的规则，在发布或依赖配置文件前同步新建配置目录的父目录，重跑发现该目录也履行这一步。同步失败时零发送。 [Linux `fsync(2)` 的目录项规则](https://man7.org/linux/man-pages/man2/fsync.2.html#DESCRIPTION)
+
+- **SHOULD_FIX S3 | 换 key 的恢复提示先于记录的可信校验** — **位置** `docs/work/2-p4b.md:99–100,131–141,152,309–310`。**契约** `docs/work/2-p4.md` §A.5，`docs/work/1b-b5.md` §A.7、§B.2，`docs/work/2-s2.md` §1.1。**反例与影响** 一份 checksum 和摘要正确、但 grant 签名或 author 形状无效的记录，碰上丢失的 `device.key`。步骤 3 可先报 `InitDeviceChanged`，给出尚未验真的 `ActorId`，并指导业主授权给它。步骤 7 所承诺的 `InitRecordCorrupt` 被遮蔽。**最小修复** 在返回可用于恢复的 actor/op 标识前，先用可信 pin 和已验证的 descriptor 做完整校验。查状态时复用实例检查。恢复文档明确先用 adopt 打开或创建本机设备 key，再执行显式 `grant`。
+
+- **SHOULD_FIX S4 | 空库门槛的验收漏掉真正检验第二次检查的分支** — **位置** `docs/work/2-p4b.md:110–112,134–146,300–310,335`。**契约** `docs/work/2.md` P4 初始化，`docs/work/2-s2.md` §1.5、§1.8。**反例与影响** 本地 A 在发布记录后被杀，B 在仍空的同一库完成初始化。A 重跑时有记录且状态为 `unknown`，账本已非空。现有流程应拒绝，现列测试却主要覆盖无记录的非空库，删去步骤 10 的门槛仍可能通过。另按步骤 3–5，空配置 B 可先发布设备 key 或 pin/descriptor，然后才报 `InitLedgerNotEmpty`。`:142` 的“nothing published”过宽，非空也可能仅有 rejected 记录或 waiting claim，不能断定首授权存在。**最小修复** 加 A/B 断点测试，断言 A 零签名、零发送、保留原记录。把零发布限定为 `init.request`，明确先前允许完成的本地文件，以及非空但还没有 admitted grant 的结果。
+
+- **SHOULD_FIX S5 | Presenter 的 P7 契约允许遗漏或强制演练** — **位置** `docs/work/2-p4b.md:144,253–256,312,409`。**契约** `docs/work/2.md` Q5、P4「The paper card」，`docs/work/2-s2.md` §6 catalog。**反例与影响** P7 只展示卡，或者要求重录成功才可继续，两者都能符合 r2 的描述，却无法同时满足 Q5 的“提供演练”和“可跳过”。P4b 的回调顺序测试无法发现这类产品差异。**最小修复** 保留 P4b 顺序，固定 P7 在第一次发送前提供可跳过的演练，且只有独立重录成功才显示 `Verified`。覆盖跳过、重录成功和 presenter 拒绝三条路径。
+
+- **SHOULD_FIX S6 | Wasm 门槛缺少可通过的明确基线** — **位置** `docs/work/2-p4b.md:41–43,279–283,375,394–400`，`crates/deve-model/Cargo.toml:1–12`，`Cargo.lock:469–471,1601–1609`。**契约** `docs/work/2.md` P4 构建与测量、S2 §1.4，以及 r2 自己的 `--locked` 门槛。**反例与影响** 当前 `deve-model` 无依赖。加入锁中已有的 `sha2` 仍会给该包新增锁文件依赖边，原锁文件无法通过 `--locked`。若把“no other new crate”按 wasm 依赖树理解，`sha2` 还必然带入 `cfg-if`、`digest` 等。**最小修复** 把最小 `Cargo.lock` 变更纳入边界。明确只增加一个直接依赖，允许该版本已锁定的传递闭包，并保存前后树。测量回执给出可复跑的消费者构建和 RSS 命令。 [Cargo 的 `--locked` 语义](https://doc.rust-lang.org/stable/cargo/commands/cargo-tree.html#manifest-options)；[RustCrypto `sha2` 0.10.9 清单](https://github.com/RustCrypto/hashes/blob/sha2-v0.10.9/sha2/Cargo.toml)
+
+- **SHOULD_FIX S7 | 删除 `init.request` 的恢复条件无法从剩余状态判定** — **位置** `docs/work/2-p4b.md:111,169–174,260`。**契约** `docs/work/2.md` P4 的初始化重跑与独立账本备份，`docs/work/2-s2.md` §1.7–§1.8。**反例与影响** 首请求提交后、回执送达前机器中断，随后 ledger 丢失。剩余文件与“发送前 ledger 丢失”相同。确认没有备份并不能区分这两个状态。照文档删除记录再跑，会在同一 `RepoId` 下新建首授权。另外，账本只含 `meta` 时也可以备份。**最小修复** 优先恢复可用备份，包括空库备份。仅在有独立证据证明原请求从未发送时，把移除该记录列为恢复选项。其余情形明确报告历史状态未知。
+
+#### NICE_TO_HAVE
+
+- **NICE_TO_HAVE N1 | 字节表的传输说明应区分单消息与 multipart** — **位置** `docs/work/2-p4b.md:32,53–55,65`。**契约** `docs/work/2-s2.md` §1.2、§1.4、§4.3。**反例与影响** 大条目在 multipart 上传中传的是规范请求字节，照 `:53` 的绝对措辞只发裸帧，`write.finish` 重解码会失败。`:32` 的签名措辞也容易被照抄成给 `KeyStore` 传已加标签的输入。**最小修复** 分别写明单消息携带 frames、multipart 携带无标签的 canonical request。调用 `KeyStore` 时传裸 99 字节，由它加标签一次。冻结字节无需调整。
+
+#### NEEDS_VERIFICATION
+
+- **NEEDS_VERIFICATION V1 | 实现验收尚无回执** — **位置** `docs/work/2-p4b.md:273–285,295–344,348–390,460`。**契约** `docs/work/2.md` P4，`docs/work/2-p4.md` §A.6，`docs/work/2-s2.md` §1.11。**失败场景与影响** 即使向量和 shell 管道通过，真实实现仍可能漏掉目录同步或在多进程重试中重签，设计评审无法据此证明耐崩溃性。**最小验收证据** 提交绑定的 gates、真实进程故障注入和负控回执，以及实际 wasm 依赖树、大小和 RSS 记录。
+
+#### 未覆盖
+
+未修改文件。执行了公开冻结向量的独立重编码、摘要和验签，以及提交原文管道的 shell 替身测试。未执行 Cargo 构建或完整测试、真实 redb 多进程和文件系统断电实验、P6/P7 端到端恢复、真实纸卡演练、笔记内容恢复或性能测量。未替业主选择治理头定义。
