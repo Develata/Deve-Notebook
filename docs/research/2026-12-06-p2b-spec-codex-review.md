@@ -104,3 +104,30 @@ BLOCK — 1 BLOCKER / 5 SHOULD-FIX / 1 NICE / 0 NEEDS-VERIFICATION。唯一阻�
 7. **NICE — 给空索引的结构上界补一个分支。** `docs/work/2-p2b.md:175` 的公式含 `log₂(k)`；`docs/work/2-s1.md:456` 的 `k` 是链数，可以为零。空索引查询未知目标应返回 `false` 且读取零个节点（`docs/work/2-p2b.md:102`），但若验收代码先计算 `ilog2(0)`，就会在断言前失败。最小修复：写成 `k=0` 时上界为 0，`k≥1` 才用现有公式。
 
 **核验边界：**审查基线固定为 `a91696ade`。两组重建顺序已用独立内存模型复算；P1 的 `trie.rs`、`index.rs` 作为同一父模块下的兄弟模块，已用 Rust 2024 测试模式单独做类型检查，`super::trie` 可解析，符合 Rust 的路径规则。citeturn129786view0turn129786view1 未运行产品级 Cargo 集成测试，未实测 redb 字节、缓存或 I/O，未修改文件。
+
+# Minimal check of r3 (2026-12-06)
+
+- **Under review:** the r3 diff (`a91696ade`..`9719eee8e`), limited to the fixes for the re-review's 7 findings.
+- **Reviewer:** `codex-reviewer`, `gpt-6.2-astra`, reasoning effort high, read-only; exit 0, 160 s.
+- **Verdict: PASS,** no blocker; 2 should-fix and 2 nice-to-have, all fixed in place ("Changes after the r3 check"). Under the stop rule, no further round.
+
+## Check (verbatim)
+
+**PASS / no blocker — 0 BLOCKER / 2 SHOULD-FIX / 2 NICE / 0 NEEDS-VERIFICATION。** 基线为 `9719eee8e`。七项旧发现中，五项已解决，两项部分解决。另有两处新夹具的前提值得写明。
+
+| r2 发现 | 结论 | r3 位置、核验与最小修复 |
+|---|---|---|
+| 1. 跨重建的续链选择 | **RESOLVED** | `docs/work/2-p2b.md:48`、`:131`、`:155`。在 `x、y` 随 `p` 同时就绪的三点图上，在线划分为 `{p,x}｜{y}`，重建划分为 `{p,y}｜{x}`。两次都只有先处理的子项能续 `p`，全程没有平局。要求两次查询答案相同，符合 `docs/work/2-s1.md:270`、`:277`。 |
+| 2. B 组重建平局 | **RESOLVED** | `docs/work/2-p2b.md:215`、`:216`。`a、b` 的依赖相同，按 `OpId` 先后就绪入队为 `b、a`。弹出 `b` 后 `c` 还缺 `a`，弹出 `a` 后才把 `c` 加到队尾，故三者的重放顺序确为 **`b、a、c`**。此时两个父项都是等大的链尾，primary `seq` 选 `a`；误用重放顺序会选 `b`，夹具能检出。依据为 `crates/deve-ledger/src/store/rebuild.rs:70`、`:85`、`:120`、`:148` 和 `crates/deve-proto-bench/src/p1/index.rs:150`、`:155`、`:207`。 |
+| 3. 完整 A3 门禁 | **PARTIAL · SHOULD-FIX** | `docs/work/2-p2b.md:180` 与 `docs/work/2.md:138` 已正确引用完整门禁，但 `docs/work/2-p2b.md:11` 仍把走访计数写成 `cover walk steps`。该提交的 P2c 对**任何精确 past walk** 计步，并要求加载期间为零。一次非 cover 的 `in_past` 走访就应失败，只按摘要统计会漏报。最小修复是删去第 11 行的计数器枚举，直接引用 `docs/work/2-p2c.md:111`、`:143–147`。 |
+| 4. 授权帧计量单位 | **RESOLVED** | `docs/work/2-p2b.md:166`、`:369` 与 `docs/work/2-s1.md:669` 一致。一次 append 唤醒两个使用不同 grant 的 op，可以合计读取两份授权帧；每次 `judge` 仍各自最多读取所指的一份。副本加载另计，shadow 读取不计入。与 `crates/deve-ledger/src/store/engine.rs:140`、`:257` 相符。 |
+| 5. P1 指定输入上的节点复用 | **PARTIAL · SHOULD-FIX** | `docs/work/2-p2b.md:200`、`:288` 已把逐 op 对照扩到 10⁵ 个 op，并说明没有运行 P1 原输入；`:29` 却仍断言原输入上的测量对移植实现成立。若移植实现在第 500,001 个 op 才错误复制可复用节点，A/F 均可通过，而有 1,108,076 个 op 的 I0 足以触发。`:359` 只把 spike 2 重跑交给 P2d，未指定谁对原对抗流做成对比较。最小修复是收窄 `:29` 的结论，并写明原输入成对核验的归属或待验状态。依据为 `docs/work/2.md:239`、`docs/research/2026-12-02-p1-reachability.md:31`、`:312`。 |
+| 6. 4× 阈值的分母 | **RESOLVED** | `docs/work/2-p2b.md:284–287`。同一流、同一快照上，以 `reach_*` 的 stored、metadata、fragmented 三项之和严格比较 `4 × D44 逻辑字节`。若 D44、完整行、redb 分别为 200、260、900 B/op，因 `900 > 800` 必须报告。与 `docs/work/2-s1.md:519–520` 和 redb 的统计字段一致。[redb 5.0.0 `TableStats` 官方文档](https://docs.rs/redb/latest/redb/struct.TableStats.html) |
+| 7. 空索引读上界 | **RESOLVED** | `docs/work/2-p2b.md:175–178` 明定 `k=0` 时上界为 0。按 `:102`，未知或未接纳目标在主表状态检查后即返回，索引行读取数确为 0，无需求 `log₂(0)`。 |
+
+**修复新引入的两处夹具措辞**
+
+- **NICE** — `docs/work/2-p2b.md:155` 将 `OpId(y) < OpId(x)` 写成 `y` 先重放的充分条件。重建同时等待 `parents` 和 `auth_deps`；若 `y` 另有尚未重放的授权依赖，`x` 可以先出队，夹具便无法展示链划分变化。最小修复是注明 `x、y` 的 `auth_deps` 均为空或完全相同，使二者同时就绪。依据为 `crates/deve-ledger/src/store/probes.rs:16`、`crates/deve-ledger/src/store/rebuild.rs:84`、`:148`。
+- **NICE** — `docs/work/2-p2b.md:216` 的 “the store holds `a`, `b` and `c` only” 若按全库理解，三个文档 op 无法全部接纳。缺少共同的 `auth_deps` 会使文档根停在 `Parked`；省掉这些依赖又无法在过去中找到建文档的 move。改成“保留共同的建库前置操作；被测文档仅含 `a、b、c`，重建后才投递 `d`”即可。依据为 `crates/deve-ledger/src/rules.rs:112–125`、`crates/deve-ledger/src/views.rs:61–72`。
+
+本次只读核对了固定提交，并用内存模型复算两组 FIFO 顺序。未运行产品级集成测试或实测存储字节。
