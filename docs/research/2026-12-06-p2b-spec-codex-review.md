@@ -58,3 +58,49 @@ BLOCK — 6 BLOCKER / 7 SHOULD-FIX / 0 NICE / 0 NEEDS-VERIFICATION
 **已核实的核心行为。** 普通投递和唤醒经 `admit → project_admission`，请求复用该投递引擎，提高限额经 `raise → settle`，重建直接调用 `project_admission`。一个写入函数可以覆盖这些路径，保持 D55 的探针边界。own-chain 查询优先取 op 自身位置的规则成立。撤销取较小位置也正确，例如同链 `r1 → r2` 都撤销 `g`，稍后判断一条仅依赖 `r1` 的操作时，仍须判定 `g` 已撤销。对 heads，我另枚举了五个已接纳顶点、三个分支标签的 30,816 个合法图与标记组合，92,448 次分支查询均与直接遍历一致。[store/engine.rs:228](~/gitclone/Deve-Notebook/crates/deve-ledger/src/store/engine.rs:228) · [store/engine.rs:267](~/gitclone/Deve-Notebook/crates/deve-ledger/src/store/engine.rs:267) · [store/rebuild.rs:140](~/gitclone/Deve-Notebook/crates/deve-ledger/src/store/rebuild.rs:140) · [决策记录 D55:44](~/gitclone/Deve-Notebook/docs/research/2026-11-18-decision-log.md:44)
 
 审阅基线固定为 `3e30225a1`。期间 `main` 前移到 `735fd5176`，以上结论仍针对指定提交。本次仅做只读源码核对、P1 JSON 复算和内存反例检查，未修改文件。Cargo 门禁、Rust 全量枚举、实盘崩溃恢复和生产负载测量均未执行。
+
+# Narrow re-review of r2 (2026-12-06)
+
+- **Under review:** `docs/work/2-p2b.md` r2 at `a91696ade`, with its `2.md` edits, limited to the fixes for the 13 findings.
+- **Reviewer:** `codex-reviewer`, `gpt-6.2-astra`, reasoning effort max, read-only, with web search; exit 0, 3283 s. The bundle left out this record's check table.
+- **Verdict: BLOCK,** 1 blocker, 5 should-fix and 1 nice-to-have. Of r1's findings, 9 resolved and 4 partial (4, 7, 8, 12); the partial ones are the new findings 4, 7, 1–2 and 5–6.
+- **Claude's check:** all seven hold. Finding 1 was checked against P1's `policy` (candidates are the tails at that moment) and `rebuild.rs` (children are queued in `OpId` order, FIFO). Finding 2 likewise: with `d` present, `d` takes `b`'s tail before `c` is replayed.
+- **What r3 changed:** r3's "Changes in r3" table.
+
+## Re-review (verbatim)
+
+BLOCK — 1 BLOCKER / 5 SHOULD-FIX / 1 NICE / 0 NEEDS-VERIFICATION。唯一阻断项：r2 要求不同因果重放顺序产生相同的续链选择；三个合法操作就能推翻这个要求。
+
+| r1 # | 结论 | r2 位置与依据 |
+|---|---|---|
+| 1 | RESOLVED | `docs/work/2-p2b.md:194`：保留原有四项比较，索引另行核对；不再用索引比较替代原断言。 |
+| 2 | RESOLVED | `docs/work/2-p2b.md:132`、`docs/work/2-p2b.md:152`：普通打开仍严格；恢复入口先核对绑定，再从 primary 重建，在同一事务中替换派生数据，并排除可读的旧 generation。 |
+| 3 | RESOLVED | `docs/work/2-p2b.md:182`：明确由 P2c 定义并对存储行 `check_static` 和普通 kernel apply 置零门禁。无需 P2b 重定义计数器。 |
+| 4 | PARTIAL | `docs/work/2-p2b.md:166`：已按每个被判定的 op 计数，并区分加载和 shadow；但 S1 仍保留按外层 append 理解的承诺。 |
+| 5 | RESOLVED | `docs/work/2-p2b.md:237`、`docs/work/2-p2b.md:239`：夹具使用同一 DAG 中已接纳的可见父项；拒绝 `q` 不再被当作删除 `t` 的证据。 |
+| 6 | RESOLVED | `docs/work/2-p2b.md:45`、`docs/work/2-p2b.md:50`、`docs/work/2-p2b.md:214`：固定了依赖折叠顺序、排除被续链的父项、最后插入自身叶子，并检查重开后的节点复用。精确输入流的覆盖另见 #12。 |
+| 7 | PARTIAL | `docs/work/2-p2b.md:175`：非空索引有了与依赖数无关的结构读上界；公式仍未定义 `k=0`。 |
+| 8 | PARTIAL | `docs/work/2-p2b.md:48`、`docs/work/2-p2b.md:217`：单次重放中的候选资格、链长和 primary `seq` 决胜已明确；跨顺序等价断言不成立，且重建夹具漏检一种错误实现。 |
+| 9 | RESOLVED | `docs/work/2-p2b.md:228`：两个独立根的依赖 trie 为空，夹具能区分预期的 0 与错误的 2。 |
+| 10 | RESOLVED | `docs/work/2-p2b.md:102`：四步顺序与 `Probes` 调用相容；未知或未接纳项返回 `false` / `None`，必需的目标行先于捷径读取，实际读取的损坏不被吞掉。 |
+| 11 | RESOLVED | `docs/work/2-p2b.md:243`、`docs/work/2-p2b.md:245`：D 组在失败后复用同一 handle 完成成功提交，再与无失败的 control store 比较约定的行字节；不只检查失败事务当下不可见。 |
+| 12 | PARTIAL | `docs/work/2-p2b.md:285`、`docs/work/2-p2b.md:289`：三种字节口径已拆开，但 4× 分母仍有歧义，小规模 oracle 也没有验证指定的 P1 输入流。 |
+| 13 | RESOLVED | `docs/work/2-p2b.md:292`、`docs/work/2-p2b.md:359`：缓存、I/O 与 warm 测量已移交 `docs/work/2.md:142` 的 P2d；未把新进程等同于 OS 冷缓存。 |
+
+**发现**
+
+1. **BLOCKER — 跨重建的续链选择并不稳定。** `docs/work/2-p2b.md:48`、`docs/work/2-p2b.md:131` 明称可变的是标签而不是链选择。P1 却先检查父项是否为**此刻**的链尾，选完就更新链尾；`seq` 只对仍有资格的候选决胜（`crates/deve-proto-bench/src/p1/index.rs:150`、`crates/deve-proto-bench/src/p1/index.rs:207`）。令 `x,y` 的唯一父项都是 `p`，存储顺序 `p,x,y`，而 `OpId(y)<OpId(x)`。在线得到 `{p,x}|{y}`；实际 FIFO Kahn 重建可按 `p,y,x`，得到 `{p,y}|{x}`（`crates/deve-ledger/src/store/rebuild.rs:120`、`crates/deve-ledger/src/store/rebuild.rs:148`）。**全程没有平局，两种划分也不是改标签能互换的。** 最小修复：保留每次重放内部的 `seq` 决胜，跨重建只要求查询答案相同，与 `docs/work/2-s1.md:270`、`docs/work/2-s1.md:277` 对齐；把这三个 op 加入 E 组。
+
+2. **SHOULD-FIX — B 组重建时没有真正触发目标平局。** `docs/work/2-p2b.md:217` 的 `a,b,c,d` 夹具中，`c` 依赖 `a,b`，`d` 只依赖 `b`。按 `crates/deve-ledger/src/store/rebuild.rs:120`、`crates/deve-ledger/src/store/rebuild.rs:148` 的队列，重建顺序为 `b,a,d,c`。轮到 `c` 时，`b` 已被 `d` 续走，只剩 `a` 可选；错误地用重放次序代替 primary `seq` 也能通过。最小修复：在加入 `d` **之前**重建 `a,b,c`，令重放次序为 `b,a,c`，断言两个父项此刻均为链尾且 `c` 仍选 `a`；`d` 留作独立检查。
+
+3. **SHOULD-FIX — “完整 A3”摘要漏了 judgment walk steps。** `docs/work/2-p2b.md:11` 和 `docs/work/2.md:138` 没有完整反映 `docs/work/2-p2c.md:127` 至 `docs/work/2-p2c.md:133` 的门禁。尤其 **judgment walk steps 必须为零**，不是只记录的 **cover walk steps**。若回归只让前者多一步，普通 apply、存储行谓词和 kernel judgment 次数仍可能全为零；照摘要验收就会漏报。最小修复：两处直接引用 P2c 的完整门禁，P2b 只列自己负责的指标；索引读取仍按结构上界检查，不要求为零。此项**不是**要求收回已移交 P2c 的计数器。
+
+4. **SHOULD-FIX — S1 勘误没有随计量单位一起更新。** `docs/work/2-p2b.md:166` 正确地把凭证帧预算挂在每次 `judge` 上，但 `docs/work/2-s1.md:669` 仍称其为一次 append 唯一读取的依赖帧；`docs/work/2-p2b.md:338` 所列勘误未涵盖它。一次 append 唤醒多个 parked op 时，`settle` 可多次判定；即使每次都守约，外层也可累计读取多帧（`crates/deve-ledger/src/store/engine.rs:140`、`crates/deve-ledger/src/store/engine.rs:242`、`crates/deve-ledger/src/store/engine.rs:257`）。最小修复：在 S1 补一条勘误，写明按被判定的 op 计，`load_text` 物化另计，shadow 不计入生产计数。
+
+5. **SHOULD-FIX — 小规模 oracle 不能证明指定输入流上的复用一致。** `docs/work/2-p2b.md:202`、`docs/work/2-p2b.md:289` 的成对比较覆盖穷举和最多 64 个 op 的随机历史；`docs/work/2.md:239` 与 P1 记录 `docs/research/2026-12-02-p1-reachability.md:303`、`docs/research/2026-12-02-p1-reachability.md:312` 指向指定的 spike2 及对抗输入。例：实现只在零起编号的链号达到 64 后错误复制原可复用的分支，查询仍正确，小语料也绝不触发，但持久化字节会变。最小修复：让已有成对 oracle 也跑指定输入流，或收窄 P2b 的证明声明并明确由哪一项接手这些流的成对比较。**按路径包含模块本身不是缺陷。**
+
+6. **SHOULD-FIX — 4× 报告阈值缺少唯一分母。** `docs/work/2-p2b.md:285` 区分 D44 逻辑字节、完整序列化字节和 redb 物理字节，但 `docs/work/2-p2b.md:288` 的 “their logical bytes” 仍可指前两者之一。以同一快照的 200、260、900 B/op 为例，用 200 应报告，用 260 则不报告。D44 口径见 `docs/research/2026-11-18-decision-log.md:161`、`docs/work/2-s1.md:519`；redb 的 stored、metadata、fragmented 也是分别定义的统计量。citeturn129786view4 最小修复：将比较式直接写成“同一输入流和快照的 redb 三项之和 `> 4 × D44 logical bytes`”，完整序列化字节只旁报。
+
+7. **NICE — 给空索引的结构上界补一个分支。** `docs/work/2-p2b.md:175` 的公式含 `log₂(k)`；`docs/work/2-s1.md:456` 的 `k` 是链数，可以为零。空索引查询未知目标应返回 `false` 且读取零个节点（`docs/work/2-p2b.md:102`），但若验收代码先计算 `ilog2(0)`，就会在断言前失败。最小修复：写成 `k=0` 时上界为 0，`k≥1` 才用现有公式。
+
+**核验边界：**审查基线固定为 `a91696ade`。两组重建顺序已用独立内存模型复算；P1 的 `trie.rs`、`index.rs` 作为同一父模块下的兄弟模块，已用 Rust 2024 测试模式单独做类型检查，`super::trie` 可解析，符合 Rust 的路径规则。citeturn129786view0turn129786view1 未运行产品级 Cargo 集成测试，未实测 redb 字节、缓存或 I/O，未修改文件。
