@@ -27,5 +27,6 @@ mod vectors_b7;
 
 mod oracle;
 mod persistent;
+mod reachability;
 mod settlement;
 mod store_cases;

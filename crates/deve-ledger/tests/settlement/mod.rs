@@ -22,7 +22,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 const REQUEST_TABLES: [&str; 4] = ["requests", "request_chunks", "rejected_seen", "claim_ops"];
-const LEDGER_TABLES: [&str; 12] = [
+const LEDGER_TABLES: [&str; 19] = [
     "meta",
     "ops",
     "dag_log",
@@ -35,6 +35,13 @@ const LEDGER_TABLES: [&str; 12] = [
     "control_levels",
     "heads",
     "counters",
+    "reach_L_op",
+    "reach_R_op",
+    "reach_L_node",
+    "reach_R_node",
+    "reach_L_chain",
+    "reach_R_chain",
+    "reach_L_revoke",
 ];
 
 fn request_key(author: u8, number: u64) -> RequestKey {

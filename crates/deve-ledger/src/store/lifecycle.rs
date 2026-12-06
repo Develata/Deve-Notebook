@@ -91,49 +91,13 @@ fn open_locked(
     versions: Versions,
     clock: Clock<'_>,
 ) -> Result<Store> {
-    let final_path = directory.join(FINAL);
-    fs::metadata(&final_path).map_err(missing)?;
-    sync_directory(directory)?;
-    let file = writable().open(final_path).map_err(missing)?;
-    if !file.metadata()?.is_file() || file.metadata()?.len() == 0 {
-        return Err(StoreError::StoreCorrupt("invalid ledger.redb file"));
-    }
-    let db = connect(file)?;
-    drop(lock);
+    let db = connect_existing(directory, lock)?;
+    #[cfg(feature = "testkit")]
+    let observations = super::testkit::Observations::default();
     let (root_key, old_limits, tree, held, retained_delivery_bytes) = {
         let txn = db.begin_read()?;
-        // Check schema without requiring v1's other tables to be present.
-        let meta = txn
-            .open_table(Tab::Meta.definition())
-            .map_err(|error| match error {
-                redb::TableError::TableDoesNotExist(_) => StoreError::StoreCorrupt("meta"),
-                other => other.into(),
-            })?;
-        let schema = meta
-            .get(b"schema".as_slice())?
-            .ok_or(StoreError::StoreCorrupt("meta.schema"))?;
-        let schema = u32::from_be_bytes(bytes::fixed(bytes::payload(schema.value())?)?);
-        if schema != 1 {
-            return Err(StoreError::SchemaUnsupported(schema));
-        }
+        let (root_key, old) = binding(&txn, pin)?;
         let rows = ReadRows::read(&txn)?;
-        let row = rows.required(Tab::Meta, b"descriptor")?;
-        let mut reader = Reader::versioned(row.value())?;
-        let root_key = SignerKey(reader.array()?);
-        let nonce = reader.array()?;
-        reader.finish()?;
-        let row = rows.required(Tab::Meta, b"repo")?;
-        let stored_id = RepoId(bytes::fixed(bytes::payload(row.value())?)?);
-        if repo_id(&root_key, &nonce) != stored_id {
-            return Err(StoreError::StoreCorrupt("descriptor binding"));
-        }
-        if stored_id != pin {
-            return Err(StoreError::PinMismatch);
-        }
-        if !key_is_valid(&root_key) {
-            return Err(LedgerError::InvalidRootKey.into());
-        }
-        let old = Limits::decode(rows.required(Tab::Meta, b"limits")?.value())?;
         if options
             .limits
             .fields()
@@ -162,11 +126,82 @@ fn open_locked(
         stopped: false,
         #[cfg(feature = "testkit")]
         settlement_fault: Default::default(),
+        #[cfg(feature = "testkit")]
+        observations,
+        #[cfg(feature = "testkit")]
+        rebuild_fault: false,
     };
     if options.limits != old_limits {
         store.run_delivery(clock, |engine| engine.raise())?;
     }
     Ok(store)
+}
+
+fn connect_existing(directory: &Path, lock: File) -> Result<Database> {
+    let final_path = directory.join(FINAL);
+    fs::metadata(&final_path).map_err(missing)?;
+    sync_directory(directory)?;
+    let file = writable().open(final_path).map_err(missing)?;
+    if !file.metadata()?.is_file() || file.metadata()?.len() == 0 {
+        return Err(StoreError::StoreCorrupt("invalid ledger.redb file"));
+    }
+    let db = connect(file)?;
+    drop(lock);
+    Ok(db)
+}
+
+fn binding(txn: &redb::ReadTransaction, pin: RepoId) -> Result<(SignerKey, Limits)> {
+    let meta = Tab::Meta.open(txn)?;
+    let required = |key: &'static [u8], name| meta.get(key)?.ok_or(StoreError::StoreCorrupt(name));
+    let schema = meta
+        .get(b"schema".as_slice())?
+        .ok_or(StoreError::StoreCorrupt("meta.schema"))?;
+    let schema = u32::from_be_bytes(bytes::fixed(bytes::payload(schema.value())?)?);
+    if schema != 1 {
+        return Err(StoreError::SchemaUnsupported(schema));
+    }
+    let row = required(b"descriptor", "meta.descriptor")?;
+    let mut reader = Reader::versioned(row.value())?;
+    let root_key = SignerKey(reader.array()?);
+    let nonce = reader.array()?;
+    reader.finish()?;
+    let row = required(b"repo", "meta.repo")?;
+    let stored_id = RepoId(bytes::fixed(bytes::payload(row.value())?)?);
+    if repo_id(&root_key, &nonce) != stored_id {
+        return Err(StoreError::StoreCorrupt("descriptor binding"));
+    }
+    if stored_id != pin {
+        return Err(StoreError::PinMismatch);
+    }
+    if !key_is_valid(&root_key) {
+        return Err(LedgerError::InvalidRootKey.into());
+    }
+    Ok((
+        root_key,
+        Limits::decode(required(b"limits", "meta.limits")?.value())?,
+    ))
+}
+
+pub(super) fn recover(directory: &Path, pin: RepoId, options: Options<'_>) -> Result<()> {
+    let versions = Versions::new(options)?;
+    let directory = directory.canonicalize().map_err(missing)?;
+    let db = connect_existing(&directory, publication_lock(&directory)?)?;
+    {
+        let txn = db.begin_read()?;
+        binding(&txn, pin)?;
+        for tab in Tab::PRIMARY {
+            tab.open(&txn)?;
+        }
+    }
+    super::rebuild::rebuild(
+        &db,
+        &versions,
+        options.entropy,
+        #[cfg(feature = "testkit")]
+        false,
+    )?;
+    db.close()?;
+    Ok(())
 }
 
 fn connect(file: File) -> Result<Database> {
@@ -223,6 +258,7 @@ fn initialize(
         rows.put(Tab::Meta, b"repo", &bytes::value(&pin.0))?;
         rows.put(Tab::Meta, b"limits", &options.limits.encode())?;
         commits::reset(&mut rows, None, options.entropy)?;
+        super::reach::reset(&mut rows)?;
     }
     txn.commit().map_err(StoreError::Commit)?;
     db.close()?;

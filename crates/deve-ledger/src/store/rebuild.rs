@@ -1,27 +1,17 @@
-//! Atomic rebuild of P2a's derived rows, using primary data only.
+//! Atomic rebuild of derived rows, using primary data only.
 
 use super::bytes;
 use super::commits::{self, GENERATION};
 use super::disk::{self, DocRow, OpRecord, Tab, WriteRows};
 use super::engine::{project_admission, register};
+use super::lifecycle::Versions;
 use super::probes::{Context, decode_kept, dependencies};
 use super::{Result, Store, StoreError, immediate};
 use crate::{Hold, State, authz};
-use deve_model::{OpId, Payload, Target};
-use redb::{ReadableTable, ReadableTableMetadata};
-use std::collections::{BTreeMap, VecDeque};
-
-const DERIVED: &[Tab] = &[
-    Tab::Docs,
-    Tab::Waiting,
-    Tab::ClaimOps,
-    Tab::Grants,
-    Tab::Revocations,
-    Tab::Levels,
-    Tab::Heads,
-    Tab::Counters,
-    Tab::Delivery,
-];
+use deve_model::{DocId, OpId, Payload, Target};
+use redb::{Database, ReadableDatabase, ReadableTable, ReadableTableMetadata};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::io;
 
 #[derive(Default)]
 struct EdgeList {
@@ -30,135 +20,157 @@ struct EdgeList {
 }
 
 impl Store {
-    /// Rebuilds P2a's projections in one transaction and resets delivery
+    /// Rebuilds the projections in one transaction and resets delivery
     /// to an empty history with a fresh generation.
     pub fn rebuild_derived(&mut self) -> Result<()> {
         self.active()?;
-        let txn = immediate(&self.db)?;
-        let old = {
-            let counters = txn.open_table(Tab::Counters.definition())?;
-            counters
-                .get(GENERATION)?
-                .map(|value| bytes::fixed(bytes::payload(value.value())?))
-                .transpose()?
-        };
-        for &tab in DERIVED {
-            txn.delete_table(tab.definition())?;
-        }
-        let held = {
-            let mut rows = WriteRows::write(&txn)?;
-            self.reproject(&mut rows)?;
-            super::requests::rebuild_claims(&mut rows)?;
-            commits::reset(&mut rows, old, self.entropy)?;
-            super::reads::held_docs(&rows)?
-        };
-        if let Err(e) = txn.commit() {
-            self.stopped = true;
-            return Err(StoreError::Commit(e));
-        }
-        self.held = held;
+        let result = rebuild(
+            &self.db,
+            &self.versions,
+            self.entropy,
+            #[cfg(feature = "testkit")]
+            std::mem::take(&mut self.rebuild_fault),
+        );
+        self.stopped = matches!(result, Err(StoreError::Commit(_)));
+        self.held = result?;
         self.retained_delivery_bytes = 0;
         Ok(())
     }
+}
 
-    fn reproject(&self, rows: &mut WriteRows<'_>) -> Result<()> {
-        let mut dag = BTreeMap::<OpId, EdgeList>::new();
-        let mut docs = BTreeMap::new();
-        let mut waiters = Vec::new();
-        let mut log_count = 0u64;
-        let mut pending_count = 0u64;
-        for row in rows[Tab::Ops].iter()? {
-            let (key, value) = row?;
-            let id = OpId(bytes::fixed(key.value())?);
-            let record = OpRecord::decode(value.value())?;
-            let value = rows.frame(&id, &record)?;
-            let decoded = decode_kept(&self.versions, value.value())?;
-            if decoded.id != id || disk::header(&decoded.op) != record.header {
-                return Err(StoreError::StoreCorrupt("op header disagrees with frame"));
-            }
-            if let Some(seq) = record.seq {
-                log_count = log_count
-                    .checked_add(1)
-                    .ok_or(StoreError::CounterOverflow)?;
-                let mut count = 0;
-                for dep in dependencies(&decoded.op) {
-                    dag.entry(*dep).or_default().children.push(id);
-                    count += 1;
-                }
-                dag.entry(id).or_default().remaining = count;
-                if let Target::Doc(doc) = decoded.op.target {
-                    let row = docs.entry(doc).or_insert_with(DocRow::default);
-                    row.next_seq = row
-                        .next_seq
-                        .max(seq.checked_add(1).ok_or(StoreError::CounterOverflow)?);
-                }
-            } else {
-                pending_count = pending_count
-                    .checked_add(1)
-                    .ok_or(StoreError::CounterOverflow)?;
-                if record.state.is_pending() {
-                    waiters.push(id);
-                }
-                if let State::Held(Hold::CapacityExceeded) = record.state {
-                    let Target::Doc(doc) = decoded.op.target else {
-                        return Err(StoreError::StoreCorrupt("hold outside a document"));
-                    };
-                    docs.entry(doc).or_insert_with(DocRow::default).held = true;
-                }
-            }
+pub(super) fn rebuild(
+    db: &Database,
+    versions: &Versions,
+    entropy: fn(&mut [u8]) -> io::Result<()>,
+    #[cfg(feature = "testkit")] fail_before_commit: bool,
+) -> Result<BTreeSet<DocId>> {
+    let txn = immediate(db)?;
+    let old = {
+        let read = db.begin_read()?;
+        match read.open_table(Tab::Counters.definition()) {
+            Ok(counters) => counters
+                .get(GENERATION)?
+                .and_then(|value| bytes::payload(value.value()).and_then(bytes::fixed).ok()),
+            Err(redb::TableError::TableDoesNotExist(_)) => None,
+            Err(other) => return Err(other.into()),
         }
-        if rows[Tab::DagLog].len()? != log_count || rows[Tab::Pending].len()? != pending_count {
-            return Err(StoreError::StoreCorrupt("orphaned frame"));
-        }
-        for (doc, row) in docs {
-            row.put(rows, doc)?;
-        }
-        let mut ready: VecDeque<_> = dag
-            .iter()
-            .filter_map(|(id, edges)| (edges.remaining == 0).then_some(*id))
-            .collect();
-        while let Some(id) = ready.pop_front() {
-            let record = rows
-                .record(&id)?
-                .filter(|r| r.state == State::Admitted)
-                .ok_or(StoreError::StoreCorrupt("causal rebuild dependency"))?;
-            let weight = dag
-                .remove(&id)
-                .ok_or(StoreError::StoreCorrupt("causal rebuild node"))?;
-            let op = {
-                let frame = rows.frame(&id, &record)?;
-                decode_kept(&self.versions, frame.value())?.op
-            };
-            let level = {
-                let cx = Context::new(rows, &self.versions, id, &op);
-                let targets = match &op.payload {
-                    Payload::Revert { targets } => targets.as_slice(),
-                    _ => &[],
-                };
-                authz::control_level(&cx, &op, targets)?
-            };
-            project_admission(rows, id, &op, level)?;
-            for child in weight.children {
-                let pending = &mut dag
-                    .get_mut(&child)
-                    .ok_or(StoreError::StoreCorrupt("causal rebuild edge"))?
-                    .remaining;
-                *pending -= 1;
-                if *pending == 0 {
-                    ready.push_back(child);
-                }
-            }
-        }
-        if !dag.is_empty() {
-            return Err(StoreError::StoreCorrupt("causal rebuild cycle"));
-        }
-        for id in waiters {
-            let op = {
-                let frame = rows.required(Tab::Pending, &id.0)?;
-                decode_kept(&self.versions, frame.value())?.op
-            };
-            register(rows, id, &op)?;
-        }
-        Ok(())
+    };
+    for &tab in Tab::DERIVED {
+        txn.delete_table(tab.definition())?;
     }
+    let held = {
+        let mut rows = WriteRows::write(&txn)?;
+        super::reach::reset(&mut rows)?;
+        reproject(&mut rows, versions)?;
+        super::requests::rebuild_claims(&mut rows)?;
+        commits::reset(&mut rows, old, entropy)?;
+        super::reads::held_docs(&rows)?
+    };
+    #[cfg(feature = "testkit")]
+    if fail_before_commit {
+        return Err(StoreError::InjectedRebuildFault);
+    }
+    txn.commit().map_err(StoreError::Commit)?;
+    Ok(held)
+}
+
+fn reproject(rows: &mut WriteRows<'_>, versions: &Versions) -> Result<()> {
+    let mut dag = BTreeMap::<OpId, EdgeList>::new();
+    let mut docs = BTreeMap::new();
+    let mut waiters = Vec::new();
+    let mut log_count = 0u64;
+    let mut pending_count = 0u64;
+    for row in rows[Tab::Ops].iter()? {
+        let (key, value) = row?;
+        let id = OpId(bytes::fixed(key.value())?);
+        let record = OpRecord::decode(value.value())?;
+        let value = rows.frame(&id, &record)?;
+        let decoded = decode_kept(versions, value.value())?;
+        if decoded.id != id || disk::header(&decoded.op) != record.header {
+            return Err(StoreError::StoreCorrupt("op header disagrees with frame"));
+        }
+        if let Some(seq) = record.seq {
+            log_count = log_count
+                .checked_add(1)
+                .ok_or(StoreError::CounterOverflow)?;
+            let mut count = 0;
+            for dep in dependencies(&decoded.op) {
+                dag.entry(*dep).or_default().children.push(id);
+                count += 1;
+            }
+            dag.entry(id).or_default().remaining = count;
+            if let Target::Doc(doc) = decoded.op.target {
+                let row = docs.entry(doc).or_insert_with(DocRow::default);
+                row.next_seq = row
+                    .next_seq
+                    .max(seq.checked_add(1).ok_or(StoreError::CounterOverflow)?);
+            }
+        } else {
+            pending_count = pending_count
+                .checked_add(1)
+                .ok_or(StoreError::CounterOverflow)?;
+            if record.state.is_pending() {
+                waiters.push(id);
+            }
+            if let State::Held(Hold::CapacityExceeded) = record.state {
+                let Target::Doc(doc) = decoded.op.target else {
+                    return Err(StoreError::StoreCorrupt("hold outside a document"));
+                };
+                docs.entry(doc).or_insert_with(DocRow::default).held = true;
+            }
+        }
+    }
+    if rows[Tab::DagLog].len()? != log_count || rows[Tab::Pending].len()? != pending_count {
+        return Err(StoreError::StoreCorrupt("orphaned frame"));
+    }
+    for (doc, row) in docs {
+        row.put(rows, doc)?;
+    }
+    let mut ready: VecDeque<_> = dag
+        .iter()
+        .filter_map(|(id, edges)| (edges.remaining == 0).then_some(*id))
+        .collect();
+    while let Some(id) = ready.pop_front() {
+        let record = rows
+            .record(&id)?
+            .filter(|r| r.state == State::Admitted)
+            .ok_or(StoreError::StoreCorrupt("causal rebuild dependency"))?;
+        let weight = dag
+            .remove(&id)
+            .ok_or(StoreError::StoreCorrupt("causal rebuild node"))?;
+        let op = {
+            let frame = rows.frame(&id, &record)?;
+            decode_kept(versions, frame.value())?.op
+        };
+        let level = {
+            let cx = Context::new(rows, versions, id, &op);
+            let targets = match &op.payload {
+                Payload::Revert { targets } => targets.as_slice(),
+                _ => &[],
+            };
+            authz::control_level(&cx, &op, targets)?
+        };
+        project_admission(rows, id, &op, level)?;
+        for child in weight.children {
+            let pending = &mut dag
+                .get_mut(&child)
+                .ok_or(StoreError::StoreCorrupt("causal rebuild edge"))?
+                .remaining;
+            *pending -= 1;
+            if *pending == 0 {
+                ready.push_back(child);
+            }
+        }
+    }
+    if !dag.is_empty() {
+        return Err(StoreError::StoreCorrupt("causal rebuild cycle"));
+    }
+    for id in waiters {
+        let op = {
+            let frame = rows.required(Tab::Pending, &id.0)?;
+            decode_kept(versions, frame.value())?.op
+        };
+        register(rows, id, &op)?;
+    }
+    Ok(())
 }

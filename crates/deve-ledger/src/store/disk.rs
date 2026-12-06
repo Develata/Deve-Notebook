@@ -14,25 +14,39 @@ use redb::{
 use std::ops::Index;
 
 macro_rules! tables {
-    ($($kind:ident = $name:literal),+ $(,)?) => {
-        #[derive(Clone, Copy)]
-        pub(super) enum Tab { $($kind,)+ }
+    (
+        primary { $($primary:ident = $pname:literal),+ $(,)? }
+        derived { $($derived:ident = $dname:literal),+ $(,)? }
+    ) => {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        pub(super) enum Tab { $($primary,)+ $($derived,)+ }
 
         impl Tab {
-            pub(super) const ALL: &[Self] = &[$(Self::$kind,)+];
+            pub(super) const PRIMARY: &[Self] = &[$(Self::$primary,)+];
+            pub(super) const DERIVED: &[Self] = &[$(Self::$derived,)+];
+            pub(super) const ALL: &[Self] = &[$(Self::$primary,)+ $(Self::$derived,)+];
             pub(super) fn name(self) -> &'static str {
-                match self { $(Self::$kind => $name,)+ }
+                match self { $(Self::$primary => $pname,)+ $(Self::$derived => $dname,)+ }
             }
         }
     };
 }
 
 tables! {
-    Meta = "meta", Ops = "ops", DagLog = "dag_log", Pending = "pending_frames",
-    Requests = "requests", Chunks = "request_chunks", RejectedSeen = "rejected_seen",
-    Aliases = "aliases", Docs = "docs", Waiting = "waiting", Grants = "grants_by_grantee",
-    Revocations = "revocations_by_grant", Levels = "control_levels", Heads = "heads",
-    Counters = "counters", Delivery = "delivery", ClaimOps = "claim_ops",
+    primary {
+        Meta = "meta", Ops = "ops", DagLog = "dag_log", Pending = "pending_frames",
+        Requests = "requests", Chunks = "request_chunks", RejectedSeen = "rejected_seen",
+        Aliases = "aliases",
+    }
+    derived {
+        Docs = "docs", Waiting = "waiting", Grants = "grants_by_grantee",
+        Revocations = "revocations_by_grant", Levels = "control_levels", Heads = "heads",
+        Counters = "counters", Delivery = "delivery", ClaimOps = "claim_ops",
+        ReachLOp = "reach_L_op", ReachROp = "reach_R_op",
+        ReachLNode = "reach_L_node", ReachRNode = "reach_R_node",
+        ReachLChain = "reach_L_chain", ReachRChain = "reach_R_chain",
+        ReachLRevoke = "reach_L_revoke",
+    }
 }
 
 pub(super) type Key = &'static [u8];
@@ -45,6 +59,13 @@ pub(super) type WriteRows<'a> = Rows<WriteTable<'a>>;
 impl Tab {
     pub(super) fn definition(self) -> TableDefinition<'static, Key, Value> {
         TableDefinition::new(self.name())
+    }
+
+    pub(super) fn open(self, txn: &ReadTransaction) -> Result<ReadTable> {
+        txn.open_table(self.definition()).map_err(|e| match e {
+            redb::TableError::TableDoesNotExist(_) => StoreError::StoreCorrupt(self.name()),
+            other => other.into(),
+        })
     }
 }
 
@@ -61,12 +82,7 @@ impl ReadRows {
     pub(super) fn read(txn: &ReadTransaction) -> Result<Self> {
         let tables = Tab::ALL
             .iter()
-            .map(|t| {
-                txn.open_table(t.definition()).map_err(|e| match e {
-                    redb::TableError::TableDoesNotExist(_) => StoreError::StoreCorrupt(t.name()),
-                    other => other.into(),
-                })
-            })
+            .map(|t| t.open(txn))
             .collect::<Result<_>>()?;
         Ok(Self(tables))
     }
@@ -126,10 +142,15 @@ impl<T: ReadableTable<Key, Value>> Rows<T> {
     }
 
     pub(super) fn frame(&self, id: &OpId, record: &OpRecord) -> Result<AccessGuard<'_, Value>> {
-        match record.seq {
+        let frame = match record.seq {
             Some(seq) => self.required(Tab::DagLog, &log_key(record.header.target, seq)),
             None => self.required(Tab::Pending, &id.0),
+        };
+        #[cfg(feature = "testkit")]
+        if frame.is_ok() {
+            super::testkit::dependency_frame(*id);
         }
+        frame
     }
 
     pub(super) fn docs(&self, doc: DocId) -> Result<DocRow> {

@@ -1,15 +1,22 @@
-//! Exact past walks over first-kept dependency frames (P2a, S1 §7).
+//! Indexed store probes, with P2a frame walks as the testkit oracle.
 
 use super::bytes;
-use super::disk::{Key, Rows, Tab, Value};
+#[cfg(feature = "testkit")]
+use super::disk::Tab;
+use super::disk::{Key, Rows, Value};
 use super::lifecycle::Versions;
+use super::reach::{Index, Query};
+#[cfg(feature = "testkit")]
+use super::testkit::{Observations, QueryKind, QueryObservation};
 use super::{Result, StoreError};
 use crate::rules::{OpHeader, OpKind, Probes};
 use crate::{Decoded, Level, State, parse_frame};
 use deve_model::{ActorId, Frontier, Grant, NodeKind, Op, OpId, Payload};
 use redb::ReadableTable;
 use std::borrow::Borrow;
-use std::cell::OnceCell;
+#[cfg(feature = "testkit")]
+use std::cell::{Cell, OnceCell};
+#[cfg(feature = "testkit")]
 use std::collections::HashSet;
 
 pub(super) fn dependencies(op: &Op) -> impl Iterator<Item = &OpId> {
@@ -23,11 +30,17 @@ pub(super) fn decode_kept(versions: &Versions, value: &[u8]) -> Result<Decoded> 
 }
 
 pub(super) struct Context<'a, T> {
-    pub(super) rows: &'a Rows<T>,
+    rows: &'a Rows<T>,
     versions: &'a Versions,
     id: OpId,
     op: &'a Op,
+    #[cfg(feature = "testkit")]
+    observations: Option<&'a Observations>,
+    #[cfg(feature = "testkit")]
+    anchor_frontier_checked: Cell<bool>,
+    #[cfg(feature = "testkit")]
     ledger: OnceCell<HashSet<OpId>>,
+    #[cfg(feature = "testkit")]
     replay: OnceCell<HashSet<OpId>>,
 }
 
@@ -38,9 +51,107 @@ impl<'a, T: ReadableTable<Key, Value>> Context<'a, T> {
             versions,
             id,
             op,
+            #[cfg(feature = "testkit")]
+            observations: None,
+            #[cfg(feature = "testkit")]
+            anchor_frontier_checked: Cell::new(false),
+            #[cfg(feature = "testkit")]
             ledger: OnceCell::new(),
+            #[cfg(feature = "testkit")]
             replay: OnceCell::new(),
         }
+    }
+
+    #[cfg(feature = "testkit")]
+    pub(super) fn observed(mut self, observations: &'a Observations) -> Self {
+        self.observations = Some(observations);
+        self
+    }
+
+    fn query(
+        &self,
+        index: Index,
+        #[cfg(feature = "testkit")] kind: QueryKind,
+        #[cfg(feature = "testkit")] target: Option<OpId>,
+        run: impl FnOnce(&Query<'_, T>) -> Result<bool>,
+    ) -> Result<bool> {
+        let query = Query::new(self.rows, index);
+        #[cfg(feature = "testkit")]
+        if let Some(o) = self.observations.filter(|o| o.enabled) {
+            let query = query.measured();
+            let result = run(&query);
+            let dependencies = self.op.parents.len() as u64
+                + if index == Index::L {
+                    self.op.auth_deps.len() as u64
+                } else {
+                    0
+                };
+            o.update(|c| {
+                c.queries.push(QueryObservation {
+                    op: self.id,
+                    target,
+                    kind,
+                    dependencies,
+                    work: query.work(),
+                })
+            });
+            return result;
+        }
+        run(&query)
+    }
+
+    fn member(
+        &self,
+        index: Index,
+        target: OpId,
+        #[cfg(feature = "testkit")] kind: QueryKind,
+    ) -> Result<bool> {
+        let found = self.query(
+            index,
+            #[cfg(feature = "testkit")]
+            kind,
+            #[cfg(feature = "testkit")]
+            Some(target),
+            |query| query.member(self.op, target),
+        )?;
+        #[cfg(feature = "testkit")]
+        self.compare(
+            match index {
+                Index::L => "in_ledger_past",
+                Index::R => "in_replay_past",
+            },
+            target,
+            found,
+            || Ok(self.past(index == Index::R)?.contains(&target)),
+        );
+        Ok(found)
+    }
+
+    #[cfg(feature = "testkit")]
+    fn compare<V: std::fmt::Debug + PartialEq>(
+        &self,
+        probe: &str,
+        target: impl std::fmt::Debug,
+        found: V,
+        oracle: impl FnOnce() -> Result<V>,
+    ) {
+        if let Some(o) = self.observations.filter(|o| o.shadow) {
+            let expected = o.without_counts(oracle).unwrap_or_else(|err| {
+                panic!("{probe} for {:?}, {target:?}: shadow error {err}", self.id)
+            });
+            assert_eq!(
+                found, expected,
+                "{probe} for {:?}, {target:?}: index vs walk",
+                self.id
+            );
+        }
+    }
+
+    #[cfg(feature = "testkit")]
+    pub(super) fn shadow_head(&self, target: OpId, found: bool) {
+        self.compare("heads (replay past)", target, found, || {
+            Ok(self.past(true)?.contains(&target))
+        });
     }
 
     fn admitted(&self, id: &OpId) -> Result<Op> {
@@ -57,10 +168,14 @@ impl<'a, T: ReadableTable<Key, Value>> Context<'a, T> {
         Ok(decoded.op)
     }
 
+    #[cfg(feature = "testkit")]
     fn walk(&self, mut work: Vec<OpId>, own_dag: bool) -> Result<HashSet<OpId>> {
         let mut seen = HashSet::new();
         while let Some(id) = work.pop() {
             if seen.insert(id) {
+                if let Some(o) = self.observations {
+                    o.update(|c| c.walk_visits += 1);
+                }
                 let op = self.admitted(&id)?;
                 work.extend(op.parents.iter().copied());
                 if !own_dag {
@@ -71,6 +186,7 @@ impl<'a, T: ReadableTable<Key, Value>> Context<'a, T> {
         Ok(seen)
     }
 
+    #[cfg(feature = "testkit")]
     fn past(&self, own_dag: bool) -> Result<&HashSet<OpId>> {
         let cell = if own_dag { &self.replay } else { &self.ledger };
         if let Some(found) = cell.get() {
@@ -109,27 +225,61 @@ impl<T: ReadableTable<Key, Value>> Probes for Context<'_, T> {
 
     fn in_ledger_past(&self, op: &OpId, id: &OpId) -> Result<bool> {
         debug_assert_eq!(*op, self.id);
-        Ok(self.past(false)?.contains(id))
+        #[cfg(feature = "testkit")]
+        let kind = if !self.anchor_frontier_checked.get()
+            && matches!(&self.op.payload, Payload::Anchor(anchor) if anchor.frontier.contains(id))
+        {
+            QueryKind::AnchorPast
+        } else if matches!(self.op.target, deve_model::Target::Doc(doc) if doc.0 == id.0) {
+            QueryKind::CreatingMove
+        } else if self.op.grant == Some(*id) {
+            QueryKind::Grant
+        } else {
+            QueryKind::LedgerPast
+        };
+        self.member(
+            Index::L,
+            *id,
+            #[cfg(feature = "testkit")]
+            kind,
+        )
     }
 
     fn in_replay_past(&self, op: &OpId, id: &OpId) -> Result<bool> {
         debug_assert_eq!(*op, self.id);
-        Ok(self.past(true)?.contains(id))
+        self.member(
+            Index::R,
+            *id,
+            #[cfg(feature = "testkit")]
+            QueryKind::ReplayPast,
+        )
     }
 
     fn revoked_in_ledger_past(&self, op: &OpId, grant: &OpId) -> Result<bool> {
         debug_assert_eq!(*op, self.id);
-        let past = self.past(false)?;
-        for row in self.rows[Tab::Revocations].range(grant.0.as_slice()..)? {
-            let (key, _) = row?;
-            let Some(id) = key.value().strip_prefix(grant.0.as_slice()) else {
-                break;
-            };
-            if past.contains(&OpId(bytes::fixed(id)?)) {
-                return Ok(true);
+        let found = self.query(
+            Index::L,
+            #[cfg(feature = "testkit")]
+            QueryKind::Revocation,
+            #[cfg(feature = "testkit")]
+            Some(*grant),
+            |query| query.revoked(self.op, *grant),
+        )?;
+        #[cfg(feature = "testkit")]
+        self.compare("revoked_in_ledger_past", grant, found, || {
+            let past = self.past(false)?;
+            for row in self.rows[Tab::Revocations].range(grant.0.as_slice()..)? {
+                let (key, _) = row?;
+                let Some(id) = key.value().strip_prefix(grant.0.as_slice()) else {
+                    break;
+                };
+                if past.contains(&OpId(bytes::fixed(id)?)) {
+                    return Ok(true);
+                }
             }
-        }
-        Ok(false)
+            Ok(false)
+        });
+        Ok(found)
     }
 
     fn retained_control_level(&self, id: &OpId) -> Result<Option<(Level, ActorId)>> {
@@ -140,22 +290,54 @@ impl<T: ReadableTable<Key, Value>> Probes for Context<'_, T> {
     }
 
     fn is_antichain(&self, frontier: &Frontier) -> Result<bool> {
-        let mut roots = Vec::new();
-        for id in frontier.iter() {
-            roots.extend(dependencies(&self.admitted(id)?).copied());
-        }
-        let below = self.walk(roots, false)?;
-        Ok(frontier.iter().all(|id| !below.contains(id)))
+        #[cfg(feature = "testkit")]
+        self.anchor_frontier_checked.set(true);
+        let found = self.query(
+            Index::L,
+            #[cfg(feature = "testkit")]
+            QueryKind::Antichain,
+            #[cfg(feature = "testkit")]
+            None,
+            |query| query.antichain(frontier, None),
+        )?;
+        #[cfg(feature = "testkit")]
+        self.compare("is_antichain", frontier, found, || {
+            let mut roots = Vec::new();
+            for id in frontier.iter() {
+                roots.extend(dependencies(&self.admitted(id)?).copied());
+            }
+            let below = self.walk(roots, false)?;
+            Ok(frontier.iter().all(|id| !below.contains(id)))
+        });
+        Ok(found)
     }
 
     fn created_in_replay(&self, op: &OpId, id: &OpId) -> Result<Option<NodeKind>> {
-        if self.in_replay_past(op, id)? {
+        debug_assert_eq!(*op, self.id);
+        let member = self.query(
+            Index::R,
+            #[cfg(feature = "testkit")]
+            QueryKind::TreeMove,
+            #[cfg(feature = "testkit")]
+            Some(*id),
+            |query| query.member(self.op, *id),
+        )?;
+        let found = if member {
             let header = self
                 .header(id)?
                 .ok_or(StoreError::StoreCorrupt("replay member"))?;
-            Ok(header.creates)
+            header.creates
         } else {
-            Ok(None)
-        }
+            None
+        };
+        #[cfg(feature = "testkit")]
+        self.compare("created_in_replay", id, found, || {
+            if self.past(true)?.contains(id) {
+                Ok(super::disk::header(&self.admitted(id)?).creates)
+            } else {
+                Ok(None)
+            }
+        });
+        Ok(found)
     }
 }

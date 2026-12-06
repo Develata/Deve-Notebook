@@ -77,6 +77,8 @@ impl Store {
             root: self.root_key,
             limits: self.limits,
             budget: self.budget,
+            #[cfg(feature = "testkit")]
+            observations: &self.observations,
         };
         let mut engine = Engine::new(&txn, settings, &mut self.tree, &mut self.held)?;
         if let Some(header) = requests::lookup(&engine.rows[Tab::Requests], key)? {
@@ -133,7 +135,10 @@ impl Store {
             let mut rows = WriteRows::write(&txn)?;
             if effects.tree_applied {
                 drop(std::mem::take(&mut self.tree));
-                self.tree = engine::load_tree(&rows, &self.versions, Target::Tree)?;
+                let load = || engine::load_tree(&rows, &self.versions, Target::Tree);
+                #[cfg(feature = "testkit")]
+                let load = || self.observations.load(load);
+                self.tree = load()?;
             }
             for doc in effects.new_holds {
                 self.held.remove(&doc);

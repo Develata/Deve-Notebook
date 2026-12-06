@@ -1,11 +1,12 @@
 //! Queries of committed data, plus whole-replica test diagnostics.
 
 use super::bytes;
-use super::disk::{Key, ReadRows, Rows, Tab, Value};
+use super::disk::{Key, ReadRows, Rows, Tab, Value, heads_prefix};
 use super::probes::decode_kept;
+use super::reach::{Index, Query};
 use super::{Result, Store, StoreError};
 use crate::{Level, State, parse_frame};
-use deve_model::{ActorId, BranchId, DocId, NodeId, NodeKind, Op, OpId};
+use deve_model::{ActorId, BranchId, DocId, NodeId, NodeKind, Op, OpId, Target};
 use redb::{ReadableDatabase, ReadableTable};
 use std::collections::BTreeSet;
 
@@ -81,6 +82,12 @@ impl Store {
         self.read_view()?.is_visible(id, branch)
     }
 
+    /// The tree or document's visible heads in a single committed read cut.
+    /// The repository DAG has no branch view and returns an empty list.
+    pub fn heads(&self, target: Target, branch: BranchId) -> Result<Vec<OpId>> {
+        self.read_view()?.heads(target, branch)
+    }
+
     /// Whether this document has a stage-12 capacity hold.
     pub fn is_held(&self, doc: &DocId) -> Result<bool> {
         self.active()?;
@@ -94,7 +101,108 @@ pub struct ReadView<'a> {
     store: &'a Store,
 }
 
+#[cfg(feature = "testkit")]
 impl ReadView<'_> {
+    /// Tests membership on the supplied op's dependency sets at this cut.
+    pub fn test_membership(&self, id: OpId, op: &Op, target: OpId, replay: bool) -> Result<bool> {
+        use crate::rules::Probes;
+        let cx = super::probes::Context::new(&self.rows, &self.store.versions, id, op)
+            .observed(&self.store.observations);
+        if replay {
+            cx.in_replay_past(&id, &target)
+        } else {
+            cx.in_ledger_past(&id, &target)
+        }
+    }
+
+    /// Tests revocation at the supplied op's dependencies.
+    pub fn test_revoked(&self, id: OpId, op: &Op, grant: OpId) -> Result<bool> {
+        use crate::rules::Probes;
+        super::probes::Context::new(&self.rows, &self.store.versions, id, op)
+            .observed(&self.store.observations)
+            .revoked_in_ledger_past(&id, &grant)
+    }
+
+    /// Tests the production antichain decision with the handle's shadow.
+    pub fn test_antichain(
+        &self,
+        id: OpId,
+        op: &Op,
+        frontier: &deve_model::Frontier,
+    ) -> Result<bool> {
+        use crate::rules::Probes;
+        super::probes::Context::new(&self.rows, &self.store.versions, id, op)
+            .observed(&self.store.observations)
+            .is_antichain(frontier)
+    }
+
+    /// Measures either antichain check independently using the same read cut.
+    pub fn test_antichain_work(
+        &self,
+        frontier: &deve_model::Frontier,
+        scan: bool,
+    ) -> Result<(bool, super::QueryWork)> {
+        use super::reach::Check;
+        let query = Query::new(&self.rows, Index::L).measured();
+        let answer = query.antichain(
+            frontier,
+            Some(if scan { Check::Scan } else { Check::Literal }),
+        )?;
+        Ok((answer, query.work()))
+    }
+
+    /// Measures the NotInPast check independently of NotAntichain.
+    pub fn test_anchor_past(
+        &self,
+        frontier: &deve_model::Frontier,
+        op: &Op,
+    ) -> Result<(bool, super::QueryWork)> {
+        let query = Query::new(&self.rows, Index::L).measured();
+        for &target in frontier.iter() {
+            if !query.member(op, target)? {
+                return Ok((false, query.work()));
+            }
+        }
+        Ok((true, query.work()))
+    }
+}
+
+impl ReadView<'_> {
+    /// The tree or document's visible heads at this cut, ordered by OpId.
+    pub fn heads(&self, target: Target, branch: BranchId) -> Result<Vec<OpId>> {
+        self.read(|rows| {
+            let heads = |branch| rows.suffixes::<32>(Tab::Heads, &heads_prefix(target, branch));
+            let mut result: Vec<_> = heads(branch)?.into_iter().map(OpId).collect();
+            if branch == BranchId::MAIN {
+                return Ok(result);
+            }
+            let query = Query::new(rows, Index::R);
+            let branch_heads = result.len();
+            for main in heads(BranchId::MAIN)?.into_iter().map(OpId) {
+                let mut covered = false;
+                for &head in &result[..branch_heads] {
+                    let found = query.head_covers(head, main)?;
+                    #[cfg(feature = "testkit")]
+                    if self.store.observations.shadow {
+                        let op = self.op(&head)?.ok_or(StoreError::StoreCorrupt("head op"))?;
+                        super::probes::Context::new(rows, &self.store.versions, head, &op)
+                            .observed(&self.store.observations)
+                            .shadow_head(main, found);
+                    }
+                    if found {
+                        covered = true;
+                        break;
+                    }
+                }
+                if !covered {
+                    result.push(main);
+                }
+            }
+            result.sort_unstable();
+            Ok(result)
+        })
+    }
+
     fn read<T>(&self, read: impl FnOnce(&ReadRows) -> Result<T>) -> Result<T> {
         read(&self.rows)
     }
@@ -227,7 +335,10 @@ impl ReadView<'_> {
             if rows.docs(*doc)?.next_seq == 0 {
                 return Ok(None);
             }
-            let text = super::engine::load_text(rows, &self.store.versions, *doc)?;
+            let text = self
+                .store
+                .observations
+                .load(|| super::engine::load_text(rows, &self.store.versions, *doc))?;
             Ok(Some(deve_crdt::text::to_string(&text.replica.visible())))
         })
     }
@@ -260,7 +371,11 @@ impl ReadView<'_> {
                     continue;
                 }
                 let doc = NodeId(bytes::fixed(key.value())?);
-                let text = super::engine::load_text(rows, &self.store.versions, doc)?.replica;
+                let text = self
+                    .store
+                    .observations
+                    .load(|| super::engine::load_text(rows, &self.store.versions, doc))?
+                    .replica;
                 docs.insert(
                     doc,
                     crate::DocSnapshot {

@@ -315,8 +315,42 @@ impl Delivery {
 
     pub fn compare(&self, store: &Store) {
         assert_eq!(store.table_rows("delivery").unwrap(), self.rows);
+        let (index, delivery): (Vec<_>, Vec<_>) = store
+            .table_rows("counters")
+            .unwrap()
+            .into_iter()
+            .partition(|(key, _)| key.starts_with(b"reach_"));
         assert_eq!(
-            store.table_rows("counters").unwrap(),
+            index,
+            [
+                (
+                    b"reach_L_next_chain".to_vec(),
+                    versioned(
+                        &(store.table_rows("reach_L_chain").unwrap().len() as u64).to_be_bytes()
+                    )
+                ),
+                (
+                    b"reach_L_next_node".to_vec(),
+                    versioned(
+                        &(store.table_rows("reach_L_node").unwrap().len() as u64).to_be_bytes()
+                    )
+                ),
+                (
+                    b"reach_R_next_chain".to_vec(),
+                    versioned(
+                        &(store.table_rows("reach_R_chain").unwrap().len() as u64).to_be_bytes()
+                    )
+                ),
+                (
+                    b"reach_R_next_node".to_vec(),
+                    versioned(
+                        &(store.table_rows("reach_R_node").unwrap().len() as u64).to_be_bytes()
+                    )
+                ),
+            ]
+        );
+        assert_eq!(
+            delivery,
             [
                 (
                     b"evicted_through".to_vec(),
