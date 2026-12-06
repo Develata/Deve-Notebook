@@ -10,11 +10,20 @@ mod lifecycle;
 mod probes;
 mod reads;
 mod rebuild;
+mod requests;
+mod settlement;
+#[cfg(feature = "testkit")]
+mod testkit;
 #[cfg(test)]
 mod tests;
 
+pub use codec::ReceiptState;
 #[cfg(feature = "testkit")]
 pub use reads::ReadView;
+pub use requests::{PageAnswer, Receipt, RequestStatus};
+pub use settlement::Settlement;
+#[cfg(feature = "testkit")]
+pub use testkit::SettlementFault;
 
 use crate::{Descriptor, LedgerError, Response};
 use deve_crdt::tree::MoveTree;
@@ -65,6 +74,10 @@ pub enum StoreError {
     /// The caller's explicit batch exceeds the frame or byte bound.
     #[error("BatchTooLarge")]
     BatchTooLarge,
+    /// A test fault interrupted settlement.
+    #[cfg(feature = "testkit")]
+    #[error("injected settlement fault: {0:?}")]
+    InjectedSettlementFault(SettlementFault),
     /// The initial descriptor could not bind a valid repository.
     #[error(transparent)]
     Descriptor(#[from] LedgerError),
@@ -95,6 +108,7 @@ macro_rules! redb_errors {
 
 redb_errors!(
     redb::StorageError,
+    redb::SavepointError,
     redb::DatabaseError,
     redb::TableError,
     redb::TransactionError,
@@ -203,6 +217,8 @@ pub struct Store {
     tree: MoveTree,
     held: BTreeSet<DocId>,
     stopped: bool,
+    #[cfg(feature = "testkit")]
+    settlement_fault: testkit::Fault,
 }
 
 impl Store {

@@ -160,6 +160,8 @@ fn open_locked(
         tree,
         held,
         stopped: false,
+        #[cfg(feature = "testkit")]
+        settlement_fault: Default::default(),
     };
     if options.limits != old_limits {
         store.run_delivery(clock, |engine| engine.raise())?;

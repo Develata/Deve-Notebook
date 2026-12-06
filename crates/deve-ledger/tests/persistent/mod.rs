@@ -278,85 +278,12 @@ impl Pair {
     }
 
     pub fn compare(&self) {
-        let persistent = self.store();
-        assert_eq!(persistent.repo(), self.repo());
-        assert_eq!(persistent.root_key(), self.root_key());
-        assert_eq!(persistent.supported_versions(), self.supported_versions());
-        let store = persistent.test_read().unwrap();
-        assert_eq!(store.snapshot().unwrap(), self.snapshot());
-        let mut all: Vec<_> = self.ops().collect();
-        all.sort_unstable_by_key(|(id, _)| *id);
-        assert_eq!(store.ops().unwrap(), all);
-
-        let mut keys = BTreeMap::new();
-        let mut seqs = BTreeMap::new();
-        let mut log = BTreeMap::new();
-        for &(target, id) in self.admissions() {
-            let dag = dag_bytes(target);
-            let seq = seqs.entry(dag).or_insert(0u64);
-            let mut key = dag.to_vec();
-            key.extend_from_slice(&seq.to_be_bytes());
-            let body = self.kept_body(&id).unwrap();
-            let sig = self.kept_signature(&id).unwrap();
-            let frame = deve_ledger::encode_frame(body, sig);
-            log.insert(key, versioned(&frame));
-            keys.insert(id, *seq);
-            *seq += 1;
-        }
-        assert_eq!(
-            store.table_rows("dag_log").unwrap(),
-            log.into_iter().collect::<Vec<_>>()
+        compare_ledger(
+            self.store(),
+            &self.reference,
+            &self.branches,
+            &BTreeMap::new(),
         );
-        let mut pending = Vec::new();
-        let op_rows = store.table_rows("ops").unwrap();
-        assert_eq!(op_rows.len(), all.len());
-        let mut docs = BTreeSet::new();
-        for ((id, state), (key, value)) in all.into_iter().zip(op_rows) {
-            assert_eq!(key, id.0);
-            let op = self.op(&id).unwrap();
-            let body = self.kept_body(&id).unwrap();
-            let sig = self.kept_signature(&id).unwrap();
-            assert_eq!(store.state(&id).unwrap(), Some(state));
-            assert_eq!(store.kept_signature(&id).unwrap(), Some(*sig));
-            assert_eq!(store.kept_body(&id).unwrap().as_deref(), Some(body));
-            assert_eq!(store.op(&id).unwrap().as_ref(), Some(op));
-            assert_eq!(store.control_level(&id).unwrap(), self.control_level(&id));
-            for &branch in &self.branches {
-                assert_eq!(
-                    store.is_visible(&id, branch).unwrap(),
-                    self.is_visible(&id, branch)
-                );
-            }
-            if let Target::Doc(doc) = op.target {
-                docs.insert(doc);
-            }
-            if let Payload::Move(_) = op.payload {
-                let node = NodeId(id.0);
-                let kind = self.node_kind(&node);
-                assert_eq!(store.node_kind(&node).unwrap(), kind);
-                if kind == Some(deve_model::NodeKind::Doc) {
-                    docs.insert(node);
-                }
-            }
-            if let Payload::Grant(_) = op.payload {
-                let mut revocations = self.revocations_of(&id);
-                revocations.sort_unstable();
-                assert_eq!(store.revocations_of(&id).unwrap(), revocations);
-            }
-            let expected = op_row(op, state, keys.get(&id).copied());
-            assert_eq!(value, expected, "OpRecord for {id:?}");
-            if state != State::Admitted {
-                pending.push((
-                    id.0.to_vec(),
-                    versioned(&deve_ledger::encode_frame(body, sig)),
-                ));
-            }
-        }
-        assert_eq!(store.table_rows("pending_frames").unwrap(), pending);
-        for doc in docs {
-            assert_eq!(persistent.is_held(&doc).unwrap(), self.is_held(&doc));
-            assert_eq!(store.text(&doc).unwrap(), self.text(&doc));
-        }
     }
 
     pub fn rebuild(&mut self) {
@@ -391,73 +318,174 @@ impl Pair {
     }
 
     pub fn compare_derived(&self) {
-        type Expected = std::collections::BTreeMap<Vec<u8>, Vec<u8>>;
-        let mut grants = Expected::new();
-        let mut revocations = Expected::new();
-        let mut levels = Expected::new();
-        let mut waiting = Expected::new();
-        let mut docs = BTreeMap::new();
-        for (id, state) in self.ops() {
-            let op = self.op(&id).unwrap();
-            if let Target::Doc(d) = op.target {
-                let total = docs.entry(d).or_insert(0u64);
-                *total += u64::from(state == State::Admitted);
-            }
-            if state == State::Admitted
-                && let Payload::Grant(g) = &op.payload
-            {
-                grants.insert([g.grantee.0, id.0].concat(), vec![]);
-                for rv in self.revocations_of(&id) {
-                    revocations.insert([id.0, rv.0].concat(), vec![]);
-                }
-            }
-            if let Some((level, author)) = self.control_level(&id) {
-                let mut value = versioned(&author.0);
-                value.push(if level == deve_ledger::Level::UndoOwn {
-                    1
-                } else {
-                    2
-                });
-                levels.insert(id.0.to_vec(), value);
-            }
-            if state.is_pending() {
-                for d in op.parents.iter().chain(op.auth_deps.iter()) {
-                    if self.state(d) != Some(State::Admitted) {
-                        waiting.insert([d.0, id.0].concat(), vec![]);
-                    }
-                }
-            }
-        }
-        let doc_rows: Expected = docs
-            .into_iter()
-            .filter_map(|(d, total)| {
-                let held = self.is_held(&d);
-                let mut value = versioned(&total.to_be_bytes());
-                value.push(u8::from(held));
-                (total > 0 || held).then_some((d.0.to_vec(), value))
-            })
-            .collect();
-        let heads = heads(&self.reference)
-            .into_iter()
-            .flat_map(|(key, ids)| {
-                ids.into_iter()
-                    .map(move |id| ([key.as_slice(), id.0.as_slice()].concat(), vec![]))
-            })
-            .collect();
-        for (table, want) in [
-            ("docs", doc_rows),
-            ("waiting", waiting),
-            ("grants_by_grantee", grants),
-            ("revocations_by_grant", revocations),
-            ("control_levels", levels),
-            ("heads", heads),
-        ] {
+        compare_derived(self.store(), &self.reference);
+    }
+}
+
+pub fn compare_ledger(
+    persistent: &Store,
+    reference: &Reference,
+    branches: &BTreeSet<BranchId>,
+    received: &BTreeMap<OpId, Option<u64>>,
+) {
+    assert_eq!(persistent.repo(), reference.repo());
+    assert_eq!(persistent.root_key(), reference.root_key());
+    assert_eq!(
+        persistent.supported_versions(),
+        reference.supported_versions()
+    );
+    let store = persistent.test_read().unwrap();
+    assert_eq!(store.snapshot().unwrap(), reference.snapshot());
+    let mut all: Vec<_> = reference.ops().collect();
+    all.sort_unstable_by_key(|(id, _)| *id);
+    assert_eq!(store.ops().unwrap(), all);
+
+    let mut keys = BTreeMap::new();
+    let mut seqs = BTreeMap::new();
+    let mut log = BTreeMap::new();
+    for &(target, id) in reference.admissions() {
+        let dag = dag_bytes(target);
+        let seq = seqs.entry(dag).or_insert(0u64);
+        let mut key = dag.to_vec();
+        key.extend_from_slice(&seq.to_be_bytes());
+        let body = reference.kept_body(&id).unwrap();
+        let sig = reference.kept_signature(&id).unwrap();
+        let frame = deve_ledger::encode_frame(body, sig);
+        log.insert(key, versioned(&frame));
+        keys.insert(id, *seq);
+        *seq += 1;
+    }
+    assert_eq!(
+        store.table_rows("dag_log").unwrap(),
+        log.into_iter().collect::<Vec<_>>()
+    );
+    let mut pending = Vec::new();
+    let op_rows = store.table_rows("ops").unwrap();
+    assert_eq!(op_rows.len(), all.len());
+    let mut docs = BTreeSet::new();
+    for ((id, state), (key, value)) in all.into_iter().zip(op_rows) {
+        assert_eq!(key, id.0);
+        let op = reference.op(&id).unwrap();
+        let body = reference.kept_body(&id).unwrap();
+        let sig = reference.kept_signature(&id).unwrap();
+        assert_eq!(store.state(&id).unwrap(), Some(state));
+        assert_eq!(store.kept_signature(&id).unwrap(), Some(*sig));
+        assert_eq!(store.kept_body(&id).unwrap().as_deref(), Some(body));
+        assert_eq!(store.op(&id).unwrap().as_ref(), Some(op));
+        assert_eq!(
+            store.control_level(&id).unwrap(),
+            reference.control_level(&id)
+        );
+        for &branch in branches {
             assert_eq!(
-                self.store().table_rows(table).unwrap(),
-                want.into_iter().collect::<Vec<_>>(),
-                "{table}"
+                store.is_visible(&id, branch).unwrap(),
+                reference.is_visible(&id, branch)
             );
         }
+        if let Target::Doc(doc) = op.target {
+            docs.insert(doc);
+        }
+        if let Payload::Move(_) = op.payload {
+            let node = NodeId(id.0);
+            let kind = reference.node_kind(&node);
+            assert_eq!(store.node_kind(&node).unwrap(), kind);
+            if kind == Some(deve_model::NodeKind::Doc) {
+                docs.insert(node);
+            }
+        }
+        if let Payload::Grant(_) = op.payload {
+            let mut revocations = reference.revocations_of(&id);
+            revocations.sort_unstable();
+            assert_eq!(store.revocations_of(&id).unwrap(), revocations);
+        }
+        let expected = op_row(
+            op,
+            state,
+            keys.get(&id).copied(),
+            received.get(&id).copied().flatten(),
+        );
+        assert_eq!(value, expected, "OpRecord for {id:?}");
+        if state != State::Admitted {
+            pending.push((
+                id.0.to_vec(),
+                versioned(&deve_ledger::encode_frame(body, sig)),
+            ));
+        }
+    }
+    assert_eq!(store.table_rows("pending_frames").unwrap(), pending);
+    for doc in docs {
+        assert_eq!(persistent.is_held(&doc).unwrap(), reference.is_held(&doc));
+        assert_eq!(store.text(&doc).unwrap(), reference.text(&doc));
+    }
+}
+
+pub fn compare_derived(persistent: &Store, reference: &Reference) {
+    type Expected = std::collections::BTreeMap<Vec<u8>, Vec<u8>>;
+    let mut grants = Expected::new();
+    let mut revocations = Expected::new();
+    let mut levels = Expected::new();
+    let mut waiting = Expected::new();
+    let mut docs = BTreeMap::new();
+    for (id, state) in reference.ops() {
+        let op = reference.op(&id).unwrap();
+        if let Target::Doc(d) = op.target {
+            let total = docs.entry(d).or_insert(0u64);
+            *total += u64::from(state == State::Admitted);
+        }
+        if state == State::Admitted
+            && let Payload::Grant(g) = &op.payload
+        {
+            grants.insert([g.grantee.0, id.0].concat(), vec![]);
+            for rv in reference.revocations_of(&id) {
+                revocations.insert([id.0, rv.0].concat(), vec![]);
+            }
+        }
+        if let Some((level, author)) = reference.control_level(&id) {
+            let mut value = versioned(&author.0);
+            value.push(if level == deve_ledger::Level::UndoOwn {
+                1
+            } else {
+                2
+            });
+            levels.insert(id.0.to_vec(), value);
+        }
+        if state.is_pending() {
+            for d in op.parents.iter().chain(op.auth_deps.iter()) {
+                if reference.state(d) != Some(State::Admitted) {
+                    waiting.insert([d.0, id.0].concat(), vec![]);
+                }
+            }
+        }
+    }
+    let doc_rows: Expected = docs
+        .into_iter()
+        .filter_map(|(d, total)| {
+            let held = reference.is_held(&d);
+            let mut value = versioned(&total.to_be_bytes());
+            value.push(u8::from(held));
+            (total > 0 || held).then_some((d.0.to_vec(), value))
+        })
+        .collect();
+    let heads = heads(reference)
+        .into_iter()
+        .flat_map(|(key, ids)| {
+            ids.into_iter()
+                .map(move |id| ([key.as_slice(), id.0.as_slice()].concat(), vec![]))
+        })
+        .collect();
+    for (table, want) in [
+        ("docs", doc_rows),
+        ("waiting", waiting),
+        ("grants_by_grantee", grants),
+        ("revocations_by_grant", revocations),
+        ("control_levels", levels),
+        ("heads", heads),
+    ] {
+        assert_eq!(
+            persistent.table_rows(table).unwrap(),
+            want.into_iter().collect::<Vec<_>>(),
+            "{table}"
+        );
     }
 }
 
@@ -572,7 +600,7 @@ pub fn versioned(bytes: &[u8]) -> Vec<u8> {
     [&[1][..], bytes].concat()
 }
 
-fn op_row(op: &deve_model::Op, state: State, seq: Option<u64>) -> Vec<u8> {
+fn op_row(op: &deve_model::Op, state: State, seq: Option<u64>, received: Option<u64>) -> Vec<u8> {
     use deve_model::{NodeKind, NodeRef};
     let (kind, creates) = match &op.payload {
         Payload::Insert { .. } => (1, 0),
@@ -610,6 +638,9 @@ fn op_row(op: &deve_model::Op, state: State, seq: Option<u64>) -> Vec<u8> {
     if let Some(seq) = seq {
         value.extend_from_slice(&seq.to_be_bytes());
     }
-    value.push(0);
+    value.push(u8::from(received.is_some()));
+    if let Some(time) = received {
+        value.extend_from_slice(&time.to_be_bytes());
+    }
     value
 }

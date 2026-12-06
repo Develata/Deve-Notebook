@@ -7,7 +7,7 @@ use super::lifecycle::Versions;
 use super::probes::{Context, decode_kept, dependencies};
 use super::{Clock, DeliveryBudget, Limits, Result, StoreError};
 use crate::rules::{self, kernel_rejection};
-use crate::{Decoded, Hold, Level, Response, State, check_binding, parse_frame, verify_op};
+use crate::{Decoded, Frame, Hold, Level, Response, State, check_binding, parse_frame, verify_op};
 use deve_crdt::ReplayError;
 use deve_crdt::text::{EgWalkerText, TextReplica};
 use deve_crdt::tree::{MoveTree, TreeReplica};
@@ -18,13 +18,20 @@ use redb::{ReadableTable, WriteTransaction};
 use std::collections::{BTreeSet, HashMap, hash_map::Entry};
 
 pub(super) struct Engine<'a, 'db> {
-    rows: WriteRows<'db>,
+    pub(super) rows: WriteRows<'db>,
     settings: Settings<'a>,
     tree: &'a mut MoveTree,
     held: &'a mut BTreeSet<DocId>,
     docs: HashMap<DocId, Text>,
     commit: Commit,
     changed: bool,
+    pub(super) trial: Option<TrialEffects>,
+}
+
+#[derive(Default)]
+pub(super) struct TrialEffects {
+    pub(super) tree_applied: bool,
+    pub(super) new_holds: Vec<DocId>,
 }
 
 pub(super) struct Settings<'a> {
@@ -51,6 +58,7 @@ impl<'a, 'db> Engine<'a, 'db> {
             docs: HashMap::new(),
             commit,
             changed: false,
+            trial: None,
         })
     }
 
@@ -59,19 +67,37 @@ impl<'a, 'db> Engine<'a, 'db> {
             Ok(f) => f,
             Err(e) => return Ok(Response::CopyRefused(e)),
         };
-        let decoded = self
-            .settings
-            .versions
-            .incoming(frame.body)
-            .and_then(|decoded| {
-                check_binding(&decoded.op, &self.settings.repo, &self.settings.root)?;
-                Ok(decoded)
-            });
-        let Decoded { id, op } = match decoded {
-            Ok(d) => d,
-            Err(e) if e.is_copy_refused() => return Ok(Response::CopyRefused(e)),
-            Err(e) => return Ok(Response::Rejected(e)),
+        self.deliver_framed(wire, frame, clock)
+            .map(|(_, answer)| answer)
+    }
+
+    // A successful decode supplies the body hash even if stages 4 or 6 fail.
+    pub(super) fn deliver_framed(
+        &mut self,
+        wire: &[u8],
+        frame: Frame<'_>,
+        clock: Clock<'_>,
+    ) -> Result<(Option<OpId>, Response)> {
+        let Decoded { id, op } = match self.settings.versions.incoming(frame.body) {
+            Ok(decoded) => decoded,
+            Err(e) if e.is_copy_refused() => return Ok((None, Response::CopyRefused(e))),
+            Err(e) => return Ok((None, Response::Rejected(e))),
         };
+        if let Err(e) = check_binding(&op, &self.settings.repo, &self.settings.root) {
+            return Ok((Some(id), Response::Rejected(e)));
+        }
+        let answer = self.deliver_bound(wire, frame, id, op, clock)?;
+        Ok((Some(id), answer))
+    }
+
+    fn deliver_bound(
+        &mut self,
+        wire: &[u8],
+        frame: Frame<'_>,
+        id: OpId,
+        op: Op,
+        clock: Clock<'_>,
+    ) -> Result<Response> {
         if let Some(record) = self.rows.record(&id)? {
             let value = self.rows.frame(&id, &record)?;
             let kept = parse_frame(bytes::payload(value.value())?)
@@ -119,7 +145,13 @@ impl<'a, 'db> Engine<'a, 'db> {
         };
         let applied = match op.target {
             Target::Repository => Ok(()),
-            Target::Tree => self.tree.apply(&tree_event(id, op)?),
+            Target::Tree => {
+                let applied = self.tree.apply(&tree_event(id, op)?);
+                if let Some(trial) = &mut self.trial {
+                    trial.tree_applied |= applied.is_ok();
+                }
+                applied
+            }
             Target::Doc(doc) => {
                 if self.held.contains(&doc) {
                     return Ok((State::Held(Hold::CapacityExceeded), None));
@@ -132,10 +164,14 @@ impl<'a, 'db> Engine<'a, 'db> {
                 };
                 let applied = text.apply(&text_event(id, op)?, self.settings.limits)?;
                 if matches!(applied, Err(ReplayError::CapacityExceeded(_))) {
+                    self.docs.remove(&doc);
                     let mut row = self.rows.docs(doc)?;
                     row.held = true;
                     row.put(&mut self.rows, doc)?;
                     self.held.insert(doc);
+                    if let Some(trial) = &mut self.trial {
+                        trial.new_holds.push(doc);
+                    }
                     return Ok((State::Held(Hold::CapacityExceeded), None));
                 }
                 applied
@@ -272,6 +308,14 @@ impl<'a, 'db> Engine<'a, 'db> {
             retained_bytes,
         )?))
     }
+
+    pub(super) fn finish_settlement(
+        mut self,
+        clock: Clock<'_>,
+        retained_bytes: u64,
+    ) -> Result<u64> {
+        self.commit.write(&mut self.rows, clock, retained_bytes)
+    }
 }
 
 pub(super) fn register(rows: &mut WriteRows<'_>, id: OpId, op: &Op) -> Result<()> {
@@ -351,18 +395,15 @@ impl Text {
             .into_iter()
             .zip(limits.fields())
             .all(|(next, limit)| next < limit);
-        if !room {
-            // The kernel must still judge validity before we report a hold.
-            // Its public API accepts a uniform test limit only. Use a trial
-            // when a configured component would fill, so no effect leaks.
-            return Ok(self
-                .replica
-                .clone()
-                .apply(event)
-                .and(Err(ReplayError::CapacityExceeded(event.id))));
-        }
         let result = self.replica.apply(event);
         if result.is_ok() {
+            // Validate before reporting a hold. Engine.docs is transaction-local
+            // and never written back, so the engine can discard this replica.
+            // Later ops on this document in the same transaction stop at the
+            // held check before loading a replica.
+            if !room {
+                return Ok(Err(ReplayError::CapacityExceeded(event.id)));
+            }
             self.totals = next;
         }
         Ok(result)
