@@ -470,3 +470,71 @@ BLOCK
 #### 未覆盖
 
 未修改文件。执行了公开冻结向量的独立重编码、摘要和验签，以及提交原文管道的 shell 替身测试。未执行 Cargo 构建或完整测试、真实 redb 多进程和文件系统断电实验、P6/P7 端到端恢复、真实纸卡演练、笔记内容恢复或性能测量。未替业主选择治理头定义。
+
+## Last re-review, of r3 (verify fixes only)
+
+- **Under review:** `docs/work/2-p4b.md` r3 with the owner's sign-off, at `98c110936`, against r2 at `cc571dfef`: the closure of the r2 re-review's findings, and new blockers in r3's changes only. The courier stripped the "Changes" tables and the author's check.
+- **Reviewer:** `codex-reviewer`, `gpt-6.2-sol`, xhigh, read-only, with `--search`; exit 0, 405 s. **Verdict: BLOCK,** 3 blockers, 3 should-fix, 1 nice, 1 needs-verification (the implementation's evidence). Of the r2 re-review's 11 findings, 6 closed, 5 partial, none open. Reading (c) of governance heads: definition, algorithm and proof consistent.
+- **Claude's check:**
+
+| # | Class | Holds? | Evidence and answer |
+|---|---|---|---|
+| B1 | Blocker | Yes, verified | The host sees frames, never the CLI's method or target. Answered by the genesis rule (r4, Q-P4b-7). |
+| B2 | Blocker | Holds, **downgraded** | The interleaving needs a process of the same OS user flipping a link twice inside one `init`; S2 §1.2 (Q6) trusts every such process, which can read the device key anyway. Recorded as a residual; the test's "nothing written" corrected, since an open may rewrite redb's header (S1 §1, erratum after D52). The owner can overrule. |
+| B3 | Blocker | Yes, verified | S2 §6.2's `.cut-<k>` holds no grant list; a re-plan from `tip` can differ. Answered by status first and the grant list in the record. |
+| S (presenter) | Should-fix | Yes, inferred | Answered in "Not in P4b", P7. |
+| S (`ActorId`) | Should-fix | Yes, inferred | Answered in step 3. |
+| S ((c), V2) | Should-fix | Yes, verified | `store/engine.rs` wakes parked ops on arrival (B5 §A.7). Answered. |
+| N | Nice | Yes | Answered. |
+
+**Process.** Third round with blockers, after the last verify-only round the convergence rule offers. No further spec round is proposed: r4 goes to the owner (Q-P4b-7, and B2's downgrade), then to the implementation, whose Opus review checks the code against r4.
+
+### Last re-review (verbatim, in Chinese)
+
+BLOCK
+
+#### r2 逐项关闭情况
+
+审查基线为 `98c110936`，对照 `cc571dfef`。表中行号均指 `98c110936:docs/work/2-p4b.md`。`CLOSED` 表示规范层面的修复成立。
+
+| ID | CLOSED / PARTIAL / OPEN | round-3 line | 证据 |
+|---|---|---|---|
+| B1 | PARTIAL | 114、124–128、420、490 | 本地空库门槛和双配置交错已写清。P6/P7 声明了统一入口，但 S2 §1.4、§4.3、§6 的现有输入无法让 host 识别未结算的首请求。§490 的勘误清单也漏列了这次路由变更。 |
+| B2 | PARTIAL | 140、312、344 | 打开后复查可捕获持续存在的路径替换。`store/lifecycle.rs:55–58,94–101` 仍按路径打开数据库，前后两次 `realpath` 相等无法证明句柄属于所校验的实例。 |
+| B3 | PARTIAL | 238–244、331 | 完整冻结批次可以原样续跑，后继也须等匹配的 `committed`。S2 §1.8、§6.2 允许合法状态只剩 `.cut-<k>`，该文件缺少确定重建所需的批次输入。 |
+| S1 | PARTIAL | 203–223、324、350–352、429–432 | 闭包、极大性边集、覆盖证明和旧 cut 候选来源已对齐。B5 §A.7 的唤醒规则仍给“只有根能扩大”一个反例，测试也应明确断言 V2 在默认 `tip` 下撤销成功。 |
+| S2 | CLOSED | 132、162、314 | 每次运行都同步配置目录的父目录，失败时零发送，并补齐 kill 边界。`apps/deve/src/key_file.rs:105–130` 确认创建私有目录和同步目录自身是不同操作，符合 `2-p4.md` §A.2 和 S2 §1.8 的持久化要求。 [Linux `fsync(2)`](https://man7.org/linux/man-pages/man2/fsync.2.html#DESCRIPTION) |
+| S3 | PARTIAL | 135、143、154、317 | 延迟到完整验签后才报告标识，关闭了损坏记录冒充恢复依据的路径。`root_file.rs:162–169,186–228` 支撑 adopt 的可信 pin 校验。恢复指引仍可能把已验签、从未准入的 `ActorId` 当作账本中现有的 owner。 |
+| S4 | CLOSED | 144、148、313、345 | A 有冻结记录、状态 `unknown`、账本非空的测试直接覆盖第二道门槛。零发布已限定为 `init.request`，非空可仅来自 `requests` 中的拒绝回执或 claim。`store/disk.rs:30–35`、`store/settlement.rs:133–161` 支撑这一状态。 |
+| S5 | CLOSED | 146、261、320 | P7 必须提供可跳过的演练，P4b 覆盖 `Shown`、`Verified` 和拒绝，符合 `2.md` Q5。`paper_card.rs:70–95` 校验卡片自身，演练再比对独立可信的 pin 和 descriptor。新增通用重放路径的展示顺序另见下文。 |
+| S6 | CLOSED | 284–287、406–407 | 允许锁文件增加一条直接依赖边，并保存 wasm 前后依赖树。`Cargo.lock:469–471,1601–1609` 确认旧模型包没有依赖，目标版本已锁定。实际构建和测量待验收。 [Cargo `--locked`](https://doc.rust-lang.org/stable/cargo/commands/cargo-tree.html#manifest-options) · [RustCrypto `sha2` 0.10.9 清单](https://github.com/RustCrypto/hashes/blob/sha2-v0.10.9/sha2/Cargo.toml) |
+| S7 | CLOSED | 175–177 | 恢复建议承认仅含 `meta` 的备份可以存在，并把删除记录限定为有独立证据证明从未发送。提交后丢回执和发送前丢库不再被当成可由剩余文件区分的状态，符合 S2 §1.7–§1.8。 |
+| N1 | CLOSED | 53–55、61、298 | 单消息带帧，multipart 带规范请求字节，`KeyStore` 接收裸消息并加一次标签。与 S2 §1.2、§1.4、§4.3 及 `device.rs:28–34,121–126` 一致。从提交中的 L0 帧独立重编码，E1–E4 字节及摘要均 **4/4** 匹配。S1 的 99 字节正文只在加一次标签后验签通过，裸正文、双标签和 `TAG_OP_SIG` 均拒绝。 |
+
+#### 发现
+
+- **BLOCKER | B1 的 r3 修复缺少 host 可验证的首请求分类** — `docs/work/2-p4b.md:126,420,490`。**契约** `docs/work/2.md` P4，`docs/work/2-s2.md` §1.4–§1.5、§1.7–§1.8、§4.3、§6。A 的首请求落盘但未发送，B 先提交。A 的日志 `method` 和 `target` 只存在于 CLI 文件中。若 A 的原四元组和帧进入普通 `entry.submit` 或 `write.finish`，host 收到的输入与合法的空 cut `grant` 无法区分。`store/settlement.rs:42–58,81–101` 对新请求键会进入普通结算，B5 §B.1–§B.4 允许该无父项的根授权，于是第二份首授权仍可提交。仅测试正确路由的 CLI 会漏掉这条路径。**最小修复** 在 S2 勘误中定义重启后仍可验证、绑定原四元组的首请求分类，规定普通入口缺少该分类时如何拒绝已登记的首请求。保留 `RequestConflict` 和匹配终态查找的优先级，在同一个 writer 操作中对 `unknown` 检查空库。用 A 的原请求分别验证普通提交和 multipart 均不能绕过门槛。冻结请求和 Op v1 字节可以保持原样。
+
+- **BLOCKER | B2 的两次路径采样仍可放行错误句柄** — `docs/work/2-p4b.md:140,312`，`crates/deve-ledger/src/store/lifecycle.rs:55–58,94–101,166–168`。**契约** `docs/work/2-s1.md` §1，`docs/work/2-s2.md` §1.1、§1.7 规则 3、§1.8。S2 允许通过符号链接访问实例。预检时链接 `L` 指向 A，`Store::open(L)` 解析时指向同 `RepoId` 的空库 B，打开后复查前再将链接指回 A。两个库目录都没有被重命名，符合 r3 写下的前提。复查看到 A，句柄仍指向 B，`unknown` 和空库检查遂可放行错误实例。此外，S1 §1 的 D52 勘误明确允许打开时改写 redb 头，当前代码在提高限额时也会写库，事后拒绝无法兑现 §312 的零写入。**最小修复** 将预期实例校验放进打开流程，用已校验的目录描述符相对打开锁和库文件，再将同一文件描述符交给 redb。在可写打开或修复前拒绝实例不符。补测链接恢复原指向的交错。 [Linux `realpath(3)`](https://man7.org/linux/man-pages/man3/realpath.3.html#DESCRIPTION) · [Linux `openat()` 的目录描述符语义](https://man7.org/linux/man-pages/man2/open.2.html#NOTES) · [redb 5.0.0 锁与恢复设计](https://github.com/cberner/redb/blob/v5.0.0/docs/design.md#exclusive-writer)
+
+- **BLOCKER | B3 的无帧分支误判发送历史，也缺少原批次输入** — `docs/work/2-p4b.md:238–244,331`。**契约** `docs/work/2-s2.md` §1.7 规则 2–3、§1.8 的 dequeue、§6.2 的批次续跑。第一种合法状态是批次已提交，`.req` 已按 dequeue 移除，进程在清理 `.cut-<k>` 前被杀。此时缺少帧，§243 却推定从未发送。第二种是在 `.cut-<k>` 发布后、`.req` 发布前被杀，随后另一条按 grant 的撤销改变了 `tip` 上的可撤销集合。S2 的 sidecar 只存 ID、摘要和首尾，按新 `tip` 重做可能跳过原批次已选的 grant 或选入后继 grant，遂将合法恢复判为 `JournalCorrupt`，让设备停在部分撤销状态。**最小修复** 先按原四元组查状态，用匹配的终态判定进度。仍需结算时，从第一份权威批次记录恢复原规范字节，即使 `.req` 尚未发布或已经出队。将 `tip` 重规划限于未冻结批次。补齐两个断点，并覆盖冻结后外部撤销同一 grant 的交错。Ed25519 的确定性以相同密钥和消息为前提。 [RFC 8032 §5.1.6、§8.2](https://www.rfc-editor.org/rfc/rfc8032.html#section-5.1.6)
+
+- **SHOULD_FIX | 拒绝或尚未展示纸卡的请求可能进入通用恢复** — `docs/work/2-p4b.md:126,146,261,420–421`。**契约** `docs/work/2.md` Q5、P4 的纸卡要求，`docs/work/2-s2.md` §1.8。若 P7 先发布可重放的 `.req`，再等待 presenter，进程被杀或 presenter 拒绝后，下一个写命令可接手孤儿条目。空库门槛会允许它提交，业主却尚未完成展示确认。**最小修复** 明确只有 `Shown` 或 `Verified` 后才发布可自动重放的 journal 项。在展示前 和拒绝后触发通用恢复，均断言零发送。
+
+- **SHOULD_FIX | 换 key 指引可能把未准入的 actor 当成现有 owner** — `docs/work/2-p4b.md:103,135,145,313,317`。**契约** `docs/work/2.md` P4 的机器恢复，`docs/work/2-s2.md` §1.2、§1.5。A 的记录完整、验签成功，B 在同一库先提交自己的 owner。随后设备 key 丢失，按 §135 的指引 adopt 后用 A 的 `ActorId` 授权，会让新设备绑定到另一个 actor，割裂原 owner 的历史归属。签名只能确认冻结请求的内容。**最小修复** 仅在原请求有匹配的 `committed` 时将其 actor 作为现有 owner 推荐。`unknown` 时从恢复后的账本确认 actor，歧义交给业主决定。把 §103 的永久标记描述为冻结尝试，成功以匹配回执为准。
+
+- **SHOULD_FIX | 治理头的稳定性表述漏掉准入变化，V2 缺默认撤销断言** — `docs/work/2-p4b.md:209,214–215,324,333,432`。**契约** `docs/work/1b-b5.md` §A.7、§B.3–§B.4，`docs/work/2-s2.md` §6.2。两个并发根 grant `r1`、`r2` 都依赖由 `g` 授权的设备 Anchor `d`。先交付 `r1`、`r2`，两者暂存，`tip` 的 (c) 头为 `{g}`。补交 `d` 后，`store/engine.rs:123–136,231–272` 会唤醒两个根 grant，头变成 `{r1,r2}`。设备没有签出根操作，但它提交的操作可使已有根签名进入准入集合。另，§333 的较早 `F` 用例在三种读法下都能通过，不能替代 V2 在默认 `tip` 下的撤销验收。**最小修复** 将稳定性限定为**已准入根操作集合不变**，并在 V2 断言默认 `tip` 的精确头 `{g}`、生成的 `parents` 与结算成功。保留较早 `F` 用例。
+
+- **NICE_TO_HAVE | V1 支持具体的宽度比较** — `docs/work/2-p4b.md:213,429–432`。**契约** `docs/work/2-s2.md` §6.2 要求覆盖 cut 中每个 grant。若两条并发根撤销都以同一 grant `g` 为 parent，(c) 会保留两个头，任取其一已能证明 `g` 在下一条撤销的过去中。把 “never wider than needed” 改为 V1 实际证明的结论，即通过 `auth_deps` 已被另一根操作覆盖的根操作会被去掉。
+
+- **NEEDS_VERIFICATION | 实现验收仍无回执** — `docs/work/2-p4b.md:276–288,300–355,357–401,492`。**契约** `docs/work/2.md` P4，`docs/work/2-s2.md` §1.11。静态检查和向量复算无法观察实际的目录同步、库打开副作用或断点恢复。最小验收证据是绑定实现提交的 gates、真实进程断点和负控回执，以及 wasm 依赖树、大小和 RSS 记录。
+
+#### 治理头 (c) 一致性
+
+**选定定义、算法和覆盖证明一致。** §203、§209、§429 明确选定 (c)。`C(F)` 始终沿 `parents ∪ auth_deps` 取闭包，(c) 只在其中的已准入 `Grant`、`Revocation` 间取 ledger order 的极大元。`store/engine.rs:333–350` 确认 `tip` 的两个候选索引在准入时投影，`store/probes.rs:60–85` 确认 ledger past 使用两类边。证明已覆盖 grant 本身就是极大元的情况。后继撤销通过 parent 链继承覆盖。
+
+**V1 和 V2 合起来可区分三种读法。** 独立图计算得到 V1 的 (a)/(c) 为 `{b}`，(b) 为 `{a,b}`。V2 的头数分别为 32,763、32,763、1。按 S2 §6.2 的夹具形状，首撤销体分别为 1,048,590、1,048,590、206 字节。§215 的显式 cut 说明成立，设备 Anchor 可以把已存在的并发根操作带入该 cut。生产测试的负控可直接把 (c) 的极大性误改成只走 `parents`，用 V1 捕获。未发现把 (a) 或 (b) 列为选定读法的段落。需要修正的是上述 `tip` 稳定性措辞和 V2 默认撤销验收。
+
+#### 未覆盖
+
+未修改文件。未重开 r1 或未受 r3 影响的条款，也未评价业主选择 (c) 的取舍。未运行 Cargo gates、真实 redb 多进程故障注入、断电实验、P6/P7 端到端恢复、真实密钥或纸卡演练、wasm 构建及资源测量。路径和批次反例来自提交代码与规范的逐步推演，治理头结果来自独立图计算。
