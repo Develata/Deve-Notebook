@@ -26,6 +26,8 @@ pub(super) struct Engine<'a, 'db> {
     commit: Commit,
     changed: bool,
     pub(super) trial: Option<TrialEffects>,
+    #[cfg(feature = "testkit")]
+    woken: BTreeSet<OpId>,
 }
 
 #[derive(Default)]
@@ -40,6 +42,8 @@ pub(super) struct Settings<'a> {
     pub(super) root: SignerKey,
     pub(super) limits: Limits,
     pub(super) budget: DeliveryBudget,
+    #[cfg(feature = "testkit")]
+    pub(super) observations: &'a super::testkit::Observations,
 }
 
 impl<'a, 'db> Engine<'a, 'db> {
@@ -59,6 +63,8 @@ impl<'a, 'db> Engine<'a, 'db> {
             commit,
             changed: false,
             trial: None,
+            #[cfg(feature = "testkit")]
+            woken: BTreeSet::new(),
         })
     }
 
@@ -138,7 +144,23 @@ impl<'a, 'db> Engine<'a, 'db> {
     }
 
     fn judge(&mut self, id: OpId, op: &Op) -> Result<(State, Option<Level>)> {
+        #[cfg(feature = "testkit")]
+        let observations = self.settings.observations;
+        #[cfg(feature = "testkit")]
+        let _judgment = if observations.enabled {
+            observations.begin_judgment(
+                id,
+                op.grant,
+                self.rows
+                    .record(&id)?
+                    .is_some_and(|r| r.state == State::Admitted),
+            )
+        } else {
+            None
+        };
         let cx = Context::new(&self.rows, self.settings.versions, id, op);
+        #[cfg(feature = "testkit")]
+        let cx = cx.observed(observations);
         let level = match rules::before_apply(&cx, &id, op, &self.settings.root)? {
             Ok(level) => level,
             Err(state) => return Ok((state, None)),
@@ -159,7 +181,10 @@ impl<'a, 'db> Engine<'a, 'db> {
                 let text = match self.docs.entry(doc) {
                     Entry::Occupied(entry) => entry.into_mut(),
                     Entry::Vacant(entry) => {
-                        entry.insert(load_text(&self.rows, self.settings.versions, doc)?)
+                        let load = || load_text(&self.rows, self.settings.versions, doc);
+                        #[cfg(feature = "testkit")]
+                        let load = || self.settings.observations.load(load);
+                        entry.insert(load()?)
                     }
                 };
                 let applied = text.apply(&text_event(id, op)?, self.settings.limits)?;
@@ -235,18 +260,28 @@ impl<'a, 'db> Engine<'a, 'db> {
                     .remove(Tab::Waiting, &disk::pair(&id.0, &waiter))?;
             }
             queue.insert(OpId(waiter));
+            #[cfg(feature = "testkit")]
+            if self.settings.observations.enabled {
+                self.woken.insert(OpId(waiter));
+            }
         }
         Ok(())
     }
 
     fn settle(&mut self, mut queue: BTreeSet<OpId>) -> Result<()> {
         while let Some(id) = queue.pop_first() {
+            #[cfg(feature = "testkit")]
+            let woken = self.woken.remove(&id);
             let mut record = self
                 .rows
                 .record(&id)?
                 .ok_or(StoreError::StoreCorrupt("waiter"))?;
             if !record.state.is_pending() {
                 continue;
+            }
+            #[cfg(feature = "testkit")]
+            if woken {
+                self.settings.observations.update(|c| c.wake_ups += 1);
             }
             let frame = self.rows.frame(&id, &record)?.value().to_vec();
             let decoded = decode_kept(self.settings.versions, &frame)?;
@@ -336,6 +371,7 @@ pub(super) fn project_admission(
     op: &Op,
     level: Option<Level>,
 ) -> Result<()> {
+    super::reach::admit(rows, id, op)?;
     if crate::views::has_view(op.target) {
         let prefix = disk::heads_prefix(op.target, op.branch);
         for parent in op.parents.iter() {
@@ -421,11 +457,15 @@ fn log<T: ReadableTable<Key, Value>>(
     let mut seq = 0u64;
     for row in rows[Tab::DagLog].range(first.as_slice()..=last.as_slice())? {
         let (key, value) = row?;
+        #[cfg(feature = "testkit")]
+        super::testkit::load_frame();
         let decoded = decode_kept(versions, value.value())?;
         if key.value() != disk::log_key(target, seq) || decoded.op.target != target {
             return Err(StoreError::StoreCorrupt("DAG replay sequence"));
         }
         replay(decoded)?;
+        #[cfg(feature = "testkit")]
+        super::testkit::kernel_replay();
         seq = seq.checked_add(1).ok_or(StoreError::CounterOverflow)?;
     }
     Ok(())

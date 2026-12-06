@@ -108,6 +108,7 @@ fn delivery_commit_error_latches_the_store() {
     {
         let mut tables = WriteRows::write(&txn).unwrap();
         commits::reset(&mut tables, None, options.entropy).unwrap();
+        reach::reset(&mut tables).unwrap();
         tables
             .put(Tab::Meta, b"limits", &options.limits.encode())
             .unwrap();
@@ -130,6 +131,10 @@ fn delivery_commit_error_latches_the_store() {
         stopped: false,
         #[cfg(feature = "testkit")]
         settlement_fault: Default::default(),
+        #[cfg(feature = "testkit")]
+        observations: Default::default(),
+        #[cfg(feature = "testkit")]
+        rebuild_fault: false,
     };
     let body = grant_body(repo, root_key, 1);
     let frame = encode_frame(&body, &sign_op(&secret, &body));
