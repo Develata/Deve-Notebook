@@ -2238,81 +2238,91 @@ mod tests {
 
     #[test]
     fn trusted_defensive_prepare_counts_outside_the_state() {
-        use control::Counts as _;
-        let mut pc = vec![0];
-        let mut c = PrepCounts {
-            base: 2,
-            pc: &mut pc,
-        };
-        assert_eq!(err(c.get(1)), "prepare count: below base");
-        assert_eq!(err(c.get(3)), "prepare count: event index");
-        assert_eq!(err(c.set(1, 0)), "prepare count: below base");
-        assert_eq!(err(c.set(3, 0)), "prepare count: event index");
+        crate::within(20, || {
+            use control::Counts as _;
+            let mut pc = vec![0];
+            let mut c = PrepCounts {
+                base: 2,
+                pc: &mut pc,
+            };
+            assert_eq!(err(c.get(1)), "prepare count: below base");
+            assert_eq!(err(c.get(3)), "prepare count: event index");
+            assert_eq!(err(c.set(1, 0)), "prepare count: below base");
+            assert_eq!(err(c.set(3, 0)), "prepare count: event index");
+        });
     }
 
     #[test]
     fn trusted_defensive_record_lookup() {
-        let w = Walker::new(0, 0, 8);
-        assert_eq!(
-            err(w.lookup(Key::Char(0))),
-            "walker lookup: no preceding record"
-        );
-        let w = one_record(2, Prep::VISIBLE);
-        assert_eq!(
-            err(w.lookup(Key::Char(5))),
-            "walker lookup: record coverage"
-        );
-        let mut w = one_record(2, Prep::VISIBLE);
-        w.keymap.insert(Key::Char(0), 99);
-        assert_eq!(err(w.lookup(Key::Char(1))), "walker lookup: leaf index");
-        let mut w = one_record(2, Prep::VISIBLE);
-        let leaf = w.keymap[&Key::Char(0)];
-        w.keymap.remove(&Key::Char(0));
-        w.keymap.insert(Key::Char(1), leaf);
-        assert_eq!(
-            err(w.lookup(Key::Char(1))),
-            "walker lookup: missing record in leaf"
-        );
+        crate::within(20, || {
+            let w = Walker::new(0, 0, 8);
+            assert_eq!(
+                err(w.lookup(Key::Char(0))),
+                "walker lookup: no preceding record"
+            );
+            let w = one_record(2, Prep::VISIBLE);
+            assert_eq!(
+                err(w.lookup(Key::Char(5))),
+                "walker lookup: record coverage"
+            );
+            let mut w = one_record(2, Prep::VISIBLE);
+            w.keymap.insert(Key::Char(0), 99);
+            assert_eq!(err(w.lookup(Key::Char(1))), "walker lookup: leaf index");
+            let mut w = one_record(2, Prep::VISIBLE);
+            let leaf = w.keymap[&Key::Char(0)];
+            w.keymap.remove(&Key::Char(0));
+            w.keymap.insert(Key::Char(1), leaf);
+            assert_eq!(
+                err(w.lookup(Key::Char(1))),
+                "walker lookup: missing record in leaf"
+            );
+        });
     }
 
     #[test]
     fn trusted_defensive_record_splits() {
-        let mut w = one_record(2, Prep::VISIBLE);
-        let c = w.lookup(Key::Char(0)).unwrap();
-        assert_eq!(
-            err(w.split_before(c, 2)),
-            "walker split before: offset outside record"
-        );
-        assert_eq!(err(w.split_after(c, 0)), "walker split after: empty head");
+        crate::within(20, || {
+            let mut w = one_record(2, Prep::VISIBLE);
+            let c = w.lookup(Key::Char(0)).unwrap();
+            assert_eq!(
+                err(w.split_before(c, 2)),
+                "walker split before: offset outside record"
+            );
+            assert_eq!(err(w.split_after(c, 0)), "walker split after: empty head");
+        });
     }
 
     #[test]
     fn trusted_defensive_event_numbering() {
-        let mut w = Walker::new(0, 0, 8);
-        assert_eq!(
-            err(w.start_event(1)),
-            "walker apply: nonconsecutive event index"
-        );
-        let mut w = Walker::new(3, 0, 8);
-        assert_eq!(
-            err(w.start_event(2)),
-            "walker apply: nonconsecutive event index"
-        );
+        crate::within(20, || {
+            let mut w = Walker::new(0, 0, 8);
+            assert_eq!(
+                err(w.start_event(1)),
+                "walker apply: nonconsecutive event index"
+            );
+            let mut w = Walker::new(3, 0, 8);
+            assert_eq!(
+                err(w.start_event(2)),
+                "walker apply: nonconsecutive event index"
+            );
+        });
     }
 
     /// `count_targets`'s recorded targets of a delete.
     #[test]
     fn trusted_defensive_delete_targets() {
-        let mut w = one_record(1, Prep::VISIBLE);
-        assert_eq!(
-            err(w.count_targets(1, true)),
-            "walker delete targets: missing record"
-        );
-        w.targets.push((1, 3));
-        assert_eq!(
-            err(w.count_targets(1, true)),
-            "walker delete targets: pool bounds"
-        );
+        crate::within(20, || {
+            let mut w = one_record(1, Prep::VISIBLE);
+            assert_eq!(
+                err(w.count_targets(1, true)),
+                "walker delete targets: missing record"
+            );
+            w.targets.push((1, 3));
+            assert_eq!(
+                err(w.count_targets(1, true)),
+                "walker delete targets: pool bounds"
+            );
+        });
     }
 
     /// `shift`'s insert-state step: an insert moving forward whose
@@ -2320,73 +2330,79 @@ mod tests {
     /// whose characters are not visible there.
     #[test]
     fn trusted_defensive_shift_insert_state() {
-        let store = store_with(&[pending(1, vec![], Kind::Insert, 0, 1, "x")]);
-        let mut w = one_record(1, Prep::VISIBLE);
-        assert_eq!(
-            err(w.shift(&store, 0, true)),
-            "walker shift: insert prepare state"
-        );
-        let mut w = one_record(1, Prep::ABSENT);
-        assert_eq!(
-            err(w.shift(&store, 0, false)),
-            "walker shift: insert prepare state"
-        );
-        let mut w = one_record(1, deleted(1));
-        assert_eq!(
-            err(w.shift(&store, 0, false)),
-            "walker shift: insert prepare state"
-        );
+        crate::within(20, || {
+            let store = store_with(&[pending(1, vec![], Kind::Insert, 0, 1, "x")]);
+            let mut w = one_record(1, Prep::VISIBLE);
+            assert_eq!(
+                err(w.shift(&store, 0, true)),
+                "walker shift: insert prepare state"
+            );
+            let mut w = one_record(1, Prep::ABSENT);
+            assert_eq!(
+                err(w.shift(&store, 0, false)),
+                "walker shift: insert prepare state"
+            );
+            let mut w = one_record(1, deleted(1));
+            assert_eq!(
+                err(w.shift(&store, 0, false)),
+                "walker shift: insert prepare state"
+            );
+        });
     }
 
     /// Flips name primary ops only.
     #[test]
     fn trusted_defensive_flips_of_a_control_op() {
-        let mut undo = pending(2, vec![0], Kind::Undo, 0, 1, "");
-        undo.ctl = vec![0];
-        undo.low = 0;
-        let store = store_with(&[pending(1, vec![], Kind::Insert, 0, 1, "x"), undo]);
-        let flips = [Flip {
-            op: 1,
-            undone: true,
-        }];
-        let mut w = one_record(1, Prep::VISIBLE);
-        assert_eq!(
-            err(w.apply_prep_flips(&store, &flips)),
-            "walker prepare flips: control target"
-        );
-        let mut doc = Doc::with_capacity(8);
-        let effect = Effect {
-            flips: &flips,
-            undone: &|_| Ok(false),
-            doc: &mut doc,
-        };
-        assert_eq!(
-            err(w.apply_eff_flips(&store, effect)),
-            "walker effect flips: control target"
-        );
+        crate::within(20, || {
+            let mut undo = pending(2, vec![0], Kind::Undo, 0, 1, "");
+            undo.ctl = vec![0];
+            undo.low = 0;
+            let store = store_with(&[pending(1, vec![], Kind::Insert, 0, 1, "x"), undo]);
+            let flips = [Flip {
+                op: 1,
+                undone: true,
+            }];
+            let mut w = one_record(1, Prep::VISIBLE);
+            assert_eq!(
+                err(w.apply_prep_flips(&store, &flips)),
+                "walker prepare flips: control target"
+            );
+            let mut doc = Doc::with_capacity(8);
+            let effect = Effect {
+                flips: &flips,
+                undone: &|_| Ok(false),
+                doc: &mut doc,
+            };
+            assert_eq!(
+                err(w.apply_eff_flips(&store, effect)),
+                "walker effect flips: control target"
+            );
+        });
     }
 
     /// The effect flips of a delete whose recorded targets are missing.
     #[test]
     fn trusted_defensive_effect_flips_of_a_delete() {
-        let store = store_with(&[
-            pending(1, vec![], Kind::Insert, 0, 1, "x"),
-            pending(2, vec![0], Kind::Delete, 0, 1, ""),
-        ]);
-        let mut w = one_record(1, Prep::VISIBLE);
-        let flips = [Flip {
-            op: 1,
-            undone: true,
-        }];
-        let mut doc = Doc::with_capacity(8);
-        let effect = Effect {
-            flips: &flips,
-            undone: &|_| Ok(false),
-            doc: &mut doc,
-        };
-        assert_eq!(
-            err(w.apply_eff_flips(&store, effect)),
-            "walker delete targets: missing record"
-        );
+        crate::within(20, || {
+            let store = store_with(&[
+                pending(1, vec![], Kind::Insert, 0, 1, "x"),
+                pending(2, vec![0], Kind::Delete, 0, 1, ""),
+            ]);
+            let mut w = one_record(1, Prep::VISIBLE);
+            let flips = [Flip {
+                op: 1,
+                undone: true,
+            }];
+            let mut doc = Doc::with_capacity(8);
+            let effect = Effect {
+                flips: &flips,
+                undone: &|_| Ok(false),
+                doc: &mut doc,
+            };
+            assert_eq!(
+                err(w.apply_eff_flips(&store, effect)),
+                "walker delete targets: missing record"
+            );
+        });
     }
 }

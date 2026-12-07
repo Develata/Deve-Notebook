@@ -924,34 +924,36 @@ mod tests {
     // `Store::rec` and `ctl` indexes, and the character lookup.
     #[test]
     fn trusted_defensive_store_indexes() {
-        use crate::text::egwalker::store::Pending;
-        use deve_model::{ActorId, IntentId};
-        let mut store = Store::default();
-        assert_eq!(store.try_rec(0).err(), Some("store record: event index"));
-        assert_eq!(store.try_ctl(0).err(), Some("store control: event index"));
-        assert_eq!(
-            store.event_of_char(0).err(),
-            Some("store character: insert index")
-        );
-        store
-            .push(&Pending {
-                id: OpId::from_u64(1),
-                author: ActorId::from_u64(1),
-                intent: IntentId::from_u64(1),
-                parents: Vec::new(),
-                kind: Kind::Insert,
-                pos: 0,
-                len: 2,
-                text: "ab".into(),
-                ctl: Vec::new(),
-                low: 0,
-            })
-            .unwrap();
-        assert_eq!(store.try_ctl(0).err(), Some("store control: primary event"));
-        assert!(store.event_of_char(1).is_ok());
-        assert_eq!(
-            store.event_of_char(2).err(),
-            Some("store character: insert coverage")
-        );
+        crate::within(20, || {
+            use crate::text::egwalker::store::Pending;
+            use deve_model::{ActorId, IntentId};
+            let mut store = Store::default();
+            assert_eq!(store.try_rec(0).err(), Some("store record: event index"));
+            assert_eq!(store.try_ctl(0).err(), Some("store control: event index"));
+            assert_eq!(
+                store.event_of_char(0).err(),
+                Some("store character: insert index")
+            );
+            store
+                .push(&Pending {
+                    id: OpId::from_u64(1),
+                    author: ActorId::from_u64(1),
+                    intent: IntentId::from_u64(1),
+                    parents: Vec::new(),
+                    kind: Kind::Insert,
+                    pos: 0,
+                    len: 2,
+                    text: "ab".into(),
+                    ctl: Vec::new(),
+                    low: 0,
+                })
+                .unwrap();
+            assert_eq!(store.try_ctl(0).err(), Some("store control: primary event"));
+            assert!(store.event_of_char(1).is_ok());
+            assert_eq!(
+                store.event_of_char(2).err(),
+                Some("store character: insert coverage")
+            );
+        });
     }
 }

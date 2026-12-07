@@ -9,7 +9,9 @@
 mod common;
 
 mod trusted {
-    use super::common::replay_past::{Applied, RefPast, WrongPast};
+    use super::common::replay_past::{
+        Applied, RefPast, WrongPast, asked_since, text_questions, tree_questions,
+    };
     use super::common::tree_undo_fixtures::{create, mv, node, tree_revert, tree_undo};
     use super::common::undo_fixtures::{delete, insert, op, revert, undo};
     use deve_crdt::testkit::{
@@ -41,12 +43,23 @@ mod trusted {
     fn within<T: Send + 'static>(secs: u64, case: impl FnOnce() -> T + Send + 'static) -> T {
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let _ = tx.send(case());
+            // The case's whole result, or its panic's message, is the
+            // thread's last send.
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(case)).map_err(|p| {
+                p.downcast_ref::<&str>()
+                    .map(|m| m.to_string())
+                    .or_else(|| p.downcast_ref::<String>().cloned())
+                    .unwrap_or_default()
+            });
+            let _ = tx.send(r);
         });
         match rx.recv_timeout(Duration::from_secs(secs)) {
-            Ok(v) => v,
+            Ok(Ok(v)) => v,
+            Ok(Err(m)) => panic!("case panicked: {m}"),
             Err(mpsc::RecvTimeoutError::Timeout) => panic!("case did not finish within {secs} s"),
-            Err(mpsc::RecvTimeoutError::Disconnected) => panic!("case panicked"),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                panic!("case thread ended without a result")
+            }
         }
     }
 
@@ -92,6 +105,17 @@ mod trusted {
         match r {
             Ok(()) => panic!("expected LogCorrupt, got Ok"),
             Err(e) => e.reason,
+        }
+    }
+
+    /// The reason of a `LogCorrupt` that names `event`, the event replayed.
+    fn reason_at(r: Result<(), LogCorrupt>, event: OpId) -> &'static str {
+        match r {
+            Ok(()) => panic!("expected LogCorrupt, got Ok"),
+            Err(e) => {
+                assert_eq!(e.event, event, "LogCorrupt names the replayed event");
+                e.reason
+            }
         }
     }
 
@@ -177,59 +201,6 @@ mod trusted {
             .collect()
     }
 
-    /// The questions the entry must ask `past` for text event `e`, by the
-    /// test's own `k*` (`Applied`): the cover candidates (the intent's
-    /// inserts and deletes) and the `Revert` targets at or above `k*`.
-    fn text_questions(applied: &Applied, kept: &[TextEvent], e: &TextEvent) -> Vec<(OpId, OpId)> {
-        let parents: Vec<OpId> = e.text_parents.iter().copied().collect();
-        let k = applied.k_star(&parents);
-        let at_or_above = |o: &OpId| applied.index(o).expect("applied") >= k;
-        let mut q: Vec<(OpId, OpId)> = match &e.op {
-            TextOp::Undo { target } => kept
-                .iter()
-                .filter(|o| matches!(o.op, TextOp::Insert { .. } | TextOp::Delete { .. }))
-                .filter(|o| o.author == target.author && o.intent == target.intent)
-                .map(|o| o.id)
-                .filter(at_or_above)
-                .map(|o| (e.id, o))
-                .collect(),
-            TextOp::Revert { targets } => targets
-                .iter()
-                .copied()
-                .filter(at_or_above)
-                .map(|o| (e.id, o))
-                .collect(),
-            _ => Vec::new(),
-        };
-        q.sort();
-        q
-    }
-
-    /// The questions for tree event `e`: every cover candidate (the
-    /// intent's moves) and every `Revert` target.
-    fn tree_questions(kept: &[TreeEvent], e: &TreeEvent) -> Vec<(OpId, OpId)> {
-        let mut q: Vec<(OpId, OpId)> = match &e.op {
-            TreeOp::Undo { target } => kept
-                .iter()
-                .filter(|o| matches!(o.op, TreeOp::Move(_)))
-                .filter(|o| o.author == target.author && o.intent == target.intent)
-                .map(|o| (e.id, o.id))
-                .collect(),
-            TreeOp::Revert { targets } => targets.iter().map(|&t| (e.id, t)).collect(),
-            TreeOp::Move(_) => Vec::new(),
-        };
-        q.sort();
-        q
-    }
-
-    /// The questions `past` recorded since `from`, sorted, with their
-    /// multiplicity.
-    fn asked_since(past: &RefPast, from: usize) -> Vec<(OpId, OpId)> {
-        let mut q = past.asked[from..].to_vec();
-        q.sort();
-        q
-    }
-
     /// `apply` over `events` and the entry over the accepted ones, compared
     /// after each step. Each entry step asks `past` exactly the expected
     /// questions, once each, and counts them (group B). From `switch` on, the entry's replica continues by
@@ -296,8 +267,17 @@ mod trusted {
     }
 
     fn tree_run(events: &[TreeEvent], switch: usize, ctx: &str) -> (MoveTree, MoveTree) {
+        tree_run_with(events, switch, ctx, true)
+    }
+
+    /// [`tree_run`]; with `strict`, every event must be valid.
+    fn tree_run_with(
+        events: &[TreeEvent],
+        switch: usize,
+        ctx: &str,
+        strict: bool,
+    ) -> (MoveTree, MoveTree) {
         let (mut a, mut b) = (MoveTree::default(), MoveTree::default());
-        let strict = true;
         let mut past = RefPast::default();
         let mut kept = Vec::new();
         let mut accepted = 0;
@@ -511,11 +491,36 @@ mod trusted {
     /// accepts, in a random causal order: the entry against `apply`.
     #[test]
     fn trusted_parent_closed_subsets() {
+        // A fixed witness that is not a prefix of its delivery order: `2`
+        // is skipped and `3` after it is kept.
+        let text = [
+            insert(1, A, 1, &[], 0, "a"),
+            insert(2, B, 2, &[], 0, "b"),
+            insert(3, A, 3, &[1], 1, "c"),
+        ];
+        text_run(
+            &[text[0].clone(), text[2].clone()],
+            EgWalkerText::new,
+            usize::MAX,
+            "text witness",
+        );
+        let tree = [
+            create(1, A, 1, &[], ROOT, "a"),
+            create(2, B, 2, &[], ROOT, "b"),
+            create(3, A, 3, &[1], node(1), "c"),
+        ];
+        tree_run(
+            &[tree[0].clone(), tree[2].clone()],
+            usize::MAX,
+            "tree witness",
+        );
+        let mut non_prefix = [0u32; 2];
         for seed in 0..20 {
             let mut rng = Rng::new(0x2c80 + seed);
             for events in text_histories(seed) {
                 let order = ordered(&events, &mut rng);
                 let mut kept = std::collections::BTreeSet::new();
+                let mut skipped = false;
                 let subset: Vec<TextEvent> = order
                     .into_iter()
                     .filter(|e| {
@@ -523,6 +528,9 @@ mod trusted {
                             rng.below(4) != 0 && e.text_parents.iter().all(|p| kept.contains(p));
                         if keep {
                             kept.insert(e.id);
+                            non_prefix[0] += u32::from(skipped);
+                        } else {
+                            skipped = true;
                         }
                         keep
                     })
@@ -537,12 +545,16 @@ mod trusted {
             for events in tree_histories(seed) {
                 let order = ordered(&events, &mut rng);
                 let mut kept = std::collections::BTreeSet::new();
+                let mut skipped = false;
                 let subset: Vec<TreeEvent> = order
                     .into_iter()
                     .filter(|e| {
                         let keep = rng.below(4) != 0 && e.parents.iter().all(|p| kept.contains(p));
                         if keep {
                             kept.insert(e.id);
+                            non_prefix[1] += u32::from(skipped);
+                        } else {
+                            skipped = true;
                         }
                         keep
                     })
@@ -550,6 +562,8 @@ mod trusted {
                 tree_run(&subset, usize::MAX, &format!("tree subset {seed}"));
             }
         }
+        // Kept events after a skipped one, text and tree.
+        assert!(non_prefix.iter().all(|&n| n > 0), "{non_prefix:?}");
     }
 
     /// The invalid-event generators reach every `Defect`, and `apply`
@@ -558,7 +572,38 @@ mod trusted {
     #[test]
     fn trusted_generator_covers_every_defect() {
         use deve_crdt::testkit::Defect;
+        // The `ReplayError` class `apply` answers for each defect.
+        fn want(d: Defect) -> &'static str {
+            match d {
+                Defect::DuplicateId => "DuplicateEvent",
+                Defect::MissingParent => "MissingParent",
+                Defect::PositionPastEnd | Defect::DeletePastEnd => "OutOfRange",
+                Defect::EmptyInsert | Defect::EmptyDelete => "EmptyOperation",
+                Defect::EmptyCover => "EmptyUndo",
+                Defect::EmptyTargets
+                | Defect::UnappliedTarget
+                | Defect::PrimaryTarget
+                | Defect::UnsortedTargets
+                | Defect::RepeatedTargets
+                | Defect::TargetOutsidePast => "InvalidRevert",
+                Defect::ReservedChild => "ReservedNode",
+                Defect::UncreatedChild | Defect::ConcurrentChild => "UnknownNode",
+            }
+        }
+        let check = |r: Result<(), ReplayError>, d: Defect, bad: &dyn std::fmt::Debug| {
+            assert_eq!(class(&r).as_deref(), Some(want(d)), "{d:?}: {bad:?}");
+        };
         let mut seen = std::collections::BTreeSet::new();
+        // Applied IDs and intents at the generator's first sentinels.
+        let first = insert(0xdead_0000, A, 1, &[], 0, "x");
+        let mut r = EgWalkerText::new();
+        r.apply(&first).unwrap();
+        for seed in 0..200 {
+            let mut rng = Rng::new(seed);
+            let mut next_id = 0xdead_0000 - 1;
+            let (bad, d) = invalid_text_event(std::slice::from_ref(&first), &mut rng, &mut next_id);
+            check(r.clone().apply(&bad), d, &bad);
+        }
         for seed in 0..10 {
             let mut rng = Rng::new(0x2c90 + seed);
             let events = &text_histories(seed)[1];
@@ -567,7 +612,7 @@ mod trusted {
             for (k, e) in events.iter().enumerate() {
                 for _ in 0..8 {
                     let (bad, d) = invalid_text_event(&events[..k], &mut rng, &mut next_id);
-                    assert!(r.clone().apply(&bad).is_err(), "{d:?}: accepted {bad:?}");
+                    check(r.clone().apply(&bad), d, &bad);
                     seen.insert(format!("{d:?}"));
                 }
                 r.apply(e).unwrap();
@@ -577,7 +622,7 @@ mod trusted {
             for (k, e) in events.iter().enumerate() {
                 for _ in 0..8 {
                     let (bad, d) = invalid_tree_event(events, k, &mut rng, &mut next_id);
-                    assert!(t.clone().apply(&bad).is_err(), "{d:?}: accepted {bad:?}");
+                    check(t.clone().apply(&bad), d, &bad);
                     seen.insert(format!("{d:?}"));
                 }
                 t.apply(e).unwrap();
@@ -635,6 +680,33 @@ mod trusted {
                 &format!("seed {seed}"),
                 false,
             );
+        }
+        assert!(rejected > 0, "the filter never rejected an event");
+    }
+
+    /// Group A: filtered histories, tree.
+    #[test]
+    fn trusted_tree_filtered_histories() {
+        let mut rejected = 0;
+        for seed in 0..20 {
+            let mut rng = Rng::new(0x2ca0 + seed);
+            let events = &tree_histories(seed)[1];
+            let order = ordered(events, &mut rng);
+            let mut mixed = Vec::new();
+            let mut next_id = 20_000_000;
+            let mut generated = 0;
+            for k in 0..order.len() {
+                if rng.below(3) == 0 {
+                    mixed.push(invalid_tree(&order, k, &mut rng, &mut next_id));
+                    generated += 1;
+                }
+                mixed.push(order[k].clone());
+            }
+            let mut probe = MoveTree::default();
+            let refused = mixed.iter().filter(|e| probe.apply(e).is_err()).count();
+            assert_eq!(refused, generated, "seed {seed}");
+            rejected += refused;
+            tree_run_with(&mixed, usize::MAX, &format!("seed {seed}"), false);
         }
         assert!(rejected > 0, "the filter never rejected an event");
     }
@@ -1089,7 +1161,10 @@ mod trusted {
             wrong.exact.add_text(&second);
             r.apply_admitted(&second, &mut wrong)
         });
-        assert_eq!(reason(r), "walker shift: moving primary is undone");
+        assert_eq!(
+            reason_at(r, op(5)),
+            "walker shift: moving primary is undone"
+        );
     }
 
     // Each point of use an incorrect membership answer reaches.
@@ -1375,7 +1450,7 @@ mod trusted {
             past.add_text(&e);
             r.apply_admitted(&e, &mut past)
         });
-        assert_eq!(reason(r), "text numbering: store capacity");
+        assert_eq!(reason_at(r, op(1)), "text numbering: store capacity");
     }
 
     #[test]
@@ -1458,14 +1533,15 @@ mod trusted {
             create(2, B, 2, &[], ROOT, "b"),
             mv(3, B, 3, &[2], n(1), n(2), "c"),
         ];
-        let mut a = MoveTree::default();
-        a.apply(&events[0]).unwrap();
-        a.apply(&events[1]).unwrap();
-        assert!(matches!(
-            a.apply(&events[2]),
-            Err(ReplayError::UnknownNode { .. })
-        ));
         within(20, move || {
+            let mut a = MoveTree::default();
+            a.apply(&events[0]).unwrap();
+            a.apply(&events[1]).unwrap();
+            assert!(matches!(
+                a.apply(&events[2]),
+                Err(ReplayError::UnknownNode { .. })
+            ));
+            drop(a);
             let mut t = MoveTree::default();
             tree_entry_last_into(&events, &mut t).unwrap();
             let _ = (t.nodes(), t.undone(), t.control());
@@ -1514,7 +1590,10 @@ mod trusted {
         sound_checks: u64,
         /// `Ok` answers with the exact past, and with an incorrect one.
         ok_exact: u64,
+        /// `Ok` answers after an incorrect answer in the same call, and
+        /// later `Ok` answers on the replica that kept one.
         ok_flipped: u64,
+        ok_after_flip: u64,
         reasons: std::collections::BTreeMap<&'static str, u64>,
     }
 
@@ -1526,6 +1605,7 @@ mod trusted {
             self.sound_checks += t.sound_checks;
             self.ok_exact += t.ok_exact;
             self.ok_flipped += t.ok_flipped;
+            self.ok_after_flip += t.ok_after_flip;
             for (r, n) in t.reasons {
                 *self.reasons.entry(r).or_default() += n;
             }
@@ -1555,6 +1635,7 @@ mod trusted {
                 };
                 let mut r = EgWalkerText::new();
                 let mut oracle = EgWalkerText::new();
+                let mut after_flip = false;
                 for (k, e) in events.iter().enumerate() {
                     let mut offer = vec![e.clone()];
                     if rng.below(3) == 0 {
@@ -1574,12 +1655,16 @@ mod trusted {
                             past.exact.add_text(&e);
                         }
                         let mut copy = r.clone();
+                        let f0 = past.flipped;
                         match copy.apply_admitted(&e, &mut past) {
                             Ok(()) => {
                                 if past.per_mille == 0 {
                                     tally.ok_exact += 1;
-                                } else {
+                                } else if past.flipped > f0 {
                                     tally.ok_flipped += 1;
+                                    after_flip = true;
+                                } else if after_flip {
+                                    tally.ok_after_flip += 1;
                                 }
                                 tally.accepted_invalid += u64::from(!valid);
                                 // With the exact past, the text entry keeps
@@ -1630,7 +1715,7 @@ mod trusted {
         }
         assert!(total.refused > 0 && total.flipped > 0 && total.sound_checks == 30);
         assert!(
-            total.ok_exact > 0 && total.ok_flipped > 0,
+            total.ok_exact > 0 && total.ok_flipped > 0 && total.ok_after_flip > 0,
             "{} {}",
             total.ok_exact,
             total.ok_flipped
@@ -1677,6 +1762,7 @@ mod trusted {
                 let mut t = MoveTree::default();
                 let mut oracle = MoveTree::default();
                 let mut accepted: Vec<OpId> = Vec::new();
+                let mut after_flip = false;
                 let mut next_id = 30_000_000;
                 for (k, e) in events.iter().enumerate() {
                     let mut offer = vec![e.clone()];
@@ -1695,13 +1781,21 @@ mod trusted {
                             past.exact.add_tree(&e);
                         }
                         let mut copy = t.clone();
+                        let f0 = past.flipped;
                         match copy.apply_admitted(&e, &mut past) {
                             Ok(()) => {
-                                accepted.push(e.id);
+                                // Parents for the continuation: events both
+                                // replicas hold.
+                                if valid {
+                                    accepted.push(e.id);
+                                }
                                 if past.per_mille == 0 {
                                     tally.ok_exact += 1;
-                                } else {
+                                } else if past.flipped > f0 {
                                     tally.ok_flipped += 1;
+                                    after_flip = true;
+                                } else if after_flip {
+                                    tally.ok_after_flip += 1;
                                 }
                                 tally.accepted_invalid += u64::from(!valid);
                                 t = copy;
@@ -1733,6 +1827,7 @@ mod trusted {
                     let mut next = create(60_000_000, A, 60_000_000, &[], ROOT, "z");
                     next.parents = accepted.iter().copied().collect();
                     t.apply(&next).expect("a valid continuation");
+                    let _ = (t.nodes(), t.undone(), t.control());
                     oracle.apply(&next).expect("a valid continuation");
                     if tally.accepted_invalid == 0 {
                         same_tree(&oracle, &t, &format!("seed {seed}, continued"));
@@ -1745,7 +1840,7 @@ mod trusted {
         }
         assert!(total.refused > 0 && total.flipped > 0 && total.sound_checks == 30);
         assert!(
-            total.ok_exact > 0 && total.ok_flipped > 0,
+            total.ok_exact > 0 && total.ok_flipped > 0 && total.ok_after_flip > 0,
             "{} {}",
             total.ok_exact,
             total.ok_flipped

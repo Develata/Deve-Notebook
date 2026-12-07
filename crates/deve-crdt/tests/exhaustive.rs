@@ -202,7 +202,7 @@
 
 mod common;
 
-use common::replay_past::RefPast;
+use common::replay_past::{Applied, RefPast, asked_since, text_questions, tree_questions};
 use deve_crdt::causal_order;
 use deve_crdt::testkit::tree_stats;
 use deve_crdt::text::{EgWalkerText, ReferenceText, TextReplica, VisibleChar, to_string};
@@ -341,6 +341,9 @@ impl TextReplicas {
 pub(crate) struct Trusted {
     replica: EgWalkerText,
     past: RefPast,
+    /// The events replayed, in order, for the expected questions.
+    applied: Applied,
+    kept: Vec<TextEvent>,
 }
 
 impl Trusted {
@@ -354,6 +357,8 @@ impl Trusted {
         trace: &dyn Fn() -> String,
     ) {
         self.past.add_text(event);
+        let questions = text_questions(&self.applied, &self.kept, event);
+        let from = self.past.asked.len();
         let before = self.replica.replay_counters();
         if let Err(err) = self.replica.apply_admitted(event, &mut self.past) {
             panic!(
@@ -363,6 +368,18 @@ impl Trusted {
             );
         }
         let after = self.replica.replay_counters();
+        assert!(
+            asked_since(&self.past, from) == questions
+                && after.past_questions - before.past_questions == questions.len() as u64,
+            "the trusted entry asked {:?} ({} counted), expected {questions:?}:
+{}",
+            asked_since(&self.past, from),
+            after.past_questions - before.past_questions,
+            trace()
+        );
+        let parents: Vec<OpId> = event.text_parents.iter().copied().collect();
+        self.applied.push(event.id, &parents);
+        self.kept.push(event.clone());
         let r = &self.replica;
         assert!(
             after.judgments == before.judgments
@@ -1819,6 +1836,12 @@ fn tree_apply(state: &MoveTree, x: &TreeEvent, want: &TreeOutput, all: &[&TreeEv
     let mut trusted = state.clone();
     let before = trusted.replay_counters();
     let mut past = RefPast::of_tree(all.iter().copied());
+    let kept: Vec<TreeEvent> = all
+        .iter()
+        .filter(|e| e.id != x.id)
+        .map(|&e| e.clone())
+        .collect();
+    let questions = tree_questions(&kept, x);
     trusted.apply_admitted(x, &mut past).unwrap_or_else(|err| {
         panic!(
             "the trusted entry refused an in-bound event: {err}
@@ -1827,6 +1850,16 @@ fn tree_apply(state: &MoveTree, x: &TreeEvent, want: &TreeOutput, all: &[&TreeEv
         )
     });
     let after = trusted.replay_counters();
+    assert!(
+        asked_since(&past, 0) == questions
+            && after.past_questions - before.past_questions == questions.len() as u64,
+        "the trusted entry asked {:?} ({} counted), expected {questions:?}, id {} last:
+{}",
+        asked_since(&past, 0),
+        after.past_questions - before.past_questions,
+        rank(&x.id.0),
+        tree_trace(all),
+    );
     let mut state = state.clone();
     state
         .apply(x)

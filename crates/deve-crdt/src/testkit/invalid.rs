@@ -19,6 +19,7 @@ use deve_model::{
     ActorId, Frontier, IntentId, IntentKey, NodeId, NodeKind, NodeRef, OpId, TextEvent, TextOp,
     TreeEvent, TreeMove, TreeOp,
 };
+use std::collections::BTreeSet;
 
 /// The one defect an invalid event carries.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -82,32 +83,70 @@ fn tree(id: u64, parents: Frontier, op: TreeOp) -> TreeEvent {
     }
 }
 
-/// An intent no generated history uses.
-fn unused_intent() -> IntentKey {
-    IntentKey {
-        author: ActorId::from_u64(0xdead),
-        intent: IntentId::from_u64(0xdead),
-    }
+/// The IDs and intents of the applied events. Every sentinel is chosen
+/// outside them, never assumed absent.
+struct Used {
+    ids: BTreeSet<OpId>,
+    intents: BTreeSet<(ActorId, IntentId)>,
 }
 
-/// An ID no applied event has.
-const UNKNOWN: u64 = 0xdead_0000;
+impl Used {
+    fn new(events: impl Iterator<Item = (OpId, ActorId, IntentId)>) -> Self {
+        let mut u = Used {
+            ids: BTreeSet::new(),
+            intents: BTreeSet::new(),
+        };
+        for (id, author, intent) in events {
+            u.ids.insert(id);
+            u.intents.insert((author, intent));
+        }
+        u
+    }
+
+    /// The next ID from `next_id` that no applied event has.
+    fn next(&self, next_id: &mut u64) -> u64 {
+        loop {
+            *next_id += 1;
+            if !self.ids.contains(&OpId::from_u64(*next_id)) {
+                return *next_id;
+            }
+        }
+    }
+
+    /// An ID no applied event has, other than `id`.
+    fn unknown(&self, id: u64) -> u64 {
+        (0xdead_0000..)
+            .find(|&v| v != id && !self.ids.contains(&OpId::from_u64(v)))
+            .expect("a free ID")
+    }
+
+    /// An intent no applied op has.
+    fn unused_intent(&self) -> IntentKey {
+        let author = ActorId::from_u64(0xdead);
+        let intent = (0xdead..)
+            .map(IntentId::from_u64)
+            .find(|&i| !self.intents.contains(&(author, i)))
+            .expect("a free intent");
+        IntentKey { author, intent }
+    }
+}
 
 fn pick<T: Copy>(v: &[T], rng: &mut Rng) -> T {
     v[rng.below(v.len() as u64) as usize]
 }
 
 /// An invalid text event after `applied`, which must be a valid sequence
-/// in causal order. Its ID is the next of `next_id` unless the defect is
-/// [`Defect::DuplicateId`]. Its parents are the last applied event, unless
+/// in causal order. Its ID is the next of `next_id` that no applied event
+/// has, unless the defect is [`Defect::DuplicateId`]. Its parents are the last applied event, unless
 /// the defect is in the parents.
 pub fn invalid_text_event(
     applied: &[TextEvent],
     rng: &mut Rng,
     next_id: &mut u64,
 ) -> (TextEvent, Defect) {
-    *next_id += 1;
-    let id = *next_id;
+    let used = Used::new(applied.iter().map(|e| (e.id, e.author, e.intent)));
+    let id = used.next(next_id);
+    let unknown = used.unknown(id);
     let last: Frontier = applied.last().map(|e| e.id).into_iter().collect();
     let control: Vec<OpId> = applied
         .iter()
@@ -130,7 +169,7 @@ pub fn invalid_text_event(
         1 => (
             text(
                 id,
-                [OpId::from_u64(UNKNOWN)].into_iter().collect(),
+                [OpId::from_u64(unknown)].into_iter().collect(),
                 TextOp::Insert {
                     pos: 0,
                     text: "q".into(),
@@ -177,13 +216,13 @@ pub fn invalid_text_event(
                 id,
                 last,
                 TextOp::Undo {
-                    target: unused_intent(),
+                    target: used.unused_intent(),
                 },
             ),
             Defect::EmptyCover,
         ),
         8 => (
-            revert(vec![OpId::from_u64(UNKNOWN)], last),
+            revert(vec![OpId::from_u64(unknown)], last),
             Defect::UnappliedTarget,
         ),
         9 if !primary.is_empty() => (
@@ -214,8 +253,8 @@ pub fn invalid_text_event(
 }
 
 /// An invalid tree event, offered after `history[..k]`, which must be a
-/// valid sequence in causal order. Its ID is the next of `next_id` unless
-/// the defect is [`Defect::DuplicateId`]. Its parents are those of
+/// valid sequence in causal order. Its ID is the next of `next_id` that no
+/// applied event has, unless the defect is [`Defect::DuplicateId`]. Its parents are those of
 /// `history[k]` (if any), unless the defect is in the parents.
 pub fn invalid_tree_event(
     history: &[TreeEvent],
@@ -223,9 +262,10 @@ pub fn invalid_tree_event(
     rng: &mut Rng,
     next_id: &mut u64,
 ) -> (TreeEvent, Defect) {
-    *next_id += 1;
-    let id = *next_id;
     let applied = &history[..k.min(history.len())];
+    let used = Used::new(applied.iter().map(|e| (e.id, e.author, e.intent)));
+    let id = used.next(next_id);
+    let unknown = used.unknown(id);
     let parents: Frontier = history
         .get(k)
         .map(|e| e.parents.clone())
@@ -261,7 +301,7 @@ pub fn invalid_tree_event(
         1 => (
             tree(
                 id,
-                [OpId::from_u64(UNKNOWN)].into_iter().collect(),
+                [OpId::from_u64(unknown)].into_iter().collect(),
                 TreeOp::Move(TreeMove {
                     child: NodeRef::New(NodeKind::Dir),
                     new_parent: NodeId::ROOT,
@@ -275,7 +315,7 @@ pub fn invalid_tree_event(
             Defect::UnappliedTarget,
         ),
         3 => (
-            move_of(NodeId(OpId::from_u64(UNKNOWN).0), parents),
+            move_of(NodeId(OpId::from_u64(unknown).0), parents),
             Defect::UncreatedChild,
         ),
         4 => (move_of(NodeId::TRASH, parents), Defect::ReservedChild),
@@ -309,7 +349,7 @@ pub fn invalid_tree_event(
                 id,
                 parents,
                 TreeOp::Undo {
-                    target: unused_intent(),
+                    target: used.unused_intent(),
                 },
             ),
             Defect::EmptyCover,

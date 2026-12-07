@@ -3,7 +3,7 @@
 //! from the test's own event list, never by a kernel.
 
 use deve_crdt::{LogCorrupt, ReplayPast};
-use deve_model::{OpId, TextEvent, TreeEvent};
+use deve_model::{OpId, TextEvent, TextOp, TreeEvent, TreeOp};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The replay past over the parents of the events it was told about: the
@@ -177,4 +177,57 @@ impl ReplayPast for WrongPast {
             None => self.exact.contains(event, candidate),
         }
     }
+}
+
+/// The questions the entry must ask `past` for text event `e`, by the
+/// test's own `k*` (`Applied`): the cover candidates (the intent's
+/// inserts and deletes) and the `Revert` targets at or above `k*`.
+pub fn text_questions(applied: &Applied, kept: &[TextEvent], e: &TextEvent) -> Vec<(OpId, OpId)> {
+    let parents: Vec<OpId> = e.text_parents.iter().copied().collect();
+    let k = applied.k_star(&parents);
+    let at_or_above = |o: &OpId| applied.index(o).expect("applied") >= k;
+    let mut q: Vec<(OpId, OpId)> = match &e.op {
+        TextOp::Undo { target } => kept
+            .iter()
+            .filter(|o| matches!(o.op, TextOp::Insert { .. } | TextOp::Delete { .. }))
+            .filter(|o| o.author == target.author && o.intent == target.intent)
+            .map(|o| o.id)
+            .filter(at_or_above)
+            .map(|o| (e.id, o))
+            .collect(),
+        TextOp::Revert { targets } => targets
+            .iter()
+            .copied()
+            .filter(at_or_above)
+            .map(|o| (e.id, o))
+            .collect(),
+        _ => Vec::new(),
+    };
+    q.sort();
+    q
+}
+
+/// The questions for tree event `e`: every cover candidate (the
+/// intent's moves) and every `Revert` target.
+pub fn tree_questions(kept: &[TreeEvent], e: &TreeEvent) -> Vec<(OpId, OpId)> {
+    let mut q: Vec<(OpId, OpId)> = match &e.op {
+        TreeOp::Undo { target } => kept
+            .iter()
+            .filter(|o| matches!(o.op, TreeOp::Move(_)))
+            .filter(|o| o.author == target.author && o.intent == target.intent)
+            .map(|o| (e.id, o.id))
+            .collect(),
+        TreeOp::Revert { targets } => targets.iter().map(|&t| (e.id, t)).collect(),
+        TreeOp::Move(_) => Vec::new(),
+    };
+    q.sort();
+    q
+}
+
+/// The questions `past` recorded since `from`, sorted, with their
+/// multiplicity.
+pub fn asked_since(past: &RefPast, from: usize) -> Vec<(OpId, OpId)> {
+    let mut q = past.asked[from..].to_vec();
+    q.sort();
+    q
 }

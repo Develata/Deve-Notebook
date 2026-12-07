@@ -24,3 +24,31 @@ pub use error::ReplayError;
 pub use graph::{Event, causal_order};
 pub use replay::{LogCorrupt, ReplayPast};
 pub use undo::{ControlState, UndoneOp};
+
+/// The per-case watchdog of the trusted replay entry's unit tests
+/// (`docs/work/2-p2c.md`, "Acceptance commands"): `case` runs on a spawned
+/// thread whose last act is to send its outcome; the test fails at the
+/// deadline and never joins the thread.
+#[cfg(test)]
+pub(crate) fn within(secs: u64, case: impl FnOnce() + Send + 'static) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(case)).map_err(|p| {
+            p.downcast_ref::<&str>()
+                .map(|m| m.to_string())
+                .or_else(|| p.downcast_ref::<String>().cloned())
+                .unwrap_or_default()
+        });
+        let _ = tx.send(r);
+    });
+    match rx.recv_timeout(std::time::Duration::from_secs(secs)) {
+        Ok(Ok(())) => {}
+        Ok(Err(m)) => panic!("case panicked: {m}"),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            panic!("case did not finish within {secs} s")
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            panic!("case thread ended without a result")
+        }
+    }
+}
