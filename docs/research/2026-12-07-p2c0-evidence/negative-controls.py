@@ -5,7 +5,7 @@ import hashlib, json, re, subprocess, sys
 
 ROOT = "/Users/develata/gitclone/Deve-Notebook-p2c"
 SRC = ROOT + "/crates/deve-crdt/src/"
-OUT = "/private/tmp/claude-501/s/505631173050/scratchpad/negctl2.log"
+OUT = "/private/tmp/claude-501/s/505631173050/scratchpad/negctl3.log"
 
 EG = "text/egwalker.rs"
 WK = "text/egwalker/walker.rs"
@@ -91,6 +91,14 @@ CONTROLS = [
         "text(id, last, TextOp::Delete { pos: 0, len: far }),",
         "text(id, last, TextOp::Delete { pos: 0, len: 1 }),")],
      "trusted_generator_covers_every_defect", False),
+    ("X1 tree Revert target asked twice", MT, [(
+        "                if !metrics.question(past, event.id, target)? {",
+        "                if !metrics.question(past, event.id, target)? || !metrics.question(past, event.id, target)? {")],
+     "tree_ (exhaustive)", False),
+    ("G2 generator sentinel ID not checked against applied IDs", "testkit/invalid.rs", [(
+        ".find(|&v| v != id && !self.ids.contains(&OpId::from_u64(v)))",
+        ".find(|&v| v != id)")],
+     "trusted_generator_covers_every_defect", False),
 ]
 
 
@@ -100,14 +108,14 @@ def sha(b):
 
 def run(release, lib=False):
     cmd = ["cargo", "test", "--locked"] + (["--release"] if release else []) + [
-        "-p", "deve-crdt", "--all-features"] + (["--lib", "trusted_defensive"] if lib else ["--test", "trusted_replay"])
+        "-p", "deve-crdt", "--all-features"] + (["--lib", "trusted_"] if lib == "lib" else ["--test", "exhaustive"] if lib == "exhaustive" else ["--test", "trusted_replay"])
     p = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=1500)
     out = p.stdout + p.stderr
-    failed = re.findall(r"^    (\S*trusted_\S+)$", out, re.M)
+    failed = re.findall(r"^    (\S*(?:trusted_|tree_|text_)\S+)$", out, re.M)
     if not failed:
-        failed = sorted(set(re.findall(r"^test (\S*trusted_\S+) \.\.\. FAILED$", out, re.M)))
+        failed = sorted(set(re.findall(r"^test (\S*(?:trusted_|tree_|text_)\S+) \.\.\. FAILED$", out, re.M)))
     panics = {}
-    for m in re.finditer(r"thread '(\S*trusted_[^']+)' \(\d+\) panicked at ([^\n]+):\n([^\n]*(?:\n[^\n]*){0,2})", out):
+    for m in re.finditer(r"thread '(\S*(?:trusted_|tree_|text_)[^']+)' \(\d+\) panicked at ([^\n]+):\n([^\n]*(?:\n[^\n]*){0,2})", out):
         panics.setdefault(m.group(1), (m.group(2), m.group(3).strip()))
     compile_err = "error[" in out or "could not compile" in out
     summary = re.findall(r"^test result: .*$", out, re.M)
@@ -134,7 +142,7 @@ def main():
         try:
             open(path, "wb").write(text.encode())
             for release in ([False, True] if release_too else [False]):
-                code, failed, panics, cerr, summary, out = run(release, "(lib)" in expect)
+                code, failed, panics, cerr, summary, out = run(release, "lib" if "(lib)" in expect else "exhaustive" if "(exhaustive)" in expect else "")
                 rec["runs"].append({
                     "profile": "release" if release else "debug",
                     "exit": code, "compile_error": cerr, "failed": failed,

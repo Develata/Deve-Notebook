@@ -1,4 +1,4 @@
-reason	source (at e9a0a6a69)	class
+reason	source (at 0c5d9de58)	class
 control cascade: missing prior state	text/egwalker/control.rs:115	unit test (defensive)
 control contribute: count overflow	text/egwalker/control.rs:182	unit test (defensive)
 control contribute: count underflow	text/egwalker/control.rs:185	integration test, fuzz-reached
@@ -21,9 +21,9 @@ prepare count: event index	text/egwalker/walker.rs:561,text/egwalker/walker.rs:5
 rebuilt delete: end with characters left	text/egwalker/walker.rs:492	integration test, fuzz-reached
 rebuilt delete: locate past end	text/egwalker/walker.rs:491	integration test, fuzz-reached
 rebuilt insert: locate past end	text/egwalker/walker.rs:482	integration test, fuzz-reached
-replaying delete: end with characters left	text/egwalker/walker.rs:494	no test: retained path, primary op
-replaying delete: locate past end	text/egwalker/walker.rs:493	no test: retained path, primary op
-replaying insert: locate past end	text/egwalker/walker.rs:483	no test: retained path, primary op
+replaying delete: end with characters left	text/egwalker/walker.rs:494	no test: rebuild replay of an admitted primary op: inferred from the same version and stored control lists as its first integration, not proven for incorrect membership answers
+replaying delete: locate past end	text/egwalker/walker.rs:493	no test: rebuild replay of an admitted primary op: inferred from the same version and stored control lists as its first integration, not proven for incorrect membership answers
+replaying insert: locate past end	text/egwalker/walker.rs:483	no test: rebuild replay of an admitted primary op: inferred from the same version and stored control lists as its first integration, not proven for incorrect membership answers
 sequence locate: child summary	text/egwalker/seq.rs:259	no test: sequence and document internals
 sequence locate: inner node	text/egwalker/seq.rs:249	no test: sequence and document internals
 sequence locate: item summary	text/egwalker/seq.rs:277	no test: sequence and document internals

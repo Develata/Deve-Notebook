@@ -1,16 +1,16 @@
-HEAD e9a0a6a6917e18312d47c5d9736163999986e176; status: 2 changed paths
+HEAD 0c5d9de58b92c9e61600745f10e9b2ac66f118ee; status: 0 changed paths
 
 ===== cargo fmt --all --check =====
 exit 0
 
 ===== cargo clippy --locked --workspace --all-targets -- -D warnings =====
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.90s
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.14s
 exit 0
 
 ===== cargo test --locked --workspace =====
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 8.05s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.44s
 running 54 tests
-test result: ok. 54 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.75s
+test result: ok. 54 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.60s
 running 0 tests
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 running 6 tests
@@ -18,101 +18,101 @@ test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 running 12 tests
 test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
 running 1 test
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
 running 35 tests
-test result: ok. 35 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.24s
+test result: ok. 35 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.22s
 running 9 tests
-test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 34.07s
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 28.37s
 running 44 tests
-test result: ok. 43 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 80.84s
+test result: ok. 43 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 77.28s
 running 33 tests
-test result: ok. 33 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.35s
+test result: ok. 33 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.36s
 running 10 tests
-test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.38s
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.48s
 running 43 tests
-test result: ok. 43 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.37s
+test result: ok. 43 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.13s
 running 28 tests
-test result: ok. 28 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 17.30s
+test result: ok. 28 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 17.16s
 running 34 tests
-test result: ok. 33 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 24.69s
+test result: ok. 33 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 24.60s
 running 23 tests
-test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.39s
-running 40 tests
-test result: ok. 40 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.04s
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.22s
+running 41 tests
+test result: ok. 41 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.06s
 running 4 tests
 test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 running 8 tests
 test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 running 26 tests
-test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
-running 4 tests
-test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
-running 4 tests
-test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
 running 4 tests
 test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 running 4 tests
-test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.41s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+running 4 tests
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+running 4 tests
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.28s
+running 8 tests
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+running 15 tests
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+running 2 tests
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+running 6 tests
+test result: ok. 5 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 2.92s
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+running 6 tests
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.48s
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
 running 8 tests
 test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
-running 15 tests
-test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
 running 2 tests
-test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
-running 6 tests
-test result: ok. 5 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 2.85s
-running 1 test
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
-running 6 tests
-test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.86s
-running 1 test
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
-running 8 tests
-test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
-running 2 tests
-test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
 running 0 tests
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 running 0 tests
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 running 7 tests
-test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
 running 4 tests
 test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
 running 5 tests
 test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 running 34 tests
-test result: ok. 34 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.37s
+test result: ok. 34 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.31s
 running 0 tests
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 running 13 tests
-test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
 running 16 tests
-test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.59s
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.52s
 running 2 tests
 test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
 running 2 tests
-test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
 running 4 tests
-test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.24s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.69s
 running 2 tests
 running 1 test
 running 1 test
-test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.45s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
 running 2 tests
-test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 16.06s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.66s
 running 1 test
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 11.14s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.99s
 running 1 test
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
 running 3 tests
-test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.76s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.45s
 running 1 test
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.68s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
 running 2 tests
-test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.87s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.32s
 running 1 test
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
 running 0 tests
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 running 0 tests
@@ -123,28 +123,134 @@ running 0 tests
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 exit 0
 
+===== cargo test --locked -p deve-ledger -- --include-ignored =====
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.96s
+running 8 tests
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+running 26 tests
+test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+running 4 tests
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+running 4 tests
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+running 4 tests
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+running 4 tests
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.07s
+running 8 tests
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+running 15 tests
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+running 2 tests
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+running 6 tests
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 121.48s
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+running 6 tests
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.31s
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+running 8 tests
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+running 2 tests
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+running 7 tests
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+running 4 tests
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+exit 0
+
+===== cargo build --locked -p deve-model --target wasm32-unknown-unknown =====
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.05s
+exit 0
+
+===== cargo clippy --locked -p deve-ledger --all-targets --features store -- -D warnings =====
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.17s
+exit 0
+
+===== cargo check --locked -p deve-ledger --lib --no-default-features --features store =====
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.53s
+exit 0
+
+===== cargo test --locked -p deve-ledger --features store,testkit -- --include-ignored =====
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.29s
+running 20 tests
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 245.02s
+running 26 tests
+test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+running 4 tests
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+running 4 tests
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+running 4 tests
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+running 4 tests
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.07s
+running 8 tests
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+running 15 tests
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+running 2 tests
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+running 6 tests
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 145.48s
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+running 6 tests
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.57s
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+running 8 tests
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+running 2 tests
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+running 3 tests
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+running 109 tests
+test result: ok. 109 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 686.97s
+running 7 tests
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+running 4 tests
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+exit 0
+
+===== cargo tree: no testkit feature of deve-ledger or deve-crdt in the store build =====
+exit 0
+
+===== cargo tree: no redb in the default build =====
+exit 0
+
 ===== cargo test --locked -p deve-crdt --all-features -- --include-ignored =====
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.31s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.72s
 running 35 tests
-test result: ok. 35 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.22s
+test result: ok. 35 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.29s
 running 9 tests
-test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 30.00s
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 33.58s
 running 44 tests
-test result: ok. 44 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 712.20s
+test result: ok. 44 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 637.82s
 running 33 tests
-test result: ok. 33 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.53s
+test result: ok. 33 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.32s
 running 10 tests
-test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.52s
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.15s
 running 43 tests
-test result: ok. 43 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.39s
+test result: ok. 43 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.77s
 running 28 tests
-test result: ok. 28 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 18.86s
+test result: ok. 28 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 17.12s
 running 34 tests
-test result: ok. 34 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 26.58s
+test result: ok. 34 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 22.98s
 running 23 tests
-test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 11.01s
-running 40 tests
-test result: ok. 40 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.04s
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.80s
+running 41 tests
+test result: ok. 41 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.06s
 running 4 tests
 test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 running 0 tests
@@ -152,7 +258,7 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 exit 0
 
 ===== cargo test --locked --release -p deve-crdt --all-features trusted =====
-    Finished `release` profile [optimized] target(s) in 25.33s
+    Finished `release` profile [optimized] target(s) in 22.24s
 running 12 tests
 test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 23 filtered out; finished in 0.00s
 running 0 tests
@@ -171,8 +277,8 @@ running 0 tests
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 34 filtered out; finished in 0.00s
 running 0 tests
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 23 filtered out; finished in 0.00s
-running 40 tests
-test result: ok. 40 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.01s
+running 41 tests
+test result: ok. 41 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.02s
 running 0 tests
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
 exit 0
@@ -232,6 +338,7 @@ trusted::trusted_text_walker_paths_forced: test
 trusted::trusted_tree_continuation_through_apply: test
 trusted::trusted_tree_cycles: test
 trusted::trusted_tree_equals_apply_on_random_histories: test
+trusted::trusted_tree_filtered_histories: test
 trusted::trusted_tree_invalid_sequences: test
 trusted::trusted_tree_revert_cross_branch: test
 trusted::trusted_tree_revert_later_lamport: test
@@ -239,22 +346,22 @@ trusted::trusted_tree_revert_no_target: test
 trusted::trusted_tree_undo_empty_cover: test
 trusted::trusted_watchdog_control_never_finishes: test
 trusted::trusted_watchdog_negative_control: test
-40 tests, 0 benchmarks
+41 tests, 0 benchmarks
 0 tests, 0 benchmarks
 exit 0
 
 ===== release per-name results =====
-test text::egwalker::control::tests::trusted_defensive_cascade_and_counts ... ok
 test text::egwalker::doc::tests::trusted_doc_delete_across_the_end ... ok
-test text::egwalker::doc::tests::trusted_doc_positions_past_the_end ... ok
-test text::egwalker::walker::tests::trusted_defensive_delete_targets ... ok
-test text::egwalker::store::tests::trusted_defensive_store_indexes ... ok
 test text::egwalker::walker::tests::trusted_defensive_event_numbering ... ok
-test text::egwalker::walker::tests::trusted_defensive_flips_of_a_control_op ... ok
+test text::egwalker::control::tests::trusted_defensive_cascade_and_counts ... ok
+test text::egwalker::store::tests::trusted_defensive_store_indexes ... ok
+test text::egwalker::walker::tests::trusted_defensive_delete_targets ... ok
 test text::egwalker::walker::tests::trusted_defensive_prepare_counts_outside_the_state ... ok
+test text::egwalker::walker::tests::trusted_defensive_record_splits ... ok
+test text::egwalker::doc::tests::trusted_doc_positions_past_the_end ... ok
 test text::egwalker::walker::tests::trusted_defensive_effect_flips_of_a_delete ... ok
 test text::egwalker::walker::tests::trusted_defensive_record_lookup ... ok
-test text::egwalker::walker::tests::trusted_defensive_record_splits ... ok
+test text::egwalker::walker::tests::trusted_defensive_flips_of_a_control_op ... ok
 test text::egwalker::walker::tests::trusted_defensive_shift_insert_state ... ok
 test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 23 filtered out; finished in 0.00s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s
@@ -265,62 +372,67 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 43 filtered out; fin
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 28 filtered out; finished in 0.00s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 34 filtered out; finished in 0.00s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 23 filtered out; finished in 0.00s
-test trusted::trusted_counts_text_oracle ... ok
-test trusted::trusted_point_prepare_flips_insert_absent ... ok
 test trusted::trusted_point_contribute_underflow ... ok
+test trusted::trusted_counts_text_oracle ... ok
+test trusted::trusted_dropped_v4_past ... ok
+test trusted::trusted_counts_tree_sources ... ok
 test trusted::trusted_point_count_targets_insert_absent ... ok
-test trusted::trusted_past_error_passes_through ... ok
 test trusted::trusted_counts_text_cover ... ok
 test trusted::trusted_counts_text_revert_k_star_boundary ... ok
-test trusted::trusted_dropped_v4_past ... ok
+test trusted::trusted_past_error_passes_through ... ok
+test trusted::trusted_point_prepare_flips_insert_absent ... ok
 test trusted::trusted_point_shift_moving_control ... ok
-test trusted::trusted_counts_tree_sources ... ok
-test trusted::trusted_rows_text_capacity ... ok
-test trusted::trusted_range_fast_path ... ok
 test trusted::trusted_retained_reinsert_at_end ... ok
+test trusted::trusted_rows_text_capacity ... ok
 test trusted::trusted_text_count_targets_underflow ... ok
 test trusted::trusted_range_kept_walker ... ok
+test trusted::trusted_range_fast_path ... ok
 test trusted::trusted_range_rebuild ... ok
 test trusted::trusted_text_revert_outside_past ... ok
 test trusted::trusted_rows_text ... ok
 test trusted::trusted_text_shift_after_incorrect_cover ... ok
+test trusted::trusted_rows_tree ... ok
 test trusted::trusted_text_walker_paths_forced ... ok
 test trusted::trusted_tree_cycles ... ok
 test trusted::trusted_questions_are_candidates_or_targets ... ok
-test trusted::trusted_rows_tree ... ok
-test trusted::trusted_tree_revert_cross_branch ... ok
 test trusted::trusted_tree_continuation_through_apply ... ok
-test trusted::trusted_tree_revert_later_lamport ... ok
+test trusted::trusted_tree_filtered_histories ... ok
+test trusted::trusted_tree_revert_cross_branch ... ok
 test trusted::trusted_tree_revert_no_target ... ok
+test trusted::trusted_tree_revert_later_lamport ... ok
 test trusted::trusted_tree_undo_empty_cover ... ok
 test trusted::trusted_watchdog_negative_control ... ok
 test trusted::trusted_parent_closed_subsets ... ok
 test trusted::trusted_fixtures_in_every_order ... ok
-test trusted::trusted_generator_covers_every_defect ... ok
 test trusted::trusted_text_filtered_histories ... ok
+test trusted::trusted_generator_covers_every_defect ... ok
 test trusted::trusted_text_continuation_through_apply ... ok
 test trusted::trusted_tree_equals_apply_on_random_histories ... ok
 test trusted::trusted_tree_invalid_sequences ... ok
 test trusted::trusted_text_prefix_then_apply ... ok
 test trusted::trusted_text_invalid_sequences ... ok
 test trusted::trusted_text_equals_apply_on_random_histories ... ok
-test result: ok. 40 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.01s
+test result: ok. 41 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.02s
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
 exit 0
 
 ===== cargo clippy --locked -p deve-crdt --all-targets --all-features -- -D warnings =====
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.07s
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.72s
 exit 0
 
 ===== cargo build --locked -p deve-crdt --target wasm32-unknown-unknown =====
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.73s
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.75s
 exit 0
 
 ===== cargo build --locked -p deve-model --target wasm32-unknown-unknown =====
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.01s
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.02s
 exit 0
 
-===== profile overflow-checks =====
+===== profile overflow-checks: overrides in the environment and in cargo config =====
+no CARGO_PROFILE_*, RUSTFLAGS or CARGO_BUILD_RUSTFLAGS in the environment
+no cargo config file in the repo or in ~/.cargo
+
+===== profile overflow-checks: the manifest =====
 78:[profile.release]
 79-lto = "thin"
 80-codegen-units = 1
@@ -353,10 +465,10 @@ exit 0
 ===== watchdog negative control alone, P2C_WATCHDOG_CONTROL=1, outer limit 60 s =====
 test trusted::trusted_watchdog_negative_control ... FAILED
 case did not finish within 2 s
-test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 39 filtered out; finished in 2.01s
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 40 filtered out; finished in 2.01s
 exit 101 (101: libtest failure; 142: the outer alarm); wall 2 s
 
 ===== watchdog should_panic test alone =====
 test trusted::trusted_watchdog_control_never_finishes - should panic ... ok
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 39 filtered out; finished in 2.00s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 40 filtered out; finished in 2.00s
 exit 0
