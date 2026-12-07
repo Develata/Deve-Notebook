@@ -308,3 +308,17 @@ Run by `negative-controls.py` on `0c5d9de58`. Each is a temporary edit, reverted
   - `text_undo_every_4_event_history_shard_7`: the trusted entry asked [(op:00000003, op:00000002), (op:00000003, op:00000002)] (2 counted), expected [(op:00000003, op:00000002)]: step 0: id 1 by actor 1, parents [], Insert { p
   - `text_undo_every_4_event_history_shard_8`: the trusted entry asked [(op:00000003, op:00000002), (op:00000003, op:00000002)] (2 counted), expected [(op:00000003, op:00000002)]: step 0: id 1 by actor 1, parents [], Insert { p
   - `text_undo_every_4_event_history_shard_9`: the trusted entry asked [(op:00000004, op:00000003), (op:00000004, op:00000003)] (2 counted), expected [(op:00000004, op:00000003)]: step 0: id 1 by actor 1, parents [], Insert { p
+
+## Round-3 controls (`negative-controls-r3.py`, on the round-3 fixes)
+
+### X3 next ID without wrapping
+
+- file `crates/deve-crdt/src/testkit/invalid.rs`; test `trusted_generator_covers_every_defect`, debug
+- SHA-256 before `f538f2de0108433e91d087066deb71b7f73226ae997ab9c0dfef822aeeff838d`, after `f538f2de0108433e91d087066deb71b7f73226ae997ab9c0dfef822aeeff838d`, restored: True
+- exit 101, test failed: True; thread 'trusted::trusted_generator_covers_every_defect' (94749616) panicked at crates/deve-crdt/src/testkit/invalid.rs:111:13:
+
+### X4 the first intent sentinel assumed free
+
+- file `crates/deve-crdt/src/testkit/invalid.rs`; test `trusted_generator_covers_every_defect`, debug
+- SHA-256 before `f538f2de0108433e91d087066deb71b7f73226ae997ab9c0dfef822aeeff838d`, after `f538f2de0108433e91d087066deb71b7f73226ae997ab9c0dfef822aeeff838d`, restored: True
+- exit 101, test failed: True; thread 'trusted::trusted_generator_covers_every_defect' (94749805) panicked at crates/deve-crdt/tests/trusted_replay.rs:594:13:
