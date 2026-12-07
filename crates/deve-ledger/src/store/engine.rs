@@ -454,10 +454,12 @@ impl Text {
     }
 }
 
-/// The tree kernel's ordinary `apply`. Under `testkit` it counts as kernel
-/// replay while a load is in progress, as `Text::apply` does for text, so a
-/// load that goes back to `apply` shows in that counter for both kernels.
-/// Outside a load (a first admission in `judge`) the count is a no-op.
+/// The tree kernel's ordinary `apply`, as the store calls it. Under `testkit`
+/// it counts as kernel replay while a load is in progress, as `Text::apply`
+/// does for text: a load that goes back to these wrappers shows in that
+/// counter. A load that called `MoveTree::apply` or `EgWalkerText::apply`
+/// directly would not; it shows in `kernel_judgments`. Outside a load (a
+/// first admission in `judge`) the count is a no-op.
 fn tree_apply(tree: &mut MoveTree, event: &TreeEvent) -> std::result::Result<(), ReplayError> {
     #[cfg(feature = "testkit")]
     super::testkit::kernel_replay();

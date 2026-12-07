@@ -29,13 +29,22 @@ impl<'a, T> IndexedReplayPast<'a, T> {
         result: std::result::Result<(), LogCorrupt>,
         kernel: &'static str,
     ) -> Result<()> {
-        // A failed index read ends the load even if the kernel answered `Ok`
-        // (it propagates the failure today; this does not rely on it).
-        if let Some(error) = self.error {
-            return Err(error);
-        }
-        result.map_err(|_| StoreError::StoreCorrupt(kernel))
+        settle(self.error, result, kernel)
     }
+}
+
+/// A row's outcome: a failed index read ends the load even if the kernel
+/// answered `Ok` (it propagates the failure today; this does not rely on it);
+/// otherwise the kernel's `LogCorrupt` is `StoreCorrupt(kernel)`.
+fn settle(
+    error: Option<StoreError>,
+    result: std::result::Result<(), LogCorrupt>,
+    kernel: &'static str,
+) -> Result<()> {
+    if let Some(error) = error {
+        return Err(error);
+    }
+    result.map_err(|_| StoreError::StoreCorrupt(kernel))
 }
 
 impl<T: ReadableTable<Key, Value>> ReplayPast for IndexedReplayPast<'_, T> {
@@ -65,5 +74,37 @@ impl<T: ReadableTable<Key, Value>> ReplayPast for IndexedReplayPast<'_, T> {
                 reason: "replay past index",
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn corrupt() -> std::result::Result<(), LogCorrupt> {
+        Err(LogCorrupt {
+            event: OpId([1; 32]),
+            reason: "test",
+        })
+    }
+
+    #[test]
+    fn settle_every_combination() {
+        let index = || Some(StoreError::StoreCorrupt("reach_R_op"));
+        assert!(settle(None, Ok(()), "text replay").is_ok());
+        assert!(matches!(
+            settle(None, corrupt(), "text replay"),
+            Err(StoreError::StoreCorrupt("text replay"))
+        ));
+        assert!(matches!(
+            settle(index(), corrupt(), "tree replay"),
+            Err(StoreError::StoreCorrupt("reach_R_op"))
+        ));
+        // The case no kernel reaches today: the index read failed, the
+        // kernel answered `Ok`.
+        assert!(matches!(
+            settle(index(), Ok(()), "tree replay"),
+            Err(StoreError::StoreCorrupt("reach_R_op"))
+        ));
     }
 }
