@@ -1141,7 +1141,9 @@ impl EgWalkerText {
     }
 
     /// Applies a validated control op through an internal state whose base
-    /// passes the base check (module docs, "Undo"). Nothing fails here.
+    /// passes the base check (module docs, "Undo"). After `apply`'s
+    /// validation nothing fails here; in the trusted entry each step may
+    /// answer `LogCorrupt`, and the caller discards the replica.
     fn apply_control(&mut self, stored: &Pending, at: usize, idx: u32) -> Step<()> {
         let mut staged = EgWalkerStats::default();
         let k = self.critical.prefix_len(at);
@@ -1300,7 +1302,8 @@ impl EgWalkerText {
                             return Err(e.into());
                         }
                     }
-                    // Validated: nothing below fails.
+                    // After `apply`'s validation nothing below fails; in
+                    // the trusted entry a step may answer `LogCorrupt`.
                     stored.low = w.apply(
                         &self.store,
                         idx,
@@ -1327,7 +1330,8 @@ impl EgWalkerText {
                     if !room {
                         return Err(full.into());
                     }
-                    // Validated: nothing below fails.
+                    // After `apply`'s validation nothing below fails; in
+                    // the trusted entry a step may answer `LogCorrupt`.
                     stored.low = w.apply(
                         &self.store,
                         idx,

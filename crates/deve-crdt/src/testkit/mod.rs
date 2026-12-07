@@ -31,9 +31,11 @@
 //! events as `ActorId::from_u64(r + 1)`, except in [`text_undo_history`] and
 //! [`tree_undo_history`], where authors come from intent keys.
 
+mod invalid;
 mod undo_model;
 
 pub use crate::replay::{PastWalkSteps, ReplayCounters};
+pub use invalid::{Defect, invalid_text_event, invalid_tree_event};
 pub use undo_model::UndoTextModel;
 
 use crate::Event;

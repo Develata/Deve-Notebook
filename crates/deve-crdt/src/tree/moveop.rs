@@ -174,7 +174,9 @@ impl Eq for ReplayCount {}
 /// # State invariants
 ///
 /// Between calls to [`TreeReplica::apply`] (they may be broken only inside
-/// it, where no step can fail), with `A` the set of applied events:
+/// it, where no step fails after its validation), with `A` the set of
+/// applied events. After an `Err` from [`MoveTree::apply_admitted`] they
+/// need not hold, and the caller discards the replica.
 ///
 /// 1. **Events.** `events` has exactly the IDs of `A`, each with its
 ///    Lamport number on the full tree DAG of `A`, its parents and its

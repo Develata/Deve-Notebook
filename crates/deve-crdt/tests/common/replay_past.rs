@@ -21,6 +21,16 @@ impl RefPast {
         self.parents.insert(id, parents.into_iter().collect());
     }
 
+    /// Whether `id` has been recorded.
+    pub fn knows(&self, id: OpId) -> bool {
+        self.parents.contains_key(&id)
+    }
+
+    /// Forgets `id`: a trial registration of an event the entry refused.
+    pub fn remove(&mut self, id: OpId) {
+        self.parents.remove(&id);
+    }
+
     /// Records a text event's `text_parents`.
     pub fn add_text(&mut self, e: &TextEvent) {
         self.add(e.id, e.text_parents.iter().copied());
@@ -65,6 +75,82 @@ impl ReplayPast for RefPast {
     fn contains(&mut self, event: OpId, candidate: OpId) -> Result<bool, LogCorrupt> {
         self.asked.push((event, candidate));
         Ok(self.in_past(event, candidate))
+    }
+}
+
+/// The application order of accepted events, with each event's replay past
+/// as a bit set over indices, for the test's own `k*`
+/// (`docs/work/2-p2c.md`, "Where each check goes"; the text kernel's module
+/// docs, "critical prefixes").
+///
+/// Prefix `p` of the order is critical iff every event at index `≥ p` has
+/// all of prefix `p` in its replay past. `k*` for a new event `e` is the
+/// largest critical prefix contained in `e`'s replay past.
+#[derive(Clone, Default, Debug)]
+pub struct Applied {
+    ids: Vec<OpId>,
+    index: BTreeMap<OpId, usize>,
+    /// `lead[j]`: the length of the longest prefix of the order inside the
+    /// replay past of event `j`.
+    lead: Vec<usize>,
+    past: Vec<Vec<u64>>,
+}
+
+impl Applied {
+    fn bits(&self, parents: &[OpId]) -> Vec<u64> {
+        let mut b = vec![0u64; self.ids.len().div_ceil(64)];
+        for p in parents {
+            let Some(&j) = self.index.get(p) else {
+                continue;
+            };
+            for (w, x) in b.iter_mut().zip(&self.past[j]) {
+                *w |= x;
+            }
+            b[j / 64] |= 1 << (j % 64);
+        }
+        b
+    }
+
+    fn lead_of(&self, bits: &[u64]) -> usize {
+        (0..self.ids.len())
+            .find(|&i| bits[i / 64] & (1 << (i % 64)) == 0)
+            .unwrap_or(self.ids.len())
+    }
+
+    /// The index of `id` in the order.
+    pub fn index(&self, id: &OpId) -> Option<usize> {
+        self.index.get(id).copied()
+    }
+
+    /// `k*` for an event with `parents`, which is not yet in the order.
+    pub fn k_star(&self, parents: &[OpId]) -> usize {
+        let lead = self.lead_of(&self.bits(parents));
+        // Suffix minima of `lead`: prefix `p` is critical iff every event
+        // at index `≥ p` has a lead of at least `p`.
+        let n = self.ids.len();
+        let mut min = usize::MAX;
+        let mut critical = vec![false; n + 1];
+        critical[n] = true;
+        for p in (0..n).rev() {
+            min = min.min(self.lead[p]);
+            critical[p] = min >= p;
+        }
+        (0..=lead.min(n)).rev().find(|&p| critical[p]).unwrap_or(0)
+    }
+
+    /// Appends an accepted event.
+    pub fn push(&mut self, id: OpId, parents: &[OpId]) {
+        let bits = self.bits(parents);
+        let lead = self.lead_of(&bits);
+        self.index.insert(id, self.ids.len());
+        self.ids.push(id);
+        self.lead.push(lead);
+        self.past.push(bits);
+        // Widen every set to the new length.
+        let words = self.ids.len().div_ceil(64);
+        for b in &mut self.past {
+            b.resize(words, 0);
+        }
     }
 }
 

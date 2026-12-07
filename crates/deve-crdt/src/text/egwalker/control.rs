@@ -238,4 +238,31 @@ mod tests {
         assert_eq!(cascade.edges, u64::MAX);
         assert_eq!(counts.0, vec![1, 1, 1, 0]);
     }
+
+    /// Defensive points of the trusted replay entry (`docs/work/2-p2c.md`):
+    /// `cascade.before`, the count bound, and a primary op as a source.
+    #[test]
+    fn trusted_defensive_cascade_and_counts() {
+        assert_eq!(
+            Cascade::default().was_effective(3),
+            Err("control cascade: missing prior state")
+        );
+        let mut counts = Flat(vec![u32::MAX]);
+        let mut cascade = Cascade::default();
+        assert_eq!(
+            contribute(Kind::Undo, [0].into_iter(), true, &mut counts, &mut cascade),
+            Err("control contribute: count overflow")
+        );
+        let mut counts = Flat(vec![1]);
+        assert_eq!(
+            contribute(
+                Kind::Insert,
+                [0].into_iter(),
+                true,
+                &mut counts,
+                &mut cascade
+            ),
+            Err("control contribute: primary source")
+        );
+    }
 }

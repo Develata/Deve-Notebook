@@ -466,37 +466,47 @@ mod tests {
     }
 
     /// A position past the end is an error at the point of use, in
-    /// `insert`, `reinsert` and `delete`, and the document is unchanged;
-    /// the end itself is a legal insert and reinsert position, and a delete
-    /// that reaches the end with characters left is an error.
+    /// `insert`, `reinsert` and `delete`, and the document is unchanged
+    /// after each; the end itself is a legal insert and reinsert position.
     #[test]
-    fn positions_past_the_end_fail_without_change() {
+    fn trusted_doc_positions_past_the_end() {
         let mut doc = Doc::with_capacity(3);
         doc.insert(0, 0, 4).unwrap();
         doc.delete(1, 2).unwrap(); // 0 3 visible; 1 2 deleted
         let before = flatten(&doc);
+        assert_eq!(before, vec![0, 3]);
         assert_eq!(doc.insert(3, 10, 1), Err("sequence locate: out of range"));
+        assert_eq!(flatten(&doc), before);
         assert_eq!(
             doc.reinsert(3, 0, 1, 1),
             Err("sequence locate: out of range")
         );
+        assert_eq!(flatten(&doc), before);
         assert_eq!(doc.delete(3, 1), Err("sequence locate: out of range"));
+        assert_eq!(flatten(&doc), before);
         assert_eq!(
-            doc.delete(1, 2),
+            doc.delete(2, 1),
             Err("document delete: end with characters left")
         );
-        assert_eq!(
-            flatten(&doc),
-            vec![0],
-            "a failed delete may leave a prefix removed"
-        );
-        let mut doc = Doc::with_capacity(3);
-        doc.insert(0, 0, 4).unwrap();
-        doc.delete(1, 2).unwrap();
         assert_eq!(flatten(&doc), before);
+        doc.check().unwrap();
         doc.reinsert(2, 0, 1, 2).unwrap(); // at the end: 0 3 1 2
         doc.insert(4, 10, 1).unwrap(); // at the end
         assert_eq!(flatten(&doc), vec![0, 3, 1, 2, 10]);
         doc.check().unwrap();
+    }
+
+    /// A delete that meets the end with characters left fails there; the
+    /// characters it already removed stay removed (the caller discards the
+    /// replica on `Err`).
+    #[test]
+    fn trusted_doc_delete_across_the_end() {
+        let mut doc = Doc::with_capacity(3);
+        doc.insert(0, 0, 2).unwrap();
+        assert_eq!(
+            doc.delete(1, 2),
+            Err("document delete: end with characters left")
+        );
+        assert_eq!(flatten(&doc), vec![0]);
     }
 }

@@ -6,6 +6,9 @@ use deve_model::OpId;
 /// Membership in the replay past, the closure of an event's parents.
 pub trait ReplayPast {
     /// Whether `candidate` is in the replay past of `event`.
+    ///
+    /// An `Err` passes through the entry unchanged: the entry answers that
+    /// `LogCorrupt` as it is, with the `event` this method set.
     fn contains(&mut self, event: OpId, candidate: OpId) -> Result<bool, LogCorrupt>;
 }
 
