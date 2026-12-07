@@ -29,7 +29,12 @@ impl<'a, T> IndexedReplayPast<'a, T> {
         result: std::result::Result<(), LogCorrupt>,
         kernel: &'static str,
     ) -> Result<()> {
-        result.map_err(|_| self.error.unwrap_or(StoreError::StoreCorrupt(kernel)))
+        // A failed index read ends the load even if the kernel answered `Ok`
+        // (it propagates the failure today; this does not rely on it).
+        if let Some(error) = self.error {
+            return Err(error);
+        }
+        result.map_err(|_| StoreError::StoreCorrupt(kernel))
     }
 }
 

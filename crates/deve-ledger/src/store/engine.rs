@@ -170,7 +170,7 @@ impl<'a, 'db> Engine<'a, 'db> {
         let applied = match op.target {
             Target::Repository => Ok(()),
             Target::Tree => {
-                let applied = self.tree.apply(&tree_event(id, op)?);
+                let applied = tree_apply(self.tree, &tree_event(id, op)?);
                 if let Some(trial) = &mut self.trial {
                     trial.tree_applied |= applied.is_ok();
                 }
@@ -454,6 +454,16 @@ impl Text {
     }
 }
 
+/// The tree kernel's ordinary `apply`. Under `testkit` it counts as kernel
+/// replay while a load is in progress, as `Text::apply` does for text, so a
+/// load that goes back to `apply` shows in that counter for both kernels.
+/// Outside a load (a first admission in `judge`) the count is a no-op.
+fn tree_apply(tree: &mut MoveTree, event: &TreeEvent) -> std::result::Result<(), ReplayError> {
+    #[cfg(feature = "testkit")]
+    super::testkit::kernel_replay();
+    tree.apply(event)
+}
+
 fn log<T: ReadableTable<Key, Value>>(
     rows: &Rows<T>,
     versions: &Versions,
@@ -582,9 +592,7 @@ pub(super) fn profile_load(
             let mut tree = MoveTree::default();
             scan_log(rows, target, decode, |d| {
                 let event = tree_event(d.id, &d.op)?;
-                super::testkit::kernel_replay();
-                tree.apply(&event)
-                    .map_err(|_| StoreError::StoreCorrupt("tree replay"))
+                tree_apply(&mut tree, &event).map_err(|_| StoreError::StoreCorrupt("tree replay"))
             })?;
             Ok(tree)
         }),

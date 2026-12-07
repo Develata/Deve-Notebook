@@ -11,7 +11,7 @@ use deve_model::{IntentKey, NodeId, OpId, Payload, Target, TextEvent, TextOp, Tr
 fn controls(
     left: &Signed,
     left_head: OpId,
-    right: OpId,
+    joins: &[OpId],
     mut make: impl FnMut(&[OpId], Payload, u64) -> Signed,
 ) -> [Signed; 3] {
     let undo = make(
@@ -31,8 +31,9 @@ fn controls(
         },
         1005,
     );
+    let parents: Vec<OpId> = [redo.id].into_iter().chain(joins.iter().copied()).collect();
     let revert = make(
-        &[redo.id, right],
+        &parents,
         Payload::Revert {
             targets: vec![redo.id],
         },
@@ -49,9 +50,12 @@ fn text_history(world: &World, n: usize) -> Vec<Signed> {
     let mut other = make(&[initial.id], insert(2, "β"), 1002).op;
     other.author = actor("E");
     let right = signed(other, "D1");
+    // The same intent as `left`, on a concurrent branch: a cover candidate
+    // of the Undo below that is not in its past (a correct `false`).
+    let twin = make(&[initial.id], insert(2, "γ"), 1001);
     let left_head = make(&[left.id], insert(3, "z"), 1003);
-    let control = controls(&left, left_head.id, right.id, make);
-    let mut history = vec![initial, left, right, left_head];
+    let control = controls(&left, left_head.id, &[right.id, twin.id], make);
+    let mut history = vec![initial, left, twin, right, left_head];
     history.extend(control);
     while history.len() < n {
         history.push(make(
@@ -68,9 +72,11 @@ fn tree_history(world: &World, n: usize) -> Vec<Signed> {
     let initial = world.get("c0").clone();
     let left = make(&[initial.id], new_dir("left".into()), 1001);
     let right = make(&[initial.id], new_dir("right".into()), 1002);
+    // The same intent as `left`, on a concurrent branch (see `text_history`).
+    let twin = make(&[initial.id], new_dir("left-twin".into()), 1001);
     let left_head = make(&[left.id], new_dir("left-head".into()), 1003);
-    let control = controls(&left, left_head.id, right.id, make);
-    let mut history = vec![initial, left, right, left_head];
+    let control = controls(&left, left_head.id, &[right.id, twin.id], make);
+    let mut history = vec![initial, left, twin, right, left_head];
     history.extend(control);
     while history.len() < n {
         history.push(make(
@@ -164,8 +170,8 @@ fn cold_load(n: usize) {
     store.set_shadow_oracle(false);
     let c = store.take_a3_counters();
     assert_replay(&c, n as u64);
-    assert_eq!(c.replay_past_questions, 3);
-    assert_eq!(c.replay_past_index_reads, 4);
+    assert_eq!(c.replay_past_questions, 4);
+    assert_eq!(c.replay_past_index_reads, 6);
     println!("D {n} tree counters={c:?}");
     assert_eq!(store.test_tree(), &tree);
     assert_eq!(
@@ -177,16 +183,16 @@ fn cold_load(n: usize) {
     let loaded = store.test_load_text(doc).unwrap();
     let c = store.take_a3_counters();
     assert_replay(&c, n as u64);
-    assert_eq!(c.replay_past_questions, 2);
-    assert_eq!(c.replay_past_index_reads, 3);
+    assert_eq!(c.replay_past_questions, 3);
+    assert_eq!(c.replay_past_index_reads, 5);
     println!("D {n} document counters={c:?}");
     compare_text(&loaded, &text);
     drop(loaded);
 
     #[cfg(not(debug_assertions))]
     {
-        super::measurements::profile(&store, Target::Tree, n, "D", [3, 4]);
-        super::measurements::profile(&store, Target::Doc(doc), n, "D", [2, 3]);
+        super::measurements::profile(&store, Target::Tree, n, "D", [4, 6]);
+        super::measurements::profile(&store, Target::Doc(doc), n, "D", [3, 5]);
     }
 
     let next_tree = tree_op(

@@ -1,7 +1,7 @@
-use super::{admit, create, setup};
+use super::{admit, create, new_dir, setup, tree_op};
 use crate::harness::{frame, insert, node, signed, text_op};
-use crate::persistent::Directory;
-use crate::support::{Signed, World};
+use crate::persistent::{Directory, NO_TIME};
+use crate::support::{Signed, World, repo};
 use deve_ledger::store::{Options, Store, StoreError};
 use deve_ledger::{decode_body, encode_frame, op_id};
 use deve_model::{Frontier, IntentKey, Payload, Target};
@@ -215,5 +215,69 @@ fn trusted_corrupt_in_range_last_insert() {
         for _ in 0..2 {
             assert_eq!(store.text(&doc).unwrap().as_deref(), Some("ab!"));
         }
+    });
+}
+
+/// The tree replica is loaded at open: a tree row with a parent no earlier
+/// row has ends the open in `StoreCorrupt(\"tree replay\")`, each time.
+#[test]
+fn trusted_corrupt_tree_missing_parent() {
+    let dir = Directory::new();
+    let world = World::build();
+    let mut store = create(&dir, Options::default());
+    setup(&mut store, &world);
+    let valid = tree_op(&world, &[world.id("c0")], new_dir("d".into()), 1000);
+    admit(&mut store, &valid);
+    let mut op = valid.op;
+    op.parents = [deve_model::OpId([0x80; 32])].into();
+    store
+        .test_write_log(Target::Tree, 1, &frame(&signed(op, "D1")))
+        .unwrap();
+    store.close().unwrap();
+    for attempt in 1..=2 {
+        let answer = Store::open(&dir.0, repo("R1"), Options::default(), NO_TIME);
+        assert!(
+            matches!(answer, Err(StoreError::StoreCorrupt("tree replay"))),
+            "open {attempt}: expected StoreCorrupt(\"tree replay\"), got {:?}",
+            answer.err(),
+        );
+    }
+}
+
+/// An append to a document loads its replica in `judge`: a delete past the
+/// end in its log ends the append in `StoreCorrupt(\"text replay\")`. The
+/// handle then stops (P2a): later appends and reads answer `StoreStopped`.
+#[test]
+fn trusted_corrupt_append_through_judge() {
+    with_text(|store, world, target| {
+        let valid = text_op(
+            world,
+            "c0",
+            Payload::Delete { pos: 1, len: 1 },
+            &[world.id("t0")],
+            &[],
+            1000,
+        );
+        admit(store, &valid);
+        let mut op = valid.op.clone();
+        op.payload = Payload::Delete { pos: 1, len: 2 };
+        store
+            .test_write_log(target, 1, &frame(&signed(op, "D1")))
+            .unwrap();
+        let next = text_op(world, "c0", insert(0, "x"), &[valid.id], &[], 1001);
+        let answer = store.deliver(&frame(&next), NO_TIME);
+        assert!(
+            matches!(answer, Err(StoreError::StoreCorrupt("text replay"))),
+            "append: expected StoreCorrupt(\"text replay\"), got {answer:?}",
+        );
+        let again = store.deliver(&frame(&next), NO_TIME);
+        assert!(
+            matches!(again, Err(StoreError::StoreStopped)),
+            "second append: {again:?}"
+        );
+        let Target::Doc(doc) = target else {
+            unreachable!()
+        };
+        assert!(matches!(store.text(&doc), Err(StoreError::StoreStopped)));
     });
 }

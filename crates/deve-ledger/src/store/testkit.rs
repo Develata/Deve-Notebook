@@ -102,7 +102,10 @@ pub struct Counters {
     pub kernel_judgments: u64,
     /// Kernel exact past-walk visits while loading replicas.
     pub kernel_past_walk_steps: u64,
-    /// Trusted kernel applications when loading a replica.
+    /// Trusted kernel applications when loading a replica. Counted by the
+    /// load before it calls `apply_admitted`, so on its own it equals the
+    /// rows loaded; a load that went back to `apply` shows in
+    /// `kernel_replay` and `kernel_judgments`.
     pub trusted_replay: u64,
     /// Membership questions from the kernels during loads.
     pub replay_past_questions: u64,
