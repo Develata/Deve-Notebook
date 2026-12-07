@@ -1,0 +1,33 @@
+__dump	2
+control contribute: count underflow	782
+fast delete: end with characters left	305
+fast delete: locate past end	395
+fast insert: locate past end	1072
+kept delete: end with characters left	4121
+kept delete: locate past end	6006
+kept insert: locate past end	16050
+rebuilt delete: end with characters left	231
+rebuilt delete: locate past end	505
+rebuilt insert: locate past end	1406
+store register: duplicate event	3970
+text cover: empty cover	12395
+text parents: missing parent	654786
+text revert: empty targets	2866
+text revert: target control lookup	5893
+text revert: target outside past	6860
+tree cover: empty cover	11862
+tree cover: move Lamport order	9134
+tree move: child creator	12525
+tree move: parent creator	3195
+tree move: reserved child	2342
+tree parents: missing parent	504625
+tree register: duplicate event	4521
+tree revert: empty targets	2753
+tree revert: target Lamport order	748
+tree revert: target control lookup	3968
+tree revert: target outside past	8065
+walker count targets: delete count underflow	1420
+walker count targets: insert absent	1854
+walker prepare flips: insert absent	22363
+walker shift: moving control is ineffective	5
+walker shift: moving primary is undone	30

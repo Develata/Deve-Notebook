@@ -1,0 +1,116 @@
+reason	source (at e9a0a6a69)	class
+control cascade: missing prior state	text/egwalker/control.rs:115	unit test (defensive)
+control contribute: count overflow	text/egwalker/control.rs:182	unit test (defensive)
+control contribute: count underflow	text/egwalker/control.rs:185	integration test, fuzz-reached
+control contribute: primary source	text/egwalker/control.rs:198	unit test (defensive)
+document boundary: span offset	text/egwalker/doc.rs:145	no test: sequence and document internals
+document delete: empty span	text/egwalker/doc.rs:236	no test: sequence and document internals
+document delete: end with characters left	text/egwalker/doc.rs:247,text/egwalker.rs:1260	unit test (defensive)
+document delete: span offset	text/egwalker/doc.rs:255	no test: sequence and document internals
+document insert: empty span	text/egwalker/doc.rs:169	no test: sequence and document internals
+document reinsert: empty span	text/egwalker/doc.rs:196	no test: sequence and document internals
+effect count: event index	text/egwalker.rs:450,text/egwalker.rs:459	no test: overflow
+fast delete: end with characters left	text/egwalker.rs:1261	integration test, fuzz-reached
+fast delete: locate past end	text/egwalker.rs:1259	integration test, fuzz-reached
+fast insert: locate past end	text/egwalker.rs:1258	integration test, fuzz-reached
+kept delete: end with characters left	text/egwalker/walker.rs:490	integration test, fuzz-reached
+kept delete: locate past end	text/egwalker/walker.rs:489	integration test, fuzz-reached
+kept insert: locate past end	text/egwalker/walker.rs:481	integration test, fuzz-reached
+prepare count: below base	text/egwalker/walker.rs:557,text/egwalker/walker.rs:566	unit test (defensive)
+prepare count: event index	text/egwalker/walker.rs:561,text/egwalker/walker.rs:570	unit test (defensive)
+rebuilt delete: end with characters left	text/egwalker/walker.rs:492	integration test, fuzz-reached
+rebuilt delete: locate past end	text/egwalker/walker.rs:491	integration test, fuzz-reached
+rebuilt insert: locate past end	text/egwalker/walker.rs:482	integration test, fuzz-reached
+replaying delete: end with characters left	text/egwalker/walker.rs:494	no test: retained path, primary op
+replaying delete: locate past end	text/egwalker/walker.rs:493	no test: retained path, primary op
+replaying insert: locate past end	text/egwalker/walker.rs:483	no test: retained path, primary op
+sequence locate: child summary	text/egwalker/seq.rs:259	no test: sequence and document internals
+sequence locate: inner node	text/egwalker/seq.rs:249	no test: sequence and document internals
+sequence locate: item summary	text/egwalker/seq.rs:277	no test: sequence and document internals
+sequence locate: leaf index	text/egwalker/seq.rs:270	no test: sequence and document internals
+sequence locate: leaf node	text/egwalker/seq.rs:263	no test: sequence and document internals
+sequence locate: out of range	text/egwalker/seq.rs:242,text/egwalker/walker.rs:957,text/egwalker/walker.rs:977,text/egwalker/walker.rs:1008,text/egwalker/walker.rs:1253,text/egwalker/walker.rs:1264,text/egwalker/walker.rs:1339,text/egwalker.rs:1258,text/egwalker.rs:1259	unit test (defensive)
+store character: insert coverage	text/egwalker/store.rs:479	unit test (defensive)
+store character: insert index	text/egwalker/store.rs:476	unit test (defensive)
+store control: event index	text/egwalker/store.rs:371	unit test (defensive)
+store control: list bounds	text/egwalker/store.rs:385	no test: replica construction
+store control: list end	text/egwalker/store.rs:383	no test: replica construction
+store control: list start	text/egwalker/store.rs:381	no test: replica construction
+store control: primary event	text/egwalker/store.rs:373	unit test (defensive)
+store record: character start	text/egwalker/store.rs:351	no test: overflow
+store record: event index	text/egwalker/store.rs:346	unit test (defensive)
+store register: duplicate event	text/egwalker/store.rs:728	integration test, fuzz-reached
+store register: index capacity	text/egwalker/store.rs:711	no test: overflow
+text admissible base: missing empty prefix	text/egwalker.rs:939	no test: replica construction
+text control: missing unoptimized walker	text/egwalker.rs:1153	no test: replica construction
+text control: missing walker	text/egwalker.rs:1174	no test: replica construction
+text cover: empty cover	text/egwalker.rs:1049	integration test, fuzz-reached
+text critical: missing empty prefix	text/egwalker.rs:896	no test: replica construction
+text critical: visible length	text/egwalker.rs:1360	no test: replica construction
+text delete: empty length	text/egwalker.rs:1018	integration test
+text insert: character count	text/egwalker.rs:1009	no test: overflow
+text insert: empty text	text/egwalker.rs:1002	integration test
+text numbering: character index	text/egwalker.rs:1235	no test: overflow
+text numbering: event index	text/egwalker.rs:1228	no test: overflow
+text numbering: store capacity	text/egwalker.rs:1223	integration test
+text parents: missing parent	text/egwalker.rs:976	integration test, fuzz-reached
+text primary: missing unoptimized walker	text/egwalker.rs:1320	no test: replica construction
+text rebuild: event index	text/egwalker.rs:1115	no test: overflow
+text revert: empty targets	text/egwalker.rs:1060,text/egwalker.rs:1095	integration test, fuzz-reached
+text revert: target control lookup	text/egwalker.rs:1079,text/egwalker.rs:1081	integration test, fuzz-reached
+text revert: target order	text/egwalker.rs:1064	integration test
+text revert: target outside past	text/egwalker.rs:1084	integration test, fuzz-reached
+tree ancestor: cycle in placed nodes	tree/moveop.rs:984	no test: tree internals
+tree cover: empty cover	tree/moveop.rs:466	integration test, fuzz-reached
+tree cover: move Lamport order	tree/moveop.rs:450	integration test, fuzz-reached
+tree cover: move missing	tree/moveop.rs:448	no test: tree internals
+tree list: target control lookup	tree/moveop.rs:666	no test: tree internals
+tree move: child creator	tree/moveop.rs:395	integration test, fuzz-reached
+tree move: parent creator	tree/moveop.rs:399	integration test, fuzz-reached
+tree move: reserved child	tree/moveop.rs:389	integration test, fuzz-reached
+tree parents: Lamport overflow	tree/moveop.rs:362	no test: overflow
+tree parents: missing parent	tree/moveop.rs:357	integration test, fuzz-reached
+tree register: duplicate event	tree/moveop.rs:333	integration test, fuzz-reached
+tree revert: empty targets	tree/moveop.rs:498	integration test, fuzz-reached
+tree revert: target Lamport order	tree/moveop.rs:514	integration test, fuzz-reached
+tree revert: target control lookup	tree/moveop.rs:509,tree/moveop.rs:525	integration test, fuzz-reached
+tree revert: target order	tree/moveop.rs:501	integration test
+tree revert: target outside past	tree/moveop.rs:511,tree/moveop.rs:532	integration test, fuzz-reached
+walker apply: control event	text/egwalker/walker.rs:1032	no test: effect side
+walker apply: live event undone	text/egwalker/walker.rs:946	no test: effect side
+walker apply: nonconsecutive event index	text/egwalker/walker.rs:1041	unit test (defensive)
+walker count targets: delete count overflow	text/egwalker/walker.rs:850	no test: overflow
+walker count targets: delete count underflow	text/egwalker/walker.rs:854	integration test, fuzz-reached
+walker count targets: insert absent	text/egwalker/walker.rs:845	integration test, fuzz-reached
+walker delete targets: missing record	text/egwalker/walker.rs:1211	unit test (defensive)
+walker delete targets: pool bounds	text/egwalker/walker.rs:1215	unit test (defensive)
+walker delete: effect locate past end	text/egwalker/walker.rs:1009	no test: effect side
+walker delete: located record is hidden	text/egwalker/walker.rs:989	no test: effect side
+walker effect delete: locate past end	text/egwalker/walker.rs:1254	no test: effect side
+walker effect flips: base character	text/egwalker/walker.rs:1823	no test: effect side
+walker effect flips: control target	text/egwalker/walker.rs:1147	unit test (defensive)
+walker effect flips: target pool bounds	text/egwalker/walker.rs:1163	no test: effect side
+walker effect flips: target range overflow	text/egwalker/walker.rs:1143,text/egwalker/walker.rs:1171	no test: overflow
+walker effect reinsert: locate past end	text/egwalker/walker.rs:1265	no test: effect side
+walker insert: effect locate past end	text/egwalker/walker.rs:958	no test: effect side
+walker integrate: base record in insert region	text/egwalker/walker.rs:1396	no test: integrate and oracles
+walker integrate: character before insert	text/egwalker/walker.rs:1402	no test: integrate and oracles
+walker integrate: missing right origin	text/egwalker/walker.rs:1376	no test: integrate and oracles
+walker integrate: region parent does not precede child	text/egwalker/walker.rs:1908	no test: integrate and oracles
+walker integrate: right-child oracle disagrees	text/egwalker/walker.rs:1373	no test: integrate and oracles
+walker left-stop oracle: invalid parent	text/egwalker/walker.rs:1516	no test: integrate and oracles
+walker lookup: leaf index	text/egwalker/walker.rs:661	unit test (defensive)
+walker lookup: leaf item index	text/egwalker/walker.rs:672	no test: sequence and document internals
+walker lookup: missing record in leaf	text/egwalker/walker.rs:666	unit test (defensive)
+walker lookup: no preceding record	text/egwalker/walker.rs:657	unit test (defensive)
+walker lookup: record coverage	text/egwalker/walker.rs:668	unit test (defensive)
+walker prepare flips: control target	text/egwalker/walker.rs:886	unit test (defensive)
+walker prepare flips: insert absent	text/egwalker/walker.rs:877	integration test, fuzz-reached
+walker right child: left stop is left child	text/egwalker/walker.rs:1496	no test: integrate and oracles
+walker right child: left-stop oracle disagrees	text/egwalker/walker.rs:1492	no test: integrate and oracles
+walker shift: insert prepare state	text/egwalker/walker.rs:821	unit test (defensive)
+walker shift: moving control is ineffective	text/egwalker/walker.rs:804	integration test, fuzz-reached
+walker shift: moving primary is undone	text/egwalker/walker.rs:806	integration test, fuzz-reached
+walker split after: empty head	text/egwalker/walker.rs:706	unit test (defensive)
+walker split after: missing head	text/egwalker/walker.rs:714	no test: sequence and document internals
+walker split before: offset outside record	text/egwalker/walker.rs:684	unit test (defensive)
