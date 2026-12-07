@@ -9,6 +9,7 @@ mod engine;
 pub mod identity;
 mod lifecycle;
 mod probes;
+mod reach;
 mod reads;
 mod rebuild;
 mod requests;
@@ -24,7 +25,9 @@ pub use reads::ReadView;
 pub use requests::{PageAnswer, Receipt, RequestStatus};
 pub use settlement::Settlement;
 #[cfg(feature = "testkit")]
-pub use testkit::SettlementFault;
+pub use testkit::{
+    Counters, JudgmentWork, QueryKind, QueryObservation, QueryWork, SettlementFault,
+};
 
 use crate::{Descriptor, LedgerError, Response};
 use deve_crdt::tree::MoveTree;
@@ -79,6 +82,10 @@ pub enum StoreError {
     #[cfg(feature = "testkit")]
     #[error("injected settlement fault: {0:?}")]
     InjectedSettlementFault(SettlementFault),
+    /// A test fault interrupted a rebuild before commit.
+    #[cfg(feature = "testkit")]
+    #[error("injected rebuild fault before commit")]
+    InjectedRebuildFault,
     /// The initial descriptor could not bind a valid repository.
     #[error(transparent)]
     Descriptor(#[from] LedgerError),
@@ -220,6 +227,10 @@ pub struct Store {
     stopped: bool,
     #[cfg(feature = "testkit")]
     settlement_fault: testkit::Fault,
+    #[cfg(feature = "testkit")]
+    observations: testkit::Observations,
+    #[cfg(feature = "testkit")]
+    rebuild_fault: bool,
 }
 
 impl Store {
@@ -243,6 +254,13 @@ impl Store {
         clock: Clock<'_>,
     ) -> Result<Self> {
         lifecycle::open(directory, pin, options, clock)
+    }
+
+    /// Restores all derived tables from primary data in one transaction.
+    /// Uses the supplied rules versions and generation entropy. Open the
+    /// store afterwards to apply the configured limits.
+    pub fn recover_derived(directory: &Path, pin: RepoId, options: Options<'_>) -> Result<()> {
+        lifecycle::recover(directory, pin, options)
     }
 
     /// The caller's validated repository pin.
@@ -340,6 +358,8 @@ impl Store {
                 root: self.root_key,
                 limits: self.limits,
                 budget: self.budget,
+                #[cfg(feature = "testkit")]
+                observations: &self.observations,
             };
             let mut engine = engine::Engine::new(&txn, settings, &mut self.tree, &mut self.held)?;
             let output = run(&mut engine)?;

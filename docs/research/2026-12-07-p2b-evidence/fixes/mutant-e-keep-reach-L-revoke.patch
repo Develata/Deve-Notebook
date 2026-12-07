@@ -1,0 +1,12 @@
+--- a/crates/deve-ledger/src/store/rebuild.rs
++++ b/crates/deve-ledger/src/store/rebuild.rs
+@@ -56,6 +56,9 @@
+         }
+     };
+     for &tab in Tab::DERIVED {
++        if tab == Tab::ReachLRevoke {
++            continue;
++        }
+         txn.delete_table(tab.definition())?;
+     }
+     let held = {
