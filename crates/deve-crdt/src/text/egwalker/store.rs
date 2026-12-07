@@ -98,6 +98,8 @@ impl<T> Default for Chunked<T> {
     }
 }
 
+use crate::replay::Step;
+
 impl<T> Chunked<T> {
     pub(super) fn len(&self) -> usize {
         self.len
@@ -123,8 +125,12 @@ impl<T> Chunked<T> {
         &self.chunks[i / CHUNK][i % CHUNK]
     }
 
-    pub(super) fn get_mut(&mut self, i: usize) -> &mut T {
-        &mut self.chunks[i / CHUNK][i % CHUNK]
+    pub(super) fn try_get(&self, i: usize) -> Option<&T> {
+        self.chunks.get(i / CHUNK)?.get(i % CHUNK)
+    }
+
+    pub(super) fn try_get_mut(&mut self, i: usize) -> Option<&mut T> {
+        self.chunks.get_mut(i / CHUNK)?.get_mut(i % CHUNK)
     }
 
     /// The number of leading elements that satisfy `pred`. Precondition:
@@ -330,13 +336,23 @@ impl Store {
     }
 
     pub(super) fn rec(&self, i: u32) -> EventView {
-        let r = self.recs.get(i as usize);
-        EventView {
-            chars_start: *self.starts.get(i as usize),
+        self.try_rec(i).expect("event is stored")
+    }
+
+    pub(super) fn try_rec(&self, i: u32) -> Step<EventView> {
+        let r = self
+            .recs
+            .try_get(i as usize)
+            .ok_or("store record: event index")?;
+        Ok(EventView {
+            chars_start: *self
+                .starts
+                .try_get(i as usize)
+                .ok_or("store record: character start")?,
             pos: r.pos,
             len: r.len,
             kind: r.kind,
-        }
+        })
     }
 
     pub(super) fn author(&self, i: u32) -> ActorId {
@@ -345,18 +361,34 @@ impl Store {
 
     /// The control list of control op `i` (module docs, "Undo records").
     pub(super) fn ctl(&self, i: u32) -> impl Iterator<Item = u32> + '_ {
-        let r = self.recs.get(i as usize);
-        debug_assert!(r.kind.is_control());
+        self.try_ctl(i).expect("event is a stored control")
+    }
+
+    pub(super) fn try_ctl(&self, i: u32) -> Step<impl Iterator<Item = u32> + '_> {
+        let r = self
+            .recs
+            .try_get(i as usize)
+            .ok_or("store control: event index")?;
+        if !r.kind.is_control() {
+            return Err("store control: primary event");
+        }
         let k = r.extra as usize;
         let start = match k {
             0 => 0,
-            _ => *self.ctl_ends.get(k - 1),
+            _ => *self
+                .ctl_ends
+                .try_get(k - 1)
+                .ok_or("store control: list start")?,
         };
-        let end = *self.ctl_ends.get(k);
-        debug_assert_eq!(end - start, u64::from(r.len));
-        // The pool is in memory, so its offsets fit `usize`.
-        let at = |n: u64| usize::try_from(n).expect("pool offsets fit in memory");
-        self.ctl_pool.slices(at(start), at(end)).flatten().copied()
+        let end = *self.ctl_ends.try_get(k).ok_or("store control: list end")?;
+        if end.checked_sub(start) != Some(u64::from(r.len)) || end > self.ctl_pool.len() as u64 {
+            return Err("store control: list bounds");
+        }
+        Ok(self
+            .ctl_pool
+            .slices(start as usize, end as usize)
+            .flatten()
+            .copied())
     }
 
     /// The lower bound `low` of event `i` (module docs, "Undo records").
@@ -432,17 +464,21 @@ impl Store {
     /// `chars_start ≤ n`. That event is an insert: a delete's
     /// `chars_start` equals the next event's, so a delete is never the last
     /// such event unless `n` is past every character.
-    pub(super) fn event_of_char(&self, n: u32) -> u32 {
+    pub(super) fn event_of_char(&self, n: u32) -> Step<u32> {
         #[cfg(any(test, feature = "testkit"))]
         self.lookups
             .0
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let first_above = self.starts.partition_point(|&start| start <= n);
-        let e = u32::try_from(first_above).expect("event indices fit in u32") - 1;
-        debug_assert!(
-            self.rec(e).kind == Kind::Insert && n - self.rec(e).chars_start < self.rec(e).len
-        );
-        e
+        let e = first_above
+            .checked_sub(1)
+            .and_then(|e| u32::try_from(e).ok())
+            .ok_or("store character: insert index")?;
+        let r = self.try_rec(e)?;
+        if r.kind != Kind::Insert || n - r.chars_start >= r.len {
+            return Err("store character: insert coverage");
+        }
+        Ok(e)
     }
 
     /// How many times [`Store::event_of_char`] ran. Test support.
@@ -478,8 +514,9 @@ impl Store {
     }
 
     /// Appends a validated event. Precondition: [`Store::has_room`].
-    pub(super) fn push(&mut self, e: &Pending) {
+    pub(super) fn push(&mut self, e: &Pending) -> Step<()> {
         let idx = u32::try_from(self.len()).expect("checked by has_room");
+        self.index.insert(&e.id, idx, &self.ids)?;
         let next_author = u32::try_from(self.authors.len()).expect("authors ≤ events");
         let author = *self.author_index.entry(e.author).or_insert(next_author);
         if author == next_author {
@@ -510,8 +547,9 @@ impl Store {
                 let ordinal =
                     u32::try_from(self.controls.len()).expect("control ops ≤ events < u32::MAX");
                 self.controls.push(idx);
-                let end = self.ctl_ends.last().copied().unwrap_or(0)
-                    + u64::try_from(e.ctl.len()).expect("usize fits u64");
+                // Each list names distinct older events, so the sum of all
+                // list lengths is bounded by the square of a u32.
+                let end = self.ctl_ends.last().copied().unwrap_or(0) + e.ctl.len() as u64;
                 self.ctl_ends.push(end);
                 // Distinct events (module docs), so fewer than `u32::MAX`.
                 let count = u32::try_from(e.ctl.len()).expect("a list names distinct events");
@@ -529,7 +567,7 @@ impl Store {
             kind: e.kind,
         });
         self.ids.push(e.id);
-        self.index.insert(&e.id, idx, &self.ids);
+        Ok(())
     }
 
     /// Checks that the index finds every event. Test support.
@@ -663,17 +701,34 @@ impl IdIndex {
         }
     }
 
-    /// Precondition: `id` is not present and is `ids[idx]`.
-    fn insert(&mut self, id: &OpId, idx: u32, ids: &Chunked<OpId>) {
-        if (self.len + 1) * 4 > self.slots.len() * 3 {
-            let cap = (self.slots.len() * 2).max(16);
+    /// Registers the ID at the end of the store, rejecting an occupied slot
+    /// with the same ID during the placement probe.
+    fn insert(&mut self, id: &OpId, idx: u32, ids: &Chunked<OpId>) -> Step<()> {
+        let capacity = self.slots.len();
+        if self.len >= capacity - capacity / 4 {
+            let cap = capacity
+                .checked_mul(2)
+                .ok_or("store register: index capacity")?
+                .max(16);
             let old = std::mem::replace(&mut self.slots, vec![0; cap]);
             for v in old.into_iter().filter(|&v| v != 0) {
                 self.place(ids.get(v as usize - 1), v);
             }
         }
-        self.place(id, idx + 1);
-        self.len += 1;
+        let mask = self.slots.len() - 1;
+        let mut s = self.slot_of(id);
+        loop {
+            let v = self.slots[s];
+            if v == 0 {
+                self.slots[s] = idx + 1;
+                self.len += 1;
+                return Ok(());
+            }
+            if ids.get(v as usize - 1) == id {
+                return Err("store register: duplicate event");
+            }
+            s = (s + 1) & mask;
+        }
     }
 
     fn place(&mut self, id: &OpId, v: u32) {
@@ -837,7 +892,7 @@ mod tests {
         for i in 0..5_000u32 {
             let id = OpId::from_u64(u64::from(i) * 7919);
             ids.push(id);
-            index.insert(&id, i, &ids);
+            index.insert(&id, i, &ids).unwrap();
         }
         for i in 0..5_000u32 {
             assert_eq!(
@@ -863,5 +918,42 @@ mod tests {
         assert_eq!(c.frontier(2).collect::<Vec<_>>(), vec![4, 0]);
         assert_eq!(c.frontier(0).count(), 0);
         assert_eq!((c.prefix_len(2), c.doc_len(2)), (5, 1));
+    }
+
+    // Defensive points of the trusted replay entry (`docs/work/2-p2c.md`):
+    // `Store::rec` and `ctl` indexes, and the character lookup.
+    #[test]
+    fn trusted_defensive_store_indexes() {
+        crate::within(20, || {
+            use crate::text::egwalker::store::Pending;
+            use deve_model::{ActorId, IntentId};
+            let mut store = Store::default();
+            assert_eq!(store.try_rec(0).err(), Some("store record: event index"));
+            assert_eq!(store.try_ctl(0).err(), Some("store control: event index"));
+            assert_eq!(
+                store.event_of_char(0).err(),
+                Some("store character: insert index")
+            );
+            store
+                .push(&Pending {
+                    id: OpId::from_u64(1),
+                    author: ActorId::from_u64(1),
+                    intent: IntentId::from_u64(1),
+                    parents: Vec::new(),
+                    kind: Kind::Insert,
+                    pos: 0,
+                    len: 2,
+                    text: "ab".into(),
+                    ctl: Vec::new(),
+                    low: 0,
+                })
+                .unwrap();
+            assert_eq!(store.try_ctl(0).err(), Some("store control: primary event"));
+            assert!(store.event_of_char(1).is_ok());
+            assert_eq!(
+                store.event_of_char(2).err(),
+                Some("store character: insert coverage")
+            );
+        });
     }
 }

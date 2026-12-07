@@ -9,6 +9,7 @@
 #![allow(dead_code)]
 
 pub mod order;
+pub mod replay_past;
 pub mod text_fixtures;
 pub mod tree_fixtures;
 pub mod tree_undo_fixtures;

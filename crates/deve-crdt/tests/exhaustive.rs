@@ -200,6 +200,9 @@
 //!   (U14's Lamport row) fails the [`UNDO_BOUND`] shards, first at
 //!   `c → U(c) → m` and `c → n`, where `m` must replay last.
 
+mod common;
+
+use common::replay_past::{Applied, RefPast, asked_since, text_questions, tree_questions};
 use deve_crdt::causal_order;
 use deve_crdt::testkit::tree_stats;
 use deve_crdt::text::{EgWalkerText, ReferenceText, TextReplica, VisibleChar, to_string};
@@ -311,12 +314,13 @@ struct TextPath {
     flags: Vec<u8>,
 }
 
-/// The three replicas compared at every node.
+/// The three replicas compared at every node, and the trusted entry's.
 #[derive(Clone)]
 struct TextReplicas {
     reference: ReferenceText,
     optimized: EgWalkerText,
     plain: EgWalkerText,
+    trusted: Trusted,
 }
 
 impl TextReplicas {
@@ -325,7 +329,80 @@ impl TextReplicas {
             reference: ReferenceText::default(),
             optimized: EgWalkerText::new(),
             plain: EgWalkerText::without_optimizations(),
+            trusted: Trusted::default(),
         }
+    }
+}
+
+/// P2c-0 (`docs/work/2-p2c.md`, group A, "exhaustive"): a replica built
+/// only by the trusted entry `apply_admitted` along the same delivery
+/// path, with the reference replay past of the path's events.
+#[derive(Clone, Default)]
+pub(crate) struct Trusted {
+    replica: EgWalkerText,
+    past: RefPast,
+    /// The events replayed, in order, for the expected questions.
+    applied: Applied,
+    kept: Vec<TextEvent>,
+}
+
+impl Trusted {
+    /// Replays `event` through the entry and compares every observable
+    /// with `want`, the `EgWalkerText::new()` replica after `apply`. The
+    /// entry runs no judgment and walks no past.
+    pub(crate) fn step(
+        &mut self,
+        event: &TextEvent,
+        want: &EgWalkerText,
+        trace: &dyn Fn() -> String,
+    ) {
+        self.past.add_text(event);
+        let questions = text_questions(&self.applied, &self.kept, event);
+        let from = self.past.asked.len();
+        let before = self.replica.replay_counters();
+        if let Err(err) = self.replica.apply_admitted(event, &mut self.past) {
+            panic!(
+                "the trusted entry refused an in-bound event: {err}
+{}",
+                trace()
+            );
+        }
+        let after = self.replica.replay_counters();
+        assert!(
+            asked_since(&self.past, from) == questions
+                && after.past_questions - before.past_questions == questions.len() as u64,
+            "the trusted entry asked {:?} ({} counted), expected {questions:?}:
+{}",
+            asked_since(&self.past, from),
+            after.past_questions - before.past_questions,
+            trace()
+        );
+        let parents: Vec<OpId> = event.text_parents.iter().copied().collect();
+        self.applied.push(event.id, &parents);
+        self.kept.push(event.clone());
+        let r = &self.replica;
+        assert!(
+            after.judgments == before.judgments
+                && after.past_walk_steps.total() == before.past_walk_steps.total()
+                && r.visible() == want.visible()
+                && r.undone() == want.undone()
+                && r.control() == want.control()
+                && r.stats() == want.stats()
+                && r.applied_frontier() == want.applied_frontier()
+                && r.internal_records() == want.internal_records()
+                && r.internal_base() == want.internal_base()
+                && r.document_spans() == want.document_spans(),
+            "the trusted entry disagrees with apply after this delivery sequence:
+{}",
+            trace()
+        );
+        r.check_invariants().unwrap_or_else(|e| {
+            panic!(
+                "trusted entry invariants: {e}
+{}",
+                trace()
+            )
+        });
     }
 }
 
@@ -470,6 +547,7 @@ fn text_step(state: &TextReplicas, path: &TextPath, event: &TextEvent) -> TextRe
             panic!("{name} rejected an in-bound event: {err}\n{}", trace());
         }
     }
+    next.trusted.step(event, &next.optimized, &trace);
     let want = next.reference.visible();
     for (name, got) in [
         ("EgWalkerText::new()", next.optimized.visible()),
@@ -784,8 +862,8 @@ fn text_every_4_event_history_shard_1() {
 /// re-pin `SHARD_SIZES`).
 mod text_undo {
     use super::{
-        TEXT_EVENTS, TEXT_INSERTS, TEXT_SPLIT_DEPTH, down_set, is_antichain, stays_canonical,
-        text_ops, text_trace,
+        TEXT_EVENTS, TEXT_INSERTS, TEXT_SPLIT_DEPTH, Trusted, down_set, is_antichain,
+        stays_canonical, text_ops, text_trace,
     };
     use deve_crdt::testkit::{UNDO_KEYS, UndoTextModel};
     use deve_crdt::text::{EgWalkerText, ReferenceText, TextReplica, VisibleChar};
@@ -835,7 +913,7 @@ mod text_undo {
     struct Replicas {
         model: UndoTextModel,
         /// `None` when only counting.
-        compared: Option<(ReferenceText, EgWalkerText, EgWalkerText)>,
+        compared: Option<(ReferenceText, EgWalkerText, EgWalkerText, Trusted)>,
     }
 
     type Output = (Vec<VisibleChar>, Vec<UndoneOp>, Vec<ControlState>);
@@ -954,7 +1032,7 @@ mod text_undo {
         if let Err(err) = next.model.apply(event) {
             panic!("the model rejected an in-bound event: {err}\n{}", trace());
         }
-        if let Some((reference, optimized, plain)) = &mut next.compared {
+        if let Some((reference, optimized, plain, trusted)) = &mut next.compared {
             for (name, result) in [
                 ("ReferenceText", reference.apply(event)),
                 ("EgWalkerText::new()", optimized.apply(event)),
@@ -964,6 +1042,7 @@ mod text_undo {
                     panic!("{name} rejected an in-bound event: {err}\n{}", trace());
                 }
             }
+            trusted.step(event, optimized, &trace);
             let want = output(reference);
             for (name, got) in [
                 ("EgWalkerText::new()", output(optimized)),
@@ -1137,6 +1216,7 @@ mod text_undo {
                     ReferenceText::default(),
                     EgWalkerText::new(),
                     EgWalkerText::without_optimizations(),
+                    Trusted::default(),
                 )
             }),
         };
@@ -1745,11 +1825,55 @@ fn small_causal_order(closure: &[u8], ids: &[u64]) -> Vec<usize> {
 }
 
 /// Applies `x` to a copy of `state` and compares the output with `want`.
+///
+/// P2c-0 (`docs/work/2-p2c.md`, group A, "exhaustive"): the trusted entry
+/// `apply_admitted`, on another copy with the reference replay past of
+/// `all`, must give a `MoveTree` equal to `apply`'s (the derived equality
+/// covers the whole state), without a judgment or a past walk. Every state
+/// of the lattice is reached this way, so by induction a replica built by
+/// the entry alone along any delivery order equals `apply`'s.
 fn tree_apply(state: &MoveTree, x: &TreeEvent, want: &TreeOutput, all: &[&TreeEvent]) -> MoveTree {
+    let mut trusted = state.clone();
+    let before = trusted.replay_counters();
+    let mut past = RefPast::of_tree(all.iter().copied());
+    let kept: Vec<TreeEvent> = all
+        .iter()
+        .filter(|e| e.id != x.id)
+        .map(|&e| e.clone())
+        .collect();
+    let questions = tree_questions(&kept, x);
+    trusted.apply_admitted(x, &mut past).unwrap_or_else(|err| {
+        panic!(
+            "the trusted entry refused an in-bound event: {err}
+{}",
+            tree_trace(all)
+        )
+    });
+    let after = trusted.replay_counters();
+    assert!(
+        asked_since(&past, 0) == questions
+            && after.past_questions - before.past_questions == questions.len() as u64,
+        "the trusted entry asked {:?} ({} counted), expected {questions:?}, id {} last:
+{}",
+        asked_since(&past, 0),
+        after.past_questions - before.past_questions,
+        rank(&x.id.0),
+        tree_trace(all),
+    );
     let mut state = state.clone();
     state
         .apply(x)
         .unwrap_or_else(|err| panic!("MoveTree rejected an in-bound event: {err}"));
+    assert!(
+        trusted == state
+            && trusted.replayed_entries() == state.replayed_entries()
+            && after.judgments == before.judgments
+            && after.past_walk_steps.total() == before.past_walk_steps.total(),
+        "the trusted entry disagrees with apply on this history, with id {} delivered last:
+{}",
+        rank(&x.id.0),
+        tree_trace(all),
+    );
     let got = tree_output(&state);
     if got != *want {
         panic!(
