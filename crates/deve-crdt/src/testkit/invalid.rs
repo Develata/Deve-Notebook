@@ -103,10 +103,12 @@ impl Used {
         u
     }
 
-    /// The next ID from `next_id` that no applied event has.
+    /// The next ID from `next_id` that no applied event has, wrapping past
+    /// `u64::MAX` to 0 (the applied events are finitely many, so one is
+    /// free).
     fn next(&self, next_id: &mut u64) -> u64 {
         loop {
-            *next_id += 1;
+            *next_id = next_id.wrapping_add(1);
             if !self.ids.contains(&OpId::from_u64(*next_id)) {
                 return *next_id;
             }

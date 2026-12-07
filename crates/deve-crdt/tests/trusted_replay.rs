@@ -594,14 +594,25 @@ mod trusted {
             assert_eq!(class(&r).as_deref(), Some(want(d)), "{d:?}: {bad:?}");
         };
         let mut seen = std::collections::BTreeSet::new();
-        // Applied IDs and intents at the generator's first sentinels.
-        let first = insert(0xdead_0000, A, 1, &[], 0, "x");
+        // Applied IDs and intents at the generator's first sentinels: the
+        // first unknown ID, the first unused intent `(0xdead, 0xdead)`.
+        let first = insert(0xdead_0000, 0xdead, 0xdead, &[], 0, "x");
         let mut r = EgWalkerText::new();
         r.apply(&first).unwrap();
         for seed in 0..200 {
             let mut rng = Rng::new(seed);
             let mut next_id = 0xdead_0000 - 1;
             let (bad, d) = invalid_text_event(std::slice::from_ref(&first), &mut rng, &mut next_id);
+            check(r.clone().apply(&bad), d, &bad);
+        }
+        // The next ID wraps past `u64::MAX` when that ID is applied.
+        let last = insert(u64::MAX, A, 1, &[], 0, "x");
+        let mut r = EgWalkerText::new();
+        r.apply(&last).unwrap();
+        for seed in 0..200 {
+            let mut rng = Rng::new(seed);
+            let mut next_id = u64::MAX - 1;
+            let (bad, d) = invalid_text_event(std::slice::from_ref(&last), &mut rng, &mut next_id);
             check(r.clone().apply(&bad), d, &bad);
         }
         for seed in 0..10 {
@@ -1544,10 +1555,24 @@ mod trusted {
             drop(a);
             let mut t = MoveTree::default();
             tree_entry_last_into(&events, &mut t).unwrap();
-            let _ = (t.nodes(), t.undone(), t.control());
-            t.apply(&tree_undo(4, H, 90, &[3], B, 3)).unwrap();
-            t.apply(&create(5, A, 4, &[1, 4], n(1), "d")).unwrap();
-            let _ = (t.nodes(), t.undone(), t.control());
+            let at = |t: &MoveTree, id| {
+                let e = &t.nodes()[&n(id)];
+                (e.parent, e.name.clone())
+            };
+            // The accepted move holds, and continuations that depend on it
+            // apply: the fuzz's continuation leaves out events only the
+            // entry accepted, so this fixed case covers that branch.
+            assert_eq!(at(&t, 1), (n(2), "c".to_owned()));
+            let _ = (t.undone(), t.control());
+            t.apply(&create(6, A, 4, &[1, 3], n(1), "e")).unwrap();
+            assert_eq!(at(&t, 6), (n(1), "e".to_owned()));
+            assert_eq!(at(&t, 1), (n(2), "c".to_owned()));
+            t.apply(&tree_undo(4, H, 90, &[3, 6], B, 3)).unwrap();
+            assert_eq!(at(&t, 1), (ROOT, "a".to_owned()));
+            t.apply(&create(5, A, 5, &[1, 4], n(1), "d")).unwrap();
+            assert_eq!(at(&t, 5), (n(1), "d".to_owned()));
+            assert_eq!(at(&t, 6), (n(1), "e".to_owned()));
+            let _ = (t.undone(), t.control());
             drop(t);
         });
     }
