@@ -1,0 +1,1823 @@
+===== 01 =====
+$ cargo fmt --all --check
+[exit=0, wall=0.459s]
+[no test harness in this command]
+
+===== 02 =====
+$ cargo clippy --locked --workspace --all-targets -- -D warnings
+    Checking deve-model v0.0.0 (/Users/develata/gitclone/Deve-Notebook-p4b/crates/deve-model)
+    Checking deve-crdt v0.0.0 (/Users/develata/gitclone/Deve-Notebook-p4b/crates/deve-crdt)
+    Checking deve-ledger v0.0.0 (/Users/develata/gitclone/Deve-Notebook-p4b/crates/deve-ledger)
+    Checking deve-proto-bench v0.0.0 (/Users/develata/gitclone/Deve-Notebook-p4b/crates/deve-proto-bench)
+    Checking deve v0.0.0 (/Users/develata/gitclone/Deve-Notebook-p4b/apps/deve)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.22s
+[exit=0, wall=3.279s]
+[no test harness in this command]
+
+===== 03 =====
+$ cargo test --locked --workspace
+   Compiling deve-crdt v0.0.0 (/Users/develata/gitclone/Deve-Notebook-p4b/crates/deve-crdt)
+   Compiling deve-model v0.0.0 (/Users/develata/gitclone/Deve-Notebook-p4b/crates/deve-model)
+   Compiling deve-ledger v0.0.0 (/Users/develata/gitclone/Deve-Notebook-p4b/crates/deve-ledger)
+   Compiling deve-proto-bench v0.0.0 (/Users/develata/gitclone/Deve-Notebook-p4b/crates/deve-proto-bench)
+   Compiling deve v0.0.0 (/Users/develata/gitclone/Deve-Notebook-p4b/apps/deve)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.65s
+     Running unittests src/lib.rs (target/debug/deps/deve_app-f70d083e4866fc73)
+
+running 79 tests
+test acl::tests::linux_acl_wire_format_and_permissions ... ok
+test identity_tests::entries::round_trip_before_signature_and_ordinary_genesis_settlement ... ok
+test identity_tests::entries::frameless_batch_uses_original_grants_and_matching_receipt ... ok
+test identity_tests::entries::atomic_size_no_send_and_revoke_by_grant ... ok
+test identity_tests::entries::batch_kill_resume_chains_on_own_tail_and_warns ... ok
+test identity_tests::cuts::empty_includes_claim_parked_rejected_and_author_is_unique ... ok
+test identity_tests::initialization::process_worker ... ok
+test identity_tests::recovery::card_fields_pin_and_descriptor_must_all_agree ... ok
+test identity_tests::initialization::adopt_checks_the_independent_pin_and_never_creates_a_ledger_or_root ... ok
+test identity_tests::initialization::durable_record_card_and_identical_retry ... ok
+test identity_tests::cuts::v1_reference_closure_heads_and_revocation_past ... ok
+test identity_tests::recovery::second_device_proves_and_no_device_recovery_uses_old_namespace ... ok
+test identity_tests::scale::canonical_request_real_atomic_boundary ... ok
+test identity_tests::recovery::host_restart_without_root_and_init_peak_logn17 ... ok
+test identity_tests::initialization::moved_or_replaced_ledger_and_failed_parent_fsync ... ok
+test identity_tests::initialization::record_requires_original_ledger_and_verified_device ... ok
+test key_file::tests::cleaning_temps_preserves_a_sibling_publication ... ok
+test key_file::tests::device_temp_permissions_are_checked_before_writing ... ok
+test key_file::tests::each_scan_of_a_directory_sees_its_entries ... ok
+test key_file::tests::a_second_creator_cannot_clean_a_live_temp ... ok
+test key_file::tests::key_open_and_publication_refuse_a_case_alias ... ok
+test key_file::tests::publication_rejects_names_reserved_for_locks_and_temps ... ok
+test key_file::tests::refuses_parent_component_after_a_directory_symlink ... ok
+test key_file::tests::publication_follows_the_open_directory_after_rename ... ok
+test key_file::tests::refuses_parent_component_inside_a_relative_directory_path ... ok
+test key_file::tests::retry_cleans_temps_after_sigkill_before_and_after_link ... ok
+test identity_tests::initialization::revocation_never_regrants_with_or_without_a_record ... ok
+test root_file::acceptance::descriptor_only_init_requires_restore_before_generating_or_publishing ... ok
+test root_file::acceptance::descriptor_only_init_refuses_another_repository ... ok
+test root_file::acceptance::go_age_logn18_requires_explicit_opt_in ... ok
+test root_file::acceptance::init_refuses_a_conflicting_pin_and_descriptor_before_opening_the_root ... ok
+test root_file::acceptance::init_refuses_an_authenticated_payload_with_a_wrong_repo_id ... ok
+test root_file::acceptance::concurrent_inits_return_one_identity ... ok
+test identity_tests::initialization::kills_at_random_offsets_during_first_publication ... ok
+test root_file::acceptance::init_retry_with_wrong_passphrase_refuses_without_generating ... ok
+test root_file::acceptance::init_treats_an_agreeing_pin_and_descriptor_as_a_pin ... ok
+test root_file::acceptance::pinned_init_requires_restore_before_generating_or_publishing ... ok
+test root_file::acceptance::pinned_init_refuses_another_repository_and_accepts_the_matching_identity ... ok
+test identity_tests::initialization::terminal_refusal_keeps_the_frozen_request_and_replacement_keys_are_refused ... ok
+test identity_tests::recovery::lost_passphrase_lost_card_and_exposure_require_different_recoveries ... ok
+test root_file::acceptance::restore_limits_source_ciphertext_before_parsing ... ok
+test root_file::acceptance::file_and_card_restore_share_a_pin_and_check_existing_targets ... ok
+test root_file::acceptance::restore_refuses_a_fifo_source_without_waiting_for_a_writer ... ok
+test root_file::acceptance::restore_refuses_a_noncanonical_destination ... ok
+test root_file::acceptance::restore_refuses_a_source_in_the_destination_directory ... ok
+test root_file::acceptance::restore_refuses_a_source_in_the_destination_directory_through_an_ancestor_alias ... ok
+test root_file::acceptance::restore_refuses_a_symlink_or_non_directory_as_its_source_parent ... ok
+test root_file::acceptance::restore_refuses_a_symlink_source ... ok
+test root_file::acceptance::restore_refuses_its_final_name_before_publication ... ok
+test root_file::acceptance::restore_refuses_its_lock_name_in_another_directory ... ok
+test root_file::acceptance::production_card_restore_writes_logn17_and_preserves_identity ... ok
+test root_file::acceptance::restore_refuses_its_temporary_names_in_another_directory ... ok
+test root_file::acceptance::restore_refuses_source_paths_with_trailing_separators ... ok
+test root_file::tests::bounds_ciphertext_before_parsing_and_propagates_io ... ok
+test root_file::acceptance::two_repositories_serialize_root_derivations ... ok
+test root_file::tests::empty_passphrase_cannot_publish_a_root_file ... ok
+test root_file::tests::damaged_header_mac_and_payload_fail_after_scrypt_unwrap ... ok
+test root_file::tests::finish_failure_prevents_publication ... ok
+test root_file::acceptance::init_retry_adopts_the_root_published_before_a_pin ... ok
+test root_file::tests::missing_and_malformed_header_classes ... ok
+test root_file::tests::malformed_scrypt_salt_length_and_logn_are_header_errors ... ok
+test root_file::tests::payload_bound_and_fresh_encryption ... ok
+test root_file::tests::root_file_refuses_a_symlink_parent_as_an_unsafe_path ... ok
+test root_file::tests::seal_at_refuses_to_publish_after_a_readback_mismatch ... ok
+test root_file::tests::work_factor_above_opt_in_cap_precedes_unwrap ... ok
+test root_file::tests::short_scrypt_body_is_malformed_even_when_work_factor_exceeds_cap ... ok
+test root_file::acceptance::restore_accepts_another_finals_lock_and_temporary_names ... ok
+test root_file::tests::publication_never_replaces_existing_root_file ... ok
+test unlock::tests::os_account_home_is_absolute ... ok
+test root_file::tests::wrong_passphrase_and_damaged_stanza_share_a_failure_class ... ok
+test root_file::tests::work_factor_outside_u8_is_a_malformed_header ... ok
+test identity_tests::recovery::machine_loss_restores_history_from_disk_file_and_card ... ok
+test root_file::acceptance::restore_preserves_leftovers_until_init ... ok
+test identity_tests::initialization::rechecks_every_public_field_before_reporting_a_changed_device ... ok
+test root_file::acceptance::restore_accepts_user_named_backups_through_an_ancestor_symlink ... ok
+test identity_tests::initialization::process_races_and_interleaved_raw_resend ... ok
+test identity_tests::initialization::killed_processes_recover_at_publication_and_transaction_boundaries ... ok
+test identity_tests::scale::g9_wide_root_cut ... ok
+test identity_tests::scale::v2_device_flood_default_and_earlier_cut ... ok
+
+test result: ok. 79 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 31.33s
+
+     Running unittests src/main.rs (target/debug/deps/deve-fe8925dd8bf75780)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/codecs.rs (target/debug/deps/codecs-dff0ccc444e6eb64)
+
+running 6 tests
+test root_payload_refuses_bad_fields ... ok
+test paper_refuses_bad_word_count_word_and_checksum ... ok
+test generated_root_keys_and_descriptor_nonces_are_independent ... ok
+test root_payload_vector_and_pin ... ok
+test paper_round_trip_and_field_errors ... ok
+test bip39_english_256_bit_vectors ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/device.rs (target/debug/deps/device-ee9e6aac4e9c192d)
+
+running 12 tests
+test refuses_directory_symlink ... ok
+test refuses_directory_paths_ending_in_slash_dot ... ok
+test refuses_directory_paths_ending_in_slash ... ok
+test refuses_key_file_symlink ... ok
+test refuses_fifo_without_waiting_for_a_writer ... ok
+test directory_and_file_permissions_are_checked_before_parsing ... ok
+test rfc8410_v1_and_v2_decode_to_the_stated_public_key ... ok
+test macos_owner_allow_acl_is_accepted_on_directory_and_file ... ok
+test version_two_requires_the_embedded_public_key_to_match ... ok
+test macos_inherited_acl_is_refused_on_directory_and_file ... ok
+test independently_generated_device_keys_are_distinct ... ok
+test round_trip_and_signature ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
+     Running tests/processes.rs (target/debug/deps/processes-a839d770f4bd10fb)
+
+running 1 test
+test processes_share_one_device_key ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
+     Running unittests src/lib.rs (target/debug/deps/deve_crdt-8cbaba7f9d6961ec)
+
+running 23 tests
+test text::egwalker::control::tests::edge_count_saturates_in_the_cascade ... ok
+test text::egwalker::store::tests::critical_stack_pops_frontiers ... ok
+test text::egwalker::doc::tests::spans_split_and_merge_at_character_boundaries ... ok
+test graph::tests::rejects_missing_parent_duplicate_and_cycle ... ok
+test testkit::undo_model::tests::reach_of_a_fibonacci_revert_chain_is_linear ... ok
+test graph::tests::orders_parents_first_and_ignores_input_order ... ok
+test testkit::undo_model::tests::a_shadow_position_past_the_limit_is_a_capacity_error ... ok
+test text::egwalker::store::tests::record_sizes ... ok
+test text::egwalker::store::tests::chunked_push_get_truncate ... ok
+test text::egwalker::tests::capacity_is_reported_after_validity ... ok
+test text::egwalker::tests::control_capacity_is_reported_after_validity ... ok
+test text::egwalker::tests::control_lists_are_not_a_capacity_bound ... ok
+test text::egwalker::tests::counters_saturate ... ok
+test text::egwalker::walker::tests::delete_count_crosses_the_u32_bound ... ok
+test text::egwalker::store::tests::index_finds_every_id_across_growth ... ok
+test text::egwalker::walker::tests::diff_matches_closures ... ok
+test text::egwalker::walker::tests::record_size ... ok
+test text::reference::tests::insert_length_bound ... ok
+test text::egwalker::seq::tests::grows_and_collapses ... ok
+test text::egwalker::doc::tests::the_edit_log_replays_to_the_document ... ok
+test text::egwalker::walker::tests::range_intersection_matches_brute_force ... ok
+test text::egwalker::doc::tests::matches_a_vec_model ... ok
+test text::egwalker::seq::tests::matches_a_vec_model ... ok
+
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.22s
+
+     Running tests/egwalker_structures.rs (target/debug/deps/egwalker_structures-df5151b3c40f957b)
+
+running 9 tests
+test document_spans_follow_character_numbers ... ok
+test rejection_after_a_long_move_leaves_the_state_unchanged ... ok
+test visible_spans_storage_chunks ... ok
+test rebuild_splits_a_large_base_run ... ok
+test long_insert_splits_and_merges_at_character_boundaries ... ok
+test random_histories_match_the_reference ... ok
+test random_rejections_leave_the_replica_unchanged ... ok
+test long_branches_match_the_reference_with_tiny_nodes ... ok
+test backward_typing_branches_match_the_reference ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 30.14s
+
+     Running tests/exhaustive.rs (target/debug/deps/exhaustive-137fe271473d6d86)
+
+running 44 tests
+test text_undo::text_undo_enumeration_4_events_shard_12 ... ok
+test text_undo::text_undo_enumeration_4_events_shard_10 ... ok
+test text_undo::text_undo_enumeration_4_events_shard_0 ... ok
+test text_undo::text_undo_enumeration_4_events_shard_14 ... ok
+test text_undo::text_undo_enumeration_4_events_shard_2 ... ok
+test text_undo::text_undo_enumeration_4_events_shard_1 ... ok
+test text_undo::text_undo_enumeration_4_events_shard_15 ... ok
+test text_undo::text_undo_enumeration_4_events_shard_11 ... ok
+test text_undo::text_undo_enumeration_4_events_shard_13 ... ok
+test text_undo::text_undo_enumeration_up_to_3_events ... ok
+test text_undo::text_undo_enumeration_4_events_shard_6 ... ok
+test text_undo::text_undo_enumeration_4_events_shard_4 ... ok
+test text_undo::text_undo_enumeration_4_events_shard_5 ... ok
+test text_undo::text_undo_enumeration_4_events_shard_8 ... ok
+test text_undo::text_undo_enumeration_4_events_shard_3 ... ok
+test text_undo::text_undo_enumeration_4_events_shard_7 ... ok
+test text_undo::text_undo_enumeration_4_events_shard_9 ... ok
+test text_every_history_up_to_3_events_with_every_text ... ok
+test text_every_4_event_history_shard_0 ... ok
+test text_every_4_event_history_shard_1 ... ok
+test text_undo::text_undo_every_4_event_history_shard_0 ... ok
+test text_undo::text_undo_every_4_event_history_shard_1 ... ok
+test text_undo::text_undo_every_4_event_history_shard_10 ... ok
+test text_undo::text_undo_every_4_event_history_shard_12 ... ok
+test text_undo::text_undo_every_4_event_history_shard_14 ... ok
+test text_undo::text_undo_every_4_event_history_shard_2 ... ok
+test text_undo::text_undo_every_4_event_history_shard_11 ... ok
+test text_undo::text_undo_every_history_up_to_3_events ... ok
+test tree_every_history_up_to_4_moves_shard_0 ... ok
+test tree_undo_every_history_of_u11_bound ... ignored, U11's full tree bound: minutes in release, far longer in debug
+test text_undo::text_undo_every_4_event_history_shard_15 ... ok
+test tree_every_history_up_to_4_moves_shard_1 ... ok
+test text_undo::text_undo_every_4_event_history_shard_13 ... ok
+test tree_every_history_up_to_4_moves_shard_2 ... ok
+test text_undo::text_undo_every_4_event_history_shard_3 ... ok
+test text_undo::text_undo_every_4_event_history_shard_4 ... ok
+test text_undo::text_undo_every_4_event_history_shard_5 ... ok
+test text_undo::text_undo_every_4_event_history_shard_6 ... ok
+test text_undo::text_undo_every_4_event_history_shard_8 ... ok
+test tree_undo_every_history_up_to_4_events_shard_0 ... ok
+test tree_undo_every_history_up_to_4_events_shard_1 ... ok
+test tree_undo_every_history_up_to_4_events_shard_2 ... ok
+test text_undo::text_undo_every_4_event_history_shard_7 ... ok
+test text_undo::text_undo_every_4_event_history_shard_9 ... ok
+
+test result: ok. 43 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 54.97s
+
+     Running tests/testkit.rs (target/debug/deps/testkit-d95256247b8aeb7a)
+
+running 33 tests
+test delivery_orders_with_limit_zero_or_a_cycle_are_empty ... ok
+test delivery_orders_reject_duplicate_ids - should panic ... ok
+test stats_reject_duplicate_ids - should panic ... ok
+test stats_ignore_parents_outside_the_set ... ok
+test text_history_rejects_documents_past_u32 - should panic ... ok
+test delivery_orders_are_exactly_the_causal_orders ... ok
+test text_stats_counts_a_hand_built_history ... ok
+test random_delivery_order_is_causal_and_reaches_every_order ... ok
+test tree_history_accepts_the_largest_node_budget ... ok
+test tree_history_is_deterministic_and_pinned ... ok
+test tree_history_rejects_an_empty_node_budget - should panic ... ok
+test text_history_is_deterministic_and_pinned ... ok
+test tree_sorted_replay_on_a_revert_of_a_revert ... ok
+test tree_stats_counts_a_hand_built_history ... ok
+test tree_history_respects_a_one_node_budget ... ok
+test tree_history_sweep_is_pinned ... ok
+test tree_undo_history_is_deterministic_and_pinned ... ok
+test tree_generator_coverage ... ok
+test tree_validity_check_rejects_a_creation_under_itself - should panic ... ok
+test tree_undo_history_is_valid_in_its_generation_model ... ok
+test tree_undo_generator_coverage ... ok
+test undo_model_passes_the_validity_fixtures ... ok
+test causal_order_and_generated_histories_agree_on_causality ... ok
+test undo_model_passes_the_undo_fixtures ... ok
+test tree_history_is_valid_in_its_generation_model ... ok
+test text_undo_history_is_deterministic_and_pinned ... ok
+test text_undo_generator_coverage ... ok
+test tree_undo_history_matches_the_sorted_replay ... ok
+test text_history_sweep_is_pinned ... ok
+test text_generator_coverage ... ok
+test text_history_is_valid_in_its_generation_model ... ok
+test text_undo_history_is_valid_in_its_generation_model ... ok
+test undo_model_equals_the_reference_without_control_ops ... ok
+
+test result: ok. 33 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.39s
+
+     Running tests/text_differential.rs (target/debug/deps/text_differential-e66db566bf2dab5d)
+
+running 10 tests
+test fixtures_agree ... ok
+test attribution_three_authors_on_the_model ... ok
+test undo_sweep_covers_control_ops ... ok
+test attribution_independent_undoer_on_the_model ... ok
+test attribution_renaming_on_the_model ... ok
+test generator_covers_concurrency_merges_and_deletes ... ok
+test attribution_on_the_replicas ... ok
+test reference_and_egwalker_agree ... ok
+test undo_sweep_agrees ... ok
+test reference_and_egwalker_agree_with_control_ops ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.53s
+
+     Running tests/text_egwalker.rs (target/debug/deps/text_egwalker-b88de976efd34be2)
+
+running 43 tests
+test duplicate_event_is_rejected ... ok
+test missing_parent_names_the_smallest_missing_one ... ok
+test error_precedence ... ok
+test kept_state_is_reused_while_branches_are_open ... ok
+test empty_operations_are_rejected ... ok
+test oracle_reproduces_the_fixtures ... ok
+test positions_are_validated_against_the_parent_version ... ok
+test fixtures_in_every_delivery_order_unoptimized ... ok
+test fixtures_in_every_delivery_order ... ok
+test rebuild_starts_at_the_latest_critical_version ... ok
+test redundant_parents_name_the_same_version ... ok
+test rejection_after_a_rebuild_has_no_effect ... ok
+test right_origin_end_sorts_first_among_right_siblings ... ok
+test run_length_grouping ... ok
+test sequential_history_uses_only_the_fast_path ... ok
+test undo::base_probe_does_not_check_positions ... ok
+test undo::document_reinsertion_merges_both_sides ... ok
+test undo::e15_retreat_is_executed ... ok
+test undo::e7_rejects_the_fixed_base ... ok
+test undo::rejection_keeps_logical_state_and_later_behaviour ... ok
+test undo::rebuild_with_control_ops_in_the_suffix ... ok
+test undo::e8_emits_only_net_changes ... ok
+test undo::rejections_across_control_ops_leave_no_trace ... ok
+test undo::prepare_and_effect_undo_states_differ ... ok
+test undo::right_origin_counts_hidden_characters ... ok
+test undo::undo_errors ... ok
+test undo::undo_errors_leave_no_trace ... ok
+test undo::walked_delete_lows ... ok
+test fixtures_keep_the_internal_invariants ... ok
+test undo_random::oracle_reproduces_the_undo_fixtures ... ok
+test undo::undo_fixtures_in_every_delivery_order ... ok
+test unoptimized_mode_keeps_one_state ... ok
+test undo::undo_fixtures_in_every_delivery_order_unoptimized ... ok
+test clearing_drops_tombstones_safely ... ok
+test undo::undo_fixtures_keep_the_internal_invariants ... ok
+test undo::delete_ranges_split_across_runs_and_chunks ... ok
+test undo::cover_list_crosses_a_pool_chunk ... ok
+test undo::undo_inside_many_concurrent_deletes ... ok
+test undo_random::random_undo_histories_exercise_the_undo_paths ... ok
+test random_histories_exercise_every_path ... ok
+test undo_random::random_undo_histories_match_the_oracle ... ok
+test random_histories_converge ... ok
+test undo::revert_chain_cost ... ok
+
+test result: ok. 43 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.78s
+
+     Running tests/text_reference.rs (target/debug/deps/text_reference-a0bcdf09df07819a)
+
+running 28 tests
+test auth_deps_never_order_or_block_replay ... ok
+test control_op_error_precedence ... ok
+test duplicate_event_is_rejected ... ok
+test checks_run_in_the_documented_order ... ok
+test authors_come_from_the_inserting_event ... ok
+test covered_by_lists_every_effective_undo ... ok
+test empty_undo_is_rejected_and_its_id_stays_free ... ok
+test empty_operations_are_rejected ... ok
+test delete_targets_are_fixed_by_undo_aware_visibility_at_the_parents ... ok
+test end_sorts_after_every_character ... ok
+test invalid_revert_is_rejected_and_its_id_stays_free ... ok
+test missing_parent_names_the_smallest_missing_parent ... ok
+test multi_character_insert_equals_one_by_one ... ok
+test only_right_children_in_the_parent_version_count ... ok
+test out_of_range_is_checked_against_the_parent_version ... ok
+test positions_are_checked_against_undo_aware_visibility ... ok
+test tombstones_count_as_right_children ... ok
+test undo_error_fixtures ... ok
+test undo_error_fixtures_leave_the_whole_state_unchanged ... ok
+test undo_fixture_orders_are_exhaustive ... ok
+test oracle_passes_the_fixtures_in_every_delivery_order ... ok
+test undone_insert_characters_count_for_placement ... ok
+test fixtures_in_every_delivery_order ... ok
+test undo_fixtures_in_every_delivery_order ... ok
+test every_prefix_of_every_undo_fixture_order_converges ... ok
+test control_op_generator_covers_the_interesting_shapes ... ok
+test random_histories_with_control_ops ... ok
+test random_histories ... ok
+
+test result: ok. 28 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 17.10s
+
+     Running tests/text_reporting.rs (target/debug/deps/text_reporting-7b332d3300c1964b)
+
+running 34 tests
+test a_delete_of_two_runs_reports_two_changes ... ok
+test a_revert_may_report_inserts_that_could_be_merged ... ok
+test a_delete_around_a_concurrent_insert_reports_two_changes ... ok
+test concurrent_histories_report_their_changes ... ok
+test every_undo_history_of_4_events_shard_10 ... ok
+test every_undo_history_of_4_events_shard_12 ... ok
+test every_undo_history_of_4_events_shard_0 ... ok
+test every_undo_history_of_4_events_shard_14 ... ok
+test every_undo_history_of_4_events_shard_11 ... ok
+test every_undo_history_of_4_events_shard_15 ... ok
+test every_undo_history_of_4_events_shard_13 ... ok
+test every_undo_history_of_4_events_shard_1 ... ok
+test every_text_history_up_to_3_events ... ok
+test helper_inserts_at_start_middle_and_end ... ok
+test helper_positions_are_sequential ... ok
+test helper_rejects_a_delete_past_the_end - should panic ... ok
+test helper_rejects_an_empty_delete - should panic ... ok
+test helper_rejects_an_empty_insert - should panic ... ok
+test helper_rejects_an_insert_past_the_end - should panic ... ok
+test reporting_a_revert_makes_no_lookup ... ok
+test every_undo_history_of_4_events_shard_2 ... ok
+test timing_one_keystroke_on_a_long_document ... ignored, release-mode timing, run by hand
+test every_undo_history_up_to_3_events ... ok
+test small_nodes_report_their_changes ... ok
+test every_text_history_of_4_events_shard_1 ... ok
+test every_text_history_of_4_events_shard_0 ... ok
+test undo_histories_report_their_changes ... ok
+test every_undo_history_of_4_events_shard_4 ... ok
+test every_undo_history_of_4_events_shard_6 ... ok
+test every_undo_history_of_4_events_shard_5 ... ok
+test every_undo_history_of_4_events_shard_8 ... ok
+test every_undo_history_of_4_events_shard_3 ... ok
+test every_undo_history_of_4_events_shard_9 ... ok
+test every_undo_history_of_4_events_shard_7 ... ok
+
+test result: ok. 33 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 23.99s
+
+     Running tests/tree_moveop.rs (target/debug/deps/tree_moveop-e6dfd500d00d2114)
+
+running 23 tests
+test duplicate_event_is_rejected_and_changes_nothing ... ok
+test missing_parent_names_the_smallest_missing_parent ... ok
+test invalid_reverts_with_repeated_or_future_targets ... ok
+test error_precedence ... ok
+test lamport_vectors_kill_their_mutants ... ok
+test paper_fixtures_in_every_delivery_order ... ok
+test a_redundant_undo_changes_only_the_audit ... ok
+test a_late_undo_unplaces_a_node ... ok
+test a_target_stays_cancelled_while_any_lister_is_effective ... ok
+test replay_starts_at_the_earliest_changed_timestamp ... ok
+test replica_still_works_after_errors ... ok
+test reserved_child_is_rejected_and_changes_nothing ... ok
+test redo_recomputes_the_undo_record ... ok
+test a_late_move_unplaces_a_node_with_no_bit_change ... ok
+test paper_fixtures_match_the_oracle_after_every_prefix ... ok
+test undo_error_fixtures ... ok
+test three_way_cycle_in_every_order ... ok
+test undo_fixtures_in_every_delivery_order ... ok
+test revert_chains_on_the_tree ... ok
+test undo_fixtures_match_the_oracle_after_every_prefix ... ok
+test trash_and_unplaced_parents ... ok
+test generator_covers_skips_undo_and_reordering ... ok
+test incremental_equals_definitional_replay ... ok
+
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.12s
+
+     Running tests/undo_fixtures_shape.rs (target/debug/deps/undo_fixtures_shape-661bdc82971fd4f8)
+
+running 4 tests
+test tree_undo_errors_are_well_formed ... ok
+test text_undo_errors_are_well_formed ... ok
+test tree_undo_fixtures_are_well_formed ... ok
+test text_undo_fixtures_are_well_formed ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/deve_ledger-21e7033daac24b73)
+
+running 10 tests
+test error::tests::copy_refused_errors ... ok
+test wire::tests::count_rejects_without_allocating ... ok
+test wire::tests::flag_and_option_bytes ... ok
+test error::tests::display_is_the_spec_name ... ok
+test check::tests::reserved_node_for_a_new_child_uses_the_op_id ... ok
+test check::tests::invalid_name_before_reserved_node ... ok
+test wire::tests::id_set_checks_raw_order ... ok
+test reject::tests::names_are_the_fixture_strings ... ok
+test store::tests::delivery_commit_error_latches_the_store ... ok
+test store::tests::retained_delivery_bytes_match_a_scan_after_writes_and_reopen ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+
+     Running tests/encoding_vectors.rs (target/debug/deps/encoding_vectors-c84dec2f911db12b)
+
+running 26 tests
+test frame_length_in_64_bit_arithmetic ... ok
+test framing_edges ... ok
+test empty_operations ... ok
+test dependency_sets_in_raw_order ... ok
+test lengths_checked_before_allocation ... ok
+test empty_insert_with_missing_parent ... ok
+test non_antichain_parents ... ok
+test invalid_utf8 ... ok
+test option_bytes_and_flags ... ok
+test anchor_and_label_bounds ... ok
+test reserved_nodes ... ok
+test other_stage3_double_errors ... ok
+test revert_targets ... ok
+test capability_bitsets ... ok
+test reserved_kinds ... ok
+test grant_double_errors_by_field_order ... ok
+test no_unicode_normalization ... ok
+test root_as_grantee_and_wrong_repository ... ok
+test static_rejections_are_repeatable ... ok
+test unsupported_version_whatever_its_length ... ok
+test wrong_combinations ... ok
+test unknown_tags ... ok
+test tree_names ... ok
+test signer_and_grantee_keys ... ok
+test rules_version_zero ... ok
+test framing_and_truncation ... ok
+
+test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests/enrolment.rs (target/debug/deps/enrolment-1160ffc81c6c18e4)
+
+running 4 tests
+test version_prefix ... ok
+test size_bound_is_64_kib ... ok
+test digest_and_signature_cover_the_bytes ... ok
+test fields_and_predicates ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/fixture_rows.rs (target/debug/deps/fixture_rows-620d5deb321b9e97)
+
+running 4 tests
+test pinned_open_bytes ... ok
+test frozen_rows_keep_their_op_ids ... ok
+test decoded_rows_round_trip ... ok
+test every_row_meets_its_static_outcome ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
+     Running tests/fixtures_shape.rs (target/debug/deps/fixtures_shape-b400b94bb2acaae4)
+
+running 4 tests
+test outcome_counts_match_the_spec_table ... ok
+test ids_are_unique_and_76 ... ok
+test every_intent_is_numbered_once ... ok
+test every_reference_resolves ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/identity_tags.rs (target/debug/deps/identity_tags-ea4952dab61891e3)
+
+running 2 tests
+test all_nine_production_tags_are_disjoint ... ok
+test s1_proof_vector_verifies_only_under_one_session_tag ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/ledger_fixtures.rs (target/debug/deps/ledger_fixtures-16eeb61586f88455)
+
+running 4 tests
+test table_is_topological_and_consistent ... ok
+test table_order ... ok
+test reverse_order ... ok
+test random_orders ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.93s
+
+     Running tests/ledger_holds.rs (target/debug/deps/ledger_holds-be003393b6887c14)
+
+running 8 tests
+test raise_without_room_holds_again ... ok
+test governance_ops_never_hold ... ok
+test raise_runs_one_work_list_in_op_id_order ... ok
+test three_level_case ... ok
+test first_illegal_total ... ok
+test hold_never_spreads_to_another_document ... ok
+test ops_woken_together_take_the_room_in_op_id_order ... ok
+test held_dependency_against_recorded_rejection_in_three_orders ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
+     Running tests/ledger_scenarios.rs (target/debug/deps/ledger_scenarios-338d6d2cdc1828af)
+
+running 15 tests
+test ledger_is_send_and_sync_with_testkit ... ok
+test root_key_must_be_valid ... ok
+test double_errors_through_the_ledger ... ok
+test descriptor_must_hash_to_the_pin ... ok
+test out_of_range_is_recorded ... ok
+test a_version_without_a_decoder_is_refused ... ok
+test kept_signature_is_the_first_that_verified ... ok
+test revocations_of_keeps_arrival_order_when_woken_together ... ok
+test diagnostic_text_covers_every_branch ... ok
+test s5_1_on_its_cut ... ok
+test refused_copies_change_nothing ... ok
+test retained_levels_kinds_revocations_and_views ... ok
+test upgrade_case ... ok
+test one_mib_body_through_deliver ... ok
+test past_walks_are_lazy ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+
+     Running tests/p2a_shared_rules.rs (target/debug/deps/p2a_shared_rules-d6578d3b35cfb2be)
+
+running 2 tests
+test wrong_parent_dag_precedes_an_earlier_invisible_parent ... ok
+test past_walks_for_revert_anchor_revocation_and_existing_move ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
+     Running tests/p3_arrival_order.rs (target/debug/deps/p3_arrival_order-c1fe0beb48ce0bc0)
+
+running 6 tests
+test p3_heavy ... ignored, heavy: 240 histories with 30 orders each
+test p3_coverage ... ok
+test p3_shard_0 ... ok
+test p3_shard_2 ... ok
+test p3_shard_1 ... ok
+test p3_shard_3 ... ok
+
+test result: ok. 5 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 2.82s
+
+     Running tests/p3_fixture_rows.rs (target/debug/deps/p3_fixture_rows-46e5a689cdd8949b)
+
+running 1 test
+test oracle_reproduces_every_frozen_row ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+
+     Running tests/properties.rs (target/debug/deps/properties-c156c05bfa87c9f9)
+
+running 6 tests
+test p4_domain_tags_are_distinct_and_prefix_free ... ok
+test p2_uniqueness_on_random_bytes ... ok
+test p1_round_trip ... ok
+test request_round_trip_and_uniqueness ... ok
+test p2_uniqueness_under_mutation ... ok
+test p2_uniqueness_exhaustive_on_fixture_rows ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.35s
+
+     Running tests/repo_rewrite.rs (target/debug/deps/repo_rewrite-e792fda9708434f6)
+
+running 1 test
+test rewritten_repo_fails_stage_4_then_stage_6 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running tests/signatures.rs (target/debug/deps/signatures-08685488237bd88a)
+
+running 8 tests
+test taming_the_many_eddsas ... ok
+test two_valid_signatures_one_op_id ... ok
+test bad_keys_are_refused_by_verification ... ok
+test small_order_r_is_refused ... ok
+test signature_without_the_op_tag_is_refused ... ok
+test s_plus_ell_is_refused ... ok
+test noncanonical_r_is_refused ... ok
+test valid_signatures_verify ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests/spike5_xa.rs (target/debug/deps/spike5_xa-fb3981572ad81d66)
+
+running 2 tests
+test delete_variants_each_delete_the_same_character ... ok
+test same_old_buffer_two_orders_same_character ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests/store_codec.rs (target/debug/deps/store_codec-ccb6f8dc267fe6c5)
+
+running 3 tests
+test signing_detail_reads_each_vector_reason ... ok
+test exact_page_boundaries_and_bad_fingerprint ... ok
+test frozen_records_and_pages_match ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running tests/store_reference.rs (target/debug/deps/store_reference-1a0f907ebd46e141)
+
+running 93 tests
+test scenarios::descriptor_must_hash_to_the_pin ... ok
+test holds::governance_ops_never_hold ... ok
+test scenarios::diagnostic_text_covers_every_branch ... ok
+test scenarios::ledger_is_send_and_sync_with_testkit ... ok
+test scenarios::a_version_without_a_decoder_is_refused ... ok
+test holds::raise_without_room_holds_again ... ok
+test holds::raise_runs_one_work_list_in_op_id_order ... ok
+test scenarios::kept_signature_is_the_first_that_verified ... ok
+test scenarios::double_errors_through_the_ledger ... ok
+test holds::ops_woken_together_take_the_room_in_op_id_order ... ok
+test scenarios::out_of_range_is_recorded ... ok
+test scenarios::one_mib_body_through_deliver ... ok
+test scenarios::revocations_of_keeps_arrival_order_when_woken_together ... ok
+test scenarios::root_key_must_be_valid ... ok
+test holds::three_level_case ... ok
+test repository::rewritten_repo_fails_stage_4_then_stage_6 ... ok
+test settlement::commits::abbreviated_row_fingerprints_every_admission ... ok
+test settlement::isolation::capacity_hold_does_not_leak_on_the_same_handle ... ok
+test settlement::isolation::creating_move_is_replayed_after_rejection_on_the_same_handle ... ok
+test settlement::commits::one_number_for_multiple_admissions_and_a_wake ... ok
+test settlement::isolation::invisible_move_is_replayed_after_waiting_on_the_same_handle ... ok
+test holds::first_illegal_total ... ok
+test holds::hold_never_spreads_to_another_document ... ok
+test settlement::isolation::terminal_lookup_skips_capacity_hold_on_the_same_handle ... ok
+test settlement::isolation::late_range_failure_rolls_back_text_and_woken_ops_on_the_same_handle ... ok
+test settlement::isolation::terminal_lookup_skips_creating_move_on_the_same_handle ... ok
+test settlement::rules::delivered_parked_op_can_be_seen_in_a_rejection_and_then_woken ... ok
+test settlement::rules::flags_and_refused_copy_take_the_occurrence_result ... ok
+test settlement::rules::held_occurrence_with_a_rejected_external_dependency ... ok
+test settlement::rules::entry_digest_vectors_and_conflicts ... ok
+test scenarios::s5_1_on_its_cut ... ok
+test settlement::rules::live_claim_excludes_rejected_seen_and_rejudges_with_new_clock ... ok
+test settlement::rules::wide_missing_list_is_complete_sorted_and_external ... ok
+test settlement::rules::terminal_receipt_survives_device_revocation ... ok
+test settlement::storage::fault_at_requests_insert_never_publishes_the_ledger_first ... ok
+test settlement::storage::claim_replaced_by_rejection_removes_only_its_own_index_rows ... ok
+test settlement::storage::counter_overflow_stops_the_handle_without_partial_record ... ok
+test settlement::rules::rejected_dependency_is_scoped_and_disappears_for_a_new_id ... ok
+test settlement::storage::open_refuses_a_store_without_claim_ops ... ok
+test settlement::storage::restored_content_change_invalidates_old_page_cursor ... ok
+test settlement::storage::shared_writer_persists_large_command_records_and_exact_pages ... ok
+test settlement::storage::indeterminate_commit_reopens_as_receipt_or_live_claim ... ok
+test settlement::storage::faults_before_commit_preserve_existing_claim_and_pages ... ok
+test store_cases::capacity_counts_inserted_unicode_scalars ... ok
+test store_cases::delivery::abbreviation_moves_the_boundary_and_the_next_commit_continues_the_chain ... ok
+test settlement::storage::two_claim_pages_are_rebuilt_and_replaced_by_two_receipt_pages ... ok
+test store_cases::delivery::batch_park_then_wake_then_duplicate_has_one_admitting_commit ... ok
+test store_cases::delivery::age_is_counted_from_the_raise_and_untimed_rows_stop_age_eviction ... ok
+test holds::held_dependency_against_recorded_rejection_in_three_orders ... ok
+test settlement::storage::forty_five_thousand_copies_have_bounded_reads_and_isolated_page_damage ... ok
+test store_cases::delivery::one_raise_commits_both_held_ops_in_fixpoint_order ... ok
+test store_cases::delivery::queued_deliveries_bound_frames_and_bytes ... ok
+test scenarios::retained_levels_kinds_revocations_and_views ... ok
+test store_cases::first_kept_signature_survives_parking_and_reopen ... ok
+test store_cases::depends_on_held_becomes_parked_on_raise ... ok
+test spike5::delete_variants_each_delete_the_same_character ... ok
+test store_cases::delivery::independent_documents_differ_only_in_their_commit_histories ... ok
+test spike5::same_old_buffer_two_orders_same_character ... ok
+test scenarios::refused_copies_change_nothing ... ok
+test scenarios::upgrade_case ... ok
+test store_cases::fixtures::fixture_reverse_order ... ok
+test store_cases::lifecycle::configured_limits_compare_every_component_and_raise_atomically ... ok
+test store_cases::lifecycle::empty_and_missing_meta_are_refused ... ok
+test store_cases::lifecycle::open_refusals_and_create_cleanup ... ok
+test store_cases::lifecycle::publication_races_create_one_bound_store ... ok
+test store_cases::lifecycle::redelivery_with_a_missing_admitted_op_row_stops_the_store ... ok
+test store_cases::fixtures::fixture_table_order ... ok
+test scenarios::past_walks_are_lazy has been running for over 60 seconds
+test settlement::random::mixed_delivery_and_settlement_reopen has been running for over 60 seconds
+test settlement::random::mixed_delivery_and_settlement_reopen ... ok
+test store_cases::fixtures::fixture_random_0 has been running for over 60 seconds
+test store_cases::fixtures::fixture_random_1 has been running for over 60 seconds
+test store_cases::fixtures::fixture_random_2 has been running for over 60 seconds
+test store_cases::fixtures::fixture_random_3 has been running for over 60 seconds
+test store_cases::fixtures::fixture_random_4 has been running for over 60 seconds
+test store_cases::fixtures::fixture_random_5 has been running for over 60 seconds
+test store_cases::fixtures::fixture_random_6 has been running for over 60 seconds
+test scenarios::past_walks_are_lazy ... ok
+test store_cases::fixtures::fixture_random_7 has been running for over 60 seconds
+test store_cases::p3_store_0 has been running for over 60 seconds
+test store_cases::p3_store_1 has been running for over 60 seconds
+test store_cases::p3_store_2 has been running for over 60 seconds
+test store_cases::p3_store_3 has been running for over 60 seconds
+test store_cases::fixtures::fixture_random_1 ... ok
+test store_cases::fixtures::fixture_random_3 ... ok
+test store_cases::fixtures::fixture_random_6 ... ok
+test store_cases::fixtures::fixture_random_2 ... ok
+test store_cases::fixtures::fixture_random_0 ... ok
+test store_cases::fixtures::fixture_random_7 ... ok
+test store_cases::parent_links_reach_capacity_first ... ok
+test store_cases::raise_needs_two_more_units_and_restores_empty_hold ... ok
+test store_cases::retained_level_and_author_are_used_after_rebuild ... ok
+test store_cases::fixtures::fixture_random_5 ... ok
+test vectors_b7::cases_cover_the_l0_gaps ... ok
+test vectors_b7::ops_match_byte_for_byte ... ok
+test vectors_b7::vector_bytes_decode_directly ... ok
+test store_cases::fixtures::fixture_random_4 ... ok
+test vectors_b7::ledger_admits_each_case ... ok
+test store_cases::p3_store_4 has been running for over 60 seconds
+test store_cases::p3_store_5 has been running for over 60 seconds
+test store_cases::p3_store_6 has been running for over 60 seconds
+test store_cases::p3_store_7 has been running for over 60 seconds
+test store_cases::randomized_batches_reopen has been running for over 60 seconds
+test store_cases::randomized_batches_reopen ... ok
+test store_cases::p3_store_0 ... ok
+test store_cases::p3_store_1 ... ok
+test store_cases::p3_store_2 ... ok
+test store_cases::p3_store_3 ... ok
+test store_cases::p3_store_7 ... ok
+test store_cases::p3_store_4 ... ok
+test store_cases::p3_store_5 ... ok
+test store_cases::p3_store_6 ... ok
+
+test result: ok. 93 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 809.36s
+
+     Running tests/vectors.rs (target/debug/deps/vectors-a8e8b479879a06fc)
+
+running 7 tests
+test tags_match ... ok
+test intent_numbering_matches ... ok
+test keys_and_repos_match ... ok
+test vector_bytes_decode_directly ... ok
+test g1_request_matches ... ok
+test ops_match_byte_for_byte ... ok
+test one_mib_t0_is_the_size_boundary ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests/vectors_b7.rs (target/debug/deps/vectors_b7-66b9768f22ba380d)
+
+running 4 tests
+test vector_bytes_decode_directly ... ok
+test cases_cover_the_l0_gaps ... ok
+test ops_match_byte_for_byte ... ok
+test ledger_admits_each_case ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+     Running unittests src/lib.rs (target/debug/deps/deve_model-7b6b4b51643fec86)
+
+running 6 tests
+test id::tests::from_u64_preserves_order ... ok
+test id::tests::reserved_nodes_are_distinct_from_test_ids ... ok
+test op::tests::caps_contains ... ok
+test frontier::tests::order_and_dedup_are_canonical ... ok
+test id::tests::char_ids_order_by_op_then_offset ... ok
+test request::tests::lengths_and_duplicate_occurrences ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/deve_proto_bench-d56bba8170d16ef1)
+
+running 34 tests
+test spike2::harness::verdict_tests::swap_evidence_needs_the_whole_run ... ok
+test spike2::harness::verdict_tests::an_import_is_blocked_only_by_the_previous_ones_completion ... ok
+test spike2::authority::tests::unions_are_interned_and_cached ... ok
+test spike2::harness::verdict_tests::the_verdict_table ... ok
+test spike2::harness::verdict_tests::an_oom_kill_is_attributed_by_exit_and_delta ... ok
+test spike2::harness::verdict_tests::the_database_files_own_mount_is_found ... ok
+test spike2::harness::verdict_tests::keystroke_identity_sees_a_swap_that_a_count_would_not ... ok
+test p1::trie::tests::the_skip_mutant_loses_a_value ... ok
+test spike2::harness::verdict_tests::the_worker_identity_must_match_the_launcher ... ok
+test spike2::receipt::tests::a_build_receipt_must_match_the_running_binary ... ok
+test spike2::harness::verdict_tests::the_trace_pins_are_compiled_in ... ok
+test spike2::receipt::tests::an_official_run_is_preflighted ... ok
+test spike2::receipt::tests::cpu_lists_are_counted ... ok
+test spike2::receipt::tests::container_state_and_host_evidence_are_read ... ok
+test spike2::receipt::tests::pmset_readings_are_explicit_and_per_profile ... ok
+test spike2::rng::tests::splitmix_matches_the_reference_sequence ... ok
+test spike2::rng::tests::derived_streams_depend_on_the_label_only ... ok
+test spike2::receipt::tests::the_power_window_must_cover_the_run_with_zeros ... ok
+test spike2::shared::tests::a_stale_lookup_finds_the_version_current_then ... ok
+test spike2::store::tests::header_round_trips_every_rejection_and_kind ... ok
+test spike2::viewer::tests::a_rope_is_built_from_and_compared_with_visible ... ok
+test spike2::viewer::tests::changes_apply_in_order ... ok
+test spike2::receipt::tests::the_operator_must_confirm_the_operating_condition ... ok
+test spike2::harness::verdict_tests::a_truncated_raw_file_is_reported_not_fatal ... ok
+test alloc_count::tests::a_window_reset_keeps_the_whole_run_peak ... ok
+test spike2::writer::tests::the_bulk_cut_checks_the_projected_size_and_the_time ... ok
+test p1::trie::tests::union_is_the_per_key_maximum_and_reuses_inputs ... ok
+test spike2::sample::tests::cgroup_files_parse ... ok
+test spike2::receipt::tests::host_evidence_covers_both_profiles_at_both_ends ... ok
+test spike2::receipt::tests::the_host_preflight_checks_power_context_and_server ... ok
+test spike2::receipt::tests::the_window_is_checked_against_the_host_bounds ... ok
+test spike2::receipt::tests::a_receipt_is_reserved_then_replaced_whole ... ok
+test spike2::receipt::tests::the_output_directory_is_probed ... ok
+test spike2::writer::tests::a_writer_panic_wakes_a_full_bulk_queue ... ok
+
+test result: ok. 34 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.31s
+
+     Running unittests src/main.rs (target/debug/deps/deve_proto_bench-d21272a5999a3d10)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/b1.rs (target/debug/deps/b1-3114af0d05ad58f4)
+
+running 13 tests
+test civil_dates ... ok
+test checksum_lookup ... ok
+test percentiles_use_nearest_rank ... ok
+test conversion_rejects_bad_traces ... ok
+test sequential_conversion_shape ... ok
+test concurrent_conversion_shape ... ok
+test authors_follow_the_agent_field ... ok
+test end_content_equality_for_both_kernels ... ok
+test id_scheme_decides_the_order_of_concurrent_roots ... ok
+test caps_are_reported ... ok
+test sampling_every_event ... ok
+test mismatch_is_reported_not_worked_around ... ok
+test artifact_shape_and_content ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+
+     Running tests/b3.rs (target/debug/deps/b3-0e6f40fa38e78f87)
+
+running 16 tests
+test fit_and_median ... ok
+test pick_delete_scans_toward_older_events ... ok
+test old_text_rejects_an_empty_document ... ok
+test chain_measurement_is_well_formed ... ok
+test chain_parity_against_the_reference ... ok
+test retained_rejects_a_document_that_does_not_start_with_a_root_insert ... ok
+test trace_digest_is_of_the_bytes_read_and_gates_the_b2_comparison ... ok
+test synthetic_document_is_deterministic_and_valid ... ok
+test old_delete_measurement_is_well_formed ... ok
+test per_op_rewrite_keeps_the_text ... ok
+test retained_measurement_is_well_formed ... ok
+test table_reads_the_v1_artifact ... ok
+test intent_measurement_is_well_formed ... ok
+test sha256_matches_the_fips_vectors ... ok
+test old_text_measurement_is_well_formed ... ok
+test artifact_end_to_end ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.48s
+
+     Running tests/b6_7_c2.rs (target/debug/deps/b6_7_c2-dbda5dd419cca97a)
+
+running 2 tests
+test c2_viewer_text_from_reported_changes_equals_end_content ... ignored, needs the fetched C2 trace; run in release by hand
+test viewer_applies_changes_in_sequence ... ok
+
+test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/errors.rs (target/debug/deps/errors-1d40304c1209966d)
+
+running 2 tests
+test an_apply_error_is_recorded ... ok
+test an_unfinished_run_has_no_passing_trigger ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+     Running tests/p1.rs (target/debug/deps/p1-fc68efeb883d0b3e)
+
+running 4 tests
+test every_dag_of_four_vertices_and_every_assignment_agrees ... ok
+test synthetic_inputs_agree_with_a_search ... ok
+test random_two_kind_histories_agree ... ok
+test every_mutant_is_caught ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.85s
+
+     Running tests/redb_lock.rs (target/debug/deps/redb_lock-bc61893f025618e0)
+
+running 2 tests
+test child_probe ... ok
+
+running 1 test
+test child_probe ... 
+running 1 test
+test child_probe ... test a_second_process_cannot_open_a_held_database ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests/spike2_authz.rs (target/debug/deps/spike2_authz-97462d2620d16854)
+
+running 2 tests
+test a_reopened_validator_keeps_the_revocation_it_admitted ... ok
+test store_backed_validator_matches_the_reference_ledger ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.87s
+
+     Running tests/spike2_run.rs (target/debug/deps/spike2_run-c527cabf3a1db962)
+
+running 1 test
+test a_tiny_run_writes_a_complete_artifact ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.90s
+
+     Running tests/spike2_schedule.rs (target/debug/deps/spike2_schedule-7df68ab64b5debfe)
+
+running 1 test
+test the_plan_seed_schedules_the_reviewers_keystrokes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/spike2_setup.rs (target/debug/deps/spike2_setup-35b81a0d76b77c76)
+
+running 3 tests
+test setup_refuses_an_existing_output ... ok
+test imported_frames_replay_to_the_oracle_text ... ok
+test same_seed_same_database_digest ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.27s
+
+     Running tests/spike2_store.rs (target/debug/deps/spike2_store-cbff43dc6078275d)
+
+running 1 test
+test cold_loads_equal_the_in_memory_replay_after_a_reopen ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
+
+     Running tests/spike2_support.rs (target/debug/deps/spike2_support-6b6c9b7869b08301)
+
+running 2 tests
+test parked_ops_are_not_recovered_across_a_reopen ... ok
+test input_outside_the_claim_aborts ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
+
+   Doc-tests deve_app
+
+running 1 test
+test apps/deve/src/root_file.rs - root_file::open_or_create_for_init (line 183) - compile fail ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+
+   Doc-tests deve_crdt
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests deve_ledger
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests deve_model
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests deve_proto_bench
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[exit=0, wall=1052.367s]
+[total: 645 passed; 0 failed; 4 ignored]
+
+===== 04 =====
+$ cargo test --locked -p deve-ledger -- --include-ignored
+   Compiling deve-model v0.0.0 (/Users/develata/gitclone/Deve-Notebook-p4b/crates/deve-model)
+   Compiling deve-crdt v0.0.0 (/Users/develata/gitclone/Deve-Notebook-p4b/crates/deve-crdt)
+   Compiling deve-ledger v0.0.0 (/Users/develata/gitclone/Deve-Notebook-p4b/crates/deve-ledger)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.31s
+     Running unittests src/lib.rs (target/debug/deps/deve_ledger-3e1f85b7cb966e9f)
+
+running 8 tests
+test error::tests::copy_refused_errors ... ok
+test check::tests::invalid_name_before_reserved_node ... ok
+test check::tests::reserved_node_for_a_new_child_uses_the_op_id ... ok
+test error::tests::display_is_the_spec_name ... ok
+test reject::tests::names_are_the_fixture_strings ... ok
+test wire::tests::flag_and_option_bytes ... ok
+test wire::tests::count_rejects_without_allocating ... ok
+test wire::tests::id_set_checks_raw_order ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/encoding_vectors.rs (target/debug/deps/encoding_vectors-13482ce58684b143)
+
+running 26 tests
+test lengths_checked_before_allocation ... ok
+test framing_edges ... ok
+test anchor_and_label_bounds ... ok
+test frame_length_in_64_bit_arithmetic ... ok
+test invalid_utf8 ... ok
+test empty_operations ... ok
+test empty_insert_with_missing_parent ... ok
+test dependency_sets_in_raw_order ... ok
+test grant_double_errors_by_field_order ... ok
+test non_antichain_parents ... ok
+test option_bytes_and_flags ... ok
+test other_stage3_double_errors ... ok
+test no_unicode_normalization ... ok
+test reserved_nodes ... ok
+test capability_bitsets ... ok
+test revert_targets ... ok
+test reserved_kinds ... ok
+test root_as_grantee_and_wrong_repository ... ok
+test tree_names ... ok
+test static_rejections_are_repeatable ... ok
+test unsupported_version_whatever_its_length ... ok
+test wrong_combinations ... ok
+test unknown_tags ... ok
+test signer_and_grantee_keys ... ok
+test rules_version_zero ... ok
+test framing_and_truncation ... ok
+
+test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
+     Running tests/enrolment.rs (target/debug/deps/enrolment-6749dbabe13a4bf3)
+
+running 4 tests
+test size_bound_is_64_kib ... ok
+test version_prefix ... ok
+test digest_and_signature_cover_the_bytes ... ok
+test fields_and_predicates ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/fixture_rows.rs (target/debug/deps/fixture_rows-62ae3cb600f6e084)
+
+running 4 tests
+test decoded_rows_round_trip ... ok
+test pinned_open_bytes ... ok
+test frozen_rows_keep_their_op_ids ... ok
+test every_row_meets_its_static_outcome ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+
+     Running tests/fixtures_shape.rs (target/debug/deps/fixtures_shape-887ac3320fc09d27)
+
+running 4 tests
+test every_intent_is_numbered_once ... ok
+test every_reference_resolves ... ok
+test ids_are_unique_and_76 ... ok
+test outcome_counts_match_the_spec_table ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/identity_tags.rs (target/debug/deps/identity_tags-935eb2eb3dd7d34e)
+
+running 1 test
+test s1_proof_vector_verifies_only_under_one_session_tag ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/ledger_fixtures.rs (target/debug/deps/ledger_fixtures-4dcb4aa3516010d2)
+
+running 4 tests
+test table_is_topological_and_consistent ... ok
+test table_order ... ok
+test reverse_order ... ok
+test random_orders ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 16.03s
+
+     Running tests/ledger_holds.rs (target/debug/deps/ledger_holds-f095e774f3067783)
+
+running 8 tests
+test raise_without_room_holds_again ... ok
+test first_illegal_total ... ok
+test ops_woken_together_take_the_room_in_op_id_order ... ok
+test raise_runs_one_work_list_in_op_id_order ... ok
+test three_level_case ... ok
+test governance_ops_never_hold ... ok
+test hold_never_spreads_to_another_document ... ok
+test held_dependency_against_recorded_rejection_in_three_orders ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+     Running tests/ledger_scenarios.rs (target/debug/deps/ledger_scenarios-3b7451fbeba2aac6)
+
+running 15 tests
+test ledger_is_send_and_sync_with_testkit ... ok
+test root_key_must_be_valid ... ok
+test diagnostic_text_covers_every_branch ... ok
+test descriptor_must_hash_to_the_pin ... ok
+test out_of_range_is_recorded ... ok
+test revocations_of_keeps_arrival_order_when_woken_together ... ok
+test a_version_without_a_decoder_is_refused ... ok
+test kept_signature_is_the_first_that_verified ... ok
+test double_errors_through_the_ledger ... ok
+test s5_1_on_its_cut ... ok
+test refused_copies_change_nothing ... ok
+test retained_levels_kinds_revocations_and_views ... ok
+test one_mib_body_through_deliver ... ok
+test upgrade_case ... ok
+test past_walks_are_lazy ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s
+
+     Running tests/p2a_shared_rules.rs (target/debug/deps/p2a_shared_rules-2bac967916bc6a6d)
+
+running 2 tests
+test wrong_parent_dag_precedes_an_earlier_invisible_parent ... ok
+test past_walks_for_revert_anchor_revocation_and_existing_move ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+     Running tests/p3_arrival_order.rs (target/debug/deps/p3_arrival_order-456304b4b3018ceb)
+
+running 6 tests
+test p3_coverage ... ok
+test p3_shard_0 ... ok
+test p3_shard_2 ... ok
+test p3_shard_1 ... ok
+test p3_shard_3 ... ok
+test p3_heavy has been running for over 60 seconds
+test p3_heavy ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 134.49s
+
+     Running tests/p3_fixture_rows.rs (target/debug/deps/p3_fixture_rows-2f0cb0a3b384bfa1)
+
+running 1 test
+test oracle_reproduces_every_frozen_row ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+
+     Running tests/properties.rs (target/debug/deps/properties-683347c044b50339)
+
+running 6 tests
+test p4_domain_tags_are_distinct_and_prefix_free ... ok
+test p2_uniqueness_on_random_bytes ... ok
+test p1_round_trip ... ok
+test request_round_trip_and_uniqueness ... ok
+test p2_uniqueness_under_mutation ... ok
+test p2_uniqueness_exhaustive_on_fixture_rows ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.17s
+
+     Running tests/repo_rewrite.rs (target/debug/deps/repo_rewrite-c9222163add7a643)
+
+running 1 test
+test rewritten_repo_fails_stage_4_then_stage_6 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/signatures.rs (target/debug/deps/signatures-556083b39fc03b1a)
+
+running 8 tests
+test taming_the_many_eddsas ... ok
+test signature_without_the_op_tag_is_refused ... ok
+test small_order_r_is_refused ... ok
+test noncanonical_r_is_refused ... ok
+test s_plus_ell_is_refused ... ok
+test two_valid_signatures_one_op_id ... ok
+test bad_keys_are_refused_by_verification ... ok
+test valid_signatures_verify ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests/spike5_xa.rs (target/debug/deps/spike5_xa-1ee8ccf149a12c3f)
+
+running 2 tests
+test delete_variants_each_delete_the_same_character ... ok
+test same_old_buffer_two_orders_same_character ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests/store_codec.rs (target/debug/deps/store_codec-08e3fef06db7956c)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/store_reference.rs (target/debug/deps/store_reference-aadae7e9cffa918d)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/vectors.rs (target/debug/deps/vectors-baaadba6c714a595)
+
+running 7 tests
+test intent_numbering_matches ... ok
+test tags_match ... ok
+test keys_and_repos_match ... ok
+test vector_bytes_decode_directly ... ok
+test g1_request_matches ... ok
+test ops_match_byte_for_byte ... ok
+test one_mib_t0_is_the_size_boundary ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests/vectors_b7.rs (target/debug/deps/vectors_b7-d366a5bd516ff697)
+
+running 4 tests
+test vector_bytes_decode_directly ... ok
+test cases_cover_the_l0_gaps ... ok
+test ops_match_byte_for_byte ... ok
+test ledger_admits_each_case ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+   Doc-tests deve_ledger
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[exit=0, wall=170.385s]
+[total: 111 passed; 0 failed; 0 ignored]
+
+===== 05 =====
+$ cargo test --locked -p deve-ledger --features store,testkit -- --include-ignored
+   Compiling deve-ledger v0.0.0 (/Users/develata/gitclone/Deve-Notebook-p4b/crates/deve-ledger)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.77s
+     Running unittests src/lib.rs (target/debug/deps/deve_ledger-1caa7b6d261119bd)
+
+running 10 tests
+test error::tests::copy_refused_errors ... ok
+test wire::tests::flag_and_option_bytes ... ok
+test wire::tests::count_rejects_without_allocating ... ok
+test wire::tests::id_set_checks_raw_order ... ok
+test error::tests::display_is_the_spec_name ... ok
+test reject::tests::names_are_the_fixture_strings ... ok
+test check::tests::reserved_node_for_a_new_child_uses_the_op_id ... ok
+test check::tests::invalid_name_before_reserved_node ... ok
+test store::tests::delivery_commit_error_latches_the_store ... ok
+test store::tests::retained_delivery_bytes_match_a_scan_after_writes_and_reopen ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+
+     Running tests/encoding_vectors.rs (target/debug/deps/encoding_vectors-c8a5e18e0a4ef52a)
+
+running 26 tests
+test frame_length_in_64_bit_arithmetic ... ok
+test framing_edges ... ok
+test empty_operations ... ok
+test empty_insert_with_missing_parent ... ok
+test non_antichain_parents ... ok
+test lengths_checked_before_allocation ... ok
+test anchor_and_label_bounds ... ok
+test dependency_sets_in_raw_order ... ok
+test option_bytes_and_flags ... ok
+test invalid_utf8 ... ok
+test capability_bitsets ... ok
+test grant_double_errors_by_field_order ... ok
+test reserved_nodes ... ok
+test reserved_kinds ... ok
+test revert_targets ... ok
+test other_stage3_double_errors ... ok
+test no_unicode_normalization ... ok
+test root_as_grantee_and_wrong_repository ... ok
+test wrong_combinations ... ok
+test unknown_tags ... ok
+test unsupported_version_whatever_its_length ... ok
+test static_rejections_are_repeatable ... ok
+test tree_names ... ok
+test signer_and_grantee_keys ... ok
+test rules_version_zero ... ok
+test framing_and_truncation ... ok
+
+test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running tests/enrolment.rs (target/debug/deps/enrolment-dad5779e9a59d19a)
+
+running 4 tests
+test version_prefix ... ok
+test size_bound_is_64_kib ... ok
+test digest_and_signature_cover_the_bytes ... ok
+test fields_and_predicates ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+
+     Running tests/fixture_rows.rs (target/debug/deps/fixture_rows-23f04f12a9559f7d)
+
+running 4 tests
+test frozen_rows_keep_their_op_ids ... ok
+test pinned_open_bytes ... ok
+test decoded_rows_round_trip ... ok
+test every_row_meets_its_static_outcome ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+
+     Running tests/fixtures_shape.rs (target/debug/deps/fixtures_shape-d2b0bb597d04c983)
+
+running 4 tests
+test outcome_counts_match_the_spec_table ... ok
+test ids_are_unique_and_76 ... ok
+test every_intent_is_numbered_once ... ok
+test every_reference_resolves ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+
+     Running tests/identity_tags.rs (target/debug/deps/identity_tags-4a0a57a81bb8bde7)
+
+running 2 tests
+test all_nine_production_tags_are_disjoint ... ok
+test s1_proof_vector_verifies_only_under_one_session_tag ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+
+     Running tests/ledger_fixtures.rs (target/debug/deps/ledger_fixtures-329925d49d7b063a)
+
+running 4 tests
+test table_is_topological_and_consistent ... ok
+test table_order ... ok
+test reverse_order ... ok
+test random_orders ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.38s
+
+     Running tests/ledger_holds.rs (target/debug/deps/ledger_holds-2e18a7a6cabab162)
+
+running 8 tests
+test governance_ops_never_hold ... ok
+test raise_runs_one_work_list_in_op_id_order ... ok
+test raise_without_room_holds_again ... ok
+test ops_woken_together_take_the_room_in_op_id_order ... ok
+test three_level_case ... ok
+test first_illegal_total ... ok
+test hold_never_spreads_to_another_document ... ok
+test held_dependency_against_recorded_rejection_in_three_orders ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.25s
+
+     Running tests/ledger_scenarios.rs (target/debug/deps/ledger_scenarios-8271227b321e6ebd)
+
+running 15 tests
+test ledger_is_send_and_sync_with_testkit ... ok
+test revocations_of_keeps_arrival_order_when_woken_together ... ok
+test out_of_range_is_recorded ... ok
+test root_key_must_be_valid ... ok
+test descriptor_must_hash_to_the_pin ... ok
+test a_version_without_a_decoder_is_refused ... ok
+test double_errors_through_the_ledger ... ok
+test diagnostic_text_covers_every_branch ... ok
+test retained_levels_kinds_revocations_and_views ... ok
+test kept_signature_is_the_first_that_verified ... ok
+test refused_copies_change_nothing ... ok
+test s5_1_on_its_cut ... ok
+test one_mib_body_through_deliver ... ok
+test upgrade_case ... ok
+test past_walks_are_lazy ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+
+     Running tests/p2a_shared_rules.rs (target/debug/deps/p2a_shared_rules-071bc4323658b73a)
+
+running 2 tests
+test wrong_parent_dag_precedes_an_earlier_invisible_parent ... ok
+test past_walks_for_revert_anchor_revocation_and_existing_move ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+
+     Running tests/p3_arrival_order.rs (target/debug/deps/p3_arrival_order-10c2061767b2d6ae)
+
+running 6 tests
+test p3_coverage ... ok
+test p3_shard_0 ... ok
+test p3_shard_2 ... ok
+test p3_shard_1 ... ok
+test p3_shard_3 ... ok
+test p3_heavy has been running for over 60 seconds
+test p3_heavy ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 131.23s
+
+     Running tests/p3_fixture_rows.rs (target/debug/deps/p3_fixture_rows-f2ee63b8abef036d)
+
+running 1 test
+test oracle_reproduces_every_frozen_row ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s
+
+     Running tests/properties.rs (target/debug/deps/properties-c2ddf2ecbdf7f515)
+
+running 6 tests
+test p4_domain_tags_are_distinct_and_prefix_free ... ok
+test p2_uniqueness_on_random_bytes ... ok
+test p1_round_trip ... ok
+test request_round_trip_and_uniqueness ... ok
+test p2_uniqueness_under_mutation ... ok
+test p2_uniqueness_exhaustive_on_fixture_rows ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.02s
+
+     Running tests/repo_rewrite.rs (target/debug/deps/repo_rewrite-873d8bf2ca964254)
+
+running 1 test
+test rewritten_repo_fails_stage_4_then_stage_6 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+     Running tests/signatures.rs (target/debug/deps/signatures-e397e1e6e333399e)
+
+running 8 tests
+test taming_the_many_eddsas ... ok
+test bad_keys_are_refused_by_verification ... ok
+test two_valid_signatures_one_op_id ... ok
+test signature_without_the_op_tag_is_refused ... ok
+test noncanonical_r_is_refused ... ok
+test s_plus_ell_is_refused ... ok
+test small_order_r_is_refused ... ok
+test valid_signatures_verify ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
+
+     Running tests/spike5_xa.rs (target/debug/deps/spike5_xa-79942a0145fe5b05)
+
+running 2 tests
+test delete_variants_each_delete_the_same_character ... ok
+test same_old_buffer_two_orders_same_character ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+
+     Running tests/store_codec.rs (target/debug/deps/store_codec-f440e811114c8128)
+
+running 3 tests
+test signing_detail_reads_each_vector_reason ... ok
+test exact_page_boundaries_and_bad_fingerprint ... ok
+test frozen_records_and_pages_match ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+
+     Running tests/store_reference.rs (target/debug/deps/store_reference-8701682b52e49ce1)
+
+running 93 tests
+test holds::governance_ops_never_hold ... ok
+test scenarios::descriptor_must_hash_to_the_pin ... ok
+test scenarios::diagnostic_text_covers_every_branch ... ok
+test scenarios::ledger_is_send_and_sync_with_testkit ... ok
+test holds::raise_runs_one_work_list_in_op_id_order ... ok
+test holds::raise_without_room_holds_again ... ok
+test scenarios::a_version_without_a_decoder_is_refused ... ok
+test scenarios::kept_signature_is_the_first_that_verified ... ok
+test holds::ops_woken_together_take_the_room_in_op_id_order ... ok
+test scenarios::double_errors_through_the_ledger ... ok
+test scenarios::out_of_range_is_recorded ... ok
+test scenarios::one_mib_body_through_deliver ... ok
+test scenarios::revocations_of_keeps_arrival_order_when_woken_together ... ok
+test holds::three_level_case ... ok
+test scenarios::root_key_must_be_valid ... ok
+test repository::rewritten_repo_fails_stage_4_then_stage_6 ... ok
+test settlement::commits::abbreviated_row_fingerprints_every_admission ... ok
+test settlement::isolation::capacity_hold_does_not_leak_on_the_same_handle ... ok
+test settlement::isolation::creating_move_is_replayed_after_rejection_on_the_same_handle ... ok
+test settlement::isolation::invisible_move_is_replayed_after_waiting_on_the_same_handle ... ok
+test holds::first_illegal_total ... ok
+test holds::hold_never_spreads_to_another_document ... ok
+test settlement::commits::one_number_for_multiple_admissions_and_a_wake ... ok
+test settlement::isolation::terminal_lookup_skips_capacity_hold_on_the_same_handle ... ok
+test settlement::isolation::terminal_lookup_skips_creating_move_on_the_same_handle ... ok
+test settlement::isolation::late_range_failure_rolls_back_text_and_woken_ops_on_the_same_handle ... ok
+test settlement::rules::flags_and_refused_copy_take_the_occurrence_result ... ok
+test settlement::rules::held_occurrence_with_a_rejected_external_dependency ... ok
+test settlement::rules::entry_digest_vectors_and_conflicts ... ok
+test settlement::rules::delivered_parked_op_can_be_seen_in_a_rejection_and_then_woken ... ok
+test scenarios::s5_1_on_its_cut ... ok
+test settlement::rules::live_claim_excludes_rejected_seen_and_rejudges_with_new_clock ... ok
+test settlement::rules::wide_missing_list_is_complete_sorted_and_external ... ok
+test settlement::rules::terminal_receipt_survives_device_revocation ... ok
+test settlement::storage::counter_overflow_stops_the_handle_without_partial_record ... ok
+test settlement::storage::fault_at_requests_insert_never_publishes_the_ledger_first ... ok
+test settlement::storage::claim_replaced_by_rejection_removes_only_its_own_index_rows ... ok
+test settlement::storage::open_refuses_a_store_without_claim_ops ... ok
+test settlement::rules::rejected_dependency_is_scoped_and_disappears_for_a_new_id ... ok
+test settlement::storage::shared_writer_persists_large_command_records_and_exact_pages ... ok
+test settlement::storage::restored_content_change_invalidates_old_page_cursor ... ok
+test settlement::storage::indeterminate_commit_reopens_as_receipt_or_live_claim ... ok
+test store_cases::capacity_counts_inserted_unicode_scalars ... ok
+test settlement::storage::faults_before_commit_preserve_existing_claim_and_pages ... ok
+test settlement::storage::two_claim_pages_are_rebuilt_and_replaced_by_two_receipt_pages ... ok
+test settlement::storage::forty_five_thousand_copies_have_bounded_reads_and_isolated_page_damage ... ok
+test store_cases::delivery::abbreviation_moves_the_boundary_and_the_next_commit_continues_the_chain ... ok
+test store_cases::delivery::batch_park_then_wake_then_duplicate_has_one_admitting_commit ... ok
+test holds::held_dependency_against_recorded_rejection_in_three_orders ... ok
+test store_cases::delivery::age_is_counted_from_the_raise_and_untimed_rows_stop_age_eviction ... ok
+test store_cases::delivery::queued_deliveries_bound_frames_and_bytes ... ok
+test store_cases::delivery::one_raise_commits_both_held_ops_in_fixpoint_order ... ok
+test scenarios::retained_levels_kinds_revocations_and_views ... ok
+test store_cases::first_kept_signature_survives_parking_and_reopen ... ok
+test store_cases::depends_on_held_becomes_parked_on_raise ... ok
+test store_cases::delivery::independent_documents_differ_only_in_their_commit_histories ... ok
+test spike5::delete_variants_each_delete_the_same_character ... ok
+test scenarios::refused_copies_change_nothing ... ok
+test spike5::same_old_buffer_two_orders_same_character ... ok
+test scenarios::upgrade_case ... ok
+test store_cases::fixtures::fixture_reverse_order ... ok
+test scenarios::past_walks_are_lazy has been running for over 60 seconds
+test store_cases::lifecycle::configured_limits_compare_every_component_and_raise_atomically ... ok
+test store_cases::lifecycle::empty_and_missing_meta_are_refused ... ok
+test store_cases::lifecycle::open_refusals_and_create_cleanup ... ok
+test store_cases::lifecycle::publication_races_create_one_bound_store ... ok
+test settlement::random::mixed_delivery_and_settlement_reopen has been running for over 60 seconds
+test store_cases::lifecycle::redelivery_with_a_missing_admitted_op_row_stops_the_store ... ok
+test store_cases::fixtures::fixture_table_order ... ok
+test store_cases::fixtures::fixture_random_0 has been running for over 60 seconds
+test store_cases::fixtures::fixture_random_1 has been running for over 60 seconds
+test store_cases::fixtures::fixture_random_2 has been running for over 60 seconds
+test store_cases::fixtures::fixture_random_3 has been running for over 60 seconds
+test store_cases::fixtures::fixture_random_4 has been running for over 60 seconds
+test store_cases::fixtures::fixture_random_5 has been running for over 60 seconds
+test store_cases::fixtures::fixture_random_6 has been running for over 60 seconds
+test store_cases::fixtures::fixture_random_7 has been running for over 60 seconds
+test store_cases::p3_store_0 has been running for over 60 seconds
+test store_cases::p3_store_1 has been running for over 60 seconds
+test settlement::random::mixed_delivery_and_settlement_reopen ... ok
+test scenarios::past_walks_are_lazy ... ok
+test store_cases::p3_store_2 has been running for over 60 seconds
+test store_cases::p3_store_3 has been running for over 60 seconds
+test store_cases::fixtures::fixture_random_1 ... ok
+test store_cases::fixtures::fixture_random_6 ... ok
+test store_cases::fixtures::fixture_random_7 ... ok
+test store_cases::fixtures::fixture_random_3 ... ok
+test store_cases::fixtures::fixture_random_0 ... ok
+test store_cases::fixtures::fixture_random_2 ... ok
+test store_cases::parent_links_reach_capacity_first ... ok
+test store_cases::raise_needs_two_more_units_and_restores_empty_hold ... ok
+test store_cases::fixtures::fixture_random_4 ... ok
+test vectors_b7::cases_cover_the_l0_gaps ... ok
+test store_cases::fixtures::fixture_random_5 ... ok
+test vectors_b7::ops_match_byte_for_byte ... ok
+test vectors_b7::vector_bytes_decode_directly ... ok
+test store_cases::retained_level_and_author_are_used_after_rebuild ... ok
+test vectors_b7::ledger_admits_each_case ... ok
+test store_cases::p3_store_4 has been running for over 60 seconds
+test store_cases::p3_store_5 has been running for over 60 seconds
+test store_cases::p3_store_6 has been running for over 60 seconds
+test store_cases::p3_store_7 has been running for over 60 seconds
+test store_cases::randomized_batches_reopen has been running for over 60 seconds
+test store_cases::randomized_batches_reopen ... ok
+test store_cases::p3_store_0 ... ok
+test store_cases::p3_store_1 ... ok
+test store_cases::p3_store_2 ... ok
+test store_cases::p3_store_3 ... ok
+test store_cases::p3_store_7 ... ok
+test store_cases::p3_store_4 ... ok
+test store_cases::p3_store_5 ... ok
+test store_cases::p3_store_6 ... ok
+
+test result: ok. 93 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1272.17s
+
+     Running tests/vectors.rs (target/debug/deps/vectors-7697b4f584ebf2cd)
+
+running 7 tests
+test tags_match ... ok
+test intent_numbering_matches ... ok
+test keys_and_repos_match ... ok
+test vector_bytes_decode_directly ... ok
+test g1_request_matches ... ok
+test ops_match_byte_for_byte ... ok
+test one_mib_t0_is_the_size_boundary ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests/vectors_b7.rs (target/debug/deps/vectors_b7-48b051cf84d19f02)
+
+running 4 tests
+test vector_bytes_decode_directly ... ok
+test cases_cover_the_l0_gaps ... ok
+test ledger_admits_each_case ... ok
+test ops_match_byte_for_byte ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+   Doc-tests deve_ledger
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[exit=0, wall=1436.299s]
+[total: 210 passed; 0 failed; 0 ignored]
+
+===== 06 =====
+[test runner environment: CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER='/usr/bin/env PATH=/dev/null']
+$ cargo test --locked -p deve -- --include-ignored
+   Compiling deve v0.0.0 (/Users/develata/gitclone/Deve-Notebook-p4b/apps/deve)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.07s
+     Running unittests src/lib.rs (target/debug/deps/deve_app-b69adccdebbce163)
+
+running 79 tests
+test acl::tests::linux_acl_wire_format_and_permissions ... ok
+test identity_tests::entries::round_trip_before_signature_and_ordinary_genesis_settlement ... ok
+test identity_tests::entries::atomic_size_no_send_and_revoke_by_grant ... ok
+test identity_tests::entries::frameless_batch_uses_original_grants_and_matching_receipt ... ok
+test identity_tests::entries::batch_kill_resume_chains_on_own_tail_and_warns ... ok
+test identity_tests::cuts::empty_includes_claim_parked_rejected_and_author_is_unique ... ok
+test identity_tests::initialization::process_worker ... ok
+test identity_tests::recovery::card_fields_pin_and_descriptor_must_all_agree ... ok
+test identity_tests::initialization::adopt_checks_the_independent_pin_and_never_creates_a_ledger_or_root ... ok
+test identity_tests::initialization::durable_record_card_and_identical_retry ... ok
+test identity_tests::cuts::v1_reference_closure_heads_and_revocation_past ... ok
+test identity_tests::recovery::second_device_proves_and_no_device_recovery_uses_old_namespace ... ok
+test identity_tests::recovery::host_restart_without_root_and_init_peak_logn17 ... ok
+test identity_tests::scale::canonical_request_real_atomic_boundary ... ok
+test identity_tests::initialization::record_requires_original_ledger_and_verified_device ... ok
+test identity_tests::initialization::revocation_never_regrants_with_or_without_a_record ... ok
+test key_file::tests::cleaning_temps_preserves_a_sibling_publication ... ok
+test key_file::tests::a_second_creator_cannot_clean_a_live_temp ... ok
+test identity_tests::initialization::moved_or_replaced_ledger_and_failed_parent_fsync ... ok
+test key_file::tests::each_scan_of_a_directory_sees_its_entries ... ok
+test key_file::tests::key_open_and_publication_refuse_a_case_alias ... ok
+test key_file::tests::publication_rejects_names_reserved_for_locks_and_temps ... ok
+test key_file::tests::refuses_parent_component_after_a_directory_symlink ... ok
+test key_file::tests::refuses_parent_component_inside_a_relative_directory_path ... ok
+test key_file::tests::publication_follows_the_open_directory_after_rename ... ok
+test key_file::tests::device_temp_permissions_are_checked_before_writing ... ok
+test root_file::acceptance::descriptor_only_init_refuses_another_repository ... ok
+test key_file::tests::retry_cleans_temps_after_sigkill_before_and_after_link ... ok
+test root_file::acceptance::descriptor_only_init_requires_restore_before_generating_or_publishing ... ok
+test root_file::acceptance::go_age_logn18_requires_explicit_opt_in ... ok
+test root_file::acceptance::init_refuses_a_conflicting_pin_and_descriptor_before_opening_the_root ... ok
+test root_file::acceptance::init_refuses_an_authenticated_payload_with_a_wrong_repo_id ... ok
+test root_file::acceptance::concurrent_inits_return_one_identity ... ok
+test identity_tests::initialization::kills_at_random_offsets_during_first_publication ... ok
+test root_file::acceptance::init_treats_an_agreeing_pin_and_descriptor_as_a_pin ... ok
+test root_file::acceptance::init_retry_with_wrong_passphrase_refuses_without_generating ... ok
+test identity_tests::initialization::terminal_refusal_keeps_the_frozen_request_and_replacement_keys_are_refused ... ok
+test root_file::acceptance::pinned_init_requires_restore_before_generating_or_publishing ... ok
+test root_file::acceptance::pinned_init_refuses_another_repository_and_accepts_the_matching_identity ... ok
+test identity_tests::recovery::lost_passphrase_lost_card_and_exposure_require_different_recoveries ... ok
+test root_file::acceptance::restore_limits_source_ciphertext_before_parsing ... ok
+test root_file::acceptance::file_and_card_restore_share_a_pin_and_check_existing_targets ... ok
+test root_file::acceptance::restore_refuses_a_fifo_source_without_waiting_for_a_writer ... ok
+test root_file::acceptance::restore_refuses_a_noncanonical_destination ... ok
+test root_file::acceptance::restore_refuses_a_source_in_the_destination_directory ... ok
+test root_file::acceptance::restore_refuses_a_source_in_the_destination_directory_through_an_ancestor_alias ... ok
+test root_file::acceptance::restore_refuses_a_symlink_or_non_directory_as_its_source_parent ... ok
+test root_file::acceptance::restore_refuses_a_symlink_source ... ok
+test root_file::acceptance::restore_refuses_its_final_name_before_publication ... ok
+test root_file::acceptance::restore_refuses_its_lock_name_in_another_directory ... ok
+test root_file::acceptance::restore_refuses_its_temporary_names_in_another_directory ... ok
+test root_file::acceptance::restore_refuses_source_paths_with_trailing_separators ... ok
+test root_file::acceptance::two_repositories_serialize_root_derivations ... ok
+test root_file::tests::bounds_ciphertext_before_parsing_and_propagates_io ... ok
+test root_file::tests::damaged_header_mac_and_payload_fail_after_scrypt_unwrap ... ok
+test root_file::tests::empty_passphrase_cannot_publish_a_root_file ... ok
+test root_file::tests::finish_failure_prevents_publication ... ok
+test root_file::tests::malformed_scrypt_salt_length_and_logn_are_header_errors ... ok
+test root_file::acceptance::production_card_restore_writes_logn17_and_preserves_identity ... ok
+test root_file::tests::missing_and_malformed_header_classes ... ok
+test root_file::tests::payload_bound_and_fresh_encryption ... ok
+test root_file::tests::root_file_refuses_a_symlink_parent_as_an_unsafe_path ... ok
+test root_file::tests::publication_never_replaces_existing_root_file ... ok
+test root_file::tests::seal_at_refuses_to_publish_after_a_readback_mismatch ... ok
+test root_file::tests::short_scrypt_body_is_malformed_even_when_work_factor_exceeds_cap ... ok
+test root_file::acceptance::init_retry_adopts_the_root_published_before_a_pin ... ok
+test root_file::tests::work_factor_outside_u8_is_a_malformed_header ... ok
+test root_file::tests::wrong_passphrase_and_damaged_stanza_share_a_failure_class ... ok
+test unlock::tests::os_account_home_is_absolute ... ok
+test root_file::tests::work_factor_above_opt_in_cap_precedes_unwrap ... ok
+test root_file::acceptance::restore_accepts_another_finals_lock_and_temporary_names ... ok
+test root_file::acceptance::restore_preserves_leftovers_until_init ... ok
+test identity_tests::recovery::machine_loss_restores_history_from_disk_file_and_card ... ok
+test identity_tests::initialization::rechecks_every_public_field_before_reporting_a_changed_device ... ok
+test root_file::acceptance::restore_accepts_user_named_backups_through_an_ancestor_symlink ... ok
+test identity_tests::initialization::process_races_and_interleaved_raw_resend ... ok
+test identity_tests::initialization::killed_processes_recover_at_publication_and_transaction_boundaries ... ok
+test identity_tests::scale::g9_wide_root_cut ... ok
+test identity_tests::scale::v2_device_flood_default_and_earlier_cut ... ok
+
+test result: ok. 79 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 27.25s
+
+     Running unittests src/main.rs (target/debug/deps/deve-d95ff062e1a42d8d)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/codecs.rs (target/debug/deps/codecs-fe21051296f54bc8)
+
+running 6 tests
+test root_payload_refuses_bad_fields ... ok
+test paper_refuses_bad_word_count_word_and_checksum ... ok
+test generated_root_keys_and_descriptor_nonces_are_independent ... ok
+test root_payload_vector_and_pin ... ok
+test paper_round_trip_and_field_errors ... ok
+test bip39_english_256_bit_vectors ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/device.rs (target/debug/deps/device-9842831e94d9ce15)
+
+running 12 tests
+test refuses_directory_symlink ... ok
+test refuses_directory_paths_ending_in_slash_dot ... ok
+test refuses_directory_paths_ending_in_slash ... ok
+test refuses_fifo_without_waiting_for_a_writer ... ok
+test directory_and_file_permissions_are_checked_before_parsing ... ok
+test refuses_key_file_symlink ... ok
+test rfc8410_v1_and_v2_decode_to_the_stated_public_key ... ok
+test version_two_requires_the_embedded_public_key_to_match ... ok
+test macos_owner_allow_acl_is_accepted_on_directory_and_file ... ok
+test macos_inherited_acl_is_refused_on_directory_and_file ... ok
+test independently_generated_device_keys_are_distinct ... ok
+test round_trip_and_signature ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running tests/processes.rs (target/debug/deps/processes-6a1b88faf9ec474f)
+
+running 1 test
+test processes_share_one_device_key ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+   Doc-tests deve_app
+
+running 1 test
+test apps/deve/src/root_file.rs - root_file::open_or_create_for_init (line 183) - compile fail ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+[exit=0, wall=30.602s]
+[total: 99 passed; 0 failed; 0 ignored]
+
+===== 07 =====
+$ cargo build --locked -p deve-model --target wasm32-unknown-unknown
+   Compiling version_check v0.9.5
+   Compiling typenum v1.20.1
+   Compiling cfg-if v1.0.5
+   Compiling generic-array v0.14.7
+   Compiling block-buffer v0.10.4
+   Compiling crypto-common v0.1.7
+   Compiling digest v0.10.7
+   Compiling sha2 v0.10.9
+   Compiling deve-model v0.0.0 (/Users/develata/gitclone/Deve-Notebook-p4b/crates/deve-model)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.36s
+[exit=0, wall=1.388s]
+[no test harness in this command]
+
+===== 08 =====
+$ cargo build --locked -p deve --no-default-features
+   Compiling zeroize v1.9.2
+   Compiling deve-crdt v0.0.0 (/Users/develata/gitclone/Deve-Notebook-p4b/crates/deve-crdt)
+   Compiling der v0.7.10
+   Compiling curve25519-dalek v4.1.3
+   Compiling spki v0.7.3
+   Compiling pkcs8 v0.10.2
+   Compiling ed25519 v2.2.3
+   Compiling ed25519-dalek v2.2.0
+   Compiling deve-ledger v0.0.0 (/Users/develata/gitclone/Deve-Notebook-p4b/crates/deve-ledger)
+   Compiling deve v0.0.0 (/Users/develata/gitclone/Deve-Notebook-p4b/apps/deve)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.43s
+[exit=0, wall=1.455s]
+[no test harness in this command]
+
+===== 09 =====
+$ bash -o pipefail -c 'cargo tree --locked -p deve --no-default-features -e normal,build --prefix none | awk '"'"'$1 == "age" || $1 == "bip39" { found = 1 } END { exit found }'"'"''
+[exit=0, wall=0.054s]
+[no test harness in this command]
+
+===== 10 =====
+$ bash -o pipefail -c 'cargo tree --locked -p deve-ledger --no-default-features --features store -e normal,build,features -i deve-ledger -i deve-crdt --prefix none | awk '"'"'/feature "testkit"/ { found = 1 } END { exit found }'"'"''
+[exit=0, wall=0.044s]
+[no test harness in this command]
+

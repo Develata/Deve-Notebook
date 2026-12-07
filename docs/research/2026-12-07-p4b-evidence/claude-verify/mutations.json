@@ -1,0 +1,61 @@
+[
+ {
+  "m": "M1 genesis rule off",
+  "exit": 101,
+  "failed": [
+   "test identity_tests::entries::round_trip_before_signature_and_ordinary_genesis_settlement ... FAILED",
+   "test identity_tests::initialization::process_races_and_interleaved_raw_resend ... FAILED"
+  ],
+  "compile_err": false,
+  "restored": true,
+  "secs": 5
+ },
+ {
+  "m": "M2 emptiness skips requests",
+  "exit": 101,
+  "failed": [
+   "test identity_tests::cuts::empty_includes_claim_parked_rejected_and_author_is_unique ... FAILED"
+  ],
+  "compile_err": false,
+  "restored": true,
+  "secs": 2
+ },
+ {
+  "m": "M3 frameless batch replanned at tip",
+  "exit": 101,
+  "failed": [
+   "test identity_tests::entries::frameless_batch_uses_original_grants_and_matching_receipt ... FAILED"
+  ],
+  "compile_err": false,
+  "restored": true,
+  "secs": 2
+ },
+ {
+  "m": "M4 no realpath recheck after open",
+  "exit": 101,
+  "failed": [
+   "test identity_tests::initialization::moved_or_replaced_ledger_and_failed_parent_fsync ... FAILED"
+  ],
+  "compile_err": false,
+  "restored": true,
+  "secs": 3
+ },
+ {
+  "m": "M5 tip heads ignore revocations",
+  "exit": 101,
+  "failed": [
+   "test identity_tests::cuts::v1_reference_closure_heads_and_revocation_past ... FAILED"
+  ],
+  "compile_err": false,
+  "restored": true,
+  "secs": 25
+ },
+ {
+  "m": "M6 encoder form byte",
+  "exit": 101,
+  "failed": [],
+  "compile_err": false,
+  "restored": true,
+  "secs": 0
+ }
+]

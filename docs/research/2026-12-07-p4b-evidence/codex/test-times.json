@@ -1,0 +1,177 @@
+[
+  {
+    "test": "identity_tests::cuts::empty_includes_claim_parked_rejected_and_author_is_unique",
+    "command": "target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::cuts::empty_includes_claim_parked_rejected_and_author_is_unique --nocapture",
+    "exit": 0,
+    "seconds": 0.161,
+    "log": "time-cuts-empty_includes_claim_parked_rejected_and_author_is_unique.log"
+  },
+  {
+    "test": "identity_tests::cuts::v1_reference_closure_heads_and_revocation_past",
+    "command": "target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::cuts::v1_reference_closure_heads_and_revocation_past --nocapture",
+    "exit": 0,
+    "seconds": 0.426,
+    "log": "time-cuts-v1_reference_closure_heads_and_revocation_past.log"
+  },
+  {
+    "test": "identity_tests::entries::atomic_size_no_send_and_revoke_by_grant",
+    "command": "target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::entries::atomic_size_no_send_and_revoke_by_grant --nocapture",
+    "exit": 0,
+    "seconds": 0.098,
+    "log": "time-entries-atomic_size_no_send_and_revoke_by_grant.log"
+  },
+  {
+    "test": "identity_tests::entries::batch_kill_resume_chains_on_own_tail_and_warns",
+    "command": "target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::entries::batch_kill_resume_chains_on_own_tail_and_warns --nocapture",
+    "exit": 0,
+    "seconds": 0.168,
+    "log": "time-entries-batch_kill_resume_chains_on_own_tail_and_warns.log"
+  },
+  {
+    "test": "identity_tests::entries::frameless_batch_uses_original_grants_and_matching_receipt",
+    "command": "target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::entries::frameless_batch_uses_original_grants_and_matching_receipt --nocapture",
+    "exit": 0,
+    "seconds": 0.069,
+    "log": "time-entries-frameless_batch_uses_original_grants_and_matching_receipt.log"
+  },
+  {
+    "test": "identity_tests::entries::round_trip_before_signature_and_ordinary_genesis_settlement",
+    "command": "target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::entries::round_trip_before_signature_and_ordinary_genesis_settlement --nocapture",
+    "exit": 0,
+    "seconds": 0.052,
+    "log": "time-entries-round_trip_before_signature_and_ordinary_genesis_settlement.log"
+  },
+  {
+    "test": "identity_tests::initialization::adopt_checks_the_independent_pin_and_never_creates_a_ledger_or_root",
+    "command": "target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::initialization::adopt_checks_the_independent_pin_and_never_creates_a_ledger_or_root --nocapture",
+    "exit": 0,
+    "seconds": 0.636,
+    "log": "time-initialization-adopt_checks_the_independent_pin_and_never_creates_a_ledger_or_root.log"
+  },
+  {
+    "test": "identity_tests::initialization::durable_record_card_and_identical_retry",
+    "command": "target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::initialization::durable_record_card_and_identical_retry --nocapture",
+    "exit": 0,
+    "seconds": 0.803,
+    "log": "time-initialization-durable_record_card_and_identical_retry.log"
+  },
+  {
+    "test": "identity_tests::initialization::killed_processes_recover_at_publication_and_transaction_boundaries",
+    "command": "target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::initialization::killed_processes_recover_at_publication_and_transaction_boundaries --nocapture",
+    "exit": 0,
+    "seconds": 14.27,
+    "log": "time-initialization-killed_processes_recover_at_publication_and_transaction_boundaries.log"
+  },
+  {
+    "test": "identity_tests::initialization::kills_at_random_offsets_during_first_publication",
+    "command": "target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::initialization::kills_at_random_offsets_during_first_publication --nocapture",
+    "exit": 0,
+    "seconds": 1.453,
+    "log": "time-initialization-kills_at_random_offsets_during_first_publication.log"
+  },
+  {
+    "test": "identity_tests::initialization::moved_or_replaced_ledger_and_failed_parent_fsync",
+    "command": "target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::initialization::moved_or_replaced_ledger_and_failed_parent_fsync --nocapture",
+    "exit": 0,
+    "seconds": 1.413,
+    "log": "time-initialization-moved_or_replaced_ledger_and_failed_parent_fsync.log"
+  },
+  {
+    "test": "identity_tests::initialization::process_races_and_interleaved_raw_resend",
+    "command": "target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::initialization::process_races_and_interleaved_raw_resend --nocapture",
+    "exit": 0,
+    "seconds": 3.145,
+    "log": "time-initialization-process_races_and_interleaved_raw_resend.log"
+  },
+  {
+    "test": "identity_tests::initialization::process_worker",
+    "command": "target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::initialization::process_worker --nocapture",
+    "exit": 0,
+    "seconds": 0.401,
+    "log": "time-initialization-process_worker.log"
+  },
+  {
+    "test": "identity_tests::initialization::rechecks_every_public_field_before_reporting_a_changed_device",
+    "command": "target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::initialization::rechecks_every_public_field_before_reporting_a_changed_device --nocapture",
+    "exit": 0,
+    "seconds": 3.163,
+    "log": "time-initialization-rechecks_every_public_field_before_reporting_a_changed_device.log"
+  },
+  {
+    "test": "identity_tests::initialization::record_requires_original_ledger_and_verified_device",
+    "command": "target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::initialization::record_requires_original_ledger_and_verified_device --nocapture",
+    "exit": 0,
+    "seconds": 1.66,
+    "log": "time-initialization-record_requires_original_ledger_and_verified_device.log"
+  },
+  {
+    "test": "identity_tests::initialization::revocation_never_regrants_with_or_without_a_record",
+    "command": "target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::initialization::revocation_never_regrants_with_or_without_a_record --nocapture",
+    "exit": 0,
+    "seconds": 1.402,
+    "log": "time-initialization-revocation_never_regrants_with_or_without_a_record.log"
+  },
+  {
+    "test": "identity_tests::initialization::terminal_refusal_keeps_the_frozen_request_and_replacement_keys_are_refused",
+    "command": "target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::initialization::terminal_refusal_keeps_the_frozen_request_and_replacement_keys_are_refused --nocapture",
+    "exit": 0,
+    "seconds": 1.739,
+    "log": "time-initialization-terminal_refusal_keeps_the_frozen_request_and_replacement_keys_are_refused.log"
+  },
+  {
+    "test": "identity_tests::recovery::card_fields_pin_and_descriptor_must_all_agree",
+    "command": "target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::recovery::card_fields_pin_and_descriptor_must_all_agree --nocapture",
+    "exit": 0,
+    "seconds": 0.003,
+    "log": "time-recovery-card_fields_pin_and_descriptor_must_all_agree.log"
+  },
+  {
+    "test": "identity_tests::recovery::host_restart_without_root_and_init_peak_logn17",
+    "command": "/usr/bin/time -l target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::recovery::host_restart_without_root_and_init_peak_logn17 --nocapture",
+    "exit": 0,
+    "seconds": 0.444,
+    "log": "init-rss.log"
+  },
+  {
+    "test": "identity_tests::recovery::lost_passphrase_lost_card_and_exposure_require_different_recoveries",
+    "command": "target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::recovery::lost_passphrase_lost_card_and_exposure_require_different_recoveries --nocapture",
+    "exit": 0,
+    "seconds": 1.578,
+    "log": "time-recovery-lost_passphrase_lost_card_and_exposure_require_different_recoveries.log"
+  },
+  {
+    "test": "identity_tests::recovery::machine_loss_restores_history_from_disk_file_and_card",
+    "command": "target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::recovery::machine_loss_restores_history_from_disk_file_and_card --nocapture",
+    "exit": 0,
+    "seconds": 1.952,
+    "log": "time-recovery-machine_loss_restores_history_from_disk_file_and_card.log"
+  },
+  {
+    "test": "identity_tests::recovery::second_device_proves_and_no_device_recovery_uses_old_namespace",
+    "command": "target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::recovery::second_device_proves_and_no_device_recovery_uses_old_namespace --nocapture",
+    "exit": 0,
+    "seconds": 0.142,
+    "log": "time-recovery-second_device_proves_and_no_device_recovery_uses_old_namespace.log"
+  },
+  {
+    "test": "identity_tests::scale::canonical_request_real_atomic_boundary",
+    "command": "target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::scale::canonical_request_real_atomic_boundary --nocapture",
+    "exit": 0,
+    "seconds": 0.079,
+    "log": "time-scale-canonical_request_real_atomic_boundary.log"
+  },
+  {
+    "test": "identity_tests::scale::g9_wide_root_cut",
+    "command": "env DEVE_P4B_MEASURE_CUT=1 /usr/bin/time -l target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::scale::g9_wide_root_cut --nocapture",
+    "exit": 0,
+    "seconds": 5.084,
+    "log": "g9.log"
+  },
+  {
+    "test": "identity_tests::scale::v2_device_flood_default_and_earlier_cut",
+    "command": "target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::scale::v2_device_flood_default_and_earlier_cut --nocapture",
+    "exit": 0,
+    "seconds": 5.278,
+    "log": "time-scale-v2_device_flood_default_and_earlier_cut.log"
+  }
+]

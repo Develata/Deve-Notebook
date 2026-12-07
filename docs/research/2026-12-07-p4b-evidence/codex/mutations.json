@@ -1,0 +1,125 @@
+[
+  {
+    "group": "A",
+    "path": "crates/deve-model/src/request.rs",
+    "test": "settlement::rules::entry_digest_vectors_and_conflicts",
+    "command": [
+      "cargo",
+      "test",
+      "--locked",
+      "-p",
+      "deve-ledger",
+      "--features",
+      "store,testkit",
+      "--test",
+      "store_reference",
+      "settlement::rules::entry_digest_vectors_and_conflicts",
+      "--",
+      "--exact"
+    ],
+    "exit": 101,
+    "original": "34578b623496538b98498e62513dac4247dd8a114b7a2265cef5f0c6faa244ef",
+    "mutated": "53b73356992d02065599156f445a31176f047707b9db114d3952dd8e838c2514",
+    "restored": "34578b623496538b98498e62513dac4247dd8a114b7a2265cef5f0c6faa244ef"
+  },
+  {
+    "group": "B",
+    "path": "apps/deve/src/init.rs",
+    "test": "identity_tests::initialization::durable_record_card_and_identical_retry",
+    "command": [
+      "cargo",
+      "test",
+      "--locked",
+      "-p",
+      "deve",
+      "--lib",
+      "identity_tests::initialization::durable_record_card_and_identical_retry",
+      "--",
+      "--exact"
+    ],
+    "exit": 101,
+    "original": "4abaf38315a3bd15eff920aae6ee6e6be443743165d5f893abbeac2bfd1db903",
+    "mutated": "0d53392d41afdbc20d2fdcc6cd32b5a08d334c5cc2803d406b613540dcaf7a4e",
+    "restored": "4abaf38315a3bd15eff920aae6ee6e6be443743165d5f893abbeac2bfd1db903"
+  },
+  {
+    "group": "C",
+    "path": "crates/deve-ledger/src/store/identity.rs",
+    "test": "identity_tests::cuts::v1_reference_closure_heads_and_revocation_past",
+    "command": [
+      "cargo",
+      "test",
+      "--locked",
+      "-p",
+      "deve",
+      "--lib",
+      "identity_tests::cuts::v1_reference_closure_heads_and_revocation_past",
+      "--",
+      "--exact"
+    ],
+    "exit": 101,
+    "original": "90db100c19549b12fcd42f7f3bbe8a0860f0256d25d0d4c45509f4e880dade2c",
+    "mutated": "139c0a83f9be71705aa369b0864be801444b078f4eaf629ee8694392fce44b11",
+    "restored": "90db100c19549b12fcd42f7f3bbe8a0860f0256d25d0d4c45509f4e880dade2c"
+  },
+  {
+    "group": "D",
+    "path": "apps/deve/src/root_signer.rs",
+    "test": "identity_tests::entries::round_trip_before_signature_and_ordinary_genesis_settlement",
+    "command": [
+      "cargo",
+      "test",
+      "--locked",
+      "-p",
+      "deve",
+      "--lib",
+      "identity_tests::entries::round_trip_before_signature_and_ordinary_genesis_settlement",
+      "--",
+      "--exact"
+    ],
+    "exit": 101,
+    "original": "aa0809328f5b2a71e840fe89d1cc1439144cdd521dbf1a8a4b5ccd6a51b831e1",
+    "mutated": "16738cb9debe056bd3b293e2b29c6ec143650af34ac1bb9de7736aeecd848452",
+    "restored": "aa0809328f5b2a71e840fe89d1cc1439144cdd521dbf1a8a4b5ccd6a51b831e1"
+  },
+  {
+    "group": "E",
+    "path": "apps/deve/src/entries.rs",
+    "test": "identity_tests::recovery::second_device_proves_and_no_device_recovery_uses_old_namespace",
+    "command": [
+      "cargo",
+      "test",
+      "--locked",
+      "-p",
+      "deve",
+      "--lib",
+      "identity_tests::recovery::second_device_proves_and_no_device_recovery_uses_old_namespace",
+      "--",
+      "--exact"
+    ],
+    "exit": 101,
+    "original": "9ec904359df8ab30b7da02aba3d2b788d2a6ca7b0d35a24be1eaaefcbfedbcd2",
+    "mutated": "22acd0f7ccc922a31f32555613ac9362f6ade5b759a9a01ff4be746bc0f1db51",
+    "restored": "9ec904359df8ab30b7da02aba3d2b788d2a6ca7b0d35a24be1eaaefcbfedbcd2"
+  },
+  {
+    "group": "F",
+    "path": "apps/deve/src/drill.rs",
+    "test": "identity_tests::recovery::card_fields_pin_and_descriptor_must_all_agree",
+    "command": [
+      "cargo",
+      "test",
+      "--locked",
+      "-p",
+      "deve",
+      "--lib",
+      "identity_tests::recovery::card_fields_pin_and_descriptor_must_all_agree",
+      "--",
+      "--exact"
+    ],
+    "exit": 101,
+    "original": "2d66121a0799d67f1dbb98fc3169231dcba17c67b68d10d85209512d1520e8c6",
+    "mutated": "cb7b4d51df1df61242e38e771bf3b975ddeb78c33a99e488f89fa72838c68661",
+    "restored": "2d66121a0799d67f1dbb98fc3169231dcba17c67b68d10d85209512d1520e8c6"
+  }
+]

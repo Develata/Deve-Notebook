@@ -1,0 +1,22 @@
+[
+  {
+    "command": "cargo build --offline --locked --release --target wasm32-unknown-unknown --manifest-path target/p4b-wasm-consumer/Cargo.toml",
+    "exit": 0,
+    "seconds": 0.328,
+    "log": "wasm-without-digest.log",
+    "bytes": 371
+  },
+  {
+    "command": "cargo build --offline --locked --release --target wasm32-unknown-unknown --manifest-path target/p4b-wasm-consumer/Cargo.toml --features digest-call",
+    "exit": 0,
+    "seconds": 0.248,
+    "log": "wasm-with-digest.log",
+    "bytes": 9947
+  },
+  {
+    "command": "cargo tree --locked -p deve-model --target wasm32-unknown-unknown -e normal",
+    "exit": 0,
+    "seconds": 0.043,
+    "log": "wasm-tree-after.log"
+  }
+]

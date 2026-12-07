@@ -1,0 +1,3 @@
+P4b 第 2 项按交接约束停在依赖检查。`apps/deve` 没有直接依赖 `redb`，`deve-ledger` 也没有公开读取原始表和行的 redb API，因此当前测试无法按要求读取数据库副本。[deve/Cargo.toml](/Users/develata/gitclone/Deve-Notebook-p4b/apps/deve/Cargo.toml:17) · [deve-ledger/Cargo.toml](/Users/develata/gitclone/Deve-Notebook-p4b/crates/deve-ledger/Cargo.toml:17) · [store/mod.rs](/Users/develata/gitclone/Deve-Notebook-p4b/crates/deve-ledger/src/store/mod.rs:22)
+
+`cargo tree --locked -p deve` 退出码为 `0`，确认 `redb 5.0.0` 只通过 `deve-ledger` 传递引入。工作树未修改，原有未提交修复和 fixture 均保留。三条验收命令及写行突变均未运行，因此没有测试计数或 SHA-256 恢复结果。

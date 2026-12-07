@@ -1,0 +1,50 @@
+[
+ {
+  "m": "M7 emptiness skips ops",
+  "exit": 101,
+  "failed": [
+   "test identity_tests::initialization::synced_genesis_alone_refuses_init_and_raw_resend ... FAILED"
+  ],
+  "ran": [
+   "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 83 filtered out; finished in 0.06s"
+  ],
+  "compile_err": false,
+  "restored": true
+ },
+ {
+  "m": "M8 card shown before terminal refusal",
+  "exit": 101,
+  "failed": [
+   "test identity_tests::initialization::terminal_refusal_keeps_the_frozen_request_and_replacement_keys_are_refused ... FAILED"
+  ],
+  "ran": [
+   "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 83 filtered out; finished in 0.67s"
+  ],
+  "compile_err": false,
+  "restored": true
+ },
+ {
+  "m": "M9 atomic signs before size check",
+  "exit": 101,
+  "failed": [
+   "test identity_tests::entries::atomic_size_no_send_and_revoke_by_grant ... FAILED"
+  ],
+  "ran": [
+   "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 83 filtered out; finished in 0.07s"
+  ],
+  "compile_err": false,
+  "restored": true
+ },
+ {
+  "m": "M10 batch start unchecked",
+  "exit": 101,
+  "failed": [
+   "test identity_tests::entries::batch_rejects_start_outside_the_recorded_tail ... FAILED"
+  ],
+  "ran": [
+   "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 83 filtered out; finished in 0.07s"
+  ],
+  "compile_err": false,
+  "restored": true
+ }
+]

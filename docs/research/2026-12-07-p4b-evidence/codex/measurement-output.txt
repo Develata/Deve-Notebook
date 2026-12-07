@@ -1,0 +1,418 @@
+$ sw_vers
+ProductName:		macOS
+ProductVersion:		27.2.1
+BuildVersion:		26B7131
+$ uname -m
+arm64
+$ rustc --version
+rustc 1.97.0 (2d8144b78 2026-07-07)
+$ cargo --version
+cargo 1.97.0 (c980f4866 2026-06-30)
+
+$ cargo tree --locked -p deve-model --target wasm32-unknown-unknown -e normal
+[before, base 5e1786018]
+deve-model v0.0.0 (/Users/develata/gitclone/Deve-Notebook-p4b/crates/deve-model)
+[exit=0]
+
+$ cargo build --offline --locked --release --target wasm32-unknown-unknown --manifest-path target/p4b-wasm-consumer/Cargo.toml
+   Compiling deve-model v0.0.0 (/Users/develata/gitclone/Deve-Notebook-p4b/crates/deve-model)
+   Compiling p4b-wasm-consumer v0.0.0 (/Users/develata/gitclone/Deve-Notebook-p4b/target/p4b-wasm-consumer)
+    Finished `release` profile [optimized] target(s) in 0.30s
+[exit=0, wall=0.328s]
+[.wasm bytes=371]
+
+$ cargo build --offline --locked --release --target wasm32-unknown-unknown --manifest-path target/p4b-wasm-consumer/Cargo.toml --features digest-call
+   Compiling p4b-wasm-consumer v0.0.0 (/Users/develata/gitclone/Deve-Notebook-p4b/target/p4b-wasm-consumer)
+    Finished `release` profile [optimized] target(s) in 0.22s
+[exit=0, wall=0.248s]
+[.wasm bytes=9947]
+
+$ cargo tree --locked -p deve-model --target wasm32-unknown-unknown -e normal
+deve-model v0.0.0 (/Users/develata/gitclone/Deve-Notebook-p4b/crates/deve-model)
+└── sha2 v0.10.9
+    ├── cfg-if v1.0.5
+    └── digest v0.10.7
+        ├── block-buffer v0.10.4
+        │   └── generic-array v0.14.7
+        │       └── typenum v1.20.1
+        └── crypto-common v0.1.7
+            ├── generic-array v0.14.7 (*)
+            └── typenum v1.20.1
+[exit=0, wall=0.043s]
+
+$ env CARGO_PROFILE_TEST_OPT_LEVEL=2 cargo test --locked -p deve --lib --no-run --message-format=json
+   Compiling deve-model v0.0.0 (/Users/develata/gitclone/Deve-Notebook-p4b/crates/deve-model)
+   Compiling deve-crdt v0.0.0 (/Users/develata/gitclone/Deve-Notebook-p4b/crates/deve-crdt)
+   Compiling deve-ledger v0.0.0 (/Users/develata/gitclone/Deve-Notebook-p4b/crates/deve-ledger)
+   Compiling deve v0.0.0 (/Users/develata/gitclone/Deve-Notebook-p4b/apps/deve)
+    Finished `test` profile [optimized + debuginfo] target(s) in 5.18s
+[exit=0; compiler artifact JSON: measurement-build.jsonl]
+
+$ /usr/bin/time -l target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::recovery::host_restart_without_root_and_init_peak_logn17 --nocapture
+
+running 1 test
+test identity_tests::recovery::host_restart_without_root_and_init_peak_logn17 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 78 filtered out; finished in 0.44s
+
+        0.44 real         0.28 user         0.01 sys
+           141099008  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+                8803  page reclaims
+                   0  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                 142  voluntary context switches
+                  43  involuntary context switches
+          3978821163  instructions retired
+          1393911007  cycles elapsed
+           137740768  peak memory footprint
+[exit=0, wall=0.444s]
+
+$ env DEVE_P4B_MEASURE_CUT=1 /usr/bin/time -l target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::scale::g9_wide_root_cut --nocapture
+
+running 1 test
+G9 heads=32763 index_rows=32763 frame_reads=32763 wall_ms=336.647
+
+running 1 test
+isolated G9 heads=32763 index_rows=32763 frame_reads=32763 wall_ms=337.141
+test identity_tests::scale::g9_wide_root_cut ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 78 filtered out; finished in 0.36s
+
+        0.36 real         0.33 user         0.00 sys
+            42401792  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+                2779  page reclaims
+                   0  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                  23  voluntary context switches
+                  34  involuntary context switches
+          6339137452  instructions retired
+          1600836341  cycles elapsed
+            39535024  peak memory footprint
+test identity_tests::scale::g9_wide_root_cut ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 78 filtered out; finished in 5.08s
+
+        5.08 real         3.71 user         0.18 sys
+            61145088  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+                6871  page reclaims
+                   1  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   1  signals received
+               23086  voluntary context switches
+                 163  involuntary context switches
+         77544846659  instructions retired
+         16308187760  cycles elapsed
+            57950616  peak memory footprint
+[exit=0, wall=5.084s]
+
+===== Individual process timings, same optimized test build =====
+$ target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::initialization::killed_processes_recover_at_publication_and_transaction_boundaries --nocapture
+
+running 1 test
+test identity_tests::initialization::killed_processes_recover_at_publication_and_transaction_boundaries ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 78 filtered out; finished in 14.27s
+
+[exit=0, wall=14.270s]
+
+$ target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::scale::v2_device_flood_default_and_earlier_cut --nocapture
+
+running 1 test
+test identity_tests::scale::v2_device_flood_default_and_earlier_cut ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 78 filtered out; finished in 5.27s
+
+[exit=0, wall=5.278s]
+
+$ env DEVE_P4B_MEASURE_CUT=1 /usr/bin/time -l target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::scale::g9_wide_root_cut --nocapture
+
+running 1 test
+G9 heads=32763 index_rows=32763 frame_reads=32763 wall_ms=336.647
+
+running 1 test
+isolated G9 heads=32763 index_rows=32763 frame_reads=32763 wall_ms=337.141
+test identity_tests::scale::g9_wide_root_cut ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 78 filtered out; finished in 0.36s
+
+        0.36 real         0.33 user         0.00 sys
+            42401792  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+                2779  page reclaims
+                   0  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                  23  voluntary context switches
+                  34  involuntary context switches
+          6339137452  instructions retired
+          1600836341  cycles elapsed
+            39535024  peak memory footprint
+test identity_tests::scale::g9_wide_root_cut ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 78 filtered out; finished in 5.08s
+
+        5.08 real         3.71 user         0.18 sys
+            61145088  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+                6871  page reclaims
+                   1  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   1  signals received
+               23086  voluntary context switches
+                 163  involuntary context switches
+         77544846659  instructions retired
+         16308187760  cycles elapsed
+            57950616  peak memory footprint
+[exit=0, wall=5.084s]
+
+$ target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::initialization::rechecks_every_public_field_before_reporting_a_changed_device --nocapture
+
+running 1 test
+test identity_tests::initialization::rechecks_every_public_field_before_reporting_a_changed_device ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 78 filtered out; finished in 3.16s
+
+[exit=0, wall=3.163s]
+
+$ target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::initialization::process_races_and_interleaved_raw_resend --nocapture
+
+running 1 test
+test identity_tests::initialization::process_races_and_interleaved_raw_resend ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 78 filtered out; finished in 3.14s
+
+[exit=0, wall=3.145s]
+
+$ target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::recovery::machine_loss_restores_history_from_disk_file_and_card --nocapture
+
+running 1 test
+test identity_tests::recovery::machine_loss_restores_history_from_disk_file_and_card ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 78 filtered out; finished in 1.95s
+
+[exit=0, wall=1.952s]
+
+$ target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::initialization::terminal_refusal_keeps_the_frozen_request_and_replacement_keys_are_refused --nocapture
+
+running 1 test
+test identity_tests::initialization::terminal_refusal_keeps_the_frozen_request_and_replacement_keys_are_refused ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 78 filtered out; finished in 1.73s
+
+[exit=0, wall=1.739s]
+
+$ target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::initialization::record_requires_original_ledger_and_verified_device --nocapture
+
+running 1 test
+test identity_tests::initialization::record_requires_original_ledger_and_verified_device ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 78 filtered out; finished in 1.66s
+
+[exit=0, wall=1.660s]
+
+$ target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::recovery::lost_passphrase_lost_card_and_exposure_require_different_recoveries --nocapture
+
+running 1 test
+test identity_tests::recovery::lost_passphrase_lost_card_and_exposure_require_different_recoveries ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 78 filtered out; finished in 1.57s
+
+[exit=0, wall=1.578s]
+
+$ target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::initialization::kills_at_random_offsets_during_first_publication --nocapture
+
+running 1 test
+test identity_tests::initialization::kills_at_random_offsets_during_first_publication ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 78 filtered out; finished in 1.45s
+
+[exit=0, wall=1.453s]
+
+$ target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::initialization::moved_or_replaced_ledger_and_failed_parent_fsync --nocapture
+
+running 1 test
+test identity_tests::initialization::moved_or_replaced_ledger_and_failed_parent_fsync ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 78 filtered out; finished in 1.41s
+
+[exit=0, wall=1.413s]
+
+$ target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::initialization::revocation_never_regrants_with_or_without_a_record --nocapture
+
+running 1 test
+test identity_tests::initialization::revocation_never_regrants_with_or_without_a_record ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 78 filtered out; finished in 1.40s
+
+[exit=0, wall=1.402s]
+
+$ target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::initialization::durable_record_card_and_identical_retry --nocapture
+
+running 1 test
+test identity_tests::initialization::durable_record_card_and_identical_retry ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 78 filtered out; finished in 0.80s
+
+[exit=0, wall=0.803s]
+
+$ target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::initialization::adopt_checks_the_independent_pin_and_never_creates_a_ledger_or_root --nocapture
+
+running 1 test
+test identity_tests::initialization::adopt_checks_the_independent_pin_and_never_creates_a_ledger_or_root ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 78 filtered out; finished in 0.63s
+
+[exit=0, wall=0.636s]
+
+$ /usr/bin/time -l target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::recovery::host_restart_without_root_and_init_peak_logn17 --nocapture
+
+running 1 test
+test identity_tests::recovery::host_restart_without_root_and_init_peak_logn17 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 78 filtered out; finished in 0.44s
+
+        0.44 real         0.28 user         0.01 sys
+           141099008  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+                8803  page reclaims
+                   0  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                 142  voluntary context switches
+                  43  involuntary context switches
+          3978821163  instructions retired
+          1393911007  cycles elapsed
+           137740768  peak memory footprint
+[exit=0, wall=0.444s]
+
+$ target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::cuts::v1_reference_closure_heads_and_revocation_past --nocapture
+
+running 1 test
+test identity_tests::cuts::v1_reference_closure_heads_and_revocation_past ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 78 filtered out; finished in 0.42s
+
+[exit=0, wall=0.426s]
+
+$ target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::initialization::process_worker --nocapture
+
+running 1 test
+test identity_tests::initialization::process_worker ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 78 filtered out; finished in 0.40s
+
+[exit=0, wall=0.401s]
+
+$ target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::entries::batch_kill_resume_chains_on_own_tail_and_warns --nocapture
+
+running 1 test
+test identity_tests::entries::batch_kill_resume_chains_on_own_tail_and_warns ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 78 filtered out; finished in 0.16s
+
+[exit=0, wall=0.168s]
+
+$ target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::cuts::empty_includes_claim_parked_rejected_and_author_is_unique --nocapture
+
+running 1 test
+test identity_tests::cuts::empty_includes_claim_parked_rejected_and_author_is_unique ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 78 filtered out; finished in 0.16s
+
+[exit=0, wall=0.161s]
+
+$ target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::recovery::second_device_proves_and_no_device_recovery_uses_old_namespace --nocapture
+
+running 1 test
+test identity_tests::recovery::second_device_proves_and_no_device_recovery_uses_old_namespace ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 78 filtered out; finished in 0.14s
+
+[exit=0, wall=0.142s]
+
+$ target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::entries::atomic_size_no_send_and_revoke_by_grant --nocapture
+
+running 1 test
+test identity_tests::entries::atomic_size_no_send_and_revoke_by_grant ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 78 filtered out; finished in 0.09s
+
+[exit=0, wall=0.098s]
+
+$ target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::scale::canonical_request_real_atomic_boundary --nocapture
+
+running 1 test
+test identity_tests::scale::canonical_request_real_atomic_boundary ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 78 filtered out; finished in 0.07s
+
+[exit=0, wall=0.079s]
+
+$ target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::entries::frameless_batch_uses_original_grants_and_matching_receipt --nocapture
+
+running 1 test
+test identity_tests::entries::frameless_batch_uses_original_grants_and_matching_receipt ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 78 filtered out; finished in 0.07s
+
+[exit=0, wall=0.069s]
+
+$ target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::entries::round_trip_before_signature_and_ordinary_genesis_settlement --nocapture
+
+running 1 test
+test identity_tests::entries::round_trip_before_signature_and_ordinary_genesis_settlement ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 78 filtered out; finished in 0.05s
+
+[exit=0, wall=0.052s]
+
+$ target/debug/deps/deve_app-c722bd8b9f044e6f --exact identity_tests::recovery::card_fields_pin_and_descriptor_must_all_agree --nocapture
+
+running 1 test
+test identity_tests::recovery::card_fields_pin_and_descriptor_must_all_agree ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 78 filtered out; finished in 0.00s
+
+[exit=0, wall=0.003s]
+
