@@ -1,0 +1,12 @@
+--- a/crates/deve-ledger/src/store/replay.rs
++++ b/crates/deve-ledger/src/store/replay.rs
+@@ -29,7 +29,8 @@
+         result: std::result::Result<(), LogCorrupt>,
+         kernel: &'static str,
+     ) -> Result<()> {
+-        result.map_err(|_| self.error.unwrap_or(StoreError::StoreCorrupt(kernel)))
++        result.map_err(|_| self.error.unwrap_or(StoreError::StoreCorrupt(kernel))).unwrap();
++        Ok(())
+     }
+ }
+ 
