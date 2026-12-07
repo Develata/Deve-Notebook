@@ -1,0 +1,53 @@
+# Recovering a repository identity
+
+Verify the repository's `RepoId` through an independent channel first. Keep the original backups and work in a new private directory. Recovery needs two sources. The root file and its passphrase, or a complete paper card, restore the identity that issues grants. To recover the operation history and request receipts, you also need a backup of the repository's ledger. Create, adopt, restore and grant are operation names below. P7 supplies the CLI arguments.
+
+## Lost machine
+
+1. Retrieve a closed or consistent ledger backup from an independent source. Restore it to the target store directory. If the original configuration survives and contains `init.request`, keep the store directory's real path as recorded there.
+2. Restore the root file in a trusted directory on the new machine. For a file backup, use §A's file restore operation with a source file in another directory. Supply its original passphrase, the independently verified `RepoId` and the passphrase for the new file. For a paper card, supply the version, all 24 words, the nonce and the printed `RepoId`. Also supply the independently verified `RepoId` and a new passphrase. Keep the source file. If the destination holds another identity, choose a new destination.
+3. Run `init` in adopt mode with the trusted `RepoId`. It opens the restored ledger and publishes the trusted pin and descriptor. It returns the local device's public key, whether it has a live grant, and the author it can bind. Verify a known operation and its original request receipt.
+4. If the device key was also lost, verify the new device's public-key fingerprint through an independent channel. Find your original person `ActorId` in the restored ledger's admitted grants. If there are several candidates, the owner verifies the ID. Use the root key to grant the new device access under the same person ID. Revoke every live grant of the lost device at the chosen cut. Check the warning at a new cut and handle any live grants issued outside the original cut.
+5. Submit a write with the new device and verify the receipt in its namespace. In explicit batch mode, grants remain live until revoked. Resume with the original action record.
+
+If you have only the paper card or the root file, you can confirm that the identity was recovered and the history is still missing. Keep what you have and look for a ledger backup.
+
+## Lost passphrase
+
+Restore from the complete paper card and an independently verified `RepoId`. Write an encrypted root file at a new location with a new passphrase. Open it and verify that it gives the original identity. Keep the old file. The old ciphertext alone cannot recover the root key.
+
+## Lost paper card
+
+Open the root file with the passphrase on a trusted device. Verify the pin and descriptor, then copy the entire card from the recovered root payload. Put away the displayed card. Independently enter the version, all 24 words, the nonce and the printed `RepoId` from the handwritten copy. Complete the drill against the independently saved pin and descriptor. A successful drill verifies only that entry. If someone may have taken the old card, follow the next section.
+
+## Copied paper card or exposed root file and passphrase
+
+Someone with a copy can issue root grants too. The v1 root identity cannot be rotated.
+
+1. Run create mode with new configuration and store directories. Generate a fresh root seed, key and nonce. Verify the new root public key and `RepoId`. Copy the new card and do the independent drill.
+2. The owner selects verifiable, trusted content and moves it to the new repository. The old signed history belongs to the old repository.
+3. Independently verify each device fingerprint and issue new grants in the new repository. Share the new `RepoId` with users through a trusted channel.
+
+## Interrupted initialization
+
+| Result | Owner action |
+|---|---|
+| Interrupted before the card was shown, card presentation declined, or receipt lost | Retry with the original configuration and store directories. If the first grant has yet to commit, the retry shows the card again and uses the frozen request bytes. If a matching committed receipt exists, verify it directly. |
+| `InitLedgerNotEmpty` | This configuration cannot start this ledger. The store may hold only a rejected request or a waiting claim. Verify the backup and pin, then adopt with the trusted identity. Run grant if the device needs access. |
+| `InitDeviceChanged` | Verify the returned operation ID and request status first. Use adopt mode to create or open the local device key. Use the record's person ID only if the request has a matching committed receipt. For other statuses, verify the person's identity in the restored ledger's admitted grants before granting the new device access. Create mode for this configuration will keep reporting the device change. |
+| `InitInstanceMismatch` | Verify the real store directory. Move the original ledger back to its recorded location, or restore it from an independent backup. |
+| `RepoConfigCorrupt`, `InitRecordCorrupt` | Preserve the files as found. Restore the trusted configuration or adopt in a new configuration with an independently verified identity. If `init.request` exists and the pin is missing, the owner must independently verify the repository ID in the record. |
+| `LedgerLost` | Restore the ledger backup, even if it holds only metadata. Once the record was saved, the machine could have stopped before sending or after commit but before receiving the receipt. Set aside and keep a backup of `init.request` and create again only if independent evidence proves the original request was never sent. Otherwise, mark the old history as unknown. |
+| `IdentityNeedsRestore` or an identity conflict | Restore the matching root file using the independent pin. Keep any files for other identities that you find. |
+
+If the configuration and ledger are both lost and the root file survives, the files look the same as just after root file publication, before the pin was written. Create mode will make a new ledger and a new first grant under the same `RepoId`. Restore the ledger first, then adopt. If a committed first grant was later revoked, a retry in create mode still returns the original committed receipt. Check the grants that are still live to determine current access.
+
+## Owner's manual checks
+
+- [ ] Verify the pin and the new device fingerprint through an independent channel.
+- [ ] Enter the real passphrase on a trusted device. Copy the real paper card by hand, put the displayed card away, and enter the full handwritten copy.
+- [ ] Keep an independent, restorable ledger backup. Verify a known operation and receipt.
+- [ ] After an exposure, the owner selects and moves trusted content and shares the new repository ID.
+- [ ] Record only the date, software build ID and public `RepoId` for the drill. Keep the words, seed and passphrase under the owner's control.
+
+P4b's automated drill uses public L0 material and a temporary redb store. It checks identity, grants, a known operation and its receipt. The owner still needs to verify the real material and any content migration by hand.

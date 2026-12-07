@@ -17,8 +17,8 @@ use deve_ledger::store::{
     DeliveryBudget, Limits, Options, PageAnswer, RequestStatus, Settlement, Store,
 };
 use deve_ledger::{Response, decode_body_with_rules1_grammar, parse_frame};
+use deve_model::request::RequestV1;
 use deve_model::{BranchId, RepoId};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 const REQUEST_TABLES: [&str; 4] = ["requests", "request_chunks", "rejected_seen", "claim_ops"];
@@ -61,20 +61,15 @@ fn request_key_bytes(key: RequestKey) -> [u8; 48] {
 }
 
 fn digest_entry(repo: RepoId, frames: &[&[u8]]) -> [u8; 32] {
-    let mut hash = Sha256::new().chain_update(b"deve-notebook.request-digest\0");
-    encode_entry(repo, frames, |bytes| hash.update(bytes));
-    hash.finalize().into()
+    // The store's invalid empty-entry call still takes an opaque digest.
+    if frames.is_empty() {
+        return [0; 32];
+    }
+    RequestV1::signed_entry(repo, frames).unwrap().digest()
 }
 
-fn encode_entry(repo: RepoId, frames: &[&[u8]], mut emit: impl FnMut(&[u8])) {
-    emit(&1u16.to_be_bytes());
-    emit(&repo.0);
-    emit(&[2]);
-    emit(&u32::try_from(frames.len()).unwrap().to_be_bytes());
-    for frame in frames {
-        emit(&u32::try_from(frame.len()).unwrap().to_be_bytes());
-        emit(frame);
-    }
+fn encode_entry(repo: RepoId, frames: &[&[u8]], emit: impl FnMut(&[u8])) {
+    RequestV1::signed_entry(repo, frames).unwrap().emit(emit);
 }
 
 fn ledger_tables(store: &Store) -> Vec<Rows> {

@@ -6,6 +6,7 @@ pub mod codec;
 mod commits;
 mod disk;
 mod engine;
+pub mod identity;
 mod lifecycle;
 mod probes;
 mod reach;

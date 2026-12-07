@@ -23,6 +23,8 @@ const MAX_PEM_BYTES: usize = 64 * 1024;
 pub enum Domain {
     /// An op body signed with B5's frozen op-signature tag.
     OpSig,
+    /// S2's local proof of device-key possession.
+    LocalSession,
 }
 
 /// A device key backend. Implementations prepend the domain tag to the message.
@@ -72,20 +74,21 @@ pub enum DeviceKeyError {
 }
 
 impl DeviceKey {
+    /// Open an existing key without creating a directory, lock or key.
+    pub fn open(path: &Path) -> Result<Self, DeviceKeyError> {
+        let directory = Directory::open_private(path).map_err(directory_error)?;
+        let mut file = directory
+            .open_input(c"device.key")
+            .map_err(|error| key_file_error(error.into()))?;
+        read_key(&mut file)
+    }
+
     /// Open the device's key, creating it in the caller's private directory
     /// if needed. The caller controls the directory's ancestors. The path
     /// must not end in `/` or `/.` or contain a `..` component.
     pub fn open_or_create(directory: &Path) -> Result<Self, DeviceKeyError> {
         let parent = parent_directory(directory);
-        let directory = Directory::open_or_create_private(directory).map_err(|error| {
-            if error.kind() == io::ErrorKind::PermissionDenied
-                || matches!(error.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR))
-            {
-                DeviceKeyError::InsecureDirectory
-            } else {
-                error.into()
-            }
-        })?;
+        let directory = Directory::open_or_create_private(directory).map_err(directory_error)?;
         directory
             .publish(
                 c"device.key",
@@ -97,20 +100,43 @@ impl DeviceKey {
                     // persist its parent entry before publishing a key inside it.
                     File::open(parent)?.sync_all()?;
                     let mut seed = Zeroizing::new([0; 32]);
-                    getrandom::getrandom(seed.as_mut()).map_err(|_| DeviceKeyError::Random)?;
+                    fill_device_seed(&mut seed)?;
                     let pem = encode(&SigningKey::from_bytes(&seed))?;
                     file.write_all(pem.as_bytes())?;
                     Ok(())
                 }),
                 |file, ()| read_key(file),
             )
-            .map_err(|error| match error {
-                DeviceKeyError::Io(error) if error.raw_os_error() == Some(libc::ELOOP) => {
-                    DeviceKeyError::InsecureFile
-                }
-                error => error,
-            })
+            .map_err(key_file_error)
     }
+}
+
+fn directory_error(error: io::Error) -> DeviceKeyError {
+    if error.kind() == io::ErrorKind::PermissionDenied
+        || matches!(error.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR))
+    {
+        DeviceKeyError::InsecureDirectory
+    } else {
+        error.into()
+    }
+}
+
+fn key_file_error(error: DeviceKeyError) -> DeviceKeyError {
+    match error {
+        DeviceKeyError::Io(error) if error.raw_os_error() == Some(libc::ELOOP) => {
+            DeviceKeyError::InsecureFile
+        }
+        error => error,
+    }
+}
+
+fn fill_device_seed(seed: &mut [u8; 32]) -> Result<(), DeviceKeyError> {
+    #[cfg(all(test, feature = "owner"))]
+    if let Some(public_seed) = crate::identity_tests::DEVICE_SEED.get() {
+        seed.fill(public_seed);
+        return Ok(());
+    }
+    getrandom::getrandom(seed).map_err(|_| DeviceKeyError::Random)
 }
 
 impl KeyStore for DeviceKey {
@@ -121,6 +147,7 @@ impl KeyStore for DeviceKey {
     fn sign(&self, domain: Domain, message: &[u8]) -> Result<[u8; 64], SignError> {
         let tag = match domain {
             Domain::OpSig => TAG_OP_SIG,
+            Domain::LocalSession => deve_model::session::TAG_LOCAL_SESSION,
         };
         let tagged = [tag, message].concat();
         Ok(self.0.sign(&tagged).to_bytes())

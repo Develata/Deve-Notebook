@@ -109,6 +109,14 @@ impl Directory {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => false,
             Err(error) => return Err(error),
         };
+        let directory = Self::open_private(path)?;
+        if created {
+            directory.0.set_permissions(Permissions::from_mode(0o700))?;
+        }
+        Ok(directory)
+    }
+
+    pub(crate) fn open_private(path: &Path) -> io::Result<Self> {
         let directory = Self::open(path)?;
         let metadata = directory.0.metadata()?;
         if metadata.uid() != uid()
@@ -119,9 +127,6 @@ impl Directory {
                 io::ErrorKind::PermissionDenied,
                 "expected a private directory owned by the current UID",
             ));
-        }
-        if created {
-            directory.0.set_permissions(Permissions::from_mode(0o700))?;
         }
         Ok(directory)
     }
