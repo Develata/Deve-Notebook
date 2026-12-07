@@ -503,6 +503,18 @@ fn check_a3(c: &Counters, chains: [u64; 2], frames: impl IntoIterator<Item = (Op
     }
 }
 
+fn check_cold_replay(c: &Counters, expected_rows: u64) {
+    assert_eq!(c.stored_row_predicates, 0, "stage 3 predicates in load");
+    assert_eq!(c.kernel_replay, 0);
+    assert_eq!(c.kernel_judgments, 0);
+    assert_eq!(c.kernel_past_walk_steps, 0);
+    assert_eq!(c.replica_load_frames, expected_rows);
+    assert_eq!(c.trusted_replay, expected_rows);
+    // The P2b stream has no Undo or Revert.
+    assert_eq!(c.replay_past_questions, 0);
+    assert_eq!(c.replay_past_index_reads, 0);
+}
+
 fn group_f(len: usize) {
     let dir = Directory::new();
     let mut stream = Stream::new();
@@ -538,6 +550,16 @@ fn group_f(len: usize) {
         assert_admitted(&mut store, &[&frame.wire]);
         let elapsed = begin.elapsed();
         let counters = store.take_a3_counters();
+        let load_rows = if matches!(frame.op.target, Target::Doc(_)) {
+            history
+                .frames
+                .iter()
+                .filter(|prior| prior.op.target == frame.op.target)
+                .count() as u64
+        } else {
+            0
+        };
+        check_cold_replay(&counters, load_rows);
         check_a3(&counters, chains, [(frame.id, frame.op)]);
         assert_eq!(counters.judgments.len(), 1);
         assert_eq!(counters.wake_ups, 0);
@@ -572,6 +594,7 @@ fn group_f(len: usize) {
     store.take_a3_counters();
     assert_admitted(&mut store, &[&trigger.wire]);
     let wake = store.take_a3_counters();
+    check_cold_replay(&wake, 0);
     assert_eq!(wake.wake_ups, 12);
     assert_eq!(wake.judgments.len(), 13);
     assert!(
@@ -623,6 +646,7 @@ fn group_f(len: usize) {
     let anchor = stream.anchor(history.grant, [bridge.id].into(), current, frontier);
     assert_admitted(&mut store, &[&anchor.wire]);
     let a = store.take_a3_counters();
+    check_cold_replay(&a, 0);
     let anchor_past: Vec<_> = a
         .queries
         .iter()

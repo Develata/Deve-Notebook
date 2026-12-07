@@ -4,8 +4,10 @@ use super::bytes;
 use super::commits::Commit;
 use super::disk::{self, Key, OpRecord, Rows, Tab, Value, WriteRows};
 use super::lifecycle::Versions;
-use super::probes::{Context, decode_kept, dependencies};
+use super::probes::{Context, decode_kept, dependencies, kept_body};
+use super::replay::IndexedReplayPast;
 use super::{Clock, DeliveryBudget, Limits, Result, StoreError};
+use crate::decode::AdmittedRow;
 use crate::rules::{self, kernel_rejection};
 use crate::{Decoded, Frame, Hold, Level, Response, State, check_binding, parse_frame, verify_op};
 use deve_crdt::ReplayError;
@@ -416,21 +418,14 @@ impl Text {
         event: &TextEvent,
         limits: Limits,
     ) -> Result<std::result::Result<(), ReplayError>> {
-        let chars = match &event.op {
-            TextOp::Insert { text, .. } => text.chars().count() as u64,
-            _ => 0,
-        };
-        let add = |a: u64, b: u64| a.checked_add(b).ok_or(StoreError::CounterOverflow);
-        let next = Limits {
-            events: add(self.totals.events, 1)?,
-            chars: add(self.totals.chars, chars)?,
-            parent_links: add(self.totals.parent_links, event.text_parents.len() as u64)?,
-        };
+        let next = self.next_totals(event)?;
         let room = next
             .fields()
             .into_iter()
             .zip(limits.fields())
             .all(|(next, limit)| next < limit);
+        #[cfg(feature = "testkit")]
+        super::testkit::kernel_replay();
         let result = self.replica.apply(event);
         if result.is_ok() {
             // Validate before reporting a hold. Engine.docs is transaction-local
@@ -444,13 +439,40 @@ impl Text {
         }
         Ok(result)
     }
+
+    fn next_totals(&self, event: &TextEvent) -> Result<Limits> {
+        let chars = match &event.op {
+            TextOp::Insert { text, .. } => text.chars().count() as u64,
+            _ => 0,
+        };
+        let add = |a: u64, b: u64| a.checked_add(b).ok_or(StoreError::CounterOverflow);
+        Ok(Limits {
+            events: add(self.totals.events, 1)?,
+            chars: add(self.totals.chars, chars)?,
+            parent_links: add(self.totals.parent_links, event.text_parents.len() as u64)?,
+        })
+    }
 }
 
 fn log<T: ReadableTable<Key, Value>>(
     rows: &Rows<T>,
     versions: &Versions,
     target: Target,
-    mut replay: impl FnMut(Decoded) -> Result<()>,
+    replay: impl FnMut(AdmittedRow) -> Result<()>,
+) -> Result<()> {
+    scan_log(
+        rows,
+        target,
+        |value| versions.stored_admitted(kept_body(value)?),
+        replay,
+    )
+}
+
+fn scan_log<T: ReadableTable<Key, Value>>(
+    rows: &Rows<T>,
+    target: Target,
+    mut decode: impl FnMut(&[u8]) -> Result<AdmittedRow>,
+    mut replay: impl FnMut(AdmittedRow) -> Result<()>,
 ) -> Result<()> {
     let first = disk::log_key(target, 0);
     let last = disk::log_key(target, u64::MAX);
@@ -459,13 +481,19 @@ fn log<T: ReadableTable<Key, Value>>(
         let (key, value) = row?;
         #[cfg(feature = "testkit")]
         super::testkit::load_frame();
-        let decoded = decode_kept(versions, value.value())?;
+        #[cfg(feature = "testkit")]
+        let decoded = super::testkit::profile::decode(|| decode(value.value()))?;
+        #[cfg(not(feature = "testkit"))]
+        let decoded = decode(value.value())?;
         if key.value() != disk::log_key(target, seq) || decoded.op.target != target {
             return Err(StoreError::StoreCorrupt("DAG replay sequence"));
         }
-        replay(decoded)?;
         #[cfg(feature = "testkit")]
-        super::testkit::kernel_replay();
+        let undo = matches!(decoded.op.payload, Payload::Undo { .. }).then_some(decoded.id);
+        #[cfg(feature = "testkit")]
+        super::testkit::profile::materialize(undo, || replay(decoded))?;
+        #[cfg(not(feature = "testkit"))]
+        replay(decoded)?;
         seq = seq.checked_add(1).ok_or(StoreError::CounterOverflow)?;
     }
     Ok(())
@@ -477,10 +505,17 @@ pub(super) fn load_tree<T: ReadableTable<Key, Value>>(
     target: Target,
 ) -> Result<MoveTree> {
     let mut tree = MoveTree::default();
-    log(rows, versions, target, |d| {
-        tree.apply(&tree_event(d.id, &d.op)?)
-            .map_err(|_| StoreError::StoreCorrupt("tree replay"))
-    })?;
+    let loaded = log(rows, versions, target, |d| {
+        let event = tree_event(d.id, &d.op)?;
+        let mut past = IndexedReplayPast::new(rows, &d.op);
+        #[cfg(feature = "testkit")]
+        super::testkit::trusted_replay();
+        let applied = tree.apply_admitted(&event, &mut past);
+        past.finish(applied, "tree replay")
+    });
+    #[cfg(feature = "testkit")]
+    super::testkit::kernel_load_counters(tree.replay_counters());
+    loaded?;
     Ok(tree)
 }
 
@@ -490,14 +525,71 @@ pub(super) fn load_text<T: ReadableTable<Key, Value>>(
     doc: DocId,
 ) -> Result<Text> {
     let mut text = Text::empty();
-    log(rows, versions, Target::Doc(doc), |d| {
-        text.apply(&text_event(d.id, &d.op)?, Limits::default())?
-            .map_err(|_| StoreError::StoreCorrupt("text replay"))
-    })?;
+    let loaded = log(rows, versions, Target::Doc(doc), |d| {
+        let event = text_event(d.id, &d.op)?;
+        let next = text.next_totals(&event)?;
+        let mut past = IndexedReplayPast::new(rows, &d.op);
+        #[cfg(feature = "testkit")]
+        super::testkit::trusted_replay();
+        let applied = text.replica.apply_admitted(&event, &mut past);
+        past.finish(applied, "text replay")?;
+        text.totals = next;
+        Ok(())
+    });
+    #[cfg(feature = "testkit")]
+    super::testkit::kernel_load_counters(text.replica.replay_counters());
+    loaded?;
+    check_docs_sequence(rows, doc, &text)?;
+    Ok(text)
+}
+
+fn check_docs_sequence<T: ReadableTable<Key, Value>>(
+    rows: &Rows<T>,
+    doc: DocId,
+    text: &Text,
+) -> Result<()> {
     if text.totals.events != rows.docs(doc)?.next_seq {
         return Err(StoreError::StoreCorrupt("docs sequence"));
     }
-    Ok(text)
+    Ok(())
+}
+
+#[cfg(feature = "testkit")]
+pub(super) fn profile_load(
+    rows: &disk::ReadRows,
+    versions: &Versions,
+    target: Target,
+    trusted: bool,
+) -> Result<super::testkit::profile::LoadProfile> {
+    use super::testkit::profile;
+    let decode = |value: &[u8]| {
+        let Decoded { id, op } = decode_kept(versions, value)?;
+        Ok(AdmittedRow { id, op })
+    };
+    match (target, trusted) {
+        (Target::Doc(doc), true) => profile::run(|| load_text(rows, versions, doc)),
+        (Target::Tree, true) => profile::run(|| load_tree(rows, versions, target)),
+        (Target::Doc(doc), false) => profile::run(|| {
+            let mut text = Text::empty();
+            scan_log(rows, target, decode, |d| {
+                text.apply(&text_event(d.id, &d.op)?, Limits::default())?
+                    .map_err(|_| StoreError::StoreCorrupt("text replay"))
+            })?;
+            check_docs_sequence(rows, doc, &text)?;
+            Ok(text)
+        }),
+        (Target::Tree, false) => profile::run(|| {
+            let mut tree = MoveTree::default();
+            scan_log(rows, target, decode, |d| {
+                let event = tree_event(d.id, &d.op)?;
+                super::testkit::kernel_replay();
+                tree.apply(&event)
+                    .map_err(|_| StoreError::StoreCorrupt("tree replay"))
+            })?;
+            Ok(tree)
+        }),
+        (Target::Repository, _) => Err(StoreError::StoreCorrupt("no repository replica")),
+    }
 }
 
 fn text_event(id: OpId, op: &Op) -> Result<TextEvent> {

@@ -25,6 +25,7 @@ mod spike5;
 #[path = "vectors_b7.rs"]
 mod vectors_b7;
 
+mod cold_replay;
 mod oracle;
 mod persistent;
 mod reachability;
