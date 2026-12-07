@@ -13,6 +13,8 @@
 mod frontier;
 mod id;
 mod op;
+pub mod request;
+pub mod session;
 mod text;
 mod tree;
 

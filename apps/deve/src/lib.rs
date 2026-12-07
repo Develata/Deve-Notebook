@@ -1,9 +1,29 @@
 //! Key material for the Deve CLI and host (Phase 2 P4 §A).
 
+// In the unit-test binary, route this crate's RNG calls through a scoped
+// fixture. Only the two draws immediately following §A.5's "generating"
+// checkpoint can be substituted. The library and age use their normal RNG.
+#[cfg(all(test, feature = "owner", unix))]
+extern crate getrandom as os_random;
+#[cfg(all(test, feature = "owner", unix))]
+extern crate self as getrandom;
+#[cfg(all(test, feature = "owner", unix))]
+use test_support::fixture_random as getrandom;
+
 #[cfg(unix)]
 mod acl;
 #[cfg(unix)]
 pub mod device;
+#[cfg(feature = "owner")]
+pub mod drill;
+#[cfg(all(feature = "owner", unix))]
+pub mod entries;
+#[cfg(unix)]
+pub mod identity_store;
+#[cfg(all(test, feature = "owner", unix))]
+mod identity_tests;
+#[cfg(all(feature = "owner", unix))]
+pub mod init;
 #[cfg(unix)]
 mod key_file;
 #[cfg(feature = "owner")]
@@ -12,6 +32,8 @@ pub mod paper_card;
 pub mod root_file;
 #[cfg(feature = "owner")]
 pub mod root_payload;
+#[cfg(all(feature = "owner", unix))]
+pub mod root_signer;
 #[cfg(all(test, unix))]
 mod test_support;
 #[cfg(all(feature = "owner", unix))]

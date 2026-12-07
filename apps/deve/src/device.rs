@@ -23,6 +23,8 @@ const MAX_PEM_BYTES: usize = 64 * 1024;
 pub enum Domain {
     /// An op body signed with B5's frozen op-signature tag.
     OpSig,
+    /// S2's local proof of device-key possession.
+    LocalSession,
 }
 
 /// A device key backend. Implementations prepend the domain tag to the message.
@@ -72,6 +74,21 @@ pub enum DeviceKeyError {
 }
 
 impl DeviceKey {
+    /// Open an existing key without creating a directory, lock or key.
+    pub fn open(path: &Path) -> Result<Self, DeviceKeyError> {
+        let directory = Directory::open(path)?;
+        let fd = directory.open_read(c".")?;
+        let metadata = fd.metadata()?;
+        if metadata.uid() != uid()
+            || metadata.mode() & 0o077 != 0
+            || crate::acl::allows_others(&fd)?
+        {
+            return Err(DeviceKeyError::InsecureDirectory);
+        }
+        let mut file = directory.open_input(c"device.key")?;
+        read_key(&mut file)
+    }
+
     /// Open the device's key, creating it in the caller's private directory
     /// if needed. The caller controls the directory's ancestors. The path
     /// must not end in `/` or `/.` or contain a `..` component.
@@ -97,7 +114,7 @@ impl DeviceKey {
                     // persist its parent entry before publishing a key inside it.
                     File::open(parent)?.sync_all()?;
                     let mut seed = Zeroizing::new([0; 32]);
-                    getrandom::getrandom(seed.as_mut()).map_err(|_| DeviceKeyError::Random)?;
+                    fill_device_seed(&mut seed)?;
                     let pem = encode(&SigningKey::from_bytes(&seed))?;
                     file.write_all(pem.as_bytes())?;
                     Ok(())
@@ -113,6 +130,15 @@ impl DeviceKey {
     }
 }
 
+fn fill_device_seed(seed: &mut [u8; 32]) -> Result<(), DeviceKeyError> {
+    #[cfg(all(test, feature = "owner"))]
+    if let Some(public_seed) = crate::identity_tests::DEVICE_SEED.get() {
+        seed.fill(public_seed);
+        return Ok(());
+    }
+    getrandom::getrandom(seed).map_err(|_| DeviceKeyError::Random)
+}
+
 impl KeyStore for DeviceKey {
     fn public_key(&self) -> SignerKey {
         SignerKey(self.0.verifying_key().to_bytes())
@@ -121,6 +147,7 @@ impl KeyStore for DeviceKey {
     fn sign(&self, domain: Domain, message: &[u8]) -> Result<[u8; 64], SignError> {
         let tag = match domain {
             Domain::OpSig => TAG_OP_SIG,
+            Domain::LocalSession => deve_model::session::TAG_LOCAL_SESSION,
         };
         let tagged = [tag, message].concat();
         Ok(self.0.sign(&tagged).to_bytes())

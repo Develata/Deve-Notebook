@@ -11,6 +11,15 @@ const SLOT: &str = "DEVE_P4A_UNIT_TEST_SLOT";
 const STOP: &str = "DEVE_P4A_UNIT_TEST_STOP";
 const WATCH_LOCK: &str = "DEVE_P4A_UNIT_TEST_WATCH_LOCK";
 
+#[cfg(feature = "owner")]
+thread_local! { pub(crate) static SIGNATURES: std::cell::Cell<usize> = const {std::cell::Cell::new(0)}; }
+
+#[cfg(feature = "owner")]
+pub(crate) fn root_signature() {
+    SIGNATURES.set(SIGNATURES.get() + 1);
+    checkpoint("root-signature");
+}
+
 pub(crate) fn worker() -> Option<(PathBuf, String)> {
     let scratch = std::env::var_os(SCRATCH)?;
     Some((PathBuf::from(scratch), std::env::var(SLOT).unwrap()))
@@ -39,11 +48,42 @@ pub(crate) fn wait_until(mut predicate: impl FnMut() -> bool) {
 }
 
 pub(crate) fn checkpoint(stage: &str) {
+    #[cfg(feature = "owner")]
+    if stage == "generating" {
+        ROOT_DRAWS.set(
+            crate::identity_tests::ROOT_SEED
+                .get()
+                .map(|seed| (seed, false)),
+        );
+    }
+    #[cfg(feature = "owner")]
+    crate::identity_tests::initialization::observe(stage);
     if let Some((scratch, slot)) = worker() {
         fs::write(scratch.join(format!("{slot}.{stage}")), []).unwrap();
         if std::env::var(STOP).as_deref() == Ok(stage) {
             wait_until(|| scratch.join(format!("{slot}.continue")).exists());
         }
+    }
+}
+
+#[cfg(feature = "owner")]
+thread_local! {static ROOT_DRAWS:std::cell::Cell<Option<(u8,bool)>>=const{std::cell::Cell::new(None)};}
+
+#[cfg(feature = "owner")]
+pub(crate) fn fixture_random(out: &mut [u8]) -> Result<(), crate::os_random::Error> {
+    match ROOT_DRAWS.take() {
+        Some((seed, false)) => {
+            assert_eq!(out.len(), 32);
+            out.fill(seed);
+            ROOT_DRAWS.set(Some((seed, true)));
+            Ok(())
+        }
+        Some((seed, true)) => {
+            assert_eq!(out.len(), 16);
+            out.fill(if seed == 1 { 0 } else { seed });
+            Ok(())
+        }
+        None => crate::os_random::getrandom(out),
     }
 }
 
