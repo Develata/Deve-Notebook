@@ -1,53 +1,53 @@
-# 恢复仓库身份
+# Recovering a repository identity
 
-先通过独立渠道确认仓库的 `RepoId`，保留原备份，在新的私有目录操作。恢复需要两个来源。根文件和口令，或完整纸卡，可以恢复签发授权的身份。恢复操作历史和请求回执还需要该仓库的账本备份。下文的创建、接管（adopt）、恢复和授权是操作名称，P7 提供 CLI 参数。
+Verify the repository's `RepoId` through an independent channel first. Keep the original backups and work in a new private directory. Recovery needs two sources. The root file and its passphrase, or a complete paper card, restore the identity that issues grants. To recover the operation history and request receipts, you also need a backup of the repository's ledger. Create, adopt, restore and grant are operation names below. P7 supplies the CLI arguments.
 
-## 机器丢失
+## Lost machine
 
-1. 从独立备份取回关闭或一致性备份的账本，恢复到目标存储目录。若原配置还在并且有 `init.request`，保留它记录的存储目录真实路径。
-2. 在新机器的可信目录恢复根文件。使用文件备份时，从另一个目录通过 §A 的文件恢复操作输入源文件、原口令、独立核对的 `RepoId` 和新文件口令。使用纸卡时，输入卡上版本、全部 24 个词、nonce、印出的 `RepoId`，再提供独立核对的 `RepoId` 与新口令。保留源文件。目标已有其他身份时，选择一个新目标。
-3. 运行 `init` 的接管模式，提供可信 `RepoId`。它打开恢复的账本，发布可信 pin 和 descriptor，返回本机设备公钥、有效授权状态和可绑定的作者。核对一个已知操作及其原请求回执。
-4. 如果设备密钥也丢失，通过独立渠道核对新设备公钥的指纹。从恢复账本的已准入授权确认原有的本人 `ActorId`。有多个候选时，由所有者核实。用根密钥给新设备授权，沿用这个人的 ID。撤销丢失设备在选定 cut 的每一份有效授权，检查新 cut 的警告，处理在原 cut 之外签发的有效授权。
-5. 用新设备提交一项写入，核对其命名空间中的回执。显式分批撤销期间，未撤销的授权仍然有效。续跑时沿用原动作的记录。
+1. Retrieve a closed or consistent ledger backup from an independent source. Restore it to the target store directory. If the original configuration survives and contains `init.request`, keep the store directory's real path as recorded there.
+2. Restore the root file in a trusted directory on the new machine. For a file backup, use §A's file restore operation with a source file in another directory. Supply its original passphrase, the independently verified `RepoId` and the passphrase for the new file. For a paper card, supply the version, all 24 words, the nonce and the printed `RepoId`. Also supply the independently verified `RepoId` and a new passphrase. Keep the source file. If the destination holds another identity, choose a new destination.
+3. Run `init` in adopt mode with the trusted `RepoId`. It opens the restored ledger and publishes the trusted pin and descriptor. It returns the local device's public key, whether it has a live grant, and the author it can bind. Verify a known operation and its original request receipt.
+4. If the device key was also lost, verify the new device's public-key fingerprint through an independent channel. Find your original person `ActorId` in the restored ledger's admitted grants. If there are several candidates, the owner verifies the ID. Use the root key to grant the new device access under the same person ID. Revoke every live grant of the lost device at the chosen cut. Check the warning at a new cut and handle any live grants issued outside the original cut.
+5. Submit a write with the new device and verify the receipt in its namespace. In explicit batch mode, grants remain live until revoked. Resume with the original action record.
 
-只有纸卡或根文件时，可以确认“身份已恢复，历史未恢复”。先保存现有材料，并寻找账本备份。
+If you have only the paper card or the root file, you can confirm that the identity was recovered and the history is still missing. Keep what you have and look for a ledger backup.
 
-## 口令丢失
+## Lost passphrase
 
-用完整纸卡和独立核对的 `RepoId` 执行纸卡恢复。在新位置写入使用新口令的加密根文件，验证能解开并得到原身份，保留旧文件。只有旧密文时无法恢复根密钥。
+Restore from the complete paper card and an independently verified `RepoId`. Write an encrypted root file at a new location with a new passphrase. Open it and verify that it gives the original identity. Keep the old file. The old ciphertext alone cannot recover the root key.
 
-## 纸卡丢失
+## Lost paper card
 
-在可信设备上用口令打开根文件，核对 pin 和 descriptor，根据恢复的根载荷重新抄写整张卡。收起显示的卡，用手抄件独立输入版本、24 个词、nonce 和印出的 `RepoId`，对照独立保存的 pin 和 descriptor 完成演练。一次成功只验证本次输入。旧卡可能被别人拿走时，按下一节处置。
+Open the root file with the passphrase on a trusted device. Verify the pin and descriptor, then copy the entire card from the recovered root payload. Put away the displayed card. Independently enter the version, all 24 words, the nonce and the printed `RepoId` from the handwritten copy. Complete the drill against the independently saved pin and descriptor. A successful drill verifies only that entry. If someone may have taken the old card, follow the next section.
 
-## 纸卡被复制，或根文件与口令同时泄露
+## Copied paper card or exposed root file and passphrase
 
-掌握副本的人也能签发根授权。v1 的根身份不能轮换。
+Someone with a copy can issue root grants too. The v1 root identity cannot be rotated.
 
-1. 在新的配置和存储目录执行创建模式，生成全新的根种子、密钥和 nonce。核对新的根公钥和 `RepoId`，抄写并独立演练新纸卡。
-2. 由所有者选择可核实的可信内容，将其迁入新仓库。旧签名历史属于旧仓库。
-3. 逐台独立核对设备指纹，在新仓库重新授权。通过可信渠道向使用者分发新的 `RepoId`。
+1. Run create mode with new configuration and store directories. Generate a fresh root seed, key and nonce. Verify the new root public key and `RepoId`. Copy the new card and do the independent drill.
+2. The owner selects verifiable, trusted content and moves it to the new repository. The old signed history belongs to the old repository.
+3. Independently verify each device fingerprint and issue new grants in the new repository. Share the new `RepoId` with users through a trusted channel.
 
-## 处理初始化中断
+## Interrupted initialization
 
-| 结果 | 所有者操作 |
+| Result | Owner action |
 |---|---|
-| 展示纸卡前中断、拒绝展示，或回执丢失 | 使用原配置和存储目录重试。若首次授权尚未提交，重试会重新展示卡，并沿用冻结的请求字节。已有匹配的提交回执时可直接核对它。 |
-| `InitLedgerNotEmpty` | 这个配置无法作为该账本的起点。库中也可能只有被拒请求或等待中的 claim。核对备份和 pin，以可信身份接管。若设备需要授权，再执行 grant。 |
-| `InitDeviceChanged` | 先核对返回的操作 ID 和请求状态，通过接管模式建立或打开本机设备密钥。只有请求已匹配提交时才采用记录中的本人 ID。其他状态下，先从恢复账本的已准入授权确认本人的身份，再给新设备授权。该配置的创建模式会继续报告设备变化。 |
-| `InitInstanceMismatch` | 核对真实存储目录，将原账本移回记录的位置，或从独立备份恢复。 |
-| `RepoConfigCorrupt`、`InitRecordCorrupt` | 保留现场，恢复可信配置或使用独立核对的身份在新配置接管。`init.request` 存在而 pin 遗失时，须由所有者独立核对记录的仓库 ID。 |
-| `LedgerLost` | 恢复账本备份，即便备份中只有元数据。记录落盘后，机器可能在发送前中断，也可能在提交后收到回执前中断。只有独立证据证明原请求从未发送，才可移走备份留存的 `init.request` 并重新创建。缺少这项证据时，应将旧历史标记为未知。 |
-| `IdentityNeedsRestore` 或身份冲突 | 依赖独立 pin 恢复匹配的根文件，保留发现的其他身份文件。 |
+| Interrupted before the card was shown, card presentation declined, or receipt lost | Retry with the original configuration and store directories. If the first grant has yet to commit, the retry shows the card again and uses the frozen request bytes. If a matching committed receipt exists, verify it directly. |
+| `InitLedgerNotEmpty` | This configuration cannot start this ledger. The store may hold only a rejected request or a waiting claim. Verify the backup and pin, then adopt with the trusted identity. Run grant if the device needs access. |
+| `InitDeviceChanged` | Verify the returned operation ID and request status first. Use adopt mode to create or open the local device key. Use the record's person ID only if the request has a matching committed receipt. For other statuses, verify the person's identity in the restored ledger's admitted grants before granting the new device access. Create mode for this configuration will keep reporting the device change. |
+| `InitInstanceMismatch` | Verify the real store directory. Move the original ledger back to its recorded location, or restore it from an independent backup. |
+| `RepoConfigCorrupt`, `InitRecordCorrupt` | Preserve the files as found. Restore the trusted configuration or adopt in a new configuration with an independently verified identity. If `init.request` exists and the pin is missing, the owner must independently verify the repository ID in the record. |
+| `LedgerLost` | Restore the ledger backup, even if it holds only metadata. Once the record was saved, the machine could have stopped before sending or after commit but before receiving the receipt. Set aside and keep a backup of `init.request` and create again only if independent evidence proves the original request was never sent. Otherwise, mark the old history as unknown. |
+| `IdentityNeedsRestore` or an identity conflict | Restore the matching root file using the independent pin. Keep any files for other identities that you find. |
 
-若配置和账本一起丢失而根文件尚在，现场与“刚发布根文件，还未写 pin”相同。创建模式会在相同 `RepoId` 下生成新账本和新的首次授权。因此先恢复账本，再接管。若有效的首次授权后来被撤销，重试创建仍会返回原提交回执。查询当前权限时，请核对仍有效的授权。
+If the configuration and ledger are both lost and the root file survives, the files look the same as just after root file publication, before the pin was written. Create mode will make a new ledger and a new first grant under the same `RepoId`. Restore the ledger first, then adopt. If a committed first grant was later revoked, a retry in create mode still returns the original committed receipt. Check the grants that are still live to determine current access.
 
-## 所有者亲手核验
+## Owner's manual checks
 
-- [ ] 从独立渠道核对 pin 和新设备指纹。
-- [ ] 在可信设备输入真实口令，亲手抄写、收起并完整重输真实纸卡。
-- [ ] 保留一份独立且可恢复的账本备份，核对已知操作和回执。
-- [ ] 若曾泄露，由所有者选择并迁移可信内容，分发新的仓库 ID。
-- [ ] 演练记录只写日期、软件构建标识和公开 `RepoId`。词、种子、口令均留在所有者掌控下。
+- [ ] Verify the pin and the new device fingerprint through an independent channel.
+- [ ] Enter the real passphrase on a trusted device. Copy the real paper card by hand, put the displayed card away, and enter the full handwritten copy.
+- [ ] Keep an independent, restorable ledger backup. Verify a known operation and receipt.
+- [ ] After an exposure, the owner selects and moves trusted content and shares the new repository ID.
+- [ ] Record only the date, software build ID and public `RepoId` for the drill. Keep the words, seed and passphrase under the owner's control.
 
-P4b 的自动演练使用 L0 公开材料和临时 redb，覆盖身份、授权、已知操作和回执。真实材料及内容迁移待所有者亲手验证。
+P4b's automated drill uses public L0 material and a temporary redb store. It checks identity, grants, a known operation and its receipt. The owner still needs to verify the real material and any content migration by hand.

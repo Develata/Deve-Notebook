@@ -3,7 +3,7 @@
 pub mod batch;
 use crate::{
     identity_store::{Entry, IdentityStore},
-    root_signer::{RootSignError, RootSigner},
+    root_signer::{CheckedBody, RootSignError, RootSigner},
 };
 use deve_ledger::store::{
     StoreError,
@@ -231,10 +231,21 @@ pub(crate) fn atomic(
             action,
             heads: &facts.heads,
         };
-        let frames = chain.frames(&ids, None, None)?;
-        let entry = Entry::new(store.repo(), key, frames)?;
-        check_size(&entry, limit)?;
-        Some(entry)
+        let mut tail = None;
+        let mut bytes = REQUEST_HEADER_LEN;
+        let mut bodies = Vec::new();
+        for &grant in &ids {
+            let body = chain.body(tail, grant)?;
+            tail = Some(body.id);
+            bytes += 4 + body.frame_len() as u64;
+            // Continue measuring after overflow to report the full size.
+            if bytes <= limit {
+                bodies.push(body);
+            }
+        }
+        require_size(bytes, limit, ids.len())?;
+        let frames = bodies.into_iter().map(CheckedBody::sign).collect();
+        Some(Entry::new(store.repo(), key, frames)?)
     };
     Ok(DevicePlan {
         entry,
@@ -245,12 +256,15 @@ pub(crate) fn atomic(
 }
 
 pub(crate) fn check_size(entry: &Entry, limit: u64) -> Result<(), EntryError> {
-    let bytes = entry.encoded_len();
+    require_size(entry.encoded_len(), limit, entry.frames().len())
+}
+
+fn require_size(bytes: u64, limit: u64, grants: usize) -> Result<(), EntryError> {
     if bytes > limit {
         return Err(EntryError::RevocationTooLarge {
             bytes,
             limit,
-            grants: entry.frames().len(),
+            grants,
         });
     }
     Ok(())
@@ -262,7 +276,27 @@ struct Chain<'a> {
     heads: &'a Frontier,
 }
 
-impl Chain<'_> {
+const REQUEST_HEADER_LEN: u64 = 39; // version, repo, form, occurrence count
+
+impl<'a> Chain<'a> {
+    fn body(&self, tail: Option<OpId>, grant: OpId) -> Result<CheckedBody<'a>, EntryError> {
+        let parents = tail.map_or_else(|| self.heads.clone(), |id| Frontier::from([id]));
+        self.signer
+            .revocation_body(
+                self.action.intent,
+                parents,
+                Revocation {
+                    grant,
+                    reason: self.action.reason,
+                },
+            )
+            .map_err(|e| {
+                signing_error(e, &self.action.cut, self.heads, self.action.intent, || {
+                    GovernanceAction::RevokeDevice(self.action.device, self.action.reason)
+                })
+            })
+    }
+
     // In a batch, measure the checked body before signing it. In particular
     // looking ahead one grant must never sign an unsent occurrence.
     fn frames(
@@ -273,24 +307,9 @@ impl Chain<'_> {
     ) -> Result<Vec<Vec<u8>>, EntryError> {
         let mut tail = start;
         let mut frames = Vec::new();
-        let mut bytes = 39u64; // version, repo, form, occurrence count
+        let mut bytes = REQUEST_HEADER_LEN;
         for &grant in grants {
-            let parents = tail.map_or_else(|| self.heads.clone(), |id| Frontier::from([id]));
-            let body = self
-                .signer
-                .revocation_body(
-                    self.action.intent,
-                    parents,
-                    Revocation {
-                        grant,
-                        reason: self.action.reason,
-                    },
-                )
-                .map_err(|e| {
-                    signing_error(e, &self.action.cut, self.heads, self.action.intent, || {
-                        GovernanceAction::RevokeDevice(self.action.device, self.action.reason)
-                    })
-                })?;
+            let body = self.body(tail, grant)?;
             bytes += 4 + body.frame_len() as u64;
             if let Some(bound) = limit
                 && bytes > bound

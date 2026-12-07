@@ -76,16 +76,10 @@ pub enum DeviceKeyError {
 impl DeviceKey {
     /// Open an existing key without creating a directory, lock or key.
     pub fn open(path: &Path) -> Result<Self, DeviceKeyError> {
-        let directory = Directory::open(path)?;
-        let fd = directory.open_read(c".")?;
-        let metadata = fd.metadata()?;
-        if metadata.uid() != uid()
-            || metadata.mode() & 0o077 != 0
-            || crate::acl::allows_others(&fd)?
-        {
-            return Err(DeviceKeyError::InsecureDirectory);
-        }
-        let mut file = directory.open_input(c"device.key")?;
+        let directory = Directory::open_private(path).map_err(directory_error)?;
+        let mut file = directory
+            .open_input(c"device.key")
+            .map_err(|error| key_file_error(error.into()))?;
         read_key(&mut file)
     }
 
@@ -94,15 +88,7 @@ impl DeviceKey {
     /// must not end in `/` or `/.` or contain a `..` component.
     pub fn open_or_create(directory: &Path) -> Result<Self, DeviceKeyError> {
         let parent = parent_directory(directory);
-        let directory = Directory::open_or_create_private(directory).map_err(|error| {
-            if error.kind() == io::ErrorKind::PermissionDenied
-                || matches!(error.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR))
-            {
-                DeviceKeyError::InsecureDirectory
-            } else {
-                error.into()
-            }
-        })?;
+        let directory = Directory::open_or_create_private(directory).map_err(directory_error)?;
         directory
             .publish(
                 c"device.key",
@@ -121,12 +107,26 @@ impl DeviceKey {
                 }),
                 |file, ()| read_key(file),
             )
-            .map_err(|error| match error {
-                DeviceKeyError::Io(error) if error.raw_os_error() == Some(libc::ELOOP) => {
-                    DeviceKeyError::InsecureFile
-                }
-                error => error,
-            })
+            .map_err(key_file_error)
+    }
+}
+
+fn directory_error(error: io::Error) -> DeviceKeyError {
+    if error.kind() == io::ErrorKind::PermissionDenied
+        || matches!(error.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR))
+    {
+        DeviceKeyError::InsecureDirectory
+    } else {
+        error.into()
+    }
+}
+
+fn key_file_error(error: DeviceKeyError) -> DeviceKeyError {
+    match error {
+        DeviceKeyError::Io(error) if error.raw_os_error() == Some(libc::ELOOP) => {
+            DeviceKeyError::InsecureFile
+        }
+        error => error,
     }
 }
 

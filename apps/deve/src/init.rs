@@ -498,39 +498,39 @@ fn finish_first(
 ) -> Result<Receipt, InitError> {
     match status {
         RequestStatus::Receipt(r) if r.state == ReceiptState::Committed && entry.matches(&r) => {
-            Ok(r)
+            return Ok(r);
         }
-        status => {
-            match presenter(PaperCard::encode(root))? {
-                Presented::Verified(v) if v.0 != root.repo_id() => return Err(CardRefused.into()),
-                _ => {}
-            }
-            checkpoint("card-returned");
-            let outcome = match status {
-                RequestStatus::Unknown => {
-                    dir.sync()?;
-                    checkpoint("record-synced");
-                    if !store.empty()? {
-                        return Err(InitError::InitLedgerNotEmpty);
-                    }
-                    store.settle(entry, clock).map_err(|e| match e {
-                        SubmitError::InitLedgerNotEmpty => InitError::InitLedgerNotEmpty,
-                        SubmitError::JournalCorrupt => InitError::InitRecordCorrupt,
-                        SubmitError::Store(e) => e.into(),
-                    })?
-                }
-                RequestStatus::Receipt(r) => Settlement::Receipt(r),
-                RequestStatus::RequestConflict => Settlement::RequestConflict,
-                RequestStatus::Waiting => return Err(InitError::InitRecordCorrupt),
-            };
-            match outcome {
-                Settlement::Receipt(r)
-                    if r.state == ReceiptState::Committed && entry.matches(&r) =>
-                {
-                    Ok(r)
-                }
-                other => Err(InitError::Settlement(Box::new(other))),
-            }
+        RequestStatus::Receipt(r) => {
+            return Err(InitError::Settlement(Box::new(Settlement::Receipt(r))));
         }
+        RequestStatus::RequestConflict => {
+            return Err(InitError::Settlement(Box::new(Settlement::RequestConflict)));
+        }
+        RequestStatus::Waiting => {
+            // Status reports a live claim without its missing dependency list.
+            return Err(InitError::Settlement(Box::new(Settlement::Waiting {
+                missing: Vec::new(),
+            })));
+        }
+        RequestStatus::Unknown => {}
+    }
+    match presenter(PaperCard::encode(root))? {
+        Presented::Verified(v) if v.0 != root.repo_id() => return Err(CardRefused.into()),
+        _ => {}
+    }
+    checkpoint("card-returned");
+    dir.sync()?;
+    checkpoint("record-synced");
+    if !store.empty()? {
+        return Err(InitError::InitLedgerNotEmpty);
+    }
+    let outcome = store.settle(entry, clock).map_err(|e| match e {
+        SubmitError::InitLedgerNotEmpty => InitError::InitLedgerNotEmpty,
+        SubmitError::JournalCorrupt => InitError::InitRecordCorrupt,
+        SubmitError::Store(e) => e.into(),
+    })?;
+    match outcome {
+        Settlement::Receipt(r) if r.state == ReceiptState::Committed && entry.matches(&r) => Ok(r),
+        other => Err(InitError::Settlement(Box::new(other))),
     }
 }

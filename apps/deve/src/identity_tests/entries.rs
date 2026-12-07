@@ -1,3 +1,4 @@
+use super::initialization::Recording;
 use super::*;
 use crate::entries::{
     self, DeviceRevocation, EntryError,
@@ -83,6 +84,7 @@ fn atomic_size_no_send_and_revoke_by_grant() {
     let signer = RootSigner::new(&root);
     submit(&mut s, 2, 1, vec![first(&root, 2, 1)]);
     let g = add(&mut s, &signer, 2, 2);
+    let count = signatures();
     assert!(matches!(
         entries::atomic(&s, &signer, key(2, 4), &action(), 317),
         Err(EntryError::RevocationTooLarge {
@@ -91,6 +93,7 @@ fn atomic_size_no_send_and_revoke_by_grant() {
             ..
         })
     ));
+    assert_eq!(signatures(), count);
     assert_eq!(s.ops().unwrap().len(), 2);
     let bad = Revocation {
         grant: OpId::from_u64(987),
@@ -154,7 +157,7 @@ fn batch_kill_resume_chains_on_own_tail_and_warns() {
     let recorded = record.clone();
     let count = signatures();
     s.close().unwrap();
-    let mut s = super::initialization::Recording(open(dir.path(), &root));
+    let mut s = Recording::new(open(dir.path(), &root));
     let mut record = recorded;
     let resumed = ready(batch::prepare_with_limit(&s, &signer, &inv, &mut record, bound).unwrap());
     assert_eq!(signatures(), count);
@@ -182,7 +185,7 @@ fn batch_kill_resume_chains_on_own_tail_and_warns() {
         2
     );
     submit(
-        &mut s.0,
+        &mut s.store,
         2,
         20,
         vec![move_frame(
@@ -206,8 +209,8 @@ fn batch_kill_resume_chains_on_own_tail_and_warns() {
         },
     )
     .unwrap();
-    committed(s.0.settle(&external, NOW).unwrap());
-    let later = add(&mut s.0, &signer, 22, 2);
+    committed(s.store.settle(&external, NOW).unwrap());
+    let later = add(&mut s.store, &signer, 22, 2);
     record.batches[0].frames = None;
     let count = signatures();
     let progress = batch::prepare_with_limit(&s, &signer, &inv, &mut record, bound).unwrap();
@@ -245,6 +248,84 @@ fn batch_kill_resume_chains_on_own_tail_and_warns() {
     assert!(end.unsent.is_empty());
     assert!(matches!(end.next,Preparation::Complete(ref g) if g==&[later]));
     assert_eq!(signatures(), count);
+}
+
+#[test]
+fn batch_rejects_another_repo_instance_or_creating_key() {
+    let root = root(1);
+    let dir = TempDir::new().unwrap();
+    let mut store = db(dir.path(), &root);
+    submit(&mut store, 2, 1, vec![first(&root, 2, 1)]);
+    let store = Recording::new(store);
+    let signer = RootSigner::new(&root);
+    let inv = Invocation {
+        instance: dir.path(),
+        creating_key: who(2),
+        device: who(2),
+        reason: RevocationReason::Revoked,
+    };
+    let record = batch::begin(&store, inv.instance, inv.creating_key, action()).unwrap();
+    let mismatches = [
+        batch::ActionRecord {
+            repo: RepoId([5; 32]),
+            ..record.clone()
+        },
+        batch::ActionRecord {
+            instance: dir.path().join("other"),
+            ..record.clone()
+        },
+        batch::ActionRecord {
+            creating_key: who(5),
+            ..record
+        },
+    ];
+    let before = signatures();
+    for mut mismatch in mismatches {
+        assert!(matches!(
+            batch::prepare(&store, &signer, &inv, &mut mismatch),
+            Err(EntryError::JournalCorrupt)
+        ));
+        assert!(mismatch.batches.is_empty());
+    }
+    assert_eq!(store.sends, 0);
+    assert_eq!(signatures(), before);
+}
+
+#[test]
+fn batch_rejects_start_outside_the_recorded_tail() {
+    let root = root(1);
+    let dir = TempDir::new().unwrap();
+    let mut store = db(dir.path(), &root);
+    submit(&mut store, 2, 1, vec![first(&root, 2, 1)]);
+    let signer = RootSigner::new(&root);
+    add(&mut store, &signer, 2, 2);
+    let inv = Invocation {
+        instance: dir.path(),
+        creating_key: who(2),
+        device: who(2),
+        reason: RevocationReason::Revoked,
+    };
+    let mut record = batch::begin(&store, inv.instance, inv.creating_key, action()).unwrap();
+    let first = ready(batch::prepare_with_limit(&store, &signer, &inv, &mut record, 317).unwrap());
+    committed(batch::send(&mut store, inv.instance, &first, NOW).unwrap());
+    let second = ready(batch::prepare_with_limit(&store, &signer, &inv, &mut record, 317).unwrap());
+    assert_eq!(record.batches[1].start, Some(record.batches[0].end));
+    record.batches[1].start = None;
+
+    let store = Recording::new(store);
+    let before = signatures();
+    assert!(matches!(
+        batch::prepare(&store, &signer, &inv, &mut record),
+        Err(EntryError::JournalCorrupt)
+    ));
+    assert_eq!(store.sends, 0);
+    assert_eq!(signatures(), before);
+    assert_eq!(
+        store
+            .status(second.entry().key(), second.entry().digest())
+            .unwrap(),
+        RequestStatus::Unknown
+    );
 }
 
 #[test]

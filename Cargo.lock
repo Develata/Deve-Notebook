@@ -435,6 +435,7 @@ dependencies = [
  "errno",
  "getrandom 0.2.17",
  "libc",
+ "redb",
  "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.21",

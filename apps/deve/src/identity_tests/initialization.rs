@@ -6,8 +6,13 @@ use deve_ledger::store::{
     StoreError,
     identity::{AuthorRead, IdentityCut, IdentityError},
 };
+use redb::{
+    Database, ReadableDatabase, ReadableTable, TableDefinition, TableHandle, TypeName, Value,
+};
 use std::{
     cell::RefCell,
+    collections::BTreeMap,
+    ffi::OsString,
     os::unix::fs::{MetadataExt, symlink},
 };
 
@@ -52,11 +57,21 @@ pub(crate) fn observe(stage: &str) {
     }
 }
 
-pub(super) struct Recording(pub(super) Store);
+pub(super) struct Recording {
+    pub(super) store: Store,
+    pub(super) sends: usize,
+}
+
+impl Recording {
+    pub(super) fn new(store: Store) -> Self {
+        Self { store, sends: 0 }
+    }
+}
+
 thread_local! {pub(super) static BATCH_HANDOFF:RefCell<Option<Entry>>=const{RefCell::new(None)};}
 impl IdentityStore for Recording {
     fn open(p: &Path, r: RepoId, o: Options<'_>, c: Clock<'_>) -> Result<Self, StoreError> {
-        Store::open(p, r, o, c).map(Self)
+        Store::open(p, r, o, c).map(Self::new)
     }
     fn create(
         p: &Path,
@@ -65,30 +80,31 @@ impl IdentityStore for Recording {
         o: Options<'_>,
         c: Clock<'_>,
     ) -> Result<Self, StoreError> {
-        Store::create(p, d, r, o, c).map(Self)
+        Store::create(p, d, r, o, c).map(Self::new)
     }
     fn close(self) -> Result<(), StoreError> {
-        self.0.close()
+        self.store.close()
     }
     fn repo(&self) -> RepoId {
-        self.0.repo()
+        self.store.repo()
     }
     fn empty(&self) -> Result<bool, StoreError> {
-        self.0.identity_empty()
+        self.store.identity_empty()
     }
     fn author(&self, k: SignerKey) -> Result<AuthorRead, StoreError> {
-        self.0.identity_author(k)
+        self.store.identity_author(k)
     }
     fn cut(&self, c: &Cut, g: Grants) -> Result<IdentityCut, IdentityError> {
-        self.0.identity_cut(c, g)
+        self.store.identity_cut(c, g)
     }
     fn status(&self, k: RequestKey, d: [u8; 32]) -> Result<RequestStatus, StoreError> {
-        self.0.request_status(k, d)
+        self.store.request_status(k, d)
     }
     fn settle(&mut self, entry: &Entry, clock: Clock<'_>) -> Result<Settlement, SubmitError> {
+        self.sends += 1;
         if let Some(published) = BATCH_HANDOFF.take() {
             assert_eq!(&published, entry);
-            return self.0.settle(entry, clock);
+            return self.store.settle(entry, clock);
         }
         TRACE.with_borrow_mut(|t| {
             let t = t.as_mut().unwrap();
@@ -107,7 +123,7 @@ impl IdentityStore for Recording {
                 fs::write(base.join(format!("{slot}.bytes")), raw).unwrap();
             }
         });
-        let result = self.0.settle(entry, &|| {
+        let result = self.store.settle(entry, &|| {
             test_support::checkpoint("trial-before-commit");
             clock()
         })?;
@@ -195,6 +211,187 @@ fn durable_record_card_and_identical_retry() {
         .ino())
     );
     assert_eq!(open(&p.store, &root(1)).ops().unwrap().len(), 1);
+}
+
+#[test]
+fn synced_genesis_alone_refuses_init_and_raw_resend() {
+    fixtures(2, 1);
+    let tmp = TempDir::new().unwrap();
+    let p = Paths::new(tmp.path());
+    let root = root(1);
+    fs::create_dir(&p.store).unwrap();
+    let mut store = db(&p.store, &root);
+    let genesis = first(&root, 2, 1);
+    // Peer delivery admits the frame without making a request record or claim.
+    assert_eq!(
+        store.deliver(&genesis, NOW).unwrap(),
+        Response::New(State::Admitted)
+    );
+    let ops = [(id(&genesis), State::Admitted)];
+    assert_eq!(store.ops().unwrap(), ops);
+    assert!(!store.identity_empty().unwrap());
+    store.close().unwrap();
+
+    let (out, trace, signed) = trace_create(&p, false, false);
+    assert!(matches!(out, Err(InitError::InitLedgerNotEmpty)));
+    assert_eq!((trace.sends.len(), trace.card_calls, signed), (0, 0, 0));
+    assert!(!p.config.join("init.request").exists());
+
+    let other = first(&root, 5, 2);
+    assert_ne!(id(&other), ops[0].0);
+    let entry = Entry::new(root.repo_id(), key(5, 2), vec![other]).unwrap();
+    let mut store = open(&p.store, &root);
+    assert!(matches!(
+        store.settle(&entry, NOW),
+        Err(SubmitError::InitLedgerNotEmpty)
+    ));
+    assert_eq!(store.ops().unwrap(), ops);
+    assert_eq!(
+        store.status(entry.key(), entry.digest()).unwrap(),
+        RequestStatus::Unknown
+    );
+}
+
+struct StoreSnapshot {
+    files: BTreeMap<OsString, Option<Vec<u8>>>,
+    tables: BTreeMap<String, TableSnapshot>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct TableSnapshot {
+    key_type: TypeName,
+    value_type: TypeName,
+    rows: Vec<(Vec<u8>, Vec<u8>)>,
+}
+
+fn store_snapshot(directory: &Path) -> StoreSnapshot {
+    let files = fs::read_dir(directory)
+        .unwrap()
+        .map(|file| {
+            let file = file.unwrap();
+            let name = file.file_name();
+            let bytes = (name != "ledger.redb").then(|| fs::read(file.path()).unwrap());
+            (name, bytes)
+        })
+        .collect();
+
+    let copy = TempDir::new().unwrap();
+    let db_file = copy.path().join("ledger.redb");
+    fs::copy(directory.join("ledger.redb"), &db_file).unwrap();
+    let db = Database::builder().open_read_only(&db_file).unwrap();
+    let read = db.begin_read().unwrap();
+    assert!(
+        read.list_multimap_tables().unwrap().next().is_none(),
+        "pre-P2b ledger schema has no multimap tables"
+    );
+    let tables = read
+        .list_tables()
+        .unwrap()
+        .map(|handle| {
+            let name = handle.name();
+            // redb's untyped handles expose no row iterator. A typed open checks both byte-slice types.
+            let table = read
+                .open_table(TableDefinition::<&[u8], &[u8]>::new(name))
+                .unwrap_or_else(|err| panic!("open {name}: {err}"));
+            let rows = table
+                .iter()
+                .unwrap()
+                .map(|row| {
+                    let (key, value) = row.unwrap();
+                    (key.value().to_vec(), value.value().to_vec())
+                })
+                .collect();
+            (
+                name.to_owned(),
+                TableSnapshot {
+                    key_type: <&[u8]>::type_name(),
+                    value_type: <&[u8]>::type_name(),
+                    rows,
+                },
+            )
+        })
+        .collect();
+    StoreSnapshot { files, tables }
+}
+
+#[test]
+fn pre_p2b_store_is_refused_and_left_logically_untouched() {
+    fixtures(2, 1);
+    let tmp = TempDir::new().unwrap();
+    let p = Paths::new(tmp.path());
+    assert!(matches!(
+        trace_create(&p, false, true).0,
+        Err(InitError::Card(_))
+    ));
+    let record = p.record();
+    let install_fixture = || {
+        fs::write(
+            p.store.join("ledger.redb"),
+            include_bytes!("../../tests/fixtures/pre-p2b.bin"),
+        )
+        .unwrap();
+    };
+    // Compare logical contents: redb 5.0.0 rewrites the header on open (S1 §1 erratum; page_manager.rs:1479) and commits allocator state on close (db.rs:2170).
+    let snapshot = || store_snapshot(&p.store);
+    let check_refusal = |mode, out, before: StoreSnapshot| {
+        assert!(
+            matches!(
+                out,
+                Err(InitError::Store(StoreError::StoreCorrupt("reach_L_op")))
+            ),
+            "{out:?}"
+        );
+        let after = snapshot();
+        assert_eq!(after.files, before.files, "{mode}: store files changed");
+        assert!(
+            after.tables.keys().all(|name| !name.starts_with("reach_")),
+            "{mode}: reachability tables appeared"
+        );
+        assert!(
+            after.tables.keys().eq(before.tables.keys()),
+            "{mode}: table names changed"
+        );
+        for (name, expected) in before.tables {
+            assert_eq!(
+                after.tables[&name], expected,
+                "{mode}: table {name} changed"
+            );
+        }
+    };
+
+    install_fixture();
+    let before = snapshot();
+    let (out, trace, signed) = trace_create(&p, false, false);
+    check_refusal("create with record", out, before);
+    assert_eq!((trace.sends.len(), trace.card_calls, signed), (0, 0, 0));
+    assert_eq!(p.record(), record);
+
+    let record_path = p.config.join("init.request");
+    fs::remove_file(&record_path).unwrap();
+    install_fixture();
+    let before = snapshot();
+    let (out, trace, signed) = trace_create(&p, false, false);
+    check_refusal("create without record", out, before);
+    assert_eq!((trace.sends.len(), trace.card_calls, signed), (0, 0, 0));
+    assert!(!record_path.exists());
+
+    install_fixture();
+    let before = snapshot();
+    let signed = signatures();
+    TRACE.set(Some(Trace::default()));
+    let out = crate::init::run::<Recording>(
+        &p.places(),
+        Mode::Adopt(p.pin()),
+        pass(),
+        UnlockOptions::Standard,
+        Options::default(),
+        NOW,
+    );
+    let trace = TRACE.take().unwrap();
+    check_refusal("adopt", out, before);
+    assert_eq!(signatures(), signed);
+    assert!(trace.sends.is_empty());
+    assert!(!record_path.exists());
 }
 
 fn worker_paths(base: &Path, slot: &str) -> Paths {
@@ -795,7 +992,11 @@ fn terminal_refusal_keeps_the_frozen_request_and_replacement_keys_are_refused() 
                 rejected
             }
         );
-        assert_eq!((t.sends.len(), n), (0, 0));
+        assert_eq!(
+            (t.sends.len(), t.card_calls, n),
+            (0, 0, 0),
+            "conflict={conflict}"
+        );
         assert_eq!(p.record(), bytes);
     }
 
@@ -816,6 +1017,43 @@ fn terminal_refusal_keeps_the_frozen_request_and_replacement_keys_are_refused() 
         assert_eq!(fs::metadata(path).unwrap().len(), 0);
         fs::write(path, original).unwrap();
     }
+}
+
+#[test]
+fn verified_init_record_with_waiting_status_reports_settlement() {
+    fixtures(2, 1);
+    let tmp = TempDir::new().unwrap();
+    let p = Paths::new(tmp.path());
+    assert!(matches!(
+        trace_create(&p, false, true).0,
+        Err(InitError::Card(_))
+    ));
+    let record = p.record();
+    let entry = super::recovery::record_entry(&record);
+    let root = root(1);
+    let mut store = open(&p.store, &root);
+    let missing = OpId::from_u64(987);
+    let parked = move_frame(root.repo_id(), 2, person(), missing, &[], 1);
+    // Supply a different frame under the verified record's digest at the low
+    // level to make the otherwise unreachable status without changing the record.
+    assert_eq!(
+        store
+            .settle_signed_entry(entry.key(), entry.repo(), entry.digest(), &[&parked], NOW)
+            .unwrap(),
+        Settlement::Waiting {
+            missing: vec![missing]
+        }
+    );
+    store.close().unwrap();
+
+    let (out, trace, signed) = trace_create(&p, false, false);
+    assert!(matches!(
+        out,
+        Err(InitError::Settlement(answer))
+            if matches!(*answer, Settlement::Waiting { ref missing } if missing.is_empty())
+    ));
+    assert_eq!((trace.sends.len(), trace.card_calls, signed), (0, 0, 0));
+    assert_eq!(p.record(), record);
 }
 
 #[test]

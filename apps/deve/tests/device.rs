@@ -262,15 +262,31 @@ fn refuses_key_file_symlink() {
         DeviceKey::open_or_create(dir.path()),
         Err(DeviceKeyError::InsecureFile)
     ));
+    assert!(matches!(
+        DeviceKey::open(dir.path()),
+        Err(DeviceKeyError::InsecureFile)
+    ));
 }
 
 #[test]
 fn refuses_directory_symlink() {
     let scratch = private_scratch();
+    write_private(
+        &scratch.path().join("device.key"),
+        include_bytes!("fixtures/rfc8410-v1.pem"),
+    );
+    assert_eq!(
+        DeviceKey::open(scratch.path()).unwrap().public_key(),
+        RFC_PUBLIC_KEY
+    );
     let alias = scratch.path().join("alias");
     symlink(scratch.path(), &alias).unwrap();
     assert!(matches!(
         DeviceKey::open_or_create(&alias),
+        Err(DeviceKeyError::InsecureDirectory)
+    ));
+    assert!(matches!(
+        DeviceKey::open(&alias),
         Err(DeviceKeyError::InsecureDirectory)
     ));
 }
@@ -293,6 +309,12 @@ fn assert_refuses_directory_suffix(suffix: &str) {
         let mut raw = target.as_os_str().to_owned();
         raw.push(suffix);
         let result = DeviceKey::open_or_create(Path::new(&raw));
+        assert!(
+            matches!(&result, Err(DeviceKeyError::Io(error)) if error.kind() == std::io::ErrorKind::InvalidInput),
+            "{raw:?}: {:?}",
+            result.err()
+        );
+        let result = DeviceKey::open(Path::new(&raw));
         assert!(
             matches!(&result, Err(DeviceKeyError::Io(error)) if error.kind() == std::io::ErrorKind::InvalidInput),
             "{raw:?}: {:?}",
