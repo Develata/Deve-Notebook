@@ -1,0 +1,38 @@
+b31e8d9ec
+130f86013d72b558571d0a41edd9d56024a04b47311210dabeca99217b608154  /Users/develata/gitclone/Deve-Notebook/crates/deve-proto-bench/traces/C2.json
+   Compiling deve-ledger v0.0.0 (/Users/develata/gitclone/Deve-Notebook-p2c/crates/deve-ledger)
+    Finished `release` profile [optimized] target(s) in 34.60s
+     Running tests/store_reference.rs (target/release/deps/store_reference-97f0768656929399)
+
+running 1 test
+test cold_replay::measurements::measure_p0_position_zero ... P0 C2 sha256=130f86013d72b558571d0a41edd9d56024a04b47311210dabeca99217b608154 k=0 pos=507564 oldest_index=22 rebuild_replayed=160679 counters=Counters { stage_reruns: 0, walk_visits: 0, wake_ups: 0, judgments: [], queries: [], replica_load_frames: 160702, kernel_replay: 0, stored_row_predicates: 0, kernel_judgments: 0, kernel_past_walk_steps: 0, trusted_replay: 160702, replay_past_questions: 0, replay_past_index_reads: 0 }
+P2c-load history=C2-k0 target=Doc(node:4a277119) rows=160702 sample=1 trusted=true total_ns=1365128209 decode_ns=885490361 materialization_ns=440109494 index_ns=0 questions=0 index_reads=0
+P2c-undo history=C2-k0 target=Doc(node:4a277119) rows=160702 sample=1 trusted=true id=op:7646fdc1 materialization_with_index_ns=91376500 questions=0 index_reads=0
+P2c-load history=C2-k0 target=Doc(node:4a277119) rows=160702 sample=1 trusted=false total_ns=1431283042 decode_ns=911118114 materialization_ns=471084833 index_ns=0 questions=0 index_reads=0
+P2c-undo history=C2-k0 target=Doc(node:4a277119) rows=160702 sample=1 trusted=false id=op:7646fdc1 materialization_with_index_ns=101942208 questions=0 index_reads=0
+P2c-load history=C2-k0 target=Doc(node:4a277119) rows=160702 sample=2 trusted=false total_ns=1432478625 decode_ns=919913182 materialization_ns=468620679 index_ns=0 questions=0 index_reads=0
+P2c-undo history=C2-k0 target=Doc(node:4a277119) rows=160702 sample=2 trusted=false id=op:7646fdc1 materialization_with_index_ns=91664500 questions=0 index_reads=0
+P2c-load history=C2-k0 target=Doc(node:4a277119) rows=160702 sample=2 trusted=true total_ns=1347015542 decode_ns=876131174 materialization_ns=431597210 index_ns=0 questions=0 index_reads=0
+P2c-undo history=C2-k0 target=Doc(node:4a277119) rows=160702 sample=2 trusted=true id=op:7646fdc1 materialization_with_index_ns=90243625 questions=0 index_reads=0
+P2c-load history=C2-k0 target=Doc(node:4a277119) rows=160702 sample=3 trusted=true total_ns=1390140500 decode_ns=900516313 materialization_ns=445414434 index_ns=0 questions=0 index_reads=0
+P2c-undo history=C2-k0 target=Doc(node:4a277119) rows=160702 sample=3 trusted=true id=op:7646fdc1 materialization_with_index_ns=91823000 questions=0 index_reads=0
+P2c-load history=C2-k0 target=Doc(node:4a277119) rows=160702 sample=3 trusted=false total_ns=1466887875 decode_ns=946716770 materialization_ns=477478663 index_ns=0 questions=0 index_reads=0
+P2c-undo history=C2-k0 target=Doc(node:4a277119) rows=160702 sample=3 trusted=false id=op:7646fdc1 materialization_with_index_ns=106329125 questions=0 index_reads=0
+P0 C2 sha256=130f86013d72b558571d0a41edd9d56024a04b47311210dabeca99217b608154 k=10000 pos=507564 oldest_index=22 rebuild_replayed=170679 counters=Counters { stage_reruns: 0, walk_visits: 0, wake_ups: 0, judgments: [], queries: [], replica_load_frames: 170702, kernel_replay: 0, stored_row_predicates: 0, kernel_judgments: 0, kernel_past_walk_steps: 0, trusted_replay: 170702, replay_past_questions: 0, replay_past_index_reads: 0 }
+P2c-load history=C2-k10000 target=Doc(node:4a277119) rows=170702 sample=1 trusted=true total_ns=1440458125 decode_ns=934778843 materialization_ns=453398961 index_ns=0 questions=0 index_reads=0
+P2c-undo history=C2-k10000 target=Doc(node:4a277119) rows=170702 sample=1 trusted=true id=op:ba3b984e materialization_with_index_ns=101082208 questions=0 index_reads=0
+P2c-load history=C2-k10000 target=Doc(node:4a277119) rows=170702 sample=1 trusted=false total_ns=1461389834 decode_ns=941946399 materialization_ns=462629561 index_ns=0 questions=0 index_reads=0
+P2c-undo history=C2-k10000 target=Doc(node:4a277119) rows=170702 sample=1 trusted=false id=op:ba3b984e materialization_with_index_ns=101064167 questions=0 index_reads=0
+P2c-load history=C2-k10000 target=Doc(node:4a277119) rows=170702 sample=2 trusted=false total_ns=1460546417 decode_ns=946520197 materialization_ns=460019336 index_ns=0 questions=0 index_reads=0
+P2c-undo history=C2-k10000 target=Doc(node:4a277119) rows=170702 sample=2 trusted=false id=op:ba3b984e materialization_with_index_ns=98676417 questions=0 index_reads=0
+P2c-load history=C2-k10000 target=Doc(node:4a277119) rows=170702 sample=2 trusted=true total_ns=1413325417 decode_ns=927730976 materialization_ns=435537826 index_ns=0 questions=0 index_reads=0
+P2c-undo history=C2-k10000 target=Doc(node:4a277119) rows=170702 sample=2 trusted=true id=op:ba3b984e materialization_with_index_ns=91164458 questions=0 index_reads=0
+P2c-load history=C2-k10000 target=Doc(node:4a277119) rows=170702 sample=3 trusted=true total_ns=1491650125 decode_ns=973495570 materialization_ns=462147982 index_ns=0 questions=0 index_reads=0
+P2c-undo history=C2-k10000 target=Doc(node:4a277119) rows=170702 sample=3 trusted=true id=op:ba3b984e materialization_with_index_ns=96607958 questions=0 index_reads=0
+P2c-load history=C2-k10000 target=Doc(node:4a277119) rows=170702 sample=3 trusted=false total_ns=1483723375 decode_ns=961415550 materialization_ns=466957962 index_ns=0 questions=0 index_reads=0
+P2c-undo history=C2-k10000 target=Doc(node:4a277119) rows=170702 sample=3 trusted=false id=op:ba3b984e materialization_with_index_ns=93446083 questions=0 index_reads=0
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 130 filtered out; finished in 64.09s
+
+exit 0

@@ -3,6 +3,7 @@
 use super::bytes::{self, Reader};
 use super::disk::{ReadRows, Tab, WriteRows};
 use super::{Clock, Limits, Options, Result, Store, StoreError, commits, engine, immediate};
+use crate::decode::{AdmittedRow, parse_admitted};
 use crate::{
     Decoded, Descriptor, Error, LedgerError, RULES_V1, decode_body, key_is_valid, repo_id,
     rules_version,
@@ -93,7 +94,7 @@ fn open_locked(
 ) -> Result<Store> {
     let db = connect_existing(directory, lock)?;
     #[cfg(feature = "testkit")]
-    let observations = super::testkit::Observations::default();
+    let observations = super::testkit::Observations::new(options.a3_counting);
     let (root_key, old_limits, tree, held, retained_delivery_bytes) = {
         let txn = db.begin_read()?;
         let (root_key, old) = binding(&txn, pin)?;
@@ -107,7 +108,10 @@ fn open_locked(
         {
             return Err(StoreError::LimitsLowered);
         }
-        let tree = engine::load_tree(&rows, &versions, Target::Tree)?;
+        let load = || engine::load_tree(&rows, &versions, Target::Tree);
+        #[cfg(feature = "testkit")]
+        let load = || observations.load(load);
+        let tree = load()?;
         let held = super::reads::held_docs(&rows)?;
         let retained_bytes = commits::retained_bytes(&rows)?;
         (root_key, old, tree, held, retained_bytes)
@@ -329,6 +333,30 @@ pub(super) struct Versions {
     simulated: Vec<u16>,
 }
 
+enum Decoder {
+    V1,
+    #[cfg(feature = "testkit")]
+    Simulated,
+}
+
+impl Decoder {
+    fn checked(self, body: &[u8]) -> std::result::Result<Decoded, Error> {
+        match self {
+            Self::V1 => decode_body(body),
+            #[cfg(feature = "testkit")]
+            Self::Simulated => crate::decode_body_with_rules1_grammar(body),
+        }
+    }
+
+    fn admitted(self, body: &[u8]) -> std::result::Result<AdmittedRow, Error> {
+        match self {
+            Self::V1 => parse_admitted(body),
+            #[cfg(feature = "testkit")]
+            Self::Simulated => parse_admitted(body),
+        }
+    }
+}
+
 impl Versions {
     pub(super) fn new(options: Options<'_>) -> Result<Self> {
         if let Some(&v) = options.supported.iter().find(|&&v| v != RULES_V1) {
@@ -352,25 +380,39 @@ impl Versions {
     }
 
     pub(super) fn incoming(&self, body: &[u8]) -> std::result::Result<Decoded, Error> {
-        self.decode(rules_version(body, &self.supported)?, body)
+        self.decoder(rules_version(body, &self.supported)?)?
+            .checked(body)
     }
 
     pub(super) fn stored(&self, body: &[u8]) -> Result<Decoded> {
+        self.stored_with(body, Decoder::checked)
+    }
+
+    pub(super) fn stored_admitted(&self, body: &[u8]) -> Result<AdmittedRow> {
+        self.stored_with(body, Decoder::admitted)
+    }
+
+    fn stored_with<T>(
+        &self,
+        body: &[u8],
+        decode: impl FnOnce(Decoder, &[u8]) -> std::result::Result<T, Error>,
+    ) -> Result<T> {
         let version = u16::from_be_bytes(bytes::fixed(
             body.get(..2)
                 .ok_or(StoreError::StoreCorrupt("rules prefix"))?,
         )?);
-        self.decode(version, body)
+        self.decoder(version)
+            .and_then(|decoder| decode(decoder, body))
             .map_err(|_| StoreError::StoreCorrupt("stored op body"))
     }
 
-    fn decode(&self, version: u16, body: &[u8]) -> std::result::Result<Decoded, Error> {
+    fn decoder(&self, version: u16) -> std::result::Result<Decoder, Error> {
         if version == RULES_V1 {
-            return decode_body(body);
+            return Ok(Decoder::V1);
         }
         #[cfg(feature = "testkit")]
         if self.simulated.contains(&version) {
-            return crate::decode_body_with_rules1_grammar(body);
+            return Ok(Decoder::Simulated);
         }
         Err(Error::UnsupportedRules(version))
     }

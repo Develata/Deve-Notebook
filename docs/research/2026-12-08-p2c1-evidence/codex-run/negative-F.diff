@@ -1,0 +1,14 @@
+--- a/crates/deve-ledger/src/store/engine.rs
++++ b/crates/deve-ledger/src/store/engine.rs
+@@ -463,7 +463,10 @@
+     scan_log(
+         rows,
+         target,
+-        |value| versions.stored_admitted(kept_body(value)?),
++        |value| {
++            let Decoded { id, op } = decode_kept(versions, value)?;
++            Ok(AdmittedRow { id, op })
++        },
+         replay,
+     )
+ }

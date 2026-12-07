@@ -602,5 +602,9 @@ fn group_c_shadow_has_no_effect_on_a3_counters() {
     assert_eq!(results[0].walk_visits, 0);
     assert_eq!(results[0].judgments[0].dependency_frames, [w.id("g1")]);
     assert_eq!(results[0].replica_load_frames, 1);
-    assert_eq!(results[0].kernel_replay, 1);
+    // Since P2c-1 the load replays through the trusted entry: kernel replay
+    // (the ordinary `apply`) is gated at 0, and the one loaded frame is
+    // trusted replay.
+    assert_eq!(results[0].kernel_replay, 0);
+    assert_eq!(results[0].trusted_replay, 1);
 }

@@ -1,0 +1,121 @@
+    Finished `release` profile [optimized] target(s) in 0.03s
+     Running tests/store_reference.rs (target/release/deps/store_reference-97f0768656929399)
+
+running 22 tests
+test cold_replay::corruption::trusted_corrupt_seq_gap ... ok
+test cold_replay::corruption::trusted_corrupt_append_through_judge ... ok
+test cold_replay::corruption::trusted_corrupt_truncated_frame ... ok
+test cold_replay::corruption::trusted_corrupt_body_grammar ... ok
+test cold_replay::corruption::trusted_corrupt_delete_past_end ... ok
+test cold_replay::corruption::trusted_corrupt_extra_row ... ok
+test cold_replay::corruption::trusted_corrupt_missing_parent ... ok
+
+thread 'cold_replay::measurements::measure_p0_position_zero' (96324265) panicked at crates/deve-ledger/tests/cold_replay/measurements.rs:243:49:
+set P2C_C2_TRACE to the pinned C2.json
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test cold_replay::corruption::trusted_corrupt_in_range_last_insert ... ok
+test cold_replay::measurements::measure_p0_position_zero ... FAILED
+test cold_replay::corruption::trusted_corrupt_revert_primary ... ok
+test cold_replay::corruption::trusted_corrupt_revert_outside_past ... ok
+test cold_replay::corruption::trusted_corrupt_tree_missing_parent ... ok
+test cold_replay::corruption::trusted_corrupt_missing_r_row ... ok
+trusted site=failed_trial expected_rows=1 counters=Counters { stage_reruns: 0, walk_visits: 0, wake_ups: 0, judgments: [JudgmentWork { op: op:f19fcabb, grant: Some(op:1478f67e), dependency_frames: [op:1478f67e] }], queries: [QueryObservation { op: op:f19fcabb, target: Some(op:1478f67e), kind: Grant, dependencies: 2, work: QueryWork { primary_states: 1, op_rows: 1, node_rows: 0, revocation_rows: 0, probes: 0, literal_lookups: 0, scan_entries: 0, scan: None } }, QueryObservation { op: op:f19fcabb, target: Some(op:1478f67e), kind: Revocation, dependencies: 2, work: QueryWork { primary_states: 0, op_rows: 0, node_rows: 0, revocation_rows: 0, probes: 0, literal_lookups: 0, scan_entries: 0, scan: None } }], replica_load_frames: 1, kernel_replay: 0, stored_row_predicates: 0, kernel_judgments: 0, kernel_past_walk_steps: 0, trusted_replay: 1, replay_past_questions: 0, replay_past_index_reads: 0 }
+trusted site=read expected_rows=1 counters=Counters { stage_reruns: 0, walk_visits: 0, wake_ups: 0, judgments: [], queries: [], replica_load_frames: 1, kernel_replay: 0, stored_row_predicates: 0, kernel_judgments: 0, kernel_past_walk_steps: 0, trusted_replay: 1, replay_past_questions: 0, replay_past_index_reads: 0 }
+trusted site=judge expected_rows=1 counters=Counters { stage_reruns: 0, walk_visits: 0, wake_ups: 0, judgments: [JudgmentWork { op: op:3088dc18, grant: Some(op:1478f67e), dependency_frames: [op:1478f67e] }], queries: [QueryObservation { op: op:3088dc18, target: Some(op:06cc429d), kind: CreatingMove, dependencies: 1, work: QueryWork { primary_states: 1, op_rows: 2, node_rows: 2, revocation_rows: 0, probes: 1, literal_lookups: 0, scan_entries: 0, scan: None } }, QueryObservation { op: op:3088dc18, target: Some(op:1478f67e), kind: Grant, dependencies: 1, work: QueryWork { primary_states: 1, op_rows: 2, node_rows: 2, revocation_rows: 0, probes: 1, literal_lookups: 0, scan_entries: 0, scan: None } }, QueryObservation { op: op:3088dc18, target: Some(op:1478f67e), kind: Revocation, dependencies: 1, work: QueryWork { primary_states: 0, op_rows: 0, node_rows: 0, revocation_rows: 0, probes: 0, literal_lookups: 0, scan_entries: 0, scan: None } }], replica_load_frames: 1, kernel_replay: 0, stored_row_predicates: 0, kernel_judgments: 0, kernel_past_walk_steps: 0, trusted_replay: 1, replay_past_questions: 0, replay_past_index_reads: 0 }
+test cold_replay::corruption::trusted_corrupt_wrong_dag ... ok
+test cold_replay::trusted_site_failed_trial ... ok
+trusted site=open expected_rows=2 counters=Counters { stage_reruns: 0, walk_visits: 0, wake_ups: 0, judgments: [], queries: [], replica_load_frames: 2, kernel_replay: 0, stored_row_predicates: 0, kernel_judgments: 0, kernel_past_walk_steps: 0, trusted_replay: 2, replay_past_questions: 0, replay_past_index_reads: 0 }
+test cold_replay::trusted_site_read ... ok
+test cold_replay::history::trusted_parse_skips_static_predicates ... ok
+test cold_replay::trusted_site_judge ... ok
+test cold_replay::trusted_site_open ... ok
+D 1000 tree counters=Counters { stage_reruns: 0, walk_visits: 0, wake_ups: 0, judgments: [], queries: [], replica_load_frames: 1000, kernel_replay: 0, stored_row_predicates: 0, kernel_judgments: 0, kernel_past_walk_steps: 0, trusted_replay: 1000, replay_past_questions: 4, replay_past_index_reads: 6 }
+D 1000 document counters=Counters { stage_reruns: 0, walk_visits: 0, wake_ups: 0, judgments: [], queries: [], replica_load_frames: 1000, kernel_replay: 0, stored_row_predicates: 0, kernel_judgments: 0, kernel_past_walk_steps: 0, trusted_replay: 1000, replay_past_questions: 3, replay_past_index_reads: 5 }
+P2c-load history=D target=Tree rows=1000 sample=1 trusted=true total_ns=6397250 decode_ns=5744117 materialization_ns=563253 index_ns=5333 questions=4 index_reads=6
+P2c-undo history=D target=Tree rows=1000 sample=1 trusted=true id=op:8106d3a1 materialization_with_index_ns=6750 questions=2 index_reads=4
+P2c-load history=D target=Tree rows=1000 sample=1 trusted=false total_ns=6341000 decode_ns=5760502 materialization_ns=496324 index_ns=0 questions=0 index_reads=0
+P2c-undo history=D target=Tree rows=1000 sample=1 trusted=false id=op:8106d3a1 materialization_with_index_ns=3333 questions=0 index_reads=0
+P2c-load history=D target=Tree rows=1000 sample=2 trusted=false total_ns=6354292 decode_ns=5726701 materialization_ns=528126 index_ns=0 questions=0 index_reads=0
+P2c-undo history=D target=Tree rows=1000 sample=2 trusted=false id=op:8106d3a1 materialization_with_index_ns=2792 questions=0 index_reads=0
+P2c-load history=D target=Tree rows=1000 sample=2 trusted=true total_ns=6460917 decode_ns=5849952 materialization_ns=514967 index_ns=4999 questions=4 index_reads=6
+P2c-undo history=D target=Tree rows=1000 sample=2 trusted=true id=op:8106d3a1 materialization_with_index_ns=5042 questions=2 index_reads=4
+P2c-load history=D target=Tree rows=1000 sample=3 trusted=true total_ns=6244917 decode_ns=5689043 materialization_ns=468682 index_ns=5292 questions=4 index_reads=6
+P2c-undo history=D target=Tree rows=1000 sample=3 trusted=true id=op:8106d3a1 materialization_with_index_ns=6042 questions=2 index_reads=4
+P2c-load history=D target=Tree rows=1000 sample=3 trusted=false total_ns=6508334 decode_ns=5836305 materialization_ns=578130 index_ns=0 questions=0 index_reads=0
+P2c-undo history=D target=Tree rows=1000 sample=3 trusted=false id=op:8106d3a1 materialization_with_index_ns=2500 questions=0 index_reads=0
+P2c-load history=D target=Doc(node:06cc429d) rows=1000 sample=1 trusted=true total_ns=6221167 decode_ns=5696067 materialization_ns=433771 index_ns=4375 questions=3 index_reads=5
+P2c-undo history=D target=Doc(node:06cc429d) rows=1000 sample=1 trusted=true id=op:f20926a9 materialization_with_index_ns=7250 questions=2 index_reads=4
+P2c-load history=D target=Doc(node:06cc429d) rows=1000 sample=1 trusted=false total_ns=6360708 decode_ns=5787255 materialization_ns=475496 index_ns=0 questions=0 index_reads=0
+P2c-undo history=D target=Doc(node:06cc429d) rows=1000 sample=1 trusted=false id=op:f20926a9 materialization_with_index_ns=3792 questions=0 index_reads=0
+P2c-load history=D target=Doc(node:06cc429d) rows=1000 sample=2 trusted=false total_ns=6181000 decode_ns=5628370 materialization_ns=468445 index_ns=0 questions=0 index_reads=0
+P2c-undo history=D target=Doc(node:06cc429d) rows=1000 sample=2 trusted=false id=op:f20926a9 materialization_with_index_ns=3334 questions=0 index_reads=0
+P2c-load history=D target=Doc(node:06cc429d) rows=1000 sample=2 trusted=true total_ns=6524041 decode_ns=5885046 materialization_ns=532416 index_ns=8124 questions=3 index_reads=5
+P2c-undo history=D target=Doc(node:06cc429d) rows=1000 sample=2 trusted=true id=op:f20926a9 materialization_with_index_ns=10875 questions=2 index_reads=4
+P2c-load history=D target=Doc(node:06cc429d) rows=1000 sample=3 trusted=true total_ns=6152750 decode_ns=5634584 materialization_ns=430278 index_ns=3916 questions=3 index_reads=5
+P2c-undo history=D target=Doc(node:06cc429d) rows=1000 sample=3 trusted=true id=op:f20926a9 materialization_with_index_ns=6916 questions=2 index_reads=4
+P2c-load history=D target=Doc(node:06cc429d) rows=1000 sample=3 trusted=false total_ns=6535917 decode_ns=5925048 materialization_ns=509796 index_ns=0 questions=0 index_reads=0
+P2c-undo history=D target=Doc(node:06cc429d) rows=1000 sample=3 trusted=false id=op:f20926a9 materialization_with_index_ns=2750 questions=0 index_reads=0
+test cold_replay::history::cold_load_1k ... ok
+D 10000 tree counters=Counters { stage_reruns: 0, walk_visits: 0, wake_ups: 0, judgments: [], queries: [], replica_load_frames: 10000, kernel_replay: 0, stored_row_predicates: 0, kernel_judgments: 0, kernel_past_walk_steps: 0, trusted_replay: 10000, replay_past_questions: 4, replay_past_index_reads: 6 }
+D 10000 document counters=Counters { stage_reruns: 0, walk_visits: 0, wake_ups: 0, judgments: [], queries: [], replica_load_frames: 10000, kernel_replay: 0, stored_row_predicates: 0, kernel_judgments: 0, kernel_past_walk_steps: 0, trusted_replay: 10000, replay_past_questions: 3, replay_past_index_reads: 5 }
+P2c-load history=D target=Tree rows=10000 sample=1 trusted=true total_ns=64758500 decode_ns=55875972 materialization_ns=7888630 index_ns=8124 questions=4 index_reads=6
+P2c-undo history=D target=Tree rows=10000 sample=1 trusted=true id=op:8106d3a1 materialization_with_index_ns=7458 questions=2 index_reads=4
+P2c-load history=D target=Tree rows=10000 sample=1 trusted=false total_ns=63561708 decode_ns=55485055 materialization_ns=7112855 index_ns=0 questions=0 index_reads=0
+P2c-undo history=D target=Tree rows=10000 sample=1 trusted=false id=op:8106d3a1 materialization_with_index_ns=2792 questions=0 index_reads=0
+P2c-load history=D target=Tree rows=10000 sample=2 trusted=false total_ns=64057541 decode_ns=55837347 materialization_ns=7234655 index_ns=0 questions=0 index_reads=0
+P2c-undo history=D target=Tree rows=10000 sample=2 trusted=false id=op:8106d3a1 materialization_with_index_ns=3417 questions=0 index_reads=0
+P2c-load history=D target=Tree rows=10000 sample=2 trusted=true total_ns=65201791 decode_ns=56717991 materialization_ns=7447992 index_ns=9542 questions=4 index_reads=6
+P2c-undo history=D target=Tree rows=10000 sample=2 trusted=true id=op:8106d3a1 materialization_with_index_ns=9125 questions=2 index_reads=4
+P2c-load history=D target=Tree rows=10000 sample=3 trusted=true total_ns=59605500 decode_ns=52510109 materialization_ns=6164958 index_ns=8793 questions=4 index_reads=6
+P2c-undo history=D target=Tree rows=10000 sample=3 trusted=true id=op:8106d3a1 materialization_with_index_ns=8625 questions=2 index_reads=4
+P2c-load history=D target=Tree rows=10000 sample=3 trusted=false total_ns=63713750 decode_ns=55554963 materialization_ns=7204712 index_ns=0 questions=0 index_reads=0
+P2c-undo history=D target=Tree rows=10000 sample=3 trusted=false id=op:8106d3a1 materialization_with_index_ns=2792 questions=0 index_reads=0
+P2c-load history=D target=Doc(node:06cc429d) rows=10000 sample=1 trusted=true total_ns=59455666 decode_ns=54382753 materialization_ns=4177337 index_ns=10042 questions=3 index_reads=5
+P2c-undo history=D target=Doc(node:06cc429d) rows=10000 sample=1 trusted=true id=op:f20926a9 materialization_with_index_ns=12417 questions=2 index_reads=4
+P2c-load history=D target=Doc(node:06cc429d) rows=10000 sample=1 trusted=false total_ns=65001875 decode_ns=57956171 materialization_ns=5979800 index_ns=0 questions=0 index_reads=0
+P2c-undo history=D target=Doc(node:06cc429d) rows=10000 sample=1 trusted=false id=op:f20926a9 materialization_with_index_ns=4208 questions=0 index_reads=0
+P2c-load history=D target=Doc(node:06cc429d) rows=10000 sample=2 trusted=false total_ns=72181833 decode_ns=65309094 materialization_ns=5706209 index_ns=0 questions=0 index_reads=0
+P2c-undo history=D target=Doc(node:06cc429d) rows=10000 sample=2 trusted=false id=op:f20926a9 materialization_with_index_ns=12000 questions=0 index_reads=0
+P2c-load history=D target=Doc(node:06cc429d) rows=10000 sample=2 trusted=true total_ns=65319333 decode_ns=59007544 materialization_ns=5333260 index_ns=10207 questions=3 index_reads=5
+P2c-undo history=D target=Doc(node:06cc429d) rows=10000 sample=2 trusted=true id=op:f20926a9 materialization_with_index_ns=11542 questions=2 index_reads=4
+P2c-load history=D target=Doc(node:06cc429d) rows=10000 sample=3 trusted=true total_ns=65732750 decode_ns=59225313 materialization_ns=5317900 index_ns=6375 questions=3 index_reads=5
+P2c-undo history=D target=Doc(node:06cc429d) rows=10000 sample=3 trusted=true id=op:f20926a9 materialization_with_index_ns=8292 questions=2 index_reads=4
+P2c-load history=D target=Doc(node:06cc429d) rows=10000 sample=3 trusted=false total_ns=68208417 decode_ns=60470935 materialization_ns=6673869 index_ns=0 questions=0 index_reads=0
+P2c-undo history=D target=Doc(node:06cc429d) rows=10000 sample=3 trusted=false id=op:f20926a9 materialization_with_index_ns=3750 questions=0 index_reads=0
+test cold_replay::history::cold_load_10k ... ok
+D 100000 tree counters=Counters { stage_reruns: 0, walk_visits: 0, wake_ups: 0, judgments: [], queries: [], replica_load_frames: 100000, kernel_replay: 0, stored_row_predicates: 0, kernel_judgments: 0, kernel_past_walk_steps: 0, trusted_replay: 100000, replay_past_questions: 4, replay_past_index_reads: 6 }
+D 100000 document counters=Counters { stage_reruns: 0, walk_visits: 0, wake_ups: 0, judgments: [], queries: [], replica_load_frames: 100000, kernel_replay: 0, stored_row_predicates: 0, kernel_judgments: 0, kernel_past_walk_steps: 0, trusted_replay: 100000, replay_past_questions: 3, replay_past_index_reads: 5 }
+P2c-load history=D target=Tree rows=100000 sample=1 trusted=true total_ns=745706291 decode_ns=572047852 materialization_ns=137261663 index_ns=33957 questions=4 index_reads=6
+P2c-undo history=D target=Tree rows=100000 sample=1 trusted=true id=op:8106d3a1 materialization_with_index_ns=25208 questions=2 index_reads=4
+P2c-load history=D target=Tree rows=100000 sample=1 trusted=false total_ns=730559917 decode_ns=584148749 materialization_ns=133177970 index_ns=0 questions=0 index_reads=0
+P2c-undo history=D target=Tree rows=100000 sample=1 trusted=false id=op:8106d3a1 materialization_with_index_ns=93750 questions=0 index_reads=0
+P2c-load history=D target=Tree rows=100000 sample=2 trusted=false total_ns=692966041 decode_ns=560402712 materialization_ns=120453118 index_ns=0 questions=0 index_reads=0
+P2c-undo history=D target=Tree rows=100000 sample=2 trusted=false id=op:8106d3a1 materialization_with_index_ns=46292 questions=0 index_reads=0
+P2c-load history=D target=Tree rows=100000 sample=2 trusted=true total_ns=842202084 decode_ns=661780011 materialization_ns=160735997 index_ns=12251 questions=4 index_reads=6
+P2c-undo history=D target=Tree rows=100000 sample=2 trusted=true id=op:8106d3a1 materialization_with_index_ns=39125 questions=2 index_reads=4
+P2c-load history=D target=Tree rows=100000 sample=3 trusted=true total_ns=703775666 decode_ns=570018464 materialization_ns=121516351 index_ns=12958 questions=4 index_reads=6
+P2c-undo history=D target=Tree rows=100000 sample=3 trusted=true id=op:8106d3a1 materialization_with_index_ns=69166 questions=2 index_reads=4
+P2c-load history=D target=Tree rows=100000 sample=3 trusted=false total_ns=725429125 decode_ns=584349498 materialization_ns=128535433 index_ns=0 questions=0 index_reads=0
+P2c-undo history=D target=Tree rows=100000 sample=3 trusted=false id=op:8106d3a1 materialization_with_index_ns=84834 questions=0 index_reads=0
+P2c-load history=D target=Doc(node:06cc429d) rows=100000 sample=1 trusted=true total_ns=653670291 decode_ns=563733644 materialization_ns=59823236 index_ns=117417 questions=3 index_reads=5
+P2c-undo history=D target=Doc(node:06cc429d) rows=100000 sample=1 trusted=true id=op:f20926a9 materialization_with_index_ns=114583 questions=2 index_reads=4
+P2c-load history=D target=Doc(node:06cc429d) rows=100000 sample=1 trusted=false total_ns=655997084 decode_ns=566978296 materialization_ns=62692091 index_ns=0 questions=0 index_reads=0
+P2c-undo history=D target=Doc(node:06cc429d) rows=100000 sample=1 trusted=false id=op:f20926a9 materialization_with_index_ns=4750 questions=0 index_reads=0
+P2c-load history=D target=Doc(node:06cc429d) rows=100000 sample=2 trusted=false total_ns=749725250 decode_ns=664094454 materialization_ns=72099288 index_ns=0 questions=0 index_reads=0
+P2c-undo history=D target=Doc(node:06cc429d) rows=100000 sample=2 trusted=false id=op:f20926a9 materialization_with_index_ns=3250 questions=0 index_reads=0
+P2c-load history=D target=Doc(node:06cc429d) rows=100000 sample=2 trusted=true total_ns=618386416 decode_ns=548938123 materialization_ns=58729861 index_ns=26665 questions=3 index_reads=5
+P2c-undo history=D target=Doc(node:06cc429d) rows=100000 sample=2 trusted=true id=op:f20926a9 materialization_with_index_ns=24333 questions=2 index_reads=4
+P2c-load history=D target=Doc(node:06cc429d) rows=100000 sample=3 trusted=true total_ns=631937041 decode_ns=563011356 materialization_ns=58143744 index_ns=10958 questions=3 index_reads=5
+P2c-undo history=D target=Doc(node:06cc429d) rows=100000 sample=3 trusted=true id=op:f20926a9 materialization_with_index_ns=13375 questions=2 index_reads=4
+P2c-load history=D target=Doc(node:06cc429d) rows=100000 sample=3 trusted=false total_ns=663182833 decode_ns=583422956 materialization_ns=67547350 index_ns=0 questions=0 index_reads=0
+P2c-undo history=D target=Doc(node:06cc429d) rows=100000 sample=3 trusted=false id=op:f20926a9 materialization_with_index_ns=3375 questions=0 index_reads=0
+test cold_replay::history::cold_load_100k ... ok
+
+failures:
+
+failures:
+    cold_replay::measurements::measure_p0_position_zero
+
+test result: FAILED. 21 passed; 1 failed; 0 ignored; 0 measured; 109 filtered out; finished in 31.39s
+
+error: test failed, to rerun pass `-p deve-ledger --test store_reference`

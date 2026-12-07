@@ -24,9 +24,13 @@ pub(super) fn dependencies(op: &Op) -> impl Iterator<Item = &OpId> {
 }
 
 pub(super) fn decode_kept(versions: &Versions, value: &[u8]) -> Result<Decoded> {
+    versions.stored(kept_body(value)?)
+}
+
+pub(super) fn kept_body(value: &[u8]) -> Result<&[u8]> {
     let frame =
         parse_frame(bytes::payload(value)?).map_err(|_| StoreError::StoreCorrupt("kept frame"))?;
-    versions.stored(frame.body)
+    Ok(frame.body)
 }
 
 pub(super) struct Context<'a, T> {

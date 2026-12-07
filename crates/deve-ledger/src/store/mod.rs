@@ -12,6 +12,7 @@ mod probes;
 mod reach;
 mod reads;
 mod rebuild;
+mod replay;
 mod requests;
 mod settlement;
 #[cfg(feature = "testkit")]
@@ -24,6 +25,10 @@ pub use codec::ReceiptState;
 pub use reads::ReadView;
 pub use requests::{PageAnswer, Receipt, RequestStatus};
 pub use settlement::Settlement;
+#[cfg(feature = "testkit")]
+pub use testkit::profile::{LoadProfile, UndoReplay};
+#[cfg(feature = "testkit")]
+pub(crate) use testkit::stored_row_predicate;
 #[cfg(feature = "testkit")]
 pub use testkit::{
     Counters, JudgmentWork, QueryKind, QueryObservation, QueryWork, SettlementFault,
@@ -189,6 +194,9 @@ pub struct Options<'a> {
     /// Test-only versions using the rules-1 grammar.
     #[cfg(feature = "testkit")]
     pub simulated: &'a [u16],
+    /// Counts A3 work from the initial load on this handle.
+    #[cfg(feature = "testkit")]
+    pub a3_counting: bool,
     /// Retention policy for the local delivery history.
     pub delivery: DeliveryBudget,
     /// Fills the buffer with OS entropy for publishing and for a new
@@ -203,6 +211,8 @@ impl Default for Options<'_> {
             supported: &[1],
             #[cfg(feature = "testkit")]
             simulated: &[],
+            #[cfg(feature = "testkit")]
+            a3_counting: false,
             delivery: DeliveryBudget::default(),
             entropy: lifecycle::os_entropy,
         }

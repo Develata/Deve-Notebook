@@ -1,0 +1,19 @@
+--- a/crates/deve-ledger/src/store/engine.rs
++++ b/crates/deve-ledger/src/store/engine.rs
+@@ -527,14 +527,8 @@
+     let mut text = Text::empty();
+     let loaded = log(rows, versions, Target::Doc(doc), |d| {
+         let event = text_event(d.id, &d.op)?;
+-        let next = text.next_totals(&event)?;
+-        let mut past = IndexedReplayPast::new(rows, &d.op);
+-        #[cfg(feature = "testkit")]
+-        super::testkit::trusted_replay();
+-        let applied = text.replica.apply_admitted(&event, &mut past);
+-        past.finish(applied, "text replay")?;
+-        text.totals = next;
+-        Ok(())
++        text.apply(&event, Limits::default())?
++            .map_err(|_| StoreError::StoreCorrupt("text replay"))
+     });
+     #[cfg(feature = "testkit")]
+     super::testkit::kernel_load_counters(text.replica.replay_counters());

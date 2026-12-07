@@ -97,8 +97,27 @@ pub(crate) fn rules_prefix(body: &[u8]) -> Result<u16, Error> {
 fn stage3(body: &[u8]) -> Result<Decoded, Error> {
     let op = parse(body)?;
     let id = op_id(body);
+    #[cfg(all(feature = "store", feature = "testkit"))]
+    crate::store::stored_row_predicate();
     check_static(&op, id)?;
     Ok(Decoded { op, id })
+}
+
+/// Decode an admitted row after dispatch to the rules-1 grammar.
+#[cfg(feature = "store")]
+pub(crate) fn parse_admitted(body: &[u8]) -> Result<AdmittedRow, Error> {
+    let op = parse(body)?;
+    Ok(AdmittedRow {
+        op,
+        id: op_id(body),
+    })
+}
+
+/// The parsed fields and ID of a stored row for replica replay.
+#[cfg(feature = "store")]
+pub(crate) struct AdmittedRow {
+    pub(crate) op: Op,
+    pub(crate) id: OpId,
 }
 
 /// Stage 3, steps 1 and 2: the size bound, then every field in byte order,

@@ -1,7 +1,11 @@
 //! Fault injection and counters for the persistent settlement tests.
 
+pub(super) mod profile;
+
 use super::{Result, Store, StoreError};
-use deve_model::OpId;
+use deve_crdt::testkit::ReplayCounters;
+use deve_model::{DocId, OpId, Target};
+use redb::ReadableDatabase;
 use std::{
     cell::{Cell, RefCell},
     sync::Mutex,
@@ -92,6 +96,32 @@ pub struct Counters {
     pub replica_load_frames: u64,
     /// Ordinary kernel applications when loading a replica.
     pub kernel_replay: u64,
+    /// Stage 3 predicate calls while loading a replica.
+    pub stored_row_predicates: u64,
+    /// Kernel judgments while loading replicas.
+    pub kernel_judgments: u64,
+    /// Kernel exact past-walk visits while loading replicas.
+    pub kernel_past_walk_steps: u64,
+    /// Trusted kernel applications attempted when loading a replica: counted
+    /// by the load before it calls `apply_admitted`, so on its own it equals
+    /// the rows that reached the kernel. A load that went back to the store's
+    /// `apply` wrappers (`Text::apply`, `tree_apply`) shows in `kernel_replay`;
+    /// one that called a kernel's `apply` directly shows in `kernel_judgments`.
+    pub trusted_replay: u64,
+    /// Membership questions from the kernels during loads.
+    pub replay_past_questions: u64,
+    /// R-index op and node row reads for those questions.
+    pub replay_past_index_reads: u64,
+}
+
+#[derive(Default)]
+struct LoadWork {
+    frames: u64,
+    ordinary: u64,
+    predicates: u64,
+    trusted: u64,
+    kernel: ReplayCounters,
+    index_reads: u64,
 }
 
 pub(super) struct Observations {
@@ -111,6 +141,13 @@ impl Default for Observations {
 }
 
 impl Observations {
+    pub(super) fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn update(&self, update: impl FnOnce(&mut Counters)) {
         if self.enabled && !SUSPENDED.get() {
             update(&mut self.counters.lock().expect("A3 counters"));
@@ -156,18 +193,24 @@ impl Observations {
             return f();
         }
         LOAD.with(|load| {
-            struct Restore<'a>(&'a Cell<Option<(u64, u64)>>, Option<(u64, u64)>);
+            struct Restore<'a>(&'a RefCell<Option<LoadWork>>, Option<LoadWork>);
             impl Drop for Restore<'_> {
                 fn drop(&mut self) {
-                    self.0.set(self.1);
+                    self.0.replace(self.1.take());
                 }
             }
-            let _restore = Restore(load, load.replace(Some((0, 0))));
+            let _restore = Restore(load, load.replace(Some(LoadWork::default())));
             let result = f();
-            let (frames, events) = load.get().expect("active load");
+            let work = load.take().expect("active load");
             self.update(|c| {
-                c.replica_load_frames += frames;
-                c.kernel_replay += events;
+                c.replica_load_frames += work.frames;
+                c.kernel_replay += work.ordinary;
+                c.stored_row_predicates += work.predicates;
+                c.kernel_judgments += work.kernel.judgments;
+                c.kernel_past_walk_steps += work.kernel.past_walk_steps.total();
+                c.trusted_replay += work.trusted;
+                c.replay_past_questions += work.kernel.past_questions;
+                c.replay_past_index_reads += work.index_reads;
             });
             result
         })
@@ -176,7 +219,7 @@ impl Observations {
 
 thread_local! {
     static SUSPENDED: Cell<bool> = const { Cell::new(false) };
-    static LOAD: Cell<Option<(u64, u64)>> = const { Cell::new(None) };
+    static LOAD: RefCell<Option<LoadWork>> = const { RefCell::new(None) };
     static JUDGMENT: RefCell<Option<JudgmentWork>> = const { RefCell::new(None) };
 }
 
@@ -195,7 +238,7 @@ impl Drop for JudgmentScope<'_> {
 }
 
 pub(super) fn dependency_frame(id: OpId) {
-    if SUSPENDED.get() || LOAD.get().is_some() {
+    if SUSPENDED.get() || counting_load() {
         return;
     }
     JUDGMENT.with_borrow_mut(|active| {
@@ -208,17 +251,37 @@ pub(super) fn dependency_frame(id: OpId) {
 }
 
 pub(super) fn load_frame() {
-    LOAD.with(|load| {
-        if let Some((frames, replay)) = load.get() {
-            load.set(Some((frames + 1, replay)));
-        }
-    });
+    load_work(|work| work.frames += 1);
 }
 
 pub(super) fn kernel_replay() {
-    LOAD.with(|load| {
-        if let Some((frames, replay)) = load.get() {
-            load.set(Some((frames, replay + 1)));
+    load_work(|work| work.ordinary += 1);
+}
+
+pub(crate) fn stored_row_predicate() {
+    load_work(|work| work.predicates += 1);
+}
+
+pub(super) fn trusted_replay() {
+    load_work(|work| work.trusted += 1);
+}
+
+pub(super) fn kernel_load_counters(counters: ReplayCounters) {
+    load_work(|work| work.kernel = counters);
+}
+
+pub(super) fn replay_past_read(query: QueryWork) {
+    load_work(|work| work.index_reads += query.op_rows + query.node_rows);
+}
+
+pub(super) fn counting_load() -> bool {
+    LOAD.with_borrow(Option::is_some)
+}
+
+fn load_work(update: impl FnOnce(&mut LoadWork)) {
+    LOAD.with_borrow_mut(|load| {
+        if let Some(work) = load {
+            update(work);
         }
     });
 }
@@ -260,6 +323,72 @@ pub(super) fn chunk_access() {
 }
 
 impl Store {
+    /// Times one cold replica load with phase and membership measurements.
+    pub fn test_profile_load(&self, target: Target, trusted: bool) -> Result<profile::LoadProfile> {
+        let txn = self.db.begin_read()?;
+        let rows = super::disk::ReadRows::read(&txn)?;
+        super::engine::profile_load(&rows, &self.versions, target, trusted)
+    }
+
+    /// Admits a test history in one transaction through the ordinary engine.
+    /// Setup for cold-load measurements can share the transaction's replicas.
+    pub fn test_ingest_history(&mut self, frames: &[&[u8]]) -> Result<Vec<crate::Response>> {
+        let clock = &|| None;
+        self.run_delivery(clock, |engine| {
+            frames
+                .iter()
+                .map(|frame| engine.deliver(frame, clock))
+                .collect()
+        })
+    }
+
+    /// Writes a single fixture frame into dag_log, without touching other tables.
+    pub fn test_write_log(&mut self, target: Target, seq: u64, frame: &[u8]) -> Result<()> {
+        self.test_edit_row(|rows| {
+            rows.put(
+                super::disk::Tab::DagLog,
+                &super::disk::log_key(target, seq),
+                &super::bytes::value(frame),
+            )
+        })
+    }
+
+    /// Removes one fixture row from dag_log.
+    pub fn test_remove_log(&mut self, target: Target, seq: u64) -> Result<()> {
+        self.test_edit_row(|rows| {
+            rows.remove(super::disk::Tab::DagLog, &super::disk::log_key(target, seq))
+        })
+    }
+
+    /// Removes a single R-index row, leaving the admitted frame in place.
+    pub fn test_remove_replay_row(&mut self, id: OpId) -> Result<()> {
+        self.test_edit_row(|rows| rows.remove(super::disk::Tab::ReachROp, &id.0))
+    }
+
+    fn test_edit_row(
+        &mut self,
+        edit: impl FnOnce(&mut super::disk::WriteRows<'_>) -> Result<()>,
+    ) -> Result<()> {
+        self.active()?;
+        let txn = super::immediate(&self.db)?;
+        edit(&mut super::disk::WriteRows::write(&txn)?)?;
+        txn.commit().map_err(StoreError::Commit)
+    }
+
+    /// Loads a document replica for differential tests of its full state.
+    pub fn test_load_text(&self, doc: DocId) -> Result<deve_crdt::text::EgWalkerText> {
+        let txn = self.db.begin_read()?;
+        let rows = super::disk::ReadRows::read(&txn)?;
+        self.observations
+            .load(|| super::engine::load_text(&rows, &self.versions, doc))
+            .map(|text| text.replica)
+    }
+
+    /// The tree replica built on open and maintained by the store.
+    pub fn test_tree(&self) -> &deve_crdt::tree::MoveTree {
+        &self.tree
+    }
+
     /// Replaces one derived table for a corruption and rebuild test.
     pub fn test_replace_derived(&mut self, name: &str, key: &[u8], value: &[u8]) -> Result<()> {
         use super::disk::{Tab, WriteRows};
