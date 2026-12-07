@@ -5,7 +5,7 @@ import hashlib, json, re, subprocess, sys
 
 ROOT = "/Users/develata/gitclone/Deve-Notebook-p2c"
 SRC = ROOT + "/crates/deve-crdt/src/"
-OUT = "/private/tmp/claude-501/s/505631173050/scratchpad/negctl3.log"
+OUT = "/private/tmp/claude-501/s/505631173050/scratchpad/negctl4.log"
 
 EG = "text/egwalker.rs"
 WK = "text/egwalker/walker.rs"
@@ -99,6 +99,10 @@ CONTROLS = [
         ".find(|&v| v != id && !self.ids.contains(&OpId::from_u64(v)))",
         ".find(|&v| v != id)")],
      "trusted_generator_covers_every_defect", False),
+    ("X2 text Revert target asked twice", EG, [(
+        "                    if !past.contains(i, metrics)? {\n                        return Err(invalid(\"text revert: target outside past\"));",
+        "                    if !past.contains(i, metrics)? || !past.contains(i, metrics)? {\n                        return Err(invalid(\"text revert: target outside past\"));")],
+     "text_ (exhaustive)", False),
 ]
 
 
