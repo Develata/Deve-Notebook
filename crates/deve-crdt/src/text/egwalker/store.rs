@@ -340,9 +340,15 @@ impl Store {
     }
 
     pub(super) fn try_rec(&self, i: u32) -> Step<EventView> {
-        let r = self.recs.try_get(i as usize).ok_or("store record: event index")?;
+        let r = self
+            .recs
+            .try_get(i as usize)
+            .ok_or("store record: event index")?;
         Ok(EventView {
-            chars_start: *self.starts.try_get(i as usize).ok_or("store record: character start")?,
+            chars_start: *self
+                .starts
+                .try_get(i as usize)
+                .ok_or("store record: character start")?,
             pos: r.pos,
             len: r.len,
             kind: r.kind,
@@ -359,20 +365,30 @@ impl Store {
     }
 
     pub(super) fn try_ctl(&self, i: u32) -> Step<impl Iterator<Item = u32> + '_> {
-        let r = self.recs.try_get(i as usize).ok_or("store control: event index")?;
+        let r = self
+            .recs
+            .try_get(i as usize)
+            .ok_or("store control: event index")?;
         if !r.kind.is_control() {
             return Err("store control: primary event");
         }
         let k = r.extra as usize;
         let start = match k {
             0 => 0,
-            _ => *self.ctl_ends.try_get(k - 1).ok_or("store control: list start")?,
+            _ => *self
+                .ctl_ends
+                .try_get(k - 1)
+                .ok_or("store control: list start")?,
         };
         let end = *self.ctl_ends.try_get(k).ok_or("store control: list end")?;
         if end.checked_sub(start) != Some(u64::from(r.len)) || end > self.ctl_pool.len() as u64 {
             return Err("store control: list bounds");
         }
-        Ok(self.ctl_pool.slices(start as usize, end as usize).flatten().copied())
+        Ok(self
+            .ctl_pool
+            .slices(start as usize, end as usize)
+            .flatten()
+            .copied())
     }
 
     /// The lower bound `low` of event `i` (module docs, "Undo records").
@@ -454,7 +470,9 @@ impl Store {
             .0
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let first_above = self.starts.partition_point(|&start| start <= n);
-        let e = first_above.checked_sub(1).and_then(|e| u32::try_from(e).ok())
+        let e = first_above
+            .checked_sub(1)
+            .and_then(|e| u32::try_from(e).ok())
             .ok_or("store character: insert index")?;
         let r = self.try_rec(e)?;
         if r.kind != Kind::Insert || n - r.chars_start >= r.len {
@@ -688,7 +706,10 @@ impl IdIndex {
     fn insert(&mut self, id: &OpId, idx: u32, ids: &Chunked<OpId>) -> Step<()> {
         let capacity = self.slots.len();
         if self.len >= capacity - capacity / 4 {
-            let cap = capacity.checked_mul(2).ok_or("store register: index capacity")?.max(16);
+            let cap = capacity
+                .checked_mul(2)
+                .ok_or("store register: index capacity")?
+                .max(16);
             let old = std::mem::replace(&mut self.slots, vec![0; cap]);
             for v in old.into_iter().filter(|&v| v != 0) {
                 self.place(ids.get(v as usize - 1), v);

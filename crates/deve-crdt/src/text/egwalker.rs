@@ -444,13 +444,19 @@ impl Counts for EffectCounts<'_> {
         effect_count(self.0, i)
     }
     fn set(&mut self, i: u32, value: u32) -> Step<()> {
-        *self.0.try_get_mut(i as usize).ok_or("effect count: event index")? = value;
+        *self
+            .0
+            .try_get_mut(i as usize)
+            .ok_or("effect count: event index")? = value;
         Ok(())
     }
 }
 
 fn effect_count(counts: &Chunked<u32>, i: u32) -> Step<u32> {
-    counts.try_get(i as usize).copied().ok_or("effect count: event index")
+    counts
+        .try_get(i as usize)
+        .copied()
+        .ok_or("effect count: event index")
 }
 
 impl EgWalkerText {
@@ -520,7 +526,8 @@ impl EgWalkerText {
         event: &TextEvent,
         past: &mut impl ReplayPast,
     ) -> Result<(), LogCorrupt> {
-        self.run(event, Some(past)).map_err(|error| error.corrupt(event.id))
+        self.run(event, Some(past))
+            .map_err(|error| error.corrupt(event.id))
     }
 
     /// Diagnostics for admission and trusted replay.
@@ -537,7 +544,11 @@ impl EgWalkerText {
         self.frontier.iter().map(|&i| self.store.id(i)).collect()
     }
 
-    fn run(&mut self, event: &TextEvent, past: Option<&mut dyn ReplayPast>) -> Result<(), ApplyError> {
+    fn run(
+        &mut self,
+        event: &TextEvent,
+        past: Option<&mut dyn ReplayPast>,
+    ) -> Result<(), ApplyError> {
         #[cfg(feature = "testkit")]
         let mut metrics = std::mem::take(&mut self.replay_metrics);
         #[cfg(not(feature = "testkit"))]
@@ -601,7 +612,9 @@ impl EgWalkerText {
     /// may change or disappear without notice.
     #[doc(hidden)]
     pub fn base_is_admissible(&self, base: &Frontier, event: &TextEvent) -> Option<bool> {
-        let (pending, at) = self.prepare_event(event, None, &mut ReplayMetrics::default()).ok()?;
+        let (pending, at) = self
+            .prepare_event(event, None, &mut ReplayMetrics::default())
+            .ok()?;
         let mut want: Vec<u32> = base
             .iter()
             .map(|id| self.store.find(id))
@@ -795,7 +808,10 @@ impl EgWalkerText {
     fn push_chars(&self, start: u32, end: u32, out: &mut Vec<VisibleChar>) {
         debug_assert!(start < end);
         let mut n = start;
-        let mut e = self.store.event_of_char(n).expect("document holds inserted characters");
+        let mut e = self
+            .store
+            .event_of_char(n)
+            .expect("document holds inserted characters");
         loop {
             let stop = end.min(self.store.rec(e).chars_start + self.store.rec(e).len);
             self.push_event_chars(e, n, stop, out);
@@ -851,7 +867,12 @@ impl EgWalkerText {
     /// The position in `self.critical` of `k*`: the largest critical prefix
     /// whose frontier lies in `Events(parents)`. The empty prefix always
     /// qualifies. `parents` is ascending.
-    fn latest_critical(&self, parents: &[u32], admission: bool, metrics: &mut ReplayMetrics) -> Step<usize> {
+    fn latest_critical(
+        &self,
+        parents: &[u32],
+        admission: bool,
+        metrics: &mut ReplayMetrics,
+    ) -> Step<usize> {
         let highest = parents.last().copied();
         (0..self.critical.len())
             .rev()
@@ -864,7 +885,11 @@ impl EgWalkerText {
                         .frontier(k)
                         .all(|f| parents.binary_search(&f).is_ok());
                 if admission {
-                    debug_assert_eq!(ok, self.reaches_all(parents, k, metrics), "critical prefix test");
+                    debug_assert_eq!(
+                        ok,
+                        self.reaches_all(parents, k, metrics),
+                        "critical prefix test"
+                    );
                 }
                 ok
             })
@@ -917,13 +942,18 @@ impl EgWalkerText {
     /// Validates `event` and converts it, without changing anything.
     /// Returns it with the position of `k*` in `self.critical`.
     fn prepare_event(
-        &self, event: &TextEvent, supplied: Option<&mut dyn ReplayPast>, metrics: &mut ReplayMetrics,
+        &self,
+        event: &TextEvent,
+        supplied: Option<&mut dyn ReplayPast>,
+        metrics: &mut ReplayMetrics,
     ) -> Result<(Pending, usize), ApplyError> {
         let admission = supplied.is_none();
-        let invalid = |error, reason| if admission {
-            ApplyError::Admission(error)
-        } else {
-            ApplyError::Materialize(reason)
+        let invalid = |error, reason| {
+            if admission {
+                ApplyError::Admission(error)
+            } else {
+                ApplyError::Materialize(reason)
+            }
         };
         if admission {
             metrics.judgment();
@@ -938,10 +968,13 @@ impl EgWalkerText {
             match self.store.find(p) {
                 Some(i) => parents.push(i),
                 None => {
-                    return Err(invalid(ReplayError::MissingParent {
-                        event: event.id,
-                        parent: *p,
-                    }, "text parents: missing parent"));
+                    return Err(invalid(
+                        ReplayError::MissingParent {
+                            event: event.id,
+                            parent: *p,
+                        },
+                        "text parents: missing parent",
+                    ));
                 }
             }
         }
@@ -964,24 +997,40 @@ impl EgWalkerText {
             TextOp::Insert { pos, text } => {
                 let len = text.chars().count();
                 if len == 0 {
-                    return Err(invalid(ReplayError::EmptyOperation(event.id), "text insert: empty text"));
+                    return Err(invalid(
+                        ReplayError::EmptyOperation(event.id),
+                        "text insert: empty text",
+                    ));
                 }
                 let Ok(len) = u32::try_from(len) else {
                     // Character offsets are u32 (`CharId`).
-                    return Err(invalid(ReplayError::InsertTooLong(event.id), "text insert: character count"));
+                    return Err(invalid(
+                        ReplayError::InsertTooLong(event.id),
+                        "text insert: character count",
+                    ));
                 };
                 (pending.pos, pending.len, pending.text) = (*pos, len, text.clone());
             }
             TextOp::Delete { pos, len } => {
                 if *len == 0 {
-                    return Err(invalid(ReplayError::EmptyOperation(event.id), "text delete: empty length"));
+                    return Err(invalid(
+                        ReplayError::EmptyOperation(event.id),
+                        "text delete: empty length",
+                    ));
                 }
                 (pending.kind, pending.pos, pending.len) = (Kind::Delete, *pos, *len);
             }
             TextOp::Undo { target } => {
                 // The cover: the target intent's inserts and deletes in the
                 // replay past (spec §1, "Covering"), ascending.
-                let mut past = Past::new(self, &pending.parents, at, event.id, supplied, WalkSource::Cover);
+                let mut past = Past::new(
+                    self,
+                    &pending.parents,
+                    at,
+                    event.id,
+                    supplied,
+                    WalkSource::Cover,
+                );
                 let mut cover = Vec::new();
                 for candidate in self.store.intent_ops(&target.author, &target.intent) {
                     if past.contains(candidate, metrics)? {
@@ -996,7 +1045,9 @@ impl EgWalkerText {
                     .iter()
                     .map(|&o| self.store.low(o))
                     .min()
-                    .ok_or_else(|| invalid(ReplayError::EmptyUndo(event.id), "text cover: empty cover"))?;
+                    .ok_or_else(|| {
+                        invalid(ReplayError::EmptyUndo(event.id), "text cover: empty cover")
+                    })?;
                 (pending.kind, pending.ctl) = (Kind::Undo, cover);
             }
             TextOp::Revert { targets } => {
@@ -1012,10 +1063,20 @@ impl EgWalkerText {
                 if targets.windows(2).any(|w| w[0] >= w[1]) {
                     return Err(invalid("text revert: target order"));
                 }
-                let mut past = Past::new(self, &pending.parents, at, event.id, supplied, WalkSource::Revert);
+                let mut past = Past::new(
+                    self,
+                    &pending.parents,
+                    at,
+                    event.id,
+                    supplied,
+                    WalkSource::Revert,
+                );
                 let mut list = Vec::with_capacity(targets.len());
                 for t in targets {
-                    let i = self.store.find(t).ok_or_else(|| invalid("text revert: target control lookup"))?;
+                    let i = self
+                        .store
+                        .find(t)
+                        .ok_or_else(|| invalid("text revert: target control lookup"))?;
                     if !self.store.try_rec(i)?.kind.is_control() {
                         return Err(invalid("text revert: target control lookup"));
                     }
@@ -1064,7 +1125,14 @@ impl EgWalkerText {
                 bump_u64(&mut stats.control_edges, edges);
             } else {
                 let undone = effect_count(&self.e_count, i)? > 0;
-                w.apply(&self.store, i, &Op::stored(&self.store, i)?, undone, None, Path::Replaying)?;
+                w.apply(
+                    &self.store,
+                    i,
+                    &Op::stored(&self.store, i)?,
+                    undone,
+                    None,
+                    Path::Replaying,
+                )?;
             }
         }
         stats.rebuilds = 1;
@@ -1134,7 +1202,9 @@ impl EgWalkerText {
     }
 
     fn apply_event(
-        &mut self, event: &TextEvent, past: Option<&mut dyn ReplayPast>,
+        &mut self,
+        event: &TextEvent,
+        past: Option<&mut dyn ReplayPast>,
         metrics: &mut ReplayMetrics,
     ) -> Result<(), ApplyError> {
         let admission = past.is_none();
@@ -1185,15 +1255,23 @@ impl EgWalkerText {
             let position_error = |reason| match (stored.kind, reason) {
                 (Kind::Insert, "sequence locate: out of range") => "fast insert: locate past end",
                 (Kind::Delete, "sequence locate: out of range") => "fast delete: locate past end",
-                (Kind::Delete, "document delete: end with characters left") => "fast delete: end with characters left",
+                (Kind::Delete, "document delete: end with characters left") => {
+                    "fast delete: end with characters left"
+                }
                 _ => reason,
             };
             match stored.kind {
-                Kind::Insert => self.doc.insert(op.pos as usize, op.chars_start, op.len).map_err(position_error)?,
+                Kind::Insert => self
+                    .doc
+                    .insert(op.pos as usize, op.chars_start, op.len)
+                    .map_err(position_error)?,
                 _ => {
                     // The targets are the document's characters there, so
                     // their smallest number gives the exact `low`.
-                    let min = self.doc.delete(op.pos as usize, op.len as usize).map_err(position_error)?;
+                    let min = self
+                        .doc
+                        .delete(op.pos as usize, op.len as usize)
+                        .map_err(position_error)?;
                     stored.low = self.store.event_of_char(min)?;
                 }
             }
@@ -1223,7 +1301,14 @@ impl EgWalkerText {
                         }
                     }
                     // Validated: nothing below fails.
-                    stored.low = w.apply(&self.store, idx, &op, false, Some(&mut self.doc), Path::Kept)?;
+                    stored.low = w.apply(
+                        &self.store,
+                        idx,
+                        &op,
+                        false,
+                        Some(&mut self.doc),
+                        Path::Kept,
+                    )?;
                     self.stats.add_moves(moves);
                     bump(&mut self.stats.walked, 1);
                 }
@@ -1243,7 +1328,14 @@ impl EgWalkerText {
                         return Err(full.into());
                     }
                     // Validated: nothing below fails.
-                    stored.low = w.apply(&self.store, idx, &op, false, Some(&mut self.doc), Path::Rebuilt)?;
+                    stored.low = w.apply(
+                        &self.store,
+                        idx,
+                        &op,
+                        false,
+                        Some(&mut self.doc),
+                        Path::Rebuilt,
+                    )?;
                     bump(&mut staged.walked, 1);
                     self.walker = Some(w);
                     self.stats.add(&staged);
@@ -1318,8 +1410,14 @@ struct Past<'a, 'p> {
 }
 
 impl<'a, 'p> Past<'a, 'p> {
-    fn new(replica: &'a EgWalkerText, parents: &'a [u32], at: usize, event: OpId,
-        supplied: Option<&'p mut dyn ReplayPast>, source: WalkSource) -> Self {
+    fn new(
+        replica: &'a EgWalkerText,
+        parents: &'a [u32],
+        at: usize,
+        event: OpId,
+        supplied: Option<&'p mut dyn ReplayPast>,
+        source: WalkSource,
+    ) -> Self {
         Self {
             replica,
             parents,
@@ -1341,8 +1439,11 @@ impl<'a, 'p> Past<'a, 'p> {
             return metrics.question(past, self.event, self.replica.store.id(i));
         }
         let (store, parents, floor) = (&self.replica.store, self.parents, self.floor);
-        Ok(self.above
-            .get_or_insert_with(|| walker::counted_closure(store, parents, floor, metrics, self.source))
+        Ok(self
+            .above
+            .get_or_insert_with(|| {
+                walker::counted_closure(store, parents, floor, metrics, self.source)
+            })
             .contains(&i))
     }
 }

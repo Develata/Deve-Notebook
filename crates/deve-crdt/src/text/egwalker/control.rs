@@ -109,7 +109,10 @@ struct Cascade {
 
 impl Cascade {
     fn was_effective(&self, op: u32) -> Step<bool> {
-        self.before.get(&op).copied().ok_or("control cascade: missing prior state")
+        self.before
+            .get(&op)
+            .copied()
+            .ok_or("control cascade: missing prior state")
     }
 }
 
@@ -175,9 +178,11 @@ fn contribute(
         // on (module docs). No overflow: a count is at most the number of
         // stored events.
         let new = if on {
-            old.checked_add(1).ok_or("control contribute: count overflow")?
+            old.checked_add(1)
+                .ok_or("control contribute: count overflow")?
         } else {
-            old.checked_sub(1).ok_or("control contribute: count underflow")?
+            old.checked_sub(1)
+                .ok_or("control contribute: count underflow")?
         };
         counts.set(t, new)?;
         match kind {
@@ -228,7 +233,8 @@ mod tests {
             true,
             &mut counts,
             &mut cascade,
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(cascade.edges, u64::MAX);
         assert_eq!(counts.0, vec![1, 1, 1, 0]);
     }

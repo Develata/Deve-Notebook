@@ -265,7 +265,11 @@ impl MoveTree {
         self.replay_metrics.0
     }
 
-    fn run(&mut self, event: &TreeEvent, past: Option<&mut dyn ReplayPast>) -> Result<(), ApplyError> {
+    fn run(
+        &mut self,
+        event: &TreeEvent,
+        past: Option<&mut dyn ReplayPast>,
+    ) -> Result<(), ApplyError> {
         #[cfg(feature = "testkit")]
         let mut metrics = std::mem::take(&mut self.replay_metrics);
         #[cfg(not(feature = "testkit"))]
@@ -310,7 +314,12 @@ impl MoveTree {
             TreeOp::Revert { targets } => {
                 self.check_revert(event, targets, lamport, past, metrics)?;
                 self.register(event, lamport, Kind::Control)?;
-                self.apply_control(event, ControlOp::Revert { targets: targets.clone() })?;
+                self.apply_control(
+                    event,
+                    ControlOp::Revert {
+                        targets: targets.clone(),
+                    },
+                )?;
             }
         }
         Ok(())
@@ -321,7 +330,11 @@ impl MoveTree {
         let Entry::Vacant(slot) = self.events.entry(event.id) else {
             return Err("tree register: duplicate event");
         };
-        slot.insert(Applied { lamport, parents: event.parents.clone(), kind });
+        slot.insert(Applied {
+            lamport,
+            parents: event.parents.clone(),
+            kind,
+        });
         Ok(())
     }
 
@@ -336,7 +349,8 @@ impl MoveTree {
                     return Err(ReplayError::MissingParent {
                         event: event.id,
                         parent: *parent,
-                    }.into());
+                    }
+                    .into());
                 }
                 None => return Err("tree parents: missing parent".into()),
             }
@@ -354,20 +368,34 @@ impl MoveTree {
     /// for the new parent. A `New` move's own node is not in its past, so a
     /// `New` move under itself is `UnknownNode`.
     fn check_move(
-        &self, event: &TreeEvent, m: &TreeMove, lamport: u64, admission: bool,
+        &self,
+        event: &TreeEvent,
+        m: &TreeMove,
+        lamport: u64,
+        admission: bool,
         metrics: &mut ReplayMetrics,
     ) -> Result<NodeId, ApplyError> {
         let child = child_of(event.id, m);
         if child.is_reserved() {
             return Err(if admission {
-                ReplayError::ReservedNode { event: event.id, node: child }.into()
+                ReplayError::ReservedNode {
+                    event: event.id,
+                    node: child,
+                }
+                .into()
             } else {
                 "tree move: reserved child".into()
             });
         }
         for (node, reason) in [
-            (matches!(m.child, NodeRef::Existing(_)).then_some(child), "tree move: child creator"),
-            ((!m.new_parent.is_reserved()).then_some(m.new_parent), "tree move: parent creator"),
+            (
+                matches!(m.child, NodeRef::Existing(_)).then_some(child),
+                "tree move: child creator",
+            ),
+            (
+                (!m.new_parent.is_reserved()).then_some(m.new_parent),
+                "tree move: parent creator",
+            ),
         ] {
             let Some(node) = node else { continue };
             let creator = OpId(node.0);
@@ -375,7 +403,11 @@ impl MoveTree {
             if admission {
                 metrics.judgment();
                 if created.is_none() || !self.in_past(&event.parents, creator, metrics) {
-                    return Err(ReplayError::UnknownNode { event: event.id, node }.into());
+                    return Err(ReplayError::UnknownNode {
+                        event: event.id,
+                        node,
+                    }
+                    .into());
                 }
             } else if !created.is_some_and(|e| e.lamport < lamport) {
                 return Err(reason.into());
@@ -395,8 +427,12 @@ impl MoveTree {
     /// `Undo`'s replay past (§1; no horizon in rules v1). Control ops are
     /// never in `by_intent`, so they are never covered.
     fn cover(
-        &self, event: &TreeEvent, target: &IntentKey, lamport: u64,
-        past: Option<&mut dyn ReplayPast>, metrics: &mut ReplayMetrics,
+        &self,
+        event: &TreeEvent,
+        target: &IntentKey,
+        lamport: u64,
+        past: Option<&mut dyn ReplayPast>,
+        metrics: &mut ReplayMetrics,
     ) -> Result<Vec<OpId>, ApplyError> {
         let candidates = self.by_intent.get(target).map_or(&[][..], Vec::as_slice);
         let admission = past.is_none();
@@ -404,7 +440,10 @@ impl MoveTree {
         if let Some(past) = past {
             for &candidate in candidates {
                 if metrics.question(past, event.id, candidate)? {
-                    let covered = self.events.get(&candidate).ok_or("tree cover: move missing")?;
+                    let covered = self
+                        .events
+                        .get(&candidate)
+                        .ok_or("tree cover: move missing")?;
                     if covered.lamport >= lamport {
                         return Err("tree cover: move Lamport order".into());
                     }
@@ -435,14 +474,20 @@ impl MoveTree {
     /// horizon nothing is frozen, and every target's reach is non-empty
     /// (an `Undo` covers at least one move, and a `Revert` has a target).
     fn check_revert(
-        &self, event: &TreeEvent, targets: &[OpId], lamport: u64,
-        past: Option<&mut dyn ReplayPast>, metrics: &mut ReplayMetrics,
+        &self,
+        event: &TreeEvent,
+        targets: &[OpId],
+        lamport: u64,
+        past: Option<&mut dyn ReplayPast>,
+        metrics: &mut ReplayMetrics,
     ) -> Result<(), ApplyError> {
         let admission = past.is_none();
-        let invalid = |reason| if admission {
-            ApplyError::Admission(ReplayError::InvalidRevert(event.id))
-        } else {
-            ApplyError::Materialize(reason)
+        let invalid = |reason| {
+            if admission {
+                ApplyError::Admission(ReplayError::InvalidRevert(event.id))
+            } else {
+                ApplyError::Materialize(reason)
+            }
         };
         if admission {
             metrics.judgment();
@@ -455,7 +500,10 @@ impl MoveTree {
         }
         if let Some(past) = past {
             for &target in targets {
-                let applied = self.events.get(&target).filter(|e| e.kind == Kind::Control)
+                let applied = self
+                    .events
+                    .get(&target)
+                    .filter(|e| e.kind == Kind::Control)
                     .ok_or("tree revert: target control lookup")?;
                 if !metrics.question(past, event.id, target)? {
                     return Err("tree revert: target outside past".into());
@@ -522,7 +570,13 @@ impl MoveTree {
     /// O((P + E) log n), as for [`MoveTree::in_past`], with `E` the parent
     /// edges of the ops expanded: those in the closure strictly above
     /// `floor`.
-    fn past_from(&self, parents: &Frontier, floor: u64, source: WalkSource, metrics: &mut ReplayMetrics) -> BTreeSet<OpId> {
+    fn past_from(
+        &self,
+        parents: &Frontier,
+        floor: u64,
+        source: WalkSource,
+        metrics: &mut ReplayMetrics,
+    ) -> BTreeSet<OpId> {
         let mut found = BTreeSet::new();
         let mut stack: Vec<OpId> = parents.iter().copied().collect();
         while let Some(op) = stack.pop() {
@@ -550,7 +604,13 @@ impl MoveTree {
     /// tree, which does not reflect it yet), which keeps invariant 4, and
     /// [`MoveTree::replay_prefix`]`(k + 1)` undoes the `k` newer moves and
     /// redoes them after it.
-    fn apply_move(&mut self, event: &TreeEvent, m: &TreeMove, child: NodeId, lamport: u64) -> Step<()> {
+    fn apply_move(
+        &mut self,
+        event: &TreeEvent,
+        m: &TreeMove,
+        child: NodeId,
+        lamport: u64,
+    ) -> Step<()> {
         let ts = (lamport, event.id);
         let key = IntentKey {
             author: event.author,

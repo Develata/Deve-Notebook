@@ -552,12 +552,22 @@ use crate::replay::{ReplayMetrics, Step, WalkSource};
 
 impl control::Counts for PrepCounts<'_> {
     fn get(&self, i: u32) -> Step<u32> {
-        let offset = i.checked_sub(self.base).ok_or("prepare count: below base")?;
-        self.pc.get(offset as usize).copied().ok_or("prepare count: event index")
+        let offset = i
+            .checked_sub(self.base)
+            .ok_or("prepare count: below base")?;
+        self.pc
+            .get(offset as usize)
+            .copied()
+            .ok_or("prepare count: event index")
     }
     fn set(&mut self, i: u32, value: u32) -> Step<()> {
-        let offset = i.checked_sub(self.base).ok_or("prepare count: below base")?;
-        *self.pc.get_mut(offset as usize).ok_or("prepare count: event index")? = value;
+        let offset = i
+            .checked_sub(self.base)
+            .ok_or("prepare count: below base")?;
+        *self
+            .pc
+            .get_mut(offset as usize)
+            .ok_or("prepare count: event index")? = value;
         Ok(())
     }
 }
@@ -645,8 +655,13 @@ impl Walker {
             .range(..=k)
             .next_back()
             .ok_or("walker lookup: no preceding record")?;
-        let items = self.seq.try_leaf_items(leaf).ok_or("walker lookup: leaf index")?;
-        let (idx, record) = items.iter().enumerate()
+        let items = self
+            .seq
+            .try_leaf_items(leaf)
+            .ok_or("walker lookup: leaf index")?;
+        let (idx, record) = items
+            .iter()
+            .enumerate()
             .find(|(_, r)| r.key == head)
             .ok_or("walker lookup: missing record in leaf")?;
         if !head.covers(record.len, k) {
@@ -694,7 +709,9 @@ impl Walker {
             return Ok(c);
         }
         let tail = self.split_before(c, at)?;
-        self.seq.prev(tail).ok_or("walker split after: missing head")
+        self.seq
+            .prev(tail)
+            .ok_or("walker split after: missing head")
     }
 
     /// Merges record `c` with its neighbours where they continue each other
@@ -773,7 +790,10 @@ impl Walker {
     fn shift(&mut self, store: &Store, i: u32, forward: bool) -> Step<u64> {
         use control::Counts as _;
         let r = store.try_rec(i)?;
-        let mut counts = PrepCounts { base: self.base, pc: &mut self.pc };
+        let mut counts = PrepCounts {
+            base: self.base,
+            pc: &mut self.pc,
+        };
         if counts.get(i)? != 0 {
             return Err(if r.kind.is_control() {
                 "walker shift: moving control is ineffective"
@@ -799,13 +819,8 @@ impl Walker {
             Kind::Delete => self.count_targets(i, forward)?,
             Kind::Undo | Kind::Revert => {
                 let list: Vec<u32> = store.try_ctl(i)?.collect();
-                let (flips, edges) = control::propagate(
-                    store,
-                    r.kind,
-                    &list,
-                    forward,
-                    &mut counts,
-                )?;
+                let (flips, edges) =
+                    control::propagate(store, r.kind, &list, forward, &mut counts)?;
                 self.apply_prep_flips(store, &flips)?;
                 return Ok(edges);
             }
@@ -825,9 +840,13 @@ impl Walker {
                     return Err("walker count targets: insert absent");
                 }
                 let dels = if add {
-                    p.dels.checked_add(1).ok_or("walker count targets: delete count overflow")?
+                    p.dels
+                        .checked_add(1)
+                        .ok_or("walker count targets: delete count overflow")?
                 } else {
-                    p.dels.checked_sub(1).ok_or("walker count targets: delete count underflow")?
+                    p.dels
+                        .checked_sub(1)
+                        .ok_or("walker count targets: delete count underflow")?
                 };
                 Ok(Prep { dels, ..p })
             })?;
@@ -930,7 +949,11 @@ impl Walker {
                     // The effect index is taken after integration.
                     let at = self.seq.prefix(c, eff_metric);
                     doc.insert(at, op.chars_start, op.len).map_err(|e| {
-                        if e == "sequence locate: out of range" { "walker insert: effect locate past end" } else { e }
+                        if e == "sequence locate: out of range" {
+                            "walker insert: effect locate past end"
+                        } else {
+                            e
+                        }
                     })?;
                 }
             }
@@ -945,7 +968,13 @@ impl Walker {
                     let (c, off) = self
                         .seq
                         .locate(op.pos as usize, prep_metric)
-                        .map_err(|e| if e == "sequence locate: out of range" { path.delete_position(false) } else { e })?
+                        .map_err(|e| {
+                            if e == "sequence locate: out of range" {
+                                path.delete_position(false)
+                            } else {
+                                e
+                            }
+                        })?
                         .ok_or_else(|| path.delete_position(true))?;
                     let c = self.split_before(c, to_u32(off))?;
                     let take = (op.len - done).min(self.seq.get(c).len);
@@ -969,9 +998,15 @@ impl Walker {
                         len: take,
                     });
                     let removed = match (doc.as_deref_mut(), effect_at) {
-                        (Some(doc), Some(at)) => Some(doc.delete(at, take as usize).map_err(|e| {
-                            if e == "sequence locate: out of range" { "walker delete: effect locate past end" } else { e }
-                        })?),
+                        (Some(doc), Some(at)) => {
+                            Some(doc.delete(at, take as usize).map_err(|e| {
+                                if e == "sequence locate: out of range" {
+                                    "walker delete: effect locate past end"
+                                } else {
+                                    e
+                                }
+                            })?)
+                        }
                         _ => None,
                     };
                     min_num = match (r.key, removed) {
@@ -1097,7 +1132,11 @@ impl Walker {
                     for i in self.delete_target_slice(f.op)? {
                         let range = self.pool[i];
                         let n = char_number(range.start)?;
-                        redo.push((n, n.checked_add(range.len).ok_or("walker effect flips: target range overflow")?));
+                        redo.push((
+                            n,
+                            n.checked_add(range.len)
+                                .ok_or("walker effect flips: target range overflow")?,
+                        ));
                     }
                 }
                 Kind::Undo | Kind::Revert => return Err("walker effect flips: control target"),
@@ -1113,11 +1152,19 @@ impl Walker {
             let mut start = 0;
             for &(d, end) in &self.targets {
                 if !undone(d)? {
-                    for range in self.pool.get(start..end).ok_or("walker effect flips: target pool bounds")? {
+                    for range in self
+                        .pool
+                        .get(start..end)
+                        .ok_or("walker effect flips: target pool bounds")?
+                    {
                         // A base target is never in `redo` (its delete is
                         // never flipped), so it is skipped.
                         if let Key::Char(n) = range.start {
-                            let r = (n, n.checked_add(range.len).ok_or("walker effect flips: target range overflow")?);
+                            let r = (
+                                n,
+                                n.checked_add(range.len)
+                                    .ok_or("walker effect flips: target range overflow")?,
+                            );
                             if overlaps(&redo, r) {
                                 active.push(r);
                             }
@@ -1198,14 +1245,22 @@ impl Walker {
             match (old.visible(), new.visible()) {
                 (true, false) => {
                     doc.delete(at, take as usize).map_err(|e| {
-                        if e == "sequence locate: out of range" { "walker effect delete: locate past end" } else { e }
+                        if e == "sequence locate: out of range" {
+                            "walker effect delete: locate past end"
+                        } else {
+                            e
+                        }
                     })?;
                     changed.1 += take as usize;
                 }
                 (false, true) => {
                     // A `Char` key: `r.op` is the insert holding it.
                     doc.reinsert(at, r.op, char_number(k)?, take).map_err(|e| {
-                        if e == "sequence locate: out of range" { "walker effect reinsert: locate past end" } else { e }
+                        if e == "sequence locate: out of range" {
+                            "walker effect reinsert: locate past end"
+                        } else {
+                            e
+                        }
                     })?;
                     changed.0 += take as usize;
                 }
@@ -1259,7 +1314,14 @@ impl Walker {
     ///   first `x` that the new node precedes starts that sibling's subtree,
     ///   so inserting just before `x` (or just before `R` if there is no such
     ///   `x`) yields the in-order traversal.
-    fn integrate(&mut self, store: &Store, i: u32, op: &Op, undone_e: bool, path: Path) -> Step<Cursor> {
+    fn integrate(
+        &mut self,
+        store: &Store,
+        i: u32,
+        op: &Op,
+        undone_e: bool,
+        path: Path,
+    ) -> Step<Cursor> {
         let pos = op.pos as usize;
         // Left origin, and the first record of the region (L, R).
         let (left, mut cur) = if pos == 0 {
@@ -1268,7 +1330,13 @@ impl Walker {
             let (c, off) = self
                 .seq
                 .locate(pos - 1, prep_metric)
-                .map_err(|e| if e == "sequence locate: out of range" { path.insert_position() } else { e })?
+                .map_err(|e| {
+                    if e == "sequence locate: out of range" {
+                        path.insert_position()
+                    } else {
+                        e
+                    }
+                })?
                 .ok_or_else(|| path.insert_position())?;
             let off = to_u32(off);
             let left = Parent::Of(self.seq.get(c).key.plus(off));
@@ -1324,7 +1392,8 @@ impl Walker {
             };
             Ok(CharId {
                 op: store.id(r.op),
-                offset: n.checked_sub(store.try_rec(r.op)?.chars_start)
+                offset: n
+                    .checked_sub(store.try_rec(r.op)?.chars_start)
                     .ok_or("walker integrate: character before insert")?,
             })
         };
@@ -1903,12 +1972,21 @@ pub(super) fn closure_above(store: &Store, parents: &[u32], floor: u32) -> BTree
 }
 
 pub(super) fn counted_closure(
-    store: &Store, parents: &[u32], floor: u32, metrics: &mut ReplayMetrics, source: WalkSource,
+    store: &Store,
+    parents: &[u32],
+    floor: u32,
+    metrics: &mut ReplayMetrics,
+    source: WalkSource,
 ) -> BTreeSet<u32> {
     walk_closure(store, parents, floor, || metrics.visit(source))
 }
 
-fn walk_closure(store: &Store, parents: &[u32], floor: u32, mut visit: impl FnMut()) -> BTreeSet<u32> {
+fn walk_closure(
+    store: &Store,
+    parents: &[u32],
+    floor: u32,
+    mut visit: impl FnMut(),
+) -> BTreeSet<u32> {
     let mut seen = BTreeSet::new();
     let mut stack: Vec<u32> = parents.iter().copied().filter(|&p| p >= floor).collect();
     while let Some(i) = stack.pop() {
@@ -1958,8 +2036,12 @@ mod tests {
     #[test]
     fn delete_count_crosses_the_u32_bound() {
         let mut store = Store::default();
-        store.push(&pending(1, vec![], Kind::Insert, 0, 1, "x")).unwrap();
-        store.push(&pending(2, vec![0], Kind::Delete, 0, 1, "")).unwrap();
+        store
+            .push(&pending(1, vec![], Kind::Insert, 0, 1, "x"))
+            .unwrap();
+        store
+            .push(&pending(2, vec![0], Kind::Delete, 0, 1, ""))
+            .unwrap();
         let start = u32::MAX as usize;
         let mut w = Walker::new(0, 0, 8);
         w.pc = vec![0, 0];
@@ -2063,7 +2145,9 @@ mod tests {
         // from 0); 41 merges 20 and 40 and names 5 redundantly; 42 after 41.
         let mut add = |parents: Vec<u32>| {
             let id = store.len() as u64 + 1;
-            store.push(&pending(id, parents, Kind::Insert, 0, 1, "x")).unwrap();
+            store
+                .push(&pending(id, parents, Kind::Insert, 0, 1, "x"))
+                .unwrap();
         };
         add(vec![]);
         for i in 1..=20 {

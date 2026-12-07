@@ -174,7 +174,9 @@ impl<T: Item> Seq<T> {
     }
 
     pub(super) fn try_leaf_items(&self, leaf: u32) -> Option<&[T]> {
-        self.leaves.get(leaf as usize).map(|leaf| leaf.items.as_slice())
+        self.leaves
+            .get(leaf as usize)
+            .map(|leaf| leaf.items.as_slice())
     }
 
     /// `c` as an item cursor: an insertion point at the end of a leaf moves
@@ -241,7 +243,10 @@ impl<T: Item> Seq<T> {
         }
         let mut node = self.root;
         for _ in 0..self.height {
-            let inner = self.inners.get(node as usize).ok_or("sequence locate: inner node")?;
+            let inner = self
+                .inners
+                .get(node as usize)
+                .ok_or("sequence locate: inner node")?;
             let mut next = None;
             for (k, s) in inner.sums.iter().enumerate() {
                 let n = m(s);
@@ -253,7 +258,9 @@ impl<T: Item> Seq<T> {
             }
             node = next.ok_or("sequence locate: child summary")?;
         }
-        let items = self.try_leaf_items(node).ok_or("sequence locate: leaf node")?;
+        let items = self
+            .try_leaf_items(node)
+            .ok_or("sequence locate: leaf node")?;
         for (i, item) in items.iter().enumerate() {
             let n = m(&item.summary());
             if pos < n {
@@ -272,7 +279,8 @@ impl<T: Item> Seq<T> {
 
     #[cfg(test)]
     fn find(&self, pos: usize, m: impl Fn(&T::Sum) -> usize) -> Option<(Cursor, usize)> {
-        self.locate(pos, m).expect("the sequence test supplies an in-range position")
+        self.locate(pos, m)
+            .expect("the sequence test supplies an in-range position")
     }
 
     /// Metric `m` summed over every item before position `c`.

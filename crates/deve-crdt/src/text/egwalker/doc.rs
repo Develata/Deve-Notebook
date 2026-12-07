@@ -145,15 +145,17 @@ impl Doc {
         let off32 = u32::try_from(off).map_err(|_| "document boundary: span offset")?;
         self.seq.update(c, |h| h.len = off32);
         let after = self.seq.next_position(c);
-        Ok(Some(self.seq
-            .insert(
-                after,
-                Span {
-                    start: s.start + off32,
-                    len: s.len - off32,
-                },
-            )
-            .0))
+        Ok(Some(
+            self.seq
+                .insert(
+                    after,
+                    Span {
+                        start: s.start + off32,
+                        len: s.len - off32,
+                    },
+                )
+                .0,
+        ))
     }
 
     /// Inserts the characters `start .. start + len` at visible position
@@ -240,7 +242,9 @@ impl Doc {
         let mut left = len;
         let mut min = u32::MAX;
         while left > 0 {
-            let c = self.boundary(pos)?.ok_or("document delete: end with characters left")?;
+            let c = self
+                .boundary(pos)?
+                .ok_or("document delete: end with characters left")?;
             let s = *self.seq.get(c);
             // The removed piece starts at `s.start`, its smallest number.
             min = min.min(s.start);
