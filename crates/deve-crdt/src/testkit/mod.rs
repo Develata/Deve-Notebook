@@ -33,6 +33,7 @@
 
 mod undo_model;
 
+pub use crate::replay::{PastWalkSteps, ReplayCounters};
 pub use undo_model::UndoTextModel;
 
 use crate::Event;

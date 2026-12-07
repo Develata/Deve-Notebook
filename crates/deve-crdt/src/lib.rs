@@ -13,6 +13,7 @@
 
 mod error;
 mod graph;
+mod replay;
 #[cfg(feature = "testkit")]
 pub mod testkit;
 pub mod text;
@@ -21,4 +22,5 @@ mod undo;
 
 pub use error::ReplayError;
 pub use graph::{Event, causal_order};
+pub use replay::{LogCorrupt, ReplayPast};
 pub use undo::{ControlState, UndoneOp};

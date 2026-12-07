@@ -107,6 +107,8 @@ pub(super) struct Seq<T: Item> {
     cap: usize,
 }
 
+use crate::replay::Step;
+
 fn to_u32(n: usize) -> u32 {
     u32::try_from(n).expect("node and item counts fit in u32")
 }
@@ -171,6 +173,10 @@ impl<T: Item> Seq<T> {
         &self.leaves[leaf as usize].items
     }
 
+    pub(super) fn try_leaf_items(&self, leaf: u32) -> Option<&[T]> {
+        self.leaves.get(leaf as usize).map(|leaf| leaf.items.as_slice())
+    }
+
     /// `c` as an item cursor: an insertion point at the end of a leaf moves
     /// to the first item of the next leaf; `None` past the last item.
     pub(super) fn normalize(&self, c: Cursor) -> Option<Cursor> {
@@ -219,44 +225,54 @@ impl<T: Item> Seq<T> {
         })
     }
 
-    /// The item holding unit `pos` of metric `m` (0-based), and the offset
-    /// of that unit inside the item; `None` if `pos ≥ m(total)`.
-    pub(super) fn find(
+    /// The item holding unit `pos` and its offset. `None` is the legal
+    /// end cursor. Greater positions have no cursor.
+    pub(super) fn locate(
         &self,
         mut pos: usize,
         m: impl Fn(&T::Sum) -> usize,
-    ) -> Option<(Cursor, usize)> {
-        if pos >= m(&self.total) {
-            return None;
+    ) -> Step<Option<(Cursor, usize)>> {
+        let total = m(&self.total);
+        if pos == total {
+            return Ok(None);
+        }
+        if pos > total {
+            return Err("sequence locate: out of range");
         }
         let mut node = self.root;
         for _ in 0..self.height {
-            let inner = &self.inners[node as usize];
+            let inner = self.inners.get(node as usize).ok_or("sequence locate: inner node")?;
             let mut next = None;
             for (k, s) in inner.sums.iter().enumerate() {
                 let n = m(s);
                 if pos < n {
-                    next = Some(inner.children[k]);
+                    next = inner.children.get(k).copied();
                     break;
                 }
                 pos -= n;
             }
-            node = next.expect("sums cover pos (S3)");
+            node = next.ok_or("sequence locate: child summary")?;
         }
-        for (i, item) in self.leaves[node as usize].items.iter().enumerate() {
+        let items = self.try_leaf_items(node).ok_or("sequence locate: leaf node")?;
+        for (i, item) in items.iter().enumerate() {
             let n = m(&item.summary());
             if pos < n {
-                return Some((
+                return Ok(Some((
                     Cursor {
                         leaf: node,
-                        idx: to_u32(i),
+                        idx: u32::try_from(i).map_err(|_| "sequence locate: leaf index")?,
                     },
                     pos,
-                ));
+                )));
             }
             pos -= n;
         }
-        unreachable!("sums cover pos (S3)")
+        Err("sequence locate: item summary")
+    }
+
+    #[cfg(test)]
+    fn find(&self, pos: usize, m: impl Fn(&T::Sum) -> usize) -> Option<(Cursor, usize)> {
+        self.locate(pos, m).expect("the sequence test supplies an in-range position")
     }
 
     /// Metric `m` summed over every item before position `c`.

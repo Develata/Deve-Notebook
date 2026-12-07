@@ -90,6 +90,8 @@ impl Default for Doc {
     }
 }
 
+use crate::replay::Step;
+
 impl Doc {
     /// An empty document whose tree nodes hold at most `cap` entries (tests
     /// use small values to exercise splits).
@@ -132,18 +134,18 @@ impl Doc {
 
     /// Splits so that a span starts at visible position `pos`, and returns
     /// that span's cursor (or the end).
-    fn boundary(&mut self, pos: usize) -> Cursor {
-        let Some((c, off)) = self.seq.find(pos, id) else {
-            return self.seq.end();
+    fn boundary(&mut self, pos: usize) -> Step<Option<Cursor>> {
+        let Some((c, off)) = self.seq.locate(pos, id)? else {
+            return Ok(None);
         };
         if off == 0 {
-            return c;
+            return Ok(Some(c));
         }
         let s = *self.seq.get(c);
-        let off32 = u32::try_from(off).expect("offset inside a u32 span");
+        let off32 = u32::try_from(off).map_err(|_| "document boundary: span offset")?;
         self.seq.update(c, |h| h.len = off32);
         let after = self.seq.next_position(c);
-        self.seq
+        Ok(Some(self.seq
             .insert(
                 after,
                 Span {
@@ -151,7 +153,7 @@ impl Doc {
                     len: s.len - off32,
                 },
             )
-            .0
+            .0))
     }
 
     /// Inserts the characters `start .. start + len` at visible position
@@ -159,23 +161,26 @@ impl Doc {
     /// every character already present, so that only the span before them
     /// can continue into them (D2). So they are characters of the event
     /// being applied, which the log records as `event: None`.
-    pub(super) fn insert(&mut self, pos: usize, start: u32, len: u32) {
-        debug_assert!(pos <= self.len() && len > 0);
+    pub(super) fn insert(&mut self, pos: usize, start: u32, len: u32) -> Step<()> {
+        let c = self.boundary(pos)?.unwrap_or_else(|| self.seq.end());
+        if len == 0 {
+            return Err("document insert: empty span");
+        }
         self.record(|| Edit::Insert {
             pos: to_u32(pos),
             event: None,
             start,
             len,
         });
-        let c = self.boundary(pos);
         if let Some(p) = self.seq.prev(c) {
             let prev = *self.seq.get(p);
             if prev.start + prev.len == start {
                 self.seq.update(p, |s| s.len += len);
-                return;
+                return Ok(());
             }
         }
         self.seq.insert(c, Span { start, len });
+        Ok(())
     }
 
     /// Inserts the characters `start .. start + len`, which are not
@@ -183,15 +188,17 @@ impl Doc {
     /// spans before and after them where they continue each other (D2).
     /// Precondition: they are characters of the insert event `event` (for
     /// the log only).
-    pub(super) fn reinsert(&mut self, pos: usize, event: u32, start: u32, len: u32) {
-        debug_assert!(pos <= self.len() && len > 0);
+    pub(super) fn reinsert(&mut self, pos: usize, event: u32, start: u32, len: u32) -> Step<()> {
+        let c = self.boundary(pos)?.unwrap_or_else(|| self.seq.end());
+        if len == 0 {
+            return Err("document reinsert: empty span");
+        }
         self.record(|| Edit::Insert {
             pos: to_u32(pos),
             event: Some(event),
             start,
             len,
         });
-        let c = self.boundary(pos);
         let prev = self.seq.prev(c).filter(|&p| {
             let s = self.seq.get(p);
             s.start + s.len == start
@@ -216,13 +223,16 @@ impl Doc {
                 self.seq.insert(c, Span { start, len });
             }
         }
+        Ok(())
     }
 
     /// Deletes `len` visible characters from position `pos`, and returns
     /// the smallest character number among them. Precondition: `0 < len`
     /// and `pos + len ≤ len()`.
-    pub(super) fn delete(&mut self, pos: usize, len: usize) -> u32 {
-        debug_assert!(len > 0 && pos + len <= self.len());
+    pub(super) fn delete(&mut self, pos: usize, len: usize) -> Step<u32> {
+        if len == 0 {
+            return Err("document delete: empty span");
+        }
         self.record(|| Edit::Delete {
             pos: to_u32(pos),
             len: to_u32(len),
@@ -230,7 +240,7 @@ impl Doc {
         let mut left = len;
         let mut min = u32::MAX;
         while left > 0 {
-            let c = self.boundary(pos);
+            let c = self.boundary(pos)?.ok_or("document delete: end with characters left")?;
             let s = *self.seq.get(c);
             // The removed piece starts at `s.start`, its smallest number.
             min = min.min(s.start);
@@ -238,7 +248,7 @@ impl Doc {
                 self.seq.remove(c);
                 left -= s.len as usize;
             } else {
-                let cut = u32::try_from(left).expect("less than a u32 span");
+                let cut = u32::try_from(left).map_err(|_| "document delete: span offset")?;
                 self.seq.update(c, |s| {
                     s.start += cut;
                     s.len -= cut;
@@ -247,7 +257,7 @@ impl Doc {
             }
         }
         // The spans on both sides of the gap may now continue each other.
-        if let Some((c, 0)) = self.seq.find(pos, id)
+        if let Some((c, 0)) = self.seq.locate(pos, id)?
             && let Some(p) = self.seq.prev(c)
         {
             let (a, b) = (*self.seq.get(p), *self.seq.get(c));
@@ -256,7 +266,7 @@ impl Doc {
                 self.seq.update(p, |s| s.len += b.len);
             }
         }
-        min
+        Ok(min)
     }
 
     /// Number of spans.
@@ -336,14 +346,14 @@ mod tests {
                                 (true, Some(e)) if e <= model.len() => e,
                                 _ => p % (model.len() + 1),
                             };
-                            doc.insert(pos, next, l);
+                            doc.insert(pos, next, l).unwrap();
                             model.splice(pos..pos, next..next + l);
                             next += l;
                             last_end = Some(pos + l as usize);
                         } else if !model.is_empty() {
                             let pos = p % model.len();
                             let len = (l as usize).min(model.len() - pos);
-                            doc.delete(pos, len);
+                            doc.delete(pos, len).unwrap();
                             model.drain(pos..pos + len);
                             last_end = None;
                         }
@@ -390,18 +400,18 @@ mod tests {
                         let len = doc.len();
                         match kind {
                             0 => {
-                                doc.insert(p % (len + 1), next, l);
+                                doc.insert(p % (len + 1), next, l).unwrap();
                                 next += l;
                             }
                             1 if !gone.is_empty() => {
                                 let n = gone.swap_remove(pick % gone.len());
-                                doc.reinsert(p % (len + 1), 0, n, 1);
+                                doc.reinsert(p % (len + 1), 0, n, 1).unwrap();
                             }
                             _ if len > 0 => {
                                 let pos = p % len;
                                 let l = (l as usize).min(len - pos);
                                 let before = flatten(&doc);
-                                doc.delete(pos, l);
+                                doc.delete(pos, l).unwrap();
                                 gone.extend_from_slice(&before[pos..pos + l]);
                             }
                             _ => {}
@@ -438,15 +448,15 @@ mod tests {
     fn spans_split_and_merge_at_character_boundaries() {
         let mut doc = Doc::with_capacity(3);
         for n in 0..10 {
-            doc.insert(n as usize, n, 1);
+            doc.insert(n as usize, n, 1).unwrap();
         }
         assert_eq!(doc.span_count(), 1);
-        doc.insert(4, 10, 2); // 0123 [10 11] 456789
+        doc.insert(4, 10, 2).unwrap(); // 0123 [10 11] 456789
         assert_eq!(doc.span_count(), 3);
-        doc.delete(4, 2); // the inserted pair: 0..10 continues again
+        doc.delete(4, 2).unwrap(); // the inserted pair: 0..10 continues again
         assert_eq!(doc.span_count(), 1);
         assert_eq!(flatten(&doc), (0..10).collect::<Vec<_>>());
-        doc.delete(0, 10);
+        doc.delete(0, 10).unwrap();
         assert_eq!((doc.len(), doc.span_count()), (0, 0));
         doc.check().unwrap();
     }

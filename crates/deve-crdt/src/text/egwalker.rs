@@ -345,13 +345,14 @@ mod store;
 mod walker;
 
 use super::{TextReplica, VisibleChange, VisibleChar};
-use crate::{ControlState, ReplayError, UndoneOp};
+use crate::replay::{ApplyError, ReplayMetrics, Step, WalkSource};
+use crate::{ControlState, LogCorrupt, ReplayError, ReplayPast, UndoneOp};
 use control::Counts;
-use deve_model::{CharId, Frontier, TextEvent, TextOp};
+use deve_model::{CharId, Frontier, OpId, TextEvent, TextOp};
 use doc::{Doc, Edit};
 use std::collections::{BTreeMap, BTreeSet};
 use store::{Chunked, Critical, Kind, Pending, Store};
-use walker::{Effect, Op, Walker};
+use walker::{Effect, Op, Path, Walker};
 
 /// Node capacity of the internal state's B-tree.
 const WALKER_CAP: usize = 32;
@@ -387,6 +388,8 @@ pub struct EgWalkerText {
     /// committed primary op drops it. Optimized mode only.
     retained: Option<Walker>,
     stats: EgWalkerStats,
+    #[cfg(feature = "testkit")]
+    replay_metrics: ReplayMetrics,
 }
 
 /// Counters of what [`EgWalkerText`] did: a diagnostic interface for tests
@@ -437,12 +440,17 @@ impl Default for EgWalkerText {
 struct EffectCounts<'a>(&'a mut Chunked<u32>);
 
 impl Counts for EffectCounts<'_> {
-    fn get(&self, i: u32) -> u32 {
-        *self.0.get(i as usize)
+    fn get(&self, i: u32) -> Step<u32> {
+        effect_count(self.0, i)
     }
-    fn set(&mut self, i: u32, value: u32) {
-        *self.0.get_mut(i as usize) = value;
+    fn set(&mut self, i: u32, value: u32) -> Step<()> {
+        *self.0.try_get_mut(i as usize).ok_or("effect count: event index")? = value;
+        Ok(())
     }
+}
+
+fn effect_count(counts: &Chunked<u32>, i: u32) -> Step<u32> {
+    counts.try_get(i as usize).copied().ok_or("effect count: event index")
 }
 
 impl EgWalkerText {
@@ -495,12 +503,51 @@ impl EgWalkerText {
             walker: (!optimized).then(|| Walker::new(0, 0, walker_cap)),
             retained: None,
             stats: EgWalkerStats::default(),
+            #[cfg(feature = "testkit")]
+            replay_metrics: ReplayMetrics::default(),
         }
     }
 
     /// What the replica has done so far.
     pub fn stats(&self) -> EgWalkerStats {
         self.stats
+    }
+
+    /// Replays an admitted event using exact membership in its replay past.
+    /// Parents must have been applied first. Discard the replica on error.
+    pub fn apply_admitted(
+        &mut self,
+        event: &TextEvent,
+        past: &mut impl ReplayPast,
+    ) -> Result<(), LogCorrupt> {
+        self.run(event, Some(past)).map_err(|error| error.corrupt(event.id))
+    }
+
+    /// Diagnostics for admission and trusted replay.
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn replay_counters(&self) -> crate::testkit::ReplayCounters {
+        self.replay_metrics.0
+    }
+
+    /// The heads of the full applied replica.
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn applied_frontier(&self) -> Frontier {
+        self.frontier.iter().map(|&i| self.store.id(i)).collect()
+    }
+
+    fn run(&mut self, event: &TextEvent, past: Option<&mut dyn ReplayPast>) -> Result<(), ApplyError> {
+        #[cfg(feature = "testkit")]
+        let mut metrics = std::mem::take(&mut self.replay_metrics);
+        #[cfg(not(feature = "testkit"))]
+        let mut metrics = ReplayMetrics::default();
+        let result = self.apply_event(event, past, &mut metrics);
+        #[cfg(feature = "testkit")]
+        {
+            self.replay_metrics = metrics;
+        }
+        result
     }
 
     /// Number of records in the internal state, or `None` if it is
@@ -554,7 +601,7 @@ impl EgWalkerText {
     /// may change or disappear without notice.
     #[doc(hidden)]
     pub fn base_is_admissible(&self, base: &Frontier, event: &TextEvent) -> Option<bool> {
-        let (pending, at) = self.prepare_event(event).ok()?;
+        let (pending, at) = self.prepare_event(event, None, &mut ReplayMetrics::default()).ok()?;
         let mut want: Vec<u32> = base
             .iter()
             .map(|id| self.store.find(id))
@@ -748,7 +795,7 @@ impl EgWalkerText {
     fn push_chars(&self, start: u32, end: u32, out: &mut Vec<VisibleChar>) {
         debug_assert!(start < end);
         let mut n = start;
-        let mut e = self.store.event_of_char(n);
+        let mut e = self.store.event_of_char(n).expect("document holds inserted characters");
         loop {
             let stop = end.min(self.store.rec(e).chars_start + self.store.rec(e).len);
             self.push_event_chars(e, n, stop, out);
@@ -804,7 +851,7 @@ impl EgWalkerText {
     /// The position in `self.critical` of `k*`: the largest critical prefix
     /// whose frontier lies in `Events(parents)`. The empty prefix always
     /// qualifies. `parents` is ascending.
-    fn latest_critical(&self, parents: &[u32]) -> usize {
+    fn latest_critical(&self, parents: &[u32], admission: bool, metrics: &mut ReplayMetrics) -> Step<usize> {
         let highest = parents.last().copied();
         (0..self.critical.len())
             .rev()
@@ -816,18 +863,20 @@ impl EgWalkerText {
                         .critical
                         .frontier(k)
                         .all(|f| parents.binary_search(&f).is_ok());
-                debug_assert_eq!(ok, self.reaches_all(parents, k), "critical prefix test");
+                if admission {
+                    debug_assert_eq!(ok, self.reaches_all(parents, k, metrics), "critical prefix test");
+                }
                 ok
             })
-            .expect("the empty prefix is always critical")
+            .ok_or("text critical: missing empty prefix")
     }
 
     /// 1a's test: whether the frontier of critical prefix `k` is in
     /// `Events(from)`, by graph search. Debug oracle only.
-    fn reaches_all(&self, from: &[u32], k: usize) -> bool {
+    fn reaches_all(&self, from: &[u32], k: usize, metrics: &mut ReplayMetrics) -> bool {
         let targets: Vec<u32> = self.critical.frontier(k).collect();
         let floor = targets.iter().copied().min().unwrap_or(0);
-        let seen = walker::closure_above(&self.store, from, floor);
+        let seen = walker::counted_closure(&self.store, from, floor, metrics, WalkSource::Oracle);
         targets.iter().all(|t| seen.contains(t))
     }
 
@@ -849,7 +898,7 @@ impl EgWalkerText {
     /// the undo base check for an event with `low` (module docs, "Undo"),
     /// and how many it passed over. Position 0, the empty prefix, always
     /// passes.
-    fn admissible(&self, at: usize, low: u32) -> (usize, usize) {
+    fn admissible(&self, at: usize, low: u32) -> Step<(usize, usize)> {
         let mut low = low;
         let mut j = self.store.control_count();
         for p in (0..=at).rev() {
@@ -859,17 +908,28 @@ impl EgWalkerText {
                 j -= 1;
             }
             if low >= k {
-                return (p, at - p);
+                return Ok((p, at - p));
             }
         }
-        unreachable!("the empty prefix passes the base check")
+        Err("text admissible base: missing empty prefix")
     }
 
     /// Validates `event` and converts it, without changing anything.
     /// Returns it with the position of `k*` in `self.critical`.
-    fn prepare_event(&self, event: &TextEvent) -> Result<(Pending, usize), ReplayError> {
-        if self.store.find(&event.id).is_some() {
-            return Err(ReplayError::DuplicateEvent(event.id));
+    fn prepare_event(
+        &self, event: &TextEvent, supplied: Option<&mut dyn ReplayPast>, metrics: &mut ReplayMetrics,
+    ) -> Result<(Pending, usize), ApplyError> {
+        let admission = supplied.is_none();
+        let invalid = |error, reason| if admission {
+            ApplyError::Admission(error)
+        } else {
+            ApplyError::Materialize(reason)
+        };
+        if admission {
+            metrics.judgment();
+            if self.store.find(&event.id).is_some() {
+                return Err(ReplayError::DuplicateEvent(event.id).into());
+            }
         }
         let mut parents = Vec::with_capacity(event.text_parents.len());
         // Frontier iteration is ascending, so the first miss is the
@@ -878,16 +938,16 @@ impl EgWalkerText {
             match self.store.find(p) {
                 Some(i) => parents.push(i),
                 None => {
-                    return Err(ReplayError::MissingParent {
+                    return Err(invalid(ReplayError::MissingParent {
                         event: event.id,
                         parent: *p,
-                    });
+                    }, "text parents: missing parent"));
                 }
             }
         }
         parents.sort_unstable();
         parents.dedup();
-        let at = self.latest_critical(&parents);
+        let at = self.latest_critical(&parents, admission, metrics)?;
         let mut pending = Pending {
             id: event.id,
             author: event.author,
@@ -904,56 +964,65 @@ impl EgWalkerText {
             TextOp::Insert { pos, text } => {
                 let len = text.chars().count();
                 if len == 0 {
-                    return Err(ReplayError::EmptyOperation(event.id));
+                    return Err(invalid(ReplayError::EmptyOperation(event.id), "text insert: empty text"));
                 }
                 let Ok(len) = u32::try_from(len) else {
                     // Character offsets are u32 (`CharId`).
-                    return Err(ReplayError::InsertTooLong(event.id));
+                    return Err(invalid(ReplayError::InsertTooLong(event.id), "text insert: character count"));
                 };
                 (pending.pos, pending.len, pending.text) = (*pos, len, text.clone());
             }
             TextOp::Delete { pos, len } => {
                 if *len == 0 {
-                    return Err(ReplayError::EmptyOperation(event.id));
+                    return Err(invalid(ReplayError::EmptyOperation(event.id), "text delete: empty length"));
                 }
                 (pending.kind, pending.pos, pending.len) = (Kind::Delete, *pos, *len);
             }
             TextOp::Undo { target } => {
                 // The cover: the target intent's inserts and deletes in the
                 // replay past (spec §1, "Covering"), ascending.
-                let mut past = Past::new(self, &pending.parents, at);
-                let mut cover: Vec<u32> = self
-                    .store
-                    .intent_ops(&target.author, &target.intent)
-                    .filter(|&o| past.contains(o))
-                    .collect();
-                if cover.is_empty() {
-                    return Err(ReplayError::EmptyUndo(event.id));
+                let mut past = Past::new(self, &pending.parents, at, event.id, supplied, WalkSource::Cover);
+                let mut cover = Vec::new();
+                for candidate in self.store.intent_ops(&target.author, &target.intent) {
+                    if past.contains(candidate, metrics)? {
+                        cover.push(candidate);
+                    }
+                }
+                if admission {
+                    metrics.judgment();
                 }
                 cover.reverse();
                 pending.low = cover
                     .iter()
                     .map(|&o| self.store.low(o))
                     .min()
-                    .expect("non-empty");
+                    .ok_or_else(|| invalid(ReplayError::EmptyUndo(event.id), "text cover: empty cover"))?;
                 (pending.kind, pending.ctl) = (Kind::Undo, cover);
             }
             TextOp::Revert { targets } => {
                 // V1: one or more distinct control ops in the replay past,
                 // listed in ascending ID order.
-                let invalid = ReplayError::InvalidRevert(event.id);
-                if targets.is_empty() || targets.windows(2).any(|w| w[0] >= w[1]) {
-                    return Err(invalid);
+                let invalid = |reason| invalid(ReplayError::InvalidRevert(event.id), reason);
+                if admission {
+                    metrics.judgment();
+                    if targets.is_empty() {
+                        return Err(invalid("text revert: empty targets"));
+                    }
                 }
-                let mut past = Past::new(self, &pending.parents, at);
+                if targets.windows(2).any(|w| w[0] >= w[1]) {
+                    return Err(invalid("text revert: target order"));
+                }
+                let mut past = Past::new(self, &pending.parents, at, event.id, supplied, WalkSource::Revert);
                 let mut list = Vec::with_capacity(targets.len());
                 for t in targets {
-                    match self.store.find(t) {
-                        Some(i) if self.store.rec(i).kind.is_control() && past.contains(i) => {
-                            list.push(i);
-                        }
-                        _ => return Err(invalid),
+                    let i = self.store.find(t).ok_or_else(|| invalid("text revert: target control lookup"))?;
+                    if !self.store.try_rec(i)?.kind.is_control() {
+                        return Err(invalid("text revert: target control lookup"));
                     }
+                    if !past.contains(i, metrics)? {
+                        return Err(invalid("text revert: target outside past"));
+                    }
+                    list.push(i);
                 }
                 // Every target's reach is non-empty (an `Undo` covers
                 // something), so the `Revert`'s is too, and under rules v1
@@ -962,7 +1031,7 @@ impl EgWalkerText {
                     .iter()
                     .map(|&t| self.store.low(t))
                     .min()
-                    .expect("non-empty");
+                    .ok_or_else(|| invalid("text revert: empty targets"))?;
                 (pending.kind, pending.ctl) = (Kind::Revert, list);
             }
         }
@@ -978,39 +1047,41 @@ impl EgWalkerText {
     /// docs, "Undo"): an insert's characters start undone if it is undone
     /// now, and a delete counts on its targets' effect state only if it is
     /// active now. Precondition: the prefix passes the base check.
-    fn rebuild(&self, at: usize) -> (Walker, EgWalkerStats) {
+    fn rebuild(&self, at: usize) -> Step<(Walker, EgWalkerStats)> {
         let base = self.critical.prefix_len(at);
         let mut w = Walker::new(base, self.critical.doc_len(at), self.walker_cap);
         let mut stats = EgWalkerStats::default();
-        let n = u32::try_from(self.store.len()).expect("event indices fit in u32");
+        let n = u32::try_from(self.store.len()).map_err(|_| "text rebuild: event index")?;
         let mut parents = Vec::new();
         for i in base..n {
             parents.clear();
             parents.extend(self.store.parents(i));
-            stats.add_moves(w.move_to(&self.store, &parents));
-            let kind = self.store.rec(i).kind;
+            stats.add_moves(w.move_to(&self.store, &parents)?);
+            let kind = self.store.try_rec(i)?.kind;
             if kind.is_control() {
-                let list: Vec<u32> = self.store.ctl(i).collect();
-                let (_, _, edges) = w.apply_control(&self.store, i, kind, &list, None);
+                let list: Vec<u32> = self.store.try_ctl(i)?.collect();
+                let (_, _, edges) = w.apply_control(&self.store, i, kind, &list, None)?;
                 bump_u64(&mut stats.control_edges, edges);
             } else {
-                let undone = *self.e_count.get(i as usize) > 0;
-                w.apply(&self.store, i, &Op::stored(&self.store, i), undone, None);
+                let undone = effect_count(&self.e_count, i)? > 0;
+                w.apply(&self.store, i, &Op::stored(&self.store, i)?, undone, None, Path::Replaying)?;
             }
         }
         stats.rebuilds = 1;
         bump(&mut stats.replayed, (n - base) as usize);
-        (w, stats)
+        Ok((w, stats))
     }
 
     /// Applies a validated control op through an internal state whose base
     /// passes the base check (module docs, "Undo"). Nothing fails here.
-    fn apply_control(&mut self, stored: &Pending, at: usize, idx: u32) {
+    fn apply_control(&mut self, stored: &Pending, at: usize, idx: u32) -> Step<()> {
         let mut staged = EgWalkerStats::default();
         let k = self.critical.prefix_len(at);
         let reusable = |w: &Walker| w.base() <= k && w.base() <= stored.low;
         if !self.walker.as_ref().is_some_and(reusable) {
-            debug_assert!(self.optimized, "the unoptimized state is rooted at 0");
+            if !self.optimized {
+                return Err("text control: missing unoptimized walker");
+            }
             if self.walker.as_ref().is_some_and(|w| w.base() > stored.low) {
                 bump(&mut staged.bases_rejected, 1);
             }
@@ -1020,9 +1091,9 @@ impl EgWalkerText {
             match self.retained.take().filter(|w| reusable(w)) {
                 Some(w) => self.walker = Some(w),
                 None => {
-                    let (p, rejected) = self.admissible(at, stored.low);
+                    let (p, rejected) = self.admissible(at, stored.low)?;
                     bump(&mut staged.bases_rejected, rejected);
-                    let (w, s) = self.rebuild(p);
+                    let (w, s) = self.rebuild(p)?;
                     staged.add(&s);
                     self.walker = Some(w);
                 }
@@ -1030,8 +1101,8 @@ impl EgWalkerText {
         }
         // `w` borrows `self.walker` while `self.store`, `self.e_count` and
         // `self.doc` are borrowed separately: disjoint fields.
-        let w = self.walker.as_mut().expect("installed above");
-        staged.add_moves(w.move_to(&self.store, &stored.parents));
+        let w = self.walker.as_mut().ok_or("text control: missing walker")?;
+        staged.add_moves(w.move_to(&self.store, &stored.parents)?);
         // The effect version first, at the level of ops; then the state
         // applies the net flips to the characters and the document.
         let (flips, e_edges) = control::propagate(
@@ -1040,7 +1111,7 @@ impl EgWalkerText {
             &stored.ctl,
             true,
             &mut EffectCounts(&mut self.e_count),
-        );
+        )?;
         let e_count = &self.e_count;
         let (shown, hidden, p_edges) = w.apply_control(
             &self.store,
@@ -1049,16 +1120,162 @@ impl EgWalkerText {
             &stored.ctl,
             Some(Effect {
                 flips: &flips,
-                undone: &|i| *e_count.get(i as usize) > 0,
+                undone: &|i| Ok(effect_count(e_count, i)? > 0),
                 doc: &mut self.doc,
             }),
-        );
+        )?;
         bump(&mut staged.walked, 1);
         bump(&mut staged.chars_shown, shown);
         bump(&mut staged.chars_hidden, hidden);
         bump_u64(&mut staged.control_edges, e_edges);
         bump_u64(&mut staged.control_edges, p_edges);
         self.stats.add(&staged);
+        Ok(())
+    }
+
+    fn apply_event(
+        &mut self, event: &TextEvent, past: Option<&mut dyn ReplayPast>,
+        metrics: &mut ReplayMetrics,
+    ) -> Result<(), ApplyError> {
+        let admission = past.is_none();
+        let (mut stored, at) = self.prepare_event(event, past, metrics)?;
+        let inserted = match stored.kind {
+            Kind::Insert => stored.len as usize,
+            _ => 0,
+        };
+        // Capacity is a replica limit, reported only after every validity
+        // check (including the range check on each path below).
+        let room = self.store.has_room(inserted, stored.parents.len());
+        let full = ReplayError::CapacityExceeded(event.id);
+        if !admission && !room {
+            return Err("text numbering: store capacity".into());
+        }
+        // The store keeps fewer than `u32::MAX` events and characters
+        // (every earlier push passed `has_room`), so both fit even when
+        // `room` is false.
+        let idx = u32::try_from(self.store.len()).map_err(|_| "text numbering: event index")?;
+        let op = Op {
+            id: stored.id,
+            kind: stored.kind,
+            pos: stored.pos,
+            len: stored.len,
+            chars_start: u32::try_from(self.store.chars())
+                .map_err(|_| "text numbering: character index")?,
+        };
+
+        if stored.kind.is_control() {
+            // Control ops always go through an internal state: re-showing
+            // a character needs its place among the hidden ones (module
+            // docs, "Undo").
+            if !room {
+                return Err(full.into());
+            }
+            self.apply_control(&stored, at, idx)?;
+        } else if self.optimized && self.critical.prefix_len(at) == idx {
+            // Fast path: the parent version is the whole current version,
+            // so the event is its own transformation. Nothing covers the
+            // new op yet, so it is not undone.
+            if admission {
+                metrics.judgment();
+                check_range(&stored, self.doc.len())?;
+            }
+            if !room {
+                return Err(full.into());
+            }
+            let position_error = |reason| match (stored.kind, reason) {
+                (Kind::Insert, "sequence locate: out of range") => "fast insert: locate past end",
+                (Kind::Delete, "sequence locate: out of range") => "fast delete: locate past end",
+                (Kind::Delete, "document delete: end with characters left") => "fast delete: end with characters left",
+                _ => reason,
+            };
+            match stored.kind {
+                Kind::Insert => self.doc.insert(op.pos as usize, op.chars_start, op.len).map_err(position_error)?,
+                _ => {
+                    // The targets are the document's characters there, so
+                    // their smallest number gives the exact `low`.
+                    let min = self.doc.delete(op.pos as usize, op.len as usize).map_err(position_error)?;
+                    stored.low = self.store.event_of_char(min)?;
+                }
+            }
+            bump(&mut self.stats.fast_path, 1);
+        } else {
+            let k = self.critical.prefix_len(at);
+            // A kept state passed the base check for every control op it
+            // holds, and a primary op adds none: only `base ≤ k` matters.
+            match self.walker.as_mut().filter(|w| w.base() <= k) {
+                Some(w) => {
+                    // Move the kept state in place; on error move it back
+                    // (module docs, "Validation before effect"). `w`
+                    // borrows `self.walker` mutably while `self.store` and
+                    // `self.doc` are borrowed separately: disjoint fields.
+                    let old = admission.then(|| w.prepare().to_vec());
+                    let moves = w.move_to(&self.store, &stored.parents)?;
+                    if let Some(old) = old {
+                        metrics.judgment();
+                        let checked = check_range(&stored, w.prepare_len()).and(if room {
+                            Ok(())
+                        } else {
+                            Err(full)
+                        });
+                        if let Err(e) = checked {
+                            w.move_to(&self.store, &old)?;
+                            return Err(e.into());
+                        }
+                    }
+                    // Validated: nothing below fails.
+                    stored.low = w.apply(&self.store, idx, &op, false, Some(&mut self.doc), Path::Kept)?;
+                    self.stats.add_moves(moves);
+                    bump(&mut self.stats.walked, 1);
+                }
+                None => {
+                    if !self.optimized {
+                        return Err("text primary: missing unoptimized walker".into());
+                    }
+                    let (p, rejected) = self.admissible(at, u32::MAX)?;
+                    let (mut w, mut staged) = self.rebuild(p)?;
+                    bump(&mut staged.bases_rejected, rejected);
+                    staged.add_moves(w.move_to(&self.store, &stored.parents)?);
+                    if admission {
+                        metrics.judgment();
+                        check_range(&stored, w.prepare_len())?;
+                    }
+                    if !room {
+                        return Err(full.into());
+                    }
+                    // Validated: nothing below fails.
+                    stored.low = w.apply(&self.store, idx, &op, false, Some(&mut self.doc), Path::Rebuilt)?;
+                    bump(&mut staged.walked, 1);
+                    self.walker = Some(w);
+                    self.stats.add(&staged);
+                }
+            }
+        }
+
+        // Commit. The new frontier: parents leave it (a frontier element is
+        // maximal, so it is in Events(parents) only if it is a parent).
+        self.frontier
+            .retain(|f| stored.parents.binary_search(f).is_err());
+        self.frontier.push(idx);
+        self.store.push(&stored)?;
+        // Nothing lists the new op yet: count 0, so a new control op is
+        // effective and a new primary op is not undone.
+        self.e_count.push(0);
+        self.critical.truncate_after(at);
+        let doc_len = u32::try_from(self.doc.len()).map_err(|_| "text critical: visible length")?;
+        self.critical.push(idx + 1, &self.frontier, doc_len);
+        // Clearing (module docs): a control op's state is set aside for the
+        // next event instead of dropped; every other commit drops it.
+        self.retained = None;
+        if self.optimized
+            && self.frontier.len() == 1
+            && let Some(w) = self.walker.take()
+        {
+            bump(&mut self.stats.clears, 1);
+            if stored.kind.is_control() {
+                self.retained = Some(w);
+            }
+        }
+        Ok(())
     }
 
     /// The reach of control op `c` (spec U9): its cover for an `Undo`, the
@@ -1090,33 +1307,43 @@ fn event_low(e: &Pending) -> u32 {
 /// Membership in `Events(parents)`: everything below the critical prefix
 /// `k*` is in it; the events after it are found by one graph search, made
 /// on the first query that needs it.
-struct Past<'a> {
+struct Past<'a, 'p> {
     replica: &'a EgWalkerText,
     parents: &'a [u32],
     floor: u32,
     above: Option<BTreeSet<u32>>,
+    event: OpId,
+    supplied: Option<&'p mut dyn ReplayPast>,
+    source: WalkSource,
 }
 
-impl<'a> Past<'a> {
-    fn new(replica: &'a EgWalkerText, parents: &'a [u32], at: usize) -> Self {
+impl<'a, 'p> Past<'a, 'p> {
+    fn new(replica: &'a EgWalkerText, parents: &'a [u32], at: usize, event: OpId,
+        supplied: Option<&'p mut dyn ReplayPast>, source: WalkSource) -> Self {
         Self {
             replica,
             parents,
             floor: replica.critical.prefix_len(at),
             above: None,
+            event,
+            supplied,
+            source,
         }
     }
 
-    fn contains(&mut self, i: u32) -> bool {
+    fn contains(&mut self, i: u32, metrics: &mut ReplayMetrics) -> Result<bool, LogCorrupt> {
         if i < self.floor {
             // Prefix `k*` is closed under parents and its frontier is in
             // `Events(parents)`, so all of it is.
-            return true;
+            return Ok(true);
+        }
+        if let Some(past) = self.supplied.as_deref_mut() {
+            return metrics.question(past, self.event, self.replica.store.id(i));
         }
         let (store, parents, floor) = (&self.replica.store, self.parents, self.floor);
-        self.above
-            .get_or_insert_with(|| walker::closure_above(store, parents, floor))
-            .contains(&i)
+        Ok(self.above
+            .get_or_insert_with(|| walker::counted_closure(store, parents, floor, metrics, self.source))
+            .contains(&i))
     }
 }
 
@@ -1200,126 +1427,8 @@ impl TextReplica for EgWalkerText {
     /// docs, "Numbering"). That is a replica limit, not a validity rule.
     /// The total length of the control lists is not bounded.
     fn apply(&mut self, event: &TextEvent) -> Result<(), ReplayError> {
-        let (mut stored, at) = self.prepare_event(event)?;
-        let inserted = match stored.kind {
-            Kind::Insert => stored.len as usize,
-            _ => 0,
-        };
-        // Capacity is a replica limit, reported only after every validity
-        // check (including the range check on each path below).
-        let room = self.store.has_room(inserted, stored.parents.len());
-        let full = ReplayError::CapacityExceeded(event.id);
-        // The store keeps fewer than `u32::MAX` events and characters
-        // (every earlier push passed `has_room`), so both fit even when
-        // `room` is false.
-        let idx = u32::try_from(self.store.len()).expect("store invariant: below u32::MAX");
-        let op = Op {
-            id: stored.id,
-            kind: stored.kind,
-            pos: stored.pos,
-            len: stored.len,
-            chars_start: u32::try_from(self.store.chars())
-                .expect("store invariant: below u32::MAX"),
-        };
-
-        if stored.kind.is_control() {
-            // Control ops always go through an internal state: re-showing
-            // a character needs its place among the hidden ones (module
-            // docs, "Undo").
-            if !room {
-                return Err(full);
-            }
-            self.apply_control(&stored, at, idx);
-        } else if self.optimized && self.critical.prefix_len(at) == idx {
-            // Fast path: the parent version is the whole current version,
-            // so the event is its own transformation. Nothing covers the
-            // new op yet, so it is not undone.
-            check_range(&stored, self.doc.len())?;
-            if !room {
-                return Err(full);
-            }
-            match stored.kind {
-                Kind::Insert => self.doc.insert(op.pos as usize, op.chars_start, op.len),
-                _ => {
-                    // The targets are the document's characters there, so
-                    // their smallest number gives the exact `low`.
-                    let min = self.doc.delete(op.pos as usize, op.len as usize);
-                    stored.low = self.store.event_of_char(min);
-                }
-            }
-            bump(&mut self.stats.fast_path, 1);
-        } else {
-            let k = self.critical.prefix_len(at);
-            // A kept state passed the base check for every control op it
-            // holds, and a primary op adds none: only `base ≤ k` matters.
-            match self.walker.as_mut().filter(|w| w.base() <= k) {
-                Some(w) => {
-                    // Move the kept state in place; on error move it back
-                    // (module docs, "Validation before effect"). `w`
-                    // borrows `self.walker` mutably while `self.store` and
-                    // `self.doc` are borrowed separately: disjoint fields.
-                    let old = w.prepare().to_vec();
-                    let moves = w.move_to(&self.store, &stored.parents);
-                    let checked = check_range(&stored, w.prepare_len()).and(if room {
-                        Ok(())
-                    } else {
-                        Err(full)
-                    });
-                    if let Err(e) = checked {
-                        w.move_to(&self.store, &old);
-                        return Err(e);
-                    }
-                    // Validated: nothing below fails.
-                    stored.low = w.apply(&self.store, idx, &op, false, Some(&mut self.doc));
-                    self.stats.add_moves(moves);
-                    bump(&mut self.stats.walked, 1);
-                }
-                None => {
-                    debug_assert!(self.optimized, "the unoptimized state is rooted at 0");
-                    let (p, rejected) = self.admissible(at, u32::MAX);
-                    let (mut w, mut staged) = self.rebuild(p);
-                    bump(&mut staged.bases_rejected, rejected);
-                    staged.add_moves(w.move_to(&self.store, &stored.parents));
-                    check_range(&stored, w.prepare_len())?;
-                    if !room {
-                        return Err(full);
-                    }
-                    // Validated: nothing below fails.
-                    stored.low = w.apply(&self.store, idx, &op, false, Some(&mut self.doc));
-                    bump(&mut staged.walked, 1);
-                    self.walker = Some(w);
-                    self.stats.add(&staged);
-                }
-            }
-        }
-
-        // Commit. The new frontier: parents leave it (a frontier element is
-        // maximal, so it is in Events(parents) only if it is a parent).
-        self.frontier
-            .retain(|f| stored.parents.binary_search(f).is_err());
-        self.frontier.push(idx);
-        self.store.push(&stored);
-        // Nothing lists the new op yet: count 0, so a new control op is
-        // effective and a new primary op is not undone.
-        self.e_count.push(0);
-        self.critical.truncate_after(at);
-        let doc_len = u32::try_from(self.doc.len()).expect("visible ≤ inserted characters");
-        self.critical.push(idx + 1, &self.frontier, doc_len);
-        // Clearing (module docs): a control op's state is set aside for the
-        // next event instead of dropped; every other commit drops it.
-        self.retained = None;
-        if self.optimized
-            && self.frontier.len() == 1
-            && let Some(w) = self.walker.take()
-        {
-            bump(&mut self.stats.clears, 1);
-            if stored.kind.is_control() {
-                self.retained = Some(w);
-            }
-        }
-        Ok(())
+        self.run(event, None).map_err(ApplyError::admission)
     }
-
     fn visible(&self) -> Vec<VisibleChar> {
         let mut out = Vec::with_capacity(self.doc.len());
         for span in self.doc.spans() {

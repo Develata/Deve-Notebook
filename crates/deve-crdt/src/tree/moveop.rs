@@ -44,7 +44,8 @@
 //! though this replica has applied its creation.
 
 use super::{TreeEntry, TreeReplica};
-use crate::{ControlState, ReplayError, UndoneOp};
+use crate::replay::{ApplyError, ReplayMetrics, Step, WalkSource};
+use crate::{ControlState, LogCorrupt, ReplayError, ReplayPast, UndoneOp};
 use deve_model::{
     ActorId, Frontier, IntentKey, NodeId, NodeRef, OpId, TreeEvent, TreeMove, TreeOp,
 };
@@ -230,6 +231,8 @@ pub struct MoveTree {
     /// Log entries redone so far; observation only, outside the state
     /// invariants and ignored by `==`.
     replayed: ReplayCount,
+    #[cfg(feature = "testkit")]
+    replay_metrics: ReplayMetrics,
 }
 
 impl MoveTree {
@@ -244,30 +247,103 @@ impl MoveTree {
         self.replayed.0
     }
 
-    /// Checks the parents of `event` and returns its Lamport number.
-    ///
-    /// Precedence (W3, `docs/work/1b-b3.md`): duplicate, then missing
-    /// parent (the smallest, since `Frontier::iter` is ascending).
-    fn check_parents(&self, event: &TreeEvent) -> Result<u64, ReplayError> {
-        if self.events.contains_key(&event.id) {
-            return Err(ReplayError::DuplicateEvent(event.id));
+    /// Replays an admitted event using exact membership in its replay past.
+    /// Parents must have been applied first. Discard the replica on error.
+    pub fn apply_admitted(
+        &mut self,
+        event: &TreeEvent,
+        past: &mut impl ReplayPast,
+    ) -> Result<(), LogCorrupt> {
+        self.run(event, Some(past))
+            .map_err(|error| error.corrupt(event.id))
+    }
+
+    /// Diagnostics for admission and trusted replay.
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn replay_counters(&self) -> crate::testkit::ReplayCounters {
+        self.replay_metrics.0
+    }
+
+    fn run(&mut self, event: &TreeEvent, past: Option<&mut dyn ReplayPast>) -> Result<(), ApplyError> {
+        #[cfg(feature = "testkit")]
+        let mut metrics = std::mem::take(&mut self.replay_metrics);
+        #[cfg(not(feature = "testkit"))]
+        let mut metrics = ReplayMetrics::default();
+        let result = self.apply_event(event, past, &mut metrics);
+        #[cfg(feature = "testkit")]
+        {
+            self.replay_metrics = metrics;
         }
+        result
+    }
+
+    fn apply_event(
+        &mut self,
+        event: &TreeEvent,
+        past: Option<&mut dyn ReplayPast>,
+        metrics: &mut ReplayMetrics,
+    ) -> Result<(), ApplyError> {
+        let admission = past.is_none();
+        if admission {
+            metrics.judgment();
+            if self.events.contains_key(&event.id) {
+                return Err(ReplayError::DuplicateEvent(event.id).into());
+            }
+        }
+        let lamport = self.check_parents(event, admission)?;
+        match &event.op {
+            TreeOp::Move(m) => {
+                let child = self.check_move(event, m, lamport, admission, metrics)?;
+                let kind = match m.child {
+                    NodeRef::New(_) => Kind::Create,
+                    NodeRef::Existing(_) => Kind::Move,
+                };
+                self.register(event, lamport, kind)?;
+                self.apply_move(event, m, child, lamport)?;
+            }
+            TreeOp::Undo { target } => {
+                let covers = self.cover(event, target, lamport, past, metrics)?;
+                self.register(event, lamport, Kind::Control)?;
+                self.apply_control(event, ControlOp::Undo { covers })?;
+            }
+            TreeOp::Revert { targets } => {
+                self.check_revert(event, targets, lamport, past, metrics)?;
+                self.register(event, lamport, Kind::Control)?;
+                self.apply_control(event, ControlOp::Revert { targets: targets.clone() })?;
+            }
+        }
+        Ok(())
+    }
+
+    fn register(&mut self, event: &TreeEvent, lamport: u64, kind: Kind) -> Step<()> {
+        use std::collections::btree_map::Entry;
+        let Entry::Vacant(slot) = self.events.entry(event.id) else {
+            return Err("tree register: duplicate event");
+        };
+        slot.insert(Applied { lamport, parents: event.parents.clone(), kind });
+        Ok(())
+    }
+
+    /// Maps parents in ID order and computes the Lamport number.
+    fn check_parents(&self, event: &TreeEvent, admission: bool) -> Result<u64, ApplyError> {
         // lamport(e) = 1 + max{lamport(p) : p ∈ parents}, max ∅ = 0.
         let mut max = 0;
         for parent in event.parents.iter() {
             match self.events.get(parent) {
                 Some(applied) => max = max.max(applied.lamport),
-                None => {
+                None if admission => {
                     return Err(ReplayError::MissingParent {
                         event: event.id,
                         parent: *parent,
-                    });
+                    }.into());
                 }
+                None => return Err("tree parents: missing parent".into()),
             }
         }
         // A Lamport number grows by one per causal step, so it is bounded
         // by the number of applied events; it cannot overflow a u64.
-        Ok(max + 1)
+        Ok(max.checked_add(1).ok_or("tree parents: Lamport overflow")?)
     }
 
     /// V4 and the reserved-node rule for a move, after the parent checks.
@@ -277,25 +353,33 @@ impl MoveTree {
     /// decoded child, then `UnknownNode` for the child, then `UnknownNode`
     /// for the new parent. A `New` move's own node is not in its past, so a
     /// `New` move under itself is `UnknownNode`.
-    fn check_move(&self, event: &TreeEvent, m: &TreeMove) -> Result<NodeId, ReplayError> {
+    fn check_move(
+        &self, event: &TreeEvent, m: &TreeMove, lamport: u64, admission: bool,
+        metrics: &mut ReplayMetrics,
+    ) -> Result<NodeId, ApplyError> {
         let child = child_of(event.id, m);
         if child.is_reserved() {
-            return Err(ReplayError::ReservedNode {
-                event: event.id,
-                node: child,
+            return Err(if admission {
+                ReplayError::ReservedNode { event: event.id, node: child }.into()
+            } else {
+                "tree move: reserved child".into()
             });
         }
-        if matches!(m.child, NodeRef::Existing(_)) && !self.created_in_past(&event.parents, child) {
-            return Err(ReplayError::UnknownNode {
-                event: event.id,
-                node: child,
-            });
-        }
-        if !m.new_parent.is_reserved() && !self.created_in_past(&event.parents, m.new_parent) {
-            return Err(ReplayError::UnknownNode {
-                event: event.id,
-                node: m.new_parent,
-            });
+        for (node, reason) in [
+            (matches!(m.child, NodeRef::Existing(_)).then_some(child), "tree move: child creator"),
+            ((!m.new_parent.is_reserved()).then_some(m.new_parent), "tree move: parent creator"),
+        ] {
+            let Some(node) = node else { continue };
+            let creator = OpId(node.0);
+            let created = self.events.get(&creator).filter(|e| e.kind == Kind::Create);
+            if admission {
+                metrics.judgment();
+                if created.is_none() || !self.in_past(&event.parents, creator, metrics) {
+                    return Err(ReplayError::UnknownNode { event: event.id, node }.into());
+                }
+            } else if !created.is_some_and(|e| e.lamport < lamport) {
+                return Err(reason.into());
+            }
         }
         Ok(child)
     }
@@ -310,21 +394,36 @@ impl MoveTree {
     /// A move `o` is covered iff `key(o) = target` and `o` is in the
     /// `Undo`'s replay past (§1; no horizon in rules v1). Control ops are
     /// never in `by_intent`, so they are never covered.
-    fn check_undo(&self, event: &TreeEvent, target: &IntentKey) -> Result<Vec<OpId>, ReplayError> {
+    fn cover(
+        &self, event: &TreeEvent, target: &IntentKey, lamport: u64,
+        past: Option<&mut dyn ReplayPast>, metrics: &mut ReplayMetrics,
+    ) -> Result<Vec<OpId>, ApplyError> {
         let candidates = self.by_intent.get(target).map_or(&[][..], Vec::as_slice);
-        let covers: Vec<OpId> = match candidates.iter().map(|o| self.events[o].lamport).min() {
-            None => Vec::new(),
-            Some(floor) => {
-                let past = self.past_from(&event.parents, floor);
-                candidates
-                    .iter()
-                    .copied()
-                    .filter(|o| past.contains(o))
-                    .collect()
+        let admission = past.is_none();
+        let mut covers = Vec::new();
+        if let Some(past) = past {
+            for &candidate in candidates {
+                if metrics.question(past, event.id, candidate)? {
+                    let covered = self.events.get(&candidate).ok_or("tree cover: move missing")?;
+                    if covered.lamport >= lamport {
+                        return Err("tree cover: move Lamport order".into());
+                    }
+                    covers.push(candidate);
+                }
             }
-        };
+        } else {
+            if let Some(floor) = candidates.iter().map(|o| self.events[o].lamport).min() {
+                let found = self.past_from(&event.parents, floor, WalkSource::Cover, metrics);
+                covers.extend(candidates.iter().copied().filter(|o| found.contains(o)));
+            }
+            metrics.judgment();
+        }
         if covers.is_empty() {
-            return Err(ReplayError::EmptyUndo(event.id));
+            return Err(if admission {
+                ReplayError::EmptyUndo(event.id).into()
+            } else {
+                "tree cover: empty cover".into()
+            });
         }
         Ok(covers)
     }
@@ -335,10 +434,37 @@ impl MoveTree {
     /// The reach rule of V1 needs no check under rules v1: with an empty
     /// horizon nothing is frozen, and every target's reach is non-empty
     /// (an `Undo` covers at least one move, and a `Revert` has a target).
-    fn check_revert(&self, event: &TreeEvent, targets: &[OpId]) -> Result<(), ReplayError> {
-        let invalid = Err(ReplayError::InvalidRevert(event.id));
-        if targets.is_empty() || targets.windows(2).any(|w| w[0] >= w[1]) {
-            return invalid;
+    fn check_revert(
+        &self, event: &TreeEvent, targets: &[OpId], lamport: u64,
+        past: Option<&mut dyn ReplayPast>, metrics: &mut ReplayMetrics,
+    ) -> Result<(), ApplyError> {
+        let admission = past.is_none();
+        let invalid = |reason| if admission {
+            ApplyError::Admission(ReplayError::InvalidRevert(event.id))
+        } else {
+            ApplyError::Materialize(reason)
+        };
+        if admission {
+            metrics.judgment();
+        }
+        if targets.is_empty() {
+            return Err(invalid("tree revert: empty targets"));
+        }
+        if targets.windows(2).any(|w| w[0] >= w[1]) {
+            return Err(invalid("tree revert: target order"));
+        }
+        if let Some(past) = past {
+            for &target in targets {
+                let applied = self.events.get(&target).filter(|e| e.kind == Kind::Control)
+                    .ok_or("tree revert: target control lookup")?;
+                if !metrics.question(past, event.id, target)? {
+                    return Err("tree revert: target outside past".into());
+                }
+                if applied.lamport >= lamport {
+                    return Err("tree revert: target Lamport order".into());
+                }
+            }
+            return Ok(());
         }
         let mut floor = u64::MAX;
         for t in targets {
@@ -346,24 +472,14 @@ impl MoveTree {
                 Some(applied) if applied.kind == Kind::Control => {
                     floor = floor.min(applied.lamport);
                 }
-                _ => return invalid,
+                _ => return Err(invalid("tree revert: target control lookup")),
             }
         }
-        let past = self.past_from(&event.parents, floor);
+        let past = self.past_from(&event.parents, floor, WalkSource::Revert, metrics);
         if targets.iter().all(|t| past.contains(t)) {
             Ok(())
         } else {
-            invalid
-        }
-    }
-
-    /// Whether `node` was created by an applied `New` move in the closure
-    /// of `parents` (V4). An undone creation still counts.
-    fn created_in_past(&self, parents: &Frontier, node: NodeId) -> bool {
-        let creator = OpId(node.0);
-        match self.events.get(&creator) {
-            Some(applied) if applied.kind == Kind::Create => self.in_past(parents, creator),
-            _ => false,
+            Err(invalid("tree revert: target outside past"))
         }
     }
 
@@ -377,11 +493,12 @@ impl MoveTree {
     /// layer of `k` ops that all name the `k` ops of the layer below as
     /// parents is `k²` edges for `2k` ops. The walk stops as soon as it
     /// finds `target`.
-    fn in_past(&self, parents: &Frontier, target: OpId) -> bool {
+    fn in_past(&self, parents: &Frontier, target: OpId, metrics: &mut ReplayMetrics) -> bool {
         let floor = self.events[&target].lamport;
         let mut seen = BTreeSet::new();
         let mut stack: Vec<OpId> = parents.iter().copied().collect();
         while let Some(op) = stack.pop() {
+            metrics.visit(WalkSource::V4);
             if op == target {
                 return true;
             }
@@ -405,10 +522,11 @@ impl MoveTree {
     /// O((P + E) log n), as for [`MoveTree::in_past`], with `E` the parent
     /// edges of the ops expanded: those in the closure strictly above
     /// `floor`.
-    fn past_from(&self, parents: &Frontier, floor: u64) -> BTreeSet<OpId> {
+    fn past_from(&self, parents: &Frontier, floor: u64, source: WalkSource, metrics: &mut ReplayMetrics) -> BTreeSet<OpId> {
         let mut found = BTreeSet::new();
         let mut stack: Vec<OpId> = parents.iter().copied().collect();
         while let Some(op) = stack.pop() {
+            metrics.visit(source);
             let applied = &self.events[&op];
             if applied.lamport >= floor && found.insert(op) && applied.lamport > floor {
                 stack.extend(applied.parents.iter().copied());
@@ -432,20 +550,8 @@ impl MoveTree {
     /// tree, which does not reflect it yet), which keeps invariant 4, and
     /// [`MoveTree::replay_prefix`]`(k + 1)` undoes the `k` newer moves and
     /// redoes them after it.
-    fn apply_move(&mut self, event: &TreeEvent, m: &TreeMove, child: NodeId, lamport: u64) {
+    fn apply_move(&mut self, event: &TreeEvent, m: &TreeMove, child: NodeId, lamport: u64) -> Step<()> {
         let ts = (lamport, event.id);
-        let kind = match m.child {
-            NodeRef::New(_) => Kind::Create,
-            NodeRef::Existing(_) => Kind::Move,
-        };
-        self.events.insert(
-            event.id,
-            Applied {
-                lamport,
-                parents: event.parents.clone(),
-                kind,
-            },
-        );
         let key = IntentKey {
             author: event.author,
             intent: event.intent,
@@ -470,7 +576,7 @@ impl MoveTree {
                 child,
             },
         );
-        self.replay_prefix(k + 1);
+        self.replay_prefix(k + 1)
     }
 
     /// Applies a validated control op (spec §4, incremental semantics).
@@ -485,15 +591,7 @@ impl MoveTree {
     /// 4. If some bit changed, replay the log from the smallest changed
     ///    timestamp, inclusive; otherwise leave the tree and log as they
     ///    are.
-    fn apply_control(&mut self, event: &TreeEvent, lamport: u64, op: ControlOp) {
-        self.events.insert(
-            event.id,
-            Applied {
-                lamport,
-                parents: event.parents.clone(),
-                kind: Kind::Control,
-            },
-        );
+    fn apply_control(&mut self, event: &TreeEvent, op: ControlOp) -> Step<()> {
         let mut changed_undos = Vec::new();
         let mut work = BTreeSet::new();
         match &op {
@@ -503,7 +601,7 @@ impl MoveTree {
                     let listed_by = &mut self
                         .controls
                         .get_mut(&t)
-                        .expect("validated: targets are applied control ops")
+                        .ok_or("tree list: target control lookup")?
                         .listed_by;
                     // Listers arrive in any order; keep them ascending, so
                     // that the state does not depend on the delivery order.
@@ -554,8 +652,9 @@ impl MoveTree {
             // Invariant 4: the entries with `ts ≥ t0` are a prefix, and
             // `t0` itself is logged, so the prefix is non-empty.
             let k = self.log.partition_point(|entry| entry.ts >= t0);
-            self.replay_prefix(k);
+            self.replay_prefix(k)?;
         }
+        Ok(())
     }
 
     /// Recomputes `effective` for the control ops in `work` and, where one
@@ -609,7 +708,7 @@ impl MoveTree {
     ///
     /// Cost, with `N` placed nodes and depth `d`: O(k · (d + 1) · log N),
     /// plus one name clone per applied move and per restored entry.
-    fn replay_prefix(&mut self, k: usize) {
+    fn replay_prefix(&mut self, k: usize) -> Step<()> {
         self.replayed.0 = self
             .replayed
             .0
@@ -627,9 +726,10 @@ impl MoveTree {
                 // overwritten right after.
                 let name = std::mem::take(&mut entry.name);
                 let (ts, child, new_parent) = (entry.ts, entry.child, entry.new_parent);
-                *entry = do_op(&mut self.tree, ts, child, new_parent, name);
+                *entry = do_op(&mut self.tree, ts, child, new_parent, name)?;
             }
         }
+        Ok(())
     }
 
     /// `reach(c)` of every control op (U9): the moves an `Undo` covers, and
@@ -694,23 +794,7 @@ impl TreeReplica for MoveTree {
     ///   the replay redoes every later move, and each cycle check walks the
     ///   chain, `O(k²)` parent links in all.
     fn apply(&mut self, event: &TreeEvent) -> Result<(), ReplayError> {
-        let lamport = self.check_parents(event)?;
-        match &event.op {
-            TreeOp::Move(m) => {
-                let child = self.check_move(event, m)?;
-                self.apply_move(event, m, child, lamport);
-            }
-            TreeOp::Undo { target } => {
-                let covers = self.check_undo(event, target)?;
-                self.apply_control(event, lamport, ControlOp::Undo { covers });
-            }
-            TreeOp::Revert { targets } => {
-                self.check_revert(event, targets)?;
-                let targets = targets.clone();
-                self.apply_control(event, lamport, ControlOp::Revert { targets });
-            }
-        }
-        Ok(())
+        self.run(event, None).map_err(ApplyError::admission)
     }
 
     fn nodes(&self) -> BTreeMap<NodeId, TreeEntry> {
@@ -770,8 +854,8 @@ fn do_op(
     child: NodeId,
     new_parent: NodeId,
     name: String,
-) -> LogMove {
-    let undo = if child == new_parent || is_ancestor(tree, child, new_parent) {
+) -> Step<LogMove> {
+    let undo = if child == new_parent || is_ancestor(tree, child, new_parent)? {
         Undo::Skipped
     } else {
         // `insert` hands back the displaced entry by value, so the old
@@ -786,13 +870,13 @@ fn do_op(
             Some(old) => Undo::Was(old),
         }
     };
-    LogMove {
+    Ok(LogMove {
         ts,
         undo,
         new_parent,
         name,
         child,
-    }
+    })
 }
 
 /// Fig. 4 lines 32–35: reverts one logged move.
@@ -826,14 +910,14 @@ fn undo_op(tree: &mut BTreeMap<NodeId, TreeEntry>, entry: &LogMove) {
 /// (`ROOT`, `TRASH` or an unplaced created node) within `tree.len()`
 /// steps. The loop is bounded by that so that a broken invariant panics
 /// instead of hanging.
-fn is_ancestor(tree: &BTreeMap<NodeId, TreeEntry>, anc: NodeId, node: NodeId) -> bool {
+fn is_ancestor(tree: &BTreeMap<NodeId, TreeEntry>, anc: NodeId, node: NodeId) -> Step<bool> {
     let mut cur = node;
     for _ in 0..=tree.len() {
         match tree.get(&cur) {
-            None => return false,
-            Some(entry) if entry.parent == anc => return true,
+            None => return Ok(false),
+            Some(entry) if entry.parent == anc => return Ok(true),
             Some(entry) => cur = entry.parent,
         }
     }
-    unreachable!("move-op invariant broken: the tree has a cycle")
+    Err("tree ancestor: cycle in placed nodes")
 }

@@ -71,14 +71,15 @@
 //! link costs `O(L log L)`.
 
 use super::store::{Kind, Store};
+use crate::replay::Step;
 use std::collections::{BTreeMap, BinaryHeap};
 
 /// Counts of one version, by event index (module docs).
 pub(super) trait Counts {
     /// The count of event `i`.
-    fn get(&self, i: u32) -> u32;
+    fn get(&self, i: u32) -> Step<u32>;
     /// Sets the count of event `i`.
-    fn set(&mut self, i: u32, value: u32);
+    fn set(&mut self, i: u32, value: u32) -> Step<()>;
 }
 
 /// A primary op whose undone bit changed, and its new value.
@@ -106,6 +107,12 @@ struct Cascade {
     edges: u64,
 }
 
+impl Cascade {
+    fn was_effective(&self, op: u32) -> Step<bool> {
+        self.before.get(&op).copied().ok_or("control cascade: missing prior state")
+    }
+}
+
 /// Turns control op `c` (of `kind`, listing `list`) on or off (module
 /// docs, "Propagation") and returns the net flips of primary ops,
 /// ascending by op, with the number of list entries visited (a cost
@@ -122,19 +129,19 @@ pub(super) fn propagate(
     list: &[u32],
     on: bool,
     counts: &mut impl Counts,
-) -> (Vec<Flip>, u64) {
+) -> Step<(Vec<Flip>, u64)> {
     let mut cascade = Cascade::default();
-    contribute(kind, list.iter().copied(), on, counts, &mut cascade);
+    contribute(kind, list.iter().copied(), on, counts, &mut cascade)?;
     while let Some(t) = cascade.heap.pop() {
         // Duplicates are adjacent in a max-heap of equal keys.
         while cascade.heap.peek() == Some(&t) {
             cascade.heap.pop();
         }
-        let was = cascade.before[&t];
-        let now = counts.get(t) == 0;
+        let was = cascade.was_effective(t)?;
+        let now = counts.get(t)? == 0;
         if was != now {
-            let kind = store.rec(t).kind;
-            contribute(kind, store.ctl(t), now, counts, &mut cascade);
+            let kind = store.try_rec(t)?.kind;
+            contribute(kind, store.try_ctl(t)?, now, counts, &mut cascade)?;
         }
     }
     // The first transition of an op starts from its state before the
@@ -142,14 +149,14 @@ pub(super) fn propagate(
     let mut touched = cascade.touched;
     touched.sort_by_key(|&(o, _)| o);
     touched.dedup_by_key(|&mut (o, _)| o);
-    let flips = touched
-        .into_iter()
-        .filter_map(|(op, before)| {
-            let undone = counts.get(op) > 0;
-            (undone != before).then_some(Flip { op, undone })
-        })
-        .collect();
-    (flips, cascade.edges)
+    let mut flips = Vec::new();
+    for (op, before) in touched {
+        let undone = counts.get(op)? > 0;
+        if undone != before {
+            flips.push(Flip { op, undone });
+        }
+    }
+    Ok((flips, cascade.edges))
 }
 
 /// Adds (`on`) or removes one control op's contribution to the counts of
@@ -160,15 +167,19 @@ fn contribute(
     on: bool,
     counts: &mut impl Counts,
     cascade: &mut Cascade,
-) {
+) -> Step<()> {
     for t in list {
         cascade.edges = cascade.edges.saturating_add(1);
-        let old = counts.get(t);
+        let old = counts.get(t)?;
         // No underflow: an op's contribution is removed only while it is
         // on (module docs). No overflow: a count is at most the number of
         // stored events.
-        let new = if on { old + 1 } else { old - 1 };
-        counts.set(t, new);
+        let new = if on {
+            old.checked_add(1).ok_or("control contribute: count overflow")?
+        } else {
+            old.checked_sub(1).ok_or("control contribute: count underflow")?
+        };
+        counts.set(t, new)?;
         match kind {
             Kind::Undo => {
                 if (old == 0) != (new == 0) {
@@ -179,9 +190,10 @@ fn contribute(
                 cascade.before.entry(t).or_insert(old == 0);
                 cascade.heap.push(t);
             }
-            Kind::Insert | Kind::Delete => unreachable!("only control ops contribute"),
+            Kind::Insert | Kind::Delete => return Err("control contribute: primary source"),
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -191,11 +203,12 @@ mod tests {
     struct Flat(Vec<u32>);
 
     impl Counts for Flat {
-        fn get(&self, i: u32) -> u32 {
-            self.0[i as usize]
+        fn get(&self, i: u32) -> Step<u32> {
+            Ok(self.0[i as usize])
         }
-        fn set(&mut self, i: u32, value: u32) {
+        fn set(&mut self, i: u32, value: u32) -> Step<()> {
             self.0[i as usize] = value;
+            Ok(())
         }
     }
 
@@ -215,7 +228,7 @@ mod tests {
             true,
             &mut counts,
             &mut cascade,
-        );
+        ).unwrap();
         assert_eq!(cascade.edges, u64::MAX);
         assert_eq!(counts.0, vec![1, 1, 1, 0]);
     }
