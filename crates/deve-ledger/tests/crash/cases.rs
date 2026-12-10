@@ -368,6 +368,15 @@ pub fn scenario(name: &str, input: &str) -> Scenario {
         )),
         "rebuild" => {
             setup.push(write(&["g1", "c0", "m1", "tm"]));
+            let a = text_op(&world, "m1", insert(0, "x"), &[world.id("tm")], &[], 9501);
+            let b = text_op(&world, "m1", insert(0, "y"), &[world.id("tm")], &[], 9502);
+            // Arrival gives the larger sibling its parent's chain. Rebuild
+            // projects siblings in OpId order and gives it to the smaller one.
+            let [first, second] = if a.id > b.id { [a, b] } else { [b, a] };
+            setup.push(step(
+                Work::Batch(vec![frame(&first), frame(&second)]),
+                timed,
+            ));
             let child = text_op(&world, "c0", insert(0, "q"), &[world.id("t0")], &[], 1234);
             setup.push(settle(vec![frame(&child)]));
             setup.push(step(

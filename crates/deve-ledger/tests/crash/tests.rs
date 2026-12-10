@@ -5,6 +5,7 @@ use crate::persistent::{Directory, NO_TIME};
 use crate::support::repo;
 use deve_ledger::store::{CrashCut, Limits, Store, StoreError, with_repair_observer};
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::rc::Rc;
@@ -118,6 +119,13 @@ fn check_case(name: &str, sites: &[&str], inside_commit: bool, absent: &[&str]) 
     let p = Candidate::new(&scenario, vec![]);
     let pt = (!trace.progress.committed.is_empty())
         .then(|| Candidate::new(&scenario, trace.progress.committed.clone()));
+    if name == "rebuild" {
+        assert_ne!(
+            p.tables["reach_R_op"],
+            pt.as_ref().unwrap().tables["reach_R_op"],
+            "rebuild must change the replay-index rows"
+        );
+    }
     if name != "queued" {
         eprintln!(
             "write set {name}: {:?}",
@@ -125,6 +133,7 @@ fn check_case(name: &str, sites: &[&str], inside_commit: bool, absent: &[&str]) 
                 .map_or_else(Vec::new, |pt| oracle::write_set(&p, pt))
         );
     }
+    let mut ops_pages = [BTreeSet::new(), BTreeSet::new()];
     for target in selected {
         let directory = copy_store(&baseline.0);
         // For the atomicity negative control, arm publication by its
@@ -152,6 +161,14 @@ fn check_case(name: &str, sites: &[&str], inside_commit: bool, absent: &[&str]) 
             reached
         };
         kill(name, &mut process, &reached);
+        for (site, ordinals) in ["ops_page.before.", "ops_page.after."]
+            .into_iter()
+            .zip(&mut ops_pages)
+        {
+            if let Some(ordinal) = reached.name.strip_prefix(site) {
+                ordinals.insert(ordinal.parse::<usize>().unwrap());
+            }
+        }
         if name == "queued" {
             let [first] = process.progress.committed.as_slice() else {
                 panic!(
@@ -183,6 +200,12 @@ fn check_case(name: &str, sites: &[&str], inside_commit: bool, absent: &[&str]) 
         let extra = inflight.and(pt.as_ref());
         let candidate = oracle::select(&actual, &oracle::allowed(p, extra, reached.cut));
         oracle::verify(&scenario, &directory.0, &process.progress, candidate);
+    }
+    if name == "waiting-committed" {
+        let [before, after] = ops_pages;
+        assert!(before.len() >= 3, "replacement page kills: {before:?}");
+        assert_eq!(before, after, "replacement page kills on both sides");
+        eprintln!("{name} replacement page kills: before={before:?} after={after:?}");
     }
 }
 
@@ -230,6 +253,31 @@ fn crash_create() {
             .cloned(),
     );
     let initial = oracle::inspect(&directory.0);
+    let recreate = |path: &Path| {
+        cases::reset_generations();
+        Store::create(
+            path,
+            &crate::harness::descriptor(),
+            repo("R1"),
+            cases::options(initial.limits),
+            NO_TIME,
+        )
+        .unwrap()
+        .close()
+        .unwrap();
+    };
+    let retry_control = Directory::new();
+    recreate(&retry_control.0);
+    let retried = oracle::inspect(&retry_control.0);
+    let generation = |inspection: &deve_ledger::store::StoreInspection| {
+        inspection.tables["counters"]
+            .iter()
+            .find(|(key, _)| key == b"generation")
+            .unwrap()
+            .1
+            .clone()
+    };
+    assert_ne!(generation(&initial), generation(&retried));
     for barrier in sites {
         let directory = Directory::new();
         let mut child = Process::start("create", "", &directory.0, &barrier.name, false);
@@ -248,15 +296,21 @@ fn crash_create() {
         } else {
             assert_missing(&directory.0);
         }
-        cases::create(&directory.0, initial.limits).close().unwrap();
-        assert_eq!(oracle::inspect(&directory.0), initial);
-        assert!(fs::read_dir(&directory.0).unwrap().all(|entry| {
-            !entry
-                .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .ends_with(".tmp")
-        }));
+        recreate(&directory.0);
+        let expected = if published { &initial } else { &retried };
+        assert_eq!(&oracle::inspect(&directory.0), expected);
+        assert_no_temps(&directory.0);
+    }
+}
+
+fn assert_no_temps(path: &Path) {
+    for entry in fs::read_dir(path).unwrap() {
+        let entry = entry.unwrap();
+        assert!(
+            !entry.file_name().to_string_lossy().ends_with(".tmp"),
+            "leftover temporary store: {:?}",
+            entry.path()
+        );
     }
 }
 
@@ -313,6 +367,7 @@ fn crash_open_racing_init() {
         cases::create(&directory.0, expected.limits)
             .close()
             .unwrap();
+        assert_no_temps(&directory.0);
     }
 }
 
@@ -448,7 +503,8 @@ fn crash_settle_waiting_to_committed() {
             &[
                 "old_claim_ops.after",
                 "old_pages.after",
-                "ops_page.before@first",
+                "ops_page.before",
+                "ops_page.after",
             ],
         ]
         .concat(),

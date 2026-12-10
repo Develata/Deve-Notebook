@@ -231,7 +231,8 @@ pub struct Process {
     lines: Receiver<String>,
     reader: Option<thread::JoinHandle<()>>,
     token: String,
-    deadline: Instant,
+    case: String,
+    started: Instant,
     pub progress: Progress,
 }
 
@@ -261,6 +262,7 @@ impl Process {
         if quick {
             command.env(QUICK, "1");
         }
+        let started = Instant::now();
         let mut child = command.spawn().unwrap();
         let pipe = child.stdin.take().unwrap();
         let stdout = child.stdout.take().unwrap();
@@ -284,7 +286,8 @@ impl Process {
             lines,
             reader: Some(reader),
             token,
-            deadline: Instant::now() + TIMEOUT,
+            case: name.to_owned(),
+            started,
             progress: Progress::default(),
         }
     }
@@ -298,7 +301,7 @@ impl Process {
     }
 
     pub fn recv(&mut self) -> Option<&str> {
-        match self.recv_until(self.deadline) {
+        match self.recv_until(self.started + TIMEOUT) {
             Ok(line) => Some(line),
             Err(RecvTimeoutError::Disconnected) => None,
             Err(RecvTimeoutError::Timeout) => panic!("child handshake timeout"),
@@ -332,14 +335,26 @@ impl Process {
         while self.recv().is_some() {
             self.ack();
         }
-        assert!(self.child.wait().unwrap().success(), "child failed");
+        let status = self.child.wait().unwrap();
+        self.log_elapsed(status);
+        assert!(status.success(), "child failed");
     }
 
     pub fn kill(&mut self) -> i32 {
         self.child.kill().unwrap();
-        let signal = self.child.wait().unwrap().signal();
+        let status = self.child.wait().unwrap();
+        self.log_elapsed(status);
+        let signal = status.signal();
         assert_eq!(signal, Some(9), "child did not die from SIGKILL");
         signal.unwrap()
+    }
+
+    fn log_elapsed(&self, status: std::process::ExitStatus) {
+        eprintln!(
+            "crash child {} elapsed={:?} limit={TIMEOUT:?} {status}",
+            self.case,
+            self.started.elapsed()
+        );
     }
 
     pub fn delay_after_begin(&mut self, n: u64, delay: Duration) -> CrashCut {
