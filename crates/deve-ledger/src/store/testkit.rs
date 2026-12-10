@@ -334,12 +334,19 @@ impl Store {
     /// Setup for cold-load measurements can share the transaction's replicas.
     pub fn test_ingest_history(&mut self, frames: &[&[u8]]) -> Result<Vec<crate::Response>> {
         let clock = &|| None;
-        self.run_delivery(clock, |engine| {
-            frames
-                .iter()
-                .map(|frame| engine.deliver(frame, clock))
-                .collect()
-        })
+        self.run_delivery(
+            clock,
+            |_| super::CrashContent::Frames {
+                start: 0,
+                end: frames.len(),
+            },
+            |engine| {
+                frames
+                    .iter()
+                    .map(|frame| engine.deliver(frame, clock))
+                    .collect()
+            },
+        )
     }
 
     /// Writes a single fixture frame into dag_log, without touching other tables.

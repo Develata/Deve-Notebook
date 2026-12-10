@@ -306,7 +306,7 @@ impl ReadView<'_> {
 }
 
 #[cfg(feature = "testkit")]
-type TableRows = Vec<(Vec<u8>, Vec<u8>)>;
+pub(super) type TableRows = Vec<(Vec<u8>, Vec<u8>)>;
 
 #[cfg(feature = "testkit")]
 impl Store {
@@ -339,6 +339,8 @@ impl ReadView<'_> {
                 .store
                 .observations
                 .load(|| super::engine::load_text(rows, &self.store.versions, *doc))?;
+            #[cfg(feature = "testkit")]
+            super::crash::barrier("read_text", "install");
             Ok(Some(deve_crdt::text::to_string(&text.replica.visible())))
         })
     }

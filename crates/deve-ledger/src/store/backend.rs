@@ -1,0 +1,190 @@
+//! Count I/O and observe physical barriers without changing the probed file.
+
+use redb::{BackendError, StorageBackend, backends::FileBackend};
+use std::ops::Bound;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+/// Calls passed through to redb's file backend and their byte counts.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct StorageIo {
+    /// Read calls.
+    pub reads: u64,
+    /// Bytes requested by reads.
+    pub read_bytes: u64,
+    /// Write calls.
+    pub writes: u64,
+    /// Bytes passed to writes.
+    pub written_bytes: u64,
+    /// Data synchronization calls.
+    pub syncs: u64,
+    /// File resize calls.
+    pub resizes: u64,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct Counts {
+    reads: AtomicU64,
+    read_bytes: AtomicU64,
+    writes: AtomicU64,
+    written_bytes: AtomicU64,
+    syncs: AtomicU64,
+    resizes: AtomicU64,
+}
+
+impl Counts {
+    pub(super) fn snapshot(&self) -> StorageIo {
+        StorageIo {
+            reads: self.reads.load(Relaxed),
+            read_bytes: self.read_bytes.load(Relaxed),
+            writes: self.writes.load(Relaxed),
+            written_bytes: self.written_bytes.load(Relaxed),
+            syncs: self.syncs.load(Relaxed),
+            resizes: self.resizes.load(Relaxed),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct ObservedFile {
+    inner: FileBackend,
+    counts: Arc<Counts>,
+    #[cfg(feature = "testkit")]
+    primary: std::sync::Mutex<Option<u8>>,
+}
+
+impl ObservedFile {
+    pub(super) fn new(inner: FileBackend, counts: Arc<Counts>) -> Self {
+        Self {
+            inner,
+            counts,
+            #[cfg(feature = "testkit")]
+            primary: Default::default(),
+        }
+    }
+
+    #[cfg(feature = "testkit")]
+    fn observe_header(&self, offset: u64, bytes: &[u8], write: bool) {
+        // redb 5.0.0, tree_store/page_store/header.rs:46–61, 489–501.
+        // A read establishes the baseline, but only a successful write
+        // can flip the on-disk bit. The wrapper issues no extra file I/O.
+        if offset == 0 && bytes.len() >= 10 && bytes.starts_with(b"redb\x1a\x0a\xa9\x0d\x0a") {
+            let bit = bytes[9] & 1;
+            if self
+                .primary
+                .lock()
+                .unwrap()
+                .replace(bit)
+                .is_some_and(|old| write && old != bit)
+            {
+                super::crash::primary_written();
+            }
+        }
+    }
+}
+
+impl StorageBackend for ObservedFile {
+    fn len(&self) -> Result<u64, BackendError> {
+        self.inner.len()
+    }
+
+    fn read(&self, offset: u64, out: &mut [u8]) -> Result<(), BackendError> {
+        self.counts.reads.fetch_add(1, Relaxed);
+        self.counts.read_bytes.fetch_add(out.len() as u64, Relaxed);
+        let result = self.inner.read(offset, out);
+        #[cfg(feature = "testkit")]
+        if result.is_ok() && super::crash::armed() {
+            self.observe_header(offset, out, false);
+        }
+        result
+    }
+
+    fn set_len(&self, len: u64) -> Result<(), BackendError> {
+        #[cfg(feature = "testkit")]
+        super::crash::barrier("set_len", "before");
+        self.counts.resizes.fetch_add(1, Relaxed);
+        let result = self.inner.set_len(len);
+        #[cfg(feature = "testkit")]
+        super::crash::barrier("set_len", "after");
+        result
+    }
+
+    fn write(&self, offset: u64, data: &[u8]) -> Result<(), BackendError> {
+        #[cfg(feature = "testkit")]
+        let site = if offset != 0 {
+            "write"
+        } else if data.starts_with(&[0; 9]) {
+            "header_without_magic"
+        } else {
+            "header_with_magic"
+        };
+        #[cfg(feature = "testkit")]
+        super::crash::barrier(site, "before");
+        self.counts.writes.fetch_add(1, Relaxed);
+        self.counts
+            .written_bytes
+            .fetch_add(data.len() as u64, Relaxed);
+        let result = self.inner.write(offset, data);
+        #[cfg(feature = "testkit")]
+        {
+            if result.is_ok() && super::crash::armed() {
+                self.observe_header(offset, data, true);
+            }
+            super::crash::barrier(site, "after");
+        }
+        result
+    }
+
+    fn sync_data(&self) -> Result<(), BackendError> {
+        #[cfg(feature = "testkit")]
+        super::crash::barrier("sync_data", "before");
+        self.counts.syncs.fetch_add(1, Relaxed);
+        let result = self.inner.sync_data();
+        #[cfg(feature = "testkit")]
+        {
+            // redb 5.0.0, tree_store/page_store/page_manager.rs:1855
+            // swaps the primary, :1867 writes the header, :1869 flushes it.
+            // cached_file.rs:724–727 drains writes then calls sync_data.
+            // The two-phase preliminary flush (:1850) and growth syncs
+            // have not switched the primary. The shrink (:1884) and any
+            // later I/O are already published.
+            if result.is_ok() {
+                super::crash::synced();
+            }
+            super::crash::barrier("sync_data", "after");
+        }
+        result
+    }
+
+    fn close(&self) -> Result<(), BackendError> {
+        self.inner.close()
+    }
+
+    fn try_lock_range(&self, start: Bound<u64>, end: Bound<u64>) -> Result<bool, BackendError> {
+        self.inner.try_lock_range(start, end)
+    }
+
+    fn try_lock_shared_range(
+        &self,
+        start: Bound<u64>,
+        end: Bound<u64>,
+    ) -> Result<bool, BackendError> {
+        self.inner.try_lock_shared_range(start, end)
+    }
+
+    fn lock_range(&self, start: Bound<u64>, end: Bound<u64>) -> Result<(), BackendError> {
+        self.inner.lock_range(start, end)
+    }
+
+    fn lock_shared_range(&self, start: Bound<u64>, end: Bound<u64>) -> Result<(), BackendError> {
+        self.inner.lock_shared_range(start, end)
+    }
+
+    fn unlock_range(&self, start: Bound<u64>, end: Bound<u64>) -> Result<(), BackendError> {
+        self.inner.unlock_range(start, end)
+    }
+
+    fn query_lock_range(&self, start: Bound<u64>, end: Bound<u64>) -> Result<bool, BackendError> {
+        self.inner.query_lock_range(start, end)
+    }
+}

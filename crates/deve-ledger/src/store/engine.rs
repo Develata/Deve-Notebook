@@ -186,7 +186,10 @@ impl<'a, 'db> Engine<'a, 'db> {
                         let load = || load_text(&self.rows, self.settings.versions, doc);
                         #[cfg(feature = "testkit")]
                         let load = || self.settings.observations.load(load);
-                        entry.insert(load()?)
+                        let text = load()?;
+                        #[cfg(feature = "testkit")]
+                        super::crash::barrier("judge_text", "install");
+                        entry.insert(text)
                     }
                 };
                 let applied = text.apply(&text_event(id, op)?, self.settings.limits)?;
@@ -204,6 +207,17 @@ impl<'a, 'db> Engine<'a, 'db> {
                 applied
             }
         };
+        #[cfg(feature = "testkit")]
+        if applied.is_ok() && op.target != Target::Repository {
+            super::crash::barrier(
+                if self.trial.is_some() {
+                    "trial_apply"
+                } else {
+                    "apply"
+                },
+                "after",
+            );
+        }
         Ok(match applied {
             Ok(()) => (State::Admitted, level),
             Err(
@@ -307,6 +321,8 @@ impl<'a, 'db> Engine<'a, 'db> {
             }
             self.rows.put(Tab::Ops, &id.0, &record.encode())?;
             self.wake(id, state, &mut queue)?;
+            #[cfg(feature = "testkit")]
+            super::crash::barrier("fixpoint", "after");
         }
         Ok(())
     }
@@ -491,6 +507,8 @@ fn scan_log<T: ReadableTable<Key, Value>>(
     let mut seq = 0u64;
     for row in rows[Tab::DagLog].range(first.as_slice()..=last.as_slice())? {
         let (key, value) = row?;
+        #[cfg(feature = "testkit")]
+        super::crash::row(target);
         #[cfg(feature = "testkit")]
         super::testkit::load_frame();
         #[cfg(feature = "testkit")]

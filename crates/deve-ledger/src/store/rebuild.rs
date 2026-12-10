@@ -44,6 +44,8 @@ pub(super) fn rebuild(
     entropy: fn(&mut [u8]) -> io::Result<()>,
     #[cfg(feature = "testkit")] fail_before_commit: bool,
 ) -> Result<BTreeSet<DocId>> {
+    #[cfg(feature = "testkit")]
+    super::crash::begin();
     let txn = immediate(db)?;
     let old = {
         let read = db.begin_read()?;
@@ -58,19 +60,27 @@ pub(super) fn rebuild(
     for &tab in Tab::DERIVED {
         txn.delete_table(tab.definition())?;
     }
+    #[cfg(feature = "testkit")]
+    super::crash::barrier("derived_drop", "after");
     let held = {
         let mut rows = WriteRows::write(&txn)?;
         super::reach::reset(&mut rows)?;
         reproject(&mut rows, versions)?;
         super::requests::rebuild_claims(&mut rows)?;
+        #[cfg(feature = "testkit")]
+        super::crash::barrier("rebuild_claims", "after");
         commits::reset(&mut rows, old, entropy)?;
+        #[cfg(feature = "testkit")]
+        super::crash::barrier("rebuild_generation", "after");
         super::reads::held_docs(&rows)?
     };
     #[cfg(feature = "testkit")]
     if fail_before_commit {
         return Err(StoreError::InjectedRebuildFault);
     }
-    txn.commit().map_err(StoreError::Commit)?;
+    #[cfg(feature = "testkit")]
+    super::crash::content(super::CrashContent::Rebuild, &|| None);
+    super::commit(txn)?;
     Ok(held)
 }
 
@@ -151,6 +161,8 @@ fn reproject(rows: &mut WriteRows<'_>, versions: &Versions) -> Result<()> {
             authz::control_level(&cx, &op, targets)?
         };
         project_admission(rows, id, &op, level)?;
+        #[cfg(feature = "testkit")]
+        super::crash::barrier("reproject", "after");
         for child in weight.children {
             let pending = &mut dag
                 .get_mut(&child)

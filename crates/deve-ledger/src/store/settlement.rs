@@ -69,8 +69,12 @@ impl Store {
         frames: &[&[u8]],
         clock: Clock<'_>,
     ) -> Result<Settlement> {
+        #[cfg(feature = "testkit")]
+        super::crash::begin();
         let mut txn = immediate(&self.db)?;
         let savepoint = txn.ephemeral_savepoint()?;
+        #[cfg(feature = "testkit")]
+        super::crash::barrier("savepoint", "after");
         let settings = Settings {
             versions: &self.versions,
             repo: self.repo,
@@ -81,7 +85,10 @@ impl Store {
             observations: &self.observations,
         };
         let mut engine = Engine::new(&txn, settings, &mut self.tree, &mut self.held)?;
-        if let Some(header) = requests::lookup(&engine.rows[Tab::Requests], key)? {
+        let recorded_header = requests::lookup(&engine.rows[Tab::Requests], key)?;
+        #[cfg(feature = "testkit")]
+        super::crash::barrier("terminal_lookup", "after");
+        if let Some(header) = recorded_header {
             let recorded = if header.digest != digest {
                 Some(Settlement::RequestConflict)
             } else if let HeaderOutcome::Terminal(terminal) = header.outcome {
@@ -99,6 +106,8 @@ impl Store {
                 drop(engine);
                 drop(savepoint);
                 txn.abort()?;
+                #[cfg(feature = "testkit")]
+                super::crash::ended();
                 return Ok(answer);
             }
         }
@@ -127,7 +136,11 @@ impl Store {
             #[cfg(feature = "testkit")]
             self.settlement_fault
                 .check(super::SettlementFault::BeforeRestore)?;
+            #[cfg(feature = "testkit")]
+            super::crash::barrier("restore", "before");
             txn.restore_savepoint(&savepoint)?;
+            #[cfg(feature = "testkit")]
+            super::crash::barrier("restore", "after");
             #[cfg(feature = "testkit")]
             self.settlement_fault
                 .check(super::SettlementFault::AfterRestore)?;
@@ -138,7 +151,10 @@ impl Store {
                 let load = || engine::load_tree(&rows, &self.versions, Target::Tree);
                 #[cfg(feature = "testkit")]
                 let load = || self.observations.load(load);
-                self.tree = load()?;
+                let tree = load()?;
+                #[cfg(feature = "testkit")]
+                super::crash::barrier("restore_tree", "install");
+                self.tree = tree;
             }
             for doc in effects.new_holds {
                 self.held.remove(&doc);
@@ -154,6 +170,8 @@ impl Store {
             )?;
             if matches!(record.outcome, Outcome::Rejected { .. }) {
                 trial.write_rejected_seen(&mut rows, key)?;
+                #[cfg(feature = "testkit")]
+                super::crash::barrier("rejected_seen", "after");
             }
             let answer = settlement_answer(self.repo, key, header, missing, &rows)?;
             (answer, retained)
@@ -163,7 +181,9 @@ impl Store {
         #[cfg(feature = "testkit")]
         self.settlement_fault
             .check(super::SettlementFault::BeforeCommit)?;
-        txn.commit().map_err(StoreError::Commit)?;
+        #[cfg(feature = "testkit")]
+        super::crash::content(super::CrashContent::Request(key), clock);
+        super::commit(txn)?;
         #[cfg(feature = "testkit")]
         self.settlement_fault
             .check(super::SettlementFault::AfterCommit)?;

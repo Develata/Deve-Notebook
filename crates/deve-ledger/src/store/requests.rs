@@ -144,6 +144,8 @@ impl Store {
         self.active()?;
         let encoded = codec::encode(record)?;
         let result = (|| {
+            #[cfg(feature = "testkit")]
+            super::crash::begin();
             let txn = super::immediate(&self.db)?;
             write_record(
                 &mut WriteRows::write(&txn)?,
@@ -151,7 +153,9 @@ impl Store {
                 &encoded,
                 &mut self.settlement_fault,
             )?;
-            txn.commit().map_err(StoreError::Commit)
+            #[cfg(feature = "testkit")]
+            super::crash::content(super::CrashContent::Record(key), &|| record.received);
+            super::commit(txn)
         })();
         self.stopped = result.is_err();
         result
@@ -250,24 +254,46 @@ pub(super) fn write_record(
             index.remove(row.as_slice())?;
             Ok(())
         })?;
+        #[cfg(feature = "testkit")]
+        super::crash::barrier("old_claim_ops", "after");
     }
     let prefix = key.bytes();
+    #[cfg(feature = "testkit")]
+    let mut removed_page = false;
     for suffix in rows.suffixes::<9>(Tab::Chunks, &prefix)? {
         let mut chunk_key = [0; 57];
         chunk_key[..48].copy_from_slice(&prefix);
         chunk_key[48..].copy_from_slice(&suffix);
         rows.remove(Tab::Chunks, &chunk_key)?;
+        #[cfg(feature = "testkit")]
+        {
+            removed_page = true;
+        }
+    }
+    #[cfg(feature = "testkit")]
+    if removed_page {
+        super::crash::barrier("old_pages", "after");
     }
 
     #[cfg(feature = "testkit")]
     fault.check(super::SettlementFault::RequestsInsert)?;
     rows.put(Tab::Requests, &prefix, &encoded.value)?;
     for page in &encoded.pages {
+        #[cfg(feature = "testkit")]
+        let site = match page.section {
+            Section::Ops => "ops_page",
+            Section::Detail => "detail_page",
+            Section::Claim => "claim_page",
+        };
+        #[cfg(feature = "testkit")]
+        super::crash::barrier(site, "before");
         rows.put(
             Tab::Chunks,
             &key.chunk_key(page.section, page.number),
             &page.value,
         )?;
+        #[cfg(feature = "testkit")]
+        super::crash::barrier(site, "after");
     }
     let header = codec::read_header(&encoded.value)?;
     if let HeaderOutcome::Waiting { op_count } = header.outcome {
@@ -276,7 +302,11 @@ pub(super) fn write_record(
             index.insert(row.as_slice(), &[][..])?;
             Ok(())
         })?;
+        #[cfg(feature = "testkit")]
+        super::crash::barrier("claim_ops", "after");
     }
+    #[cfg(feature = "testkit")]
+    super::crash::barrier("record", "after");
     Ok(header)
 }
 
