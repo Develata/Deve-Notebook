@@ -14,3 +14,4 @@ pub mod text_fixtures;
 pub mod tree_fixtures;
 pub mod tree_undo_fixtures;
 pub mod undo_fixtures;
+pub mod watchdog;

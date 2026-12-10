@@ -109,6 +109,12 @@ impl Doc {
         self.log = Some(buf);
     }
 
+    /// Whether the edit log is on: between calls only if a reporting call
+    /// stopped without turning it off (a panic).
+    pub(super) fn logging(&self) -> bool {
+        self.log.is_some()
+    }
+
     /// Turns the edit log off and returns it (`None` if it was off).
     pub(super) fn take_log(&mut self) -> Option<Vec<Edit>> {
         self.log.take()

@@ -345,7 +345,7 @@ mod store;
 mod walker;
 
 use super::{TextReplica, VisibleChange, VisibleChar};
-use crate::replay::{ApplyError, ReplayMetrics, Step, WalkSource};
+use crate::replay::{ApplyError, Entry, ReplayMetrics, Step, WalkSource, checked_result};
 use crate::{ControlState, LogCorrupt, ReplayError, ReplayPast, UndoneOp};
 use control::Counts;
 use deve_model::{CharId, Frontier, OpId, TextEvent, TextOp};
@@ -519,6 +519,26 @@ impl EgWalkerText {
         self.stats
     }
 
+    /// Judges `event` as [`TextReplica::apply`] does, with every past
+    /// question (an `Undo`'s cover, a `Revert`'s targets, at or above the
+    /// critical prefix `k*`) asked of `past` instead of a walk of the
+    /// replica's own past. The debug oracle `reaches_all` does not run.
+    ///
+    /// On a sound replica, with `past` exact for `event`, the inner result
+    /// is `apply`'s answer, with the same error, and the replica ends in
+    /// `apply`'s state. `Ok(Err(e))` is a refusal and leaves the replica
+    /// as `apply` leaves it. The outer `Err` means the replica broke an
+    /// invariant or `past` answered something it cannot hold (or failed
+    /// itself): the caller must discard the replica. This entry never
+    /// panics.
+    pub fn apply_checked(
+        &mut self,
+        event: &TextEvent,
+        past: &mut impl ReplayPast,
+    ) -> Result<Result<(), ReplayError>, LogCorrupt> {
+        checked_result(self.run(event, Entry::Checked(past)), event.id)
+    }
+
     /// Replays an admitted event using exact membership in its replay past.
     /// Parents must have been applied first. Discard the replica on error.
     pub fn apply_admitted(
@@ -526,7 +546,7 @@ impl EgWalkerText {
         event: &TextEvent,
         past: &mut impl ReplayPast,
     ) -> Result<(), LogCorrupt> {
-        self.run(event, Some(past))
+        self.run(event, Entry::Admitted(past))
             .map_err(|error| error.corrupt(event.id))
     }
 
@@ -544,16 +564,35 @@ impl EgWalkerText {
         self.frontier.iter().map(|&i| self.store.id(i)).collect()
     }
 
-    fn run(
-        &mut self,
-        event: &TextEvent,
-        past: Option<&mut dyn ReplayPast>,
-    ) -> Result<(), ApplyError> {
+    /// The length of `k*`, the critical prefix an event with `parents`
+    /// would be applied from, as the entries select it (without the debug
+    /// oracle), or `None` if a parent is not applied. For tests that check
+    /// the selection against a reference past, the cross-check the checked
+    /// entries do not run (`docs/work/2-p2d.md`, "The kernels' debug
+    /// walks").
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn critical_prefix_for(&self, parents: &Frontier) -> Option<u32> {
+        let mut indices = parents
+            .iter()
+            .map(|parent| self.store.find(parent))
+            .collect::<Option<Vec<_>>>()?;
+        indices.sort_unstable();
+        indices.dedup();
+        let at = self
+            .latest_critical(&indices, false, &mut ReplayMetrics::default())
+            .ok()?;
+        Some(self.critical.prefix_len(at))
+    }
+
+    fn run(&mut self, event: &TextEvent, entry: Entry<'_>) -> Result<(), ApplyError> {
+        // A copy, written back on every answer: the counters are cumulative,
+        // and a call that panics keeps the counts before it.
         #[cfg(feature = "testkit")]
-        let mut metrics = std::mem::take(&mut self.replay_metrics);
+        let mut metrics = self.replay_metrics.clone();
         #[cfg(not(feature = "testkit"))]
         let mut metrics = ReplayMetrics::default();
-        let result = self.apply_event(event, past, &mut metrics);
+        let result = self.apply_event(event, entry, &mut metrics);
         #[cfg(feature = "testkit")]
         {
             self.replay_metrics = metrics;
@@ -613,7 +652,7 @@ impl EgWalkerText {
     #[doc(hidden)]
     pub fn base_is_admissible(&self, base: &Frontier, event: &TextEvent) -> Option<bool> {
         let (pending, at) = self
-            .prepare_event(event, None, &mut ReplayMetrics::default())
+            .prepare_event(event, Entry::Walking, &mut ReplayMetrics::default())
             .ok()?;
         let mut want: Vec<u32> = base
             .iter()
@@ -739,6 +778,91 @@ impl EgWalkerText {
             Err(_) => debug_assert!(log.is_empty(), "a rejected event changed the document"),
         }
         result
+    }
+
+    /// [`Self::apply_checked`], reporting the visible document's edits into
+    /// `changes` (cleared first) exactly as [`Self::apply_reporting`] does
+    /// on `Ok`. On `Ok(Err(_))` and on the outer `Err`, `changes` is empty.
+    ///
+    /// Besides `apply_checked`'s failures, the outer `Err` answers a replica
+    /// whose edit log is already on (left by a call that panicked), a
+    /// refusal that edited the document, and an edit the reporter cannot
+    /// decode from the store; each means the replica is broken. Edits are
+    /// checked before any is reported. This entry never panics.
+    pub fn apply_reporting_checked(
+        &mut self,
+        event: &TextEvent,
+        past: &mut impl ReplayPast,
+        changes: &mut Vec<VisibleChange>,
+    ) -> Result<Result<(), ReplayError>, LogCorrupt> {
+        changes.clear();
+        let corrupt = |reason| LogCorrupt {
+            event: event.id,
+            reason,
+        };
+        if self.doc.logging() {
+            return Err(corrupt("text reporting: edit log already on"));
+        }
+        // On `Ok`, the event is stored at this index (`apply_event` numbers
+        // it by the same length).
+        let applied = self.store.len();
+        self.doc.start_log(Vec::new());
+        let result = self.apply_checked(event, past);
+        // Nothing in `apply_checked` turns the log off, so it is `Some`.
+        let log = self.doc.take_log().unwrap_or_default();
+        match result {
+            Ok(Ok(())) => {
+                let applied = self.check_edits(&log, applied).map_err(corrupt)?;
+                for edit in log {
+                    self.report(edit, applied, changes);
+                }
+            }
+            // Module docs, "No effect before validation".
+            Ok(Err(_)) if !log.is_empty() => {
+                return Err(corrupt("text reporting: refused event edited document"));
+            }
+            Ok(Err(_)) | Err(_) => {}
+        }
+        result
+    }
+
+    /// Checks [`Self::report`]'s preconditions for every edit of `log`,
+    /// before any is reported, and returns the applied event's index
+    /// (`applied`, the store's length before the call, as a `u32`). An
+    /// insert must name characters its event inserted (`event: None`
+    /// names the applied event), and the deletes' positions plus their
+    /// total length must fit a `u32`, which bounds every sum `report`'s
+    /// delete merge forms. A valid replica passes: the document only
+    /// holds characters of the store's inserts, and its length is below
+    /// `u32::MAX` (`has_room`).
+    fn check_edits(&self, log: &[Edit], applied: usize) -> Step<u32> {
+        let applied = u32::try_from(applied).map_err(|_| "text reporting: event index")?;
+        let (mut far, mut deleted) = (0u64, 0u64);
+        for edit in log {
+            match *edit {
+                Edit::Insert {
+                    event, start, len, ..
+                } => {
+                    let r = self.store.try_rec(event.unwrap_or(applied))?;
+                    let fits = start.checked_add(len).is_some_and(|end| {
+                        r.chars_start <= start
+                            && u64::from(end) <= u64::from(r.chars_start) + u64::from(r.len)
+                            && end as usize <= self.store.chars()
+                    });
+                    if r.kind != Kind::Insert || !fits {
+                        return Err("text reporting: inserted characters");
+                    }
+                }
+                Edit::Delete { pos, len } => {
+                    far = far.max(u64::from(pos));
+                    deleted = deleted.saturating_add(u64::from(len));
+                }
+            }
+        }
+        if far.saturating_add(deleted) > u64::from(u32::MAX) {
+            return Err("text reporting: deleted range");
+        }
+        Ok(applied)
     }
 
     /// Appends `edit` to `changes`, coalescing it with the last change
@@ -867,10 +991,14 @@ impl EgWalkerText {
     /// The position in `self.critical` of `k*`: the largest critical prefix
     /// whose frontier lies in `Events(parents)`. The empty prefix always
     /// qualifies. `parents` is ascending.
+    ///
+    /// With `debug_walk` (`apply` only), debug builds cross-check each test
+    /// with the graph search `reaches_all`, an exact past walk counted as
+    /// `oracle`. The checked and trusted entries never run it.
     fn latest_critical(
         &self,
         parents: &[u32],
-        admission: bool,
+        debug_walk: bool,
         metrics: &mut ReplayMetrics,
     ) -> Step<usize> {
         let highest = parents.last().copied();
@@ -884,7 +1012,7 @@ impl EgWalkerText {
                         .critical
                         .frontier(k)
                         .all(|f| parents.binary_search(&f).is_ok());
-                if admission {
+                if debug_walk {
                     debug_assert_eq!(
                         ok,
                         self.reaches_all(parents, k, metrics),
@@ -944,10 +1072,10 @@ impl EgWalkerText {
     fn prepare_event(
         &self,
         event: &TextEvent,
-        supplied: Option<&mut dyn ReplayPast>,
+        entry: Entry<'_>,
         metrics: &mut ReplayMetrics,
     ) -> Result<(Pending, usize), ApplyError> {
-        let admission = supplied.is_none();
+        let admission = entry.judges();
         let invalid = |error, reason| {
             if admission {
                 ApplyError::Admission(error)
@@ -980,7 +1108,11 @@ impl EgWalkerText {
         }
         parents.sort_unstable();
         parents.dedup();
-        let at = self.latest_critical(&parents, admission, metrics)?;
+        let at = self.latest_critical(&parents, matches!(entry, Entry::Walking), metrics)?;
+        let supplied = match entry {
+            Entry::Walking => None,
+            Entry::Checked(past) | Entry::Admitted(past) => Some(past),
+        };
         let mut pending = Pending {
             id: event.id,
             author: event.author,
@@ -1206,11 +1338,11 @@ impl EgWalkerText {
     fn apply_event(
         &mut self,
         event: &TextEvent,
-        past: Option<&mut dyn ReplayPast>,
+        entry: Entry<'_>,
         metrics: &mut ReplayMetrics,
     ) -> Result<(), ApplyError> {
-        let admission = past.is_none();
-        let (mut stored, at) = self.prepare_event(event, past, metrics)?;
+        let admission = entry.judges();
+        let (mut stored, at) = self.prepare_event(event, entry, metrics)?;
         let inserted = match stored.kind {
             Kind::Insert => stored.len as usize,
             _ => 0,
@@ -1532,7 +1664,8 @@ impl TextReplica for EgWalkerText {
     /// docs, "Numbering"). That is a replica limit, not a validity rule.
     /// The total length of the control lists is not bounded.
     fn apply(&mut self, event: &TextEvent) -> Result<(), ReplayError> {
-        self.run(event, None).map_err(ApplyError::admission)
+        self.run(event, Entry::Walking)
+            .map_err(ApplyError::admission)
     }
     fn visible(&self) -> Vec<VisibleChar> {
         let mut out = Vec::with_capacity(self.doc.len());
@@ -1841,5 +1974,143 @@ mod tests {
                 ..full
             }
         );
+    }
+
+    /// A membership source for events that ask nothing: it records every
+    /// question and answers no.
+    #[derive(Default)]
+    struct Recorded(Vec<(OpId, OpId)>);
+
+    impl ReplayPast for Recorded {
+        fn contains(&mut self, event: OpId, candidate: OpId) -> Result<bool, LogCorrupt> {
+            self.0.push((event, candidate));
+            Ok(false)
+        }
+    }
+
+    fn primary(id: u64, parents: &[u64], op: TextOp) -> TextEvent {
+        TextEvent {
+            op,
+            ..ins(id, parents, 0, "")
+        }
+    }
+
+    /// I2's point-of-use cases (`docs/work/2-p2d.md`, "The residuals"):
+    /// `1 = Insert(0, first)`, then `2 = second` on the fast path with
+    /// parents `{1}`; critical prefix 1's visible length is then shortened
+    /// to `short`, a corrupt checkpoint. `3 = Insert(0, "z")` with parents
+    /// `{1}` is concurrent with 2, so it rebuilds from prefix 1 and replays
+    /// 2 on a prepare version of length `short`. Returns what
+    /// `apply_checked` and `apply_admitted` answer for 3, which must agree.
+    fn replaying_case(first: &str, second: TextOp, short: u32) -> LogCorrupt {
+        let mut r = EgWalkerText::new();
+        r.apply(&ins(1, &[], 0, first)).unwrap();
+        r.apply(&primary(2, &[1], second)).unwrap();
+        assert_eq!(r.stats().fast_path, 2);
+        assert_eq!(r.critical.prefix_len(1), 1);
+        r.critical.set_doc_len(1, short);
+        let third = ins(3, &[1], 0, "z");
+        let mut trusted = r.clone();
+        let mut past = Recorded::default();
+        let checked = r.apply_checked(&third, &mut past).unwrap_err();
+        assert!(past.0.is_empty(), "a primary op asks nothing");
+        assert_eq!(trusted.apply_admitted(&third, &mut past), Err(checked));
+        assert_eq!(checked.event, OpId::from_u64(3));
+        checked
+    }
+
+    #[test]
+    fn apply_checked_replaying_insert_locate_past_end() {
+        crate::within(20, || {
+            let second = TextOp::Insert {
+                pos: 2,
+                text: "c".into(),
+            };
+            assert_eq!(
+                replaying_case("ab", second, 1).reason,
+                "replaying insert: locate past end"
+            );
+        });
+    }
+
+    #[test]
+    fn apply_checked_replaying_delete_locate_past_end() {
+        crate::within(20, || {
+            let second = TextOp::Delete { pos: 2, len: 1 };
+            assert_eq!(
+                replaying_case("abc", second, 1).reason,
+                "replaying delete: locate past end"
+            );
+        });
+    }
+
+    #[test]
+    fn apply_checked_replaying_delete_end_with_characters_left() {
+        crate::within(20, || {
+            let second = TextOp::Delete { pos: 1, len: 2 };
+            assert_eq!(
+                replaying_case("abc", second, 2).reason,
+                "replaying delete: end with characters left"
+            );
+        });
+    }
+
+    /// The reporter's preconditions (`check_edits`), on edit logs a sound
+    /// replica never makes: characters outside their event, a non-insert
+    /// event, and deletes whose positions and total length leave `u32`.
+    #[test]
+    fn apply_checked_reporting_edit_checks() {
+        crate::within(20, || {
+            let mut r = EgWalkerText::new();
+            r.apply(&ins(1, &[], 0, "ab")).unwrap();
+            r.apply(&primary(2, &[1], TextOp::Delete { pos: 0, len: 1 }))
+                .unwrap();
+            let insert = |event, start, len| Edit::Insert {
+                pos: 0,
+                event,
+                start,
+                len,
+            };
+            // Event 2 is applied as index 2; index 0 inserted "ab".
+            assert_eq!(r.check_edits(&[insert(Some(0), 0, 2)], 2), Ok(2));
+            for bad in [
+                insert(Some(0), 1, 2),
+                insert(Some(0), u32::MAX, 2),
+                insert(Some(1), 0, 1),
+                insert(None, 0, 1),
+            ] {
+                assert_eq!(
+                    r.check_edits(&[bad], 1),
+                    Err("text reporting: inserted characters"),
+                    "{bad:?}"
+                );
+            }
+            assert_eq!(
+                r.check_edits(&[insert(Some(5), 0, 1)], 2),
+                Err("store record: event index")
+            );
+            let delete = |pos, len| Edit::Delete { pos, len };
+            assert_eq!(
+                r.check_edits(&[delete(u32::MAX - 1, 1)], 2),
+                Ok(2),
+                "the boundary fits"
+            );
+            for bad in [
+                vec![delete(u32::MAX, 1)],
+                vec![delete(0, u32::MAX), delete(1, 0)],
+                vec![delete(u32::MAX - 1, 1), delete(0, 1)],
+            ] {
+                assert_eq!(
+                    r.check_edits(&bad, 2),
+                    Err("text reporting: deleted range"),
+                    "{bad:?}"
+                );
+            }
+            #[cfg(target_pointer_width = "64")]
+            assert_eq!(
+                r.check_edits(&[], u32::MAX as usize + 1),
+                Err("text reporting: event index")
+            );
+        });
     }
 }

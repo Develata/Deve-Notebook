@@ -782,6 +782,15 @@ impl Critical {
         self.stack.get(k).doc_len
     }
 
+    /// Overwrites entry `k`'s visible length: a corrupt checkpoint, for
+    /// the `replaying …` point-of-use tests (`docs/work/2-p2d.md`, I2).
+    #[cfg(test)]
+    pub(super) fn set_doc_len(&mut self, k: usize, doc_len: u32) {
+        if let Some(e) = self.stack.try_get_mut(k) {
+            e.doc_len = doc_len;
+        }
+    }
+
     /// Frontier of entry `k`, ascending.
     pub(super) fn frontier(&self, k: usize) -> impl Iterator<Item = u32> + '_ {
         let start = match k {

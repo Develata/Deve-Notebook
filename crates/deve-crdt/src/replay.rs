@@ -28,6 +28,30 @@ pub(crate) enum ApplyError {
     Membership(LogCorrupt),
 }
 
+/// Which entry is running: whether `apply`'s judgments run, and what
+/// answers past questions (V4, an `Undo`'s cover, a `Revert`'s targets).
+/// The three share one code path in each kernel.
+pub(crate) enum Entry<'a> {
+    /// `apply` and `apply_reporting`: every judgment, and the kernel's own
+    /// walks of the past, the debug oracle `reaches_all` included.
+    Walking,
+    /// `apply_checked` and `apply_reporting_checked`: every judgment, in
+    /// `apply`'s order, with past questions asked of the source and no walk.
+    /// Each structural guard of `Admitted` stays (the tree's Lamport guards,
+    /// target kinds, duplicate registration, capacity); a failure that is not
+    /// a judgment answers `LogCorrupt` instead of panicking.
+    Checked(&'a mut dyn ReplayPast),
+    /// `apply_admitted`: no judgment; past questions asked of the source.
+    Admitted(&'a mut dyn ReplayPast),
+}
+
+impl Entry<'_> {
+    /// Whether `apply`'s judgments run (`Walking` and `Checked`).
+    pub(crate) fn judges(&self) -> bool {
+        !matches!(self, Self::Admitted(_))
+    }
+}
+
 impl From<ReplayError> for ApplyError {
     fn from(error: ReplayError) -> Self {
         Self::Admission(error)
@@ -67,6 +91,19 @@ impl ApplyError {
 
 pub(crate) type Step<T> = Result<T, &'static str>;
 
+/// The checked entries' answer: a judgment's refusal is the inner `Err`;
+/// a materialization or membership failure is `LogCorrupt`, never a panic.
+pub(crate) fn checked_result(
+    result: Result<(), ApplyError>,
+    event: OpId,
+) -> Result<Result<(), ReplayError>, LogCorrupt> {
+    match result {
+        Ok(()) => Ok(Ok(())),
+        Err(ApplyError::Admission(error)) => Ok(Err(error)),
+        Err(error) => Err(error.corrupt(event)),
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum WalkSource {
     Cover,
@@ -103,7 +140,11 @@ mod counters {
         }
     }
 
-    /// Kernel replay diagnostics up to and including the latest attempt.
+    /// Kernel diagnostics, cumulative over the replica's life: every call of
+    /// every entry (`apply`, `apply_reporting`, the checked entries and
+    /// `apply_admitted`) adds to them, whether it answers `Ok` or an error,
+    /// and nothing resets them. The difference taken around one call is
+    /// that call's count. A clone starts from the original's values.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
     pub struct ReplayCounters {
         /// Admission predicates evaluated.
