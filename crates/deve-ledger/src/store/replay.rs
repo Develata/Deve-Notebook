@@ -49,6 +49,8 @@ fn settle(
 
 impl<T: ReadableTable<Key, Value>> ReplayPast for IndexedReplayPast<'_, T> {
     fn contains(&mut self, event: OpId, candidate: OpId) -> std::result::Result<bool, LogCorrupt> {
+        #[cfg(feature = "testkit")]
+        super::crash::barrier("replay_index", "before");
         let query = Query::new(self.rows, Index::R);
         #[cfg(feature = "testkit")]
         let query = if testkit::counting_load() || profile::active() {

@@ -18,6 +18,7 @@ redb = { workspace = true, optional = true }
 
 [features]
 store = ["dep:redb"]
+store-metrics = ["store", "redb/cache_metrics"]
 
 # Test support, not part of the API: the kernel's capacity seam
 # (`EgWalkerText::set_capacity_limit`, deve-crdt `testkit`), reached through

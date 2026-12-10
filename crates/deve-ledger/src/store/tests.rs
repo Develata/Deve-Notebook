@@ -119,6 +119,8 @@ fn delivery_commit_error_latches_the_store() {
     let repo = repo_id(&root_key, &[0; 16]);
     let mut store = Store {
         db,
+        #[cfg(any(feature = "testkit", feature = "store-metrics"))]
+        io: Default::default(),
         repo,
         root_key,
         versions: lifecycle::Versions::new(options).unwrap(),

@@ -1,9 +1,13 @@
 //! The S1 redb ledger (P2a). The store owns its replicas and scheduling;
 //! B5's stage decisions use the same rules as the in-memory ledger.
 
+#[cfg(any(feature = "testkit", feature = "store-metrics"))]
+mod backend;
 mod bytes;
 pub mod codec;
 mod commits;
+#[cfg(feature = "testkit")]
+mod crash;
 mod disk;
 mod engine;
 pub mod identity;
@@ -20,7 +24,14 @@ mod testkit;
 #[cfg(test)]
 mod tests;
 
+#[cfg(any(feature = "testkit", feature = "store-metrics"))]
+pub use backend::StorageIo;
 pub use codec::ReceiptState;
+#[cfg(feature = "testkit")]
+pub use crash::{
+    CrashContent, CrashCut, CrashEvent, StoreInspection, inspect_store_copy, with_crash_observer,
+    with_repair_observer,
+};
 #[cfg(feature = "testkit")]
 pub use reads::ReadView;
 pub use requests::{PageAnswer, Receipt, RequestStatus};
@@ -225,6 +236,8 @@ pub type Clock<'a> = &'a dyn Fn() -> Option<u64>;
 /// One open store, bound to a pinned repository.
 pub struct Store {
     db: Database,
+    #[cfg(any(feature = "testkit", feature = "store-metrics"))]
+    io: std::sync::Arc<backend::Counts>,
     repo: RepoId,
     root_key: SignerKey,
     versions: lifecycle::Versions,
@@ -288,7 +301,12 @@ impl Store {
 
     /// Delivers one frame, including its fixpoint, before returning.
     pub fn deliver(&mut self, frame: &[u8], clock: Clock<'_>) -> Result<Response> {
-        self.run_delivery(clock, |engine| engine.deliver(frame, clock))
+        self.run_delivery(
+            clock,
+            #[cfg(feature = "testkit")]
+            |_| CrashContent::Frames { start: 0, end: 1 },
+            |engine| engine.deliver(frame, clock),
+        )
     }
 
     /// Delivers frames in order in one Immediate transaction. Each response
@@ -303,12 +321,20 @@ impl Store {
         {
             return Err(StoreError::BatchTooLarge);
         }
-        self.run_delivery(clock, |engine| {
-            frames
-                .iter()
-                .map(|frame| engine.deliver(frame, clock))
-                .collect()
-        })
+        self.run_delivery(
+            clock,
+            #[cfg(feature = "testkit")]
+            |_| CrashContent::Frames {
+                start: 0,
+                end: frames.len(),
+            },
+            |engine| {
+                frames
+                    .iter()
+                    .map(|frame| engine.deliver(frame, clock))
+                    .collect()
+            },
+        )
     }
 
     /// Drains queued frames in Immediate transactions. Each transaction is
@@ -322,22 +348,45 @@ impl Store {
         let mut pending = frames.iter().copied().peekable();
         let mut responses = Vec::with_capacity(frames.len());
         while pending.peek().is_some() {
-            self.run_delivery(clock, |engine| {
-                let start = Instant::now();
-                let mut bytes = 0usize;
-                for i in 0..BATCH_FRAMES {
-                    let Some(&frame) = pending.peek() else { break };
-                    bytes = bytes.saturating_add(frame.len());
-                    if i != 0 && (bytes > BATCH_BYTES || start.elapsed() >= WRITER_SLICE) {
-                        break;
+            #[cfg(feature = "testkit")]
+            let first = responses.len();
+            self.run_delivery(
+                clock,
+                #[cfg(feature = "testkit")]
+                |end| CrashContent::Frames {
+                    start: first,
+                    end: *end,
+                },
+                |engine| {
+                    let start = Instant::now();
+                    let mut bytes = 0usize;
+                    for i in 0..BATCH_FRAMES {
+                        let Some(&frame) = pending.peek() else { break };
+                        bytes = bytes.saturating_add(frame.len());
+                        if i != 0 && (bytes > BATCH_BYTES || start.elapsed() >= WRITER_SLICE) {
+                            break;
+                        }
+                        pending.next();
+                        responses.push(engine.deliver(frame, clock)?);
                     }
-                    pending.next();
-                    responses.push(engine.deliver(frame, clock)?);
-                }
-                Ok(())
-            })?;
+                    #[cfg(feature = "testkit")]
+                    return Ok(responses.len());
+                    #[cfg(not(feature = "testkit"))]
+                    Ok(())
+                },
+            )?;
+            #[cfg(feature = "testkit")]
+            if pending.peek().is_some() {
+                crash::barrier("queued_slice", "between");
+            }
         }
         Ok(responses)
+    }
+
+    #[cfg(any(feature = "testkit", feature = "store-metrics"))]
+    /// Backend I/O calls since this handle opened.
+    pub fn storage_io(&self) -> StorageIo {
+        self.io.snapshot()
     }
 
     /// Closes redb and releases its lock.
@@ -357,10 +406,13 @@ impl Store {
     fn run_delivery<T>(
         &mut self,
         clock: Clock<'_>,
+        #[cfg(feature = "testkit")] describe: impl FnOnce(&T) -> CrashContent,
         run: impl FnOnce(&mut engine::Engine<'_, '_>) -> Result<T>,
     ) -> Result<T> {
         self.active()?;
         let result = (|| {
+            #[cfg(feature = "testkit")]
+            crash::begin();
             let txn = immediate(&self.db)?;
             let settings = engine::Settings {
                 versions: &self.versions,
@@ -374,8 +426,16 @@ impl Store {
             let mut engine = engine::Engine::new(&txn, settings, &mut self.tree, &mut self.held)?;
             let output = run(&mut engine)?;
             if let Some(retained_bytes) = engine.finish(clock, self.retained_delivery_bytes)? {
-                txn.commit().map_err(StoreError::Commit)?;
+                #[cfg(feature = "testkit")]
+                crash::content(describe(&output), clock);
+                commit(txn)?;
                 self.retained_delivery_bytes = retained_bytes;
+            } else {
+                #[cfg(feature = "testkit")]
+                {
+                    drop(txn);
+                    crash::ended();
+                }
             }
             Ok(output)
         })();
@@ -383,6 +443,18 @@ impl Store {
         self.stopped = result.is_err();
         result
     }
+}
+
+fn commit(txn: WriteTransaction) -> Result<()> {
+    #[cfg(feature = "testkit")]
+    {
+        crash::barrier("commit", "before");
+        crash::commit(txn)?;
+        crash::barrier("commit", "after");
+        Ok(())
+    }
+    #[cfg(not(feature = "testkit"))]
+    txn.commit().map_err(StoreError::Commit)
 }
 
 fn immediate(db: &Database) -> Result<WriteTransaction> {

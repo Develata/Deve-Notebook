@@ -126,6 +126,8 @@ impl Commit {
         }
         let value = writer.finish();
         rows.put(Tab::Delivery, &n.to_be_bytes(), &value)?;
+        #[cfg(feature = "testkit")]
+        super::crash::barrier("delivery_row", "after");
         rows.put(Tab::Counters, NEXT, &bytes::value(&next.to_be_bytes()))?;
         total = total
             .checked_add(value.len() as u64)
