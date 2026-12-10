@@ -978,6 +978,196 @@ fn apply_checked_counters_cumulative() {
     });
 }
 
+/// Why a wrong answer cannot build a tree replica that a later call finds
+/// broken (inferred, from `tree/moveop.rs`; owner confirmation needed):
+///
+/// - A membership answer decides three things a tree replica keeps: the
+///   moves an `Undo` covers (`cover`), whether a `Revert` is accepted
+///   (`check_revert`), and, on the checked entry, whether a move is
+///   accepted (V4: a wrong "yes" keeps a move `apply` refuses). The
+///   trusted entry asks nothing for V4.
+/// - Whatever the answers, every judgment keeps, beside them, the facts
+///   later steps need: a covered op is a registered move of the target
+///   intent (`by_intent`); a `Revert` target is a registered control op
+///   (`control(t)`); a move's child and new parent (unless reserved) are
+///   nodes whose creator is a registered `Create`; and each has a
+///   Lamport number below the judged event's (the three Lamport guards).
+///   These are exactly what a legal history gives; causality beyond them
+///   is never used again.
+/// - Every later step depends only on those facts: `apply_control` looks
+///   up registered controls (`tree list: target control lookup`);
+///   `propagate` pops the greatest timestamp first and pushes only
+///   smaller ones (the Lamport guards), so it ends; `replay_prefix`
+///   undoes and redoes logged moves, and `do_op` takes any child and
+///   parent (a node under one that is not placed just hangs there; the
+///   ancestor walk stops at a node with no entry) and skips a move that
+///   would make a cycle, so `is_ancestor` meets no cycle; `cover` reads
+///   only registered moves (`tree cover: move missing`).
+///
+/// So a wrong answer changes which registered ops a control op lists, or
+/// which moves are kept, never whether the replica's structure holds:
+/// later calls judge with a wrong state (P2c's owner item 4, not
+/// detectable without re-validation), but find nothing broken. Unlike text, the tree has no
+/// position arithmetic that a wrong list can push past the document.
+///
+/// This test shows it on one case: `U` covers a concurrent move of its
+/// target intent under a wrong "yes" (a cover `apply` would not
+/// make); the replica loads, differs from the sound one, and a `Revert`
+/// of `U`, a move, a second `Undo`, a `Revert` of the `Revert` and a
+/// join through `apply_checked` with an exact past all answer (outer
+/// `Ok`) exactly as on the sound replica. The continuation property
+/// tallies the same on random histories (no later tree `LogCorrupt`).
+#[test]
+fn apply_checked_tree_wrong_cover_consumed_later() {
+    within(60, || {
+        let load = [
+            create(1, A, 1, &[], ROOT, "n"),
+            mv(2, A, 7, &[1], node(1), ROOT, "a"),
+            mv(3, A, 7, &[1], node(1), ROOT, "b"),
+            tree_undo(4, B, 4, &[2], A, 7),
+        ];
+        let follow = [
+            tree_revert(5, B, 5, &[3, 4], &[4]),
+            mv(6, C, 6, &[5], node(1), ROOT, "c"),
+            tree_undo(7, C, 7, &[6], A, 7),
+            tree_revert(8, B, 8, &[7], &[5]),
+            create(9, C, 9, &[8], node(1), "j"),
+        ];
+        let mut wrong = WrongPast::default();
+        for e in load.iter().chain(&follow) {
+            wrong.exact.add_tree(e);
+        }
+        assert!(!wrong.exact.in_past(op(4), op(3)), "3 is concurrent with U");
+        wrong.set(op(4), op(3), true);
+        let (mut sound, mut broken) = (MoveTree::default(), MoveTree::default());
+        for e in &load {
+            sound.apply_admitted(e, &mut wrong.exact).unwrap();
+            broken
+                .apply_admitted(e, &mut wrong)
+                .expect("the wrong cover loads");
+        }
+        assert_ne!(sound, broken, "the wrong cover changed the replica");
+        for e in &follow {
+            let expected = sound.apply_checked(e, &mut wrong.exact);
+            assert!(expected.is_ok(), "{e:?}: {expected:?}");
+            assert_eq!(broken.apply_checked(e, &mut wrong.exact), expected, "{e:?}");
+        }
+    });
+}
+
+// ----------------------------------------------------------------------
+// Question order
+// ----------------------------------------------------------------------
+
+/// A source that keeps every question in the order asked (unsorted, unlike
+/// `asked_since`) and answers one chosen pair with a chosen `LogCorrupt`;
+/// every other question is answered exactly.
+struct Recording {
+    exact: RefPast,
+    fail: Option<((OpId, OpId), LogCorrupt)>,
+}
+
+impl ReplayPast for Recording {
+    fn contains(&mut self, event: OpId, candidate: OpId) -> Result<bool, LogCorrupt> {
+        match &self.fail {
+            Some((pair, e)) if *pair == (event, candidate) => {
+                self.exact.asked.push((event, candidate));
+                Err(*e)
+            }
+            _ => self.exact.contains(event, candidate),
+        }
+    }
+}
+
+/// The question order the equivalence tests cannot see (they compare
+/// sorted questions, and expected questions only on valid inputs): a tree
+/// `R = Revert([U, missing])`, where `U` is a valid target and `missing`
+/// is no op.
+///
+/// - `apply_checked` keeps `apply`'s order, every target looked up
+///   before any is asked, so it refuses `InvalidRevert` having asked
+///   nothing, even of a source that would fail on `(R, U)`.
+/// - `apply_admitted` asks `U` first, then fails the lookup of
+///   `missing`; a source error on `(R, U)` comes back unchanged.
+/// - A valid `Revert([U])` through `apply_checked` also passes the
+///   source's error through unchanged.
+#[test]
+fn apply_checked_tree_revert_question_order() {
+    within(60, || {
+        let first = create(1, A, 1, &[], ROOT, "x");
+        let undone = tree_undo(2, A, 2, &[1], A, 1);
+        let r = tree_revert(3, A, 3, &[2], &[2, 99]);
+        let valid = tree_revert(4, A, 3, &[2], &[2]);
+        let mut tree = MoveTree::default();
+        tree.apply(&first).unwrap();
+        tree.apply(&undone).unwrap();
+        let source = |fail: bool| {
+            let mut exact = RefPast::of_tree([&first, &undone, &r, &valid]);
+            exact.asked.clear();
+            let error = |e: &TreeEvent| LogCorrupt {
+                event: e.id,
+                reason: "source: failed",
+            };
+            let fail = fail.then(|| ((r.id, op(2)), error(&r)));
+            Recording { exact, fail }
+        };
+        let refused = Err(ReplayError::InvalidRevert(r.id));
+        assert_eq!(tree.clone().apply(&r), refused);
+        for fail in [false, true] {
+            let mut past = source(fail);
+            assert_eq!(
+                tree.clone().apply_checked(&r, &mut past),
+                Ok(refused.clone()),
+                "fail = {fail}"
+            );
+            assert_eq!(
+                past.exact.asked,
+                vec![],
+                "checked asks nothing, fail = {fail}"
+            );
+        }
+        let mut past = source(false);
+        assert_eq!(
+            tree.clone().apply_admitted(&r, &mut past),
+            Err(LogCorrupt {
+                event: r.id,
+                reason: "tree revert: target control lookup",
+            })
+        );
+        assert_eq!(
+            past.exact.asked,
+            vec![(r.id, op(2))],
+            "admitted asks U first"
+        );
+        let mut past = source(true);
+        assert_eq!(
+            tree.clone().apply_admitted(&r, &mut past),
+            Err(LogCorrupt {
+                event: r.id,
+                reason: "source: failed",
+            }),
+            "the source's error, unchanged"
+        );
+        assert_eq!(past.exact.asked, vec![(r.id, op(2))]);
+        let mut past = source(false);
+        past.fail = Some((
+            (valid.id, op(2)),
+            LogCorrupt {
+                event: valid.id,
+                reason: "source: failed",
+            },
+        ));
+        assert_eq!(
+            tree.clone().apply_checked(&valid, &mut past),
+            Err(LogCorrupt {
+                event: valid.id,
+                reason: "source: failed",
+            })
+        );
+        assert_eq!(past.exact.asked, vec![(valid.id, op(2))]);
+    });
+}
+
 // ----------------------------------------------------------------------
 // Corrupt replicas
 // ----------------------------------------------------------------------
@@ -1074,11 +1264,13 @@ fn apply_checked_text_corrupt_shift_after_incorrect_cover() {
 /// creator, an `Undo`'s cover and a `Revert`'s target, each with a Lamport
 /// number at or above the judged event's.
 ///
-/// No tree history was found in which a wrong answer builds a replica
-/// that a later call then finds broken (the text kernel's
-/// `apply_checked_text_corrupt_shift_after_incorrect_cover`): the
-/// continuation property below tallies every later outcome, and these
-/// same-call guards are the tree's only `LogCorrupt` answers there.
+/// The spec (`docs/work/2-p2d.md`, P2d-1, "The corrupt case") also asks
+/// for a tree case of the text kind: a wrong answer lets the replica load,
+/// and a later checked call finds it broken. None is known, and the
+/// argument below says none exists; see
+/// [`apply_checked_tree_wrong_cover_consumed_later`]. **Owner
+/// confirmation needed** that this argument, with these same-call guards,
+/// meets that item.
 #[test]
 fn apply_checked_tree_corrupt_lamport_guards() {
     within(60, || {
@@ -1162,6 +1354,8 @@ struct Tally {
     load_reasons: BTreeMap<(bool, &'static str), usize>,
     calls: usize,
     accepted: usize,
+    /// Control ops (`Undo`, `Revert`) the entry accepted.
+    controls_accepted: usize,
     refused: usize,
     corrupt: BTreeMap<&'static str, usize>,
 }
@@ -1177,17 +1371,22 @@ impl Tally {
         }
         self.calls += other.calls;
         self.accepted += other.accepted;
+        self.controls_accepted += other.controls_accepted;
         self.refused += other.refused;
         for (k, v) in other.corrupt {
             *self.corrupt.entry(k).or_default() += v;
         }
     }
 
-    /// Records one entry answer; `false` once the replica is to be dropped.
-    fn record(&mut self, r: Checked) -> bool {
+    /// Records one entry answer for an event that is a control op or not;
+    /// `false` once the replica is to be dropped.
+    fn record(&mut self, r: Checked, control: bool) -> bool {
         self.calls += 1;
         match r {
-            Ok(Ok(())) => self.accepted += 1,
+            Ok(Ok(())) => {
+                self.accepted += 1;
+                self.controls_accepted += usize::from(control);
+            }
             Ok(Err(_)) => self.refused += 1,
             Err(e) => {
                 *self.corrupt.entry(e.reason).or_default() += 1;
@@ -1294,16 +1493,25 @@ fn creation(name: &str) -> TreeOp {
 /// One text case: `history` (a legal admitted history, in a causal order)
 /// split at `split`. The prefix is loaded through `apply_admitted` with an
 /// exact past, recording every question; then, for each question asked,
-/// the prefix is loaded again with that one answer flipped. A replica
-/// that loads `Ok` is driven, through a [`Lie`] that is exact after the
-/// load (`still_wrong` false) or keeps lying to every later event above
-/// the flipped one (`true`), through the rest of the history, alternately
-/// by `apply_checked` and `apply_reporting_checked`, then an old `Undo`,
-/// a `Revert` of it, a fork from the first event, the events aimed at the
-/// flipped pair ([`text_aimed`]) and a join of every head; an invalid event (`invalid_text_event`) before each but
-/// the join. Every answer must be an answer, or `LogCorrupt`, after
-/// which the replica is dropped; a panic fails the case (the watchdog).
-fn text_continuation_case(history: Vec<TextEvent>, split: usize, still_wrong: bool) -> Tally {
+/// the prefix is loaded again with that one answer flipped (a [`Lie`] that
+/// lies to that question only, so every follow-up starts from the same
+/// replica). A replica that loads `Ok` is cloned four times and each clone
+/// driven by one follow-up source and one entry:
+///
+/// - source 0 answers exactly; source 1 keeps lying to every later event
+///   above the flipped one, so a difference between them comes from the
+///   lie after the load;
+/// - entry 0 is `apply_checked`, entry 1 `apply_reporting_checked`, each
+///   taking every follow-up event.
+///
+/// The follow-ups: the rest of the history, an old `Undo`, a `Revert` of
+/// it, a fork from the first event, the events aimed at the flipped pair
+/// ([`text_aimed`]), and a join of every head; an invalid event
+/// (`invalid_text_event`) before each but the join. Every answer must be
+/// an answer, or `LogCorrupt`, after which the clone is dropped; a panic
+/// fails the case (the watchdog). Returns the loads' tally and the
+/// follow-ups' tallies, by source and entry.
+fn text_continuation_case(history: Vec<TextEvent>, split: usize) -> (Tally, [[Tally; 2]; 2]) {
     let (load, rest) = history.split_at(split);
     let mut exact = RefPast::of_text(&history);
     let mut base = EgWalkerText::new();
@@ -1312,92 +1520,119 @@ fn text_continuation_case(history: Vec<TextEvent>, split: usize, still_wrong: bo
     }
     let asked: BTreeSet<(OpId, OpId)> = exact.asked.iter().copied().collect();
     let first = load.iter().find(|e| matches!(e.op, TextOp::Insert { .. }));
-    let mut tally = Tally::default();
+    let mut loads = Tally::default();
+    let mut arms: [[Tally; 2]; 2] = Default::default();
     for &(event, candidate) in &asked {
-        tally.flips += 1;
-        let mut wrong = Lie::new(RefPast::of_text(&history), (event, candidate), still_wrong);
+        loads.flips += 1;
+        let mut wrong = Lie::new(RefPast::of_text(&history), (event, candidate), false);
         let mut r = EgWalkerText::new();
         if let Some(e) = load
             .iter()
             .find_map(|e| r.apply_admitted(e, &mut wrong).err())
         {
-            tally.loads_corrupt += 1;
-            *tally
+            loads.loads_corrupt += 1;
+            *loads
                 .load_reasons
                 .entry((wrong.answer, e.reason))
                 .or_default() += 1;
             continue;
         }
-        tally.loads_ok += 1;
-        tally.loads_ok_false_yes += usize::from(wrong.answer);
-        let mut applied = load.to_vec();
-        let heads_of = |applied: &[TextEvent]| {
-            heads(
-                &applied
-                    .iter()
-                    .map(|e| (e.id, parents_of(e)))
-                    .collect::<Vec<_>>(),
-            )
-        };
-        let mut extra = first.map_or_else(Vec::new, |f| text_extra(f, heads_of(&applied)));
-        extra.extend(text_aimed(&history, (event, candidate), heads_of(&applied)));
-        let mut rng = Rng::new(0x2d1c_0000 ^ split as u64 ^ ((tally.flips as u64) << 20));
-        let mut next_id = NEW + 100;
-        let mut edits = Vec::new();
-        let mut k = 0;
-        // Before each valid event an invalid one, to meet refusals on a
-        // replica built under a wrong answer.
-        let mut drive = |r: &mut EgWalkerText, e: &TextEvent, wrong: &mut Lie| {
-            if !wrong.exact.knows(e.id) {
-                wrong.exact.add_text(e);
+        loads.loads_ok += 1;
+        loads.loads_ok_false_yes += usize::from(wrong.answer);
+        let tip = text_heads(load);
+        let mut steps: Vec<TextEvent> = rest.to_vec();
+        steps.extend(first.map_or_else(Vec::new, |f| text_extra(f, tip.clone())));
+        steps.extend(text_aimed(&history, (event, candidate), tip));
+        let seed = 0x2d1c_0000 ^ split as u64 ^ ((loads.flips as u64) << 20);
+        for (source, arm) in arms.iter_mut().enumerate() {
+            for (reporting, tally) in arm.iter_mut().enumerate() {
+                let mut past = if source == 0 {
+                    Lie::exact(RefPast::of_text(&history))
+                } else {
+                    Lie::new(RefPast::of_text(&history), (event, candidate), true)
+                };
+                let r = r.clone();
+                drive_text(r, load, &steps, &mut past, reporting == 1, seed, tally);
             }
-            k += 1;
-            if k % 2 == 0 {
-                r.apply_checked(e, wrong)
-            } else {
-                r.apply_reporting_checked(e, wrong, &mut edits)
-            }
-        };
-        let mut alive = true;
-        'events: for e in rest.iter().chain(&extra) {
-            let (bad, _) = invalid_text_event(&applied, &mut rng, &mut next_id);
-            for e in [&bad, e] {
-                let answer = drive(&mut r, e, &mut wrong);
-                let ok = answer == Ok(Ok(()));
-                if !tally.record(answer) {
-                    alive = false;
-                    break 'events;
-                }
-                if ok {
-                    applied.push(e.clone());
-                }
-            }
-        }
-        if alive {
-            let join = text_event(
-                NEW + 3,
-                heads_of(&applied),
-                TextOp::Insert {
-                    pos: 0,
-                    text: "j".into(),
-                },
-            );
-            tally.record(drive(&mut r, &join, &mut wrong));
         }
     }
-    tally
+    (loads, arms)
+}
+
+/// Drives `r` (loaded from `load`) through `steps` and a final join, by
+/// one entry, as [`text_continuation_case`] describes.
+fn drive_text(
+    mut r: EgWalkerText,
+    load: &[TextEvent],
+    steps: &[TextEvent],
+    past: &mut Lie,
+    reporting: bool,
+    seed: u64,
+    tally: &mut Tally,
+) {
+    let mut rng = Rng::new(seed);
+    let mut next_id = NEW + 100;
+    let mut applied = load.to_vec();
+    let mut edits = Vec::new();
+    let mut run = |r: &mut EgWalkerText, e: &TextEvent, past: &mut Lie| {
+        if !past.exact.knows(e.id) {
+            past.exact.add_text(e);
+        }
+        if reporting {
+            r.apply_reporting_checked(e, past, &mut edits)
+        } else {
+            r.apply_checked(e, past)
+        }
+    };
+    for e in steps {
+        // Before each valid event an invalid one, to meet refusals on a
+        // replica built under a wrong answer.
+        let (bad, _) = invalid_text_event(&applied, &mut rng, &mut next_id);
+        for e in [&bad, e] {
+            let answer = run(&mut r, e, past);
+            let ok = answer == Ok(Ok(()));
+            let control = matches!(e.op, TextOp::Undo { .. } | TextOp::Revert { .. });
+            if !tally.record(answer, control) {
+                return;
+            }
+            if ok {
+                applied.push(e.clone());
+            }
+        }
+    }
+    let join = text_event(
+        NEW + 3,
+        text_heads(&applied),
+        TextOp::Insert {
+            pos: 0,
+            text: "j".into(),
+        },
+    );
+    tally.record(run(&mut r, &join, past), false);
+}
+
+/// The heads of applied text events.
+fn text_heads(applied: &[TextEvent]) -> Frontier {
+    heads(
+        &applied
+            .iter()
+            .map(|e| (e.id, parents_of(e)))
+            .collect::<Vec<_>>(),
+    )
 }
 
 /// A past with one wrong answer: `candidate` is answered `answer` for
 /// `event`, and, if `persist`, for every event whose exact past holds
 /// `event` too, so the lie reaches later calls (a corrupt index row that
-/// keeps reading the same way). Every other question is answered exactly.
+/// keeps reading the same way). Every other question is answered exactly,
+/// and every question if not `active`.
 struct Lie {
     exact: RefPast,
     event: OpId,
     candidate: OpId,
     answer: bool,
     persist: bool,
+    active: bool,
 }
 
 impl Lie {
@@ -1409,6 +1644,15 @@ impl Lie {
             candidate,
             answer,
             persist,
+            active: true,
+        }
+    }
+
+    /// A source that answers every question exactly.
+    fn exact(exact: RefPast) -> Self {
+        Self {
+            active: false,
+            ..Self::new(exact, (OpId::from_u64(0), OpId::from_u64(0)), false)
         }
     }
 }
@@ -1416,7 +1660,7 @@ impl Lie {
 impl ReplayPast for Lie {
     fn contains(&mut self, event: OpId, candidate: OpId) -> Result<bool, LogCorrupt> {
         let lied = event == self.event || (self.persist && self.exact.in_past(event, self.event));
-        if candidate == self.candidate && lied {
+        if self.active && candidate == self.candidate && lied {
             return Ok(self.answer);
         }
         self.exact.contains(event, candidate)
@@ -1494,11 +1738,10 @@ fn tree_aimed(
     out
 }
 
-/// The tree's counterpart: the rest of the history by `apply_checked`,
-/// then an old `Undo` of the first move's intent, a `Revert` of it, a
-/// fork (a creation after the first event) and a join (a creation after
-/// every head).
-fn tree_continuation_case(history: Vec<TreeEvent>, split: usize, still_wrong: bool) -> Tally {
+/// The tree's counterpart of [`text_continuation_case`]: one flipped
+/// load, then the loaded replica cloned for each follow-up source (exact,
+/// and the lie kept), each driven by `apply_checked`.
+fn tree_continuation_case(history: Vec<TreeEvent>, split: usize) -> (Tally, [Tally; 2]) {
     let (load, rest) = history.split_at(split);
     let mut exact = RefPast::of_tree(&history);
     let mut base = MoveTree::default();
@@ -1507,88 +1750,117 @@ fn tree_continuation_case(history: Vec<TreeEvent>, split: usize, still_wrong: bo
     }
     let asked: BTreeSet<(OpId, OpId)> = exact.asked.iter().copied().collect();
     let first = load.iter().find(|e| matches!(e.op, TreeOp::Move(_)));
-    let mut tally = Tally::default();
+    let mut loads = Tally::default();
+    let mut arms: [Tally; 2] = Default::default();
     for &(event, candidate) in &asked {
-        tally.flips += 1;
-        let mut wrong = Lie::new(RefPast::of_tree(&history), (event, candidate), still_wrong);
+        loads.flips += 1;
+        let mut wrong = Lie::new(RefPast::of_tree(&history), (event, candidate), false);
         let mut r = MoveTree::default();
         if let Some(e) = load
             .iter()
             .find_map(|e| r.apply_admitted(e, &mut wrong).err())
         {
-            tally.loads_corrupt += 1;
-            *tally
+            loads.loads_corrupt += 1;
+            *loads
                 .load_reasons
                 .entry((wrong.answer, e.reason))
                 .or_default() += 1;
             continue;
         }
-        tally.loads_ok += 1;
-        tally.loads_ok_false_yes += usize::from(wrong.answer);
-        let mut applied = load.to_vec();
-        let heads_of = |applied: &[TreeEvent]| {
-            let list: Vec<_> = applied
-                .iter()
-                .map(|e| (e.id, e.parents.iter().copied().collect()))
-                .collect();
-            heads(&list)
-        };
-        let mut extra = first.map_or_else(Vec::new, |f| tree_extra(f, heads_of(&applied)));
-        extra.extend(tree_aimed(&history, (event, candidate), heads_of(&applied)));
-        let mut rng = Rng::new(0x2d1d_0000 ^ split as u64 ^ ((tally.flips as u64) << 20));
-        let mut next_id = NEW + 100;
-        let drive = |r: &mut MoveTree, e: &TreeEvent, wrong: &mut Lie| {
-            if !wrong.exact.knows(e.id) {
-                wrong.exact.add_tree(e);
-            }
-            r.apply_checked(e, wrong)
-        };
-        let mut alive = true;
-        'events: for e in rest.iter().chain(&extra) {
-            // An invalid event before each valid one, as in the text case;
-            // the generator takes the next event's parents.
-            let mut with_next = applied.clone();
-            with_next.push(e.clone());
-            let (bad, _) = invalid_tree_event(&with_next, applied.len(), &mut rng, &mut next_id);
-            for e in [&bad, e] {
-                let answer = drive(&mut r, e, &mut wrong);
-                let ok = answer == Ok(Ok(()));
-                if !tally.record(answer) {
-                    alive = false;
-                    break 'events;
-                }
-                if ok {
-                    applied.push(e.clone());
-                }
-            }
-        }
-        if alive {
-            let join = tree_event(NEW + 3, heads_of(&applied), creation("join"));
-            tally.record(drive(&mut r, &join, &mut wrong));
+        loads.loads_ok += 1;
+        loads.loads_ok_false_yes += usize::from(wrong.answer);
+        let tip = tree_heads(load);
+        let mut steps: Vec<TreeEvent> = rest.to_vec();
+        steps.extend(first.map_or_else(Vec::new, |f| tree_extra(f, tip.clone())));
+        steps.extend(tree_aimed(&history, (event, candidate), tip));
+        let seed = 0x2d1d_0000 ^ split as u64 ^ ((loads.flips as u64) << 20);
+        for (source, tally) in arms.iter_mut().enumerate() {
+            let mut past = if source == 0 {
+                Lie::exact(RefPast::of_tree(&history))
+            } else {
+                Lie::new(RefPast::of_tree(&history), (event, candidate), true)
+            };
+            drive_tree(r.clone(), load, &steps, &mut past, seed, tally);
         }
     }
-    tally
+    (loads, arms)
+}
+
+/// Drives `r` (loaded from `load`) through `steps` and a final join by
+/// `apply_checked`, an invalid event before each step but the join.
+fn drive_tree(
+    mut r: MoveTree,
+    load: &[TreeEvent],
+    steps: &[TreeEvent],
+    past: &mut Lie,
+    seed: u64,
+    tally: &mut Tally,
+) {
+    let mut rng = Rng::new(seed);
+    let mut next_id = NEW + 100;
+    let mut applied = load.to_vec();
+    let run = |r: &mut MoveTree, e: &TreeEvent, past: &mut Lie| {
+        if !past.exact.knows(e.id) {
+            past.exact.add_tree(e);
+        }
+        r.apply_checked(e, past)
+    };
+    for e in steps {
+        // The generator takes the next event's parents.
+        let mut with_next = applied.clone();
+        with_next.push(e.clone());
+        let (bad, _) = invalid_tree_event(&with_next, applied.len(), &mut rng, &mut next_id);
+        for e in [&bad, e] {
+            let answer = run(&mut r, e, past);
+            let ok = answer == Ok(Ok(()));
+            let control = matches!(e.op, TreeOp::Undo { .. } | TreeOp::Revert { .. });
+            if !tally.record(answer, control) {
+                return;
+            }
+            if ok {
+                applied.push(e.clone());
+            }
+        }
+    }
+    let join = tree_event(NEW + 3, tree_heads(&applied), creation("join"));
+    tally.record(run(&mut r, &join, past), false);
+}
+
+/// The heads of applied tree events.
+fn tree_heads(applied: &[TreeEvent]) -> Frontier {
+    let list: Vec<_> = applied
+        .iter()
+        .map(|e| (e.id, e.parents.iter().copied().collect()))
+        .collect();
+    heads(&list)
 }
 
 /// The continuation property (`docs/work/2-p2d.md`, "The residuals"):
 /// fixed seeds, legal histories with control ops in random causal orders,
-/// each split at three points, each continued under an exact and under the
-/// still-wrong past, each case under its own watchdog.
+/// each split at three points, each flipped load cloned and continued under
+/// an exact source and under one that keeps the lie, through every checked
+/// entry (text: `apply_checked` and `apply_reporting_checked`, each on its
+/// own clone), each case under its own watchdog.
+///
+/// Asserted: both text entries give the same answers on every source; the
+/// reporting entry accepted control ops; in tree, keeping the lie after
+/// the load changes later answers from the same loaded replicas.
 ///
 /// What the seeds show (release, 2026-12-10): in text, every false "yes"
 /// already fails its load with `LogCorrupt` (`walker prepare flips:
 /// insert absent` and the like), and every replica that loads `Ok` under a
-/// false "no" behaves like a sound one later, under both arms. So no
+/// false "no" behaves like a sound one later, under both sources. So no
 /// later-call failure appears here; P2c-0's shift case, which needs a
 /// false "yes" that loads `Ok`, is the fixed test
-/// `apply_checked_text_corrupt_shift_after_incorrect_cover`. In tree, the
-/// persistent lie changes later answers (asserted), and none is
-/// `LogCorrupt`.
+/// `apply_checked_text_corrupt_shift_after_incorrect_cover`. In tree, no
+/// follow-up answer is `LogCorrupt`.
 #[test]
 fn apply_checked_continuation_property() {
-    // Index 0: exact past after the load; 1: the lie persists.
-    let mut text = [Tally::default(), Tally::default()];
-    let mut tree = [Tally::default(), Tally::default()];
+    // Loads, and follow-ups by source (0 exact, 1 lie kept) and, for
+    // text, entry (0 `apply_checked`, 1 `apply_reporting_checked`).
+    let (mut text_loads, mut tree_loads) = (Tally::default(), Tally::default());
+    let mut text: [[Tally; 2]; 2] = Default::default();
+    let mut tree: [Tally; 2] = Default::default();
     for seed in 0..40u64 {
         let cfg = TextUndoConfig {
             text: TextHistoryConfig {
@@ -1617,46 +1889,71 @@ fn apply_checked_continuation_property() {
         let fresh = |id: &OpId| (NEW..NEW + 8).all(|n| *id != op_id(n));
         assert!(history.iter().map(|e| &e.id).all(fresh));
         assert!(tree_history.iter().map(|e| &e.id).all(fresh));
-        for still_wrong in [false, true] {
-            for split in [history.len() / 3, 2 * history.len() / 3, history.len()] {
-                let h = history.clone();
-                text[usize::from(still_wrong)].add(within(120, move || {
-                    text_continuation_case(h, split, still_wrong)
-                }));
+        for split in [history.len() / 3, 2 * history.len() / 3, history.len()] {
+            let h = history.clone();
+            let (loads, arms) = within(120, move || text_continuation_case(h, split));
+            text_loads.add(loads);
+            for (sum, arm) in text.iter_mut().zip(arms) {
+                for (sum, t) in sum.iter_mut().zip(arm) {
+                    sum.add(t);
+                }
             }
-            for split in [
-                tree_history.len() / 3,
-                2 * tree_history.len() / 3,
-                tree_history.len(),
-            ] {
-                let h = tree_history.clone();
-                tree[usize::from(still_wrong)].add(within(120, move || {
-                    tree_continuation_case(h, split, still_wrong)
-                }));
+        }
+        for split in [
+            tree_history.len() / 3,
+            2 * tree_history.len() / 3,
+            tree_history.len(),
+        ] {
+            let h = tree_history.clone();
+            let (loads, arms) = within(120, move || tree_continuation_case(h, split));
+            tree_loads.add(loads);
+            for (sum, t) in tree.iter_mut().zip(arms) {
+                sum.add(t);
             }
         }
     }
-    for (kernel, arms) in [("text", &text), ("tree", &tree)] {
-        for (arm, t) in ["exact after the load", "lie persists"].iter().zip(arms) {
-            eprintln!("{kernel} continuation, {arm}: {t:?}");
+    let sources = ["exact after the load", "lie kept"];
+    let entries = ["apply_checked", "apply_reporting_checked"];
+    eprintln!("text loads: {text_loads:?}");
+    eprintln!("tree loads: {tree_loads:?}");
+    for (source, arm) in sources.iter().zip(&text) {
+        for (entry, t) in entries.iter().zip(arm) {
+            eprintln!("text follow-ups, {source}, {entry}: {t:?}");
         }
     }
-    // The lie must reach later calls: in tree histories the persistent arm
-    // answers differently from the arm that is exact after the load.
+    for (source, t) in sources.iter().zip(&tree) {
+        eprintln!("tree follow-ups, {source}, apply_checked: {t:?}");
+    }
+    for (kernel, loads) in [("text", &text_loads), ("tree", &tree_loads)] {
+        assert!(
+            loads.flips > 0 && loads.loads_ok > 0,
+            "{kernel}: no flipped load to drive"
+        );
+    }
+    let driven = text.iter().flatten().chain(&tree);
+    for t in driven {
+        assert!(
+            t.calls > text_loads.loads_ok.min(tree_loads.loads_ok),
+            "replicas were driven: {t:?}"
+        );
+    }
+    // Both text entries answer alike, and the reporting one took control
+    // ops, under both sources.
+    for arm in &text {
+        let key = |t: &Tally| (t.calls, t.accepted, t.refused, t.corrupt.clone());
+        assert_eq!(key(&arm[0]), key(&arm[1]), "the text entries differ");
+    }
+    for arm in &text {
+        assert!(
+            arm[1].controls_accepted > 0,
+            "no control op reported: {arm:?}"
+        );
+    }
+    // The lie after the load reaches later tree calls: from the same loaded
+    // replicas, the source that keeps lying answers differently.
     assert_ne!(
         (tree[0].accepted, tree[0].refused),
         (tree[1].accepted, tree[1].refused),
-        "the persistent lie changed no tree answer"
+        "the lie kept after the load changed no tree answer"
     );
-    for (kernel, t) in text
-        .iter()
-        .map(|t| ("text", t))
-        .chain(tree.iter().map(|t| ("tree", t)))
-    {
-        assert!(
-            t.flips > 0 && t.loads_ok > 0,
-            "{kernel}: no flipped load to drive"
-        );
-        assert!(t.calls > t.loads_ok, "{kernel}: replicas were driven");
-    }
 }

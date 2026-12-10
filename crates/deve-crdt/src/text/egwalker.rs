@@ -786,8 +786,10 @@ impl EgWalkerText {
     ///
     /// Besides `apply_checked`'s failures, the outer `Err` answers a replica
     /// whose edit log is already on (left by a call that panicked), a
-    /// refusal that edited the document, and an edit the reporter cannot
-    /// decode from the store; each means the replica is broken. Edits are
+    /// refusal that edited the document, an edit the reporter cannot
+    /// decode from the store, and a delete whose merge with the deletes
+    /// before it leaves `u32` (`check_edits`, exact: a sound replica never
+    /// meets it); each means the replica is broken. Edits are
     /// checked before any is reported. This entry never panics.
     pub fn apply_reporting_checked(
         &mut self,
@@ -828,20 +830,40 @@ impl EgWalkerText {
 
     /// Checks [`Self::report`]'s preconditions for every edit of `log`,
     /// before any is reported, and returns the applied event's index
-    /// (`applied`, the store's length before the call, as a `u32`). An
-    /// insert must name characters its event inserted (`event: None`
-    /// names the applied event), and the deletes' positions plus their
-    /// total length must fit a `u32`, which bounds every sum `report`'s
-    /// delete merge forms. A valid replica passes: the document only
-    /// holds characters of the store's inserts, and its length is below
-    /// `u32::MAX` (`has_room`).
+    /// (`applied`, the store's length before the call, as a `u32`).
+    ///
+    /// - An insert must name characters its event inserted (`event: None`
+    ///   names the applied event).
+    /// - Every `u32` sum `report`'s delete merge forms must fit: it runs
+    ///   `report`'s coalescing on the changes' shapes, in `u64`, and
+    ///   checks exactly the sums `report` evaluates (`pos + len` of the
+    ///   last delete when its position differs from the one before, and
+    ///   the merged total `l + len`). Inserts take part, since they end a
+    ///   run of deletes.
+    ///
+    /// A valid replica passes: every merged delete is a range of the
+    /// visible document before the event, whose length is below
+    /// `u32::MAX` (`has_room`). The check is exact, not a bound: a log
+    /// passes if and only if `report` forms no sum above `u32::MAX`
+    /// (`apply_checked_reporting_edit_checks` checks both directions).
+    /// Cost: `O(log)` time, and one shape per change `report` would keep.
     fn check_edits(&self, log: &[Edit], applied: usize) -> Step<u32> {
+        // The shape of one change `report` keeps: an insert's end
+        // position, or a delete's position and length.
+        enum Shape {
+            Insert { end: u64 },
+            Delete { pos: u64, len: u64 },
+        }
+        const MAX: u64 = u32::MAX as u64;
         let applied = u32::try_from(applied).map_err(|_| "text reporting: event index")?;
-        let (mut far, mut deleted) = (0u64, 0u64);
+        let mut shapes: Vec<Shape> = Vec::new();
         for edit in log {
             match *edit {
                 Edit::Insert {
-                    event, start, len, ..
+                    pos,
+                    event,
+                    start,
+                    len,
                 } => {
                     let r = self.store.try_rec(event.unwrap_or(applied))?;
                     let fits = start.checked_add(len).is_some_and(|end| {
@@ -852,15 +874,42 @@ impl EgWalkerText {
                     if r.kind != Kind::Insert || !fits {
                         return Err("text reporting: inserted characters");
                     }
+                    let (pos, len) = (u64::from(pos), u64::from(len));
+                    match shapes.last_mut() {
+                        Some(Shape::Insert { end }) if *end == pos => *end += len,
+                        _ => shapes.push(Shape::Insert { end: pos + len }),
+                    }
                 }
                 Edit::Delete { pos, len } => {
-                    far = far.max(u64::from(pos));
-                    deleted = deleted.saturating_add(u64::from(len));
+                    shapes.push(Shape::Delete {
+                        pos: u64::from(pos),
+                        len: u64::from(len),
+                    });
+                    // `report`'s merge loop, step for step.
+                    while let [
+                        ..,
+                        Shape::Delete { pos: p, len: l },
+                        Shape::Delete { pos, len },
+                    ] = shapes.as_mut_slice()
+                    {
+                        if *p != *pos {
+                            let end = *pos + *len;
+                            if end > MAX {
+                                return Err("text reporting: deleted range");
+                            }
+                            if end != *p {
+                                break;
+                            }
+                        }
+                        if *l + *len > MAX {
+                            return Err("text reporting: deleted range");
+                        }
+                        *p = (*p).min(*pos);
+                        *l += *len;
+                        shapes.pop();
+                    }
                 }
             }
-        }
-        if far.saturating_add(deleted) > u64::from(u32::MAX) {
-            return Err("text reporting: deleted range");
         }
         Ok(applied)
     }
@@ -2055,9 +2104,14 @@ mod tests {
         });
     }
 
-    /// The reporter's preconditions (`check_edits`), on edit logs a sound
-    /// replica never makes: characters outside their event, a non-insert
-    /// event, and deletes whose positions and total length leave `u32`.
+    /// The reporter's preconditions (`check_edits`): characters outside
+    /// their event and a non-insert event are refused; a delete log passes
+    /// exactly when `report`'s merge forms no sum above `u32::MAX`. The
+    /// legal log of the cross-model review (P2d-1, BLOCKER): with
+    /// `N = 2³¹`, insert `x` at 0, then `N` characters at 0 of the same
+    /// intent, then `Undo` it: the log `Delete(N, 1)`, `Delete(0, N)`
+    /// merges to `Delete(0, N + 1)`, which fits, though `max(pos) + Σlen`
+    /// is `2N + 1`. Synthetic logs: no large document is built.
     #[test]
     fn apply_checked_reporting_edit_checks() {
         crate::within(20, || {
@@ -2090,20 +2144,78 @@ mod tests {
                 Err("store record: event index")
             );
             let delete = |pos, len| Edit::Delete { pos, len };
-            assert_eq!(
-                r.check_edits(&[delete(u32::MAX - 1, 1)], 2),
-                Ok(2),
-                "the boundary fits"
-            );
+            let n = 1u32 << 31;
+            // Logs that pass, with what `report` makes of them.
+            let reported = |log: &[Edit]| {
+                let mut changes = Vec::new();
+                for &edit in log {
+                    r.report(edit, 2, &mut changes);
+                }
+                changes
+            };
+            let gone = |pos, len| VisibleChange::Delete { pos, len };
+            for (log, expected) in [
+                (vec![delete(n, 1), delete(0, n)], vec![gone(0, n + 1)]),
+                (vec![delete(u32::MAX - 1, 1)], vec![gone(u32::MAX - 1, 1)]),
+                (vec![delete(u32::MAX, 1)], vec![gone(u32::MAX, 1)]),
+                (
+                    vec![delete(0, u32::MAX - 1), delete(0, 1)],
+                    vec![gone(0, u32::MAX)],
+                ),
+                (
+                    vec![delete(u32::MAX - 1, 1), delete(0, 1)],
+                    vec![gone(u32::MAX - 1, 1), gone(0, 1)],
+                ),
+                (
+                    vec![delete(0, n), insert(Some(0), 0, 2), delete(0, n)],
+                    reported(&[delete(0, n), insert(Some(0), 0, 2), delete(0, n)]),
+                ),
+            ] {
+                assert_eq!(r.check_edits(&log, 2), Ok(2), "{log:?}");
+                assert_eq!(reported(&log), expected, "{log:?}");
+            }
+            // Logs whose merge really leaves `u32`: a merged total, a
+            // cascaded total, and the end of a backward delete.
             for bad in [
-                vec![delete(u32::MAX, 1)],
-                vec![delete(0, u32::MAX), delete(1, 0)],
-                vec![delete(u32::MAX - 1, 1), delete(0, 1)],
+                vec![delete(0, n), delete(0, n)],
+                vec![delete(1, u32::MAX), delete(1, 1)],
+                vec![delete(0, n), delete(1, n), delete(0, 1)],
+                vec![delete(0, 1), delete(u32::MAX, 1)],
             ] {
                 assert_eq!(
                     r.check_edits(&bad, 2),
                     Err("text reporting: deleted range"),
                     "{bad:?}"
+                );
+            }
+            // Both directions on many small logs near the boundary: with
+            // overflow checks on (debug builds), `report` panics exactly
+            // on the logs `check_edits` refuses.
+            if cfg!(debug_assertions) {
+                let values = [0, 1, 2, n - 1, n, n + 1, u32::MAX - 1, u32::MAX];
+                let mut seed = 0x2d1e_u64;
+                let mut next = || {
+                    seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                    values[(seed >> 33) as usize % values.len()]
+                };
+                let (mut passed, mut refused) = (0, 0);
+                for _ in 0..4_000 {
+                    let len = 1 + (next() % 4) as usize;
+                    let log: Vec<Edit> = (0..len).map(|_| delete(next(), next())).collect();
+                    let checked = r.check_edits(&log, 2).is_ok();
+                    let ran =
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| reported(&log)))
+                            .is_ok();
+                    assert_eq!(checked, ran, "{log:?}");
+                    if checked {
+                        passed += 1;
+                    } else {
+                        refused += 1;
+                    }
+                }
+                assert!(
+                    passed > 0 && refused > 0,
+                    "{passed} passed, {refused} refused"
                 );
             }
             #[cfg(target_pointer_width = "64")]
