@@ -26,7 +26,7 @@ use deve_crdt::testkit::{
     invalid_text_event, invalid_tree_event, random_delivery_order, text_history, text_undo_history,
     tree_history, tree_undo_history,
 };
-use deve_crdt::text::{EgWalkerText, TextReplica, VisibleChange};
+use deve_crdt::text::{EgWalkerText, TextReplica, VisibleChange, VisibleChar};
 use deve_crdt::tree::{MoveTree, TreeReplica};
 use deve_crdt::{Event, LogCorrupt, ReplayError, ReplayPast};
 use deve_model::{
@@ -989,9 +989,11 @@ fn apply_checked_counters_cumulative() {
 /// - Whatever the answers, every judgment keeps, beside them, the facts
 ///   later steps need: a covered op is a registered move of the target
 ///   intent (`by_intent`); a `Revert` target is a registered control op
-///   (`control(t)`); a move's child and new parent (unless reserved) are
-///   nodes whose creator is a registered `Create`; and each has a
-///   Lamport number below the judged event's (the three Lamport guards).
+///   (`control(t)`); a move's new parent (unless reserved) and its
+///   existing child are nodes whose creator is a registered `Create` (a
+///   `NodeRef::New` child is the exception: the current event creates it,
+///   so no answer is asked about it); and each has a Lamport number below
+///   the judged event's (the three Lamport guards).
 ///   These are exactly what a legal history gives; causality beyond them
 ///   is never used again.
 /// - Every later step depends only on those facts: `apply_control` looks
@@ -1012,10 +1014,11 @@ fn apply_checked_counters_cumulative() {
 ///
 /// This test shows it on one case: `U` covers a concurrent move of its
 /// target intent under a wrong "yes" (a cover `apply` would not
-/// make); the replica loads, differs from the sound one, and a `Revert`
-/// of `U`, a move, a second `Undo`, a `Revert` of the `Revert` and a
-/// join through `apply_checked` with an exact past all answer (outer
-/// `Ok`) exactly as on the sound replica. The continuation property
+/// make), so move 3 is undone and the node is `n` where the sound replica
+/// has `b`. Then a `Revert` of `U`, a move, a second `Undo`, a `Revert`
+/// of the `Revert` and a join through `apply_checked` with an exact past
+/// are each accepted (`Ok(Ok(()))`) on both replicas; after the first
+/// `Revert`, neither undoes move 3 and the node is `b` on both. The continuation property
 /// tallies the same on random histories (no later tree `LogCorrupt`).
 #[test]
 fn apply_checked_tree_wrong_cover_consumed_later() {
@@ -1047,10 +1050,34 @@ fn apply_checked_tree_wrong_cover_consumed_later() {
                 .expect("the wrong cover loads");
         }
         assert_ne!(sound, broken, "the wrong cover changed the replica");
-        for e in &follow {
-            let expected = sound.apply_checked(e, &mut wrong.exact);
-            assert!(expected.is_ok(), "{e:?}: {expected:?}");
-            assert_eq!(broken.apply_checked(e, &mut wrong.exact), expected, "{e:?}");
+        let undone = |t: &MoveTree| -> Vec<OpId> { t.undone().into_iter().map(|u| u.op).collect() };
+        let name = |t: &MoveTree| t.nodes()[&node(1)].name.clone();
+        // Moves 2 and 3 share a Lamport number; 3 is later by ID, so it
+        // names the node when it is not undone.
+        assert_eq!((undone(&sound), name(&sound)), (vec![op(2)], "b".into()));
+        assert_eq!(
+            (undone(&broken), name(&broken)),
+            (vec![op(2), op(3)], "n".into()),
+            "the wrong cover undoes move 3 too"
+        );
+        for (i, e) in follow.iter().enumerate() {
+            assert_eq!(
+                sound.apply_checked(e, &mut wrong.exact),
+                Ok(Ok(())),
+                "sound: {e:?}"
+            );
+            assert_eq!(
+                broken.apply_checked(e, &mut wrong.exact),
+                Ok(Ok(())),
+                "broken: {e:?}"
+            );
+            if i == 0 {
+                // The `Revert` of `U` consumes the wrong cover: neither
+                // side undoes move 3, and the node is `b` again.
+                for t in [&sound, &broken] {
+                    assert_eq!((undone(t), name(t)), (vec![], "b".into()));
+                }
+            }
         }
     });
 }
@@ -1101,14 +1128,17 @@ fn apply_checked_tree_revert_question_order() {
         let mut tree = MoveTree::default();
         tree.apply(&first).unwrap();
         tree.apply(&undone).unwrap();
+        // The source's own error names an event of its own choosing (the
+        // contract lets it), not the judged one: the entries must return
+        // it whole, not rebuild it around the current event.
+        let sentinel = LogCorrupt {
+            event: op(77),
+            reason: "source: sentinel",
+        };
         let source = |fail: bool| {
             let mut exact = RefPast::of_tree([&first, &undone, &r, &valid]);
             exact.asked.clear();
-            let error = |e: &TreeEvent| LogCorrupt {
-                event: e.id,
-                reason: "source: failed",
-            };
-            let fail = fail.then(|| ((r.id, op(2)), error(&r)));
+            let fail = fail.then_some(((r.id, op(2)), sentinel));
             Recording { exact, fail }
         };
         let refused = Err(ReplayError::InvalidRevert(r.id));
@@ -1142,27 +1172,16 @@ fn apply_checked_tree_revert_question_order() {
         let mut past = source(true);
         assert_eq!(
             tree.clone().apply_admitted(&r, &mut past),
-            Err(LogCorrupt {
-                event: r.id,
-                reason: "source: failed",
-            }),
+            Err(sentinel),
             "the source's error, unchanged"
         );
         assert_eq!(past.exact.asked, vec![(r.id, op(2))]);
         let mut past = source(false);
-        past.fail = Some((
-            (valid.id, op(2)),
-            LogCorrupt {
-                event: valid.id,
-                reason: "source: failed",
-            },
-        ));
+        past.fail = Some(((valid.id, op(2)), sentinel));
         assert_eq!(
             tree.clone().apply_checked(&valid, &mut past),
-            Err(LogCorrupt {
-                event: valid.id,
-                reason: "source: failed",
-            })
+            Err(sentinel),
+            "the source's error, unchanged"
         );
         assert_eq!(past.exact.asked, vec![(valid.id, op(2))]);
     });
@@ -1356,6 +1375,12 @@ struct Tally {
     accepted: usize,
     /// Control ops (`Undo`, `Revert`) the entry accepted.
     controls_accepted: usize,
+    /// Accepted control ops whose reported edits changed the visible text
+    /// (reporting entry only).
+    controls_shown: usize,
+    /// Flipped loads whose follow-up steps differ between the exact source
+    /// and the one that keeps the lie (text only).
+    sources_differ: usize,
     refused: usize,
     corrupt: BTreeMap<&'static str, usize>,
 }
@@ -1372,6 +1397,8 @@ impl Tally {
         self.calls += other.calls;
         self.accepted += other.accepted;
         self.controls_accepted += other.controls_accepted;
+        self.controls_shown += other.controls_shown;
+        self.sources_differ += other.sources_differ;
         self.refused += other.refused;
         for (k, v) in other.corrupt {
             *self.corrupt.entry(k).or_default() += v;
@@ -1544,7 +1571,9 @@ fn text_continuation_case(history: Vec<TextEvent>, split: usize) -> (Tally, [[Ta
         steps.extend(first.map_or_else(Vec::new, |f| text_extra(f, tip.clone())));
         steps.extend(text_aimed(&history, (event, candidate), tip));
         let seed = 0x2d1c_0000 ^ split as u64 ^ ((loads.flips as u64) << 20);
+        let mut by_source = Vec::new();
         for (source, arm) in arms.iter_mut().enumerate() {
+            let mut traces = Vec::new();
             for (reporting, tally) in arm.iter_mut().enumerate() {
                 let mut past = if source == 0 {
                     Lie::exact(RefPast::of_text(&history))
@@ -1552,15 +1581,39 @@ fn text_continuation_case(history: Vec<TextEvent>, split: usize) -> (Tally, [[Ta
                     Lie::new(RefPast::of_text(&history), (event, candidate), true)
                 };
                 let r = r.clone();
-                drive_text(r, load, &steps, &mut past, reporting == 1, seed, tally);
+                traces.push(drive_text(
+                    r,
+                    load,
+                    &steps,
+                    &mut past,
+                    reporting == 1,
+                    seed,
+                    tally,
+                ));
             }
+            // The two entries must agree step by step: the whole answer
+            // (error kind and event included) and the text after it.
+            assert_eq!(
+                traces[0], traces[1],
+                "the text entries differ: flip ({event:?}, {candidate:?}), source {source}"
+            );
+            by_source.push(traces.swap_remove(0));
         }
+        loads.sources_differ += usize::from(by_source[0] != by_source[1]);
     }
     (loads, arms)
 }
 
+/// One step of a follow-up run: the event, the entry's whole answer, and
+/// the visible text after it.
+type Step = (OpId, Checked, Vec<VisibleChar>);
+
 /// Drives `r` (loaded from `load`) through `steps` and a final join, by
-/// one entry, as [`text_continuation_case`] describes.
+/// one entry, as [`text_continuation_case`] describes, and returns every
+/// step. On the reporting entry it also checks each call's edits: empty
+/// unless the answer is `Ok(Ok(()))`, and then, applied to the visible
+/// text before the call, they give the text after it; a control op whose
+/// edits change the text counts in `controls_shown`.
 fn drive_text(
     mut r: EgWalkerText,
     load: &[TextEvent],
@@ -1569,31 +1622,48 @@ fn drive_text(
     reporting: bool,
     seed: u64,
     tally: &mut Tally,
-) {
+) -> Vec<Step> {
     let mut rng = Rng::new(seed);
     let mut next_id = NEW + 100;
     let mut applied = load.to_vec();
-    let mut edits = Vec::new();
-    let mut run = |r: &mut EgWalkerText, e: &TextEvent, past: &mut Lie| {
+    let mut trace = Vec::new();
+    // `false` once the replica is dropped.
+    let mut run = |r: &mut EgWalkerText, e: &TextEvent, past: &mut Lie, tally: &mut Tally| {
         if !past.exact.knows(e.id) {
             past.exact.add_text(e);
         }
-        if reporting {
-            r.apply_reporting_checked(e, past, &mut edits)
+        let control = matches!(e.op, TextOp::Undo { .. } | TextOp::Revert { .. });
+        let before = r.visible();
+        let answer = if reporting {
+            let mut edits = vec![VisibleChange::Delete { pos: 0, len: 1 }];
+            let answer = r.apply_reporting_checked(e, past, &mut edits);
+            let after = r.visible();
+            if answer == Ok(Ok(())) {
+                assert_eq!(
+                    replay_changes(before.clone(), &edits),
+                    after,
+                    "{e:?}: the edits rebuild the text"
+                );
+                tally.controls_shown += usize::from(control && before != after);
+            } else {
+                assert!(edits.is_empty(), "{e:?}: {answer:?} reported {edits:?}");
+            }
+            answer
         } else {
             r.apply_checked(e, past)
-        }
+        };
+        trace.push((e.id, answer.clone(), r.visible()));
+        let ok = answer == Ok(Ok(()));
+        (tally.record(answer, control), ok)
     };
     for e in steps {
         // Before each valid event an invalid one, to meet refusals on a
         // replica built under a wrong answer.
         let (bad, _) = invalid_text_event(&applied, &mut rng, &mut next_id);
         for e in [&bad, e] {
-            let answer = run(&mut r, e, past);
-            let ok = answer == Ok(Ok(()));
-            let control = matches!(e.op, TextOp::Undo { .. } | TextOp::Revert { .. });
-            if !tally.record(answer, control) {
-                return;
+            let (alive, ok) = run(&mut r, e, past, tally);
+            if !alive {
+                return trace;
             }
             if ok {
                 applied.push(e.clone());
@@ -1608,7 +1678,24 @@ fn drive_text(
             text: "j".into(),
         },
     );
-    tally.record(run(&mut r, &join, past), false);
+    run(&mut r, &join, past, tally);
+    trace
+}
+
+/// `changes` applied in order to `text`.
+fn replay_changes(mut text: Vec<VisibleChar>, changes: &[VisibleChange]) -> Vec<VisibleChar> {
+    for c in changes {
+        match c {
+            VisibleChange::Insert { pos, chars } => {
+                let at = *pos as usize;
+                text.splice(at..at, chars.iter().copied());
+            }
+            VisibleChange::Delete { pos, len } => {
+                text.drain(*pos as usize..(*pos + *len) as usize);
+            }
+        }
+    }
+    text
 }
 
 /// The heads of applied text events.
@@ -1842,16 +1929,20 @@ fn tree_heads(applied: &[TreeEvent]) -> Frontier {
 /// entry (text: `apply_checked` and `apply_reporting_checked`, each on its
 /// own clone), each case under its own watchdog.
 ///
-/// Asserted: both text entries give the same answers on every source; the
-/// reporting entry accepted control ops; in tree, keeping the lie after
-/// the load changes later answers from the same loaded replicas.
+/// Asserted: both text entries give the same whole answer and the same
+/// text after every step, per flip and source; every reporting call's
+/// edits are empty unless it accepted, and otherwise rebuild the text
+/// after it from the text before it; the reporting entry accepted control
+/// ops that changed the text; in tree, keeping the lie after the load
+/// changes later answers from the same loaded replicas.
 ///
-/// What the seeds show (release, 2026-12-10): in text, every false "yes"
+/// What the seeds show (release, 2026-12-11): in text, every false "yes"
 /// already fails its load with `LogCorrupt` (`walker prepare flips:
-/// insert absent` and the like), and every replica that loads `Ok` under a
-/// false "no" behaves like a sound one later, under both sources. So no
-/// later-call failure appears here; P2c-0's shift case, which needs a
-/// false "yes" that loads `Ok`, is the fixed test
+/// insert absent` and the like). Replicas that load `Ok` under a false
+/// "no" never fail later: the kept lie changes the later steps of 49 of
+/// the 73 such loads (asserted non-zero), yet no answer is `LogCorrupt`.
+/// So no later-call failure appears here; P2c-0's shift case, which needs
+/// a false "yes" that loads `Ok`, is the fixed test
 /// `apply_checked_text_corrupt_shift_after_incorrect_cover`. In tree, no
 /// follow-up answer is `LogCorrupt`.
 #[test]
@@ -1937,18 +2028,22 @@ fn apply_checked_continuation_property() {
             "replicas were driven: {t:?}"
         );
     }
-    // Both text entries answer alike, and the reporting one took control
-    // ops, under both sources.
-    for arm in &text {
-        let key = |t: &Tally| (t.calls, t.accepted, t.refused, t.corrupt.clone());
-        assert_eq!(key(&arm[0]), key(&arm[1]), "the text entries differ");
-    }
+    // Both text entries answered alike step by step (asserted in each
+    // case); the reporting one accepted control ops whose reported edits
+    // changed the text (and rebuilt it, checked per call), under both
+    // sources.
     for arm in &text {
         assert!(
-            arm[1].controls_accepted > 0,
-            "no control op reported: {arm:?}"
+            arm[1].controls_accepted > 0 && arm[1].controls_shown > 0,
+            "no control op reported a visible change: {arm:?}"
         );
     }
+    // The lie after the load reaches later text calls too: for some
+    // flipped loads the two sources' steps differ (answers or text).
+    assert!(
+        text_loads.sources_differ > 0,
+        "the lie kept after the load changed no text step"
+    );
     // The lie after the load reaches later tree calls: from the same loaded
     // replicas, the source that keeps lying answers differently.
     assert_ne!(

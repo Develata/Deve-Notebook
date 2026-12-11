@@ -841,9 +841,13 @@ impl EgWalkerText {
     ///   the merged total `l + len`). Inserts take part, since they end a
     ///   run of deletes.
     ///
-    /// A valid replica passes: every merged delete is a range of the
-    /// visible document before the event, whose length is below
-    /// `u32::MAX` (`has_room`). The check is exact, not a bound: a log
+    /// A valid replica passes: a run of deletes that `report` merges is a
+    /// range of the intermediate visible version where that run starts (not
+    /// of the version before the event: an `Undo` can first restore `a`
+    /// before `bc`, then delete `b` and `c`, merging to `Delete(1, 2)`
+    /// whose end passes the old length 2). That version's length is at most
+    /// the store's inserted characters, which `has_room` keeps below
+    /// `u32::MAX`, so every sum fits. The check is exact, not a bound: a log
     /// passes if and only if `report` forms no sum above `u32::MAX`
     /// (`apply_checked_reporting_edit_checks` checks both directions).
     /// Cost: `O(log)` time, and one shape per change `report` would keep.
@@ -2188,36 +2192,59 @@ mod tests {
                     "{bad:?}"
                 );
             }
-            // Both directions on many small logs near the boundary: with
-            // overflow checks on (debug builds), `report` panics exactly
-            // on the logs `check_edits` refuses.
-            if cfg!(debug_assertions) {
-                let values = [0, 1, 2, n - 1, n, n + 1, u32::MAX - 1, u32::MAX];
-                let mut seed = 0x2d1e_u64;
-                let mut next = || {
-                    seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
-                    values[(seed >> 33) as usize % values.len()]
-                };
-                let (mut passed, mut refused) = (0, 0);
-                for _ in 0..4_000 {
-                    let len = 1 + (next() % 4) as usize;
-                    let log: Vec<Edit> = (0..len).map(|_| delete(next(), next())).collect();
-                    let checked = r.check_edits(&log, 2).is_ok();
-                    let ran =
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| reported(&log)))
-                            .is_ok();
-                    assert_eq!(checked, ran, "{log:?}");
-                    if checked {
-                        passed += 1;
-                    } else {
-                        refused += 1;
+            // Both directions on many small logs near the boundary, against
+            // a model of `report`'s merge written in checked `u32`
+            // arithmetic (`None`: a sum leaves `u32`). It does not rely on
+            // the profile's overflow checks, so it runs in every build: the
+            // check must pass exactly the logs the model merges, and `report`
+            // must then produce the model's deletes.
+            let model = |log: &[(u32, u32)]| -> Option<Vec<VisibleChange>> {
+                let mut out: Vec<(u32, u32)> = Vec::new();
+                for &d in log {
+                    out.push(d);
+                    while let [.., (p, l), (q, m)] = out[..] {
+                        // `report`'s test: the same position, or the new
+                        // delete ending at the old one (only then summed).
+                        if p != q && q.checked_add(m)? != p {
+                            break;
+                        }
+                        out.pop();
+                        *out.last_mut()? = (p.min(q), l.checked_add(m)?);
                     }
                 }
-                assert!(
-                    passed > 0 && refused > 0,
-                    "{passed} passed, {refused} refused"
+                Some(out.into_iter().map(|(pos, len)| gone(pos, len)).collect())
+            };
+            let values = [0, 1, 2, n - 1, n, n + 1, u32::MAX - 1, u32::MAX];
+            let mut seed = 0x2d1e_u64;
+            let mut next = || {
+                seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                values[(seed >> 33) as usize % values.len()]
+            };
+            let (mut passed, mut refused) = (0, 0);
+            for _ in 0..4_000 {
+                let len = 1 + (next() % 4) as usize;
+                let pairs: Vec<(u32, u32)> = (0..len).map(|_| (next(), next())).collect();
+                let log: Vec<Edit> = pairs.iter().map(|&(p, l)| delete(p, l)).collect();
+                let expected = model(&pairs);
+                assert_eq!(
+                    r.check_edits(&log, 2).is_ok(),
+                    expected.is_some(),
+                    "{log:?}"
                 );
+                match expected {
+                    // Safe in every profile: the check found no sum to
+                    // overflow.
+                    Some(changes) => {
+                        assert_eq!(reported(&log), changes, "{log:?}");
+                        passed += 1;
+                    }
+                    None => refused += 1,
+                }
             }
+            assert!(
+                passed > 0 && refused > 0,
+                "{passed} passed, {refused} refused"
+            );
             #[cfg(target_pointer_width = "64")]
             assert_eq!(
                 r.check_edits(&[], u32::MAX as usize + 1),
