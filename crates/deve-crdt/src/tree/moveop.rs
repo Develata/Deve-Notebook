@@ -44,7 +44,7 @@
 //! though this replica has applied its creation.
 
 use super::{TreeEntry, TreeReplica};
-use crate::replay::{ApplyError, ReplayMetrics, Step, WalkSource};
+use crate::replay::{ApplyError, Entry, ReplayMetrics, Step, WalkSource, checked_result};
 use crate::{ControlState, LogCorrupt, ReplayError, ReplayPast, UndoneOp};
 use deve_model::{
     ActorId, Frontier, IntentKey, NodeId, NodeRef, OpId, TreeEvent, TreeMove, TreeOp,
@@ -175,8 +175,9 @@ impl Eq for ReplayCount {}
 ///
 /// Between calls to [`TreeReplica::apply`] (they may be broken only inside
 /// it, where no step fails after its validation), with `A` the set of
-/// applied events. After an `Err` from [`MoveTree::apply_admitted`] they
-/// need not hold, and the caller discards the replica.
+/// applied events. After an `Err` from [`MoveTree::apply_admitted`], or
+/// an outer `Err` from [`MoveTree::apply_checked`], they need not hold,
+/// and the caller discards the replica.
 ///
 /// 1. **Events.** `events` has exactly the IDs of `A`, each with its
 ///    Lamport number on the full tree DAG of `A`, its parents and its
@@ -249,6 +250,24 @@ impl MoveTree {
         self.replayed.0
     }
 
+    /// Judges `event` as [`TreeReplica::apply`] does, with every past
+    /// question (V4, an `Undo`'s cover, a `Revert`'s targets) asked of
+    /// `past` instead of a walk of the replica's own past.
+    ///
+    /// On a sound replica, with `past` exact for `event`, the inner result
+    /// is `apply`'s answer, with the same error, and the replica ends in
+    /// `apply`'s state. `Ok(Err(e))` is a refusal and leaves the replica
+    /// unchanged. The outer `Err` means the replica broke an invariant or
+    /// `past` answered something it cannot hold (or failed itself): the
+    /// caller must discard the replica. This entry never panics.
+    pub fn apply_checked(
+        &mut self,
+        event: &TreeEvent,
+        past: &mut impl ReplayPast,
+    ) -> Result<Result<(), ReplayError>, LogCorrupt> {
+        checked_result(self.run(event, Entry::Checked(past)), event.id)
+    }
+
     /// Replays an admitted event using exact membership in its replay past.
     /// Parents must have been applied first. Discard the replica on error.
     pub fn apply_admitted(
@@ -256,7 +275,7 @@ impl MoveTree {
         event: &TreeEvent,
         past: &mut impl ReplayPast,
     ) -> Result<(), LogCorrupt> {
-        self.run(event, Some(past))
+        self.run(event, Entry::Admitted(past))
             .map_err(|error| error.corrupt(event.id))
     }
 
@@ -267,16 +286,14 @@ impl MoveTree {
         self.replay_metrics.0
     }
 
-    fn run(
-        &mut self,
-        event: &TreeEvent,
-        past: Option<&mut dyn ReplayPast>,
-    ) -> Result<(), ApplyError> {
+    fn run(&mut self, event: &TreeEvent, entry: Entry<'_>) -> Result<(), ApplyError> {
+        // A copy, written back on every answer: the counters are cumulative,
+        // and a call that panics keeps the counts before it.
         #[cfg(feature = "testkit")]
-        let mut metrics = std::mem::take(&mut self.replay_metrics);
+        let mut metrics = self.replay_metrics.clone();
         #[cfg(not(feature = "testkit"))]
         let mut metrics = ReplayMetrics::default();
-        let result = self.apply_event(event, past, &mut metrics);
+        let result = self.apply_event(event, entry, &mut metrics);
         #[cfg(feature = "testkit")]
         {
             self.replay_metrics = metrics;
@@ -287,10 +304,10 @@ impl MoveTree {
     fn apply_event(
         &mut self,
         event: &TreeEvent,
-        past: Option<&mut dyn ReplayPast>,
+        entry: Entry<'_>,
         metrics: &mut ReplayMetrics,
     ) -> Result<(), ApplyError> {
-        let admission = past.is_none();
+        let admission = entry.judges();
         if admission {
             metrics.judgment();
             if self.events.contains_key(&event.id) {
@@ -300,7 +317,7 @@ impl MoveTree {
         let lamport = self.check_parents(event, admission)?;
         match &event.op {
             TreeOp::Move(m) => {
-                let child = self.check_move(event, m, lamport, admission, metrics)?;
+                let child = self.check_move(event, m, lamport, entry, metrics)?;
                 let kind = match m.child {
                     NodeRef::New(_) => Kind::Create,
                     NodeRef::Existing(_) => Kind::Move,
@@ -309,12 +326,12 @@ impl MoveTree {
                 self.apply_move(event, m, child, lamport)?;
             }
             TreeOp::Undo { target } => {
-                let covers = self.cover(event, target, lamport, past, metrics)?;
+                let covers = self.cover(event, target, lamport, entry, metrics)?;
                 self.register(event, lamport, Kind::Control)?;
                 self.apply_control(event, ControlOp::Undo { covers })?;
             }
             TreeOp::Revert { targets } => {
-                self.check_revert(event, targets, lamport, past, metrics)?;
+                self.check_revert(event, targets, lamport, entry, metrics)?;
                 self.register(event, lamport, Kind::Control)?;
                 self.apply_control(
                     event,
@@ -374,12 +391,12 @@ impl MoveTree {
         event: &TreeEvent,
         m: &TreeMove,
         lamport: u64,
-        admission: bool,
+        mut entry: Entry<'_>,
         metrics: &mut ReplayMetrics,
     ) -> Result<NodeId, ApplyError> {
         let child = child_of(event.id, m);
         if child.is_reserved() {
-            return Err(if admission {
+            return Err(if entry.judges() {
                 ReplayError::ReservedNode {
                     event: event.id,
                     node: child,
@@ -402,17 +419,39 @@ impl MoveTree {
             let Some(node) = node else { continue };
             let creator = OpId(node.0);
             let created = self.events.get(&creator).filter(|e| e.kind == Kind::Create);
-            if admission {
-                metrics.judgment();
-                if created.is_none() || !self.in_past(&event.parents, creator, metrics) {
-                    return Err(ReplayError::UnknownNode {
-                        event: event.id,
-                        node,
+            let unknown = ReplayError::UnknownNode {
+                event: event.id,
+                node,
+            };
+            match &mut entry {
+                Entry::Walking => {
+                    metrics.judgment();
+                    if created.is_none() || !self.in_past(&event.parents, creator, metrics) {
+                        return Err(unknown.into());
                     }
-                    .into());
                 }
-            } else if !created.is_some_and(|e| e.lamport < lamport) {
-                return Err(reason.into());
+                Entry::Checked(past) => {
+                    // V4 asked of `past`, after the cheap applied-creation
+                    // test, so the questions and the error are `apply`'s.
+                    // The Lamport guard stays beside the answer, as in the
+                    // trusted entry: a creator in the past has a smaller
+                    // Lamport number, so it fails only on a wrong answer.
+                    metrics.judgment();
+                    let Some(created) = created else {
+                        return Err(unknown.into());
+                    };
+                    if !metrics.question(&mut **past, event.id, creator)? {
+                        return Err(unknown.into());
+                    }
+                    if created.lamport >= lamport {
+                        return Err("tree move: creator Lamport order".into());
+                    }
+                }
+                Entry::Admitted(_) => {
+                    if !created.is_some_and(|e| e.lamport < lamport) {
+                        return Err(reason.into());
+                    }
+                }
             }
         }
         Ok(child)
@@ -433,30 +472,37 @@ impl MoveTree {
         event: &TreeEvent,
         target: &IntentKey,
         lamport: u64,
-        past: Option<&mut dyn ReplayPast>,
+        entry: Entry<'_>,
         metrics: &mut ReplayMetrics,
     ) -> Result<Vec<OpId>, ApplyError> {
         let candidates = self.by_intent.get(target).map_or(&[][..], Vec::as_slice);
-        let admission = past.is_none();
+        let admission = entry.judges();
         let mut covers = Vec::new();
-        if let Some(past) = past {
-            for &candidate in candidates {
-                if metrics.question(past, event.id, candidate)? {
-                    let covered = self
-                        .events
-                        .get(&candidate)
-                        .ok_or("tree cover: move missing")?;
-                    if covered.lamport >= lamport {
-                        return Err("tree cover: move Lamport order".into());
+        match entry {
+            // The checked entry places the cover as the trusted entry does:
+            // one question per candidate, each with its Lamport guard.
+            Entry::Checked(past) | Entry::Admitted(past) => {
+                for &candidate in candidates {
+                    if metrics.question(past, event.id, candidate)? {
+                        let covered = self
+                            .events
+                            .get(&candidate)
+                            .ok_or("tree cover: move missing")?;
+                        if covered.lamport >= lamport {
+                            return Err("tree cover: move Lamport order".into());
+                        }
+                        covers.push(candidate);
                     }
-                    covers.push(candidate);
                 }
             }
-        } else {
-            if let Some(floor) = candidates.iter().map(|o| self.events[o].lamport).min() {
-                let found = self.past_from(&event.parents, floor, WalkSource::Cover, metrics);
-                covers.extend(candidates.iter().copied().filter(|o| found.contains(o)));
+            Entry::Walking => {
+                if let Some(floor) = candidates.iter().map(|o| self.events[o].lamport).min() {
+                    let found = self.past_from(&event.parents, floor, WalkSource::Cover, metrics);
+                    covers.extend(candidates.iter().copied().filter(|o| found.contains(o)));
+                }
             }
+        }
+        if admission {
             metrics.judgment();
         }
         if covers.is_empty() {
@@ -480,10 +526,10 @@ impl MoveTree {
         event: &TreeEvent,
         targets: &[OpId],
         lamport: u64,
-        past: Option<&mut dyn ReplayPast>,
+        entry: Entry<'_>,
         metrics: &mut ReplayMetrics,
     ) -> Result<(), ApplyError> {
-        let admission = past.is_none();
+        let admission = entry.judges();
         let invalid = |reason| {
             if admission {
                 ApplyError::Admission(ReplayError::InvalidRevert(event.id))
@@ -500,36 +546,60 @@ impl MoveTree {
         if targets.windows(2).any(|w| w[0] >= w[1]) {
             return Err(invalid("tree revert: target order"));
         }
-        if let Some(past) = past {
-            for &target in targets {
-                let applied = self
-                    .events
-                    .get(&target)
-                    .filter(|e| e.kind == Kind::Control)
-                    .ok_or("tree revert: target control lookup")?;
-                if !metrics.question(past, event.id, target)? {
-                    return Err("tree revert: target outside past".into());
+        let control = |target: &OpId| {
+            self.events
+                .get(target)
+                .filter(|e| e.kind == Kind::Control)
+                .map(|e| e.lamport)
+        };
+        match entry {
+            Entry::Admitted(past) => {
+                for &target in targets {
+                    let level = control(&target).ok_or("tree revert: target control lookup")?;
+                    if !metrics.question(past, event.id, target)? {
+                        return Err("tree revert: target outside past".into());
+                    }
+                    if level >= lamport {
+                        return Err("tree revert: target Lamport order".into());
+                    }
                 }
-                if applied.lamport >= lamport {
-                    return Err("tree revert: target Lamport order".into());
+                Ok(())
+            }
+            Entry::Checked(past) => {
+                // `apply`'s order: every target looked up first, then its
+                // membership, asked of `past` instead of `past_from`. The
+                // Lamport guard stays beside each answer, as in the trusted
+                // entry: a target in the past has a smaller Lamport number.
+                let mut levels = Vec::with_capacity(targets.len());
+                for t in targets {
+                    levels.push(
+                        control(t).ok_or_else(|| invalid("tree revert: target control lookup"))?,
+                    );
+                }
+                for (&target, level) in targets.iter().zip(levels) {
+                    if !metrics.question(past, event.id, target)? {
+                        return Err(invalid("tree revert: target outside past"));
+                    }
+                    if level >= lamport {
+                        return Err("tree revert: target Lamport order".into());
+                    }
+                }
+                Ok(())
+            }
+            Entry::Walking => {
+                let mut floor = u64::MAX;
+                for t in targets {
+                    let level =
+                        control(t).ok_or_else(|| invalid("tree revert: target control lookup"))?;
+                    floor = floor.min(level);
+                }
+                let past = self.past_from(&event.parents, floor, WalkSource::Revert, metrics);
+                if targets.iter().all(|t| past.contains(t)) {
+                    Ok(())
+                } else {
+                    Err(invalid("tree revert: target outside past"))
                 }
             }
-            return Ok(());
-        }
-        let mut floor = u64::MAX;
-        for t in targets {
-            match self.events.get(t) {
-                Some(applied) if applied.kind == Kind::Control => {
-                    floor = floor.min(applied.lamport);
-                }
-                _ => return Err(invalid("tree revert: target control lookup")),
-            }
-        }
-        let past = self.past_from(&event.parents, floor, WalkSource::Revert, metrics);
-        if targets.iter().all(|t| past.contains(t)) {
-            Ok(())
-        } else {
-            Err(invalid("tree revert: target outside past"))
         }
     }
 
@@ -856,7 +926,8 @@ impl TreeReplica for MoveTree {
     ///   the replay redoes every later move, and each cycle check walks the
     ///   chain, `O(k²)` parent links in all.
     fn apply(&mut self, event: &TreeEvent) -> Result<(), ReplayError> {
-        self.run(event, None).map_err(ApplyError::admission)
+        self.run(event, Entry::Walking)
+            .map_err(ApplyError::admission)
     }
 
     fn nodes(&self) -> BTreeMap<NodeId, TreeEntry> {
