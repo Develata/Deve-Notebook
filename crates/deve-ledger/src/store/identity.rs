@@ -81,17 +81,31 @@ pub enum IdentityError {
 }
 
 impl Store {
+    fn run_identity_read<T>(
+        &self,
+        run: impl FnOnce() -> std::result::Result<T, IdentityError>,
+    ) -> std::result::Result<T, IdentityError> {
+        self.active()?;
+        let result = run();
+        self.stopped.set_if(matches!(
+            result,
+            Err(IdentityError::Store(StoreError::StoreCorrupt(_)))
+        ));
+        result
+    }
+
     /// Inspect only the first primary row of each relevant table. All four
     /// B5 states have an ops record, and terminal records and claims use requests.
     pub fn identity_empty(&self) -> Result<bool> {
-        self.active()?;
-        let txn = self.db.begin_read()?;
-        for table in [Tab::Ops, Tab::Pending, Tab::Requests] {
-            if txn.open_table(table.definition())?.first()?.is_some() {
-                return Ok(false);
+        self.run_read(|| {
+            let txn = self.db.begin_read()?;
+            for table in [Tab::Ops, Tab::Pending, Tab::Requests] {
+                if table.open(&txn)?.first()?.is_some() {
+                    return Ok(false);
+                }
             }
-        }
-        Ok(true)
+            Ok(true)
+        })
     }
 
     /// Materialize all admitted members of C(F). Reading just the heads at
@@ -100,28 +114,29 @@ impl Store {
         &self,
         cut: &Cut,
     ) -> std::result::Result<BTreeSet<OpId>, IdentityError> {
-        self.active()?;
-        let txn = self.db.begin_read().map_err(StoreError::from)?;
-        let rows = ReadRows::read(&txn)?;
-        match cut {
-            Cut::Frontier(frontier) => Ok(Reader {
-                store: self,
-                rows: &rows,
-            }
-            .walk(frontier, |_, _| {})?
-            .into_iter()
-            .collect()),
-            Cut::Tip => {
-                let mut ids = BTreeSet::new();
-                for row in rows[Tab::Ops].iter().map_err(StoreError::from)? {
-                    let (key, value) = row.map_err(StoreError::from)?;
-                    if super::disk::OpRecord::decode(value.value())?.state == State::Admitted {
-                        ids.insert(OpId(bytes::fixed(key.value())?));
-                    }
+        self.run_identity_read(|| {
+            let txn = self.db.begin_read().map_err(StoreError::from)?;
+            let rows = ReadRows::read(&txn)?;
+            match cut {
+                Cut::Frontier(frontier) => Ok(Reader {
+                    store: self,
+                    rows: &rows,
                 }
-                Ok(ids)
+                .walk(frontier, |_, _| {})?
+                .into_iter()
+                .collect()),
+                Cut::Tip => {
+                    let mut ids = BTreeSet::new();
+                    for row in rows[Tab::Ops].iter().map_err(StoreError::from)? {
+                        let (key, value) = row.map_err(StoreError::from)?;
+                        if super::disk::OpRecord::decode(value.value())?.state == State::Admitted {
+                            ids.insert(OpId(bytes::fixed(key.value())?));
+                        }
+                    }
+                    Ok(ids)
+                }
             }
-        }
+        })
     }
 
     /// Read a cut, governance heads and selected grants without holding a
@@ -131,99 +146,101 @@ impl Store {
         cut: &Cut,
         selection: Grants,
     ) -> std::result::Result<IdentityCut, IdentityError> {
-        self.active()?;
-        let txn = self.db.begin_read().map_err(StoreError::from)?;
-        let rows = ReadRows::read(&txn)?;
-        let reader = Reader {
-            store: self,
-            rows: &rows,
-        };
-        let mut reads = 0;
-        let mut index_rows = 0;
-        let mut candidates = HashSet::new();
-        let mut below = Vec::new();
-        let closure = match cut {
-            Cut::Tip => {
-                for table in [Tab::Grants, Tab::Revocations] {
-                    for row in rows[table].iter().map_err(StoreError::from)? {
-                        let (key, _) = row.map_err(StoreError::from)?;
-                        let id = indexed_id(key.value())?;
-                        let op = reader.admitted(id)?;
-                        reads += 1;
-                        index_rows += 1;
-                        candidates.insert(id);
-                        below.extend(dependencies(&op).copied());
+        self.run_identity_read(|| {
+            let txn = self.db.begin_read().map_err(StoreError::from)?;
+            let rows = ReadRows::read(&txn)?;
+            let reader = Reader {
+                store: self,
+                rows: &rows,
+            };
+            let mut reads = 0;
+            let mut index_rows = 0;
+            let mut candidates = HashSet::new();
+            let mut below = Vec::new();
+            let closure = match cut {
+                Cut::Tip => {
+                    for table in [Tab::Grants, Tab::Revocations] {
+                        for row in rows[table].iter().map_err(StoreError::from)? {
+                            let (key, _) = row.map_err(StoreError::from)?;
+                            let id = indexed_id(key.value())?;
+                            let op = reader.admitted(id)?;
+                            reads += 1;
+                            index_rows += 1;
+                            candidates.insert(id);
+                            below.extend(dependencies(&op).copied());
+                        }
                     }
+                    None
                 }
-                None
-            }
-            Cut::Frontier(frontier) => Some(reader.walk(frontier, |id, op| {
+                Cut::Frontier(frontier) => Some(reader.walk(frontier, |id, op| {
+                    reads += 1;
+                    if matches!(op.payload, Payload::Grant(_) | Payload::Revocation(_)) {
+                        candidates.insert(id);
+                        below.extend(dependencies(op).copied());
+                    }
+                })?),
+            };
+            let mut covered = HashSet::new();
+            while let Some(id) = below.pop() {
+                if !covered.insert(id) {
+                    continue;
+                }
+                candidates.remove(&id);
+                let op = reader.admitted(id)?;
                 reads += 1;
-                if matches!(op.payload, Payload::Grant(_) | Payload::Revocation(_)) {
-                    candidates.insert(id);
-                    below.extend(dependencies(op).copied());
-                }
-            })?),
-        };
-        let mut covered = HashSet::new();
-        while let Some(id) = below.pop() {
-            if !covered.insert(id) {
-                continue;
+                below.extend(dependencies(&op).copied());
             }
-            candidates.remove(&id);
-            let op = reader.admitted(id)?;
-            reads += 1;
-            below.extend(dependencies(&op).copied());
-        }
-        let grants = reader.grants(selection, closure.as_ref())?;
-        Ok(IdentityCut {
-            heads: candidates.into_iter().collect(),
-            grants,
-            head_frame_reads: reads,
-            head_index_rows: index_rows,
+            let grants = reader.grants(selection, closure.as_ref())?;
+            Ok(IdentityCut {
+                heads: candidates.into_iter().collect(),
+                grants,
+                head_frame_reads: reads,
+                head_index_rows: index_rows,
+            })
         })
     }
 
     /// Derive the default host author without filtering by lease, scope or caps.
     pub fn identity_author(&self, key: SignerKey) -> Result<AuthorRead> {
-        self.active()?;
-        let txn = self.db.begin_read()?;
-        let rows = ReadRows::read(&txn)?;
-        let reader = Reader {
-            store: self,
-            rows: &rows,
-        };
-        let mut author = None;
-        for row in rows[Tab::Grants].range(key.0.as_slice()..)? {
-            let (grant_key, _) = row?;
-            if !grant_key.value().starts_with(&key.0) {
-                break;
-            }
-            let id = indexed_id(grant_key.value())?;
-            if let Some((revocation, _)) = rows[Tab::Revocations]
-                .range(id.0.as_slice()..)?
-                .next()
-                .transpose()?
-                && revocation.value().starts_with(&id.0)
-            {
-                continue;
-            }
-            let Payload::Grant(grant) = reader.admitted(id)?.payload else {
-                return Err(StoreError::StoreCorrupt("identity grant"));
+        self.run_read(|| {
+            let txn = self.db.begin_read()?;
+            let rows = ReadRows::read(&txn)?;
+            let reader = Reader {
+                store: self,
+                rows: &rows,
             };
-            for a in grant.authors {
-                if author.is_some_and(|previous| previous != a.actor) {
-                    return Ok(AuthorRead {
-                        has_grant: true,
-                        author: None,
-                    });
+            let mut author = None;
+            for row in rows[Tab::Grants].range(key.0.as_slice()..)? {
+                let (grant_key, _) = row?;
+                if !grant_key.value().starts_with(&key.0) {
+                    break;
                 }
-                author = Some(a.actor);
+                let id = indexed_id(grant_key.value())?;
+                if let Some((revocation, _)) = rows[Tab::Revocations]
+                    .range(id.0.as_slice()..)?
+                    .next()
+                    .transpose()?
+                    && revocation.value().starts_with(&id.0)
+                {
+                    continue;
+                }
+                let Payload::Grant(grant) = reader.admitted(id)?.payload else {
+                    return Err(StoreError::StoreCorrupt("identity grant"));
+                };
+                for a in grant.authors {
+                    if author.is_some_and(|previous| previous != a.actor) {
+                        return Ok(AuthorRead {
+                            has_grant: true,
+                            author: None,
+                        });
+                    }
+                    author = Some(a.actor);
+                }
             }
-        }
-        Ok(AuthorRead {
-            has_grant: author.is_some(),
-            author,
+            Ok(AuthorRead {
+                has_grant: author.is_some(),
+                author,
+            })
         })
     }
 }

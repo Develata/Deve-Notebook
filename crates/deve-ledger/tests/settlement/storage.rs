@@ -419,7 +419,12 @@ fn forty_five_thousand_copies_have_bounded_reads_and_isolated_page_damage() {
         RequestStatus::Receipt(receipt.clone())
     );
     assert_eq!(Store::take_chunk_accesses(), 1);
-    for page in &encoded.pages {
+    for page in encoded
+        .pages
+        .iter()
+        .filter(|page| page.number != damaged.number)
+        .chain([damaged])
+    {
         let observed =
             check
                 .store()

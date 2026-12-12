@@ -1,9 +1,7 @@
 //! Indexed store probes, with P2a frame walks as the testkit oracle.
 
 use super::bytes;
-#[cfg(feature = "testkit")]
-use super::disk::Tab;
-use super::disk::{Key, Rows, Value};
+use super::disk::{Key, Rows, Tab, Value};
 use super::lifecycle::Versions;
 use super::reach::{Index, Query};
 #[cfg(feature = "testkit")]
@@ -210,7 +208,14 @@ impl<T: ReadableTable<Key, Value>> Probes for Context<'_, T> {
     type Error = StoreError;
 
     fn op_state(&self, id: &OpId) -> Result<Option<State>> {
-        Ok(self.rows.record(id)?.map(|r| r.state))
+        let record = self.rows.record(id)?;
+        if record.is_none()
+            && (self.rows[Tab::ReachLOp].get(id.0.as_slice())?.is_some()
+                || self.rows[Tab::ReachROp].get(id.0.as_slice())?.is_some())
+        {
+            return Err(StoreError::StoreCorrupt("ops record"));
+        }
+        Ok(record.map(|r| r.state))
     }
 
     fn header(&self, id: &OpId) -> Result<Option<OpHeader>> {

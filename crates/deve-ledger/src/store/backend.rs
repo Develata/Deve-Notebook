@@ -66,8 +66,9 @@ impl ObservedFile {
     #[cfg(feature = "testkit")]
     fn observe_header(&self, offset: u64, bytes: &[u8], write: bool) {
         // redb 5.0.0, tree_store/page_store/header.rs:46–61, 489–501.
-        // A read establishes the baseline, but only a successful write
-        // can flip the on-disk bit. The wrapper issues no extra file I/O.
+        // A scoped observer can arm after open or on a different writer
+        // thread. Track the primary even before arming so its first commit
+        // can recognize the flip. This adds no backend I/O.
         if offset == 0 && bytes.len() >= 10 && bytes.starts_with(b"redb\x1a\x0a\xa9\x0d\x0a") {
             let bit = bytes[9] & 1;
             if self
@@ -93,7 +94,7 @@ impl StorageBackend for ObservedFile {
         self.counts.read_bytes.fetch_add(out.len() as u64, Relaxed);
         let result = self.inner.read(offset, out);
         #[cfg(feature = "testkit")]
-        if result.is_ok() && super::crash::armed() {
+        if result.is_ok() {
             self.observe_header(offset, out, false);
         }
         result
@@ -127,7 +128,7 @@ impl StorageBackend for ObservedFile {
         let result = self.inner.write(offset, data);
         #[cfg(feature = "testkit")]
         {
-            if result.is_ok() && super::crash::armed() {
+            if result.is_ok() {
                 self.observe_header(offset, data, true);
             }
             super::crash::barrier(site, "after");

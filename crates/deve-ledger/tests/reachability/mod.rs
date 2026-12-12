@@ -22,10 +22,18 @@ const INDEX: [&str; 7] = [
 ];
 
 fn store(dir: &Directory, options: Options<'_>) -> Store {
+    let options = Options {
+        replica_budget: crate::persistent::replica_budget(),
+        ..options
+    };
     Store::create(&dir.0, &descriptor(), repo("R1"), options, NO_TIME).unwrap()
 }
 
 fn open(dir: &Directory, options: Options<'_>) -> Store {
+    let options = Options {
+        replica_budget: crate::persistent::replica_budget(),
+        ..options
+    };
     Store::open(&dir.0, repo("R1"), options, NO_TIME).unwrap()
 }
 
@@ -291,7 +299,17 @@ fn expected_heads(view: &ReadView<'_>, target: Target, branch: BranchId) -> Vec<
 
 #[test]
 fn group_b_random_deliveries_and_settlements_with_reopen() {
+    random_deliveries_and_settlements(1);
+}
+
+#[test]
+fn group_b_random_live_continuation_then_reopen() {
+    random_deliveries_and_settlements(2);
+}
+
+fn random_deliveries_and_settlements(reopen_every: u64) {
     let w = World::build();
+    let branches = [BranchId::MAIN, w.get("k1").op.branch].into();
     for seed in [5, 11, 19, 23, 47, 65] {
         let dir = Directory::new();
         let options = Options::default();
@@ -337,10 +355,16 @@ fn group_b_random_deliveries_and_settlements_with_reopen() {
                 received.insert(op.id, Some(i + 1));
             }
             previous.push(op.id);
-            db.close().unwrap();
-            db = open(&dir, options);
+            db.test_check_hot().unwrap();
+            // Exercise a live continuation before checking the same prefix after reopen.
+            crate::persistent::compare_ledger(&db, &reference, &branches, &received);
+            if (i + 1) % reopen_every == 0 {
+                db.close().unwrap();
+                db = open(&dir, options);
+                crate::persistent::compare_ledger(&db, &reference, &branches, &received);
+                db.test_check_hot().unwrap();
+            }
         }
-        let branches = [BranchId::MAIN, w.get("k1").op.branch].into();
         crate::persistent::compare_ledger(&db, &reference, &branches, &received);
         let (_, revoked) = answers(&db, seed);
         assert!(revoked > 0, "no positive revocation answer for seed {seed}");
@@ -588,23 +612,36 @@ fn group_d_limit_raise_indexes_held_ops() {
 #[test]
 fn group_c_shadow_has_no_effect_on_a3_counters() {
     let w = World::build();
-    let dirs = [Directory::new(), Directory::new()];
-    let results = dirs.each_ref().map(|dir| {
-        let mut db = store(dir, Options::default());
-        setup(&mut db, &w);
-        admit(&mut db, w.get("t0"));
-        db.set_shadow_oracle(dir.0 == dirs[0].0);
-        db.set_a3_counting(true);
-        admit(&mut db, w.get("tX"));
-        db.take_a3_counters()
-    });
-    assert_eq!(results[0], results[1]);
-    assert_eq!(results[0].walk_visits, 0);
-    assert_eq!(results[0].judgments[0].dependency_frames, [w.id("g1")]);
-    assert_eq!(results[0].replica_load_frames, 1);
-    // Since P2c-1 the load replays through the trusted entry: kernel replay
-    // (the ordinary `apply`) is gated at 0, and the one loaded frame is
-    // trusted replay.
-    assert_eq!(results[0].kernel_replay, 0);
-    assert_eq!(results[0].trusted_replay, 1);
+    // Always retain the original cold assertion, even in a warm suite.
+    let configured = crate::persistent::replica_budget();
+    for budget in [0, configured]
+        .into_iter()
+        .take(1 + usize::from(configured != 0))
+    {
+        let results = [true, false].map(|shadow| {
+            let dir = Directory::new();
+            let options = Options {
+                replica_budget: budget,
+                ..Options::default()
+            };
+            let mut db =
+                Store::create(&dir.0, &descriptor(), repo("R1"), options, NO_TIME).unwrap();
+            setup(&mut db, &w);
+            admit(&mut db, w.get("t0"));
+            db.set_shadow_oracle(shadow);
+            db.set_a3_counting(true);
+            admit(&mut db, w.get("tX"));
+            db.take_a3_counters()
+        });
+        let [measured, shadow] = results;
+        assert_eq!(measured, shadow);
+        assert_eq!(measured.walk_visits, 0);
+        assert_eq!(measured.judgments[0].dependency_frames, [w.id("g1")]);
+        // The first document state has one event and two characters.
+        let warm = budget >= 4_712;
+        assert_eq!(measured.replica_load_frames, u64::from(!warm));
+        assert_eq!(measured.kernel_replay, 0);
+        assert_eq!(measured.trusted_replay, u64::from(!warm));
+        assert_eq!(measured.hot_hits, u64::from(warm));
+    }
 }

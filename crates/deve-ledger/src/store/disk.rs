@@ -52,7 +52,7 @@ tables! {
 pub(super) type Key = &'static [u8];
 pub(super) type Value = &'static [u8];
 type ReadTable = ReadOnlyTable<Key, Value>;
-type WriteTable<'a> = Table<'a, Key, Value>;
+pub(super) type WriteTable<'a> = Table<'a, Key, Value>;
 pub(super) type ReadRows = Rows<ReadTable>;
 pub(super) type WriteRows<'a> = Rows<WriteTable<'a>>;
 
@@ -125,6 +125,16 @@ impl<'a> WriteRows<'a> {
             .expect("distinct request tables");
         (requests, chunks, claims)
     }
+}
+
+pub(super) fn check_frame_count<T: ReadableTable<Key, Value>>(rows: &Rows<T>) -> Result<()> {
+    let frames = rows[Tab::DagLog]
+        .len()?
+        .checked_add(rows[Tab::Pending].len()?);
+    if frames != Some(rows[Tab::Ops].len()?) {
+        return Err(StoreError::StoreCorrupt("ops frame count"));
+    }
+    Ok(())
 }
 
 impl<T: ReadableTable<Key, Value>> Rows<T> {

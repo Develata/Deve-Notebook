@@ -79,6 +79,17 @@ pub struct JudgmentWork {
     pub dependency_frames: Vec<OpId>,
 }
 
+/// Membership question sent by a kernel to R and its logical reads.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct KernelQuestion {
+    /// Event asking the question.
+    pub event: OpId,
+    /// Candidate registered in that replica.
+    pub candidate: OpId,
+    /// Primary and R-index reads used by the question.
+    pub work: QueryWork,
+}
+
 /// A3 observations made on this handle since the last reset.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Counters {
@@ -112,6 +123,18 @@ pub struct Counters {
     pub replay_past_questions: u64,
     /// R-index op and node row reads for those questions.
     pub replay_past_index_reads: u64,
+    /// Exact past-walk steps across all judgment dispatches.
+    pub judgment_kernel_walk_steps: u64,
+    /// Membership calls made by judgment kernels.
+    pub judgment_kernel_questions: u64,
+    /// R-index op and node reads for judgment kernels.
+    pub judgment_kernel_index_reads: u64,
+    /// How many documents were checked out of the resident cache.
+    pub hot_hits: u64,
+    /// The kernel's error before the public reason is mapped.
+    pub judgment_errors: Vec<deve_crdt::LogCorrupt>,
+    /// Indexed membership questions during load or judgment.
+    pub kernel_questions: Vec<KernelQuestion>,
 }
 
 #[derive(Default)]
@@ -122,6 +145,7 @@ struct LoadWork {
     trusted: u64,
     kernel: ReplayCounters,
     index_reads: u64,
+    questions: Vec<KernelQuestion>,
 }
 
 pub(super) struct Observations {
@@ -177,11 +201,7 @@ impl Observations {
             return None;
         }
         self.update(|c| c.stage_reruns += u64::from(admitted));
-        let previous = JUDGMENT.replace(Some(JudgmentWork {
-            op,
-            grant,
-            dependency_frames: Vec::new(),
-        }));
+        let previous = JUDGMENT.replace(Some(DispatchWork::new(op, grant)));
         Some(JudgmentScope {
             observations: self,
             previous,
@@ -211,21 +231,48 @@ impl Observations {
                 c.trusted_replay += work.trusted;
                 c.replay_past_questions += work.kernel.past_questions;
                 c.replay_past_index_reads += work.index_reads;
+                c.kernel_questions.extend(work.questions);
             });
             result
         })
     }
 }
 
+struct DispatchWork {
+    judgment: JudgmentWork,
+    walks: u64,
+    questions: u64,
+    reads: u64,
+    errors: Vec<deve_crdt::LogCorrupt>,
+    trace: Vec<KernelQuestion>,
+}
+
+impl DispatchWork {
+    fn new(op: OpId, grant: Option<OpId>) -> Self {
+        Self {
+            judgment: JudgmentWork {
+                op,
+                grant,
+                dependency_frames: Vec::new(),
+            },
+            walks: 0,
+            questions: 0,
+            reads: 0,
+            errors: Vec::new(),
+            trace: Vec::new(),
+        }
+    }
+}
+
 thread_local! {
     static SUSPENDED: Cell<bool> = const { Cell::new(false) };
     static LOAD: RefCell<Option<LoadWork>> = const { RefCell::new(None) };
-    static JUDGMENT: RefCell<Option<JudgmentWork>> = const { RefCell::new(None) };
+    static JUDGMENT: RefCell<Option<DispatchWork>> = const { RefCell::new(None) };
 }
 
 pub(super) struct JudgmentScope<'a> {
     observations: &'a Observations,
-    previous: Option<JudgmentWork>,
+    previous: Option<DispatchWork>,
 }
 
 impl Drop for JudgmentScope<'_> {
@@ -233,7 +280,14 @@ impl Drop for JudgmentScope<'_> {
         let work = JUDGMENT
             .replace(self.previous.take())
             .expect("active judgment");
-        self.observations.update(|c| c.judgments.push(work));
+        self.observations.update(|c| {
+            c.judgments.push(work.judgment);
+            c.judgment_kernel_walk_steps += work.walks;
+            c.judgment_kernel_questions += work.questions;
+            c.judgment_kernel_index_reads += work.reads;
+            c.judgment_errors.extend(work.errors);
+            c.kernel_questions.extend(work.trace);
+        });
     }
 }
 
@@ -243,9 +297,9 @@ pub(super) fn dependency_frame(id: OpId) {
     }
     JUDGMENT.with_borrow_mut(|active| {
         if let Some(work) = active
-            && id != work.op
+            && id != work.judgment.op
         {
-            work.dependency_frames.push(id);
+            work.judgment.dependency_frames.push(id);
         }
     });
 }
@@ -270,8 +324,58 @@ pub(super) fn kernel_load_counters(counters: ReplayCounters) {
     load_work(|work| work.kernel = counters);
 }
 
-pub(super) fn replay_past_read(query: QueryWork) {
-    load_work(|work| work.index_reads += query.op_rows + query.node_rows);
+pub(super) fn replay_past_read(event: OpId, candidate: OpId, query: QueryWork) {
+    let reads = query.op_rows + query.node_rows;
+    let question = KernelQuestion {
+        event,
+        candidate,
+        work: query,
+    };
+    if counting_load() {
+        load_work(|work| {
+            work.index_reads += reads;
+            work.questions.push(question);
+        });
+    } else {
+        dispatch_work(|work| {
+            work.reads += reads;
+            work.trace.push(question);
+        });
+    }
+}
+
+pub(super) fn counting_judgment() -> bool {
+    JUDGMENT.with_borrow(Option::is_some)
+}
+
+fn dispatch_work(update: impl FnOnce(&mut DispatchWork)) {
+    JUDGMENT.with_borrow_mut(|current| {
+        if let Some(work) = current {
+            update(work);
+        }
+    });
+}
+
+pub(super) fn judgment_kernel(before: ReplayCounters, after: ReplayCounters) {
+    // Difference each source before summing, so a saturated aggregate does
+    // not hide walks in a different source.
+    use deve_crdt::testkit::PastWalkSteps;
+    let a = before.past_walk_steps;
+    let b = after.past_walk_steps;
+    let steps = PastWalkSteps {
+        cover: b.cover - a.cover,
+        revert: b.revert - a.revert,
+        v4: b.v4 - a.v4,
+        oracle: b.oracle - a.oracle,
+    };
+    dispatch_work(|work| {
+        work.walks += steps.total();
+        work.questions += after.past_questions - before.past_questions;
+    });
+}
+
+pub(super) fn judgment_error(error: &deve_crdt::LogCorrupt) {
+    dispatch_work(|work| work.errors.push(*error));
 }
 
 pub(super) fn counting_load() -> bool {
@@ -325,9 +429,11 @@ pub(super) fn chunk_access() {
 impl Store {
     /// Times one cold replica load with phase and membership measurements.
     pub fn test_profile_load(&self, target: Target, trusted: bool) -> Result<profile::LoadProfile> {
-        let txn = self.db.begin_read()?;
-        let rows = super::disk::ReadRows::read(&txn)?;
-        super::engine::profile_load(&rows, &self.versions, target, trusted)
+        self.run_read(|| {
+            let txn = self.db.begin_read()?;
+            let rows = super::disk::ReadRows::read(&txn)?;
+            super::engine::profile_load(&rows, &self.versions, target, trusted)
+        })
     }
 
     /// Admits a test history in one transaction through the ordinary engine.
@@ -376,19 +482,25 @@ impl Store {
         &mut self,
         edit: impl FnOnce(&mut super::disk::WriteRows<'_>) -> Result<()>,
     ) -> Result<()> {
-        self.active()?;
-        let txn = super::immediate(&self.db)?;
-        edit(&mut super::disk::WriteRows::write(&txn)?)?;
-        txn.commit().map_err(StoreError::Commit)
+        self.active_write()?;
+        let result = (|| {
+            let txn = super::immediate(&self.db)?;
+            edit(&mut super::disk::WriteRows::write(&txn)?)?;
+            txn.commit().map_err(StoreError::Commit)
+        })();
+        self.write_exit(result.is_err());
+        result
     }
 
     /// Loads a document replica for differential tests of its full state.
     pub fn test_load_text(&self, doc: DocId) -> Result<deve_crdt::text::EgWalkerText> {
-        let txn = self.db.begin_read()?;
-        let rows = super::disk::ReadRows::read(&txn)?;
-        self.observations
-            .load(|| super::engine::load_text(&rows, &self.versions, doc))
-            .map(|text| text.replica)
+        self.run_read(|| {
+            let txn = self.db.begin_read()?;
+            let rows = super::disk::ReadRows::read(&txn)?;
+            self.observations
+                .load(|| super::engine::load_text(&rows, &self.versions, doc))
+                .map(|text| text.replica)
+        })
     }
 
     /// The tree replica built on open and maintained by the store.
@@ -398,35 +510,105 @@ impl Store {
 
     /// Replaces one derived table for a corruption and rebuild test.
     pub fn test_replace_derived(&mut self, name: &str, key: &[u8], value: &[u8]) -> Result<()> {
-        use super::disk::{Tab, WriteRows};
-        self.active()?;
-        let tab = Tab::DERIVED
-            .iter()
-            .copied()
-            .find(|tab| tab.name() == name)
-            .ok_or(StoreError::StoreCorrupt("unknown derived test table"))?;
-        let txn = super::immediate(&self.db)?;
-        {
-            let mut rows = WriteRows::write(&txn)?;
+        use super::disk::Tab;
+        self.test_edit_row(|rows| {
+            let tab = Tab::DERIVED
+                .iter()
+                .copied()
+                .find(|tab| tab.name() == name)
+                .ok_or(StoreError::StoreCorrupt("unknown derived test table"))?;
             rows.clear(tab)?;
-            rows.put(tab, key, value)?;
-        }
-        txn.commit().map_err(StoreError::Commit)
+            rows.put(tab, key, value)
+        })
     }
 
     /// Populates an alias for rebuild tests until the alias command lands.
     pub fn test_put_alias(&mut self, name: &str, branch: deve_model::BranchId) -> Result<()> {
-        self.active()?;
-        let txn = super::immediate(&self.db)?;
-        {
-            let mut rows = super::disk::WriteRows::write(&txn)?;
+        self.test_edit_row(|rows| {
             rows.put(
                 super::disk::Tab::Aliases,
                 name.as_bytes(),
                 &super::bytes::value(&branch.0),
-            )?;
-        }
-        txn.commit().map_err(StoreError::Commit)
+            )
+        })
+    }
+
+    /// Replace or remove one test fixture's raw table row.
+    pub fn test_edit_raw_row(
+        &mut self,
+        name: &str,
+        key: &[u8],
+        value: Option<&[u8]>,
+    ) -> Result<()> {
+        use super::disk::Tab;
+        self.test_edit_row(|rows| {
+            let tab = Tab::ALL
+                .iter()
+                .copied()
+                .find(|tab| tab.name() == name)
+                .ok_or(StoreError::StoreCorrupt("unknown test table"))?;
+            match value {
+                Some(value) => rows.put(tab, key, value),
+                None => rows.remove(tab, key),
+            }
+        })
+    }
+
+    /// Rewrites the state of an existing primary record for a fixture.
+    pub fn test_set_op_state(&mut self, id: OpId, state: crate::State) -> Result<()> {
+        self.test_edit_row(|rows| {
+            let mut record = rows
+                .record(&id)?
+                .ok_or(StoreError::StoreCorrupt("ops record"))?;
+            record.state = state;
+            if state != crate::State::Admitted {
+                record.seq = None;
+            }
+            rows.put(super::disk::Tab::Ops, &id.0, &record.encode())
+        })
+    }
+
+    /// Runs the opt-in frame and primary record audit in one committed cut.
+    pub fn test_audit_primary(&self) -> Result<()> {
+        self.run_read(|| {
+            let txn = self.db.begin_read()?;
+            let rows = super::disk::ReadRows::read(&txn)?;
+            super::rebuild::audit(&rows, &self.versions)
+        })
+    }
+
+    /// Lists resident judging replicas in most-recent-first order.
+    pub fn test_hot(&self) -> Vec<(DocId, u64)> {
+        self.hot
+            .entries()
+            .map(|(doc, charge, _)| (*doc, *charge))
+            .collect()
+    }
+
+    /// Checks each live replica, the tree, holds and delivery accounting against disk.
+    pub fn test_check_hot(&self) -> Result<()> {
+        self.run_read(|| {
+            let txn = self.db.begin_read()?;
+            let rows = super::disk::ReadRows::read(&txn)?;
+            assert!(self.hot.within_budget());
+            for (doc, charge, text) in self.hot.entries() {
+                assert_eq!(text.charge(), Some(*charge));
+                assert!(
+                    text.same_state(&super::engine::load_text(&rows, &self.versions, *doc)?),
+                    "hot replica disagrees for {doc:?}"
+                );
+            }
+            assert_eq!(
+                self.tree,
+                super::engine::load_tree(&rows, &self.versions, Target::Tree)?
+            );
+            assert_eq!(self.held, super::reads::held_docs(&rows)?);
+            assert_eq!(
+                self.retained_delivery_bytes,
+                super::commits::retained_bytes(&rows)?
+            );
+            Ok(())
+        })
     }
 
     /// Enables or disables exact-walk comparison on this handle.

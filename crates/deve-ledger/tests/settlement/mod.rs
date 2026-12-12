@@ -108,6 +108,7 @@ impl Check {
         let options = Options {
             limits,
             delivery,
+            replica_budget: crate::persistent::replica_budget(),
             ..Options::default()
         };
         let pin = repo("R1");
@@ -247,6 +248,7 @@ impl Check {
 
     fn compare(&self) {
         let store = self.store();
+        store.test_check_hot().unwrap();
         compare_ledger(
             store,
             &self.model.ledger,

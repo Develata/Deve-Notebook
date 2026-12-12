@@ -47,7 +47,27 @@ impl Store {
         frames: &[&[u8]],
         clock: Clock<'_>,
     ) -> Result<Settlement> {
-        self.active()?;
+        self.settle_with(
+            key,
+            repo,
+            digest,
+            frames,
+            clock,
+            #[cfg(feature = "store-metrics")]
+            None,
+        )
+    }
+
+    pub(super) fn settle_with(
+        &mut self,
+        key: RequestKey,
+        repo: RepoId,
+        digest: [u8; 32],
+        frames: &[&[u8]],
+        clock: Clock<'_>,
+        #[cfg(feature = "store-metrics")] visible: Option<&mut super::metrics::Observation>,
+    ) -> Result<Settlement> {
+        self.active_write()?;
         if repo != self.repo {
             return Ok(Settlement::RepositoryMismatch);
         }
@@ -55,10 +75,17 @@ impl Store {
             return Ok(Settlement::EmptySignedEntry);
         }
 
-        let result = self.settle_transaction(key, digest, frames, clock);
+        let result = self.settle_transaction(
+            key,
+            digest,
+            frames,
+            clock,
+            #[cfg(feature = "store-metrics")]
+            visible,
+        );
         // On a write error this handle cannot determine its durable state.
         // Its replicas are no longer used, even when the failure preceded commit.
-        self.stopped = result.is_err();
+        self.write_exit(result.is_err());
         result
     }
 
@@ -68,6 +95,7 @@ impl Store {
         digest: [u8; 32],
         frames: &[&[u8]],
         clock: Clock<'_>,
+        #[cfg(feature = "store-metrics")] visible: Option<&mut super::metrics::Observation>,
     ) -> Result<Settlement> {
         #[cfg(feature = "testkit")]
         super::crash::begin();
@@ -81,10 +109,19 @@ impl Store {
             root: self.root_key,
             limits: self.limits,
             budget: self.budget,
+            stop: &self.stopped,
             #[cfg(feature = "testkit")]
             observations: &self.observations,
+            #[cfg(feature = "store-metrics")]
+            visible,
         };
-        let mut engine = Engine::new(&txn, settings, &mut self.tree, &mut self.held)?;
+        let mut engine = Engine::new(
+            &txn,
+            settings,
+            &mut self.tree,
+            &mut self.held,
+            &mut self.hot,
+        )?;
         let recorded_header = requests::lookup(&engine.rows[Tab::Requests], key)?;
         #[cfg(feature = "testkit")]
         super::crash::barrier("terminal_lookup", "after");
@@ -112,11 +149,13 @@ impl Store {
             }
         }
 
+        #[cfg(feature = "store-metrics")]
+        engine.check_observation()?;
         engine.trial = Some(TrialEffects::default());
         let trial = Trial::run(&mut engine, frames, clock)?;
         let (outcome, missing) = trial.judge(&engine.rows, &self.versions, key)?;
         let retained = self.retained_delivery_bytes;
-        let (answer, retained) = if matches!(&outcome, Outcome::Committed { .. }) {
+        let (answer, retained, replicas) = if matches!(&outcome, Outcome::Committed { .. }) {
             drop(trial);
             let record = signed_record(digest, outcome, clock);
             let encoded = codec::encode(&record)?;
@@ -128,11 +167,11 @@ impl Store {
                 &mut self.settlement_fault,
             )?;
             let answer = settlement_answer(self.repo, key, header, None, &engine.rows)?;
-            let retained = engine.finish_settlement(clock, retained)?;
-            (answer, retained)
+            let (retained, replicas) = engine.finish_settlement(clock, retained)?;
+            (answer, retained, replicas)
         } else {
             let effects = engine.trial.take().expect("settlement trial");
-            drop(engine);
+            let replicas = engine.discard_trial();
             #[cfg(feature = "testkit")]
             self.settlement_fault
                 .check(super::SettlementFault::BeforeRestore)?;
@@ -174,7 +213,7 @@ impl Store {
                 super::crash::barrier("rejected_seen", "after");
             }
             let answer = settlement_answer(self.repo, key, header, missing, &rows)?;
-            (answer, retained)
+            (answer, retained, replicas)
         };
 
         drop(savepoint);
@@ -188,6 +227,9 @@ impl Store {
         self.settlement_fault
             .check(super::SettlementFault::AfterCommit)?;
         self.retained_delivery_bytes = retained;
+        if self.active().is_ok() {
+            self.hot.publish(replicas);
+        }
         Ok(answer)
     }
 }

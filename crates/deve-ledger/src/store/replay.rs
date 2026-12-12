@@ -31,16 +31,28 @@ impl<'a, T> IndexedReplayPast<'a, T> {
     ) -> Result<()> {
         settle(self.error, result, kernel)
     }
+
+    pub(super) fn judgment<A>(
+        self,
+        result: std::result::Result<A, LogCorrupt>,
+        kernel: &'static str,
+    ) -> Result<A> {
+        #[cfg(feature = "testkit")]
+        if let Err(error) = &result {
+            testkit::judgment_error(error);
+        }
+        settle(self.error, result, kernel)
+    }
 }
 
 /// A row's outcome: a failed index read ends the load even if the kernel
 /// answered `Ok` (it propagates the failure today; this does not rely on it);
 /// otherwise the kernel's `LogCorrupt` is `StoreCorrupt(kernel)`.
-fn settle(
+fn settle<T>(
     error: Option<StoreError>,
-    result: std::result::Result<(), LogCorrupt>,
+    result: std::result::Result<T, LogCorrupt>,
     kernel: &'static str,
-) -> Result<()> {
+) -> Result<T> {
     if let Some(error) = error {
         return Err(error);
     }
@@ -53,20 +65,21 @@ impl<T: ReadableTable<Key, Value>> ReplayPast for IndexedReplayPast<'_, T> {
         super::crash::barrier("replay_index", "before");
         let query = Query::new(self.rows, Index::R);
         #[cfg(feature = "testkit")]
-        let query = if testkit::counting_load() || profile::active() {
+        let query = if testkit::counting_load() || testkit::counting_judgment() || profile::active()
+        {
             query.measured()
         } else {
             query
         };
         #[cfg(feature = "testkit")]
         let answer = profile::query(|| {
-            let answer = query.member(self.op, candidate);
+            let answer = query.replay_member(self.op, candidate);
             let work = query.work();
-            testkit::replay_past_read(work);
+            testkit::replay_past_read(event, candidate, work);
             (answer, work)
         });
         #[cfg(not(feature = "testkit"))]
-        let answer = query.member(self.op, candidate);
+        let answer = query.replay_member(self.op, candidate);
         answer.map_err(|error| {
             // The kernel propagates the failed lookup. Preserve its store
             // error, including redb failures and P2b's missing-row reason.

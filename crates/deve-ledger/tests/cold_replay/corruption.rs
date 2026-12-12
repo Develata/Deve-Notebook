@@ -19,13 +19,12 @@ fn twice_corrupt(store: &Store, target: Target, reason: &'static str) {
     let Target::Doc(doc) = target else {
         panic!("expected a document target");
     };
-    for attempt in 1..=2 {
-        let answer = store.text(&doc);
-        assert!(
-            matches!(answer, Err(StoreError::StoreCorrupt(found)) if found == reason),
-            "read {attempt}: expected StoreCorrupt({reason:?}), got {answer:?}",
-        );
-    }
+    let answer = store.text(&doc);
+    assert!(
+        matches!(answer, Err(StoreError::StoreCorrupt(found)) if found == reason),
+        "first read: expected StoreCorrupt({reason:?}), got {answer:?}",
+    );
+    assert!(matches!(store.text(&doc), Err(StoreError::StoreStopped)));
 }
 
 #[test]
@@ -170,8 +169,8 @@ fn trusted_corrupt_revert_outside_past() {
         store.set_a3_counting(true);
         twice_corrupt(store, target, "text replay");
         let c = store.take_a3_counters();
-        assert_eq!(c.replay_past_questions, 2);
-        assert_eq!(c.replay_past_index_reads, 2);
+        assert_eq!(c.replay_past_questions, 1);
+        assert_eq!(c.replay_past_index_reads, 1);
     });
 }
 
@@ -187,8 +186,8 @@ fn trusted_corrupt_missing_r_row() {
         store.set_a3_counting(true);
         twice_corrupt(store, target, "reach_R_op");
         let c = store.take_a3_counters();
-        assert_eq!(c.replay_past_questions, 2);
-        assert_eq!(c.replay_past_index_reads, 2);
+        assert_eq!(c.replay_past_questions, 1);
+        assert_eq!(c.replay_past_index_reads, 1);
     });
 }
 

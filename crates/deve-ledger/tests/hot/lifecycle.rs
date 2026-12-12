@@ -1,0 +1,266 @@
+use crate::fixture::{
+    admit, doc_edit, first_doc, hot_options, move_node, open, request, seed, start, tree,
+};
+use crate::harness::{descriptor, frame, insert, node, text_op};
+use crate::persistent::{Directory, NO_TIME};
+use crate::support::{World, repo};
+use deve_ledger::store::{
+    CrashEvent, Limits, Options, ReceiptState, Settlement, Store, StoreError, with_crash_observer,
+};
+use deve_ledger::{Hold, Ledger, Response, State};
+use deve_model::DocId;
+use std::cell::Cell;
+use std::rc::Rc;
+
+fn resident(store: &Store, expected: &[(DocId, u64)]) {
+    assert_eq!(store.test_hot(), expected);
+    store.test_check_hot().unwrap();
+}
+
+#[test]
+fn hot_lru_a_b_a_and_read_does_not_promote() {
+    let dir = Directory::new();
+    let world = World::build();
+    let options = hot_options(6_000);
+    let mut store = start(&dir, options);
+    seed(&mut store, &world, &["g1", "c0", "m1"]);
+    let a = first_doc(&world);
+    let b = node(&world, "m1");
+    resident(&store, &[]);
+    admit(&mut store, world.get("t0"));
+    resident(&store, &[(a, 4_712)]);
+    admit(&mut store, world.get("tm"));
+    resident(&store, &[(b, 4_704)]);
+    store.set_a3_counting(true);
+    assert_eq!(store.text(&a).unwrap().as_deref(), Some("ab"));
+    resident(&store, &[(b, 4_704)]);
+    assert_eq!(store.take_a3_counters().trusted_replay, 1);
+    admit(&mut store, world.get("tX"));
+    let c = store.take_a3_counters();
+    assert_eq!(c.hot_hits, 0);
+    assert_eq!(c.trusted_replay, 1);
+    resident(&store, &[(a, 5_352)]);
+    let too_large = text_op(&world, "c0", insert(0, "z"), &[world.id("tX")], &[], 1000);
+    admit(&mut store, &too_large);
+    let c = store.take_a3_counters();
+    assert_eq!(c.hot_hits, 1);
+    assert_eq!(c.trusted_replay, 0);
+    resident(&store, &[(a, 5_992)]);
+    let next = text_op(&world, "c0", insert(0, "y"), &[too_large.id], &[], 1001);
+    admit(&mut store, &next);
+    resident(&store, &[]);
+    store.close().unwrap();
+    let store = open(&dir, options);
+    assert_eq!(store.text(&a).unwrap().as_deref(), Some("yzXab"));
+}
+
+#[test]
+fn hot_rejected_trial_drops_applied_and_woken_then_held_replicas() {
+    let dir = Directory::new();
+    let world = World::build();
+    let options = Options {
+        limits: Limits {
+            chars: 6,
+            ..Limits::default()
+        },
+        ..hot_options(u64::MAX)
+    };
+    let mut store = start(&dir, options);
+    seed(&mut store, &world, &["g1", "c0", "m1", "t0", "tm"]);
+    let a = first_doc(&world);
+    let b = node(&world, "m1");
+    resident(&store, &[(b, 4_704), (a, 4_712)]);
+    let trigger = world.get("tX");
+    let waiter = doc_edit(
+        &world,
+        b,
+        insert(0, "12345"),
+        &[world.id("tm")],
+        &[trigger.id],
+        1000,
+    );
+    assert_eq!(
+        store.deliver(&frame(&waiter), NO_TIME).unwrap(),
+        Response::New(State::Parked)
+    );
+    resident(&store, &[(b, 4_704), (a, 4_712)]);
+
+    let held = Rc::new(Cell::new(0));
+    let trace = held.clone();
+    let answer = with_crash_observer(
+        move |event| {
+            if matches!(
+                event,
+                CrashEvent::Barrier {
+                    site: "text_hold",
+                    phase: "after",
+                    ..
+                }
+            ) {
+                trace.set(trace.get() + 1);
+            }
+        },
+        false,
+        || {
+            store.settle_signed_entry(
+                request(1),
+                repo("R1"),
+                [1; 32],
+                &[&frame(trigger), b"refused"],
+                NO_TIME,
+            )
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        held.get(),
+        1,
+        "woken trial op reached stage 12 after kernel success"
+    );
+    assert!(
+        matches!(answer, Settlement::Receipt(receipt) if matches!(receipt.state, ReceiptState::Rejected { .. }))
+    );
+    assert_eq!(store.state(&trigger.id).unwrap(), None);
+    assert_eq!(store.state(&waiter.id).unwrap(), Some(State::Parked));
+    assert!(!store.is_held(&b).unwrap());
+    resident(&store, &[]);
+
+    store.set_a3_counting(true);
+    let aa = text_op(&world, "c0", insert(0, "a"), &[world.id("t0")], &[], 1001);
+    let bb = doc_edit(&world, b, insert(0, "b"), &[world.id("tm")], &[], 1002);
+    admit(&mut store, &aa);
+    assert_eq!(store.take_a3_counters().trusted_replay, 1);
+    resident(&store, &[(a, 5_352)]);
+    admit(&mut store, &bb);
+    assert_eq!(store.take_a3_counters().trusted_replay, 1);
+    resident(&store, &[(b, 5_344), (a, 5_352)]);
+    let snapshot = store.snapshot().unwrap();
+    store.close().unwrap();
+    assert_eq!(open(&dir, options).snapshot().unwrap(), snapshot);
+}
+
+#[test]
+fn hot_waiting_trial_claim_replacement_terminal_and_rebuild() {
+    let dir = Directory::new();
+    let world = World::build();
+    let options = hot_options(u64::MAX);
+    let mut store = start(&dir, options);
+    seed(&mut store, &world, &["g1", "c0", "m1", "t0", "tm"]);
+    let a = first_doc(&world);
+    let b = node(&world, "m1");
+    let append = world.get("tX");
+    let unblock = doc_edit(&world, b, insert(0, "b"), &[world.id("tm")], &[], 1000);
+    let blocked = doc_edit(&world, b, insert(0, "c"), &[unblock.id], &[], 1001);
+    let frames = [&frame(append)[..], &frame(&blocked)[..]];
+    let settle = |store: &mut Store| {
+        store
+            .settle_signed_entry(request(2), repo("R1"), [2; 32], &frames, NO_TIME)
+            .unwrap()
+    };
+    resident(&store, &[(b, 4_704), (a, 4_712)]);
+    assert_eq!(
+        settle(&mut store),
+        Settlement::Waiting {
+            missing: vec![unblock.id]
+        }
+    );
+    resident(&store, &[(b, 4_704)]);
+    admit(&mut store, &unblock);
+    resident(&store, &[(b, 5_344)]);
+    let receipt = settle(&mut store);
+    assert!(matches!(&receipt, Settlement::Receipt(r) if r.state == ReceiptState::Committed));
+    resident(&store, &[(b, 5_984), (a, 5_352)]);
+    assert_eq!(settle(&mut store), receipt);
+    assert_eq!(
+        store.deliver(&frame(append), NO_TIME).unwrap(),
+        Response::Duplicate(State::Admitted)
+    );
+    resident(&store, &[(b, 5_984), (a, 5_352)]);
+    store.fail_rebuild_before_commit();
+    assert!(matches!(
+        store.rebuild_derived(),
+        Err(StoreError::InjectedRebuildFault)
+    ));
+    resident(&store, &[(b, 5_984), (a, 5_352)]);
+    store.rebuild_derived().unwrap();
+    resident(&store, &[]);
+    let snapshot = store.snapshot().unwrap();
+    store.close().unwrap();
+    let mut store = open(&dir, options);
+    assert_eq!(store.snapshot().unwrap(), snapshot);
+    assert_eq!(settle(&mut store), receipt);
+    resident(&store, &[]);
+}
+
+#[test]
+fn hot_differential_three_budgets_and_raise_after_hold() {
+    let world = World::build();
+    let a = first_doc(&world);
+    for budget in [0, 6_000, u64::MAX] {
+        let dir = Directory::new();
+        let options = Options {
+            limits: Limits::uniform(5),
+            ..hot_options(budget)
+        };
+        let mut store = start(&dir, options);
+        let mut ledger = Ledger::new(repo("R1"), &descriptor(), &[1]).unwrap();
+        ledger.set_capacity_limit(5);
+        for name in ["g1", "c0", "tX", "m1", "tm", "t0", "m2", "t0"] {
+            let wire = frame(world.get(name));
+            assert_eq!(
+                store.deliver(&wire, NO_TIME).unwrap(),
+                ledger.deliver(&wire),
+                "budget={budget} {name}"
+            );
+            assert_eq!(store.snapshot().unwrap(), ledger.snapshot());
+            store.test_check_hot().unwrap();
+        }
+        let before = store.snapshot().unwrap();
+        let unchanged = tree(
+            &world,
+            &[world.id("m2")],
+            move_node(node(&world, "m1"), "b.md"),
+            999,
+        );
+        let wire = frame(&unchanged);
+        assert_eq!(ledger.deliver(&wire), Response::New(State::Admitted));
+        assert_eq!(
+            store.deliver(&wire, NO_TIME).unwrap(),
+            Response::New(State::Admitted)
+        );
+        let after = store.snapshot().unwrap();
+        assert_eq!(after.tree.nodes, before.tree.nodes);
+        assert_eq!(after, ledger.snapshot());
+        store.test_check_hot().unwrap();
+        let held = text_op(&world, "c0", insert(0, "XY"), &[world.id("tX")], &[], 1000);
+        assert_eq!(
+            store.deliver(&frame(&held), NO_TIME).unwrap(),
+            ledger.deliver(&frame(&held))
+        );
+        assert_eq!(
+            store.state(&held.id).unwrap(),
+            Some(State::Held(Hold::CapacityExceeded))
+        );
+        assert!(store.test_hot().iter().all(|(doc, _)| *doc != a));
+        store.test_check_hot().unwrap();
+        store.close().unwrap();
+        let options = Options {
+            limits: Limits::uniform(10),
+            ..options
+        };
+        store = open(&dir, options);
+        ledger.set_capacity_limit(10);
+        ledger.raise_limits();
+        assert_eq!(store.snapshot().unwrap(), ledger.snapshot());
+        store.test_check_hot().unwrap();
+        let next = text_op(&world, "c0", insert(0, "!"), &[held.id], &[], 1001);
+        assert_eq!(
+            store.deliver(&frame(&next), NO_TIME).unwrap(),
+            ledger.deliver(&frame(&next))
+        );
+        assert_eq!(store.snapshot().unwrap(), ledger.snapshot());
+        store.test_check_hot().unwrap();
+        store.close().unwrap();
+        assert_eq!(open(&dir, options).snapshot().unwrap(), ledger.snapshot());
+    }
+}

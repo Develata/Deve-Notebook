@@ -10,8 +10,11 @@ mod commits;
 mod crash;
 mod disk;
 mod engine;
+mod hot;
 pub mod identity;
 mod lifecycle;
+#[cfg(feature = "store-metrics")]
+mod metrics;
 mod probes;
 mod reach;
 mod reads;
@@ -19,6 +22,7 @@ mod rebuild;
 mod replay;
 mod requests;
 mod settlement;
+mod stop;
 #[cfg(feature = "testkit")]
 mod testkit;
 #[cfg(test)]
@@ -29,9 +33,11 @@ pub use backend::StorageIo;
 pub use codec::ReceiptState;
 #[cfg(feature = "testkit")]
 pub use crash::{
-    CrashContent, CrashCut, CrashEvent, StoreInspection, inspect_store_copy, with_crash_observer,
-    with_repair_observer,
+    CrashContent, CrashCut, CrashEvent, StoreInspection, inspect_store_copy, with_commit_failure,
+    with_crash_observer, with_repair_observer,
 };
+#[cfg(feature = "store-metrics")]
+pub use metrics::{AdmittedChanges, MetricsReader, Slice};
 #[cfg(feature = "testkit")]
 pub use reads::ReadView;
 pub use requests::{PageAnswer, Receipt, RequestStatus};
@@ -42,7 +48,7 @@ pub use testkit::profile::{LoadProfile, UndoReplay};
 pub(crate) use testkit::stored_row_predicate;
 #[cfg(feature = "testkit")]
 pub use testkit::{
-    Counters, JudgmentWork, QueryKind, QueryObservation, QueryWork, SettlementFault,
+    Counters, JudgmentWork, KernelQuestion, QueryKind, QueryObservation, QueryWork, SettlementFault,
 };
 
 use crate::{Descriptor, LedgerError, Response};
@@ -52,6 +58,7 @@ use redb::{Database, Durability, WriteTransaction};
 use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const BATCH_FRAMES: usize = 256;
@@ -94,6 +101,10 @@ pub enum StoreError {
     /// The caller's explicit batch exceeds the frame or byte bound.
     #[error("BatchTooLarge")]
     BatchTooLarge,
+    /// An observed replica would contain edits outside MAIN.
+    #[cfg(feature = "store-metrics")]
+    #[error("observation requires MAIN-only history: {0:?}")]
+    ObservationBranch(DocId),
     /// A test fault interrupted settlement.
     #[cfg(feature = "testkit")]
     #[error("injected settlement fault: {0:?}")]
@@ -210,6 +221,8 @@ pub struct Options<'a> {
     pub a3_counting: bool,
     /// Retention policy for the local delivery history.
     pub delivery: DeliveryBudget,
+    /// Estimated byte budget for resident judging replicas. Zero disables caching.
+    pub replica_budget: u64,
     /// Fills the buffer with OS entropy for publishing and for a new
     /// delivery generation. The default reads the Unix entropy device.
     pub entropy: fn(&mut [u8]) -> io::Result<()>,
@@ -225,6 +238,7 @@ impl Default for Options<'_> {
             #[cfg(feature = "testkit")]
             a3_counting: false,
             delivery: DeliveryBudget::default(),
+            replica_budget: 0,
             entropy: lifecycle::os_entropy,
         }
     }
@@ -235,7 +249,10 @@ pub type Clock<'a> = &'a dyn Fn() -> Option<u64>;
 
 /// One open store, bound to a pinned repository.
 pub struct Store {
+    #[cfg(not(feature = "store-metrics"))]
     db: Database,
+    #[cfg(feature = "store-metrics")]
+    db: metrics::DatabaseOwner,
     #[cfg(any(feature = "testkit", feature = "store-metrics"))]
     io: std::sync::Arc<backend::Counts>,
     repo: RepoId,
@@ -247,7 +264,8 @@ pub struct Store {
     entropy: fn(&mut [u8]) -> io::Result<()>,
     tree: MoveTree,
     held: BTreeSet<DocId>,
-    stopped: bool,
+    stopped: Arc<stop::Stop>,
+    hot: hot::Hot,
     #[cfg(feature = "testkit")]
     settlement_fault: testkit::Fault,
     #[cfg(feature = "testkit")]
@@ -319,6 +337,7 @@ impl Store {
                 .fold(0usize, |sum, frame| sum.saturating_add(frame.len()))
                 > BATCH_BYTES
         {
+            self.write_exit(false);
             return Err(StoreError::BatchTooLarge);
         }
         self.run_delivery(
@@ -344,39 +363,27 @@ impl Store {
     /// An oversized individual frame is judged alone and gets its B5
     /// framing refusal. Earlier transactions remain durable on error.
     pub fn deliver_queued(&mut self, frames: &[&[u8]], clock: Clock<'_>) -> Result<Vec<Response>> {
-        self.active()?;
-        let mut pending = frames.iter().copied().peekable();
+        self.active_write()?;
         let mut responses = Vec::with_capacity(frames.len());
-        while pending.peek().is_some() {
-            #[cfg(feature = "testkit")]
+        while responses.len() < frames.len() {
             let first = responses.len();
-            self.run_delivery(
+            let slice = self.run_delivery(
                 clock,
                 #[cfg(feature = "testkit")]
-                |end| CrashContent::Frames {
+                |slice| CrashContent::Frames {
                     start: first,
-                    end: *end,
+                    end: first + Vec::len(slice),
                 },
                 |engine| {
                     let start = Instant::now();
-                    let mut bytes = 0usize;
-                    for i in 0..BATCH_FRAMES {
-                        let Some(&frame) = pending.peek() else { break };
-                        bytes = bytes.saturating_add(frame.len());
-                        if i != 0 && (bytes > BATCH_BYTES || start.elapsed() >= WRITER_SLICE) {
-                            break;
-                        }
-                        pending.next();
-                        responses.push(engine.deliver(frame, clock)?);
-                    }
-                    #[cfg(feature = "testkit")]
-                    return Ok(responses.len());
-                    #[cfg(not(feature = "testkit"))]
-                    Ok(())
+                    engine.deliver_prefix(&frames[first..], clock, BATCH_BYTES, || {
+                        start.elapsed() >= WRITER_SLICE
+                    })
                 },
             )?;
+            responses.extend(slice);
             #[cfg(feature = "testkit")]
-            if pending.peek().is_some() {
+            if responses.len() < frames.len() {
                 crash::barrier("queued_slice", "between");
             }
         }
@@ -390,17 +397,31 @@ impl Store {
     }
 
     /// Closes redb and releases its lock.
-    pub fn close(self) -> Result<()> {
+    pub fn close(mut self) -> Result<()> {
+        self.hot.clear();
         self.db.close()?;
         Ok(())
     }
 
     fn active(&self) -> Result<()> {
-        if self.stopped {
-            Err(StoreError::StoreStopped)
-        } else {
-            Ok(())
+        self.stopped.active()
+    }
+
+    fn active_write(&mut self) -> Result<()> {
+        self.write_exit(false);
+        self.active()
+    }
+
+    fn write_exit(&mut self, stop: bool) {
+        self.stopped.set_if(stop);
+        if self.active().is_err() {
+            self.hot.clear();
         }
+    }
+
+    fn run_read<T>(&self, run: impl FnOnce() -> Result<T>) -> Result<T> {
+        self.active()?;
+        self.stopped.read_result(run())
     }
 
     fn run_delivery<T>(
@@ -409,7 +430,24 @@ impl Store {
         #[cfg(feature = "testkit")] describe: impl FnOnce(&T) -> CrashContent,
         run: impl FnOnce(&mut engine::Engine<'_, '_>) -> Result<T>,
     ) -> Result<T> {
-        self.active()?;
+        self.run_delivery_with(
+            clock,
+            #[cfg(feature = "testkit")]
+            describe,
+            #[cfg(feature = "store-metrics")]
+            None,
+            run,
+        )
+    }
+
+    fn run_delivery_with<T>(
+        &mut self,
+        clock: Clock<'_>,
+        #[cfg(feature = "testkit")] describe: impl FnOnce(&T) -> CrashContent,
+        #[cfg(feature = "store-metrics")] visible: Option<&mut metrics::Observation>,
+        run: impl FnOnce(&mut engine::Engine<'_, '_>) -> Result<T>,
+    ) -> Result<T> {
+        self.active_write()?;
         let result = (|| {
             #[cfg(feature = "testkit")]
             crash::begin();
@@ -420,27 +458,40 @@ impl Store {
                 root: self.root_key,
                 limits: self.limits,
                 budget: self.budget,
+                stop: &self.stopped,
                 #[cfg(feature = "testkit")]
                 observations: &self.observations,
+                #[cfg(feature = "store-metrics")]
+                visible,
             };
-            let mut engine = engine::Engine::new(&txn, settings, &mut self.tree, &mut self.held)?;
+            let mut engine = engine::Engine::new(
+                &txn,
+                settings,
+                &mut self.tree,
+                &mut self.held,
+                &mut self.hot,
+            )?;
+            #[cfg(feature = "store-metrics")]
+            engine.check_observation()?;
             let output = run(&mut engine)?;
-            if let Some(retained_bytes) = engine.finish(clock, self.retained_delivery_bytes)? {
+            let (retained_bytes, replicas) = engine.finish(clock, self.retained_delivery_bytes)?;
+            if let Some(retained_bytes) = retained_bytes {
                 #[cfg(feature = "testkit")]
                 crash::content(describe(&output), clock);
                 commit(txn)?;
                 self.retained_delivery_bytes = retained_bytes;
             } else {
+                drop(txn);
                 #[cfg(feature = "testkit")]
-                {
-                    drop(txn);
-                    crash::ended();
-                }
+                crash::ended();
+            }
+            if self.active().is_ok() {
+                self.hot.publish(replicas);
             }
             Ok(output)
         })();
         // The resident tree and holds may now be ahead of durable state.
-        self.stopped = result.is_err();
+        self.write_exit(result.is_err());
         result
     }
 }

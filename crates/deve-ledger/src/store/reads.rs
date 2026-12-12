@@ -25,67 +25,76 @@ impl Store {
     /// A short-lived read cut for differential tests.
     #[cfg(feature = "testkit")]
     pub fn test_read(&self) -> Result<ReadView<'_>> {
-        self.read_view()
+        self.run_read(|| self.open_view(true))
     }
 
-    fn read_view(&self) -> Result<ReadView<'_>> {
-        self.active()?;
+    fn open_view(&self, check_stop: bool) -> Result<ReadView<'_>> {
         let txn = self.db.begin_read()?;
         Ok(ReadView {
             rows: ReadRows::read(&txn)?,
             store: self,
+            check_stop,
+        })
+    }
+
+    fn run_view<T>(&self, run: impl FnOnce(ReadView<'_>) -> Result<T>) -> Result<T> {
+        self.run_read(|| {
+            let view = self.open_view(false)?;
+            #[cfg(feature = "testkit")]
+            super::crash::barrier("store_read", "snapshot");
+            run(view)
         })
     }
 
     /// The recorded state of a known operation.
     pub fn state(&self, id: &OpId) -> Result<Option<State>> {
-        self.read_view()?.state(id)
+        self.run_view(|view| view.state(id))
     }
 
     /// The signature of the first valid copy.
     pub fn kept_signature(&self, id: &OpId) -> Result<Option<[u8; 64]>> {
-        self.read_view()?.kept_signature(id)
+        self.run_view(|view| view.kept_signature(id))
     }
 
     /// The canonical body as first received.
     pub fn kept_body(&self, id: &OpId) -> Result<Option<Vec<u8>>> {
-        self.read_view()?.kept_body(id)
+        self.run_view(|view| view.kept_body(id))
     }
 
     /// The decoded op of a known ID.
     pub fn op(&self, id: &OpId) -> Result<Option<Op>> {
-        self.read_view()?.op(id)
+        self.run_view(|view| view.op(id))
     }
 
     /// Every stored op, in raw OpId order.
     pub fn ops(&self) -> Result<Vec<(OpId, State)>> {
-        self.read_view()?.ops()
+        self.run_view(|view| view.ops())
     }
 
     /// Retained level and author of an admitted control operation.
     pub fn control_level(&self, id: &OpId) -> Result<Option<(Level, ActorId)>> {
-        self.read_view()?.control_level(id)
+        self.run_view(|view| view.control_level(id))
     }
 
     /// The kind established by a node's admitted creating move.
     pub fn node_kind(&self, node: &NodeId) -> Result<Option<NodeKind>> {
-        self.read_view()?.node_kind(node)
+        self.run_view(|view| view.node_kind(node))
     }
 
     /// Admitted revocations naming this grant, in OpId order.
     pub fn revocations_of(&self, grant: &OpId) -> Result<Vec<OpId>> {
-        self.read_view()?.revocations_of(grant)
+        self.run_view(|view| view.revocations_of(grant))
     }
 
     /// B5 branch visibility of a stored text or tree op.
     pub fn is_visible(&self, id: &OpId, branch: BranchId) -> Result<Option<bool>> {
-        self.read_view()?.is_visible(id, branch)
+        self.run_view(|view| view.is_visible(id, branch))
     }
 
     /// The tree or document's visible heads in a single committed read cut.
     /// The repository DAG has no branch view and returns an empty list.
     pub fn heads(&self, target: Target, branch: BranchId) -> Result<Vec<OpId>> {
-        self.read_view()?.heads(target, branch)
+        self.run_view(|view| view.heads(target, branch))
     }
 
     /// Whether this document has a stage-12 capacity hold.
@@ -99,6 +108,9 @@ impl Store {
 pub struct ReadView<'a> {
     rows: ReadRows,
     store: &'a Store,
+    // The direct Store entry has already admitted its operation. An
+    // obtained view admits each method independently on the same cut.
+    check_stop: bool,
 }
 
 #[cfg(feature = "testkit")]
@@ -106,21 +118,25 @@ impl ReadView<'_> {
     /// Tests membership on the supplied op's dependency sets at this cut.
     pub fn test_membership(&self, id: OpId, op: &Op, target: OpId, replay: bool) -> Result<bool> {
         use crate::rules::Probes;
-        let cx = super::probes::Context::new(&self.rows, &self.store.versions, id, op)
-            .observed(&self.store.observations);
-        if replay {
-            cx.in_replay_past(&id, &target)
-        } else {
-            cx.in_ledger_past(&id, &target)
-        }
+        self.read(|rows| {
+            let cx = super::probes::Context::new(rows, &self.store.versions, id, op)
+                .observed(&self.store.observations);
+            if replay {
+                cx.in_replay_past(&id, &target)
+            } else {
+                cx.in_ledger_past(&id, &target)
+            }
+        })
     }
 
     /// Tests revocation at the supplied op's dependencies.
     pub fn test_revoked(&self, id: OpId, op: &Op, grant: OpId) -> Result<bool> {
         use crate::rules::Probes;
-        super::probes::Context::new(&self.rows, &self.store.versions, id, op)
-            .observed(&self.store.observations)
-            .revoked_in_ledger_past(&id, &grant)
+        self.read(|rows| {
+            super::probes::Context::new(rows, &self.store.versions, id, op)
+                .observed(&self.store.observations)
+                .revoked_in_ledger_past(&id, &grant)
+        })
     }
 
     /// Tests the production antichain decision with the handle's shadow.
@@ -131,9 +147,11 @@ impl ReadView<'_> {
         frontier: &deve_model::Frontier,
     ) -> Result<bool> {
         use crate::rules::Probes;
-        super::probes::Context::new(&self.rows, &self.store.versions, id, op)
-            .observed(&self.store.observations)
-            .is_antichain(frontier)
+        self.read(|rows| {
+            super::probes::Context::new(rows, &self.store.versions, id, op)
+                .observed(&self.store.observations)
+                .is_antichain(frontier)
+        })
     }
 
     /// Measures either antichain check independently using the same read cut.
@@ -143,12 +161,14 @@ impl ReadView<'_> {
         scan: bool,
     ) -> Result<(bool, super::QueryWork)> {
         use super::reach::Check;
-        let query = Query::new(&self.rows, Index::L).measured();
-        let answer = query.antichain(
-            frontier,
-            Some(if scan { Check::Scan } else { Check::Literal }),
-        )?;
-        Ok((answer, query.work()))
+        self.read(|rows| {
+            let query = Query::new(rows, Index::L).measured();
+            let answer = query.antichain(
+                frontier,
+                Some(if scan { Check::Scan } else { Check::Literal }),
+            )?;
+            Ok((answer, query.work()))
+        })
     }
 
     /// Measures the NotInPast check independently of NotAntichain.
@@ -157,13 +177,15 @@ impl ReadView<'_> {
         frontier: &deve_model::Frontier,
         op: &Op,
     ) -> Result<(bool, super::QueryWork)> {
-        let query = Query::new(&self.rows, Index::L).measured();
-        for &target in frontier.iter() {
-            if !query.member(op, target)? {
-                return Ok((false, query.work()));
+        self.read(|rows| {
+            let query = Query::new(rows, Index::L).measured();
+            for &target in frontier.iter() {
+                if !query.member(op, target)? {
+                    return Ok((false, query.work()));
+                }
             }
-        }
-        Ok((true, query.work()))
+            Ok((true, query.work()))
+        })
     }
 }
 
@@ -184,7 +206,9 @@ impl ReadView<'_> {
                     let found = query.head_covers(head, main)?;
                     #[cfg(feature = "testkit")]
                     if self.store.observations.shadow {
-                        let op = self.op(&head)?.ok_or(StoreError::StoreCorrupt("head op"))?;
+                        let op = self
+                            .op_at(rows, &head)?
+                            .ok_or(StoreError::StoreCorrupt("head op"))?;
                         super::probes::Context::new(rows, &self.store.versions, head, &op)
                             .observed(&self.store.observations)
                             .shadow_head(main, found);
@@ -204,17 +228,23 @@ impl ReadView<'_> {
     }
 
     fn read<T>(&self, read: impl FnOnce(&ReadRows) -> Result<T>) -> Result<T> {
-        read(&self.rows)
+        if self.check_stop {
+            self.store.run_read(|| read(&self.rows))
+        } else {
+            read(&self.rows)
+        }
     }
 
-    fn kept<T>(&self, id: &OpId, read: impl FnOnce(&[u8]) -> Result<T>) -> Result<Option<T>> {
-        self.read(|rows| {
-            let Some(record) = rows.record(id)? else {
-                return Ok(None);
-            };
-            let value = rows.frame(id, &record)?;
-            Ok(Some(read(value.value())?))
-        })
+    fn kept<T>(
+        rows: &ReadRows,
+        id: &OpId,
+        read: impl FnOnce(&[u8]) -> Result<T>,
+    ) -> Result<Option<T>> {
+        let Some(record) = rows.record(id)? else {
+            return Ok(None);
+        };
+        let value = rows.frame(id, &record)?;
+        Ok(Some(read(value.value())?))
     }
 
     /// The recorded state of a known operation.
@@ -224,25 +254,33 @@ impl ReadView<'_> {
 
     /// The signature of the first valid copy.
     pub fn kept_signature(&self, id: &OpId) -> Result<Option<[u8; 64]>> {
-        self.kept(id, |value| {
-            let frame = parse_frame(bytes::payload(value)?)
-                .map_err(|_| StoreError::StoreCorrupt("kept frame"))?;
-            Ok(*frame.signature)
+        self.read(|rows| {
+            Self::kept(rows, id, |value| {
+                let frame = parse_frame(bytes::payload(value)?)
+                    .map_err(|_| StoreError::StoreCorrupt("kept frame"))?;
+                Ok(*frame.signature)
+            })
         })
     }
 
     /// The canonical body as first received.
     pub fn kept_body(&self, id: &OpId) -> Result<Option<Vec<u8>>> {
-        self.kept(id, |value| {
-            let frame = parse_frame(bytes::payload(value)?)
-                .map_err(|_| StoreError::StoreCorrupt("kept frame"))?;
-            Ok(frame.body.to_vec())
+        self.read(|rows| {
+            Self::kept(rows, id, |value| {
+                let frame = parse_frame(bytes::payload(value)?)
+                    .map_err(|_| StoreError::StoreCorrupt("kept frame"))?;
+                Ok(frame.body.to_vec())
+            })
         })
     }
 
     /// The decoded op of a known ID.
     pub fn op(&self, id: &OpId) -> Result<Option<Op>> {
-        self.kept(id, |value| {
+        self.read(|rows| self.op_at(rows, id))
+    }
+
+    fn op_at(&self, rows: &ReadRows, id: &OpId) -> Result<Option<Op>> {
+        Self::kept(rows, id, |value| {
             let decoded = decode_kept(&self.store.versions, value)?;
             if *id != decoded.id {
                 return Err(StoreError::StoreCorrupt("kept OpId"));
@@ -312,17 +350,17 @@ pub(super) type TableRows = Vec<(Vec<u8>, Vec<u8>)>;
 impl Store {
     /// An all-branch diagnostic of a document's admitted ops.
     pub fn text(&self, doc: &DocId) -> Result<Option<String>> {
-        self.read_view()?.text(doc)
+        self.run_view(|view| view.text(doc))
     }
 
     /// The same all-branch diagnostics as the reference snapshot.
     pub fn snapshot(&self) -> Result<crate::Snapshot> {
-        self.read_view()?.snapshot()
+        self.run_view(|view| view.snapshot())
     }
 
     /// Sorted raw rows for storage-layout assertions.
     pub fn table_rows(&self, name: &str) -> Result<TableRows> {
-        self.read_view()?.table_rows(name)
+        self.run_view(|view| view.table_rows(name))
     }
 }
 
@@ -403,12 +441,12 @@ impl ReadView<'_> {
 
     /// Sorted raw rows for storage-layout assertions.
     pub fn table_rows(&self, name: &str) -> Result<TableRows> {
-        let tab = Tab::ALL
-            .iter()
-            .copied()
-            .find(|t| t.name() == name)
-            .ok_or(StoreError::StoreCorrupt("unknown test table"))?;
         self.read(|rows| {
+            let tab = Tab::ALL
+                .iter()
+                .copied()
+                .find(|t| t.name() == name)
+                .ok_or(StoreError::StoreCorrupt("unknown test table"))?;
             rows[tab]
                 .iter()?
                 .map(|row| {

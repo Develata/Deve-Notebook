@@ -143,6 +143,7 @@ fn cold_load(n: usize) {
     let dir = Directory::new();
     let world = World::build();
     let options = Options {
+        replica_budget: crate::persistent::replica_budget(),
         delivery: DeliveryBudget {
             total_bytes: 0,
             ..DeliveryBudget::default()
@@ -155,6 +156,7 @@ fn cold_load(n: usize) {
     admit(&mut store, world.get("g1"));
     ingest(&mut store, &trees);
     ingest(&mut store, &texts);
+    store.test_check_hot().unwrap();
     store.close().unwrap();
 
     let mut tree = MoveTree::default();
@@ -215,6 +217,7 @@ fn cold_load(n: usize) {
     text.apply(&text_event(&next_text)).unwrap();
     admit(&mut store, &next_text);
     compare_text(&store.test_load_text(doc).unwrap(), &text);
+    store.test_check_hot().unwrap();
 }
 
 #[test]

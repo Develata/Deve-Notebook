@@ -10,7 +10,6 @@ use std::path::Path;
 use std::sync::Barrier;
 
 const META: TableDefinition<&[u8], &[u8]> = TableDefinition::new("meta");
-const OPS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("ops");
 
 fn initialized(path: &Path, options: Options<'_>) -> Store {
     Store::create(path, &descriptor(), repo("R1"), options, NO_TIME).unwrap()
@@ -36,21 +35,16 @@ fn redelivery_with_a_missing_admitted_op_row_stops_the_store() {
             Response::New(State::Admitted)
         );
     }
-    store.close().unwrap();
-
-    let db = Database::open(directory.0.join("ledger.redb")).unwrap();
-    let txn = db.begin_write().unwrap();
     assert!(
-        txn.open_table(OPS)
+        store
+            .table_rows("ops")
             .unwrap()
-            .remove(world.id("t0").0.as_slice())
-            .unwrap()
-            .is_some()
+            .iter()
+            .any(|(key, _)| key == &world.id("t0").0)
     );
-    txn.commit().unwrap();
-    db.close().unwrap();
-
-    let mut store = Store::open(&directory.0, repo("R1"), options, NO_TIME).unwrap();
+    store
+        .test_edit_raw_row("ops", &world.id("t0").0, None)
+        .unwrap();
     let t0 = frame(world.get("t0"));
     assert!(matches!(
         store.deliver(&t0, NO_TIME),

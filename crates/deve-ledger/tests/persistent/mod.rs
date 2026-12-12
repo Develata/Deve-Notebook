@@ -17,6 +17,10 @@ use super::reference_crate::Ledger as Reference;
 pub const NO_TIME: &dyn Fn() -> Option<u64> = &|| None;
 static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
 
+pub fn replica_budget() -> u64 {
+    std::env::var("DEVE_TEST_REPLICA_BUDGET").map_or(0, |budget| budget.parse().unwrap())
+}
+
 pub struct Directory(pub PathBuf);
 
 impl Directory {
@@ -102,6 +106,7 @@ impl Pair {
     fn options(&self) -> Options<'_> {
         Options {
             supported: &self.supported,
+            replica_budget: replica_budget(),
             simulated: &self.simulated,
             limits: self.active_limit,
             delivery: DeliveryBudget {
@@ -278,6 +283,7 @@ impl Pair {
     }
 
     pub fn compare(&self) {
+        self.store().test_check_hot().unwrap();
         compare_ledger(
             self.store(),
             &self.reference,

@@ -118,7 +118,10 @@ fn delivery_commit_error_latches_the_store() {
     let root_key = public_key(&secret);
     let repo = repo_id(&root_key, &[0; 16]);
     let mut store = Store {
+        #[cfg(not(feature = "store-metrics"))]
         db,
+        #[cfg(feature = "store-metrics")]
+        db: super::metrics::DatabaseOwner::new(db),
         #[cfg(any(feature = "testkit", feature = "store-metrics"))]
         io: Default::default(),
         repo,
@@ -130,7 +133,8 @@ fn delivery_commit_error_latches_the_store() {
         entropy: options.entropy,
         tree: MoveTree::default(),
         held: BTreeSet::new(),
-        stopped: false,
+        stopped: Default::default(),
+        hot: super::hot::Hot::new(options.replica_budget),
         #[cfg(feature = "testkit")]
         settlement_fault: Default::default(),
         #[cfg(feature = "testkit")]
