@@ -23,7 +23,7 @@ const INDEX: [&str; 7] = [
 
 fn store(dir: &Directory, options: Options<'_>) -> Store {
     let options = Options {
-        replica_budget: crate::persistent::replica_budget(),
+        replica_budget: super::REPLICA_BUDGET,
         ..options
     };
     Store::create(&dir.0, &descriptor(), repo("R1"), options, NO_TIME).unwrap()
@@ -31,7 +31,7 @@ fn store(dir: &Directory, options: Options<'_>) -> Store {
 
 fn open(dir: &Directory, options: Options<'_>) -> Store {
     let options = Options {
-        replica_budget: crate::persistent::replica_budget(),
+        replica_budget: super::REPLICA_BUDGET,
         ..options
     };
     Store::open(&dir.0, repo("R1"), options, NO_TIME).unwrap()
@@ -613,7 +613,7 @@ fn group_d_limit_raise_indexes_held_ops() {
 fn group_c_shadow_has_no_effect_on_a3_counters() {
     let w = World::build();
     // Always retain the original cold assertion, even in a warm suite.
-    let configured = crate::persistent::replica_budget();
+    let configured = super::REPLICA_BUDGET;
     for budget in [0, configured]
         .into_iter()
         .take(1 + usize::from(configured != 0))

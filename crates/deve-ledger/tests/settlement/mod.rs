@@ -108,7 +108,7 @@ impl Check {
         let options = Options {
             limits,
             delivery,
-            replica_budget: crate::persistent::replica_budget(),
+            replica_budget: super::REPLICA_BUDGET,
             ..Options::default()
         };
         let pin = repo("R1");

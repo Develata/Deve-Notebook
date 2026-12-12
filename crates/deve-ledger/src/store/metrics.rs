@@ -36,9 +36,9 @@ impl Observation {
         }
     }
 
-    pub(super) fn check(&self, rows: &super::disk::WriteRows<'_>) -> Result<()> {
+    pub(super) fn check(&self, rows: &super::disk::WriteRows<'_>) -> Result<Option<DocId>> {
         if self.docs.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         for &doc in &self.docs {
             // Every admitted branch has a head. MAIN's branch ID sorts
@@ -56,10 +56,11 @@ impl Observation {
             {
                 let (key, _) = row?;
                 if key.value().starts_with(&first[..33]) {
-                    return Err(StoreError::ObservationBranch(doc));
+                    return Ok(Some(doc));
                 }
             }
         }
+        // Each observed call scans all of pending_frames unless it refuses first.
         for row in rows[Tab::Pending].iter()? {
             let (key, _) = row?;
             let id = OpId(super::bytes::fixed(key.value())?);
@@ -70,10 +71,10 @@ impl Observation {
                 && self.docs.contains(&doc)
                 && record.header.branch != BranchId::MAIN
             {
-                return Err(StoreError::ObservationBranch(doc));
+                return Ok(Some(doc));
             }
         }
-        Ok(())
+        Ok(None)
     }
 }
 

@@ -8,7 +8,7 @@ use super::engine::{self, Engine, Settings, TrialEffects};
 use super::lifecycle::Versions;
 use super::probes::{decode_kept, dependencies};
 use super::requests;
-use super::{Clock, Receipt, Result, Store, StoreError, immediate};
+use super::{Clock, Receipt, Result, Store, StoreError, WriteOutcome, immediate};
 use crate::{Hold, Response, State, op_id, parse_frame};
 use deve_model::{OpId, RepoId, Target};
 use redb::ReadableTable;
@@ -83,10 +83,7 @@ impl Store {
             #[cfg(feature = "store-metrics")]
             visible,
         );
-        // On a write error this handle cannot determine its durable state.
-        // Its replicas are no longer used, even when the failure preceded commit.
-        self.write_exit(result.is_err());
-        result
+        self.finish_write(result)
     }
 
     fn settle_transaction(
@@ -96,7 +93,7 @@ impl Store {
         frames: &[&[u8]],
         clock: Clock<'_>,
         #[cfg(feature = "store-metrics")] visible: Option<&mut super::metrics::Observation>,
-    ) -> Result<Settlement> {
+    ) -> Result<WriteOutcome<Settlement>> {
         #[cfg(feature = "testkit")]
         super::crash::begin();
         let mut txn = immediate(&self.db)?;
@@ -145,12 +142,19 @@ impl Store {
                 txn.abort()?;
                 #[cfg(feature = "testkit")]
                 super::crash::ended();
-                return Ok(answer);
+                return Ok(WriteOutcome::Answer(answer));
             }
         }
 
         #[cfg(feature = "store-metrics")]
-        engine.check_observation()?;
+        if let Some(doc) = engine.check_observation()? {
+            drop(engine);
+            drop(savepoint);
+            txn.abort()?;
+            #[cfg(feature = "testkit")]
+            super::crash::ended();
+            return Ok(WriteOutcome::ObservationRefused(doc));
+        }
         engine.trial = Some(TrialEffects::default());
         let trial = Trial::run(&mut engine, frames, clock)?;
         let (outcome, missing) = trial.judge(&engine.rows, &self.versions, key)?;
@@ -230,7 +234,7 @@ impl Store {
         if self.active().is_ok() {
             self.hot.publish(replicas);
         }
-        Ok(answer)
+        Ok(WriteOutcome::Answer(answer))
     }
 }
 

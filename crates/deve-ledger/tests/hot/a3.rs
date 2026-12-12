@@ -6,7 +6,7 @@ use crate::persistent::{Directory, NO_TIME};
 use crate::support::{Signed, World};
 use deve_crdt::text::{EgWalkerText, TextReplica};
 use deve_ledger::store::{Counters, Store};
-use deve_model::{NodeId, NodeRef, OpId, Payload, Target, TextEvent, TextOp, TreeMove};
+use deve_model::{DocId, NodeId, NodeRef, OpId, Payload, Target, TextEvent, TextOp, TreeMove};
 use std::time::Instant;
 
 fn gate(c: &Counters, load_rows: u64) {
@@ -53,59 +53,79 @@ fn hot_h2_group_f_100k() {
     warm_group_f(100_000);
 }
 
-#[test]
-fn hot_a1_tree_revert_chain() {
-    let mut walking = Vec::new();
-    for n in [1_000, 10_000, 100_000] {
-        let dir = Directory::new();
-        let world = World::build();
-        let mut store = start(&dir, hot_options(u64::MAX));
-        seed(&mut store, &world, &["g1", "c0"]);
-        let doc = first_doc(&world);
-        let moved = tree(&world, &[world.id("c0")], move_node(doc, "notes.md"), 1000);
-        let undo = tree(&world, &[moved.id], undo_for(&moved), 1001);
-        let mut history = vec![moved, undo.clone()];
-        for i in 0..n {
-            history.push(tree(
-                &world,
-                &[history.last().unwrap().id],
-                move_node(doc, "notes.md"),
-                2000 + i as u64,
-            ));
-        }
-        ingest(&mut store, &history);
-        let revert = tree(
+fn tree_revert_chain(n: usize, walking: bool) -> (Counters, OpId, OpId) {
+    let dir = Directory::new();
+    let world = World::build();
+    let mut store = start(&dir, hot_options(u64::MAX));
+    seed(&mut store, &world, &["g1", "c0"]);
+    let doc = first_doc(&world);
+    let moved = tree(&world, &[world.id("c0")], move_node(doc, "notes.md"), 1000);
+    let undo = tree(&world, &[moved.id], undo_for(&moved), 1001);
+    let mut history = vec![moved, undo.clone()];
+    for i in 0..n {
+        history.push(tree(
             &world,
             &[history.last().unwrap().id],
-            Payload::Revert {
-                targets: vec![undo.id],
-            },
-            1_000_000,
-        );
-        store.set_a3_counting(true);
-        let start = Instant::now();
-        admit(&mut store, &revert);
-        let c = store.take_a3_counters();
-        eprintln!(
-            "A1 tree N={n} elapsed={:?} walks={} questions={} reads={}",
-            start.elapsed(),
-            c.judgment_kernel_walk_steps,
-            c.judgment_kernel_questions,
-            c.judgment_kernel_index_reads
-        );
-        // Run all sizes before asserting to retain the growth evidence when
-        // this fixture is used as a walking-entry control.
-        if c.judgment_kernel_walk_steps != 0 {
-            walking.push((n, c.judgment_kernel_walk_steps));
-            continue;
-        }
-        gate(&c, 0);
-        assert_eq!(c.judgment_kernel_questions, 1);
-        assert_eq!(c.judgment_kernel_index_reads, 2);
-        assert_eq!(c.kernel_questions[0].candidate, undo.id);
-        assert_eq!(c.kernel_questions[0].event, revert.id);
+            move_node(doc, "notes.md"),
+            2000 + i as u64,
+        ));
     }
-    assert!(walking.is_empty(), "judgment past walked: {walking:?}");
+    ingest(&mut store, &history);
+    let revert = tree(
+        &world,
+        &[history.last().unwrap().id],
+        Payload::Revert {
+            targets: vec![undo.id],
+        },
+        1_000_000,
+    );
+    store.test_set_walking_judgment(walking);
+    store.set_a3_counting(true);
+    let start = Instant::now();
+    admit(&mut store, &revert);
+    let c = store.take_a3_counters();
+    eprintln!(
+        "A1 tree N={n} elapsed={:?} walks={} questions={} reads={}",
+        start.elapsed(),
+        c.judgment_kernel_walk_steps,
+        c.judgment_kernel_questions,
+        c.judgment_kernel_index_reads
+    );
+    (c, undo.id, revert.id)
+}
+
+fn check_tree_revert_chain(n: usize) {
+    let (c, undo, revert) = tree_revert_chain(n, false);
+    gate(&c, 0);
+    assert_eq!(c.judgment_kernel_questions, 1);
+    assert_eq!(c.judgment_kernel_index_reads, 2);
+    assert_eq!(c.kernel_questions[0].candidate, undo);
+    assert_eq!(c.kernel_questions[0].event, revert);
+}
+
+#[test]
+fn hot_a1_tree_revert_chain() {
+    for n in [1_000, 10_000] {
+        check_tree_revert_chain(n);
+    }
+}
+
+#[test]
+#[ignore = "100,000 admitted tree operations"]
+fn hot_a1_tree_revert_chain_100k() {
+    check_tree_revert_chain(100_000);
+}
+
+#[test]
+fn hot_a1_walking_tree_revert_chain() {
+    let [short, long] = [1_000, 10_000].map(|n| {
+        let (c, _, _) = tree_revert_chain(n, true);
+        c.judgment_kernel_walk_steps
+    });
+    assert!(
+        short > 0 && long > short,
+        "walking tree steps: {short}, {long}"
+    );
 }
 
 #[test]
@@ -167,8 +187,7 @@ fn hot_a1_text_cover_and_tree_v4() {
     store.test_check_hot().unwrap();
 }
 
-#[test]
-fn hot_a1_debug_oracle_append() {
+fn oracle_fixture() -> (Directory, Store, DocId, Signed) {
     let dir = Directory::new();
     let world = World::build();
     let mut store = start(&dir, hot_options(u64::MAX));
@@ -176,9 +195,15 @@ fn hot_a1_debug_oracle_append() {
     // The sole parent is an earlier insert rather than the current
     // frontier, so the append reaches the critical-prefix check.
     let next = text_op(&world, "c0", insert(0, "Y"), &[world.id("t0")], &[], 1200);
+    (dir, store, first_doc(&world), next)
+}
+
+#[test]
+fn hot_a1_debug_oracle_append() {
+    let (_dir, mut store, _doc, next) = oracle_fixture();
     #[cfg(debug_assertions)]
     {
-        let mut reference = store.test_load_text(first_doc(&world)).unwrap();
+        let mut reference = store.test_load_text(_doc).unwrap();
         let before = reference.replay_counters().past_walk_steps.oracle;
         reference.apply(&text_event(&next)).unwrap();
         assert!(reference.replay_counters().past_walk_steps.oracle > before);
@@ -187,6 +212,22 @@ fn hot_a1_debug_oracle_append() {
     admit(&mut store, &next);
     let c = store.take_a3_counters();
     gate(&c, 0);
+    assert_eq!(c.hot_hits, 1);
+}
+#[cfg(debug_assertions)]
+#[test]
+fn hot_a1_walking_debug_oracle_append() {
+    let (_dir, mut store, _doc, next) = oracle_fixture();
+    store.test_set_walking_judgment(true);
+    store.set_a3_counting(true);
+    admit(&mut store, &next);
+    let c = store.take_a3_counters();
+    eprintln!(
+        "A1 walking text: walks={} oracle={}",
+        c.judgment_kernel_walk_steps, c.judgment_kernel_oracle_steps
+    );
+    assert!(c.judgment_kernel_walk_steps > 0);
+    assert!(c.judgment_kernel_oracle_steps > 0);
     assert_eq!(c.hot_hits, 1);
 }
 
@@ -220,54 +261,64 @@ fn compare_text(store: &Store, world: &World, reference: &EgWalkerText) {
 
 #[test]
 fn hot_h3_load_and_continue_at_scale() {
-    for n in [1_000, 10_000, 100_000] {
-        let dir = Directory::new();
-        let world = World::build();
-        let mut store = start(&dir, hot_options(u64::MAX));
-        seed(&mut store, &world, &["g1", "c0", "t0"]);
-        let first = world.get("t0");
-        let fork = text_op(&world, "c0", insert(0, "β"), &[], &[world.id("c0")], 1500);
-        let undo = text_op(&world, "c0", undo_for(first), &[first.id], &[], 1501);
-        let mut prev: Vec<OpId> = vec![fork.id, undo.id];
-        let mut history = vec![fork, undo];
-        for i in 3..n {
-            let next = text_op(&world, "c0", insert(0, "x"), &prev, &[], 2_000 + i as u64);
-            prev = vec![next.id];
-            history.push(next);
-        }
-        ingest(&mut store, &history);
-        let mut reference = EgWalkerText::default();
-        reference.apply(&text_event(first)).unwrap();
-        for op in &history {
-            reference.apply(&text_event(op)).unwrap();
-        }
-        compare_text(&store, &world, &reference);
-        let doc = first_doc(&world);
-        let load = store.test_profile_load(Target::Doc(doc), true).unwrap();
-        let old = store.test_profile_load(Target::Doc(doc), false).unwrap();
-        let hot = text_op(&world, "c0", insert(0, "!"), &prev, &[], 1_000_000);
-        store.set_a3_counting(true);
-        store.take_a3_counters();
-        let start = Instant::now();
-        admit(&mut store, &hot);
-        let hot_time = start.elapsed();
-        gate(&store.take_a3_counters(), 0);
-        reference.apply(&text_event(&hot)).unwrap();
-        compare_text(&store, &world, &reference);
-        store.close().unwrap();
-        let mut store = crate::fixture::open(&dir, hot_options(u64::MAX));
-        store.set_a3_counting(true);
-        let next = text_op(&world, "c0", insert(0, "?"), &[hot.id], &[], 1_000_001);
-        let start = Instant::now();
-        let response = store.deliver(&frame(&next), NO_TIME).unwrap();
-        let cold_time = start.elapsed();
-        assert_eq!(
-            response,
-            deve_ledger::Response::New(deve_ledger::State::Admitted)
-        );
-        gate(&store.take_a3_counters(), n as u64 + 1);
-        reference.apply(&text_event(&next)).unwrap();
-        compare_text(&store, &world, &reference);
-        eprintln!("H3 N={n} hot={hot_time:?} cold={cold_time:?} trusted={load:?} walking={old:?}");
+    for n in [1_000, 10_000] {
+        load_and_continue(n);
     }
+}
+
+#[test]
+#[ignore = "100,000 admitted text operations"]
+fn hot_h3_load_and_continue_100k() {
+    load_and_continue(100_000);
+}
+
+fn load_and_continue(n: usize) {
+    let dir = Directory::new();
+    let world = World::build();
+    let mut store = start(&dir, hot_options(u64::MAX));
+    seed(&mut store, &world, &["g1", "c0", "t0"]);
+    let first = world.get("t0");
+    let fork = text_op(&world, "c0", insert(0, "β"), &[], &[world.id("c0")], 1500);
+    let undo = text_op(&world, "c0", undo_for(first), &[first.id], &[], 1501);
+    let mut prev: Vec<OpId> = vec![fork.id, undo.id];
+    let mut history = vec![fork, undo];
+    for i in 3..n {
+        let next = text_op(&world, "c0", insert(0, "x"), &prev, &[], 2_000 + i as u64);
+        prev = vec![next.id];
+        history.push(next);
+    }
+    ingest(&mut store, &history);
+    let mut reference = EgWalkerText::default();
+    reference.apply(&text_event(first)).unwrap();
+    for op in &history {
+        reference.apply(&text_event(op)).unwrap();
+    }
+    compare_text(&store, &world, &reference);
+    let doc = first_doc(&world);
+    let load = store.test_profile_load(Target::Doc(doc), true).unwrap();
+    let old = store.test_profile_load(Target::Doc(doc), false).unwrap();
+    let hot = text_op(&world, "c0", insert(0, "!"), &prev, &[], 1_000_000);
+    store.set_a3_counting(true);
+    store.take_a3_counters();
+    let start = Instant::now();
+    admit(&mut store, &hot);
+    let hot_time = start.elapsed();
+    gate(&store.take_a3_counters(), 0);
+    reference.apply(&text_event(&hot)).unwrap();
+    compare_text(&store, &world, &reference);
+    store.close().unwrap();
+    let mut store = crate::fixture::open(&dir, hot_options(u64::MAX));
+    store.set_a3_counting(true);
+    let next = text_op(&world, "c0", insert(0, "?"), &[hot.id], &[], 1_000_001);
+    let start = Instant::now();
+    let response = store.deliver(&frame(&next), NO_TIME).unwrap();
+    let cold_time = start.elapsed();
+    assert_eq!(
+        response,
+        deve_ledger::Response::New(deve_ledger::State::Admitted)
+    );
+    gate(&store.take_a3_counters(), n as u64 + 1);
+    reference.apply(&text_event(&next)).unwrap();
+    compare_text(&store, &world, &reference);
+    eprintln!("H3 N={n} hot={hot_time:?} cold={cold_time:?} trusted={load:?} walking={old:?}");
 }

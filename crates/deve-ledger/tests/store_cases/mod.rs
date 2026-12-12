@@ -6,12 +6,13 @@ mod lifecycle;
 
 use crate::harness::{descriptor, frame, frame_with, insert, node, second, signed, text_op};
 use crate::oracle::history;
-use crate::persistent::Pair;
 use crate::support::{World, repo};
 use deve_ledger::{Hold, Response, State, public_key};
 use deve_model::{IntentId, OpId, Payload};
 use proptest::prelude::*;
 use proptest::test_runner::RngSeed;
+
+type Pair = crate::persistent::Pair<{ super::REPLICA_BUDGET }>;
 
 fn paired() -> Pair {
     Pair::new(repo("R1"), &descriptor(), &[1]).unwrap()
@@ -28,9 +29,11 @@ fn p3_shard(shard: u64) {
         root_key: public_key(&history::ROOT_SEED),
         nonce: history::NONCE,
     };
-    for seed in (shard..40).step_by(8) {
+    let seeds = if super::REDUCED_CASES { 8 } else { 40 };
+    let orders = if super::REDUCED_CASES { 3 } else { 12 };
+    for seed in (shard..seeds).step_by(8) {
         let h = history::history(seed, 44);
-        for k in 0..12 {
+        for k in 0..orders {
             let order = h.order(k);
             let mut pair = Pair::new(history::pinned(), &d, &[1]).unwrap();
             if order.config == history::Config::Simulated {
@@ -60,7 +63,8 @@ p3_tests! {
 
 proptest! {
     #![proptest_config(ProptestConfig {
-        cases: 24, rng_seed: RngSeed::Fixed(0x5032_A001), failure_persistence: None,
+        cases: if super::REDUCED_CASES { 8 } else { 24 },
+        rng_seed: RngSeed::Fixed(0x5032_A001), failure_persistence: None,
         ..ProptestConfig::default()
     })]
 

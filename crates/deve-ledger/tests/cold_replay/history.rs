@@ -143,7 +143,7 @@ fn cold_load(n: usize) {
     let dir = Directory::new();
     let world = World::build();
     let options = Options {
-        replica_budget: crate::persistent::replica_budget(),
+        replica_budget: super::super::REPLICA_BUDGET,
         delivery: DeliveryBudget {
             total_bytes: 0,
             ..DeliveryBudget::default()

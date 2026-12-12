@@ -125,6 +125,8 @@ pub struct Counters {
     pub replay_past_index_reads: u64,
     /// Exact past-walk steps across all judgment dispatches.
     pub judgment_kernel_walk_steps: u64,
+    /// Walk steps from the debug cross-check during first judgment.
+    pub judgment_kernel_oracle_steps: u64,
     /// Membership calls made by judgment kernels.
     pub judgment_kernel_questions: u64,
     /// R-index op and node reads for judgment kernels.
@@ -151,6 +153,7 @@ struct LoadWork {
 pub(super) struct Observations {
     pub(super) shadow: bool,
     pub(super) enabled: bool,
+    pub(super) walking_judgment: bool,
     counters: Mutex<Counters>,
 }
 
@@ -159,6 +162,7 @@ impl Default for Observations {
         Self {
             shadow: true,
             enabled: false,
+            walking_judgment: false,
             counters: Mutex::default(),
         }
     }
@@ -241,6 +245,7 @@ impl Observations {
 struct DispatchWork {
     judgment: JudgmentWork,
     walks: u64,
+    oracle_steps: u64,
     questions: u64,
     reads: u64,
     errors: Vec<deve_crdt::LogCorrupt>,
@@ -256,6 +261,7 @@ impl DispatchWork {
                 dependency_frames: Vec::new(),
             },
             walks: 0,
+            oracle_steps: 0,
             questions: 0,
             reads: 0,
             errors: Vec::new(),
@@ -283,6 +289,7 @@ impl Drop for JudgmentScope<'_> {
         self.observations.update(|c| {
             c.judgments.push(work.judgment);
             c.judgment_kernel_walk_steps += work.walks;
+            c.judgment_kernel_oracle_steps += work.oracle_steps;
             c.judgment_kernel_questions += work.questions;
             c.judgment_kernel_index_reads += work.reads;
             c.judgment_errors.extend(work.errors);
@@ -370,6 +377,7 @@ pub(super) fn judgment_kernel(before: ReplayCounters, after: ReplayCounters) {
     };
     dispatch_work(|work| {
         work.walks += steps.total();
+        work.oracle_steps += steps.oracle;
         work.questions += after.past_questions - before.past_questions;
     });
 }
@@ -427,6 +435,12 @@ pub(super) fn chunk_access() {
 }
 
 impl Store {
+    /// Uses the walking kernel entries for first judgments on this handle.
+    /// Disabled by default. Intended for controls on sound test histories.
+    pub fn test_set_walking_judgment(&mut self, enabled: bool) {
+        self.observations.walking_judgment = enabled;
+    }
+
     /// Times one cold replica load with phase and membership measurements.
     pub fn test_profile_load(&self, target: Target, trusted: bool) -> Result<profile::LoadProfile> {
         self.run_read(|| {

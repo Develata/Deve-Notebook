@@ -4,9 +4,14 @@ use crate::persistent::{Directory, NO_TIME, table_value};
 use crate::support::{World, key, repo};
 use deve_ledger::store::codec::Section;
 use deve_ledger::store::identity::{Cut, Grants, IdentityError};
-use deve_ledger::store::{Settlement, SettlementFault, Store, StoreError, with_commit_failure};
+use deve_ledger::store::{
+    CrashEvent, Settlement, SettlementFault, Store, StoreError, with_commit_failure,
+    with_crash_observer,
+};
 use deve_ledger::{Hold, Rejection, State};
 use deve_model::{OpId, Target};
+use std::cell::Cell;
+use std::rc::Rc;
 
 fn corrupt<T: std::fmt::Debug>(answer: Result<T, StoreError>, reason: &str) {
     assert!(
@@ -228,6 +233,62 @@ fn integrity_i5_identity_request_status_and_page_stop() {
 }
 
 #[test]
+fn integrity_i5_identity_author_stops_on_corruption() {
+    let dir = Directory::new();
+    let mut store = start(&dir, hot_options(0));
+    let signer = key("R");
+    store
+        .test_edit_raw_row("grants_by_grantee", &signer.0, Some(&[]))
+        .unwrap();
+    corrupt(store.identity_author(signer), "field width");
+    stopped(store.identity_author(signer));
+}
+
+#[test]
+fn integrity_i5_identity_closure_stops_on_corruption() {
+    let dir = Directory::new();
+    let world = World::build();
+    let mut store = start(&dir, hot_options(0));
+    seed(&mut store, &world, &["g1"]);
+    store
+        .test_edit_raw_row("ops", &world.id("g1").0, Some(&[0]))
+        .unwrap();
+    assert!(matches!(
+        store.identity_closure(&Cut::Tip),
+        Err(IdentityError::Store(StoreError::StoreCorrupt(
+            "record version"
+        )))
+    ));
+    assert!(matches!(
+        store.identity_closure(&Cut::Tip),
+        Err(IdentityError::Store(StoreError::StoreStopped))
+    ));
+    stopped(store.identity_empty());
+}
+
+#[test]
+fn integrity_i5_settlement_stops_on_corruption() {
+    let dir = Directory::new();
+    let world = World::build();
+    let mut store = start(&dir, hot_options(u64::MAX));
+    seed(&mut store, &world, &["g1", "c0", "t0"]);
+    let key = request(1);
+    let digest = [1; 32];
+    let wire = frame(world.get("tX"));
+    let settle =
+        |store: &mut Store| store.settle_signed_entry(key, repo("R1"), digest, &[&wire], NO_TIME);
+    assert!(matches!(
+        settle(&mut store).unwrap(),
+        Settlement::Receipt(_)
+    ));
+    store
+        .test_edit_raw_row("request_chunks", &key.chunk_key(Section::Ops, 0), None)
+        .unwrap();
+    corrupt(settle(&mut store), "missing request page");
+    stopped(settle(&mut store));
+}
+
+#[test]
 fn integrity_i5_write_errors_stop_and_retry_after_reopen() {
     let world = World::build();
     let options = hot_options(u64::MAX);
@@ -285,7 +346,19 @@ fn integrity_i5_rebuild_ordinary_commit_and_reload_errors() {
     let mut store = open(&dir, options);
     assert_eq!(table_value(&store, "counters", b"generation"), generation);
     shift_zero_to_one(&mut store, world.id("c0"), Target::Tree);
-    corrupt(store.rebuild_derived(), "DAG replay sequence");
+    let committed = Rc::new(Cell::new(false));
+    let seen = committed.clone();
+    let answer = with_crash_observer(
+        move |event| {
+            if matches!(event, CrashEvent::Committed(_)) {
+                seen.set(true);
+            }
+        },
+        false,
+        || store.rebuild_derived(),
+    );
+    assert!(committed.get(), "rebuild failed before publishing");
+    corrupt(answer, "DAG replay sequence");
     stopped(store.rebuild_derived());
 }
 

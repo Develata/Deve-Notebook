@@ -65,6 +65,12 @@ const BATCH_FRAMES: usize = 256;
 const BATCH_BYTES: usize = 4 * 1024 * 1024;
 const WRITER_SLICE: Duration = Duration::from_millis(4);
 
+enum WriteOutcome<T> {
+    Answer(T),
+    #[cfg(feature = "store-metrics")]
+    ObservationRefused(DocId),
+}
+
 /// A store failure is separate from a frame's B5 response.
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -419,6 +425,16 @@ impl Store {
         }
     }
 
+    fn finish_write<T>(&mut self, result: Result<WriteOutcome<T>>) -> Result<T> {
+        // After judgment starts, the resident tree and holds may be ahead of durable state.
+        self.write_exit(result.is_err());
+        match result? {
+            WriteOutcome::Answer(answer) => Ok(answer),
+            #[cfg(feature = "store-metrics")]
+            WriteOutcome::ObservationRefused(doc) => Err(StoreError::ObservationBranch(doc)),
+        }
+    }
+
     fn run_read<T>(&self, run: impl FnOnce() -> Result<T>) -> Result<T> {
         self.active()?;
         self.stopped.read_result(run())
@@ -472,7 +488,13 @@ impl Store {
                 &mut self.hot,
             )?;
             #[cfg(feature = "store-metrics")]
-            engine.check_observation()?;
+            if let Some(doc) = engine.check_observation()? {
+                drop(engine);
+                txn.abort()?;
+                #[cfg(feature = "testkit")]
+                crash::ended();
+                return Ok(WriteOutcome::ObservationRefused(doc));
+            }
             let output = run(&mut engine)?;
             let (retained_bytes, replicas) = engine.finish(clock, self.retained_delivery_bytes)?;
             if let Some(retained_bytes) = retained_bytes {
@@ -488,11 +510,9 @@ impl Store {
             if self.active().is_ok() {
                 self.hot.publish(replicas);
             }
-            Ok(output)
+            Ok(WriteOutcome::Answer(output))
         })();
-        // The resident tree and holds may now be ahead of durable state.
-        self.write_exit(result.is_err());
-        result
+        self.finish_write(result)
     }
 }
 

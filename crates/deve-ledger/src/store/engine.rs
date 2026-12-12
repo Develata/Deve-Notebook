@@ -11,13 +11,13 @@ use super::{Clock, DeliveryBudget, Limits, Result, StoreError};
 use crate::decode::AdmittedRow;
 use crate::rules::{self, kernel_rejection};
 use crate::{Decoded, Frame, Hold, Level, Response, State, check_binding, parse_frame, verify_op};
-use deve_crdt::ReplayError;
 use deve_crdt::text::EgWalkerText;
 #[cfg(feature = "testkit")]
 use deve_crdt::text::TextReplica;
 use deve_crdt::tree::MoveTree;
 #[cfg(feature = "testkit")]
 use deve_crdt::tree::TreeReplica;
+use deve_crdt::{LogCorrupt, ReplayError};
 use deve_model::{
     DocId, Op, OpId, Payload, RepoId, SignerKey, Target, TextEvent, TextOp, TreeEvent, TreeOp,
 };
@@ -112,11 +112,11 @@ impl<'a, 'db> Engine<'a, 'db> {
     }
 
     #[cfg(feature = "store-metrics")]
-    pub(super) fn check_observation(&self) -> Result<()> {
-        if let Some(observation) = &self.settings.visible {
-            observation.check(&self.rows)?;
+    pub(super) fn check_observation(&self) -> Result<Option<DocId>> {
+        match &self.settings.visible {
+            Some(observation) => observation.check(&self.rows),
+            None => Ok(None),
         }
-        Ok(())
     }
 
     // A successful decode supplies the body hash even if stages 4 or 6 fail.
@@ -225,6 +225,13 @@ impl<'a, 'db> Engine<'a, 'db> {
                 let mut past = IndexedReplayPast::new(&self.rows, op);
                 #[cfg(feature = "testkit")]
                 let before = self.tree.replay_counters();
+                #[cfg(feature = "testkit")]
+                let applied = if observations.walking_judgment {
+                    Ok(self.tree.apply(&event))
+                } else {
+                    self.tree.apply_checked(&event, &mut past)
+                };
+                #[cfg(not(feature = "testkit"))]
                 let applied = self.tree.apply_checked(&event, &mut past);
                 #[cfg(feature = "testkit")]
                 super::testkit::judgment_kernel(before, self.tree.replay_counters());
@@ -283,6 +290,8 @@ impl<'a, 'db> Engine<'a, 'db> {
                     &event,
                     self.settings.limits,
                     past,
+                    #[cfg(feature = "testkit")]
+                    observations.walking_judgment,
                     #[cfg(feature = "store-metrics")]
                     changes.as_mut(),
                 )?;
@@ -562,11 +571,14 @@ impl Text {
         Ok(())
     }
 
+    /// Takes the text judgment walk counter here, around the kernel dispatch,
+    /// for both checked and walking entries.
     fn apply_checked(
         &mut self,
         event: &TextEvent,
         limits: Limits,
         mut past: IndexedReplayPast<'_, disk::WriteTable<'_>>,
+        #[cfg(feature = "testkit")] walking_judgment: bool,
         #[cfg(feature = "store-metrics")] changes: Option<&mut Vec<deve_crdt::text::VisibleChange>>,
     ) -> Result<std::result::Result<(), ReplayError>> {
         let next = self.next_totals(event)?;
@@ -577,15 +589,14 @@ impl Text {
             .all(|(next, limit)| next < limit);
         #[cfg(feature = "testkit")]
         let before = self.replica.replay_counters();
-        #[cfg(feature = "store-metrics")]
-        let result = if let Some(changes) = changes {
-            self.replica
-                .apply_reporting_checked(event, &mut past, changes)
-        } else {
-            self.replica.apply_checked(event, &mut past)
-        };
-        #[cfg(not(feature = "store-metrics"))]
-        let result = self.replica.apply_checked(event, &mut past);
+        let result = self.dispatch(
+            event,
+            &mut past,
+            #[cfg(feature = "testkit")]
+            walking_judgment,
+            #[cfg(feature = "store-metrics")]
+            changes,
+        );
         #[cfg(feature = "testkit")]
         super::testkit::judgment_kernel(before, self.replica.replay_counters());
         let result = past.judgment(result, "text judgment")?;
@@ -600,6 +611,28 @@ impl Text {
             self.totals = next;
         }
         Ok(result)
+    }
+
+    fn dispatch(
+        &mut self,
+        event: &TextEvent,
+        past: &mut IndexedReplayPast<'_, disk::WriteTable<'_>>,
+        #[cfg(feature = "testkit")] walking_judgment: bool,
+        #[cfg(feature = "store-metrics")] changes: Option<&mut Vec<deve_crdt::text::VisibleChange>>,
+    ) -> std::result::Result<std::result::Result<(), ReplayError>, LogCorrupt> {
+        #[cfg(feature = "testkit")]
+        if walking_judgment {
+            #[cfg(feature = "store-metrics")]
+            if let Some(changes) = changes {
+                return Ok(self.replica.apply_reporting(event, changes));
+            }
+            return Ok(self.replica.apply(event));
+        }
+        #[cfg(feature = "store-metrics")]
+        if let Some(changes) = changes {
+            return self.replica.apply_reporting_checked(event, past, changes);
+        }
+        self.replica.apply_checked(event, past)
     }
 
     pub(super) fn charge(&self) -> Option<u64> {

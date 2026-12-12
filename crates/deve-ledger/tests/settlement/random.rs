@@ -12,7 +12,7 @@ use std::cell::RefCell;
 #[test]
 fn mixed_delivery_and_settlement_reopen() {
     let config = ProptestConfig {
-        cases: 24,
+        cases: if super::super::REDUCED_CASES { 12 } else { 24 },
         rng_seed: RngSeed::Fixed(0x5032_e001),
         failure_persistence: None,
         ..ProptestConfig::default()

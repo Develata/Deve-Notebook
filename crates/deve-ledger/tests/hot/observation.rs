@@ -152,13 +152,54 @@ fn hot_observation_refuses_a_document_with_a_branch() {
     let dir = Directory::new();
     let w = World::build();
     let mut store = start(&dir, hot_options(u64::MAX));
-    seed(&mut store, &w, &["g1", "g2", "c0", "t0", "k1"]);
+    seed(&mut store, &w, &["g1", "g2", "c0", "t0"]);
     let doc = first_doc(&w);
     assert!(
-        matches!(store.deliver_observed(&frame(w.get("tX")), &[doc], NO_TIME),
+        matches!(store.deliver_observed(&frame(w.get("k1")), &[doc], NO_TIME),
         Err(StoreError::ObservationBranch(found)) if found == doc)
     );
     assert!(store.test_hot().is_empty());
+    assert!(matches!(store.text(&doc), Err(StoreError::StoreStopped)));
+}
+
+#[test]
+fn hot_observation_precheck_refusal_keeps_the_handle_and_replicas_live() {
+    let dir = Directory::new();
+    let w = World::build();
+    let mut store = start(&dir, hot_options(u64::MAX));
+    seed(&mut store, &w, &["g1", "g2", "c0", "t0", "k1"]);
+    let doc = first_doc(&w);
+    let next = w.get("tX");
+    let wire = frame(next);
+    let hot = store.test_hot();
+    assert!(!hot.is_empty());
+    let tree = store.test_tree().clone();
+    let held = store.is_held(&doc).unwrap();
+    let delivery = store.table_rows("delivery").unwrap();
+    let key = request(1);
+
+    assert!(matches!(
+        store.deliver_observed(&wire, &[doc], NO_TIME),
+        Err(StoreError::ObservationBranch(found)) if found == doc
+    ));
+    assert!(matches!(
+        store.settle_signed_entry_observed(key, repo("R1"), [1; 32], &[&wire], &[doc], NO_TIME),
+        Err(StoreError::ObservationBranch(found)) if found == doc
+    ));
+    assert_eq!(store.test_tree(), &tree);
+    assert_eq!(store.is_held(&doc).unwrap(), held);
+    assert_eq!(store.test_hot(), hot);
+    assert_eq!(store.table_rows("delivery").unwrap(), delivery);
+    assert_eq!(store.state(&next.id).unwrap(), None);
+    assert!(store.table_rows("requests").unwrap().is_empty());
+    store.test_check_hot().unwrap();
+
+    assert_eq!(
+        store.deliver(&wire, NO_TIME).unwrap(),
+        Response::New(State::Admitted)
+    );
+    assert!(store.text(&doc).unwrap().is_some());
+    store.test_check_hot().unwrap();
 }
 
 #[test]

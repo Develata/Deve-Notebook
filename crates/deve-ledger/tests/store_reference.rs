@@ -7,8 +7,11 @@
 extern crate deve_ledger as reference_crate;
 extern crate self as deve_ledger;
 
-pub(crate) use persistent::Pair as Ledger;
+pub(crate) type Ledger = persistent::Pair;
 pub(crate) use reference_crate::*;
+
+const REPLICA_BUDGET: u64 = 0;
+const REDUCED_CASES: bool = false;
 
 mod common;
 mod harness;
@@ -31,3 +34,10 @@ mod persistent;
 mod reachability;
 mod settlement;
 mod store_cases;
+
+#[cfg(not(debug_assertions))]
+#[test]
+#[ignore = "release measurement requiring the pinned P0 C2 trace"]
+fn measure_p0_position_zero() {
+    cold_replay::measure_p0_position_zero();
+}
