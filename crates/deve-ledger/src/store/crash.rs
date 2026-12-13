@@ -48,6 +48,22 @@ pub enum CrashEvent {
 type Observer = Rc<dyn Fn(CrashEvent)>;
 type Repair = Rc<dyn Fn(&mut RepairSession)>;
 
+thread_local! {
+    static FAIL_COMMIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Refuses the next application commit reached by this thread in the scope.
+pub fn with_commit_failure<T>(run: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            FAIL_COMMIT.set(self.0);
+        }
+    }
+    let _restore = Restore(FAIL_COMMIT.replace(true));
+    run()
+}
+
 #[derive(Default)]
 struct Hooks {
     observer: Option<Observer>,
@@ -145,6 +161,9 @@ pub(super) fn ended() {
 }
 
 pub(super) fn commit(mut txn: WriteTransaction) -> Result<()> {
+    if FAIL_COMMIT.replace(false) {
+        return Err(StoreError::Commit(redb::CommitError::TransactionPoisoned));
+    }
     if !armed() {
         return txn.commit().map_err(StoreError::Commit);
     }

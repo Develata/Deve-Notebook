@@ -312,6 +312,14 @@ impl<'a, T: ReadableTable<Key, Value>> Query<'a, T> {
     }
 
     pub(in crate::store) fn member(&self, op: &Op, target: OpId) -> Result<bool> {
+        self.membership(op, target, false)
+    }
+
+    pub(in crate::store) fn replay_member(&self, op: &Op, target: OpId) -> Result<bool> {
+        self.membership(op, target, true)
+    }
+
+    fn membership(&self, op: &Op, target: OpId, strict: bool) -> Result<bool> {
         #[cfg(feature = "testkit")]
         self.count(|w| w.primary_states += 1);
         if !self
@@ -319,7 +327,11 @@ impl<'a, T: ReadableTable<Key, Value>> Query<'a, T> {
             .record(&target)?
             .is_some_and(|r| r.state == State::Admitted)
         {
-            return Ok(false);
+            return if strict {
+                Err(StoreError::StoreCorrupt("replay candidate"))
+            } else {
+                Ok(false)
+            };
         }
         let row = self.row(target)?;
         if op.parents.contains(&target)

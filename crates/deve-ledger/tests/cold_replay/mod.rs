@@ -3,9 +3,15 @@ mod history;
 #[cfg(not(debug_assertions))]
 mod measurements;
 
-use super::harness::{descriptor, frame, insert, node, signed, text_op};
-use super::persistent::{Directory, NO_TIME};
-use super::support::{Signed, World, key, repo};
+#[cfg(not(debug_assertions))]
+#[allow(dead_code)] // The hot target only runs the generated histories.
+pub(super) fn measure_p0_position_zero() {
+    measurements::measure_p0_position_zero();
+}
+
+use crate::harness::{descriptor, frame, insert, node, signed, text_op};
+use crate::persistent::{Directory, NO_TIME};
+use crate::support::{Signed, World, key, repo};
 use deve_ledger::store::codec::RequestKey;
 use deve_ledger::store::{Counters, Options, ReceiptState, Settlement, Store};
 use deve_ledger::{Response, State};

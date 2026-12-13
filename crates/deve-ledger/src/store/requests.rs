@@ -73,24 +73,25 @@ pub enum PageAnswer {
 impl Store {
     /// Looks up a claim or receipt, reading only the inline pages of a receipt.
     pub fn request_status(&self, key: RequestKey, digest: [u8; 32]) -> Result<RequestStatus> {
-        self.active()?;
-        let txn = self.db.begin_read()?;
-        let requests = txn.open_table(Tab::Requests.definition())?;
-        let Some(header) = lookup(&requests, key)? else {
-            return Ok(RequestStatus::Unknown);
-        };
-        if header.digest != digest {
-            return Ok(RequestStatus::RequestConflict);
-        }
-        match header.outcome {
-            HeaderOutcome::Waiting { .. } => Ok(RequestStatus::Waiting),
-            HeaderOutcome::Terminal(terminal) => {
-                let chunks = txn.open_table(Tab::Chunks.definition())?;
-                Ok(RequestStatus::Receipt(receipt(
-                    self.repo, key, digest, terminal, &chunks,
-                )?))
+        self.run_read(|| {
+            let txn = self.db.begin_read()?;
+            let requests = Tab::Requests.open(&txn)?;
+            let Some(header) = lookup(&requests, key)? else {
+                return Ok(RequestStatus::Unknown);
+            };
+            if header.digest != digest {
+                return Ok(RequestStatus::RequestConflict);
             }
-        }
+            match header.outcome {
+                HeaderOutcome::Waiting { .. } => Ok(RequestStatus::Waiting),
+                HeaderOutcome::Terminal(terminal) => {
+                    let chunks = Tab::Chunks.open(&txn)?;
+                    Ok(RequestStatus::Receipt(receipt(
+                        self.repo, key, digest, terminal, &chunks,
+                    )?))
+                }
+            }
+        })
     }
 
     /// Reads one section 1 or 2 page, bound to its receipt's fingerprint.
@@ -102,36 +103,37 @@ impl Store {
         section: Section,
         number: u64,
     ) -> Result<PageAnswer> {
-        self.active()?;
-        let txn = self.db.begin_read()?;
-        let requests = txn.open_table(Tab::Requests.definition())?;
-        let Some(header) = lookup(&requests, key)? else {
-            return Ok(PageAnswer::Unknown);
-        };
-        if header.digest != digest {
-            return Ok(PageAnswer::RequestConflict);
-        }
-        let HeaderOutcome::Terminal(terminal) = header.outcome else {
-            return Ok(PageAnswer::Waiting);
-        };
-        if terminal.fingerprint != fingerprint {
-            return Ok(PageAnswer::ReceiptChanged);
-        }
-        let count = match section {
-            Section::Ops => terminal.op_count,
-            Section::Detail => terminal.detail_bytes,
-            Section::Claim => return Ok(PageAnswer::NoSuchPage),
-        };
-        let Some(len) = section.page_len(count, number) else {
-            return Ok(PageAnswer::NoSuchPage);
-        };
-        let chunks = txn.open_table(Tab::Chunks.definition())?;
-        let value = chunk(&chunks, key, section, number)?;
-        let payload = section.page_payload(value.value(), len)?;
-        if section == Section::Ops && payload.chunks_exact(33).any(|entry| entry[32] > 1) {
-            return Err(StoreError::StoreCorrupt("flag"));
-        }
-        Ok(PageAnswer::Page(payload.to_vec()))
+        self.run_read(|| {
+            let txn = self.db.begin_read()?;
+            let requests = Tab::Requests.open(&txn)?;
+            let Some(header) = lookup(&requests, key)? else {
+                return Ok(PageAnswer::Unknown);
+            };
+            if header.digest != digest {
+                return Ok(PageAnswer::RequestConflict);
+            }
+            let HeaderOutcome::Terminal(terminal) = header.outcome else {
+                return Ok(PageAnswer::Waiting);
+            };
+            if terminal.fingerprint != fingerprint {
+                return Ok(PageAnswer::ReceiptChanged);
+            }
+            let count = match section {
+                Section::Ops => terminal.op_count,
+                Section::Detail => terminal.detail_bytes,
+                Section::Claim => return Ok(PageAnswer::NoSuchPage),
+            };
+            let Some(len) = section.page_len(count, number) else {
+                return Ok(PageAnswer::NoSuchPage);
+            };
+            let chunks = Tab::Chunks.open(&txn)?;
+            let value = chunk(&chunks, key, section, number)?;
+            let payload = section.page_payload(value.value(), len)?;
+            if section == Section::Ops && payload.chunks_exact(33).any(|entry| entry[32] > 1) {
+                return Err(StoreError::StoreCorrupt("flag"));
+            }
+            Ok(PageAnswer::Page(payload.to_vec()))
+        })
     }
 
     /// Standalone test write through the settlement record writer.
@@ -141,7 +143,7 @@ impl Store {
         key: RequestKey,
         record: &codec::RequestRecord,
     ) -> Result<()> {
-        self.active()?;
+        self.active_write()?;
         let encoded = codec::encode(record)?;
         let result = (|| {
             #[cfg(feature = "testkit")]
@@ -157,7 +159,7 @@ impl Store {
             super::crash::content(super::CrashContent::Record(key), &|| record.received);
             super::commit(txn)
         })();
-        self.stopped = result.is_err();
+        self.write_exit(result.is_err());
         result
     }
 }

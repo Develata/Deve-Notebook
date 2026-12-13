@@ -2,8 +2,8 @@
 
 use super::bytes;
 use super::commits::{self, GENERATION};
-use super::disk::{self, DocRow, OpRecord, Tab, WriteRows};
-use super::engine::{project_admission, register};
+use super::disk::{self, DocRow, Key, OpRecord, ReadRows, Rows, Tab, Value, WriteRows};
+use super::engine::{load_tree, project_admission, register};
 use super::lifecycle::Versions;
 use super::probes::{Context, decode_kept, dependencies};
 use super::{Result, Store, StoreError, immediate};
@@ -23,7 +23,7 @@ impl Store {
     /// Rebuilds the projections in one transaction and resets delivery
     /// to an empty history with a fresh generation.
     pub fn rebuild_derived(&mut self) -> Result<()> {
-        self.active()?;
+        self.active_write()?;
         let result = rebuild(
             &self.db,
             &self.versions,
@@ -31,9 +31,26 @@ impl Store {
             #[cfg(feature = "testkit")]
             std::mem::take(&mut self.rebuild_fault),
         );
-        self.stopped = matches!(result, Err(StoreError::Commit(_)));
+        self.write_exit(matches!(
+            result,
+            Err(StoreError::Commit(_) | StoreError::StoreCorrupt(_))
+        ));
         self.held = result?;
         self.retained_delivery_bytes = 0;
+        self.hot.clear();
+        let tree: Result<_> = (|| {
+            let txn = self.db.begin_read()?;
+            let rows = ReadRows::read(&txn)?;
+            let load = || load_tree(&rows, &self.versions, Target::Tree);
+            #[cfg(feature = "testkit")]
+            let load = || self.observations.load(load);
+            let tree = load()?;
+            #[cfg(feature = "testkit")]
+            super::crash::barrier("rebuild_tree", "install");
+            Ok(tree)
+        })();
+        self.write_exit(tree.is_err());
+        self.tree = tree?;
         Ok(())
     }
 }
@@ -84,6 +101,55 @@ pub(super) fn rebuild(
     Ok(held)
 }
 
+fn checked_op<T: ReadableTable<Key, Value>>(
+    rows: &Rows<T>,
+    versions: &Versions,
+    key: &[u8],
+    value: &[u8],
+) -> Result<(OpId, OpRecord, crate::Decoded)> {
+    let id = OpId(bytes::fixed(key)?);
+    let record = OpRecord::decode(value)?;
+    let value = rows.frame(&id, &record)?;
+    let decoded = decode_kept(versions, value.value())?;
+    if decoded.id != id || disk::header(&decoded.op) != record.header {
+        return Err(StoreError::StoreCorrupt("op header disagrees with frame"));
+    }
+    Ok((id, record, decoded))
+}
+
+#[cfg(feature = "testkit")]
+pub(super) fn audit(rows: &ReadRows, versions: &Versions) -> Result<()> {
+    disk::check_frame_count(rows)?;
+    let mut sequences = BTreeSet::new();
+    let mut pending = 0u64;
+    for row in rows[Tab::Ops].iter()? {
+        let (key, value) = row?;
+        let (_, record, _) = checked_op(rows, versions, key.value(), value.value())?;
+        if let Some(seq) = record.seq {
+            if !sequences.insert((disk::log_key(record.header.target, 0), seq)) {
+                return Err(StoreError::StoreCorrupt("duplicate DAG sequence"));
+            }
+        } else {
+            pending += 1;
+        }
+    }
+    if rows[Tab::DagLog].len()? != sequences.len() as u64 || rows[Tab::Pending].len()? != pending {
+        return Err(StoreError::StoreCorrupt("orphaned frame"));
+    }
+    let mut previous = None;
+    for (dag, seq) in sequences {
+        let expected = match previous {
+            Some((prior, seq)) if prior == dag => seq + 1,
+            _ => 0,
+        };
+        if seq != expected {
+            return Err(StoreError::StoreCorrupt("DAG audit sequence"));
+        }
+        previous = Some((dag, seq));
+    }
+    Ok(())
+}
+
 fn reproject(rows: &mut WriteRows<'_>, versions: &Versions) -> Result<()> {
     let mut dag = BTreeMap::<OpId, EdgeList>::new();
     let mut docs = BTreeMap::new();
@@ -92,13 +158,7 @@ fn reproject(rows: &mut WriteRows<'_>, versions: &Versions) -> Result<()> {
     let mut pending_count = 0u64;
     for row in rows[Tab::Ops].iter()? {
         let (key, value) = row?;
-        let id = OpId(bytes::fixed(key.value())?);
-        let record = OpRecord::decode(value.value())?;
-        let value = rows.frame(&id, &record)?;
-        let decoded = decode_kept(versions, value.value())?;
-        if decoded.id != id || disk::header(&decoded.op) != record.header {
-            return Err(StoreError::StoreCorrupt("op header disagrees with frame"));
-        }
+        let (id, record, decoded) = checked_op(rows, versions, key.value(), value.value())?;
         if let Some(seq) = record.seq {
             log_count = log_count
                 .checked_add(1)

@@ -117,6 +117,7 @@ fn open_locked(
         {
             return Err(StoreError::LimitsLowered);
         }
+        super::disk::check_frame_count(&rows)?;
         let load = || engine::load_tree(&rows, &versions, Target::Tree);
         #[cfg(feature = "testkit")]
         let load = || observations.load(load);
@@ -128,7 +129,10 @@ fn open_locked(
         (root_key, old, tree, held, retained_bytes)
     };
     let mut store = Store {
+        #[cfg(not(feature = "store-metrics"))]
         db,
+        #[cfg(feature = "store-metrics")]
+        db: super::metrics::DatabaseOwner::new(db),
         #[cfg(any(feature = "testkit", feature = "store-metrics"))]
         io,
         repo: pin,
@@ -140,7 +144,8 @@ fn open_locked(
         entropy: options.entropy,
         tree,
         held,
-        stopped: false,
+        stopped: Default::default(),
+        hot: super::hot::Hot::new(options.replica_budget),
         #[cfg(feature = "testkit")]
         settlement_fault: Default::default(),
         #[cfg(feature = "testkit")]
@@ -407,6 +412,7 @@ pub(super) fn os_entropy(buffer: &mut [u8]) -> io::Result<()> {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Versions {
     pub(super) supported: Vec<u16>,
     #[cfg(feature = "testkit")]

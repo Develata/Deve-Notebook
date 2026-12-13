@@ -42,7 +42,7 @@ impl Drop for Directory {
     }
 }
 
-pub struct Pair {
+pub struct Pair<const REPLICA_BUDGET: u64 = 0> {
     store: Option<Store>,
     pub directory: Directory,
     reference: Reference,
@@ -56,7 +56,7 @@ pub struct Pair {
     prefix: Option<[u8; 32]>,
 }
 
-impl Pair {
+impl<const REPLICA_BUDGET: u64> Pair<REPLICA_BUDGET> {
     pub fn new(
         pin: RepoId,
         descriptor: &Descriptor,
@@ -102,6 +102,7 @@ impl Pair {
     fn options(&self) -> Options<'_> {
         Options {
             supported: &self.supported,
+            replica_budget: REPLICA_BUDGET,
             simulated: &self.simulated,
             limits: self.active_limit,
             delivery: DeliveryBudget {
@@ -278,6 +279,7 @@ impl Pair {
     }
 
     pub fn compare(&self) {
+        self.store().test_check_hot().unwrap();
         compare_ledger(
             self.store(),
             &self.reference,
@@ -491,7 +493,7 @@ pub fn compare_derived(persistent: &Store, reference: &Reference) {
 
 // Reference-facing diagnostics and arrival order stay available to the
 // existing assertions. The actual store observes the mapped queries above.
-impl Deref for Pair {
+impl<const REPLICA_BUDGET: u64> Deref for Pair<REPLICA_BUDGET> {
     type Target = Reference;
     fn deref(&self) -> &Reference {
         &self.reference

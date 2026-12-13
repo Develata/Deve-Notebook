@@ -3,6 +3,7 @@
 use super::bytes;
 use super::commits::Commit;
 use super::disk::{self, Key, OpRecord, Rows, Tab, Value, WriteRows};
+use super::hot::{Hot, ReturnedText, WorkingText};
 use super::lifecycle::Versions;
 use super::probes::{Context, decode_kept, dependencies, kept_body};
 use super::replay::IndexedReplayPast;
@@ -10,21 +11,27 @@ use super::{Clock, DeliveryBudget, Limits, Result, StoreError};
 use crate::decode::AdmittedRow;
 use crate::rules::{self, kernel_rejection};
 use crate::{Decoded, Frame, Hold, Level, Response, State, check_binding, parse_frame, verify_op};
-use deve_crdt::ReplayError;
-use deve_crdt::text::{EgWalkerText, TextReplica};
-use deve_crdt::tree::{MoveTree, TreeReplica};
+use deve_crdt::text::EgWalkerText;
+#[cfg(feature = "testkit")]
+use deve_crdt::text::TextReplica;
+use deve_crdt::tree::MoveTree;
+#[cfg(feature = "testkit")]
+use deve_crdt::tree::TreeReplica;
+use deve_crdt::{LogCorrupt, ReplayError};
 use deve_model::{
     DocId, Op, OpId, Payload, RepoId, SignerKey, Target, TextEvent, TextOp, TreeEvent, TreeOp,
 };
 use redb::{ReadableTable, WriteTransaction};
-use std::collections::{BTreeSet, HashMap, hash_map::Entry};
+use std::collections::{BTreeSet, HashMap};
 
 pub(super) struct Engine<'a, 'db> {
     pub(super) rows: WriteRows<'db>,
     settings: Settings<'a>,
     tree: &'a mut MoveTree,
     held: &'a mut BTreeSet<DocId>,
-    docs: HashMap<DocId, Text>,
+    hot: &'a mut Hot,
+    docs: HashMap<DocId, WorkingText>,
+    text_uses: usize,
     commit: Commit,
     changed: bool,
     pub(super) trial: Option<TrialEffects>,
@@ -44,8 +51,11 @@ pub(super) struct Settings<'a> {
     pub(super) root: SignerKey,
     pub(super) limits: Limits,
     pub(super) budget: DeliveryBudget,
+    pub(super) stop: &'a super::stop::Stop,
     #[cfg(feature = "testkit")]
     pub(super) observations: &'a super::testkit::Observations,
+    #[cfg(feature = "store-metrics")]
+    pub(super) visible: Option<&'a mut super::metrics::Observation>,
 }
 
 impl<'a, 'db> Engine<'a, 'db> {
@@ -54,6 +64,7 @@ impl<'a, 'db> Engine<'a, 'db> {
         settings: Settings<'a>,
         tree: &'a mut MoveTree,
         held: &'a mut BTreeSet<DocId>,
+        hot: &'a mut Hot,
     ) -> Result<Self> {
         let commit = Commit::new(settings.budget);
         Ok(Self {
@@ -61,7 +72,9 @@ impl<'a, 'db> Engine<'a, 'db> {
             settings,
             tree,
             held,
+            hot,
             docs: HashMap::new(),
+            text_uses: 0,
             commit,
             changed: false,
             trial: None,
@@ -77,6 +90,33 @@ impl<'a, 'db> Engine<'a, 'db> {
         };
         self.deliver_framed(wire, frame, clock)
             .map(|(_, answer)| answer)
+    }
+
+    pub(super) fn deliver_prefix(
+        &mut self,
+        frames: &[&[u8]],
+        clock: Clock<'_>,
+        byte_cut: usize,
+        mut expired: impl FnMut() -> bool,
+    ) -> Result<Vec<Response>> {
+        let mut bytes = 0usize;
+        let mut responses = Vec::new();
+        for (i, frame) in frames.iter().take(super::BATCH_FRAMES).enumerate() {
+            bytes = bytes.saturating_add(frame.len());
+            if i != 0 && (bytes > byte_cut.min(super::BATCH_BYTES) || expired()) {
+                break;
+            }
+            responses.push(self.deliver(frame, clock)?);
+        }
+        Ok(responses)
+    }
+
+    #[cfg(feature = "store-metrics")]
+    pub(super) fn check_observation(&self) -> Result<Option<DocId>> {
+        match &self.settings.visible {
+            Some(observation) => observation.check(&self.rows),
+            None => Ok(None),
+        }
     }
 
     // A successful decode supplies the body hash even if stages 4 or 6 fail.
@@ -119,6 +159,17 @@ impl<'a, 'db> Engine<'a, 'db> {
         }
         if let Err(e) = verify_op(frame.body, &op.signer, frame.signature) {
             return Ok(Response::CopyRefused(e));
+        }
+        #[cfg(feature = "store-metrics")]
+        if op.branch != deve_model::BranchId::MAIN
+            && let Target::Doc(doc) = op.target
+            && self
+                .settings
+                .visible
+                .as_ref()
+                .is_some_and(|o| o.docs.contains(&doc))
+        {
+            return Err(StoreError::ObservationBranch(doc));
         }
         self.changed = true;
         let mut record = OpRecord {
@@ -170,31 +221,82 @@ impl<'a, 'db> Engine<'a, 'db> {
         let applied = match op.target {
             Target::Repository => Ok(()),
             Target::Tree => {
-                let applied = tree_apply(self.tree, &tree_event(id, op)?);
+                let event = tree_event(id, op)?;
+                let mut past = IndexedReplayPast::new(&self.rows, op);
+                #[cfg(feature = "testkit")]
+                let before = self.tree.replay_counters();
+                #[cfg(feature = "testkit")]
+                let applied = if observations.walking_judgment {
+                    Ok(self.tree.apply(&event))
+                } else {
+                    self.tree.apply_checked(&event, &mut past)
+                };
+                #[cfg(not(feature = "testkit"))]
+                let applied = self.tree.apply_checked(&event, &mut past);
+                #[cfg(feature = "testkit")]
+                super::testkit::judgment_kernel(before, self.tree.replay_counters());
+                if applied.is_err() {
+                    drop(std::mem::take(self.tree));
+                }
+                let applied = past.judgment(applied, "tree judgment")?;
                 if let Some(trial) = &mut self.trial {
                     trial.tree_applied |= applied.is_ok();
                 }
                 applied
             }
             Target::Doc(doc) => {
+                #[cfg(feature = "store-metrics")]
+                let observed = self
+                    .settings
+                    .visible
+                    .as_ref()
+                    .is_some_and(|observation| observation.docs.contains(&doc));
+                #[cfg(feature = "store-metrics")]
+                if observed && op.branch != deve_model::BranchId::MAIN {
+                    return Err(StoreError::ObservationBranch(doc));
+                }
                 if self.held.contains(&doc) {
                     return Ok((State::Held(Hold::CapacityExceeded), None));
                 }
-                let text = match self.docs.entry(doc) {
-                    Entry::Occupied(entry) => entry.into_mut(),
-                    Entry::Vacant(entry) => {
+                let working = self.docs.entry(doc).or_default();
+                if working.text.is_none() {
+                    let cached = if self.settings.stop.active().is_ok() {
+                        self.hot.take(doc)
+                    } else {
+                        None
+                    };
+                    working.text = Some(if let Some(text) = cached {
+                        #[cfg(feature = "testkit")]
+                        observations.update(|c| c.hot_hits += 1);
+                        text
+                    } else {
                         let load = || load_text(&self.rows, self.settings.versions, doc);
                         #[cfg(feature = "testkit")]
                         let load = || self.settings.observations.load(load);
                         let text = load()?;
                         #[cfg(feature = "testkit")]
                         super::crash::barrier("judge_text", "install");
-                        entry.insert(text)
-                    }
-                };
-                let applied = text.apply(&text_event(id, op)?, self.settings.limits)?;
+                        text
+                    });
+                }
+                self.text_uses += 1;
+                working.last_use = self.text_uses;
+                let text = working.text.as_mut().expect("loaded text");
+                let event = text_event(id, op)?;
+                let past = IndexedReplayPast::new(&self.rows, op);
+                #[cfg(feature = "store-metrics")]
+                let mut changes = observed.then(Vec::new);
+                let applied = text.apply_checked(
+                    &event,
+                    self.settings.limits,
+                    past,
+                    #[cfg(feature = "testkit")]
+                    observations.walking_judgment,
+                    #[cfg(feature = "store-metrics")]
+                    changes.as_mut(),
+                )?;
                 if matches!(applied, Err(ReplayError::CapacityExceeded(_))) {
-                    self.docs.remove(&doc);
+                    working.text = None;
                     let mut row = self.rows.docs(doc)?;
                     row.held = true;
                     row.put(&mut self.rows, doc)?;
@@ -203,6 +305,22 @@ impl<'a, 'db> Engine<'a, 'db> {
                         trial.new_holds.push(doc);
                     }
                     return Ok((State::Held(Hold::CapacityExceeded), None));
+                }
+                if applied.is_ok() {
+                    working.applied = true;
+                    #[cfg(feature = "store-metrics")]
+                    if let Some(changes) = changes {
+                        self.settings
+                            .visible
+                            .as_deref_mut()
+                            .expect("observed document")
+                            .changes
+                            .push(super::metrics::AdmittedChanges {
+                                doc,
+                                op: id,
+                                changes,
+                            });
+                    }
                 }
                 applied
             }
@@ -351,23 +469,36 @@ impl<'a, 'db> Engine<'a, 'db> {
         self.settle(queue)
     }
 
-    pub(super) fn finish(mut self, clock: Clock<'_>, retained_bytes: u64) -> Result<Option<u64>> {
-        if !self.changed {
-            return Ok(None);
-        }
-        Ok(Some(self.commit.write(
-            &mut self.rows,
-            clock,
-            retained_bytes,
-        )?))
+    pub(super) fn finish(
+        mut self,
+        clock: Clock<'_>,
+        retained_bytes: u64,
+    ) -> Result<(Option<u64>, ReturnedText)> {
+        let committed = self
+            .changed
+            .then(|| self.commit.write(&mut self.rows, clock, retained_bytes))
+            .transpose()?;
+        Ok((
+            committed,
+            ReturnedText::from_working(self.docs, self.changed),
+        ))
     }
 
     pub(super) fn finish_settlement(
         mut self,
         clock: Clock<'_>,
         retained_bytes: u64,
-    ) -> Result<u64> {
-        self.commit.write(&mut self.rows, clock, retained_bytes)
+    ) -> Result<(u64, ReturnedText)> {
+        let retained = self.commit.write(&mut self.rows, clock, retained_bytes)?;
+        Ok((retained, ReturnedText::from_working(self.docs, true)))
+    }
+
+    pub(super) fn discard_trial(self) -> ReturnedText {
+        #[cfg(feature = "store-metrics")]
+        if let Some(observation) = self.settings.visible {
+            observation.changes.clear();
+        }
+        ReturnedText::from_working(self.docs, false)
     }
 }
 
@@ -429,10 +560,26 @@ impl Text {
         }
     }
 
-    fn apply(
+    #[cfg(feature = "testkit")]
+    fn apply(&mut self, event: &TextEvent) -> Result<()> {
+        let next = self.next_totals(event)?;
+        super::testkit::kernel_replay();
+        self.replica
+            .apply(event)
+            .map_err(|_| StoreError::StoreCorrupt("text replay"))?;
+        self.totals = next;
+        Ok(())
+    }
+
+    /// Takes the text judgment walk counter here, around the kernel dispatch,
+    /// for both checked and walking entries.
+    fn apply_checked(
         &mut self,
         event: &TextEvent,
         limits: Limits,
+        mut past: IndexedReplayPast<'_, disk::WriteTable<'_>>,
+        #[cfg(feature = "testkit")] walking_judgment: bool,
+        #[cfg(feature = "store-metrics")] changes: Option<&mut Vec<deve_crdt::text::VisibleChange>>,
     ) -> Result<std::result::Result<(), ReplayError>> {
         let next = self.next_totals(event)?;
         let room = next
@@ -441,19 +588,68 @@ impl Text {
             .zip(limits.fields())
             .all(|(next, limit)| next < limit);
         #[cfg(feature = "testkit")]
-        super::testkit::kernel_replay();
-        let result = self.replica.apply(event);
+        let before = self.replica.replay_counters();
+        let result = self.dispatch(
+            event,
+            &mut past,
+            #[cfg(feature = "testkit")]
+            walking_judgment,
+            #[cfg(feature = "store-metrics")]
+            changes,
+        );
+        #[cfg(feature = "testkit")]
+        super::testkit::judgment_kernel(before, self.replica.replay_counters());
+        let result = past.judgment(result, "text judgment")?;
         if result.is_ok() {
-            // Validate before reporting a hold. Engine.docs is transaction-local
-            // and never written back, so the engine can discard this replica.
-            // Later ops on this document in the same transaction stop at the
-            // held check before loading a replica.
+            // A store limit can hold an event after it changed the kernel.
+            // The engine drops that replica and ignores any reported changes.
             if !room {
+                #[cfg(feature = "testkit")]
+                super::crash::barrier("text_hold", "after");
                 return Ok(Err(ReplayError::CapacityExceeded(event.id)));
             }
             self.totals = next;
         }
         Ok(result)
+    }
+
+    fn dispatch(
+        &mut self,
+        event: &TextEvent,
+        past: &mut IndexedReplayPast<'_, disk::WriteTable<'_>>,
+        #[cfg(feature = "testkit")] walking_judgment: bool,
+        #[cfg(feature = "store-metrics")] changes: Option<&mut Vec<deve_crdt::text::VisibleChange>>,
+    ) -> std::result::Result<std::result::Result<(), ReplayError>, LogCorrupt> {
+        #[cfg(feature = "testkit")]
+        if walking_judgment {
+            #[cfg(feature = "store-metrics")]
+            if let Some(changes) = changes {
+                return Ok(self.replica.apply_reporting(event, changes));
+            }
+            return Ok(self.replica.apply(event));
+        }
+        #[cfg(feature = "store-metrics")]
+        if let Some(changes) = changes {
+            return self.replica.apply_reporting_checked(event, past, changes);
+        }
+        self.replica.apply_checked(event, past)
+    }
+
+    pub(super) fn charge(&self) -> Option<u64> {
+        // The B6 official hot_growth samples put the long traces at up to
+        // 587 bytes per added op. Allow separately for character-heavy
+        // short docs, parent links and short-doc setup.
+        let [events, chars, links] = self.totals.fields().map(u128::from);
+        u64::try_from(600 * events + 8 * chars + 32 * links + 4096).ok()
+    }
+
+    #[cfg(feature = "testkit")]
+    pub(super) fn same_state(&self, other: &Self) -> bool {
+        self.totals == other.totals
+            && self.replica.visible() == other.replica.visible()
+            && self.replica.undone() == other.replica.undone()
+            && self.replica.control() == other.replica.control()
+            && self.replica.applied_frontier() == other.replica.applied_frontier()
     }
 
     fn next_totals(&self, event: &TextEvent) -> Result<Limits> {
@@ -476,6 +672,7 @@ impl Text {
 /// counter. A load that called `MoveTree::apply` or `EgWalkerText::apply`
 /// directly would not; it shows in `kernel_judgments`. Outside a load (a
 /// first admission in `judge`) the count is a no-op.
+#[cfg(feature = "testkit")]
 fn tree_apply(tree: &mut MoveTree, event: &TreeEvent) -> std::result::Result<(), ReplayError> {
     #[cfg(feature = "testkit")]
     super::testkit::kernel_replay();
@@ -602,8 +799,7 @@ pub(super) fn profile_load(
         (Target::Doc(doc), false) => profile::run(|| {
             let mut text = Text::empty();
             scan_log(rows, target, decode, |d| {
-                text.apply(&text_event(d.id, &d.op)?, Limits::default())?
-                    .map_err(|_| StoreError::StoreCorrupt("text replay"))
+                text.apply(&text_event(d.id, &d.op)?)
             })?;
             check_docs_sequence(rows, doc, &text)?;
             Ok(text)

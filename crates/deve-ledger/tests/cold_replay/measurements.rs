@@ -237,9 +237,8 @@ fn position_zero(world: &World, trace: &Value, k: u32) {
     profile(&store, template.target, rows, &format!("C2-k{k}"), [0, 0]);
 }
 
-#[test]
-#[ignore = "release measurement requiring the pinned P0 C2 trace"]
-fn measure_p0_position_zero() {
+#[allow(dead_code)] // Only the standalone reference target registers this measurement.
+pub(super) fn measure_p0_position_zero() {
     let path = std::env::var_os("P2C_C2_TRACE").expect("set P2C_C2_TRACE to the pinned C2.json");
     let bytes = std::fs::read(path).unwrap();
     assert_eq!(format!("{:x}", Sha256::digest(&bytes)), TRACE_SHA256);

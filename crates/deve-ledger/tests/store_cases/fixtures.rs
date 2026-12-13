@@ -45,7 +45,8 @@ fn fixture_reverse_order() {
 
 fn randomized_orders(shard: u64) {
     let world = World::build();
-    for seed in (shard..64).step_by(8) {
+    let seeds = if super::super::REDUCED_CASES { 8 } else { 64 };
+    for seed in (shard..seeds).step_by(8) {
         let mut rng = Rng::new(0x0b5_1300 + seed);
         let mut order: Vec<_> = (0..FIXTURES.len()).collect();
         rng.shuffle(&mut order);

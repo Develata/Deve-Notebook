@@ -261,15 +261,24 @@ fn group_c_unknown_and_damaged_rows_follow_probe_order() {
         (c.queries[0].work.op_rows, c.queries[0].work.node_rows),
         (0, 0)
     );
-    assert!(matches!(
-        cut.test_membership(t1.id, &t1.op, t0.id, false),
-        Err(StoreError::StoreCorrupt("reach_L_op"))
-    ));
     assert!(
         cut.test_membership(t0.id, &t0.op, w.id("c0"), false)
             .unwrap(),
         "shortcut leaves the target root unread"
     );
+    assert!(matches!(
+        cut.test_membership(t1.id, &t1.op, t0.id, false),
+        Err(StoreError::StoreCorrupt("reach_L_op"))
+    ));
+    assert!(matches!(
+        cut.test_membership(t0.id, &t0.op, w.id("g1"), false),
+        Err(StoreError::StoreStopped)
+    ));
+    drop(cut);
+    db.close().unwrap();
+    let mut db = open(&dir, options);
+    db.set_shadow_oracle(false);
+    let cut = db.test_read().unwrap();
     assert!(matches!(
         cut.test_membership(t0.id, &t0.op, w.id("g1"), false),
         Err(StoreError::StoreCorrupt("reach_L_node"))
