@@ -256,6 +256,56 @@ pub(in crate::store) fn admit(rows: &mut WriteRows<'_>, id: OpId, op: &Op) -> Re
     Ok(())
 }
 
+// Nodes are allocated in postorder from the final root. Older subtrees are
+// closed. The root's separate leaf memo can be populated by a later op.
+#[cfg(feature = "store-metrics")]
+pub(in crate::store) fn measure_index_op(
+    rows: &super::super::disk::ReadRows,
+    index: Index,
+    id: OpId,
+    next: &mut u64,
+) -> Result<[u64; 3]> {
+    fn visit(
+        rows: &super::super::disk::ReadRows,
+        table: Tab,
+        id: u64,
+        next: &mut u64,
+        counts: &mut [u64; 2],
+    ) -> Result<()> {
+        if id < *next {
+            return Ok(());
+        }
+        let node = read_node(rows, table, id)?;
+        let k = match node {
+            Node::Leaf { .. } => 0,
+            Node::Branch { left, right, .. } => {
+                visit(rows, table, left, next, counts)?;
+                visit(rows, table, right, next, counts)?;
+                1
+            }
+        };
+        if id != *next {
+            return Err(StoreError::StoreCorrupt("reach measurement order"));
+        }
+        *next = advance(id)?;
+        counts[k] += 1;
+        Ok(())
+    }
+    let (op_table, nodes, _) = index.tables();
+    let row = read_op(rows, op_table, id)?;
+    let mut counts = [0; 2];
+    if let Some(root) = row.root {
+        visit(rows, nodes, root, next, &mut counts)?;
+    }
+    let [leaves, branches] = counts;
+    let logical = 51
+        + 8 * u64::from(row.root.is_some())
+        + 34 * leaves
+        + 43 * branches
+        + 17 * u64::from(row.pos == 0);
+    Ok([leaves, branches, logical])
+}
+
 /// A single probe uses this adapter. Only its own row and node fetches
 /// contribute to the index-read counters.
 pub(in crate::store) struct Query<'a, T> {

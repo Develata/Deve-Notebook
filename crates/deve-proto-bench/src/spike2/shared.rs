@@ -9,7 +9,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 /// The group an op belongs to (`docs/work/1b-b6.md`, "Gates").
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Class {
     /// A person keystroke: a one-character insert or delete.
     Keystroke,
@@ -246,6 +246,12 @@ impl Level {
 pub enum Item {
     /// A verified op.
     Op(Verified<OpMeta>),
+    /// One generator request, to be verified by production settlement.
+    #[cfg(feature = "metrics")]
+    Entry(super::load::Submit),
+    /// One peer frame, to be verified by production delivery.
+    #[cfg(feature = "metrics")]
+    Peer(Vec<u8>, OpMeta),
     /// The end of import `k`: every op of it is ahead in the bulk queue.
     ImportEnd(usize),
 }

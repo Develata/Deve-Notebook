@@ -92,6 +92,9 @@ pub struct BatchRec {
     pub docs: u16,
     /// A bulk transaction of one frame over the 64 KiB cut.
     pub oversize: bool,
+    /// Production import section, when this is a production delivery slice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub import: Option<usize>,
 }
 
 /// One completed keystroke: when it was scheduled and where its time went.
@@ -194,6 +197,9 @@ pub struct WriterReport {
     /// before its result
     /// is freed.
     pub materialize: BTreeMap<String, Vec<(u64, u64)>>,
+    #[cfg(feature = "metrics")]
+    #[serde(default)]
+    pub(super) production: Option<super::production::RunEvidence>,
 }
 
 /// The group name of a class.
@@ -335,6 +341,8 @@ fn run_inner(
                         Some(Item::Op(o)) => Round::Bulk(o),
                         _ => unreachable!(),
                     },
+                    #[cfg(feature = "metrics")]
+                    Some(Item::Entry(_) | Item::Peer(_, _)) => unreachable!("prototype queue"),
                     None => Round::Idle,
                 }
             }
@@ -426,6 +434,7 @@ fn run_inner(
             materialize_ns,
             docs: stats.touched.len() as u16,
             oversize,
+            import: None,
         });
         if bulk
             && let Some(Decision { meta, .. }) = out.first()
@@ -504,7 +513,7 @@ fn run_inner(
 }
 
 /// Records one admitted op's latency in its group.
-fn record(
+pub(super) fn record(
     rep: &mut WriterReport,
     m: &OpMeta,
     fin: Instant,

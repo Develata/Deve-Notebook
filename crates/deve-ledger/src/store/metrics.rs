@@ -4,9 +4,10 @@ use super::disk::{ReadRows, Tab, heads_prefix};
 use super::lifecycle::Versions;
 use super::{Clock, Result, Settlement, Store, StoreError, engine, stop::Stop};
 use crate::Response;
-use deve_crdt::text::{TextReplica, VisibleChange, to_string};
+use deve_crdt::text::{EgWalkerText, TextReplica, VisibleChange, to_string};
 use deve_model::{BranchId, DocId, OpId, RepoId, Target};
-use redb::{Database, ReadableDatabase, ReadableTable};
+use redb::{Database, ReadableDatabase, ReadableTable, ReadableTableMetadata};
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::ops::Deref;
 use std::sync::{Arc, Condvar, Mutex, Weak};
@@ -26,6 +27,7 @@ pub struct AdmittedChanges {
 pub(super) struct Observation {
     pub(super) docs: BTreeSet<DocId>,
     pub(super) changes: Vec<AdmittedChanges>,
+    pending_scan: Option<Cell<Duration>>,
 }
 
 impl Observation {
@@ -33,6 +35,7 @@ impl Observation {
         Self {
             docs: docs.iter().copied().collect(),
             changes: Vec::new(),
+            pending_scan: None,
         }
     }
 
@@ -61,6 +64,17 @@ impl Observation {
             }
         }
         // Each observed call scans all of pending_frames unless it refuses first.
+        if let Some(elapsed) = &self.pending_scan {
+            let start = Instant::now();
+            let result = self.check_pending(rows);
+            elapsed.set(start.elapsed());
+            result
+        } else {
+            self.check_pending(rows)
+        }
+    }
+
+    fn check_pending(&self, rows: &super::disk::WriteRows<'_>) -> Result<Option<DocId>> {
         for row in rows[Tab::Pending].iter()? {
             let (key, _) = row?;
             let id = OpId(super::bytes::fixed(key.value())?);
@@ -88,6 +102,14 @@ pub struct Slice {
 }
 
 impl Store {
+    /// Number of pending frames on the current committed cut.
+    pub fn metrics_pending(&self) -> Result<u64> {
+        self.run_read(|| {
+            let txn = self.db.begin_read()?;
+            Ok(Tab::Pending.open(&txn)?.len()?)
+        })
+    }
+
     /// Delivers one frame and returns its committed observations, including wake-ups.
     pub fn deliver_observed(
         &mut self,
@@ -119,6 +141,26 @@ impl Store {
         let mut observation = Observation::new(docs);
         let answer = self.settle_with(key, repo, digest, frames, clock, Some(&mut observation))?;
         Ok((answer, observation.changes))
+    }
+
+    /// Settles an observed entry and measures the pending-frame pre-check.
+    pub fn settle_signed_entry_profiled(
+        &mut self,
+        key: super::codec::RequestKey,
+        repo: RepoId,
+        digest: [u8; 32],
+        frames: &[&[u8]],
+        docs: &[DocId],
+        clock: Clock<'_>,
+    ) -> Result<(Settlement, Vec<AdmittedChanges>, Duration)> {
+        let mut observation = Observation::new(docs);
+        observation.pending_scan = Some(Cell::new(Duration::ZERO));
+        let answer = self.settle_with(key, repo, digest, frames, clock, Some(&mut observation))?;
+        Ok((
+            answer,
+            observation.changes,
+            observation.pending_scan.expect("profiled").get(),
+        ))
     }
 
     /// Delivers one byte- and time-bounded prefix in one Immediate transaction.
@@ -157,6 +199,7 @@ impl Store {
         if frames.is_empty() {
             return Ok((Vec::new(), 0));
         }
+        let mut elapsed = elapsed();
         let responses = self.run_delivery(
             clock,
             #[cfg(feature = "testkit")]
@@ -164,10 +207,7 @@ impl Store {
                 start: 0,
                 end: Vec::len(responses),
             },
-            |engine| {
-                let mut elapsed = elapsed();
-                engine.deliver_prefix(frames, clock, slice.bytes, || elapsed() >= slice.time)
-            },
+            |engine| engine.deliver_prefix(frames, clock, slice.bytes, || elapsed() >= slice.time),
         )?;
         let consumed = responses.len();
         Ok((responses, consumed))
@@ -288,17 +328,186 @@ impl MetricsReader {
 
     /// Loads the document from one committed snapshot without touching the judging cache.
     pub fn text(&self, doc: DocId) -> Result<Option<String>> {
+        self.read_text(doc, |text, _| to_string(&text.visible()))
+    }
+
+    /// Loads a replica and its event count for a harness-owned read cache.
+    pub fn load(&self, doc: DocId) -> Result<Option<(EgWalkerText, u64)>> {
+        self.read_text(doc, |text, ops| (text, ops))
+    }
+
+    fn read_text<T>(
+        &self,
+        doc: DocId,
+        read: impl FnOnce(EgWalkerText, u64) -> T,
+    ) -> Result<Option<T>> {
         let flight = self.admit()?;
         self.stopped.read_result((|| {
             let txn = flight.db.as_ref().expect("admitted read").begin_read()?;
             let rows = ReadRows::read(&txn)?;
             #[cfg(feature = "testkit")]
             super::crash::barrier("metrics_read", "snapshot");
-            if rows.docs(doc)?.next_seq == 0 {
+            let ops = rows.docs(doc)?.next_seq;
+            if ops == 0 {
                 return Ok(None);
             }
             let text = engine::load_text(&rows, &self.versions, doc)?;
-            Ok(Some(to_string(&text.replica.visible())))
+            Ok(Some(read(text.replica, ops)))
         })())
+    }
+}
+
+/// Committed cut for the out-of-process Spike 2 report.
+pub struct MetricsSnapshot {
+    rows: ReadRows,
+    repo: RepoId,
+    next: [u64; 2],
+}
+
+impl Store {
+    /// Opens one read cut for admissions, receipts and reach costs.
+    pub fn metrics_snapshot(&self) -> Result<MetricsSnapshot> {
+        self.run_read(|| {
+            let txn = self.db.begin_read()?;
+            Ok(MetricsSnapshot {
+                rows: ReadRows::read(&txn)?,
+                repo: self.repo,
+                next: [0; 2],
+            })
+        })
+    }
+
+    /// redb cache hits and misses, counted independently of backend bytes.
+    pub fn metrics_cache_reads(&self) -> [u64; 2] {
+        let stats = self.db.cache_stats();
+        [stats.read_hits(), stats.read_misses()]
+    }
+}
+
+impl MetricsSnapshot {
+    /// Whether this admitted tree move created a document.
+    pub fn is_created_doc(&self, id: OpId) -> Result<bool> {
+        Ok(self.rows.record(&id)?.is_some_and(|r| {
+            r.state == crate::State::Admitted && r.header.creates == Some(deve_model::NodeKind::Doc)
+        }))
+    }
+
+    /// State counts, in admitted, parked, rejected, held order.
+    pub fn states(&self) -> Result<[u64; 4]> {
+        let mut counts = [0; 4];
+        for row in self.rows[Tab::Ops].iter()? {
+            let (_, value) = row?;
+            let record = super::disk::OpRecord::decode(value.value())?;
+            counts[match record.state {
+                crate::State::Admitted => 0,
+                crate::State::Parked => 1,
+                crate::State::Rejected(_) => 2,
+                crate::State::Held(_) => 3,
+            }] += 1;
+        }
+        Ok(counts)
+    }
+
+    /// Total recorded request keys, including waiting or rejected requests.
+    pub fn request_count(&self) -> Result<u64> {
+        Ok(self.rows[Tab::Requests].len()?)
+    }
+
+    /// Reads a terminal receipt and checks the digest against its retained
+    /// frames in receipt order. The workload's entries fit inline.
+    pub fn signed_receipt(&self, key: super::codec::RequestKey) -> Result<Option<super::Receipt>> {
+        use super::codec::{Form, HeaderOutcome};
+        let Some(h) = super::requests::lookup(&self.rows[Tab::Requests], key)? else {
+            return Ok(None);
+        };
+        let HeaderOutcome::Terminal(term) = h.outcome else {
+            return Ok(None);
+        };
+        if h.form != Form::SignedEntry {
+            return Ok(None);
+        }
+        let receipt =
+            super::requests::receipt(self.repo, key, h.digest, term, &self.rows[Tab::Chunks])?;
+        if receipt.state == super::ReceiptState::Committed {
+            let frames = receipt
+                .inline_ops
+                .iter()
+                .map(|op| {
+                    let row = self
+                        .rows
+                        .record(&op.id)?
+                        .ok_or(StoreError::StoreCorrupt("measurement receipt op"))?;
+                    if row.state != crate::State::Admitted {
+                        return Err(StoreError::StoreCorrupt("measurement receipt state"));
+                    }
+                    self.rows.frame(&op.id, &row)
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let refs = frames
+                .iter()
+                .map(|frame| super::bytes::payload(frame.value()))
+                .collect::<Result<Vec<_>>>()?;
+            let digest = deve_model::request::RequestV1::signed_entry(self.repo, &refs)
+                .map_err(|_| StoreError::StoreCorrupt("measurement request frames"))?
+                .digest();
+            if refs.len() as u64 != receipt.op_count || digest != receipt.digest {
+                return Err(StoreError::StoreCorrupt("measurement receipt digest"));
+            }
+        }
+        Ok(Some(receipt))
+    }
+
+    /// The admitted target and L+R costs for the next op in admission order.
+    /// Fields per index are new leaves, new branches and full logical bytes.
+    pub fn index_op(&mut self, id: OpId) -> Result<(Target, [[u64; 3]; 2])> {
+        use super::reach::{Index, measure_index_op};
+        let record = self
+            .rows
+            .record(&id)?
+            .ok_or(StoreError::StoreCorrupt("measurement op missing"))?;
+        if record.state != crate::State::Admitted {
+            return Err(StoreError::StoreCorrupt("measurement op not admitted"));
+        }
+        Ok((
+            record.header.target,
+            [
+                measure_index_op(&self.rows, Index::L, id, &mut self.next[0])?,
+                measure_index_op(&self.rows, Index::R, id, &mut self.next[1])?,
+            ],
+        ))
+    }
+
+    /// For each reach table, row count, logical key/value bytes, and redb's
+    /// stored, metadata and fragmented bytes. All nodes must be accounted for.
+    pub fn index_tables(&self) -> Result<Vec<(&'static str, [u64; 5])>> {
+        if [
+            self.rows[Tab::ReachLNode].len()?,
+            self.rows[Tab::ReachRNode].len()?,
+        ] != self.next
+        {
+            return Err(StoreError::StoreCorrupt("measurement reach node count"));
+        }
+        Tab::ALL
+            .iter()
+            .filter(|t| t.name().starts_with("reach_"))
+            .map(|&tab| {
+                let table = &self.rows[tab];
+                let stats = table.stats()?;
+                let logical = table.iter()?.try_fold(0, |sum, row| {
+                    let (key, value) = row?;
+                    Ok::<_, StoreError>(sum + (key.value().len() + value.value().len()) as u64)
+                })?;
+                Ok((
+                    tab.name(),
+                    [
+                        table.len()?,
+                        logical,
+                        stats.stored_bytes(),
+                        stats.metadata_bytes(),
+                        stats.fragmented_bytes(),
+                    ],
+                ))
+            })
+            .collect()
     }
 }

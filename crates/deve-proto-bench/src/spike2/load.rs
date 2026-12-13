@@ -61,6 +61,14 @@ use std::time::{Duration, Instant};
 pub struct Submit {
     /// The frame.
     pub frame: Vec<u8>,
+    #[cfg(feature = "metrics")]
+    pub(super) id: OpId,
+    #[cfg(feature = "metrics")]
+    pub(super) target: deve_model::Target,
+    #[cfg(feature = "metrics")]
+    pub(super) signer: deve_model::SignerKey,
+    #[cfg(feature = "metrics")]
+    pub(super) following: Vec<ids::Signed>,
     /// Its metadata.
     pub meta: OpMeta,
 }
@@ -210,7 +218,7 @@ fn send(
     seq: u32,
     class: Class,
     scheduled: Instant,
-    frame: Vec<u8>,
+    signed: ids::Signed,
     r: &mut GenReport,
 ) -> bool {
     let now = Instant::now();
@@ -230,7 +238,19 @@ fn send(
     // Counted before the send, so a send blocked on a full channel shows in
     // the level.
     sh.interactive_chan.up();
-    tx.send(Submit { frame, meta }).is_ok()
+    tx.send(Submit {
+        frame: signed.frame,
+        #[cfg(feature = "metrics")]
+        id: signed.id,
+        #[cfg(feature = "metrics")]
+        target: signed.op.target,
+        #[cfg(feature = "metrics")]
+        signer: signed.op.signer,
+        #[cfg(feature = "metrics")]
+        following: Vec::new(),
+        meta,
+    })
+    .is_ok()
 }
 
 /// One event of a person's schedule.
@@ -484,17 +504,7 @@ pub fn person(ctx: Ctx, i: usize, client: u16, w: Writer, tx: SyncSender<Submit>
                 sent += 1;
                 seq += 1;
                 r.keystrokes += 1;
-                if !send(
-                    &tx,
-                    sh,
-                    woke,
-                    client,
-                    seq,
-                    Class::Keystroke,
-                    t,
-                    s.frame,
-                    &mut r,
-                ) {
+                if !send(&tx, sh, woke, client, seq, Class::Keystroke, t, s, &mut r) {
                     return r;
                 }
             }
@@ -539,13 +549,67 @@ pub fn person(ctx: Ctx, i: usize, client: u16, w: Writer, tx: SyncSender<Submit>
                 }
                 sent += 1;
                 seq += 1;
-                if !send(&tx, sh, woke, client, seq, class, t, s.frame, &mut r) {
+                if !send(&tx, sh, woke, client, seq, class, t, s, &mut r) {
                     return r;
                 }
             }
         }
     }
     r
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum AgentEv {
+    Block,
+    Edit,
+    Long,
+}
+
+impl AgentEv {
+    pub(super) fn class(self) -> Class {
+        match self {
+            Self::Block => Class::AgentBlock,
+            Self::Edit => Class::AgentEdit,
+            Self::Long => Class::LongBranch,
+        }
+    }
+}
+
+/// Open-loop agent schedule, independent of content, viewer and writer.
+pub(super) fn agent_plan(
+    seed: u64,
+    i: usize,
+    n_agents: usize,
+    warm_end: Duration,
+    end: Duration,
+    every: Duration,
+) -> Vec<(Duration, AgentEv)> {
+    let every = every.max(Duration::from_millis(1));
+    let mut rt = Rng::derive(seed, &format!("run-agent-{i}-time"));
+    let first = rt.uniform(10.0, 20.0);
+    let mut next = dur(rt.uniform(0.0, first));
+    let mut events = Vec::new();
+    while next < end {
+        let gap = rt.uniform(10.0, 20.0);
+        events.push((next, AgentEv::Block));
+        let mut edits: Vec<_> = (0..rt.range(1, 5))
+            .map(|_| next + dur(rt.uniform(0.0, gap)))
+            .filter(|&t| t < end)
+            .collect();
+        edits.sort();
+        events.extend(edits.into_iter().map(|t| (t, AgentEv::Edit)));
+        next += dur(gap);
+    }
+    // A coincident long branch preceded the block/edit in B6's merge.
+    let mut plan: Vec<_> = (1..)
+        .map(|k: u32| (k, warm_end + every * k))
+        .take_while(|&(_, t)| t < end)
+        .filter(|&(k, _)| (k as usize - 1) % n_agents == i)
+        .map(|(_, t)| (t, AgentEv::Long))
+        .collect();
+    plan.extend(events);
+    plan.sort_by_key(|&(t, _)| t);
+    plan
 }
 
 /// An agent on hot document `i mod n`: a 1–4 KiB block every 10–20 s as
@@ -569,9 +633,6 @@ pub fn agent(
 ) -> GenReport {
     let sh = &ctx.shared;
     let clock = sh.clock;
-    // The schedule (`rt`) and the content (`rc`) draw from separate streams,
-    // as for a person.
-    let mut rt = Rng::derive(ctx.seed, &format!("run-agent-{i}-time"));
     let mut rc = Rng::derive(ctx.seed, &format!("run-agent-{i}-content"));
     let mut r = GenReport {
         label: format!("agent-{i}"),
@@ -580,68 +641,28 @@ pub fn agent(
     };
     let h = i % ctx.hot.len();
     let d = ctx.hot[h];
-    // Every scheduled event, merged in time order: blocks with their edits
-    // are planned one interval ahead; long-branch blocks are fixed.
-    #[derive(Clone, Copy, PartialEq)]
-    enum Ev {
-        Block,
-        Edit,
-        Long,
-    }
-    let every = ctx.long_branch_every.max(Duration::from_millis(1));
-    let mut long: Vec<Instant> = (1..)
-        .map(|k: u32| (k, clock.warm_end + every * k))
-        .take_while(|&(_, t)| t < clock.end)
-        .filter(|&(k, _)| (k as usize - 1) % n_agents == i)
-        .map(|(_, t)| t)
-        .collect();
-    long.reverse();
-    let mut planned: Vec<(Instant, Ev)> = Vec::new();
-    let first = rt.uniform(10.0, 20.0);
-    let mut next_block = clock.t0 + dur(rt.uniform(0.0, first));
-    // Before the first block, edits go against the current version.
     let mut tip: Option<(OpId, u32)> = None;
-    let mut seq = 0u32;
-    loop {
-        if planned.is_empty() {
-            if next_block >= clock.end && long.is_empty() {
-                break;
-            }
-            let gap = rt.uniform(10.0, 20.0);
-            let after = next_block + dur(gap);
-            let mut edits: Vec<Instant> = (0..rt.range(1, 5))
-                .map(|_| next_block + dur(rt.uniform(0.0, gap)))
-                .collect();
-            edits.sort();
-            planned.push((next_block, Ev::Block));
-            planned.extend(edits.into_iter().map(|t| (t, Ev::Edit)));
-            planned.reverse();
-            next_block = after;
-        }
-        let (mut t, mut ev) = *planned.last().expect("non-empty");
-        if let Some(&lt) = long.last()
-            && lt <= t
-        {
-            (t, ev) = (lt, Ev::Long);
-            long.pop();
-        } else {
-            planned.pop();
-        }
-        if t >= clock.end {
-            // Every long-branch time is before the end, and one at or before
-            // `t` would have been taken instead: none is left.
-            debug_assert!(long.is_empty());
-            break;
-        }
+    for (seq, (offset, ev)) in agent_plan(
+        ctx.seed,
+        i,
+        n_agents,
+        clock.warm_end - clock.t0,
+        clock.end - clock.t0,
+        ctx.long_branch_every,
+    )
+    .into_iter()
+    .enumerate()
+    {
+        let t = clock.t0 + offset;
         if !sh.sleep_until(t) {
             return r;
         }
         let woke = Instant::now();
         let (parents, len, class) = match ev {
-            Ev::Block | Ev::Long => {
+            AgentEv::Block | AgentEv::Long => {
                 let (snap, gap) = {
                     let v = sh.hot[h].lock().expect("hot view");
-                    if ev == Ev::Long {
+                    if ev == AgentEv::Long {
                         (v.warm.clone(), false)
                     } else {
                         let stale = dur(rc.uniform(0.0, 10.0)).min(t - clock.t0);
@@ -657,18 +678,14 @@ pub fn agent(
                         Some(format!("agent {i}: no published version at its staleness"));
                     return r;
                 }
-                let class = if ev == Ev::Long {
-                    Class::LongBranch
-                } else {
-                    Class::AgentBlock
-                };
+                let class = ev.class();
                 (
                     snap.frontier.iter().copied().collect::<Frontier>(),
                     snap.len,
                     class,
                 )
             }
-            Ev::Edit => match tip {
+            AgentEv::Edit => match tip {
                 Some((id, len)) => ([id].into_iter().collect(), len, Class::AgentEdit),
                 None => {
                     let c = sh.hot[h].lock().expect("hot view").current.clone();
@@ -714,8 +731,7 @@ pub fn agent(
                 tip = Some((s.id, new_len));
             }
         }
-        seq += 1;
-        if !send(&tx, sh, woke, client, seq, class, t, s.frame, &mut r) {
+        if !send(&tx, sh, woke, client, seq as u32 + 1, class, t, s, &mut r) {
             return r;
         }
     }

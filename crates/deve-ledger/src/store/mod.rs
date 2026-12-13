@@ -37,7 +37,7 @@ pub use crash::{
     with_crash_observer, with_repair_observer,
 };
 #[cfg(feature = "store-metrics")]
-pub use metrics::{AdmittedChanges, MetricsReader, Slice};
+pub use metrics::{AdmittedChanges, MetricsReader, MetricsSnapshot, Slice};
 #[cfg(feature = "testkit")]
 pub use reads::ReadView;
 pub use requests::{PageAnswer, Receipt, RequestStatus};

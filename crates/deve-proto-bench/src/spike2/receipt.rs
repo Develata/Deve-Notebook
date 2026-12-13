@@ -58,6 +58,7 @@ pub const OFFICIAL_ARCH: &str = "aarch64";
 pub const OFFICIAL_CPUS: usize = 2;
 /// The build command a build receipt stands for.
 pub const BUILD_COMMAND: &str = r#"DEVE_BUILD_COMMIT="$(git rev-parse HEAD)" cargo build --locked --release -p deve-proto-bench"#;
+const PRODUCTION_BUILD_COMMAND: &str = r#"DEVE_BUILD_COMMIT="$(git rev-parse HEAD)" cargo build --locked --release -p deve-proto-bench --features metrics"#;
 
 /// What a run may conclude (B6 second delta review 4).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -213,13 +214,18 @@ pub fn check_build(path: &Path) -> BuildCheck {
 /// file (`git status --porcelain --untracked-files=all`), a `HEAD` other
 /// than the commit compiled in, and a build that is not release.
 pub fn cmd_build_receipt(args: &Args) -> Result<()> {
+    let command = if super::production_requested(args)? {
+        PRODUCTION_BUILD_COMMAND
+    } else {
+        BUILD_COMMAND
+    };
     let out = PathBuf::from(
         args.get("out")
             .context("--mode build-receipt needs --out PATH")?,
     );
     let repo = PathBuf::from(args.get("repo").unwrap_or("."));
     let commit = option_env!("DEVE_BUILD_COMMIT").with_context(|| {
-        format!("this binary was built without DEVE_BUILD_COMMIT: build it with `{BUILD_COMMAND}`")
+        format!("this binary was built without DEVE_BUILD_COMMIT: build it with `{command}`")
     })?;
     if running_profile() != "release" {
         bail!(
@@ -274,7 +280,7 @@ pub fn cmd_build_receipt(args: &Args) -> Result<()> {
         binary_path: exe.display().to_string(),
         binary_sha256: sha256_file(&exe)?,
         made_unix: now_utc().0,
-        build_command: BUILD_COMMAND.to_string(),
+        build_command: command.to_string(),
     };
     write_new_json(&out, &receipt)?;
     println!("{}", out.display());
@@ -546,6 +552,12 @@ pub struct RunReceipt {
     pub frames_file: Option<(u64, u64)>,
     /// What differs from D39's inputs ([`harness::input_checks`]).
     pub input_failures: Vec<String>,
+    /// Production setup evidence, separate from the measured worker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup_audit: Option<serde_json::Value>,
+    /// Digest and length of the independent plan, fixed before worker spawn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_plan: Option<(String, usize)>,
     /// The cgroup at launch, read just before the worker started.
     pub launch_cgroup: LaunchCgroup,
     /// The worker's process ID.
@@ -1055,6 +1067,8 @@ pub struct InfraFailure {
     pub generated_unix: u64,
     /// UTC date.
     pub generated_utc_date: String,
+    /// The declared run role, even when the worker could not seal.
+    pub role: Role,
     /// Always false.
     pub complete: bool,
     /// What failed.
@@ -1242,6 +1256,11 @@ pub fn cmd_report(args: &Args) -> Result<()> {
     };
     let params = launch.receipt.params.clone();
     let meta = launch.receipt.meta.clone();
+    let production = launch.receipt.request_plan.is_some();
+    let role = launch.receipt.role;
+    if production && !cfg!(feature = "metrics") {
+        bail!("reporting a production run requires --features metrics");
+    }
     let art = harness::assemble(&params, &meta, raw.unwrap_or_default(), launch);
     harness::publish(&out, &run_id, &art)?;
     eprintln!("[report] wrote {}", out.display());
@@ -1250,6 +1269,9 @@ pub fn cmd_report(args: &Args) -> Result<()> {
     }
     if !art.correctness.passed {
         bail!("a correctness check failed (see `correctness` in the artifact)");
+    }
+    if production && role == Role::Official && !art.eligibility.eligible {
+        bail!("the production run was ineligible (see `eligibility` in the artifact)");
     }
     Ok(())
 }
@@ -1309,10 +1331,14 @@ fn infra_failure(
         .as_ref()
         .map_or_else(|| "unknown".to_string(), |r| r.run_id.clone());
     let (unix, date) = now_utc();
+    let role = reserved
+        .as_ref()
+        .map_or_else(|| Role::of(args), |r| Ok(r.role))?;
     let art = InfraFailure {
         schema: INFRA_SCHEMA,
         generated_unix: unix,
         generated_utc_date: date,
+        role,
         complete: false,
         failure: reason.clone(),
         receipt: serde_json::json!({"path": receipt_path.display().to_string(), "error": why}),

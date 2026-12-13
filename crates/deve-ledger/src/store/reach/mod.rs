@@ -6,6 +6,8 @@ mod disk;
 mod tests;
 mod trie;
 
+#[cfg(feature = "store-metrics")]
+pub(super) use disk::measure_index_op;
 pub(super) use disk::{Index, Query, admit, reset};
 
 use super::{Result, StoreError};

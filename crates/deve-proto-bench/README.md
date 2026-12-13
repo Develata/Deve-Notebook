@@ -154,3 +154,75 @@ hand-written fixture in each format (a merge, two roots, a non-BMP character, a 
 both deletes and inserts, multi-patch and empty transactions, a no-op patch, a patch with a
 trailing element). The tests check the conversion, `endContent` equality on both kernels, the
 mismatch diagnostics, the caps, and the artifact's JSON shape.
+
+## P2d-3a: Spike 2 on the production ledger
+
+Build with `cargo build --locked --release -p deve-proto-bench --features metrics`.
+Pass `--backend ledger` to setup and run. The default backend is the B6
+prototype. The ledger backend reuses the seed, pinned traces, generators,
+schedules, cold-reader LRU and launcher/reporter protocol.
+
+Setup creates `ledger.redb`, `ledger-setup.json`, `ledger-setup.frames` and
+`imports.frames` in a fresh directory. It checks the original frames,
+grants, creating moves, heads and text. It checks the import stream through
+production delivery on a disposable copy of the setup database. Each
+worker claims a pristine directory with an exclusive `ledger-run-started`
+marker.
+
+The launcher fixes the independent request plan before worker spawn.
+The reporter joins request IDs from that plan to the worker's transaction
+and viewer completion and to the durable signed-entry receipt. It
+recomputes the receipt digest from the stored signed frames. The same
+committed cut provides D44's rows. The setup journal and the writer's
+request and slice records recover admission order. The warm-up and window
+split uses scheduled request time. Every import has its own segment and
+each creating move is charged to its document. Whole-file backend counts
+are write calls and bytes, including redb housekeeping. Per-table
+attribution of writes belongs to M7.
+
+The cold read cache has a 16-entry LRU and a 96 MiB estimated text budget.
+The production judging cache uses a separate estimated-byte
+`--replica-budget`. The starting value is 512 MiB of store charge so the
+long histories and largest import can coexist in that cache. The production
+default remains 0. redb uses 64 MiB and the trial clone budget is 0 B.
+The receipt carries these budgets. The pending-frame pre-check stays
+inside the scheduled-to-viewer interval, and the report includes its
+duration and share. Raw request evidence carries commit return and viewer
+completion times. The OS page cache is left in place.
+
+### Docker Desktop procedure
+
+Use the `desktop-linux` context, Git with `clone --revision`, `jq`, and
+the pinned traces fetched using the commands above. The script uses a
+fresh arm64 Debian 13 image, a fresh named volume and three separate
+processes for setup, the measured worker and report. The worker's cgroup
+has 768,000,000 bytes of RAM, zero swap and CPU set 0,1. The script
+retains the named volume and writes the image identity, setup checks,
+receipt, raw results, report and host/exit evidence to the chosen directory.
+
+```bash
+crates/deve-proto-bench/run-spike2-ledger.sh diagnostic \
+  /path/to/repo <commit> /path/to/traces /path/to/new-diagnostic-evidence
+```
+
+Before the candidate has been committed, append `--candidate` and pass the
+checkout and its present HEAD. The script checks that baseline's fresh clone
+and applies the local measurement edits in a diagnostic-only image.
+It preserves the patch, untracked-source archive and binary hashes.
+The diagnostic uses 60 s warm-up and 3 minutes of measurement.
+
+For the owner's single official run after review, use the reviewed commit
+and confirm AC power and disabled power-mode automation:
+
+```bash
+P2D_AC_POWER=yes P2D_NO_POWER_AUTOMATION=yes \
+  crates/deve-proto-bench/run-spike2-ledger.sh official \
+  /path/to/repo <reviewed-commit> /path/to/traces /path/to/new-official-evidence
+```
+
+The official build and receipt both check the clean checkout. The official
+window is 120 s of warm-up and 30 minutes of measurement. Use F14's rerun
+rules in `docs/work/1b-b6.md` and record each rerun. D44 binds on a valid
+official run. The 16 ms keystroke p95 and 600,000,000-byte VmHWM are
+observations. Diagnostic and invalid runs preserve their samples with
+D44's official verdict unevaluated.
