@@ -213,7 +213,7 @@ impl SetupLedger {
     }
 }
 
-fn batches<T>(frames: &[T], len: impl Fn(&T) -> usize) -> impl Iterator<Item = &[T]> {
+pub(super) fn batches<T>(frames: &[T], len: impl Fn(&T) -> usize) -> impl Iterator<Item = &[T]> {
     let mut remaining = frames;
     std::iter::from_fn(move || {
         if remaining.is_empty() {

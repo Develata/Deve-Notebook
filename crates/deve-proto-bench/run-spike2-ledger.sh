@@ -3,28 +3,39 @@ set -euo pipefail
 
 usage() {
     cat >&2 <<'USAGE'
-Usage: run-spike2-ledger.sh ROLE REPO COMMIT TRACES NEW_EVIDENCE_DIR [--candidate]
+Usage: run-spike2-ledger.sh ROLE REPO COMMIT TRACES NEW_EVIDENCE_DIR [--candidate] [--full]
   ROLE is official or diagnostic. REPO is a local clone and COMMIT is resolved there.
   TRACES is the directory with the eight digest-pinned JSON files.
   official requires P2D_AC_POWER=yes and P2D_NO_POWER_AUTOMATION=yes.
-  diagnostic uses 60 s warm-up and 3 min. --candidate applies local source
-  edits over the verified clean clone and can only be used for diagnostics.
-  P2D_REPLICA_BUDGET sets the production judging cache budget in bytes.
+  Diagnostic defaults to 60 s warm-up and 3 min. --full uses B6's 120 s
+  warm-up and 30 min. --candidate snapshots local source edits over the
+  verified clean clone. Both flags are for diagnostics.
+  P2D_REPLICA_BUDGET overrides the judging charge budget for a diagnostic.
 USAGE
     exit 2
 }
 
-[[ $# = 5 || $# = 6 ]] || usage
+[[ $# -ge 5 && $# -le 7 ]] || usage
 role=$1
 repo=$(cd "$2" && pwd -P)
 commit=$(git -C "$repo" rev-parse --verify "$3^{commit}")
 traces=$(cd "$4" && pwd -P)
 evidence=$5
-candidate=${6:-}
+shift 5
+candidate=
+full=
 [[ $role = official || $role = diagnostic ]] || usage
-[[ -z $candidate || ( $candidate = --candidate && $role = diagnostic ) ]] || usage
+for flag in "$@"; do
+    [[ $role = diagnostic ]] || usage
+    case $flag in
+        --candidate) [[ -z $candidate ]] || usage; candidate=yes ;;
+        --full) [[ -z $full ]] || usage; full=yes ;;
+        *) usage ;;
+    esac
+done
 if [[ $role = official ]]; then
     [[ ${P2D_AC_POWER:-} = yes && ${P2D_NO_POWER_AUTOMATION:-} = yes ]] || usage
+    [[ -z ${P2D_REPLICA_BUDGET:-} ]] || usage
 fi
 if [[ -n $candidate ]]; then
     [[ $(git -C "$repo" rev-parse HEAD) = "$commit" ]] || usage
@@ -58,8 +69,8 @@ test -z "$(git -C "$build/src" status --porcelain --untracked-files=all)"
 mkdir "$build/traces"
 cp "$traces/"*.json "$build/traces/"
 if [[ -n $candidate ]]; then
-    git -C "$repo" diff --binary "$commit" -- crates/deve-proto-bench crates/deve-ledger/src/store > "$build/candidate.patch"
-    git -C "$repo" ls-files --others --exclude-standard -- crates/deve-proto-bench crates/deve-ledger/src/store > "$build/candidate.files"
+    git -C "$repo" diff --binary "$commit" -- crates/deve-proto-bench crates/deve-ledger/src/store crates/deve-ledger/tests/hot > "$build/candidate.patch"
+    git -C "$repo" ls-files --others --exclude-standard -- crates/deve-proto-bench crates/deve-ledger/src/store crates/deve-ledger/tests/hot > "$build/candidate.files"
     tar -C "$repo" -cf "$build/candidate.tar" -T "$build/candidate.files"
     dockerfile=$repo/crates/deve-proto-bench/Dockerfile
 else
@@ -91,6 +102,14 @@ if ! "${docker_cmd[@]}" run "${docker_platform[@]}" --name "$name-setup" --rm "$
     exit 1
 fi
 
+saturation_args=(spike2-saturate --setup-dir /data --work-dir /data/saturation)
+if [[ -n ${P2D_REPLICA_BUDGET:-} ]]; then saturation_args+=(--replica-budget "$P2D_REPLICA_BUDGET"); fi
+"${docker_cmd[@]}" run "${docker_platform[@]}" --name "$name-saturation" --rm \
+    --memory=768000000 --memory-swap=768000000 --cpuset-cpus=0,1 "${db_mount[@]}" \
+    "$image" "${saturation_args[@]}" \
+    > "$evidence/saturation.json" 2> "$evidence/saturation.log"
+echo "Single-writer saturation: $evidence/saturation.json"
+
 uptime > "$host/uptime-before.txt"
 uname -a > "$host/uname.txt"
 sysctl machdep.cpu.brand_string hw.memsize > "$host/hardware.txt"
@@ -118,9 +137,8 @@ stop_sampler() {
     wait "$sampler" 2>/dev/null || true
 }
 trap stop_sampler EXIT
-run_args=()
-if [[ $role = diagnostic ]]; then run_args+=(--warmup-secs 60 --minutes 3); fi
-if [[ $image_stage = official ]]; then run_args+=(--build-receipt /build-receipt.json); fi
+run_args=(--build-receipt /build-receipt.json)
+if [[ $role = diagnostic && -z $full ]]; then run_args+=(--warmup-secs 60 --minutes 3); fi
 if [[ -n ${P2D_REPLICA_BUDGET:-} ]]; then run_args+=(--replica-budget "$P2D_REPLICA_BUDGET"); fi
 date +%s > "$host/run-start.txt"
 "${docker_cmd[@]}" run -d "${docker_platform[@]}" --name "$run" --cidfile "$host/cid" \

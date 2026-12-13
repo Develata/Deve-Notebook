@@ -41,6 +41,8 @@ pub mod writer;
 
 use anyhow::Result;
 
+const LEDGER_RUN_REPLICA_BUDGET: u64 = 184 << 20;
+
 /// `deve-proto-bench spike2-setup ...` (B6.2).
 pub fn cmd_setup(args: &[String]) -> Result<()> {
     corpus::cmd(args)
@@ -61,6 +63,18 @@ pub fn cmd_report(args: &[String]) -> Result<()> {
 /// same as `spike2-run --mode build-receipt ...`.
 pub fn cmd_build_receipt(args: &[String]) -> Result<()> {
     receipt::cmd_build_receipt(&crate::args::Args::parse(args, &[])?)
+}
+
+/// Single-process judging replica calibration on the production ledger.
+#[cfg(feature = "metrics")]
+pub fn cmd_calibrate(args: &[String]) -> Result<()> {
+    production::calibrate::cmd(&crate::args::Args::parse(args, &[])?)
+}
+
+/// Saturates one production writer outside the scheduled workload.
+#[cfg(feature = "metrics")]
+pub fn cmd_saturate(args: &[String]) -> Result<()> {
+    production::saturate::cmd(&crate::args::Args::parse(args, &[])?)
 }
 
 fn production_requested(args: &crate::args::Args) -> Result<bool> {

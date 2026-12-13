@@ -4,10 +4,11 @@ use crate::spike2::load::Submit;
 use crate::spike2::shared::{Class, Item, Snapshot};
 use crate::spike2::viewer;
 use crate::spike2::writer::{
-    self, Anomaly, BULK_BYTES, BULK_SLICE, BatchRec, ImportRec, WriterCtx, WriterGuard,
-    WriterReport,
+    self, Anomaly, BULK_BYTES, BULK_SLICE, BatchRec, ImportRec, OpRec, SliceRec, WriterCtx,
+    WriterGuard, WriterReport,
 };
 use anyhow::{Context, Result, bail, ensure};
+use deve_crdt::text::{TextReplica, to_string};
 use deve_ledger::store::{ReceiptState, Settlement, Slice, StorageIo, Store, codec::RequestKey};
 use deve_ledger::{Response, State};
 use deve_model::{BranchId, OpId, RepoId, Target, request::RequestV1};
@@ -24,6 +25,8 @@ pub(in crate::spike2) struct RunEvidence {
     pub storage_io: [u64; 6],
     pub cache_control: Option<[u64; 2]>,
     pub counts: crate::spike2::validate::Counts,
+    #[serde(default)]
+    pub waiting_requests: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -52,11 +55,24 @@ pub(in crate::spike2) fn run_writer(
 ) -> (Store, WriterReport, Vec<Rope>, Result<()>) {
     let mut guard = WriterGuard::new(cx.shared.clone(), cx.queues.clone());
     let mut rep = WriterReport::default();
+    let import_ops = setup
+        .meta
+        .imports
+        .iter()
+        .map(|sec| sec.frames as usize)
+        .sum();
+    rep.groups
+        .insert("import_op".into(), Vec::with_capacity(import_ops));
     let mut evidence = RunEvidence {
         cache_control: Some(cache_control),
         ..RunEvidence::default()
     };
-    let mut imports = vec![ImportRec::default(); cx.imports.len()];
+    let mut imports: Vec<_> = (0..cx.imports.len())
+        .map(|k| ImportRec {
+            k,
+            ..ImportRec::default()
+        })
+        .collect();
     let result = write_load(
         &cx,
         &mut store,
@@ -187,7 +203,7 @@ pub(super) fn write_load(
                     unreachable!()
                 };
                 let frames: Vec<_> = pending.iter().map(|(f, _)| f.as_slice()).collect();
-                let (responses, consumed) = store.deliver_slice(
+                let (responses, timing) = store.deliver_slice_profiled(
                     &frames,
                     Slice {
                         bytes: BULK_BYTES,
@@ -196,6 +212,9 @@ pub(super) fn write_load(
                     &clock,
                 )?;
                 let elapsed = start.elapsed().as_nanos() as u64;
+                let timing = timing.context("nonempty import slice has no timings")?;
+                let consumed = responses.len();
+                let offered_frames = frames.len();
                 let bytes = frames.iter().take(consumed).map(|b| b.len()).sum::<usize>();
                 drop(frames);
                 let ir = &mut imports[k];
@@ -213,10 +232,27 @@ pub(super) fn write_load(
                     docs: 0,
                     oversize: bytes > BULK_BYTES,
                     import: Some(k),
+                    slice_timing: Some(SliceRec {
+                        offered_frames,
+                        cut_ns: timing.cut.as_nanos() as u64,
+                        finalize_ns: timing.finalize.as_nanos() as u64,
+                        commit_ns: timing.commit.map_or(0, |(d, _)| d.as_nanos() as u64),
+                        commit_returned_ns: timing.commit.map(|(_, t)| sh.clock.rel_ns(t)),
+                        writer_ns: elapsed,
+                    }),
                 });
-                for response in responses {
+                let group = rep.groups.entry("import_op".into()).or_default();
+                for ((_, meta), response) in pending.drain(..consumed).zip(responses) {
                     match response {
                         Response::New(State::Admitted) => {
+                            let (_, committed) =
+                                timing.commit.context("import admission without commit")?;
+                            group.push(OpRec {
+                                scheduled_ns: sh.clock.rel_ns(meta.scheduled),
+                                latency_ns: committed
+                                    .saturating_duration_since(meta.scheduled)
+                                    .as_nanos() as u64,
+                            });
                             ir.admitted += 1;
                             evidence.counts.admitted += 1;
                         }
@@ -237,7 +273,6 @@ pub(super) fn write_load(
                         });
                     }
                 }
-                pending.drain(..consumed);
                 ensure!(
                     rep.anomalies.is_empty(),
                     "unexpected production delivery response in import {k}"
@@ -246,19 +281,28 @@ pub(super) fn write_load(
             Work::ImportEnd(k) => {
                 let start = Instant::now();
                 let (doc, name) = &cx.imports[k];
-                let text = store
+                let (replica, _) = store
                     .metrics_reader()
-                    .text(*doc)?
+                    .load(*doc)?
                     .context("import final cold replay")?;
+                let loaded = Instant::now();
+                let chars = replica.visible();
                 let at = Instant::now();
+                let text = to_string(&chars);
                 let ir = &mut imports[k];
                 ir.text_matches_oracle = setup.oracles[k].0 == *name && text == setup.oracles[k].1;
-                ir.chars = text.chars().count() as u64;
+                ir.chars = chars.len() as u64;
                 drop(text);
+                drop(chars);
+                drop(replica);
+                rep.materialize
+                    .entry("import_final_cold_replay".into())
+                    .or_default()
+                    .push((sh.clock.rel_ns(start), (loaded - start).as_nanos() as u64));
                 rep.materialize
                     .entry("import_final".into())
                     .or_default()
-                    .push((sh.clock.rel_ns(start), (at - start).as_nanos() as u64));
+                    .push((sh.clock.rel_ns(loaded), (at - loaded).as_nanos() as u64));
                 ir.peak_bytes = alloc_count::peak_bytes() as u64;
                 ir.live_before_evict = alloc_count::live_bytes() as u64;
                 ir.live_after_evict = ir.live_before_evict;
@@ -313,15 +357,7 @@ fn interactive(
             .collect::<Vec<_>>();
         (all_frames.as_slice(), all_ids.as_slice())
     };
-    let result = settle(
-        store,
-        repo,
-        key,
-        frames,
-        ids,
-        observed,
-        &mut evidence.counts,
-    );
+    let result = settle(store, repo, key, frames, ids, observed, evidence);
     let Settled {
         receipt,
         changes,
@@ -416,6 +452,7 @@ fn interactive(
         docs: touched.len() as u16,
         oversize: false,
         import: None,
+        slice_timing: None,
     });
     evidence.counts.admitted += ids.len() as u64;
     cx.shared.resolved[usize::from(m.client)].fetch_add(1, SeqCst);
@@ -436,7 +473,7 @@ fn settle(
     frames: &[&[u8]],
     ids: &[OpId],
     observed: &[deve_model::DocId],
-    counts: &mut crate::spike2::validate::Counts,
+    evidence: &mut RunEvidence,
 ) -> Result<Settled> {
     let digest = RequestV1::signed_entry(repo, frames)?.digest();
     let (answer, changes, scan) =
@@ -445,13 +482,13 @@ fn settle(
     let receipt = match answer {
         Settlement::Receipt(receipt) => receipt,
         Settlement::Waiting { missing } => {
-            counts.parked += 1;
+            evidence.waiting_requests += 1;
             bail!("signed entry waiting on {missing:?}");
         }
         other => bail!("signed entry: {other:?}"),
     };
     if let ReceiptState::Rejected { code, failing } = &receipt.state {
-        *counts.rejected.entry(code.clone()).or_default() += 1;
+        *evidence.counts.rejected.entry(code.clone()).or_default() += 1;
         bail!("signed entry rejected: {code}, failing frame {failing:?}");
     }
     ensure!(
@@ -468,7 +505,7 @@ fn settle(
         "signed entry receipt disagrees with request: {receipt:?}",
     );
     let duplicates = receipt.inline_ops.iter().filter(|op| !op.new).count();
-    counts.duplicates += duplicates as u64;
+    evidence.counts.duplicates += duplicates as u64;
     ensure!(duplicates == 0, "duplicate in signed entry");
     Ok(Settled {
         receipt,

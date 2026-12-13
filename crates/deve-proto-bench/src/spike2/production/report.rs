@@ -1,4 +1,7 @@
-use super::{clock, directory, options, plan::check_requests};
+use super::{
+    clock, directory, options,
+    plan::{check_requests, planned},
+};
 use crate::spike2::corpus::sha256_file;
 use crate::spike2::frames::ChunkReader;
 use crate::spike2::harness::{LaunchFacts, import_arrivals_ns, import_schedule_check};
@@ -7,7 +10,7 @@ use crate::spike2::store::hex;
 use crate::spike2::worker::RawRun;
 use crate::stats::percentiles;
 use anyhow::{Context, Result, ensure};
-use deve_ledger::store::{MetricsSnapshot, ReceiptState, Store, codec::RequestKey};
+use deve_ledger::store::{MetricsSnapshot, Receipt, ReceiptState, Store, codec::RequestKey};
 use deve_ledger::{op_id, parse_frame};
 use deve_model::{NodeId, OpId, SignerKey, Target};
 use serde::Serialize;
@@ -16,8 +19,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 
 #[derive(Clone, Copy, Default, Serialize)]
-struct Cost {
-    ops: u64,
+pub(super) struct Cost {
+    pub(super) ops: u64,
     new_leaves: u64,
     new_branches: u64,
     d44_bytes: u64,
@@ -43,16 +46,30 @@ impl Cost {
 }
 
 #[derive(Default)]
-struct Totals {
+pub(super) struct Totals {
     seen: BTreeSet<OpId>,
-    all: Cost,
+    pub(super) all: Cost,
     maximum: Cost,
-    segments: BTreeMap<String, Cost>,
+    pub(super) segments: BTreeMap<String, Cost>,
     docs: BTreeMap<String, Cost>,
 }
 
 impl Totals {
-    fn add(&mut self, cut: &mut MetricsSnapshot, id: OpId, segment: &str) -> Result<()> {
+    pub(super) fn add_receipt(
+        &mut self,
+        cut: &mut MetricsSnapshot,
+        receipt: Option<&Receipt>,
+        segment: &str,
+    ) -> Result<()> {
+        if let Some(receipt) = receipt.filter(|r| r.state == ReceiptState::Committed) {
+            for op in receipt.inline_ops.iter().filter(|op| op.new) {
+                self.add(cut, op.id, segment)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn add(&mut self, cut: &mut MetricsSnapshot, id: OpId, segment: &str) -> Result<()> {
         ensure!(self.seen.insert(id), "duplicate admitted ID {id:?}");
         let (target, [l, r]) = cut
             .index_op(id)
@@ -160,6 +177,11 @@ pub(in crate::spike2) fn collect(raw: &RawRun, launch: &LaunchFacts) -> (Value, 
     {
         failures.push("redb hit/miss positive control missing".into());
     }
+    let sampled = raw.writer.groups.get("import_op").map_or(0, Vec::len) as u64;
+    let admitted = raw.writer.imports.iter().map(|i| i.admitted).sum::<u64>();
+    if sampled != admitted || sampled != rc.meta.imports.iter().map(|i| i.frames).sum::<u64>() {
+        failures.push(format!("import-op sample count {sampled} differs from {admitted} admissions or the planned corpus"));
+    }
     let checks = check_requests(&rc.meta, &rc.params, &evidence.requests, plan);
     match checks {
         Ok(errors) => failures.extend(errors),
@@ -227,13 +249,17 @@ pub(in crate::spike2) fn collect(raw: &RawRun, launch: &LaunchFacts) -> (Value, 
                     .then(|| scan.iter().sum::<u64>() as f64 / viewer as f64),
             },
             "store": {
-                "replica_budget_bytes": rc.params.replica_budget, "text_budget_bytes": super::TEXT_BUDGET,
+                "replica_budget_bytes": rc.params.replica_budget,
+                "replica_budget_unit": "bytes of estimated judging replica charge",
+                "replica_charge_coefficients": rc.replica_charge_coefficients,
+                "text_budget_bytes": super::TEXT_BUDGET,
                 "redb_cache_bytes": 64 << 20, "clone_budget_bytes": 0,
                 "redb_cache_positive_control_hit_and_miss_deltas": evidence.cache_control,
                 "backend_whole_file": { "reads": reads, "read_bytes": read_bytes, "writes": writes,
                     "written_bytes": written_bytes, "syncs": syncs, "resizes": resizes },
             },
             "page_cache_condition": "OS page cache left in place after setup and input verification",
+            "m4": super::throughput::summarize(raw, &rc.meta, &planned(&rc.meta, &rc.params), evidence),
             "d44_measurements": d44,
             "failures": failures,
         }),
@@ -342,9 +368,7 @@ fn committed_cut(raw: &RawRun, launch: &LaunchFacts) -> Result<Value> {
         } else {
             "window"
         };
-        for &id in &req.ops {
-            totals.add(&mut cut, OpId(id), segment)?;
-        }
+        totals.add_receipt(&mut cut, Some(&rec), segment)?;
     }
     ensure!(
         requests.next().is_none(),

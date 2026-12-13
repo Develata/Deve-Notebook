@@ -95,6 +95,21 @@ pub struct BatchRec {
     /// Production import section, when this is a production delivery slice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub import: Option<usize>,
+    /// Timing on the production import path.
+    #[cfg(feature = "metrics")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) slice_timing: Option<SliceRec>,
+}
+
+#[cfg(feature = "metrics")]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub(super) struct SliceRec {
+    pub offered_frames: usize,
+    pub cut_ns: u64,
+    pub finalize_ns: u64,
+    pub commit_ns: u64,
+    pub commit_returned_ns: Option<u64>,
+    pub writer_ns: u64,
 }
 
 /// One completed keystroke: when it was scheduled and where its time went.
@@ -435,6 +450,8 @@ fn run_inner(
             docs: stats.touched.len() as u16,
             oversize,
             import: None,
+            #[cfg(feature = "metrics")]
+            slice_timing: None,
         });
         if bulk
             && let Some(Decision { meta, .. }) = out.first()

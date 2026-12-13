@@ -155,6 +155,10 @@ fn main() -> Result<()> {
         "spike2-setup" => deve_proto_bench::spike2::cmd_setup(rest),
         "spike2-run" => deve_proto_bench::spike2::cmd_run(rest),
         "spike2-report" => deve_proto_bench::spike2::cmd_report(rest),
+        #[cfg(feature = "metrics")]
+        "spike2-saturate" => deve_proto_bench::spike2::cmd_saturate(rest),
+        #[cfg(feature = "metrics")]
+        "spike2-calibrate" => deve_proto_bench::spike2::cmd_calibrate(rest),
         "spike2-build-receipt" => deve_proto_bench::spike2::cmd_build_receipt(rest),
         "b3" => deve_proto_bench::b3::cmd(rest),
         "p0" => deve_proto_bench::p0::cmd(rest),

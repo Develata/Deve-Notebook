@@ -1,10 +1,13 @@
 //! P2d-3a's production-store adapter for the B6 workload.
 
+pub(super) mod calibrate;
 mod plan;
 mod report;
+pub(super) mod saturate;
 mod setup;
 #[cfg(test)]
 mod tests;
+mod throughput;
 mod writer;
 pub(super) use plan::plan_digest;
 pub(super) use report::collect;

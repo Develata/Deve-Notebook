@@ -21,31 +21,31 @@ fn resident(store: &Store, expected: &[(DocId, u64)]) {
 fn hot_lru_a_b_a_and_read_does_not_promote() {
     let dir = Directory::new();
     let world = World::build();
-    let options = hot_options(6_000);
+    let options = hot_options(5_100);
     let mut store = start(&dir, options);
     seed(&mut store, &world, &["g1", "c0", "m1"]);
     let a = first_doc(&world);
     let b = node(&world, "m1");
     resident(&store, &[]);
     admit(&mut store, world.get("t0"));
-    resident(&store, &[(a, 4_712)]);
+    resident(&store, &[(a, 4_762)]);
     admit(&mut store, world.get("tm"));
-    resident(&store, &[(b, 4_704)]);
+    resident(&store, &[(b, 4_757)]);
     store.set_a3_counting(true);
     assert_eq!(store.text(&a).unwrap().as_deref(), Some("ab"));
-    resident(&store, &[(b, 4_704)]);
+    resident(&store, &[(b, 4_757)]);
     assert_eq!(store.take_a3_counters().trusted_replay, 1);
     admit(&mut store, world.get("tX"));
     let c = store.take_a3_counters();
     assert_eq!(c.hot_hits, 0);
     assert_eq!(c.trusted_replay, 1);
-    resident(&store, &[(a, 5_352)]);
+    resident(&store, &[(a, 4_915)]);
     let too_large = text_op(&world, "c0", insert(0, "z"), &[world.id("tX")], &[], 1000);
     admit(&mut store, &too_large);
     let c = store.take_a3_counters();
     assert_eq!(c.hot_hits, 1);
     assert_eq!(c.trusted_replay, 0);
-    resident(&store, &[(a, 5_992)]);
+    resident(&store, &[(a, 5_068)]);
     let next = text_op(&world, "c0", insert(0, "y"), &[too_large.id], &[], 1001);
     admit(&mut store, &next);
     resident(&store, &[]);
@@ -69,7 +69,7 @@ fn hot_rejected_trial_drops_applied_and_woken_then_held_replicas() {
     seed(&mut store, &world, &["g1", "c0", "m1", "t0", "tm"]);
     let a = first_doc(&world);
     let b = node(&world, "m1");
-    resident(&store, &[(b, 4_704), (a, 4_712)]);
+    resident(&store, &[(b, 4_757), (a, 4_762)]);
     let trigger = world.get("tX");
     let waiter = doc_edit(
         &world,
@@ -83,7 +83,7 @@ fn hot_rejected_trial_drops_applied_and_woken_then_held_replicas() {
         store.deliver(&frame(&waiter), NO_TIME).unwrap(),
         Response::New(State::Parked)
     );
-    resident(&store, &[(b, 4_704), (a, 4_712)]);
+    resident(&store, &[(b, 4_757), (a, 4_762)]);
 
     let held = Rc::new(Cell::new(0));
     let trace = held.clone();
@@ -130,10 +130,10 @@ fn hot_rejected_trial_drops_applied_and_woken_then_held_replicas() {
     let bb = doc_edit(&world, b, insert(0, "b"), &[world.id("tm")], &[], 1002);
     admit(&mut store, &aa);
     assert_eq!(store.take_a3_counters().trusted_replay, 1);
-    resident(&store, &[(a, 5_352)]);
+    resident(&store, &[(a, 4_915)]);
     admit(&mut store, &bb);
     assert_eq!(store.take_a3_counters().trusted_replay, 1);
-    resident(&store, &[(b, 5_344), (a, 5_352)]);
+    resident(&store, &[(b, 4_910), (a, 4_915)]);
     let snapshot = store.snapshot().unwrap();
     store.close().unwrap();
     assert_eq!(open(&dir, options).snapshot().unwrap(), snapshot);
@@ -157,31 +157,31 @@ fn hot_waiting_trial_claim_replacement_terminal_and_rebuild() {
             .settle_signed_entry(request(2), repo("R1"), [2; 32], &frames, NO_TIME)
             .unwrap()
     };
-    resident(&store, &[(b, 4_704), (a, 4_712)]);
+    resident(&store, &[(b, 4_757), (a, 4_762)]);
     assert_eq!(
         settle(&mut store),
         Settlement::Waiting {
             missing: vec![unblock.id]
         }
     );
-    resident(&store, &[(b, 4_704)]);
+    resident(&store, &[(b, 4_757)]);
     admit(&mut store, &unblock);
-    resident(&store, &[(b, 5_344)]);
+    resident(&store, &[(b, 4_910)]);
     let receipt = settle(&mut store);
     assert!(matches!(&receipt, Settlement::Receipt(r) if r.state == ReceiptState::Committed));
-    resident(&store, &[(b, 5_984), (a, 5_352)]);
+    resident(&store, &[(b, 5_063), (a, 4_915)]);
     assert_eq!(settle(&mut store), receipt);
     assert_eq!(
         store.deliver(&frame(append), NO_TIME).unwrap(),
         Response::Duplicate(State::Admitted)
     );
-    resident(&store, &[(b, 5_984), (a, 5_352)]);
+    resident(&store, &[(b, 5_063), (a, 4_915)]);
     store.fail_rebuild_before_commit();
     assert!(matches!(
         store.rebuild_derived(),
         Err(StoreError::InjectedRebuildFault)
     ));
-    resident(&store, &[(b, 5_984), (a, 5_352)]);
+    resident(&store, &[(b, 5_063), (a, 4_915)]);
     store.rebuild_derived().unwrap();
     resident(&store, &[]);
     let snapshot = store.snapshot().unwrap();
@@ -196,7 +196,7 @@ fn hot_waiting_trial_claim_replacement_terminal_and_rebuild() {
 fn hot_differential_three_budgets_and_raise_after_hold() {
     let world = World::build();
     let a = first_doc(&world);
-    for budget in [0, 6_000, u64::MAX] {
+    for budget in [0, 5_100, u64::MAX] {
         let dir = Directory::new();
         let options = Options {
             limits: Limits::uniform(5),
@@ -262,5 +262,29 @@ fn hot_differential_three_budgets_and_raise_after_hold() {
         store.test_check_hot().unwrap();
         store.close().unwrap();
         assert_eq!(open(&dir, options).snapshot().unwrap(), ledger.snapshot());
+    }
+}
+
+#[cfg(feature = "store-metrics")]
+#[test]
+fn hot_budget_small_drops_each_judging_replica_between_transactions() {
+    let dir = Directory::new();
+    let world = World::build();
+    let mut store = start(&dir, hot_options(super::SMALL_BUDGET));
+    seed(&mut store, &world, &["g1", "c0"]);
+    store.set_a3_counting(true);
+    admit(&mut store, world.get("t0"));
+    resident(&store, &[]);
+    store.take_a3_counters();
+
+    let mut tip = world.id("t0");
+    for intent in 1000..1005 {
+        let append = text_op(&world, "c0", insert(0, "z"), &[tip], &[], intent);
+        admit(&mut store, &append);
+        resident(&store, &[]);
+        let work = store.take_a3_counters();
+        assert_eq!(work.hot_hits, 0);
+        assert_eq!(work.trusted_replay, intent - 999);
+        tip = append.id;
     }
 }

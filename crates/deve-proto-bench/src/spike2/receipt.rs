@@ -92,6 +92,10 @@ pub struct BuildReceipt {
     pub commit: String,
     /// `git status --porcelain --untracked-files=all` was empty.
     pub clean: bool,
+    /// Digest of the patch and untracked-file archive applied to the clean
+    /// baseline in the diagnostic image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_source_sha256: Option<String>,
     /// `rustc -V` in the checkout (its `rust-toolchain.toml` applies).
     pub rustc: Option<String>,
     /// `cargo -V` in the checkout.
@@ -143,6 +147,7 @@ pub fn build_failures(
     running_sha256: Option<&str>,
     compiled_commit: Option<&str>,
     running_profile: &str,
+    compiled_candidate: Option<&str>,
 ) -> Vec<String> {
     let r = match receipt {
         Ok(r) => r,
@@ -163,8 +168,14 @@ pub fn build_failures(
         )),
         Some(_) => {}
     }
-    if !r.clean {
+    if compiled_candidate != r.candidate_source_sha256.as_deref() {
+        bad.push("the diagnostic source digest differs from the running binary".to_string());
+    }
+    if !r.clean && compiled_candidate.is_none() {
         bad.push("the build receipt's checkout was not clean".to_string());
+    }
+    if r.clean && compiled_candidate.is_some() {
+        bad.push("a diagnostic overlay must have a diagnostic build receipt".to_string());
     }
     if r.profile != "release" || running_profile != "release" {
         bad.push(format!(
@@ -185,6 +196,10 @@ pub fn build_failures(
 
 /// Reads the build receipt at `path` and checks it against this binary.
 pub fn check_build(path: &Path) -> BuildCheck {
+    check_build_for_run(path, false)
+}
+
+pub(super) fn check_build_for_run(path: &Path, allow_candidate: bool) -> BuildCheck {
     let receipt: Result<BuildReceipt, String> = std::fs::read(path)
         .map_err(|e| format!("{}: {e}", path.display()))
         .and_then(|b| serde_json::from_slice(&b).map_err(|e| format!("{}: {e}", path.display())));
@@ -192,12 +207,17 @@ pub fn check_build(path: &Path) -> BuildCheck {
         .ok()
         .and_then(|p| sha256_file(&p).ok());
     let compiled = option_env!("DEVE_BUILD_COMMIT");
-    let failures = build_failures(
+    let candidate = option_env!("DEVE_DIAGNOSTIC_SOURCE");
+    let mut failures = build_failures(
         receipt.as_ref().map_err(String::as_str),
         running.as_deref(),
         compiled,
         running_profile(),
+        candidate,
     );
+    if candidate.is_some() && !allow_candidate {
+        failures.push("a diagnostic source overlay cannot qualify for an official run".to_string());
+    }
     BuildCheck {
         path: path.display().to_string(),
         receipt: receipt.ok(),
@@ -249,8 +269,12 @@ pub fn cmd_build_receipt(args: &Args) -> Result<()> {
         }
         Ok(String::from_utf8(o.stdout)?)
     };
+    let candidate = option_env!("DEVE_DIAGNOSTIC_SOURCE");
+    if candidate.is_some() && !super::production_requested(args)? {
+        bail!("diagnostic source overlays are for the production ledger");
+    }
     let status = git(&["status", "--porcelain", "--untracked-files=all"])?;
-    if !status.is_empty() {
+    if !status.is_empty() && candidate.is_none() {
         bail!(
             "the checkout is not clean (git status --porcelain --untracked-files=all):\n{status}"
         );
@@ -273,7 +297,8 @@ pub fn cmd_build_receipt(args: &Args) -> Result<()> {
     let receipt = BuildReceipt {
         schema: BUILD_RECEIPT_SCHEMA.to_string(),
         commit: commit.to_string(),
-        clean: true,
+        clean: candidate.is_none(),
+        candidate_source_sha256: candidate.map(str::to_string),
         rustc: tool("rustc"),
         cargo: tool("cargo"),
         profile: running_profile().to_string(),
@@ -530,6 +555,9 @@ pub struct RunReceipt {
     pub raw: String,
     /// The run parameters.
     pub params: RunParams,
+    /// Production judging charge coefficients in events/scalars/links/fixed order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replica_charge_coefficients: Option<[u64; 4]>,
     /// The setup record.
     pub meta: SetupMeta,
     /// The host, read by the launcher before the worker started
@@ -1270,7 +1298,7 @@ pub fn cmd_report(args: &Args) -> Result<()> {
     if !art.correctness.passed {
         bail!("a correctness check failed (see `correctness` in the artifact)");
     }
-    if production && role == Role::Official && !art.eligibility.eligible {
+    if production && (role == Role::Official || art.plan_defaults) && !art.eligibility.eligible {
         bail!("the production run was ineligible (see `eligibility` in the artifact)");
     }
     Ok(())
@@ -1382,6 +1410,7 @@ mod tests {
             schema: BUILD_RECEIPT_SCHEMA.into(),
             commit: "c0ffee".into(),
             clean: true,
+            candidate_source_sha256: None,
             rustc: Some("rustc 1.97.0".into()),
             cargo: None,
             profile: "release".into(),
@@ -1397,7 +1426,7 @@ mod tests {
         let r = receipt();
         let sha = "ab".repeat(32);
         let check = |r: &BuildReceipt, sha: Option<&str>, commit: Option<&str>, p: &str| {
-            build_failures(Ok(r), sha, commit, p)
+            build_failures(Ok(r), sha, commit, p, None)
         };
         assert!(check(&r, Some(&sha), Some("c0ffee"), "release").is_empty());
         let wrong = check(&r, Some(&"cd".repeat(32)), Some("c0ffee"), "release");
@@ -1422,9 +1451,26 @@ mod tests {
             1
         );
         assert_eq!(
-            build_failures(Err("missing"), Some(&sha), Some("c0ffee"), "release").len(),
+            build_failures(Err("missing"), Some(&sha), Some("c0ffee"), "release", None).len(),
             1
         );
+        let source = "cd".repeat(32);
+        let candidate = BuildReceipt {
+            candidate_source_sha256: Some(source.clone()),
+            ..dirty
+        };
+        let check_candidate = |compiled| {
+            build_failures(
+                Ok(&candidate),
+                Some(&sha),
+                Some("c0ffee"),
+                "release",
+                compiled,
+            )
+        };
+        assert!(check_candidate(Some(&source)).is_empty());
+        assert!(!check_candidate(Some(&sha)).is_empty());
+        assert!(!check_candidate(None).is_empty());
     }
 
     #[test]

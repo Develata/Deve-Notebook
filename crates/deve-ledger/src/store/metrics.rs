@@ -101,7 +101,49 @@ pub struct Slice {
     pub time: Duration,
 }
 
+/// Timing boundaries for a nonempty delivery slice.
+#[derive(Debug)]
+pub struct SliceTiming {
+    /// Starts before opening the write transaction and ends after the last frame.
+    pub cut: Duration,
+    /// Finishing the engine and writing the delivery receipt before commit.
+    pub finalize: Duration,
+    /// The Immediate commit itself, if the slice changed the store.
+    pub commit: Option<(Duration, Instant)>,
+}
+
+#[derive(Default)]
+pub(super) struct DeliveryTiming {
+    pub(super) cut_end: Option<Instant>,
+    pub(super) commit_start: Option<Instant>,
+    pub(super) commit_end: Option<Instant>,
+}
+
+/// A detached judging replica for single-threaded allocation measurements.
+pub struct JudgingReplica(engine::Text);
+
+impl JudgingReplica {
+    /// Coefficients used for events, inserted scalars, links, and fixed bytes.
+    pub const COEFFICIENTS: [u64; 4] = engine::REPLICA_CHARGE;
+
+    /// Events, inserted scalars and own-DAG parent links, in charge order.
+    pub fn totals(&self) -> [u64; 3] {
+        self.0.metrics_totals().fields()
+    }
+
+    /// The same estimated charge used by the judging LRU.
+    pub fn charge(&self) -> Option<u64> {
+        self.0.charge()
+    }
+}
+
 impl Store {
+    /// Detaches a cached judging replica. Dropping the result frees its own heap.
+    pub fn metrics_take_replica(&mut self, doc: DocId) -> Result<Option<JudgingReplica>> {
+        self.active_write()?;
+        Ok(self.hot.take(doc).map(JudgingReplica))
+    }
+
     /// Number of pending frames on the current committed cut.
     pub fn metrics_pending(&self) -> Result<u64> {
         self.run_read(|| {
@@ -123,6 +165,7 @@ impl Store {
             #[cfg(feature = "testkit")]
             |_| super::CrashContent::Frames { start: 0, end: 1 },
             Some(&mut observation),
+            None,
             |engine| engine.deliver(frame, clock),
         )?;
         Ok((answer, observation.changes))
@@ -170,10 +213,38 @@ impl Store {
         slice: Slice,
         clock: Clock<'_>,
     ) -> Result<(Vec<Response>, usize)> {
-        self.deliver_slice_with(frames, slice, clock, || {
+        self.deliver_slice_with(frames, slice, clock, None, || {
             let start = Instant::now();
             move || start.elapsed()
         })
+    }
+
+    /// Delivers the same slice and separates the cut, finalization and commit.
+    pub fn deliver_slice_profiled(
+        &mut self,
+        frames: &[&[u8]],
+        slice: Slice,
+        clock: Clock<'_>,
+    ) -> Result<(Vec<Response>, Option<SliceTiming>)> {
+        let mut start = None;
+        let mut timing = DeliveryTiming::default();
+        let (responses, _) =
+            self.deliver_slice_with(frames, slice, clock, Some(&mut timing), || {
+                let now = Instant::now();
+                start = Some(now);
+                move || now.elapsed()
+            })?;
+        let timing = start
+            .zip(timing.cut_end)
+            .map(|(start, cut_end)| SliceTiming {
+                cut: cut_end - start,
+                finalize: timing.commit_start.map_or(Duration::ZERO, |t| t - cut_end),
+                commit: timing
+                    .commit_end
+                    .zip(timing.commit_start)
+                    .map(|(end, begin)| (end - begin, end)),
+            });
+        Ok((responses, timing))
     }
 
     #[cfg(feature = "testkit")]
@@ -185,7 +256,7 @@ impl Store {
         clock: Clock<'_>,
         elapsed: impl FnMut() -> Duration,
     ) -> Result<(Vec<Response>, usize)> {
-        self.deliver_slice_with(frames, slice, clock, || elapsed)
+        self.deliver_slice_with(frames, slice, clock, None, || elapsed)
     }
 
     fn deliver_slice_with<F: FnMut() -> Duration>(
@@ -193,6 +264,7 @@ impl Store {
         frames: &[&[u8]],
         slice: Slice,
         clock: Clock<'_>,
+        timing: Option<&mut DeliveryTiming>,
         elapsed: impl FnOnce() -> F,
     ) -> Result<(Vec<Response>, usize)> {
         self.active_write()?;
@@ -200,13 +272,15 @@ impl Store {
             return Ok((Vec::new(), 0));
         }
         let mut elapsed = elapsed();
-        let responses = self.run_delivery(
+        let responses = self.run_delivery_with(
             clock,
             #[cfg(feature = "testkit")]
             |responses| super::CrashContent::Frames {
                 start: 0,
                 end: Vec::len(responses),
             },
+            None,
+            timing,
             |engine| engine.deliver_prefix(frames, clock, slice.bytes, || elapsed() >= slice.time),
         )?;
         let consumed = responses.len();
@@ -328,21 +402,42 @@ impl MetricsReader {
 
     /// Loads the document from one committed snapshot without touching the judging cache.
     pub fn text(&self, doc: DocId) -> Result<Option<String>> {
-        self.read_text(doc, |text, _| to_string(&text.visible()))
+        self.read_text(doc, |text, _| to_string(&text.replica.visible()))
     }
 
     /// Loads a replica and its event count for a harness-owned read cache.
     pub fn load(&self, doc: DocId) -> Result<Option<(EgWalkerText, u64)>> {
-        self.read_text(doc, |text, ops| (text, ops))
+        self.read_text(doc, |text, ops| (text.replica, ops))
+    }
+
+    /// Loads a complete cold judging replica, timed from opening its read
+    /// transaction through trusted replay and the sequence check.
+    pub fn load_judging(&self, doc: DocId) -> Result<Option<(JudgingReplica, Duration, Duration)>> {
+        self.read_judging(doc, |text, _, start| {
+            let loaded = start.elapsed();
+            let visible = text.replica.visible();
+            let materialized = start.elapsed();
+            std::hint::black_box(&visible);
+            (JudgingReplica(text), loaded, materialized)
+        })
     }
 
     fn read_text<T>(
         &self,
         doc: DocId,
-        read: impl FnOnce(EgWalkerText, u64) -> T,
+        read: impl FnOnce(engine::Text, u64) -> T,
+    ) -> Result<Option<T>> {
+        self.read_judging(doc, |text, ops, _| read(text, ops))
+    }
+
+    fn read_judging<T>(
+        &self,
+        doc: DocId,
+        read: impl FnOnce(engine::Text, u64, Instant) -> T,
     ) -> Result<Option<T>> {
         let flight = self.admit()?;
         self.stopped.read_result((|| {
+            let start = Instant::now();
             let txn = flight.db.as_ref().expect("admitted read").begin_read()?;
             let rows = ReadRows::read(&txn)?;
             #[cfg(feature = "testkit")]
@@ -352,7 +447,7 @@ impl MetricsReader {
                 return Ok(None);
             }
             let text = engine::load_text(&rows, &self.versions, doc)?;
-            Ok(Some(read(text.replica, ops)))
+            Ok(Some(read(text, ops, start)))
         })())
     }
 }

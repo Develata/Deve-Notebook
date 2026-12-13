@@ -839,7 +839,7 @@ impl RunParams {
             replica_budget: args.num(
                 "replica-budget",
                 if super::production_requested(args)? {
-                    512 << 20
+                    super::LEDGER_RUN_REPLICA_BUDGET
                 } else {
                     0
                 },
@@ -871,7 +871,7 @@ impl RunParams {
 fn plan_parameters(params: &RunParams, imports: usize, production: bool) -> bool {
     let mut plan = RunParams::plan(imports);
     if production {
-        plan.replica_budget = params.replica_budget;
+        plan.replica_budget = super::LEDGER_RUN_REPLICA_BUDGET;
     }
     *params == plan
 }
@@ -1537,7 +1537,8 @@ pub fn eligibility(
     let rc = &launch.receipt;
     let mut r = Vec::new();
     // The role comes from the receipt alone (B6 second delta review 4).
-    if rc.role != Role::Official {
+    let production = rc.request_plan.is_some();
+    if rc.role != Role::Official && !production {
         r.push("a diagnostic run (--role diagnostic): never an official verdict".to_string());
     }
     // What the official preflight found (an official run with any of these
@@ -1629,12 +1630,12 @@ pub fn eligibility(
     // with the receipt; an official verdict needs it and the cidfile.
     match &launch.container_state {
         Some(c) => r.extend(c.disagreements(rc)),
-        None if rc.role == Role::Official => r.push(
+        None if rc.role == Role::Official || production => r.push(
             "no valid container state (--container-state): the container's exit is not evidenced from outside".to_string(),
         ),
         None => {}
     }
-    if rc.role == Role::Official && launch.cid.is_none() {
+    if (rc.role == Role::Official || production) && launch.cid.is_none() {
         r.push(
             "no cidfile (--cid): the container state is not tied to the run's container"
                 .to_string(),
@@ -1643,7 +1644,7 @@ pub fn eligibility(
     // The host's Low Power Mode (D40), from the host evidence: an official
     // verdict needs it off before and after the run (B6 third check 6,
     // fourth check 4).
-    if rc.role == Role::Official {
+    if rc.role == Role::Official || production {
         match &launch.host_evidence {
             Some(h) => {
                 r.extend(h.power_failures());
@@ -1654,7 +1655,9 @@ pub fn eligibility(
                 // in the artifact, not compared.
                 r.extend(h.window_reasons());
                 // The operating condition, confirmed by the operator.
-                r.extend(h.confirmation_failures());
+                if rc.role == Role::Official {
+                    r.extend(h.confirmation_failures());
+                }
             }
             None => r.push("the host's Low Power Mode is unknown: no --host-evidence".to_string()),
         }
@@ -1796,9 +1799,9 @@ pub fn cmd(args: &[String]) -> Result<()> {
     // Before anything is opened (B6 second delta review 1, 4): the output
     // directory for every role; for an official run, the preflight.
     receipt::probe_out_dir(&paths.out, &run_id)?;
-    let build_check = parsed
-        .get("build-receipt")
-        .map(|p| receipt::check_build(Path::new(p)));
+    let build_check = parsed.get("build-receipt").map(|p| {
+        receipt::check_build_for_run(Path::new(p), production && role == Role::Diagnostic)
+    });
     let cgroup_dir = sample::cgroup_dir();
     let cpuset = cgroup_dir.as_ref().and_then(|d| {
         std::fs::read_to_string(d.join("cpuset.cpus.effective"))
@@ -1863,6 +1866,13 @@ pub fn cmd(args: &[String]) -> Result<()> {
         input_checks(&meta, &cold, frames_sha256.as_deref())
     };
     let mut params = RunParams::from_args(&parsed, meta.imports.len())?;
+    anyhow::ensure!(
+        !production
+            || role != Role::Official
+            || params.replica_budget == super::LEDGER_RUN_REPLICA_BUDGET,
+        "the official ledger run requires replica_budget={}",
+        super::LEDGER_RUN_REPLICA_BUDGET
+    );
     params.people = meta.people.len();
     params.agents = meta.agents.len();
     let mut setup_audit: Option<serde_json::Value> = setup_audit;
@@ -1922,6 +1932,11 @@ pub fn cmd(args: &[String]) -> Result<()> {
         out: paths.out.display().to_string(),
         raw: raw_path.display().to_string(),
         params,
+        #[cfg(feature = "metrics")]
+        replica_charge_coefficients: production
+            .then_some(deve_ledger::store::JudgingReplica::COEFFICIENTS),
+        #[cfg(not(feature = "metrics"))]
+        replica_charge_coefficients: None,
         meta,
         host: host_block(),
         build: build_info(),
@@ -2423,7 +2438,7 @@ pub fn assemble(
     }
     // An import's single final materialization, over the whole run.
     for (class, v) in &wrep.materialize {
-        let (name, d): (String, Vec<u64>) = if class == "import_final" {
+        let (name, d): (String, Vec<u64>) = if class.starts_with("import_final") {
             (
                 format!("materialize_{class}_whole_run"),
                 v.iter().map(|x| x.1).collect(),
@@ -2636,7 +2651,7 @@ pub fn assemble(
     let mut gates = BTreeMap::new();
     gates.insert("keystroke_materialization_p95", keystroke);
     gates.insert("whole_process_peak", memory_gate);
-    let official_production =
+    let valid_production =
         !production.is_null() && eligibility.eligible && complete && correctness.passed;
     if !production.is_null() {
         for (name, threshold) in [
@@ -2644,7 +2659,7 @@ pub fn assemble(
             ("whole_process_peak", PEAK_BYTES),
         ] {
             let g = gates.get_mut(name).expect("observation");
-            g.verdict = if official_production {
+            g.verdict = if valid_production {
                 "observed"
             } else {
                 "not_evaluated"
@@ -2652,10 +2667,10 @@ pub fn assemble(
             production[name] = serde_json::json!({
                 "threshold": threshold, "measured": g.measured,
                 "over_target": g.measured.map(|n| n > threshold),
-                "classification": if official_production { "observed" } else { "diagnostic" },
+                "classification": if valid_production { "observed" } else { "diagnostic" },
             });
         }
-        production["d44_verdict"] = serde_json::json!(if official_production {
+        production["d44_verdict"] = serde_json::json!(if valid_production {
             match production["d44_measurements"]["within_d44_bounds"].as_bool() {
                 Some(true) => "pass",
                 Some(false) => "fail",
@@ -2664,17 +2679,8 @@ pub fn assemble(
         } else {
             "not_evaluated"
         });
-        production["validity"] = serde_json::json!(if official_production {
-            "valid"
-        } else if complete
-            && correctness.passed
-            && launch.worker_ok()
-            && rc.role == Role::Diagnostic
-        {
-            "diagnostic_checks_passed"
-        } else {
-            "invalid"
-        });
+        production["validity"] =
+            serde_json::json!(if valid_production { "valid" } else { "invalid" });
     }
 
     let memory = serde_json::json!({
@@ -2745,6 +2751,8 @@ pub fn assemble(
         plan_defaults,
         certifies: if production.is_null() {
             CERTIFIES
+        } else if rc.role == Role::Diagnostic {
+            "A valid diagnostic evaluates D44 on this run. D41 latency and worker VmHWM are diagnostic observations."
         } else {
             "On a valid official run, D44 binds the production-store index. D41 latency and worker VmHWM are observations."
         },

@@ -37,7 +37,9 @@ pub use crash::{
     with_crash_observer, with_repair_observer,
 };
 #[cfg(feature = "store-metrics")]
-pub use metrics::{AdmittedChanges, MetricsReader, MetricsSnapshot, Slice};
+pub use metrics::{
+    AdmittedChanges, JudgingReplica, MetricsReader, MetricsSnapshot, Slice, SliceTiming,
+};
 #[cfg(feature = "testkit")]
 pub use reads::ReadView;
 pub use requests::{PageAnswer, Receipt, RequestStatus};
@@ -452,6 +454,8 @@ impl Store {
             describe,
             #[cfg(feature = "store-metrics")]
             None,
+            #[cfg(feature = "store-metrics")]
+            None,
             run,
         )
     }
@@ -461,6 +465,7 @@ impl Store {
         clock: Clock<'_>,
         #[cfg(feature = "testkit")] describe: impl FnOnce(&T) -> CrashContent,
         #[cfg(feature = "store-metrics")] visible: Option<&mut metrics::Observation>,
+        #[cfg(feature = "store-metrics")] mut timing: Option<&mut metrics::DeliveryTiming>,
         run: impl FnOnce(&mut engine::Engine<'_, '_>) -> Result<T>,
     ) -> Result<T> {
         self.active_write()?;
@@ -496,11 +501,23 @@ impl Store {
                 return Ok(WriteOutcome::ObservationRefused(doc));
             }
             let output = run(&mut engine)?;
+            #[cfg(feature = "store-metrics")]
+            if let Some(timing) = timing.as_mut() {
+                timing.cut_end = Some(std::time::Instant::now());
+            }
             let (retained_bytes, replicas) = engine.finish(clock, self.retained_delivery_bytes)?;
             if let Some(retained_bytes) = retained_bytes {
                 #[cfg(feature = "testkit")]
                 crash::content(describe(&output), clock);
+                #[cfg(feature = "store-metrics")]
+                if let Some(timing) = timing.as_mut() {
+                    timing.commit_start = Some(std::time::Instant::now());
+                }
                 commit(txn)?;
+                #[cfg(feature = "store-metrics")]
+                if let Some(timing) = timing {
+                    timing.commit_end = Some(std::time::Instant::now());
+                }
                 self.retained_delivery_bytes = retained_bytes;
             } else {
                 drop(txn);

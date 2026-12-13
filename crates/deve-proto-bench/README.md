@@ -155,7 +155,7 @@ both deletes and inserts, multi-patch and empty transactions, a no-op patch, a p
 trailing element). The tests check the conversion, `endContent` equality on both kernels, the
 mismatch diagnostics, the caps, and the artifact's JSON shape.
 
-## P2d-3a: Spike 2 on the production ledger
+## P2d-3: Spike 2 on the production ledger
 
 Build with `cargo build --locked --release -p deve-proto-bench --features metrics`.
 Pass `--backend ledger` to setup and run. The default backend is the B6
@@ -181,21 +181,66 @@ are write calls and bytes, including redb housekeeping. Per-table
 attribution of writes belongs to M7.
 
 The cold read cache has a 16-entry LRU and a 96 MiB estimated text budget.
-The production judging cache uses a separate estimated-byte
-`--replica-budget`. The starting value is 512 MiB of store charge so the
-long histories and largest import can coexist in that cache. The production
-default remains 0. redb uses 64 MiB and the trial clone budget is 0 B.
-The receipt carries these budgets. The pending-frame pre-check stays
-inside the scheduled-to-viewer interval, and the report includes its
-duration and share. Raw request evidence carries commit return and viewer
-completion times. The OS page cache is left in place.
+The production judging cache for spike 2 is 184 MiB (192,937,984 bytes) of
+calibrated charge. The receipt records the budget and the four coefficients
+in events, inserted scalars, parent links and fixed-byte order. From the
+Mac calibration, all eight hot histories and all five completed imports
+sum to about 167.1 MB of charge, leaving about 25.8 MB for growth.
+The earlier short Docker diagnostic peaked at 386.9 MB VmHWM and 269.7 MB
+allocator live bytes. Adding the entire new charge budget and the 9.8 MB
+of import-op samples to the old VmHWM gives about 590 MB as a sizing
+comparison against the observed 600 MB line. The earlier cgroup had
+already reached its 768 MB limit with zero OOM kills and zero swap.
+The worker's new measured peaks determine how this estimate holds up.
+The store's production default is 0. redb uses 64 MiB and the trial clone
+budget is 0 B.
+
+The Mac M5 command checks an untouched ledger setup and copies it to a new
+work directory. It drops each detached judging replica in an allocation-only
+window and keeps the largest drop across cold replays and the incrementally
+built resident when available. Both cuts use the same eight hot histories.
+The second cut adds the five imported histories. A separate 10,240-event
+history repeats insert, undo, redo, revert of redo and redo, so 80% are
+control events. For each input, twenty new read transactions time replay
+and replay through `visible()`. The redb and OS page caches stay in place.
+The fit starts from `(95, 4, 35, 4096)`, scales by the largest observed
+heap-to-base ratio, and rounds each coefficient up. Mac M5 gave
+`(108, 5, 40, 4644)` with a largest charge/heap of 1.4944. The command
+prints the complete table, input digests, timing distributions and the
+2× check.
+
+```bash
+target/release/deve-proto-bench spike2-calibrate \
+  --setup-dir /path/to/pristine-setup --work-dir /path/to/new-calibration
+target/release/deve-proto-bench spike2-saturate \
+  --setup-dir /path/to/pristine-setup --work-dir /path/to/new-saturation
+```
+
+The independent saturation command continuously submits pre-signed,
+one-scalar entries on one writer. It measures transaction latencies and
+the throughput distributions across one-second buckets. The sync counts
+come from redb's file backend. The script runs it in its own cgroup on a
+copy before starting the worker or the host run window.
+
+The report's `production.m4` uses the independent schedule for offered
+requests and the viewer completion stamps for completed requests, with
+warm-up, window and drain accounted for at their boundaries. Each import
+frame (creating moves included) retains B6's chunk timestamp through the
+Immediate commit. Each slice reports frames, framed bytes and writer
+time through the store return. Its timing separates the frame cut
+(transaction open, validation, apply and row writes), finalization,
+commit, and the remaining time including cache publication. Final import
+materialization reports the cold replay time and the ensuing
+`visible()` time separately. The oracle still uses a cold replay.
+The pending-frame pre-check remains inside the scheduled-to-viewer
+interval and has its own duration and share.
 
 ### Docker Desktop procedure
 
 Use the `desktop-linux` context, Git with `clone --revision`, `jq`, and
 the pinned traces fetched using the commands above. The script uses a
-fresh arm64 Debian 13 image, a fresh named volume and three separate
-processes for setup, the measured worker and report. The worker's cgroup
+fresh arm64 Debian 13 image, a fresh named volume and separate
+processes for setup, the separate saturation measurement, the measured worker and report. The worker's cgroup
 has 768,000,000 bytes of RAM, zero swap and CPU set 0,1. The script
 retains the named volume and writes the image identity, setup checks,
 receipt, raw results, report and host/exit evidence to the chosen directory.
@@ -209,7 +254,11 @@ Before the candidate has been committed, append `--candidate` and pass the
 checkout and its present HEAD. The script checks that baseline's fresh clone
 and applies the local measurement edits in a diagnostic-only image.
 It preserves the patch, untracked-source archive and binary hashes.
-The diagnostic uses 60 s warm-up and 3 minutes of measurement.
+The diagnostic build receipt binds those inputs to the executable and
+records its clean baseline. Add `--full` for B6's full workload and
+end-to-end validity and D44 evaluation under the diagnostic role.
+Without `--full`, the diagnostic uses 60 s warm-up and 3 minutes of
+measurement. `P2D_REPLICA_BUDGET` is a diagnostic override.
 
 For the owner's single official run after review, use the reviewed commit
 and confirm AC power and disabled power-mode automation:
