@@ -289,6 +289,13 @@ pub(super) fn run(args: &Args) -> Result<Value> {
         .iter()
         .map(|(name, _)| (*name, owners_total.get(*name).copied().unwrap_or(0)))
         .collect();
+    let reach_bounds = (attribution_error.is_none() && unsupported == 0).then(|| {
+        let lower = reach_last_writes.values().sum::<u64>();
+        let upper = lower + rewrites + residual;
+        json!({"lower":lower, "upper":upper,
+            "lower_share_of_page_visits":lower as f64 / page_visits as f64,
+            "upper_share_of_page_visits":upper as f64 / page_visits as f64})
+    });
     ensure!(replay.metrics_snapshot()?.states()? == orig_cut.states()?);
     let stats_replay = replay.metrics_reach_stats()?;
     ensure!(
@@ -316,6 +323,7 @@ pub(super) fn run(args: &Args) -> Result<Value> {
             "committed_last_writes_label":if attribution_error.is_none() {"verified"} else {"unverified"},
             "per_table_last_write_pages":owners_total,
             "reach_last_write_pages":reach_last_writes,
+            "reach_pages_written_bounds":reach_bounds,
             "attributed_last_write_pages":assigned,
             "unreachable_last_write_pages":residual,
             "unclassified_last_write_pages":unsupported,
@@ -328,7 +336,8 @@ pub(super) fn run(args: &Args) -> Result<Value> {
             "early_write_stack":early_stack,
             "basis":"Last writes are matched to durable v3 roots, directories and allocator tables before the next replay transaction. Earlier visits to a repeated page and last visits unreachable from those roots have no recoverable table owner in this snapshot.",
         },
-        "reconciled":"Trace calls, bytes and syncs match counters at the same backend hook, checking completeness of the trace window. Attributed and residual last-write pages, unclassified last writes, and superseded visits sum to all traced page visits.",
+        "reconciled":"Trace calls, bytes and syncs match counters at the same backend hook, checking completeness of the trace window.",
+        "partition_by_construction":"Attributed, unreachable and unclassified last writes, plus superseded visits, partition the traced page visits.",
         "memory":super::resident(),
     }))
 }

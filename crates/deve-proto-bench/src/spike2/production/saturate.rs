@@ -9,6 +9,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 pub(in crate::spike2) fn cmd(args: &Args) -> Result<()> {
+    let source = crate::p2d::source_identity()?;
     let input = Path::new(args.get("setup-dir").context("--setup-dir required")?);
     let output = Path::new(
         args.get("work-dir")
@@ -117,7 +118,7 @@ pub(in crate::spike2) fn cmd(args: &Args) -> Result<()> {
             "schema": "deve-proto-bench/spike2-saturation/v1",
             "platform": [std::env::consts::OS, std::env::consts::ARCH],
             "profile":env!("DEVE_P2D_PROFILE"), "toolchain":env!("DEVE_P2D_RUSTC"),
-            "source":crate::p2d::source_identity(),
+            "source":source,
             "setup_frames_sha256": setup.audit["setup"]["frames_sha256"], "replica_budget_bytes": budget,
         "prepared_request_ids_and_digests_sha256": input_digest,
             "cache": "cold store open; redb and OS page caches left in place",

@@ -60,20 +60,24 @@ impl Reader {
         })
     }
 
-    /// Resolve the last write to each page against this commit's durable roots.
-    pub(super) fn owners(&mut self, mut remaining: BTreeSet<u64>) -> Result<Owners> {
+    fn primary_slot(&self) -> Result<(u8, [u8; 128])> {
         let mut header = [0; 320];
         read_at(&self.file, 0, &mut header)?;
         ensure!(header.starts_with(super::redb_header::MAGIC));
-        ensure!(
-            header[9] & 0b1100 == 0,
-            "expected exclusive single-phase commit"
-        );
+        let flags = header[9];
+        ensure!(flags & 0b1000 == 0, "redb primary slot is unflushed");
         ensure!(u64::from(u32::from_le_bytes(bytes(&header, 12)?)) == self.size);
         // page_store/header.rs:51–81, btree_base.rs:138–165.
-        let slot = 64 + 128 * usize::from(header[9] & 1);
+        let slot = 64 + 128 * usize::from(flags & 1);
         ensure!(header[slot] == 3, "unsupported redb file format");
-        let tx = u64::from_le_bytes(bytes(&header, slot + 104)?);
+        Ok((flags, bytes(&header, slot)?))
+    }
+
+    /// Resolve the last write to each page against this commit's durable roots.
+    pub(super) fn owners(&mut self, mut remaining: BTreeSet<u64>) -> Result<Owners> {
+        let (flags, slot) = self.primary_slot()?;
+        ensure!(flags & 0b100 == 0, "expected single-phase commit for M7");
+        let tx = u64::from_le_bytes(bytes(&slot, 104)?);
         ensure!(
             self.prior_tx.is_none_or(|prev| tx > prev),
             "redb commit did not advance"
@@ -100,8 +104,8 @@ impl Reader {
             owners,
         };
         for (system, present, root) in [(false, 1, 8), (true, 2, 40)] {
-            if header[slot + present] != 0 {
-                let number = u64::from_le_bytes(bytes(&header, slot + root)?);
+            if slot[present] != 0 {
+                let number = u64::from_le_bytes(bytes(&slot, root)?);
                 walk.directory(number, system, 0)?;
             }
         }
@@ -113,6 +117,92 @@ impl Reader {
         }
         Ok(walk.owners)
     }
+    // page_store/base.rs:90–130. The index is in units of the buddy order.
+    fn span(&self, number: u64) -> Result<(u64, u64)> {
+        let order = number >> 59;
+        ensure!(order <= 20, "invalid redb buddy order");
+        let count = 1 << order;
+        let index = (number & (0xf_ffff >> order)) * count;
+        let region = (number >> 20) & 0xf_ffff;
+        ensure!(
+            index + count <= self.region_data,
+            "invalid redb page number"
+        );
+        Ok((
+            1 + region * (self.region_headers + self.region_data) + self.region_headers + index,
+            count,
+        ))
+    }
+
+    fn read(&self, start: u64, count: u64) -> Result<Vec<u8>> {
+        let size = self.size;
+        let mut data = vec![0; usize::try_from(size * count)?];
+        read_at(&self.file, size * start, &mut data)?;
+        Ok(data)
+    }
+
+    /// P1 incident digest: full buddy allocations in root-first, left-to-right
+    /// order, separately for each durable user table.
+    pub(super) fn user_table_digests(&self) -> Result<serde_json::Value> {
+        let (_, slot) = self.primary_slot()?;
+        ensure!(slot[1] == 1, "missing redb user directory");
+        let mut result = serde_json::Map::new();
+        self.walk_tree(u64::from_le_bytes(bytes(&slot, 8)?), |data| {
+            if data[0] == 1 {
+                for (name, root) in directory_entries(data)? {
+                    let mut pages = 0;
+                    let sha256 = crate::spike2::corpus::sha256_stream(name, |output| {
+                        pages = 0;
+                        if let Some(root) = root {
+                            self.walk_tree(root, |data| {
+                                output.write_all(data)?;
+                                pages += data.len() as u64 / self.size;
+                                Ok(())
+                            })?;
+                        }
+                        Ok(())
+                    })?;
+                    ensure!(
+                        result
+                            .insert(
+                                name.to_owned(),
+                                serde_json::json!({
+                                    "reachable_pages":pages, "sha256":sha256
+                                })
+                            )
+                            .is_none(),
+                        "duplicate redb table {name}"
+                    );
+                }
+            }
+            Ok(())
+        })?;
+        Ok(serde_json::Value::Object(result))
+    }
+
+    fn walk_tree(&self, root: u64, mut visit: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
+        let mut pending = vec![(root, 0)];
+        while let Some((number, depth)) = pending.pop() {
+            ensure!(depth < 64, "redb tree depth");
+            let (start, count) = self.span(number)?;
+            let data = self.read(start, count)?;
+            match data[0] {
+                1 => {}
+                2 => {
+                    ensure!(count == 1, "unexpected multi-page branch");
+                    pending.extend(
+                        children(&data)?
+                            .into_iter()
+                            .rev()
+                            .map(|child| (child, depth + 1)),
+                    );
+                }
+                kind => bail!("unknown redb page {kind}"),
+            }
+            visit(&data)?;
+        }
+        Ok(())
+    }
 }
 
 struct Walk<'a> {
@@ -122,25 +212,6 @@ struct Walk<'a> {
 }
 
 impl Walk<'_> {
-    // page_store/base.rs:90–130. The index is in units of the buddy order.
-    fn span(&self, number: u64) -> Result<(u64, u64)> {
-        let order = number >> 59;
-        ensure!(order <= 20, "invalid redb buddy order");
-        let count = 1 << order;
-        let index = (number & (0xf_ffff >> order)) * count;
-        let region = (number >> 20) & 0xf_ffff;
-        ensure!(
-            index + count <= self.snapshot.region_data,
-            "invalid redb page number"
-        );
-        Ok((
-            1 + region * (self.snapshot.region_headers + self.snapshot.region_data)
-                + self.snapshot.region_headers
-                + index,
-            count,
-        ))
-    }
-
     fn claim(&mut self, owner: &str, start: u64, count: u64) {
         let pages: Vec<_> = self
             .remaining
@@ -158,16 +229,9 @@ impl Walk<'_> {
         }
     }
 
-    fn read(&self, start: u64, count: u64) -> Result<Vec<u8>> {
-        let size = self.snapshot.size;
-        let mut data = vec![0; usize::try_from(size * count)?];
-        read_at(&self.snapshot.file, size * start, &mut data)?;
-        Ok(data)
-    }
-
     fn directory(&mut self, number: u64, system: bool, depth: usize) -> Result<()> {
         ensure!(depth < 64, "redb directory depth");
-        let (start, count) = self.span(number)?;
+        let (start, count) = self.snapshot.span(number)?;
         self.claim(
             if system {
                 "redb/system_directory"
@@ -177,31 +241,11 @@ impl Walk<'_> {
             start,
             count,
         );
-        let data = self.read(start, count)?;
+        let data = self.snapshot.read(start, count)?;
         match data[0] {
             1 => {
-                // btree_base.rs:517–635: variable-width UTF-8 keys
-                // and variable-width InternalTableDefinition values.
-                let n = u16::from_le_bytes(bytes(&data, 2)?) as usize;
-                ensure!(n != 0, "empty redb directory leaf");
-                let mut key_start = 4 + 8 * n;
-                let mut value_start = u32::from_le_bytes(bytes(&data, 4 * n)?) as usize;
-                for i in 0..n {
-                    let key_end = u32::from_le_bytes(bytes(&data, 4 + 4 * i)?) as usize;
-                    let value_end = u32::from_le_bytes(bytes(&data, 4 + 4 * (n + i))?) as usize;
-                    let name = std::str::from_utf8(
-                        data.get(key_start..key_end).context("redb table name")?,
-                    )?;
-                    let definition = data
-                        .get(value_start..value_end)
-                        .context("redb table definition")?;
-                    // table_tree_base.rs:414–445: type 3 is a normal v3 table.
-                    ensure!(
-                        definition.first() == Some(&3),
-                        "unsupported redb table {name}"
-                    );
-                    if bytes::<1>(definition, 9)?[0] != 0 {
-                        let root = u64::from_le_bytes(bytes(definition, 10)?);
+                for (name, root) in directory_entries(&data)? {
+                    if let Some(root) = root {
                         let owner = if system {
                             format!("redb/{name}")
                         } else {
@@ -209,8 +253,6 @@ impl Walk<'_> {
                         };
                         self.table(root, &owner, system, 0)?;
                     }
-                    key_start = key_end;
-                    value_start = value_end;
                 }
             }
             2 => {
@@ -225,12 +267,12 @@ impl Walk<'_> {
 
     fn table(&mut self, number: u64, name: &str, system: bool, depth: usize) -> Result<()> {
         ensure!(depth < 64, "redb table depth");
-        let (start, count) = self.span(number)?;
+        let (start, count) = self.snapshot.span(number)?;
         if !system && !self.remaining.contains(&start) {
             return Ok(());
         }
         self.claim(name, start, count);
-        let data = self.read(start, 1)?;
+        let data = self.snapshot.read(start, 1)?;
         match data[0] {
             1 => {}
             2 => {
@@ -245,6 +287,37 @@ impl Walk<'_> {
     }
 }
 
+fn directory_entries(data: &[u8]) -> Result<Vec<(&str, Option<u64>)>> {
+    // btree_base.rs:517–635, variable-width keys and table definitions.
+    let n = u16::from_le_bytes(bytes(data, 2)?) as usize;
+    ensure!(n != 0, "empty redb directory leaf");
+    let mut key_start = 4 + 8 * n;
+    let mut value_start = u32::from_le_bytes(bytes(data, 4 * n)?) as usize;
+    let mut entries = Vec::with_capacity(n);
+    for i in 0..n {
+        let key_end = u32::from_le_bytes(bytes(data, 4 + 4 * i)?) as usize;
+        let value_end = u32::from_le_bytes(bytes(data, 4 + 4 * (n + i))?) as usize;
+        let name = std::str::from_utf8(data.get(key_start..key_end).context("redb table name")?)?;
+        let definition = data
+            .get(value_start..value_end)
+            .context("redb table definition")?;
+        // table_tree_base.rs:414–445, type 3 is a normal v3 table.
+        ensure!(
+            definition.first() == Some(&3),
+            "unsupported redb table {name}"
+        );
+        let root = if bytes::<1>(definition, 9)?[0] == 0 {
+            None
+        } else {
+            Some(u64::from_le_bytes(bytes(definition, 10)?))
+        };
+        entries.push((name, root));
+        key_start = key_end;
+        value_start = value_end;
+    }
+    Ok(entries)
+}
+
 fn children(data: &[u8]) -> Result<Vec<u64>> {
     // btree_base.rs:1974–1993: checksums precede the 8-byte child pointers.
     let count = u16::from_le_bytes(bytes(data, 2)?) as usize + 1;
@@ -257,6 +330,19 @@ fn children(data: &[u8]) -> Result<Vec<u64>> {
 mod tests {
     use super::*;
     use redb::TableDefinition;
+
+    fn changed_pages(before: &[u8], after: &[u8], size: u64) -> BTreeSet<u64> {
+        after
+            .chunks(size as usize)
+            .enumerate()
+            .filter_map(|(i, page)| {
+                let start = i * size as usize;
+                (before.get(start..start + page.len()) != Some(page)
+                    && page.iter().any(|&byte| byte != 0))
+                .then_some(i as u64)
+            })
+            .collect()
+    }
 
     #[test]
     fn m7_walks_redb_committed_directory_and_buddy_leaf() {
@@ -286,16 +372,7 @@ mod tests {
         write.commit().unwrap();
         let size = super::super::redb_header::read(&file).unwrap().page_size;
         let after = std::fs::read(&file).unwrap();
-        let mut writes: BTreeSet<_> = after
-            .chunks(size as usize)
-            .enumerate()
-            .filter_map(|(i, page)| {
-                let start = i * size as usize;
-                (before.get(start..start + page.len()) != Some(page)
-                    && page.iter().any(|&byte| byte != 0))
-                .then_some(i as u64)
-            })
-            .collect();
+        let mut writes = changed_pages(&before, &after, size);
         let unreachable = after.len() as u64 / size + 1;
         writes.insert(unreachable);
         let owners = Reader::open(&file, size).unwrap().owners(writes).unwrap();
@@ -304,6 +381,57 @@ mod tests {
         assert_eq!(owners["redb/user_directory"].len(), 1);
         assert!(owners["reach_L_op"].len() >= 7);
         assert!(owners["unreachable_at_commit"].contains(&unreachable));
+        db.close().unwrap();
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn m7_resolves_two_commits_with_unchanged_user_and_pending_free_system_pages() {
+        const REACH: TableDefinition<u16, &[u8]> = TableDefinition::new("reach_L_op");
+        const OTHER: TableDefinition<&str, &str> = TableDefinition::new("other");
+        let path = std::env::temp_dir().join(format!("p2d3-m7-two-commits-{}", std::process::id()));
+        std::fs::create_dir(&path).unwrap();
+        let file = path.join("index.redb");
+        let db = redb::Database::create(&file).unwrap();
+        let initial = std::fs::read(&file).unwrap();
+        let write = db.begin_write().unwrap();
+        {
+            let mut table = write.open_table(REACH).unwrap();
+            for key in 0..160 {
+                table.insert(key, [5; 80].as_slice()).unwrap();
+            }
+            write
+                .open_table(OTHER)
+                .unwrap()
+                .insert("one", "two")
+                .unwrap();
+        }
+        write.commit().unwrap();
+        let first = std::fs::read(&file).unwrap();
+        let size = super::super::redb_header::read(&file).unwrap().page_size;
+        let mut reader = Reader::open(&file, size).unwrap();
+        let first_owners = reader
+            .owners(changed_pages(&initial, &first, size))
+            .unwrap();
+        assert_eq!(first_owners["other"].len(), 1);
+
+        // Pin the first cut so overwritten tree pages enter the pending-free table.
+        let pinned = redb::ReadableDatabase::begin_read(&db).unwrap();
+        let write = db.begin_write().unwrap();
+        write
+            .open_table(REACH)
+            .unwrap()
+            .insert(0, [6; 80].as_slice())
+            .unwrap();
+        write.commit().unwrap();
+        let second = std::fs::read(&file).unwrap();
+        let second_owners = reader.owners(changed_pages(&first, &second, size)).unwrap();
+        assert!(!second_owners.contains_key("other"));
+        assert!(second_owners["reach_L_op"].len() < first_owners["reach_L_op"].len());
+        assert_eq!(second_owners["redb/system_directory"].len(), 1);
+        assert!(!second_owners["redb/data_pages_unreachable"].is_empty());
+        assert!(reader.owners(BTreeSet::new()).is_err());
+        drop(pinned);
         db.close().unwrap();
         std::fs::remove_dir_all(path).unwrap();
     }

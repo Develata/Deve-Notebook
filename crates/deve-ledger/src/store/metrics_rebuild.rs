@@ -4,11 +4,11 @@ use super::disk::{DocRow, OpRecord, ReadRows, Tab, WriteRows};
 use super::{Result, Store, StoreError, bytes, engine, reach};
 use crate::State;
 use deve_crdt::{text::TextReplica, tree::TreeReplica};
-use deve_model::{NodeId, Op, OpId};
-use redb::{ReadableDatabase, ReadableTable};
+use deve_model::{NodeId, Op, OpId, Target};
+use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 use sha2::{Digest, Sha256};
 use std::cell::Cell;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 thread_local! {
     static WORK: Cell<Option<[u64; 6]>> = const { Cell::new(None) };
@@ -31,27 +31,36 @@ pub struct MembershipSample {
     pub op: OpId,
     /// Candidates, excluding self and both kinds of direct dependency.
     pub candidates: Vec<OpId>,
-    /// Number known to be transitive L ancestors from signed dependencies.
-    pub transitive_l: usize,
-    /// Number known to be transitive R ancestors from signed parents.
-    pub transitive_r: usize,
+    /// Known transitive L ancestors from signed dependencies.
+    pub transitive_l: Vec<OpId>,
+    /// Known transitive R ancestors from signed parents.
+    pub transitive_r: Vec<OpId>,
     /// Number incomparable in both directions in the pre-rebuild L index.
     pub concurrent_l: usize,
+    /// Subset of `concurrent_l` from the questioner's document.
+    pub same_document_concurrent_l: usize,
 }
 
 /// Components of the digest, to localize a rebuild difference.
-#[derive(PartialEq, Eq)]
 pub struct AnswerDigest {
     /// All stable table bytes and the complete visible/control results.
     pub stable: [u8; 32],
-    /// All counter keys and values except the delivery prefix's four counters.
-    pub counters: [u8; 32],
-    /// The counter rows included in the digest, for comparing a mismatch.
-    pub counter_rows: Vec<(Vec<u8>, Vec<u8>)>,
     /// Fixed op/candidate identities and the answers in both indexes.
     pub membership: [u8; 32],
-    /// Digest of all three components in field order.
-    pub combined: [u8; 32],
+    /// False answers for signed transitive ancestors, separately for L and R.
+    pub false_transitive_l_r: [usize; 2],
+    /// Positive non-direct queries requiring a trie hit, separately for L and R.
+    pub cross_chain_positive_l_r: [usize; 2],
+}
+
+/// Reach allocation rows on the same snapshot as the admitted population.
+#[derive(PartialEq, Eq)]
+pub struct ReachAllocation {
+    /// Number of admitted operations, from the primary DAG log.
+    pub admitted: u64,
+    /// L then R, each with op rows, chain rows, node rows, sum of chain lengths,
+    /// next chain and next node.
+    pub l_r: [[u64; 6]; 2],
 }
 
 impl MembershipSample {
@@ -102,6 +111,11 @@ fn transitive_candidates(
     Ok(found)
 }
 
+fn draw(ids: &[OpId], offset: usize) -> impl Iterator<Item = OpId> + '_ {
+    let count = ids.len().min(256);
+    (0..count).map(move |i| ids[(offset + i * ids.len() / count) % ids.len()])
+}
+
 impl Store {
     /// Runs the ordinary rebuild. Returns projection frame reads, operation
     /// row reads, reach writes, request headers, claim pages and tree log rows.
@@ -123,10 +137,16 @@ impl Store {
             let txn = self.db.begin_read()?;
             let rows = ReadRows::read(&txn)?;
             let mut admitted = Vec::new();
+            let mut by_doc = BTreeMap::<_, Vec<_>>::new();
             for entry in rows[Tab::Ops].iter()? {
                 let (key, value) = entry?;
-                if OpRecord::decode(value.value())?.state == State::Admitted {
-                    admitted.push(OpId(bytes::fixed(key.value())?));
+                let record = OpRecord::decode(value.value())?;
+                if record.state == State::Admitted {
+                    let id = OpId(bytes::fixed(key.value())?);
+                    admitted.push(id);
+                    if let Target::Doc(doc) = record.header.target {
+                        by_doc.entry(doc).or_default().push(id);
+                    }
                 }
             }
             let query = reach::Query::new(&rows, reach::Index::L);
@@ -149,23 +169,37 @@ impl Store {
                 let mut candidates = l.clone();
                 candidates.extend(r.iter().copied().filter(|candidate| !l.contains(candidate)));
                 let mut concurrent_l = 0;
+                let mut same_document_concurrent_l = 0;
                 let mut spare = Vec::new();
-                // Rotate an evenly spaced draw over the entire admitted set.
-                let draw = admitted.len().min(256);
-                for j in 0..draw {
-                    let candidate = admitted[(i + (j * admitted.len()) / draw) % admitted.len()];
-                    if excluded.contains(&candidate) || candidates.contains(&candidate) {
+                let local = match op.target {
+                    Target::Doc(doc) => by_doc[&doc].as_slice(),
+                    _ => &[],
+                };
+                // Reserve up to two same-document pairs, then draw globally.
+                let local_draw = draw(local, i).map(|id| (id, true));
+                let global_draw = draw(&admitted, i).map(|id| (id, false));
+                for (candidate, local) in local_draw.chain(global_draw) {
+                    if (local && same_document_concurrent_l >= 2)
+                        || excluded.contains(&candidate)
+                        || candidates.contains(&candidate)
+                    {
                         continue;
                     }
-                    if !query.member(&op, candidate)?
-                        && !query.member(&admitted_op(self, &rows, candidate)?, id)?
-                    {
-                        concurrent_l += 1;
-                        candidates.push(candidate);
-                        if candidates.len() == MembershipSample::K {
-                            break;
+                    if !query.member(&op, candidate)? {
+                        let other = admitted_op(self, &rows, candidate)?;
+                        if !query.member(&other, id)? {
+                            concurrent_l += 1;
+                            same_document_concurrent_l += usize::from(
+                                matches!(op.target, Target::Doc(_)) && op.target == other.target,
+                            );
+                            candidates.push(candidate);
+                            if candidates.len() == MembershipSample::K {
+                                break;
+                            }
+                            continue;
                         }
-                    } else if spare.len() < MembershipSample::K {
+                    }
+                    if spare.len() < MembershipSample::K && !spare.contains(&candidate) {
                         spare.push(candidate);
                     }
                 }
@@ -174,12 +208,28 @@ impl Store {
                 samples.push(MembershipSample {
                     op: id,
                     candidates,
-                    transitive_l: l.len(),
-                    transitive_r: r.len(),
+                    transitive_l: l,
+                    transitive_r: r,
                     concurrent_l,
+                    same_document_concurrent_l,
                 });
             }
             Ok(samples)
+        })
+    }
+
+    /// Read both indexes' allocation counters and their corresponding row invariants.
+    pub fn metrics_reach_allocation(&self) -> Result<ReachAllocation> {
+        self.run_read(|| {
+            let txn = self.db.begin_read()?;
+            let rows = ReadRows::read(&txn)?;
+            Ok(ReachAllocation {
+                admitted: rows[Tab::DagLog].len()?,
+                l_r: [
+                    reach::Index::L.allocation(&rows)?,
+                    reach::Index::R.allocation(&rows)?,
+                ],
+            })
         })
     }
 
@@ -189,30 +239,22 @@ impl Store {
             let txn = self.db.begin_read()?;
             let rows = ReadRows::read(&txn)?;
             let mut hash = Sha256::new();
-            let mut counters = Sha256::new();
-            let mut counter_rows = Vec::new();
             for &tab in Tab::ALL {
                 if tab.name().starts_with("reach_") || tab == Tab::Delivery {
                     continue;
                 }
-                let digest = if tab == Tab::Counters {
-                    &mut counters
-                } else {
-                    &mut hash
-                };
-                feed(digest, tab.name().as_bytes());
+                feed(&mut hash, tab.name().as_bytes());
                 for entry in rows[tab].iter()? {
                     let (key, value) = entry?;
                     if tab == Tab::Counters
-                        && super::commits::DELIVERY_COUNTERS.contains(&key.value())
+                        && (super::commits::DELIVERY_COUNTERS.contains(&key.value())
+                            || reach::Index::L.has_allocation_counter(key.value())
+                            || reach::Index::R.has_allocation_counter(key.value()))
                     {
                         continue;
                     }
-                    if tab == Tab::Counters {
-                        counter_rows.push((key.value().to_vec(), value.value().to_vec()));
-                    }
-                    feed(digest, key.value());
-                    feed(digest, value.value());
+                    feed(&mut hash, key.value());
+                    feed(&mut hash, value.value());
                 }
             }
             feed(&mut hash, format!("{:?}", self.tree.nodes()).as_bytes());
@@ -231,6 +273,8 @@ impl Store {
                 feed(&mut hash, format!("{:?}", text.control()).as_bytes());
             }
             let mut membership = Sha256::new();
+            let mut false_transitive_l_r = [0; 2];
+            let mut cross_chain_positive_l_r = [0; 2];
             for sample in samples {
                 let op = admitted_op(self, &rows, sample.op)?;
                 feed(&mut membership, &sample.op.0);
@@ -242,31 +286,33 @@ impl Store {
                 let r = reach::Query::new(&rows, reach::Index::R);
                 for &candidate in &sample.candidates {
                     feed(&mut membership, &candidate.0);
-                    membership.update([
-                        u8::from(l.member(&op, candidate)?),
-                        u8::from(r.member(&op, candidate)?),
-                    ]);
+                    for (i, (query, known)) in
+                        [(&l, &sample.transitive_l), (&r, &sample.transitive_r)]
+                            .into_iter()
+                            .enumerate()
+                    {
+                        let answer = query.member(&op, candidate)?;
+                        membership.update([u8::from(answer)]);
+                        if answer {
+                            cross_chain_positive_l_r[i] +=
+                                usize::from(query.metrics_requires_trie_hit(&op, candidate)?);
+                        } else {
+                            false_transitive_l_r[i] += usize::from(known.contains(&candidate));
+                        }
+                    }
                 }
             }
-            let stable: [u8; 32] = hash.finalize().into();
-            let counters: [u8; 32] = counters.finalize().into();
-            let membership: [u8; 32] = membership.finalize().into();
-            let mut whole = Sha256::new();
-            for part in [&stable, &counters, &membership] {
-                feed(&mut whole, part);
-            }
             Ok(AnswerDigest {
-                stable,
-                counters,
-                counter_rows,
-                membership,
-                combined: whole.finalize().into(),
+                stable: hash.finalize().into(),
+                membership: membership.finalize().into(),
+                false_transitive_l_r,
+                cross_chain_positive_l_r,
             })
         })
     }
 
-    /// Negative control for a disposable copy. Make one transitive L ancestor
-    /// have an unallocated chain while keeping its primary op and L row decodable.
+    /// Copy-only negative control. Permanently corrupts one L row on the
+    /// disposable store copy. Never call on a live store or retained input.
     pub fn metrics_corrupt_l_chain(&mut self, id: OpId) -> Result<()> {
         self.active_write()?;
         let txn = super::immediate(&self.db)?;
@@ -279,7 +325,9 @@ impl Store {
                 .copy_from_slice(&u64::MAX.to_be_bytes());
             rows.put(Tab::ReachLOp, &id.0, &row)?;
         }
-        super::commit(txn)
+        let result = super::commit(txn);
+        self.write_exit(result.is_err());
+        result
     }
 }
 

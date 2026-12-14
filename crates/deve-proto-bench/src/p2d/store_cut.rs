@@ -5,7 +5,9 @@ use crate::args::Args;
 use crate::spike2::corpus::{SetupMeta, parse_hex32, sha256_file};
 use crate::spike2::ids::Repo;
 use anyhow::{Context, Result, ensure};
-use deve_ledger::store::{AnswerDigest, MembershipSample, OpenProfile, Options, Store};
+use deve_ledger::store::{
+    AnswerDigest, MembershipSample, OpenProfile, Options, ReachAllocation, Store,
+};
 use deve_model::{BranchId, NodeId, Target};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
@@ -181,24 +183,29 @@ pub(super) fn m8(args: &Args) -> Result<Value> {
     cut.copy(work)?;
     let mut store = Store::open(work, cut.repo.id, Options::default(), &|| None)?;
     let samples = store.metrics_membership_samples()?;
-    let (transitive_l, transitive_r, concurrent_l) =
-        samples.iter().fold((0, 0, 0), |(l, r, c), sample| {
-            (
-                l + sample.transitive_l,
-                r + sample.transitive_r,
-                c + sample.concurrent_l,
-            )
-        });
+    let transitive_l = samples.iter().map(|s| s.transitive_l.len()).sum::<usize>();
+    let transitive_r = samples.iter().map(|s| s.transitive_r.len()).sum::<usize>();
+    let concurrent_l = samples.iter().map(|s| s.concurrent_l).sum::<usize>();
+    let same_document = samples
+        .iter()
+        .map(|s| s.same_document_concurrent_l)
+        .sum::<usize>();
     ensure!(
-        transitive_l > 0 && transitive_r > 0 && concurrent_l > 0,
+        transitive_l > 0 && transitive_r > 0 && same_document > 0,
         "M8 missing membership coverage"
     );
     let control = samples
         .iter()
-        .find(|sample| sample.transitive_l > 0)
+        .find(|sample| !sample.transitive_l.is_empty())
         .unwrap();
-    let target = control.candidates[0];
+    let target = control.transitive_l[0];
     let before = store.metrics_answer_digest(&samples)?;
+    ensure!(
+        before.false_transitive_l_r == [0, 0],
+        "M8 false signed transitive answer before rebuild: {:?}",
+        before.false_transitive_l_r
+    );
+    let before_allocation = store.metrics_reach_allocation()?;
     note_uptime("M8 rebuild");
     let start = Instant::now();
     heap::reset_peak();
@@ -210,42 +217,88 @@ pub(super) fn m8(args: &Args) -> Result<Value> {
         "M8 empty rebuild counters"
     );
     let after = store.metrics_answer_digest(&samples)?;
+    ensure!(
+        after.false_transitive_l_r == [0, 0],
+        "M8 false signed transitive answer after rebuild: {:?}",
+        after.false_transitive_l_r
+    );
+    ensure!(
+        before.stable == after.stable,
+        "M8 stable answers changed after rebuild"
+    );
+    ensure!(
+        before.membership == after.membership,
+        "M8 sampled membership answers changed after rebuild"
+    );
+    let after_allocation = store.metrics_reach_allocation()?;
+    let allocation = verify_reach_allocation(&before_allocation, &after_allocation)?;
     store.metrics_corrupt_l_chain(target)?;
     let corrupted = store.metrics_answer_digest(&samples)?;
     ensure!(
-        after != corrupted
-            && after.membership != corrupted.membership
+        after.membership != corrupted.membership
             && after.stable == corrupted.stable
-            && after.counters == corrupted.counters,
-        "M8 one-row negative control did not change membership alone"
+            && corrupted.false_transitive_l_r[0] > 0
+            && store.metrics_reach_allocation()? == after_allocation,
+        "M8 one-row negative control did not change sampled L membership alone"
     );
     store.close()?;
-    Ok(
-        json!({"label":if before == after {"verified"} else {"unverified"},
+    Ok(json!({"label":"verified",
         "rebuild_execution_label":"verified","store_sha256":cut.sha,"cache":CACHE,
         "wall_ns":distribution(&[elapsed]), "peak_heap_bytes":peak, "run_peak_heap_bytes":heap::run_peak_bytes(),
         "primary_read_calls":{"projection_frames":work_counts[0],"ops":work_counts[1],
             "requests":work_counts[3],"claim_pages":work_counts[4],"tree_log":work_counts[5]},
         "index_put_calls":work_counts[2],
-        "answers":{"match":before == after,"before":answer_components(&before),"after":answer_components(&after)},
+        "answers":{"label":"verified (sampled membership; full stable digest)",
+            "match":true,"before":answer_components(&before),"after":answer_components(&after)},
+        "reach_allocation":allocation,
         "membership_sample":{"stride":MembershipSample::STRIDE,"candidates_per_op_target":MembershipSample::K,
             "ops":samples.len(),"candidate_pairs":samples.iter().map(|s| s.candidates.len()).sum::<usize>(),
-            "transitive_l":transitive_l,"transitive_r":transitive_r,"concurrent_l":concurrent_l},
+            "transitive_l":transitive_l,"transitive_r":transitive_r,"concurrent_l":concurrent_l,
+            "same_document_concurrent_l":same_document,
+            "concurrent_basis":"incomparable in both directions in the pre-rebuild L index",
+            "cross_chain_positive_basis":"positive non-direct answers with no covering same-chain direct dependency; requires a trie hit"},
         "negative_control":{"label":"verified","table":"reach_L_op","op":crate::spike2::store::hex(&control.op.0),
+            "scope":"one sampled L ancestor row on the disposable copy; no R control",
             "changed_row":crate::spike2::store::hex(&target.0),"chain_set_to":u64::MAX,
             "digest_after_corruption":answer_components(&corrupted)},
-        "memory":super::resident()}),
+        "memory":super::resident()}))
+}
+
+fn verify_reach_allocation(before: &ReachAllocation, after: &ReachAllocation) -> Result<Value> {
+    ensure!(
+        before.admitted == after.admitted,
+        "M8 admitted count changed after rebuild"
+    );
+    let mut indexes = serde_json::Map::new();
+    for (i, index) in ["L", "R"].into_iter().enumerate() {
+        let [ops, chains, nodes, chain_lengths, next_chain, next_node] = after.l_r[i];
+        ensure!(
+            ops == before.l_r[i][0] && ops == after.admitted,
+            "M8 {index} reach op rows changed or differ from admitted count"
+        );
+        ensure!(
+            next_chain == chains && next_node == nodes && chain_lengths == after.admitted,
+            "M8 {index} allocation invariant failed: {ops} op rows, {chains} chain rows, {nodes} node rows, {chain_lengths} summed chain lengths, next_chain {next_chain}, next_node {next_node}"
+        );
+        let counts = |[ops, chains, nodes, lengths, next_chain, next_node]: [u64; 6]| {
+            json!({"op_rows":ops,"chain_rows":chains,"node_rows":nodes,
+                "sum_chain_lengths":lengths,"next_chain":next_chain,"next_node":next_node})
+        };
+        indexes.insert(
+            index.into(),
+            json!({"before":counts(before.l_r[i]), "after":counts(after.l_r[i])}),
+        );
+    }
+    Ok(
+        json!({"label":"re-derived, verified by row invariants", "admitted":after.admitted,
+        "basis":"reach/disk.rs reset, Writer::allocate and Writer::new_chain allocate from zero; reach/mod.rs push updates chain length to pos + 1 and puts one op row per admission",
+        "indexes":indexes}),
     )
 }
 
 fn answer_components(digest: &AnswerDigest) -> Value {
     use crate::spike2::store::hex;
-    let rows: serde_json::Map<_, _> = digest
-        .counter_rows
-        .iter()
-        .map(|(key, value)| (String::from_utf8_lossy(key).into_owned(), json!(hex(value))))
-        .collect();
-    json!({"combined_sha256":hex(&digest.combined),"stable_sha256":hex(&digest.stable),
-        "counters_sha256":hex(&digest.counters),"counter_rows_encoded_hex":rows,
-        "membership_sha256":hex(&digest.membership)})
+    json!({"stable_sha256":hex(&digest.stable), "membership_sha256":hex(&digest.membership),
+        "false_signed_transitive_l_r":digest.false_transitive_l_r,
+        "cross_chain_positive_l_r":digest.cross_chain_positive_l_r})
 }

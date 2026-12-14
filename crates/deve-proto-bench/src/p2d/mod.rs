@@ -34,8 +34,6 @@ fn machine_command(command: &str, args: &[&str]) -> Option<String> {
 }
 
 fn machine() -> Result<Value> {
-    option_env!("DEVE_BUILD_COMMIT")
-        .context("build P2d measurements with DEVE_BUILD_COMMIT (see README)")?;
     Ok(json!({
         "os": machine_command("uname", &["-a"]),
         "hardware": machine_command("sysctl", &["-n", "machdep.cpu.brand_string"])
@@ -43,16 +41,35 @@ fn machine() -> Result<Value> {
         "uptime_before": machine_command("uptime", &[]),
         "toolchain": env!("DEVE_P2D_RUSTC"),
         "profile": env!("DEVE_P2D_PROFILE"),
-        "source":source_identity(),
+        "source":source_identity()?,
         "role": if cfg!(target_os = "macos") { "shared Mac diagnostic" } else { "standalone container measurement" },
     }))
 }
 
-pub(crate) fn source_identity() -> Value {
-    json!({
-        "commit":option_env!("DEVE_BUILD_COMMIT"),
+pub(crate) fn source_identity() -> Result<Value> {
+    let commit = option_env!("DEVE_BUILD_COMMIT")
+        .filter(|commit| !commit.is_empty())
+        .context("build P2d measurements with DEVE_BUILD_COMMIT (see README)")?;
+    Ok(json!({
+        "commit":commit,
         "working_tree_diff_sha256":option_env!("DEVE_DIAGNOSTIC_SOURCE"),
-    })
+    }))
+}
+
+fn mark_invalid(value: &mut Value) {
+    match value {
+        Value::Object(fields) => {
+            for (key, value) in fields {
+                if key.ends_with("label") {
+                    *value = json!("diagnostic_of_invalid_run");
+                } else {
+                    mark_invalid(value);
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(mark_invalid),
+        _ => {}
+    }
 }
 
 fn ns(value: Duration) -> u64 {
@@ -98,8 +115,7 @@ pub fn cmd(name: &str, raw: &[String]) -> Result<()> {
         _ => bail!("unknown measurement {name}"),
     };
     if validity == Some("invalid") {
-        result["measurement_label"] = result["label"].clone();
-        result["label"] = json!("diagnostic_of_invalid_run");
+        mark_invalid(&mut result);
     }
     println!(
         "{}",
@@ -145,4 +161,30 @@ fn resident() -> Value {
         "resident_bytes":kb("VmRSS:").or_else(mac_rss),
         "cgroup_peak_bytes":cgroup_value("memory.peak"), "cgroup_current_bytes":cgroup_value("memory.current"),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn p2d_invalid_run_relabels_results_at_every_depth() {
+        let mut result = json!({
+            "label":"verified",
+            "index_attribution":{"committed_last_writes_label":"verified"},
+            "samples":[{"negative_control":{"label":"verified"}}, {"label":"unverified"}],
+            "counts":{"labelled_rows":1},
+        });
+        mark_invalid(&mut result);
+        let label = "diagnostic_of_invalid_run";
+        assert_eq!(
+            result,
+            json!({
+                "label":label,
+                "index_attribution":{"committed_last_writes_label":label},
+                "samples":[{"negative_control":{"label":label}}, {"label":label}],
+                "counts":{"labelled_rows":1},
+            })
+        );
+    }
 }

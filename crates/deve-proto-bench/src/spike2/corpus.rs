@@ -310,7 +310,16 @@ pub fn sha256_file(path: &Path) -> Result<String> {
 /// Lowercase-hex SHA-256 of `bytes`, piped on stdin into `sha256sum` or
 /// `shasum -a 256` (no new crate). A missing tool is an error.
 pub fn sha256_bytes(bytes: &[u8]) -> Result<String> {
-    use std::io::Write;
+    sha256_stream(format_args!("{} bytes", bytes.len()), |input| {
+        Ok(input.write_all(bytes)?)
+    })
+}
+
+/// Hash a byte stream without retaining it in the caller's memory.
+pub(crate) fn sha256_stream(
+    description: impl std::fmt::Display,
+    mut feed: impl FnMut(&mut dyn std::io::Write) -> Result<()>,
+) -> Result<String> {
     use std::process::Stdio;
     let tools: [(&str, &[&str]); 2] = [("sha256sum", &[]), ("shasum", &["-a", "256"])];
     for (tool, args) in tools {
@@ -324,9 +333,10 @@ pub fn sha256_bytes(bytes: &[u8]) -> Result<String> {
             continue;
         };
         let mut stdin = child.stdin.take().context("the hash tool's stdin")?;
-        stdin.write_all(bytes)?;
+        let fed = feed(&mut stdin);
         drop(stdin);
         let out = child.wait_with_output()?;
+        fed?;
         if out.status.success() {
             let text = String::from_utf8(out.stdout)?;
             let h = text
@@ -336,7 +346,7 @@ pub fn sha256_bytes(bytes: &[u8]) -> Result<String> {
             return Ok(h.to_ascii_lowercase());
         }
     }
-    bail!("no sha256sum or shasum to hash {} bytes", bytes.len())
+    bail!("no sha256sum or shasum to hash {description}")
 }
 
 /// The endContent rule of a trace (module docs).

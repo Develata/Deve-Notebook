@@ -49,7 +49,7 @@ pub use metrics::{
 #[cfg(feature = "store-metrics")]
 pub use metrics_open::OpenProfile;
 #[cfg(feature = "store-metrics")]
-pub use metrics_rebuild::{AnswerDigest, MembershipSample};
+pub use metrics_rebuild::{AnswerDigest, MembershipSample, ReachAllocation};
 #[cfg(feature = "store-metrics")]
 pub use reach::measurement::MemoryIndex;
 #[cfg(feature = "testkit")]

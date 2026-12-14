@@ -10,6 +10,7 @@ use crate::spike2::corpus::{sha256_bytes, sha256_file};
 use anyhow::{Context, Result, ensure};
 use deve_ledger::store::MemoryIndex;
 use serde_json::{Value, json};
+use std::path::Path;
 use std::time::Instant;
 
 fn measure(input: Input, recorded: &Value) -> Result<Value> {
@@ -106,11 +107,38 @@ fn measure(input: Input, recorded: &Value) -> Result<Value> {
 }
 
 pub(super) fn run(args: &Args) -> Result<Value> {
-    let db = required(args, "db")?;
-    let setup = required(args, "setup")?;
-    let p1 = required(args, "p1-record")?;
+    let inputs = [
+        required(args, "db")?,
+        required(args, "setup")?,
+        required(args, "p1-record")?,
+    ];
+    let work = required(args, "work-dir")?;
+    std::fs::create_dir(work).context("S3 requires a new work directory for its input copies")?;
+    let [db, setup, p1] =
+        ["spike2.redb", "setup.redb", "p1-record.json"].map(|name| work.join(name));
+    let [db_hash, setup_hash, p1_hash] = [
+        sha256_file(inputs[0])?,
+        sha256_file(inputs[1])?,
+        sha256_file(inputs[2])?,
+    ];
+    for ((input, copy), digest) in
+        inputs
+            .into_iter()
+            .zip([&db, &setup, &p1])
+            .zip([&db_hash, &setup_hash, &p1_hash])
+    {
+        std::fs::copy(input, copy)
+            .with_context(|| format!("copying {} for S3", input.display()))?;
+        ensure!(
+            sha256_file(copy)? == *digest,
+            "S3 copy digest differs for {}",
+            input.display()
+        );
+    }
+    let db_tables = user_tables(&db)?;
+    let setup_tables = user_tables(&setup)?;
     let recorded: Value = serde_json::from_reader(std::fs::File::open(p1)?)?;
-    let spike = Spike2::read(db, setup)?;
+    let spike = Spike2::read(&db, &setup)?;
     let interleaved = spike.interleaved(0x5eed_0001)?;
     drop(spike);
     let mut measurements = Vec::new();
@@ -132,8 +160,22 @@ pub(super) fn run(args: &Args) -> Result<Value> {
     }
     Ok(json!({
         "label":"verified", "cache":"in-memory indexes, source reads retain OS cache",
-        "sources":{"spike2_sha256":sha256_file(db)?, "setup_sha256":sha256_file(setup)?, "p1_record_sha256":sha256_file(p1)?},
+        "sources":{
+            "spike2_sha256":db_hash, "setup_sha256":setup_hash, "p1_record_sha256":p1_hash,
+            "spike2_user_tables":db_tables, "setup_user_tables":setup_tables,
+            "basis":"input hashes matched to fresh copies before redb opens them; per user table, SHA-256 of full reachable page allocations in root-first left-to-right order from the durable slot",
+        },
         "graph_encoding":"for each op in order: parents count then IDs, auth count then IDs, all u32 LE",
         "samples":measurements
     }))
+}
+
+fn user_tables(path: &Path) -> Result<Value> {
+    let header = super::redb_header::read(path)?;
+    ensure!(
+        !header.recovery_required,
+        "S3 input needs recovery: {}",
+        path.display()
+    );
+    super::redb_pages::Reader::open(path, header.page_size)?.user_table_digests()
 }

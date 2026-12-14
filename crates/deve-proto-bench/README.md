@@ -338,36 +338,58 @@ When using a reported run, pass `--run-validity` with its
 | M8 | `"$E/bin/metrics" p2d-m8 --store-dir "$CUT" --work-dir "$E/m8"` |
 | H4 | `"$E/bin/fixtures" p2d-h4 --work-dir "$E/h4"` |
 | A1 | `"$E/bin/fixtures" p2d-a1 --work-dir "$E/a1"` |
-| S3 | `"$E/bin/metrics" p2d-s3 --db "$E/p1/spike2.redb" --setup "$E/p1/setup.redb" --p1-record docs/research/2026-12-02-p1-reachability.json` |
+| S3 | `"$E/bin/metrics" p2d-s3 --db "$E/p1/spike2.redb" --setup "$E/p1/setup.redb" --p1-record docs/research/2026-12-02-p1-reachability.json --work-dir "$E/s3"` |
 | K6 | `"$E/bin/metrics" p2d-k6 --store-dir "$CUT" --work-dir "$E/k6"` |
 
 The JSON reports record the build commit and the candidate source digest
 compiled into the executable, the build compiler and profile, machine,
-cache condition, input digests and coverage. The Docker candidate digest
-covers the patch and untracked-file archive recorded by the build.
+cache condition, input digests and coverage. The profile name is Cargo's
+`PROFILE`. The Docker candidate digest covers the patch and untracked-file
+archive recorded by the build. Local candidates use the hash of `source.diff`
+above. A `null` digest means one was not supplied. Calibrate, saturate and
+the standalone measurements require `DEVE_BUILD_COMMIT` at build time.
 Mac timings are shared-machine diagnostics. H4 uses five fresh copies per
-case and history size. An untimed append primes each handle and produces
-the same pre-measurement history. H4 records each trial and the distributions. M1
+case and history size, with a new redb handle per trial. An untimed append
+primes each handle and produces the same pre-measurement history. Earlier
+`warm_hit` numbers used a different redb cache condition and are incomparable.
+H4 records each trial and the distributions. M1
 measures each detail shape in its own process so allocator retention from
 the first shape does not affect the second. M2's zero replica clones are
 inferred from a source scan of the trial, rollback and restore paths.
 M6 also measures automatic check selection on an independent copy. Its
 backend reads can come from the OS page cache.
 
-M8 hashes stable rows, visible characters and control state. It hashes all
-`Counters` rows except `generation`, `next_commit`, `evicted_through` and
-`fp_evicted`, which track delivery and restart on rebuild. The same sampled
-questions are asked before and after the rebuild in both indexes. Candidates
-include transitive ancestors found from signed dependencies and concurrent
-ops drawn across the admitted set using the pre-rebuild L index in both
-directions. Self and direct dependencies are excluded, and the output
-gives realized coverage. The negative control changes one sampled ancestor's
-L chain on the disposable copy and requires the membership digest to change.
+M8 fails on a change in the stable digest or in the sampled L/R answers.
+The stable digest covers stable rows, visible characters and control state.
+It excludes the four reach allocation counters and `generation`, `next_commit`,
+`evicted_through` and `fp_evicted`, which track delivery and restart on rebuild.
+Each index keeps its admitted op-row count. After rebuild, `next_chain` and
+`next_node` equal their respective table row counts, and the sum of chain
+lengths equals the admitted DAG log count. The output records before and after
+values. `reach/disk.rs` (`reset`, `Writer::new_chain`, `Writer::allocate`)
+allocates from zero, and `reach/mod.rs::push` updates one op row and the
+chain length to its position plus one for each admission. Different admission
+orders can produce different chain and trie allocations.
+
+M8 asserts that every sampled transitive ancestor from signed dependencies
+answers true before and after, and excludes self and direct dependencies.
+It first draws concurrent candidates from the same document, then from the
+whole admitted set, using the pre-rebuild L index in both directions.
+Coverage includes same-document concurrent pairs and, before and after,
+positive answers per index whose proof requires a cross-chain trie hit.
+The negative control corrupts one sampled ancestor's L row on the disposable
+copy and requires membership to change while the stable digest and allocation
+summary match. The control covers that one L row, with no R control. Discard
+the copy after collecting the result.
 `index_put_calls` counts successful puts, including replacements.
 `primary_read_calls.ops` counts successful reads, including repeats.
 
 S3 compares per-op results with P1's code re-executed inside the same
 binary. Its comparison against the recorded P1 JSON is aggregate.
+It hashes each input, makes and verifies its own fresh copies, then passes
+only those copies to redb. Before the redb open, it records each file hash
+and the P1 incident's per-user-table digest, the SHA-256 of full reachable
+page allocations in root-first, left-to-right order from the durable slot.
 The K6 child acknowledges its checkpoint and is killed with its handle
 live. The parent times the dirty open and the clean reopen after close.
 K6 enables quick repair through the measurement helper `metrics_checkpoint`.
@@ -386,9 +408,15 @@ call returns and before the next transaction. For redb 5.0.0 format v3 it
 follows the durable primary slot through both table directories, and
 expands buddy allocations to file pages. It resolves the last write to each
 page to its committed table, directory, region state or header, and reports
-pages unreachable at that commit. Superseded visits are counted separately.
-Together these counts reconcile to whole-file page visits. Any residual
-or superseded visits leave exact historical per-table write totals unverified.
+pages unreachable at that commit. The `redb/data_pages_unreachable` and
+`redb/system_pages_unreachable` owners are redb system tables that track
+pending frees (`transactions.rs:64,68`). Superseded visits are counted
+separately. Those categories partition whole-file page visits by construction.
+Any unreachable last writes or superseded visits leave exact historical
+per-table write totals unverified. `reach_pages_written_bounds` gives the
+sum of the `reach_*` last writes as the lower bound and adds superseded
+visits and unreachable last writes for the upper bound. Both shares use all
+page visits as the denominator. A failed attribution leaves the bounds null.
 
 At redb 5.0.0 `tree_store/page_store/cached_file.rs:1045–1083`, rule 1
 can flush the write buffer above 32 MiB with the store's 64 MiB cache.
@@ -403,15 +431,22 @@ and header write to bound early writes from below. Same-transaction free
 cancels the pending write (`page_manager.rs:2095–2105`). A later
 writeback can reuse the offset or rewrite an in-place page, and the
 committed roots preserve only the surviving version.
+File growth can also sync the resized file mid-transaction before its layout
+reaches the durable header (`page_manager.rs:2420–2431`). The trace records
+the sync position separately from page visits.
 
 After a completed worker and its report, the procedure runs M1, M5 cold load,
 M6, M7 and K6 in separate containers under the same limits. It records the
 result, exit, logs and container state under `results/measurements/`.
 Each step records the reporter's `production.validity`. An invalid verdict
-labels its outputs `diagnostic_of_invalid_run`. The launcher exits 0
+changes all result fields ending in `label` to `diagnostic_of_invalid_run`.
+The launcher exits 0
 when the run is valid and all post-run steps succeed, 1 when the report
-fails or the run is invalid, and 3 when the run is valid and a post-run
-step fails. It reports the reporter and post-run statuses separately.
+fails, its run identity differs from the worker receipt, or the run is invalid,
+and 3 when the run is valid and a post-run step fails. The standalone
+measurement procedure exits 4 on report/receipt `run_id` or `raw` mismatch,
+before any measurement starts. The launcher reports the reporter and
+post-run statuses separately, including when the report is unavailable.
 M1, M5 and K6 use copies of the completed store in the
 container. M6 builds and copies P2b's separate anchor fixture. M7 reads a
 copy of the completed store and writes its replay into a separate setup copy.

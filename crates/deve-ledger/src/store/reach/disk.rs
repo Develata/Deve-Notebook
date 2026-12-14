@@ -18,6 +18,38 @@ pub(in crate::store) enum Index {
 }
 
 impl Index {
+    #[cfg(feature = "store-metrics")]
+    pub(in crate::store) fn has_allocation_counter(self, key: &[u8]) -> bool {
+        let (node, chain) = self.counters();
+        key == node || key == chain
+    }
+
+    #[cfg(feature = "store-metrics")]
+    pub(in crate::store) fn allocation(
+        self,
+        rows: &super::super::disk::ReadRows,
+    ) -> Result<[u64; 6]> {
+        use redb::ReadableTableMetadata;
+
+        let (op, node, chain) = self.tables();
+        let (next_node, next_chain) = self.counters();
+        let mut lengths = 0u64;
+        for entry in rows[chain].iter()? {
+            let (_, value) = entry?;
+            lengths = lengths
+                .checked_add(number(value.value())?)
+                .ok_or(StoreError::CounterOverflow)?;
+        }
+        Ok([
+            rows[op].len()?,
+            rows[chain].len()?,
+            rows[node].len()?,
+            lengths,
+            number(rows.required(Tab::Counters, next_chain)?.value())?,
+            number(rows.required(Tab::Counters, next_node)?.value())?,
+        ])
+    }
+
     fn tables(self) -> (Tab, Tab, Tab) {
         match self {
             Self::L => (Tab::ReachLOp, Tab::ReachLNode, Tab::ReachLChain),
@@ -366,6 +398,23 @@ impl<'a, T: ReadableTable<Key, Value>> Query<'a, T> {
 
     pub(in crate::store) fn member(&self, op: &Op, target: OpId) -> Result<bool> {
         self.membership(op, target, false)
+    }
+
+    /// For a known positive non-direct query, does its proof require a trie hit?
+    #[cfg(feature = "store-metrics")]
+    pub(in crate::store) fn metrics_requires_trie_hit(
+        &self,
+        op: &Op,
+        target: OpId,
+    ) -> Result<bool> {
+        let row = self.row(target)?;
+        for &dep in self.index.deps(op) {
+            let dep = self.row(dep)?;
+            if dep.chain == row.chain && dep.pos >= row.pos {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     pub(in crate::store) fn replay_member(&self, op: &Op, target: OpId) -> Result<bool> {
