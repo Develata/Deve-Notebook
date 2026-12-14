@@ -113,14 +113,14 @@ pub(super) fn summarize(
             "slice_writer_time": percentiles(&slices.iter().map(|(_, _, t)| t.writer_ns).collect::<Vec<_>>()),
             "slice_inside_cut": percentiles(&slices.iter().map(|(_, _, t)| t.cut_ns).collect::<Vec<_>>()),
             "slice_finalize": percentiles(&slices.iter().map(|(_, _, t)| t.finalize_ns).collect::<Vec<_>>()),
-            "slice_commit": percentiles(&slices.iter().map(|(_, _, t)| t.commit_ns).collect::<Vec<_>>()),
+            "slice_commit": percentiles(&slices.iter().filter_map(|(b, _, _)| b.import_commit_ns()).collect::<Vec<_>>()),
             "slice_remaining_writer_time": percentiles(&slices.iter().map(|(_, _, t)| {
                 t.writer_ns.saturating_sub(t.cut_ns + t.finalize_ns + t.commit_ns)
             }).collect::<Vec<_>>()),
             "slices": slices.iter().map(|(b, k, t)| json!({
                 "import": k, "start_ns": b.start_ns, "frames": b.ops, "bytes": b.bytes,
                 "offered_frames": t.offered_frames, "writer_ns": t.writer_ns, "cut_ns": t.cut_ns,
-                "finalize_ns": t.finalize_ns, "commit_ns": t.commit_ns,
+                "finalize_ns": t.finalize_ns, "commit_ns": b.import_commit_ns(),
                 "commit_returned_ns": t.commit_returned_ns,
             })).collect::<Vec<_>>(),
         },

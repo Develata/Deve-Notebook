@@ -1,14 +1,13 @@
-use super::{clock, plan::request_id, setup::SetupFiles};
+use super::{clock, plan::request_id};
 use crate::alloc_count;
 use crate::spike2::load::Submit;
-use crate::spike2::shared::{Class, Item, Snapshot};
+use crate::spike2::shared::{Class, Item, OpMeta, Queues, Snapshot};
 use crate::spike2::viewer;
 use crate::spike2::writer::{
     self, Anomaly, BULK_BYTES, BULK_SLICE, BatchRec, ImportRec, OpRec, SliceRec, WriterCtx,
     WriterGuard, WriterReport,
 };
 use anyhow::{Context, Result, bail, ensure};
-use deve_crdt::text::{TextReplica, to_string};
 use deve_ledger::store::{ReceiptState, Settlement, Slice, StorageIo, Store, codec::RequestKey};
 use deve_ledger::{Response, State};
 use deve_model::{BranchId, OpId, RepoId, Target, request::RequestV1};
@@ -50,17 +49,12 @@ pub(in crate::spike2) fn run_writer(
     cx: WriterCtx,
     mut store: Store,
     mut ropes: Vec<Rope>,
-    setup: &SetupFiles,
+    seed: u64,
+    import_ops: usize,
     cache_control: [u64; 2],
 ) -> (Store, WriterReport, Vec<Rope>, Result<()>) {
     let mut guard = WriterGuard::new(cx.shared.clone(), cx.queues.clone());
     let mut rep = WriterReport::default();
-    let import_ops = setup
-        .meta
-        .imports
-        .iter()
-        .map(|sec| sec.frames as usize)
-        .sum();
     rep.groups
         .insert("import_op".into(), Vec::with_capacity(import_ops));
     let mut evidence = RunEvidence {
@@ -77,7 +71,7 @@ pub(in crate::spike2) fn run_writer(
         &cx,
         &mut store,
         &mut ropes,
-        setup,
+        seed,
         &mut rep,
         &mut evidence,
         &mut imports,
@@ -108,11 +102,49 @@ pub(in crate::spike2) fn run_writer(
     clippy::large_enum_variant,
     reason = "One stack value per turn, with no allocation per request"
 )]
-enum Work {
+pub(super) enum Work {
     Entry(Submit),
     MorePeer,
     ImportEnd(usize),
     Idle,
+}
+
+pub(super) fn next_work(queues: &Queues, pending: &mut VecDeque<(Vec<u8>, OpMeta)>) -> Work {
+    queues.with(|q| {
+        if let Some(item) = q.interactive.pop_front() {
+            let Item::Entry(submit) = item else {
+                unreachable!("production interactive queue")
+            };
+            return Work::Entry(submit);
+        }
+        if pending.is_empty()
+            && let Some(Item::ImportEnd(k)) = q.bulk.front()
+        {
+            let k = *k;
+            q.bulk.pop_front();
+            return Work::ImportEnd(k);
+        }
+        // A time cut can leave part of the previous offer here. Refill it
+        // before every slice, without crossing the import's end marker.
+        let mut bytes: usize = pending.iter().map(|(frame, _)| frame.len()).sum();
+        while let Some(Item::Peer(frame, _)) = q.bulk.front() {
+            if pending.len() == writer::MAX_OPS
+                || (!pending.is_empty() && bytes + frame.len() > BULK_BYTES)
+            {
+                break;
+            }
+            bytes += frame.len();
+            let Some(Item::Peer(frame, meta)) = q.bulk.pop_front() else {
+                unreachable!()
+            };
+            pending.push_back((frame, meta));
+        }
+        if pending.is_empty() {
+            Work::Idle
+        } else {
+            Work::MorePeer
+        }
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -120,7 +152,7 @@ pub(super) fn write_load(
     cx: &WriterCtx,
     store: &mut Store,
     ropes: &mut [Rope],
-    setup: &SetupFiles,
+    seed: u64,
     rep: &mut WriterReport,
     evidence: &mut RunEvidence,
     imports: &mut [ImportRec],
@@ -134,62 +166,16 @@ pub(super) fn write_load(
         if pending.is_empty() && !cx.queues.wait() {
             break;
         }
-        let work = cx.queues.with(|q| {
-            if let Some(item) = q.interactive.pop_front() {
-                let Item::Entry(submit) = item else {
-                    unreachable!("production interactive queue")
-                };
-                return Work::Entry(submit);
-            }
-            if pending.is_empty() {
-                if let Some(Item::ImportEnd(k)) = q.bulk.front() {
-                    let k = *k;
-                    q.bulk.pop_front();
-                    return Work::ImportEnd(k);
-                }
-                let mut bytes = 0;
-                while let Some(Item::Peer(frame, _)) = q.bulk.front() {
-                    if pending.len() == writer::MAX_OPS
-                        || (!pending.is_empty() && bytes + frame.len() > BULK_BYTES)
-                    {
-                        break;
-                    }
-                    bytes += frame.len();
-                    let Some(Item::Peer(frame, meta)) = q.bulk.pop_front() else {
-                        unreachable!()
-                    };
-                    pending.push_back((frame, meta));
-                }
-            }
-            if pending.is_empty() {
-                Work::Idle
-            } else {
-                Work::MorePeer
-            }
-        });
-        match work {
+        match next_work(&cx.queues, &mut pending) {
             Work::Idle => {}
             Work::Entry(entry) => {
                 #[cfg(test)]
-                if drop_request
-                    == Some(request_id(
-                        setup.meta.params.seed,
-                        entry.meta.client,
-                        entry.meta.seq,
-                    ))
-                {
+                if drop_request == Some(request_id(seed, entry.meta.client, entry.meta.seq)) {
                     continue;
                 }
-                if let Err(e) = interactive(
-                    cx,
-                    store,
-                    ropes,
-                    setup.meta.params.seed,
-                    &observed,
-                    rep,
-                    evidence,
-                    &entry,
-                ) {
+                if let Err(e) =
+                    interactive(cx, store, ropes, seed, &observed, rep, evidence, &entry)
+                {
                     if entry.meta.class == Class::Keystroke {
                         rep.keystrokes_unmaterialized
                             .push((entry.meta.client, entry.meta.seq));
@@ -279,35 +265,7 @@ pub(super) fn write_load(
                 );
             }
             Work::ImportEnd(k) => {
-                let start = Instant::now();
-                let (doc, name) = &cx.imports[k];
-                let (replica, _) = store
-                    .metrics_reader()
-                    .load(*doc)?
-                    .context("import final cold replay")?;
-                let loaded = Instant::now();
-                let chars = replica.visible();
-                let at = Instant::now();
-                let text = to_string(&chars);
-                let ir = &mut imports[k];
-                ir.text_matches_oracle = setup.oracles[k].0 == *name && text == setup.oracles[k].1;
-                ir.chars = chars.len() as u64;
-                drop(text);
-                drop(chars);
-                drop(replica);
-                rep.materialize
-                    .entry("import_final_cold_replay".into())
-                    .or_default()
-                    .push((sh.clock.rel_ns(start), (loaded - start).as_nanos() as u64));
-                rep.materialize
-                    .entry("import_final".into())
-                    .or_default()
-                    .push((sh.clock.rel_ns(loaded), (at - loaded).as_nanos() as u64));
-                ir.peak_bytes = alloc_count::peak_bytes() as u64;
-                ir.live_before_evict = alloc_count::live_bytes() as u64;
-                ir.live_after_evict = ir.live_before_evict;
-                ir.finish_ns = start.elapsed().as_nanos() as u64;
-                ir.writer_ns += ir.finish_ns;
+                imports[k].peak_bytes = Some(alloc_count::peak_bytes() as u64);
                 let _ = cx.done.send((k, Instant::now()));
             }
         }

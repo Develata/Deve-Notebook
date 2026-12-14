@@ -59,6 +59,22 @@ pub(in crate::spike2) fn check_inputs(db: &Path, setup: &SetupFiles) -> Result<(
 }
 
 pub(in crate::spike2) fn read_setup(db: &Path) -> Result<SetupFiles> {
+    read_setup_file(db)
+}
+
+/// The worker needs the corpus metadata and cold IDs. Oracle text is read
+/// by the reporter, so skip those JSON values in the measured process.
+pub(in crate::spike2) fn read_worker_setup(db: &Path) -> Result<(SetupMeta, Vec<[u8; 32]>)> {
+    #[derive(Deserialize)]
+    struct RunInputs {
+        meta: SetupMeta,
+        cold: Vec<[u8; 32]>,
+    }
+    let RunInputs { meta, cold } = read_setup_file(db)?;
+    Ok((meta, cold))
+}
+
+fn read_setup_file<T: serde::de::DeserializeOwned>(db: &Path) -> Result<T> {
     let path = directory(db)?.join("ledger-setup.json");
     serde_json::from_reader(std::io::BufReader::new(std::fs::File::open(&path)?))
         .with_context(|| format!("reading {}", path.display()))

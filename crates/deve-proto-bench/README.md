@@ -229,11 +229,19 @@ frame (creating moves included) retains B6's chunk timestamp through the
 Immediate commit. Each slice reports frames, framed bytes and writer
 time through the store return. Its timing separates the frame cut
 (transaction open, validation, apply and row writes), finalization,
-commit, and the remaining time including cache publication. Final import
-materialization reports the cold replay time and the ensuing
-`visible()` time separately. The oracle still uses a cold replay.
+commit, and the remaining time including cache publication. The writer
+signals import completion when it reaches the end marker. After the worker
+exits, the reporter cold-replays each completed import from the committed
+store and checks its exact text against the setup oracle. These checks run
+outside the worker's timing and memory measurements.
 The pending-frame pre-check remains inside the scheduled-to-viewer
 interval and has its own duration and share.
+
+The report uses `null` for prototype-only counters and timing splits on
+the production path. Import slices have measured commit durations. A
+signed entry reports the whole store call. Logical-byte reconciliation
+includes the final `reach_L_revoke` table and fails if it contains rows,
+because the per-op measurement has no attribution for those rows.
 
 ### Docker Desktop procedure
 

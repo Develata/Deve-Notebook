@@ -299,11 +299,7 @@ enum ColdSource {
 enum RunStore {
     Prototype(Box<Validator<OpMeta>>),
     #[cfg(feature = "metrics")]
-    Ledger(
-        Box<deve_ledger::store::Store>,
-        Box<super::production::SetupFiles>,
-        [u64; 2],
-    ),
+    Ledger(Box<deve_ledger::store::Store>, Vec<[u8; 32]>, [u64; 2]),
 }
 
 fn reader(
@@ -521,13 +517,13 @@ fn run_with(
             )
         }
         #[cfg(feature = "metrics")]
-        RunStore::Ledger(store, setup, control) => {
+        RunStore::Ledger(store, cold_ids, control) => {
             use deve_model::{BranchId, Target};
             let reader = store.metrics_reader();
             let [_, misses] = store.metrics_cache_reads();
             // The first cold open touches uncached pages. Repeating it reads
             // pages just populated by that replay.
-            let probe = setup.cold.last().copied().map(NodeId).unwrap_or(hot[0]);
+            let probe = cold_ids.last().copied().map(NodeId).unwrap_or(hot[0]);
             reader.text(probe)?.context("cache-control document")?;
             let [middle_hits, middle_misses] = store.metrics_cache_reads();
             reader.text(probe)?.context("cache-control reread")?;
@@ -549,7 +545,7 @@ fn run_with(
             }
             viewer.build_alloc_delta_bytes = crate::alloc_count::live_bytes() as i64 - before;
             (
-                setup.cold.iter().copied().map(NodeId).collect(),
+                std::mem::take(cold_ids).into_iter().map(NodeId).collect(),
                 ColdSource::Ledger(reader),
                 HotLoad::Ledger,
             )
@@ -754,6 +750,8 @@ fn run_with(
             })?
     };
     // Writer.
+    #[cfg(feature = "metrics")]
+    let import_ops = meta.imports.iter().map(|sec| sec.frames as usize).sum();
     let (done_tx, done_rx) = mpsc::channel::<(usize, Instant)>();
     let wctx = WriterCtx {
         shared: shared.clone(),
@@ -776,11 +774,17 @@ fn run_with(
                     (RunStore::Prototype(Box::new(v)), report, ropes, result)
                 }
                 #[cfg(feature = "metrics")]
-                RunStore::Ledger(store, setup, cache_control) => {
-                    let (store, report, ropes, result) =
-                        super::production::run_writer(wctx, *store, ropes, &setup, cache_control);
+                RunStore::Ledger(store, cold_ids, cache_control) => {
+                    let (store, report, ropes, result) = super::production::run_writer(
+                        wctx,
+                        *store,
+                        ropes,
+                        seed,
+                        import_ops,
+                        cache_control,
+                    );
                     (
-                        RunStore::Ledger(Box::new(store), setup, cache_control),
+                        RunStore::Ledger(Box::new(store), cold_ids, cache_control),
                         report,
                         ropes,
                         result,
@@ -945,7 +949,6 @@ fn run_with(
                         false
                     }
                 };
-                round_trip.push((label.clone(), same));
                 viewer.at_end.push((label.clone(), same));
                 viewer
                     .chars_at_end
@@ -1064,8 +1067,7 @@ pub fn main(args: &Args) -> Result<()> {
     let (meta, mut raw) = match super::production_requested(args)? {
         #[cfg(feature = "metrics")]
         true => {
-            let setup = super::production::read_setup(&paths.db)?;
-            let meta = setup.meta.clone();
+            let (meta, cold) = super::production::read_worker_setup(&paths.db)?;
             let params = RunParams::from_args(args, meta.imports.len())?;
             let dir = super::production::directory(&paths.db)?;
             let marker = std::fs::OpenOptions::new()
@@ -1085,7 +1087,7 @@ pub fn main(args: &Args) -> Result<()> {
             )?;
             let raw = run_with(
                 &params,
-                RunStore::Ledger(Box::new(store), Box::new(setup), [0; 2]),
+                RunStore::Ledger(Box::new(store), cold, [0; 2]),
                 &paths.frames,
                 &meta,
                 phases,

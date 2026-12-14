@@ -138,6 +138,9 @@ impl JudgingReplica {
 }
 
 impl Store {
+    /// redb cache budget applied when the store is created or opened.
+    pub const METRICS_REDB_CACHE_BYTES: usize = super::lifecycle::CACHE_BYTES;
+
     /// Detaches a cached judging replica. Dropping the result frees its own heap.
     pub fn metrics_take_replica(&mut self, doc: DocId) -> Result<Option<JudgingReplica>> {
         self.active_write()?;
@@ -248,15 +251,15 @@ impl Store {
     }
 
     #[cfg(feature = "testkit")]
-    /// Delivers one slice with a deterministic elapsed-time source.
-    pub fn test_deliver_slice(
+    /// Delivers one slice with a clock started by the same path as the real timer.
+    pub fn test_deliver_slice<F: FnMut() -> Duration>(
         &mut self,
         frames: &[&[u8]],
         slice: Slice,
         clock: Clock<'_>,
-        elapsed: impl FnMut() -> Duration,
+        start_clock: impl FnOnce() -> F,
     ) -> Result<(Vec<Response>, usize)> {
-        self.deliver_slice_with(frames, slice, clock, None, || elapsed)
+        self.deliver_slice_with(frames, slice, clock, None, start_clock)
     }
 
     fn deliver_slice_with<F: FnMut() -> Duration>(

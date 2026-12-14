@@ -11,7 +11,7 @@ mod throughput;
 mod writer;
 pub(super) use plan::plan_digest;
 pub(super) use report::collect;
-pub(super) use setup::{SetupFiles, SetupLedger, check_inputs, directory, read_setup};
+pub(super) use setup::{SetupLedger, check_inputs, directory, read_setup, read_worker_setup};
 pub(super) use writer::{RunEvidence, run_writer};
 
 use deve_ledger::store::Options;

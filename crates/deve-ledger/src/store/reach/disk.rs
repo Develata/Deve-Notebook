@@ -258,6 +258,9 @@ pub(in crate::store) fn admit(rows: &mut WriteRows<'_>, id: OpId, op: &Op) -> Re
 
 // Nodes are allocated in postorder from the final root. Older subtrees are
 // closed. The root's separate leaf memo can be populated by a later op.
+// The per-op cost does not attribute reach_L_revoke rows. The reporter
+// includes that table in the final logical-byte sum and fails reconciliation
+// if it contains any rows.
 #[cfg(feature = "store-metrics")]
 pub(in crate::store) fn measure_index_op(
     rows: &super::super::disk::ReadRows,

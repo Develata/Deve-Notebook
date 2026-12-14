@@ -1,8 +1,9 @@
 use super::{
     clock, directory, options,
     plan::{check_requests, planned},
+    read_setup,
 };
-use crate::spike2::corpus::sha256_file;
+use crate::spike2::corpus::{parse_hex32, sha256_file};
 use crate::spike2::frames::ChunkReader;
 use crate::spike2::harness::{LaunchFacts, import_arrivals_ns, import_schedule_check};
 use crate::spike2::ids::Repo;
@@ -32,7 +33,7 @@ impl Cost {
         self.ops += 1;
         self.new_leaves += l;
         self.new_branches += b;
-        self.d44_bytes += 64 + 24 * l + 36 * b;
+        self.d44_bytes += d44_bytes(l, b);
         self.logical_bytes += logical;
     }
 
@@ -40,9 +41,13 @@ impl Cost {
         self.ops = 1;
         self.new_leaves = self.new_leaves.max(l);
         self.new_branches = self.new_branches.max(b);
-        self.d44_bytes = self.d44_bytes.max(64 + 24 * l + 36 * b);
+        self.d44_bytes = self.d44_bytes.max(d44_bytes(l, b));
         self.logical_bytes = self.logical_bytes.max(logical);
     }
+}
+
+fn d44_bytes(leaves: u64, branches: u64) -> u64 {
+    2 * 32 + 24 * leaves + 36 * branches
 }
 
 #[derive(Default)]
@@ -91,6 +96,21 @@ impl Totals {
         }
         Ok(())
     }
+
+    fn report(&self, tables: BTreeMap<&str, Value>, physical: u64, states: [u64; 4]) -> Value {
+        let n = self.all.ops;
+        let bytes = self.all.d44_bytes;
+        json!({
+            "whole_stream": self.all, "per_op_maximum": self.maximum,
+            "per_document": self.docs, "segments": self.segments, "tables": tables,
+            "new_leaves_per_op": self.all.new_leaves as f64 / n as f64,
+            "bytes_per_op": bytes as f64 / n as f64,
+            "redb_bytes": physical, "redb_to_d44_ratio": physical as f64 / bytes as f64,
+            "exceeds_4x": u128::from(physical) > 4 * u128::from(bytes),
+            "within_d44_bounds": self.all.new_leaves <= 4 * n && bytes <= 256 * n,
+            "store_states": {"admitted": states[0], "parked": states[1], "rejected": states[2], "held": states[3]},
+        })
+    }
 }
 
 struct Frames {
@@ -120,11 +140,18 @@ impl Frames {
     }
 }
 
-pub(in crate::spike2) fn collect(raw: &RawRun, launch: &LaunchFacts) -> (Value, Vec<String>) {
+pub(in crate::spike2) fn collect(raw: &mut RawRun, launch: &LaunchFacts) -> (Value, Vec<String>) {
     let rc = &launch.receipt;
     let Some(plan) = &rc.request_plan else {
         return (Value::Null, Vec::new());
     };
+    for import in &mut raw.writer.imports {
+        import.text_matches_oracle = false;
+        import.chars = None;
+        import.live_before_evict = None;
+        import.live_after_evict = None;
+        import.finish_ns = None;
+    }
     let mut failures = launch.identity_failures.clone();
     failures.extend(launch.raw_errors.iter().cloned());
     failures.extend(launch.evidence_errors.iter().cloned());
@@ -211,13 +238,6 @@ pub(in crate::spike2) fn collect(raw: &RawRun, launch: &LaunchFacts) -> (Value, 
     if !key_records.is_empty() {
         failures.push("extra keystroke samples outside the reconciled requests".into());
     }
-    let d44 = match committed_cut(raw, launch) {
-        Ok(report) => report,
-        Err(e) => {
-            failures.push(format!("committed-cut reconciliation: {e:#}"));
-            Value::Null
-        }
-    };
     let window_keys: Vec<_> = evidence
         .requests
         .iter()
@@ -237,10 +257,29 @@ pub(in crate::spike2) fn collect(raw: &RawRun, launch: &LaunchFacts) -> (Value, 
         .map(|r| r.viewer_ns.saturating_sub(r.scheduled_ns))
         .sum();
     let [reads, read_bytes, writes, written_bytes, syncs, resizes] = evidence.storage_io;
+    let cache_control = evidence.cache_control;
+    let request_count = evidence.requests.len();
+    let throughput =
+        super::throughput::summarize(raw, &rc.meta, &planned(&rc.meta, &rc.params), evidence);
+    let d44 = match (|| {
+        let db = Path::new(&rc.db);
+        let repo = Repo::from_seed(rc.meta.params.seed);
+        let store = Store::open(directory(db)?, repo.id, options(0), &clock)?;
+        if let Err(e) = check_import_oracles(&store, &mut raw.writer.imports, launch) {
+            failures.push(format!("import oracle: {e:#}"));
+        }
+        committed_cut(raw, launch, &store)
+    })() {
+        Ok(report) => report,
+        Err(e) => {
+            failures.push(format!("committed-cut reconciliation: {e:#}"));
+            Value::Null
+        }
+    };
     (
         json!({
             "setup": rc.setup_audit, "request_plan": {"sha256": plan.0, "requests": plan.1},
-            "requests_with_commit_receipt_and_viewer": evidence.requests.len(),
+            "requests_with_commit_receipt_and_viewer": request_count,
             "commit_return": percentiles(&returned),
             "observation_pending_scan": {
                 "inside_interval": true,
@@ -252,14 +291,20 @@ pub(in crate::spike2) fn collect(raw: &RawRun, launch: &LaunchFacts) -> (Value, 
                 "replica_budget_bytes": rc.params.replica_budget,
                 "replica_budget_unit": "bytes of estimated judging replica charge",
                 "replica_charge_coefficients": rc.replica_charge_coefficients,
-                "text_budget_bytes": super::TEXT_BUDGET,
-                "redb_cache_bytes": 64 << 20, "clone_budget_bytes": 0,
-                "redb_cache_positive_control_hit_and_miss_deltas": evidence.cache_control,
+                "text_budget_bytes": rc.setup_audit.as_ref().and_then(|audit| audit["run_budgets"]["text_budget_bytes"].as_u64()),
+                "redb_cache_bytes": rc.setup_audit.as_ref().and_then(|audit| audit["run_budgets"]["redb_cache_bytes"].as_u64()),
+                "clone_budget_bytes": rc.setup_audit.as_ref().and_then(|audit| audit["run_budgets"]["clone_budget_bytes"].as_u64()),
+                "redb_cache_positive_control_hit_and_miss_deltas": cache_control,
                 "backend_whole_file": { "reads": reads, "read_bytes": read_bytes, "writes": writes,
                     "written_bytes": written_bytes, "syncs": syncs, "resizes": resizes },
             },
+            "import_oracle_check": "exact text comparison on the final committed store, in the reporter after the measured worker exits",
+            "viewer_checks": {
+                "viewer_at_load": "rope initialized from cold replay; equality checks the copy, and byte and character lengths are checked against setup",
+                "viewer_at_end": "incrementally updated rope compared with independent cold replay",
+            },
             "page_cache_condition": "OS page cache left in place after setup and input verification",
-            "m4": super::throughput::summarize(raw, &rc.meta, &planned(&rc.meta, &rc.params), evidence),
+            "m4": throughput,
             "d44_measurements": d44,
             "failures": failures,
         }),
@@ -267,12 +312,46 @@ pub(in crate::spike2) fn collect(raw: &RawRun, launch: &LaunchFacts) -> (Value, 
     )
 }
 
-fn committed_cut(raw: &RawRun, launch: &LaunchFacts) -> Result<Value> {
+fn check_import_oracles(
+    store: &Store,
+    records: &mut [crate::spike2::writer::ImportRec],
+    launch: &LaunchFacts,
+) -> Result<()> {
+    let rc = &launch.receipt;
+    if rc.meta.imports.is_empty() {
+        return Ok(());
+    }
+    let setup = read_setup(Path::new(&rc.db))?;
+    ensure!(
+        setup.meta.imports == rc.meta.imports && setup.oracles.len() == rc.meta.imports.len(),
+        "setup import sections or oracle count differ from the launch receipt"
+    );
+    let reader = store.metrics_reader();
+    for record in records {
+        let sec = rc
+            .meta
+            .imports
+            .get(record.k)
+            .context("unknown import record")?;
+        if record.admitted != sec.frames {
+            continue;
+        }
+        let (name, expected) = &setup.oracles[record.k];
+        ensure!(name == &sec.name, "oracle name differs for {}", sec.name);
+        let doc = NodeId(parse_hex32(&sec.doc)?);
+        let text = reader
+            .text(doc)?
+            .with_context(|| format!("missing imported document {name}"))?;
+        record.chars = Some(text.chars().count() as u64);
+        record.text_matches_oracle = &text == expected;
+    }
+    Ok(())
+}
+
+pub(super) fn committed_cut(raw: &RawRun, launch: &LaunchFacts, store: &Store) -> Result<Value> {
     let rc = &launch.receipt;
     let db = Path::new(&rc.db);
     let dir = directory(db)?;
-    let repo = Repo::from_seed(rc.meta.params.seed);
-    let store = Store::open(dir, repo.id, options(0), &clock)?;
     let mut cut = store.metrics_snapshot()?;
     let evidence = raw.writer.production.as_ref().context("writer evidence")?;
     let states = cut.states()?;
@@ -396,16 +475,54 @@ fn committed_cut(raw: &RawRun, launch: &LaunchFacts) -> Result<Value> {
         logical == totals.all.logical_bytes,
         "full logical bytes disagree with the sum of final table rows"
     );
-    let n = totals.all.ops;
-    let bytes = totals.all.d44_bytes;
-    Ok(json!({
-        "whole_stream": totals.all, "per_op_maximum": totals.maximum,
-        "per_document": totals.docs, "segments": totals.segments, "tables": tables,
-        "new_leaves_per_op": totals.all.new_leaves as f64 / n as f64,
-        "bytes_per_op": bytes as f64 / n as f64,
-        "redb_bytes": physical, "redb_to_d44_ratio": physical as f64 / bytes as f64,
-        "exceeds_4x": physical > 4 * bytes,
-        "within_d44_bounds": totals.all.new_leaves <= 4 * n && bytes <= 256 * n,
-        "store_states": {"admitted": states[0], "parked": states[1], "rejected": states[2], "held": states[3]},
-    }))
+    Ok(totals.report(tables, physical, states))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn p2d3_d44_bounds_are_inclusive_and_redb_warning_is_strict() {
+        // Four leaves and 256 bytes per admitted op, exactly. One more
+        // leaf or byte violates its own bound even if the other still fits.
+        let cut = Cost {
+            ops: 3,
+            new_leaves: 12,
+            d44_bytes: 768,
+            ..Cost::default()
+        };
+        let report = |all| {
+            Totals {
+                all,
+                ..Totals::default()
+            }
+            .report(BTreeMap::new(), 3072, [3, 0, 0, 0])
+        };
+        assert_eq!(report(cut)["within_d44_bounds"], true);
+        assert_eq!(
+            report(Cost {
+                new_leaves: 13,
+                ..cut
+            })["within_d44_bounds"],
+            false
+        );
+        assert_eq!(
+            report(Cost {
+                d44_bytes: 769,
+                ..cut
+            })["within_d44_bounds"],
+            false
+        );
+        let totals = Totals {
+            all: cut,
+            ..Totals::default()
+        };
+        for (physical, over) in [(3071, false), (3072, false), (3073, true)] {
+            assert_eq!(
+                totals.report(BTreeMap::new(), physical, [3, 0, 0, 0])["exceeds_4x"],
+                over
+            );
+        }
+    }
 }

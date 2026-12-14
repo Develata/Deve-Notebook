@@ -359,7 +359,6 @@ use super::load::{GenReport, PersonEv, PersonSchedule, person_plan};
 use super::receipt::{self, Role, RunReceipt};
 use super::sample::{self, Final};
 use super::store::{self, META};
-use super::validate::Counts;
 use super::worker::{ColdRec, Growth, RawRun, Seal};
 use super::writer::{self, BatchRec, ImportRec, KeyRec};
 use crate::args::Args;
@@ -627,7 +626,7 @@ pub struct ImportOut {
     /// The streamer's view.
     pub stream: Option<StreamRec>,
     /// Verification time in the bulk verifier, ns.
-    pub verify_ns: u64,
+    pub verify_ns: Option<u64>,
     /// Copies refused by the bulk verifier.
     pub refused: u64,
     /// The writer's view.
@@ -649,7 +648,7 @@ pub struct Correctness {
     /// Every check passed.
     pub passed: bool,
     /// The validator's counters (rejections by code, parked, walks).
-    pub validator: Counts,
+    pub validator: serde_json::Value,
     /// Ops not admitted on first judgement, duplicates.
     pub anomalies: Vec<writer::Anomaly>,
     /// Copies refused by a verifier.
@@ -657,7 +656,7 @@ pub struct Correctness {
     /// Ops still parked at the end.
     pub parked_at_end: usize,
     /// Each hot document replayed cold from redb equals the host's replica.
-    pub round_trip: Vec<(String, bool)>,
+    pub round_trip: Option<Vec<(String, bool)>>,
     /// At hot load, each hot document's viewer text (rope) equals its
     /// `visible()` (B6.7, D41).
     pub viewer_at_load: Vec<(String, bool)>,
@@ -668,7 +667,7 @@ pub struct Correctness {
     /// endContent results that are required or expected and failed.
     pub end_content_failures: Vec<String>,
     /// Exact past walks in the run (the load's ops never need one).
-    pub past_walks: u64,
+    pub past_walks: Option<u64>,
 }
 
 /// The run artifact.
@@ -1875,12 +1874,14 @@ pub fn cmd(args: &[String]) -> Result<()> {
     );
     params.people = meta.people.len();
     params.agents = meta.agents.len();
-    let mut setup_audit: Option<serde_json::Value> = setup_audit;
+    #[cfg(feature = "metrics")]
+    let mut setup_audit = setup_audit;
+    #[cfg(feature = "metrics")]
     if let Some(audit) = &mut setup_audit {
         audit["run_budgets"] = serde_json::json!({
-            "text_budget_bytes": 96_u64 << 20,
+            "text_budget_bytes": super::production::TEXT_BUDGET,
             "replica_budget_bytes": params.replica_budget,
-            "redb_cache_bytes": 64_u64 << 20,
+            "redb_cache_bytes": deve_ledger::store::Store::METRICS_REDB_CACHE_BYTES,
             "clone_budget_bytes": 0,
         });
     }
@@ -2190,8 +2191,11 @@ pub fn assemble(
     raw: RawRun,
     launch: LaunchFacts,
 ) -> Artifact {
+    let is_production = launch.receipt.request_plan.is_some();
     #[cfg(feature = "metrics")]
-    let (mut production, production_failures) = super::production::collect(&raw, &launch);
+    let mut raw = raw;
+    #[cfg(feature = "metrics")]
+    let (mut production, production_failures) = super::production::collect(&mut raw, &launch);
     #[cfg(not(feature = "metrics"))]
     let (mut production, production_failures) = (serde_json::Value::Null, Vec::<String>::new());
     let RawRun {
@@ -2360,7 +2364,11 @@ pub fn assemble(
     );
     breakdowns.insert(
         "keystroke_verify".into(),
-        percentiles(&ks.iter().map(|k| k.verify_ns).collect::<Vec<_>>()),
+        if is_production {
+            None
+        } else {
+            percentiles(&ks.iter().map(|k| k.verify_ns).collect::<Vec<_>>())
+        },
     );
     breakdowns.insert(
         "keystroke_writer_queue".into(),
@@ -2387,7 +2395,7 @@ pub fn assemble(
             format!("batch_{name}_bytes"),
             percentiles(&b.iter().map(|x| u64::from(x.bytes)).collect::<Vec<_>>()),
         );
-        if production.is_null() {
+        if !is_production {
             breakdowns.insert(
                 format!("batch_{name}_apply"),
                 percentiles(&b.iter().map(|x| x.apply_ns).collect::<Vec<_>>()),
@@ -2397,6 +2405,15 @@ pub fn assemble(
                 percentiles(&b.iter().map(|x| x.commit_ns).collect::<Vec<_>>()),
             );
         } else {
+            breakdowns.insert(format!("batch_{name}_apply"), None);
+            breakdowns.insert(
+                format!("batch_{name}_commit"),
+                percentiles(
+                    &b.iter()
+                        .filter_map(|x| x.import_commit_ns())
+                        .collect::<Vec<_>>(),
+                ),
+            );
             breakdowns.insert(
                 format!("batch_{name}_store_call"),
                 percentiles(&b.iter().map(|x| x.apply_ns).collect::<Vec<_>>()),
@@ -2404,7 +2421,11 @@ pub fn assemble(
         }
         breakdowns.insert(
             format!("batch_{name}_materialize"),
-            percentiles(&b.iter().map(|x| x.materialize_ns).collect::<Vec<_>>()),
+            if is_production && bulk {
+                None
+            } else {
+                percentiles(&b.iter().map(|x| x.materialize_ns).collect::<Vec<_>>())
+            },
         );
         breakdowns.insert(
             format!("batch_{name}_ops"),
@@ -2535,12 +2556,12 @@ pub fn assemble(
                 .as_ref()
                 .map(|s| s.completed_ns.saturating_sub(end_ns) as f64 / 1e9),
             admitted_matches_frames: w.as_ref().is_some_and(|w| w.admitted == sec.frames),
-            merge_peak_added_bytes: match (&s, &w) {
-                (Some(s), Some(w)) => Some(w.peak_bytes as i64 - s.live_before as i64),
-                _ => None,
-            },
+            merge_peak_added_bytes: s
+                .as_ref()
+                .zip(w.as_ref().and_then(|w| w.peak_bytes))
+                .map(|(s, peak)| peak as i64 - s.live_before as i64),
             stream: s,
-            verify_ns: bulk_verify_ns.get(&k).copied().unwrap_or(0),
+            verify_ns: (!is_production).then(|| bulk_verify_ns.get(&k).copied().unwrap_or(0)),
             refused: bulk_refused_by.get(&k).copied().unwrap_or(0),
             writer: w,
             keystrokes: keys,
@@ -2573,23 +2594,39 @@ pub fn assemble(
     let viewer_ok = [&viewer.at_load, &viewer.at_end]
         .iter()
         .all(|c| c.len() == meta.hot.len() && c.iter().all(|r| r.1));
+    let past_walks = (!is_production).then_some(counts.past_walks);
+    let round_trip = (!is_production).then_some(round_trip);
     let passed = counts.rejected.is_empty()
         && counts.parked == 0
         && counts.duplicates == 0
         && wrep.anomalies.is_empty()
         && refused.is_empty()
         && parked_at_end == 0
-        && round_trip.iter().all(|r| r.1)
+        && round_trip
+            .as_ref()
+            .is_none_or(|r| r.iter().all(|(_, matched)| *matched))
         && viewer_ok
         && import_oracle.iter().all(|r| r.1)
         && end_content_failures.is_empty()
         && imports.iter().all(|i| i.admitted_matches_frames)
         && load_incomplete.is_empty()
-        && counts.past_walks == 0;
+        && past_walks.is_none_or(|walks| walks == 0);
+    let mut validator = serde_json::json!(counts);
+    if is_production {
+        for field in [
+            "past_walks",
+            "walks_document",
+            "walks_grant",
+            "walks_revert",
+            "writer_cold_loads",
+        ] {
+            validator[field] = serde_json::Value::Null;
+        }
+    }
     let correctness = Correctness {
         passed,
-        past_walks: counts.past_walks,
-        validator: counts,
+        past_walks,
+        validator,
         anomalies: wrep.anomalies,
         refused,
         parked_at_end,
@@ -2654,6 +2691,18 @@ pub fn assemble(
     let valid_production =
         !production.is_null() && eligibility.eligible && complete && correctness.passed;
     if !production.is_null() {
+        production["unmeasured_fields"] = serde_json::json!({
+            "note": "not measured on the production path",
+            "fields": [
+                "correctness.past_walks", "correctness.validator.past_walks",
+                "correctness.validator.walks_*", "correctness.validator.writer_cold_loads",
+                "correctness.round_trip",
+                "breakdowns.keystroke_verify", "breakdowns.batch_*_apply",
+                "breakdowns.batch_interactive_commit", "breakdowns.batch_bulk*_materialize",
+                "fsync_share", "imports[].verify_ns", "imports[].writer.finish_ns",
+                "imports[].writer.live_before_evict", "imports[].writer.live_after_evict",
+            ],
+        });
         for (name, threshold) in [
             ("keystroke_materialization_p95", KEYSTROKE_P95_NS),
             ("whole_process_peak", PEAK_BYTES),
@@ -2700,7 +2749,7 @@ pub fn assemble(
         "cgroup_final": rc.cgroup_end,
         "cgroup_final_note": "read by the launcher after the worker exited; its vm_* fields are the launcher's own",
         "samples": samples,
-        "redb_cache_bytes": store::CACHE_BYTES,
+        "redb_cache_bytes": if is_production { production["store"]["redb_cache_bytes"].clone() } else { serde_json::json!(store::CACHE_BYTES) },
         "viewer_ropes": {
             "build_alloc_delta_bytes": viewer.build_alloc_delta_bytes,
             "chars_at_end": viewer.chars_at_end,
@@ -2759,7 +2808,7 @@ pub fn assemble(
         gates,
         groups,
         breakdowns,
-        fsync_share: if production.is_null() {
+        fsync_share: if !is_production {
             fsync_share
         } else {
             serde_json::Value::Null
