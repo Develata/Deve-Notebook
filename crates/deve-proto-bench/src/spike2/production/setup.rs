@@ -1,4 +1,5 @@
 use super::{DB_NAME, SETUP_REPLICA_BYTES, clock, options};
+use crate::b3::sha256;
 use crate::spike2::corpus::{SetupMeta, parse_hex32, sha256_file};
 use crate::spike2::frames::{ChunkReader, FrameWriter};
 use crate::spike2::ids::{Repo, Signed};
@@ -315,7 +316,7 @@ fn check_imports(
         use std::io::{Read, Seek, SeekFrom};
         let mut section_file = std::fs::File::open(file)?;
         section_file.seek(SeekFrom::Start(sec.offset))?;
-        let digest = crate::b3::sha256::digest_reader(section_file.take(sec.len))?;
+        let digest = sha256::digest_reader(section_file.take(sec.len))?;
         while let Some(chunk) = source.next_chunk()? {
             for batch in batches(&chunk, Vec::len) {
                 let frames: Vec<_> = batch.iter().map(Vec::as_slice).collect();
@@ -355,6 +356,7 @@ fn check_imports(
             "trace": name, "doc": sec.doc, "creating_move": sec.doc,
             "offset": sec.offset, "bytes": sec.len, "frames": count,
             "frames_sha256": hex(&digest), "trace_sha256": sec.oracle.sha256,
+            "oracle_text_sha256": sha256::hex(oracle.as_bytes()),
             "original_signatures_and_op_ids_checked": count,
             "heads": heads.iter().map(|id| hex(&id.0)).collect::<Vec<_>>(),
             "visible_bytes": oracle.len(), "visible_chars": oracle.chars().count(),

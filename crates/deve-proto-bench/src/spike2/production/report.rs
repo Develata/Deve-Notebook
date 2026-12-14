@@ -3,6 +3,7 @@ use super::{
     plan::{check_requests, planned},
     read_setup,
 };
+use crate::b3::sha256;
 use crate::spike2::corpus::{parse_hex32, sha256_file};
 use crate::spike2::frames::ChunkReader;
 use crate::spike2::harness::{LaunchFacts, import_arrivals_ns, import_schedule_check};
@@ -298,7 +299,7 @@ pub(in crate::spike2) fn collect(raw: &mut RawRun, launch: &LaunchFacts) -> (Val
                 "backend_whole_file": { "reads": reads, "read_bytes": read_bytes, "writes": writes,
                     "written_bytes": written_bytes, "syncs": syncs, "resizes": resizes },
             },
-            "import_oracle_check": "exact text comparison on the final committed store, in the reporter after the measured worker exits",
+            "import_oracle_check": "the reporter verifies the oracle text digests against the launch receipt, then compares exact text on the final committed store after the measured worker exits",
             "viewer_checks": {
                 "viewer_at_load": "rope initialized from cold replay; equality checks the copy, and byte and character lengths are checked against setup",
                 "viewer_at_end": "incrementally updated rope compared with independent cold replay",
@@ -326,6 +327,21 @@ fn check_import_oracles(
         setup.meta.imports == rc.meta.imports && setup.oracles.len() == rc.meta.imports.len(),
         "setup import sections or oracle count differ from the launch receipt"
     );
+    let audit = rc
+        .setup_audit
+        .as_ref()
+        .context("launch setup audit missing")?;
+    for (k, (name, expected)) in setup.oracles.iter().enumerate() {
+        ensure!(
+            name == &rc.meta.imports[k].name,
+            "oracle name differs for import {k}"
+        );
+        ensure!(
+            audit["imports"][k]["oracle_text_sha256"].as_str()
+                == Some(sha256::hex(expected.as_bytes()).as_str()),
+            "oracle text SHA-256 differs from the launch receipt for {name}"
+        );
+    }
     let reader = store.metrics_reader();
     for record in records {
         let sec = rc
@@ -337,7 +353,6 @@ fn check_import_oracles(
             continue;
         }
         let (name, expected) = &setup.oracles[record.k];
-        ensure!(name == &sec.name, "oracle name differs for {}", sec.name);
         let doc = NodeId(parse_hex32(&sec.doc)?);
         let text = reader
             .text(doc)?

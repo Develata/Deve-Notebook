@@ -9,7 +9,7 @@ use crate::spike2::ids::Repo;
 use crate::spike2::load::Submit;
 use crate::spike2::receipt::{self, ContainerState, HostEvidence, Role, RunReceipt};
 use crate::spike2::shared::{Clock, HotView, Item, Level, OpMeta, Queues, Shared, Snapshot};
-use crate::spike2::worker::{RawRun, Seal};
+use crate::spike2::worker::{PhaseReading, RawRun, Seal};
 use crate::spike2::writer::{WriterCtx, WriterReport};
 use deve_ledger::store::{Store, codec::RequestKey};
 use deve_model::{BranchId, IntentId, NodeId, OpId, Payload, Target};
@@ -54,6 +54,14 @@ impl Fixture {
 
     fn open(&self) -> Store {
         Store::open(&self.dir, self.repo.id, options(64 << 20), &clock).unwrap()
+    }
+
+    fn save_setup(&self, setup: &super::setup::SetupFiles) {
+        std::fs::write(
+            self.dir.join("ledger-setup.json"),
+            serde_json::to_vec(setup).unwrap(),
+        )
+        .unwrap();
     }
 
     // Feed the reporter a controlled receipt, without running the load or Docker.
@@ -867,15 +875,14 @@ fn p2d3_d44_counts_admissions_only_in_each_segment() {
     assert_eq!(serde_json::to_value(totals.all).unwrap()["d44_bytes"], d44);
 }
 
-#[test]
-fn p2d3_import_op_samples_end_at_the_slice_commit() {
+fn completed_import(label: &str) -> (Fixture, super::setup::SetupFiles, RunParams, RawRun) {
     use crate::spike2::corpus::{ImportSection, Oracle};
     use crate::spike2::load::StreamRec;
     use crate::spike2::shared::Class;
-    use crate::spike2::writer::{ImportRec, KeyRec};
+    use crate::spike2::writer::ImportRec;
     use deve_model::{NodeKind, NodeRef, TreeMove};
 
-    let f = Fixture::new("import-op-sample");
+    let f = Fixture::new(label);
     let mut setup = read_setup(&f.dir.join("ledger.redb")).unwrap();
     setup.meta.params = SetupParams::default();
     let mut store = f.open();
@@ -951,14 +958,10 @@ fn p2d3_import_op_samples_end_at_the_slice_commit() {
             replay_chars: 1,
         },
     });
-    let save_setup = |setup: &super::setup::SetupFiles| {
-        std::fs::write(
-            f.dir.join("ledger-setup.json"),
-            serde_json::to_vec(setup).unwrap(),
-        )
-        .unwrap();
-    };
-    save_setup(&setup);
+    setup.audit["imports"] = serde_json::json!([{
+        "oracle_text_sha256": crate::b3::sha256::hex(setup.oracles[0].1.as_bytes()),
+    }]);
+    f.save_setup(&setup);
     let frame_time = |i: usize| arrival + (10 + i as u64) * 1_000_000;
     for (i, frame) in [create.frame, edit.frame].into_iter().enumerate() {
         let stamp = t + Duration::from_nanos(frame_time(i));
@@ -1075,13 +1078,23 @@ fn p2d3_import_op_samples_end_at_the_slice_commit() {
         }],
         ..RawRun::default()
     };
+    (f, setup, p, raw)
+}
+
+#[test]
+fn p2d3_import_op_samples_end_at_the_slice_commit() {
+    use crate::spike2::writer::KeyRec;
+
+    let (f, mut setup, p, raw) = completed_import("import-op-sample");
+    let arrival = raw.stream[0].scheduled_ns;
+    let completed = raw.stream[0].completed_ns;
     let mut launch = f.launch(&setup, &p);
     let budgets = &mut launch.receipt.setup_audit.as_mut().unwrap()["run_budgets"];
     budgets["text_budget_bytes"] = serde_json::json!(123);
     budgets["redb_cache_bytes"] = serde_json::json!(456);
     let raw_json = serde_json::to_value(raw).unwrap();
     let meta = setup.meta.clone();
-    let render = |value| {
+    let render = |value, launch: &LaunchFacts| {
         assemble(
             &p,
             &meta,
@@ -1089,7 +1102,7 @@ fn p2d3_import_op_samples_end_at_the_slice_commit() {
             launch.clone(),
         )
     };
-    let valid = render(raw_json.clone());
+    let valid = render(raw_json.clone(), &launch);
     assert!(
         valid.correctness.passed,
         "{:?}",
@@ -1124,12 +1137,15 @@ fn p2d3_import_op_samples_end_at_the_slice_commit() {
         2
     );
 
-    // Deliberately give the reporter an oracle with the right length but wrong text.
+    // An oracle with a matching digest still has to equal the committed text.
     let mut raw: RawRun = serde_json::from_value(raw_json).unwrap();
     raw.writer.imports[0].text_matches_oracle = true;
     setup.oracles[0].1 = "y".into();
-    save_setup(&setup);
-    let invalid = render(serde_json::to_value(&raw).unwrap());
+    setup.audit["imports"][0]["oracle_text_sha256"] =
+        serde_json::json!(crate::b3::sha256::hex(b"y"));
+    f.save_setup(&setup);
+    launch.receipt.setup_audit.as_mut().unwrap()["imports"] = setup.audit["imports"].clone();
+    let invalid = render(serde_json::to_value(&raw).unwrap(), &launch);
     assert!(!invalid.correctness.passed);
     assert!(invalid.eligibility.eligible);
     assert_eq!(invalid.production["validity"], "invalid");
@@ -1150,7 +1166,7 @@ fn p2d3_import_op_samples_end_at_the_slice_commit() {
         client: 0,
         seq: 1,
     });
-    let invalid = render(serde_json::to_value(raw).unwrap());
+    let invalid = render(serde_json::to_value(raw).unwrap(), &launch);
     for key in [
         "keystroke_verify",
         "batch_bulk_apply",
@@ -1179,4 +1195,68 @@ fn p2d3_import_op_samples_end_at_the_slice_commit() {
         invalid.production["unmeasured_fields"]["note"],
         "not measured on the production path"
     );
+    assert!(
+        invalid.production["unmeasured_fields"]["fields"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("breakdowns.materialize_import_final*"))
+    );
+}
+
+#[test]
+fn p2d3_tampered_import_oracle_file_invalidates_the_report() {
+    let (f, mut setup, p, raw) = completed_import("tampered-import-oracle");
+    let launch = f.launch(&setup, &p);
+    let raw = serde_json::to_vec(&raw).unwrap();
+    let render = || {
+        assemble(
+            &p,
+            &setup.meta,
+            serde_json::from_slice(&raw).unwrap(),
+            launch.clone(),
+        )
+    };
+    assert_eq!(render().production["validity"], "valid");
+    setup.oracles[0].1 = "y".into();
+    setup.audit["imports"][0]["oracle_text_sha256"] =
+        serde_json::json!(crate::b3::sha256::hex(b"y"));
+    f.save_setup(&setup);
+
+    let invalid = render();
+    assert_eq!(invalid.production["validity"], "invalid");
+    assert_eq!(invalid.production["d44_verdict"], "not_evaluated");
+    assert_eq!(
+        invalid.production["failures"],
+        serde_json::json!([
+            "import oracle: oracle text SHA-256 differs from the launch receipt for import"
+        ]),
+    );
+}
+
+#[test]
+fn p2d3_report_carries_memory_peaks_before_the_end_check() {
+    let f = Fixture::new("pre-end-check-memory");
+    let setup = read_setup(&f.dir.join("ledger.redb")).unwrap();
+    let p = RunParams::plan(0);
+    let mut launch = f.launch(&setup, &p);
+    let seal = launch.seal.as_mut().unwrap();
+    seal.vm_hwm_bytes = Some(8192);
+    seal.allocator_run_peak_bytes = 6000;
+    let raw = RawRun {
+        phases: vec![PhaseReading {
+            phase: "before_end_check".into(),
+            vm_hwm_bytes: Some(4096),
+            alloc_run_peak_bytes: 3000,
+            ..PhaseReading::default()
+        }],
+        ..RawRun::default()
+    };
+    let report = assemble(&p, &setup.meta, raw, launch);
+    assert_eq!(report.memory["worker_vm_hwm_before_end_check_bytes"], 4096);
+    assert_eq!(
+        report.memory["allocator_whole_run_peak_before_end_check_bytes"],
+        3000
+    );
+    assert_eq!(report.memory["worker_vm_hwm_bytes"], 8192);
+    assert_eq!(report.memory["allocator_whole_run_peak_bytes"], 6000);
 }

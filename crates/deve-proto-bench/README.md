@@ -230,10 +230,15 @@ Immediate commit. Each slice reports frames, framed bytes and writer
 time through the store return. Its timing separates the frame cut
 (transaction open, validation, apply and row writes), finalization,
 commit, and the remaining time including cache publication. The writer
-signals import completion when it reaches the end marker. After the worker
-exits, the reporter cold-replays each completed import from the committed
-store and checks its exact text against the setup oracle. These checks run
-outside the worker's timing and memory measurements.
+signals import completion at the end marker. Production import done times
+and `writer_ns` stop there. B6's `completed_s` and `writer_ns` also include
+the final `visible()` and eviction, so the two sets of times are not directly
+comparable. After the worker exits, the reporter verifies the setup oracle
+texts against the SHA-256 digests carried in the launch receipt, then checks
+exact text against cold replays of the completed imports. This runs outside
+the worker's timing and memory measurements.
+The report places the worker's `VmHWM` and allocator run peak from immediately
+before the final hot-document replay checks beside their whole-run peaks.
 The pending-frame pre-check remains inside the scheduled-to-viewer
 interval and has its own duration and share.
 

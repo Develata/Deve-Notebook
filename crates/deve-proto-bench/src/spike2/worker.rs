@@ -243,7 +243,7 @@ pub struct Seal {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PhaseReading {
     /// The phase: `before_db_open`, `after_recovery`, `after_hot_load`,
-    /// `after_drain`, `after_raw_written`.
+    /// `before_end_check` (production), `after_drain`, `after_raw_written`.
     pub phase: String,
     /// `VmRSS`, bytes (Linux).
     pub vm_rss_bytes: Option<u64>,
@@ -939,6 +939,7 @@ fn run_with(
         }
         #[cfg(feature = "metrics")]
         RunStore::Ledger(store, _, _) => {
+            phases.push(phase("before_end_check"));
             let reader = store.metrics_reader();
             for (i, &d) in hot.iter().enumerate() {
                 let label = meta.hot[i].label.clone();

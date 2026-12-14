@@ -2699,6 +2699,7 @@ pub fn assemble(
                 "correctness.round_trip",
                 "breakdowns.keystroke_verify", "breakdowns.batch_*_apply",
                 "breakdowns.batch_interactive_commit", "breakdowns.batch_bulk*_materialize",
+                "breakdowns.materialize_import_final*",
                 "fsync_share", "imports[].verify_ns", "imports[].writer.finish_ns",
                 "imports[].writer.live_before_evict", "imports[].writer.live_after_evict",
             ],
@@ -2732,8 +2733,10 @@ pub fn assemble(
             serde_json::json!(if valid_production { "valid" } else { "invalid" });
     }
 
+    let before_end_check = phases.iter().find(|p| p.phase == "before_end_check");
     let memory = serde_json::json!({
         "worker_vm_hwm_bytes": vm_hwm,
+        "worker_vm_hwm_before_end_check_bytes": before_end_check.and_then(|p| p.vm_hwm_bytes),
         "worker_sealed_vm_hwm_bytes": launch.seal.as_ref().and_then(|s| s.vm_hwm_bytes),
         "worker_exit_reading": rc.exit_reading,
         "worker_exit_reading_before_close": rc.exit_reading_before_close,
@@ -2742,6 +2745,7 @@ pub fn assemble(
         "oom_kill_delta": oom_delta,
         "oom": oom,
         "allocator_whole_run_peak_bytes": launch.seal.as_ref().map_or(allocator_run_peak_bytes, |s| s.allocator_run_peak_bytes),
+        "allocator_whole_run_peak_before_end_check_bytes": before_end_check.map(|p| p.alloc_run_peak_bytes),
         "allocator_whole_run_peak_note": "alloc_count::run_peak_bytes in the worker: updated on every allocation, never reset; each import's own window peak is under imports",
         "allocator_live_end_bytes": allocator_live_end_bytes,
         "vm_rss_max_sampled_bytes": samples.iter().filter_map(|s| s.vm_rss_bytes).max(),
