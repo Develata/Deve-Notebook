@@ -11,26 +11,7 @@ use std::{
     sync::Mutex,
 };
 
-/// Logical reads and work for one index query.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct QueryWork {
-    /// Target state reads from the primary table.
-    pub primary_states: u64,
-    /// Reachability op rows fetched.
-    pub op_rows: u64,
-    /// Trie nodes fetched.
-    pub node_rows: u64,
-    /// Revocation range rows fetched.
-    pub revocation_rows: u64,
-    /// Dependency lookups (direct-ID shortcuts do not count).
-    pub probes: u64,
-    /// Ordered pairs tested by the literal antichain check.
-    pub literal_lookups: u64,
-    /// Entries visited by the antichain scan.
-    pub scan_entries: u64,
-    /// Which antichain check ran, if any (true for the scan).
-    pub scan: Option<bool>,
-}
+use super::QueryWork;
 
 /// The rule that requested an index query.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

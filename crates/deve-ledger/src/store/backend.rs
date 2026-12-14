@@ -1,9 +1,13 @@
 //! Count I/O and observe physical barriers without changing the probed file.
 
+#[cfg(feature = "store-metrics")]
+use redb::ReadableDatabase;
 use redb::{BackendError, StorageBackend, backends::FileBackend};
 use std::ops::Bound;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+#[cfg(feature = "store-metrics")]
+use std::sync::{Mutex, atomic::AtomicBool};
 
 /// Calls passed through to redb's file backend and their byte counts.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -30,6 +34,42 @@ pub(super) struct Counts {
     written_bytes: AtomicU64,
     syncs: AtomicU64,
     resizes: AtomicU64,
+    #[cfg(feature = "store-metrics")]
+    trace_enabled: AtomicBool,
+    #[cfg(feature = "store-metrics")]
+    trace: Mutex<WriteTrace>,
+    #[cfg(feature = "store-metrics")]
+    sampled_write_stack: AtomicBool,
+}
+
+/// Successful backend operations observed in one explicitly measured window.
+#[cfg(feature = "store-metrics")]
+#[derive(Debug, Default)]
+pub struct WriteTrace {
+    /// Write offsets and lengths, in backend call order.
+    pub writes: Vec<(u64, u64)>,
+    /// Successful synchronizations, each marked with the number of preceding writes.
+    pub sync_after_writes: Vec<usize>,
+    /// One stack per handle, sampled on a first write outside header stripe zero.
+    pub early_write_stack: Option<String>,
+}
+
+#[cfg(feature = "store-metrics")]
+impl super::Store {
+    /// Enables detailed backend writes for an isolated diagnostic handle.
+    pub fn metrics_trace_writes(&self) {
+        self.io.trace_enabled.store(true, Relaxed);
+    }
+
+    /// Drains writes accumulated since the last drain.
+    pub fn metrics_take_writes(&self) -> WriteTrace {
+        std::mem::take(&mut *self.io.trace.lock().unwrap())
+    }
+
+    /// redb's combined read-cache eviction and early-writeback count.
+    pub fn metrics_cache_evictions(&self) -> u64 {
+        self.db.cache_stats().evictions()
+    }
 }
 
 impl Counts {
@@ -126,6 +166,20 @@ impl StorageBackend for ObservedFile {
             .written_bytes
             .fetch_add(data.len() as u64, Relaxed);
         let result = self.inner.write(offset, data);
+        #[cfg(feature = "store-metrics")]
+        if result.is_ok() && self.counts.trace_enabled.load(Relaxed) {
+            let mut trace = self.counts.trace.lock().unwrap();
+            // redb 5.0.0 cached_file.rs:578,612. The single-phase
+            // commit drain starts with stripe zero, which includes its header.
+            if trace.writes.is_empty()
+                && !offset.is_multiple_of(131)
+                && !self.counts.sampled_write_stack.swap(true, Relaxed)
+            {
+                trace.early_write_stack =
+                    Some(std::backtrace::Backtrace::force_capture().to_string());
+            }
+            trace.writes.push((offset, data.len() as u64));
+        }
         #[cfg(feature = "testkit")]
         {
             if result.is_ok() {
@@ -141,6 +195,12 @@ impl StorageBackend for ObservedFile {
         super::crash::barrier("sync_data", "before");
         self.counts.syncs.fetch_add(1, Relaxed);
         let result = self.inner.sync_data();
+        #[cfg(feature = "store-metrics")]
+        if result.is_ok() && self.counts.trace_enabled.load(Relaxed) {
+            let mut trace = self.counts.trace.lock().unwrap();
+            let writes = trace.writes.len();
+            trace.sync_after_writes.push(writes);
+        }
         #[cfg(feature = "testkit")]
         {
             // redb 5.0.0, tree_store/page_store/page_manager.rs:1855

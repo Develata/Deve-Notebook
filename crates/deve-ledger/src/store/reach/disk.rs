@@ -8,8 +8,8 @@ use super::{Check, Choice, Dependency, IndexRows, Row, advance, covers, first_re
 use crate::State;
 use deve_model::{Frontier, Op, OpId, Payload};
 use redb::ReadableTable;
-#[cfg(feature = "testkit")]
-use {super::super::testkit::QueryWork, std::cell::Cell};
+#[cfg(any(feature = "testkit", feature = "store-metrics"))]
+use {super::super::QueryWork, std::cell::Cell};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::store) enum Index {
@@ -18,6 +18,38 @@ pub(in crate::store) enum Index {
 }
 
 impl Index {
+    #[cfg(feature = "store-metrics")]
+    pub(in crate::store) fn has_allocation_counter(self, key: &[u8]) -> bool {
+        let (node, chain) = self.counters();
+        key == node || key == chain
+    }
+
+    #[cfg(feature = "store-metrics")]
+    pub(in crate::store) fn allocation(
+        self,
+        rows: &super::super::disk::ReadRows,
+    ) -> Result<[u64; 6]> {
+        use redb::ReadableTableMetadata;
+
+        let (op, node, chain) = self.tables();
+        let (next_node, next_chain) = self.counters();
+        let mut lengths = 0u64;
+        for entry in rows[chain].iter()? {
+            let (_, value) = entry?;
+            lengths = lengths
+                .checked_add(number(value.value())?)
+                .ok_or(StoreError::CounterOverflow)?;
+        }
+        Ok([
+            rows[op].len()?,
+            rows[chain].len()?,
+            rows[node].len()?,
+            lengths,
+            number(rows.required(Tab::Counters, next_chain)?.value())?,
+            number(rows.required(Tab::Counters, next_node)?.value())?,
+        ])
+    }
+
     fn tables(self) -> (Tab, Tab, Tab) {
         match self {
             Self::L => (Tab::ReachLOp, Tab::ReachLNode, Tab::ReachLChain),
@@ -256,18 +288,71 @@ pub(in crate::store) fn admit(rows: &mut WriteRows<'_>, id: OpId, op: &Op) -> Re
     Ok(())
 }
 
+// Nodes are allocated in postorder from the final root. Older subtrees are
+// closed. The root's separate leaf memo can be populated by a later op.
+// The per-op cost does not attribute reach_L_revoke rows. The reporter
+// includes that table in the final logical-byte sum and fails reconciliation
+// if it contains any rows.
+#[cfg(feature = "store-metrics")]
+pub(in crate::store) fn measure_index_op(
+    rows: &super::super::disk::ReadRows,
+    index: Index,
+    id: OpId,
+    next: &mut u64,
+) -> Result<[u64; 3]> {
+    fn visit(
+        rows: &super::super::disk::ReadRows,
+        table: Tab,
+        id: u64,
+        next: &mut u64,
+        counts: &mut [u64; 2],
+    ) -> Result<()> {
+        if id < *next {
+            return Ok(());
+        }
+        let node = read_node(rows, table, id)?;
+        let k = match node {
+            Node::Leaf { .. } => 0,
+            Node::Branch { left, right, .. } => {
+                visit(rows, table, left, next, counts)?;
+                visit(rows, table, right, next, counts)?;
+                1
+            }
+        };
+        if id != *next {
+            return Err(StoreError::StoreCorrupt("reach measurement order"));
+        }
+        *next = advance(id)?;
+        counts[k] += 1;
+        Ok(())
+    }
+    let (op_table, nodes, _) = index.tables();
+    let row = read_op(rows, op_table, id)?;
+    let mut counts = [0; 2];
+    if let Some(root) = row.root {
+        visit(rows, nodes, root, next, &mut counts)?;
+    }
+    let [leaves, branches] = counts;
+    let logical = 51
+        + 8 * u64::from(row.root.is_some())
+        + 34 * leaves
+        + 43 * branches
+        + 17 * u64::from(row.pos == 0);
+    Ok([leaves, branches, logical])
+}
+
 /// A single probe uses this adapter. Only its own row and node fetches
 /// contribute to the index-read counters.
 pub(in crate::store) struct Query<'a, T> {
     rows: &'a Rows<T>,
     index: Index,
-    #[cfg(feature = "testkit")]
+    #[cfg(any(feature = "testkit", feature = "store-metrics"))]
     work: Option<Cell<QueryWork>>,
 }
 
 impl<T: ReadableTable<Key, Value>> Nodes for Query<'_, T> {
     fn node(&self, id: Id) -> Result<Node> {
-        #[cfg(feature = "testkit")]
+        #[cfg(any(feature = "testkit", feature = "store-metrics"))]
         self.count(|w| w.node_rows += 1);
         read_node(self.rows, self.index.tables().1, id)
     }
@@ -278,25 +363,25 @@ impl<'a, T: ReadableTable<Key, Value>> Query<'a, T> {
         Self {
             rows,
             index,
-            #[cfg(feature = "testkit")]
+            #[cfg(any(feature = "testkit", feature = "store-metrics"))]
             work: None,
         }
     }
 
-    #[cfg(feature = "testkit")]
+    #[cfg(any(feature = "testkit", feature = "store-metrics"))]
     pub(in crate::store) fn measured(mut self) -> Self {
         self.work = Some(Cell::default());
         self
     }
 
-    #[cfg(feature = "testkit")]
+    #[cfg(any(feature = "testkit", feature = "store-metrics"))]
     pub(in crate::store) fn work(&self) -> QueryWork {
         self.work
             .as_ref()
             .map_or_else(QueryWork::default, Cell::get)
     }
 
-    #[cfg(feature = "testkit")]
+    #[cfg(any(feature = "testkit", feature = "store-metrics"))]
     fn count(&self, f: impl FnOnce(&mut QueryWork)) {
         if let Some(work) = &self.work {
             let mut w = work.get();
@@ -306,7 +391,7 @@ impl<'a, T: ReadableTable<Key, Value>> Query<'a, T> {
     }
 
     fn row(&self, id: OpId) -> Result<Row> {
-        #[cfg(feature = "testkit")]
+        #[cfg(any(feature = "testkit", feature = "store-metrics"))]
         self.count(|w| w.op_rows += 1);
         read_op(self.rows, self.index.tables().0, id)
     }
@@ -315,12 +400,29 @@ impl<'a, T: ReadableTable<Key, Value>> Query<'a, T> {
         self.membership(op, target, false)
     }
 
+    /// For a known positive non-direct query, does its proof require a trie hit?
+    #[cfg(feature = "store-metrics")]
+    pub(in crate::store) fn metrics_requires_trie_hit(
+        &self,
+        op: &Op,
+        target: OpId,
+    ) -> Result<bool> {
+        let row = self.row(target)?;
+        for &dep in self.index.deps(op) {
+            let dep = self.row(dep)?;
+            if dep.chain == row.chain && dep.pos >= row.pos {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     pub(in crate::store) fn replay_member(&self, op: &Op, target: OpId) -> Result<bool> {
         self.membership(op, target, true)
     }
 
     fn membership(&self, op: &Op, target: OpId, strict: bool) -> Result<bool> {
-        #[cfg(feature = "testkit")]
+        #[cfg(any(feature = "testkit", feature = "store-metrics"))]
         self.count(|w| w.primary_states += 1);
         if !self
             .rows
@@ -344,7 +446,7 @@ impl<'a, T: ReadableTable<Key, Value>> Query<'a, T> {
 
     fn below_dependencies(&self, op: &Op, chain: u64, pos: u64) -> Result<bool> {
         for &dep in self.index.deps(op) {
-            #[cfg(feature = "testkit")]
+            #[cfg(any(feature = "testkit", feature = "store-metrics"))]
             self.count(|w| w.probes += 1);
             if covers(self, self.row(dep)?, chain, pos)? {
                 return Ok(true);
@@ -361,7 +463,7 @@ impl<'a, T: ReadableTable<Key, Value>> Query<'a, T> {
         last[32..].fill(255);
         for entry in self.rows[Tab::ReachLRevoke].range(first.as_slice()..=last.as_slice())? {
             let (key, value) = entry?;
-            #[cfg(feature = "testkit")]
+            #[cfg(any(feature = "testkit", feature = "store-metrics"))]
             self.count(|w| w.revocation_rows += 1);
             let key = bytes::fixed::<40>(key.value())?;
             let chain = u64::from_be_bytes(bytes::fixed(&key[32..])?);
@@ -386,14 +488,14 @@ impl<'a, T: ReadableTable<Key, Value>> Query<'a, T> {
             Some(check) => check,
             None => super::antichain_choice(self, &members)?,
         };
-        #[cfg(feature = "testkit")]
+        #[cfg(any(feature = "testkit", feature = "store-metrics"))]
         self.count(|w| w.scan = Some(check == Check::Scan));
         super::antichain(
             self,
             &members,
             check,
             || {
-                #[cfg(feature = "testkit")]
+                #[cfg(any(feature = "testkit", feature = "store-metrics"))]
                 self.count(|w| match check {
                     Check::Scan => w.scan_entries += 1,
                     Check::Literal => w.literal_lookups += 1,

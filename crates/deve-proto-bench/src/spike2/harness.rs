@@ -359,7 +359,6 @@ use super::load::{GenReport, PersonEv, PersonSchedule, person_plan};
 use super::receipt::{self, Role, RunReceipt};
 use super::sample::{self, Final};
 use super::store::{self, META};
-use super::validate::Counts;
 use super::worker::{ColdRec, Growth, RawRun, Seal};
 use super::writer::{self, BatchRec, ImportRec, KeyRec};
 use crate::args::Args;
@@ -433,6 +432,9 @@ pub struct RunParams {
     pub burst_keys: (u64, u64),
     /// The period of the long-branch pattern, s (the plan: 60).
     pub long_branch_every_s: f64,
+    /// Estimated bytes for production's judging cache. Zero disables it.
+    #[serde(default)]
+    pub replica_budget: u64,
 }
 
 /// The default import times: at `k / (n + 1)` of the window for import
@@ -624,7 +626,7 @@ pub struct ImportOut {
     /// The streamer's view.
     pub stream: Option<StreamRec>,
     /// Verification time in the bulk verifier, ns.
-    pub verify_ns: u64,
+    pub verify_ns: Option<u64>,
     /// Copies refused by the bulk verifier.
     pub refused: u64,
     /// The writer's view.
@@ -646,7 +648,7 @@ pub struct Correctness {
     /// Every check passed.
     pub passed: bool,
     /// The validator's counters (rejections by code, parked, walks).
-    pub validator: Counts,
+    pub validator: serde_json::Value,
     /// Ops not admitted on first judgement, duplicates.
     pub anomalies: Vec<writer::Anomaly>,
     /// Copies refused by a verifier.
@@ -654,7 +656,7 @@ pub struct Correctness {
     /// Ops still parked at the end.
     pub parked_at_end: usize,
     /// Each hot document replayed cold from redb equals the host's replica.
-    pub round_trip: Vec<(String, bool)>,
+    pub round_trip: Option<Vec<(String, bool)>>,
     /// At hot load, each hot document's viewer text (rope) equals its
     /// `visible()` (B6.7, D41).
     pub viewer_at_load: Vec<(String, bool)>,
@@ -665,7 +667,7 @@ pub struct Correctness {
     /// endContent results that are required or expected and failed.
     pub end_content_failures: Vec<String>,
     /// Exact past walks in the run (the load's ops never need one).
-    pub past_walks: u64,
+    pub past_walks: Option<u64>,
 }
 
 /// The run artifact.
@@ -746,6 +748,9 @@ pub struct Artifact {
     pub batch_counts: serde_json::Value,
     /// Materializations per class, queue high-water marks, the cuts.
     pub host_internals: serde_json::Value,
+    /// P2d-3a evidence and result, present for the production backend.
+    #[serde(skip_serializing_if = "serde_json::Value::is_null")]
+    pub production: serde_json::Value,
 }
 
 fn ns_list<T>(v: &[T], f: impl Fn(&T) -> u64) -> Vec<u64> {
@@ -767,10 +772,15 @@ impl Paths {
     /// The paths of `args`.
     pub fn of(args: &Args) -> Self {
         let out_dir = PathBuf::from(args.get("out-dir").unwrap_or("target/spike2"));
+        let name = if args.get("backend") == Some("ledger") {
+            "ledger.redb"
+        } else {
+            "spike2.redb"
+        };
         Self {
             db: args
                 .get("db")
-                .map_or_else(|| out_dir.join("spike2.redb"), PathBuf::from),
+                .map_or_else(|| out_dir.join(name), PathBuf::from),
             frames: args
                 .get("frames")
                 .map_or_else(|| out_dir.join("imports.frames"), PathBuf::from),
@@ -790,6 +800,10 @@ impl RunParams {
     pub fn from_args(args: &Args, n_imports: usize) -> Result<Self> {
         let warmup_secs: f64 = args.num("warmup-secs", 120.0)?;
         let minutes: f64 = args.num("minutes", 30.0)?;
+        anyhow::ensure!(
+            warmup_secs.is_finite() && warmup_secs >= 0.0 && minutes.is_finite() && minutes > 0.0,
+            "warm-up and measurement window must be finite, with a positive window"
+        );
         let import_at_s = match args.get("import-at") {
             Some(s) => s
                 .split(',')
@@ -821,6 +835,14 @@ impl RunParams {
             redo_p: args.num("redo-p", 0.25)?,
             burst_keys: (args.num("burst-min", 20)?, args.num("burst-max", 200)?),
             long_branch_every_s: args.num("long-branch-every-s", 60.0)?,
+            replica_budget: args.num(
+                "replica-budget",
+                if super::production_requested(args)? {
+                    super::LEDGER_RUN_REPLICA_BUDGET
+                } else {
+                    0
+                },
+            )?,
         })
     }
 
@@ -840,8 +862,17 @@ impl RunParams {
             redo_p: 0.25,
             burst_keys: (20, 200),
             long_branch_every_s: 60.0,
+            replica_budget: 0,
         }
     }
+}
+
+fn plan_parameters(params: &RunParams, imports: usize, production: bool) -> bool {
+    let mut plan = RunParams::plan(imports);
+    if production {
+        plan.replica_budget = super::LEDGER_RUN_REPLICA_BUDGET;
+    }
+    *params == plan
 }
 
 /// The plan's hot documents: label, ops and characters for a trace (from
@@ -1505,7 +1536,8 @@ pub fn eligibility(
     let rc = &launch.receipt;
     let mut r = Vec::new();
     // The role comes from the receipt alone (B6 second delta review 4).
-    if rc.role != Role::Official {
+    let production = rc.request_plan.is_some();
+    if rc.role != Role::Official && !production {
         r.push("a diagnostic run (--role diagnostic): never an official verdict".to_string());
     }
     // What the official preflight found (an official run with any of these
@@ -1576,7 +1608,7 @@ pub fn eligibility(
     if meta.params != SetupParams::default() {
         r.push("setup parameters differ from the plan's".to_string());
     }
-    if *params != RunParams::plan(meta.imports.len()) {
+    if !plan_parameters(params, meta.imports.len(), rc.request_plan.is_some()) {
         r.push("run parameters differ from the plan's (warm-up 120 s, 30 min, imports at minutes 5–25, cold open 1/s, LRU 16, chunk 1024, bursts of 20–200, undo 2 %, redo 25 %, long branch every 60 s)".to_string());
     }
     r.extend(rc.input_failures.iter().cloned());
@@ -1597,12 +1629,12 @@ pub fn eligibility(
     // with the receipt; an official verdict needs it and the cidfile.
     match &launch.container_state {
         Some(c) => r.extend(c.disagreements(rc)),
-        None if rc.role == Role::Official => r.push(
+        None if rc.role == Role::Official || production => r.push(
             "no valid container state (--container-state): the container's exit is not evidenced from outside".to_string(),
         ),
         None => {}
     }
-    if rc.role == Role::Official && launch.cid.is_none() {
+    if (rc.role == Role::Official || production) && launch.cid.is_none() {
         r.push(
             "no cidfile (--cid): the container state is not tied to the run's container"
                 .to_string(),
@@ -1611,7 +1643,7 @@ pub fn eligibility(
     // The host's Low Power Mode (D40), from the host evidence: an official
     // verdict needs it off before and after the run (B6 third check 6,
     // fourth check 4).
-    if rc.role == Role::Official {
+    if rc.role == Role::Official || production {
         match &launch.host_evidence {
             Some(h) => {
                 r.extend(h.power_failures());
@@ -1622,7 +1654,9 @@ pub fn eligibility(
                 // in the artifact, not compared.
                 r.extend(h.window_reasons());
                 // The operating condition, confirmed by the operator.
-                r.extend(h.confirmation_failures());
+                if rc.role == Role::Official {
+                    r.extend(h.confirmation_failures());
+                }
             }
             None => r.push("the host's Low Power Mode is unknown: no --host-evidence".to_string()),
         }
@@ -1745,6 +1779,7 @@ pub fn cmd(args: &[String]) -> Result<()> {
         }
     }
     let role = Role::of(&parsed)?;
+    let production = super::production_requested(&parsed)?;
     let paths = Paths::of(&parsed);
     if paths.out.exists() {
         bail!(
@@ -1763,9 +1798,9 @@ pub fn cmd(args: &[String]) -> Result<()> {
     // Before anything is opened (B6 second delta review 1, 4): the output
     // directory for every role; for an official run, the preflight.
     receipt::probe_out_dir(&paths.out, &run_id)?;
-    let build_check = parsed
-        .get("build-receipt")
-        .map(|p| receipt::check_build(Path::new(p)));
+    let build_check = parsed.get("build-receipt").map(|p| {
+        receipt::check_build_for_run(Path::new(p), production && role == Role::Diagnostic)
+    });
     let cgroup_dir = sample::cgroup_dir();
     let cpuset = cgroup_dir.as_ref().and_then(|d| {
         std::fs::read_to_string(d.join("cpuset.cpus.effective"))
@@ -1787,25 +1822,39 @@ pub fn cmd(args: &[String]) -> Result<()> {
     // Inputs, checked here, before the worker and outside its peak.
     let frames_file: Option<(u64, u64)>;
     let frames_sha256: Option<String>;
-    let (meta, input_failures) = {
-        let db = store::open(&paths.db)?;
-        if super::worker::was_started(&db)? {
-            bail!(
-                "{} was already used by a run: run spike2-setup again, or use a fresh copy",
-                paths.db.display()
+    let (meta, cold, setup_audit) = match production {
+        #[cfg(feature = "metrics")]
+        true => {
+            let setup = super::production::read_setup(&paths.db)?;
+            let directory = super::production::directory(&paths.db)?;
+            anyhow::ensure!(
+                !directory.join("ledger-run-started").exists(),
+                "production database was used by a run"
             );
+            super::production::check_inputs(&paths.db, &setup)?;
+            (setup.meta, setup.cold, Some(setup.audit))
         }
-        let meta = read_meta(&db)?;
-        let cold: Vec<[u8; 32]> = {
+        _ => {
+            let db = store::open(&paths.db)?;
+            if super::worker::was_started(&db)? {
+                bail!(
+                    "{} was already used by a run: run spike2-setup again, or use a fresh copy",
+                    paths.db.display()
+                );
+            }
+            let meta = read_meta(&db)?;
             let txn = db.begin_read()?;
             let m = txn.open_table(META)?;
-            m.get("cold-docs")?.map_or_else(Vec::new, |b| {
+            let cold = m.get("cold-docs")?.map_or_else(Vec::new, |b| {
                 b.value()
                     .chunks_exact(32)
                     .map(|c| c.try_into().expect("32 bytes"))
                     .collect()
-            })
-        };
+            });
+            (meta, cold, None)
+        }
+    };
+    let input_failures = {
         // The frame file: its identity, its digest, and its identity again
         // (the file hashed is the one the worker will be told to open).
         let id_before = super::frames::file_id(&std::fs::metadata(&paths.frames)?);
@@ -1813,12 +1862,47 @@ pub fn cmd(args: &[String]) -> Result<()> {
         let id_after = super::frames::file_id(&std::fs::metadata(&paths.frames)?);
         frames_file = id_before.filter(|_| id_before == id_after);
         frames_sha256 = digest;
-        let failures = input_checks(&meta, &cold, frames_sha256.as_deref());
-        (meta, failures)
+        input_checks(&meta, &cold, frames_sha256.as_deref())
     };
     let mut params = RunParams::from_args(&parsed, meta.imports.len())?;
+    anyhow::ensure!(
+        !production
+            || role != Role::Official
+            || params.replica_budget == super::LEDGER_RUN_REPLICA_BUDGET,
+        "the official ledger run requires replica_budget={}",
+        super::LEDGER_RUN_REPLICA_BUDGET
+    );
     params.people = meta.people.len();
     params.agents = meta.agents.len();
+    #[cfg(feature = "metrics")]
+    let mut setup_audit = setup_audit;
+    #[cfg(feature = "metrics")]
+    if let Some(audit) = &mut setup_audit {
+        audit["run_budgets"] = serde_json::json!({
+            "text_budget_bytes": super::production::TEXT_BUDGET,
+            "replica_budget_bytes": params.replica_budget,
+            "redb_cache_bytes": deve_ledger::store::Store::METRICS_REDB_CACHE_BYTES,
+            "clone_budget_bytes": 0,
+        });
+    }
+    #[cfg(feature = "metrics")]
+    if production {
+        anyhow::ensure!(
+            input_failures.is_empty(),
+            "production input checks failed: {}",
+            input_failures.join("; ")
+        );
+        anyhow::ensure!(
+            frames_file.is_some(),
+            "production frame file identity changed"
+        );
+    }
+    #[cfg(feature = "metrics")]
+    let request_plan = production
+        .then(|| super::production::plan_digest(&meta, &params))
+        .transpose()?;
+    #[cfg(not(feature = "metrics"))]
+    let request_plan = None;
     // Names derived from the run ID alone (B6 third check 1).
     let raw_path = receipt::derived(&paths.out, &run_id, "raw.jsonl");
     let receipt_path = receipt::derived(&paths.out, &run_id, "receipt.json");
@@ -1849,6 +1933,11 @@ pub fn cmd(args: &[String]) -> Result<()> {
         out: paths.out.display().to_string(),
         raw: raw_path.display().to_string(),
         params,
+        #[cfg(feature = "metrics")]
+        replica_charge_coefficients: production
+            .then_some(deve_ledger::store::JudgingReplica::COEFFICIENTS),
+        #[cfg(not(feature = "metrics"))]
+        replica_charge_coefficients: None,
         meta,
         host: host_block(),
         build: build_info(),
@@ -1859,6 +1948,8 @@ pub fn cmd(args: &[String]) -> Result<()> {
         frames_sha256,
         frames_file,
         input_failures,
+        setup_audit,
+        request_plan,
         launch_cgroup,
         worker_pid: 0,
         worker_cgroup_at_spawn: None,
@@ -1876,7 +1967,15 @@ pub fn cmd(args: &[String]) -> Result<()> {
         "[run] launcher {run_id}: {} input check(s) failed; starting the worker",
         rc.input_failures.len()
     );
-    let mut child = std::process::Command::new(std::env::current_exe()?)
+    let exe = std::env::current_exe()?;
+    let mut command = if production && cfg!(target_os = "macos") {
+        let mut time = std::process::Command::new("/usr/bin/time");
+        time.arg("-l").arg(&exe);
+        time
+    } else {
+        std::process::Command::new(&exe)
+    };
+    let mut child = command
         .arg("spike2-run")
         .args(args)
         .arg("--worker")
@@ -2092,6 +2191,13 @@ pub fn assemble(
     raw: RawRun,
     launch: LaunchFacts,
 ) -> Artifact {
+    let is_production = launch.receipt.request_plan.is_some();
+    #[cfg(feature = "metrics")]
+    let mut raw = raw;
+    #[cfg(feature = "metrics")]
+    let (mut production, production_failures) = super::production::collect(&mut raw, &launch);
+    #[cfg(not(feature = "metrics"))]
+    let (mut production, production_failures) = (serde_json::Value::Null, Vec::<String>::new());
     let RawRun {
         complete: raw_complete,
         failure: raw_failure,
@@ -2258,7 +2364,11 @@ pub fn assemble(
     );
     breakdowns.insert(
         "keystroke_verify".into(),
-        percentiles(&ks.iter().map(|k| k.verify_ns).collect::<Vec<_>>()),
+        if is_production {
+            None
+        } else {
+            percentiles(&ks.iter().map(|k| k.verify_ns).collect::<Vec<_>>())
+        },
     );
     breakdowns.insert(
         "keystroke_writer_queue".into(),
@@ -2285,17 +2395,37 @@ pub fn assemble(
             format!("batch_{name}_bytes"),
             percentiles(&b.iter().map(|x| u64::from(x.bytes)).collect::<Vec<_>>()),
         );
-        breakdowns.insert(
-            format!("batch_{name}_apply"),
-            percentiles(&b.iter().map(|x| x.apply_ns).collect::<Vec<_>>()),
-        );
-        breakdowns.insert(
-            format!("batch_{name}_commit"),
-            percentiles(&b.iter().map(|x| x.commit_ns).collect::<Vec<_>>()),
-        );
+        if !is_production {
+            breakdowns.insert(
+                format!("batch_{name}_apply"),
+                percentiles(&b.iter().map(|x| x.apply_ns).collect::<Vec<_>>()),
+            );
+            breakdowns.insert(
+                format!("batch_{name}_commit"),
+                percentiles(&b.iter().map(|x| x.commit_ns).collect::<Vec<_>>()),
+            );
+        } else {
+            breakdowns.insert(format!("batch_{name}_apply"), None);
+            breakdowns.insert(
+                format!("batch_{name}_commit"),
+                percentiles(
+                    &b.iter()
+                        .filter_map(|x| x.import_commit_ns())
+                        .collect::<Vec<_>>(),
+                ),
+            );
+            breakdowns.insert(
+                format!("batch_{name}_store_call"),
+                percentiles(&b.iter().map(|x| x.apply_ns).collect::<Vec<_>>()),
+            );
+        }
         breakdowns.insert(
             format!("batch_{name}_materialize"),
-            percentiles(&b.iter().map(|x| x.materialize_ns).collect::<Vec<_>>()),
+            if is_production && bulk {
+                None
+            } else {
+                percentiles(&b.iter().map(|x| x.materialize_ns).collect::<Vec<_>>())
+            },
         );
         breakdowns.insert(
             format!("batch_{name}_ops"),
@@ -2329,7 +2459,7 @@ pub fn assemble(
     }
     // An import's single final materialization, over the whole run.
     for (class, v) in &wrep.materialize {
-        let (name, d): (String, Vec<u64>) = if class == "import_final" {
+        let (name, d): (String, Vec<u64>) = if class.starts_with("import_final") {
             (
                 format!("materialize_{class}_whole_run"),
                 v.iter().map(|x| x.1).collect(),
@@ -2381,6 +2511,7 @@ pub fn assemble(
     let mut load_incomplete = identity;
     load_incomplete.extend(plan_against(&planned, &generators, &ks));
     load_incomplete.extend(generators.iter().filter_map(|g| g.incomplete.clone()));
+    load_incomplete.extend(production_failures);
     keystroke_counts["planned_in_window"] = serde_json::json!(planned.len());
     keystroke_counts["planned_per_person"] = serde_json::json!(
         (0..meta.people.len() as u16)
@@ -2425,12 +2556,12 @@ pub fn assemble(
                 .as_ref()
                 .map(|s| s.completed_ns.saturating_sub(end_ns) as f64 / 1e9),
             admitted_matches_frames: w.as_ref().is_some_and(|w| w.admitted == sec.frames),
-            merge_peak_added_bytes: match (&s, &w) {
-                (Some(s), Some(w)) => Some(w.peak_bytes as i64 - s.live_before as i64),
-                _ => None,
-            },
+            merge_peak_added_bytes: s
+                .as_ref()
+                .zip(w.as_ref().and_then(|w| w.peak_bytes))
+                .map(|(s, peak)| peak as i64 - s.live_before as i64),
             stream: s,
-            verify_ns: bulk_verify_ns.get(&k).copied().unwrap_or(0),
+            verify_ns: (!is_production).then(|| bulk_verify_ns.get(&k).copied().unwrap_or(0)),
             refused: bulk_refused_by.get(&k).copied().unwrap_or(0),
             writer: w,
             keystrokes: keys,
@@ -2463,23 +2594,39 @@ pub fn assemble(
     let viewer_ok = [&viewer.at_load, &viewer.at_end]
         .iter()
         .all(|c| c.len() == meta.hot.len() && c.iter().all(|r| r.1));
+    let past_walks = (!is_production).then_some(counts.past_walks);
+    let round_trip = (!is_production).then_some(round_trip);
     let passed = counts.rejected.is_empty()
         && counts.parked == 0
         && counts.duplicates == 0
         && wrep.anomalies.is_empty()
         && refused.is_empty()
         && parked_at_end == 0
-        && round_trip.iter().all(|r| r.1)
+        && round_trip
+            .as_ref()
+            .is_none_or(|r| r.iter().all(|(_, matched)| *matched))
         && viewer_ok
         && import_oracle.iter().all(|r| r.1)
         && end_content_failures.is_empty()
         && imports.iter().all(|i| i.admitted_matches_frames)
         && load_incomplete.is_empty()
-        && counts.past_walks == 0;
+        && past_walks.is_none_or(|walks| walks == 0);
+    let mut validator = serde_json::json!(counts);
+    if is_production {
+        for field in [
+            "past_walks",
+            "walks_document",
+            "walks_grant",
+            "walks_revert",
+            "writer_cold_loads",
+        ] {
+            validator[field] = serde_json::Value::Null;
+        }
+    }
     let correctness = Correctness {
         passed,
-        past_walks: counts.past_walks,
-        validator: counts,
+        past_walks,
+        validator,
         anomalies: wrep.anomalies,
         refused,
         parked_at_end,
@@ -2499,8 +2646,12 @@ pub fn assemble(
         (warm_end_ns, end_ns),
         &load_incomplete,
     );
-    let plan_defaults =
-        meta.params == SetupParams::default() && *params == RunParams::plan(meta.imports.len());
+    let plan_defaults = meta.params == SetupParams::default()
+        && plan_parameters(
+            params,
+            meta.imports.len(),
+            launch.receipt.request_plan.is_some(),
+        );
     let eligibility = Eligibility {
         eligible: reasons.is_empty(),
         reasons: reasons.clone(),
@@ -2537,9 +2688,55 @@ pub fn assemble(
     let mut gates = BTreeMap::new();
     gates.insert("keystroke_materialization_p95", keystroke);
     gates.insert("whole_process_peak", memory_gate);
+    let valid_production =
+        !production.is_null() && eligibility.eligible && complete && correctness.passed;
+    if !production.is_null() {
+        production["unmeasured_fields"] = serde_json::json!({
+            "note": "not measured on the production path",
+            "fields": [
+                "correctness.past_walks", "correctness.validator.past_walks",
+                "correctness.validator.walks_*", "correctness.validator.writer_cold_loads",
+                "correctness.round_trip",
+                "breakdowns.keystroke_verify", "breakdowns.batch_*_apply",
+                "breakdowns.batch_interactive_commit", "breakdowns.batch_bulk*_materialize",
+                "breakdowns.materialize_import_final*",
+                "fsync_share", "imports[].verify_ns", "imports[].writer.finish_ns",
+                "imports[].writer.live_before_evict", "imports[].writer.live_after_evict",
+            ],
+        });
+        for (name, threshold) in [
+            ("keystroke_materialization_p95", KEYSTROKE_P95_NS),
+            ("whole_process_peak", PEAK_BYTES),
+        ] {
+            let g = gates.get_mut(name).expect("observation");
+            g.verdict = if valid_production {
+                "observed"
+            } else {
+                "not_evaluated"
+            };
+            production[name] = serde_json::json!({
+                "threshold": threshold, "measured": g.measured,
+                "over_target": g.measured.map(|n| n > threshold),
+                "classification": if valid_production { "observed" } else { "diagnostic" },
+            });
+        }
+        production["d44_verdict"] = serde_json::json!(if valid_production {
+            match production["d44_measurements"]["within_d44_bounds"].as_bool() {
+                Some(true) => "pass",
+                Some(false) => "fail",
+                None => "not_evaluated",
+            }
+        } else {
+            "not_evaluated"
+        });
+        production["validity"] =
+            serde_json::json!(if valid_production { "valid" } else { "invalid" });
+    }
 
+    let before_end_check = phases.iter().find(|p| p.phase == "before_end_check");
     let memory = serde_json::json!({
         "worker_vm_hwm_bytes": vm_hwm,
+        "worker_vm_hwm_before_end_check_bytes": before_end_check.and_then(|p| p.vm_hwm_bytes),
         "worker_sealed_vm_hwm_bytes": launch.seal.as_ref().and_then(|s| s.vm_hwm_bytes),
         "worker_exit_reading": rc.exit_reading,
         "worker_exit_reading_before_close": rc.exit_reading_before_close,
@@ -2548,6 +2745,7 @@ pub fn assemble(
         "oom_kill_delta": oom_delta,
         "oom": oom,
         "allocator_whole_run_peak_bytes": launch.seal.as_ref().map_or(allocator_run_peak_bytes, |s| s.allocator_run_peak_bytes),
+        "allocator_whole_run_peak_before_end_check_bytes": before_end_check.map(|p| p.alloc_run_peak_bytes),
         "allocator_whole_run_peak_note": "alloc_count::run_peak_bytes in the worker: updated on every allocation, never reset; each import's own window peak is under imports",
         "allocator_live_end_bytes": allocator_live_end_bytes,
         "vm_rss_max_sampled_bytes": samples.iter().filter_map(|s| s.vm_rss_bytes).max(),
@@ -2555,7 +2753,7 @@ pub fn assemble(
         "cgroup_final": rc.cgroup_end,
         "cgroup_final_note": "read by the launcher after the worker exited; its vm_* fields are the launcher's own",
         "samples": samples,
-        "redb_cache_bytes": store::CACHE_BYTES,
+        "redb_cache_bytes": if is_production { production["store"]["redb_cache_bytes"].clone() } else { serde_json::json!(store::CACHE_BYTES) },
         "viewer_ropes": {
             "build_alloc_delta_bytes": viewer.build_alloc_delta_bytes,
             "chars_at_end": viewer.chars_at_end,
@@ -2604,11 +2802,21 @@ pub fn assemble(
         params: params.clone(),
         setup: meta.params.clone(),
         plan_defaults,
-        certifies: CERTIFIES,
+        certifies: if production.is_null() {
+            CERTIFIES
+        } else if rc.role == Role::Diagnostic {
+            "A valid diagnostic evaluates D44 on this run. D41 latency and worker VmHWM are diagnostic observations."
+        } else {
+            "On a valid official run, D44 binds the production-store index. D41 latency and worker VmHWM are observations."
+        },
         gates,
         groups,
         breakdowns,
-        fsync_share,
+        fsync_share: if !is_production {
+            fsync_share
+        } else {
+            serde_json::Value::Null
+        },
         keystroke_counts,
         memory,
         cold_loads: cold,
@@ -2618,6 +2826,7 @@ pub fn assemble(
         generators,
         batch_counts,
         host_internals,
+        production,
     }
 }
 

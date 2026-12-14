@@ -229,7 +229,7 @@ fn hot_slice_honors_bytes_time_and_first_frame() {
                     time,
                 },
                 NO_TIME,
-                || Duration::ZERO,
+                || || Duration::ZERO,
             )
         },
     )
@@ -247,8 +247,10 @@ fn hot_slice_honors_bytes_time_and_first_frame() {
             },
             NO_TIME,
             || {
-                sample.set(sample.get() + 1);
-                Duration::from_millis(4)
+                || {
+                    sample.set(sample.get() + 1);
+                    Duration::from_millis(4)
+                }
             },
         )
         .unwrap();
@@ -263,7 +265,7 @@ fn hot_slice_honors_bytes_time_and_first_frame() {
                 time,
             },
             NO_TIME,
-            || Duration::ZERO,
+            || || Duration::ZERO,
         )
         .unwrap();
     assert_eq!(consumed, 1);
@@ -277,9 +279,44 @@ fn hot_slice_honors_bytes_time_and_first_frame() {
                 time,
             },
             NO_TIME,
-            || Duration::ZERO,
+            || || Duration::ZERO,
         )
         .unwrap();
     assert_eq!(consumed, 1);
     assert!(matches!(answers.as_slice(), [Response::CopyRefused(_)]));
+}
+
+#[test]
+fn hot_slice_clock_starts_before_the_write_transaction() {
+    let w = World::build();
+    let dir = Directory::new();
+    let mut store = start(&dir, hot_options(0));
+    seed(&mut store, &w, &["g1", "c0"]);
+    let elapsed = Rc::new(Cell::new(Duration::ZERO));
+    let observed = elapsed.clone();
+    let (answers, consumed) = with_crash_observer(
+        move |event| {
+            if matches!(event, CrashEvent::Begin(_)) {
+                observed.set(observed.get() + Duration::from_millis(4));
+            }
+        },
+        false,
+        || {
+            store.test_deliver_slice(
+                &[&frame(w.get("t0")), &frame(w.get("tX"))],
+                Slice {
+                    bytes: usize::MAX,
+                    time: Duration::from_millis(4),
+                },
+                NO_TIME,
+                || {
+                    let start = elapsed.get();
+                    move || elapsed.get() - start
+                },
+            )
+        },
+    )
+    .unwrap();
+    assert_eq!(answers, [Response::New(State::Admitted)]);
+    assert_eq!(consumed, 1);
 }

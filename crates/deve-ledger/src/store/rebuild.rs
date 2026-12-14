@@ -158,6 +158,8 @@ fn reproject(rows: &mut WriteRows<'_>, versions: &Versions) -> Result<()> {
     let mut pending_count = 0u64;
     for row in rows[Tab::Ops].iter()? {
         let (key, value) = row?;
+        #[cfg(feature = "store-metrics")]
+        super::metrics_rebuild::count(1);
         let (id, record, decoded) = checked_op(rows, versions, key.value(), value.value())?;
         if let Some(seq) = record.seq {
             log_count = log_count
@@ -240,6 +242,8 @@ fn reproject(rows: &mut WriteRows<'_>, versions: &Versions) -> Result<()> {
     for id in waiters {
         let op = {
             let frame = rows.required(Tab::Pending, &id.0)?;
+            #[cfg(feature = "store-metrics")]
+            super::metrics_rebuild::count(0);
             decode_kept(versions, frame.value())?.op
         };
         register(rows, id, &op)?;

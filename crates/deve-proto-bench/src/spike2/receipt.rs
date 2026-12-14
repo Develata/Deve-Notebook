@@ -58,6 +58,7 @@ pub const OFFICIAL_ARCH: &str = "aarch64";
 pub const OFFICIAL_CPUS: usize = 2;
 /// The build command a build receipt stands for.
 pub const BUILD_COMMAND: &str = r#"DEVE_BUILD_COMMIT="$(git rev-parse HEAD)" cargo build --locked --release -p deve-proto-bench"#;
+const PRODUCTION_BUILD_COMMAND: &str = r#"DEVE_BUILD_COMMIT="$(git rev-parse HEAD)" cargo build --locked --release -p deve-proto-bench --features metrics"#;
 
 /// What a run may conclude (B6 second delta review 4).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,6 +92,10 @@ pub struct BuildReceipt {
     pub commit: String,
     /// `git status --porcelain --untracked-files=all` was empty.
     pub clean: bool,
+    /// Digest of the patch and untracked-file archive applied to the clean
+    /// baseline in the diagnostic image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_source_sha256: Option<String>,
     /// `rustc -V` in the checkout (its `rust-toolchain.toml` applies).
     pub rustc: Option<String>,
     /// `cargo -V` in the checkout.
@@ -142,6 +147,7 @@ pub fn build_failures(
     running_sha256: Option<&str>,
     compiled_commit: Option<&str>,
     running_profile: &str,
+    compiled_candidate: Option<&str>,
 ) -> Vec<String> {
     let r = match receipt {
         Ok(r) => r,
@@ -162,8 +168,14 @@ pub fn build_failures(
         )),
         Some(_) => {}
     }
-    if !r.clean {
+    if compiled_candidate != r.candidate_source_sha256.as_deref() {
+        bad.push("the diagnostic source digest differs from the running binary".to_string());
+    }
+    if !r.clean && compiled_candidate.is_none() {
         bad.push("the build receipt's checkout was not clean".to_string());
+    }
+    if r.clean && compiled_candidate.is_some() {
+        bad.push("a diagnostic overlay must have a diagnostic build receipt".to_string());
     }
     if r.profile != "release" || running_profile != "release" {
         bad.push(format!(
@@ -184,6 +196,10 @@ pub fn build_failures(
 
 /// Reads the build receipt at `path` and checks it against this binary.
 pub fn check_build(path: &Path) -> BuildCheck {
+    check_build_for_run(path, false)
+}
+
+pub(super) fn check_build_for_run(path: &Path, allow_candidate: bool) -> BuildCheck {
     let receipt: Result<BuildReceipt, String> = std::fs::read(path)
         .map_err(|e| format!("{}: {e}", path.display()))
         .and_then(|b| serde_json::from_slice(&b).map_err(|e| format!("{}: {e}", path.display())));
@@ -191,12 +207,17 @@ pub fn check_build(path: &Path) -> BuildCheck {
         .ok()
         .and_then(|p| sha256_file(&p).ok());
     let compiled = option_env!("DEVE_BUILD_COMMIT");
-    let failures = build_failures(
+    let candidate = option_env!("DEVE_DIAGNOSTIC_SOURCE");
+    let mut failures = build_failures(
         receipt.as_ref().map_err(String::as_str),
         running.as_deref(),
         compiled,
         running_profile(),
+        candidate,
     );
+    if candidate.is_some() && !allow_candidate {
+        failures.push("a diagnostic source overlay cannot qualify for an official run".to_string());
+    }
     BuildCheck {
         path: path.display().to_string(),
         receipt: receipt.ok(),
@@ -213,13 +234,18 @@ pub fn check_build(path: &Path) -> BuildCheck {
 /// file (`git status --porcelain --untracked-files=all`), a `HEAD` other
 /// than the commit compiled in, and a build that is not release.
 pub fn cmd_build_receipt(args: &Args) -> Result<()> {
+    let command = if super::production_requested(args)? {
+        PRODUCTION_BUILD_COMMAND
+    } else {
+        BUILD_COMMAND
+    };
     let out = PathBuf::from(
         args.get("out")
             .context("--mode build-receipt needs --out PATH")?,
     );
     let repo = PathBuf::from(args.get("repo").unwrap_or("."));
     let commit = option_env!("DEVE_BUILD_COMMIT").with_context(|| {
-        format!("this binary was built without DEVE_BUILD_COMMIT: build it with `{BUILD_COMMAND}`")
+        format!("this binary was built without DEVE_BUILD_COMMIT: build it with `{command}`")
     })?;
     if running_profile() != "release" {
         bail!(
@@ -243,8 +269,12 @@ pub fn cmd_build_receipt(args: &Args) -> Result<()> {
         }
         Ok(String::from_utf8(o.stdout)?)
     };
+    let candidate = option_env!("DEVE_DIAGNOSTIC_SOURCE");
+    if candidate.is_some() && !super::production_requested(args)? {
+        bail!("diagnostic source overlays are for the production ledger");
+    }
     let status = git(&["status", "--porcelain", "--untracked-files=all"])?;
-    if !status.is_empty() {
+    if !status.is_empty() && candidate.is_none() {
         bail!(
             "the checkout is not clean (git status --porcelain --untracked-files=all):\n{status}"
         );
@@ -267,14 +297,15 @@ pub fn cmd_build_receipt(args: &Args) -> Result<()> {
     let receipt = BuildReceipt {
         schema: BUILD_RECEIPT_SCHEMA.to_string(),
         commit: commit.to_string(),
-        clean: true,
+        clean: candidate.is_none(),
+        candidate_source_sha256: candidate.map(str::to_string),
         rustc: tool("rustc"),
         cargo: tool("cargo"),
         profile: running_profile().to_string(),
         binary_path: exe.display().to_string(),
         binary_sha256: sha256_file(&exe)?,
         made_unix: now_utc().0,
-        build_command: BUILD_COMMAND.to_string(),
+        build_command: command.to_string(),
     };
     write_new_json(&out, &receipt)?;
     println!("{}", out.display());
@@ -524,6 +555,9 @@ pub struct RunReceipt {
     pub raw: String,
     /// The run parameters.
     pub params: RunParams,
+    /// Production judging charge coefficients in events/scalars/links/fixed order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replica_charge_coefficients: Option<[u64; 4]>,
     /// The setup record.
     pub meta: SetupMeta,
     /// The host, read by the launcher before the worker started
@@ -546,6 +580,12 @@ pub struct RunReceipt {
     pub frames_file: Option<(u64, u64)>,
     /// What differs from D39's inputs ([`harness::input_checks`]).
     pub input_failures: Vec<String>,
+    /// Production setup evidence, separate from the measured worker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup_audit: Option<serde_json::Value>,
+    /// Digest and length of the independent plan, fixed before worker spawn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_plan: Option<(String, usize)>,
     /// The cgroup at launch, read just before the worker started.
     pub launch_cgroup: LaunchCgroup,
     /// The worker's process ID.
@@ -1055,6 +1095,8 @@ pub struct InfraFailure {
     pub generated_unix: u64,
     /// UTC date.
     pub generated_utc_date: String,
+    /// The declared run role, even when the worker could not seal.
+    pub role: Role,
     /// Always false.
     pub complete: bool,
     /// What failed.
@@ -1242,6 +1284,11 @@ pub fn cmd_report(args: &Args) -> Result<()> {
     };
     let params = launch.receipt.params.clone();
     let meta = launch.receipt.meta.clone();
+    let production = launch.receipt.request_plan.is_some();
+    let role = launch.receipt.role;
+    if production && !cfg!(feature = "metrics") {
+        bail!("reporting a production run requires --features metrics");
+    }
     let art = harness::assemble(&params, &meta, raw.unwrap_or_default(), launch);
     harness::publish(&out, &run_id, &art)?;
     eprintln!("[report] wrote {}", out.display());
@@ -1250,6 +1297,9 @@ pub fn cmd_report(args: &Args) -> Result<()> {
     }
     if !art.correctness.passed {
         bail!("a correctness check failed (see `correctness` in the artifact)");
+    }
+    if production && (role == Role::Official || art.plan_defaults) && !art.eligibility.eligible {
+        bail!("the production run was ineligible (see `eligibility` in the artifact)");
     }
     Ok(())
 }
@@ -1309,10 +1359,14 @@ fn infra_failure(
         .as_ref()
         .map_or_else(|| "unknown".to_string(), |r| r.run_id.clone());
     let (unix, date) = now_utc();
+    let role = reserved
+        .as_ref()
+        .map_or_else(|| Role::of(args), |r| Ok(r.role))?;
     let art = InfraFailure {
         schema: INFRA_SCHEMA,
         generated_unix: unix,
         generated_utc_date: date,
+        role,
         complete: false,
         failure: reason.clone(),
         receipt: serde_json::json!({"path": receipt_path.display().to_string(), "error": why}),
@@ -1356,6 +1410,7 @@ mod tests {
             schema: BUILD_RECEIPT_SCHEMA.into(),
             commit: "c0ffee".into(),
             clean: true,
+            candidate_source_sha256: None,
             rustc: Some("rustc 1.97.0".into()),
             cargo: None,
             profile: "release".into(),
@@ -1371,7 +1426,7 @@ mod tests {
         let r = receipt();
         let sha = "ab".repeat(32);
         let check = |r: &BuildReceipt, sha: Option<&str>, commit: Option<&str>, p: &str| {
-            build_failures(Ok(r), sha, commit, p)
+            build_failures(Ok(r), sha, commit, p, None)
         };
         assert!(check(&r, Some(&sha), Some("c0ffee"), "release").is_empty());
         let wrong = check(&r, Some(&"cd".repeat(32)), Some("c0ffee"), "release");
@@ -1396,9 +1451,26 @@ mod tests {
             1
         );
         assert_eq!(
-            build_failures(Err("missing"), Some(&sha), Some("c0ffee"), "release").len(),
+            build_failures(Err("missing"), Some(&sha), Some("c0ffee"), "release", None).len(),
             1
         );
+        let source = "cd".repeat(32);
+        let candidate = BuildReceipt {
+            candidate_source_sha256: Some(source.clone()),
+            ..dirty
+        };
+        let check_candidate = |compiled| {
+            build_failures(
+                Ok(&candidate),
+                Some(&sha),
+                Some("c0ffee"),
+                "release",
+                compiled,
+            )
+        };
+        assert!(check_candidate(Some(&source)).is_empty());
+        assert!(!check_candidate(Some(&sha)).is_empty());
+        assert!(!check_candidate(None).is_empty());
     }
 
     #[test]

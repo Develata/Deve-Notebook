@@ -310,7 +310,16 @@ pub fn sha256_file(path: &Path) -> Result<String> {
 /// Lowercase-hex SHA-256 of `bytes`, piped on stdin into `sha256sum` or
 /// `shasum -a 256` (no new crate). A missing tool is an error.
 pub fn sha256_bytes(bytes: &[u8]) -> Result<String> {
-    use std::io::Write;
+    sha256_stream(format_args!("{} bytes", bytes.len()), |input| {
+        Ok(input.write_all(bytes)?)
+    })
+}
+
+/// Hash a byte stream without retaining it in the caller's memory.
+pub(crate) fn sha256_stream(
+    description: impl std::fmt::Display,
+    mut feed: impl FnMut(&mut dyn std::io::Write) -> Result<()>,
+) -> Result<String> {
     use std::process::Stdio;
     let tools: [(&str, &[&str]); 2] = [("sha256sum", &[]), ("shasum", &["-a", "256"])];
     for (tool, args) in tools {
@@ -324,9 +333,10 @@ pub fn sha256_bytes(bytes: &[u8]) -> Result<String> {
             continue;
         };
         let mut stdin = child.stdin.take().context("the hash tool's stdin")?;
-        stdin.write_all(bytes)?;
+        let fed = feed(&mut stdin);
         drop(stdin);
         let out = child.wait_with_output()?;
+        fed?;
         if out.status.success() {
             let text = String::from_utf8(out.stdout)?;
             let h = text
@@ -336,7 +346,7 @@ pub fn sha256_bytes(bytes: &[u8]) -> Result<String> {
             return Ok(h.to_ascii_lowercase());
         }
     }
-    bail!("no sha256sum or shasum to hash {} bytes", bytes.len())
+    bail!("no sha256sum or shasum to hash {description}")
 }
 
 /// The endContent rule of a trace (module docs).
@@ -550,13 +560,19 @@ fn sign_trace(
 /// batches.
 struct Ingest {
     repo: Repo,
-    v: Validator<()>,
+    backend: SetupBackend,
     pending: Vec<Signed>,
     pending_bytes: usize,
     out: Vec<Decision<()>>,
     /// Generated documents awaiting the flush that admits their last op,
     /// with the UTF-8 bytes the generator's own model of the text holds.
-    expect: Vec<(DocId, u64)>,
+    expect: Vec<(DocId, String, OpId)>,
+}
+
+enum SetupBackend {
+    Prototype(Box<Validator<()>>),
+    #[cfg(feature = "metrics")]
+    Ledger(Box<super::production::SetupLedger>),
 }
 
 impl Ingest {
@@ -577,12 +593,25 @@ impl Ingest {
     /// Verifies the pending frames (in parallel; the order of admission is
     /// the pending order), admits them in one transaction, and evicts every
     /// resident replica except `keep`. Every op must be admitted.
-    fn flush(&mut self, keep: Option<DocId>) -> Result<()> {
+    fn flush(&mut self, _stage: &str, keep: Option<DocId>) -> Result<()> {
         if self.pending.is_empty() {
             return Ok(());
         }
         let pending = std::mem::take(&mut self.pending);
         self.pending_bytes = 0;
+        #[cfg(not(feature = "metrics"))]
+        let SetupBackend::Prototype(v) = &mut self.backend;
+        #[cfg(feature = "metrics")]
+        let v = match &mut self.backend {
+            SetupBackend::Prototype(v) => v,
+            SetupBackend::Ledger(ledger) => {
+                ledger.ingest(_stage, &pending)?;
+                for (doc, expected, head) in std::mem::take(&mut self.expect) {
+                    ledger.check_doc(doc, &expected, &[head])?;
+                }
+                return Ok(());
+            }
+        };
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
         let per = pending.len().div_ceil(threads);
         let (repo, root) = (self.repo.id, self.repo.root_key());
@@ -608,7 +637,7 @@ impl Ingest {
         drop(pending);
         self.out.clear();
         let mut it = vs.into_iter();
-        self.v.batch(|| it.next(), &mut self.out)?;
+        v.batch(|| it.next(), &mut self.out)?;
         if let Some(d) = self
             .out
             .iter()
@@ -618,30 +647,33 @@ impl Ingest {
         }
         // The generator's model of each generated document must equal the
         // kernel's replica: the recorded sizes are the actual ones.
-        for (d, bytes) in std::mem::take(&mut self.expect) {
-            let r = self
-                .v
-                .resident(&d)
-                .context("a generated document is resident")?;
+        for (d, expected, _) in std::mem::take(&mut self.expect) {
+            let r = v.resident(&d).context("a generated document is resident")?;
             let text = to_string(&r.text.visible());
-            if text.len() as u64 != bytes {
+            if text != expected {
                 bail!(
-                    "generated document {}: {} bytes, the model says {bytes}",
-                    hex(&d.0),
-                    text.len()
+                    "generated document {} differs from the generator model",
+                    hex(&d.0)
                 );
             }
         }
-        let evict: Vec<DocId> = self
-            .v
+        let evict: Vec<DocId> = v
             .residents()
             .copied()
             .filter(|d| Some(*d) != keep)
             .collect();
         for d in evict {
-            self.v.evict(&d);
+            v.evict(&d);
         }
         Ok(())
+    }
+
+    fn tree_heads(&self) -> Result<Frontier> {
+        Ok(match &self.backend {
+            SetupBackend::Prototype(v) => v.tree_frontier().iter().copied().collect(),
+            #[cfg(feature = "metrics")]
+            SetupBackend::Ledger(ledger) => ledger.heads(Target::Tree)?.into_iter().collect(),
+        })
     }
 }
 
@@ -667,7 +699,7 @@ fn gen_doc(
     (lo, hi): (usize, usize),
     max_blocks: usize,
     max_edits: usize,
-) -> (Vec<Signed>, u64, u64) {
+) -> (Vec<Signed>, String) {
     let mv = agent.op(
         repo,
         Target::Tree,
@@ -754,7 +786,7 @@ fn gen_doc(
         ops.push(s);
     }
     debug_assert_eq!(size, model.iter().map(|c| c.len_utf8()).sum::<usize>());
-    (ops, model.len() as u64, size as u64)
+    (ops, model.into_iter().collect())
 }
 
 /// Runs setup: writes the database at `db_path` and the frame file at
@@ -766,6 +798,17 @@ pub fn setup(
     frames_path: &Path,
     trace_dir: &Path,
     sha_file: &Path,
+) -> Result<(SetupMeta, [u8; 32])> {
+    setup_with(params, db_path, frames_path, trace_dir, sha_file, false)
+}
+
+pub(super) fn setup_with(
+    params: &SetupParams,
+    db_path: &Path,
+    frames_path: &Path,
+    trace_dir: &Path,
+    sha_file: &Path,
+    _production: bool,
 ) -> Result<(SetupMeta, [u8; 32])> {
     let t0 = Instant::now();
     let seed = params.seed;
@@ -789,9 +832,18 @@ pub fn setup(
         }
     }
     let repo = Repo::from_seed(seed);
-    let db = Arc::new(store::create(db_path)?);
+    let backend = match _production {
+        #[cfg(feature = "metrics")]
+        true => SetupBackend::Ledger(Box::new(super::production::SetupLedger::create(
+            db_path, &repo,
+        )?)),
+        _ => SetupBackend::Prototype(Box::new(Validator::create(
+            Arc::new(store::create(db_path)?),
+            &repo.descriptor,
+        )?)),
+    };
     let mut ing = Ingest {
-        v: Validator::create(db.clone(), &repo.descriptor)?,
+        backend,
         repo: repo.clone(),
         pending: Vec::new(),
         pending_bytes: 0,
@@ -876,10 +928,10 @@ pub fn setup(
         };
         clients.peers.insert(name.clone(), (w, authors));
     }
-    ing.flush(None)?;
+    ing.flush("root grants", None)?;
     eprintln!(
         "[setup] {} grants in {:.1} s",
-        ing.v.authority().governance_ops(),
+        records_people.len() + records_agents.len() + records_peers.len(),
         t0.elapsed().as_secs_f64()
     );
 
@@ -894,7 +946,7 @@ pub fn setup(
             &repo,
             Target::Tree,
             ids::intent(&mut Rng::derive(seed, &format!("move-{name}"))),
-            ing.v.tree_frontier().iter().copied().collect(),
+            ing.tree_heads()?,
             [peer.grant].into_iter().collect(),
             Payload::Move(TreeMove {
                 child: NodeRef::New(NodeKind::Doc),
@@ -904,17 +956,40 @@ pub fn setup(
         );
         let doc = NodeId(mv.id.0);
         ing.push(mv);
-        ing.flush(None)?;
+        ing.flush(&format!("hot {name} creating move"), None)?;
+        #[cfg(feature = "metrics")]
+        let mut direct = matches!(ing.backend, SetupBackend::Ledger(_)).then(EgWalkerText::new);
+        #[cfg(feature = "metrics")]
+        let mut head = BTreeMap::<OpId, ()>::new();
+        let stage = format!("hot {name} text");
         sign_trace(&repo, peer, authors, doc, &conv.events, |s| {
+            #[cfg(feature = "metrics")]
+            if let Some(direct) = &mut direct {
+                direct.apply(&text_event(s.id, &s.op).context("hot trace text event")?)?;
+                for p in s.op.parents.iter() {
+                    head.remove(p);
+                }
+                head.insert(s.id, ());
+            }
             ing.push(s);
             if ing.full() {
-                ing.flush(Some(doc))?;
+                ing.flush(&stage, Some(doc))?;
             }
             Ok(())
         })?;
-        ing.flush(Some(doc))?;
-        let r = ing.v.resident(&doc).context("hot trace replica")?;
-        let text = to_string(&r.text.visible());
+        ing.flush(&stage, Some(doc))?;
+        let (text, ops) = match &mut ing.backend {
+            SetupBackend::Prototype(v) => {
+                let r = v.evict(&doc).context("hot trace replica")?;
+                (to_string(&r.text.visible()), u64::from(r.ops))
+            }
+            #[cfg(feature = "metrics")]
+            SetupBackend::Ledger(ledger) => {
+                let text = to_string(&direct.context("hot trace oracle")?.visible());
+                ledger.check_doc(doc, &text, &head.into_keys().collect::<Vec<_>>())?;
+                (text, conv.stats.events)
+            }
+        };
         let rule = rule(name, conv.stats.agents);
         let matched = text == trace.end_content;
         if rule == "required" && !matched {
@@ -932,11 +1007,10 @@ pub fn setup(
         hot.push(HotDoc {
             label: format!("trace:{name}"),
             doc: hex(&doc.0),
-            ops: u64::from(r.ops),
+            ops,
             chars: text.chars().count() as u64,
             bytes: text.len() as u64,
         });
-        ing.v.evict(&doc);
         eprintln!(
             "[setup] hot {name}: {} ops in {:.1} s",
             conv.stats.events,
@@ -953,7 +1027,7 @@ pub fn setup(
     let total = params.hot_short + params.cold_docs;
     // The creating moves form one chain: each names the move before it,
     // which is admitted earlier in the same or an earlier transaction.
-    let mut tree_tip: Frontier = ing.v.tree_frontier().iter().copied().collect();
+    let mut tree_tip: Frontier = ing.tree_heads()?;
     for k in 0..total {
         let is_hot = k < params.hot_short;
         let (lo, hi) = if is_hot {
@@ -968,7 +1042,7 @@ pub fn setup(
         } else {
             format!("cold-{:05}.md", k - params.hot_short)
         };
-        let (ops, chars, final_bytes) = gen_doc(
+        let (ops, text) = gen_doc(
             &mut gen_rng,
             &repo,
             agent,
@@ -982,15 +1056,18 @@ pub fn setup(
         );
         let doc = NodeId(ops[0].id.0);
         let n_text = ops.len() as u64 - 1;
+        let head = ops.last().expect("generated document has ops").id;
+        let chars = text.chars().count() as u64;
+        let final_bytes = text.len() as u64;
         tree_tip = [ops[0].id].into_iter().collect();
         for s in ops {
             ing.push(s);
         }
-        ing.expect.push((doc, final_bytes));
+        ing.expect.push((doc, text, head));
         // Flush only between documents, so that a document is resident
         // until its last op; every flush evicts all replicas.
         if ing.full() {
-            ing.flush(None)?;
+            ing.flush("generated documents", None)?;
         }
         if is_hot {
             hot.push(HotDoc {
@@ -1016,15 +1093,12 @@ pub fn setup(
         }
     }
 
-    ing.flush(None)?;
-    debug_assert_eq!(
-        tree_tip.iter().collect::<Vec<_>>(),
-        ing.v.tree_frontier().iter().collect::<Vec<_>>()
-    );
+    ing.flush("generated documents", None)?;
+    anyhow::ensure!(tree_tip == ing.tree_heads()?, "setup tree heads differ");
 
     // The import frame file and its oracle.
     let mut fw = FrameWriter::create(frames_path)?;
-    let import_parents: Frontier = ing.v.tree_frontier().iter().copied().collect();
+    let import_parents: Frontier = ing.tree_heads()?;
     let mut imports = Vec::new();
     let mut texts: Vec<(String, String)> = Vec::new();
     for name in &params.imports {
@@ -1111,9 +1185,25 @@ pub fn setup(
             params.hot_max_bytes as u64,
         ),
         cold_ops,
-        db_ops: ing.v.counts().admitted,
+        db_ops: match &ing.backend {
+            SetupBackend::Prototype(v) => v.counts().admitted,
+            #[cfg(feature = "metrics")]
+            SetupBackend::Ledger(ledger) => ledger.admitted,
+        },
         imports,
         frames_sha256,
+    };
+    let db = match ing.backend {
+        SetupBackend::Prototype(v) => v.db().clone(),
+        #[cfg(feature = "metrics")]
+        SetupBackend::Ledger(ledger) => {
+            let digest = ledger.finish(&meta, cold_ids, texts, frames_path)?;
+            eprintln!(
+                "[setup] production setup complete in {:.1} s",
+                t0.elapsed().as_secs_f64()
+            );
+            return Ok((meta, digest));
+        }
     };
     let txn = db.begin_write()?;
     {
@@ -1130,7 +1220,6 @@ pub fn setup(
         }
     }
     txn.commit()?;
-    drop(ing);
     let digest = content_digest(&db)?;
     eprintln!(
         "[setup] done in {:.1} s: {} ops, digest {}",
@@ -1173,9 +1262,17 @@ pub fn cmd(args: &[String]) -> Result<()> {
     let params = SetupParams::from_args(&args)?;
     let out_dir = PathBuf::from(args.get("out-dir").unwrap_or("target/spike2"));
     std::fs::create_dir_all(&out_dir)?;
-    let db = args
-        .get("db")
-        .map_or_else(|| out_dir.join("spike2.redb"), PathBuf::from);
+    let production = super::production_requested(&args)?;
+    let db = args.get("db").map_or_else(
+        || {
+            out_dir.join(if production {
+                "ledger.redb"
+            } else {
+                "spike2.redb"
+            })
+        },
+        PathBuf::from,
+    );
     let frames = args
         .get("frames")
         .map_or_else(|| out_dir.join("imports.frames"), PathBuf::from);
@@ -1192,7 +1289,7 @@ pub fn cmd(args: &[String]) -> Result<()> {
         },
         PathBuf::from,
     );
-    let (meta, digest) = setup(&params, &db, &frames, &trace_dir, &sha_file)?;
+    let (meta, digest) = setup_with(&params, &db, &frames, &trace_dir, &sha_file, production)?;
     let summary = serde_json::json!({
         "db": db.display().to_string(),
         "frames": frames.display().to_string(),

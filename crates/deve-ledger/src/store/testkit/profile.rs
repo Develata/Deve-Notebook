@@ -10,6 +10,9 @@ use std::time::{Duration, Instant};
 pub struct LoadProfile {
     /// Scan, decoding, integrity checks and materialization.
     pub elapsed: Duration,
+    /// Time in the DAG log range, including decode and application.
+    #[cfg(feature = "store-metrics")]
+    pub log_range: Duration,
     /// Stored envelope and body decoding and the OpId hash.
     pub decode: Duration,
     /// Replica construction and checked totals, excluding membership queries.
@@ -71,6 +74,17 @@ pub(in crate::store) fn decode<T>(decode: impl FnOnce() -> T) -> T {
     let result = decode();
     let elapsed = start.elapsed();
     update(|profile| profile.decode += elapsed);
+    result
+}
+
+#[cfg(feature = "store-metrics")]
+pub(in crate::store) fn log_range<T>(scan: impl FnOnce() -> T) -> T {
+    if !active() {
+        return scan();
+    }
+    let start = Instant::now();
+    let result = scan();
+    update(|profile| profile.log_range += start.elapsed());
     result
 }
 

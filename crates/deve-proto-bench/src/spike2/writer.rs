@@ -92,6 +92,36 @@ pub struct BatchRec {
     pub docs: u16,
     /// A bulk transaction of one frame over the 64 KiB cut.
     pub oversize: bool,
+    /// Production import section, when this is a production delivery slice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub import: Option<usize>,
+    /// Timing on the production import path.
+    #[cfg(feature = "metrics")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) slice_timing: Option<SliceRec>,
+}
+
+impl BatchRec {
+    pub(super) fn import_commit_ns(&self) -> Option<u64> {
+        #[cfg(feature = "metrics")]
+        return self
+            .slice_timing
+            .filter(|t| t.commit_returned_ns.is_some())
+            .map(|t| t.commit_ns);
+        #[cfg(not(feature = "metrics"))]
+        None
+    }
+}
+
+#[cfg(feature = "metrics")]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub(super) struct SliceRec {
+    pub offered_frames: usize,
+    pub cut_ns: u64,
+    pub finalize_ns: u64,
+    pub commit_ns: u64,
+    pub commit_returned_ns: Option<u64>,
+    pub writer_ns: u64,
 }
 
 /// One completed keystroke: when it was scheduled and where its time went.
@@ -142,19 +172,19 @@ pub struct ImportRec {
     pub writer_ns: u64,
     /// The completion alone: the final materialization, the oracle
     /// comparison and the eviction, ns.
-    pub finish_ns: u64,
+    pub finish_ns: Option<u64>,
     /// Its transactions.
     pub batches: u64,
     /// The host's text equals the setup oracle's replay of the same events.
     pub text_matches_oracle: bool,
     /// Characters of the host's text.
-    pub chars: u64,
+    pub chars: Option<u64>,
     /// The allocator's peak over the import (reset at its start).
-    pub peak_bytes: u64,
+    pub peak_bytes: Option<u64>,
     /// Live heap just before its replica was evicted.
-    pub live_before_evict: u64,
+    pub live_before_evict: Option<u64>,
     /// Live heap just after.
-    pub live_after_evict: u64,
+    pub live_after_evict: Option<u64>,
 }
 
 /// An op that was not admitted on its first judgement, or a duplicate:
@@ -194,6 +224,9 @@ pub struct WriterReport {
     /// before its result
     /// is freed.
     pub materialize: BTreeMap<String, Vec<(u64, u64)>>,
+    #[cfg(feature = "metrics")]
+    #[serde(default)]
+    pub(super) production: Option<super::production::RunEvidence>,
 }
 
 /// The group name of a class.
@@ -335,6 +368,8 @@ fn run_inner(
                         Some(Item::Op(o)) => Round::Bulk(o),
                         _ => unreachable!(),
                     },
+                    #[cfg(feature = "metrics")]
+                    Some(Item::Entry(_) | Item::Peer(_, _)) => unreachable!("prototype queue"),
                     None => Round::Idle,
                 }
             }
@@ -426,6 +461,9 @@ fn run_inner(
             materialize_ns,
             docs: stats.touched.len() as u16,
             oversize,
+            import: None,
+            #[cfg(feature = "metrics")]
+            slice_timing: None,
         });
         if bulk
             && let Some(Decision { meta, .. }) = out.first()
@@ -504,7 +542,7 @@ fn run_inner(
 }
 
 /// Records one admitted op's latency in its group.
-fn record(
+pub(super) fn record(
     rep: &mut WriterReport,
     m: &OpMeta,
     fin: Instant,
@@ -571,16 +609,17 @@ fn finish_import(
         g.value() == text.as_bytes()
     };
     ir.text_matches_oracle = want;
-    ir.chars = text.chars().count() as u64;
+    ir.chars = Some(text.chars().count() as u64);
     drop(text);
-    ir.peak_bytes = crate::alloc_count::peak_bytes() as u64;
+    ir.peak_bytes = Some(crate::alloc_count::peak_bytes() as u64);
     cx.shared.reset_window_peak();
-    ir.live_before_evict = crate::alloc_count::live_bytes() as u64;
+    ir.live_before_evict = Some(crate::alloc_count::live_bytes() as u64);
     drop(v.evict(doc));
-    ir.live_after_evict = crate::alloc_count::live_bytes() as u64;
+    ir.live_after_evict = Some(crate::alloc_count::live_bytes() as u64);
     // The completion runs on the only writer, so it is writer time.
-    ir.finish_ns = t.elapsed().as_nanos() as u64;
-    ir.writer_ns += ir.finish_ns;
+    let finish_ns = t.elapsed().as_nanos() as u64;
+    ir.finish_ns = Some(finish_ns);
+    ir.writer_ns += finish_ns;
     // The completion time is stamped here, on the writer, at the completion
     // point (B6 second delta review 3), not when the streamer receives it.
     let _ = cx.done.send((k, Instant::now()));

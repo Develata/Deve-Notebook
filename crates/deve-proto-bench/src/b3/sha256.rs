@@ -66,14 +66,46 @@ pub fn digest(data: &[u8]) -> [u8; 32] {
     for block in &mut blocks {
         compress(&mut h, block);
     }
+    finish(h, blocks.remainder(), data.len() as u64)
+}
+
+/// Hashes a stream with bounded memory, including a partial final block.
+#[cfg(feature = "metrics")]
+pub(crate) fn digest_reader(mut input: impl std::io::Read) -> std::io::Result<[u8; 32]> {
+    let mut h = H0;
+    let mut bytes = 0;
+    let mut buf = [0; 64 * 1024];
+    loop {
+        let mut filled = 0;
+        while filled < buf.len() {
+            let n = match input.read(&mut buf[filled..]) {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                answer => answer?,
+            };
+            if n == 0 {
+                break;
+            }
+            filled += n;
+        }
+        bytes += filled as u64;
+        let mut blocks = buf[..filled].chunks_exact(64);
+        for block in &mut blocks {
+            compress(&mut h, block);
+        }
+        if filled < buf.len() {
+            return Ok(finish(h, blocks.remainder(), bytes));
+        }
+    }
+}
+
+fn finish(mut h: [u32; 8], rest: &[u8], bytes: u64) -> [u8; 32] {
     // Padding: 0x80, zeros, then the bit length as a big-endian u64, to a
     // multiple of 64 bytes (one or two final blocks).
-    let rest = blocks.remainder();
     let mut tail = [0u8; 128];
     tail[..rest.len()].copy_from_slice(rest);
     tail[rest.len()] = 0x80;
     let len = if rest.len() < 56 { 64 } else { 128 };
-    let bits = (data.len() as u64).wrapping_mul(8);
+    let bits = bytes.wrapping_mul(8);
     tail[len - 8..len].copy_from_slice(&bits.to_be_bytes());
     for block in tail[..len].chunks_exact(64) {
         compress(&mut h, block);

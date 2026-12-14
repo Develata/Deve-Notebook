@@ -154,3 +154,304 @@ hand-written fixture in each format (a merge, two roots, a non-BMP character, a 
 both deletes and inserts, multi-patch and empty transactions, a no-op patch, a patch with a
 trailing element). The tests check the conversion, `endContent` equality on both kernels, the
 mismatch diagnostics, the caps, and the artifact's JSON shape.
+
+## P2d-3: Spike 2 on the production ledger
+
+Build with `cargo build --locked --release -p deve-proto-bench --features metrics`.
+Pass `--backend ledger` to setup and run. The default backend is the B6
+prototype. The ledger backend reuses the seed, pinned traces, generators,
+schedules, cold-reader LRU and launcher/reporter protocol.
+
+Setup creates `ledger.redb`, `ledger-setup.json`, `ledger-setup.frames` and
+`imports.frames` in a fresh directory. It checks the original frames,
+grants, creating moves, heads and text. It checks the import stream through
+production delivery on a disposable copy of the setup database. Each
+worker claims a pristine directory with an exclusive `ledger-run-started`
+marker.
+
+The launcher fixes the independent request plan before worker spawn.
+The reporter joins request IDs from that plan to the worker's transaction
+and viewer completion and to the durable signed-entry receipt. It
+recomputes the receipt digest from the stored signed frames. The same
+committed cut provides D44's rows. The setup journal and the writer's
+request and slice records recover admission order. The warm-up and window
+split uses scheduled request time. Every import has its own segment and
+each creating move is charged to its document. Whole-file backend counts
+are write calls and bytes, including redb housekeeping. Per-table
+attribution of writes belongs to M7.
+
+The cold read cache has a 16-entry LRU and a 96 MiB estimated text budget.
+The production judging cache for spike 2 is 184 MiB (192,937,984 bytes) of
+calibrated charge. The receipt records the budget and the four coefficients
+in events, inserted scalars, parent links and fixed-byte order. From the
+Mac calibration, all eight hot histories and all five completed imports
+sum to about 167.1 MB of charge, leaving about 25.8 MB for growth.
+The earlier short Docker diagnostic peaked at 386.9 MB VmHWM and 269.7 MB
+allocator live bytes. Adding the entire new charge budget and the 9.8 MB
+of import-op samples to the old VmHWM gives about 590 MB as a sizing
+comparison against the observed 600 MB line. The earlier cgroup had
+already reached its 768 MB limit with zero OOM kills and zero swap.
+The worker's new measured peaks determine how this estimate holds up.
+The store's production default is 0. redb uses 64 MiB and the trial clone
+budget is 0 B.
+
+The Mac M5 command checks an untouched ledger setup and copies it to a new
+work directory. It drops each detached judging replica in an allocation-only
+window and keeps the largest drop across cold replays and the incrementally
+built resident when available. Both cuts use the same eight hot histories.
+The second cut adds the five imported histories. A separate 10,240-event
+history repeats insert, undo, redo, revert of redo and redo, so 80% are
+control events. For each input, twenty new read transactions time replay
+and replay through `visible()`. The redb and OS page caches stay in place.
+The fit starts from `(95, 4, 35, 4096)`, scales by the largest observed
+heap-to-base ratio, and rounds each coefficient up. Mac M5 gave
+`(108, 5, 40, 4644)` with a largest charge/heap of 1.4944. The command
+prints the complete table, input digests, timing distributions and the
+2× check.
+
+```bash
+target/release/deve-proto-bench spike2-calibrate \
+  --setup-dir /path/to/pristine-setup --work-dir /path/to/new-calibration
+target/release/deve-proto-bench spike2-saturate \
+  --setup-dir /path/to/pristine-setup --work-dir /path/to/new-saturation
+```
+
+The independent saturation command continuously submits pre-signed,
+one-scalar entries on one writer. It measures transaction latencies and
+the throughput distributions across one-second buckets. The sync counts
+come from redb's file backend. The script runs it in its own cgroup on a
+copy before starting the worker or the host run window.
+
+The report's `production.m4` uses the independent schedule for offered
+requests and the viewer completion stamps for completed requests, with
+warm-up, window and drain accounted for at their boundaries. Each import
+frame (creating moves included) retains B6's chunk timestamp through the
+Immediate commit. Each slice reports frames, framed bytes and writer
+time through the store return. Its timing separates the frame cut
+(transaction open, validation, apply and row writes), finalization,
+commit, and the remaining time including cache publication. The writer
+signals import completion at the end marker. Production import done times
+and `writer_ns` stop there. B6's `completed_s` and `writer_ns` also include
+the final `visible()` and eviction, so the two sets of times are not directly
+comparable. After the worker exits, the reporter verifies the setup oracle
+texts against the SHA-256 digests carried in the launch receipt, then checks
+exact text against cold replays of the completed imports. This runs outside
+the worker's timing and memory measurements.
+The report places the worker's `VmHWM` and allocator run peak from immediately
+before the final hot-document replay checks beside their whole-run peaks.
+The pending-frame pre-check remains inside the scheduled-to-viewer
+interval and has its own duration and share.
+
+The report uses `null` for prototype-only counters and timing splits on
+the production path. Import slices have measured commit durations. A
+signed entry reports the whole store call. Logical-byte reconciliation
+includes the final `reach_L_revoke` table and fails if it contains rows,
+because the per-op measurement has no attribution for those rows.
+
+### Docker Desktop procedure
+
+Use the `desktop-linux` context, Git with `clone --revision`, `jq`, and
+the pinned traces fetched using the commands above. The script uses a
+fresh arm64 Debian 13 image, a fresh named volume and separate
+processes for setup, the separate saturation measurement, the measured worker and report. The worker's cgroup
+has 768,000,000 bytes of RAM, zero swap and CPU set 0,1. The script
+retains the named volume and writes the image identity, setup checks,
+receipt, raw results, report and host/exit evidence to the chosen directory.
+
+```bash
+crates/deve-proto-bench/run-spike2-ledger.sh diagnostic \
+  /path/to/repo <commit> /path/to/traces /path/to/new-diagnostic-evidence
+```
+
+Before the candidate has been committed, append `--candidate` and pass the
+checkout and its present HEAD. The script checks that baseline's fresh clone
+and applies the local measurement edits in a diagnostic-only image.
+It preserves the patch, untracked-source archive and binary hashes.
+The diagnostic build receipt binds those inputs to the executable and
+records its clean baseline. Add `--full` for B6's full workload and
+end-to-end validity and D44 evaluation under the diagnostic role.
+Without `--full`, the diagnostic uses 60 s warm-up and 3 minutes of
+measurement. `P2D_REPLICA_BUDGET` is a diagnostic override.
+
+For the owner's single official run after review, use the reviewed commit
+and confirm AC power and disabled power-mode automation:
+
+```bash
+P2D_AC_POWER=yes P2D_NO_POWER_AUTOMATION=yes \
+  crates/deve-proto-bench/run-spike2-ledger.sh official \
+  /path/to/repo <reviewed-commit> /path/to/traces /path/to/new-official-evidence
+```
+
+The official build and receipt both check the clean checkout. The official
+window is 120 s of warm-up and 30 minutes of measurement. Use F14's rerun
+rules in `docs/work/1b-b6.md` and record each rerun. D44 binds on a valid
+official run. The 16 ms keystroke p95 and 600,000,000-byte VmHWM are
+observations. Diagnostic and invalid runs preserve their samples with
+D44's official verdict unevaluated.
+
+### Standalone P2d-3 measurements
+
+Build the container measurements and the remaining Mac file and graph
+measurements in a single-package release build. The fixture build adds the
+ledger's A3 testkit for M2, H4 and A1. Keep its executable separate from the
+metrics-only build used by the timed worker.
+
+```bash
+E=/tmp/p2d3-diag-p2d3b2
+mkdir -p "$E/bin" "$E/p1"
+export DEVE_BUILD_COMMIT="$(git rev-parse HEAD)"
+unset DEVE_DIAGNOSTIC_SOURCE
+git diff --binary HEAD > "$E/source.diff"
+while IFS= read -r -d '' path; do
+    git diff --no-index --binary /dev/null "$path" >> "$E/source.diff" || test "$?" = 1
+done < <(git ls-files --others --exclude-standard -z)
+if [[ -s "$E/source.diff" ]]; then
+    export DEVE_DIAGNOSTIC_SOURCE="$(shasum -a 256 "$E/source.diff" | awk '{print $1}')"
+fi
+cargo build --locked --release -p deve-proto-bench --features metrics
+cp target/release/deve-proto-bench "$E/bin/metrics"
+cargo build --locked --release -p deve-proto-bench --features measurement-fixtures
+cp target/release/deve-proto-bench "$E/bin/fixtures"
+cp ~/gitclone/Deve-Notebook/target/p1/{setup,spike2}.redb "$E/p1/"
+```
+
+Set `CUT` to a completed production Spike 2 directory containing
+`ledger.redb`, `ledger-setup.json`, `ledger-setup.frames` and `imports.frames`.
+Set `RAW` to the raw JSONL named in its worker receipt and `BUDGET` to the
+receipt's replica budget. Set `SETUP` to a fresh setup directory for the same
+corpus, before the worker ran. The container procedure regenerates this
+setup in the ordinary setup process before launching the capped M7 replay.
+Each work directory must be new.
+Record `uptime` immediately before each Mac command and use
+`/usr/bin/time -l` to retain the process's maximum RSS in stderr.
+When using a reported run, pass `--run-validity` with its
+`production.validity`. Preserve the worker report with the measurements.
+
+| Row | Standalone command |
+|---|---|
+| M1 | `"$E/bin/metrics" p2d-m1 --work-dir "$E/m1"` |
+| M2 | `"$E/bin/fixtures" p2d-m2 --work-dir "$E/m2"` |
+| M3 | `"$E/bin/metrics" p2d-m3 --work-dir "$E/m3" --vectors docs/research/2026-11-24-b5-vectors/vectors.json` |
+| M5 cold load | `"$E/bin/metrics" p2d-m5-cold --store-dir "$CUT" --work-dir "$E/m5-cold"` |
+| M6 | `"$E/bin/metrics" p2d-m6 --work-dir "$E/m6"` |
+| M7 | `"$E/bin/metrics" p2d-m7 --store-dir "$CUT" --raw "$RAW" --replica-budget "$BUDGET" --setup-dir "$SETUP" --work-dir "$E/m7"` |
+| M8 | `"$E/bin/metrics" p2d-m8 --store-dir "$CUT" --work-dir "$E/m8"` |
+| H4 | `"$E/bin/fixtures" p2d-h4 --work-dir "$E/h4"` |
+| A1 | `"$E/bin/fixtures" p2d-a1 --work-dir "$E/a1"` |
+| S3 | `"$E/bin/metrics" p2d-s3 --db "$E/p1/spike2.redb" --setup "$E/p1/setup.redb" --p1-record docs/research/2026-12-02-p1-reachability.json --work-dir "$E/s3"` |
+| K6 | `"$E/bin/metrics" p2d-k6 --store-dir "$CUT" --work-dir "$E/k6"` |
+
+The JSON reports record the build commit and the candidate source digest
+compiled into the executable, the build compiler and profile, machine,
+cache condition, input digests and coverage. The profile name is Cargo's
+`PROFILE`. The Docker candidate digest covers the patch and untracked-file
+archive recorded by the build. Local candidates use the hash of `source.diff`
+above. A `null` digest means one was not supplied. Calibrate, saturate and
+the standalone measurements require `DEVE_BUILD_COMMIT` at build time.
+Mac timings are shared-machine diagnostics. H4 uses five fresh copies per
+case and history size, with a new redb handle per trial. An untimed append
+primes each handle and produces the same pre-measurement history. Earlier
+`warm_hit` numbers used a different redb cache condition and are incomparable.
+H4 records each trial and the distributions. M1
+measures each detail shape in its own process so allocator retention from
+the first shape does not affect the second. M2's zero replica clones are
+inferred from a source scan of the trial, rollback and restore paths.
+M6 also measures automatic check selection on an independent copy. Its
+backend reads can come from the OS page cache.
+
+M8 fails on a change in the stable digest or in the sampled L/R answers.
+The stable digest covers stable rows, visible characters and control state.
+It excludes the four reach allocation counters and `generation`, `next_commit`,
+`evicted_through` and `fp_evicted`, which track delivery and restart on rebuild.
+Each index keeps its admitted op-row count. After rebuild, `next_chain` and
+`next_node` equal their respective table row counts, and the sum of chain
+lengths equals the admitted DAG log count. The output records before and after
+values. `reach/disk.rs` (`reset`, `Writer::new_chain`, `Writer::allocate`)
+allocates from zero, and `reach/mod.rs::push` updates one op row and the
+chain length to its position plus one for each admission. Different admission
+orders can produce different chain and trie allocations.
+
+M8 asserts that every sampled transitive ancestor from signed dependencies
+answers true before and after, and excludes self and direct dependencies.
+It first draws concurrent candidates from the same document, then from the
+whole admitted set, using the pre-rebuild L index in both directions.
+Coverage includes same-document concurrent pairs and, before and after,
+positive answers per index whose proof requires a cross-chain trie hit.
+The negative control corrupts one sampled ancestor's L row on the disposable
+copy and requires membership to change while the stable digest and allocation
+summary match. The control covers that one L row, with no R control. Discard
+the copy after collecting the result.
+`index_put_calls` counts successful puts, including replacements.
+`primary_read_calls.ops` counts successful reads, including repeats.
+
+S3 compares per-op results with P1's code re-executed inside the same
+binary. Its comparison against the recorded P1 JSON is aggregate.
+It hashes each input, makes and verifies its own fresh copies, then passes
+only those copies to redb. Before the redb open, it records each file hash
+and the P1 incident's per-user-table digest, the SHA-256 of full reachable
+page allocations in root-first, left-to-right order from the durable slot.
+The K6 child acknowledges its checkpoint and is killed with its handle
+live. The parent times the dirty open and the clean reopen after close.
+K6 enables quick repair through the measurement helper `metrics_checkpoint`.
+The production store never calls `set_quick_repair`.
+
+M7 replays the worker's transaction boundaries and ordered frames on a setup
+copy and compares final state counts, receipt fingerprints and reach table
+row counts with the completed cut. Its JSONL contains the successful
+`[offset, length]` calls, sync positions, and last-write page owners for
+each transaction. Calls, bytes and syncs reconcile with counters at the
+same backend hook. This checks completeness of the trace window. The
+per-table `stats()` describe the final committed snapshots.
+
+The offline reader takes each disposable replay snapshot after the store
+call returns and before the next transaction. For redb 5.0.0 format v3 it
+follows the durable primary slot through both table directories, and
+expands buddy allocations to file pages. It resolves the last write to each
+page to its committed table, directory, region state or header, and reports
+pages unreachable at that commit. The `redb/data_pages_unreachable` and
+`redb/system_pages_unreachable` owners are redb system tables that track
+pending frees (`transactions.rs:64,68`). Superseded visits are counted
+separately. Those categories partition whole-file page visits by construction.
+Any unreachable last writes or superseded visits leave exact historical
+per-table write totals unverified. `reach_pages_written_bounds` gives the
+sum of the `reach_*` last writes as the lower bound and adds superseded
+visits and unreachable last writes for the upper bound. Both shares use all
+page visits as the denominator. A failed attribution leaves the bounds null.
+
+At redb 5.0.0 `tree_store/page_store/cached_file.rs:1045–1083`, rule 1
+can flush the write buffer above 32 MiB with the store's 64 MiB cache.
+`transactions.rs:2074–2155` also publishes a non-durable epilogue after
+the durable commit. It can leave the buffered-commit flag set when the
+next `Immediate` transaction begins. A cache miss can then run
+`flush_buffered_pages` on the shared write buffer
+(`cached_file.rs:841–856,954–1008`) and flush that transaction's dirty
+pages before its header is published. The eviction counter includes
+read-cache evictions. The trace uses the durable drain's stripe order
+and header write to bound early writes from below. Same-transaction free
+cancels the pending write (`page_manager.rs:2095–2105`). A later
+writeback can reuse the offset or rewrite an in-place page, and the
+committed roots preserve only the surviving version.
+File growth can also sync the resized file mid-transaction before its layout
+reaches the durable header (`page_manager.rs:2420–2431`). The trace records
+the sync position separately from page visits.
+
+After a completed worker and its report, the procedure runs M1, M5 cold load,
+M6, M7 and K6 in separate containers under the same limits. It records the
+result, exit, logs and container state under `results/measurements/`.
+Each step records the reporter's `production.validity`. An invalid verdict
+changes all result fields ending in `label` to `diagnostic_of_invalid_run`.
+The launcher exits 0
+when the run is valid and all post-run steps succeed, 1 when the report
+fails, its run identity differs from the worker receipt, or the run is invalid,
+and 3 when the run is valid and a post-run step fails. The standalone
+measurement procedure exits 4 on report/receipt `run_id` or `raw` mismatch,
+before any measurement starts. The launcher reports the reporter and
+post-run statuses separately, including when the report is unavailable.
+M1, M5 and K6 use copies of the completed store in the
+container. M6 builds and copies P2b's separate anchor fixture. M7 reads a
+copy of the completed store and writes its replay into a separate setup copy.
+The post-run procedure can be resumed with `run-spike2-measurements.sh`
+with `NAME IMAGE VOLUME WORKER_RECEIPT REPORT NEW_EVIDENCE_DIR [ROW]`.
+Pass a row name to retry one measurement. Each retry needs a new NAME and
+evidence directory. The old NAME reuses the on-volume work paths, where
+`create_dir` fails closed.

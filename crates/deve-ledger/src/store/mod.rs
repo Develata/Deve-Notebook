@@ -15,6 +15,10 @@ pub mod identity;
 mod lifecycle;
 #[cfg(feature = "store-metrics")]
 mod metrics;
+#[cfg(feature = "store-metrics")]
+mod metrics_open;
+#[cfg(feature = "store-metrics")]
+mod metrics_rebuild;
 mod probes;
 mod reach;
 mod reads;
@@ -30,6 +34,8 @@ mod tests;
 
 #[cfg(any(feature = "testkit", feature = "store-metrics"))]
 pub use backend::StorageIo;
+#[cfg(feature = "store-metrics")]
+pub use backend::WriteTrace;
 pub use codec::ReceiptState;
 #[cfg(feature = "testkit")]
 pub use crash::{
@@ -37,7 +43,15 @@ pub use crash::{
     with_crash_observer, with_repair_observer,
 };
 #[cfg(feature = "store-metrics")]
-pub use metrics::{AdmittedChanges, MetricsReader, Slice};
+pub use metrics::{
+    AdmittedChanges, JudgingReplica, MetricsReader, MetricsSnapshot, Slice, SliceTiming,
+};
+#[cfg(feature = "store-metrics")]
+pub use metrics_open::OpenProfile;
+#[cfg(feature = "store-metrics")]
+pub use metrics_rebuild::{AnswerDigest, MembershipSample, ReachAllocation};
+#[cfg(feature = "store-metrics")]
+pub use reach::measurement::MemoryIndex;
 #[cfg(feature = "testkit")]
 pub use reads::ReadView;
 pub use requests::{PageAnswer, Receipt, RequestStatus};
@@ -48,8 +62,30 @@ pub use testkit::profile::{LoadProfile, UndoReplay};
 pub(crate) use testkit::stored_row_predicate;
 #[cfg(feature = "testkit")]
 pub use testkit::{
-    Counters, JudgmentWork, KernelQuestion, QueryKind, QueryObservation, QueryWork, SettlementFault,
+    Counters, JudgmentWork, KernelQuestion, QueryKind, QueryObservation, SettlementFault,
 };
+
+#[cfg(any(feature = "testkit", feature = "store-metrics"))]
+/// Logical reads and work for one index query.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct QueryWork {
+    /// Target state reads from the primary table.
+    pub primary_states: u64,
+    /// Reachability op rows fetched.
+    pub op_rows: u64,
+    /// Trie nodes fetched.
+    pub node_rows: u64,
+    /// Revocation range rows fetched.
+    pub revocation_rows: u64,
+    /// Dependency lookups (direct-ID shortcuts do not count).
+    pub probes: u64,
+    /// Ordered pairs tested by the literal antichain check.
+    pub literal_lookups: u64,
+    /// Entries visited by the antichain scan.
+    pub scan_entries: u64,
+    /// Which antichain check ran, if any (true for the scan).
+    pub scan: Option<bool>,
+}
 
 use crate::{Descriptor, LedgerError, Response};
 use deve_crdt::tree::MoveTree;
@@ -452,6 +488,8 @@ impl Store {
             describe,
             #[cfg(feature = "store-metrics")]
             None,
+            #[cfg(feature = "store-metrics")]
+            None,
             run,
         )
     }
@@ -461,6 +499,7 @@ impl Store {
         clock: Clock<'_>,
         #[cfg(feature = "testkit")] describe: impl FnOnce(&T) -> CrashContent,
         #[cfg(feature = "store-metrics")] visible: Option<&mut metrics::Observation>,
+        #[cfg(feature = "store-metrics")] mut timing: Option<&mut metrics::DeliveryTiming>,
         run: impl FnOnce(&mut engine::Engine<'_, '_>) -> Result<T>,
     ) -> Result<T> {
         self.active_write()?;
@@ -496,11 +535,23 @@ impl Store {
                 return Ok(WriteOutcome::ObservationRefused(doc));
             }
             let output = run(&mut engine)?;
+            #[cfg(feature = "store-metrics")]
+            if let Some(timing) = timing.as_mut() {
+                timing.cut_end = Some(std::time::Instant::now());
+            }
             let (retained_bytes, replicas) = engine.finish(clock, self.retained_delivery_bytes)?;
             if let Some(retained_bytes) = retained_bytes {
                 #[cfg(feature = "testkit")]
                 crash::content(describe(&output), clock);
+                #[cfg(feature = "store-metrics")]
+                if let Some(timing) = timing.as_mut() {
+                    timing.commit_start = Some(std::time::Instant::now());
+                }
                 commit(txn)?;
+                #[cfg(feature = "store-metrics")]
+                if let Some(timing) = timing {
+                    timing.commit_end = Some(std::time::Instant::now());
+                }
                 self.retained_delivery_bytes = retained_bytes;
             } else {
                 drop(txn);

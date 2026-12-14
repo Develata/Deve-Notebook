@@ -27,6 +27,8 @@ pub mod frames;
 pub mod harness;
 pub mod ids;
 pub mod load;
+#[cfg(feature = "metrics")]
+mod production;
 pub mod receipt;
 pub mod rng;
 pub mod sample;
@@ -38,6 +40,8 @@ pub mod worker;
 pub mod writer;
 
 use anyhow::Result;
+
+const LEDGER_RUN_REPLICA_BUDGET: u64 = 184 << 20;
 
 /// `deve-proto-bench spike2-setup ...` (B6.2).
 pub fn cmd_setup(args: &[String]) -> Result<()> {
@@ -59,4 +63,25 @@ pub fn cmd_report(args: &[String]) -> Result<()> {
 /// same as `spike2-run --mode build-receipt ...`.
 pub fn cmd_build_receipt(args: &[String]) -> Result<()> {
     receipt::cmd_build_receipt(&crate::args::Args::parse(args, &[])?)
+}
+
+/// Single-process judging replica calibration on the production ledger.
+#[cfg(feature = "metrics")]
+pub fn cmd_calibrate(args: &[String]) -> Result<()> {
+    production::calibrate::cmd(&crate::args::Args::parse(args, &[])?)
+}
+
+/// Saturates one production writer outside the scheduled workload.
+#[cfg(feature = "metrics")]
+pub fn cmd_saturate(args: &[String]) -> Result<()> {
+    production::saturate::cmd(&crate::args::Args::parse(args, &[])?)
+}
+
+fn production_requested(args: &crate::args::Args) -> Result<bool> {
+    match args.get("backend") {
+        None | Some("prototype") => Ok(false),
+        Some("ledger") if cfg!(feature = "metrics") => Ok(true),
+        Some("ledger") => anyhow::bail!("--backend ledger requires --features metrics"),
+        Some(other) => anyhow::bail!("unknown spike 2 backend {other}"),
+    }
 }

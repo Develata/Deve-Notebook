@@ -243,7 +243,7 @@ pub struct Seal {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PhaseReading {
     /// The phase: `before_db_open`, `after_recovery`, `after_hot_load`,
-    /// `after_drain`, `after_raw_written`.
+    /// `before_end_check` (production), `after_drain`, `after_raw_written`.
     pub phase: String,
     /// `VmRSS`, bytes (Linux).
     pub vm_rss_bytes: Option<u64>,
@@ -290,9 +290,21 @@ pub struct WorkerIdentity {
     pub generators: (usize, usize),
 }
 /// The reader thread (module docs).
+enum ColdSource {
+    Prototype(Arc<Database>),
+    #[cfg(feature = "metrics")]
+    Ledger(deve_ledger::store::MetricsReader),
+}
+
+enum RunStore {
+    Prototype(Box<Validator<OpMeta>>),
+    #[cfg(feature = "metrics")]
+    Ledger(Box<deve_ledger::store::Store>, Vec<[u8; 32]>, [u64; 2]),
+}
+
 fn reader(
     shared: Arc<Shared>,
-    db: Arc<Database>,
+    source: ColdSource,
     cold: Vec<DocId>,
     interval: Duration,
     cap: usize,
@@ -300,7 +312,7 @@ fn reader(
 ) -> Result<Vec<ColdRec>> {
     let clock = shared.clock;
     let mut rng = Rng::derive(seed, "run-reader");
-    let mut lru: VecDeque<(DocId, EgWalkerText, u32)> = VecDeque::new();
+    let mut lru: VecDeque<(DocId, EgWalkerText, u32, u64)> = VecDeque::new();
     let mut out = Vec::new();
     if cold.is_empty() {
         return Ok(out);
@@ -330,25 +342,50 @@ fn reader(
             }
         } else {
             let t1 = Instant::now();
-            let txn = db.begin_read()?;
-            let l = load_doc(&txn.open_table(DOC_OPS)?, d)?;
-            let t2 = Instant::now();
-            let visible = l.text.visible();
-            let end = Instant::now();
-            let chars = std::hint::black_box(&visible).len() as u64;
-            drop(visible);
-            let mat = (end - t2).as_nanos() as u64;
-            let lat = (end - t1).as_nanos() as u64;
-            drop(txn);
-            lru.push_back((d, l.text, l.ops));
-            if lru.len() > cap {
+            let (text, ops, chars, mat, lat, charge) = match &source {
+                ColdSource::Prototype(db) => {
+                    let txn = db.begin_read()?;
+                    let l = load_doc(&txn.open_table(DOC_OPS)?, d)?;
+                    let t2 = Instant::now();
+                    let visible = l.text.visible();
+                    let end = Instant::now();
+                    let chars = std::hint::black_box(&visible).len() as u64;
+                    (
+                        l.text,
+                        l.ops,
+                        chars,
+                        (end - t2).as_nanos() as u64,
+                        (end - t1).as_nanos() as u64,
+                        0,
+                    )
+                }
+                #[cfg(feature = "metrics")]
+                ColdSource::Ledger(reader) => {
+                    let (text, ops) = reader.load(d)?.context("cold corpus document")?;
+                    let t2 = Instant::now();
+                    let visible = text.visible();
+                    let end = Instant::now();
+                    let chars = std::hint::black_box(&visible).len() as u64;
+                    let charge = 600 * ops + 8 * chars + 4096;
+                    (
+                        text,
+                        ops.try_into()?,
+                        chars,
+                        (end - t2).as_nanos() as u64,
+                        (end - t1).as_nanos() as u64,
+                        charge,
+                    )
+                }
+            };
+            lru.push_back((d, text, ops, charge));
+            while lru.len() > cap || lru.iter().map(|r| r.3).sum::<u64>() > text_budget() {
                 lru.pop_front();
             }
             ColdRec {
                 scheduled_ns: clock.rel_ns(t),
                 latency_ns: lat,
                 chars,
-                ops: l.ops,
+                ops,
                 lru_hit: false,
                 materialize_ns: mat,
             }
@@ -356,6 +393,19 @@ fn reader(
         out.push(rec);
     }
     Ok(out)
+}
+
+fn text_budget() -> u64 {
+    #[cfg(feature = "metrics")]
+    return super::production::TEXT_BUDGET;
+    #[cfg(not(feature = "metrics"))]
+    u64::MAX
+}
+
+enum HotLoad {
+    Prototype,
+    #[cfg(feature = "metrics")]
+    Ledger,
 }
 
 /// Verifier statistics.
@@ -374,16 +424,31 @@ pub fn run(
     db: Arc<Database>,
     frames: &std::path::Path,
     meta: &SetupMeta,
+    phases: Vec<PhaseReading>,
+    expected_frames: Option<(u64, u64)>,
+) -> Result<RawRun> {
+    let v = Validator::open(db)?;
+    run_with(
+        params,
+        RunStore::Prototype(Box::new(v)),
+        frames,
+        meta,
+        phases,
+        expected_frames,
+    )
+}
+
+fn run_with(
+    params: &RunParams,
+    run_store: RunStore,
+    frames: &Path,
+    meta: &SetupMeta,
     mut phases: Vec<PhaseReading>,
     expected_frames: Option<(u64, u64)>,
 ) -> Result<RawRun> {
     let seed = meta.params.seed;
     let repo = Repo::from_seed(seed);
-    let mut v: Validator<OpMeta> = Validator::open(db.clone())?;
     phases.push(phase("after_recovery"));
-    if v.repo() != repo.id {
-        bail!("the database's repository is not the setup seed's");
-    }
     // Hot replicas, loaded before the clock starts; their load size.
     let hot: Vec<DocId> = meta
         .hot
@@ -393,54 +458,101 @@ pub fn run(
     if hot.is_empty() {
         bail!("the setup has no hot document");
     }
+    let mut run_store = run_store;
     let mut loads = Vec::new();
     let mut initial = Vec::new();
-    for d in &hot {
-        // The heap a replica holds at load is measured as at the end: the
-        // heap released by dropping it. The first load's raw delta also holds
-        // what redb's read cache kept, so the replica is loaded, dropped
-        // (measured), and loaded again.
-        let before = crate::alloc_count::live_bytes() as i64;
-        v.load_resident(*d)?;
-        let raw = crate::alloc_count::live_bytes() as i64 - before;
-        let held = crate::alloc_count::live_bytes() as i64;
-        drop(v.evict(d));
-        let released = held - crate::alloc_count::live_bytes() as i64;
-        let r = v.load_resident(*d)?;
-        loads.push((released, raw, r.ops));
-        initial.push((
-            r.frontier.iter().copied().collect::<Vec<OpId>>(),
-            r.text.visible().len() as u32,
-        ));
-    }
-    // The viewer texts (B6.7, D41): one rope per hot document, built from
-    // and checked against `visible()`; from now on the hot documents'
-    // applies report their changes.
     let mut viewer = ViewerRec::default();
-    let before = crate::alloc_count::live_bytes() as i64;
     let mut ropes = Vec::with_capacity(hot.len());
-    for (i, d) in hot.iter().enumerate() {
-        let visible = v.resident(d).context("hot replica")?.text.visible();
-        let rope = super::viewer::rope_of(&visible);
-        viewer.at_load.push((
-            meta.hot[i].label.clone(),
-            super::viewer::rope_equals(&rope, &visible),
-        ));
-        drop(visible);
-        ropes.push(rope);
-    }
-    viewer.build_alloc_delta_bytes = crate::alloc_count::live_bytes() as i64 - before;
-    v.report_changes(hot.iter().copied());
-    phases.push(phase("after_hot_load"));
-    let cold: Vec<DocId> = {
-        let txn = db.begin_read()?;
-        let m = txn.open_table(META)?;
-        let b = m.get("cold-docs")?.context("no cold-docs in meta")?;
-        b.value()
-            .chunks_exact(32)
-            .map(|c| NodeId(c.try_into().expect("32 bytes")))
-            .collect()
+    let (cold, source, load) = match &mut run_store {
+        RunStore::Prototype(v) => {
+            anyhow::ensure!(v.repo() == repo.id, "setup seed repository mismatch");
+            for d in &hot {
+                // The heap a replica holds at load is measured as at the end: the
+                // heap released by dropping it. The first load's raw delta also holds
+                // what redb's read cache kept, so the replica is loaded, dropped
+                // (measured), and loaded again.
+                let before = crate::alloc_count::live_bytes() as i64;
+                v.load_resident(*d)?;
+                let raw = crate::alloc_count::live_bytes() as i64 - before;
+                let held = crate::alloc_count::live_bytes() as i64;
+                drop(v.evict(d));
+                let released = held - crate::alloc_count::live_bytes() as i64;
+                let r = v.load_resident(*d)?;
+                loads.push((released, raw, r.ops));
+                initial.push((
+                    r.frontier.iter().copied().collect::<Vec<OpId>>(),
+                    r.text.visible().len() as u32,
+                ));
+            }
+            // The viewer texts (B6.7, D41): one rope per hot document, built from
+            // and checked against `visible()`; from now on the hot documents'
+            // applies report their changes.
+            let before = crate::alloc_count::live_bytes() as i64;
+            for (i, d) in hot.iter().enumerate() {
+                let visible = v.resident(d).context("hot replica")?.text.visible();
+                let rope = super::viewer::rope_of(&visible);
+                viewer.at_load.push((
+                    meta.hot[i].label.clone(),
+                    super::viewer::rope_equals(&rope, &visible),
+                ));
+                drop(visible);
+                ropes.push(rope);
+            }
+            viewer.build_alloc_delta_bytes = crate::alloc_count::live_bytes() as i64 - before;
+            v.report_changes(hot.iter().copied());
+            let cold: Vec<DocId> = {
+                let db = v.db();
+                let txn = db.begin_read()?;
+                let m = txn.open_table(META)?;
+                let b = m.get("cold-docs")?.context("no cold-docs in meta")?;
+                b.value()
+                    .chunks_exact(32)
+                    .map(|c| NodeId(c.try_into().expect("32 bytes")))
+                    .collect()
+            };
+            (
+                cold,
+                ColdSource::Prototype(v.db().clone()),
+                HotLoad::Prototype,
+            )
+        }
+        #[cfg(feature = "metrics")]
+        RunStore::Ledger(store, cold_ids, control) => {
+            use deve_model::{BranchId, Target};
+            let reader = store.metrics_reader();
+            let [_, misses] = store.metrics_cache_reads();
+            // The first cold open touches uncached pages. Repeating it reads
+            // pages just populated by that replay.
+            let probe = cold_ids.last().copied().map(NodeId).unwrap_or(hot[0]);
+            reader.text(probe)?.context("cache-control document")?;
+            let [middle_hits, middle_misses] = store.metrics_cache_reads();
+            reader.text(probe)?.context("cache-control reread")?;
+            let [end_hits, _] = store.metrics_cache_reads();
+            *control = [end_hits - middle_hits, middle_misses - misses];
+            let before = crate::alloc_count::live_bytes() as i64;
+            for (i, &doc) in hot.iter().enumerate() {
+                let text = reader.text(doc)?.context("hot initial production text")?;
+                let rope = ropey::Rope::from_str(&text);
+                let heads = store.heads(Target::Doc(doc), BranchId::MAIN)?;
+                viewer.at_load.push((
+                    meta.hot[i].label.clone(),
+                    rope == text.as_str()
+                        && rope.len_chars() as u64 == meta.hot[i].chars
+                        && rope.len_bytes() as u64 == meta.hot[i].bytes,
+                ));
+                initial.push((heads, rope.len_chars().try_into()?));
+                ropes.push(rope);
+            }
+            viewer.build_alloc_delta_bytes = crate::alloc_count::live_bytes() as i64 - before;
+            (
+                std::mem::take(cold_ids).into_iter().map(NodeId).collect(),
+                ColdSource::Ledger(reader),
+                HotLoad::Ledger,
+            )
+        }
     };
+    let _production = !matches!(load, HotLoad::Prototype);
+    phases.push(phase("after_hot_load"));
     let people: Vec<_> = meta
         .people
         .iter()
@@ -468,7 +580,12 @@ pub fn run(
     // A database that was used by a run is refused before this point (the
     // marker); an import already present would also mean that.
     for (d, name) in &import_docs {
-        if v.state(&OpId(d.0))?.is_some() {
+        let state = match &run_store {
+            RunStore::Prototype(v) => v.state(&OpId(d.0))?,
+            #[cfg(feature = "metrics")]
+            RunStore::Ledger(store, _, _) => store.state(&OpId(d.0))?,
+        };
+        if state.is_some() {
             bail!("import {name} is already in the database: run spike2-setup again");
         }
     }
@@ -535,12 +652,12 @@ pub fn run(
     };
     // Reader.
     let reader_h = {
-        let (sh, db) = (shared.clone(), db.clone());
+        let sh = shared.clone();
         let iv = Duration::from_millis(params.cold_open_ms.max(1));
         let cap = params.lru;
         std::thread::Builder::new()
             .name("reader".into())
-            .spawn(move || reader(sh, db, cold, iv, cap, seed))?
+            .spawn(move || reader(sh, source, cold, iv, cap, seed))?
     };
     // Verifiers.
     let (itx, irx) = mpsc::sync_channel::<Submit>(4096);
@@ -552,6 +669,13 @@ pub fn run(
                 let mut o = VerifierOut::default();
                 for s in irx {
                     sh.interactive_chan.down();
+                    #[cfg(feature = "metrics")]
+                    if _production {
+                        if !q.push_interactive(Item::Entry(s), &sh) {
+                            break;
+                        }
+                        continue;
+                    }
                     match verify(s.frame, &id, &root, s.meta) {
                         Ok(mut x) => {
                             x.meta.verified = Instant::now();
@@ -592,6 +716,13 @@ pub fn run(
                                 sent,
                                 verified: sent,
                             };
+                            #[cfg(feature = "metrics")]
+                            if _production {
+                                if !q.push_bulk(Item::Peer(frame, meta), &sh) {
+                                    break;
+                                }
+                                continue;
+                            }
                             let r = verify(frame, &id, &root, meta);
                             *o.verify_ns.entry(k).or_default() += t.elapsed().as_nanos() as u64;
                             match r {
@@ -619,6 +750,8 @@ pub fn run(
             })?
     };
     // Writer.
+    #[cfg(feature = "metrics")]
+    let import_ops = meta.imports.iter().map(|sec| sec.frames as usize).sum();
     let (done_tx, done_rx) = mpsc::channel::<(usize, Instant)>();
     let wctx = WriterCtx {
         shared: shared.clone(),
@@ -632,9 +765,32 @@ pub fn run(
         imports: import_docs.clone(),
         done: done_tx,
     };
-    let writer_h = std::thread::Builder::new()
-        .name("writer".into())
-        .spawn(move || writer::run(wctx, v, ropes))?;
+    let writer_h =
+        std::thread::Builder::new()
+            .name("writer".into())
+            .spawn(move || match run_store {
+                RunStore::Prototype(v) => {
+                    let (v, report, ropes, result) = writer::run(wctx, *v, ropes);
+                    (RunStore::Prototype(Box::new(v)), report, ropes, result)
+                }
+                #[cfg(feature = "metrics")]
+                RunStore::Ledger(store, cold_ids, cache_control) => {
+                    let (store, report, ropes, result) = super::production::run_writer(
+                        wctx,
+                        *store,
+                        ropes,
+                        seed,
+                        import_ops,
+                        cache_control,
+                    );
+                    (
+                        RunStore::Ledger(Box::new(store), cold_ids, cache_control),
+                        report,
+                        ropes,
+                        result,
+                    )
+                }
+            })?;
     // Streamer.
     let streamer_h = {
         let sh = shared.clone();
@@ -710,7 +866,7 @@ pub fn run(
     // A writer panic has already failed the run and woken every queue
     // waiter (`writer::WriterGuard`); the worker then ends with an error,
     // and the report builds the failure artifact from the receipt.
-    let Ok((mut v, wrep, ropes, wres)) = writer_h.join() else {
+    let Ok((run_store, wrep, ropes, wres)) = writer_h.join() else {
         bail!(
             "the writer panicked: {:?}",
             shared.failure.lock().expect("lock")
@@ -734,49 +890,90 @@ pub fn run(
     // must equal the host's replica; then its eviction measures growth.
     let mut round_trip = Vec::new();
     let mut growth = Vec::new();
-    for (i, d) in hot.iter().enumerate() {
-        let label = meta.hot[i].label.clone();
-        let host_visible = v.resident(d).context("hot replica")?.text.visible();
-        // The viewer text against `visible()`, after the window (B6.7).
-        if let Some(rope) = ropes.get(i) {
-            viewer.at_end.push((
-                label.clone(),
-                super::viewer::rope_equals(rope, &host_visible),
-            ));
-            viewer
-                .chars_at_end
-                .push((label.clone(), rope.len_chars() as u64));
+    let (counts, parked_at_end) = match run_store {
+        RunStore::Prototype(mut v) => {
+            for (i, d) in hot.iter().enumerate() {
+                let label = meta.hot[i].label.clone();
+                let host_visible = v.resident(d).context("hot replica")?.text.visible();
+                // The viewer text against `visible()`, after the window (B6.7).
+                if let Some(rope) = ropes.get(i) {
+                    viewer.at_end.push((
+                        label.clone(),
+                        super::viewer::rope_equals(rope, &host_visible),
+                    ));
+                    viewer
+                        .chars_at_end
+                        .push((label.clone(), rope.len_chars() as u64));
+                }
+                let host = to_string(&host_visible);
+                drop(host_visible);
+                let cold_text = {
+                    let txn = v.db().begin_read()?;
+                    let l = load_doc(&txn.open_table(DOC_OPS)?, *d)?;
+                    to_string(&l.text.visible())
+                };
+                round_trip.push((label.clone(), host == cold_text));
+                let chars_at_end = host.chars().count() as u64;
+                drop((host, cold_text));
+                let before = crate::alloc_count::live_bytes() as i64;
+                let r = v.evict(d).context("hot replica")?;
+                let ops_at_end = r.ops;
+                drop(r);
+                let released = before - crate::alloc_count::live_bytes() as i64;
+                let (load_bytes, load_delta_bytes, ops_at_load) = loads[i];
+                let added = ops_at_end.saturating_sub(ops_at_load);
+                growth.push(Growth {
+                    label,
+                    doc: hex(&d.0),
+                    load_bytes,
+                    load_delta_bytes,
+                    released_bytes: released,
+                    ops_at_load,
+                    ops_at_end,
+                    chars_at_end,
+                    bytes_per_op_added: (added > 0)
+                        .then(|| (released - load_bytes) as f64 / f64::from(added)),
+                });
+            }
+            (v.counts().clone(), v.parked_len())
         }
-        let host = to_string(&host_visible);
-        drop(host_visible);
-        let cold_text = {
-            let txn = db.begin_read()?;
-            let l = load_doc(&txn.open_table(DOC_OPS)?, *d)?;
-            to_string(&l.text.visible())
-        };
-        round_trip.push((label.clone(), host == cold_text));
-        let chars_at_end = host.chars().count() as u64;
-        drop((host, cold_text));
-        let before = crate::alloc_count::live_bytes() as i64;
-        let r = v.evict(d).context("hot replica")?;
-        let ops_at_end = r.ops;
-        drop(r);
-        let released = before - crate::alloc_count::live_bytes() as i64;
-        let (load_bytes, load_delta_bytes, ops_at_load) = loads[i];
-        let added = ops_at_end.saturating_sub(ops_at_load);
-        growth.push(Growth {
-            label,
-            doc: hex(&d.0),
-            load_bytes,
-            load_delta_bytes,
-            released_bytes: released,
-            ops_at_load,
-            ops_at_end,
-            chars_at_end,
-            bytes_per_op_added: (added > 0)
-                .then(|| (released - load_bytes) as f64 / f64::from(added)),
-        });
-    }
+        #[cfg(feature = "metrics")]
+        RunStore::Ledger(store, _, _) => {
+            phases.push(phase("before_end_check"));
+            let reader = store.metrics_reader();
+            for (i, &d) in hot.iter().enumerate() {
+                let label = meta.hot[i].label.clone();
+                let same = match reader.text(d) {
+                    Ok(Some(cold)) => ropes[i] == cold.as_str(),
+                    result => {
+                        shared.fail(format!("hot final production replay {label}: {result:?}"));
+                        false
+                    }
+                };
+                viewer.at_end.push((label.clone(), same));
+                viewer
+                    .chars_at_end
+                    .push((label, ropes[i].len_chars() as u64));
+            }
+            let pending = match store.metrics_pending() {
+                Ok(pending) => pending.try_into()?,
+                Err(e) => {
+                    shared.fail(format!("final pending-frame count: {e}"));
+                    0
+                }
+            };
+            let counts = wrep
+                .production
+                .as_ref()
+                .context("production writer report")?
+                .counts
+                .clone();
+            if let Err(e) = store.close() {
+                shared.fail(format!("closing production store: {e}"));
+            }
+            (counts, pending)
+        }
+    };
     stop.store(true, Ordering::SeqCst);
     let samples = sampler.join().expect("the sampler panicked");
     let complete = !shared.is_failed() && wres.is_ok() && stream.len() == meta.imports.len();
@@ -801,9 +998,6 @@ pub fn run(
         "bulk_queue_cap": 8192,
         "note": "high-water marks; a channel's level counts a send blocked on a full channel",
     });
-    let counts = v.counts().clone();
-    let parked_at_end = v.parked_len();
-    drop(v);
     phases.push(phase("after_drain"));
     let identity = WorkerIdentity {
         frames_file: stream.first().and_then(|s| s.file_id),
@@ -867,15 +1061,50 @@ pub fn main(args: &Args) -> Result<()> {
         .context("the worker needs `--run-id ID`")?
         .to_string();
     let db_canonical = paths.db.canonicalize()?.display().to_string();
-    let db = Arc::new(store::open(&paths.db)?);
-    let meta = read_meta(&db)?;
-    let params = RunParams::from_args(args, meta.imports.len())?;
-    mark_started(&db)?;
     let expected_frames = match (args.get("frames-dev"), args.get("frames-ino")) {
         (Some(d), Some(i)) => Some((d.parse()?, i.parse()?)),
         _ => None,
     };
-    let mut raw = run(&params, db, &paths.frames, &meta, phases, expected_frames)?;
+    let (meta, mut raw) = match super::production_requested(args)? {
+        #[cfg(feature = "metrics")]
+        true => {
+            let (meta, cold) = super::production::read_worker_setup(&paths.db)?;
+            let params = RunParams::from_args(args, meta.imports.len())?;
+            let dir = super::production::directory(&paths.db)?;
+            let marker = std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(dir.join("ledger-run-started"))
+                .context("claiming an unused production setup")?;
+            (&marker).write_all(run_id.as_bytes())?;
+            marker.sync_all()?;
+            super::harness::sync_parent(&dir.join("ledger-run-started"))?;
+            let repo = Repo::from_seed(meta.params.seed);
+            let store = deve_ledger::store::Store::open(
+                dir,
+                repo.id,
+                super::production::options(params.replica_budget),
+                &super::production::clock,
+            )?;
+            let raw = run_with(
+                &params,
+                RunStore::Ledger(Box::new(store), cold, [0; 2]),
+                &paths.frames,
+                &meta,
+                phases,
+                expected_frames,
+            )?;
+            (meta, raw)
+        }
+        _ => {
+            let db = Arc::new(store::open(&paths.db)?);
+            let meta = read_meta(&db)?;
+            let params = RunParams::from_args(args, meta.imports.len())?;
+            mark_started(&db)?;
+            let raw = run(&params, db, &paths.frames, &meta, phases, expected_frames)?;
+            (meta, raw)
+        }
+    };
     raw.identity.run_id = run_id.clone();
     raw.identity.cgroup = cgroup_at_start;
     raw.identity.db = db_canonical;

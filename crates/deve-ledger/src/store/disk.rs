@@ -99,6 +99,10 @@ impl<'a> WriteRows<'a> {
 
     pub(super) fn put(&mut self, tab: Tab, key: &[u8], value: &[u8]) -> Result<()> {
         self.0[tab as usize].insert(key, value)?;
+        #[cfg(feature = "store-metrics")]
+        if super::metrics_rebuild::counting() && tab.name().starts_with("reach_") {
+            super::metrics_rebuild::count(2);
+        }
         Ok(())
     }
 
@@ -128,10 +132,12 @@ impl<'a> WriteRows<'a> {
 }
 
 pub(super) fn check_frame_count<T: ReadableTable<Key, Value>>(rows: &Rows<T>) -> Result<()> {
-    let frames = rows[Tab::DagLog]
-        .len()?
-        .checked_add(rows[Tab::Pending].len()?);
-    if frames != Some(rows[Tab::Ops].len()?) {
+    let dag_log = rows[Tab::DagLog].len()?;
+    let pending = rows[Tab::Pending].len()?;
+    let ops = rows[Tab::Ops].len()?;
+    #[cfg(feature = "store-metrics")]
+    super::metrics_open::primary_counts(ops, dag_log, pending);
+    if dag_log.checked_add(pending) != Some(ops) {
         return Err(StoreError::StoreCorrupt("ops frame count"));
     }
     Ok(())
@@ -145,10 +151,12 @@ impl<T: ReadableTable<Key, Value>> Rows<T> {
     }
 
     pub(super) fn record(&self, id: &OpId) -> Result<Option<OpRecord>> {
-        self[Tab::Ops]
-            .get(id.0.as_slice())?
-            .map(|row| OpRecord::decode(row.value()))
-            .transpose()
+        let row = self[Tab::Ops].get(id.0.as_slice())?;
+        #[cfg(feature = "store-metrics")]
+        if row.is_some() {
+            super::metrics_rebuild::count(1);
+        }
+        row.map(|row| OpRecord::decode(row.value())).transpose()
     }
 
     pub(super) fn frame(&self, id: &OpId, record: &OpRecord) -> Result<AccessGuard<'_, Value>> {
@@ -156,6 +164,10 @@ impl<T: ReadableTable<Key, Value>> Rows<T> {
             Some(seq) => self.required(Tab::DagLog, &log_key(record.header.target, seq)),
             None => self.required(Tab::Pending, &id.0),
         };
+        #[cfg(feature = "store-metrics")]
+        if frame.is_ok() {
+            super::metrics_rebuild::count(0);
+        }
         #[cfg(feature = "testkit")]
         if frame.is_ok() {
             super::testkit::dependency_frame(*id);
