@@ -4,6 +4,8 @@ use anyhow::{Result, ensure};
 use std::io::Read;
 use std::path::Path;
 
+pub(super) const MAGIC: &[u8] = b"redb\x1a\x0a\xa9\x0d\x0a";
+
 pub(super) struct Header {
     pub page_size: u64,
     pub recovery_required: bool,
@@ -15,10 +17,7 @@ pub(super) fn read(path: &Path) -> Result<Header> {
     // and PAGE_SIZE_OFFSET. Only inspect a locked-out disposable copy.
     let mut bytes = [0; 16];
     std::fs::File::open(path)?.read_exact(&mut bytes)?;
-    ensure!(
-        &bytes[..9] == b"redb\x1a\x0a\xa9\x0d\x0a",
-        "invalid redb magic"
-    );
+    ensure!(bytes.starts_with(MAGIC), "invalid redb magic");
     let size = u32::from_le_bytes(bytes[12..16].try_into()?);
     ensure!(
         size.is_power_of_two() && size >= 512,

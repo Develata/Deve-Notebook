@@ -100,7 +100,8 @@ fn measure(input: Input, recorded: &Value) -> Result<Value> {
     Ok(json!({
         "input":input.name, "graph_sha256":digest, "ops":count, "d44_leaves":leaves, "d44_bytes":size,
         "chains_l_r":chain_counts, "new_nodes_l_r":nodes, "p1_allocator_nodes_l_r":p1_allocated, "p1_bytes":old_size, "d44_pass":within,
-        "per_op_match":true, "recorded_count_match": true, "elapsed_ns":elapsed
+        "per_op_match_reexecuted_p1_in_this_binary":true,
+        "aggregate_match_recorded_p1_json":true, "elapsed_ns":elapsed
     }))
 }
 

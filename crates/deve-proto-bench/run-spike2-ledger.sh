@@ -173,15 +173,24 @@ status=0
 "${docker_cmd[@]}" cp "$reporter:/data/ledger-setup.json" "$evidence/ledger-setup.json"
 "${docker_cmd[@]}" rm "$reporter" >/dev/null
 cat "$evidence/report.log"
-measure_status=0
+measure_status=skipped
 local_receipt=$evidence/results/$(basename "$receipt")
+report_path=$evidence/results/spike2.json
+validity=$(jq -r '.production.validity // "unavailable"' "$report_path")
 if [[ $(cat "$host/container-wait.txt") = 0 && -f $local_receipt ]] \
-        && jq -e '.complete == true' "$evidence/results/spike2.json" >/dev/null; then
+        && jq -e '.complete == true' "$report_path" >/dev/null; then
     procedure=$build/src/crates/deve-proto-bench/run-spike2-measurements.sh
     if [[ -n $candidate ]]; then procedure=$repo/crates/deve-proto-bench/run-spike2-measurements.sh; fi
-    "$procedure" \
-        "$name" "$image" "$volume" "$local_receipt" "$evidence/results/measurements" || measure_status=$?
+    measure_status=0
+    "$procedure" "$name" "$image" "$volume" "$local_receipt" "$report_path" \
+        "$evidence/results/measurements" || measure_status=$?
 fi
-echo "Artifacts: $evidence/results (report exit $status, measurement exit $measure_status, named volume $volume)"
-if [[ $status != 0 ]]; then exit "$status"; fi
-exit "$measure_status"
+echo "Artifacts: $evidence/results (worker report: $validity, reporter exit: $status, post-run: $measure_status, named volume: $volume)"
+if [[ $status != 0 || $validity != valid ]]; then
+    echo "The $role run failed or was invalid. See $report_path." >&2
+    exit 1
+fi
+if [[ $measure_status != 0 ]]; then
+    echo "The $role run was valid. Post-run measurements did not all complete." >&2
+    exit 3
+fi

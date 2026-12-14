@@ -1,5 +1,7 @@
 //! Count I/O and observe physical barriers without changing the probed file.
 
+#[cfg(feature = "store-metrics")]
+use redb::ReadableDatabase;
 use redb::{BackendError, StorageBackend, backends::FileBackend};
 use std::ops::Bound;
 use std::sync::Arc;
@@ -36,6 +38,8 @@ pub(super) struct Counts {
     trace_enabled: AtomicBool,
     #[cfg(feature = "store-metrics")]
     trace: Mutex<WriteTrace>,
+    #[cfg(feature = "store-metrics")]
+    sampled_write_stack: AtomicBool,
 }
 
 /// Successful backend operations observed in one explicitly measured window.
@@ -44,8 +48,10 @@ pub(super) struct Counts {
 pub struct WriteTrace {
     /// Write offsets and lengths, in backend call order.
     pub writes: Vec<(u64, u64)>,
-    /// Successful synchronization calls.
-    pub syncs: u64,
+    /// Successful synchronizations, each marked with the number of preceding writes.
+    pub sync_after_writes: Vec<usize>,
+    /// One stack per handle, sampled on a first write outside header stripe zero.
+    pub early_write_stack: Option<String>,
 }
 
 #[cfg(feature = "store-metrics")]
@@ -58,6 +64,11 @@ impl super::Store {
     /// Drains writes accumulated since the last drain.
     pub fn metrics_take_writes(&self) -> WriteTrace {
         std::mem::take(&mut *self.io.trace.lock().unwrap())
+    }
+
+    /// redb's combined read-cache eviction and early-writeback count.
+    pub fn metrics_cache_evictions(&self) -> u64 {
+        self.db.cache_stats().evictions()
     }
 }
 
@@ -157,12 +168,17 @@ impl StorageBackend for ObservedFile {
         let result = self.inner.write(offset, data);
         #[cfg(feature = "store-metrics")]
         if result.is_ok() && self.counts.trace_enabled.load(Relaxed) {
-            self.counts
-                .trace
-                .lock()
-                .unwrap()
-                .writes
-                .push((offset, data.len() as u64));
+            let mut trace = self.counts.trace.lock().unwrap();
+            // redb 5.0.0 cached_file.rs:578,612. The single-phase
+            // commit drain starts with stripe zero, which includes its header.
+            if trace.writes.is_empty()
+                && !offset.is_multiple_of(131)
+                && !self.counts.sampled_write_stack.swap(true, Relaxed)
+            {
+                trace.early_write_stack =
+                    Some(std::backtrace::Backtrace::force_capture().to_string());
+            }
+            trace.writes.push((offset, data.len() as u64));
         }
         #[cfg(feature = "testkit")]
         {
@@ -181,7 +197,9 @@ impl StorageBackend for ObservedFile {
         let result = self.inner.sync_data();
         #[cfg(feature = "store-metrics")]
         if result.is_ok() && self.counts.trace_enabled.load(Relaxed) {
-            self.counts.trace.lock().unwrap().syncs += 1;
+            let mut trace = self.counts.trace.lock().unwrap();
+            let writes = trace.writes.len();
+            trace.sync_after_writes.push(writes);
         }
         #[cfg(feature = "testkit")]
         {

@@ -93,6 +93,9 @@ pub(super) fn m1(args: &Args) -> Result<Value> {
         if let Some(store) = args.get("store-dir") {
             child.args(["--store-dir", store]);
         }
+        if let Some(validity) = args.get("run-validity") {
+            child.args(["--run-validity", validity]);
+        }
         let output = child.stderr(std::process::Stdio::inherit()).output()?;
         ensure!(
             output.status.success(),

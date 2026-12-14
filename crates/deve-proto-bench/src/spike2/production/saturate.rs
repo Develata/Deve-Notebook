@@ -67,6 +67,7 @@ pub(in crate::spike2) fn cmd(args: &Args) -> Result<()> {
     let mut latency = Vec::with_capacity(requests.len());
     let mut syncs = store.storage_io().syncs;
     let sync_before = syncs;
+    crate::p2d::note_uptime("M4 single-writer saturation");
     let start = Instant::now();
     let deadline = start + Duration::from_secs(seconds as u64);
     for (key, signed, digest) in &requests {
@@ -115,7 +116,8 @@ pub(in crate::spike2) fn cmd(args: &Args) -> Result<()> {
         serde_json::to_string_pretty(&serde_json::json!({
             "schema": "deve-proto-bench/spike2-saturation/v1",
             "platform": [std::env::consts::OS, std::env::consts::ARCH],
-            "profile": if cfg!(debug_assertions) { "debug" } else { "release" },
+            "profile":env!("DEVE_P2D_PROFILE"), "toolchain":env!("DEVE_P2D_RUSTC"),
+            "source":crate::p2d::source_identity(),
             "setup_frames_sha256": setup.audit["setup"]["frames_sha256"], "replica_budget_bytes": budget,
         "prepared_request_ids_and_digests_sha256": input_digest,
             "cache": "cold store open; redb and OS page caches left in place",

@@ -2,18 +2,19 @@
 # Run the independent measurements against a completed worker's named volume.
 set -euo pipefail
 
-if [[ $# != 5 && $# != 6 ]]; then
-    echo "Usage: run-spike2-measurements.sh NAME IMAGE VOLUME WORKER_RECEIPT NEW_EVIDENCE_DIR [ROW]" >&2
+if [[ $# != 6 && $# != 7 ]]; then
+    echo "Usage: run-spike2-measurements.sh NAME IMAGE VOLUME WORKER_RECEIPT REPORT NEW_EVIDENCE_DIR [ROW]" >&2
     exit 2
 fi
 name=$1
 image=$2
 volume=$3
 receipt=$4
-evidence=$5
+report=$5
+evidence=$6
 rows=(m1 m5-cold m6 m7 k6)
-if [[ $# = 6 ]]; then
-    case $6 in m1|m5-cold|m6|m7|k6) rows=("$6") ;; *) exit 2 ;; esac
+if [[ $# = 7 ]]; then
+    case $7 in m1|m5-cold|m6|m7|k6) rows=("$7") ;; *) exit 2 ;; esac
 fi
 [[ $name = p2d3-diag-* || $name = p2d3-official-* ]]
 docker_cmd=(docker --context desktop-linux)
@@ -23,11 +24,18 @@ mkdir "$evidence"
 raw=$(jq -er '.raw | select(startswith("/data/evidence/"))' "$receipt")
 replica_budget=$(jq -er '.params.replica_budget' "$receipt")
 jq -e '.worker_exit.code == 0 and .worker_exit.signal == null' "$receipt" >/dev/null
+run_id=$(jq -er '.run_id | strings | select(length > 0)' "$receipt")
+validity=$(jq -er --arg id "$run_id" --arg raw "$raw" '
+    select(.complete == true and .run.run_id == $id and .run.raw == $raw)
+    | .production.validity | select(. == "valid" or . == "invalid")
+' "$report")
 "${docker_cmd[@]}" image inspect "$image" > "$evidence/image.json"
 shasum -a 256 "$receipt" > "$evidence/worker-receipt.sha256"
+shasum -a 256 "$report" > "$evidence/report.sha256"
+printf '%s\n' "$validity" > "$evidence/run-validity.txt"
 status=0
 for row in "${rows[@]}"; do
-    step=(p2d-"$row" --work-dir "/data/$name-$row")
+    step=(p2d-"$row" --work-dir "/data/$name-$row" --run-validity "$validity")
     case $row in
         m1|m5-cold|m7|k6) step+=(--store-dir /data) ;;
     esac
@@ -60,6 +68,14 @@ for row in "${rows[@]}"; do
     printf '\n' >> "$evidence/$row.command"
     step_status=0
     "${docker_cmd[@]}" "${args[@]}" > "$evidence/$row.json" 2> "$evidence/$row.log" || step_status=$?
+    if [[ $step_status = 0 ]] && ! jq -e --arg validity "$validity" '
+        .run_validity == $validity and (.machine.source.commit | type == "string")
+        and ($validity != "invalid" or .result.label == "diagnostic_of_invalid_run")
+    ' "$evidence/$row.json" >/dev/null; then
+        mv "$evidence/$row.json" "$evidence/$row.unvalidated-output"
+        echo "Post-run output omitted its source or run validity" >> "$evidence/$row.log"
+        step_status=1
+    fi
     printf '%s\n' "$step_status" > "$evidence/$row.exit"
     if [[ -s $cidfile ]]; then
         cid=$(cat "$cidfile")
@@ -73,6 +89,6 @@ for row in "${rows[@]}"; do
         status=1
     fi
     if [[ $step_status != 0 ]]; then status=1; fi
-    printf 'Post-run measurement %s: exit %s\n' "$row" "$step_status"
+    printf 'Post-run measurement %s: exit %s (worker report: %s)\n' "$row" "$step_status" "$validity"
 done
 exit "$status"

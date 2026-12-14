@@ -100,7 +100,7 @@ impl<'a> WriteRows<'a> {
     pub(super) fn put(&mut self, tab: Tab, key: &[u8], value: &[u8]) -> Result<()> {
         self.0[tab as usize].insert(key, value)?;
         #[cfg(feature = "store-metrics")]
-        if tab.name().starts_with("reach_") {
+        if super::metrics_rebuild::counting() && tab.name().starts_with("reach_") {
             super::metrics_rebuild::count(2);
         }
         Ok(())

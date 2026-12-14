@@ -22,6 +22,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 const SIZES: [usize; 3] = [1_000, 10_000, 100_000];
+const H4_SAMPLES: usize = 5;
 
 fn move_doc(doc: OpId, name: &str) -> Payload {
     Payload::Move(TreeMove {
@@ -144,44 +145,86 @@ pub(super) fn h4(args: &Args) -> Result<Value> {
         let evict = stream.edit(b, g, Frontier::root(), [b, g].into());
         let [a_coef, b_coef, c_coef, d_coef] = JudgingReplica::COEFFICIENTS;
         let budget = (n as u64 + 2) * (a_coef + b_coef + c_coef) + d_coef;
+        let seed = dir.join(format!("{n}-seed"));
+        let (prime, prefix) = history.split_last().unwrap();
+        let mut setup = store(&seed, &stream, budget)?;
+        ingest(&mut setup, prefix)?;
+        setup.close()?;
         for (case, config) in [
             ("budget_zero", 0),
             ("forced_miss", budget),
             ("warm_hit", budget),
             ("evicted", budget),
         ] {
-            let path = dir.join(format!("{n}-{case}"));
-            let mut store = store(&path, &stream, config)?;
-            ingest(&mut store, &history)?;
-            let a_doc = NodeId(a.0);
-            let is_hot = |store: &Store| store.test_hot().iter().any(|(doc, _)| *doc == a_doc);
-            ensure!(is_hot(&store) == (config > 0));
-            if case == "forced_miss" {
-                ensure!(store.metrics_take_replica(a_doc)?.is_some());
+            let (mut primary, mut follow_up) = (Vec::new(), Vec::new());
+            for trial in 0..H4_SAMPLES {
+                let path = dir.join(format!("{n}-{case}-{trial}"));
+                std::fs::create_dir(&path)?;
+                std::fs::copy(
+                    seed.join(super::store_cut::DB),
+                    path.join(super::store_cut::DB),
+                )?;
+                let mut store = Store::open(&path, stream.pin, options(config), &|| None)?;
+                store.set_shadow_oracle(false);
+                // Every case starts at exactly n appends. This untimed append
+                // installs the hot replica on a new handle where budget permits.
+                ingest(&mut store, std::slice::from_ref(prime))?;
+                let a_doc = NodeId(a.0);
+                let is_hot = |store: &Store| store.test_hot().iter().any(|(doc, _)| *doc == a_doc);
+                ensure!(is_hot(&store) == (config > 0));
+                if case == "forced_miss" {
+                    ensure!(store.metrics_take_replica(a_doc)?.is_some());
+                }
+                if case == "evicted" {
+                    ingest(&mut store, std::slice::from_ref(&evict))?;
+                    ensure!(!is_hot(&store) && store.test_hot()[0].0 == NodeId(b.0));
+                }
+                let hit = u64::from(case == "warm_hit");
+                ensure!(is_hot(&store) == (hit == 1));
+                eprintln!("[H4] n={n} {case}, trial {trial}, first");
+                primary.push(append(&mut store, &first, n as u64 * (1 - hit), hit)?);
+                if case == "evicted" {
+                    ensure!(is_hot(&store));
+                    eprintln!("[H4] n={n} {case}, trial {trial}, next");
+                    follow_up.push(append(&mut store, &next, 0, 1)?);
+                }
+                store.close()?;
+                std::fs::remove_dir_all(path)?;
             }
-            if case == "evicted" {
-                ingest(&mut store, std::slice::from_ref(&evict))?;
-                ensure!(!is_hot(&store) && store.test_hot()[0].0 == NodeId(b.0));
-            }
-            let hit = u64::from(case == "warm_hit");
-            ensure!(is_hot(&store) == (hit == 1));
-            let (elapsed, p, c) = append(&mut store, &first, n as u64 * (1 - hit), hit)?;
             samples.push(json!({"n":n,"case":case,"access":"first","input_sha256":base_sha,
                 "append_sha256":sha256_bytes(&first.frame)?,"evict_frame_sha256":if case == "evicted" {Some(sha256_bytes(&evict.frame)?)} else {None},
-                "replica_budget":config,"append_ns":distribution(&[elapsed]),"load":profile(&p),"a3":counters(&c)}));
+                "replica_budget":config,"measurements":h4_distribution(&primary)}));
             if case == "evicted" {
-                ensure!(is_hot(&store));
-                let (elapsed, p, c) = append(&mut store, &next, 0, 1)?;
                 samples.push(json!({"n":n+1,"case":case,"access":"next","input_sha256":base_sha,
                     "prior_append_sha256":sha256_bytes(&first.frame)?,"append_sha256":sha256_bytes(&next.frame)?,
-                    "replica_budget":config,"append_ns":distribution(&[elapsed]),"load":profile(&p),"a3":counters(&c)}));
+                    "replica_budget":config,"measurements":h4_distribution(&follow_up)}));
             }
-            store.close()?;
         }
+        std::fs::remove_dir_all(seed)?;
     }
     Ok(
-        json!({"label":"verified","cache":"new store per case with explicit judging residency; shared redb cache warm from setup, OS cache retained","samples":samples}),
+        json!({"label":"verified","cache":"fresh copy and redb handle per trial, primed by an untimed append before setting judging residency; OS cache retained","samples":samples}),
     )
+}
+
+fn h4_distribution(samples: &[(u64, LoadProfile, Counters)]) -> Value {
+    let append: Vec<_> = samples.iter().map(|(elapsed, _, _)| *elapsed).collect();
+    let profiles: Vec<_> = samples.iter().map(|(_, p, _)| profile(p)).collect();
+    let loads: serde_json::Map<_, _> = profiles[0]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(|key| {
+            let values: Vec<_> = profiles.iter().map(|p| p[key].as_u64().unwrap()).collect();
+            (key.clone(), distribution(&values))
+        })
+        .collect();
+    let trials: Vec<_> = samples
+        .iter()
+        .zip(profiles)
+        .map(|((elapsed, _, c), p)| json!({"append_ns":elapsed,"load":p,"a3":counters(c)}))
+        .collect();
+    json!({"append_ns":distribution(&append),"load":loads,"trials":trials})
 }
 
 fn tree_history(n: usize) -> (Stream, Vec<Signed>) {
@@ -426,7 +469,7 @@ pub(super) fn m2(args: &Args) -> Result<Value> {
     }
     Ok(
         json!({"label":"verified","cache":"warm trial replicas, fresh redb open for tree scale, OS cache retained",
-        "clone_observation":{"label":"inferred","basis":"Store owns non-Clone Text wrappers; trial transfers, drops and replays replicas. Whole replica clones have no independent runtime counter."},
+        "clone_observation":{"label":"inferred","basis":"Source scan of Store's trial, rollback and restore paths (store/mod.rs, settlement.rs, hot.rs and engine.rs) finds transfers, drops and cold replays of replicas, with no whole-replica clone call. MoveTree and EgWalkerText do implement Clone. There is no runtime clone counter."},
         "cases":cases,"tree_replays":trees,"run_peak_heap_bytes":heap::run_peak_bytes()}),
     )
 }

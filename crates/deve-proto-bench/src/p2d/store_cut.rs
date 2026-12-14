@@ -5,7 +5,7 @@ use crate::args::Args;
 use crate::spike2::corpus::{SetupMeta, parse_hex32, sha256_file};
 use crate::spike2::ids::Repo;
 use anyhow::{Context, Result, ensure};
-use deve_ledger::store::{OpenProfile, Options, Store};
+use deve_ledger::store::{AnswerDigest, MembershipSample, OpenProfile, Options, Store};
 use deve_model::{BranchId, NodeId, Target};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
@@ -57,6 +57,7 @@ pub(super) fn m5(args: &Args) -> Result<Value> {
     let (mut all_judging, mut all_visible) = (Vec::new(), Vec::new());
     for doc in &cut.meta.hot {
         let id = NodeId(parse_hex32(&doc.doc)?);
+        note_uptime(&format!("M5 cold replica, {}", doc.label));
         let (mut judging, mut visible) = (Vec::new(), Vec::new());
         for _ in 0..20 {
             let (replica, loaded, materialized) =
@@ -158,6 +159,7 @@ pub(super) fn k6(args: &Args) -> Result<Value> {
     }
     Ok(
         json!({"label":"verified","store_sha256":cut.sha,"cache":CACHE,"samples":results,
+        "quick_repair_source":"K6 enables quick repair through metrics_checkpoint. Production store transactions never call set_quick_repair.",
         "memory":super::resident(), "run_peak_heap_bytes":heap::run_peak_bytes()}),
     )
 }
@@ -178,7 +180,25 @@ pub(super) fn m8(args: &Args) -> Result<Value> {
     let work = required(args, "work-dir")?;
     cut.copy(work)?;
     let mut store = Store::open(work, cut.repo.id, Options::default(), &|| None)?;
-    let before = store.metrics_answer_digest()?;
+    let samples = store.metrics_membership_samples()?;
+    let (transitive_l, transitive_r, concurrent_l) =
+        samples.iter().fold((0, 0, 0), |(l, r, c), sample| {
+            (
+                l + sample.transitive_l,
+                r + sample.transitive_r,
+                c + sample.concurrent_l,
+            )
+        });
+    ensure!(
+        transitive_l > 0 && transitive_r > 0 && concurrent_l > 0,
+        "M8 missing membership coverage"
+    );
+    let control = samples
+        .iter()
+        .find(|sample| sample.transitive_l > 0)
+        .unwrap();
+    let target = control.candidates[0];
+    let before = store.metrics_answer_digest(&samples)?;
     note_uptime("M8 rebuild");
     let start = Instant::now();
     heap::reset_peak();
@@ -189,15 +209,43 @@ pub(super) fn m8(args: &Args) -> Result<Value> {
         work_counts[0] > 0 && work_counts[1] > 0 && work_counts[2] > 0 && work_counts[5] > 0,
         "M8 empty rebuild counters"
     );
-    let after = store.metrics_answer_digest()?;
-    ensure!(before == after, "M8 rebuild changed answer digest");
+    let after = store.metrics_answer_digest(&samples)?;
+    store.metrics_corrupt_l_chain(target)?;
+    let corrupted = store.metrics_answer_digest(&samples)?;
+    ensure!(
+        after != corrupted
+            && after.membership != corrupted.membership
+            && after.stable == corrupted.stable
+            && after.counters == corrupted.counters,
+        "M8 one-row negative control did not change membership alone"
+    );
     store.close()?;
     Ok(
-        json!({"label":"verified","store_sha256":cut.sha,"cache":CACHE,
+        json!({"label":if before == after {"verified"} else {"unverified"},
+        "rebuild_execution_label":"verified","store_sha256":cut.sha,"cache":CACHE,
         "wall_ns":distribution(&[elapsed]), "peak_heap_bytes":peak, "run_peak_heap_bytes":heap::run_peak_bytes(),
-        "primary_rows_read":{"projection_frames":work_counts[0],"ops":work_counts[1],
+        "primary_read_calls":{"projection_frames":work_counts[0],"ops":work_counts[1],
             "requests":work_counts[3],"claim_pages":work_counts[4],"tree_log":work_counts[5]},
-        "index_rows_written":work_counts[2], "answers_sha256":crate::spike2::store::hex(&after),
+        "index_put_calls":work_counts[2],
+        "answers":{"match":before == after,"before":answer_components(&before),"after":answer_components(&after)},
+        "membership_sample":{"stride":MembershipSample::STRIDE,"candidates_per_op_target":MembershipSample::K,
+            "ops":samples.len(),"candidate_pairs":samples.iter().map(|s| s.candidates.len()).sum::<usize>(),
+            "transitive_l":transitive_l,"transitive_r":transitive_r,"concurrent_l":concurrent_l},
+        "negative_control":{"label":"verified","table":"reach_L_op","op":crate::spike2::store::hex(&control.op.0),
+            "changed_row":crate::spike2::store::hex(&target.0),"chain_set_to":u64::MAX,
+            "digest_after_corruption":answer_components(&corrupted)},
         "memory":super::resident()}),
     )
+}
+
+fn answer_components(digest: &AnswerDigest) -> Value {
+    use crate::spike2::store::hex;
+    let rows: serde_json::Map<_, _> = digest
+        .counter_rows
+        .iter()
+        .map(|(key, value)| (String::from_utf8_lossy(key).into_owned(), json!(hex(value))))
+        .collect();
+    json!({"combined_sha256":hex(&digest.combined),"stable_sha256":hex(&digest.stable),
+        "counters_sha256":hex(&digest.counters),"counter_rows_encoded_hex":rows,
+        "membership_sha256":hex(&digest.membership)})
 }

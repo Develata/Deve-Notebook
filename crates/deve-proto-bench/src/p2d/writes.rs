@@ -1,6 +1,6 @@
 //! Replay only after the timed worker has finished.
 use super::store_cut::{Cut, DB};
-use super::{distribution, note_uptime, required};
+use super::{distribution, note_uptime, redb_pages, required};
 use crate::args::Args;
 use crate::spike2::corpus::sha256_file;
 use crate::spike2::frames::ChunkReader;
@@ -12,7 +12,7 @@ use deve_ledger::{Response, State};
 use deve_model::{OpId, SignerKey, request::RequestV1};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Write};
 
@@ -51,7 +51,7 @@ struct Request {
     ops: Vec<[u8; 32]>,
 }
 
-fn pages(trace: &WriteTrace, size: u64) -> [u64; 6] {
+fn pages(trace: &WriteTrace, size: u64) -> ([u64; 6], BTreeSet<u64>) {
     let mut distinct = BTreeSet::new();
     let (mut bytes, mut visits) = (0, 0);
     for &(offset, len) in &trace.writes {
@@ -63,14 +63,45 @@ fn pages(trace: &WriteTrace, size: u64) -> [u64; 6] {
         bytes += len;
     }
     let count = distinct.len() as u64;
-    [
-        trace.writes.len() as u64,
-        bytes,
-        visits,
-        count,
-        visits - count,
-        trace.syncs,
-    ]
+    (
+        [
+            trace.writes.len() as u64,
+            bytes,
+            visits,
+            count,
+            visits - count,
+            trace.sync_after_writes.len() as u64,
+        ],
+        distinct,
+    )
+}
+
+/// The final flush writes stripe zero (including the published header) before
+/// all other stripes, then synchronizes. An earlier nonzero-stripe write
+/// establishes an early-writeback prefix. The prefix is only a lower bound.
+fn early_prefix(trace: &WriteTrace) -> Result<usize> {
+    let header = trace
+        .writes
+        .iter()
+        .position(|&(offset, _)| offset == 0)
+        .context("missing M7 commit header write")?;
+    ensure!(
+        trace
+            .writes
+            .iter()
+            .filter(|&&(offset, _)| offset == 0)
+            .count()
+            == 1,
+        "multiple M7 header writes"
+    );
+    ensure!(
+        trace.sync_after_writes.last() == Some(&trace.writes.len()),
+        "M7 writes after final sync"
+    );
+    Ok(trace.writes[..header]
+        .iter()
+        .rposition(|&(offset, _)| !offset.is_multiple_of(131))
+        .map_or(0, |index| index + 1))
 }
 
 pub(super) fn run(args: &Args) -> Result<Value> {
@@ -89,6 +120,7 @@ pub(super) fn run(args: &Args) -> Result<Value> {
         "M7 setup stream differs"
     );
     std::fs::create_dir(&replay_dir)?;
+    let setup_db_sha = sha256_file(&setup.join(DB))?;
     std::fs::copy(setup.join(DB), replay_dir.join(DB))?;
     let mut parser = serde_json::Deserializer::from_reader(BufReader::new(File::open(raw)?));
     let run = Run::deserialize(&mut parser)?;
@@ -118,10 +150,18 @@ pub(super) fn run(args: &Args) -> Result<Value> {
         &|| None,
     )?;
     let size = super::redb_header::read(&replay_dir.join(DB))?.page_size;
+    let mut reader = redb_pages::Reader::open(&replay_dir.join(DB), size)?;
     let trace_path = work.join("successful-writes.jsonl");
     let mut raw_trace = BufWriter::new(File::create(&trace_path)?);
     let mut samples = Vec::with_capacity(run.writer.batches.len());
     let before = replay.storage_io();
+    let mut before_evictions = replay.metrics_cache_evictions();
+    let mut owners_total = BTreeMap::<String, u64>::new();
+    let mut early_calls = 0;
+    let mut batches_with_early_writes = 0;
+    let mut cache_evictions = 0;
+    let mut early_stack = None;
+    let mut attribution_error = None;
     let mut requests = run.writer.production.requests.into_iter();
     replay.metrics_trace_writes();
     note_uptime("M7 recorded worker transaction replay");
@@ -174,10 +214,47 @@ pub(super) fn run(args: &Args) -> Result<Value> {
                 "M7 receipt differs for batch {i}"
             );
         }
-        let trace = replay.metrics_take_writes();
-        let tally = pages(&trace, size);
+        let mut trace = replay.metrics_take_writes();
+        let evictions = replay.metrics_cache_evictions();
+        let eviction_delta = evictions - before_evictions;
+        before_evictions = evictions;
+        cache_evictions += eviction_delta;
+        let (tally, distinct) = pages(&trace, size);
         ensure!(tally[0] > 0 && tally[5] > 0, "M7 trace missed commit {i}");
-        serde_json::to_writer(&mut raw_trace, &json!([i, trace.writes, tally[5]]))?;
+        let mut prefix = None;
+        let mut owners = None;
+        if attribution_error.is_none() {
+            match early_prefix(&trace).and_then(|p| {
+                ensure!(
+                    p as u64 <= eviction_delta,
+                    "early writes exceed cache evictions"
+                );
+                prefix = Some(p);
+                reader.owners(distinct)
+            }) {
+                Ok(assigned) => {
+                    let early = prefix.unwrap();
+                    early_calls += early;
+                    batches_with_early_writes += usize::from(early > 0);
+                    for (name, pages) in &assigned {
+                        *owners_total.entry(name.clone()).or_default() += pages.len() as u64;
+                    }
+                    owners = Some(assigned);
+                }
+                Err(error) => attribution_error = Some(format!("batch {i}: {error:#}")),
+            }
+        }
+        if let Some(stack) = trace.early_write_stack.take() {
+            early_stack = Some(json!({"batch":i,"stack":stack}));
+        }
+        serde_json::to_writer(
+            &mut raw_trace,
+            &json!({
+                "batch":i, "writes":trace.writes, "sync_after_writes":trace.sync_after_writes,
+                "cache_evictions":eviction_delta, "early_write_prefix_calls":prefix,
+                "last_write_page_owners":owners,
+            }),
+        )?;
         raw_trace.write_all(b"\n")?;
         samples.push(tally);
     }
@@ -199,6 +276,19 @@ pub(super) fn run(args: &Args) -> Result<Value> {
             && dist[5]["sum"] == after.syncs - before.syncs,
         "M7 trace reconciliation"
     );
+    let rewrites = dist[4]["sum"].as_u64().context("M7 transaction samples")?;
+    let distinct = dist[3]["sum"]
+        .as_u64()
+        .context("M7 distinct page samples")?;
+    let page_visits = dist[2]["sum"].as_u64().context("M7 page visits")?;
+    let residual = owners_total.remove("unreachable_at_commit").unwrap_or(0);
+    let assigned = owners_total.values().sum::<u64>();
+    ensure!(assigned + residual <= distinct && distinct + rewrites == page_visits);
+    let unsupported = distinct - (assigned + residual);
+    let reach_last_writes: BTreeMap<_, _> = stats_original
+        .iter()
+        .map(|(name, _)| (*name, owners_total.get(*name).copied().unwrap_or(0)))
+        .collect();
     ensure!(replay.metrics_snapshot()?.states()? == orig_cut.states()?);
     let stats_replay = replay.metrics_reach_stats()?;
     ensure!(
@@ -213,16 +303,32 @@ pub(super) fn run(args: &Args) -> Result<Value> {
     original.close()?;
     Ok(json!({
         "label":"verified", "cache":"fresh redb handle on setup copy, no concurrent reader; OS cache retained",
-        "input_store_sha256":cut.sha,"raw_stream_sha256":sha256_file(raw)?,"setup_frames_sha256":setup_sha,"import_frames_sha256":import_sha,
+        "input_store_sha256":cut.sha,"raw_stream_sha256":sha256_file(raw)?,"setup_store_sha256":setup_db_sha,
+        "setup_frames_sha256":setup_sha,"import_frames_sha256":import_sha,
         "write_trace_sha256":sha256_file(&trace_path)?,"page_size_bytes":size,
         "whole_file_stats":{"write_calls":dist[0],"written_bytes":dist[1],"file_pages_covered":dist[2],
             "distinct_pages_per_tx":dist[3],"rewrites_within_tx":dist[4],"syncs":dist[5]},
         "timed_worker_storage_io_including_open":run.writer.production.storage_io,
         "table_stat_fields":["rows","tree_height","leaf_pages","branch_pages","stored_bytes","metadata_bytes","fragmented_bytes"],
         "original_snapshot":stats_original,"replay_snapshot":stats_replay,
-        "index_attribution":{"label":"unverified",
-            "reason":"redb 5.0.0 CachedFile::flush_lowest_priority flushes required buffers with only file offsets and bytes. TableTree::visit_all_pages visits pages through the table definitions and their current roots. An evicted page may be released or reused before a commit publishes that directory. The backend lacks a table or allocation identity at the time of write, and final root traversal cannot classify such versions. The exact per-table write attribution needs an internal owner trace."},
-        "reconciled":"successful trace calls, bytes and syncs equal the counting backend deltas over replay transactions",
+        "index_attribution":{
+            "label":if attribution_error.is_none() && residual == 0 && rewrites == 0 {"verified"} else {"unverified"},
+            "committed_last_writes_label":if attribution_error.is_none() {"verified"} else {"unverified"},
+            "per_table_last_write_pages":owners_total,
+            "reach_last_write_pages":reach_last_writes,
+            "attributed_last_write_pages":assigned,
+            "unreachable_last_write_pages":residual,
+            "unclassified_last_write_pages":unsupported,
+            "superseded_page_visits":rewrites,
+            "total_page_visits":page_visits,
+            "failure":attribution_error,
+            "confirmed_early_write_calls_lower_bound":early_calls,
+            "batches_with_confirmed_early_writes":batches_with_early_writes,
+            "cache_evictions_including_read_cache":cache_evictions,
+            "early_write_stack":early_stack,
+            "basis":"Last writes are matched to durable v3 roots, directories and allocator tables before the next replay transaction. Earlier visits to a repeated page and last visits unreachable from those roots have no recoverable table owner in this snapshot.",
+        },
+        "reconciled":"Trace calls, bytes and syncs match counters at the same backend hook, checking completeness of the trace window. Attributed and residual last-write pages, unclassified last writes, and superseded visits sum to all traced page visits.",
         "memory":super::resident(),
     }))
 }
@@ -235,8 +341,21 @@ mod tests {
     fn m7_counts_cross_page_and_rewritten_page_spans() {
         let trace = WriteTrace {
             writes: vec![(0, 512), (4095, 2), (4096, 4096), (8192, 0)],
-            syncs: 2,
+            sync_after_writes: vec![2, 4],
+            ..WriteTrace::default()
         };
-        assert_eq!(pages(&trace, 4096), [4, 4610, 4, 2, 2, 2]);
+        assert_eq!(pages(&trace, 4096).0, [4, 4610, 4, 2, 2, 2]);
+    }
+
+    #[test]
+    fn m7_distinguishes_early_writeback_from_ordered_drain() {
+        let mut trace = WriteTrace {
+            writes: vec![(4096, 4096), (131 * 4096, 4096), (0, 320), (4096, 4096)],
+            sync_after_writes: vec![4],
+            ..WriteTrace::default()
+        };
+        assert_eq!(early_prefix(&trace).unwrap(), 1);
+        trace.sync_after_writes[0] = 3;
+        assert!(early_prefix(&trace).is_err());
     }
 }

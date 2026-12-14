@@ -4,6 +4,7 @@ mod anchor;
 mod fixture;
 mod records;
 mod redb_header;
+mod redb_pages;
 #[cfg(feature = "measurement-fixtures")]
 mod replicas;
 mod s3;
@@ -32,16 +33,25 @@ fn machine_command(command: &str, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&result.stdout).trim().into())
 }
 
-fn machine() -> Value {
-    json!({
+fn machine() -> Result<Value> {
+    option_env!("DEVE_BUILD_COMMIT")
+        .context("build P2d measurements with DEVE_BUILD_COMMIT (see README)")?;
+    Ok(json!({
         "os": machine_command("uname", &["-a"]),
         "hardware": machine_command("sysctl", &["-n", "machdep.cpu.brand_string"])
             .or_else(|| machine_command("uname", &["-m"])),
         "uptime_before": machine_command("uptime", &[]),
-        "toolchain": machine_command("rustc", &["-Vv"]),
-        "profile": if cfg!(debug_assertions) { "debug" } else { "release" },
-        "overflow_checks": "Cargo profile default, unless externally overridden",
+        "toolchain": env!("DEVE_P2D_RUSTC"),
+        "profile": env!("DEVE_P2D_PROFILE"),
+        "source":source_identity(),
         "role": if cfg!(target_os = "macos") { "shared Mac diagnostic" } else { "standalone container measurement" },
+    }))
+}
+
+pub(crate) fn source_identity() -> Value {
+    json!({
+        "commit":option_env!("DEVE_BUILD_COMMIT"),
+        "working_tree_diff_sha256":option_env!("DEVE_DIAGNOSTIC_SOURCE"),
     })
 }
 
@@ -63,8 +73,13 @@ pub fn cmd(name: &str, raw: &[String]) -> Result<()> {
     if name == "p2d-k6-hold" {
         return store_cut::hold(&args);
     }
-    let machine = machine();
-    let result = match name {
+    let machine = machine()?;
+    let validity = match args.get("run-validity") {
+        Some(verdict @ ("valid" | "invalid")) => Some(verdict),
+        None => None,
+        Some(_) => bail!("--run-validity must be valid or invalid"),
+    };
+    let mut result = match name {
         "p2d-m1" => records::m1(&args)?,
         "p2d-m1-shape" => records::m1_shape(&args)?,
         "p2d-m3" => records::m3(&args)?,
@@ -82,16 +97,20 @@ pub fn cmd(name: &str, raw: &[String]) -> Result<()> {
         "p2d-s3" => s3::run(&args)?,
         _ => bail!("unknown measurement {name}"),
     };
+    if validity == Some("invalid") {
+        result["measurement_label"] = result["label"].clone();
+        result["label"] = json!("diagnostic_of_invalid_run");
+    }
     println!(
         "{}",
         serde_json::to_string_pretty(&json!({
-            "measurement": name, "machine": machine, "result": result,
+            "measurement": name, "machine": machine, "run_validity": validity, "result": result,
         }))?
     );
     Ok(())
 }
 
-fn note_uptime(case: &str) {
+pub(crate) fn note_uptime(case: &str) {
     if let Some(uptime) = machine_command("uptime", &[]) {
         eprintln!("[uptime] {case}: {uptime}");
     }

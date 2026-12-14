@@ -136,7 +136,8 @@ pub(in crate::spike2) fn cmd(args: &Args) -> Result<()> {
     let report = serde_json::json!({
         "schema": "deve-proto-bench/spike2-calibration/v1",
         "platform": [std::env::consts::OS, std::env::consts::ARCH],
-        "profile": if cfg!(debug_assertions) { "debug" } else { "release" },
+        "profile":env!("DEVE_P2D_PROFILE"), "toolchain":env!("DEVE_P2D_RUSTC"),
+        "source":crate::p2d::source_identity(),
         "seed": setup.meta.params.seed,
         "setup": setup.audit["setup"],
         "import_frames_sha256": imports_sha,

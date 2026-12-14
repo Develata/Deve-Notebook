@@ -15,6 +15,9 @@ pub(super) const GENERATION: &[u8] = b"generation";
 const THROUGH: &[u8] = b"evicted_through";
 const PREDECESSOR: &[u8] = b"fp_evicted";
 
+#[cfg(feature = "store-metrics")]
+pub(super) const DELIVERY_COUNTERS: [&[u8]; 4] = [GENERATION, NEXT, THROUGH, PREDECESSOR];
+
 type Heads = BTreeMap<[u8; 49], Vec<OpId>>;
 
 pub(super) struct Commit {

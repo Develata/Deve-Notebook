@@ -49,6 +49,8 @@ pub use metrics::{
 #[cfg(feature = "store-metrics")]
 pub use metrics_open::OpenProfile;
 #[cfg(feature = "store-metrics")]
+pub use metrics_rebuild::{AnswerDigest, MembershipSample};
+#[cfg(feature = "store-metrics")]
 pub use reach::measurement::MemoryIndex;
 #[cfg(feature = "testkit")]
 pub use reads::ReadView;

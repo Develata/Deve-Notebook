@@ -299,6 +299,15 @@ metrics-only build used by the timed worker.
 ```bash
 E=/tmp/p2d3-diag-p2d3b2
 mkdir -p "$E/bin" "$E/p1"
+export DEVE_BUILD_COMMIT="$(git rev-parse HEAD)"
+unset DEVE_DIAGNOSTIC_SOURCE
+git diff --binary HEAD > "$E/source.diff"
+while IFS= read -r -d '' path; do
+    git diff --no-index --binary /dev/null "$path" >> "$E/source.diff" || test "$?" = 1
+done < <(git ls-files --others --exclude-standard -z)
+if [[ -s "$E/source.diff" ]]; then
+    export DEVE_DIAGNOSTIC_SOURCE="$(shasum -a 256 "$E/source.diff" | awk '{print $1}')"
+fi
 cargo build --locked --release -p deve-proto-bench --features metrics
 cp target/release/deve-proto-bench "$E/bin/metrics"
 cargo build --locked --release -p deve-proto-bench --features measurement-fixtures
@@ -315,6 +324,8 @@ setup in the ordinary setup process before launching the capped M7 replay.
 Each work directory must be new.
 Record `uptime` immediately before each Mac command and use
 `/usr/bin/time -l` to retain the process's maximum RSS in stderr.
+When using a reported run, pass `--run-validity` with its
+`production.validity`. Preserve the worker report with the measurements.
 
 | Row | Standalone command |
 |---|---|
@@ -330,37 +341,82 @@ Record `uptime` immediately before each Mac command and use
 | S3 | `"$E/bin/metrics" p2d-s3 --db "$E/p1/spike2.redb" --setup "$E/p1/setup.redb" --p1-record docs/research/2026-12-02-p1-reachability.json` |
 | K6 | `"$E/bin/metrics" p2d-k6 --store-dir "$CUT" --work-dir "$E/k6"` |
 
-The JSON reports name the build, machine, cache condition, digests and
-coverage. Mac timings are shared-machine diagnostics. Singleton cases report
-one sample. M1 measures each detail shape in its own process so allocator
-retention from the first shape does not affect the second. M6 also measures the
-automatic check selection on an independent copy. Its backend reads can come
-from the OS page cache. M8 compares the stable table answers, visible
-characters and control state, plus sampled index memberships. A rebuild
-intentionally starts a new delivery generation. The K6 child commits in
-the selected mode, acknowledges the checkpoint, and is killed with its
-handle live. The parent times the dirty open and the clean reopen after close.
+The JSON reports record the build commit and the candidate source digest
+compiled into the executable, the build compiler and profile, machine,
+cache condition, input digests and coverage. The Docker candidate digest
+covers the patch and untracked-file archive recorded by the build.
+Mac timings are shared-machine diagnostics. H4 uses five fresh copies per
+case and history size. An untimed append primes each handle and produces
+the same pre-measurement history. H4 records each trial and the distributions. M1
+measures each detail shape in its own process so allocator retention from
+the first shape does not affect the second. M2's zero replica clones are
+inferred from a source scan of the trial, rollback and restore paths.
+M6 also measures automatic check selection on an independent copy. Its
+backend reads can come from the OS page cache.
+
+M8 hashes stable rows, visible characters and control state. It hashes all
+`Counters` rows except `generation`, `next_commit`, `evicted_through` and
+`fp_evicted`, which track delivery and restart on rebuild. The same sampled
+questions are asked before and after the rebuild in both indexes. Candidates
+include transitive ancestors found from signed dependencies and concurrent
+ops drawn across the admitted set using the pre-rebuild L index in both
+directions. Self and direct dependencies are excluded, and the output
+gives realized coverage. The negative control changes one sampled ancestor's
+L chain on the disposable copy and requires the membership digest to change.
+`index_put_calls` counts successful puts, including replacements.
+`primary_read_calls.ops` counts successful reads, including repeats.
+
+S3 compares per-op results with P1's code re-executed inside the same
+binary. Its comparison against the recorded P1 JSON is aggregate.
+The K6 child acknowledges its checkpoint and is killed with its handle
+live. The parent times the dirty open and the clean reopen after close.
+K6 enables quick repair through the measurement helper `metrics_checkpoint`.
+The production store never calls `set_quick_repair`.
 
 M7 replays the worker's transaction boundaries and ordered frames on a setup
 copy and compares final state counts, receipt fingerprints and reach table
 row counts with the completed cut. Its JSONL contains the successful
-`[offset, length]` write calls and sync count for each transaction. Three
-independent backend counters reconcile the trace's write calls, bytes and
-syncs. The page size comes from the pinned redb 5.0.0 header. The per-table
-`stats()` describe a single committed snapshot. Exact page-write attribution
-remains unverified. The backend receives offsets and bytes after allocation,
-and redb can flush buffers that are freed or reused before a table root is
-published. Those versions cannot be assigned to a table using the committed
-roots and the backend trace.
+`[offset, length]` calls, sync positions, and last-write page owners for
+each transaction. Calls, bytes and syncs reconcile with counters at the
+same backend hook. This checks completeness of the trace window. The
+per-table `stats()` describe the final committed snapshots.
+
+The offline reader takes each disposable replay snapshot after the store
+call returns and before the next transaction. For redb 5.0.0 format v3 it
+follows the durable primary slot through both table directories, and
+expands buddy allocations to file pages. It resolves the last write to each
+page to its committed table, directory, region state or header, and reports
+pages unreachable at that commit. Superseded visits are counted separately.
+Together these counts reconcile to whole-file page visits. Any residual
+or superseded visits leave exact historical per-table write totals unverified.
+
+At redb 5.0.0 `tree_store/page_store/cached_file.rs:1045–1083`, rule 1
+can flush the write buffer above 32 MiB with the store's 64 MiB cache.
+`transactions.rs:2074–2155` also publishes a non-durable epilogue after
+the durable commit. It can leave the buffered-commit flag set when the
+next `Immediate` transaction begins. A cache miss can then run
+`flush_buffered_pages` on the shared write buffer
+(`cached_file.rs:841–856,954–1008`) and flush that transaction's dirty
+pages before its header is published. The eviction counter includes
+read-cache evictions. The trace uses the durable drain's stripe order
+and header write to bound early writes from below. Same-transaction free
+cancels the pending write (`page_manager.rs:2095–2105`). A later
+writeback can reuse the offset or rewrite an in-place page, and the
+committed roots preserve only the surviving version.
 
 After a completed worker and its report, the procedure runs M1, M5 cold load,
 M6, M7 and K6 in separate containers under the same limits. It records the
 result, exit, logs and container state under `results/measurements/`.
-The report's timed verdict is computed before these measurements and an
-invalid verdict is retained. A post-run measurement failure is reported through a separate procedure
-exit status. M1, M5 and K6 use copies of the completed store in the
+Each step records the reporter's `production.validity`. An invalid verdict
+labels its outputs `diagnostic_of_invalid_run`. The launcher exits 0
+when the run is valid and all post-run steps succeed, 1 when the report
+fails or the run is invalid, and 3 when the run is valid and a post-run
+step fails. It reports the reporter and post-run statuses separately.
+M1, M5 and K6 use copies of the completed store in the
 container. M6 builds and copies P2b's separate anchor fixture. M7 reads a
 copy of the completed store and writes its replay into a separate setup copy.
 The post-run procedure can be resumed with `run-spike2-measurements.sh`
-using the completed worker's receipt and volume and a new evidence directory.
-Pass a row name as its final argument to retry one measurement.
+with `NAME IMAGE VOLUME WORKER_RECEIPT REPORT NEW_EVIDENCE_DIR [ROW]`.
+Pass a row name to retry one measurement. Each retry needs a new NAME and
+evidence directory. The old NAME reuses the on-volume work paths, where
+`create_dir` fails closed.
