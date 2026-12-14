@@ -269,7 +269,13 @@ and applies the local measurement edits in a diagnostic-only image.
 It preserves the patch, untracked-source archive and binary hashes.
 The diagnostic build receipt binds those inputs to the executable and
 records its clean baseline. Add `--full` for B6's full workload and
-end-to-end validity and D44 evaluation under the diagnostic role.
+end-to-end checks under the diagnostic role. A diagnostic that passes
+reports `production.validity: "diagnostic_checks_passed"`. Its D44
+measurements and gate classifications are diagnostic, and its
+`production.d44_verdict` is `"not_evaluated"`. A qualifying official run
+reports `"valid"`, a D44 verdict of `"pass"` or `"fail"`, and
+`"observed"` gates. Failed qualification or correctness checks yield
+`"invalid"` for either role.
 Without `--full`, the diagnostic uses 60 s warm-up and 3 minutes of
 measurement. `P2D_REPLICA_BUDGET` is a diagnostic override.
 
@@ -438,12 +444,13 @@ the sync position separately from page visits.
 After a completed worker and its report, the procedure runs M1, M5 cold load,
 M6, M7 and K6 in separate containers under the same limits. It records the
 result, exit, logs and container state under `results/measurements/`.
-Each step records the reporter's `production.validity`. An invalid verdict
+Each step copies the reporter's `production.validity` to `run_validity`.
+An invalid verdict
 changes all result fields ending in `label` to `diagnostic_of_invalid_run`.
-The launcher exits 0
-when the run is valid and all post-run steps succeed, 1 when the report
+The launcher exits 0 when the run reports `valid` or
+`diagnostic_checks_passed` and all post-run steps succeed, 1 when the report
 fails, its run identity differs from the worker receipt, or the run is invalid,
-and 3 when the run is valid and a post-run step fails. The standalone
+and 3 when the run passed its checks and a post-run step fails. The standalone
 measurement procedure exits 4 on report/receipt `run_id` or `raw` mismatch,
 before any measurement starts. The launcher reports the reporter and
 post-run statuses separately, including when the report is unavailable.

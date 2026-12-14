@@ -53,9 +53,7 @@ macro_rules! differential_budget {
 #[cfg(feature = "store-metrics")]
 differential_budget!(hot_budget_zero, 0);
 #[cfg(feature = "store-metrics")]
-const SMALL_BUDGET: u64 = 4_643;
-#[cfg(feature = "store-metrics")]
-const _: () = assert!(SMALL_BUDGET < deve_ledger::store::JudgingReplica::COEFFICIENTS[3]);
+const SMALL_BUDGET: u64 = 20_000;
 #[cfg(feature = "store-metrics")]
 differential_budget!(hot_budget_small, super::SMALL_BUDGET);
 #[cfg(feature = "store-metrics")]

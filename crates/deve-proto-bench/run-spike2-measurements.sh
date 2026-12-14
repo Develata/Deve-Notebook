@@ -27,7 +27,7 @@ jq -e '.worker_exit.code == 0 and .worker_exit.signal == null' "$receipt" >/dev/
 run_id=$(jq -er '.run_id | strings | select(length > 0)' "$receipt")
 validity=$(jq -er '
     select(.complete == true)
-    | .production.validity | select(. == "valid" or . == "invalid")
+    | .production.validity | select(. == "valid" or . == "diagnostic_checks_passed" or . == "invalid")
 ' "$report")
 if ! jq -e --arg id "$run_id" --arg raw "$raw" \
         '.run.run_id == $id and .run.raw == $raw' "$report" >/dev/null; then

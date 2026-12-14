@@ -1298,7 +1298,10 @@ pub fn cmd_report(args: &Args) -> Result<()> {
     if !art.correctness.passed {
         bail!("a correctness check failed (see `correctness` in the artifact)");
     }
-    if production && (role == Role::Official || art.plan_defaults) && !art.eligibility.eligible {
+    if production
+        && (role == Role::Official || art.plan_defaults)
+        && art.production["validity"] == "invalid"
+    {
         bail!("the production run was ineligible (see `eligibility` in the artifact)");
     }
     Ok(())

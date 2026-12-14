@@ -92,9 +92,9 @@ pub fn cmd(name: &str, raw: &[String]) -> Result<()> {
     }
     let machine = machine()?;
     let validity = match args.get("run-validity") {
-        Some(verdict @ ("valid" | "invalid")) => Some(verdict),
+        Some(verdict @ ("valid" | "diagnostic_checks_passed" | "invalid")) => Some(verdict),
         None => None,
-        Some(_) => bail!("--run-validity must be valid or invalid"),
+        Some(_) => bail!("--run-validity must be valid, diagnostic_checks_passed or invalid"),
     };
     let mut result = match name {
         "p2d-m1" => records::m1(&args)?,
