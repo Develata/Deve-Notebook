@@ -1,0 +1,4196 @@
+{
+ "note": "Post-run measurements of the official P2d-3 D40 run, one entry per step output (command, exit, JSON). Large raw traces are not committed; their SHA-256 are listed.",
+ "steps": {
+  "m1": {
+   "command": "docker --context desktop-linux run --platform linux/arm64 --name p2d3-official-1797259800-50346-m1 --cidfile /private/tmp/p2d3-official-2822122bc/results/measurements/m1.cid --memory=768000000 --memory-swap=768000000 --cpuset-cpus=0\\,1 --mount type=volume\\,src=p2d3-official-1797259800-50346-data\\,dst=/data p2d3-official-1797259800-50346:arm64 p2d-m1 --work-dir /data/p2d3-official-1797259800-50346-m1 --run-validity valid --store-dir /data",
+   "exit": 0,
+   "output": {
+    "machine": {
+     "hardware": "aarch64",
+     "os": "Linux 0586c7b403cd 7.0.14-linuxkit #1 SMP PREEMPT Fri Oct 30 13:45:20 UTC 2026 aarch64 GNU/Linux",
+     "profile": "release",
+     "role": "standalone container measurement",
+     "source": {
+      "commit": "2822122bcdd68ffb0443d64be25c1741dbafa265",
+      "working_tree_diff_sha256": null
+     },
+     "toolchain": "rustc 1.97.0 (2d8144b78 2026-07-07) | binary: rustc | commit-hash: 2d8144b7880597b6e6d3dfd63a9a9efae3f533d3 | commit-date: 2026-07-07 | host: aarch64-unknown-linux-gnu | release: 1.97.0 | LLVM version: 22.1.6",
+     "uptime_before": "15:27:20 up 37 min,  0 users,  load average: 0.41, 0.45, 0.36"
+    },
+    "measurement": "p2d-m1",
+    "result": {
+     "cgroup_end": {
+      "cgroup_current_bytes": 178024448,
+      "cgroup_peak_bytes": 768000000,
+      "resident_bytes": 3948544,
+      "resident_peak_bytes": 3948544
+     },
+     "label": "verified",
+     "shapes": [
+      {
+       "machine": {
+        "hardware": "aarch64",
+        "os": "Linux 0586c7b403cd 7.0.14-linuxkit #1 SMP PREEMPT Fri Oct 30 13:45:20 UTC 2026 aarch64 GNU/Linux",
+        "profile": "release",
+        "role": "standalone container measurement",
+        "source": {
+         "commit": "2822122bcdd68ffb0443d64be25c1741dbafa265",
+         "working_tree_diff_sha256": null
+        },
+        "toolchain": "rustc 1.97.0 (2d8144b78 2026-07-07) | binary: rustc | commit-hash: 2d8144b7880597b6e6d3dfd63a9a9efae3f533d3 | commit-date: 2026-07-07 | host: aarch64-unknown-linux-gnu | release: 1.97.0 | LLVM version: 22.1.6",
+        "uptime_before": "15:27:20 up 37 min,  0 users,  load average: 0.41, 0.45, 0.36"
+       },
+       "measurement": "p2d-m1-shape",
+       "result": {
+        "cache": "fresh open on Spike 2 copy per shape, same handle for growth, OS page cache retained",
+        "label": "verified",
+        "memory_end": {
+         "cgroup_current_bytes": 618139648,
+         "cgroup_peak_bytes": 768000000,
+         "resident_bytes": 312840192,
+         "resident_peak_bytes": 629977088
+        },
+        "memory_limit_bytes": 768000000,
+        "phase_fields": [
+         "name",
+         "elapsed_ns",
+         "heap_live_bytes",
+         "previous_stage_heap_peak_bytes"
+        ],
+        "run_peak_heap_bytes": 752979745,
+        "samples": [
+         {
+          "detail_bytes": 155144,
+          "header_bytes": 93,
+          "items": 256,
+          "memory": {
+           "cgroup_current_bytes": 767995904,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 78237696,
+           "resident_peak_bytes": 78237696
+          },
+          "paged_bytes_including_versions": 155147,
+          "pages": 3,
+          "phases": [
+           [
+            "before_build",
+            167,
+            71081238,
+            71081238
+           ],
+           [
+            "built",
+            46834,
+            71246112,
+            71246112
+           ],
+           [
+            "detail_encoded",
+            95167,
+            71413632,
+            71415680
+           ],
+           [
+            "detail_paged",
+            130250,
+            71568939,
+            71568939
+           ],
+           [
+            "pages_inserted",
+            581334,
+            71758829,
+            71860131
+           ],
+           [
+            "committed",
+            1664667,
+            71461167,
+            71774655
+           ]
+          ],
+          "receipt_content_digest": "9c4dc89e23041536ff877cbdf82e5cdac94f08672d32dc19585c21b2838b55cf",
+          "shape": "TreePositions"
+         },
+         {
+          "detail_bytes": 232712,
+          "header_bytes": 93,
+          "items": 384,
+          "memory": {
+           "cgroup_current_bytes": 767840256,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 78442496,
+           "resident_peak_bytes": 78442496
+          },
+          "paged_bytes_including_versions": 232716,
+          "pages": 4,
+          "phases": [
+           [
+            "before_build",
+            0,
+            71143558,
+            71143558
+           ],
+           [
+            "built",
+            18375,
+            71390864,
+            71390864
+           ],
+           [
+            "detail_encoded",
+            32708,
+            71725808,
+            71728880
+           ],
+           [
+            "detail_paged",
+            37833,
+            71958684,
+            71958684
+           ],
+           [
+            "pages_inserted",
+            475291,
+            72128654,
+            72137949
+           ],
+           [
+            "committed",
+            1061666,
+            71805076,
+            72135564
+           ]
+          ],
+          "receipt_content_digest": "dcb30dc0e52a587bdfdda0d374b1d08697d5ddd1994c92e8f9e2810f7a4dec15",
+          "shape": "TreePositions"
+         },
+         {
+          "detail_bytes": 349064,
+          "header_bytes": 93,
+          "items": 576,
+          "memory": {
+           "cgroup_current_bytes": 767782912,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 79118336,
+           "resident_peak_bytes": 79118336
+          },
+          "paged_bytes_including_versions": 349070,
+          "pages": 6,
+          "phases": [
+           [
+            "before_build",
+            83,
+            71327338,
+            71327338
+           ],
+           [
+            "built",
+            22708,
+            71698292,
+            71698292
+           ],
+           [
+            "detail_encoded",
+            155000,
+            72368084,
+            72372692
+           ],
+           [
+            "detail_paged",
+            162875,
+            72717474,
+            72717474
+           ],
+           [
+            "pages_inserted",
+            808458,
+            72777952,
+            72787359
+           ],
+           [
+            "committed",
+            1602833,
+            72285742,
+            72784802
+           ]
+          ],
+          "receipt_content_digest": "c06a98eeeba3e7d156d5ffe3aa895c41bbbb8cd5f0bb265385bf80d44e33f119",
+          "shape": "TreePositions"
+         },
+         {
+          "detail_bytes": 523592,
+          "header_bytes": 93,
+          "items": 864,
+          "memory": {
+           "cgroup_current_bytes": 767877120,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 80027648,
+           "resident_peak_bytes": 80027648
+          },
+          "paged_bytes_including_versions": 523600,
+          "pages": 8,
+          "phases": [
+           [
+            "before_build",
+            42,
+            71567842,
+            71567842
+           ],
+           [
+            "built",
+            35292,
+            72124268,
+            72124268
+           ],
+           [
+            "detail_encoded",
+            158417,
+            72794060,
+            72800972
+           ],
+           [
+            "detail_paged",
+            170417,
+            73317980,
+            73317980
+           ],
+           [
+            "pages_inserted",
+            1096875,
+            73673666,
+            73683185
+           ],
+           [
+            "committed",
+            1938167,
+            72947764,
+            73680516
+           ]
+          ],
+          "receipt_content_digest": "afc23211d62af3f80f9de54a7c8ea48e4f33806fde9f283f2306b3001ba35429",
+          "shape": "TreePositions"
+         },
+         {
+          "detail_bytes": 785384,
+          "header_bytes": 93,
+          "items": 1296,
+          "memory": {
+           "cgroup_current_bytes": 767995904,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 81408000,
+           "resident_peak_bytes": 81408000
+          },
+          "paged_bytes_including_versions": 785396,
+          "pages": 12,
+          "phases": [
+           [
+            "before_build",
+            83,
+            71869862,
+            71869862
+           ],
+           [
+            "built",
+            46458,
+            72704496,
+            72704496
+           ],
+           [
+            "detail_encoded",
+            353208,
+            74043984,
+            74054352
+           ],
+           [
+            "detail_paged",
+            369291,
+            74830020,
+            74830020
+           ],
+           [
+            "pages_inserted",
+            1769458,
+            75045386,
+            75053561
+           ],
+           [
+            "committed",
+            2724333,
+            74019608,
+            75052032
+           ]
+          ],
+          "receipt_content_digest": "b4130a4b8992881e45ab620a93d62301f1716e6f46402c442fa167e07bc948d2",
+          "shape": "TreePositions"
+         },
+         {
+          "detail_bytes": 1178072,
+          "header_bytes": 93,
+          "items": 1944,
+          "memory": {
+           "cgroup_current_bytes": 767782912,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 83570688,
+           "resident_peak_bytes": 83570688
+          },
+          "paged_bytes_including_versions": 1178090,
+          "pages": 18,
+          "phases": [
+           [
+            "before_build",
+            42,
+            72401510,
+            72401510
+           ],
+           [
+            "built",
+            66584,
+            73653456,
+            73653456
+           ],
+           [
+            "detail_encoded",
+            317459,
+            74992944,
+            75008496
+           ],
+           [
+            "detail_paged",
+            343000,
+            76172314,
+            76172314
+           ],
+           [
+            "pages_inserted",
+            2409334,
+            77175976,
+            77184487
+           ],
+           [
+            "committed",
+            3608209,
+            75621486,
+            77182826
+           ]
+          ],
+          "receipt_content_digest": "e9cb56f108dd4abecfd9a023b4565732a2e8c052392b6a46a5902c3f80444cce",
+          "shape": "TreePositions"
+         },
+         {
+          "detail_bytes": 1767104,
+          "header_bytes": 93,
+          "items": 2916,
+          "memory": {
+           "cgroup_current_bytes": 767754240,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 86847488,
+           "resident_peak_bytes": 86847488
+          },
+          "paged_bytes_including_versions": 1767131,
+          "pages": 27,
+          "phases": [
+           [
+            "before_build",
+            41,
+            73192614,
+            73192614
+           ],
+           [
+            "built",
+            105958,
+            75070528,
+            75070528
+           ],
+           [
+            "detail_encoded",
+            508708,
+            77749408,
+            77772736
+           ],
+           [
+            "detail_paged",
+            547041,
+            79517819,
+            79517819
+           ],
+           [
+            "pages_inserted",
+            3965083,
+            80363185,
+            80372200
+           ],
+           [
+            "committed",
+            5308083,
+            78019547,
+            80370035
+           ]
+          ],
+          "receipt_content_digest": "b9bc0cf6ca100b69b995fab1c778072ce659d7ce310fd3096007c8d180f56427",
+          "shape": "TreePositions"
+         },
+         {
+          "detail_bytes": 2650652,
+          "header_bytes": 93,
+          "items": 4374,
+          "memory": {
+           "cgroup_current_bytes": 767954944,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 91697152,
+           "resident_peak_bytes": 91697152
+          },
+          "paged_bytes_including_versions": 2650693,
+          "pages": 41,
+          "phases": [
+           [
+            "before_build",
+            42,
+            74375666,
+            74375666
+           ],
+           [
+            "built",
+            154375,
+            77192532,
+            77192532
+           ],
+           [
+            "detail_encoded",
+            728208,
+            79871412,
+            79906404
+           ],
+           [
+            "detail_paged",
+            785583,
+            82524665,
+            82524665
+           ],
+           [
+            "pages_inserted",
+            5451292,
+            85180895,
+            85189238
+           ],
+           [
+            "committed",
+            7322417,
+            81655077,
+            85187481
+           ]
+          ],
+          "receipt_content_digest": "ccaaf870ad397d2b4b6a3904b84d8653b2609f682742c60bdfdd3d17e5c2964e",
+          "shape": "TreePositions"
+         },
+         {
+          "detail_bytes": 3975974,
+          "header_bytes": 93,
+          "items": 6561,
+          "memory": {
+           "cgroup_current_bytes": 768000000,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 99041280,
+           "resident_peak_bytes": 99041280
+          },
+          "paged_bytes_including_versions": 3976035,
+          "pages": 61,
+          "phases": [
+           [
+            "before_build",
+            41,
+            76187402,
+            76187402
+           ],
+           [
+            "built",
+            228875,
+            80412696,
+            80412696
+           ],
+           [
+            "detail_encoded",
+            1142625,
+            85770360,
+            85822848
+           ],
+           [
+            "detail_paged",
+            1226958,
+            89748955,
+            89748955
+           ],
+           [
+            "pages_inserted",
+            9023375,
+            88330937,
+            89748955
+           ],
+           [
+            "committed",
+            11867833,
+            82987947,
+            88336912
+           ]
+          ],
+          "receipt_content_digest": "b6634075a8057f6917225dda2c94e0de82d906a4e6097097022e95282876d296",
+          "shape": "TreePositions"
+         },
+         {
+          "detail_bytes": 5963654,
+          "header_bytes": 93,
+          "items": 9841,
+          "memory": {
+           "cgroup_current_bytes": 767971328,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 105988096,
+           "resident_peak_bytes": 110174208
+          },
+          "paged_bytes_including_versions": 5963745,
+          "pages": 91,
+          "phases": [
+           [
+            "before_build",
+            42,
+            74786758,
+            74786758
+           ],
+           [
+            "built",
+            402125,
+            81124372,
+            81124372
+           ],
+           [
+            "detail_encoded",
+            2560542,
+            91839604,
+            91918332
+           ],
+           [
+            "detail_paged",
+            2688458,
+            97808469,
+            97808469
+           ],
+           [
+            "pages_inserted",
+            12958875,
+            92419427,
+            97808469
+           ],
+           [
+            "committed",
+            17583583,
+            84418753,
+            92425953
+           ]
+          ],
+          "receipt_content_digest": "e26c505819f4b68bec7c86f7c513da1635e47a4f0367fa09d437235e2914c6f7",
+          "shape": "TreePositions"
+         },
+         {
+          "detail_bytes": 8945174,
+          "header_bytes": 93,
+          "items": 14761,
+          "memory": {
+           "cgroup_current_bytes": 767787008,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 118312960,
+           "resident_peak_bytes": 118312960
+          },
+          "paged_bytes_including_versions": 8945311,
+          "pages": 137,
+          "phases": [
+           [
+            "before_build",
+            41,
+            72114718,
+            72114718
+           ],
+           [
+            "built",
+            634625,
+            81620812,
+            81620812
+           ],
+           [
+            "detail_encoded",
+            2530541,
+            92336044,
+            92454132
+           ],
+           [
+            "detail_paged",
+            2728083,
+            101291595,
+            101291595
+           ],
+           [
+            "pages_inserted",
+            18093958,
+            98545481,
+            101291595
+           ],
+           [
+            "committed",
+            25067791,
+            86609875,
+            98552271
+           ]
+          ],
+          "receipt_content_digest": "8a8af70b0b8a00b2a50620ce8cc662e05414782a611fd1e65ecd79760b179b10",
+          "shape": "TreePositions"
+         },
+         {
+          "detail_bytes": 13417454,
+          "header_bytes": 93,
+          "items": 22141,
+          "memory": {
+           "cgroup_current_bytes": 767733760,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 134176768,
+           "resident_peak_bytes": 142270464
+          },
+          "paged_bytes_including_versions": 13417659,
+          "pages": 205,
+          "phases": [
+           [
+            "before_build",
+            41,
+            68150674,
+            68150674
+           ],
+           [
+            "built",
+            971458,
+            82409488,
+            82409488
+           ],
+           [
+            "detail_encoded",
+            6170291,
+            103839856,
+            104016984
+           ],
+           [
+            "detail_paged",
+            6481541,
+            117267755,
+            117267755
+           ],
+           [
+            "pages_inserted",
+            29612625,
+            107695193,
+            117267755
+           ],
+           [
+            "committed",
+            40011333,
+            90936403,
+            107701771
+           ]
+          ],
+          "receipt_content_digest": "e5d18ce478951c35397aef486bc9354eb87a76594763109e93d525dc6699e6d3",
+          "shape": "TreePositions"
+         },
+         {
+          "detail_bytes": 20125874,
+          "header_bytes": 93,
+          "items": 33211,
+          "memory": {
+           "cgroup_current_bytes": 767733760,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 154308608,
+           "resident_peak_bytes": 154308608
+          },
+          "paged_bytes_including_versions": 20126182,
+          "pages": 308,
+          "phases": [
+           [
+            "before_build",
+            42,
+            63252134,
+            63252134
+           ],
+           [
+            "built",
+            1434292,
+            84640028,
+            84640028
+           ],
+           [
+            "detail_encoded",
+            5784208,
+            106070396,
+            106336084
+           ],
+           [
+            "detail_paged",
+            6264875,
+            126217058,
+            126217058
+           ],
+           [
+            "pages_inserted",
+            39537792,
+            121445360,
+            126217058
+           ],
+           [
+            "committed",
+            55969208,
+            98760534,
+            121455998
+           ]
+          ],
+          "receipt_content_digest": "da4e465f644258e4ff5621f16403e3efb865c2f1d925273bdbd8b3476f576e9f",
+          "shape": "TreePositions"
+         },
+         {
+          "detail_bytes": 30188504,
+          "header_bytes": 93,
+          "items": 49816,
+          "memory": {
+           "cgroup_current_bytes": 768000000,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 179433472,
+           "resident_peak_bytes": 209358848
+          },
+          "paged_bytes_including_versions": 30188965,
+          "pages": 461,
+          "phases": [
+           [
+            "before_build",
+            0,
+            57232534,
+            57232534
+           ],
+           [
+            "built",
+            2563250,
+            89314048,
+            89314048
+           ],
+           [
+            "detail_encoded",
+            13212542,
+            132174688,
+            132573216
+           ],
+           [
+            "detail_paged",
+            13960584,
+            162384133,
+            162384133
+           ],
+           [
+            "pages_inserted",
+            65955709,
+            142097391,
+            162384133
+           ],
+           [
+            "committed",
+            91071542,
+            113443629,
+            142230340
+           ]
+          ],
+          "receipt_content_digest": "8b659c14863ce3ecabb18a753fb672b26371c8bd5ad519bd69628adeccddc3ba",
+          "shape": "TreePositions"
+         },
+         {
+          "detail_bytes": 45282752,
+          "header_bytes": 93,
+          "items": 74724,
+          "memory": {
+           "cgroup_current_bytes": 767963136,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 195833856,
+           "resident_peak_bytes": 240881664
+          },
+          "paged_bytes_including_versions": 45283443,
+          "pages": 691,
+          "phases": [
+           [
+            "before_build",
+            83,
+            51290314,
+            51290314
+           ],
+           [
+            "built",
+            2746375,
+            99412580,
+            99412580
+           ],
+           [
+            "detail_encoded",
+            15071667,
+            185133764,
+            185731556
+           ],
+           [
+            "detail_paged",
+            16161625,
+            230458167,
+            230458167
+           ],
+           [
+            "pages_inserted",
+            96254833,
+            173236453,
+            230458167
+           ],
+           [
+            "committed",
+            132184667,
+            141194043,
+            173371450
+           ]
+          ],
+          "receipt_content_digest": "7df22beb833f39f330d609bd95e5bf4fad11b20fc239944ac6e78ecb5bd1e031",
+          "shape": "TreePositions"
+         },
+         {
+          "detail_bytes": 67924124,
+          "header_bytes": 93,
+          "items": 112086,
+          "memory": {
+           "cgroup_current_bytes": 766173184,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 233279488,
+           "resident_peak_bytes": 294240256
+          },
+          "paged_bytes_including_versions": 67925161,
+          "pages": 1037,
+          "phases": [
+           [
+            "before_build",
+            42,
+            47885018,
+            47885018
+           ],
+           [
+            "built",
+            5515709,
+            120068412,
+            120068412
+           ],
+           [
+            "detail_encoded",
+            23709125,
+            205789596,
+            206686284
+           ],
+           [
+            "detail_paged",
+            25338250,
+            273796677,
+            273796677
+           ],
+           [
+            "pages_inserted",
+            152657625,
+            220137163,
+            273796677
+           ],
+           [
+            "committed",
+            201131209,
+            186816569,
+            220159586
+           ]
+          ],
+          "receipt_content_digest": "18892c208aba8cea3eb57432f40b9018ab99a7c80938c53f92397ec5674a4c1b",
+          "shape": "TreePositions"
+         },
+         {
+          "detail_bytes": 74716172,
+          "header_bytes": 93,
+          "items": 123294,
+          "memory": {
+           "cgroup_current_bytes": 752787456,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 272330752,
+           "resident_peak_bytes": 346812416
+          },
+          "paged_bytes_including_versions": 74717313,
+          "pages": 1141,
+          "phases": [
+           [
+            "before_build",
+            84,
+            46767850,
+            46767850
+           ],
+           [
+            "built",
+            6829625,
+            126169196,
+            126169196
+           ],
+           [
+            "detail_encoded",
+            24896000,
+            211890380,
+            212876732
+           ],
+           [
+            "detail_paged",
+            26703167,
+            286689613,
+            286689613
+           ],
+           [
+            "pages_inserted",
+            172396542,
+            234152559,
+            286689613
+           ],
+           [
+            "committed",
+            223853667,
+            200608565,
+            234200465
+           ]
+          ],
+          "receipt_content_digest": "39b45bfc1a2d2ce4180febd16e33ab6601e920f3de2af6776a127d3be591b8bd",
+          "shape": "TreePositions"
+         },
+         {
+          "detail_bytes": 82187546,
+          "header_bytes": 93,
+          "items": 135623,
+          "memory": {
+           "cgroup_current_bytes": 714121216,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 273850368,
+           "resident_peak_bytes": 355803136
+          },
+          "paged_bytes_including_versions": 82188801,
+          "pages": 1255,
+          "phases": [
+           [
+            "before_build",
+            83,
+            46550254,
+            46550254
+           ],
+           [
+            "built",
+            4666875,
+            133891476,
+            133891476
+           ],
+           [
+            "detail_encoded",
+            19067500,
+            219612660,
+            220697644
+           ],
+           [
+            "detail_paged",
+            21095458,
+            301883381,
+            301883381
+           ],
+           [
+            "pages_inserted",
+            178965292,
+            249590263,
+            301883381
+           ],
+           [
+            "committed",
+            234231875,
+            216038701,
+            249626169
+           ]
+          ],
+          "receipt_content_digest": "18b67dc6127ac9979837c9d2ccfbb463d89d2cc5d67a2e60d62ef510592d863b",
+          "shape": "TreePositions"
+         },
+         {
+          "detail_bytes": 90406118,
+          "header_bytes": 93,
+          "items": 149185,
+          "memory": {
+           "cgroup_current_bytes": 668332032,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 261722112,
+           "resident_peak_bytes": 395366400
+          },
+          "paged_bytes_including_versions": 90407498,
+          "pages": 1380,
+          "phases": [
+           [
+            "before_build",
+            41,
+            46568514,
+            46568514
+           ],
+           [
+            "built",
+            5465333,
+            142643664,
+            142643664
+           ],
+           [
+            "detail_encoded",
+            20767208,
+            314085936,
+            315279416
+           ],
+           [
+            "detail_paged",
+            22968458,
+            404575354,
+            404575354
+           ],
+           [
+            "pages_inserted",
+            197780875,
+            266541036,
+            404575354
+           ],
+           [
+            "committed",
+            256567750,
+            232880022,
+            266580750
+           ]
+          ],
+          "receipt_content_digest": "e4d6658939308b9b219bbbc26e9a1e032a34fb0d30138dfaad3f8c9349b5f43a",
+          "shape": "TreePositions"
+         },
+         {
+          "detail_bytes": 99446426,
+          "header_bytes": 93,
+          "items": 164103,
+          "memory": {
+           "cgroup_current_bytes": 693460992,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 284524544,
+           "resident_peak_bytes": 407322624
+          },
+          "paged_bytes_including_versions": 99447944,
+          "pages": 1518,
+          "phases": [
+           [
+            "before_build",
+            41,
+            46457210,
+            46457210
+           ],
+           [
+            "built",
+            6139166,
+            152139552,
+            152139552
+           ],
+           [
+            "detail_encoded",
+            22149291,
+            323581824,
+            324894648
+           ],
+           [
+            "detail_paged",
+            24694291,
+            423111688,
+            423111688
+           ],
+           [
+            "pages_inserted",
+            218312291,
+            285183702,
+            423111688
+           ],
+           [
+            "committed",
+            283304291,
+            251533272,
+            285210992
+           ]
+          ],
+          "receipt_content_digest": "a51b528664edd6e2b51cd992486e01a60e4abbcc9be911a174382413ffbdafd8",
+          "shape": "TreePositions"
+         },
+         {
+          "detail_bytes": 109390886,
+          "header_bytes": 93,
+          "items": 180513,
+          "memory": {
+           "cgroup_current_bytes": 728408064,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 297107456,
+           "resident_peak_bytes": 432222208
+          },
+          "paged_bytes_including_versions": 109392556,
+          "pages": 1670,
+          "phases": [
+           [
+            "before_build",
+            83,
+            46462822,
+            46462822
+           ],
+           [
+            "built",
+            6680333,
+            162713204,
+            162713204
+           ],
+           [
+            "detail_encoded",
+            25656250,
+            334155476,
+            335599580
+           ],
+           [
+            "detail_paged",
+            28398458,
+            443629952,
+            443629952
+           ],
+           [
+            "pages_inserted",
+            243458875,
+            305745794,
+            443629952
+           ],
+           [
+            "committed",
+            313474167,
+            272032608,
+            305790184
+           ]
+          ],
+          "receipt_content_digest": "6a5f872c6bbb7160d69b235eb68282024c711d2930f39c5d440fc54ec4d7cecd",
+          "shape": "TreePositions"
+         },
+         {
+          "detail_bytes": 120329792,
+          "header_bytes": 93,
+          "items": 198564,
+          "memory": {
+           "cgroup_current_bytes": 739405824,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 315981824,
+           "resident_peak_bytes": 464715776
+          },
+          "paged_bytes_including_versions": 120331629,
+          "pages": 1837,
+          "phases": [
+           [
+            "before_build",
+            42,
+            46449506,
+            46449506
+           ],
+           [
+            "built",
+            7446917,
+            174324732,
+            174324732
+           ],
+           [
+            "detail_encoded",
+            34398958,
+            345767004,
+            347355516
+           ],
+           [
+            "detail_paged",
+            37383458,
+            466180553,
+            466180553
+           ],
+           [
+            "pages_inserted",
+            284711875,
+            328274839,
+            466180553
+           ],
+           [
+            "committed",
+            380114042,
+            294597957,
+            328315333
+           ]
+          ],
+          "receipt_content_digest": "f16461eebc01de6e945d677340c39050ddb9de265c2441fe4eac3d592a014722",
+          "shape": "TreePositions"
+         },
+         {
+          "detail_bytes": 132362528,
+          "header_bytes": 93,
+          "items": 218420,
+          "memory": {
+           "cgroup_current_bytes": 736489472,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 339046400,
+           "resident_peak_bytes": 499617792
+          },
+          "paged_bytes_including_versions": 132364548,
+          "pages": 2020,
+          "phases": [
+           [
+            "before_build",
+            42,
+            46450938,
+            46450938
+           ],
+           [
+            "built",
+            8911417,
+            187113428,
+            187113428
+           ],
+           [
+            "detail_encoded",
+            41837375,
+            358555700,
+            360303060
+           ],
+           [
+            "detail_paged",
+            45083292,
+            491002168,
+            491002168
+           ],
+           [
+            "pages_inserted",
+            343925667,
+            353029182,
+            491002168
+           ],
+           [
+            "committed",
+            461230334,
+            319475348,
+            353147019
+           ]
+          ],
+          "receipt_content_digest": "e4f1a1bb030e89d23ff577970180bcda30562634a8d87d40f1e4a66145883d2d",
+          "shape": "TreePositions"
+         },
+         {
+          "detail_bytes": 145598780,
+          "header_bytes": 93,
+          "items": 240262,
+          "memory": {
+           "cgroup_current_bytes": 733577216,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 363454464,
+           "resident_peak_bytes": 539246592
+          },
+          "paged_bytes_including_versions": 145601002,
+          "pages": 2222,
+          "phases": [
+           [
+            "before_build",
+            42,
+            46508146,
+            46508146
+           ],
+           [
+            "built",
+            9564000,
+            201236884,
+            201236884
+           ],
+           [
+            "detail_encoded",
+            45072000,
+            372679156,
+            374601252
+           ],
+           [
+            "detail_paged",
+            48674000,
+            518443998,
+            518443998
+           ],
+           [
+            "pages_inserted",
+            383080834,
+            380481680,
+            518443998
+           ],
+           [
+            "committed",
+            530268501,
+            346852818,
+            380489851
+           ]
+          ],
+          "receipt_content_digest": "a05a3f40474c447da784f85e78406d9caaa7cbdc2b3f4105582beebfcb93ae8e",
+          "shape": "TreePositions"
+         },
+         {
+          "detail_bytes": 160158536,
+          "header_bytes": 93,
+          "items": 264288,
+          "memory": {
+           "cgroup_current_bytes": 729935872,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 390987776,
+           "resident_peak_bytes": 582520832
+          },
+          "paged_bytes_including_versions": 160160980,
+          "pages": 2444,
+          "phases": [
+           [
+            "before_build",
+            42,
+            46500994,
+            46500994
+           ],
+           [
+            "built",
+            10585583,
+            216702476,
+            216702476
+           ],
+           [
+            "detail_encoded",
+            50003583,
+            388144748,
+            390259052
+           ],
+           [
+            "detail_paged",
+            54024583,
+            548469568,
+            548469568
+           ],
+           [
+            "pages_inserted",
+            421312792,
+            410475638,
+            548469568
+           ],
+           [
+            "committed",
+            582828167,
+            376918296,
+            410543003
+           ]
+          ],
+          "receipt_content_digest": "800e2a3f9d58aad62a081d75cece1a9178ba7faeebc7f703621585e3f2f616fb",
+          "shape": "TreePositions"
+         },
+         {
+          "detail_bytes": 176173904,
+          "header_bytes": 93,
+          "items": 290716,
+          "memory": {
+           "cgroup_current_bytes": 725925888,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 421666816,
+           "resident_peak_bytes": 629977088
+          },
+          "paged_bytes_including_versions": 176176593,
+          "pages": 2689,
+          "phases": [
+           [
+            "before_build",
+            42,
+            46533750,
+            46533750
+           ],
+           [
+            "built",
+            11528917,
+            233754864,
+            233754864
+           ],
+           [
+            "detail_encoded",
+            52269709,
+            576639312,
+            578965040
+           ],
+           [
+            "detail_paged",
+            56688584,
+            752979745,
+            752979745
+           ],
+           [
+            "pages_inserted",
+            489587542,
+            443658323,
+            752979745
+           ],
+           [
+            "committed",
+            665697709,
+            409893613,
+            443687912
+           ]
+          ],
+          "receipt_content_digest": "39aa6ecbef4dd52dad5e9a0a0ba971075e30b823fb26e767ef58b37cbda2cc89",
+          "shape": "TreePositions"
+         }
+        ],
+        "store_sha256": "887e978fb0855b9735b7c7317279b34be39087da53421a6cde8ae0983287f09c",
+        "summary": {
+         "elapsed_ns": {
+          "count": 26,
+          "max": 665697709,
+          "mean": 174295694.0,
+          "p50": 55969208,
+          "p95": 582828167,
+          "p99": 665697709,
+          "sum": 4531688044
+         },
+         "shape": "TreePositions"
+        }
+       },
+       "run_validity": "valid"
+      },
+      {
+       "machine": {
+        "hardware": "aarch64",
+        "os": "Linux 0586c7b403cd 7.0.14-linuxkit #1 SMP PREEMPT Fri Oct 30 13:45:20 UTC 2026 aarch64 GNU/Linux",
+        "profile": "release",
+        "role": "standalone container measurement",
+        "source": {
+         "commit": "2822122bcdd68ffb0443d64be25c1741dbafa265",
+         "working_tree_diff_sha256": null
+        },
+        "toolchain": "rustc 1.97.0 (2d8144b78 2026-07-07) | binary: rustc | commit-hash: 2d8144b7880597b6e6d3dfd63a9a9efae3f533d3 | commit-date: 2026-07-07 | host: aarch64-unknown-linux-gnu | release: 1.97.0 | LLVM version: 22.1.6",
+        "uptime_before": "15:27:28 up 37 min,  0 users,  load average: 0.50, 0.47, 0.37"
+       },
+       "measurement": "p2d-m1-shape",
+       "result": {
+        "cache": "fresh open on Spike 2 copy per shape, same handle for growth, OS page cache retained",
+        "label": "verified",
+        "memory_end": {
+         "cgroup_current_bytes": 459882496,
+         "cgroup_peak_bytes": 768000000,
+         "resident_bytes": 285687808,
+         "resident_peak_bytes": 705515520
+        },
+        "memory_limit_bytes": 768000000,
+        "phase_fields": [
+         "name",
+         "elapsed_ns",
+         "heap_live_bytes",
+         "previous_stage_heap_peak_bytes"
+        ],
+        "run_peak_heap_bytes": 679708996,
+        "samples": [
+         {
+          "detail_bytes": 103633,
+          "header_bytes": 95,
+          "items": 1024,
+          "memory": {
+           "cgroup_current_bytes": 767922176,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 78077952,
+           "resident_peak_bytes": 78077952
+          },
+          "paged_bytes_including_versions": 103635,
+          "pages": 2,
+          "phases": [
+           [
+            "before_build",
+            125,
+            71081234,
+            71081234
+           ],
+           [
+            "built",
+            84000,
+            71417246,
+            71417246
+           ],
+           [
+            "detail_encoded",
+            158375,
+            71548414,
+            71557086
+           ],
+           [
+            "detail_paged",
+            190833,
+            71652209,
+            71652209
+           ],
+           [
+            "pages_inserted",
+            490125,
+            71713583,
+            71719229
+           ],
+           [
+            "committed",
+            1474375,
+            71416729,
+            71729877
+           ]
+          ],
+          "receipt_content_digest": "0207143375aae89cebaaf0a4af9b1f5fa0873d7dcf9ca85d5f4ab66bf277671a",
+          "shape": "BaseConflict"
+         },
+         {
+          "detail_bytes": 155345,
+          "header_bytes": 95,
+          "items": 1536,
+          "memory": {
+           "cgroup_current_bytes": 767922176,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 78413824,
+           "resident_peak_bytes": 78413824
+          },
+          "paged_bytes_including_versions": 155348,
+          "pages": 3,
+          "phases": [
+           [
+            "before_build",
+            42,
+            70979493,
+            70979493
+           ],
+           [
+            "built",
+            76167,
+            71483441,
+            71483441
+           ],
+           [
+            "detail_encoded",
+            155042,
+            71745681,
+            71758449
+           ],
+           [
+            "detail_paged",
+            158792,
+            71901189,
+            71901189
+           ],
+           [
+            "pages_inserted",
+            443125,
+            71975595,
+            71984834
+           ],
+           [
+            "committed",
+            1059917,
+            71820177,
+            71982385
+           ]
+          ],
+          "receipt_content_digest": "dcc68cef3ae6e046598761651394dd138bf6ba8450ccf4a5b2808d457be08d4a",
+          "shape": "BaseConflict"
+         },
+         {
+          "detail_bytes": 232913,
+          "header_bytes": 95,
+          "items": 2304,
+          "memory": {
+           "cgroup_current_bytes": 767885312,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 78946304,
+           "resident_peak_bytes": 78946304
+          },
+          "paged_bytes_including_versions": 232917,
+          "pages": 4,
+          "phases": [
+           [
+            "before_build",
+            42,
+            71163164,
+            71163164
+           ],
+           [
+            "built",
+            35958,
+            71919016,
+            71919016
+           ],
+           [
+            "detail_encoded",
+            144958,
+            72181256,
+            72200168
+           ],
+           [
+            "detail_paged",
+            190667,
+            72414333,
+            72414333
+           ],
+           [
+            "pages_inserted",
+            657208,
+            72652631,
+            72661926
+           ],
+           [
+            "committed",
+            1310667,
+            72324741,
+            72659541
+           ]
+          ],
+          "receipt_content_digest": "1c190b577e1e1aa272a67b5c81cc5ef5c220ab0a9463a5492914c608e881abfd",
+          "shape": "BaseConflict"
+         },
+         {
+          "detail_bytes": 349265,
+          "header_bytes": 95,
+          "items": 3456,
+          "memory": {
+           "cgroup_current_bytes": 767852544,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 79978496,
+           "resident_peak_bytes": 79978496
+          },
+          "paged_bytes_including_versions": 349271,
+          "pages": 6,
+          "phases": [
+           [
+            "before_build",
+            83,
+            71338255,
+            71338255
+           ],
+           [
+            "built",
+            183208,
+            72471963,
+            72471963
+           ],
+           [
+            "detail_encoded",
+            385750,
+            72996347,
+            73024475
+           ],
+           [
+            "detail_paged",
+            393083,
+            73345938,
+            73345938
+           ],
+           [
+            "pages_inserted",
+            1001125,
+            73551764,
+            73561171
+           ],
+           [
+            "committed",
+            1738250,
+            73051230,
+            73558674
+           ]
+          ],
+          "receipt_content_digest": "2ff34c182db60b3ab8bbc466cf45ecf006d33e1f356fa5b7cf0c8219d5cd18fc",
+          "shape": "BaseConflict"
+         },
+         {
+          "detail_bytes": 523793,
+          "header_bytes": 95,
+          "items": 5184,
+          "memory": {
+           "cgroup_current_bytes": 767844352,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 81276928,
+           "resident_peak_bytes": 81276928
+          },
+          "paged_bytes_including_versions": 523801,
+          "pages": 8,
+          "phases": [
+           [
+            "before_build",
+            0,
+            71570374,
+            71570374
+           ],
+           [
+            "built",
+            257542,
+            73270866,
+            73270866
+           ],
+           [
+            "detail_encoded",
+            445709,
+            73795250,
+            73837202
+           ],
+           [
+            "detail_paged",
+            456917,
+            74319371,
+            74319371
+           ],
+           [
+            "pages_inserted",
+            1397125,
+            74820525,
+            74830044
+           ],
+           [
+            "committed",
+            2144084,
+            74089995,
+            74827435
+           ]
+          ],
+          "receipt_content_digest": "fc76e5b042aee87dc4ed8da7439359a430b3fc73262c7cbea21d051f6ac21186",
+          "shape": "BaseConflict"
+         },
+         {
+          "detail_bytes": 785585,
+          "header_bytes": 95,
+          "items": 7776,
+          "memory": {
+           "cgroup_current_bytes": 766857216,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 81866752,
+           "resident_peak_bytes": 83156992
+          },
+          "paged_bytes_including_versions": 785597,
+          "pages": 12,
+          "phases": [
+           [
+            "before_build",
+            41,
+            71867953,
+            71867953
+           ],
+           [
+            "built",
+            377833,
+            74418621,
+            74418621
+           ],
+           [
+            "detail_encoded",
+            655750,
+            75467293,
+            75529981
+           ],
+           [
+            "detail_paged",
+            691583,
+            76253530,
+            76253530
+           ],
+           [
+            "pages_inserted",
+            2078791,
+            76760060,
+            76768235
+           ],
+           [
+            "committed",
+            2858541,
+            75738486,
+            76766766
+           ]
+          ],
+          "receipt_content_digest": "dd5658bd0be4ca49a991e205c83a3c3e8981359b5d0d4b9d94dc54e471bfd3b9",
+          "shape": "BaseConflict"
+         },
+         {
+          "detail_bytes": 1178273,
+          "header_bytes": 95,
+          "items": 11664,
+          "memory": {
+           "cgroup_current_bytes": 766156800,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 84094976,
+           "resident_peak_bytes": 86081536
+          },
+          "paged_bytes_including_versions": 1178291,
+          "pages": 18,
+          "phases": [
+           [
+            "before_build",
+            84,
+            72404024,
+            72404024
+           ],
+           [
+            "built",
+            493292,
+            76229956,
+            76229956
+           ],
+           [
+            "detail_encoded",
+            1396167,
+            78327204,
+            78420996
+           ],
+           [
+            "detail_paged",
+            1420667,
+            79506775,
+            79506775
+           ],
+           [
+            "pages_inserted",
+            3562917,
+            79752625,
+            79761136
+           ],
+           [
+            "committed",
+            4596625,
+            78197875,
+            79759415
+           ]
+          ],
+          "receipt_content_digest": "e137f604b830d328d89759e76f8b4000db06c150987af325bd06ff27ec8e97c4",
+          "shape": "BaseConflict"
+         },
+         {
+          "detail_bytes": 1767305,
+          "header_bytes": 95,
+          "items": 17496,
+          "memory": {
+           "cgroup_current_bytes": 764936192,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 87572480,
+           "resident_peak_bytes": 90578944
+          },
+          "paged_bytes_including_versions": 1767332,
+          "pages": 27,
+          "phases": [
+           [
+            "before_build",
+            0,
+            73194815,
+            73194815
+           ],
+           [
+            "built",
+            695250,
+            78933643,
+            78933643
+           ],
+           [
+            "detail_encoded",
+            1645000,
+            81030891,
+            81171339
+           ],
+           [
+            "detail_paged",
+            1682875,
+            82799503,
+            82799503
+           ],
+           [
+            "pages_inserted",
+            4886875,
+            84226849,
+            84235864
+           ],
+           [
+            "committed",
+            6283500,
+            81883315,
+            84233639
+           ]
+          ],
+          "receipt_content_digest": "8dcac8a3348db59ec179a01c41ad43b1f9dab8f42d46bb3f62a9df1b5ce0d65c",
+          "shape": "BaseConflict"
+         },
+         {
+          "detail_bytes": 2650853,
+          "header_bytes": 95,
+          "items": 26244,
+          "memory": {
+           "cgroup_current_bytes": 763580416,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 92856320,
+           "resident_peak_bytes": 97357824
+          },
+          "paged_bytes_including_versions": 2650894,
+          "pages": 41,
+          "phases": [
+           [
+            "before_build",
+            0,
+            74378318,
+            74378318
+           ],
+           [
+            "built",
+            846250,
+            82986490,
+            82986490
+           ],
+           [
+            "detail_encoded",
+            2576209,
+            87180890,
+            87391322
+           ],
+           [
+            "detail_paged",
+            2632042,
+            89834344,
+            89834344
+           ],
+           [
+            "pages_inserted",
+            7456917,
+            90974594,
+            90982937
+           ],
+           [
+            "committed",
+            9891042,
+            87449128,
+            90981180
+           ]
+          ],
+          "receipt_content_digest": "fb3a48506cdd9c85eed626495e570e6db50e2b14384aaad25bef612a51d7877b",
+          "shape": "BaseConflict"
+         },
+         {
+          "detail_bytes": 3976175,
+          "header_bytes": 95,
+          "items": 39366,
+          "memory": {
+           "cgroup_current_bytes": 761212928,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 100786176,
+           "resident_peak_bytes": 107573248
+          },
+          "paged_bytes_including_versions": 3976236,
+          "pages": 61,
+          "phases": [
+           [
+            "before_build",
+            42,
+            76190201,
+            76190201
+           ],
+           [
+            "built",
+            1436209,
+            89102389,
+            89102389
+           ],
+           [
+            "detail_encoded",
+            4508417,
+            93296789,
+            93612197
+           ],
+           [
+            "detail_paged",
+            4592834,
+            97275585,
+            97275585
+           ],
+           [
+            "pages_inserted",
+            12787292,
+            97020679,
+            97275585
+           ],
+           [
+            "committed",
+            16763625,
+            91677841,
+            97026654
+           ]
+          ],
+          "receipt_content_digest": "8de1d6c6486dc336f32f54624aab70bd3273d6503e91201338444168c9e75c0e",
+          "shape": "BaseConflict"
+         },
+         {
+          "detail_bytes": 5964158,
+          "header_bytes": 95,
+          "items": 59049,
+          "memory": {
+           "cgroup_current_bytes": 757460992,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 108654592,
+           "resident_peak_bytes": 118960128
+          },
+          "paged_bytes_including_versions": 5964250,
+          "pages": 92,
+          "phases": [
+           [
+            "before_build",
+            0,
+            74789300,
+            74789300
+           ],
+           [
+            "built",
+            1782458,
+            94157512,
+            94157512
+           ],
+           [
+            "detail_encoded",
+            5718333,
+            102546216,
+            103019088
+           ],
+           [
+            "detail_paged",
+            5844708,
+            108515586,
+            108515586
+           ],
+           [
+            "pages_inserted",
+            16898500,
+            105460852,
+            108515586
+           ],
+           [
+            "committed",
+            22385417,
+            97456506,
+            105466827
+           ]
+          ],
+          "receipt_content_digest": "049c11660bddea49a35b52de0d5b94b257ea3c15c1ea4d6967c0b806b90d8651",
+          "shape": "BaseConflict"
+         },
+         {
+          "detail_bytes": 8946082,
+          "header_bytes": 95,
+          "items": 88573,
+          "memory": {
+           "cgroup_current_bytes": 752095232,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 119799808,
+           "resident_peak_bytes": 141459456
+          },
+          "paged_bytes_including_versions": 8946219,
+          "pages": 137,
+          "phases": [
+           [
+            "before_build",
+            42,
+            72121367,
+            72121367
+           ],
+           [
+            "built",
+            3119708,
+            101173451,
+            101173451
+           ],
+           [
+            "detail_encoded",
+            9657000,
+            117950763,
+            118659827
+           ],
+           [
+            "detail_paged",
+            9876250,
+            126907222,
+            126907222
+           ],
+           [
+            "pages_inserted",
+            25133708,
+            118094736,
+            126907222
+           ],
+           [
+            "committed",
+            32307458,
+            106089478,
+            118101374
+           ]
+          ],
+          "receipt_content_digest": "d045f89c2cf8ce6fbd44331ff46f656bdbacfcf6496e333a5b2cc20855728728",
+          "shape": "BaseConflict"
+         },
+         {
+          "detail_bytes": 13418968,
+          "header_bytes": 95,
+          "items": 132859,
+          "memory": {
+           "cgroup_current_bytes": 744456192,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 135933952,
+           "resident_peak_bytes": 159215616
+          },
+          "paged_bytes_including_versions": 13419173,
+          "pages": 205,
+          "phases": [
+           [
+            "before_build",
+            0,
+            68083378,
+            68083378
+           ],
+           [
+            "built",
+            4097542,
+            111661270,
+            111661270
+           ],
+           [
+            "detail_encoded",
+            11871417,
+            128438582,
+            129501934
+           ],
+           [
+            "detail_paged",
+            12187958,
+            141867995,
+            141867995
+           ],
+           [
+            "pages_inserted",
+            34513208,
+            137070065,
+            141867995
+           ],
+           [
+            "committed",
+            45478625,
+            120269915,
+            137076040
+           ]
+          ],
+          "receipt_content_digest": "1b0bdcfdd588a73072890019484c7377d5045b2b7a92bd2f116c51f76ad09a4a",
+          "shape": "BaseConflict"
+         },
+         {
+          "detail_bytes": 20128297,
+          "header_bytes": 95,
+          "items": 199288,
+          "memory": {
+           "cgroup_current_bytes": 732733440,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 159084544,
+           "resident_peak_bytes": 214171648
+          },
+          "paged_bytes_including_versions": 20128605,
+          "pages": 308,
+          "phases": [
+           [
+            "before_build",
+            42,
+            63265053,
+            63265053
+           ],
+           [
+            "built",
+            7201833,
+            128631657,
+            128631657
+           ],
+           [
+            "detail_encoded",
+            22143208,
+            162186185,
+            163780969
+           ],
+           [
+            "detail_paged",
+            22621250,
+            182335270,
+            182335270
+           ],
+           [
+            "pages_inserted",
+            56699167,
+            165406316,
+            182335270
+           ],
+           [
+            "committed",
+            72134417,
+            143110770,
+            165429290
+           ]
+          ],
+          "receipt_content_digest": "2bfe46bbcf7fb038c3c0c318c97c363039113933876e391ac8f66d79c14dd9ab",
+          "shape": "BaseConflict"
+         },
+         {
+          "detail_bytes": 30192341,
+          "header_bytes": 95,
+          "items": 298932,
+          "memory": {
+           "cgroup_current_bytes": 714891264,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 178745344,
+           "resident_peak_bytes": 261406720
+          },
+          "paged_bytes_including_versions": 30192802,
+          "pages": 461,
+          "phases": [
+           [
+            "before_build",
+            42,
+            57601636,
+            57601636
+           ],
+           [
+            "built",
+            9383750,
+            155651472,
+            155651472
+           ],
+           [
+            "detail_encoded",
+            29836750,
+            189206000,
+            191597936
+           ],
+           [
+            "detail_paged",
+            30591667,
+            219419282,
+            219419282
+           ],
+           [
+            "pages_inserted",
+            83308083,
+            208167260,
+            219419282
+           ],
+           [
+            "committed",
+            110936042,
+            179636222,
+            208288005
+           ]
+          ],
+          "receipt_content_digest": "1b5f3d2f9e9759b8543d4cb9f12f88ab58267fae605891ff4f44396f4428cb2a",
+          "shape": "BaseConflict"
+         },
+         {
+          "detail_bytes": 45288407,
+          "header_bytes": 95,
+          "items": 448398,
+          "memory": {
+           "cgroup_current_bytes": 687505408,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 207908864,
+           "resident_peak_bytes": 326348800
+          },
+          "paged_bytes_including_versions": 45289099,
+          "pages": 692,
+          "phases": [
+           [
+            "before_build",
+            41,
+            51510747,
+            51510747
+           ],
+           [
+            "built",
+            14373666,
+            198585431,
+            198585431
+           ],
+           [
+            "detail_encoded",
+            42608916,
+            265694391,
+            269282055
+           ],
+           [
+            "detail_paged",
+            43717625,
+            311024450,
+            311024450
+           ],
+           [
+            "pages_inserted",
+            124910625,
+            272351760,
+            311024450
+           ],
+           [
+            "committed",
+            159840000,
+            240072158,
+            272391462
+           ]
+          ],
+          "receipt_content_digest": "197cec162857426be8ce461c7fd031b91d64bbede57eb2f8df6dfc88dc8463f1",
+          "shape": "BaseConflict"
+         },
+         {
+          "detail_bytes": 49817146,
+          "header_bytes": 95,
+          "items": 493237,
+          "memory": {
+           "cgroup_current_bytes": 670425088,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 240467968,
+           "resident_peak_bytes": 377028608
+          },
+          "paged_bytes_including_versions": 49817907,
+          "pages": 761,
+          "phases": [
+           [
+            "before_build",
+            42,
+            47805058,
+            47805058
+           ],
+           [
+            "built",
+            14058375,
+            209586934,
+            209586934
+           ],
+           [
+            "detail_encoded",
+            44190500,
+            276695894,
+            280642270
+           ],
+           [
+            "detail_paged",
+            45440250,
+            326554761,
+            326554761
+           ],
+           [
+            "pages_inserted",
+            139006250,
+            291534747,
+            326554761
+           ],
+           [
+            "committed",
+            177232250,
+            258173525,
+            291574373
+           ]
+          ],
+          "receipt_content_digest": "88bcce425de2a00198f56d4b871847c93cba2718eac168645e37f5ef148dcc37",
+          "shape": "BaseConflict"
+         },
+         {
+          "detail_bytes": 54798769,
+          "header_bytes": 95,
+          "items": 542560,
+          "memory": {
+           "cgroup_current_bytes": 635006976,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 242049024,
+           "resident_peak_bytes": 392314880
+          },
+          "paged_bytes_including_versions": 54799606,
+          "pages": 837,
+          "phases": [
+           [
+            "before_build",
+            0,
+            46675049,
+            46675049
+           ],
+           [
+            "built",
+            12044459,
+            224634869,
+            224634869
+           ],
+           [
+            "detail_encoded",
+            42473292,
+            291743829,
+            296084789
+           ],
+           [
+            "detail_paged",
+            43848959,
+            346584395,
+            346584395
+           ],
+           [
+            "pages_inserted",
+            148417625,
+            312736425,
+            346584395
+           ],
+           [
+            "committed",
+            187279209,
+            279223459,
+            312776663
+           ]
+          ],
+          "receipt_content_digest": "a13f26c8e52e809d35782bf3bbc99884d47205acb0b8ade71a729b2207269d15",
+          "shape": "BaseConflict"
+         },
+         {
+          "detail_bytes": 60278625,
+          "header_bytes": 95,
+          "items": 596816,
+          "memory": {
+           "cgroup_current_bytes": 624951296,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 265338880,
+           "resident_peak_bytes": 430587904
+          },
+          "paged_bytes_including_versions": 60279545,
+          "pages": 920,
+          "phases": [
+           [
+            "before_build",
+            41,
+            46564828,
+            46564828
+           ],
+           [
+            "built",
+            13493083,
+            242320616,
+            242320616
+           ],
+           [
+            "detail_encoded",
+            48284291,
+            309429576,
+            314204584
+           ],
+           [
+            "detail_paged",
+            49766750,
+            369750081,
+            369750081
+           ],
+           [
+            "pages_inserted",
+            165566125,
+            335936731,
+            369750081
+           ],
+           [
+            "committed",
+            208288500,
+            302431661,
+            336063636
+           ]
+          ],
+          "receipt_content_digest": "e6454eeb301926eee781a249bcfab977b3b0c22682ec3f1be75820b8ba882df7",
+          "shape": "BaseConflict"
+         },
+         {
+          "detail_bytes": 66306406,
+          "header_bytes": 95,
+          "items": 656497,
+          "memory": {
+           "cgroup_current_bytes": 610344960,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 273080320,
+           "resident_peak_bytes": 454889472
+          },
+          "paged_bytes_including_versions": 66307418,
+          "pages": 1012,
+          "phases": [
+           [
+            "before_build",
+            41,
+            46497123,
+            46497123
+           ],
+           [
+            "built",
+            14296916,
+            261828279,
+            261828279
+           ],
+           [
+            "detail_encoded",
+            51706958,
+            328937239,
+            334189695
+           ],
+           [
+            "detail_paged",
+            53336583,
+            395285617,
+            395285617
+           ],
+           [
+            "pages_inserted",
+            180175000,
+            361607851,
+            395285617
+           ],
+           [
+            "committed",
+            228731792,
+            328037309,
+            361686528
+           ]
+          ],
+          "receipt_content_digest": "215faea59dd0734c0d2169d720d593204c2a9e1e49b029435a935809eb27fe3c",
+          "shape": "BaseConflict"
+         },
+         {
+          "detail_bytes": 72936955,
+          "header_bytes": 95,
+          "items": 722146,
+          "memory": {
+           "cgroup_current_bytes": 595906560,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 298881024,
+           "resident_peak_bytes": 498814976
+          },
+          "paged_bytes_including_versions": 72938068,
+          "pages": 1113,
+          "phases": [
+           [
+            "before_build",
+            42,
+            46499530,
+            46499530
+           ],
+           [
+            "built",
+            16319417,
+            283363558,
+            283363558
+           ],
+           [
+            "detail_encoded",
+            59412542,
+            417581382,
+            423359030
+           ],
+           [
+            "detail_paged",
+            61262292,
+            490601370,
+            490601370
+           ],
+           [
+            "pages_inserted",
+            202852917,
+            389773380,
+            490601370
+           ],
+           [
+            "committed",
+            254886417,
+            356248606,
+            389843065
+           ]
+          ],
+          "receipt_content_digest": "c07ba8f6aac7e8bfc99651b39ae921d5ff3f3017d6ce6ebdbd7f7982411c459a",
+          "shape": "BaseConflict"
+         },
+         {
+          "detail_bytes": 80230569,
+          "header_bytes": 95,
+          "items": 794360,
+          "memory": {
+           "cgroup_current_bytes": 625577984,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 302440448,
+           "resident_peak_bytes": 522416128
+          },
+          "paged_bytes_including_versions": 80231794,
+          "pages": 1225,
+          "phases": [
+           [
+            "before_build",
+            41,
+            46506345,
+            46506345
+           ],
+           [
+            "built",
+            17409583,
+            307056565,
+            307056565
+           ],
+           [
+            "detail_encoded",
+            64741875,
+            441274389,
+            447629749
+           ],
+           [
+            "detail_paged",
+            66748083,
+            521588103,
+            521588103
+           ],
+           [
+            "pages_inserted",
+            226137166,
+            420843737,
+            521588103
+           ],
+           [
+            "committed",
+            282774958,
+            387292375,
+            420887531
+           ]
+          ],
+          "receipt_content_digest": "b5e00a6f60fdbedcf2b61805a248e490ea4151c600abc4b25c318aceb1d6d83d",
+          "shape": "BaseConflict"
+         },
+         {
+          "detail_bytes": 88253605,
+          "header_bytes": 95,
+          "items": 873796,
+          "memory": {
+           "cgroup_current_bytes": 586043392,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 302440448,
+           "resident_peak_bytes": 573800448
+          },
+          "paged_bytes_including_versions": 88254952,
+          "pages": 1347,
+          "phases": [
+           [
+            "before_build",
+            83,
+            46570196,
+            46570196
+           ],
+           [
+            "built",
+            25574000,
+            333175424,
+            333175424
+           ],
+           [
+            "detail_encoded",
+            84309542,
+            467393248,
+            474384096
+           ],
+           [
+            "detail_paged",
+            86790708,
+            555730120,
+            555730120
+           ],
+           [
+            "pages_inserted",
+            279570167,
+            454817530,
+            555730120
+           ],
+           [
+            "committed",
+            366323708,
+            421303520,
+            454946351
+           ]
+          ],
+          "receipt_content_digest": "f529db05e50d128831d072abbdde18f94a67272897e8e67cb1210520f922cb7e",
+          "shape": "BaseConflict"
+         },
+         {
+          "detail_bytes": 97078884,
+          "header_bytes": 95,
+          "items": 961175,
+          "memory": {
+           "cgroup_current_bytes": 566566912,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 310497280,
+           "resident_peak_bytes": 607428608
+          },
+          "paged_bytes_including_versions": 97080366,
+          "pages": 1482,
+          "phases": [
+           [
+            "before_build",
+            42,
+            46503175,
+            46503175
+           ],
+           [
+            "built",
+            24643459,
+            361768715,
+            361768715
+           ],
+           [
+            "detail_encoded",
+            83132709,
+            495986539,
+            503676419
+           ],
+           [
+            "detail_paged",
+            85553959,
+            593148825,
+            593148825
+           ],
+           [
+            "pages_inserted",
+            305449917,
+            492409603,
+            593148825
+           ],
+           [
+            "committed",
+            405649792,
+            458746905,
+            492450269
+           ]
+          ],
+          "receipt_content_digest": "201d620b72220011a718a9f4a3e8f224b61e36b234d61f9fb89db27e211f80a3",
+          "shape": "BaseConflict"
+         },
+         {
+          "detail_bytes": 106786701,
+          "header_bytes": 95,
+          "items": 1057292,
+          "memory": {
+           "cgroup_current_bytes": 547790848,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 332464128,
+           "resident_peak_bytes": 659075072
+          },
+          "paged_bytes_including_versions": 106788331,
+          "pages": 1630,
+          "phases": [
+           [
+            "before_build",
+            41,
+            46460834,
+            46460834
+           ],
+           [
+            "built",
+            26803750,
+            393252750,
+            393252750
+           ],
+           [
+            "detail_encoded",
+            92458583,
+            527470574,
+            535929390
+           ],
+           [
+            "detail_paged",
+            95086166,
+            634340825,
+            634340825
+           ],
+           [
+            "pages_inserted",
+            363059000,
+            533673507,
+            634340825
+           ],
+           [
+            "committed",
+            474765166,
+            499991513,
+            533709625
+           ]
+          ],
+          "receipt_content_digest": "124af2875155e7236f5888dba764be38cb80d475258a6ca7fd34961c19797c79",
+          "shape": "BaseConflict"
+         },
+         {
+          "detail_bytes": 117465330,
+          "header_bytes": 95,
+          "items": 1163021,
+          "memory": {
+           "cgroup_current_bytes": 525496320,
+           "cgroup_peak_bytes": 768000000,
+           "resident_bytes": 353374208,
+           "resident_peak_bytes": 705515520
+          },
+          "paged_bytes_including_versions": 117467123,
+          "pages": 1793,
+          "phases": [
+           [
+            "before_build",
+            42,
+            46471101,
+            46471101
+           ],
+           [
+            "built",
+            29231500,
+            427942129,
+            427942129
+           ],
+           [
+            "detail_encoded",
+            99994333,
+            562159953,
+            571464601
+           ],
+           [
+            "detail_paged",
+            102949750,
+            679708996,
+            679708996
+           ],
+           [
+            "pages_inserted",
+            397937875,
+            579024786,
+            679708996
+           ],
+           [
+            "committed",
+            523803834,
+            545352368,
+            579070536
+           ]
+          ],
+          "receipt_content_digest": "2ecc2e6ae04029ec50f8ae07d50ec69b5d7022366ecb9dc6770347fc65021505",
+          "shape": "BaseConflict"
+         }
+        ],
+        "store_sha256": "887e978fb0855b9735b7c7317279b34be39087da53421a6cde8ae0983287f09c",
+        "summary": {
+         "elapsed_ns": {
+          "count": 26,
+          "max": 523803834,
+          "mean": 138497623.5,
+          "p50": 45478625,
+          "p95": 474765166,
+          "p99": 523803834,
+          "sum": 3600938211
+         },
+         "shape": "BaseConflict"
+        }
+       },
+       "run_validity": "valid"
+      }
+     ]
+    },
+    "run_validity": "valid"
+   }
+  },
+  "m5-cold": {
+   "command": "docker --context desktop-linux run --platform linux/arm64 --name p2d3-official-1797259800-50346-m5-cold --cidfile /private/tmp/p2d3-official-2822122bc/results/measurements/m5-cold.cid --memory=768000000 --memory-swap=768000000 --cpuset-cpus=0\\,1 --mount type=volume\\,src=p2d3-official-1797259800-50346-data\\,dst=/data p2d3-official-1797259800-50346:arm64 p2d-m5-cold --work-dir /data/p2d3-official-1797259800-50346-m5-cold --run-validity valid --store-dir /data",
+   "exit": 0,
+   "output": {
+    "machine": {
+     "hardware": "aarch64",
+     "os": "Linux 147fdfed6de1 7.0.14-linuxkit #1 SMP PREEMPT Fri Oct 30 13:45:20 UTC 2026 aarch64 GNU/Linux",
+     "profile": "release",
+     "role": "standalone container measurement",
+     "source": {
+      "commit": "2822122bcdd68ffb0443d64be25c1741dbafa265",
+      "working_tree_diff_sha256": null
+     },
+     "toolchain": "rustc 1.97.0 (2d8144b78 2026-07-07) | binary: rustc | commit-hash: 2d8144b7880597b6e6d3dfd63a9a9efae3f533d3 | commit-date: 2026-07-07 | host: aarch64-unknown-linux-gnu | release: 1.97.0 | LLVM version: 22.1.6",
+     "uptime_before": "15:27:37 up 37 min,  0 users,  load average: 0.58, 0.48, 0.38"
+    },
+    "measurement": "p2d-m5-cold",
+    "result": {
+     "cache": "cold judging replicas, shared redb cache, OS cache retained",
+     "docs": [
+      {
+       "doc": "bff9c11697aabef9441c25ade243b911c513fe466f92f05cd24666fa8aadf4a6",
+       "judging_ns": {
+        "count": 20,
+        "max": 940190167,
+        "mean": 831778715.0,
+        "p50": 824625834,
+        "p95": 833178000,
+        "p99": 940190167,
+        "sum": 16635574300
+       },
+       "name": "trace:S1",
+       "visible_ns": {
+        "count": 20,
+        "max": 951398875,
+        "mean": 836670987.9,
+        "p50": 829269709,
+        "p95": 838040750,
+        "p99": 951398875,
+        "sum": 16733419758
+       }
+      },
+      {
+       "doc": "f2c1bf632c4a64b650ba2f56a641c58bc646fc7a0e8420e081106a4c3d193f14",
+       "judging_ns": {
+        "count": 20,
+        "max": 1280711667,
+        "mean": 1047941735.8,
+        "p50": 1028369500,
+        "p95": 1097237292,
+        "p99": 1280711667,
+        "sum": 20958834716
+       },
+       "name": "trace:C2",
+       "visible_ns": {
+        "count": 20,
+        "max": 1296260792,
+        "mean": 1055421852.55,
+        "p50": 1035426667,
+        "p95": 1106803709,
+        "p99": 1296260792,
+        "sum": 21108437051
+       }
+      },
+      {
+       "doc": "54788c3d9d8976d41d05c15c31d85e6ae845c567f3f96d6f7c3f41512e342e04",
+       "judging_ns": {
+        "count": 20,
+        "max": 25954500,
+        "mean": 17013933.4,
+        "p50": 16548958,
+        "p95": 16908125,
+        "p99": 25954500,
+        "sum": 340278668
+       },
+       "name": "short-0",
+       "visible_ns": {
+        "count": 20,
+        "max": 28319375,
+        "mean": 18924716.7,
+        "p50": 18402583,
+        "p95": 18764792,
+        "p99": 28319375,
+        "sum": 378494334
+       }
+      },
+      {
+       "doc": "6d0fe13f8cbc24b317e1fc5cf09e06fa85c8bb518bde4ac9b2daedd9b1f486fa",
+       "judging_ns": {
+        "count": 20,
+        "max": 57414375,
+        "mean": 41376262.6,
+        "p50": 40283292,
+        "p95": 41961875,
+        "p99": 57414375,
+        "sum": 827525252
+       },
+       "name": "short-1",
+       "visible_ns": {
+        "count": 20,
+        "max": 59221834,
+        "mean": 43212922.95,
+        "p50": 42204209,
+        "p95": 43767459,
+        "p99": 59221834,
+        "sum": 864258459
+       }
+      },
+      {
+       "doc": "540c02f15e3b29c06e2fd6299d6f476c0d63a24b58ca8d4a42308b1a9c9e0b4c",
+       "judging_ns": {
+        "count": 20,
+        "max": 138852750,
+        "mean": 113246262.45,
+        "p50": 111917750,
+        "p95": 112301125,
+        "p99": 138852750,
+        "sum": 2264925249
+       },
+       "name": "short-2",
+       "visible_ns": {
+        "count": 20,
+        "max": 141471834,
+        "mean": 115328714.6,
+        "p50": 113977375,
+        "p95": 114284834,
+        "p99": 141471834,
+        "sum": 2306574292
+       }
+      },
+      {
+       "doc": "a0d64e98e2313f5c843d4a202b35814cc1af5791e8fae36e389a8ba43e9a62fd",
+       "judging_ns": {
+        "count": 20,
+        "max": 39433292,
+        "mean": 27152239.6,
+        "p50": 26576292,
+        "p95": 26751500,
+        "p99": 39433292,
+        "sum": 543044792
+       },
+       "name": "short-3",
+       "visible_ns": {
+        "count": 20,
+        "max": 41359458,
+        "mean": 29113779.05,
+        "p50": 28503042,
+        "p95": 28733917,
+        "p99": 41359458,
+        "sum": 582275581
+       }
+      },
+      {
+       "doc": "2e4b819c308fdf63db085acad28a3f8faf0f09ee93531b047782f5e49d2491d9",
+       "judging_ns": {
+        "count": 20,
+        "max": 43685667,
+        "mean": 30339787.55,
+        "p50": 29626250,
+        "p95": 29992126,
+        "p99": 43685667,
+        "sum": 606795751
+       },
+       "name": "short-4",
+       "visible_ns": {
+        "count": 20,
+        "max": 45556750,
+        "mean": 32241166.7,
+        "p50": 31528416,
+        "p95": 31866876,
+        "p99": 45556750,
+        "sum": 644823334
+       }
+      },
+      {
+       "doc": "a03ae57eef519b65664ba07aca04c7ebeb1664bceaf501b9d3d4311600c2a575",
+       "judging_ns": {
+        "count": 20,
+        "max": 57687667,
+        "mean": 40632843.85,
+        "p50": 39710375,
+        "p95": 40123375,
+        "p99": 57687667,
+        "sum": 812656877
+       },
+       "name": "short-5",
+       "visible_ns": {
+        "count": 20,
+        "max": 59541917,
+        "mean": 42503737.65,
+        "p50": 41592083,
+        "p95": 41970333,
+        "p99": 59541917,
+        "sum": 850074753
+       }
+      }
+     ],
+     "judging_ns": {
+      "count": 160,
+      "max": 1280711667,
+      "mean": 268685222.53125,
+      "p50": 40123375,
+      "p95": 1029345167,
+      "p99": 1097237292,
+      "sum": 42989635605
+     },
+     "label": "verified",
+     "memory": {
+      "cgroup_current_bytes": 747233280,
+      "cgroup_peak_bytes": 768000000,
+      "resident_bytes": 133087232,
+      "resident_peak_bytes": 180973568
+     },
+     "run_peak_heap_bytes": 167373870,
+     "store_sha256": "887e978fb0855b9735b7c7317279b34be39087da53421a6cde8ae0983287f09c",
+     "visible_ns": {
+      "count": 160,
+      "max": 1296260792,
+      "mean": 271677234.7625,
+      "p50": 41949916,
+      "p95": 1036165458,
+      "p99": 1106803709,
+      "sum": 43468357562
+     }
+    },
+    "run_validity": "valid"
+   }
+  },
+  "m6": {
+   "command": "docker --context desktop-linux run --platform linux/arm64 --name p2d3-official-1797259800-50346-m6 --cidfile /private/tmp/p2d3-official-2822122bc/results/measurements/m6.cid --memory=768000000 --memory-swap=768000000 --cpuset-cpus=0\\,1 --mount type=volume\\,src=p2d3-official-1797259800-50346-data\\,dst=/data p2d3-official-1797259800-50346:arm64 p2d-m6 --work-dir /data/p2d3-official-1797259800-50346-m6 --run-validity valid",
+   "exit": 0,
+   "output": {
+    "machine": {
+     "hardware": "aarch64",
+     "os": "Linux fc7e3c193fec 7.0.14-linuxkit #1 SMP PREEMPT Fri Oct 30 13:45:20 UTC 2026 aarch64 GNU/Linux",
+     "profile": "release",
+     "role": "standalone container measurement",
+     "source": {
+      "commit": "2822122bcdd68ffb0443d64be25c1741dbafa265",
+      "working_tree_diff_sha256": null
+     },
+     "toolchain": "rustc 1.97.0 (2d8144b78 2026-07-07) | binary: rustc | commit-hash: 2d8144b7880597b6e6d3dfd63a9a9efae3f533d3 | commit-date: 2026-07-07 | host: aarch64-unknown-linux-gnu | release: 1.97.0 | LLVM version: 22.1.6",
+     "uptime_before": "15:28:25 up 38 min,  0 users,  load average: 0.80, 0.56, 0.41"
+    },
+    "measurement": "p2d-m6",
+    "result": {
+     "anchor_frame_sha256": "890450a8132e889b0010c3374c8763f249132adf74f8ab193712872bea589021",
+     "cache": "fresh copy and store open for each check; OS page cache retained, backend reads may hit OS cache",
+     "history": "P2b repository-wide anchor, 10,000 documents, 40,001 admitted operations",
+     "history_frames_sha256": "a9756b5ff102fef17cdcdd91b803a9530db4e806c9231675073502383a3b4640",
+     "label": "verified",
+     "memory": {
+      "cgroup_current_bytes": 477802496,
+      "cgroup_peak_bytes": 478670848,
+      "resident_bytes": 114348032,
+      "resident_peak_bytes": 135626752
+     },
+     "samples": [
+      {
+       "backend": {
+        "bytes": 10272768,
+        "reads": 2508
+       },
+       "cache_after_hits_misses": [
+        37514,
+        4425
+       ],
+       "cache_before_hits_misses": [
+        9,
+        1917
+       ],
+       "check": "NotInPast",
+       "elapsed_ns": {
+        "count": 1,
+        "max": 4236042,
+        "mean": 4236042.0,
+        "p50": 4236042,
+        "p95": 4236042,
+        "p99": 4236042,
+        "sum": 4236042
+       },
+       "logical": {
+        "literal_lookups": 0,
+        "node_rows": 0,
+        "op_rows": 10000,
+        "primary_states": 10000,
+        "probes": 0,
+        "scan_entries": 0,
+        "shortcuts": 10000,
+        "used_scan": null
+       },
+       "physical_after": {
+        "cgroup_io_stat": "254:0 rbytes=32768 wbytes=599285760 rios=2 wios=95863 dbytes=0 dios=0\n",
+        "proc_read_bytes": 32768
+       },
+       "physical_before": {
+        "cgroup_io_stat": "254:0 rbytes=32768 wbytes=599285760 rios=2 wios=95863 dbytes=0 dios=0\n",
+        "proc_read_bytes": 32768
+       },
+       "positive_control": {
+        "before": [
+         37514,
+         4425
+        ],
+        "full_ops_scan": [
+         39044,
+         4428
+        ],
+        "repeated_kept_frame_reads": [
+         39620,
+         4428
+        ]
+       }
+      },
+      {
+       "backend": {
+        "bytes": 4931584,
+        "reads": 1204
+       },
+       "cache_after_hits_misses": [
+        199998818,
+        3121
+       ],
+       "cache_before_hits_misses": [
+        9,
+        1917
+       ],
+       "check": "literal",
+       "elapsed_ns": {
+        "count": 1,
+        "max": 14315190840,
+        "mean": 14315190840.0,
+        "p50": 14315190840,
+        "p95": 14315190840,
+        "p99": 14315190840,
+        "sum": 14315190840
+       },
+       "logical": {
+        "literal_lookups": 99990000,
+        "node_rows": 99990000,
+        "op_rows": 10000,
+        "primary_states": 0,
+        "probes": 0,
+        "scan_entries": 0,
+        "shortcuts": 0,
+        "used_scan": false
+       },
+       "physical_after": {
+        "cgroup_io_stat": "254:0 rbytes=32768 wbytes=670625792 rios=2 wios=95892 dbytes=0 dios=0\n",
+        "proc_read_bytes": 32768
+       },
+       "physical_before": {
+        "cgroup_io_stat": "254:0 rbytes=32768 wbytes=670625792 rios=2 wios=95892 dbytes=0 dios=0\n",
+        "proc_read_bytes": 32768
+       },
+       "positive_control": {
+        "before": [
+         199998818,
+         3121
+        ],
+        "full_ops_scan": [
+         199998832,
+         4640
+        ],
+        "repeated_kept_frame_reads": [
+         199999408,
+         4640
+        ]
+       }
+      },
+      {
+       "backend": {
+        "bytes": 4931584,
+        "reads": 1204
+       },
+       "cache_after_hits_misses": [
+        78818,
+        3121
+       ],
+       "cache_before_hits_misses": [
+        9,
+        1917
+       ],
+       "check": "scan",
+       "elapsed_ns": {
+        "count": 1,
+        "max": 6123667,
+        "mean": 6123667.0,
+        "p50": 6123667,
+        "p95": 6123667,
+        "p99": 6123667,
+        "sum": 6123667
+       },
+       "logical": {
+        "literal_lookups": 0,
+        "node_rows": 30000,
+        "op_rows": 10000,
+        "primary_states": 0,
+        "probes": 0,
+        "scan_entries": 20000,
+        "shortcuts": 0,
+        "used_scan": true
+       },
+       "physical_after": {
+        "cgroup_io_stat": "254:0 rbytes=32768 wbytes=741965824 rios=2 wios=95921 dbytes=0 dios=0\n",
+        "proc_read_bytes": 32768
+       },
+       "physical_before": {
+        "cgroup_io_stat": "254:0 rbytes=32768 wbytes=741965824 rios=2 wios=95921 dbytes=0 dios=0\n",
+        "proc_read_bytes": 32768
+       },
+       "positive_control": {
+        "before": [
+         78818,
+         3121
+        ],
+        "full_ops_scan": [
+         78832,
+         4640
+        ],
+        "repeated_kept_frame_reads": [
+         79408,
+         4640
+        ]
+       }
+      },
+      {
+       "backend": {
+        "bytes": 4931584,
+        "reads": 1204
+       },
+       "cache_after_hits_misses": [
+        98818,
+        3121
+       ],
+       "cache_before_hits_misses": [
+        9,
+        1917
+       ],
+       "check": "product",
+       "elapsed_ns": {
+        "count": 1,
+        "max": 7504750,
+        "mean": 7504750.0,
+        "p50": 7504750,
+        "p95": 7504750,
+        "p99": 7504750,
+        "sum": 7504750
+       },
+       "logical": {
+        "literal_lookups": 0,
+        "node_rows": 40000,
+        "op_rows": 10000,
+        "primary_states": 0,
+        "probes": 0,
+        "scan_entries": 20000,
+        "shortcuts": 0,
+        "used_scan": true
+       },
+       "physical_after": {
+        "cgroup_io_stat": "254:0 rbytes=32768 wbytes=813305856 rios=2 wios=95950 dbytes=0 dios=0\n",
+        "proc_read_bytes": 32768
+       },
+       "physical_before": {
+        "cgroup_io_stat": "254:0 rbytes=32768 wbytes=813305856 rios=2 wios=95950 dbytes=0 dios=0\n",
+        "proc_read_bytes": 32768
+       },
+       "positive_control": {
+        "before": [
+         98818,
+         3121
+        ],
+        "full_ops_scan": [
+         98832,
+         4640
+        ],
+        "repeated_kept_frame_reads": [
+         99408,
+         4640
+        ]
+       }
+      }
+     ]
+    },
+    "run_validity": "valid"
+   }
+  },
+  "m7-setup": {
+   "command": "docker --context desktop-linux run --rm --platform linux/arm64 --name p2d3-official-1797259800-50346-m7-setup --mount type=volume\\,src=p2d3-official-1797259800-50346-data\\,dst=/data p2d3-official-1797259800-50346:arm64 spike2-setup --backend ledger --out-dir /data/p2d3-official-1797259800-50346-m7-setup --trace-dir /traces --sha-file /src/crates/deve-proto-bench/traces.sha256",
+   "exit": 0,
+   "output": {
+    "cold_bytes": 153271798,
+    "cold_docs": 10000,
+    "cold_sizes": {
+     "bands": [
+      [
+       2,
+       4,
+       2073
+      ],
+      [
+       4,
+       8,
+       2241
+      ],
+      [
+       8,
+       16,
+       2140
+      ],
+      [
+       16,
+       32,
+       2130
+      ],
+      [
+       32,
+       51,
+       1416
+      ]
+     ],
+     "count": 10000,
+     "hi": 51200,
+     "lo": 2048,
+     "max": 51188,
+     "min": 2058,
+     "outside": 0,
+     "p5_p25_p50_p75_p95": [
+      2483,
+      4659,
+      10301,
+      22953,
+      43408
+     ],
+     "total": 153271798
+    },
+    "content_digest": "21e3ca80cd7f5c572b77dc8b5dd26c525002a1b5e14aa8c7475c064b969342a9",
+    "db": "/data/p2d3-official-1797259800-50346-m7-setup/ledger.redb",
+    "db_ops": 466400,
+    "frames": "/data/p2d3-official-1797259800-50346-m7-setup/imports.frames",
+    "hot": [
+     {
+      "bytes": 314556,
+      "chars": 314556,
+      "doc": "bff9c11697aabef9441c25ade243b911c513fe466f92f05cd24666fa8aadf4a6",
+      "label": "trace:S1",
+      "ops": 166296
+     },
+     {
+      "bytes": 528700,
+      "chars": 528700,
+      "doc": "f2c1bf632c4a64b650ba2f56a641c58bc646fc7a0e8420e081106a4c3d193f14",
+      "label": "trace:C2",
+      "ops": 160700
+     },
+     {
+      "bytes": 26317,
+      "chars": 25069,
+      "doc": "54788c3d9d8976d41d05c15c31d85e6ae845c567f3f96d6f7c3f41512e342e04",
+      "label": "short-0",
+      "ops": 19
+     },
+     {
+      "bytes": 23126,
+      "chars": 22145,
+      "doc": "6d0fe13f8cbc24b317e1fc5cf09e06fa85c8bb518bde4ac9b2daedd9b1f486fa",
+      "label": "short-1",
+      "ops": 15
+     },
+     {
+      "bytes": 49829,
+      "chars": 47710,
+      "doc": "540c02f15e3b29c06e2fd6299d6f476c0d63a24b58ca8d4a42308b1a9c9e0b4c",
+      "label": "short-2",
+      "ops": 21
+     },
+     {
+      "bytes": 50296,
+      "chars": 48111,
+      "doc": "a0d64e98e2313f5c843d4a202b35814cc1af5791e8fae36e389a8ba43e9a62fd",
+      "label": "short-3",
+      "ops": 5
+     },
+     {
+      "bytes": 31563,
+      "chars": 30277,
+      "doc": "2e4b819c308fdf63db085acad28a3f8faf0f09ee93531b047782f5e49d2491d9",
+      "label": "short-4",
+      "ops": 16
+     },
+     {
+      "bytes": 24944,
+      "chars": 23897,
+      "doc": "a03ae57eef519b65664ba07aca04c7ebeb1664bceaf501b9d3d4311600c2a575",
+      "label": "short-5",
+      "ops": 19
+     }
+    ],
+    "hot_oracles": [
+     {
+      "agents": 1,
+      "end_content_matched": true,
+      "end_content_rule": "required",
+      "events": 166296,
+      "replay_chars": 314556,
+      "sha256": "3f2e68eae6272a4b7c31a7cbb05d76097ed20fceeb8cf12c2a1968ef25941fa7",
+      "trace": "S1"
+     },
+     {
+      "agents": 3,
+      "end_content_matched": true,
+      "end_content_rule": "expected",
+      "events": 160700,
+      "replay_chars": 528700,
+      "sha256": "130f86013d72b558571d0a41edd9d56024a04b47311210dabeca99217b608154",
+      "trace": "C2"
+     }
+    ],
+    "hot_short_sizes": {
+     "bands": [
+      [
+       2,
+       4,
+       0
+      ],
+      [
+       4,
+       8,
+       0
+      ],
+      [
+       8,
+       16,
+       0
+      ],
+      [
+       16,
+       32,
+       4
+      ],
+      [
+       32,
+       51,
+       2
+      ]
+     ],
+     "count": 6,
+     "hi": 51200,
+     "lo": 20480,
+     "max": 50296,
+     "min": 23126,
+     "outside": 0,
+     "p5_p25_p50_p75_p95": [
+      23126,
+      24944,
+      26317,
+      49829,
+      50296
+     ],
+     "total": 206075
+    },
+    "imports": [
+     {
+      "doc": "4f96f7e7082e395322046e999705e74d32cdf9a1328fff68acc8f416c97960f4",
+      "frames": 67621,
+      "len": 23966746,
+      "name": "S2",
+      "offset": 0,
+      "oracle": {
+       "agents": 1,
+       "end_content_matched": true,
+       "end_content_rule": "required",
+       "events": 67620,
+       "replay_chars": 170307,
+       "sha256": "b62e8a7e8eb58c9439b21ecd5c3f6afdfa515a0204ff3ae179732b6a0d4c764b",
+       "trace": "S2"
+      }
+     },
+     {
+      "doc": "b358b16418b5d7f59ad50f70921ac039bc60496c33b4e883bad8c4c429058749",
+      "frames": 84636,
+      "len": 30430682,
+      "name": "S3",
+      "offset": 23966746,
+      "oracle": {
+       "agents": 1,
+       "end_content_matched": true,
+       "end_content_rule": "required",
+       "events": 84635,
+       "replay_chars": 122271,
+       "sha256": "42a508886a977bd1744a3983f21840a7eec1c7b674f2ac356614f9041f51f986",
+       "trace": "S3"
+      }
+     },
+     {
+      "doc": "5f8839d17b756c7f4780429a8a54f24942585085aa18628783009c7a31b97788",
+      "frames": 146076,
+      "len": 52795630,
+      "name": "C1",
+      "offset": 54397428,
+      "oracle": {
+       "agents": 2,
+       "end_content_matched": true,
+       "end_content_rule": "expected",
+       "events": 146075,
+       "replay_chars": 534050,
+       "sha256": "24379137d793e9860f5252e0a513732ff222292c7c2b77d22d7816f62b5c01de",
+       "trace": "C1"
+      }
+     },
+     {
+      "doc": "3fed561dced28b4046643d7a529fe23c9b1ffd5297733f79126ac69715ac065a",
+      "frames": 53623,
+      "len": 18990216,
+      "name": "A1",
+      "offset": 107193058,
+      "oracle": {
+       "agents": 204,
+       "end_content_matched": true,
+       "end_content_rule": "reported",
+       "events": 53622,
+       "replay_chars": 38142,
+       "sha256": "de81b07d1a15cd8f8be32ca5ae78d308969b37f29db688b1746cc0561333bf19",
+       "trace": "A1"
+      }
+     },
+     {
+      "doc": "f6805e63af348d11ea8ddecec73f2cadec1eac9d23b3c6431f9ea3302239421c",
+      "frames": 259779,
+      "len": 89806093,
+      "name": "automerge-paper",
+      "offset": 126183274,
+      "oracle": {
+       "agents": 1,
+       "end_content_matched": true,
+       "end_content_rule": "required",
+       "events": 259778,
+       "replay_chars": 104852,
+       "sha256": "7cc2dcf1105898eca40671741fb70c44aec936d5b1b7906739f0db7ebca85645",
+       "trace": "automerge-paper"
+      }
+     }
+    ]
+   }
+  },
+  "m7": {
+   "command": "docker --context desktop-linux run --platform linux/arm64 --name p2d3-official-1797259800-50346-m7 --cidfile /private/tmp/p2d3-official-2822122bc/results/measurements/m7.cid --memory=768000000 --memory-swap=768000000 --cpuset-cpus=0\\,1 --mount type=volume\\,src=p2d3-official-1797259800-50346-data\\,dst=/data p2d3-official-1797259800-50346:arm64 p2d-m7 --work-dir /data/p2d3-official-1797259800-50346-m7 --run-validity valid --store-dir /data --raw /data/evidence/18f1268a952e2abd-1.raw.jsonl --replica-budget 192937984 --setup-dir /data/p2d3-official-1797259800-50346-m7-setup",
+   "exit": 0,
+   "output": {
+    "machine": {
+     "hardware": "aarch64",
+     "os": "Linux b99e8c8cadd4 7.0.14-linuxkit #1 SMP PREEMPT Fri Oct 30 13:45:20 UTC 2026 aarch64 GNU/Linux",
+     "profile": "release",
+     "role": "standalone container measurement",
+     "source": {
+      "commit": "2822122bcdd68ffb0443d64be25c1741dbafa265",
+      "working_tree_diff_sha256": null
+     },
+     "toolchain": "rustc 1.97.0 (2d8144b78 2026-07-07) | binary: rustc | commit-hash: 2d8144b7880597b6e6d3dfd63a9a9efae3f533d3 | commit-date: 2026-07-07 | host: aarch64-unknown-linux-gnu | release: 1.97.0 | LLVM version: 22.1.6",
+     "uptime_before": "15:32:14 up 42 min,  0 users,  load average: 1.13, 0.90, 0.59"
+    },
+    "measurement": "p2d-m7",
+    "result": {
+     "cache": "fresh redb handle on setup copy, no concurrent reader; OS cache retained",
+     "import_frames_sha256": "49e024512e9da019167a7b22c03dcaafa2bade21d3f6053c175887104fb312d7",
+     "index_attribution": {
+      "attributed_last_write_pages": 5378700,
+      "basis": "Last writes are matched to durable v3 roots, directories and allocator tables before the next replay transaction. Earlier visits to a repeated page and last visits unreachable from those roots have no recoverable table owner in this snapshot.",
+      "batches_with_confirmed_early_writes": 10057,
+      "cache_evictions_including_read_cache": 2227275,
+      "committed_last_writes_label": "verified",
+      "confirmed_early_write_calls_lower_bound": 520566,
+      "early_write_stack": {
+       "batch": 5,
+       "stack": "   0: <std::backtrace::Backtrace>::create\n   1: <deve_ledger::store::backend::ObservedFile as redb::db::StorageBackend>::write\n   2: <redb::tree_store::page_store::cached_file::PagedCachedFile>::flush_lowest_priority\n   3: <redb::tree_store::page_store::page_manager::TransactionalMemory>::get_page\n   4: <redb::tree_store::btree_cursor::Cursor<&[u8], &[u8]>>::ensure_has_entry\n   5: <redb::tree_store::btree_cursor_range::BtreeCursorRange<&[u8], &[u8]>>::next_from_inner\n   6: <deve_ledger::store::engine::Engine>::judge::{closure#1}\n   7: <deve_ledger::store::engine::Engine>::judge\n   8: <deve_ledger::store::engine::Engine>::deliver_framed\n   9: <deve_ledger::store::settlement::Trial>::run\n  10: <deve_ledger::store::Store>::settle_with\n  11: deve_proto_bench::p2d::writes::run\n  12: deve_proto_bench::p2d::cmd\n  13: deve_proto_bench::main\n  14: std::sys::backtrace::__rust_begin_short_backtrace::<fn() -> core::result::Result<(), anyhow::Error>, core::result::Result<(), anyhow::Error>>\n  15: std::rt::lang_start::<core::result::Result<(), anyhow::Error>>::{closure#0}\n  16: std::rt::lang_start_internal\n  17: main\n  18: <unknown>\n  19: __libc_start_main\n  20: _start\n"
+      },
+      "failure": null,
+      "label": "unverified",
+      "per_table_last_write_pages": {
+       "control_levels": 3,
+       "counters": 39950,
+       "dag_log": 306484,
+       "delivery": 136795,
+       "docs": 119850,
+       "header": 39950,
+       "heads": 119860,
+       "ops": 1358445,
+       "reach_L_chain": 120014,
+       "reach_L_node": 37657,
+       "reach_L_op": 1298092,
+       "reach_R_chain": 120014,
+       "reach_R_node": 36873,
+       "reach_R_op": 1290201,
+       "redb/data_pages_unreachable": 46904,
+       "redb/system_directory": 39950,
+       "redb/system_pages_unreachable": 39949,
+       "redb/user_directory": 39950,
+       "request_chunks": 89996,
+       "requests": 97763
+      },
+      "reach_last_write_pages": {
+       "reach_L_chain": 120014,
+       "reach_L_node": 37657,
+       "reach_L_op": 1298092,
+       "reach_L_revoke": 0,
+       "reach_R_chain": 120014,
+       "reach_R_node": 36873,
+       "reach_R_op": 1290201
+      },
+      "reach_pages_written_bounds": {
+       "lower": 2902851,
+       "lower_share_of_page_visits": 0.49270787169656194,
+       "upper": 3415778,
+       "upper_share_of_page_visits": 0.5797682032484406
+      },
+      "superseded_page_visits": 509018,
+      "total_page_visits": 5891627,
+      "unclassified_last_write_pages": 0,
+      "unreachable_last_write_pages": 3909
+     },
+     "input_store_sha256": "887e978fb0855b9735b7c7317279b34be39087da53421a6cde8ae0983287f09c",
+     "label": "verified",
+     "memory": {
+      "cgroup_current_bytes": 764522496,
+      "cgroup_peak_bytes": 768000000,
+      "resident_bytes": 305684480,
+      "resident_peak_bytes": 331915264
+     },
+     "original_snapshot": [
+      [
+       "reach_L_op",
+       [
+        1108076,
+        4,
+        26782,
+        259,
+        66788276,
+        9805200,
+        34166460
+       ]
+      ],
+      [
+       "reach_R_op",
+       [
+        1108076,
+        4,
+        24710,
+        259,
+        60933940,
+        9733207,
+        31605877
+       ]
+      ],
+      [
+       "reach_L_node",
+       [
+        1519445,
+        4,
+        18333,
+        327,
+        62335754,
+        12899247,
+        1196359
+       ]
+      ],
+      [
+       "reach_R_node",
+       [
+        1438944,
+        4,
+        17364,
+        310,
+        59044483,
+        12215935,
+        1132286
+       ]
+      ],
+      [
+       "reach_L_chain",
+       [
+        30346,
+        3,
+        187,
+        4,
+        515882,
+        250340,
+        16114
+       ]
+      ],
+      [
+       "reach_R_chain",
+       [
+        30346,
+        3,
+        187,
+        4,
+        515882,
+        250340,
+        16114
+       ]
+      ],
+      [
+       "reach_L_revoke",
+       [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+       ]
+      ]
+     ],
+     "page_size_bytes": 4096,
+     "partition_by_construction": "Attributed, unreachable and unclassified last writes, plus superseded visits, partition the traced page visits.",
+     "raw_stream_sha256": "41c9910529dc2db5140f2dfd2b3b4dbf187ac535776f44eef710786e3ce0370d",
+     "reconciled": "Trace calls, bytes and syncs match counters at the same backend hook, checking completeness of the trace window.",
+     "replay_snapshot": [
+      [
+       "reach_L_op",
+       [
+        1108076,
+        4,
+        26782,
+        259,
+        66788276,
+        9805200,
+        34166460
+       ]
+      ],
+      [
+       "reach_R_op",
+       [
+        1108076,
+        4,
+        24710,
+        259,
+        60933940,
+        9733207,
+        31605877
+       ]
+      ],
+      [
+       "reach_L_node",
+       [
+        1519445,
+        4,
+        18333,
+        327,
+        62335754,
+        12899247,
+        1196359
+       ]
+      ],
+      [
+       "reach_R_node",
+       [
+        1438944,
+        4,
+        17364,
+        310,
+        59044483,
+        12215935,
+        1132286
+       ]
+      ],
+      [
+       "reach_L_chain",
+       [
+        30346,
+        3,
+        187,
+        4,
+        515882,
+        250340,
+        16114
+       ]
+      ],
+      [
+       "reach_R_chain",
+       [
+        30346,
+        3,
+        187,
+        4,
+        515882,
+        250340,
+        16114
+       ]
+      ],
+      [
+       "reach_L_revoke",
+       [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+       ]
+      ]
+     ],
+     "setup_frames_sha256": "21e3ca80cd7f5c572b77dc8b5dd26c525002a1b5e14aa8c7475c064b969342a9",
+     "setup_store_sha256": "f4094470350b163927410c7a285dcd2e8368854dcc7a30d0e58c8b47cedac0e6",
+     "table_stat_fields": [
+      "rows",
+      "tree_height",
+      "leaf_pages",
+      "branch_pages",
+      "stored_bytes",
+      "metadata_bytes",
+      "fragmented_bytes"
+     ],
+     "timed_worker_storage_io_including_open": [
+      2098466,
+      8672584009,
+      5891030,
+      23980352192,
+      39952,
+      1
+     ],
+     "whole_file_stats": {
+      "distinct_pages_per_tx": {
+       "count": 39950,
+       "max": 483,
+       "mean": 134.7336420525657,
+       "p50": 46,
+       "p95": 453,
+       "p99": 465,
+       "sum": 5382609
+      },
+      "file_pages_covered": {
+       "count": 39950,
+       "max": 566,
+       "mean": 147.47501877346684,
+       "p50": 46,
+       "p95": 507,
+       "p99": 526,
+       "sum": 5891627
+      },
+      "rewrites_within_tx": {
+       "count": 39950,
+       "max": 106,
+       "mean": 12.741376720901126,
+       "p50": 0,
+       "p95": 60,
+       "p99": 69,
+       "sum": 509018
+      },
+      "syncs": {
+       "count": 39950,
+       "max": 2,
+       "mean": 1.0000250312891115,
+       "p50": 1,
+       "p95": 1,
+       "p99": 1,
+       "sum": 39951
+      },
+      "write_calls": {
+       "count": 39950,
+       "max": 566,
+       "mean": 147.46533166458073,
+       "p50": 46,
+       "p95": 507,
+       "p99": 526,
+       "sum": 5891240
+      },
+      "written_bytes": {
+       "count": 39950,
+       "max": 2314560,
+       "mean": 600281.6768961202,
+       "p50": 184640,
+       "p95": 2072896,
+       "p99": 2150720,
+       "sum": 23981252992
+      }
+     },
+     "write_trace_sha256": "ca9a23669c542f0df35bdac6d9e3e097df074efea70bea4dc32635f7f73b9021"
+    },
+    "run_validity": "valid"
+   }
+  },
+  "k6": {
+   "command": "docker --context desktop-linux run --platform linux/arm64 --name p2d3-official-1797259800-50346-k6 --cidfile /private/tmp/p2d3-official-2822122bc/results/measurements/k6.cid --memory=768000000 --memory-swap=768000000 --cpuset-cpus=0\\,1 --mount type=volume\\,src=p2d3-official-1797259800-50346-data\\,dst=/data p2d3-official-1797259800-50346:arm64 p2d-k6 --work-dir /data/p2d3-official-1797259800-50346-k6 --run-validity valid --store-dir /data",
+   "exit": 0,
+   "output": {
+    "machine": {
+     "hardware": "aarch64",
+     "os": "Linux 08093b0da696 7.0.14-linuxkit #1 SMP PREEMPT Fri Oct 30 13:45:20 UTC 2026 aarch64 GNU/Linux",
+     "profile": "release",
+     "role": "standalone container measurement",
+     "source": {
+      "commit": "2822122bcdd68ffb0443d64be25c1741dbafa265",
+      "working_tree_diff_sha256": null
+     },
+     "toolchain": "rustc 1.97.0 (2d8144b78 2026-07-07) | binary: rustc | commit-hash: 2d8144b7880597b6e6d3dfd63a9a9efae3f533d3 | commit-date: 2026-07-07 | host: aarch64-unknown-linux-gnu | release: 1.97.0 | LLVM version: 22.1.6",
+     "uptime_before": "15:35:12 up 45 min,  0 users,  load average: 1.37, 1.08, 0.72"
+    },
+    "measurement": "p2d-k6",
+    "result": {
+     "cache": "new redb handle on a disposable copy; OS page cache retained",
+     "label": "verified",
+     "memory": {
+      "cgroup_current_bytes": 695947264,
+      "cgroup_peak_bytes": 768000000,
+      "resident_bytes": 81330176,
+      "resident_peak_bytes": 98877440
+     },
+     "quick_repair_source": "K6 enables quick repair through metrics_checkpoint. Production store transactions never call set_quick_repair.",
+     "run_peak_heap_bytes": 73065701,
+     "samples": [
+      {
+       "clean": false,
+       "kill_status": "signal: 9 (SIGKILL)",
+       "profile": {
+        "full_repair_callbacks": 3,
+        "holds_and_delivery_ns": 204213958,
+        "i4_frame_count_ns": 209,
+        "i4_rows": {
+         "dag_log": 1108076,
+         "ops": 1108076,
+         "pending": 0
+        },
+        "lock_ns": 10583,
+        "other_ns": 367501,
+        "primary_ns": 258917,
+        "redb_ns": 13833077881,
+        "total_ns": {
+         "count": 1,
+         "max": 14121787882,
+         "mean": 14121787882.0,
+         "p50": 14121787882,
+         "p95": 14121787882,
+         "p99": 14121787882,
+         "sum": 14121787882
+        },
+        "tree_ns": 83859042
+       },
+       "redb_recovery_required": true,
+       "redb_two_phase_commit": false,
+       "repair_mode": "full",
+       "tree_heads": 5
+      },
+      {
+       "clean": true,
+       "kill_status": "signal: 9 (SIGKILL)",
+       "profile": {
+        "full_repair_callbacks": 0,
+        "holds_and_delivery_ns": 205771250,
+        "i4_frame_count_ns": 41,
+        "i4_rows": {
+         "dag_log": 1108076,
+         "ops": 1108076,
+         "pending": 0
+        },
+        "lock_ns": 7959,
+        "other_ns": 493374,
+        "primary_ns": 271750,
+        "redb_ns": 121375,
+        "total_ns": {
+         "count": 1,
+         "max": 289581875,
+         "mean": 289581875.0,
+         "p50": 289581875,
+         "p95": 289581875,
+         "p99": 289581875,
+         "sum": 289581875
+        },
+        "tree_ns": 82916167
+       },
+       "redb_recovery_required": false,
+       "redb_two_phase_commit": true,
+       "repair_mode": "full",
+       "tree_heads": 5
+      },
+      {
+       "clean": false,
+       "kill_status": "signal: 9 (SIGKILL)",
+       "profile": {
+        "full_repair_callbacks": 0,
+        "holds_and_delivery_ns": 12855417,
+        "i4_frame_count_ns": 83,
+        "i4_rows": {
+         "dag_log": 1108076,
+         "ops": 1108076,
+         "pending": 0
+        },
+        "lock_ns": 4583,
+        "other_ns": 199460,
+        "primary_ns": 43708,
+        "redb_ns": 241958,
+        "total_ns": {
+         "count": 1,
+         "max": 67613792,
+         "mean": 67613792.0,
+         "p50": 67613792,
+         "p95": 67613792,
+         "p99": 67613792,
+         "sum": 67613792
+        },
+        "tree_ns": 54268666
+       },
+       "redb_recovery_required": true,
+       "redb_two_phase_commit": true,
+       "repair_mode": "quick",
+       "tree_heads": 5
+      },
+      {
+       "clean": true,
+       "kill_status": "signal: 9 (SIGKILL)",
+       "profile": {
+        "full_repair_callbacks": 0,
+        "holds_and_delivery_ns": 10672208,
+        "i4_frame_count_ns": 84,
+        "i4_rows": {
+         "dag_log": 1108076,
+         "ops": 1108076,
+         "pending": 0
+        },
+        "lock_ns": 5000,
+        "other_ns": 359333,
+        "primary_ns": 35667,
+        "redb_ns": 130917,
+        "total_ns": {
+         "count": 1,
+         "max": 63520875,
+         "mean": 63520875.0,
+         "p50": 63520875,
+         "p95": 63520875,
+         "p99": 63520875,
+         "sum": 63520875
+        },
+        "tree_ns": 52317750
+       },
+       "redb_recovery_required": false,
+       "redb_two_phase_commit": true,
+       "repair_mode": "quick",
+       "tree_heads": 5
+      }
+     ],
+     "store_sha256": "887e978fb0855b9735b7c7317279b34be39087da53421a6cde8ae0983287f09c"
+    },
+    "run_validity": "valid"
+   }
+  }
+ },
+ "run_validity": "valid",
+ "uncommitted": {
+  "18f1268a952e2abd-1.raw.jsonl": {
+   "bytes": 67823679,
+   "sha256": "41c9910529dc2db5140f2dfd2b3b4dbf187ac535776f44eef710786e3ce0370d"
+  },
+  "m7-writes.jsonl": {
+   "bytes": 154516043,
+   "sha256": "ca9a23669c542f0df35bdac6d9e3e097df074efea70bea4dc32635f7f73b9021"
+  }
+ },
+ "saturation": {
+  "backend_data_sync_calls": 17783,
+  "cache": "cold store open; redb and OS page caches left in place",
+  "elapsed_ns_including_final_transaction": 20000941260,
+  "fsyncs_per_second": {
+   "count": 20,
+   "max": 1100,
+   "p50": 1058,
+   "p95": 1084,
+   "p99": 1100,
+   "sum": 17782
+  },
+  "platform": [
+   "linux",
+   "aarch64"
+  ],
+  "prepared": 25000,
+  "prepared_request_ids_and_digests_sha256": "345a9ce2c11547f18f26059bb0ed2dd964f70e64bdf8bfbf603396572202a783",
+  "profile": "release",
+  "rate_buckets": "one-second bins by transaction return, with backend sync calls assigned to the same bin; the transaction crossing the end is in totals only",
+  "replica_budget_bytes": 192937984,
+  "schema": "deve-proto-bench/spike2-saturation/v1",
+  "seconds": 20,
+  "setup_frames_sha256": "21e3ca80cd7f5c572b77dc8b5dd26c525002a1b5e14aa8c7475c064b969342a9",
+  "single_writer": "pre-signed one-scalar insert in each Immediate signed-entry transaction; continuous submissions without other load or viewers",
+  "source": {
+   "commit": "2822122bcdd68ffb0443d64be25c1741dbafa265",
+   "working_tree_diff_sha256": null
+  },
+  "toolchain": "rustc 1.97.0 (2d8144b78 2026-07-07) | binary: rustc | commit-hash: 2d8144b7880597b6e6d3dfd63a9a9efae3f533d3 | commit-date: 2026-07-07 | host: aarch64-unknown-linux-gnu | release: 1.97.0 | LLVM version: 22.1.6",
+  "transaction_latency": {
+   "count": 17783,
+   "max_ns": 27560584,
+   "p50_ns": 943833,
+   "p95_ns": 2692292,
+   "p99_ns": 3454125,
+   "sum_ns": 19999274908
+  },
+  "transactions": 17783,
+  "transactions_per_second": {
+   "count": 20,
+   "max": 1100,
+   "p50": 1058,
+   "p95": 1084,
+   "p99": 1100,
+   "sum": 17782
+  }
+ }
+}
