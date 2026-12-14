@@ -456,7 +456,7 @@ pub struct Gate {
     pub threshold: u64,
     /// The measured value (ns or bytes), if any, on any run.
     pub measured: Option<u64>,
-    /// `pass`, `fail` or `not_evaluated`.
+    /// `pass`, `fail`, `observed` or `not_evaluated`.
     pub verdict: &'static str,
     /// Why the verdict is `not_evaluated` or `fail`.
     pub reasons: Vec<String>,
@@ -1524,8 +1524,8 @@ pub fn host_block() -> serde_json::Value {
     v
 }
 
-/// Why a run is not official (module docs, "Eligibility").
-pub fn eligibility(
+/// Failed qualification checks for the declared role (module docs, "Eligibility").
+fn qualification_failures(
     params: &RunParams,
     meta: &SetupMeta,
     launch: &LaunchFacts,
@@ -1537,9 +1537,6 @@ pub fn eligibility(
     let mut r = Vec::new();
     // The role comes from the receipt alone (B6 second delta review 4).
     let production = rc.request_plan.is_some();
-    if rc.role != Role::Official && !production {
-        r.push("a diagnostic run (--role diagnostic): never an official verdict".to_string());
-    }
     // What the official preflight found (an official run with any of these
     // never started; a diagnostic run records them).
     r.extend(rc.official_preflight.iter().cloned());
@@ -1591,7 +1588,12 @@ pub fn eligibility(
     // run needs no checkout and no git.
     match &rc.build_check {
         None => r.push("no build receipt was checked (--build-receipt PATH)".to_string()),
-        Some(b) => r.extend(b.failures.iter().cloned()),
+        Some(b) => {
+            r.extend(b.failures.iter().cloned());
+            if rc.role == Role::Official && b.receipt.as_ref().is_some_and(|r| !r.clean) {
+                r.push("a diagnostic source overlay cannot qualify for an official run".into());
+            }
+        }
     }
     // The load the worker actually ran: the plan's constants, never values
     // read back from the manifest.
@@ -2637,8 +2639,9 @@ pub fn assemble(
         end_content_failures,
     };
 
-    // Gates: one eligibility check for both (module docs).
-    let reasons = super::harness::eligibility(
+    // Diagnostics run the qualification checks for their role. The declared
+    // role also determines whether those checks can support an official result.
+    let mut reasons = qualification_failures(
         params,
         meta,
         &launch,
@@ -2652,11 +2655,18 @@ pub fn assemble(
             meta.imports.len(),
             launch.receipt.request_plan.is_some(),
         );
+    let checks_passed = reasons.is_empty() && complete && correctness.passed;
+    let rc = &launch.receipt;
+    if rc.role == Role::Diagnostic {
+        reasons.insert(
+            0,
+            "a diagnostic run (--role diagnostic): never an official verdict".into(),
+        );
+    }
     let eligibility = Eligibility {
         eligible: reasons.is_empty(),
         reasons: reasons.clone(),
     };
-    let rc = &launch.receipt;
     let swap_used = swap_evidence(&rc.launch_cgroup.at_launch, &rc.cgroup_end);
     let oom = oom_attribution(
         &rc.worker_exit,
@@ -2688,9 +2698,8 @@ pub fn assemble(
     let mut gates = BTreeMap::new();
     gates.insert("keystroke_materialization_p95", keystroke);
     gates.insert("whole_process_peak", memory_gate);
-    let valid_production =
-        !production.is_null() && eligibility.eligible && complete && correctness.passed;
     if !production.is_null() {
+        let official_result = rc.role == Role::Official && checks_passed;
         production["unmeasured_fields"] = serde_json::json!({
             "note": "not measured on the production path",
             "fields": [
@@ -2709,7 +2718,7 @@ pub fn assemble(
             ("whole_process_peak", PEAK_BYTES),
         ] {
             let g = gates.get_mut(name).expect("observation");
-            g.verdict = if valid_production {
+            g.verdict = if official_result {
                 "observed"
             } else {
                 "not_evaluated"
@@ -2717,10 +2726,13 @@ pub fn assemble(
             production[name] = serde_json::json!({
                 "threshold": threshold, "measured": g.measured,
                 "over_target": g.measured.map(|n| n > threshold),
-                "classification": if valid_production { "observed" } else { "diagnostic" },
+                "classification": if official_result { "observed" } else { "diagnostic" },
             });
         }
-        production["d44_verdict"] = serde_json::json!(if valid_production {
+        if !official_result && production["d44_measurements"].is_object() {
+            production["d44_measurements"]["classification"] = serde_json::json!("diagnostic");
+        }
+        production["d44_verdict"] = serde_json::json!(if official_result {
             match production["d44_measurements"]["within_d44_bounds"].as_bool() {
                 Some(true) => "pass",
                 Some(false) => "fail",
@@ -2729,8 +2741,11 @@ pub fn assemble(
         } else {
             "not_evaluated"
         });
-        production["validity"] =
-            serde_json::json!(if valid_production { "valid" } else { "invalid" });
+        production["validity"] = serde_json::json!(match (checks_passed, rc.role) {
+            (true, Role::Official) => "valid",
+            (true, Role::Diagnostic) => "diagnostic_checks_passed",
+            (false, _) => "invalid",
+        });
     }
 
     let before_end_check = phases.iter().find(|p| p.phase == "before_end_check");
@@ -2805,7 +2820,7 @@ pub fn assemble(
         certifies: if production.is_null() {
             CERTIFIES
         } else if rc.role == Role::Diagnostic {
-            "A valid diagnostic evaluates D44 on this run. D41 latency and worker VmHWM are diagnostic observations."
+            "D44 measurements, D41 latency and worker VmHWM are diagnostic data."
         } else {
             "On a valid official run, D44 binds the production-store index. D41 latency and worker VmHWM are observations."
         },

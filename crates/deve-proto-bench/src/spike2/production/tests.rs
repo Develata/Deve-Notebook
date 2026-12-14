@@ -1204,6 +1204,107 @@ fn p2d3_import_op_samples_end_at_the_slice_commit() {
 }
 
 #[test]
+fn p2d3_report_reserves_official_verdicts_for_qualified_official_runs() {
+    let (f, setup, p, raw) = completed_import("report-role");
+    let raw = serde_json::to_vec(&raw).unwrap();
+    let render = |launch: &LaunchFacts| {
+        assemble(
+            &p,
+            &setup.meta,
+            serde_json::from_slice(&raw).unwrap(),
+            launch.clone(),
+        )
+    };
+    let assert_gates = |art: &crate::spike2::harness::Artifact, verdict, classification| {
+        for gate in ["keystroke_materialization_p95", "whole_process_peak"] {
+            assert_eq!(art.gates[gate].verdict, verdict);
+            assert_eq!(art.production[gate]["classification"], classification);
+        }
+    };
+    let mut launch = f.launch(&setup, &p);
+    let official = render(&launch);
+    assert!(official.eligibility.eligible);
+    assert_eq!(official.production["validity"], "valid");
+    let within_bounds = official.production["d44_measurements"]["within_d44_bounds"]
+        .as_bool()
+        .unwrap();
+    assert_eq!(
+        official.production["d44_verdict"],
+        if within_bounds { "pass" } else { "fail" },
+    );
+    assert_gates(&official, "observed", "observed");
+
+    let confirmation = launch
+        .host_evidence
+        .as_mut()
+        .unwrap()
+        .files
+        .remove(receipt::OPERATOR_CONFIRMATION_FILE)
+        .unwrap();
+    let unconfirmed = render(&launch);
+    assert_eq!(unconfirmed.production["validity"], "invalid");
+    assert_eq!(unconfirmed.production["d44_verdict"], "not_evaluated");
+    assert_gates(&unconfirmed, "not_evaluated", "diagnostic");
+
+    // A successful check of the dirty candidate binds the overlay to the binary.
+    launch.receipt.role = Role::Diagnostic;
+    launch.receipt.build_check.as_mut().unwrap().receipt = Some(receipt::BuildReceipt {
+        schema: receipt::BUILD_RECEIPT_SCHEMA.into(),
+        commit: "0".repeat(40),
+        clean: false,
+        candidate_source_sha256: Some("a".repeat(64)),
+        rustc: None,
+        cargo: None,
+        profile: "release".into(),
+        binary_path: "/test".into(),
+        binary_sha256: "b".repeat(64),
+        made_unix: 100,
+        build_command: String::new(),
+    });
+    let diagnostic = render(&launch);
+    assert!(diagnostic.complete && diagnostic.correctness.passed);
+    assert!(!diagnostic.eligibility.eligible);
+    assert_eq!(diagnostic.eligibility.reasons.len(), 1);
+    assert_eq!(
+        diagnostic.production["validity"],
+        "diagnostic_checks_passed"
+    );
+    assert_eq!(diagnostic.production["d44_verdict"], "not_evaluated");
+    assert_eq!(
+        diagnostic.production["d44_measurements"]["within_d44_bounds"],
+        within_bounds,
+    );
+    assert_eq!(
+        diagnostic.production["d44_measurements"]["classification"],
+        "diagnostic",
+    );
+    assert_gates(&diagnostic, "not_evaluated", "diagnostic");
+
+    let mut failing_diagnostic = launch.clone();
+    failing_diagnostic.receipt.cgroup_end.memory_swap_peak = Some(4096);
+    let invalid = render(&failing_diagnostic);
+    assert!(!invalid.correctness.passed);
+    assert_eq!(invalid.production["validity"], "invalid");
+    assert_eq!(invalid.production["d44_verdict"], "not_evaluated");
+    assert_gates(&invalid, "not_evaluated", "diagnostic");
+
+    launch.receipt.role = Role::Official;
+    launch
+        .host_evidence
+        .as_mut()
+        .unwrap()
+        .files
+        .insert(receipt::OPERATOR_CONFIRMATION_FILE.into(), confirmation);
+    let official_with_overlay = render(&launch);
+    assert_eq!(official_with_overlay.production["validity"], "invalid");
+    assert_eq!(
+        official_with_overlay.production["d44_verdict"],
+        "not_evaluated"
+    );
+    assert_gates(&official_with_overlay, "not_evaluated", "diagnostic");
+}
+
+#[test]
 fn p2d3_tampered_import_oracle_file_invalidates_the_report() {
     let (f, mut setup, p, raw) = completed_import("tampered-import-oracle");
     let launch = f.launch(&setup, &p);

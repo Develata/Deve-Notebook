@@ -53,9 +53,17 @@ macro_rules! differential_budget {
 #[cfg(feature = "store-metrics")]
 differential_budget!(hot_budget_zero, 0);
 #[cfg(feature = "store-metrics")]
-const SMALL_BUDGET: u64 = 4_643;
+/// Between two and three fixed terms, so no three replicas fit. With the
+/// current fixtures two small replicas (4,757 B each) fit, and the shared
+/// differential suites keep two resident and evict (a probe in
+/// `Hot::publish`, 2026-12-15: 21 tests evict, 161 evictions); the bounds
+/// alone do not guarantee that.
+const SMALL_BUDGET: u64 = 10_000;
 #[cfg(feature = "store-metrics")]
-const _: () = assert!(SMALL_BUDGET < deve_ledger::store::JudgingReplica::COEFFICIENTS[3]);
+const _: () = {
+    let fixed = deve_ledger::store::JudgingReplica::COEFFICIENTS[3];
+    assert!(SMALL_BUDGET >= 2 * fixed && SMALL_BUDGET < 3 * fixed);
+};
 #[cfg(feature = "store-metrics")]
 differential_budget!(hot_budget_small, super::SMALL_BUDGET);
 #[cfg(feature = "store-metrics")]

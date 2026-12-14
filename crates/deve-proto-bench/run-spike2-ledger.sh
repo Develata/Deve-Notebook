@@ -178,8 +178,9 @@ cat "$evidence/report.log"
 measure_status=skipped
 local_receipt=$evidence/results/$(basename "$receipt")
 report_path=$evidence/results/spike2.json
-validity=$(jq -er '.production.validity | select(. == "valid" or . == "invalid")' \
-    "$report_path" 2>/dev/null) || validity=unavailable
+validity=$(jq -er '
+    .production.validity | select(. == "valid" or . == "diagnostic_checks_passed" or . == "invalid")
+' "$report_path" 2>/dev/null) || validity=unavailable
 if [[ $(cat "$host/container-wait.txt") = 0 && -f $local_receipt ]] \
         && [[ $validity != unavailable ]] \
         && jq -e '.complete == true' "$report_path" >/dev/null; then
@@ -194,11 +195,11 @@ if [[ $measure_status = 4 ]]; then
     echo "The $role report and worker receipt have different run identities. See $report_path and $local_receipt." >&2
     exit 1
 fi
-if [[ $status != 0 || $validity != valid ]]; then
+if [[ $status != 0 || $validity = invalid || $validity = unavailable ]]; then
     echo "The $role run failed or was invalid. See $report_path." >&2
     exit 1
 fi
 if [[ $measure_status != 0 ]]; then
-    echo "The $role run was valid. Post-run measurements did not all complete." >&2
+    echo "The $role run passed its checks. Post-run measurements did not all complete." >&2
     exit 3
 fi

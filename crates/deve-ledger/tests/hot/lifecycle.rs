@@ -12,6 +12,11 @@ use deve_model::DocId;
 use std::cell::Cell;
 use std::rc::Rc;
 
+#[cfg(feature = "store-metrics")]
+use crate::{fixture::make_doc, support::Signed};
+#[cfg(feature = "store-metrics")]
+use deve_model::{NodeId, OpId};
+
 fn resident(store: &Store, expected: &[(DocId, u64)]) {
     assert_eq!(store.test_hot(), expected);
     store.test_check_hot().unwrap();
@@ -267,10 +272,75 @@ fn hot_differential_three_budgets_and_raise_after_hold() {
 
 #[cfg(feature = "store-metrics")]
 #[test]
-fn hot_budget_small_drops_each_judging_replica_between_transactions() {
+fn hot_budget_four_replicas_differential_evicts_least_recently_used_replica() {
+    const FOUR_REPLICA_BUDGET: u64 = 20_000;
     let dir = Directory::new();
     let world = World::build();
-    let mut store = start(&dir, hot_options(super::SMALL_BUDGET));
+    let mut store = start(&dir, hot_options(FOUR_REPLICA_BUDGET));
+    let mut ledger = Ledger::new(repo("R1"), &descriptor(), &[1]).unwrap();
+    let mut deliver = |store: &mut Store, op: &Signed| {
+        let wire = frame(op);
+        let expected = ledger.deliver(&wire);
+        assert_eq!(expected, Response::New(State::Admitted), "{:?}", op.op);
+        assert_eq!(store.deliver(&wire, NO_TIME).unwrap(), expected);
+        assert_eq!(store.snapshot().unwrap(), ledger.snapshot());
+        store.test_check_hot().unwrap();
+    };
+
+    for name in ["g1", "c0"] {
+        deliver(&mut store, world.get(name));
+    }
+    let a = first_doc(&world);
+    let mut previous = world.id("c0");
+    let [b, c, d, e] = [
+        (1_000, "b.md"),
+        (1_001, "c.md"),
+        (1_002, "d.md"),
+        (1_003, "e.md"),
+    ]
+    .map(|(intent, name)| {
+        let create = tree(&world, &[previous], make_doc(name), intent);
+        deliver(&mut store, &create);
+        previous = create.id;
+        NodeId(create.id.0)
+    });
+    let resident_docs = |store: &Store| {
+        store
+            .test_hot()
+            .into_iter()
+            .map(|(doc, _)| doc)
+            .collect::<Vec<_>>()
+    };
+    let inserts = [(2_000, a), (2_001, b), (2_002, c), (2_003, d), (2_004, e)]
+        .map(|(intent, doc)| doc_edit(&world, doc, insert(0, "x"), &[], &[OpId(doc.0)], intent));
+    for op in &inserts[..4] {
+        deliver(&mut store, op);
+    }
+    assert_eq!(resident_docs(&store), [d, c, b, a]);
+
+    let refresh_a = doc_edit(&world, a, insert(1, "y"), &[inserts[0].id], &[], 2_005);
+    deliver(&mut store, &refresh_a);
+    assert_eq!(resident_docs(&store), [a, d, c, b]);
+    let before: u64 = store.test_hot().iter().map(|(_, charge)| charge).sum();
+    deliver(&mut store, &inserts[4]);
+    assert_eq!(resident_docs(&store), [e, a, d, c]);
+    let after = store.test_hot();
+    let incoming = after[0].1;
+    assert!(before + incoming > FOUR_REPLICA_BUDGET);
+    println!(
+        "budget={} B, MRU to LRU [A,D,C,B] ({before} B) + E ({incoming} B) -> [E,A,D,C] ({} B); evicted B",
+        FOUR_REPLICA_BUDGET,
+        after.iter().map(|(_, charge)| charge).sum::<u64>(),
+    );
+}
+
+#[cfg(feature = "store-metrics")]
+#[test]
+fn hot_budget_below_fixed_term_drops_each_judging_replica_between_transactions() {
+    const SUB_FIXED_TERM_BUDGET: u64 = deve_ledger::store::JudgingReplica::COEFFICIENTS[3] - 1;
+    let dir = Directory::new();
+    let world = World::build();
+    let mut store = start(&dir, hot_options(SUB_FIXED_TERM_BUDGET));
     seed(&mut store, &world, &["g1", "c0"]);
     store.set_a3_counting(true);
     admit(&mut store, world.get("t0"));
