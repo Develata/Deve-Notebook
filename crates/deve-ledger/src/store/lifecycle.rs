@@ -55,7 +55,10 @@ pub(super) fn open(
 ) -> Result<Store> {
     let versions = Versions::new(options)?;
     let directory = directory.canonicalize().map_err(missing)?;
-    let lock = publication_lock(&directory)?;
+    let lock = || publication_lock(&directory);
+    #[cfg(feature = "store-metrics")]
+    let lock = || super::metrics_open::timed(|p| &mut p.lock, lock);
+    let lock = lock()?;
     open_locked(&directory, lock, pin, options, versions, clock)
 }
 
@@ -105,27 +108,45 @@ fn open_locked(
     #[cfg(feature = "testkit")]
     let observations = super::testkit::Observations::new(options.a3_counting);
     let (root_key, old_limits, tree, held, retained_delivery_bytes) = {
-        let txn = db.begin_read()?;
-        let (root_key, old) = binding(&txn, pin)?;
-        let rows = ReadRows::read(&txn)?;
-        if options
-            .limits
-            .fields()
-            .into_iter()
-            .zip(old.fields())
-            .any(|(new, old)| new < old)
-        {
-            return Err(StoreError::LimitsLowered);
-        }
-        super::disk::check_frame_count(&rows)?;
+        let primary = || {
+            let txn = db.begin_read()?;
+            let (root_key, old) = binding(&txn, pin)?;
+            let rows = ReadRows::read(&txn)?;
+            if options
+                .limits
+                .fields()
+                .into_iter()
+                .zip(old.fields())
+                .any(|(new, old)| new < old)
+            {
+                return Err(StoreError::LimitsLowered);
+            }
+            let check = || super::disk::check_frame_count(&rows);
+            #[cfg(feature = "store-metrics")]
+            let check = || super::metrics_open::timed(|p| &mut p.frame_count, check);
+            check()?;
+            Ok::<_, StoreError>((root_key, old, rows))
+        };
+        #[cfg(feature = "store-metrics")]
+        let primary = || super::metrics_open::timed(|p| &mut p.primary, primary);
+        let (root_key, old, rows) = primary()?;
         let load = || engine::load_tree(&rows, &versions, Target::Tree);
         #[cfg(feature = "testkit")]
         let load = || observations.load(load);
+        #[cfg(feature = "store-metrics")]
+        let load = || super::metrics_open::timed(|p| &mut p.tree, load);
         let tree = load()?;
         #[cfg(feature = "testkit")]
         super::crash::barrier("open_tree", "install");
-        let held = super::reads::held_docs(&rows)?;
-        let retained_bytes = commits::retained_bytes(&rows)?;
+        let scans = || {
+            Ok::<_, StoreError>((
+                super::reads::held_docs(&rows)?,
+                commits::retained_bytes(&rows)?,
+            ))
+        };
+        #[cfg(feature = "store-metrics")]
+        let scans = || super::metrics_open::timed(|p| &mut p.scans, scans);
+        let (held, retained_bytes) = scans()?;
         (root_key, old, tree, held, retained_bytes)
     };
     let mut store = Store {
@@ -265,24 +286,35 @@ fn connect(
     let backend = FileBackend::new(file);
     #[cfg(feature = "testkit")]
     super::crash::barrier("lock_probe", "before");
-    if !backend
-        .try_lock_range(Unbounded, Unbounded)
-        .map_err(|e| StoreError::LocksUnsupported(e.into()))?
-    {
-        return Err(StoreError::StoreLocked);
-    }
-    backend
-        .unlock_range(Unbounded, Unbounded)
-        .map_err(|e| StoreError::LocksUnsupported(e.into()))?;
-    #[cfg(feature = "testkit")]
-    super::crash::barrier("lock_probe", "after");
+    let lock = || {
+        if !backend
+            .try_lock_range(Unbounded, Unbounded)
+            .map_err(|e| StoreError::LocksUnsupported(e.into()))?
+        {
+            return Err(StoreError::StoreLocked);
+        }
+        backend
+            .unlock_range(Unbounded, Unbounded)
+            .map_err(|e| StoreError::LocksUnsupported(e.into()))?;
+        #[cfg(feature = "testkit")]
+        super::crash::barrier("lock_probe", "after");
+        Ok(())
+    };
+    #[cfg(feature = "store-metrics")]
+    let lock = || super::metrics_open::timed(|p| &mut p.lock, lock);
+    lock()?;
     #[cfg(any(feature = "testkit", feature = "store-metrics"))]
     let backend = super::backend::ObservedFile::new(backend, io.clone());
     let mut builder = Builder::new();
     builder.set_cache_size(CACHE_BYTES);
     #[cfg(feature = "testkit")]
     super::crash::configure(&mut builder);
-    builder.create_with_backend(backend).map_err(|e| match e {
+    #[cfg(feature = "store-metrics")]
+    super::metrics_open::configure(&mut builder);
+    let connect = || builder.create_with_backend(backend);
+    #[cfg(feature = "store-metrics")]
+    let connect = || super::metrics_open::timed(|p| &mut p.redb, connect);
+    connect().map_err(|e| match e {
         redb::DatabaseError::DatabaseAlreadyOpen => StoreError::StoreLocked,
         redb::DatabaseError::Storage(redb::StorageError::Corrupted(_)) => {
             StoreError::StoreCorrupt("redb")

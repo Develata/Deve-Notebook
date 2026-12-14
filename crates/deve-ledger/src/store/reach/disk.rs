@@ -8,8 +8,8 @@ use super::{Check, Choice, Dependency, IndexRows, Row, advance, covers, first_re
 use crate::State;
 use deve_model::{Frontier, Op, OpId, Payload};
 use redb::ReadableTable;
-#[cfg(feature = "testkit")]
-use {super::super::testkit::QueryWork, std::cell::Cell};
+#[cfg(any(feature = "testkit", feature = "store-metrics"))]
+use {super::super::QueryWork, std::cell::Cell};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::store) enum Index {
@@ -314,13 +314,13 @@ pub(in crate::store) fn measure_index_op(
 pub(in crate::store) struct Query<'a, T> {
     rows: &'a Rows<T>,
     index: Index,
-    #[cfg(feature = "testkit")]
+    #[cfg(any(feature = "testkit", feature = "store-metrics"))]
     work: Option<Cell<QueryWork>>,
 }
 
 impl<T: ReadableTable<Key, Value>> Nodes for Query<'_, T> {
     fn node(&self, id: Id) -> Result<Node> {
-        #[cfg(feature = "testkit")]
+        #[cfg(any(feature = "testkit", feature = "store-metrics"))]
         self.count(|w| w.node_rows += 1);
         read_node(self.rows, self.index.tables().1, id)
     }
@@ -331,25 +331,25 @@ impl<'a, T: ReadableTable<Key, Value>> Query<'a, T> {
         Self {
             rows,
             index,
-            #[cfg(feature = "testkit")]
+            #[cfg(any(feature = "testkit", feature = "store-metrics"))]
             work: None,
         }
     }
 
-    #[cfg(feature = "testkit")]
+    #[cfg(any(feature = "testkit", feature = "store-metrics"))]
     pub(in crate::store) fn measured(mut self) -> Self {
         self.work = Some(Cell::default());
         self
     }
 
-    #[cfg(feature = "testkit")]
+    #[cfg(any(feature = "testkit", feature = "store-metrics"))]
     pub(in crate::store) fn work(&self) -> QueryWork {
         self.work
             .as_ref()
             .map_or_else(QueryWork::default, Cell::get)
     }
 
-    #[cfg(feature = "testkit")]
+    #[cfg(any(feature = "testkit", feature = "store-metrics"))]
     fn count(&self, f: impl FnOnce(&mut QueryWork)) {
         if let Some(work) = &self.work {
             let mut w = work.get();
@@ -359,7 +359,7 @@ impl<'a, T: ReadableTable<Key, Value>> Query<'a, T> {
     }
 
     fn row(&self, id: OpId) -> Result<Row> {
-        #[cfg(feature = "testkit")]
+        #[cfg(any(feature = "testkit", feature = "store-metrics"))]
         self.count(|w| w.op_rows += 1);
         read_op(self.rows, self.index.tables().0, id)
     }
@@ -373,7 +373,7 @@ impl<'a, T: ReadableTable<Key, Value>> Query<'a, T> {
     }
 
     fn membership(&self, op: &Op, target: OpId, strict: bool) -> Result<bool> {
-        #[cfg(feature = "testkit")]
+        #[cfg(any(feature = "testkit", feature = "store-metrics"))]
         self.count(|w| w.primary_states += 1);
         if !self
             .rows
@@ -397,7 +397,7 @@ impl<'a, T: ReadableTable<Key, Value>> Query<'a, T> {
 
     fn below_dependencies(&self, op: &Op, chain: u64, pos: u64) -> Result<bool> {
         for &dep in self.index.deps(op) {
-            #[cfg(feature = "testkit")]
+            #[cfg(any(feature = "testkit", feature = "store-metrics"))]
             self.count(|w| w.probes += 1);
             if covers(self, self.row(dep)?, chain, pos)? {
                 return Ok(true);
@@ -414,7 +414,7 @@ impl<'a, T: ReadableTable<Key, Value>> Query<'a, T> {
         last[32..].fill(255);
         for entry in self.rows[Tab::ReachLRevoke].range(first.as_slice()..=last.as_slice())? {
             let (key, value) = entry?;
-            #[cfg(feature = "testkit")]
+            #[cfg(any(feature = "testkit", feature = "store-metrics"))]
             self.count(|w| w.revocation_rows += 1);
             let key = bytes::fixed::<40>(key.value())?;
             let chain = u64::from_be_bytes(bytes::fixed(&key[32..])?);
@@ -439,14 +439,14 @@ impl<'a, T: ReadableTable<Key, Value>> Query<'a, T> {
             Some(check) => check,
             None => super::antichain_choice(self, &members)?,
         };
-        #[cfg(feature = "testkit")]
+        #[cfg(any(feature = "testkit", feature = "store-metrics"))]
         self.count(|w| w.scan = Some(check == Check::Scan));
         super::antichain(
             self,
             &members,
             check,
             || {
-                #[cfg(feature = "testkit")]
+                #[cfg(any(feature = "testkit", feature = "store-metrics"))]
                 self.count(|w| match check {
                     Check::Scan => w.scan_entries += 1,
                     Check::Literal => w.literal_lookups += 1,

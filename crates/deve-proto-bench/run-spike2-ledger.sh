@@ -173,5 +173,15 @@ status=0
 "${docker_cmd[@]}" cp "$reporter:/data/ledger-setup.json" "$evidence/ledger-setup.json"
 "${docker_cmd[@]}" rm "$reporter" >/dev/null
 cat "$evidence/report.log"
-echo "Artifacts: $evidence/results (report exit $status, named volume $volume)"
-exit "$status"
+measure_status=0
+local_receipt=$evidence/results/$(basename "$receipt")
+if [[ $(cat "$host/container-wait.txt") = 0 && -f $local_receipt ]] \
+        && jq -e '.complete == true' "$evidence/results/spike2.json" >/dev/null; then
+    procedure=$build/src/crates/deve-proto-bench/run-spike2-measurements.sh
+    if [[ -n $candidate ]]; then procedure=$repo/crates/deve-proto-bench/run-spike2-measurements.sh; fi
+    "$procedure" \
+        "$name" "$image" "$volume" "$local_receipt" "$evidence/results/measurements" || measure_status=$?
+fi
+echo "Artifacts: $evidence/results (report exit $status, measurement exit $measure_status, named volume $volume)"
+if [[ $status != 0 ]]; then exit "$status"; fi
+exit "$measure_status"

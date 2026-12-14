@@ -283,3 +283,79 @@ rules in `docs/work/1b-b6.md` and record each rerun. D44 binds on a valid
 official run. The 16 ms keystroke p95 and 600,000,000-byte VmHWM are
 observations. Diagnostic and invalid runs preserve their samples with
 D44's official verdict unevaluated.
+
+### Standalone P2d-3 measurements
+
+Build the container measurements and the remaining Mac file and graph
+measurements in a single-package release build. The fixture build adds the
+ledger's A3 testkit for M2, H4 and A1. Keep its executable separate from the
+metrics-only build used by the timed worker.
+
+```bash
+E=/tmp/p2d3-diag-p2d3b2
+mkdir -p "$E/bin" "$E/p1"
+cargo build --locked --release -p deve-proto-bench --features metrics
+cp target/release/deve-proto-bench "$E/bin/metrics"
+cargo build --locked --release -p deve-proto-bench --features measurement-fixtures
+cp target/release/deve-proto-bench "$E/bin/fixtures"
+cp ~/gitclone/Deve-Notebook/target/p1/{setup,spike2}.redb "$E/p1/"
+```
+
+Set `CUT` to a completed production Spike 2 directory containing
+`ledger.redb`, `ledger-setup.json`, `ledger-setup.frames` and `imports.frames`.
+Set `RAW` to the raw JSONL named in its worker receipt and `BUDGET` to the
+receipt's replica budget. Set `SETUP` to a fresh setup directory for the same
+corpus, before the worker ran. The container procedure regenerates this
+setup in the ordinary setup process before launching the capped M7 replay.
+Each work directory must be new.
+Record `uptime` immediately before each Mac command and use
+`/usr/bin/time -l` to retain the process's maximum RSS in stderr.
+
+| Row | Standalone command |
+|---|---|
+| M1 | `"$E/bin/metrics" p2d-m1 --work-dir "$E/m1"` |
+| M2 | `"$E/bin/fixtures" p2d-m2 --work-dir "$E/m2"` |
+| M3 | `"$E/bin/metrics" p2d-m3 --work-dir "$E/m3" --vectors docs/research/2026-11-24-b5-vectors/vectors.json` |
+| M5 cold load | `"$E/bin/metrics" p2d-m5-cold --store-dir "$CUT" --work-dir "$E/m5-cold"` |
+| M6 | `"$E/bin/metrics" p2d-m6 --work-dir "$E/m6"` |
+| M7 | `"$E/bin/metrics" p2d-m7 --store-dir "$CUT" --raw "$RAW" --replica-budget "$BUDGET" --setup-dir "$SETUP" --work-dir "$E/m7"` |
+| M8 | `"$E/bin/metrics" p2d-m8 --store-dir "$CUT" --work-dir "$E/m8"` |
+| H4 | `"$E/bin/fixtures" p2d-h4 --work-dir "$E/h4"` |
+| A1 | `"$E/bin/fixtures" p2d-a1 --work-dir "$E/a1"` |
+| S3 | `"$E/bin/metrics" p2d-s3 --db "$E/p1/spike2.redb" --setup "$E/p1/setup.redb" --p1-record docs/research/2026-12-02-p1-reachability.json` |
+| K6 | `"$E/bin/metrics" p2d-k6 --store-dir "$CUT" --work-dir "$E/k6"` |
+
+The JSON reports name the build, machine, cache condition, digests and
+coverage. Mac timings are shared-machine diagnostics. Singleton cases report
+one sample. M1 measures each detail shape in its own process so allocator
+retention from the first shape does not affect the second. M6 also measures the
+automatic check selection on an independent copy. Its backend reads can come
+from the OS page cache. M8 compares the stable table answers, visible
+characters and control state, plus sampled index memberships. A rebuild
+intentionally starts a new delivery generation. The K6 child commits in
+the selected mode, acknowledges the checkpoint, and is killed with its
+handle live. The parent times the dirty open and the clean reopen after close.
+
+M7 replays the worker's transaction boundaries and ordered frames on a setup
+copy and compares final state counts, receipt fingerprints and reach table
+row counts with the completed cut. Its JSONL contains the successful
+`[offset, length]` write calls and sync count for each transaction. Three
+independent backend counters reconcile the trace's write calls, bytes and
+syncs. The page size comes from the pinned redb 5.0.0 header. The per-table
+`stats()` describe a single committed snapshot. Exact page-write attribution
+remains unverified. The backend receives offsets and bytes after allocation,
+and redb can flush buffers that are freed or reused before a table root is
+published. Those versions cannot be assigned to a table using the committed
+roots and the backend trace.
+
+After a completed worker and its report, the procedure runs M1, M5 cold load,
+M6, M7 and K6 in separate containers under the same limits. It records the
+result, exit, logs and container state under `results/measurements/`.
+The report's timed verdict is computed before these measurements and an
+invalid verdict is retained. A post-run measurement failure is reported through a separate procedure
+exit status. M1, M5 and K6 use copies of the completed store in the
+container. M6 builds and copies P2b's separate anchor fixture. M7 reads a
+copy of the completed store and writes its replay into a separate setup copy.
+The post-run procedure can be resumed with `run-spike2-measurements.sh`
+using the completed worker's receipt and volume and a new evidence directory.
+Pass a row name as its final argument to retry one measurement.

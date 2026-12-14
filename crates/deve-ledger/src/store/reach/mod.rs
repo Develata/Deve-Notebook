@@ -2,6 +2,8 @@
 //! possibly stale entry for its chain in the trie.
 
 mod disk;
+#[cfg(feature = "store-metrics")]
+pub(super) mod measurement;
 #[cfg(test)]
 mod tests;
 mod trie;

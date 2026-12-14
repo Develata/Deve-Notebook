@@ -15,6 +15,10 @@ pub mod identity;
 mod lifecycle;
 #[cfg(feature = "store-metrics")]
 mod metrics;
+#[cfg(feature = "store-metrics")]
+mod metrics_open;
+#[cfg(feature = "store-metrics")]
+mod metrics_rebuild;
 mod probes;
 mod reach;
 mod reads;
@@ -30,6 +34,8 @@ mod tests;
 
 #[cfg(any(feature = "testkit", feature = "store-metrics"))]
 pub use backend::StorageIo;
+#[cfg(feature = "store-metrics")]
+pub use backend::WriteTrace;
 pub use codec::ReceiptState;
 #[cfg(feature = "testkit")]
 pub use crash::{
@@ -40,6 +46,10 @@ pub use crash::{
 pub use metrics::{
     AdmittedChanges, JudgingReplica, MetricsReader, MetricsSnapshot, Slice, SliceTiming,
 };
+#[cfg(feature = "store-metrics")]
+pub use metrics_open::OpenProfile;
+#[cfg(feature = "store-metrics")]
+pub use reach::measurement::MemoryIndex;
 #[cfg(feature = "testkit")]
 pub use reads::ReadView;
 pub use requests::{PageAnswer, Receipt, RequestStatus};
@@ -50,8 +60,30 @@ pub use testkit::profile::{LoadProfile, UndoReplay};
 pub(crate) use testkit::stored_row_predicate;
 #[cfg(feature = "testkit")]
 pub use testkit::{
-    Counters, JudgmentWork, KernelQuestion, QueryKind, QueryObservation, QueryWork, SettlementFault,
+    Counters, JudgmentWork, KernelQuestion, QueryKind, QueryObservation, SettlementFault,
 };
+
+#[cfg(any(feature = "testkit", feature = "store-metrics"))]
+/// Logical reads and work for one index query.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct QueryWork {
+    /// Target state reads from the primary table.
+    pub primary_states: u64,
+    /// Reachability op rows fetched.
+    pub op_rows: u64,
+    /// Trie nodes fetched.
+    pub node_rows: u64,
+    /// Revocation range rows fetched.
+    pub revocation_rows: u64,
+    /// Dependency lookups (direct-ID shortcuts do not count).
+    pub probes: u64,
+    /// Ordered pairs tested by the literal antichain check.
+    pub literal_lookups: u64,
+    /// Entries visited by the antichain scan.
+    pub scan_entries: u64,
+    /// Which antichain check ran, if any (true for the scan).
+    pub scan: Option<bool>,
+}
 
 use crate::{Descriptor, LedgerError, Response};
 use deve_crdt::tree::MoveTree;

@@ -165,6 +165,17 @@ fn bad(field: &'static str) -> StoreError {
 /// Encodes the header and the numbered, versioned pages in section order.
 /// It canonicalizes the claim's set and the detail's ordered fields.
 pub fn encode(record: &RequestRecord) -> Result<EncodedRecord> {
+    encode_with(
+        record,
+        #[cfg(feature = "store-metrics")]
+        |_| {},
+    )
+}
+
+pub(super) fn encode_with(
+    record: &RequestRecord,
+    #[cfg(feature = "store-metrics")] mut stage: impl FnMut(&'static str),
+) -> Result<EncodedRecord> {
     let mut header = bytes::writer(96);
     header.bytes(&record.digest);
     header.u8(record.form as u8);
@@ -209,6 +220,8 @@ pub fn encode(record: &RequestRecord) -> Result<EncodedRecord> {
     };
     let fingerprint = if let Some(detail) = detail {
         let (tag, content) = encode_detail(detail)?;
+        #[cfg(feature = "store-metrics")]
+        stage("detail_encoded");
         header.u16(tag);
         header.u64(content.len() as u64);
         for (number, payload) in content.chunks(DETAIL_PAGE_BYTES).enumerate() {
@@ -218,6 +231,8 @@ pub fn encode(record: &RequestRecord) -> Result<EncodedRecord> {
                 value: bytes::value(payload),
             });
         }
+        #[cfg(feature = "store-metrics")]
+        stage("detail_paged");
         let hash = receipt_fingerprint(header.as_slice(), &pages)?;
         header.bytes(&hash);
         Some(hash)

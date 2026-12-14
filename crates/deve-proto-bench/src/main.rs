@@ -159,6 +159,8 @@ fn main() -> Result<()> {
         "spike2-saturate" => deve_proto_bench::spike2::cmd_saturate(rest),
         #[cfg(feature = "metrics")]
         "spike2-calibrate" => deve_proto_bench::spike2::cmd_calibrate(rest),
+        #[cfg(feature = "metrics")]
+        name if name.starts_with("p2d-") => deve_proto_bench::p2d::cmd(name, rest),
         "spike2-build-receipt" => deve_proto_bench::spike2::cmd_build_receipt(rest),
         "b3" => deve_proto_bench::b3::cmd(rest),
         "p0" => deve_proto_bench::p0::cmd(rest),

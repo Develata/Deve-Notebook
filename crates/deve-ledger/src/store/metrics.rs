@@ -138,6 +138,37 @@ impl JudgingReplica {
 }
 
 impl Store {
+    /// Profiles replica work during one measured append using the A3 testkit.
+    #[cfg(feature = "testkit")]
+    pub fn metrics_profile_append(
+        &mut self,
+        frame: &[u8],
+        clock: super::Clock<'_>,
+    ) -> Result<(crate::Response, super::LoadProfile)> {
+        let mut answer = None;
+        let profile = super::testkit::profile::run(|| {
+            answer = Some(self.deliver(frame, clock)?);
+            Ok(())
+        })?;
+        Ok((answer.unwrap(), profile))
+    }
+
+    /// Profiles the actual tree load of a fresh Store::open.
+    #[cfg(feature = "testkit")]
+    pub fn metrics_profile_tree_open(
+        path: &std::path::Path,
+        pin: deve_model::RepoId,
+        options: super::Options<'_>,
+        clock: super::Clock<'_>,
+    ) -> Result<(Self, super::LoadProfile)> {
+        let mut store = None;
+        let profile = super::testkit::profile::run(|| {
+            store = Some(Self::open(path, pin, options, clock)?);
+            Ok(())
+        })?;
+        Ok((store.unwrap(), profile))
+    }
+
     /// redb cache budget applied when the store is created or opened.
     pub const METRICS_REDB_CACHE_BYTES: usize = super::lifecycle::CACHE_BYTES;
 
@@ -483,6 +514,16 @@ impl Store {
 }
 
 impl MetricsSnapshot {
+    /// Exact signed frame retained by this committed read cut.
+    pub fn kept_frame(&self, id: OpId) -> Result<Vec<u8>> {
+        let record = self
+            .rows
+            .record(&id)?
+            .ok_or(StoreError::StoreCorrupt("measurement frame missing"))?;
+        let frame = self.rows.frame(&id, &record)?;
+        Ok(super::bytes::payload(frame.value())?.to_vec())
+    }
+
     /// Whether this admitted tree move created a document.
     pub fn is_created_doc(&self, id: OpId) -> Result<bool> {
         Ok(self.rows.record(&id)?.is_some_and(|r| {
@@ -607,5 +648,65 @@ impl MetricsSnapshot {
                 ))
             })
             .collect()
+    }
+}
+
+impl Store {
+    /// Runs one of P2b's anchor checks on an independent read cut.
+    /// Modes 0–3 are past, literal antichain, scan and production choice.
+    pub fn metrics_anchor(
+        &self,
+        op: &deve_model::Op,
+        frontier: &deve_model::Frontier,
+        mode: u8,
+    ) -> Result<(bool, super::QueryWork)> {
+        use super::reach::{Check, Index, Query};
+        self.run_read(|| {
+            let txn = self.db.begin_read()?;
+            let rows = ReadRows::read(&txn)?;
+            let query = Query::new(&rows, Index::L).measured();
+            let answer = match mode {
+                0 => {
+                    for &id in frontier.iter() {
+                        if !query.member(op, id)? {
+                            return Ok((false, query.work()));
+                        }
+                    }
+                    true
+                }
+                1 => query.antichain(frontier, Some(Check::Literal))?,
+                2 => query.antichain(frontier, Some(Check::Scan))?,
+                3 => query.antichain(frontier, None)?,
+                _ => return Err(StoreError::StoreCorrupt("metrics anchor mode")),
+            };
+            Ok((answer, query.work()))
+        })
+    }
+
+    /// All reach table statistics from one committed read transaction.
+    pub fn metrics_reach_stats(&self) -> Result<Vec<(&'static str, [u64; 7])>> {
+        self.run_read(|| {
+            let txn = self.db.begin_read()?;
+            Tab::ALL
+                .iter()
+                .filter(|t| t.name().starts_with("reach_"))
+                .map(|&tab| {
+                    let table = tab.open(&txn)?;
+                    let stats = table.stats()?;
+                    Ok((
+                        tab.name(),
+                        [
+                            table.len()?,
+                            stats.tree_height().into(),
+                            stats.leaf_pages(),
+                            stats.branch_pages(),
+                            stats.stored_bytes(),
+                            stats.metadata_bytes(),
+                            stats.fragmented_bytes(),
+                        ],
+                    ))
+                })
+                .collect()
+        })
     }
 }

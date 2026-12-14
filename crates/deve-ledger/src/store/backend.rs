@@ -4,6 +4,8 @@ use redb::{BackendError, StorageBackend, backends::FileBackend};
 use std::ops::Bound;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+#[cfg(feature = "store-metrics")]
+use std::sync::{Mutex, atomic::AtomicBool};
 
 /// Calls passed through to redb's file backend and their byte counts.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -30,6 +32,33 @@ pub(super) struct Counts {
     written_bytes: AtomicU64,
     syncs: AtomicU64,
     resizes: AtomicU64,
+    #[cfg(feature = "store-metrics")]
+    trace_enabled: AtomicBool,
+    #[cfg(feature = "store-metrics")]
+    trace: Mutex<WriteTrace>,
+}
+
+/// Successful backend operations observed in one explicitly measured window.
+#[cfg(feature = "store-metrics")]
+#[derive(Debug, Default)]
+pub struct WriteTrace {
+    /// Write offsets and lengths, in backend call order.
+    pub writes: Vec<(u64, u64)>,
+    /// Successful synchronization calls.
+    pub syncs: u64,
+}
+
+#[cfg(feature = "store-metrics")]
+impl super::Store {
+    /// Enables detailed backend writes for an isolated diagnostic handle.
+    pub fn metrics_trace_writes(&self) {
+        self.io.trace_enabled.store(true, Relaxed);
+    }
+
+    /// Drains writes accumulated since the last drain.
+    pub fn metrics_take_writes(&self) -> WriteTrace {
+        std::mem::take(&mut *self.io.trace.lock().unwrap())
+    }
 }
 
 impl Counts {
@@ -126,6 +155,15 @@ impl StorageBackend for ObservedFile {
             .written_bytes
             .fetch_add(data.len() as u64, Relaxed);
         let result = self.inner.write(offset, data);
+        #[cfg(feature = "store-metrics")]
+        if result.is_ok() && self.counts.trace_enabled.load(Relaxed) {
+            self.counts
+                .trace
+                .lock()
+                .unwrap()
+                .writes
+                .push((offset, data.len() as u64));
+        }
         #[cfg(feature = "testkit")]
         {
             if result.is_ok() {
@@ -141,6 +179,10 @@ impl StorageBackend for ObservedFile {
         super::crash::barrier("sync_data", "before");
         self.counts.syncs.fetch_add(1, Relaxed);
         let result = self.inner.sync_data();
+        #[cfg(feature = "store-metrics")]
+        if result.is_ok() && self.counts.trace_enabled.load(Relaxed) {
+            self.counts.trace.lock().unwrap().syncs += 1;
+        }
         #[cfg(feature = "testkit")]
         {
             // redb 5.0.0, tree_store/page_store/page_manager.rs:1855

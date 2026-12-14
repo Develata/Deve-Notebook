@@ -691,12 +691,17 @@ fn log<T: ReadableTable<Key, Value>>(
     target: Target,
     replay: impl FnMut(AdmittedRow) -> Result<()>,
 ) -> Result<()> {
-    scan_log(
-        rows,
-        target,
-        |value| versions.stored_admitted(kept_body(value)?),
-        replay,
-    )
+    let scan = || {
+        scan_log(
+            rows,
+            target,
+            |value| versions.stored_admitted(kept_body(value)?),
+            replay,
+        )
+    };
+    #[cfg(all(feature = "store-metrics", feature = "testkit"))]
+    let scan = || super::testkit::profile::log_range(scan);
+    scan()
 }
 
 fn scan_log<T: ReadableTable<Key, Value>>(
@@ -710,6 +715,8 @@ fn scan_log<T: ReadableTable<Key, Value>>(
     let mut seq = 0u64;
     for row in rows[Tab::DagLog].range(first.as_slice()..=last.as_slice())? {
         let (key, value) = row?;
+        #[cfg(feature = "store-metrics")]
+        super::metrics_rebuild::count(5);
         #[cfg(feature = "testkit")]
         super::crash::row(target);
         #[cfg(feature = "testkit")]

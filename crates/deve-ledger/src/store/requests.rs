@@ -136,6 +136,36 @@ impl Store {
         })
     }
 
+    /// Instruments a standalone successful write through the shared record writer.
+    #[cfg(feature = "store-metrics")]
+    pub fn metrics_write_record(
+        &mut self,
+        key: RequestKey,
+        record: &codec::RequestRecord,
+        mut stage: impl FnMut(&'static str),
+    ) -> Result<[usize; 3]> {
+        self.active_write()?;
+        let encoded = codec::encode_with(record, &mut stage)?;
+        let counts = [
+            encoded.value.len(),
+            encoded.pages.iter().map(|p| p.value.len()).sum(),
+            encoded.pages.len(),
+        ];
+        let txn = super::immediate(&self.db)?;
+        write_record(
+            &mut WriteRows::write(&txn)?,
+            key,
+            &encoded,
+            #[cfg(feature = "testkit")]
+            &mut Default::default(),
+        )?;
+        stage("pages_inserted");
+        let result = super::commit(txn);
+        stage("committed");
+        self.write_exit(result.is_err());
+        result.map(|()| counts)
+    }
+
     /// Standalone test write through the settlement record writer.
     #[cfg(feature = "testkit")]
     pub fn write_test_record(
@@ -316,6 +346,8 @@ pub(super) fn rebuild_claims(rows: &mut WriteRows<'_>) -> Result<()> {
     let (requests, chunks, index) = rows.claim_tables();
     for entry in requests.iter()? {
         let (key, value) = entry?;
+        #[cfg(feature = "store-metrics")]
+        super::metrics_rebuild::count(3);
         let raw = bytes::fixed::<48>(key.value())?;
         let key = RequestKey {
             creating_key: SignerKey(bytes::fixed(&raw[..32])?),
@@ -344,6 +376,8 @@ fn visit_claim(
             .page_len(count, number)
             .ok_or(StoreError::StoreCorrupt("claim page"))?;
         let value = chunk(chunks, key, section, number)?;
+        #[cfg(feature = "store-metrics")]
+        super::metrics_rebuild::count(4);
         let ids = section.page_payload(value.value(), len)?;
         for &id in ids.as_chunks::<32>().0 {
             if previous.is_some_and(|p| p >= id) {
