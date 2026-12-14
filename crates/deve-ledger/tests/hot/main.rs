@@ -53,7 +53,14 @@ macro_rules! differential_budget {
 #[cfg(feature = "store-metrics")]
 differential_budget!(hot_budget_zero, 0);
 #[cfg(feature = "store-metrics")]
-const SMALL_BUDGET: u64 = 20_000;
+/// Holds two minimal replicas but not three, so the differential suites keep
+/// two resident replicas and evict the least recently used one.
+const SMALL_BUDGET: u64 = 10_000;
+#[cfg(feature = "store-metrics")]
+const _: () = {
+    let fixed = deve_ledger::store::JudgingReplica::COEFFICIENTS[3];
+    assert!(SMALL_BUDGET >= 2 * fixed && SMALL_BUDGET < 3 * fixed);
+};
 #[cfg(feature = "store-metrics")]
 differential_budget!(hot_budget_small, super::SMALL_BUDGET);
 #[cfg(feature = "store-metrics")]

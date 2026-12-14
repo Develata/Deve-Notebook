@@ -272,10 +272,11 @@ fn hot_differential_three_budgets_and_raise_after_hold() {
 
 #[cfg(feature = "store-metrics")]
 #[test]
-fn hot_budget_small_differential_evicts_least_recently_used_replica() {
+fn hot_budget_four_replicas_differential_evicts_least_recently_used_replica() {
+    const FOUR_REPLICA_BUDGET: u64 = 20_000;
     let dir = Directory::new();
     let world = World::build();
-    let mut store = start(&dir, hot_options(super::SMALL_BUDGET));
+    let mut store = start(&dir, hot_options(FOUR_REPLICA_BUDGET));
     let mut ledger = Ledger::new(repo("R1"), &descriptor(), &[1]).unwrap();
     let mut deliver = |store: &mut Store, op: &Signed| {
         let wire = frame(op);
@@ -325,17 +326,17 @@ fn hot_budget_small_differential_evicts_least_recently_used_replica() {
     assert_eq!(resident_docs(&store), [e, a, d, c]);
     let after = store.test_hot();
     let incoming = after[0].1;
-    assert!(before + incoming > super::SMALL_BUDGET);
+    assert!(before + incoming > FOUR_REPLICA_BUDGET);
     println!(
         "budget={} B, MRU to LRU [A,D,C,B] ({before} B) + E ({incoming} B) -> [E,A,D,C] ({} B); evicted B",
-        super::SMALL_BUDGET,
+        FOUR_REPLICA_BUDGET,
         after.iter().map(|(_, charge)| charge).sum::<u64>(),
     );
 }
 
 #[cfg(feature = "store-metrics")]
 #[test]
-fn hot_budget_small_drops_each_judging_replica_between_transactions() {
+fn hot_budget_below_fixed_term_drops_each_judging_replica_between_transactions() {
     const SUB_FIXED_TERM_BUDGET: u64 = deve_ledger::store::JudgingReplica::COEFFICIENTS[3] - 1;
     let dir = Directory::new();
     let world = World::build();
