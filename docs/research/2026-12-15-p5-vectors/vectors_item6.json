@@ -1,0 +1,1121 @@
+{
+ "about": "P5-0, owner item 6 (S1 as signed): --merge overlaps (tag 0x0004) and a BaseConflict refusal (tag 0x0010) next to hidden targets, ranges computed from each document's full order. Records are encoded by S1's generator (docs/research/2026-12-05-s1-record-vectors/gen_record_vectors.py), imported by path. Fixture bytes are S1's rule: SHA-256('fixture:' + label), truncated.",
+ "calibration": [
+  {
+   "B": "ab",
+   "C": "aXYb",
+   "fingerprint": "bc48ccf92eb2ad7054fc18f925147837c4e2b2b2bbfcf7308865bbd33a8233be",
+   "matches_s1": true,
+   "ranges": [
+    [
+     0,
+     1,
+     1,
+     2
+    ]
+   ],
+   "s1_record": "3-rejected-base-conflict-gap-broken",
+   "splices": [
+    [
+     1,
+     0,
+     "Z"
+    ]
+   ]
+  },
+  {
+   "B": "a\ud83d\ude42bc",
+   "C": "Qa\ud83d\ude42Xbc",
+   "fingerprint": "a73b3d00f4e925fb028f3c3e92fe5b1a92c8376d393475f8154c64adac796546",
+   "matches_s1": true,
+   "ranges": [
+    [
+     0,
+     2,
+     2,
+     1
+    ]
+   ],
+   "s1_record": "X1-rejected-base-conflict-run-broken",
+   "splices": [
+    [
+     1,
+     2,
+     ""
+    ]
+   ]
+  },
+  {
+   "B": "LabR",
+   "C": "LbR",
+   "fingerprint": "11db449e26d5e6e63f3be537feecfd8a9a203cdfd16085e765b8c56a9e050f41",
+   "matches_s1": true,
+   "ranges": [
+    [
+     0,
+     1,
+     2,
+     1
+    ],
+    [
+     1,
+     2,
+     2,
+     2
+    ]
+   ],
+   "s1_record": "X9-rejected-missing-in-two-hunks",
+   "splices": [
+    [
+     1,
+     1,
+     ""
+    ],
+    [
+     2,
+     0,
+     "X"
+    ]
+   ]
+  },
+  {
+   "B": "LabcR",
+   "C": "LcR",
+   "fingerprint": "6d2945dfe960241a0658d851e762b76f2ffe8c1109c19c4e73c1c65e24ff6a57",
+   "matches_s1": true,
+   "ranges": [
+    [
+     0,
+     1,
+     3,
+     1
+    ]
+   ],
+   "s1_record": "X11-rejected-missing-merged",
+   "splices": [
+    [
+     1,
+     2,
+     ""
+    ]
+   ]
+  }
+ ],
+ "cases": [
+  {
+   "B": "abcde",
+   "C": "abXde",
+   "cross_check": {
+    "detail_bytes": 34,
+    "fingerprint_prefix": "2930633821454dfe"
+   },
+   "full_order": [
+    [
+     "t",
+     0,
+     "a",
+     true,
+     true
+    ],
+    [
+     "t",
+     1,
+     "b",
+     true,
+     true
+    ],
+    [
+     "x",
+     0,
+     "X",
+     false,
+     true
+    ],
+    [
+     "t",
+     2,
+     "c",
+     true,
+     false
+    ],
+    [
+     "t",
+     3,
+     "d",
+     true,
+     true
+    ],
+    [
+     "t",
+     4,
+     "e",
+     true,
+     true
+    ]
+   ],
+   "merge": true,
+   "name": "I6-1-X2",
+   "query_slots": [
+    [
+     1,
+     3
+    ]
+   ],
+   "ranges": [
+    [
+     0,
+     2,
+     2,
+     1
+    ],
+    [
+     0,
+     2,
+     3,
+     1
+    ]
+   ],
+   "record": {
+    "detail_hex": "00000000000000020000000000000002000000020100000000000000020000000301",
+    "detail_len": 34,
+    "fingerprint": "2930633821454dfeecacd256f70e543d494a87aedfdd50be6b61c1b84a43baab",
+    "fingerprint_input_len": 142,
+    "inputs": {
+     "creating_key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe",
+     "detail": {
+      "overlaps": [
+       [
+        0,
+        2,
+        2,
+        1
+       ],
+       [
+        0,
+        2,
+        3,
+        1
+       ]
+      ]
+     },
+     "detail_tag": 4,
+     "digest": "6ca3febbd018cb912444c0292bdb90d4b14f60961021d2b2c50b88af353ac602",
+     "form": 1,
+     "ops": [
+      [
+       "24b5284472afe3de9198a375ec825364d7a9ec280aa65ce3ecf9508c2e02afed",
+       true
+      ]
+     ],
+     "received": 1796428800102,
+     "request_id": "9cb868ab6e81a8e2f7232acef378153f",
+     "state": 1
+    },
+    "name": "I6-1-X2",
+    "request_chunks": [
+     {
+      "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe9cb868ab6e81a8e2f7232acef378153f010000000000000000",
+      "page": 0,
+      "section": 1,
+      "value": "0124b5284472afe3de9198a375ec825364d7a9ec280aa65ce3ecf9508c2e02afed01",
+      "value_len": 34
+     },
+     {
+      "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe9cb868ab6e81a8e2f7232acef378153f020000000000000000",
+      "page": 0,
+      "section": 2,
+      "value": "0100000000000000020000000000000002000000020100000000000000020000000301",
+      "value_len": 35
+     }
+    ],
+    "requests": {
+     "hashed_prefix_len": 53,
+     "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe9cb868ab6e81a8e2f7232acef378153f",
+     "value": "016ca3febbd018cb912444c0292bdb90d4b14f60961021d2b2c50b88af353ac60201010000000000000001000400000000000000222930633821454dfeecacd256f70e543d494a87aedfdd50be6b61c1b84a43baab01000001a243802066",
+     "value_len": 94
+    },
+    "summary": "S1's X2, recomputed: B = abcde, --merge delete [1,4), X between b and c, c deleted; every record field but the detail is X2's"
+   },
+   "splices": [
+    [
+     1,
+     3,
+     ""
+    ]
+   ],
+   "summary": "S1's X2, recomputed: B = abcde, --merge delete [1,4), X between b and c, c deleted; every record field but the detail is X2's"
+  },
+  {
+   "B": "abcde",
+   "C": "abde",
+   "cross_check": {
+    "detail_bytes": 21,
+    "fingerprint_prefix": "a6c25913ec3b1118"
+   },
+   "full_order": [
+    [
+     "t",
+     0,
+     "a",
+     true,
+     true
+    ],
+    [
+     "t",
+     1,
+     "b",
+     true,
+     true
+    ],
+    [
+     "t",
+     2,
+     "c",
+     true,
+     false
+    ],
+    [
+     "t",
+     3,
+     "d",
+     true,
+     true
+    ],
+    [
+     "t",
+     4,
+     "e",
+     true,
+     true
+    ]
+   ],
+   "merge": true,
+   "name": "I6-2-C0",
+   "query_slots": [],
+   "ranges": [
+    [
+     0,
+     2,
+     3,
+     1
+    ]
+   ],
+   "record": {
+    "detail_hex": "000000000000000100000000000000020000000301",
+    "detail_len": 21,
+    "fingerprint": "a6c25913ec3b11186743b3d3d54a5d119cc2ee40352b5f8ee889515088209934",
+    "fingerprint_input_len": 129,
+    "inputs": {
+     "creating_key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe",
+     "detail": {
+      "overlaps": [
+       [
+        0,
+        2,
+        3,
+        1
+       ]
+      ]
+     },
+     "detail_tag": 4,
+     "digest": "6ca3febbd018cb912444c0292bdb90d4b14f60961021d2b2c50b88af353ac602",
+     "form": 1,
+     "ops": [
+      [
+       "24b5284472afe3de9198a375ec825364d7a9ec280aa65ce3ecf9508c2e02afed",
+       true
+      ]
+     ],
+     "received": 1796428800102,
+     "request_id": "9cb868ab6e81a8e2f7232acef378153f",
+     "state": 1
+    },
+    "name": "I6-2-C0",
+    "request_chunks": [
+     {
+      "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe9cb868ab6e81a8e2f7232acef378153f010000000000000000",
+      "page": 0,
+      "section": 1,
+      "value": "0124b5284472afe3de9198a375ec825364d7a9ec280aa65ce3ecf9508c2e02afed01",
+      "value_len": 34
+     },
+     {
+      "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe9cb868ab6e81a8e2f7232acef378153f020000000000000000",
+      "page": 0,
+      "section": 2,
+      "value": "01000000000000000100000000000000020000000301",
+      "value_len": 22
+     }
+    ],
+    "requests": {
+     "hashed_prefix_len": 53,
+     "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe9cb868ab6e81a8e2f7232acef378153f",
+     "value": "016ca3febbd018cb912444c0292bdb90d4b14f60961021d2b2c50b88af353ac6020101000000000000000100040000000000000015a6c25913ec3b11186743b3d3d54a5d119cc2ee40352b5f8ee88951508820993401000001a243802066",
+     "value_len": 94
+    },
+    "summary": "the success pair's C0: B = abcde, --merge delete [1,4), C = abde (c deleted, no X); X2's other fields"
+   },
+   "splices": [
+    [
+     1,
+     3,
+     ""
+    ]
+   ],
+   "summary": "the success pair's C0: B = abcde, --merge delete [1,4), C = abde (c deleted, no X); X2's other fields"
+  },
+  {
+   "B": "abcde",
+   "C": "abXde",
+   "cross_check": {
+    "detail_bytes": 34,
+    "fingerprint_prefix": "433d01350e28c5f4"
+   },
+   "full_order": [
+    [
+     "t",
+     0,
+     "a",
+     true,
+     true
+    ],
+    [
+     "t",
+     1,
+     "b",
+     true,
+     true
+    ],
+    [
+     "t",
+     2,
+     "c",
+     true,
+     false
+    ],
+    [
+     "x",
+     0,
+     "X",
+     false,
+     true
+    ],
+    [
+     "t",
+     3,
+     "d",
+     true,
+     true
+    ],
+    [
+     "t",
+     4,
+     "e",
+     true,
+     true
+    ]
+   ],
+   "merge": true,
+   "name": "I6-3-mirror",
+   "query_slots": [
+    [
+     1,
+     3
+    ]
+   ],
+   "ranges": [
+    [
+     0,
+     2,
+     3,
+     1
+    ],
+    [
+     0,
+     3,
+     3,
+     1
+    ]
+   ],
+   "record": {
+    "detail_hex": "00000000000000020000000000000002000000030100000000000000030000000301",
+    "detail_len": 34,
+    "fingerprint": "433d01350e28c5f4dc921af5bb32f7dc93ec6ae8adf386c433f80c9a4a72faa7",
+    "fingerprint_input_len": 142,
+    "inputs": {
+     "creating_key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe",
+     "detail": {
+      "overlaps": [
+       [
+        0,
+        2,
+        3,
+        1
+       ],
+       [
+        0,
+        3,
+        3,
+        1
+       ]
+      ]
+     },
+     "detail_tag": 4,
+     "digest": "6ca3febbd018cb912444c0292bdb90d4b14f60961021d2b2c50b88af353ac602",
+     "form": 1,
+     "ops": [
+      [
+       "24b5284472afe3de9198a375ec825364d7a9ec280aa65ce3ecf9508c2e02afed",
+       true
+      ]
+     ],
+     "received": 1796428800102,
+     "request_id": "9cb868ab6e81a8e2f7232acef378153f",
+     "state": 1
+    },
+    "name": "I6-3-mirror",
+    "request_chunks": [
+     {
+      "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe9cb868ab6e81a8e2f7232acef378153f010000000000000000",
+      "page": 0,
+      "section": 1,
+      "value": "0124b5284472afe3de9198a375ec825364d7a9ec280aa65ce3ecf9508c2e02afed01",
+      "value_len": 34
+     },
+     {
+      "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe9cb868ab6e81a8e2f7232acef378153f020000000000000000",
+      "page": 0,
+      "section": 2,
+      "value": "0100000000000000020000000000000002000000030100000000000000030000000301",
+      "value_len": 35
+     }
+    ],
+    "requests": {
+     "hashed_prefix_len": 53,
+     "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe9cb868ab6e81a8e2f7232acef378153f",
+     "value": "016ca3febbd018cb912444c0292bdb90d4b14f60961021d2b2c50b88af353ac6020101000000000000000100040000000000000022433d01350e28c5f4dc921af5bb32f7dc93ec6ae8adf386c433f80c9a4a72faa701000001a243802066",
+     "value_len": 94
+    },
+    "summary": "X2's mirror: X between the hidden c and its right neighbour d; visible C is abXde as in X2; X2's other fields"
+   },
+   "splices": [
+    [
+     1,
+     3,
+     ""
+    ]
+   ],
+   "summary": "X2's mirror: X between the hidden c and its right neighbour d; visible C is abXde as in X2; X2's other fields"
+  },
+  {
+   "B": "ab",
+   "C": "aX",
+   "cross_check": null,
+   "full_order": [
+    [
+     "t",
+     0,
+     "a",
+     true,
+     true
+    ],
+    [
+     "t",
+     1,
+     "X",
+     false,
+     true
+    ],
+    [
+     "t",
+     2,
+     "b",
+     true,
+     false
+    ]
+   ],
+   "merge": true,
+   "name": "I6-4-undo-restored-aX",
+   "query_slots": [
+    [
+     0,
+     2
+    ]
+   ],
+   "ranges": [
+    [
+     0,
+     1,
+     1,
+     1
+    ],
+    [
+     0,
+     1,
+     2,
+     1
+    ]
+   ],
+   "record": {
+    "detail_hex": "00000000000000020000000000000001000000010100000000000000010000000201",
+    "detail_len": 34,
+    "fingerprint": "aad7f57b6cb60010edf5139146997829c47a74c2018b765dd029e21a4a85bc4b",
+    "fingerprint_input_len": 142,
+    "inputs": {
+     "creating_key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe",
+     "detail": {
+      "overlaps": [
+       [
+        0,
+        1,
+        1,
+        1
+       ],
+       [
+        0,
+        1,
+        2,
+        1
+       ]
+      ]
+     },
+     "detail_tag": 4,
+     "digest": "bbb1d65c50ff9db1d9da05e70f73371a740a5ffbd67b8ea8deee68b73d931e26",
+     "form": 1,
+     "ops": [
+      [
+       "6294b627a74bc330a1610f2d3110d6a918712b4daec91700d54e90b4d81330a7",
+       true
+      ]
+     ],
+     "received": 1796428800602,
+     "request_id": "e261248524be157dca40e0d14212104c",
+     "state": 1
+    },
+    "name": "I6-4-undo-restored-aX",
+    "request_chunks": [
+     {
+      "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fee261248524be157dca40e0d14212104c010000000000000000",
+      "page": 0,
+      "section": 1,
+      "value": "016294b627a74bc330a1610f2d3110d6a918712b4daec91700d54e90b4d81330a701",
+      "value_len": 34
+     },
+     {
+      "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fee261248524be157dca40e0d14212104c020000000000000000",
+      "page": 0,
+      "section": 2,
+      "value": "0100000000000000020000000000000001000000010100000000000000010000000201",
+      "value_len": 35
+     }
+    ],
+    "requests": {
+     "hashed_prefix_len": 53,
+     "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fee261248524be157dca40e0d14212104c",
+     "value": "01bbb1d65c50ff9db1d9da05e70f73371a740a5ffbd67b8ea8deee68b73d931e260101000000000000000100040000000000000022aad7f57b6cb60010edf5139146997829c47a74c2018b765dd029e21a4a85bc4b01000001a24380225a",
+     "value_len": 94
+    },
+    "summary": "one Insert aXb; X hidden for B = ab; an Undo restores X and b is hidden, C = aX; --merge delete [0,2). X counts as new; one query call, which an implementation may skip since X and b are offsets of one Insert"
+   },
+   "splices": [
+    [
+     0,
+     2,
+     ""
+    ]
+   ],
+   "summary": "one Insert aXb; X hidden for B = ab; an Undo restores X and b is hidden, C = aX; --merge delete [0,2). X counts as new; one query call, which an implementation may skip since X and b are offsets of one Insert"
+  },
+  {
+   "B": "abcdef",
+   "C": "aYXf",
+   "cross_check": null,
+   "full_order": [
+    [
+     "t",
+     0,
+     "a",
+     true,
+     true
+    ],
+    [
+     "t",
+     1,
+     "b",
+     true,
+     false
+    ],
+    [
+     "t",
+     2,
+     "c",
+     true,
+     false
+    ],
+    [
+     "y",
+     0,
+     "Y",
+     false,
+     true
+    ],
+    [
+     "t",
+     3,
+     "d",
+     true,
+     false
+    ],
+    [
+     "x",
+     0,
+     "X",
+     false,
+     true
+    ],
+    [
+     "t",
+     4,
+     "e",
+     true,
+     false
+    ],
+    [
+     "t",
+     5,
+     "f",
+     true,
+     true
+    ]
+   ],
+   "merge": true,
+   "name": "I6-5-two-splices-one-slot",
+   "query_slots": [
+    [
+     0,
+     5
+    ]
+   ],
+   "ranges": [
+    [
+     0,
+     1,
+     3,
+     1
+    ],
+    [
+     1,
+     3,
+     5,
+     1
+    ],
+    [
+     1,
+     4,
+     4,
+     1
+    ]
+   ],
+   "record": {
+    "detail_hex": "0000000000000003000000000000000100000003010000000100000003000000050100000001000000040000000401",
+    "detail_len": 47,
+    "fingerprint": "14003274cfc5e17460e9316d59dc7621c70d9b8ebb7316bfe8ceb6be951bc549",
+    "fingerprint_input_len": 188,
+    "inputs": {
+     "creating_key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe",
+     "detail": {
+      "overlaps": [
+       [
+        0,
+        1,
+        3,
+        1
+       ],
+       [
+        1,
+        3,
+        5,
+        1
+       ],
+       [
+        1,
+        4,
+        4,
+        1
+       ]
+      ]
+     },
+     "detail_tag": 4,
+     "digest": "5b21033a7449673a5b8e6e9f640d9612c09043169c2b133ec2d5e19432e24bf7",
+     "form": 1,
+     "ops": [
+      [
+       "6a374a5cec66f04f381dff9569a961a259c886c9d85dc18e3aaf8bdcdf9d7208",
+       true
+      ],
+      [
+       "8d48c897678ce36222643d93d9b523a7c0b1ae8dafed948cc9f6d2c99d56c0c1",
+       true
+      ]
+     ],
+     "received": 1796428800603,
+     "request_id": "bc162f22927ecdcdfc4c2947a6826781",
+     "state": 1
+    },
+    "name": "I6-5-two-splices-one-slot",
+    "request_chunks": [
+     {
+      "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1febc162f22927ecdcdfc4c2947a6826781010000000000000000",
+      "page": 0,
+      "section": 1,
+      "value": "016a374a5cec66f04f381dff9569a961a259c886c9d85dc18e3aaf8bdcdf9d7208018d48c897678ce36222643d93d9b523a7c0b1ae8dafed948cc9f6d2c99d56c0c101",
+      "value_len": 67
+     },
+     {
+      "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1febc162f22927ecdcdfc4c2947a6826781020000000000000000",
+      "page": 0,
+      "section": 2,
+      "value": "010000000000000003000000000000000100000003010000000100000003000000050100000001000000040000000401",
+      "value_len": 48
+     }
+    ],
+    "requests": {
+     "hashed_prefix_len": 53,
+     "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1febc162f22927ecdcdfc4c2947a6826781",
+     "value": "015b21033a7449673a5b8e6e9f640d9612c09043169c2b133ec2d5e19432e24bf7010100000000000000020004000000000000002f14003274cfc5e17460e9316d59dc7621c70d9b8ebb7316bfe8ceb6be951bc54901000001a24380225b",
+     "value_len": 94
+    },
+    "summary": "B = abcdef, --merge [(1,2,''), (3,2,'')]; b-e deleted, Y between c and d, X between d and e, C = aYXf; both splices' hidden targets share one slot: one query call"
+   },
+   "splices": [
+    [
+     1,
+     2,
+     ""
+    ],
+    [
+     3,
+     2,
+     ""
+    ]
+   ],
+   "summary": "B = abcdef, --merge [(1,2,''), (3,2,'')]; b-e deleted, Y between c and d, X between d and e, C = aYXf; both splices' hidden targets share one slot: one query call"
+  },
+  {
+   "B": "abc",
+   "C": "aXc",
+   "cross_check": null,
+   "full_order": [
+    [
+     "t",
+     0,
+     "a",
+     true,
+     true
+    ],
+    [
+     "t",
+     1,
+     "b",
+     true,
+     false
+    ],
+    [
+     "x",
+     0,
+     "X",
+     false,
+     true
+    ],
+    [
+     "t",
+     2,
+     "c",
+     true,
+     true
+    ]
+   ],
+   "merge": false,
+   "name": "I6-6-hunks-sharing-anchors",
+   "query_slots": [
+    [
+     0,
+     2
+    ]
+   ],
+   "ranges": [
+    [
+     0,
+     1,
+     1,
+     2
+    ],
+    [
+     1,
+     1,
+     2,
+     1
+    ],
+    [
+     1,
+     2,
+     2,
+     1
+    ]
+   ],
+   "record": {
+    "base_conflict_size": {
+     "I": 1,
+     "Lambda": 0,
+     "T": 2,
+     "actual": 1108,
+     "doc_and_frontiers": 256,
+     "k": 2,
+     "missing_entries": 3,
+     "per_element_bound": 1108,
+     "total_bound": 2565
+    },
+    "detail_hex": "52740c2993229ca520d7ac74a2f4cbea9b09e5b36d6f228d9e55e9fae6c6d32c00000000000000011fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df30000000000000002280c2c81cc2b15965ae7ed0023eee29de4ce0be7c911f29279b77468cddc51433a9169ef66e2ae91be2c1609b7cbd600895f8fde7474e261f63503a2d6ca16200000000000000002280c2c81cc2b15965ae7ed0023eee29de4ce0be7c911f29279b77468cddc51433a9169ef66e2ae91be2c1609b7cbd600895f8fde7474e261f63503a2d6ca1620000000000000000152740c2993229ca520d7ac74a2f4cbea9b09e5b36d6f228d9e55e9fae6c6d32c010000000000000002000000000000000000000000000000010000000000000001000000020000000300000000000000011fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df300000002000000010000000000000003000000000200000001000000010000000100000001011fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df300000000011fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df300000002000000000000000100000001000000020000000000000001280c2c81cc2b15965ae7ed0023eee29de4ce0be7c911f29279b77468cddc5143000000000000000100000000000000011fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df30000000100000001011fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df300000000011fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df3000000020000000000000000000000010100000001000000030000000100000002011fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df300000000011fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df300000002000000000000000000000000000000011fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df30000000100000001011fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df300000000011fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df3000000020000000000000000000000010100000001000000030000000200000002011fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df300000000011fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df300000002000000000000000000000000000000011fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df30000000100000001011fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df300000000011fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df3000000020000000000000000",
+    "detail_len": 1108,
+    "fingerprint": "3b4cacc85e1915b8d9fda253295915124822556844c774f1a3b0a5de4eb5c8fb",
+    "fingerprint_input_len": 1202,
+    "inputs": {
+     "code": "BaseConflict:GapBroken",
+     "creating_key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe",
+     "detail": {
+      "B": [
+       "1fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df3"
+      ],
+      "C": [
+       "280c2c81cc2b15965ae7ed0023eee29de4ce0be7c911f29279b77468cddc5143",
+       "3a9169ef66e2ae91be2c1609b7cbd600895f8fde7474e261f63503a2d6ca1620"
+      ],
+      "doc": "52740c2993229ca520d7ac74a2f4cbea9b09e5b36d6f228d9e55e9fae6c6d32c",
+      "hunks": [
+       {
+        "candidate_starts": [],
+        "hi": 1,
+        "intruding_C": [
+         [
+          1,
+          2,
+          [
+           [
+            "280c2c81cc2b15965ae7ed0023eee29de4ce0be7c911f29279b77468cddc5143",
+            0,
+            1
+           ]
+          ]
+         ]
+        ],
+        "left": [
+         "char",
+         "1fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df3",
+         0
+        ],
+        "lo": 1,
+        "missing": [
+         [
+          [
+           "1fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df3",
+           1,
+           1
+          ],
+          [
+           "char",
+           "1fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df3",
+           0
+          ],
+          [
+           "char",
+           "1fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df3",
+           2
+          ]
+         ]
+        ],
+        "reason": 2,
+        "right": [
+         "char",
+         "1fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df3",
+         2
+        ],
+        "splice_hi": 1,
+        "splice_index": 0,
+        "splice_lo": 1
+       },
+       {
+        "candidate_starts": [],
+        "hi": 2,
+        "intruding_C": [],
+        "left": [
+         "char",
+         "1fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df3",
+         0
+        ],
+        "lo": 1,
+        "missing": [
+         [
+          [
+           "1fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df3",
+           1,
+           1
+          ],
+          [
+           "char",
+           "1fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df3",
+           0
+          ],
+          [
+           "char",
+           "1fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df3",
+           2
+          ]
+         ]
+        ],
+        "reason": 1,
+        "right": [
+         "char",
+         "1fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df3",
+         2
+        ],
+        "splice_hi": 3,
+        "splice_index": 1,
+        "splice_lo": 1
+       },
+       {
+        "candidate_starts": [],
+        "hi": 2,
+        "intruding_C": [],
+        "left": [
+         "char",
+         "1fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df3",
+         0
+        ],
+        "lo": 2,
+        "missing": [
+         [
+          [
+           "1fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df3",
+           1,
+           1
+          ],
+          [
+           "char",
+           "1fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df3",
+           0
+          ],
+          [
+           "char",
+           "1fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df3",
+           2
+          ]
+         ]
+        ],
+        "reason": 1,
+        "right": [
+         "char",
+         "1fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df3",
+         2
+        ],
+        "splice_hi": 3,
+        "splice_index": 1,
+        "splice_lo": 1
+       }
+      ],
+      "splices": [
+       {
+        "splice_index": 0,
+        "surviving_C": []
+       },
+       {
+        "splice_index": 1,
+        "surviving_C": [
+         [
+          2,
+          3,
+          [
+           [
+            "1fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df3",
+            2,
+            1
+           ]
+          ]
+         ]
+        ]
+       }
+      ],
+      "text_heads_C": [
+       "280c2c81cc2b15965ae7ed0023eee29de4ce0be7c911f29279b77468cddc5143",
+       "3a9169ef66e2ae91be2c1609b7cbd600895f8fde7474e261f63503a2d6ca1620"
+      ],
+      "tree_heads_C": [
+       "52740c2993229ca520d7ac74a2f4cbea9b09e5b36d6f228d9e55e9fae6c6d32c"
+      ],
+      "variant": 1
+     },
+     "detail_tag": 16,
+     "digest": "26a35958b9c646afb8c30b71be6ea5a3079608f1a41dd15644add77449ff6d77",
+     "failing": null,
+     "form": 1,
+     "received": 1796428800604,
+     "request_id": "0fea5ae058c5e711fb721dd9db6b4396",
+     "state": 2
+    },
+    "name": "I6-6-hunks-sharing-anchors",
+    "request_chunks": [
+     {
+      "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe0fea5ae058c5e711fb721dd9db6b4396020000000000000000",
+      "page": 0,
+      "section": 2,
+      "value": "0152740c2993229ca520d7ac74a2f4cbea9b09e5b36d6f228d9e55e9fae6c6d32c00000000000000011fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df30000000000000002280c2c81cc2b15965ae7ed0023eee29de4ce0be7c911f29279b77468cddc51433a9169ef66e2ae91be2c1609b7cbd600895f8fde7474e261f63503a2d6ca16200000000000000002280c2c81cc2b15965ae7ed0023eee29de4ce0be7c911f29279b77468cddc51433a9169ef66e2ae91be2c1609b7cbd600895f8fde7474e261f63503a2d6ca1620000000000000000152740c2993229ca520d7ac74a2f4cbea9b09e5b36d6f228d9e55e9fae6c6d32c010000000000000002000000000000000000000000000000010000000000000001000000020000000300000000000000011fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df300000002000000010000000000000003000000000200000001000000010000000100000001011fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df300000000011fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df300000002000000000000000100000001000000020000000000000001280c2c81cc2b15965ae7ed0023eee29de4ce0be7c911f29279b77468cddc5143000000000000000100000000000000011fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df30000000100000001011fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df300000000011fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df3000000020000000000000000000000010100000001000000030000000100000002011fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df300000000011fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df300000002000000000000000000000000000000011fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df30000000100000001011fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df300000000011fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df3000000020000000000000000000000010100000001000000030000000200000002011fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df300000000011fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df300000002000000000000000000000000000000011fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df30000000100000001011fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df300000000011fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df3000000020000000000000000",
+      "value_len": 1109
+     }
+    ],
+    "requests": {
+     "hashed_prefix_len": 72,
+     "key": "bac2044f218ea7d2d2d2bab3080cf89ea2214cc77c25ce7e26b45ebd8bb2f1fe0fea5ae058c5e711fb721dd9db6b4396",
+     "value": "0126a35958b9c646afb8c30b71be6ea5a3079608f1a41dd15644add77449ff6d7701020000001642617365436f6e666c6963743a47617042726f6b656e00001000000000000004543b4cacc85e1915b8d9fda253295915124822556844c774f1a3b0a5de4eb5c8fb01000001a24380225c",
+     "value_len": 113
+    },
+    "summary": "B = abc, C = aXc (b deleted, X between b and c), no --merge, [(1,0,'Y'), (1,2,'')]: hunks (0, GapBroken, [1,1)), (1, RunBroken, [1,2)), (1, RunBroken, [2,2)), all anchored on a and c; X intrudes in the first hunk only; b is missing in all three"
+   },
+   "splices": [
+    [
+     1,
+     0,
+     "Y"
+    ],
+    [
+     1,
+     2,
+     ""
+    ]
+   ],
+   "summary": "B = abc, C = aXc (b deleted, X between b and c), no --merge, [(1,0,'Y'), (1,2,'')]: hunks (0, GapBroken, [1,1)), (1, RunBroken, [1,2)), (1, RunBroken, [2,2)), all anchored on a and c; X intrudes in the first hunk only; b is missing in all three"
+  }
+ ],
+ "fixtures": {
+  "p5 item6: digest aX": "bbb1d65c50ff9db1d9da05e70f73371a740a5ffbd67b8ea8deee68b73d931e26",
+  "p5 item6: digest shared anchors": "26a35958b9c646afb8c30b71be6ea5a3079608f1a41dd15644add77449ff6d77",
+  "p5 item6: digest shared slot": "5b21033a7449673a5b8e6e9f640d9612c09043169c2b133ec2d5e19432e24bf7",
+  "p5 item6: op d (Delete of b, concurrent)": "3a9169ef66e2ae91be2c1609b7cbd600895f8fde7474e261f63503a2d6ca1620",
+  "p5 item6: op del-aX (Delete [0,2) under --merge)": "6294b627a74bc330a1610f2d3110d6a918712b4daec91700d54e90b4d81330a7",
+  "p5 item6: op del-bc (splice 0)": "8d48c897678ce36222643d93d9b523a7c0b1ae8dafed948cc9f6d2c99d56c0c1",
+  "p5 item6: op del-de (splice 1)": "6a374a5cec66f04f381dff9569a961a259c886c9d85dc18e3aaf8bdcdf9d7208",
+  "p5 item6: op m (creating Move of the abc document)": "52740c2993229ca520d7ac74a2f4cbea9b09e5b36d6f228d9e55e9fae6c6d32c",
+  "p5 item6: op t (Insert 'aXb')": "4a7a0b34aa3fc5f4e629bd8b5057df47efb26c00f4becdc377709b74400dc7fe",
+  "p5 item6: op t (Insert 'abc')": "1fc00ab362cd83730bec608584b34b66416d06e6c2caf97aaf1d0acaada68df3",
+  "p5 item6: op t (Insert 'abcde')": "d05b3fe443a1fd92fe7d832a226e3778a6516cf754ab81eb83f9a9c0adcd50ee",
+  "p5 item6: op t (Insert 'abcdef')": "5f0a14cc600be251bc9fb1aca07408981252137fb4e3181f0c96f82329ca80e7",
+  "p5 item6: op x (Insert 'X' between b and c)": "280c2c81cc2b15965ae7ed0023eee29de4ce0be7c911f29279b77468cddc5143",
+  "p5 item6: op x (Insert 'X')": "4ca013577a47be440c7441d0ed9bed51d629a9d94a08a50adab7c5e5f5530a2e",
+  "p5 item6: op y (Insert 'Y')": "f49101f15a021d12645b36d201feeba1a384d614b408d480e5b6367f604f9dd2",
+  "p5 item6: request aX": "e261248524be157dca40e0d14212104c",
+  "p5 item6: request shared anchors": "0fea5ae058c5e711fb721dd9db6b4396",
+  "p5 item6: request shared slot": "bc162f22927ecdcdfc4c2947a6826781"
+ },
+ "full_order": "each character [op label, offset, char, visible in B, visible in C], in FugueMax's order",
+ "query_slots": "the hidden-order query's calls: [left, right], the B-indexes of the slot's visible ends, -1 and len(B) the sentinels",
+ "ranges": "[splice_index, lo, hi, reason], reason 1 RunBroken, 2 GapBroken",
+ "spec": "docs/work/2-p5.md, P5-3 'The hidden-order query' and P5-6's oracle (signed D56); docs/work/2-s1.md \u00a73 and its errata"
+}
