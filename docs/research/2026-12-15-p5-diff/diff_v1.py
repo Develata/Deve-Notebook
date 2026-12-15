@@ -1,114 +1,138 @@
 """Claude's reference for P5's frozen whole-draft diff, v1 (owner item 8 (a); docs/work/2-p5.md, 6b).
 
-Trim (prefix, then suffix), then forward greedy Myers with every round stored,
-the in-grid move rule (ties to delete), the work count W and the backtrack.
-Self-checks: exhaustive small alphabets and seeded random pairs against an
-indel edit-distance DP, the replay, and the work bound. Exit 0 when all pass.
+Trim (prefix, then suffix), the pre-check, forward greedy Myers over the in-range
+diagonals with every round stored, the in-grid move rule (ties to delete), the
+work count W as a hard cap, the backtrack, the fallback, then S2's slide.
+
+Every result carries a trace: why the search stopped, the round and diagonal it
+stopped at, and the work used; every hunk carries its slide range. Self-checks:
+exhaustive small alphabets and seeded random pairs against an indel edit-distance
+DP, the replay, the work bounds, and the grouping lemma behind the sharp bound.
+Exit 0 when all pass. Run with `python3 -I`.
 """
 import itertools
+import random
 import sys
 
 
-class Fallback(Exception):
-    pass
+class Stop(Exception):
+    def __init__(self, reason, d, k, w):
+        super().__init__(reason)
+        self.reason, self.d, self.k, self.w = reason, d, k, w
 
 
 def trim(a, b):
+    """The longest common prefix, then the longest common suffix of the rest.
+
+    The suffix is found the way the spec streams it: one forward pass over the
+    last r = min(N - p, M - p) scalars of each side, counting the current run of
+    equal pairs and resetting it on a mismatch; no subtraction can underflow.
+    """
     p = 0
     while p < len(a) and p < len(b) and a[p] == b[p]:
         p += 1
+    r = min(len(a) - p, len(b) - p)
     s = 0
-    while s < len(a) - p and s < len(b) - p and a[-1 - s] == b[-1 - s]:
-        s += 1
+    for x, y in zip(a[len(a) - r:], b[len(b) - r:]):
+        s = s + 1 if x == y else 0
     return p, s
 
 
-def myers(a, b, d_max, w_max):
-    """Return (D, W, moves) with moves a list of 'R' (delete a[x]),
-    'D' (insert b[y]), 'M' (match)."""
+def myers(a, b, d_max, w_max, mutant=None):
+    """Forward greedy Myers over the in-range diagonals.
+
+    Returns (moves, D, w_used, snakes); raises Stop on the fallback. W gains one
+    unit per diagonal visited (whether or not it gets a point) and one per snake
+    step; before each unit, if W already equals W_max, the search stops, so W
+    never exceeds W_max.
+    """
     n, m = len(a), len(b)
-    assert n > 0 and m > 0
-    if abs(n - m) > d_max:
-        raise Fallback("lower bound")
     off = n + m + 1
-    v = [-1] * (2 * off + 1)  # -1: no point on this diagonal yet
-    rounds = []
+    v = [-1] * (2 * off + 1)  # -1: no point on this diagonal
+    rounds, snakes = [], []
     w = 0
+
+    def unit(d, k):
+        nonlocal w
+        if mutant != "check-at-diagonal-start" and w == w_max:
+            raise Stop("w_max", d, k, w)
+        w += 1
+
     d = 0
     while True:
         if d > d_max:
-            raise Fallback("d")
-        for k in range(-d, d + 1, 2):
-            if k < -m or k > n:
-                continue
+            raise Stop("d_max", d, None, w)
+        lo, hi = max(-d, -m), min(d, n)
+        if (lo + d) % 2:
+            lo += 1
+        stored = {}
+        for k in range(lo, hi + 1, 2):
+            if mutant == "check-at-diagonal-start" and w >= w_max:
+                raise Stop("w_max", d, k, w)
+            unit(d, k)
             if d == 0:
                 x = 0
             else:
-                xr = v[off + k - 1]  # predecessor for a right move (delete)
-                xd = v[off + k + 1]  # predecessor for a down move (insert)
-                right_ok = k - 1 >= -m and xr >= 0 and xr < n
-                down_ok = k + 1 <= n and xd >= 0 and xd - (k + 1) < m
+                xr = v[off + k - 1]
+                xd = v[off + k + 1]
+                right_ok = xr >= 0 and xr < n
+                down_ok = xd >= 0 and xd - (k + 1) < m
                 if down_ok and (not right_ok or k == -d or (k != d and xr < xd)):
                     x = xd
                 elif right_ok:
                     x = xr + 1
                 else:
                     v[off + k] = -1
+                    stored[k] = -1
                     continue
-            y = x - k
-            w += 1
+            x0, y = x, x - k
             while x < n and y < m and a[x] == b[y]:
+                unit(d, k)
                 x += 1
                 y += 1
-                w += 1
-            if w > w_max:
-                raise Fallback("w")
+            snakes.append((d, k, x0, x))
             v[off + k] = x
+            stored[k] = x
             if x == n and y == m:
-                rounds.append(dict((kk, v[off + kk]) for kk in range(-d, d + 1, 2)))
-                return d, w, backtrack(a, b, rounds, d, k)
-        rounds.append(dict((kk, v[off + kk]) for kk in range(-d, d + 1, 2)))
+                rounds.append(stored)
+                return backtrack(n, m, rounds, d, k), d, w, snakes
+        rounds.append(stored)
         d += 1
 
 
-def backtrack(a, b, rounds, d_end, k_end):
-    n, m = len(a), len(b)
+def backtrack(n, m, rounds, d_end, k_end):
     moves = []
     x, k = n, k_end
     for d in range(d_end, 0, -1):
         prev = rounds[d - 1]
         xr = prev.get(k - 1, -1)
         xd = prev.get(k + 1, -1)
-        right_ok = k - 1 >= -m and xr >= 0 and xr < n
-        down_ok = k + 1 <= n and xd >= 0 and xd - (k + 1) < m
+        right_ok = xr >= 0 and xr < n
+        down_ok = xd >= 0 and xd - (k + 1) < m
         if down_ok and (not right_ok or k == -d or (k != d and xr < xd)):
             x0, kp, mv = xd, k + 1, "D"
         else:
             x0, kp, mv = xr + 1, k - 1, "R"
-        # snake from (x0, x0-k) to (x, x-k)
         moves.extend("M" * (x - x0))
         moves.append(mv)
         x = x0 - 1 if mv == "R" else x0
         k = kp
-    moves.extend("M" * x)  # round 0 snake from (0,0)
+    moves.extend("M" * x)
     moves.reverse()
     return moves
 
 
-def hunks(a, b, moves, base):
+def raw_hunks(a, b, moves, base):
     out, x, y, i = [], 0, 0, 0
     while i < len(moves):
         if moves[i] == "M":
             assert a[x] == b[y]
-            x += 1
-            y += 1
-            i += 1
+            x, y, i = x + 1, y + 1, i + 1
             continue
         start, dels, ins = x, 0, []
         while i < len(moves) and moves[i] != "M":
             if moves[i] == "R":
-                x += 1
-                dels += 1
+                x, dels = x + 1, dels + 1
             else:
                 ins.append(b[y])
                 y += 1
@@ -118,18 +142,60 @@ def hunks(a, b, moves, base):
     return out
 
 
-def diff(a, b, d_max=10**9, w_max=10**18):
+def slide(base, hunks, mutant=None):
+    """S2's slide on raw hunks: each keeps its lengths, moves only over unchanged
+    characters between its raw neighbours, and takes the leftmost placement that
+    replays to the same text. Returns (placed hunks, slide ranges)."""
+    out, ranges = [], []
+    for i, (p, l, t) in enumerate(hunks):
+        left = hunks[i - 1][0] + hunks[i - 1][1] if i else 0
+        right = hunks[i + 1][0] if i + 1 < len(hunks) else len(base)
+        if mutant == "skip-slide":
+            out.append((p, l, t))
+            ranges.append(None)
+            continue
+        window_b = base[left:right]
+        window_r = base[left:p] + t + base[p + l:right]
+        cands = [
+            q for q in range(0, right - left - l + 1)
+            if window_r[:q] == window_b[:q]
+            and window_r[q + len(t):] == window_b[q + l:]
+        ]
+        assert (p - left) in cands
+        q = cands[0]
+        out.append((left + q, l, window_r[q:q + len(t)]))
+        ranges.append((left + cands[0], left + cands[-1]))
+    return out, ranges
+
+
+def diff(a, b, d_max=10**9, w_max=10**18, mutant=None):
+    """Return (hunks, ranges, trace), trace = dict(reason, D, d_stop, k_stop, w)."""
     p, s = trim(a, b)
-    am, bm = a[p:len(a) - s], b[p:len(b) - s]
-    if not am and not bm:
-        return [], 0, 0
-    if not am or not bm:
-        return [(p, len(am), bm)], 0, 0
-    try:
-        d, w, mv = myers(am, bm, d_max, w_max)
-    except Fallback:
-        return [(p, len(am), bm)], None, None
-    return hunks(am, bm, mv, p), d, w
+    n_mid, m_mid = len(a) - p - s, len(b) - p - s
+    trace = dict(reason=None, D=None, d_stop=None, k_stop=None, w=0)
+    if n_mid == 0 and m_mid == 0:
+        trace["reason"] = "equal"
+        return [], [], trace
+    if n_mid == 0 or m_mid == 0:
+        trace["reason"] = "one-sided"
+        raw = [(p, n_mid, b[p:p + m_mid])]
+    elif abs(n_mid - m_mid) > d_max:
+        trace["reason"] = "precheck"
+        raw = [(p, n_mid, b[p:p + m_mid])]
+    else:
+        am, bm = a[p:p + n_mid], b[p:p + m_mid]
+        try:
+            moves, dd, w, _ = myers(am, bm, d_max, w_max, mutant)
+            trace.update(reason="myers", D=dd, w=w)
+            raw = raw_hunks(am, bm, moves, p)
+        except Stop as e:
+            trace.update(reason=e.reason, d_stop=e.d, k_stop=e.k)
+            trace["w"] = e.w
+            raw = [(p, n_mid, b[p:p + m_mid])]
+    if mutant == "fallback-skips-slide" and trace["reason"] in ("w_max", "d_max", "precheck"):
+        return raw, [None] * len(raw), trace
+    hunks, ranges = slide(a, raw, mutant if mutant == "skip-slide" else None)
+    return hunks, ranges, trace
 
 
 def replay(a, hs):
@@ -154,35 +220,50 @@ def indel(a, b):
     return dp[m]
 
 
+def check_pair(a, b):
+    """Every property the spec states for one input with unbounded limits."""
+    hs, ranges, tr = diff(a, b)
+    assert replay(a, hs) == b, (a, b, hs)
+    assert sum(l + len(t) for _, l, t in hs) == indel(a, b), (a, b, hs)
+    if tr["reason"] != "myers":
+        return
+    p, s = trim(a, b)
+    am, bm = a[p:len(a) - s], b[p:len(b) - s]
+    n, m = len(am), len(bm)
+    moves, d, w, snakes = myers(am, bm, 10**9, 10**18)
+    assert d == indel(am, bm) == tr["D"]
+    probes = w - sum(x1 - x0 for _, _, x0, x1 in snakes)
+    # The proven bound: at most d + 1 diagonals visited in round d, each with at
+    # most one probe and a snake of at most min(n, m) steps.
+    assert probes <= (d + 1) * (d + 2) // 2
+    assert w <= (d + 1) * (d + 2) // 2 * (1 + min(n, m)), (a, b, d, w)
+    # The sharp bound and the grouping lemma behind it (P5-6, 6b).
+    assert w <= (d + 1) * (d + 2) // 2 + (2 * d + 1) * min(n, m), (a, b, d, w)
+    delta = n - m
+    groups = {}
+    for dd, k, x0, x1 in snakes:
+        key = ("j", (dd - k) // 2) if k <= delta else ("i", (dd + k) // 2)
+        groups.setdefault(key, []).append((dd, x0, x1, k))
+    assert len(groups) <= 2 * d + 1, (a, b, groups)
+    for key, seq in groups.items():
+        seq.sort()
+        for (d0, _, e0, k0), (d1, s1, _, k1) in zip(seq, seq[1:]):
+            # x and y strictly past the previous snake's end, so no overlap
+            assert s1 >= e0 and s1 - k1 >= e0 - k0, (a, b, key, seq)
+
+
 def exhaustive(alpha, maxlen):
     count = 0
     for la in range(maxlen + 1):
         for lb in range(maxlen + 1):
             for a in itertools.product(alpha, repeat=la):
                 for b in itertools.product(alpha, repeat=lb):
-                    a_, b_ = "".join(a), "".join(b)
-                    hs, d, w = diff(a_, b_)
-                    assert replay(a_, hs) == b_, (a_, b_, hs)
-                    p, s = trim(a_, b_)
-                    want = indel(a_[p:len(a_) - s], b_[p:len(b_) - s])
-                    got = sum(l + len(t) for _, l, t in hs)
-                    assert got == want == indel(a_, b_), (a_, b_, hs, want)
-                    check_bound(a_, b_, d, w)
+                    check_pair("".join(a), "".join(b))
                     count += 1
     return count
 
 
-def check_bound(a, b, d, w):
-    """W <= (D+1)(D+2)/2 + (2D+1) * min(N', M') on the trimmed middle."""
-    if d is None or w == 0:
-        return
-    p, s = trim(a, b)
-    short = min(len(a), len(b)) - p - s
-    assert w <= (d + 1) * (d + 2) // 2 + (2 * d + 1) * short, (a, b, d, w)
-
-
 def random_checks(seed, cases):
-    import random
     rng = random.Random(seed)
     for _ in range(cases):
         alpha = "ab" if rng.random() < 0.5 else "abcd"
@@ -194,31 +275,69 @@ def random_checks(seed, cases):
                 del b[min(i, len(b) - 1)]
             else:
                 b.insert(i, rng.choice(alpha))
-        b = "".join(b)
-        hs, d, w = diff(a, b)
-        assert replay(a, hs) == b
-        assert sum(l + len(t) for _, l, t in hs) == indel(a, b)
-        check_bound(a, b, d, w)
+        check_pair(a, "".join(b))
     return cases
 
 
-if __name__ == "__main__":
-    print("ab -> ba:", diff("ab", "ba")[0])
-    print("ba -> ab:", diff("ba", "ab")[0])
-    print("aa -> bab (a tie):", diff("aa", "bab")[0])
+def named():
+    """The named cases of P5-6 (6b), each asserted."""
     assert diff("ab", "ba")[0] == [(0, 1, ""), (2, 0, "a")]
     assert diff("aa", "bab")[0] == [(0, 0, "b"), (1, 1, "b")]
-    for n in (10, 1000, 100000):
-        hs, d, w = diff("a" + "z" * n + "b", "c" + "z" * n + "d")
-        print(f"a z^{n} b -> c z^{n} d: D={d} W={w} hunks={hs}")
+    # aab -> aaab: the raw hunk at 2 slides to 0, its range [0, 2].
+    hs, ranges, _ = diff("aab", "aaab")
+    assert hs == [(0, 0, "a")] and ranges == [(0, 2)]
+    assert diff("aab", "aaab", mutant="skip-slide")[0] == [(2, 0, "a")]
+    # The r3 re-review's proof counterexample: rounds 1 and 3 share (3,2)->(4,3)
+    # on diagonal 1; the grouping lemma assigns them to different groups.
+    hs, _, tr = diff("abbaab", "bba")
+    assert hs == [(0, 1, ""), (4, 2, "")] and tr["D"] == 3
+    _, _, _, snakes = myers("abbaab", "bba", 10**9, 10**18)
+    assert (1, 1, 1, 4) in snakes and (3, 1, 3, 4) in snakes
+    # a z^n b -> c z^n d, n >= 1: D = 4; W at completion, and both sides of it.
+    for n in (1, 10, 1000):
+        a, b = "a" + "z" * n + "b", "c" + "z" * n + "d"
+        hs, _, tr = diff(a, b)
+        assert tr["D"] == 4 and hs == [(0, 1, "c"), (n + 1, 1, "d")]
+        w = tr["w"]
+        assert w == 2 * n + 11, (n, w)
+        assert diff(a, b, w_max=w)[2]["reason"] == "myers"
+        over = diff(a, b, w_max=w - 1)
+        assert over[2]["reason"] == "w_max" and over[0] == [(0, n + 2, b)]
+        assert diff(a, b, d_max=3)[2]["reason"] == "d_max"
+        assert diff(a, b, d_max=4)[2]["reason"] == "myers"
+    # The hard cap: at W_max = 5 the reference stops on the first step of the
+    # long snake of round 2, diagonal 0, with W = 5; the mutant that checks only
+    # at a diagonal's start runs the whole snake and stops later, past the cap.
     a, b = "a" + "z" * 1000 + "b", "c" + "z" * 1000 + "d"
-    for w_max in (2010, 2011):
-        hs, d, w = diff(a, b, w_max=w_max)
-        print(f"n=1000 at W_max={w_max}:", [(p, l, len(t)) for p, l, t in hs], d, w)
-    for d_max in (3, 4):
-        hs, d, w = diff(a, b, d_max=d_max)
-        print(f"n=1000 at D_max={d_max}:", [(p, l, len(t)) for p, l, t in hs], d)
-    print("binary <=7:", exhaustive("ab", 7))
-    print("ternary <=5:", exhaustive("abc", 5))
+    tr = diff(a, b, w_max=5)[2]
+    assert (tr["reason"], tr["d_stop"], tr["k_stop"], tr["w"]) == ("w_max", 2, 0, 5)
+    mut = diff(a, b, w_max=5, mutant="check-at-diagonal-start")[2]
+    assert (mut["reason"], mut["d_stop"], mut["k_stop"], mut["w"]) == ("w_max", 2, 2, 1005)
+    # a -> b^m: no match at all; every visited diagonal is charged, so the
+    # search costs Theta(m^2) units and a budget below that cuts it off.
+    for m in (10, 100, 500):
+        tr = diff("a", "b" * m)[2]
+        assert tr["D"] == m + 1
+        assert tr["w"] >= (m + 1) * (m + 2) // 4, (m, tr)
+    assert diff("a", "b" * 500, w_max=10_000)[2]["reason"] == "w_max"
+    # The pre-check at |N' - M'| = D_max and D_max + 1.
+    # The pre-check on N' = 5, M' = 1 (D = 6): at D_max = 4 = |N' - M'| it lets
+    # the search run (which then stops at round 5); at D_max = 3 it falls back.
+    a5, b1 = "x" + "a" * 5 + "y", "x" + "b" + "y"
+    assert diff(a5, b1, d_max=6)[2]["reason"] == "myers"
+    assert diff(a5, b1, d_max=4)[2]["reason"] == "d_max"
+    assert diff(a5, b1, d_max=3)[2]["reason"] == "precheck"
+    # A fallback hunk keeps a (trivial) slide range; the mutant that skips the
+    # slide on a fallback reports none.
+    _, ranges, tr = diff(a, b, w_max=5)
+    assert ranges == [(0, 0)]
+    assert diff(a, b, w_max=5, mutant="fallback-skips-slide")[1] == [None]
+    return "named cases"
+
+
+if __name__ == "__main__":
+    print(named())
+    print("binary <= 7:", exhaustive("ab", 7))
+    print("ternary <= 5:", exhaustive("abc", 5))
     print("random (seed 182):", random_checks(182, 20000))
     sys.exit(0)
