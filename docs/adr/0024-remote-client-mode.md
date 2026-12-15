@@ -9,6 +9,7 @@
   - **r6 (2026-11-24): after the r5 review** ([record](../research/2026-11-24-adr0024-r5-codex-review.md)). "Changes in r6" is at the end.
   - **r7 (2026-11-24): after the r6 delta review** (same record, appended). "Changes in r7" is at the end.
   - **r8 (2026-11-24): after the r7 check** (same record, appended). "Changes in r8" is at the end.
+  - **Wording erratum (D56, 2026-12-16):** in decision 3's reconciliation, "committed after" reads "committed, not in the snapshot's closure" (owner item 12 (a) of `docs/work/2-p5.md`). The decision is unchanged.
 - **Scope of r5.** This ADR decides remote mode **under rules v1**: the Op v1 format signed off as `docs/work/1b-b5.md` r9 (D35). Two parts moved out:
   - **Rules v2 (D31; [epochs-v2.md](../work/epochs-v2.md)).** Barriers, the lower bound, seals, late ops and rejoin. Under rules v1 nothing is reclaimed, so no op is ever late and nothing needs a rejoin. The r4 review's blockers 1–3 moved there.
   - **The adoption rules version (D33; [adoption.md](../work/adoption.md)).** `AdoptionReceipt` and partial adoption. The r4 review's blocker 7 moved there.
@@ -72,7 +73,7 @@ Alternatives considered:
    - **Resume.** The client resumes from the last event it has applied. It fetches a new snapshot when its state does not match or the cursor is invalid. A cursor never holds back reclamation.
    - **Reconciliation.** A client without a ledger cannot walk a closure. For each outbox entry and a given snapshot and branch, the host therefore answers one of:
      - **included:** the snapshot already contains it;
-     - **committed after:** it is committed, but after the snapshot;
+     - **committed after:** it is committed, but not in the snapshot's closure (wording erratum, D56: a set relation, not a time order; S2's errata after D52, owner item 12 (a));
      - **unknown.**
 
      The answer is given **per op**, for the snapshot's branch. The editor overlays exactly the ops of the entry that the answer does not show as included, and that are visible on the viewed branch by B5 §B.3. A `MAIN` op is visible on a proposal; a proposal op is not visible on `MAIN`. The resend decision follows the answer for the whole entry.
