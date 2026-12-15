@@ -177,7 +177,7 @@ It exits 0 only if every check below passes. Each is an explicit check, or a str
   - the query-call counts match;
   - the calibration holds.
 
-**Negative controls** (2026-12-16). Each is a one-line mutation of a copy of this directory, with B5's, S2's and S1's directories mirrored beside it under a scratch path. `cmp -s` confirmed each mutation was applied. Each mutant was run in both `--check` and generate mode, 46 runs in all, and each exited 1, with the check named below. The unmutated copy exited 0.
+**Negative controls** (2026-12-16). Each is a one-line mutation of a copy of this directory, with B5's, S2's and S1's directories mirrored beside it under a scratch path. `cmp -s` confirmed each mutation was applied. The 25 code mutations were each run in both `--check` and generate mode; with the two `-O` runs and the two JSON edits, that is 54 runs in all, on the committed generator, and each exited 1, with the check named below. The unmutated copy exited 0.
 
 | Mutation | Caught by |
 |---|---|
@@ -205,6 +205,10 @@ It exits 0 only if every check below passes. Each is an explicit check, or a str
 | Undo targets without the branch filter (the r2 re-review) | `k1` an undo target on `MAIN` |
 | The anchor-name bound counted in scalars | the validator: X16 |
 | The anchor-message bound counted in scalars | the validator: X17 |
+| The decoder returns empty text for a `whole` input (the r2 re-review) | C5 does not decode back |
+| The decoder returns a wrong method for X1's `a/b` only (the r2 re-review) | X1 does not decode back (its header) |
+| `gH` without `TREE` (the r2 re-review) | `store_S`: no signing grant |
+| `gH` with proposals `none` (the r2 re-review) | `store_S`: no signing grant |
 
 ## Evidence class
 
