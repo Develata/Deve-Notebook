@@ -143,9 +143,16 @@ def raw_hunks(a, b, moves, base):
 
 
 def slide(base, hunks, mutant=None):
-    """S2's slide on raw hunks: each keeps its lengths, moves only over unchanged
-    characters between its raw neighbours, and takes the leftmost placement that
-    replays to the same text. Returns (placed hunks, slide ranges)."""
+    """S2's slide on raw hunks, in linear time (r5; the r4 re-review, S4): each
+    hunk keeps its lengths, moves only over unchanged characters between its raw
+    neighbours, and takes the leftmost placement that replays to the same text.
+    With U the window of `base` between the raw neighbours, V the same window
+    with the hunk applied, and l the hunk's deletion length, the legal relative
+    starts are exactly the interval
+        [max(0, |U| - l - lcsuffix(U, V)), min(|U| - l, lcp(U, V))],
+    both computed by index, without copying the window. Each unchanged segment
+    lies in at most two windows, so all hunks together take O(N + M).
+    Returns (placed hunks, slide ranges)."""
     out, ranges = [], []
     for i, (p, l, t) in enumerate(hunks):
         left = hunks[i - 1][0] + hunks[i - 1][1] if i else 0
@@ -154,6 +161,34 @@ def slide(base, hunks, mutant=None):
             out.append((p, l, t))
             ranges.append(None)
             continue
+        u_len, v_len, r = right - left, right - left - l + len(t), p - left
+
+        def v_at(j):  # V[j] without building V
+            if j < r:
+                return base[left + j]
+            if j < r + len(t):
+                return t[j - r]
+            return base[left + j - len(t) + l]
+
+        lcp = 0
+        while lcp < min(u_len, v_len) and base[left + lcp] == v_at(lcp):
+            lcp += 1
+        lcs = 0
+        while lcs < min(u_len, v_len) and base[right - 1 - lcs] == v_at(v_len - 1 - lcs):
+            lcs += 1
+        lo, hi = max(0, u_len - l - lcs), min(u_len - l, lcp)
+        assert lo <= r <= hi
+        out.append((left + lo, l, "".join(v_at(j) for j in range(lo, lo + len(t)))))
+        ranges.append((left + lo, left + hi))
+    return out, ranges
+
+
+def slide_enum(base, hunks):
+    """The slide by enumeration, quadratic: the independent oracle for `slide`."""
+    out, ranges = [], []
+    for i, (p, l, t) in enumerate(hunks):
+        left = hunks[i - 1][0] + hunks[i - 1][1] if i else 0
+        right = hunks[i + 1][0] if i + 1 < len(hunks) else len(base)
         window_b = base[left:right]
         window_r = base[left:p] + t + base[p + l:right]
         cands = [
@@ -192,6 +227,7 @@ def diff(a, b, d_max=10**9, w_max=10**18, mutant=None):
             trace.update(reason=e.reason, d_stop=e.d, k_stop=e.k)
             trace["w"] = e.w
             raw = [(p, n_mid, b[p:p + m_mid])]
+    trace["raw"] = raw
     if mutant == "fallback-skips-slide" and trace["reason"] in ("w_max", "d_max", "precheck"):
         return raw, [None] * len(raw), trace
     hunks, ranges = slide(a, raw, mutant if mutant == "skip-slide" else None)
@@ -224,6 +260,8 @@ def check_pair(a, b):
     """Every property the spec states for one input with unbounded limits."""
     hs, ranges, tr = diff(a, b)
     assert replay(a, hs) == b, (a, b, hs)
+    if tr["reason"] != "equal":
+        assert (hs, ranges) == slide_enum(a, tr["raw"]), (a, b, hs, ranges)
     assert sum(l + len(t) for _, l, t in hs) == indel(a, b), (a, b, hs)
     if tr["reason"] != "myers":
         return
@@ -319,7 +357,15 @@ def named():
         tr = diff("a", "b" * m)[2]
         assert tr["D"] == m + 1
         assert tr["w"] >= (m + 1) * (m + 2) // 4, (m, tr)
-    assert diff("a", "b" * 500, w_max=10_000)[2]["reason"] == "w_max"
+        # the exact value, as the r4 re-review derived it
+        assert tr["w"] == m + 2 + (m + 1) ** 2 // 4, (m, tr)
+    tr = diff("a", "b" * 500, w_max=10_000)[2]
+    assert (tr["reason"], tr["d_stop"], tr["k_stop"], tr["w"]) == ("w_max", 198, -196, 10_000)
+    # The slide is linear: B = a^n, draft a^(n+1) is one-sided (no search), and
+    # its one hunk's range is the whole of B, found without enumerating starts.
+    for n in (4_000, 400_000):
+        hs, ranges, tr = diff("a" * n, "a" * (n + 1))
+        assert tr["reason"] == "one-sided" and hs == [(0, 0, "a")] and ranges == [(0, n)]
     # The pre-check at |N' - M'| = D_max and D_max + 1.
     # The pre-check on N' = 5, M' = 1 (D = 6): at D_max = 4 = |N' - M'| it lets
     # the search run (which then stops at round 5); at D_max = 3 it falls back.

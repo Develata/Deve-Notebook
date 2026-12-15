@@ -4,51 +4,59 @@
 #
 # Exit codes, so that each negative control can assert its own failure:
 #   0 ok; 2 cargo failed; 3 the crate is missing from a product selection;
-#   4 the crate's testkit is enabled; 5 grep failed.
+#   4 the crate's testkit is enabled; 6 cargo gave no well-formed tree.
 #
 # Edges are `normal,build,features`: `-e features` alone also follows dev-dependencies,
 # which a `cargo build -p deve` never compiles, and would report their features.
+#
+# Matching uses only Bash's own `[[ ]]` on captured text: no here-string, pipe or
+# external `grep`, whose own failure (a redirect that cannot be made) would read as
+# "no match". A command substitution that cannot make its pipe yields empty text with
+# status 0, so every tree must also be non-empty and start with its root's line.
+# `CARGO` may name another program, for the fault-injection controls.
 set -u
 crate=${CRATE:-deve-core}
 edges=normal,build
+nl=$'\n'
 
 run() {  # run ARGS...: cargo tree's output; a Cargo failure fails closed
   local out rc=0
-  out=$(cargo tree --locked --prefix none "$@") || rc=$?
+  out=$("${CARGO:-cargo}" tree --locked --prefix none "$@") || rc=$?
   [ "$rc" -eq 0 ] || { echo "FAIL(2): cargo tree $* exited $rc" >&2; exit 2; }
-  printf '%s\n' "$out"
+  printf '%s' "$out"
 }
 
-has() {  # has PATTERN TEXT: 0 found, 1 absent; a grep error fails closed
-  local rc=0
-  grep -q -- "$1" <<<"$2" || rc=$?
-  [ "$rc" -le 1 ] || { echo "FAIL(5): grep exited $rc" >&2; exit 5; }
-  return "$rc"
+line() {  # line TEXT PREFIX: does some line of TEXT start with PREFIX?
+  [[ "$nl$1" == *"$nl$2"* ]]
 }
 
-check() {  # check REQUIRE_PRESENT SELECTION...
-  local require=$1 deps feats
-  shift
+check() {  # check SELECTION...
+  local deps feats
   deps=$(run -e "$edges" "$@") || exit $?
-  if ! has "^$crate v" "$deps"; then
-    [ "$require" = no ] && return 0
+  # The first line is the first selected package's own `name vX.Y.Z (...)`.
+  [[ "$deps" == [a-z]*" v"[0-9]* ]] || { echo "FAIL(6): no tree for $*" >&2; exit 6; }
+  if ! line "$deps" "$crate v"; then
+    [ "$mode" = control ] && return 0
     echo "FAIL(3): $crate missing from $*" >&2
     exit 3
   fi
   # The inverted feature tree lists every feature of the crate that the
   # selection enables, whichever package's feature turned it on.
   feats=$(run -e "$edges,features" -i "$crate" "$@") || exit $?
-  if has "^$crate feature \"testkit\"" "$feats"; then
+  [[ "$feats" == "$crate v"* ]] || { echo "FAIL(6): no inverted tree for $*" >&2; exit 6; }
+  if line "$feats" "$crate feature \"testkit\""; then
     echo "FAIL(4): $crate's testkit enabled in $*" >&2
     exit 4
   fi
 }
 
 if [ "$#" -gt 0 ]; then
-  check no "$@"
+  mode=control
+  check "$@"
 else
-  check yes -p deve
-  check no -p deve --no-default-features
-  check yes -p deve --all-features
+  mode=product
+  check -p deve
+  check -p deve --no-default-features
+  check -p deve --all-features
 fi
 echo "ok"
