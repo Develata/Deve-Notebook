@@ -63,7 +63,7 @@ Each command vector carries:
 | C7 | `doc.edit`: replace `b` with U+1F642 | `store_C7` | committed: a `Delete` then an `Insert` at 1, both `parents {t0}`, `auth_deps {g4}` |
 | C8 | `doc.edit`: insert U+0000 at the end | `store_C7` | committed; U+0000 in text is legal |
 | AC1 | `anchor.create`, empty base | `store_S` | committed: `parents` empty, `auth_deps {gH}`, an empty Frontier. It is no longer `AN3`. |
-| AC2 | `anchor.create`, base `{t0}` | `store_S` | committed: `auth_deps = max_L({gH, t0}) = {gH, t0}`, Frontier `{t0}` |
+| AC2 | `anchor.create`, base `{t0}` | `store_S` | committed: `auth_deps = max_L({gH, t0}) = {gH, t0}`, Frontier `{t0}`. The JSON lists `t0` first: name arrays follow raw `OpId` order, as the body does. |
 | UN1 | `undo.intent` | `store_S` | committed: `Undo(P, t0)`, `parents {t0}`, `auth_deps {gH}` |
 | RD1 | `redo.ops`, an empty set | `store_S` | `InvalidRevert`, recorded |
 | AL1 | `branch.alias.put`, no `expected` | `store_S` | committed, with no ops (`gH` covers `B`) |
@@ -91,7 +91,7 @@ Each command vector carries:
 |---|---|---|---|
 | Not encodable | N1–N7 | Option tag `02`; a trailing byte; a length past the end; a set out of order; a set with a repeat; `method_version` 2; `doc.edit` text `ED A0 80` (invalid UTF-8). Each carries its expected decoder reason, checked against the decoder's. | P5-1's strict decoder; P6 at the wire. A lone `"\uD800"` in JSON is P6's and is not tested here. |
 | Legal bytes, other digest | D1–D4, N6 | Another author; another intent; `Some(MAIN)` against `None`; a combining character kept as given; N6's digest against RD1's | P5-0, P5-1 |
-| Argument rejections before settlement | X1–X15 | See the table below. Each is checked against the field validator. | P5-6 (typed arguments), P6 (wire) |
+| Argument rejections before settlement | X1–X17 | See the table below. Each is checked against the field validator. | P5-6 (typed arguments), P6 (wire) |
 | Settlement rejections | RD1 | an empty `redo.ops` set | P5-6 |
 
 The argument rejections:
@@ -113,6 +113,8 @@ The argument rejections:
 | X13 | a 256-byte anchor name |
 | X14 | `"é" × 128` as a tree name: 256 bytes but 128 scalars |
 | X15 | `[(0, 2, ""), (1, 0, "Y")]`: starts increase but the ranges overlap (`SplicesOutOfOrder`) |
+| X16 | `"é" × 128` as an anchor name: 256 bytes but 128 scalars |
+| X17 | `"é" × 8193` as an anchor message: 16,386 bytes but 8,193 scalars (`MessageTooLong`) |
 
 ### Owner item 6 ([`vectors_item6.json`](vectors_item6.json))
 
@@ -141,10 +143,10 @@ Each case gives:
 
 It exits 0 only if every check below passes. Each is an explicit check, or a strict-decoder error.
 
-- **S2 §1.10's vectors** are reproduced from their inputs: C1–C5 and E1–E4.
+- **S2 §1.10's vectors** are reproduced from their inputs: C1–C5 and E1–E4. C1–C5 also decode back to their header and typed input.
 - **B5's grant encoding** re-encodes `g1`, `g2`, `g4` and `g7` from their §F fields. Every L0 `OpId` recomputes from its body.
 - **Dependency edges** (`parents`, `auth_deps`) are parsed from the B5 bodies and `gH`'s, with no hand-written edge table. Closures, `covers_L` and `max_L` are computed over them.
-- **The stores.** Each is closed under dependencies; its bound author is as tabled; only `gH` among `K`'s ops is in any store.
+- **The stores.** Each is closed under dependencies; its bound author is as tabled; only `gH` among `K`'s ops is in any store. In `store_S`, `gH` is the one signing grant for `MAIN` with `TREE`, `ANCHOR` and `UNDO_OWN`, and for branch `B` (the alias put).
 - **Every command vector:**
   - decodes strictly back to its typed input, field by field;
   - passes the field validator;
@@ -154,7 +156,9 @@ It exits 0 only if every check below passes. Each is an explicit check, or a str
   - S2 §2.6's minimal `auth_deps`;
   - for an anchor, owner item 3 (g)'s `max_L({grant} ∪ base)`, empty `parents`, and the Frontier as given.
 
-  An `undo.intent`'s target DAG and payload come from its `target_author` and `target_intent`, through the base's ops of that pair.
+  An `undo.intent`'s target DAG and payload come from its `target_author` and `target_intent`, through the base's ops of that pair visible on the request's branch (S2 §2.4; `MAIN`'s ops and the branch's own). The check: B5's `k1`, on `B`, is a target on `B` and none on `MAIN`, where the request is `EmptyUndo`.
+
+  Name arrays (`parents`, `auth_deps`) list ops in raw `OpId` order, the body's order.
 
   Each is checked against hand-stated `parents`, `auth_deps` and body length, and against B5's body (C6, CX1, CX2, CX4, CX5) or the review's figures (CX3).
 - **Coverage cases.**
@@ -163,7 +167,7 @@ It exits 0 only if every check below passes. Each is an explicit check, or a str
   - Both at once: C6.
   - Every witness covered by the parent: CX4 and CX5.
   - A non-empty anchor base: AC2 and CX3.
-- **Negative cases.** Not-encodable cases fail the decoder for their stated reason. Argument rejections get their stated answer from a validator that implements P5-0's field-bounds table in parameter order and reports the first failing field. Boundary values pass both: a 255-byte tree name, `"é" × 127 + "x"`, a 255-byte anchor name, U+0000 in an anchor name, a 16,384-byte message, and touching or shared-point splices.
+- **Negative cases.** Not-encodable cases fail the decoder for their stated reason. Each argument rejection decodes back to its header and typed input. Argument rejections get their stated answer from a validator that implements P5-0's field-bounds table in parameter order and reports the first failing field. Boundary values pass both: a 255-byte tree name, `"é" × 127 + "x"`, a 255-byte anchor name, U+0000 in an anchor name, a 16,384-byte message, `"é" × 127 + "x"` as an anchor name with `"é" × 8192` as its message, and touching or shared-point splices.
 - **Sensitivity:** no two encodable vectors share a digest.
 - **Owner item 6:**
   - every range set equals the hand-derived one written beside its case;
@@ -173,7 +177,7 @@ It exits 0 only if every check below passes. Each is an explicit check, or a str
   - the query-call counts match;
   - the calibration holds.
 
-**Negative controls** (2026-12-16). Each is a one-line mutation of a copy of this directory, with B5's, S2's and S1's directories mirrored beside it under a scratch path. `cmp -s` confirmed each mutation was applied. Each mutant was run in both `--check` and generate mode, 40 runs in all, and each exited 1, with the check named below. The unmutated copy exited 0.
+**Negative controls** (2026-12-16). Each is a one-line mutation of a copy of this directory, with B5's, S2's and S1's directories mirrored beside it under a scratch path. `cmp -s` confirmed each mutation was applied. Each mutant was run in both `--check` and generate mode, 46 runs in all, and each exited 1, with the check named below. The unmutated copy exited 0.
 
 | Mutation | Caught by |
 |---|---|
@@ -198,6 +202,9 @@ It exits 0 only if every check below passes. Each is an explicit check, or a str
 | `python3 -O` with that broken op | the `-O` refusal at start |
 | The same, with the `-O` guard also disabled (two lines) | C6's built op, through `check()` |
 | A changed field in either JSON file | `--check`: that file differs |
+| Undo targets without the branch filter (the r2 re-review) | `k1` an undo target on `MAIN` |
+| The anchor-name bound counted in scalars | the validator: X16 |
+| The anchor-message bound counted in scalars | the validator: X17 |
 
 ## Evidence class
 

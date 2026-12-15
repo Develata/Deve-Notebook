@@ -525,7 +525,7 @@ def build_doc_ops(lg, store, repo, author, typed, kinds):
     for payload, _, _ in kinds:
         body = op_body(repo, u8(0x02) + doc, b["branch"], signer, author, lg.id[grant], b["intent"],
                        [lg.id[p] for p in parents], [lg.id[d] for d in deps], payload)
-        out.append((body, sorted(parents), sorted(deps)))
+        out.append((body, sorted(parents, key=lambda n: lg.id[n]), sorted(deps, key=lambda n: lg.id[n])))
     return out
 
 
@@ -545,14 +545,23 @@ def edit_payloads(lg, store, typed):
     return [(p, typed["doc"], CAP["TEXT"]) for p in out]
 
 
+def undo_targets(lg, base, branch, target_author, target_intent):
+    """S2 §2.4: the primary ops of `(target_author, target_intent)` in `view(closure(base), branch)`:
+    in the base's closure and visible on the branch (B5 §B.3: a MAIN op is visible everywhere, a
+    proposal's op only on its own branch), as `doc_heads` filters them."""
+    return sorted(n for n in lg.closure(base) if lg.op[n]["author"] == target_author
+                  and lg.op[n]["intent"] == target_intent and lg.op[n]["kind"] in (P_INSERT, P_DELETE, P_MOVE)
+                  and lg.op[n]["branch"] in (MAIN, branch))
+
+
 def build_undo(lg, store, repo, author, typed):
     """`undo.intent` (S2 §2.4), from its typed input: the targets are the base's ops of
     `(target_author, target_intent)`; one control op per DAG they are in (one here, a document);
     the payload is `Undo(target_author, target_intent)`."""
     b = typed["B"]
     base = [lg.name[i] for i in b["base"]]
-    targets = [n for n in lg.closure(base) if lg.op[n]["author"] == typed["target_author"]
-               and lg.op[n]["intent"] == typed["target_intent"] and lg.op[n]["kind"] in (P_INSERT, P_DELETE, P_MOVE)]
+    targets = undo_targets(lg, base, b["branch"], typed["target_author"], typed["target_intent"])
+    check(targets, "undo.intent: EmptyUndo (no op of the intent in the base's view)")
     dags = {lg.op[n]["target"] for n in targets}
     check(len(dags) == 1 and next(iter(dags))[0] == "Doc", "undo.intent: one document DAG in the base")
     doc = next(iter(dags))[1]
@@ -572,7 +581,7 @@ def build_anchor(lg, store, repo, author, typed):
     payload = u8(P_ANCHOR) + string(typed["name"]) + string(typed["message"]) + set32(b["base"])
     body = op_body(repo, u8(0x00), b["branch"], store.host, author, lg.id[grant], b["intent"], [],
                    [lg.id[d] for d in deps], payload)
-    return [(body, [], sorted(deps))]
+    return [(body, [], sorted(deps, key=lambda n: lg.id[n]))]
 
 
 def main():
@@ -639,6 +648,15 @@ def main():
     for s in ("store_S", "store_C6", "store_C7"):
         check(not set(k_users) & set(stores[s].ops) - {"gH"}, s + ": another op uses K")
     check(stores["store_S"].bound_author() == actor("P"), "store_S binds P")
+    # gH, the one grant store_S's vectors sign under: MAIN with TREE, ANCHOR and UNDO_OWN, and branch B
+    # for the alias put (S2 §6.3 needs a grant covering B, no capability)
+    for br, cap in ((MAIN, CAP["TREE"]), (MAIN, CAP["ANCHOR"]), (MAIN, CAP["UNDO_OWN"]), (BRANCH_B, 0)):
+        check(stores["store_S"].signing_grant(actor("P"), br, cap) == "gH", "store_S: gH does not cover a vector")
+    # The r2 re-review's case: k1, on branch B, is no undo target on MAIN, and is one on B
+    k1 = lg.op["k1"]
+    check(k1["branch"] == BRANCH_B, "k1 is on branch B")
+    check(undo_targets(lg, ["k1"], MAIN, k1["author"], k1["intent"]) == [], "a branch-B op is an undo target on MAIN")
+    check(undo_targets(lg, ["k1"], BRANCH_B, k1["author"], k1["intent"]) == ["k1"], "k1 is no undo target on B")
     check(stores["store_S0"].bound_author() is None, "store_S0 binds no author (g1 names E and P)")
     check(stores["store_C6"].bound_author() == actor("U1"), "store_C6 binds U1")
     check(stores["store_C7"].bound_author() == actor("P"), "store_C7 binds P")
@@ -718,6 +736,11 @@ def main():
         "C4": command(r1, "doc.edit", p, encode_args("doc.edit", dict(c1, input=("splices", [(0, 0, "hi "), (3, 2, "e\u0301")])))),
         "C5": command(r1, "doc.edit", p, encode_args("doc.edit", dict(c1, input=("whole", "hi \u00e9c\n")))),
     }
+    c_typed = {"C1": (p, c1), "C2": (actor("Q"), c1), "C3": (p, dict(c1, merge=True)),
+               "C4": (p, dict(c1, input=("splices", [(0, 0, "hi "), (3, 2, "e\u0301")]))),
+               "C5": (p, dict(c1, input=("whole", "hi \u00e9c\n")))}
+    for name, (au, ty) in c_typed.items():
+        check(decode_command(mine[name]) == (r1, "doc.edit", au, ty), name + " does not decode back")
     for name, req in mine.items():
         pub = s2v["signed_entries" if name[0] == "E" else "commands"][name]
         check(req.hex() == pub["request"] and digest(req).hex() == pub["digest"], name + " is not S2's")
@@ -729,7 +752,8 @@ def main():
         check(len(built) == len(expect), "built op count")
         res = []
         for (body, parents, deps), (e_par, e_dep, e_len) in zip(built, expect):
-            check(parents == sorted(e_par) and deps == sorted(e_dep) and len(body) == e_len,
+            check(parents == sorted(e_par, key=lambda n: oid[n]) and deps == sorted(e_dep, key=lambda n: oid[n])
+                  and len(body) == e_len,
                   "built op: parents %s, auth_deps %s, %d bytes; expected %s, %s, %d" % (
                       parents, deps, len(body), e_par, e_dep, e_len))
             res.append({"body": body.hex(), "body_len": len(body), "op_id": sha(TAG_OP_ID, body).hex(),
@@ -827,7 +851,7 @@ def main():
     # neither covers the other, so max_L({gH, t0}) = {gH, t0}; the payload's Frontier stays {t0}.
     ac2 = {"B": Bv(MAIN, [oid["t0"]], intent(2016)), "name": "at-t0", "message": ""}
     ac2_built = build_anchor(lg, stores[S], r1, p, ac2)
-    check(ac2_built[0][2] == ["gH", "t0"], "AC2: max_L({gH, t0})")
+    check(ac2_built[0][2] == ["t0", "gH"], "AC2: max_L({gH, t0}), in raw OpId order (t0 0aac3d8f... < gH 176cb959...)")
     put("AC2", "anchor.create", p, ac2, S,
         "committed: one Anchor, parents none, auth_deps {gH, t0}, Frontier {t0}." + S_EXP,
         "a non-empty anchor base: max_L({gH} ∪ {t0}) = {gH, t0}, since neither is in the other's ledger past; the "
@@ -979,8 +1003,7 @@ def main():
 
     def refused(name, method, typed, expected, note):
         req = command(r1, method, p, encode_args(method, typed))
-        _, _, _, t_d = decode_command(req)
-        check(t_d == typed, name + " does not decode back")
+        check(decode_command(req) == (r1, method, p, typed), name + " does not decode back")
         got = validate(method, typed)
         check(got == expected, "%s: the field validator answers %r, the vector expects %r" % (name, got, expected))
         neg[name] = {"group": "argument rejection before settlement", "method": method, "args": show_args(method, typed),
@@ -1012,6 +1035,10 @@ def main():
     refused("X13", "anchor.create", {"B": ba, "name": "n" * 256, "message": ""}, INAME, "an anchor name of 256 bytes")
     refused("X14", "doc.create", {"parent": ROOT, "B": bt, "name": "\u00e9" * 128}, INAME,
             "\"é\" x 128: 256 bytes but 128 scalars; the bound counts bytes")
+    refused("X16", "anchor.create", {"B": ba, "name": "\u00e9" * 128, "message": ""}, INAME,
+            "an anchor name of \"\u00e9\" x 128: 256 bytes but 128 scalars")
+    refused("X17", "anchor.create", {"B": ba, "name": "n", "message": "\u00e9" * 8193},
+            "InvalidParams (MessageTooLong) on message", "a message of \"\u00e9\" x 8193: 16,386 bytes, 8,193 scalars")
     refused("X15", "doc.edit", {"doc": oid["c0"], "B": bedit, "merge": False,
                                 "input": ("splices", [(0, 2, ""), (1, 0, "Y")])},
             "SplicesOutOfOrder", "starts increase (0, then 1) but the ranges overlap: 0 + 2 > 1")
@@ -1022,6 +1049,7 @@ def main():
         ("doc.create", {"parent": ROOT, "B": bt, "name": "\u00e9" * 127 + "x"}),
         ("anchor.create", {"B": ba, "name": "a\0b", "message": "m" * 16384}),
         ("anchor.create", {"B": ba, "name": "n" * 255, "message": ""}),
+        ("anchor.create", {"B": ba, "name": "\u00e9" * 127 + "x", "message": "\u00e9" * 8192}),
         ("doc.edit", {"doc": oid["c0"], "B": bedit, "merge": False,
                       "input": ("splices", [(0, 1, ""), (1, 0, "Y"), (1, 0, "Z")])}),
     ]
