@@ -1,6 +1,6 @@
 # 联合记录：Deve-Notebook 的自动化验收矩阵
 
-- 日期：2026-12-17。状态：待所有者签字。签字前不动 `AGENTS.md`、路线图、CI，也不新增文件或工具。
+- 日期：2026-12-17。状态：**所有者已签三项（"三项都签"），工具语言选 Rust xtask，P6/P7 一项选"关闭推到 P7"；记为 D61、D62。**
 - 依据：
   - Codex 独立研究 [codex-report.md](codex-report.md)（`gpt-6.2-astra`，max，只读；其中一处失效链接由 Claude 修正并已注明）；
   - 研究题目 [prompt.md](prompt.md)；
