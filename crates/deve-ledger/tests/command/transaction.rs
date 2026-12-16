@@ -480,6 +480,16 @@ fn command_cut_materializations_and_previews_count_separately() {
     deliver(&mut store, &world, &["g1", "g2", "c0", "t0", "k1", "m1"]);
     let text_undo = undo(world.get("t0"), 2211);
     let tree_undo = undo(world.get("m1"), 2212);
+    let refused_undo = {
+        let mut op = undo(world.get("t0"), 2218).op;
+        op.payload = Payload::Undo {
+            target: IntentKey {
+                author: op.author,
+                intent: IntentId::from_u64(2219),
+            },
+        };
+        signed(op, "D1")
+    };
     let doc = node(&world, "c0");
     store.set_a3_counting(true);
     let before = tables(&store);
@@ -504,6 +514,11 @@ fn command_cut_materializations_and_previews_count_separately() {
                 ),
                 (2, 0, 4, 3, 4)
             );
+            assert!(
+                cut.preview_text(&mut text, refused_undo.id, &refused_undo.op)?
+                    .is_err()
+            );
+            assert_eq!(text.text(), "ab");
             assert_eq!(
                 cut.preview_text(&mut text, text_undo.id, &text_undo.op)?,
                 Ok(())
@@ -515,11 +530,11 @@ fn command_cut_materializations_and_previews_count_separately() {
             assert_eq!(text.text(), "");
             assert_eq!(tree.nodes().keys().copied().collect::<Vec<_>>(), [doc]);
             let reads = cut.reads();
-            assert_eq!(reads.previews, 2);
+            assert_eq!(reads.previews, 3);
             assert_eq!(
                 reads,
                 deve_ledger::store::CommandReads {
-                    previews: 2,
+                    previews: 3,
                     ..replay
                 }
             );
@@ -535,7 +550,7 @@ fn command_cut_materializations_and_previews_count_separately() {
             reads.fed,
             reads.membership
         ),
-        (2, 2, 4, 3, 4)
+        (2, 3, 4, 3, 4)
     );
     assert_eq!(store.take_a3_counters(), Default::default());
     assert_eq!(tables(&store), before);
@@ -759,6 +774,52 @@ fn parking_defect(case: &str) {
 }
 
 #[test]
+fn command_prepared_codes_out_of_place_stop() {
+    let world = World::build();
+    for (prepared, reason) in [
+        (
+            Prepared::<Plan<'_>>::Unrecorded(Code::NotInitialized),
+            "code outside command environment refusals",
+        ),
+        (
+            Prepared::Unrecorded(Code::RequestConflict),
+            "code outside command environment refusals",
+        ),
+        (
+            Prepared::Unrecorded(Code::InitLedgerNotEmpty),
+            "code outside command environment refusals",
+        ),
+        (
+            Prepared::Unrecorded(Code::UnknownAnchor),
+            "code outside command environment refusals",
+        ),
+        (
+            Prepared::Unrecorded(Code::OutOfRange),
+            "code outside command environment refusals",
+        ),
+        (
+            Prepared::Refused {
+                code: Code::ClockUnavailable,
+                detail: Detail::None.into(),
+            },
+            "unrecorded code as command refusal",
+        ),
+    ] {
+        let (db, mut store) = Database::create();
+        deliver(&mut store, &world, &["g1", "c0"]);
+        let before = tables(&store);
+        let answer = command(&mut store, 1, prepared);
+        assert!(
+            matches!(answer, Err(StoreError::StoreCorrupt(got)) if got == reason),
+            "{reason}: {answer:?}"
+        );
+        assert!(matches!(store.initialized(), Err(StoreError::StoreStopped)));
+        store = db.restart(store);
+        assert_eq!(tables(&store), before, "{reason}");
+    }
+}
+
+#[test]
 fn command_hold_without_rejection_is_reported() {
     hold_without_rejection(false);
 }
@@ -766,6 +827,39 @@ fn command_hold_without_rejection_is_reported() {
 #[test]
 fn command_first_of_two_holds_is_reported() {
     hold_without_rejection(true);
+}
+
+#[test]
+fn command_hold_after_admitted_op_is_reported_at_its_index() {
+    let world = World::build();
+    let (_db, mut store) = Database::with(Options {
+        limits: Limits::uniform(6),
+        ..Options::default()
+    });
+    deliver(&mut store, &world, &["g1", "c0", "m1"]);
+    let small = text_op(&world, "c0", insert(0, "x"), &[], &[world.id("c0")], 2216);
+    let big = text_op(
+        &world,
+        "m1",
+        insert(0, "123456"),
+        &[],
+        &[world.id("m1")],
+        2217,
+    );
+    let frames = [&small, &big];
+    let before = tables(&store);
+    let (answer, holds) =
+        count_capacity_holds(|| command(&mut store, 1, prepare_plan(&frames, &Cell::new(0))));
+    assert_eq!(holds, 1, "only the second built op is held");
+    verify_rejection(
+        answer.unwrap(),
+        "CapacityExceeded",
+        Some(Failing {
+            index: 1,
+            op: Some(big.id),
+        }),
+    );
+    assert_only_requests(&before, &tables(&store));
 }
 
 fn hold_without_rejection(two: bool) {

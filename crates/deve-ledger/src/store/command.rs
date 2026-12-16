@@ -381,9 +381,15 @@ fn run_prepared<'a, P: FramePlan>(
 ) -> Result<Judgment<'a>> {
     let outcome = match prepared {
         Prepared::Unrecorded(code) => {
-            if code.is_recorded() {
+            // S2 §1.5 rows 5 and 8a. Rows 3a, 4b and 4c are the writer's own
+            // outcomes, and the other unrecorded codes are protocol or read
+            // errors, never a command's.
+            if !matches!(
+                code,
+                Code::CommandNeedsHostSession | Code::AuthorNotBound | Code::ClockUnavailable
+            ) {
                 return Err(StoreError::StoreCorrupt(
-                    "recorded code as command environment refusal",
+                    "code outside command environment refusals",
                 ));
             }
             return Ok(Judgment::Unrecorded(code));

@@ -110,7 +110,12 @@ impl DetailWriter<'_> {
         entries: I,
         mut write: impl FnMut(&mut Self, I::Item) -> Result<()>,
     ) -> Result<()> {
-        let mut left = entries.len() as u64;
+        // `len()` asserts an exact `size_hint`; check it here to fail closed.
+        let (lower, upper) = entries.size_hint();
+        if upper != Some(lower) {
+            return Err(bad("streamed detail count"));
+        }
+        let mut left = lower as u64;
         self.count(left)?;
         for entry in entries {
             take(&mut left)?;
