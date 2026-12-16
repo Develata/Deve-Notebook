@@ -673,6 +673,56 @@ impl Walker {
         })
     }
 
+    /// Enumerates an open interval of a full walker. Both bounds are
+    /// character numbers, so finding the interval does not scan its prefix.
+    pub(super) fn order_in_slot(
+        &self,
+        store: &Store,
+        left: Option<u32>,
+        right: Option<u32>,
+        out: &mut Vec<(CharId, bool)>,
+    ) {
+        debug_assert_eq!(self.base, 0);
+        let anchor = |number| {
+            let key = Key::Char(number);
+            let c = self.lookup(key).expect("slot anchor must have a record");
+            let r = self.seq.get(c);
+            assert!(r.eff.visible(), "slot anchor must be visible");
+            (c, key.minus(r.key))
+        };
+        let right = right.map(anchor);
+        let (mut cursor, mut start) = match left {
+            Some(left) => {
+                let (c, offset) = anchor(left);
+                (Some(c), offset + 1)
+            }
+            None => (self.seq.first(), 0),
+        };
+        while let Some(c) = cursor {
+            let r = self.seq.get(c);
+            let stop = right.filter(|&(bound, _)| bound == c);
+            let end = stop.map_or(r.len, |(_, offset)| offset);
+            assert!(start <= end, "slot anchors must be ordered");
+            if start < end {
+                let Key::Char(number) = r.key else {
+                    unreachable!("a full walker has no base records");
+                };
+                let op = store.id(r.op);
+                let offset = number - store.rec(r.op).chars_start;
+                let visible = r.eff.visible();
+                out.extend(
+                    (offset + start..offset + end).map(|offset| (CharId { op, offset }, visible)),
+                );
+            }
+            if stop.is_some() {
+                return;
+            }
+            cursor = self.seq.next(c);
+            start = 0;
+        }
+        assert!(right.is_none(), "slot anchors must be ordered");
+    }
+
     /// Splits record `c` so that a record starts at its offset `at`, and
     /// returns that record. Precondition: `at < len`.
     fn split_before(&mut self, c: Cursor, at: u32) -> Step<Cursor> {
