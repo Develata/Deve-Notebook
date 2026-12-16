@@ -1,0 +1,6 @@
+/target/
+!/results/stage-b/*.log
+!/results/alloc.log
+!/results/alloc-final.log
+!/results/pilot.log
+!/results/idle/*.log

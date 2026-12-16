@@ -1,0 +1,13 @@
+ 7:10  up 13:57, 1 user, load averages: 33.90 14.77 11.12
+    Blocking waiting for file lock on build directory
+   Compiling live-render-spike v0.1.0 (<repo>/experiments/live-render-spike)
+    Finished `release` profile [optimized] target(s) in 31.16s
+     Running unittests src/lib.rs (target/release/deps/live_render_spike-efabaf8cc164ac8e)
+
+running 1 test
+phase6 cold_first parse=614.333µs layout=119.583µs display=7.333µs raster_font=741.208µs total=1.482667ms warm_simple=125ns/125ns/334ns warm_fraction=125ns/125ns/209ns warm_matrix=42ns/84ns/15.666µs warm_complex=83ns/125ns/47.917µs
+test math::engine::tests::phase6_formula_release_baseline ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 22 filtered out; finished in 0.03s
+
+ 7:10  up 13:58, 1 user, load averages: 40.88 18.22 12.49
