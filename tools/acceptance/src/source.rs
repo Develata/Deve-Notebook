@@ -8,6 +8,7 @@ const LEGACY_PATH: &str = "docs/registry/acceptance-matrix.tsv";
 
 pub struct Sources<'a> {
     root: &'a Path,
+    tracked: Result<BTreeSet<String>, String>,
     specs: BTreeMap<String, Result<String, String>>,
 }
 
@@ -15,6 +16,9 @@ impl<'a> Sources<'a> {
     pub fn new(root: &'a Path) -> Self {
         Self {
             root,
+            tracked: crate::git(root, &["ls-files", "-z"])
+                .map(|files| files.split_terminator('\0').map(str::to_owned).collect())
+                .map_err(|e| e.to_string()),
             specs: BTreeMap::new(),
         }
     }
@@ -28,10 +32,13 @@ impl<'a> Sources<'a> {
             Some((path, heading)) => (path, Some(heading)),
             None => (spec, None),
         };
-        let contents = self
-            .specs
-            .entry(path.into())
-            .or_insert_with(|| read_spec(self.root, path));
+        let contents = self.specs.entry(path.into()).or_insert_with(|| {
+            read_spec(
+                self.root,
+                path,
+                self.tracked.as_ref().map_err(Clone::clone)?,
+            )
+        });
         let contents = contents
             .as_ref()
             .map_err(|error| ("spec_path", error.clone()))?;
@@ -46,12 +53,19 @@ impl<'a> Sources<'a> {
                         format!("line anchor #{heading} is not allowed in {path}"),
                     ));
                 }
-                heading_section(contents, heading).ok_or_else(|| {
-                    (
-                        "spec_anchor",
-                        format!("heading #{heading} does not exist in {path}"),
-                    )
-                })?
+                heading_section(contents, heading)
+                    .map_err(|_| {
+                        (
+                            "spec_ambiguous",
+                            format!("heading #{heading} occurs more than once in {path}"),
+                        )
+                    })?
+                    .ok_or_else(|| {
+                        (
+                            "spec_anchor",
+                            format!("heading #{heading} does not exist in {path}"),
+                        )
+                    })?
             }
             None if quote.is_none() => {
                 return Err(("spec_anchor", "spec needs a #Heading or a quote".into()));
@@ -80,72 +94,104 @@ impl<'a> Sources<'a> {
     }
 }
 
-fn read_spec(root: &Path, path: &str) -> Result<String, String> {
-    if path.contains(['\\', ':']) || path.split('/').any(|part| matches!(part, "" | "." | "..")) {
+fn read_spec(root: &Path, path: &str, tracked: &BTreeSet<String>) -> Result<String, String> {
+    if path.contains(['\\', ':'])
+        || path
+            .split('/')
+            .any(|part| matches!(part, "" | "." | "..") || part.eq_ignore_ascii_case(".git"))
+    {
         return Err(format!("spec path {path:?} must be repository-relative"));
+    }
+    if !tracked.contains(path) {
+        return Err(format!(
+            "cannot read spec path {path:?}: expected an exact Git-tracked path"
+        ));
     }
     let detail = |error| format!("cannot read spec path {path:?}: {error}");
     let resolved = root.join(path).canonicalize().map_err(detail)?;
-    if !resolved.starts_with(root) {
+    if resolved != root.join(path) {
         return Err(format!(
-            "spec path {path:?} resolves outside the repository"
+            "spec path {path:?} must name a regular repository file without symlinks"
         ));
     }
     fs::read_to_string(resolved).map_err(detail)
 }
 
 // A section includes its subsections up to the next peer or higher heading.
-fn heading_section<'a>(contents: &'a str, anchor: &str) -> Option<&'a str> {
+fn heading_section<'a>(contents: &'a str, anchor: &str) -> Result<Option<&'a str>, ()> {
     let mut section = None;
+    let mut end = None;
     let mut fence = None;
+    let mut pre = false;
+    let mut paragraph = None;
     let mut offset = 0;
     for raw in contents.split_inclusive('\n') {
         let line_start = offset;
         offset += raw.len();
         let line = raw.trim_end_matches(['\r', '\n']);
         let trimmed = line.trim_start_matches(' ');
-        if line.len() - trimmed.len() > 3 {
+        let previous = paragraph.take();
+        if pre {
+            pre = !line.to_ascii_lowercase().contains("</pre>");
+            continue;
+        }
+        if line.len() - trimmed.len() > 3 || trimmed.is_empty() {
             continue;
         }
         let line = trimmed;
-        let marker = line.as_bytes().first().copied();
-        if let Some(marker @ (b'~' | b'\x60')) = marker {
-            let width = line.bytes().take_while(|&b| b == marker).count();
-            match fence {
-                None if width >= 3 => fence = Some((marker, width)),
-                Some((start, min))
-                    if start == marker && width >= min && line[width..].trim().is_empty() =>
-                {
-                    fence = None;
-                }
-                _ => {}
+        let marker = line.as_bytes()[0];
+        let width = if marker.is_ascii() {
+            line.bytes().take_while(|&b| b == marker).count()
+        } else {
+            0
+        };
+        let rest = &line[width..];
+        if let Some((start, min)) = fence {
+            if marker == start && width >= min && rest.trim().is_empty() {
+                fence = None;
             }
-        }
-        if fence.is_some() {
             continue;
         }
-        let level = line.bytes().take_while(|&b| b == b'#').count();
-        let title = &line[level..];
-        if (1..=6).contains(&level) && (title.is_empty() || title.starts_with([' ', '\t'])) {
-            if let Some((depth, start)) = section {
-                if level <= depth {
-                    return Some(&contents[start..line_start]);
-                }
-                continue;
-            }
-            let title = title.trim_end();
-            let before_hashes = title.trim_end_matches('#');
-            let heading = if before_hashes.ends_with([' ', '\t']) {
-                before_hashes.trim()
+        if width >= 3 && (marker == b'~' || marker == b'`' && !rest.contains('`')) {
+            fence = Some((marker, width));
+            continue;
+        }
+        if line
+            .get(..4)
+            .is_some_and(|tag| tag.eq_ignore_ascii_case("<pre"))
+            && (line.len() == 4 || line[4..].starts_with(['>', ' ', '\t']))
+        {
+            pre = !line.to_ascii_lowercase().contains("</pre>");
+            continue;
+        }
+        let (level, start, title) =
+            if marker == b'#' && width <= 6 && (rest.is_empty() || rest.starts_with([' ', '\t'])) {
+                let title = rest.trim_end();
+                let before_hashes = title.trim_end_matches('#');
+                let heading = if before_hashes.ends_with([' ', '\t']) {
+                    before_hashes.trim()
+                } else {
+                    title.trim_start()
+                };
+                (width, line_start, Some(heading))
+            } else if matches!(marker, b'=' | b'-') && rest.trim().is_empty() {
+                let Some(start) = previous else { continue };
+                (if marker == b'=' { 1 } else { 2 }, start, None)
             } else {
-                title.trim_start()
+                paragraph = Some(previous.unwrap_or(line_start));
+                continue;
             };
-            if !heading.is_empty() && heading == anchor {
-                section = Some((level, offset));
-            }
+        if let Some((depth, _)) = section
+            && level <= depth
+        {
+            end.get_or_insert(start);
+        }
+        if !anchor.is_empty() && title == Some(anchor) && section.replace((level, offset)).is_some()
+        {
+            return Err(());
         }
     }
-    section.map(|(_, start)| &contents[start..])
+    Ok(section.map(|(_, start)| &contents[start..end.unwrap_or(contents.len())]))
 }
 
 pub fn legacy_ids(repo: &Path) -> Result<Option<BTreeSet<String>>, String> {
@@ -190,9 +236,9 @@ mod tests {
     #[test]
     fn headings_ignore_code_and_body_text() {
         let text = "### Real heading ###\nNot a heading\n~~~md\n## Fenced heading\n~~~\n    ## Indented code\n";
-        assert!(heading_section(text, "Real heading").is_some());
+        assert!(heading_section(text, "Real heading").unwrap().is_some());
         for anchor in ["Not a heading", "Fenced heading", "Indented code"] {
-            assert!(heading_section(text, anchor).is_none());
+            assert!(heading_section(text, anchor).unwrap().is_none());
         }
     }
 
@@ -202,7 +248,7 @@ mod tests {
         for prefix in ["", "Earlier text.\r\n\r\n"] {
             for next in ["## Peer", "# Parent", ""] {
                 let text = format!("{prefix}## Gate ###\r\n{body}{next}");
-                assert_eq!(heading_section(&text, "Gate"), Some(body));
+                assert_eq!(heading_section(&text, "Gate").unwrap(), Some(body));
             }
         }
     }

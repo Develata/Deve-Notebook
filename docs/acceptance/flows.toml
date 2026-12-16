@@ -1,6 +1,6 @@
 # Source of flow-to-verification bindings. See README.md for the schema.
-due = ["W4", "P4", "P5-1", "P5-4", "P5-5", "P5-6", "P5-7", "P6", "P7", "P8"]
-closed = ["W4", "P4", "P5-1", "P5-4"]
+due = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5", "P5-6", "P5-7", "P6", "P7", "P8"]
+closed = ["W2", "W4", "P4", "P5-1", "P5-4"]
 
 # Existing library and process test bindings
 
@@ -26,7 +26,26 @@ tests = [{ binary = "deve-model::command_form", test = "command_form_p5_catalog_
 
 [[flows]]
 id = "crdt_text_differential"
-outcome = "When independent replicas replay a generated concurrent text history in causal delivery orders, every prefix yields the same visible character IDs, values and authors in the reference and both Eg-walker modes."
+outcome = "On random histories the reference and both Eg-walker modes produce identical (CharId, value, author) sequences after each event in the sampled causal orders."
+surface = "library"
+audience = "both"
+phase = "1a"
+due = "W2"
+spec = "docs/work/1a.md#W2 — Eg-walker replay with FugueMax ordering"
+quote = "a differential `proptest` (`tests/text_differential.rs`, added at integration) gives identical `(CharId, value, author)` sequences on random histories"
+covers = ["spike-1", "W2"]
+state = "required"
+mode = "automated"
+lane = "pr"
+features = ["deve-crdt/testkit"]
+inputs = [
+  "docs/research/2026-12-15-p5-vectors/vectors_item6.json",
+]
+tests = [{ binary = "deve-crdt::text_differential", test = "reference_and_egwalker_agree" }]
+
+[[flows]]
+id = "crdt_text_exhaustive"
+outcome = "For every bounded history (all one- and two-letter inserts over {a,b} up to three events, a or ab at four, authors fixed by op ID) and every causal delivery order, the reference and both Eg-walker modes agree on visible() and the tests report history and order counts."
 surface = "library"
 audience = "both"
 phase = "1a"
@@ -41,7 +60,11 @@ features = ["deve-crdt/testkit"]
 inputs = [
   "docs/research/2026-12-15-p5-vectors/vectors_item6.json",
 ]
-tests = [{ binary = "deve-crdt::text_differential", test = "reference_and_egwalker_agree" }]
+tests = [
+  { binary = "deve-crdt::exhaustive", test = "text_every_history_up_to_3_events_with_every_text" },
+  { binary = "deve-crdt::exhaustive", test = "text_every_4_event_history_shard_0" },
+  { binary = "deve-crdt::exhaustive", test = "text_every_4_event_history_shard_1" },
+]
 
 [[flows]]
 id = "store_resend"
@@ -95,7 +118,6 @@ covers = ["R1", "R2"]
 state = "planned"
 mode = "automated"
 lane = "pr"
-control = "P5-5: condition V against trusted cold replay"
 
 [[flows]]
 id = "engine_branch_view_closure"
@@ -121,10 +143,10 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "`k1` at `{m}` is `abM` hot, cold and stale, asserting IDs"
 covers = ["R1", "R2", "R6"]
+control = { spec = "docs/work/2-p5.md#The oracle (Claude) and the tests", quote = "no branch filter (`zabM`)" }
 state = "planned"
 mode = "automated"
 lane = "pr"
-control = "P5-5: omitting the branch filter yields zabM"
 
 [[flows]]
 id = "engine_branch_read_reuse"
@@ -347,10 +369,10 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "one commit boundary per transaction with a first admission"
 covers = ["V1"]
+control = { spec = "docs/work/2-p5.md#The oracle (Claude) and the tests", quote = "events published before the commit, with a commit failure injected" }
 state = "planned"
 mode = "automated"
 lane = "pr"
-control = "P5-5: publishing an event before the last view update"
 
 [[flows]]
 id = "engine_no_failed_trial_event"
@@ -404,6 +426,456 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "its original `StoreError` class is kept, not turned into corruption"
 covers = ["V1"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "core_dependency_boundary"
+outcome = "The direct normal dependencies of deve-core exclude deve-crdt."
+surface = "external"
+audience = "both"
+phase = "2"
+due = "P5-5"
+spec = "docs/work/2-p5.md#Acceptance commands"
+quote = "cargo tree --locked -p deve-core -e normal --prefix none --depth 1"
+covers = ["deve-core"]
+state = "planned"
+mode = "automated"
+lane = "external"
+external = { artifact = "target/acceptance/{source_sha}/p5-5/core_dependency_boundary.json", command = "set -o pipefail\ncargo tree --locked -p deve-core -e normal --prefix none --depth 1 | awk 'NR > 1 && $1 == \"deve-crdt\" { found = 1 } END { exit found }'", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "dependency_tree"] }
+
+[[flows]]
+id = "build_deve_no_defaults"
+outcome = "Building deve alone with no default features succeeds."
+surface = "external"
+audience = "both"
+phase = "2"
+due = "P5-5"
+spec = "docs/work/2-p5.md#Acceptance commands"
+quote = "cargo build --locked -p deve --no-default-features"
+covers = ["deve"]
+state = "planned"
+mode = "automated"
+lane = "external"
+external = { artifact = "target/acceptance/{source_sha}/p5-5/build_deve_no_defaults.json", command = "cargo build --locked -p deve --no-default-features", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
+
+[[flows]]
+id = "engine_e1_view"
+outcome = "Reading the document at {e1} yields Xa."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-5"
+spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
+quote = "`e1`'s `{e1}` is `Xa`"
+covers = ["R4", "view.get"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_e1_next_parents"
+outcome = "After e1 the next text op has parents {e1, tX} even though the request Frontier is {e1}."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-5"
+spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
+quote = "So after `e1`, the next text op's `parents` are `{e1, tX}`"
+covers = ["C8"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_governance_branch_base"
+outcome = "Reusing the {g7} version from identity.grants as a branch read’s explicit Frontier gives UnknownBase."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-5"
+spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
+quote = "`{g7}` reused as a branch read's `at` is `UnknownBase`"
+covers = ["R9", "identity.grants"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_anchor_tip_dominated"
+outcome = "With A2.parents = {AN3}, anchor.list at tip lists AN3 on its matching branch but excludes it from A_tip."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-5"
+spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
+quote = "`A_tip` with `A2.parents = {AN3}`"
+covers = ["R9", "anchor.list"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_anchor_tip_concurrent"
+outcome = "With many concurrent maximal anchors, A_tip contains every maximal repository op and anchor.list returns all matching anchors across pages."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-5"
+spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
+quote = "many concurrent anchors, as P4b's vector V2"
+covers = ["R9", "anchor.list"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_anchor_tip_reuse"
+outcome = "After appending anchors and rebuilding between pages, reusing the first anchor.list tip version yields the same pages."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-5"
+spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
+quote = "`anchor.list` at `tip` with anchors appended and a rebuild between pages"
+covers = ["R5", "R9", "anchor.list"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_anchor_list_branch_version"
+outcome = "Passing a branch read’s returned version to anchor.list lists only matching anchors in its closure."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-5"
+spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
+quote = "a branch read's version reused for `anchor.list` lists only the anchors in its closure"
+covers = ["R9", "anchor.list"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_inclusion_governance"
+outcome = "At the MAIN anchor with payload {g7}, view.inclusion returns included for tX and committed_after for g7."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-5"
+spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
+quote = "at `anchor({g7})`, `tX` `included` and `g7` `committed_after`"
+covers = ["R9", "view.inclusion"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_inclusion_other_branch"
+outcome = "For an op admitted only on another branch, view.inclusion returns committed_after with visibility false."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-5"
+spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
+quote = "an op admitted on another branch only (`committed_after`, not visible)"
+covers = ["R4", "view.inclusion"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_grants_no_branch"
+outcome = "Without a branch, identity.grants checks only admission of the heads and returns grants and revocations in their closure, with the supplied version and its governance heads separately."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-5"
+spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
+quote = "`identity.grants(at, grantee?)`"
+covers = ["R4", "identity.grants"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_next_base_achieved"
+outcome = "A zero-op already-achieved command returns its original B as next_base."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-5"
+spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
+quote = "a zero-op result (\"already achieved\", a dropped no-op), `B` itself"
+covers = ["C8"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_next_base_alias"
+outcome = "Both branch.alias.put and branch.alias.remove return None for next_base."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-5"
+spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
+quote = "`branch.alias.put` and `branch.alias.remove`, which have no `B`, no next base"
+covers = ["C8", "branch.alias.put", "branch.alias.remove"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_no_event_receipt"
+outcome = "Returning a receipt produces no document or tree event on the live subscription."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-5"
+spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
+quote = "nothing for receipts, duplicates, waiting, rejections, aliases, \"already achieved\""
+covers = ["V1"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_no_event_duplicate"
+outcome = "Processing a pure duplicate produces no document or tree event on the live subscription."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-5"
+spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
+quote = "nothing for receipts, duplicates, waiting, rejections, aliases, \"already achieved\""
+covers = ["V1"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_no_event_waiting"
+outcome = "Returning waiting for missing dependencies produces no document or tree event on the live subscription."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-5"
+spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
+quote = "nothing for receipts, duplicates, waiting, rejections, aliases, \"already achieved\""
+covers = ["V1"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_no_event_rejection"
+outcome = "Rejecting a request produces no document or tree event on the live subscription."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-5"
+spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
+quote = "nothing for receipts, duplicates, waiting, rejections, aliases, \"already achieved\""
+covers = ["V1"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_no_event_alias"
+outcome = "Changing a branch alias produces no document or tree event on the live subscription."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-5"
+spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
+quote = "nothing for receipts, duplicates, waiting, rejections, aliases, \"already achieved\""
+covers = ["V1"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_no_event_achieved"
+outcome = "Completing an already-achieved command with zero ops produces no document or tree event on the live subscription."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-5"
+spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
+quote = "nothing for receipts, duplicates, waiting, rejections, aliases, \"already achieved\""
+covers = ["V1"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_invisible_admission"
+outcome = "A first admission with no visible change still advances the subscription Frontier."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-5"
+spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
+quote = "an admission with no visible change still advances the Frontier"
+covers = ["V1"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_repo_status"
+outcome = "At one committed cut repo.status returns the repository, instance, state and readable versions."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-5"
+spec = "docs/work/2-s2.md#§6 The command catalog (D48; Q1)"
+quote = "**`repo.status()`** returns the repository, the instance, the state and the readable versions."
+covers = ["repo.status"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_tree_list"
+outcome = "At a fixed branch version tree.list pages the parent’s children by UTF-8 name bytes then NodeId."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-5"
+spec = "docs/work/2-s2.md#§6 The command catalog (D48; Q1)"
+quote = "`tree.list(branch, at, parent: NodeId, P?)` pages"
+covers = ["R4", "tree.list"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_checkout_document"
+outcome = "The document pages from view.checkout at one fixed version concatenate to the document’s raw UTF-8."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-5"
+spec = "docs/work/2-s2.md#§6 The command catalog (D48; Q1)"
+quote = "**A document** exports as its raw UTF-8."
+covers = ["R5", "view.checkout"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_checkout_tree"
+outcome = "At a fixed version view.checkout exports the tree as a record stream ordered by ID with parent IDs and names preserved."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-5"
+spec = "docs/work/2-s2.md#§6 The command catalog (D48; Q1)"
+quote = "**The tree** exports as one record stream ordered by ID"
+covers = ["R5", "view.checkout"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_alias_list"
+outcome = "After an alias write, a fresh branch.alias.list read pages the committed mapping at a fixed cut."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-5"
+spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
+quote = "`branch.alias.list`/`resolve` (owner item 12 (b))"
+covers = ["C5", "branch.alias.list"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_alias_resolve"
+outcome = "After an alias write, an independent branch.alias.resolve read returns the committed BranchId for that name."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-5"
+spec = "docs/work/2-s2.md#§6 The command catalog (D48; Q1)"
+quote = "`branch.alias.resolve(name)`"
+covers = ["C5", "branch.alias.resolve"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_request_status_terminal"
+outcome = "Given a terminal record in the session key namespace, a fresh request.status read returns the recorded receipt."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-5"
+spec = "docs/work/2-s2.md#1.5 Settlement outcomes"
+quote = "**The status query.** `request.status{request_id, digest}` is a read"
+covers = ["C2", "request.status"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_request_status_claim"
+outcome = "Given only a matching claim in the session key namespace, a fresh request.status read returns waiting."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-5"
+spec = "docs/work/2-s2.md#1.5 Settlement outcomes"
+quote = "**The status query.** `request.status{request_id, digest}` is a read"
+covers = ["C2", "request.status"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_request_status_conflict"
+outcome = "Given a conflicting digest for a recorded request ID in the session key namespace, a fresh request.status read returns RequestConflict."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-5"
+spec = "docs/work/2-s2.md#1.5 Settlement outcomes"
+quote = "**The status query.** `request.status{request_id, digest}` is a read"
+covers = ["C2", "request.status"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_request_status_unknown"
+outcome = "Given no record or claim in the session key namespace, a fresh request.status read returns unknown."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-5"
+spec = "docs/work/2-s2.md#1.5 Settlement outcomes"
+quote = "**The status query.** `request.status{request_id, digest}` is a read"
+covers = ["C2", "request.status"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_request_detail"
+outcome = "Reading request.detail by receipt fingerprint returns only the remaining ops pages and, for detail over 64 KiB, the whole detail in 64 KiB pages with a possibly shorter last page."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-5"
+spec = "docs/work/2-s2.md#1.5 Settlement outcomes"
+quote = "Only what the inline part leaves out comes in pages"
+covers = ["request.detail"]
 state = "planned"
 mode = "automated"
 lane = "pr"
@@ -566,13 +1038,13 @@ lane = "pr"
 
 [[flows]]
 id = "engine_stale_overlap"
-outcome = "Given a stale base with overlapping character IDs or gaps, the engine returns BaseConflict and an independent read after reopen shows the intervening committed edit intact."
+outcome = "On a stale overlapping edit without --merge, the engine returns BaseConflict with the current Frontier and overlapping ranges, and an independent read after reopen confirms that none of the edit was committed."
 surface = "engine"
 audience = "both"
 phase = "2"
 due = "P5-6"
-spec = "docs/work/2-p5.md#Scope"
-quote = "a stale base with and without overlap, including Q9's `abc`/`X`"
+spec = "docs/work/2.md#Decisions needed (owner)"
+quote = "giving the current Frontier and the overlapping ranges. Nothing is committed."
 covers = ["A1", "T1", "doc.edit"]
 state = "planned"
 mode = "automated"
@@ -886,6 +1358,829 @@ state = "planned"
 mode = "automated"
 lane = "pr"
 
+[[flows]]
+id = "diff_v1_reference"
+outcome = "The isolated Python diff_v1 reference completes its assertions successfully."
+surface = "external"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#Acceptance commands"
+quote = "python3 -I docs/research/2026-12-15-p5-diff/diff_v1.py"
+covers = ["doc.edit"]
+state = "planned"
+mode = "automated"
+lane = "external"
+external = { artifact = "target/acceptance/{source_sha}/p5-6/diff_v1_reference.json", command = "python3 -I docs/research/2026-12-15-p5-diff/diff_v1.py", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
+
+[[flows]]
+id = "workspace_without_similar"
+outcome = "Scanning Cargo.lock for a package named similar exits 1, ruling out both a match and a scan failure."
+surface = "external"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#Acceptance commands"
+quote = "rc=0; grep -q '^name = \"similar\"$' Cargo.lock || rc=$?; test \"$rc\" -eq 1   # 1 = absent; 0 or 2 fail"
+covers = ["similar"]
+state = "planned"
+mode = "automated"
+lane = "external"
+external = { artifact = "target/acceptance/{source_sha}/p5-6/workspace_without_similar.json", command = "rc=0; grep -q '^name = \"similar\"$' Cargo.lock || rc=$?; test \"$rc\" -eq 1   # 1 = absent; 0 or 2 fail", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
+
+[[flows]]
+id = "apps_without_test_limits"
+outcome = "Scanning apps/ for with_diff_limits or DiffLimits::for_tests exits 1 with no matches."
+surface = "external"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#Acceptance commands"
+quote = "rc=0; rg -n 'with_diff_limits|DiffLimits::for_tests' apps/ || rc=$?; test \"$rc\" -eq 1"
+covers = ["DiffLimits"]
+state = "planned"
+mode = "automated"
+lane = "external"
+external = { artifact = "target/acceptance/{source_sha}/p5-6/apps_without_test_limits.json", command = "rc=0; rg -n 'with_diff_limits|DiffLimits::for_tests' apps/ || rc=$?; test \"$rc\" -eq 1", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
+
+[[flows]]
+id = "product_features"
+outcome = "For default, no-default and all deve features the product check exits 0 with deve-core present and testkit absent on normal and build edges."
+surface = "external"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#Acceptance commands"
+quote = "the product build of deve has deve-core without testkit (fails closed; see 6b's three layers)"
+covers = ["deve-core"]
+state = "planned"
+mode = "automated"
+lane = "external"
+external = { artifact = "target/acceptance/{source_sha}/p5-6/product_features.json", command = "scripts/check-product-features.sh", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "selections", "dependency_trees"] }
+
+[[flows]]
+id = "product_features_unknown_package"
+outcome = "With an unknown package the product feature script exits 2."
+surface = "external"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#Acceptance commands"
+quote = "rc=0; scripts/check-product-features.sh -p no-such-package || rc=$?; test \"$rc\" -eq 2"
+covers = ["deve-core"]
+state = "planned"
+mode = "automated"
+lane = "external"
+external = { artifact = "target/acceptance/{source_sha}/p5-6/product_features_unknown_package.json", command = "rc=0; scripts/check-product-features.sh -p no-such-package || rc=$?; test \"$rc\" -eq 2", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "script_exit_code"] }
+
+[[flows]]
+id = "product_features_forced_testkit"
+outcome = "With deve-core/testkit forced on deve the product feature script exits 4."
+surface = "external"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#Acceptance commands"
+quote = "rc=0; scripts/check-product-features.sh -p deve --features deve-core/testkit || rc=$?; test \"$rc\" -eq 4"
+covers = ["deve-core"]
+state = "planned"
+mode = "automated"
+lane = "external"
+external = { artifact = "target/acceptance/{source_sha}/p5-6/product_features_forced_testkit.json", command = "rc=0; scripts/check-product-features.sh -p deve --features deve-core/testkit || rc=$?; test \"$rc\" -eq 4", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "script_exit_code"] }
+
+[[flows]]
+id = "product_features_cargo_failure"
+outcome = "With CARGO=false the product feature script exits 2."
+surface = "external"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#Acceptance commands"
+quote = "rc=0; CARGO=false scripts/check-product-features.sh || rc=$?; test \"$rc\" -eq 2"
+covers = ["deve-core"]
+state = "planned"
+mode = "automated"
+lane = "external"
+external = { artifact = "target/acceptance/{source_sha}/p5-6/product_features_cargo_failure.json", command = "rc=0; CARGO=false scripts/check-product-features.sh || rc=$?; test \"$rc\" -eq 2", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "script_exit_code"] }
+
+[[flows]]
+id = "product_features_silent_cargo"
+outcome = "With CARGO=true the product feature script exits 6."
+surface = "external"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#Acceptance commands"
+quote = "rc=0; CARGO=true scripts/check-product-features.sh || rc=$?; test \"$rc\" -eq 6"
+covers = ["deve-core"]
+state = "planned"
+mode = "automated"
+lane = "external"
+external = { artifact = "target/acceptance/{source_sha}/p5-6/product_features_silent_cargo.json", command = "rc=0; CARGO=true scripts/check-product-features.sh || rc=$?; test \"$rc\" -eq 6", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "script_exit_code"] }
+
+[[flows]]
+id = "product_features_empty_inverted"
+outcome = "With a valid forward tree but an empty inverted tree the product feature script exits 6."
+surface = "external"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#Acceptance commands"
+quote = "rc=0; CARGO=scripts/fake-cargo-empty-inverted.sh scripts/check-product-features.sh || rc=$?; test \"$rc\" -eq 6"
+covers = ["deve-core"]
+state = "planned"
+mode = "automated"
+lane = "external"
+external = { artifact = "target/acceptance/{source_sha}/p5-6/product_features_empty_inverted.json", command = "rc=0; CARGO=scripts/fake-cargo-empty-inverted.sh scripts/check-product-features.sh || rc=$?; test \"$rc\" -eq 6", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "script_exit_code"] }
+
+[[flows]]
+id = "engine_not_initialized_command"
+outcome = "When dag_log has no admitted op, row 4c refuses every new command before session checks with NotInitialized and a fresh read finds no claim, record or settlement."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#The bootstrap rule (owner item 4 (b))"
+quote = "any other signed entry, and **every command**, is refused with `NotInitialized`"
+covers = ["C7"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_not_initialized_entry"
+outcome = "When dag_log has no admitted op, row 4c refuses any new signed entry that is not exclusively genesis grants with NotInitialized and a fresh read finds no claim, record or settlement."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#The bootstrap rule (owner item 4 (b))"
+quote = "any other signed entry, and **every command**, is refused with `NotInitialized`"
+covers = ["C7"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_genesis_bootstrap"
+outcome = "On a store with no admitted op a valid genesis-only signed entry settles and an independent read finds the admitted grant."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#The bootstrap rule (owner item 4 (b))"
+quote = "a bootstrap-eligible entry goes on to settlement"
+covers = ["C7", "entry.submit"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_alias_unauthorized_revoked"
+outcome = "When revocation alone leaves the first required alias branch unauthorized, the write returns AliasNotAuthorized:Revoked and an independent read finds the terminal refusal and unchanged mapping."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-s2.md#6.3 Branch aliases (r2)"
+quote = "the write is refused with `AliasNotAuthorized"
+covers = ["C5"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_alias_unauthorized_expired"
+outcome = "When lease expiry alone leaves the first required alias branch unauthorized, the write returns AliasNotAuthorized:LeaseExpired and an independent read finds the terminal refusal and unchanged mapping."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-s2.md#6.3 Branch aliases (r2)"
+quote = "the write is refused with `AliasNotAuthorized"
+covers = ["C5"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_alias_unauthorized_absent"
+outcome = "When absence of a matching grant alone leaves the first required alias branch unauthorized, the write returns AliasNotAuthorized:NoGrant and an independent read finds the terminal refusal and unchanged mapping."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-s2.md#6.3 Branch aliases (r2)"
+quote = "the write is refused with `AliasNotAuthorized"
+covers = ["C5"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_alias_reserved"
+outcome = "Putting or removing main returns AliasReserved at decode before settlement and a fresh read finds no record."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-s2.md#6.3 Branch aliases (r2)"
+quote = "a `put` or `remove` of `main` is refused with `AliasReserved`"
+covers = ["C5"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_decode_reserved_node"
+outcome = "Using ROOT or TRASH as the node of rename, move, delete or restore gives InvalidParams with reason ReservedNode at decode before lookup or authorization and leaves no record on reread."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#Tree, anchors, aliases (6c)"
+quote = "`InvalidParams` with reason `ReservedNode`"
+covers = ["C6"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_decode_message_too_long"
+outcome = "An anchor message over 16,384 UTF-8 bytes gives InvalidParams with reason MessageTooLong at decode and leaves no record on reread."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#Tree, anchors, aliases (6c)"
+quote = "an over-long message is `InvalidParams` with reason `MessageTooLong`"
+covers = ["C6", "anchor.create"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_priority_containment"
+outcome = "For an edit or tree request, a containment failure (UnknownBase or NodeNotInBase) wins over any target or range failure."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#For the owner's sign-off"
+quote = "containment (`UnknownBase`, `NodeNotInBase`)"
+covers = ["C1", "C6"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_priority_base"
+outcome = "For an edit or tree request, an invalid target or range in B (OutOfRange or NotTrashedInBase) wins over current document state and field conflicts."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#For the owner's sign-off"
+quote = "then `B`'s targets and ranges"
+covers = ["C1", "C6"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_priority_state"
+outcome = "For an edit, a current document state refusal (MovedToTrash, TargetTrashed or TargetUnplaced) wins over a competing text conflict."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#For the owner's sign-off"
+quote = "then `C`'s document state"
+covers = ["C1", "C6"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_priority_conflict"
+outcome = "For an edit or tree request, text conflicts (RunBroken, GapBroken or AmbiguousSlide) or tree field failures win over authorization errors."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#For the owner's sign-off"
+quote = "before text conflicts (`RunBroken`, `GapBroken`, `AmbiguousSlide`) and tree fields"
+covers = ["C1", "C6"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_priority_authorization"
+outcome = "For an edit or tree request, authorization failure including ClockUnavailable wins over G9."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#For the owner's sign-off"
+quote = "then authorization (with `ClockUnavailable` there); then G9"
+covers = ["C1", "C6"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_priority_g9"
+outcome = "For an edit or tree request, a nonrepresentable base after successful authorization gives BaseNotRepresentable before signing."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#For the owner's sign-off"
+quote = "then G9. That is the order for an edit or tree request"
+covers = ["C1", "C6"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_control_priority_containment"
+outcome = "For undo or redo, containment failure precedes EmptyUndo or InvalidRevert."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#Undo and redo (6d)"
+quote = "So: containment; then `B`'s targets"
+covers = ["C6"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_control_priority_target"
+outcome = "For undo or redo, EmptyUndo or InvalidRevert at B precedes authorization."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#Undo and redo (6d)"
+quote = "then `B`'s targets (`EmptyUndo`, `InvalidRevert`)"
+covers = ["C6"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_control_priority_authorization"
+outcome = "For undo or redo, authorization failure precedes G9."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#Undo and redo (6d)"
+quote = "then authorization, `ClockUnavailable` included; then G9"
+covers = ["C6"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_control_priority_g9"
+outcome = "For undo or redo, G9 refusal precedes a preview refusal."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#Undo and redo (6d)"
+quote = "then G9; then the preview"
+covers = ["C6"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_control_priority_preview"
+outcome = "For undo or redo, a document dead in both trees causes refusal with C’s reason for the first such raw DocId before visible_changed is computed."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#Undo and redo (6d)"
+quote = "with `C`'s reason for the first dead document, then `visible_changed`"
+covers = ["C6"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_control_priority_clock"
+outcome = "For undo or redo, ClockUnavailable beats any preview refusal, leaves no record and allows a retry with a working clock to obtain the recorded refusal."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#Undo and redo (6d)"
+quote = "`ClockUnavailable` (unrecorded) therefore wins over any preview refusal"
+covers = ["C6"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_alias_priority_cas"
+outcome = "With a stale alias expectation and no grant, AliasChanged precedes any authorization refusal."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#Tree, anchors, aliases (6c)"
+quote = "the CAS first, then authorization on the current branch"
+covers = ["C5"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_alias_priority_current"
+outcome = "When neither branch of a repoint is authorized, the refusal detail lists the current branch’s near-candidates only."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-s2.md#6.3 Branch aliases (r2)"
+quote = "The check stops at the first branch without such a grant"
+covers = ["C5", "branch.alias.put"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_alias_priority_target"
+outcome = "After the CAS and current branch grant pass, a repoint without a target grant fails with AliasNotAuthorized and a fresh read retains the old mapping."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#Tree, anchors, aliases (6c)"
+quote = "the CAS first, then authorization on the current branch, then on the target branch."
+covers = ["C5", "branch.alias.put"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_field_priority"
+outcome = "With multiple malformed fields, decoding returns -32602 for the first in parameter order before settlement and an independent read finds no record."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#For the owner's sign-off"
+quote = "fields in parameter order: `ROOT` or `TRASH`"
+covers = ["C6"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_tree_node_not_in_base"
+outcome = "Given a named node ID absent from B, the engine returns NodeNotInBase and a fresh read finds the tree unchanged."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-s2.md#2.5 Tree commands"
+quote = "or the command is refused with `NodeNotInBase`"
+covers = ["C6", "T8"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_tree_node_unplaced"
+outcome = "Given a move of a node under a trashed ancestor, the engine returns NodeNotPlaced:node and a fresh read finds the tree unchanged."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-s2.md#2.5 Tree commands"
+quote = "a stale `move(n, D)` is refused with `NodeNotPlaced{node}`"
+covers = ["C6", "T8"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_tree_parent_unplaced"
+outcome = "Given creation under an unplaced parent, the engine returns NodeNotPlaced:parent and a fresh read finds the tree unchanged."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-s2.md#2.5 Tree commands"
+quote = "otherwise `NodeNotPlaced{parent}`"
+covers = ["C6", "T8"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_tree_dst_unplaced"
+outcome = "Given a move into a trashed destination, the engine returns NodeNotPlaced:dst and a fresh read finds the tree unchanged."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-s2.md#2.5 Tree commands"
+quote = "the move is refused with `NodeNotPlaced{dst}`"
+covers = ["C6", "T8"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_tree_parent_document"
+outcome = "Given creation under a placed document, the engine returns NotADirectoryTarget:parent and a fresh read finds the tree unchanged."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-s2.md#2.5 Tree commands"
+quote = "`NotADirectoryTarget{parent}` for a placed document"
+covers = ["C6", "T8"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_tree_dst_document"
+outcome = "Given a move into a placed document, the engine returns NotADirectoryTarget:dst and a fresh read finds the tree unchanged."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-s2.md#2.5 Tree commands"
+quote = "`dst` is a placed directory, found by ID"
+covers = ["C6", "T8"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_tree_name_changed"
+outcome = "Given a rename after a concurrent rename to a third name, the engine returns NodeChanged:name and a fresh read finds the tree unchanged."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-s2.md#2.5 Tree commands"
+quote = "Otherwise its name must equal its name in `B`"
+covers = ["C6", "T8"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_tree_parent_changed"
+outcome = "Given a move after a concurrent move to a third live parent, the engine returns NodeChanged:parent and a fresh read finds the tree unchanged."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-s2.md#2.5 Tree commands"
+quote = "Otherwise `n`'s parent must equal its parent in `B`"
+covers = ["C6", "T8"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_tree_not_trashed"
+outcome = "Given a restore of a node live in B, the engine returns NotTrashedInBase and a fresh read finds the tree unchanged."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-s2.md#2.5 Tree commands"
+quote = "`B` must show `n` in `TRASH`"
+covers = ["C6", "T8"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_tree_descendants_changed"
+outcome = "Given deleting a directory that gained descendants since B, the engine returns DescendantsChanged and a fresh read finds the tree unchanged."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-s2.md#2.5 Tree commands"
+quote = "a directory that gained descendants since `B`"
+covers = ["C6", "T8"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_tree_name_exists"
+outcome = "Given creation with an exact duplicate name, the engine returns NameExists naming every existing holder and a fresh read finds the tree unchanged."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-s2.md#2.5 Tree commands"
+quote = "or `NameExists`, naming every node that holds it"
+covers = ["C6", "T8"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_tree_cycle"
+outcome = "Given a move under the node itself or a current descendant, the engine returns WouldCreateCycle and a fresh read finds the tree unchanged."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-s2.md#2.5 Tree commands"
+quote = "A destination that is the node itself"
+covers = ["C6", "T8"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_multi_dag_create_undo"
+outcome = "Undoing a document creation and write together changes the document from live to unplaced, as verified by a fresh read after reopen."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-s2.md#2.9 Tests this section asks of P5 and P7"
+quote = "its undo (live to unplaced)"
+covers = ["C6", "T8"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_multi_dag_create_redo"
+outcome = "Redoing an undone cross-DAG document creation and write restores the unplaced document to live with its text, as verified by a fresh read after reopen."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-s2.md#2.9 Tests this section asks of P5 and P7"
+quote = "then its redo (unplaced to live)"
+covers = ["C6", "T8"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_multi_dag_trash_undo"
+outcome = "Undoing an edit and move to TRASH together returns the trashed document to live, as verified by a fresh read after reopen."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-s2.md#2.9 Tests this section asks of P5 and P7"
+quote = "its undo (trashed to live)"
+covers = ["C6", "T8"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_multi_dag_trash_redo"
+outcome = "Redoing an undone edit and move to TRASH together takes the live document back to trash, as verified by a fresh read after reopen."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-s2.md#2.9 Tests this section asks of P5 and P7"
+quote = "then its redo (live to trashed)"
+covers = ["C6", "T8"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_multi_dag_unrelated"
+outcome = "Undoing another directory’s move together with a text change is refused when an unrelated ancestor keeps the document trashed in both trees, as verified by a fresh read after reopen."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-s2.md#2.9 Tests this section asks of P5 and P7"
+quote = "an undo of another directory's move while the document stays in `TRASH`"
+covers = ["C6", "T8"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_multi_dag_e12"
+outcome = "In E12 a text-only undo for a document unplaced in B and trashed in C is refused with TargetTrashed, as verified by a fresh read after reopen."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-s2.md#2.9 Tests this section asks of P5 and P7"
+quote = "An undo of only the document's text has `T₀ = T₁`"
+covers = ["C6", "T8"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_replace_model"
+outcome = "Across 5,992 replace cases under both same-gap orders, the engine agrees with the model on target IDs and outcomes with 943 cases accepted."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#The oracle (Claude) and the tests"
+quote = "the replace model's 5,992 cases (943 accepted) and both same-gap orders"
+covers = ["C1", "T8", "doc.edit"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_chunk_model"
+outcome = "The engine matches the chunk model in all 1,434 comparisons covering hidden old characters, distinct gaps, both same-gap orders and three chunkings."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#The oracle (Claude) and the tests"
+quote = "the chunk model's 1,434 comparisons"
+covers = ["C1", "T8", "doc.edit"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_chunk_parents"
+outcome = "With a reduced chunk bound, replacing bc by XY in LbcR gives LXYR on reread with the specified parents for both chunks."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-s2.md#2.9 Tests this section asks of P5 and P7"
+quote = "the test asserts each chunk's `parents`"
+covers = ["C1", "T8", "doc.edit"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p5.md#The oracle (Claude) and the tests", quote = "a later chunk parenting on the `Delete` (`LXRY`)" }
+
+[[flows]]
+id = "engine_diff_fallback_run_broken"
+outcome = "With a concurrent insert inside the fallback middle, a whole edit returns BaseConflict:RunBroken while finer hunks at a higher W_max are accepted, as verified on independent reads."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#The oracle (Claude) and the tests"
+quote = "a fallback whose middle holds a concurrent insert, refused `RunBroken`"
+covers = ["C1", "doc.edit"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_merge_hidden_receipts"
+outcome = "For --merge deleting [1,4) of abcde, rereading the committed receipts for abde and abXde shows distinct overlaps and fingerprints."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#The oracle (Claude) and the tests"
+quote = "the success-receipt pair of the r2 re-review"
+covers = ["C1", "doc.edit"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p5.md#The oracle (Claude) and the tests", quote = "a query that ignores hidden characters (the success pair's receipts become equal)" }
+
+[[flows]]
+id = "engine_two_hunk_refusal"
+outcome = "With B = abc and C = aXc, the recorded refusal for inserting Y at 1 then deleting [1,3) attributes X only to the first hunk on reread."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#The oracle (Claude) and the tests"
+quote = "a refusal with two hunks sharing anchors"
+covers = ["C1", "doc.edit"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
 # P5-7 — Evidence from the fixed benchmark workloads
 
 [[flows]]
@@ -898,11 +2193,12 @@ due = "P5-7"
 spec = "docs/work/2-p5.md#P5-7: acceptance evidence"
 quote = "**`a3`:** appends at 10³, 10⁴, 10⁵ histories, warm, cold and stale"
 covers = ["A3", "T6"]
+kind = "gate"
+control = { spec = "docs/work/2-p5.md#P5-7: acceptance evidence", quote = "A forced-cold mutant (every warm append through the trusted cold replay) must fail it." }
 state = "planned"
 mode = "automated"
 lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/p5/a3.json", fields = ["source_sha", "binary_identity", "inputs_sha256", "command", "os", "hardware", "profile", "seed", "workload", "cache_config", "budget_config", "samples", "exit_code", "history_sizes", "correctness", "counters", "append_times"] }
-control = "P5-7: forcing every warm append through cold replay violates A3"
+external = { artifact = "target/acceptance/{source_sha}/p5/a3.json", fields = ["source_sha", "toolchain", "binary_identity", "inputs_sha256", "command", "os", "hardware", "profile", "seed", "workload", "cache_config", "budget_config", "samples", "exit_code", "history_sizes", "correctness", "counters", "append_times", "verdict"] }
 
 [[flows]]
 id = "engine_stale_command_latency"
@@ -914,10 +2210,11 @@ due = "P5-7"
 spec = "docs/work/2-p5.md#P5-7: acceptance evidence"
 quote = "stale-command p50, p95, p99 and maximum under spike 2's load shape"
 covers = ["NV1", "R2"]
+kind = "observation"
 state = "planned"
 mode = "automated"
 lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/p5/nv1.json", fields = ["source_sha", "binary_identity", "inputs_sha256", "command", "os", "hardware", "profile", "seed", "workload", "cache_config", "budget_config", "samples", "exit_code", "phase_timings", "latency", "baseline"] }
+external = { artifact = "target/acceptance/{source_sha}/p5/nv1.json", fields = ["source_sha", "toolchain", "binary_identity", "inputs_sha256", "command", "os", "hardware", "profile", "seed", "workload", "cache_config", "budget_config", "samples", "exit_code", "phase_timings", "latency", "baseline"] }
 
 [[flows]]
 id = "engine_cache_charge_measurement"
@@ -928,11 +2225,12 @@ phase = "2"
 due = "P5-7"
 spec = "docs/work/2-p5.md#P5-7: acceptance evidence"
 quote = "the view and judging charges calibrated on growing hot documents, control-heavy ones"
-covers = ["R1", "T6"]
+covers = ["R1"]
+kind = "observation"
 state = "planned"
 mode = "automated"
 lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/p5/charge.json", fields = ["source_sha", "binary_identity", "inputs_sha256", "command", "os", "hardware", "profile", "seed", "workload", "cache_config", "budget_config", "samples", "exit_code", "cache_charges", "tree_sizes", "update_timings", "allocation_peaks", "joint_peak"] }
+external = { artifact = "target/acceptance/{source_sha}/p5/charge.json", fields = ["source_sha", "toolchain", "binary_identity", "inputs_sha256", "command", "os", "hardware", "profile", "seed", "workload", "cache_config", "budget_config", "samples", "exit_code", "cache_charges", "tree_sizes", "update_timings", "allocation_peaks", "joint_peak"] }
 
 [[flows]]
 id = "engine_command_peak_measurement"
@@ -944,10 +2242,11 @@ due = "P5-7"
 spec = "docs/work/2-p5.md#P5-7: acceptance evidence"
 quote = "**`peaks`:** from computation to the last page, the allocator's peak and `VmHWM`"
 covers = ["R8", "T4"]
+kind = "observation"
 state = "planned"
 mode = "automated"
 lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/p5/peaks.json", fields = ["source_sha", "binary_identity", "inputs_sha256", "command", "os", "hardware", "profile", "seed", "workload", "cache_config", "budget_config", "samples", "exit_code", "cases", "correctness", "allocator_peak", "vmhwm", "tree_rebuild_time"] }
+external = { artifact = "target/acceptance/{source_sha}/p5/peaks.json", fields = ["source_sha", "toolchain", "binary_identity", "inputs_sha256", "command", "os", "hardware", "profile", "seed", "workload", "cache_config", "budget_config", "samples", "exit_code", "cases", "correctness", "allocator_peak", "vmhwm", "tree_rebuild_time"] }
 
 [[flows]]
 id = "engine_diff_measurement"
@@ -958,11 +2257,12 @@ phase = "2"
 due = "P5-7"
 spec = "docs/work/2-p5.md#P5-7: acceptance evidence"
 quote = "**`diff`:** the v1 diff, each phase apart"
-covers = ["T8", "doc.edit"]
+covers = ["doc.edit"]
+kind = "observation"
 state = "planned"
 mode = "automated"
 lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/p5/diff.json", fields = ["source_sha", "binary_identity", "inputs_sha256", "command", "os", "hardware", "profile", "seed", "workload", "cache_config", "budget_config", "samples", "exit_code", "cases", "correctness", "diff_trace", "phase_timings", "allocator_peak", "vmhwm"] }
+external = { artifact = "target/acceptance/{source_sha}/p5/diff.json", fields = ["source_sha", "toolchain", "binary_identity", "inputs_sha256", "command", "os", "hardware", "profile", "seed", "workload", "cache_config", "budget_config", "samples", "exit_code", "cases", "correctness", "diff_trace", "phase_timings", "allocator_peak", "vmhwm"] }
 
 [[flows]]
 id = "engine_hidden_order_measurement"
@@ -973,11 +2273,12 @@ phase = "2"
 due = "P5-7"
 spec = "docs/work/2-p5.md#P5-7: acceptance evidence"
 quote = "`order_in_slot`'s time and peak, per call and per refusal or `--merge` commit"
-covers = ["T8", "doc.edit"]
+covers = ["doc.edit"]
+kind = "observation"
 state = "planned"
 mode = "automated"
 lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/p5/hidden_order.json", fields = ["source_sha", "binary_identity", "inputs_sha256", "command", "os", "hardware", "profile", "seed", "workload", "cache_config", "budget_config", "samples", "exit_code", "cases", "timings", "allocator_peak"] }
+external = { artifact = "target/acceptance/{source_sha}/p5/hidden_order.json", fields = ["source_sha", "toolchain", "binary_identity", "inputs_sha256", "command", "os", "hardware", "profile", "seed", "workload", "cache_config", "budget_config", "samples", "exit_code", "cases", "timings", "allocator_peak"] }
 
 [[flows]]
 id = "engine_derived_tables_measurement"
@@ -989,10 +2290,11 @@ due = "P5-7"
 spec = "docs/work/2-p5.md#P5-7: acceptance evidence"
 quote = "**`tables`:** the derived tables' bytes, pages written, rebuild time."
 covers = ["R5"]
+kind = "observation"
 state = "planned"
 mode = "automated"
 lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/p5/tables.json", fields = ["source_sha", "binary_identity", "inputs_sha256", "command", "os", "hardware", "profile", "seed", "workload", "cache_config", "budget_config", "samples", "exit_code", "table_bytes", "pages_written", "rebuild_time"] }
+external = { artifact = "target/acceptance/{source_sha}/p5/tables.json", fields = ["source_sha", "toolchain", "binary_identity", "inputs_sha256", "command", "os", "hardware", "profile", "seed", "workload", "cache_config", "budget_config", "samples", "exit_code", "table_bytes", "pages_written", "rebuild_time"] }
 
 [[flows]]
 id = "engine_keystroke_observation"
@@ -1004,10 +2306,69 @@ due = "P5-7"
 spec = "docs/work/2-p5.md#P5-7: acceptance evidence"
 quote = "latency ending at the hot viewer's update (D41), against 16 ms; `VmHWM` against 600 MB"
 covers = ["D41"]
+kind = "observation"
 state = "planned"
 mode = "automated"
 lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/p5/keystroke.json", fields = ["source_sha", "binary_identity", "inputs_sha256", "command", "os", "hardware", "profile", "seed", "workload", "cache_config", "budget_config", "samples", "exit_code", "latency", "vmhwm"] }
+external = { artifact = "target/acceptance/{source_sha}/p5/keystroke.json", fields = ["source_sha", "toolchain", "binary_identity", "inputs_sha256", "command", "os", "hardware", "profile", "seed", "workload", "cache_config", "budget_config", "samples", "exit_code", "latency", "vmhwm"] }
+
+[[flows]]
+id = "product_features_joint"
+outcome = "Selecting deve and deve-proto-bench with its engine feature makes the feature script detect testkit and exit 4."
+surface = "external"
+audience = "both"
+phase = "2"
+due = "P5-7"
+spec = "docs/work/2-p5.md#Acceptance commands"
+quote = "rc=0; scripts/check-product-features.sh -p deve -p deve-proto-bench --features deve-proto-bench/engine || rc=$?; test \"$rc\" -eq 4"
+covers = ["deve-core"]
+state = "planned"
+mode = "automated"
+lane = "external"
+external = { artifact = "target/acceptance/{source_sha}/p5-7/product_features_joint.json", command = "rc=0; scripts/check-product-features.sh -p deve -p deve-proto-bench --features deve-proto-bench/engine || rc=$?; test \"$rc\" -eq 4", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "script_exit_code"] }
+
+[[flows]]
+id = "engine_whole_before_v1"
+outcome = "Before DiffLimits::V1 exists, Engine::new refuses whole input with unrecorded InvalidParams, never runs a diff and leaves no record on reread."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-7"
+spec = "docs/work/2-p5.md#Text (6b)"
+quote = "Until then, `Engine::new` answers a `whole` input"
+covers = ["doc.edit", "DiffLimits"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_diff_constants"
+outcome = "After owner sign-off the constants commit defines DiffLimits::V1 with the same D_max and W_max as the S2 erratum and Engine::new uses these fixed limits without a limits argument."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-7"
+spec = "docs/work/2-p5.md#Text (6b)"
+quote = "it reads `DiffLimits::V1`, which the constants commit adds"
+covers = ["doc.edit", "DiffLimits"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "engine_diff_v1_rerun"
+outcome = "At the merged constants SHA all P5-6 diff tests, the oracle differential and the diff scenario run again at V1 with their expected results."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-7"
+spec = "docs/work/2-p5.md#P5-7: acceptance evidence"
+quote = "every P5-6 diff test, the oracle differential and this scenario are re-run at `V1`"
+covers = ["doc.edit", "DiffLimits"]
+state = "planned"
+mode = "automated"
+lane = "external"
+external = { artifact = "target/acceptance/{source_sha}/p5/v1-rerun.json", fields = ["source_sha", "toolchain", "os", "commands", "limits", "test_results", "oracle_results", "scenario_evidence", "verdict"] }
 
 # P6 — Host and local IPC
 
@@ -1027,13 +2388,13 @@ lane = "linux+macos"
 
 [[flows]]
 id = "ipc_idle_exit"
-outcome = "When a host has no active work and reaches its idle exit, a later local client can start a new host and read the committed notebook."
+outcome = "A CLI-spawned host exits after ten minutes with no client and no work."
 surface = "ipc"
 audience = "both"
 phase = "2"
 due = "P6"
-spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
-quote = "the lock, the writer thread, subscriptions and idle exit"
+spec = "docs/work/2.md#Decisions needed (owner)"
+quote = "a host the CLI spawned exits after 10 minutes with no client and no work."
 covers = ["host-idle"]
 state = "planned"
 mode = "automated"
@@ -1080,7 +2441,6 @@ covers = ["A1", "G25"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
-control = "P6: moving terminal reply ahead of durable commit"
 
 [[flows]]
 id = "ipc_waiting_resend"
@@ -1154,13 +2514,13 @@ lane = "linux+macos"
 
 [[flows]]
 id = "ipc_commit_error_resend"
-outcome = "When the commit call returns an injected error before or after durability, resending the original request over raw IPC to a new host leaves one effect on an independent read."
+outcome = "After an injected commit error before or after durability, resending the original request via raw IPC gives exactly one effect on an independent read."
 surface = "ipc"
 audience = "both"
 phase = "2"
 due = "P6"
 spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
-quote = "**Commit errors (S1's stop rule),** injected both before and after the transaction is durable"
+quote = "a resend of the original request gives exactly one effect: through a raw IPC client in P6, and through the real CLI's journal in P7"
 covers = ["A1", "D62", "host-stop"]
 state = "planned"
 mode = "automated"
@@ -1280,7 +2640,7 @@ lane = "linux+macos"
 
 [[flows]]
 id = "ipc_macos_socket_limit"
-outcome = "On macOS, a client can connect at the 103-byte socket path limit and a 104-byte path is refused."
+outcome = "Linux and macOS use the same database-instance derivation for socket names, with macOS accepting a 103-byte path and refusing a 104-byte path."
 surface = "ipc"
 audience = "both"
 phase = "2"
@@ -1290,7 +2650,7 @@ quote = "the socket path at macOS's limit, 103 and 104 bytes"
 covers = ["socket-path-limit"]
 state = "planned"
 mode = "automated"
-lane = "macos"
+lane = "linux+macos"
 
 [[flows]]
 id = "ipc_subscription_credit"
@@ -1378,13 +2738,13 @@ lane = "linux+macos"
 
 [[flows]]
 id = "ipc_host_lock_before_endpoint"
-outcome = "While the database lock is held but its endpoint is not ready, a second start waits for that endpoint without creating a second host."
+outcome = "When the database lock is held before the endpoint is ready, a second process opening the same database gets StoreLocked."
 surface = "ipc"
 audience = "both"
 phase = "2"
 due = "P6"
-spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
-quote = "a lock held while the endpoint is not yet ready"
+spec = "docs/work/2-s1.md#§1 Files, opening and isolation"
+quote = "A second process gets `DatabaseAlreadyOpen`"
 covers = ["host-lock"]
 state = "planned"
 mode = "automated"
@@ -1417,7 +2777,6 @@ covers = ["stream.resume"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
-control = "P6: mistakenly resume at the received position"
 
 [[flows]]
 id = "ipc_invalid_cursor_snapshot"
@@ -1460,7 +2819,6 @@ covers = ["host-lock", "auto-spawn"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
-control = "P6: the second contender starts a second host"
 
 [[flows]]
 id = "ipc_wire_examples"
@@ -1478,28 +2836,28 @@ lane = "linux+macos"
 
 [[flows]]
 id = "ipc_page_token_scope"
-outcome = "When a client continues a fixed-cut read with its page token, it sees the next part of the original read and incompatible token parameters are refused."
+outcome = "At a fixed cut the host supplies a frontier_ref with every page so a read can name that page’s version."
 surface = "ipc"
 audience = "both"
 phase = "2"
 due = "P6"
-spec = "docs/work/2-p5.md#Not in P5"
-quote = "JSON, page tokens and their fingerprints"
-covers = ["page-token"]
+spec = "docs/work/2-s2.md#5.6 Version references (D50)"
+quote = "**The host issues a `frontier_ref`** with every response at a fixed cut"
+covers = ["page-token", "frontier_ref"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
 
 [[flows]]
 id = "ipc_frontier_reference"
-outcome = "Given a host-issued Frontier reference from a fixed-cut read, using it on the same IPC session resolves the returned Frontier subject to the consuming method’s checks."
+outcome = "Using a live frontier_ref across reads resolves the exact set of IDs and applies the consuming read’s own branch, scope and permission checks."
 surface = "ipc"
 audience = "both"
 phase = "2"
 due = "P6"
-spec = "docs/work/2-p5.md#Not in P5"
-quote = "page tokens and their fingerprints, `frontier_ref`"
-covers = ["frontier_ref", "G19"]
+spec = "docs/work/2-s2.md#5.6 Version references (D50)"
+quote = "It resolves to its set, which the read then checks as it checks `frontier(F)`"
+covers = ["frontier_ref"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
@@ -1528,10 +2886,11 @@ due = "P6"
 spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
 quote = "Q7's two buffer profiles on 0.30.0: idle memory per connection"
 covers = ["Q7"]
+kind = "observation"
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
-external = { artifact = "target/acceptance/{source_sha}/p6/{os}/ipc_buffer_idle_measurement.json", fields = ["source_sha", "binary_identity", "command", "os", "hardware", "profile", "samples", "exit_code", "profiles", "connections", "idle_memory"] }
+external = { artifact = "target/acceptance/{source_sha}/p6/{os}/ipc_buffer_idle_measurement.json", fields = ["source_sha", "toolchain", "inputs_sha256", "seed", "workload", "binary_identity", "command", "os", "hardware", "profile", "samples", "exit_code", "profiles", "connections", "idle_memory"] }
 
 [[flows]]
 id = "ipc_buffer_latency_measurement"
@@ -1543,10 +2902,11 @@ due = "P6"
 spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
 quote = "small-command p99 during a bulk transfer"
 covers = ["Q7"]
+kind = "observation"
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
-external = { artifact = "target/acceptance/{source_sha}/p6/{os}/ipc_buffer_latency_measurement.json", fields = ["source_sha", "binary_identity", "command", "os", "hardware", "profile", "samples", "exit_code", "profiles", "transfer_size", "small_command_p99"] }
+external = { artifact = "target/acceptance/{source_sha}/p6/{os}/ipc_buffer_latency_measurement.json", fields = ["source_sha", "toolchain", "inputs_sha256", "seed", "workload", "binary_identity", "command", "os", "hardware", "profile", "samples", "exit_code", "profiles", "transfer_size", "small_command_p99"] }
 
 [[flows]]
 id = "ipc_host_tail_latency"
@@ -1558,10 +2918,307 @@ due = "P6"
 spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
 quote = "**Tail latency** through the real host, B6's open follow-up, is measured and recorded."
 covers = ["B6"]
+kind = "observation"
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
-external = { artifact = "target/acceptance/{source_sha}/p6/{os}/ipc_host_tail_latency.json", fields = ["source_sha", "binary_identity", "command", "os", "hardware", "profile", "samples", "exit_code", "workload", "latency"] }
+external = { artifact = "target/acceptance/{source_sha}/p6/{os}/ipc_host_tail_latency.json", fields = ["source_sha", "toolchain", "inputs_sha256", "seed", "workload", "binary_identity", "command", "os", "hardware", "profile", "samples", "exit_code", "latency"] }
+
+[[flows]]
+id = "ipc_locks_unsupported"
+outcome = "Starting a host on a filesystem with no supported lock fails with LocksUnsupported before any writable open."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2.md#Decisions needed (owner)"
+quote = "P6 refuses to start on one that supports none."
+covers = ["host-lock"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_hello_required"
+outcome = "Until hello succeeds on a connection, every other method returns HelloRequired without executing anything."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#§3 Connection"
+quote = "Until it succeeds, any other method is refused with `HelloRequired`"
+covers = ["hello"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_history_page_cursor"
+outcome = "A history cursor binds query, branch, Frontier fingerprint, order version and next position, resuming exactly even inside a field, element or scalar run."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#5.2 History pages"
+quote = "**A history cursor** binds the query, the branch"
+covers = ["page-token", "history.list"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_multipart_last_missing"
+outcome = "Finishing without the last part returns AssemblyBroken:Incomplete with no settlement on an independent read."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#4.3 Multipart writes (D48)"
+quote = "the last part missing"
+covers = ["multipart"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_multipart_total_plus_one"
+outcome = "Finishing an assembly one byte over its declared total returns AssemblyBroken:Incomplete with no settlement on reread."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#4.3 Multipart writes (D48)"
+quote = "the total plus one byte"
+covers = ["multipart"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_multipart_max_size"
+outcome = "A valid 16 MiB request in 64 parts can finish and settle once, as confirmed on reread."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#4.3 Multipart writes (D48)"
+quote = "64 and 65 parts"
+covers = ["multipart"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_multipart_too_many"
+outcome = "An upload declaring 65 parts is refused before settlement and leaves no durable claim on reconnect."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#4.3 Multipart writes (D48)"
+quote = "64 and 65 parts"
+covers = ["multipart"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_multipart_repeat"
+outcome = "Repeating an identical part is acknowledged and the completed upload settles once on reread."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#4.3 Multipart writes (D48)"
+quote = "A repeat of a part with the same bytes is acknowledged."
+covers = ["multipart"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_multipart_changed_repeat"
+outcome = "Repeating an index with different bytes returns AssemblyBroken:PartChanged, destroys the assembly and makes a further part return UnknownUpload."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#4.3 Multipart writes (D48)"
+quote = "a gap, a repeat with other bytes, a changed identity"
+covers = ["multipart"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_multipart_deadline"
+outcome = "Resending the first part cannot extend the 60-second deadline from begin, after which another part gets UnknownUpload and a fresh read finds no claim."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#4.3 Multipart writes (D48)"
+quote = "the first part resent until the deadline"
+covers = ["multipart"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_multipart_race"
+outcome = "When two connections finish the same request concurrently, an independent read shows exactly one effect."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#4.3 Multipart writes (D48)"
+quote = "Two connections finishing the same request give one effect."
+covers = ["multipart"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_multipart_lost_reply"
+outcome = "After a terminal finish reply is lost, retrying the same request through finish returns the original receipt and a fresh read confirms one effect for a commit."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#4.3 Multipart writes (D48)"
+quote = "a reply lost after `finish`"
+covers = ["multipart"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_multipart_damaged_frame"
+outcome = "A damaged signed frame inside valid base64 and list encoding assembles successfully and a fresh read finds a recorded B5 rejection."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#4.3 Multipart writes (D48)"
+quote = "B5 then rejects it as a recorded signed-entry rejection."
+covers = ["multipart"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_writer_latency"
+outcome = "The host records small-command latency behind a 16 MiB request settled in a single write transaction."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#4.3 Multipart writes (D48)"
+quote = "small-command latency behind a 16 MiB request"
+covers = ["NV2"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+kind = "observation"
+external = { artifact = "target/acceptance/{source_sha}/p6/{os}/ipc_writer_latency.json", fields = ["source_sha", "toolchain", "os", "binary_identity", "inputs_sha256", "seed", "workload", "command", "hardware", "profile", "samples", "exit_code", "latency"] }
+
+[[flows]]
+id = "ipc_restore_reused_number"
+outcome = "After an in-place restore reuses a commit number for a different prefix, resume rejects the old cursor on the fingerprint mismatch and a reset installs the correct new snapshot."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#5.1 The live stream"
+quote = "**A restore to an old backup** that reuses `n` fails on the prefix fingerprint"
+covers = ["stream.resume"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_delivery_budget_reset"
+outcome = "With a tiny delivery row budget, resuming before an oversized commit gives CursorInvalid:Evicted and a reset to a new snapshot matching the committed view."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#5.1 The live stream"
+quote = "A cursor before it then gets `CursorInvalid{Evicted}`"
+covers = ["stream.resume"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_frontier_exact_limit"
+outcome = "Registering 524,287 heads and reading through the returned reference reproduces the exact set."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#5.6 Version references (D50)"
+quote = "a registration of 524,287 heads is read back exactly"
+covers = ["frontier_ref"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_frontier_too_wide"
+outcome = "A client registering 524,288 heads without a host reference gets FrontierTooWide at frontier.begin."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#5.6 Version references (D50)"
+quote = "and one of 524,288 gets `FrontierTooWide`"
+covers = ["frontier_ref"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_frontier_expired"
+outcome = "After a host restart a read using the old reference returns FrontierRefExpired."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#5.6 Version references (D50)"
+quote = "a ref after a host restart gets `FrontierRefExpired`"
+covers = ["frontier_ref"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_frontier_volatile"
+outcome = "Registering a Frontier signs nothing, creates no journal entry, claim or record and leaves no registration in the reopened store."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#5.6 Version references (D50)"
+quote = "a registration is never written to the store"
+covers = ["frontier_ref"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_resume_state_mismatch"
+outcome = "Resuming with an installed Frontier fingerprint that differs from the live cursor returns CursorInvalid:StateMismatch."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#5.6 Version references (D50)"
+quote = "a resume whose fingerprint does not match the cursor gets `CursorInvalid{StateMismatch}`"
+covers = ["stream.resume"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
 
 # P7 — Real CLI
 
@@ -1572,13 +3229,12 @@ surface = "cli"
 audience = "both"
 phase = "2"
 due = "P7"
-spec = "docs/work/2-p5.md#Not in P5"
-quote = "the real CLI journal's crash evidence (G25, split with P6)"
+spec = "docs/work/2.md#P7 — CLI"
+quote = "**The real CLI's journal resend** (from P6, D62, 2026-12-17)"
 covers = ["A1", "G25", "D62"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
-control = "P7: rebuilding the resend from the changed path or file"
 
 [[flows]]
 id = "cli_journal_resend_before_commit"
@@ -1587,8 +3243,8 @@ surface = "cli"
 audience = "both"
 phase = "2"
 due = "P7"
-spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
-quote = "Before the commit, no record exists, and the resend settles once."
+spec = "docs/work/2.md#P7 — CLI"
+quote = "**The real CLI's journal resend** (from P6, D62, 2026-12-17)"
 covers = ["A1", "G25", "D62"]
 state = "planned"
 mode = "automated"
@@ -1596,13 +3252,13 @@ lane = "linux+macos"
 
 [[flows]]
 id = "cli_journal_resend_waiting"
-outcome = "After a host crash leaves only a waiting claim and its missing dependency arrives, restarting the real CLI replays the original signed entry from its journal and a fresh read shows the result of one new judgment."
+outcome = "When only a claim survives a lost reply and its dependency has arrived, restarting the real CLI after a path or input change replays the original journaled request for a fresh judgment with exactly one effect on an independent read."
 surface = "cli"
 audience = "both"
 phase = "2"
 due = "P7"
-spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
-quote = "Its first judgment leaves a claim; the dependency is then delivered."
+spec = "docs/work/2.md#P7 — CLI"
+quote = "**The real CLI's journal resend** (from P6, D62, 2026-12-17)"
 covers = ["A1", "G25", "D62"]
 state = "planned"
 mode = "automated"
@@ -1610,13 +3266,13 @@ lane = "linux+macos"
 
 [[flows]]
 id = "cli_journal_commit_error_resend"
-outcome = "When a host commit error is injected before or after durability, resending through the real CLI journal settles the original request exactly once, as confirmed by an independent read."
+outcome = "After an injected commit error before or after durability, replaying the original request through the real CLI journal gives exactly one effect on an independent read."
 surface = "cli"
 audience = "both"
 phase = "2"
 due = "P7"
 spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
-quote = "**Commit errors (S1's stop rule),** injected both before and after the transaction is durable"
+quote = "a resend of the original request gives exactly one effect: through a raw IPC client in P6, and through the real CLI's journal in P7"
 covers = ["A1", "G25", "D62"]
 state = "planned"
 mode = "automated"
@@ -1624,18 +3280,17 @@ lane = "linux+macos"
 
 [[flows]]
 id = "cli_draft_recovery"
-outcome = "After BaseConflict or BaseNotRepresentable, restarting the real CLI recovers the original whole-file or positional input intact from its journal."
+outcome = "After BaseConflict or BaseNotRepresentable, the real CLI keeps the whole input file or writes positional edits to a recovery file and prints the path so the original input can be recovered intact."
 surface = "cli"
 audience = "both"
 phase = "2"
 due = "P7"
 spec = "docs/work/2.md#P7 — CLI"
-quote = "**Draft recovery through the real CLI.** After a `BaseConflict`, and after a `BaseNotRepresentable`"
-covers = ["A1", "journal", "doc.edit"]
+quote = "After a `BaseConflict`, and after a `BaseNotRepresentable` refusal, for both input kinds:\n  - the original input can be recovered whole"
+covers = ["A1", "doc.edit"]
 state = "planned"
 mode = "automated"
 lane = "pr"
-control = "P7: discard the stored draft"
 
 [[flows]]
 id = "cli_draft_retry"
@@ -1678,17 +3333,16 @@ covers = ["A2", "tree.delete"]
 state = "planned"
 mode = "automated"
 lane = "pr"
-control = "P7: resolve the path again at delete time"
 
 [[flows]]
 id = "cli_ipc_request_parity"
-outcome = "For each shared wire example with the same input and permissions, calling through the real CLI and raw IPC produces identical typed requests."
+outcome = "For every shared command with equal input and permissions, the real CLI and raw IPC produce the same typed request as checked against the shared wire examples."
 surface = "cli"
 audience = "both"
 phase = "2"
 due = "P7"
 spec = "docs/work/2.md#P7 — CLI"
-quote = "through the CLI and through raw IPC with equal input and permissions: the same typed request"
+quote = "every shared command, through the CLI and through raw IPC with equal input and permissions: the same typed request"
 covers = ["A4"]
 state = "planned"
 mode = "automated"
@@ -1696,18 +3350,17 @@ lane = "pr"
 
 [[flows]]
 id = "cli_ipc_error_parity"
-outcome = "For each failing shared wire example with the same input and permissions, the real CLI and raw IPC agree on code and subcode."
+outcome = "For every shared command with equal input and permissions, the real CLI and raw IPC return the same stable codes including any subcodes as checked against the shared wire examples."
 surface = "cli"
 audience = "both"
 phase = "2"
 due = "P7"
 spec = "docs/work/2.md#P7 — CLI"
-quote = "the same error codes, checked against the shared table of wire examples"
+quote = "every shared command, through the CLI and through raw IPC with equal input and permissions: the same typed request, and the same error codes"
 covers = ["A4"]
 state = "planned"
 mode = "automated"
 lane = "pr"
-control = "P7: change one surface’s error code or subcode"
 
 [[flows]]
 id = "cli_argument_errors"
@@ -1739,7 +3392,7 @@ lane = "pr"
 
 [[flows]]
 id = "cli_json_catalog"
-outcome = "When each applicable S2 command is invoked with --json, its response can be parsed as the documented machine-readable form."
+outcome = "Every command on the S2 list supports --json and returns machine-readable output carrying the specified stable codes."
 surface = "cli"
 audience = "both"
 phase = "2"
@@ -1834,7 +3487,6 @@ covers = ["checkout"]
 state = "planned"
 mode = "automated"
 lane = "pr"
-control = "P7: checkout writes back to the source ledger"
 
 [[flows]]
 id = "cli_checkout_existing_target"
@@ -1890,10 +3542,11 @@ due = "P8"
 spec = "docs/work/2.md#P8 — Phase exit"
 quote = "the workspace with `store` enabled"
 covers = ["store-build"]
+kind = "gate"
 state = "planned"
 mode = "automated"
 lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/p8/build_workspace_store.json", fields = ["source_sha", "command", "enabled_features", "exit_code"] }
+external = { artifact = "target/acceptance/{source_sha}/p8/build_workspace_store.json", fields = ["source_sha", "toolchain", "os", "command", "enabled_features", "exit_code", "verdict"] }
 
 [[flows]]
 id = "build_light_client"
@@ -1905,10 +3558,11 @@ due = "P8"
 spec = "docs/work/2.md#P8 — Phase exit"
 quote = "a light-client build whose dependency tree has no `redb` (Q3), checked by its own Cargo invocation"
 covers = ["Q3", "light-client-build"]
+kind = "gate"
 state = "planned"
 mode = "automated"
 lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/p8/build_light_client.json", fields = ["source_sha", "command", "dependency_tree", "exit_code"] }
+external = { artifact = "target/acceptance/{source_sha}/p8/build_light_client.json", fields = ["source_sha", "toolchain", "os", "command", "dependency_tree", "exit_code", "verdict"] }
 
 [[flows]]
 id = "build_model_wasm"
@@ -1920,10 +3574,11 @@ due = "P8"
 spec = "docs/work/2.md#P8 — Phase exit"
 quote = "the `deve-model` wasm build."
 covers = ["wasm-build"]
+kind = "gate"
 state = "planned"
 mode = "automated"
 lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/p8/build_model_wasm.json", fields = ["source_sha", "command", "target", "output", "exit_code"] }
+external = { artifact = "target/acceptance/{source_sha}/p8/build_model_wasm.json", fields = ["source_sha", "toolchain", "os", "command", "target", "output", "exit_code", "verdict"] }
 
 [[flows]]
 id = "phase2_legacy_mapping"
@@ -1935,10 +3590,11 @@ due = "P8"
 spec = "docs/work/2.md#P8 — Phase exit"
 quote = "**Each legacy case** gets one of these:"
 covers = ["legacy-mapping"]
+kind = "gate"
 state = "planned"
 mode = "automated"
 lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/p8/phase2_legacy_mapping.json", fields = ["source_sha", "legacy_baseline", "dispositions", "disposition_evidence"] }
+external = { artifact = "target/acceptance/{source_sha}/p8/phase2_legacy_mapping.json", fields = ["source_sha", "toolchain", "os", "legacy_baseline", "dispositions", "disposition_evidence", "verdict"] }
 
 [[flows]]
 id = "phase2_work_item_evidence"
@@ -1950,22 +3606,24 @@ due = "P8"
 spec = "docs/work/2.md#P8 — Phase exit"
 quote = "**Each work item** lists its runnable acceptance commands, and P8 collects their evidence."
 covers = ["phase-exit"]
+kind = "gate"
 state = "planned"
 mode = "automated"
 lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/p8/phase2_work_item_evidence.json", fields = ["source_sha", "work_items", "commands", "evidence"] }
+external = { artifact = "target/acceptance/{source_sha}/p8/phase2_work_item_evidence.json", fields = ["source_sha", "toolchain", "os", "work_items", "commands", "evidence", "verdict"] }
 
 [[flows]]
 id = "phase2_gate_evidence_review"
-outcome = "Independent cross-model review of the gate evidence records its verdict on the Phase 2 exit candidate."
+outcome = "Two independent agents conduct a cross-model review of the same Phase 2 gate evidence and record both verdicts, referring disagreements to the owner."
 surface = "external"
 audience = "both"
 phase = "2"
 due = "P8"
 spec = "docs/work/2.md#P8 — Phase exit"
 quote = "**Review:** a cross-model review of the gate evidence."
-covers = ["phase-exit", "A1", "A2", "A3", "A4"]
+covers = ["phase-exit"]
+kind = "gate"
 state = "planned"
 mode = "agent"
 lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/p8/phase2_gate_evidence_review.json", fields = ["source_sha", "reviewer", "evidence", "verdict"] }
+external = { artifact = "target/acceptance/{source_sha}/p8/phase2_gate_evidence_review.json", fields = ["source_sha", "toolchain", "os", "reviewer_1", "verdict_1", "reviewer_2", "verdict_2", "evidence", "verdict"] }

@@ -144,7 +144,10 @@ fn results_cannot_be_stored_in_the_matrix() {
 #[test]
 fn required_evidence_and_test_keys() {
     rejects(
-        &changed(&format!("tests = [{TEST}]"), ""),
+        &changed(&format!("tests = [{TEST}]"), "").replace(
+            "features = [\"deve-ledger/store\", \"deve-ledger/testkit\"]",
+            "",
+        ),
         "missing_evidence",
         "required rows need tests or external evidence",
     );
@@ -174,7 +177,10 @@ fn required_evidence_and_test_keys() {
         "test must be a non-blank string",
     );
     rejects(
-        &changed("fields = [\"source_sha\"]", "fields = []"),
+        &changed(
+            "fields = [\"source_sha\", \"toolchain\", \"os\", \"verdict\"]",
+            "fields = []",
+        ),
         "invalid_type",
         "fields must be a non-empty array",
     );
@@ -182,7 +188,7 @@ fn required_evidence_and_test_keys() {
         &changed(
             &format!("tests = [{TEST}]"),
             &format!(
-                "tests = [{TEST}]\nexternal = {{ artifact = \"receipt.json\", fields = [\"source_sha\"] }}"
+                "tests = [{TEST}]\nexternal = {{ artifact = \"receipt.json\", fields = [\"source_sha\", \"toolchain\", \"os\", \"verdict\"] }}"
             ),
         ),
         "conflicting_evidence",
@@ -334,5 +340,131 @@ fn independent_findings_are_accumulated() {
     assert_eq!(
         codes,
         ["invalid_id", "spec_anchor", "legacy_id", "invalid_id"]
+    );
+}
+
+#[test]
+fn anchors_and_controls_reject_drift() {
+    rejects(
+        &changed("#Gate map", "#Duplicate"),
+        "spec_ambiguous",
+        "more than once",
+    );
+    rejects(
+        &changed("#Gate map", "#Hidden"),
+        "spec_anchor",
+        "does not exist",
+    );
+    assert!(check(&changed("#Gate map", "#Real")).findings.is_empty());
+    rejects(
+        &changed("spec.md#Gate map", "spec.md#Real").replacen(
+            "legacy =",
+            "quote = \"Outside the section.\"\nlegacy =",
+            1,
+        ),
+        "quote_outside_section",
+        "outside",
+    );
+    for bad in [".git/HEAD", "SPEC.md"] {
+        rejects(&changed("spec.md#Gate map", bad), "spec_path", "path");
+    }
+    let line = VALID.lines().find(|l| l.starts_with("control")).unwrap();
+    rejects(
+        &changed(line, "control = \"free text\""),
+        "invalid_type",
+        "reference",
+    );
+    for (before, after, code) in [
+        ("#Gate map", "#Duplicate", "spec_ambiguous"),
+        ("#Gate map", "#L42", "spec_line_anchor"),
+        ("spec.md", "SPEC.md", "spec_path"),
+        ("Gate map", "Appendix", "quote_outside_section"),
+        (
+            "A failing sample must be rejected.",
+            "Repeated text.",
+            "quote_ambiguous",
+        ),
+        (
+            "A failing sample must be rejected.",
+            "Mutant.",
+            "quote_missing",
+        ),
+        ("quote =", "typo =", "unknown_field"),
+    ] {
+        let report = check(&changed(line, &line.replace(before, after)));
+        assert_eq!(report.findings.len(), 1);
+        assert_eq!(report.findings[0].code, code);
+        assert!(report.findings[0].location.ends_with(".control"));
+    }
+}
+
+#[test]
+fn bindings_require_consistent_state_mode_lane_and_features() {
+    for state in ["planned", "required"] {
+        let line = format!("state = \"{state}\"");
+        rejects(
+            &changed(&line, &format!("{line}\ncondition = \"unused\"")),
+            "unexpected_condition",
+            "conditional",
+        );
+    }
+    for mode in ["agent", "review", "manual"] {
+        let extra = if mode == "agent" {
+            ""
+        } else {
+            "\nmode_reason = \"Owner needed.\""
+        };
+        rejects(
+            &changed("mode = \"automated\"", &format!("mode = \"{mode}\"{extra}")),
+            "tests_mode",
+            "automated",
+        );
+    }
+    rejects(
+        &changed("lane = \"pr\"", "lane = \"external\""),
+        "tests_lane",
+        "external",
+    );
+    rejects(
+        &format!("{VALID}\nfeatures = [\"sample/feature\"]"),
+        "features_without_tests",
+        "features require tests",
+    );
+}
+
+#[test]
+fn artifact_paths_binding_and_gate_verdict() {
+    for path in ["/tmp/a", "x/../a", "C:/a", "{nope}", "{os", "x}", "{{os}}"] {
+        rejects(
+            &changed("target/acceptance/{source_sha}/script.json", path),
+            "artifact_path",
+            "relative",
+        );
+    }
+    rejects(
+        &format!("{VALID}\nkind = \"record\""),
+        "invalid_choice",
+        "kind",
+    );
+    for field in ["toolchain", "os", "verdict", "reviewer_2", "verdict_1"] {
+        rejects(
+            &changed(&format!(", \"{field}\""), ""),
+            "evidence_field",
+            field,
+        );
+    }
+    let obs = changed(", \"verdict\"", "")
+        .replace("script.json", "{os}/script.json")
+        .replacen("external =", "kind = \"observation\"\nexternal =", 1);
+    assert!(check(&obs).findings.is_empty());
+    assert!(
+        check(&obs.replace("closed = []", "closed = [\"P7\"]"))
+            .findings
+            .is_empty()
+    );
+    rejects(
+        &changed("artifact =", "command = \"run\", artifact ="),
+        "evidence_field",
+        "command",
     );
 }

@@ -8,6 +8,8 @@ Repeated text.
 ## Example only
 ~~~
 
+A failing sample must be rejected.
+
 ### Nested check
 
 A fixture promise has an observable result.
@@ -21,3 +23,17 @@ The captured evidence shows the result.
 # Appendix
 
 An optional shell can reconnect.
+
+## Duplicate
+## Duplicate
+
+## Edges
+```bad`info
+## Real
+<pre>
+## Hidden
+</pre>
+
+Another section
+---------------
+Outside the section.

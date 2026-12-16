@@ -112,14 +112,14 @@ fn main() -> ExitCode {
         let well_formed = report.findings.iter().all(|f| {
             matches!(
                 f.code,
-                "environment" | "execution" | "selection" | "invalid_record"
+                "environment" | "discovery" | "execution" | "selection" | "invalid_record"
             )
         });
         println!(
             "{}",
             serde_json::to_string(&Response {
                 well_formed,
-                execution_checked: results.iter().any(|r| r.status == "RAN PASS" || r.failed),
+                execution_checked: check::execution_checked(&results),
                 counts: well_formed.then_some(report.counts),
                 findings: report.findings,
                 rows: check.then_some(results),
@@ -136,8 +136,13 @@ fn main() -> ExitCode {
         }
         for row in results {
             println!(
-                "{} {} {}{}",
+                "{}{} {} {}{}",
                 row.id,
+                if row.kind == check::Kind::Observation {
+                    " (observation)"
+                } else {
+                    ""
+                },
                 row.status,
                 if row.invalid { "INVALID record, " } else { "" },
                 row.reason

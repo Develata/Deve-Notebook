@@ -63,8 +63,13 @@ impl<'a> Workspace<'a> {
                     .collect(),
             );
         }
+        // An unstaged deletion can remove a test target without breaking
+        // the build. Discovery owns that diagnosis, not the input scanner.
+        let deleted = git(root, &["ls-files", "--deleted", "-z"])?;
+        let deleted: BTreeSet<_> = deleted.split_terminator('\0').collect();
         let tracked = git(root, &["ls-files", "-z"])?
             .split_terminator('\0')
+            .filter(|p| !deleted.contains(p))
             .map(String::from)
             .collect();
         Ok(Self {
@@ -76,22 +81,19 @@ impl<'a> Workspace<'a> {
         })
     }
 
-    fn packages(&self, row: &Row) -> Result<BTreeSet<&PathBuf>> {
+    // Missing packages have no inputs. Their keys must still pass compiled
+    // discovery before a fingerprint can be used for lookup or publication.
+    fn packages(&self, row: &Row) -> BTreeSet<&PathBuf> {
         row.tests
             .iter()
-            .map(|k| {
-                let package = k.binary.split("::").next().unwrap();
-                self.dirs
-                    .get(package)
-                    .ok_or_else(|| format!("unknown package for {}", k.binary).into())
-            })
+            .filter_map(|k| self.dirs.get(k.binary.split("::").next().unwrap()))
             .collect()
     }
 
     pub fn lint(&self, rows: &[Row], report: &mut Report) -> Result<()> {
         let mut scanned = BTreeMap::new();
         for row in rows {
-            for dir in self.packages(row)? {
+            for dir in self.packages(row) {
                 if !scanned.contains_key(dir) {
                     let mut files = BTreeSet::new();
                     for path in self
@@ -121,7 +123,7 @@ impl<'a> Workspace<'a> {
         let mut hashes = BTreeMap::new();
         let mut cache = BTreeMap::new();
         for row in rows {
-            let mut dirs = self.packages(row)?;
+            let mut dirs = self.packages(row);
             let mut todo: Vec<_> = dirs.iter().copied().collect();
             while let Some(package) = todo.pop() {
                 for dep in &self.edges[package] {

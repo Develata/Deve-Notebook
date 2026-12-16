@@ -66,6 +66,7 @@ impl Fixture {
                 .current_dir(&root)
                 .args([
                     "add",
+                    "spec.md",
                     "sample",
                     "helper",
                     "other",
@@ -126,20 +127,20 @@ fn discovery_rejects_renamed_ignored_compiled_out_orphan_and_ambiguous() {
             &MATRIX.replace("\"bound\"", &format!("\"{name}\"")),
         );
         let json = f.run(&["check"], false, false);
+        assert_eq!(json["rows"][1]["status"], "RAN PASS", "{json}");
+        assert_eq!(json["rows"][0]["status"], "BLOCKED");
+        assert_eq!(json["findings"].as_array().unwrap().len(), 1);
+        let finding = &json["findings"][0];
+        assert_eq!(finding["code"], "discovery");
+        assert_eq!(finding["location"], "first");
+        let message = finding["message"].as_str().unwrap();
         assert!(
-            json["findings"][0]["message"]
-                .as_str()
-                .unwrap()
-                .contains(issue),
+            message.contains(issue) && message.contains(&format!("sample::gate::{name}")),
             "{json}"
         );
-        assert!(
-            json["rows"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|r| r["status"] == "BLOCKED")
-        );
+        assert_eq!(json["well_formed"], true);
+        assert_eq!(json["execution_checked"], false);
+        assert!(!f.0.join(".git/deve/acceptance-ledger/second").exists());
     }
     f.write(
         "flows.toml",
@@ -155,19 +156,47 @@ fn discovery_rejects_renamed_ignored_compiled_out_orphan_and_ambiguous() {
         "sample/tests/gate.rs",
         &GATE.replace("fn bound()", "fn renamed()"),
     );
+    let renamed = f.run(&["check"], false, false);
+    assert_eq!(renamed["findings"][0]["code"], "discovery");
+    assert_eq!(renamed["rows"][1]["status"], "RAN PASS");
     assert!(
-        f.run(&["check"], false, false)
-            .to_string()
+        renamed["rows"][0]["reason"]
+            .as_str()
+            .unwrap()
             .contains("test not listed")
     );
     f.write("sample/tests/gate.rs", GATE);
     fs::create_dir(f.0.join("other/tests")).unwrap();
     f.write("other/tests/gate.rs", "#[test] fn duplicate(){}");
-    assert!(
-        f.run(&["check"], false, false)
-            .to_string()
-            .contains("ambiguous binary")
+    let ambiguous = f.run(&["check"], false, false);
+    assert_eq!(ambiguous["findings"].as_array().unwrap().len(), 2);
+    for row in ambiguous["rows"].as_array().unwrap() {
+        assert_eq!(row["status"], "BLOCKED");
+        assert!(row["reason"].as_str().unwrap().contains("ambiguous binary"));
+    }
+    // Both rows above used the ambiguous target. Move just the second
+    // binding to a unique binary, then remove the first target altogether.
+    f.write("other/tests/unique.rs", "#[test] fn second(){}");
+    let separate = MATRIX.replace(
+        r#"binary = "sample::gate", test = "second""#,
+        r#"binary = "other::unique", test = "second""#,
     );
+    f.write("flows.toml", &separate);
+    let json = f.run(&["check"], false, false);
+    assert_eq!(json["rows"][0]["status"], "BLOCKED");
+    assert_eq!(json["rows"][1]["status"], "RAN PASS");
+    fs::rename(
+        f.0.join("sample/tests/gate.rs"),
+        f.0.join("sample/tests/moved.rs"),
+    )
+    .unwrap();
+    let missing = f.run(&["check"], false, false);
+    assert_eq!(missing["findings"][0]["code"], "discovery");
+    assert_eq!(
+        missing["rows"][0]["reason"],
+        "missing binary for sample::gate::bound"
+    );
+    assert_eq!(missing["rows"][1]["status"], "RAN PASS");
 }
 
 #[test]
@@ -210,10 +239,18 @@ fn failure_is_local_and_does_not_publish_corruption_reruns() {
     let f = Fixture::new("records");
     let json = f.run(&["check", "--lane", "pr"], true, false);
     assert_eq!(json["rows"][0]["status"], "RAN PASS");
+    assert_eq!(json["execution_checked"], true);
+    f.write("flows.toml", &MATRIX.replace("\"bound\"", "\"ignored\""));
+    let mixed = f.run(&["check"], false, false);
+    assert_eq!(mixed["rows"][0]["status"], "BLOCKED");
+    assert_eq!(mixed["rows"][1]["status"], "REUSED PASS");
+    assert_eq!(mixed["execution_checked"], false);
+    f.write("flows.toml", MATRIX);
     let path = f.records().pop().unwrap();
     let old = fs::read(&path).unwrap();
     let json = f.run(&["check", "--no-reuse"], false, true);
     assert_eq!(json["rows"][0]["status"], "NOT TESTED", "{json}");
+    assert_eq!(json["execution_checked"], true);
     assert_eq!(json["rows"][1]["status"], "RAN PASS");
     assert_eq!(fs::read(&path).unwrap(), old);
     for data in [
@@ -231,10 +268,9 @@ fn failure_is_local_and_does_not_publish_corruption_reruns() {
         assert_eq!(json["rows"][1]["status"], "REUSED PASS");
     }
     f.run(&["check", "--no-reuse"], true, false);
-    assert_eq!(
-        f.run(&["check"], true, false)["rows"][0]["status"],
-        "REUSED PASS"
-    );
+    let json = f.run(&["check"], true, false);
+    assert_eq!(json["rows"][0]["status"], "REUSED PASS");
+    assert_eq!(json["execution_checked"], true);
 }
 
 #[test]
@@ -282,6 +318,7 @@ fn build_and_ledger_errors_block_all_selected_rows() {
         "compile_error!(\"fixture build failed\");",
     );
     let json = f.run(&["check"], false, false);
+    assert_eq!(json["execution_checked"], false);
     assert!(json.to_string().contains("fixture build failed"), "{json}");
     assert!(
         json["rows"]
@@ -303,4 +340,49 @@ fn build_and_ledger_errors_block_all_selected_rows() {
             .all(|row| row["status"] == "BLOCKED")
     );
     assert!(!f.0.join(".git/deve/acceptance-ledger/second").exists());
+}
+
+#[test]
+fn observation_reports_failures_without_blocking_gates() {
+    let f = Fixture::new("observe");
+    f.write(
+        "flows.toml",
+        &MATRIX.replacen("mode =", "kind = \"observation\"\nmode =", 1),
+    );
+    let json = f.run(&["check"], true, true);
+    assert_eq!(json["rows"][0]["kind"], "observation");
+    assert_eq!(json["rows"][0]["status"], "NOT TESTED");
+    assert_eq!(json["rows"][1]["kind"], "gate");
+    assert_eq!(json["rows"][1]["status"], "RAN PASS");
+    assert_eq!(json["execution_checked"], true);
+}
+
+#[test]
+fn untracked_spec_and_missing_matrix_fail_lint() {
+    let f = Fixture::new("paths");
+    f.write("copy.md", "# Sample\n");
+    f.write("flows.toml", &MATRIX.replace("spec.md", "copy.md"));
+    assert_eq!(
+        f.run(&["lint"], false, false)["findings"][0]["code"],
+        "spec_path"
+    );
+    #[cfg(unix)]
+    {
+        fs::rename(f.0.join("spec.md"), f.0.join("saved.md")).unwrap();
+        std::os::unix::fs::symlink(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/workspace/spec.md"),
+            f.0.join("spec.md"),
+        )
+        .unwrap();
+        f.write("flows.toml", MATRIX);
+        assert_eq!(
+            f.run(&["lint"], false, false)["findings"][0]["code"],
+            "spec_path"
+        );
+    }
+    fs::rename(f.0.join("flows.toml"), f.0.join("saved.toml")).unwrap();
+    assert_eq!(
+        f.run(&["lint"], false, false)["findings"][0]["code"],
+        "matrix_read"
+    );
 }

@@ -25,6 +25,7 @@ const FLOW_FIELDS: &[&str] = &[
     "spec",
     "quote",
     "covers",
+    "kind",
     "state",
     "condition",
     "mode",
@@ -147,14 +148,6 @@ pub fn lint(input: &str, repo: &Path) -> Report {
         flow.choice("audience", AUDIENCES);
         flow.choice("phase", PHASES);
         let item = flow.choice("due", &due);
-        if table.get("state").and_then(Value::as_str) == Some("planned")
-            && let Some(item) = item.filter(|item| closed.contains(item))
-        {
-            flow.add(
-                "overdue",
-                format!("planned row is due in closed work item {item}"),
-            );
-        }
         for path in flow.strings("inputs", false) {
             if path.contains(['\\', ':'])
                 || path.split('/').any(|part| matches!(part, "" | "." | ".."))
@@ -171,7 +164,16 @@ pub fn lint(input: &str, repo: &Path) -> Report {
         }
         flow.choice("lane", LANES);
         flow.strings("covers", true);
-        flow.string("control", false);
+        if let Some(value) = flow.value("control", false) {
+            if let Some(table) = value.as_table() {
+                let name = format!("{location}.control");
+                let mut control = Fields::new(table, &name, flow.report);
+                control.reject_unknown(&["spec", "quote"]);
+                check_anchor(&mut control, &mut sources);
+            } else {
+                flow.add("invalid_type", "control must be a spec reference");
+            }
+        }
         for feature in flow.strings("features", false) {
             let qualified = feature.split_once('/').is_some_and(|(package, name)| {
                 !package.is_empty() && !name.is_empty() && !name.contains('/')
@@ -183,12 +185,7 @@ pub fn lint(input: &str, repo: &Path) -> Report {
                 );
             }
         }
-        let quote = flow.string("quote", false);
-        if let Some(spec) = flow.string("spec", true)
-            && let Err((code, message)) = sources.check_spec(spec, quote)
-        {
-            flow.add(code, message);
-        }
+        check_anchor(&mut flow, &mut sources);
         for key in flow.strings("legacy", false) {
             if legacy.as_ref().is_some_and(|ids| !ids.contains(key)) {
                 flow.add(
@@ -197,7 +194,7 @@ pub fn lint(input: &str, repo: &Path) -> Report {
                 );
             }
         }
-        check_evidence(&mut flow);
+        check_evidence(&mut flow, item.filter(|item| closed.contains(item)));
     }
     report
 }
@@ -209,8 +206,23 @@ fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
-fn check_evidence(flow: &mut Fields<'_, '_>) {
-    match flow.choice("mode", MODES) {
+fn check_anchor(fields: &mut Fields<'_, '_>, sources: &mut Sources<'_>) {
+    let quote = fields.string("quote", false);
+    if let Some(spec) = fields.string("spec", true)
+        && let Err((code, message)) = sources.check_spec(spec, quote)
+    {
+        fields.add(code, message);
+    }
+}
+
+fn check_evidence(flow: &mut Fields<'_, '_>, closed_item: Option<&str>) {
+    let kind = if flow.table.contains_key("kind") {
+        flow.choice("kind", &["gate", "observation"])
+    } else {
+        Some("gate")
+    };
+    let mode = flow.choice("mode", MODES);
+    match mode {
         Some("review" | "manual") => {
             flow.string("mode_reason", true);
         }
@@ -226,9 +238,32 @@ fn check_evidence(flow: &mut Fields<'_, '_>) {
     let has_tests = flow.table.contains_key("tests");
     let has_external = flow.table.contains_key("external");
     flow.string("condition", state == Some("conditional"));
+    if state != Some("conditional") && flow.table.contains_key("condition") {
+        flow.add(
+            "unexpected_condition",
+            "only conditional rows may specify condition",
+        );
+    }
+    if has_tests && matches!(mode, Some("agent" | "review" | "manual")) {
+        flow.add("tests_mode", "tests require automated mode");
+    }
+    if has_tests && flow.table.get("lane").and_then(Value::as_str) == Some("external") {
+        flow.add("tests_lane", "external lane cannot run tests");
+    }
+    if !has_tests && flow.table.contains_key("features") {
+        flow.add("features_without_tests", "features require tests");
+    }
     match state {
         Some("planned") => {
             flow.report.counts.planned += 1;
+            if kind == Some("gate")
+                && let Some(item) = closed_item
+            {
+                flow.add(
+                    "overdue",
+                    format!("planned gate is due in closed work item {item}"),
+                );
+            }
             if has_tests {
                 flow.add("planned_tests", "planned rows must omit tests");
             }
@@ -248,6 +283,11 @@ fn check_evidence(flow: &mut Fields<'_, '_>) {
     if has_tests && has_external {
         flow.add("conflicting_evidence", "choose tests or external evidence");
     }
+    check_tests(flow);
+    check_external(flow, kind, mode);
+}
+
+fn check_tests(flow: &mut Fields<'_, '_>) {
     if let Some(tests) = flow.array("tests", false) {
         let mut keys = BTreeSet::new();
         for (index, test) in tests.iter().enumerate() {
@@ -265,18 +305,53 @@ fn check_evidence(flow: &mut Fields<'_, '_>) {
             {
                 test.add(
                     "duplicate_test",
-                    format!("duplicate test key ({binary:?}, {name:?})"),
+                    format!("duplicate test key {binary}::{name}"),
                 );
             }
         }
     }
+}
+
+fn check_external(flow: &mut Fields<'_, '_>, kind: Option<&str>, mode: Option<&str>) {
     if let Some(external) = flow.value("external", false) {
         let location = format!("{}.external", flow.location);
         if let Some(table) = external.as_table() {
             let mut external = Fields::new(table, &location, flow.report);
-            external.reject_unknown(&["artifact", "fields"]);
-            external.string("artifact", true);
-            external.strings("fields", true);
+            external.reject_unknown(&["artifact", "fields", "command"]);
+            if let Some(path) = external.string("artifact", true) {
+                let literal = path.replace("{source_sha}", "sha").replace("{os}", "os");
+                if literal.contains(['\\', ':', '{', '}'])
+                    || literal.split('/').any(|p| matches!(p, "" | "." | ".."))
+                {
+                    external.add(
+                        "artifact_path",
+                        "expected a relative artifact path using only {source_sha} and {os}",
+                    );
+                }
+            }
+            let command = external.string("command", false);
+            let fields = external.strings("fields", true);
+            if fields.is_empty() {
+                return;
+            }
+            let mut required = vec!["source_sha", "toolchain", "os"];
+            if kind == Some("gate") {
+                required.push("verdict");
+            }
+            if mode == Some("agent") {
+                required.extend(["reviewer_1", "verdict_1", "reviewer_2", "verdict_2"]);
+            }
+            if command.is_some() {
+                required.push("command");
+            }
+            for field in required {
+                if !fields.contains(&field) {
+                    external.add(
+                        "evidence_field",
+                        format!("external fields must include {field}"),
+                    );
+                }
+            }
         } else {
             flow.report.add(
                 "invalid_type",

@@ -35,7 +35,7 @@ fn command(root: &Path, action: &str, features: &str) -> Command {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case")]
-struct List {
+pub struct List {
     rust_suites: BTreeMap<String, Suite>,
 }
 #[derive(Deserialize)]
@@ -51,7 +51,7 @@ struct Case {
     ignored: bool,
 }
 
-pub fn discover(root: &Path, features: &str, keys: &BTreeSet<Key>) -> Result<()> {
+pub fn discover(root: &Path, features: &str) -> Result<List> {
     let version = output(
         Command::new("cargo")
             .current_dir(root)
@@ -68,29 +68,31 @@ pub fn discover(root: &Path, features: &str, keys: &BTreeSet<Key>) -> Result<()>
     let list: List = serde_json::from_str(&output(
         command(root, "list", features).args(["--message-format", "json"]),
     )?)?;
-    for key in keys {
-        let suite = list
-            .rust_suites
-            .get(&key.binary)
-            .ok_or_else(|| format!("missing binary {}", key.binary))?;
+    Ok(list)
+}
+
+impl List {
+    pub fn issue(&self, key: &Key) -> Option<String> {
+        let Some(suite) = self.rust_suites.get(&key.binary) else {
+            return Some(format!("missing binary for {key}"));
+        };
         if suite.binary_id != key.binary
-            || list
+            || self
                 .rust_suites
                 .values()
                 .filter(|s| s.binary_name == suite.binary_name)
-                .count()
-                != 1
+                .nth(1)
+                .is_some()
         {
-            return Err(format!("ambiguous binary {}", suite.binary_name).into());
+            return Some(format!("ambiguous binary {} for {key}", suite.binary_name));
         }
-        if suite.status != "listed" || !suite.testcases.contains_key(&key.test) {
-            return Err(format!("test not listed: {key:?}").into());
-        }
-        if suite.testcases[&key.test].ignored {
-            return Err(format!("ignored test: {key:?}").into());
+        match suite.testcases.get(&key.test) {
+            Some(case) if suite.status == "listed" => {
+                case.ignored.then(|| format!("ignored test: {key}"))
+            }
+            _ => Some(format!("test not listed: {key}")),
         }
     }
-    Ok(())
 }
 
 pub struct Run {
@@ -221,7 +223,7 @@ fn report(
                             || !seen.insert(key.clone())
                         {
                             return Err(
-                                format!("unexpected or duplicate JUnit result: {key:?}").into()
+                                format!("unexpected or duplicate JUnit result: {key}").into()
                             );
                         }
                         case = Some(key);
@@ -257,8 +259,12 @@ fn report(
     }
     if !complete || depth != 0 || seen != *expected || counts != [0; 3] {
         return Err(format!(
-            "incomplete JUnit report, missing {:?}",
-            expected.difference(&seen).collect::<Vec<_>>()
+            "incomplete JUnit report, missing {}",
+            expected
+                .difference(&seen)
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
         )
         .into());
     }

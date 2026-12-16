@@ -15,7 +15,7 @@ mode = "automated"
 lane = "pr"
 features = ["deve-ledger/store", "deve-ledger/testkit"]
 tests = [{ binary = "deve-ledger::command", test = "transaction::example" }]
-control = "Fixture control"
+control = { spec = "spec.md#Gate map", quote = "A failing sample must be rejected." }
 legacy = ["STORE-005", "case.store-005"]
 
 [[flows]]
@@ -32,7 +32,7 @@ state = "planned"
 mode = "review"
 mode_reason = "Only the owner reliably rejects the blurred recording in the control pair."
 lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/script.json", fields = ["source_sha"] }
+external = { artifact = "target/acceptance/{source_sha}/script.json", fields = ["source_sha", "toolchain", "os", "verdict"] }
 
 [[flows]]
 id = "required_script"
@@ -47,7 +47,7 @@ covers = ["fixture"]
 state = "required"
 mode = "agent"
 lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/required.json", fields = ["source_sha"] }
+external = { artifact = "target/acceptance/{source_sha}/required.json", fields = ["source_sha", "toolchain", "os", "verdict", "reviewer_1", "verdict_1", "reviewer_2", "verdict_2"] }
 
 [[flows]]
 id = "conditional_shell"

@@ -21,9 +21,25 @@ pub struct Key {
     pub test: String,
 }
 
+impl std::fmt::Display for Key {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}::{}", self.binary, self.test)
+    }
+}
+
+#[derive(Default, Deserialize, Serialize, PartialEq, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    #[default]
+    Gate,
+    Observation,
+}
+
 #[derive(Deserialize)]
 pub struct Row {
     pub id: String,
+    #[serde(default)]
+    kind: Kind,
     state: String,
     mode: String,
     lane: String,
@@ -40,6 +56,7 @@ pub struct Row {
 #[derive(Serialize)]
 pub struct Outcome {
     pub id: String,
+    pub kind: Kind,
     pub status: &'static str,
     pub reason: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -47,7 +64,24 @@ pub struct Outcome {
     #[serde(rename = "invalid_record")]
     pub invalid: bool,
     #[serde(skip)]
-    pub failed: bool,
+    selected: bool,
+    #[serde(skip)]
+    resolved: bool,
+}
+
+// An executed failure is conclusive evidence too. Inactive rows have no job.
+pub fn execution_checked(results: &[Outcome]) -> bool {
+    let mut jobs = results.iter().filter(|r| r.selected).peekable();
+    jobs.peek().is_some() && jobs.all(|job| job.resolved)
+}
+
+impl Outcome {
+    fn issue(&mut self, report: &mut Report, code: &'static str, reason: String) {
+        self.reason = reason;
+        if self.kind == Kind::Gate {
+            report.add(code, &self.id, &self.reason);
+        }
+    }
 }
 
 fn local(lane: &str, os: &str) -> bool {
@@ -106,6 +140,8 @@ pub fn inspect(
             }
             results.push(Outcome {
                 id: row.id.clone(),
+                selected: reason.is_none(),
+                resolved: false,
                 status: if reason.is_some() {
                     "NOT TESTED"
                 } else {
@@ -114,7 +150,7 @@ pub fn inspect(
                 reason: reason.unwrap_or_else(|| "see findings".into()),
                 origin: None,
                 invalid: false,
-                failed: false,
+                kind: row.kind,
             });
         }
         if results.is_empty() {
@@ -135,7 +171,7 @@ pub fn inspect(
     }
     let jobs = selected
         .into_iter()
-        .zip(results.iter_mut().filter(|r| r.status == "BLOCKED"))
+        .zip(results.iter_mut().filter(|r| r.selected))
         .collect::<Vec<_>>();
     execute(root, path, input, workspace, jobs, options.no_reuse, report)
 }
@@ -157,14 +193,27 @@ fn execute(
         .into_iter()
         .collect::<Vec<_>>()
         .join(",");
-    let keys: BTreeSet<_> = selected
-        .iter()
-        .flat_map(|r| r.tests.iter().cloned())
-        .collect();
     let source = Source::read(root)?;
     let ledger = Ledger::open(root)?;
     let fingerprints = workspace.fingerprints(&selected, &features)?;
-    nextest::discover(root, &features, &keys)?;
+    let list = nextest::discover(root, &features)?;
+    // Reject the entire binding before looking for a cached pass. Never
+    // schedule a subset of a row, even when other rows share some keys.
+    let mut complete = true;
+    jobs.retain_mut(|(row, result)| {
+        let issues = row
+            .tests
+            .iter()
+            .filter_map(|k| list.issue(k))
+            .collect::<Vec<_>>();
+        if issues.is_empty() {
+            return true;
+        }
+        result.issue(report, "discovery", issues.join(", "));
+        complete = false;
+        false
+    });
+    drop(list);
     let mut pending = BTreeSet::new();
     {
         let _lock = ledger.lock()?;
@@ -208,18 +257,20 @@ fn execute(
                 .iter()
                 .find_map(|k| run.failures.get(k).map(|v| (k, *v)))
         {
+            result.resolved = kind != "skipped";
             result.status = if kind == "skipped" {
                 "SKIPPED"
             } else {
                 "NOT TESTED"
             };
-            result.reason = format!("{} {} {}", key.binary, key.test, kind);
-            result.failed = true;
-            report.add("execution", &row.id, &result.reason);
+            result.issue(report, "execution", format!("{key} {kind}"));
+            complete = false;
         } else if let Some(origin) = &result.origin {
+            result.resolved = true;
             result.status = "REUSED PASS";
             result.reason = format!("from {origin}");
         } else if let Some(run) = &run {
+            result.resolved = true;
             result.status = "RAN PASS";
             result.reason = format!(
                 "({} test{})",
@@ -229,7 +280,7 @@ fn execute(
             records.push((&row.id, &fingerprints[&row.id], &run.sha));
         }
     }
-    if report.findings.is_empty() && !records.is_empty() {
+    if complete && report.findings.is_empty() && !records.is_empty() {
         let _lock = ledger.lock()?;
         // Finish all fallible reads and temporary writes before publishing any row.
         let pending = records
