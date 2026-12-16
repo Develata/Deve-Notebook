@@ -45,6 +45,9 @@ fn mixed_delivery_and_settlement_reopen() {
                 Settlement::RequestConflict => "row 4b",
                 Settlement::RepositoryMismatch => "RepositoryMismatch",
                 Settlement::EmptySignedEntry => panic!("nonempty generated entry"),
+                Settlement::NotInitialized | Settlement::InitLedgerNotEmpty => {
+                    panic!("the store-level entry has no bootstrap rule")
+                }
             };
             *tally.borrow_mut().entry(row).or_default() += 1;
         };

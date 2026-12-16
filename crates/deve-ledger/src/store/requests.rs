@@ -3,13 +3,14 @@
 use super::bytes;
 use super::codec::ReceiptState;
 use super::codec::{
-    self, DETAIL_PAGE_BYTES, EncodedRecord, Header, HeaderOutcome, ReceiptOp, RequestKey, Section,
-    TerminalHeader,
+    self, CommandDetail, DETAIL_PAGE_BYTES, EncodedRecord, Failing, Form, Header, HeaderOutcome,
+    OPS_PER_PAGE, ReceiptOp, RequestKey, Section, TerminalHeader,
 };
 use super::disk::{Key, Tab, Value, WriteRows};
 use super::{Result, Store, StoreError};
 use deve_model::{OpId, RepoId, SignerKey};
 use redb::{AccessGuard, ReadableDatabase, ReadableTable};
+use sha2::{Digest, Sha256};
 
 /// A terminal receipt with the portions that fit inline.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -75,22 +76,7 @@ impl Store {
     pub fn request_status(&self, key: RequestKey, digest: [u8; 32]) -> Result<RequestStatus> {
         self.run_read(|| {
             let txn = self.db.begin_read()?;
-            let requests = Tab::Requests.open(&txn)?;
-            let Some(header) = lookup(&requests, key)? else {
-                return Ok(RequestStatus::Unknown);
-            };
-            if header.digest != digest {
-                return Ok(RequestStatus::RequestConflict);
-            }
-            match header.outcome {
-                HeaderOutcome::Waiting { .. } => Ok(RequestStatus::Waiting),
-                HeaderOutcome::Terminal(terminal) => {
-                    let chunks = Tab::Chunks.open(&txn)?;
-                    Ok(RequestStatus::Receipt(receipt(
-                        self.repo, key, digest, terminal, &chunks,
-                    )?))
-                }
-            }
+            request_status(&txn, self.repo, key, digest)
         })
     }
 
@@ -105,34 +91,7 @@ impl Store {
     ) -> Result<PageAnswer> {
         self.run_read(|| {
             let txn = self.db.begin_read()?;
-            let requests = Tab::Requests.open(&txn)?;
-            let Some(header) = lookup(&requests, key)? else {
-                return Ok(PageAnswer::Unknown);
-            };
-            if header.digest != digest {
-                return Ok(PageAnswer::RequestConflict);
-            }
-            let HeaderOutcome::Terminal(terminal) = header.outcome else {
-                return Ok(PageAnswer::Waiting);
-            };
-            if terminal.fingerprint != fingerprint {
-                return Ok(PageAnswer::ReceiptChanged);
-            }
-            let count = match section {
-                Section::Ops => terminal.op_count,
-                Section::Detail => terminal.detail_bytes,
-                Section::Claim => return Ok(PageAnswer::NoSuchPage),
-            };
-            let Some(len) = section.page_len(count, number) else {
-                return Ok(PageAnswer::NoSuchPage);
-            };
-            let chunks = Tab::Chunks.open(&txn)?;
-            let value = chunk(&chunks, key, section, number)?;
-            let payload = section.page_payload(value.value(), len)?;
-            if section == Section::Ops && payload.chunks_exact(33).any(|entry| entry[32] > 1) {
-                return Err(StoreError::StoreCorrupt("flag"));
-            }
-            Ok(PageAnswer::Page(payload.to_vec()))
+            request_page(&txn, key, digest, fingerprint, section, number)
         })
     }
 
@@ -187,6 +146,70 @@ impl Store {
             )?;
             #[cfg(feature = "testkit")]
             super::crash::content(super::CrashContent::Record(key), &|| record.received);
+            super::commit(txn)
+        })();
+        self.write_exit(result.is_err());
+        result
+    }
+
+    /// Exercise the streamed terminal writer with a frozen codec vector,
+    /// independently of the frame plan and trial.
+    #[cfg(feature = "testkit")]
+    pub fn write_test_streamed_record(
+        &mut self,
+        key: RequestKey,
+        record: &codec::RequestRecord,
+        stream: Option<&CommandDetail<'_>>,
+    ) -> Result<()> {
+        self.active_write()?;
+        let result = (|| {
+            let txn = super::immediate(&self.db)?;
+            let mut rows = WriteRows::write(&txn)?;
+            if lookup(&rows[Tab::Requests], key)?.is_some() {
+                return Err(StoreError::StoreCorrupt("test streamed key already used"));
+            }
+            let (state, ops, detail) = match &record.outcome {
+                codec::Outcome::Committed { ops, detail } => {
+                    (StreamedState::Committed, ops.as_slice(), detail)
+                }
+                codec::Outcome::Rejected {
+                    code,
+                    failing,
+                    detail,
+                } => (
+                    StreamedState::Rejected {
+                        code,
+                        failing: *failing,
+                    },
+                    &[][..],
+                    detail,
+                ),
+                codec::Outcome::Waiting { .. } => {
+                    return Err(StoreError::StoreCorrupt("streamed waiting record"));
+                }
+            };
+            let materialized;
+            let detail = match stream {
+                Some(detail) => detail,
+                None => {
+                    materialized = CommandDetail::Value(detail.clone());
+                    &materialized
+                }
+            };
+            write_streamed_command(
+                &mut rows,
+                key,
+                StreamedCommand {
+                    digest: record.digest,
+                    received: record.received,
+                    form: record.form,
+                    state,
+                    detail,
+                },
+                ops.iter().copied(),
+                &mut self.settlement_fault,
+            )?;
+            drop(rows);
             super::commit(txn)
         })();
         self.write_exit(result.is_err());
@@ -342,6 +365,157 @@ pub(super) fn write_record(
     Ok(header)
 }
 
+pub(super) enum StreamedState<'a> {
+    Committed,
+    Rejected {
+        code: &'a str,
+        failing: Option<Failing>,
+    },
+}
+
+pub(super) struct StreamedCommand<'a> {
+    pub(super) digest: [u8; 32],
+    pub(super) received: Option<u64>,
+    pub(super) form: Form,
+    pub(super) state: StreamedState<'a>,
+    pub(super) detail: &'a CommandDetail<'a>,
+}
+
+/// This request key has no prior row after the writer's 4a/4b checks.
+pub(super) fn write_streamed_command(
+    rows: &mut WriteRows<'_>,
+    key: RequestKey,
+    command: StreamedCommand<'_>,
+    ops: impl ExactSizeIterator<Item = ReceiptOp>,
+    #[cfg(feature = "testkit")] fault: &mut super::testkit::Fault,
+) -> Result<Header> {
+    let mut detail_len = 0u64;
+    let (detail_tag, detail_items) = command.detail.emit(&mut |bytes| {
+        detail_len = detail_len
+            .checked_add(bytes.len() as u64)
+            .ok_or(StoreError::CounterOverflow)?;
+        Ok(())
+    })?;
+    let mut header = bytes::writer(96);
+    header.bytes(&command.digest);
+    header.u8(command.form as u8);
+    match command.state {
+        StreamedState::Committed => codec::commit_header(&mut header, ops.len() as u64),
+        StreamedState::Rejected { code, failing } => {
+            if ops.len() != 0 {
+                return Err(StoreError::StoreCorrupt("refusal with op pages"));
+            }
+            codec::rejection_header(&mut header, command.form, code, failing)?;
+        }
+    }
+    header.u16(detail_tag);
+    header.u64(detail_len);
+    let mut hash = Sha256::new();
+    hash.update(codec::TAG_RECEIPT);
+    hash.update(header.as_slice());
+
+    let mut pages = PageWriter::new(rows, key, Section::Ops, OPS_PER_PAGE * 33, &mut hash);
+    for op in ops {
+        pages.append(&op.id.0)?;
+        pages.append(&[u8::from(op.new)])?;
+    }
+    pages.flush()?;
+    drop(pages);
+    let mut pages = PageWriter::new(rows, key, Section::Detail, DETAIL_PAGE_BYTES, &mut hash);
+    let (emitted_tag, emitted_items) = command.detail.emit(&mut |bytes| pages.append(bytes))?;
+    if emitted_tag != detail_tag || emitted_items != detail_items || pages.total != detail_len {
+        return Err(StoreError::StoreCorrupt(
+            "streamed detail changed between passes",
+        ));
+    }
+    pages.flush()?;
+    header.bytes(&hash.finalize());
+    bytes::put_time(&mut header, command.received);
+    #[cfg(feature = "testkit")]
+    fault.check(super::SettlementFault::RequestsInsert)?;
+    rows.put(Tab::Requests, &key.bytes(), header.as_slice())?;
+    #[cfg(feature = "testkit")]
+    super::crash::barrier("record", "after");
+    codec::read_header(header.as_slice())
+}
+
+struct PageWriter<'a, 'txn> {
+    rows: &'a mut WriteRows<'txn>,
+    key: RequestKey,
+    section: Section,
+    capacity: usize,
+    hash: &'a mut Sha256,
+    buffer: Vec<u8>,
+    number: u64,
+    total: u64,
+}
+
+impl<'a, 'txn> PageWriter<'a, 'txn> {
+    fn new(
+        rows: &'a mut WriteRows<'txn>,
+        key: RequestKey,
+        section: Section,
+        payload_bytes: usize,
+        hash: &'a mut Sha256,
+    ) -> Self {
+        Self {
+            rows,
+            key,
+            section,
+            capacity: 1 + payload_bytes,
+            hash,
+            buffer: Vec::new(),
+            number: 0,
+            total: 0,
+        }
+    }
+
+    fn append(&mut self, mut bytes: &[u8]) -> Result<()> {
+        self.total = self
+            .total
+            .checked_add(bytes.len() as u64)
+            .ok_or(StoreError::CounterOverflow)?;
+        while !bytes.is_empty() {
+            if self.buffer.is_empty() {
+                self.buffer.reserve_exact(self.capacity);
+                self.buffer.push(bytes::VERSION);
+            }
+            let take = bytes.len().min(self.capacity - self.buffer.len());
+            self.buffer.extend_from_slice(&bytes[..take]);
+            bytes = &bytes[take..];
+            if self.buffer.len() == self.capacity {
+                self.flush()?;
+            }
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        if self.buffer.is_empty() {
+            return Ok(());
+        }
+        #[cfg(feature = "testkit")]
+        let site = if self.section == Section::Ops {
+            "ops_page"
+        } else {
+            "detail_page"
+        };
+        #[cfg(feature = "testkit")]
+        super::crash::barrier(site, "before");
+        self.rows.put(
+            Tab::Chunks,
+            &self.key.chunk_key(self.section, self.number),
+            &self.buffer,
+        )?;
+        self.hash.update(&self.buffer[1..]);
+        #[cfg(feature = "testkit")]
+        super::crash::barrier(site, "after");
+        self.number += 1;
+        self.buffer.clear();
+        Ok(())
+    }
+}
+
 pub(super) fn rebuild_claims(rows: &mut WriteRows<'_>) -> Result<()> {
     let (requests, chunks, index) = rows.claim_tables();
     for entry in requests.iter()? {
@@ -401,4 +575,85 @@ pub(super) fn claimed(rows: &WriteRows<'_>, key: RequestKey, id: OpId) -> Result
         .next()
         .transpose()?;
     Ok(first.is_some_and(|(entry, _)| entry.value().starts_with(&prefix)))
+}
+
+fn request_status(
+    txn: &redb::ReadTransaction,
+    repo: RepoId,
+    key: RequestKey,
+    digest: [u8; 32],
+) -> Result<RequestStatus> {
+    let requests = Tab::Requests.open(txn)?;
+    let Some(header) = lookup(&requests, key)? else {
+        return Ok(RequestStatus::Unknown);
+    };
+    if header.digest != digest {
+        return Ok(RequestStatus::RequestConflict);
+    }
+    match header.outcome {
+        HeaderOutcome::Waiting { .. } => Ok(RequestStatus::Waiting),
+        HeaderOutcome::Terminal(terminal) => {
+            let chunks = Tab::Chunks.open(txn)?;
+            Ok(RequestStatus::Receipt(receipt(
+                repo, key, digest, terminal, &chunks,
+            )?))
+        }
+    }
+}
+
+fn request_page(
+    txn: &redb::ReadTransaction,
+    key: RequestKey,
+    digest: [u8; 32],
+    fingerprint: [u8; 32],
+    section: Section,
+    number: u64,
+) -> Result<PageAnswer> {
+    let requests = Tab::Requests.open(txn)?;
+    let Some(header) = lookup(&requests, key)? else {
+        return Ok(PageAnswer::Unknown);
+    };
+    if header.digest != digest {
+        return Ok(PageAnswer::RequestConflict);
+    }
+    let HeaderOutcome::Terminal(terminal) = header.outcome else {
+        return Ok(PageAnswer::Waiting);
+    };
+    if terminal.fingerprint != fingerprint {
+        return Ok(PageAnswer::ReceiptChanged);
+    }
+    let count = match section {
+        Section::Ops => terminal.op_count,
+        Section::Detail => terminal.detail_bytes,
+        Section::Claim => return Ok(PageAnswer::NoSuchPage),
+    };
+    let Some(len) = section.page_len(count, number) else {
+        return Ok(PageAnswer::NoSuchPage);
+    };
+    let chunks = Tab::Chunks.open(txn)?;
+    let value = chunk(&chunks, key, section, number)?;
+    let payload = section.page_payload(value.value(), len)?;
+    if section == Section::Ops && payload.chunks_exact(33).any(|entry| entry[32] > 1) {
+        return Err(StoreError::StoreCorrupt("flag"));
+    }
+    Ok(PageAnswer::Page(payload.to_vec()))
+}
+
+impl super::Reader {
+    /// Looks up a claim or receipt at one committed snapshot.
+    pub fn request_status(&self, key: RequestKey, digest: [u8; 32]) -> Result<RequestStatus> {
+        self.read_txn(|txn| request_status(txn, self.repo, key, digest))
+    }
+
+    /// Loads one page from the receipt identified by its proof.
+    pub fn request_page(
+        &self,
+        key: RequestKey,
+        digest: [u8; 32],
+        fingerprint: [u8; 32],
+        section: Section,
+        number: u64,
+    ) -> Result<PageAnswer> {
+        self.read_txn(|txn| request_page(txn, key, digest, fingerprint, section, number))
+    }
 }

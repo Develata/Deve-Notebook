@@ -1,7 +1,7 @@
 //! Delivery judgments, fixpoint and replica effects, inside one transaction.
 
 use super::bytes;
-use super::commits::Commit;
+use super::commits::{Commit, CommitInfo};
 use super::disk::{self, Key, OpRecord, Rows, Tab, Value, WriteRows};
 use super::hot::{Hot, ReturnedText, WorkingText};
 use super::lifecycle::Versions;
@@ -59,6 +59,10 @@ pub(super) struct Settings<'a> {
 }
 
 impl<'a, 'db> Engine<'a, 'db> {
+    pub(super) fn capture_commit_info(&mut self) {
+        self.commit.capture_info();
+    }
+
     pub(super) fn new(
         txn: &'db WriteTransaction,
         settings: Settings<'a>,
@@ -97,13 +101,30 @@ impl<'a, 'db> Engine<'a, 'db> {
         frames: &[&[u8]],
         clock: Clock<'_>,
         byte_cut: usize,
+        expired: impl FnMut() -> bool,
+    ) -> Result<Vec<Response>> {
+        self.deliver_bounded(
+            frames,
+            clock,
+            super::BATCH_FRAMES,
+            byte_cut.min(super::BATCH_BYTES),
+            expired,
+        )
+    }
+
+    pub(super) fn deliver_bounded(
+        &mut self,
+        frames: &[&[u8]],
+        clock: Clock<'_>,
+        frame_cut: usize,
+        byte_cut: usize,
         mut expired: impl FnMut() -> bool,
     ) -> Result<Vec<Response>> {
         let mut bytes = 0usize;
         let mut responses = Vec::new();
-        for (i, frame) in frames.iter().take(super::BATCH_FRAMES).enumerate() {
+        for (i, frame) in frames.iter().take(frame_cut.max(1)).enumerate() {
             bytes = bytes.saturating_add(frame.len());
-            if i != 0 && (bytes > byte_cut.min(super::BATCH_BYTES) || expired()) {
+            if i != 0 && (bytes > byte_cut || expired()) {
                 break;
             }
             responses.push(self.deliver(frame, clock)?);
@@ -197,6 +218,10 @@ impl<'a, 'db> Engine<'a, 'db> {
     }
 
     fn judge(&mut self, id: OpId, op: &Op) -> Result<(State, Option<Level>)> {
+        #[cfg(feature = "testkit")]
+        if self.trial.is_some() && super::command::forced_parked(id) {
+            return Ok((State::Parked, None));
+        }
         #[cfg(feature = "testkit")]
         let observations = self.settings.observations;
         #[cfg(feature = "testkit")]
@@ -473,14 +498,19 @@ impl<'a, 'db> Engine<'a, 'db> {
         mut self,
         clock: Clock<'_>,
         retained_bytes: u64,
-    ) -> Result<(Option<u64>, ReturnedText)> {
+    ) -> Result<(Option<u64>, ReturnedText, Option<CommitInfo>)> {
         let committed = self
             .changed
-            .then(|| self.commit.write(&mut self.rows, clock, retained_bytes))
+            .then(|| {
+                self.commit
+                    .write_with_info(&mut self.rows, clock, retained_bytes)
+            })
             .transpose()?;
+        let (bytes, info) = committed.map_or((None, None), |(bytes, info)| (Some(bytes), info));
         Ok((
-            committed,
+            bytes,
             ReturnedText::from_working(self.docs, self.changed),
+            info,
         ))
     }
 
@@ -488,9 +518,11 @@ impl<'a, 'db> Engine<'a, 'db> {
         mut self,
         clock: Clock<'_>,
         retained_bytes: u64,
-    ) -> Result<(u64, ReturnedText)> {
-        let retained = self.commit.write(&mut self.rows, clock, retained_bytes)?;
-        Ok((retained, ReturnedText::from_working(self.docs, true)))
+    ) -> Result<(u64, ReturnedText, Option<CommitInfo>)> {
+        let (retained, info) =
+            self.commit
+                .write_with_info(&mut self.rows, clock, retained_bytes)?;
+        Ok((retained, ReturnedText::from_working(self.docs, true), info))
     }
 
     pub(super) fn discard_trial(self) -> ReturnedText {
@@ -703,7 +735,7 @@ fn tree_apply(tree: &mut MoveTree, event: &TreeEvent) -> std::result::Result<(),
     tree.apply(event)
 }
 
-fn log<T: ReadableTable<Key, Value>>(
+pub(super) fn log<T: ReadableTable<Key, Value>>(
     rows: &Rows<T>,
     versions: &Versions,
     target: Target,
@@ -847,7 +879,7 @@ pub(super) fn profile_load(
     }
 }
 
-fn text_event(id: OpId, op: &Op) -> Result<TextEvent> {
+pub(super) fn text_event(id: OpId, op: &Op) -> Result<TextEvent> {
     let text = match &op.payload {
         Payload::Insert { pos, text } => TextOp::Insert {
             pos: *pos,
@@ -873,7 +905,7 @@ fn text_event(id: OpId, op: &Op) -> Result<TextEvent> {
     })
 }
 
-fn tree_event(id: OpId, op: &Op) -> Result<TreeEvent> {
+pub(super) fn tree_event(id: OpId, op: &Op) -> Result<TreeEvent> {
     let tree = match &op.payload {
         Payload::Move(m) => TreeOp::Move(m.clone()),
         Payload::Undo { target } => TreeOp::Undo { target: *target },

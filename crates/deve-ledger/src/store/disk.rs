@@ -175,6 +175,12 @@ impl<T: ReadableTable<Key, Value>> Rows<T> {
         row.map(|row| OpRecord::decode(row.value())).transpose()
     }
 
+    pub(super) fn is_admitted(&self, id: &OpId) -> Result<bool> {
+        Ok(self
+            .record(id)?
+            .is_some_and(|row| row.state == State::Admitted))
+    }
+
     pub(super) fn frame(&self, id: &OpId, record: &OpRecord) -> Result<AccessGuard<'_, Value>> {
         let frame = match record.seq {
             Some(seq) => self.required(Tab::DagLog, &log_key(record.header.target, seq)),

@@ -2,7 +2,9 @@
 
 use super::bytes::{self, Reader};
 use super::disk::{ReadRows, Tab, WriteRows};
-use super::{Clock, Limits, Options, Result, Store, StoreError, commits, engine, immediate};
+use super::{
+    Clock, CommitInfo, Limits, Options, Result, Store, StoreError, commits, engine, immediate,
+};
 use crate::decode::{AdmittedRow, parse_admitted};
 use crate::{
     Decoded, Descriptor, Error, LedgerError, RULES_V1, decode_body, key_is_valid, repo_id,
@@ -44,7 +46,7 @@ pub(super) fn create(
     if !exists {
         initialize(&directory, descriptor, pin, options)?;
     }
-    open_locked(&directory, lock, pin, options, versions, clock)
+    open_locked(&directory, lock, pin, options, versions, clock, false).map(|(store, _)| store)
 }
 
 pub(super) fn open(
@@ -52,14 +54,15 @@ pub(super) fn open(
     pin: RepoId,
     options: Options<'_>,
     clock: Clock<'_>,
-) -> Result<Store> {
+    capture: bool,
+) -> Result<(Store, Option<CommitInfo>)> {
     let versions = Versions::new(options)?;
     let directory = directory.canonicalize().map_err(missing)?;
     let lock = || publication_lock(&directory);
     #[cfg(feature = "store-metrics")]
     let lock = || super::metrics_open::timed(|p| &mut p.lock, lock);
     let lock = lock()?;
-    open_locked(&directory, lock, pin, options, versions, clock)
+    open_locked(&directory, lock, pin, options, versions, clock, capture)
 }
 
 fn missing(error: io::Error) -> StoreError {
@@ -96,7 +99,8 @@ fn open_locked(
     options: Options<'_>,
     versions: Versions,
     clock: Clock<'_>,
-) -> Result<Store> {
+    capture: bool,
+) -> Result<(Store, Option<CommitInfo>)> {
     #[cfg(any(feature = "testkit", feature = "store-metrics"))]
     let io = Default::default();
     let db = connect_existing(
@@ -151,10 +155,7 @@ fn open_locked(
         (root_key, old, tree, held, retained_bytes)
     };
     let mut store = Store {
-        #[cfg(not(feature = "store-metrics"))]
-        db,
-        #[cfg(feature = "store-metrics")]
-        db: super::metrics::DatabaseOwner::new(db),
+        db: super::reader::DatabaseOwner::new(db),
         #[cfg(any(feature = "testkit", feature = "store-metrics"))]
         io,
         repo: pin,
@@ -168,6 +169,7 @@ fn open_locked(
         held,
         stopped: Default::default(),
         hot: super::hot::Hot::new(options.replica_budget),
+        command_reads: Default::default(),
         #[cfg(feature = "testkit")]
         settlement_fault: Default::default(),
         #[cfg(feature = "testkit")]
@@ -175,15 +177,27 @@ fn open_locked(
         #[cfg(feature = "testkit")]
         rebuild_fault: false,
     };
-    if options.limits != old_limits {
-        store.run_delivery(
+    let info = if options.limits != old_limits {
+        let (_, info) = store.run_delivery_with(
             clock,
             #[cfg(feature = "testkit")]
             |_| super::CrashContent::Raise(options.limits),
-            |engine| engine.raise(),
+            #[cfg(feature = "store-metrics")]
+            None,
+            #[cfg(feature = "store-metrics")]
+            None,
+            |engine| {
+                if capture {
+                    engine.capture_commit_info();
+                }
+                engine.raise()
+            },
         )?;
-    }
-    Ok(store)
+        info
+    } else {
+        None
+    };
+    Ok((store, info))
 }
 
 fn connect_existing(

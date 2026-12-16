@@ -218,6 +218,33 @@ pub struct Candidate {
 /// Encodes the detail body, without the page version byte.
 pub fn encode_detail(detail: &Detail) -> Result<(u16, Vec<u8>)> {
     let mut w = Writer::with_capacity(0);
+    let tag = emit_detail(detail, |bytes| w.bytes(bytes))?;
+    Ok((tag, w.finish()))
+}
+
+trait DetailBytes {
+    fn bytes(&mut self, bytes: &[u8]);
+
+    fn u8(&mut self, value: u8) {
+        self.bytes(&[value]);
+    }
+
+    fn u32(&mut self, value: u32) {
+        self.bytes(&value.to_be_bytes());
+    }
+
+    fn u64(&mut self, value: u64) {
+        self.bytes(&value.to_be_bytes());
+    }
+}
+
+impl<F: FnMut(&[u8])> DetailBytes for F {
+    fn bytes(&mut self, bytes: &[u8]) {
+        self(bytes);
+    }
+}
+
+pub(super) fn emit_detail(detail: &Detail, mut w: impl FnMut(&[u8])) -> Result<u16> {
     let tag = match detail {
         Detail::None => 0,
         Detail::AlreadyAchieved => 1,
@@ -284,13 +311,17 @@ pub fn encode_detail(detail: &Detail) -> Result<(u16, Vec<u8>)> {
             w.u64(candidates.len() as u64);
             for c in candidates {
                 w.bytes(&c.grant.0);
-                bytes::put_time(&mut w, c.expires_at.filter(|t| *t != 0));
+                let expiry = c.expires_at.filter(|t| *t != 0);
+                w.u8(u8::from(expiry.is_some()));
+                if let Some(expiry) = expiry {
+                    w.u64(expiry);
+                }
                 write_ids(&mut w, &c.revocations)?;
             }
             0x13
         }
     };
-    Ok((tag, w.finish()))
+    Ok(tag)
 }
 
 /// Decodes one complete detail and rejects noncanonical bytes.
@@ -375,7 +406,7 @@ fn seq<T>(
     (0..count).map(|_| read(r)).collect()
 }
 
-fn write_ids(w: &mut Writer, ids: &[OpId]) -> Result<()> {
+fn write_ids(w: &mut impl DetailBytes, ids: &[OpId]) -> Result<()> {
     let ids = sorted(ids, |id| *id)?;
     w.u64(ids.len() as u64);
     for id in ids {
@@ -388,14 +419,15 @@ fn read_ids(r: &mut Reader<'_>) -> Result<Vec<OpId>> {
     seq(r, 32, |r| Ok(OpId(r.array()?)))
 }
 
-fn write_position(w: &mut Writer, position: Option<&Position>) -> Result<()> {
+fn write_position(w: &mut impl DetailBytes, position: Option<&Position>) -> Result<()> {
     w.u8(u8::from(position.is_some()));
     if let Some(p) = position {
         if p.name.len() > u32::MAX as usize {
             return Err(bad("position name"));
         }
         w.bytes(&p.parent.0);
-        w.str(&p.name);
+        w.u32(p.name.len() as u32);
+        w.bytes(p.name.as_bytes());
     }
     Ok(())
 }
@@ -407,7 +439,7 @@ fn read_position(r: &mut Reader<'_>) -> Result<Position> {
     })
 }
 
-fn write_conflict(w: &mut Writer, c: &BaseConflict) -> Result<()> {
+fn write_conflict(w: &mut impl DetailBytes, c: &BaseConflict) -> Result<()> {
     w.bytes(&c.doc.0);
     for ids in [&c.base, &c.current, &c.text_heads, &c.tree_heads] {
         write_ids(w, ids)?;
@@ -473,14 +505,14 @@ fn read_reason(r: &mut Reader<'_>) -> Result<RangeReason> {
     }
 }
 
-fn check_range(r: Overlap) -> Result<()> {
+pub(super) fn check_range(r: Overlap) -> Result<()> {
     if r.lo > r.hi || (r.reason == RangeReason::GapBroken && r.lo != r.hi) {
         return Err(bad("range bounds"));
     }
     Ok(())
 }
 
-fn write_hunk(w: &mut Writer, h: &Hunk) -> Result<()> {
+fn write_hunk(w: &mut impl DetailBytes, h: &Hunk) -> Result<()> {
     check_range(h.range)?;
     let width = h
         .splice_hi
@@ -565,7 +597,7 @@ fn read_hunk(r: &mut Reader<'_>) -> Result<Hunk> {
     })
 }
 
-fn write_anchor(w: &mut Writer, anchor: Anchor) {
+fn write_anchor(w: &mut impl DetailBytes, anchor: Anchor) {
     match anchor {
         Anchor::Start => w.u8(0),
         Anchor::Char(char_id) => {
@@ -589,7 +621,7 @@ fn read_anchor(r: &mut Reader<'_>) -> Result<Anchor> {
     }
 }
 
-fn write_segments(w: &mut Writer, segments: &[Segment]) -> Result<()> {
+fn write_segments(w: &mut impl DetailBytes, segments: &[Segment]) -> Result<()> {
     w.u64(segments.len() as u64);
     let mut previous_hi = None;
     for s in segments {
@@ -633,7 +665,7 @@ fn read_segments(r: &mut Reader<'_>) -> Result<Vec<Segment>> {
     })
 }
 
-fn run_end(run: Run) -> Result<u32> {
+pub(super) fn run_end(run: Run) -> Result<u32> {
     if run.len == 0 {
         return Err(bad("empty character run"));
     }
@@ -642,11 +674,11 @@ fn run_end(run: Run) -> Result<u32> {
         .ok_or_else(|| bad("character run extent"))
 }
 
-fn adjacent(a: Run, b: Run) -> Result<bool> {
+pub(super) fn adjacent(a: Run, b: Run) -> Result<bool> {
     Ok(a.op == b.op && run_end(a)? == b.offset)
 }
 
-fn write_run(w: &mut Writer, run: Run) {
+fn write_run(w: &mut impl DetailBytes, run: Run) {
     w.bytes(&run.op.0);
     w.u32(run.offset);
     w.u32(run.len);

@@ -1,6 +1,6 @@
 //! Identity reads at one committed redb snapshot (P4b, S2 §6.2).
 
-use super::disk::{ReadRows, Tab};
+use super::disk::{Key, ReadRows, Tab, Value};
 use super::probes::{decode_kept, dependencies};
 use super::{Result, Store, StoreError, bytes};
 use crate::{State, rules::OpKind};
@@ -81,6 +81,15 @@ pub enum IdentityError {
 }
 
 impl Store {
+    /// Whether any operation has been admitted, regardless of pending frames
+    /// and request records.
+    pub fn initialized(&self) -> Result<bool> {
+        self.run_read(|| {
+            let txn = self.db.begin_read()?;
+            initialized(&Tab::DagLog.open(&txn)?)
+        })
+    }
+
     fn run_identity_read<T>(
         &self,
         run: impl FnOnce() -> std::result::Result<T, IdentityError>,
@@ -350,4 +359,8 @@ impl Reader<'_> {
             })
             .collect()
     }
+}
+
+pub(super) fn initialized(log: &impl ReadableTable<Key, Value>) -> Result<bool> {
+    Ok(log.first()?.is_some())
 }
