@@ -449,6 +449,7 @@ dependencies = [
  "deve-crdt",
  "deve-model",
  "proptest",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 

@@ -14,7 +14,7 @@ pub use egwalker::{EgWalkerStats, EgWalkerText};
 pub use reference::ReferenceText;
 
 use crate::{ReplayError, causal_order};
-use deve_model::{ActorId, CharId, TextEvent};
+use deve_model::{ActorId, CharId, OpId, TextEvent};
 
 /// One visible character of a materialized document: the compared output of
 /// the Phase 1a main gate.
@@ -53,6 +53,16 @@ pub enum VisibleChange {
         /// How many characters were removed; never 0.
         len: u32,
     },
+}
+
+/// Consumes visible edits in the sequential positions of [`VisibleChange`].
+/// Lengths and offsets count Unicode scalar values.
+pub trait ChangeSink {
+    /// Inserts `len` characters from `op`, starting at its `offset`, at `pos`.
+    fn insert(&mut self, pos: u32, op: OpId, offset: u32, len: u32);
+
+    /// Removes the `len` characters starting at `pos`.
+    fn delete(&mut self, pos: u32, len: u32);
 }
 
 /// A text replica that accepts events in any causal order.

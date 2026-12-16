@@ -19,6 +19,8 @@ testkit = []
 
 [dev-dependencies]
 proptest.workspace = true
+# Reads P5-0's independent owner item 6 vectors. Test-only workspace dependency.
+serde_json.workspace = true
 # Enables the testkit for this crate's own integration tests.
 deve-crdt = { path = ".", features = ["testkit"] }
 

@@ -235,6 +235,10 @@ pub struct ReferenceText {
     order: Vec<CharId>,
 }
 
+#[cfg(all(test, feature = "testkit"))]
+#[path = "reference/slot_tests.rs"]
+mod slot_tests;
+
 /// The undo state of one version `V` (spec §2–§3.1), derived from scratch.
 ///
 /// Invariants: `effective` holds exactly the control ops of `V` that no

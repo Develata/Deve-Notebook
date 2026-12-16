@@ -340,7 +340,9 @@
 //! `Vec` per critical prefix.
 mod control;
 mod doc;
+mod reporting;
 mod seq;
+mod slots;
 mod store;
 mod walker;
 
