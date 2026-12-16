@@ -241,7 +241,9 @@ impl Reader {
         });
         // This path runs after a durable commit. Preserve the original
         // failure and stop even for an ordinary storage error.
-        self.stopped.set_if(result.is_err());
+        if let Err(error) = &result {
+            self.stop_after_commit_error(error);
+        }
         result
     }
 }

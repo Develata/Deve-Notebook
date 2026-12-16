@@ -113,6 +113,8 @@ impl super::Reader {
         groups: &[(Target, BranchId)],
     ) -> Result<std::result::Result<LiveCut, LiveCutInvalid>> {
         self.read(|rows| {
+            #[cfg(feature = "testkit")]
+            super::testkit::check_live_cut_fault()?;
             let state = DeliveryState::read(rows)?;
             let invalid = if position.generation != state.generation {
                 Some(LiveCutInvalid::NewGeneration)

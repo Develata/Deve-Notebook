@@ -13,7 +13,7 @@ use std::{
 
 use super::QueryWork;
 
-/// Failure injected before applying one view entry's committed update.
+/// Failure injected during committed view maintenance.
 #[derive(Clone, Copy, Debug)]
 pub enum ViewUpdateFault {
     /// Ordinary storage I/O failure.
@@ -22,38 +22,67 @@ pub enum ViewUpdateFault {
     Corrupt,
 }
 
-thread_local! {
-    static VIEW_UPDATE_FAULT: Cell<Option<(usize, ViewUpdateFault)>> = const { Cell::new(None) };
+/// Where a one-shot view fault fires on the writer thread.
+#[derive(Clone, Copy, Debug)]
+pub enum ViewUpdatePoint {
+    /// Before applying the Nth entry, counted from one.
+    Entry(usize),
+    /// Inside the next Reader::live_cut transaction.
+    LiveCut,
 }
 
-/// Injects a one-shot failure at the Nth view entry update on the writer
-/// thread. The scope restores any previous hook, including on unwind.
-pub fn with_view_update_fault<T>(nth: usize, fault: ViewUpdateFault, run: impl FnOnce() -> T) -> T {
-    struct Restore(Option<(usize, ViewUpdateFault)>);
+impl From<usize> for ViewUpdatePoint {
+    fn from(nth: usize) -> Self {
+        Self::Entry(nth)
+    }
+}
+
+thread_local! {
+    static VIEW_UPDATE_FAULT: Cell<Option<(ViewUpdatePoint, ViewUpdateFault)>> = const { Cell::new(None) };
+}
+
+/// Inject a one-shot failure. An integer selects the Nth view entry update.
+/// The scope restores any previous hook, including on unwind.
+pub fn with_view_update_fault<T>(
+    point: impl Into<ViewUpdatePoint>,
+    fault: ViewUpdateFault,
+    run: impl FnOnce() -> T,
+) -> T {
+    struct Restore(Option<(ViewUpdatePoint, ViewUpdateFault)>);
     impl Drop for Restore {
         fn drop(&mut self) {
             VIEW_UPDATE_FAULT.set(self.0);
         }
     }
-    assert!(nth > 0);
-    let _restore = Restore(VIEW_UPDATE_FAULT.replace(Some((nth, fault))));
+    let point = point.into();
+    assert!(!matches!(point, ViewUpdatePoint::Entry(0)));
+    let _restore = Restore(VIEW_UPDATE_FAULT.replace(Some((point, fault))));
     run()
 }
 
-pub(super) fn check_view_update_fault() -> Result<()> {
-    match VIEW_UPDATE_FAULT.take() {
-        Some((1, ViewUpdateFault::Io)) => {
-            Err(std::io::Error::other("view update test fault").into())
-        }
-        Some((1, ViewUpdateFault::Corrupt)) => {
-            Err(StoreError::StoreCorrupt("view update test fault"))
-        }
-        Some((n, fault)) => {
-            VIEW_UPDATE_FAULT.set(Some((n - 1, fault)));
-            Ok(())
-        }
-        None => Ok(()),
+fn fire_view_fault(fault: ViewUpdateFault) -> Result<()> {
+    VIEW_UPDATE_FAULT.set(None);
+    match fault {
+        ViewUpdateFault::Io => Err(std::io::Error::other("view update test fault").into()),
+        ViewUpdateFault::Corrupt => Err(StoreError::StoreCorrupt("view update test fault")),
     }
+}
+
+pub(super) fn check_live_cut_fault() -> Result<()> {
+    if let Some((ViewUpdatePoint::LiveCut, fault)) = VIEW_UPDATE_FAULT.get() {
+        return fire_view_fault(fault);
+    }
+    Ok(())
+}
+
+pub(super) fn check_view_update_fault() -> Result<()> {
+    if let Some((ViewUpdatePoint::Entry(n), fault)) = VIEW_UPDATE_FAULT.get() {
+        if n == 1 {
+            return fire_view_fault(fault);
+        }
+        VIEW_UPDATE_FAULT.set(Some((ViewUpdatePoint::Entry(n - 1), fault)));
+    }
+    Ok(())
 }
 
 /// The rule that requested an index query.

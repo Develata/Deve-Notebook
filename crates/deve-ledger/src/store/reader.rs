@@ -173,6 +173,13 @@ impl Reader {
         self.read_txn(|txn| super::identity::initialized(&Tab::DagLog.open(txn)?))
     }
 
+    /// Stop the writer and all its readers after a committed change could
+    /// not be applied. Every error class stops the store here. The caller
+    /// retains the original error to return to the failed call.
+    pub fn stop_after_commit_error(&self, _error: &StoreError) {
+        self.stopped.set_if(true);
+    }
+
     /// The repository pin shared with the writer.
     pub fn repo(&self) -> RepoId {
         self.repo
@@ -205,6 +212,17 @@ impl ReadCut<'_> {
     /// An admitted op's header, if present.
     pub fn header(&self, id: OpId) -> Result<Option<AdmittedHeader>> {
         super::command_cut::admitted_header(self.rows, id)
+    }
+
+    /// Local receive time in milliseconds, absent without a usable clock.
+    /// Unknown and non-admitted IDs also return `None`, as for [`Self::header`].
+    /// Use the header at this cut to distinguish those from a clockless admission.
+    pub fn received(&self, id: OpId) -> Result<Option<u64>> {
+        Ok(self
+            .rows
+            .record(&id)?
+            .filter(|row| row.state == crate::State::Admitted)
+            .and_then(|row| row.received))
     }
 
     /// An admitted op's body, if present.

@@ -76,7 +76,7 @@ pub(crate) use testkit::stored_row_predicate;
 #[cfg(feature = "testkit")]
 pub use testkit::{
     Counters, JudgmentWork, KernelQuestion, QueryKind, QueryObservation, SettlementFault,
-    ViewUpdateFault, with_view_update_fault,
+    ViewUpdateFault, ViewUpdatePoint, with_view_update_fault,
 };
 pub use view_replica::{TextView, TreeView, ViewReplayWork};
 
