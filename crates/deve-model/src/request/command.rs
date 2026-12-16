@@ -584,16 +584,17 @@ impl<'a> Reader<'a> {
     fn edit_input(&mut self) -> Result<EditInput<'a>, DecodeError> {
         match self.array()? {
             [SPLICES] => {
+                // `count` is bounded by the remaining bytes, 12 per splice,
+                // so the reservation is too.
                 let count = self.count(12)?;
-                let splices = (0..count)
-                    .map(|_| {
-                        Ok(Splice {
-                            pos: u32::from_be_bytes(self.array()?),
-                            len: u32::from_be_bytes(self.array()?),
-                            text: self.str()?,
-                        })
-                    })
-                    .collect::<Result<_, _>>()?;
+                let mut splices = Vec::with_capacity(count);
+                for _ in 0..count {
+                    splices.push(Splice {
+                        pos: u32::from_be_bytes(self.array()?),
+                        len: u32::from_be_bytes(self.array()?),
+                        text: self.str()?,
+                    });
+                }
                 Ok(EditInput::Splices(splices))
             }
             [WHOLE] => Ok(EditInput::Whole(self.str()?)),

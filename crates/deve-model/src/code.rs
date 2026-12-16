@@ -206,7 +206,11 @@ impl Code {
             .and_then(|(_, sub)| sub.strip_suffix('}'))
     }
 
-    /// Whether this outcome is recorded in a request receipt.
+    /// Whether this outcome can be recorded in a request receipt.
+    ///
+    /// The flag is per code, not per context: S2 §8 also answers some
+    /// recordable codes outside a receipt (`UnknownBase` as a read error,
+    /// `BaseNotRepresentable` as a CLI refusal), where nothing is recorded.
     pub const fn is_recorded(self) -> bool {
         self.detail_tag().is_some()
     }
