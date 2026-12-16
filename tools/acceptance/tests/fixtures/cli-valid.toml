@@ -1,0 +1,15 @@
+due = ["P6"]
+
+[[flows]]
+id = "cli_fixture"
+outcome = "A locally invoked check reads its matrix and reports its structure."
+surface = "cli"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "tools/acceptance/tests/fixtures/spec.md#Gate map"
+quote = "A fixture promise has an observable result."
+covers = ["fixture"]
+state = "planned"
+mode = "automated"
+lane = "pr"
