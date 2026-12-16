@@ -1,6 +1,6 @@
 # 从 StickyMD 验收体系借鉴什么
 
-- 日期：2026-12-17。状态：提案，待所有者签字。
+- 日期：2026-12-17。状态：**所有者已签全部三项（"A–F 和 sha2 都签"，"先汇总再补缺"），记为 D64。**
 - 所有者原话："我们需要重视自动验收矩阵（可以参考我的 stickymd里面的工作，这对于软件工程来说是一个功能上极好的兜底）"
 - 读过的 StickyMD 材料（`main@7264efc`，只读）：
   - `docs/plan/11_testing_and_release.md` 的"验收矩阵"和"Qualification Module Registry 与 last-success ledger"两节；
