@@ -53,7 +53,7 @@ impl Fixtures {
         RepoId(bytes(&self.0["repos"]["R1"]).try_into().unwrap())
     }
 
-    /// B5's op by name; `gH`, the one P5 fixture op, from P5's vectors (AC3's base names it).
+    /// B5's op by name; `gH`, the one P5 fixture op, from P5's vectors.
     fn op(&self, name: &Value) -> OpId {
         let name = string(name);
         let id = if name == "gH" {

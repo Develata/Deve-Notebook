@@ -479,7 +479,9 @@ class Store:
         text and tree ops only; `vis(p, MAIN)` iff `branch(p) = MAIN`, else `branch(p) ∈ {b, MAIN}`).
         Governance ops have no branch view, so a grant is never a visible head."""
         for i in base:
-            n = self.lg.name[i]
+            n = self.lg.name.get(i)
+            if n is None:
+                return False
             o = self.lg.op[n]
             if n not in self.ops or o["target"][0] not in ("Doc", "Tree") or o["branch"] not in (MAIN, branch):
                 return False
