@@ -117,7 +117,7 @@
 
 ### 输入探针（Phase 6a 固定组字接口之前完成，现在起并行，D59）
 
-- **桌面**：在 StickyMD 上实测真实拼音组字、候选窗位置、10 万字文档的事件到上屏延迟；Windows 与 Linux 各留一份实测记录。D64 起先把这些问题对照 StickyMD 已有的证据汇总一遍（它已在 Windows 上自动化测了微软拼音与微信输入法，在 macOS 上测了系统拼音与微信输入法），只补空缺。
+- **桌面**：在 StickyMD 上实测真实拼音组字、候选窗位置、10 万字文档的事件到上屏延迟；Windows 与 Linux 各留一份实测记录。D64 起先把这些问题对照 StickyMD 已有的证据汇总一遍（它已在 Windows 上自动化测了微软拼音与微信输入法，在 macOS 上测了系统拼音与微信输入法），只补空缺。第一步的对照见 `docs/research/2026-12-17-desktop-probe/`；第二步范围见 D65：Linux 以 Wayland 为必测，原生 X11 只调查；组字期间的远端修改归 6a 的接口设计；先做 Mac 上的各项。
 - **浏览器**：隐藏 textarea 组字桥——候选提交、取消、emoji 前后的选区、组字期间的远端插入。
 - **Android**：在所有者真机上安装签名 APK，记录 Gboard 拼音（26 键、9 键）与搜狗的 `InputConnection` 调用序列；验证 ART 接受全 native 方法的 dex；据此定 dex 版本与最低 API。
 - **iPad**（D58）：在 iPad 真机上记录系统拼音（屏幕键盘与外接键盘）和第三方输入法经 `UITextInput` 的调用序列与候选窗位置；验证 winit 在 iPadOS 上能否送出组字事件、自绘栈能否运行；据此定 iOS 壳的输入桥、是否需要自写 Swift 或 Objective-C 源码，以及最低系统版本。
