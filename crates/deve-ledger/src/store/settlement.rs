@@ -31,8 +31,6 @@ pub enum Settlement {
     NotInitialized,
     /// A genesis grant was submitted after the store was initialized.
     InitLedgerNotEmpty,
-    /// A command session or signing environment refusal before the trial.
-    Unrecorded(deve_model::code::Code),
     /// The recorded terminal receipt, including on a resend.
     Receipt(Receipt),
     /// The entry claimed its ID while waiting on these dependencies.

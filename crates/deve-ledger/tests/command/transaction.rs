@@ -193,7 +193,7 @@ fn command_rows_commit_refuse_retry_already_achieved_and_alias() {
     ] {
         assert_eq!(
             command(&mut store, id, Prepared::Unrecorded(code)).unwrap(),
-            settled(Settlement::Unrecorded(code))
+            CommandSettlement::Unrecorded(code)
         );
         assert_eq!(tables(&store), before);
     }

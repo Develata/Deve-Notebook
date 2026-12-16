@@ -87,13 +87,17 @@ pub enum Prepared<'a, P> {
 pub enum CommandSettlement {
     /// The writer's final answer.
     Settled {
-        /// Recorded receipt or unrecorded outcome.
+        /// Recorded receipt, or an unrecorded outcome of the repository
+        /// check, the request lookup or the bootstrap rule.
         settlement: Settlement,
         /// First admissions, present only for a new admission commit.
         commit: Option<CommitInfo>,
     },
     /// An unrecorded and retryable signer failure after trial restore.
     SignerFailed(DeviceSignError),
+    /// A session or environment refusal from preparation: the transaction
+    /// is aborted, nothing is written, and a resend is judged afresh.
+    Unrecorded(Code),
 }
 
 impl CommandSettlement {
@@ -185,7 +189,7 @@ impl Store {
         if let Ok(Judgment::Unrecorded(code)) = result {
             drop(engine);
             abort(txn, savepoint)?;
-            return Ok(CommandSettlement::answer(Settlement::Unrecorded(code)));
+            return Ok(CommandSettlement::Unrecorded(code));
         }
 
         let retained = self.retained_delivery_bytes;
