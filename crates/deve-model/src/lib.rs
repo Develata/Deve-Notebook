@@ -10,6 +10,7 @@
 //! semantics the algorithms implement are pinned in
 //! `docs/work/1a-semantics.md` and `docs/work/1b-undo.md`.
 
+mod alias;
 pub mod code;
 mod frontier;
 mod id;
@@ -19,6 +20,7 @@ pub mod session;
 mod text;
 mod tree;
 
+pub use alias::alias_fingerprint;
 pub use frontier::Frontier;
 pub use id::{
     ActorId, BranchId, CharId, DocId, IntentId, IntentKey, NodeId, OpId, RepoId, SignerKey,
