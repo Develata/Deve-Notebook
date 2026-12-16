@@ -1,4 +1,8 @@
-use crate::{Result, check::Key, output};
+use crate::{
+    Result,
+    check::{Build, Key},
+    environment, output,
+};
 use quick_xml::{
     Reader,
     events::{BytesStart, Event},
@@ -8,15 +12,15 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     process::{self, Command},
     time::SystemTime,
 };
 
 pub const VERSION: &str = "0.9.151";
 
-fn command(root: &Path, action: &str, features: &str) -> Command {
-    let mut cmd = Command::new("cargo");
+fn command(root: &Path, action: &str, build: &Build) -> Command {
+    let mut cmd = environment::command(root, "cargo");
     cmd.current_dir(root).args([
         "nextest",
         action,
@@ -27,6 +31,10 @@ fn command(root: &Path, action: &str, features: &str) -> Command {
         "--color",
         "never",
     ]);
+    if build.heavy {
+        cmd.args(["--release", "--run-ignored", "all"]);
+    }
+    let features = &build.features;
     if !features.is_empty() {
         cmd.arg(format!("--features={features}"));
     }
@@ -51,13 +59,9 @@ struct Case {
     ignored: bool,
 }
 
-pub fn discover(root: &Path, features: &str) -> Result<List> {
-    let version = output(
-        Command::new("cargo")
-            .current_dir(root)
-            .args(["nextest", "--version"]),
-    )
-    .map_err(|e| format!("cargo-nextest {VERSION} required: {e}"))?;
+pub fn discover(root: &Path, build: &Build) -> Result<List> {
+    let version = output(environment::command(root, "cargo").args(["nextest", "--version"]))
+        .map_err(|e| format!("cargo-nextest {VERSION} required: {e}"))?;
     if version.split_whitespace().nth(1) != Some(VERSION) {
         return Err(format!(
             "cargo-nextest {VERSION} required, found {}",
@@ -66,13 +70,13 @@ pub fn discover(root: &Path, features: &str) -> Result<List> {
         .into());
     }
     let list: List = serde_json::from_str(&output(
-        command(root, "list", features).args(["--message-format", "json"]),
+        command(root, "list", build).args(["--message-format", "json"]),
     )?)?;
     Ok(list)
 }
 
 impl List {
-    pub fn issue(&self, key: &Key) -> Option<String> {
+    pub fn issue(&self, key: &Key, heavy: bool) -> Option<String> {
         let Some(suite) = self.rust_suites.get(&key.binary) else {
             return Some(format!("missing binary for {key}"));
         };
@@ -88,7 +92,7 @@ impl List {
         }
         match suite.testcases.get(&key.test) {
             Some(case) if suite.status == "listed" => {
-                case.ignored.then(|| format!("ignored test: {key}"))
+                (case.ignored && !heavy).then(|| format!("ignored test: {key}"))
             }
             _ => Some(format!("test not listed: {key}")),
         }
@@ -98,6 +102,48 @@ impl List {
 pub struct Run {
     pub failures: BTreeMap<Key, &'static str>,
     pub sha: String,
+    pub path: PathBuf,
+}
+
+impl Run {
+    // Only prune completed, tool-owned output. Concurrent runs do not have
+    // the marker until after publication under the ledger lock.
+    pub fn finish(&self, retained: &BTreeSet<PathBuf>) -> Result<()> {
+        let dir = self.path.parent().unwrap();
+        fs::write(dir.join(".completed"), b"deve-acceptance")?;
+        let mut completed = Vec::new();
+        for entry in fs::read_dir(dir.parent().unwrap())? {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir()
+                || !entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("acceptance-")
+            {
+                continue;
+            }
+            let marker = entry.path().join(".completed");
+            if fs::read(&marker).is_ok_and(|data| data == b"deve-acceptance") {
+                completed.push((marker.metadata()?.modified()?, entry.path()));
+            }
+        }
+        completed.sort_unstable();
+        for (_, dir) in completed.into_iter().rev().skip(8) {
+            if retained.contains(&dir.join("report.xml")) {
+                continue;
+            }
+            for name in ["report.xml", "nextest.toml", ".completed"] {
+                let path = dir.join(name);
+                if path.is_file() {
+                    fs::remove_file(path)?;
+                }
+            }
+            if fs::read_dir(&dir)?.next().is_none() {
+                fs::remove_dir(dir)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 fn exact(value: &str) -> String {
@@ -113,7 +159,7 @@ fn exact(value: &str) -> String {
         .collect()
 }
 
-pub fn run(root: &Path, target: &Path, features: &str, keys: &BTreeSet<Key>) -> Result<Run> {
+pub fn run(root: &Path, target: &Path, build: &Build, keys: &BTreeSet<Key>) -> Result<Run> {
     let filter = keys
         .iter()
         .map(|k| {
@@ -140,14 +186,14 @@ pub fn run(root: &Path, target: &Path, features: &str, keys: &BTreeSet<Key>) -> 
     fs::write(
         &config,
         format!(
-            "[profile.default.junit]\npath = {}\nreport-name = \"{name}\"\n",
+            "[profile.default]\nslow-timeout = {{ period = \"60s\", terminate-after = 10 }}\n[profile.default.junit]\npath = {}\nreport-name = \"{name}\"\n",
             serde_json::to_string(&path)?
         ),
     )?;
     let start = fs::metadata(&config)?.modified()?;
-    let result = command(root, "run", features)
-        .arg("--config-file")
-        .arg(&config)
+    let result = command(root, "run", build)
+        .arg("--tool-config-file")
+        .arg(format!("deve-acceptance:{}", config.display()))
         .args(["--no-fail-fast", "--retries", "0", "-E", &filter])
         .output()?;
     let log = String::from_utf8_lossy(&result.stderr);
@@ -270,6 +316,7 @@ fn report(
     }
     Ok(Run {
         failures,
+        path: path.to_owned(),
         sha: format!("{:x}", Sha256::digest(&bytes)),
     })
 }

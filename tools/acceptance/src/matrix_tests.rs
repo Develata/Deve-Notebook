@@ -4,10 +4,24 @@ const VALID: &str = include_str!("../tests/fixtures/valid.toml");
 const TEST: &str = r#"{ binary = "deve-ledger::command", test = "transaction::example" }"#;
 
 fn check(input: &str) -> Report {
-    lint(
-        input,
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures"),
-    )
+    use std::{fs, sync::OnceLock};
+    static ROOT: OnceLock<std::path::PathBuf> = OnceLock::new();
+    let root = ROOT.get_or_init(|| {
+        let tool = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = tool.join(format!("target/schema-{}", std::process::id()));
+        fs::create_dir_all(root.join("docs/registry")).unwrap();
+        fs::copy(
+            tool.join("tests/fixtures/spec.md"),
+            root.join("docs/spec.md"),
+        )
+        .unwrap();
+        let legacy = "docs/registry/acceptance-matrix.tsv";
+        fs::copy(tool.join("tests/fixtures").join(legacy), root.join(legacy)).unwrap();
+        crate::git(&root, &["init", "-q"]).unwrap();
+        crate::git(&root, &["add", "docs/spec.md"]).unwrap();
+        root
+    });
+    lint(input, root, &root.join("flows.toml"))
 }
 
 fn changed(before: &str, after: &str) -> String {
@@ -178,7 +192,7 @@ fn required_evidence_and_test_keys() {
     );
     rejects(
         &changed(
-            "fields = [\"source_sha\", \"toolchain\", \"os\", \"verdict\"]",
+            "fields = [\"source_sha\", \"toolchain\", \"os\", \"verdict\", \"owner_receipt\"]",
             "fields = []",
         ),
         "invalid_type",
@@ -237,12 +251,12 @@ fn features_are_package_qualified() {
 #[test]
 fn spec_path_and_anchor_must_resolve() {
     rejects(
-        &changed("spec.md#Gate map", "absent.md#Gate map"),
+        &changed("docs/spec.md#Gate map", "absent.md#Gate map"),
         "spec_path",
         "cannot read spec path",
     );
     rejects(
-        &changed("spec.md#Gate map", "../spec.md#Gate map"),
+        &changed("docs/spec.md#Gate map", "../docs/spec.md#Gate map"),
         "spec_path",
         "must be repository-relative",
     );
@@ -265,8 +279,8 @@ fn line_anchors_are_rejected_even_with_a_matching_quote() {
     for anchor in ["#L1", "#L0", "#L999999"] {
         rejects(
             &changed(
-                r#"spec = "spec.md""#,
-                &format!(r#"spec = "spec.md{anchor}""#),
+                r#"spec = "docs/spec.md""#,
+                &format!(r#"spec = "docs/spec.md{anchor}""#),
             ),
             "spec_line_anchor",
             &format!("line anchor {anchor} is not allowed"),
@@ -309,7 +323,7 @@ fn quotes_cannot_cross_section_boundaries() {
         rejects(
             &changed("A fixture promise has an observable result.", outside),
             "quote_outside_section",
-            "outside the section spec.md#Gate map",
+            "outside the section docs/spec.md#Gate map",
         );
     }
 }
@@ -357,7 +371,7 @@ fn anchors_and_controls_reject_drift() {
     );
     assert!(check(&changed("#Gate map", "#Real")).findings.is_empty());
     rejects(
-        &changed("spec.md#Gate map", "spec.md#Real").replacen(
+        &changed("docs/spec.md#Gate map", "docs/spec.md#Real").replacen(
             "legacy =",
             "quote = \"Outside the section.\"\nlegacy =",
             1,
@@ -366,7 +380,7 @@ fn anchors_and_controls_reject_drift() {
         "outside",
     );
     for bad in [".git/HEAD", "SPEC.md"] {
-        rejects(&changed("spec.md#Gate map", bad), "spec_path", "path");
+        rejects(&changed("docs/spec.md#Gate map", bad), "spec_path", "path");
     }
     let line = VALID.lines().find(|l| l.starts_with("control")).unwrap();
     rejects(
@@ -389,7 +403,6 @@ fn anchors_and_controls_reject_drift() {
             "Mutant.",
             "quote_missing",
         ),
-        ("quote =", "typo =", "unknown_field"),
     ] {
         let report = check(&changed(line, &line.replace(before, after)));
         assert_eq!(report.findings.len(), 1);
@@ -457,14 +470,73 @@ fn artifact_paths_binding_and_gate_verdict() {
         .replace("script.json", "{os}/script.json")
         .replacen("external =", "kind = \"observation\"\nexternal =", 1);
     assert!(check(&obs).findings.is_empty());
-    assert!(
-        check(&obs.replace("closed = []", "closed = [\"P7\"]"))
-            .findings
-            .is_empty()
+    rejects(
+        &obs.replace("closed = []", "closed = [\"P7\"]"),
+        "overdue",
+        "P7",
     );
     rejects(
         &changed("artifact =", "command = \"run\", artifact ="),
         "evidence_field",
         "command",
     );
+}
+
+#[test]
+fn evidence_contracts_and_governing_paths() {
+    for path in [
+        "src/lib.rs",
+        "docs/acceptance/README.md",
+        "docs/acceptance/flows.toml",
+        "docs/registry/a",
+        "docs/plan/a",
+        "docs/features/a",
+        "docs/acceptance-cases/a",
+    ] {
+        rejects(&changed("docs/spec.md", path), "spec_path", "path");
+    }
+    rejects(
+        &changed(", quote = \"A failing sample must be rejected.\"", ""),
+        "missing_field",
+        "quote",
+    );
+    rejects(
+        &changed(", \"owner_receipt\"", ""),
+        "evidence_field",
+        "owner_receipt",
+    );
+    rejects(
+        &changed("script.json", "required.json"),
+        "duplicate_artifact",
+        "artifact",
+    );
+    rejects(
+        &changed("deve-ledger::command", "nopackage"),
+        "invalid_binary",
+        "package",
+    );
+    rejects(
+        &format!("{VALID}\ninputs = [\".git/HEAD\"]"),
+        "invalid_input",
+        "file",
+    );
+    rejects(
+        &format!("{VALID}\nheavy = false"),
+        "heavy_without_tests",
+        "tests",
+    );
+    rejects(
+        &changed("features =", "heavy = 1\nfeatures ="),
+        "invalid_type",
+        "boolean",
+    );
+    rejects(
+        &changed("features =", "kind = \"observation\"\nfeatures ="),
+        "observation_tests",
+        "tests",
+    );
+    let p6 = changed("due = \"P7\"", "due = \"P6\"\nkind = \"observation\"");
+    assert_eq!(check(&p6).findings.len(), 3);
+    let required = VALID.replace("lane = \"external\"", "lane = \"pr\"");
+    rejects(&required, "external_lane", "required pr");
 }

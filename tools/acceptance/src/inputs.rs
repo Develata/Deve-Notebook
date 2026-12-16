@@ -1,16 +1,17 @@
-use crate::{Result, check::Row, git, matrix::Report, output, scan};
+use crate::{Result, check::Row, environment, git, ledger::Source, matrix::Report, output, scan};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
+    env, fs,
+    io::ErrorKind,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 #[derive(Deserialize)]
 struct Package {
     name: String,
+    features: BTreeMap<String, Vec<String>>,
     manifest_path: PathBuf,
     dependencies: Vec<Dependency>,
 }
@@ -19,12 +20,103 @@ struct Dependency {
     path: Option<PathBuf>,
 }
 
+type DigestMap = BTreeMap<String, [u8; 32]>;
+
+pub struct Fingerprint(DigestMap);
+impl Fingerprint {
+    fn add(&mut self, name: &str, bytes: &[u8]) {
+        self.0.insert(name.into(), Sha256::digest(bytes).into());
+    }
+
+    pub fn key(&self) -> String {
+        let mut hash = Sha256::new();
+        for (name, digest) in &self.0 {
+            hash.update((name.len() as u64).to_be_bytes());
+            hash.update(name.as_bytes());
+            hash.update(digest);
+        }
+        format!("{:x}", hash.finalize())
+    }
+
+    pub fn changed(&self, after: &Self) -> Option<String> {
+        self.0
+            .keys()
+            .chain(after.0.keys())
+            .find(|k| self.0.get(*k) != after.0.get(*k))
+            .cloned()
+    }
+}
+
+fn check_patch(name: &str, doc: &toml::Table) -> Result<()> {
+    if let Some(patch) = doc.get("patch").and_then(toml::Value::as_table) {
+        for registry in patch.values().filter_map(toml::Value::as_table) {
+            for (krate, dep) in registry {
+                if dep.get("path").is_some() {
+                    return Err(format!("{name}: unsupported [patch] path for {krate}").into());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn configuration(root: &Path) -> Result<DigestMap> {
+    let mut config = DigestMap::new();
+    let mut dirs = root
+        .ancestors()
+        .enumerate()
+        .map(|(depth, dir)| (format!("{}.cargo", "../".repeat(depth)), dir.join(".cargo")))
+        .collect::<Vec<_>>();
+    if let Some(home) = env::var_os("CARGO_HOME")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| env::home_dir().map(|p| p.join(".cargo")))
+    {
+        dirs.push(("CARGO_HOME".into(), root.join(home)));
+    }
+    let mut paths = vec![(
+        ".config/nextest.toml".to_owned(),
+        root.join(".config/nextest.toml"),
+    )];
+    for (label, dir) in dirs {
+        for file in ["config", "config.toml"] {
+            paths.push((format!("{label}/{file}"), dir.join(file)));
+        }
+    }
+    for (label, path) in paths {
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("{label}: {e}").into()),
+        };
+        if label != ".config/nextest.toml" {
+            let doc = std::str::from_utf8(&bytes)?.parse::<toml::Table>()?;
+            check_patch(&label, &doc)?;
+            if doc
+                .get("env")
+                .and_then(toml::Value::as_table)
+                .is_some_and(|vars| vars.keys().any(|k| k.starts_with("PROPTEST_")))
+            {
+                return Err(format!(
+                    "{label}: [env] would inject PROPTEST_* into acceptance tests"
+                )
+                .into());
+            }
+        }
+        config.insert(label, Sha256::digest(bytes).into());
+    }
+    Ok(config)
+}
+
 pub struct Workspace<'a> {
     root: &'a Path,
     pub target: PathBuf,
     dirs: BTreeMap<String, PathBuf>,
     edges: BTreeMap<PathBuf, Vec<PathBuf>>,
-    tracked: BTreeSet<String>,
+    files: BTreeSet<String>,
+    features: BTreeSet<String>,
+    config: DigestMap,
+    cache: BTreeMap<String, ([u8; 32], BTreeSet<String>)>,
 }
 
 impl<'a> Workspace<'a> {
@@ -36,8 +128,14 @@ impl<'a> Workspace<'a> {
         }
         // --no-deps still lists all declared edges, including build, dev and
         // optional path dependencies. Intersect with members, never the registry.
+        let config = configuration(root)?;
+        check_patch(
+            "Cargo.toml",
+            &fs::read_to_string(root.join("Cargo.toml"))?.parse()?,
+        )?;
+        let mut features = BTreeSet::new();
         let meta: Metadata =
-            serde_json::from_str(&output(Command::new("cargo").current_dir(root).args([
+            serde_json::from_str(&output(environment::command(root, "cargo").args([
                 "metadata",
                 "--locked",
                 "--format-version",
@@ -45,7 +143,7 @@ impl<'a> Workspace<'a> {
                 "--no-deps",
             ]))?)?;
         let mut dirs = BTreeMap::new();
-        let mut edges = BTreeMap::new();
+        let mut edges = BTreeMap::<PathBuf, Vec<PathBuf>>::new();
         for p in meta.packages {
             let dir = p
                 .manifest_path
@@ -53,31 +151,53 @@ impl<'a> Workspace<'a> {
                 .ok_or("missing package directory")?
                 .strip_prefix(root)?
                 .to_owned();
+            features.extend(p.features.keys().map(|f| format!("{}/{f}", p.name)));
             dirs.insert(p.name, dir.clone());
             edges.insert(
                 dir,
                 p.dependencies
                     .into_iter()
                     .filter_map(|d| d.path)
-                    .filter_map(|path| path.strip_prefix(root).ok().map(Path::to_owned))
-                    .collect(),
+                    .map(|path| {
+                        path.strip_prefix(root).map(Path::to_owned).map_err(|_| {
+                            format!("path dependency outside workspace: {}", path.display())
+                        })
+                    })
+                    .collect::<std::result::Result<_, _>>()?,
             );
+        }
+        for dep in edges.values().flatten() {
+            if !edges.contains_key(dep) {
+                return Err(format!(
+                    "path dependency is not a workspace member: {}",
+                    dep.display()
+                )
+                .into());
+            }
         }
         // An unstaged deletion can remove a test target without breaking
         // the build. Discovery owns that diagnosis, not the input scanner.
         let deleted = git(root, &["ls-files", "--deleted", "-z"])?;
         let deleted: BTreeSet<_> = deleted.split_terminator('\0').collect();
-        let tracked = git(root, &["ls-files", "-z"])?
+        let mut files: BTreeSet<_> = git(root, &["ls-files", "-z"])?
             .split_terminator('\0')
             .filter(|p| !deleted.contains(p))
             .map(String::from)
             .collect();
+        files.extend(
+            git(root, &["ls-files", "--others", "--exclude-standard", "-z"])?
+                .split_terminator('\0')
+                .map(String::from),
+        );
         Ok(Self {
             root,
             target: meta.target_directory,
             dirs,
             edges,
-            tracked,
+            files,
+            features,
+            config,
+            cache: BTreeMap::new(),
         })
     }
 
@@ -90,22 +210,39 @@ impl<'a> Workspace<'a> {
             .collect()
     }
 
-    pub fn lint(&self, rows: &[Row], report: &mut Report) -> Result<()> {
+    fn scan_package(&self, dir: &Path) -> Result<BTreeSet<String>> {
+        let mut files = BTreeSet::new();
+        for path in self
+            .files
+            .iter()
+            .filter(|p| p.ends_with(".rs") && Path::new(p).starts_with(dir))
+        {
+            files.extend(scan::external(self.root, dir, Path::new(path))?);
+        }
+        Ok(files)
+    }
+
+    pub fn lint(&self, rows: &[Row], report: &mut Report) {
         let mut scanned = BTreeMap::new();
         for row in rows {
-            for dir in self.packages(row) {
-                if !scanned.contains_key(dir) {
-                    let mut files = BTreeSet::new();
-                    for path in self
-                        .tracked
-                        .iter()
-                        .filter(|p| p.ends_with(".rs") && Path::new(p).starts_with(dir))
-                    {
-                        files.extend(scan::external(self.root, dir, Path::new(path))?);
-                    }
-                    scanned.insert(dir, files);
+            for feature in &row.features {
+                if !self.features.contains(feature) {
+                    report.add(
+                        "discovery",
+                        &row.id,
+                        format!("unknown workspace feature {feature}"),
+                    );
                 }
-                for file in &scanned[dir] {
+            }
+            for dir in self.packages(row) {
+                let files = match scanned.entry(dir).or_insert_with(|| self.scan_package(dir)) {
+                    Ok(files) => files,
+                    Err(error) => {
+                        report.add("invalid_input", &row.id, error.to_string());
+                        continue;
+                    }
+                };
+                for file in files.iter() {
                     if !row.inputs.contains(file) {
                         report.add(
                             "undeclared_input",
@@ -116,83 +253,79 @@ impl<'a> Workspace<'a> {
                 }
             }
         }
-        Ok(())
     }
 
-    pub fn fingerprints(&self, rows: &[&Row], features: &str) -> Result<BTreeMap<String, String>> {
-        let mut hashes = BTreeMap::new();
-        let mut cache = BTreeMap::new();
-        for row in rows {
-            let mut dirs = self.packages(row);
-            let mut todo: Vec<_> = dirs.iter().copied().collect();
-            while let Some(package) = todo.pop() {
-                for dep in &self.edges[package] {
-                    if self.edges.contains_key(dep) && dirs.insert(dep) {
-                        todo.push(dep);
-                    }
+    fn paths(&self, row: &Row) -> BTreeSet<String> {
+        let mut dirs = self.packages(row);
+        let mut todo: Vec<_> = dirs.iter().copied().collect();
+        while let Some(package) = todo.pop() {
+            for dep in &self.edges[package] {
+                if dirs.insert(dep) {
+                    todo.push(dep);
                 }
             }
-            let mut files: BTreeSet<&str> = self
-                .tracked
-                .iter()
-                .filter(|p| {
-                    let path = Path::new(p);
-                    dirs.iter().any(|d| path.starts_with(d))
-                        || path.starts_with("tools/acceptance/src")
-                })
-                .map(String::as_str)
-                .collect();
-            files.extend([
-                "Cargo.toml",
-                "Cargo.lock",
-                "rust-toolchain.toml",
-                "tools/acceptance/Cargo.toml",
-                "tools/acceptance/Cargo.lock",
-            ]);
-            // Explicit tool inputs also cover modules first introduced in an unstaged checkout.
-            files.extend([
-                "tools/acceptance/src/check.rs",
-                "tools/acceptance/src/inputs.rs",
-                "tools/acceptance/src/ledger.rs",
-                "tools/acceptance/src/nextest.rs",
-                "tools/acceptance/src/scan.rs",
-            ]);
-            files.extend(row.inputs.iter().map(String::as_str));
-            let mut hash = Sha256::new();
-            for value in [
-                "acceptance-v1",
-                "cargo:test/nextest:default",
-                features,
-                &row.text,
-            ] {
-                field(&mut hash, value.as_bytes());
-            }
-            for path in files {
-                let digest = match cache.entry(path) {
-                    std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
-                    std::collections::btree_map::Entry::Vacant(e) => {
-                        let absolute = self.root.join(path);
-                        if !absolute
-                            .canonicalize()
-                            .map_err(|e| format!("{path}: {e}"))?
-                            .starts_with(self.root)
-                        {
-                            return Err(format!("input outside repository: {path}").into());
-                        }
-                        e.insert(Sha256::digest(fs::read(absolute)?))
-                    }
-                };
-                field(&mut hash, path.as_bytes());
-                hash.update(digest);
-            }
-            hashes.insert(row.id.clone(), format!("{:x}", hash.finalize()));
         }
-        Ok(hashes)
+        let mut files: BTreeSet<&str> = self
+            .files
+            .iter()
+            .filter(|p| {
+                let path = Path::new(p);
+                dirs.iter().any(|d| path.starts_with(d)) || path.starts_with("tools/acceptance/src")
+            })
+            .map(String::as_str)
+            .collect();
+        files.extend([
+            "Cargo.toml",
+            "Cargo.lock",
+            "rust-toolchain.toml",
+            "tools/acceptance/Cargo.toml",
+            "tools/acceptance/Cargo.lock",
+        ]);
+        let mut paths: BTreeSet<_> = files.into_iter().map(str::to_owned).collect();
+        paths.extend(
+            self.dirs
+                .values()
+                .map(|dir| dir.join("Cargo.toml").to_string_lossy().replace('\\', "/")),
+        );
+        paths.extend(row.inputs.iter().cloned());
+        paths
     }
-}
 
-// Length framing prevents ambiguous concatenations of adjacent fields.
-fn field(hash: &mut Sha256, bytes: &[u8]) {
-    hash.update((bytes.len() as u64).to_be_bytes());
-    hash.update(bytes);
+    pub fn fingerprint(&mut self, row: &Row, source: &Source) -> Result<Fingerprint> {
+        let mut fp = Fingerprint(self.config.clone());
+        fp.add("build", row.build().to_string().as_bytes());
+        fp.add("matrix row", row.text.as_bytes());
+        fp.add("toolchain / OS / arch / nextest", &source.environment()?);
+        let mut literals = BTreeSet::new();
+        for path in self.paths(row) {
+            if !self.cache.contains_key(&path) {
+                let absolute = self.root.join(&path);
+                if !absolute
+                    .canonicalize()
+                    .map_err(|e| format!("{path}: {e}"))?
+                    .starts_with(self.root)
+                {
+                    return Err(format!("input outside repository: {path}").into());
+                }
+                let bytes = fs::read(absolute).map_err(|e| format!("{path}: {e}"))?;
+                let names = if path.ends_with(".rs") {
+                    scan::environment(std::str::from_utf8(&bytes)?)
+                } else {
+                    BTreeSet::new()
+                };
+                self.cache
+                    .insert(path.clone(), (Sha256::digest(bytes).into(), names));
+            }
+            let (digest, names) = &self.cache[&path];
+            literals.extend(names.iter().cloned());
+            fp.0.insert(format!("file {path}"), *digest);
+        }
+        for (key, value) in env::vars_os() {
+            let key = key.to_string_lossy();
+            if environment::tracked(&key, literals.contains(key.as_ref())) {
+                fp.add(&format!("env {key}"), value.as_encoded_bytes());
+            }
+        }
+        Ok(fp)
+    }
 }

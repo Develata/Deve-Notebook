@@ -140,3 +140,18 @@ fn tokens(mut s: &str) -> Vec<&str> {
     }
     out
 }
+
+// Direct reads outside the build-tool namespaces. Computed names are
+// beyond this lexical scan, just as for file paths.
+pub fn environment(text: &str) -> BTreeSet<String> {
+    tokens(text)
+        .windows(4)
+        .filter_map(|window| {
+            let literal = match window {
+                ["var" | "var_os", "(", name, _] | ["env" | "option_env", "!", "(", name] => name,
+                _ => return None,
+            };
+            literal.strip_prefix('"').map(str::to_owned)
+        })
+        .collect()
+}

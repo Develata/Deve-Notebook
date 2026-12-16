@@ -8,14 +8,16 @@ const LEGACY_PATH: &str = "docs/registry/acceptance-matrix.tsv";
 
 pub struct Sources<'a> {
     root: &'a Path,
+    matrix: Option<PathBuf>,
     tracked: Result<BTreeSet<String>, String>,
     specs: BTreeMap<String, Result<String, String>>,
 }
 
 impl<'a> Sources<'a> {
-    pub fn new(root: &'a Path) -> Self {
+    pub fn new(root: &'a Path, matrix: &Path) -> Self {
         Self {
             root,
+            matrix: matrix.canonicalize().ok(),
             tracked: crate::git(root, &["ls-files", "-z"])
                 .map(|files| files.split_terminator('\0').map(str::to_owned).collect())
                 .map_err(|e| e.to_string()),
@@ -32,6 +34,13 @@ impl<'a> Sources<'a> {
             Some((path, heading)) => (path, Some(heading)),
             None => (spec, None),
         };
+        if self
+            .matrix
+            .as_ref()
+            .is_some_and(|matrix| *matrix == self.root.join(path))
+        {
+            return Err(("spec_path", "a matrix cannot serve as its own spec".into()));
+        }
         let contents = self.specs.entry(path.into()).or_insert_with(|| {
             read_spec(
                 self.root,
@@ -102,6 +111,21 @@ fn read_spec(root: &Path, path: &str, tracked: &BTreeSet<String>) -> Result<Stri
     {
         return Err(format!("spec path {path:?} must be repository-relative"));
     }
+    if !path.starts_with("docs/")
+        || [
+            "acceptance",
+            "plan",
+            "features",
+            "acceptance-cases",
+            "registry",
+        ]
+        .iter()
+        .any(|dir| path.starts_with(&format!("docs/{dir}/")))
+    {
+        return Err(format!(
+            "cannot read spec path {path:?}: expected governing document under docs/"
+        ));
+    }
     if !tracked.contains(path) {
         return Err(format!(
             "cannot read spec path {path:?}: expected an exact Git-tracked path"
@@ -122,7 +146,8 @@ fn heading_section<'a>(contents: &'a str, anchor: &str) -> Result<Option<&'a str
     let mut section = None;
     let mut end = None;
     let mut fence = None;
-    let mut pre = false;
+    let mut html_end: Option<&str> = None;
+    let mut matches = 0;
     let mut paragraph = None;
     let mut offset = 0;
     for raw in contents.split_inclusive('\n') {
@@ -131,8 +156,10 @@ fn heading_section<'a>(contents: &'a str, anchor: &str) -> Result<Option<&'a str
         let line = raw.trim_end_matches(['\r', '\n']);
         let trimmed = line.trim_start_matches(' ');
         let previous = paragraph.take();
-        if pre {
-            pre = !line.to_ascii_lowercase().contains("</pre>");
+        if let Some(end_tag) = html_end {
+            if line.to_ascii_lowercase().contains(end_tag) {
+                html_end = None;
+            }
             continue;
         }
         if line.len() - trimmed.len() > 3 || trimmed.is_empty() {
@@ -156,12 +183,21 @@ fn heading_section<'a>(contents: &'a str, anchor: &str) -> Result<Option<&'a str
             fence = Some((marker, width));
             continue;
         }
-        if line
-            .get(..4)
-            .is_some_and(|tag| tag.eq_ignore_ascii_case("<pre"))
-            && (line.len() == 4 || line[4..].starts_with(['>', ' ', '\t']))
-        {
-            pre = !line.to_ascii_lowercase().contains("</pre>");
+        let lower = line.to_ascii_lowercase();
+        if let Some((_, close)) = [
+            ("<!--", "-->"),
+            ("<details", "</details>"),
+            ("<pre", "</pre>"),
+        ]
+        .into_iter()
+        .find(|(open, _)| {
+            lower.strip_prefix(open).is_some_and(|rest| {
+                *open == "<!--" || rest.is_empty() || rest.starts_with(['>', ' ', '\t'])
+            })
+        }) {
+            if !lower.contains(close) {
+                html_end = Some(close);
+            }
             continue;
         }
         let (level, start, title) =
@@ -176,9 +212,21 @@ fn heading_section<'a>(contents: &'a str, anchor: &str) -> Result<Option<&'a str
                 (width, line_start, Some(heading))
             } else if matches!(marker, b'=' | b'-') && rest.trim().is_empty() {
                 let Some(start) = previous else { continue };
+                let text = contents[start..line_start].trim();
+                if text == anchor {
+                    matches += 1;
+                }
                 (if marker == b'=' { 1 } else { 2 }, start, None)
             } else {
-                paragraph = Some(previous.unwrap_or(line_start));
+                let list = line.strip_prefix(['-', '*', '+']).or_else(|| {
+                    let after = line.trim_start_matches(|c: char| c.is_ascii_digit());
+                    (after.len() < line.len())
+                        .then(|| after.strip_prefix(['.', ')']))
+                        .flatten()
+                });
+                if !list.is_some_and(|tail| tail.starts_with([' ', '\t'])) {
+                    paragraph = Some(previous.unwrap_or(line_start));
+                }
                 continue;
             };
         if let Some((depth, _)) = section
@@ -186,8 +234,11 @@ fn heading_section<'a>(contents: &'a str, anchor: &str) -> Result<Option<&'a str
         {
             end.get_or_insert(start);
         }
-        if !anchor.is_empty() && title == Some(anchor) && section.replace((level, offset)).is_some()
-        {
+        if !anchor.is_empty() && title == Some(anchor) {
+            matches += 1;
+            section = Some((level, offset));
+        }
+        if matches > 1 {
             return Err(());
         }
     }
@@ -251,6 +302,26 @@ mod tests {
                 assert_eq!(heading_section(&text, "Gate").unwrap(), Some(body));
             }
         }
+    }
+
+    #[test]
+    fn headings_ignore_html_and_respect_setext_context() {
+        for block in [
+            "<!--\n## Hidden\n-->",
+            "<details open>\n## Hidden\n</details>",
+        ] {
+            assert_eq!(heading_section(block, "Hidden"), Ok(None));
+        }
+        for text in ["## Twin\n\nTwin\n---", "Twin\n---\n## Twin"] {
+            assert!(heading_section(text, "Twin").is_err());
+        }
+        let text = "## Real\n- item\n---\nStill here.";
+        assert!(
+            heading_section(text, "Real")
+                .unwrap()
+                .unwrap()
+                .contains("Still here.")
+        );
     }
 
     #[test]

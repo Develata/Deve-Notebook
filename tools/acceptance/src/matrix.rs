@@ -34,6 +34,7 @@ const FLOW_FIELDS: &[&str] = &[
     "tests",
     "external",
     "features",
+    "heavy",
     "inputs",
     "control",
     "legacy",
@@ -80,7 +81,7 @@ impl Report {
     }
 }
 
-pub fn lint(input: &str, repo: &Path) -> Report {
+pub fn lint(input: &str, repo: &Path, matrix: &Path) -> Report {
     let document = match input.parse::<Table>() {
         Ok(document) => document,
         Err(error) => {
@@ -115,7 +116,7 @@ pub fn lint(input: &str, repo: &Path) -> Report {
             return report;
         }
     };
-    let mut sources = Sources::new(&root);
+    let mut sources = Sources::new(&root, matrix);
     let legacy = match legacy_ids(&root) {
         Ok(legacy) => legacy,
         Err(error) => {
@@ -123,6 +124,7 @@ pub fn lint(input: &str, repo: &Path) -> Report {
             None
         }
     };
+    let mut artifacts = BTreeSet::new();
     let mut ids = BTreeSet::new();
     for (index, row) in rows.iter().enumerate() {
         let indexed = format!("flows[{}]", index + 1);
@@ -150,11 +152,12 @@ pub fn lint(input: &str, repo: &Path) -> Report {
         let item = flow.choice("due", &due);
         for path in flow.strings("inputs", false) {
             if path.contains(['\\', ':'])
-                || path.split('/').any(|part| matches!(part, "" | "." | ".."))
-                || !root
-                    .join(path)
-                    .canonicalize()
-                    .is_ok_and(|p| p.starts_with(&root) && p.is_file())
+                || path.split('/').any(|part| {
+                    matches!(part, "" | "." | "..") || part.eq_ignore_ascii_case(".git")
+                })
+                || !root.join(path).canonicalize().is_ok_and(|p| {
+                    p.starts_with(&root) && !p.starts_with(root.join(".git")) && p.is_file()
+                })
             {
                 flow.add(
                     "invalid_input",
@@ -169,6 +172,9 @@ pub fn lint(input: &str, repo: &Path) -> Report {
                 let name = format!("{location}.control");
                 let mut control = Fields::new(table, &name, flow.report);
                 control.reject_unknown(&["spec", "quote"]);
+                if !table.contains_key("quote") {
+                    control.add("missing_field", "control requires quote");
+                }
                 check_anchor(&mut control, &mut sources);
             } else {
                 flow.add("invalid_type", "control must be a spec reference");
@@ -193,6 +199,17 @@ pub fn lint(input: &str, repo: &Path) -> Report {
                     format!("unknown legacy requirement_id or case_id {key:?}"),
                 );
             }
+        }
+        if let Some(path) = table
+            .get("external")
+            .and_then(|v| v.get("artifact"))
+            .and_then(Value::as_str)
+            && !artifacts.insert(path)
+        {
+            flow.add(
+                "duplicate_artifact",
+                format!("artifact {path:?} already belongs to another row"),
+            );
         }
         check_evidence(&mut flow, item.filter(|item| closed.contains(item)));
     }
@@ -253,15 +270,34 @@ fn check_evidence(flow: &mut Fields<'_, '_>, closed_item: Option<&str>) {
     if !has_tests && flow.table.contains_key("features") {
         flow.add("features_without_tests", "features require tests");
     }
+    if let Some(value) = flow.value("heavy", false) {
+        if !value.is_bool() {
+            flow.add("invalid_type", "heavy must be a boolean");
+        }
+        if !has_tests {
+            flow.add("heavy_without_tests", "heavy requires tests");
+        }
+    }
+    if has_tests && kind == Some("observation") {
+        flow.add("observation_tests", "observations cannot bind tests");
+    }
+    if has_external
+        && !has_tests
+        && state == Some("required")
+        && flow.table.get("lane").and_then(Value::as_str) == Some("pr")
+    {
+        flow.add(
+            "external_lane",
+            "required pr rows cannot use external evidence",
+        );
+    }
     match state {
         Some("planned") => {
             flow.report.counts.planned += 1;
-            if kind == Some("gate")
-                && let Some(item) = closed_item
-            {
+            if let Some(item) = closed_item {
                 flow.add(
                     "overdue",
-                    format!("planned gate is due in closed work item {item}"),
+                    format!("planned row is due in closed work item {item}"),
                 );
             }
             if has_tests {
@@ -301,8 +337,15 @@ fn check_tests(flow: &mut Fields<'_, '_>) {
             test.reject_unknown(&["binary", "test"]);
             if let (Some(binary), Some(name)) =
                 (test.string("binary", true), test.string("test", true))
-                && !keys.insert((binary, name))
             {
+                if !binary.split_once("::").is_some_and(|(package, target)| {
+                    !package.trim().is_empty() && !target.trim().is_empty()
+                }) {
+                    test.add("invalid_binary", "binary must use package::target");
+                }
+                if keys.insert((binary, name)) {
+                    continue;
+                }
                 test.add(
                     "duplicate_test",
                     format!("duplicate test key {binary}::{name}"),
@@ -337,6 +380,14 @@ fn check_external(flow: &mut Fields<'_, '_>, kind: Option<&str>, mode: Option<&s
             let mut required = vec!["source_sha", "toolchain", "os"];
             if kind == Some("gate") {
                 required.push("verdict");
+            }
+            if matches!(mode, Some("review" | "manual")) {
+                required.push("owner_receipt");
+            }
+            if flow.table.get("due").and_then(Value::as_str) == Some("P6")
+                && (kind == Some("observation") || fields.contains(&"binary_identity"))
+            {
+                required.extend(["inputs_sha256", "seed", "workload"]);
             }
             if mode == Some("agent") {
                 required.extend(["reviewer_1", "verdict_1", "reviewer_2", "verdict_2"]);

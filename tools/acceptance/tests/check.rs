@@ -34,6 +34,10 @@ impl Fixture {
             .unwrap()
             .as_nanos();
         let root = tool.join(format!("target/{name}-{ns}"));
+        Self::create(tool, root)
+    }
+
+    fn create(tool: &Path, root: PathBuf) -> Self {
         // Borrow an existing HEAD without committing or changing the caller's index.
         assert!(
             Command::new("git")
@@ -51,6 +55,8 @@ impl Fixture {
                 .success()
         );
         copy(&tool.join("tests/fixtures/workspace"), &root);
+        fs::create_dir_all(root.join("docs")).unwrap();
+        fs::copy(root.join("spec.md"), root.join("docs/spec.md")).unwrap();
         let dest = root.join("tools/acceptance");
         copy(&tool.join("src"), &dest.join("src"));
         for name in ["Cargo.toml", "Cargo.lock"] {
@@ -66,7 +72,7 @@ impl Fixture {
                 .current_dir(&root)
                 .args([
                     "add",
-                    "spec.md",
+                    "docs/spec.md",
                     "sample",
                     "helper",
                     "other",
@@ -83,6 +89,9 @@ impl Fixture {
     }
 
     fn run(&self, args: &[&str], ok: bool, fail: bool) -> Value {
+        self.with_env(args, ok, if fail { &[("FIXTURE_FAIL", "1")] } else { &[] })
+    }
+    fn with_env(&self, args: &[&str], ok: bool, vars: &[(&str, &str)]) -> Value {
         let mut command = Command::new(env!("CARGO_BIN_EXE_deve-acceptance"));
         command
             .current_dir(&self.0)
@@ -90,9 +99,7 @@ impl Fixture {
             .args(["--json", "--matrix", "flows.toml"])
             .env_remove("CARGO_TARGET_DIR")
             .env_remove("FIXTURE_FAIL");
-        if fail {
-            command.env("FIXTURE_FAIL", "1");
-        }
+        command.envs(vars.iter().copied());
         let out = command.output().unwrap();
         let json: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{out:?}"));
         assert_eq!(out.status.code(), Some(if ok { 0 } else { 1 }), "{json}");
@@ -117,17 +124,24 @@ impl Drop for Fixture {
 #[test]
 fn discovery_rejects_renamed_ignored_compiled_out_orphan_and_ambiguous() {
     let f = Fixture::new("discovery");
-    for (name, issue) in [
+    for (i, (name, issue)) in [
         ("ignored", "ignored test"),
         ("gated", "test not listed"),
         ("orphan", "test not listed"),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         f.write(
             "flows.toml",
             &MATRIX.replace("\"bound\"", &format!("\"{name}\"")),
         );
         let json = f.run(&["check"], false, false);
-        assert_eq!(json["rows"][1]["status"], "RAN PASS", "{json}");
+        assert_eq!(
+            json["rows"][1]["status"],
+            if i == 0 { "RAN PASS" } else { "REUSED PASS" },
+            "{json}"
+        );
         assert_eq!(json["rows"][0]["status"], "BLOCKED");
         assert_eq!(json["findings"].as_array().unwrap().len(), 1);
         let finding = &json["findings"][0];
@@ -140,7 +154,7 @@ fn discovery_rejects_renamed_ignored_compiled_out_orphan_and_ambiguous() {
         );
         assert_eq!(json["well_formed"], true);
         assert_eq!(json["execution_checked"], false);
-        assert!(!f.0.join(".git/deve/acceptance-ledger/second").exists());
+        assert!(f.0.join(".git/deve/acceptance-ledger/second").exists());
     }
     f.write(
         "flows.toml",
@@ -196,7 +210,7 @@ fn discovery_rejects_renamed_ignored_compiled_out_orphan_and_ambiguous() {
         missing["rows"][0]["reason"],
         "missing binary for sample::gate::bound"
     );
-    assert_eq!(missing["rows"][1]["status"], "RAN PASS");
+    assert_eq!(missing["rows"][1]["status"], "REUSED PASS");
 }
 
 #[test]
@@ -278,6 +292,7 @@ fn input_changes_force_execution_and_keep_eight() {
     let f = Fixture::new("inputs");
     let check = || f.run(&["check", "--row", "first"], true, false)["rows"][0]["status"].clone();
     assert_eq!(check(), "RAN PASS");
+    f.write(".gitignore", "/target/\nignored-untracked.txt\n");
     f.write("sample/ignored-untracked.txt", "ignored");
     f.write("flows.toml", &MATRIX.replace("second test", "other test"));
     assert_eq!(check(), "REUSED PASS");
@@ -302,6 +317,23 @@ fn input_changes_force_execution_and_keep_eight() {
         assert_eq!(check(), "RAN PASS", "unchanged fingerprint for {path}");
     }
     assert_eq!(f.records().len(), 8);
+    let reports = f.0.join("target/nextest");
+    let dirs = fs::read_dir(&reports)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|name| name.to_string_lossy().starts_with("acceptance-"))
+        .collect::<Vec<_>>();
+    assert_eq!(dirs.len(), 8, "{dirs:?}");
+    for record in f.records() {
+        let record: Value = serde_json::from_slice(&fs::read(record).unwrap()).unwrap();
+        let xml = Path::new(record["report"].as_str().unwrap());
+        assert!(xml.starts_with(&reports) && xml.is_file());
+        use sha2::{Digest, Sha256};
+        assert_eq!(
+            record["junit_sha256"],
+            format!("{:x}", Sha256::digest(fs::read(xml).unwrap()))
+        );
+    }
     f.write("input.txt", "changed");
     assert_eq!(
         f.run(&["check", "--row", "first"], false, false)["findings"][0]["code"],
@@ -343,35 +375,38 @@ fn build_and_ledger_errors_block_all_selected_rows() {
 }
 
 #[test]
-fn observation_reports_failures_without_blocking_gates() {
+fn observation_cannot_bind_tests() {
     let f = Fixture::new("observe");
     f.write(
         "flows.toml",
         &MATRIX.replacen("mode =", "kind = \"observation\"\nmode =", 1),
     );
-    let json = f.run(&["check"], true, true);
+    let json = f.run(&["check"], false, true);
     assert_eq!(json["rows"][0]["kind"], "observation");
-    assert_eq!(json["rows"][0]["status"], "NOT TESTED");
+    assert_eq!(json["rows"][0]["status"], "BLOCKED");
     assert_eq!(json["rows"][1]["kind"], "gate");
     assert_eq!(json["rows"][1]["status"], "RAN PASS");
-    assert_eq!(json["execution_checked"], true);
+    assert_eq!(json["execution_checked"], false);
 }
 
 #[test]
 fn untracked_spec_and_missing_matrix_fail_lint() {
     let f = Fixture::new("paths");
-    f.write("copy.md", "# Sample\n");
-    f.write("flows.toml", &MATRIX.replace("spec.md", "copy.md"));
+    f.write("docs/copy.md", "# Sample\n");
+    f.write(
+        "flows.toml",
+        &MATRIX.replace("docs/spec.md", "docs/copy.md"),
+    );
     assert_eq!(
         f.run(&["lint"], false, false)["findings"][0]["code"],
         "spec_path"
     );
     #[cfg(unix)]
     {
-        fs::rename(f.0.join("spec.md"), f.0.join("saved.md")).unwrap();
+        fs::rename(f.0.join("docs/spec.md"), f.0.join("saved.md")).unwrap();
         std::os::unix::fs::symlink(
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/workspace/spec.md"),
-            f.0.join("spec.md"),
+            f.0.join("docs/spec.md"),
         )
         .unwrap();
         f.write("flows.toml", MATRIX);
@@ -385,4 +420,385 @@ fn untracked_spec_and_missing_matrix_fail_lint() {
         f.run(&["lint"], false, false)["findings"][0]["code"],
         "matrix_read"
     );
+}
+
+#[test]
+fn untracked_module_and_unrelated_member_feature_force_failures() {
+    let f = Fixture::new("untracked");
+    let check = |ok| f.run(&["check", "--row", "first"], ok, false);
+    f.write("helper/src/lib.rs", "mod util; pub use util::EXPECTED;");
+    f.write("helper/src/util.rs", r#"pub const EXPECTED:&str="one";"#);
+    assert_eq!(check(true)["rows"][0]["status"], "RAN PASS");
+    assert_eq!(check(true)["rows"][0]["origin_dirty"], true);
+    f.write("helper/src/util.rs", r#"pub const EXPECTED:&str="two";"#);
+    assert_eq!(check(false)["findings"][0]["code"], "execution");
+
+    fs::create_dir_all(f.0.join("extra/src")).unwrap();
+    f.write("extra/src/lib.rs", "");
+    f.write(
+        "Cargo.toml",
+        &include_str!("fixtures/workspace/Cargo.toml").replace("\"other\"", "\"other\",\"extra\""),
+    );
+    f.write(
+        "helper/Cargo.toml",
+        &format!(
+            "{}\n[features]\nx=[]\n",
+            include_str!("fixtures/workspace/helper/Cargo.toml")
+        ),
+    );
+    f.write(
+        "helper/src/lib.rs",
+        r#"pub const EXPECTED:&str=if cfg!(feature="x") {"two"} else {"one"};"#,
+    );
+    let extra = r#"[package]
+name="extra"
+version.workspace=true
+edition="2024"
+[dependencies]
+helper={path="../helper"}
+"#;
+    f.write("extra/Cargo.toml", extra);
+    f.write(
+        "Cargo.lock",
+        &format!(
+            "{}\n[[package]]\nname=\"extra\"\nversion=\"0.0.0\"\ndependencies=[\"helper\"]\n",
+            include_str!("fixtures/workspace/Cargo.lock")
+        ),
+    );
+    let pass = check(true);
+    f.write(
+        "extra/Cargo.toml",
+        &extra.replace("}", ",features=[\"x\"]}"),
+    );
+    let fail = check(false);
+    assert_eq!(fail["findings"][0]["code"], "execution", "{fail}");
+    assert_ne!(
+        fail["rows"][0]["fingerprint"],
+        pass["rows"][0]["fingerprint"]
+    );
+}
+
+#[test]
+fn environment_and_ignored_config_control_reuse() {
+    let f = Fixture::new("env");
+    f.write(
+        "sample/tests/gate.rs",
+        &GATE.replace(
+            "fn bound() {",
+            r#"fn bound() {
+        assert!(std::env::var_os("PROPTEST_CASES").is_none());
+        for prefix in ["RUST","CARGO","NEXTEST"] {
+            assert!(std::env::var_os(format!("{prefix}_FIXTURE")).is_none());
+        }"#,
+        ),
+    );
+    let check = |ok, vars: &[(&str, &str)]| f.with_env(&["check", "--row", "first"], ok, vars);
+    let pass = check(true, &[]);
+    let cleared = check(
+        true,
+        &[
+            ("PROPTEST_CASES", "1"),
+            ("CARGO_PKG_VERSION", "bogus"),
+            ("CARGO_TERM_COLOR", "never"),
+        ],
+    );
+    assert_eq!(cleared["rows"][0]["status"], "REUSED PASS", "{cleared}");
+    assert!(cleared["notice"].as_str().unwrap().contains("PROPTEST_"));
+    f.with_env(&["check", "--no-reuse"], true, &[("PROPTEST_CASES", "1")]);
+    for name in [
+        "FIXTURE_FAIL",
+        "RUST_FIXTURE",
+        "CARGO_FIXTURE",
+        "NEXTEST_FIXTURE",
+    ] {
+        let fail = check(false, &[(name, "1")]);
+        assert_eq!(fail["findings"][0]["code"], "execution", "{fail}");
+        assert_ne!(
+            fail["rows"][0]["fingerprint"],
+            pass["rows"][0]["fingerprint"]
+        );
+    }
+    fs::create_dir(f.0.join(".config")).unwrap();
+    f.write(
+        ".config/nextest.toml",
+        "[profile.default]\nfail-fast = false\n",
+    );
+    assert_eq!(check(true, &[])["rows"][0]["status"], "RAN PASS");
+    fs::create_dir(f.0.join(".cargo")).unwrap();
+    f.write(".gitignore", "/target/\nconfig.toml\n");
+    f.write(".cargo/config.toml", "[env]\nFIXTURE_FAIL=\"1\"");
+    assert_eq!(check(false, &[])["findings"][0]["code"], "execution");
+    f.write(".cargo/config.toml", "[env]\nPROPTEST_CASES=\"1\"");
+    assert!(check(false, &[]).to_string().contains("inject PROPTEST_"));
+}
+
+#[test]
+fn workspace_timeout_terminates_a_slow_case_without_losing_its_peer() {
+    let f = Fixture::new("timeout");
+    fs::create_dir(f.0.join(".config")).unwrap();
+    f.write(
+        ".config/nextest.toml",
+        r#"[profile.default]
+slow-timeout = { period = "1s", terminate-after = 1, grace-period = "1s" }
+"#,
+    );
+    f.write(
+        "sample/tests/gate.rs",
+        &GATE.replace(
+            "fn bound() {",
+            "fn bound() { std::thread::sleep(std::time::Duration::from_secs(5));",
+        ),
+    );
+    let result = f.run(&["check"], false, false);
+    assert_eq!(result["findings"][0]["code"], "execution", "{result}");
+    assert_eq!(result["rows"][0]["status"], "NOT TESTED");
+    assert_eq!(result["rows"][1]["status"], "RAN PASS");
+    let peer = f.run(&["check", "--row", "second"], true, false);
+    assert_eq!(peer["rows"][0]["status"], "REUSED PASS");
+}
+
+#[test]
+fn ancestor_and_cargo_home_config_are_inputs() {
+    let outer = Fixture::new("ancestor");
+    let f = Fixture::create(Path::new(env!("CARGO_MANIFEST_DIR")), outer.0.join("inner"));
+    let home = outer.0.join("home");
+    fs::create_dir(&home).unwrap();
+    let check = |ok| {
+        f.with_env(
+            &["check", "--row", "first"],
+            ok,
+            &[("CARGO_HOME", home.to_str().unwrap())],
+        )
+    };
+    assert_eq!(check(true)["rows"][0]["status"], "RAN PASS");
+    outer.write("home/config.toml", "[env]\nFIXTURE_FAIL=\"1\"");
+    assert_eq!(check(false)["findings"][0]["code"], "execution");
+    outer.write("home/config.toml", "# no env");
+    assert_eq!(check(true)["rows"][0]["status"], "RAN PASS");
+    fs::create_dir(outer.0.join(".cargo")).unwrap();
+    outer.write(".cargo/config", "[env]\nFIXTURE_FAIL=\"1\"");
+    assert_eq!(check(false)["findings"][0]["code"], "execution");
+}
+
+#[test]
+fn features_are_local_and_single_selection_has_same_identity() {
+    let f = Fixture::new("features");
+    let matrix = MATRIX.replace("\"bound\"", "\"gated\"").replace(
+        "test = \"second\" }]",
+        "test = \"gated\" }]\nfeatures = [\"sample/enabled\"]",
+    );
+    f.write("flows.toml", &matrix);
+    let full = f.run(&["check", "--no-reuse"], false, false);
+    assert_eq!(full["rows"][0]["status"], "BLOCKED");
+    assert_eq!(full["rows"][1]["status"], "RAN PASS");
+    for (i, id) in ["first", "second"].iter().enumerate() {
+        let one = f.run(&["check", "--no-reuse", "--row", id], i == 1, false);
+        assert_eq!(one["rows"][0], full["rows"][i]);
+    }
+    f.write(
+        "flows.toml",
+        &MATRIX.replacen("inputs =", "features = [\"sample/enabeld\"]\ninputs =", 1),
+    );
+    let result = f.run(&["check"], false, false);
+    assert_eq!(result["findings"][0]["code"], "discovery");
+    assert_eq!(result["rows"][1]["status"], "RAN PASS");
+    for bad in [
+        MATRIX.replacen("#Sample", "#Missing", 1),
+        MATRIX.replacen("mode = \"automated\"", "mode = 42", 1),
+    ] {
+        f.write("flows.toml", &bad);
+        let result = f.run(&["check"], false, false);
+        assert_eq!(result["rows"][0]["status"], "BLOCKED");
+        assert_eq!(result["rows"][1]["status"], "REUSED PASS");
+    }
+}
+
+#[test]
+fn regression_file_keeps_failure_and_independent_success() {
+    let f = Fixture::new("persist");
+    fs::create_dir(f.0.join("other/tests")).unwrap();
+    f.write("other/tests/unique.rs", "#[test] fn second(){}");
+    f.write(
+        "flows.toml",
+        &MATRIX.replace(
+            "sample::gate\", test = \"second",
+            "other::unique\", test = \"second",
+        ),
+    );
+    f.write(
+        "sample/tests/gate.rs",
+        &GATE.replace(
+            "fn bound() {",
+            r#"fn bound() {
+        std::fs::write("regressions.txt","seed").unwrap();"#,
+        ),
+    );
+    let first = f.run(&["check", "--no-reuse"], false, true);
+    let reason = first["rows"][0]["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("bound failed") && reason.contains("sample/regressions.txt"),
+        "{first}"
+    );
+    assert_eq!(first["rows"][1]["status"], "RAN PASS");
+    assert_eq!(
+        f.run(&["check"], true, false)["rows"][1]["status"],
+        "REUSED PASS"
+    );
+}
+
+#[test]
+fn heavy_ignored_test_requires_release_and_can_be_skipped() {
+    let f = Fixture::new("heavy");
+    f.write(
+        "flows.toml",
+        &MATRIX.replace("\"bound\"", "\"ignored\"").replacen(
+            "inputs =",
+            "heavy = true\ninputs =",
+            1,
+        ),
+    );
+    f.write("sample/tests/gate.rs",&GATE.replace("fn ignored() {}", "fn ignored() { assert!(!cfg!(debug_assertions)); std::fs::write(\"../ran\",\"yes\").unwrap(); }"));
+    let skip = f.run(&["check", "--skip-heavy"], true, false);
+    assert_eq!(skip["rows"][0]["status"], "SKIPPED");
+    assert!(!f.0.join("ran").exists());
+    assert_eq!(
+        f.run(&["check"], true, false)["rows"][0]["status"],
+        "RAN PASS"
+    );
+    assert!(f.0.join("ran").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn compiler_identity_is_a_miss_and_old_record_is_preserved() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new("toolchain");
+    let shim = f.0.join("rustc-shim");
+    let check = || {
+        f.with_env(
+            &["check", "--row", "first"],
+            true,
+            &[("RUSTC", shim.to_str().unwrap())],
+        )
+    };
+    for (id, expected) in [("a", "RAN PASS"), ("b", "RAN PASS"), ("a", "REUSED PASS")] {
+        f.write("rustc-shim",&format!("#!/bin/sh\nif [ \"$1\" = -Vv ]; then rustc -Vv; echo fixture-{id}; else exec rustc \"$@\"; fi\n"));
+        fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
+        let json = check();
+        assert_eq!(json["rows"][0]["invalid_record"], false);
+        assert_eq!(json["rows"][0]["status"], expected);
+    }
+    assert_eq!(f.records().len(), 2);
+}
+
+#[test]
+fn publish_error_blocks_and_drops_prepared_files() {
+    let f = Fixture::new("publish");
+    let dir = f.0.join(".git/deve/acceptance-ledger");
+    fs::create_dir_all(&dir).unwrap();
+    f.write(".git/deve/acceptance-ledger/second", "not a directory");
+    let json = f.run(&["check", "--no-reuse"], false, false);
+    assert_eq!(json["findings"][0]["code"], "environment");
+    assert!(
+        json["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["status"] == "BLOCKED")
+    );
+    assert!(f.records().is_empty());
+}
+
+#[test]
+fn lint_rejects_patch_and_nonmember_paths() {
+    let f = Fixture::new("paths");
+    let manifest = include_str!("fixtures/workspace/Cargo.toml");
+    f.write(
+        "Cargo.toml",
+        &format!("{manifest}\n[patch.crates-io]\nhelper={{path=\"helper\"}}"),
+    );
+    assert!(
+        f.run(&["lint"], false, false)
+            .to_string()
+            .contains("[patch]")
+    );
+    f.write(
+        "Cargo.toml",
+        &manifest.replace("members =", "exclude = [\"extra\"]\nmembers ="),
+    );
+    fs::create_dir_all(f.0.join("extra/src")).unwrap();
+    f.write(
+        "extra/Cargo.toml",
+        "[package]\nname=\"extra\"\nversion=\"0.0.0\"\nedition=\"2024\"\n",
+    );
+    f.write("extra/src/lib.rs", "");
+    f.write(
+        "sample/Cargo.toml",
+        &format!(
+            "{}\nextra={{path=\"../extra\"}}",
+            include_str!("fixtures/workspace/sample/Cargo.toml")
+        ),
+    );
+    let json = f.run(&["check"], false, false);
+    assert!(
+        json.to_string().contains("not a workspace member"),
+        "{json}"
+    );
+}
+
+#[test]
+fn writing_a_new_input_blocks_only_dependent_passes() {
+    let f = Fixture::new("changed");
+    fs::create_dir(f.0.join("other/tests")).unwrap();
+    f.write("other/tests/unique.rs", "#[test] fn second(){}");
+    f.write(
+        "flows.toml",
+        &MATRIX.replace(
+            "sample::gate\", test = \"second",
+            "other::unique\", test = \"second",
+        ),
+    );
+    f.write(
+        "sample/tests/gate.rs",
+        &GATE.replace(
+            "fn bound() {",
+            r#"fn bound() {
+        std::fs::write("regressions.txt","seed").unwrap();"#,
+        ),
+    );
+    let json = f.run(&["check"], false, false);
+    assert_eq!(json["rows"][0]["status"], "BLOCKED");
+    assert!(
+        json["rows"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("sample/regressions.txt")
+    );
+    assert_eq!(json["rows"][1]["status"], "RAN PASS");
+    assert_eq!(
+        f.run(&["check"], true, false)["rows"][1]["status"],
+        "REUSED PASS"
+    );
+}
+
+#[test]
+fn observation_is_overdue_after_closure() {
+    let f = Fixture::new("overdue");
+    f.write(
+        "flows.toml",
+        &MATRIX
+            .replacen(
+                "state = \"required\"",
+                "state = \"planned\"\nkind = \"observation\"",
+                1,
+            )
+            .replace(
+                "tests = [{ binary = \"sample::gate\", test = \"bound\" }]",
+                "",
+            ),
+    );
+    let result = f.run(&["check"], false, false);
+    assert_eq!(result["findings"][0]["code"], "overdue");
+    assert_eq!(result["rows"][0]["status"], "BLOCKED");
+    assert_eq!(result["rows"][1]["status"], "RAN PASS");
 }

@@ -1,5 +1,6 @@
 //! Validate acceptance bindings and check execution evidence.
 mod check;
+mod environment;
 mod inputs;
 mod ledger;
 mod matrix;
@@ -38,6 +39,8 @@ fn git(root: &Path, args: &[&str]) -> Result<String> {
 struct Response {
     well_formed: bool,
     execution_checked: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notice: Option<&'static str>,
     counts: Option<matrix::Counts>,
     findings: Vec<Finding>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -63,6 +66,7 @@ fn main() -> ExitCode {
                 };
                 matrix = Some(PathBuf::from(path));
             }
+            "--skip-heavy" if check && !options.skip_heavy => options.skip_heavy = true,
             "--no-reuse" if check && !options.no_reuse => options.no_reuse = true,
             "--row" | "--lane" if check && options.row.is_none() && options.lane.is_none() => {
                 let Some(value) = args.next() else {
@@ -86,8 +90,8 @@ fn main() -> ExitCode {
     let mut results = Vec::new();
     let report = match fs::read_to_string(&path) {
         Ok(input) => {
-            let mut report = matrix::lint(&input, &root);
-            if report.findings.is_empty()
+            let mut report = matrix::lint(&input, &root, &path);
+            if !report.findings.iter().any(|f| f.code == "toml_parse")
                 && let Err(error) = check::inspect(
                     &root,
                     &path,
@@ -107,6 +111,8 @@ fn main() -> ExitCode {
             message: error.to_string(),
         }),
     };
+    let notice = (check && environment::proptest_set())
+        .then_some("Cleared PROPTEST_* from child environment.");
     let ok = report.findings.is_empty();
     if json {
         let well_formed = report.findings.iter().all(|f| {
@@ -119,6 +125,7 @@ fn main() -> ExitCode {
             "{}",
             serde_json::to_string(&Response {
                 well_formed,
+                notice,
                 execution_checked: check::execution_checked(&results),
                 counts: well_formed.then_some(report.counts),
                 findings: report.findings,
@@ -127,6 +134,9 @@ fn main() -> ExitCode {
             .unwrap()
         );
     } else {
+        if let Some(message) = notice {
+            println!("{message}");
+        }
         if !check && ok {
             let counts = report.counts;
             println!(
@@ -161,7 +171,7 @@ fn main() -> ExitCode {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "Usage: deve-acceptance lint|check [--json] [--matrix PATH]\n       check options: [--row ID | --lane LANE] [--no-reuse]"
+        "Usage: deve-acceptance lint|check [--json] [--matrix PATH]\n       check options: [--row ID | --lane LANE] [--no-reuse] [--skip-heavy]"
     );
     ExitCode::from(2)
 }

@@ -1,18 +1,23 @@
 use crate::{
     Result,
-    inputs::Workspace,
+    inputs::{Fingerprint, Workspace},
     ledger::{Ledger, Lookup, Source},
     matrix::Report,
     nextest,
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
 
 #[derive(Default)]
 pub struct Options {
     pub row: Option<String>,
     pub lane: Option<String>,
     pub no_reuse: bool,
+    pub skip_heavy: bool,
 }
 
 #[derive(Deserialize, Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -35,7 +40,27 @@ pub enum Kind {
     Observation,
 }
 
-#[derive(Deserialize)]
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub struct Build {
+    pub features: String,
+    pub heavy: bool,
+}
+impl std::fmt::Display for Build {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "cargo:{}/nextest:default/features:{}",
+            if self.heavy {
+                "release+ignored"
+            } else {
+                "test"
+            },
+            self.features
+        )
+    }
+}
+
+#[derive(Default, Deserialize)]
 pub struct Row {
     pub id: String,
     #[serde(default)]
@@ -46,11 +71,24 @@ pub struct Row {
     #[serde(default)]
     pub tests: Vec<Key>,
     #[serde(default)]
-    features: Vec<String>,
+    pub features: Vec<String>,
+    #[serde(default)]
+    heavy: bool,
     #[serde(default)]
     pub inputs: Vec<String>,
     #[serde(skip)]
     pub text: String,
+}
+
+impl Row {
+    pub fn build(&self) -> Build {
+        let mut features = self.features.clone();
+        features.sort();
+        Build {
+            features: features.join(","),
+            heavy: self.heavy,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -61,6 +99,10 @@ pub struct Outcome {
     pub reason: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     origin: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    origin_dirty: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fingerprint: Option<String>,
     #[serde(rename = "invalid_record")]
     pub invalid: bool,
     #[serde(skip)]
@@ -78,9 +120,15 @@ pub fn execution_checked(results: &[Outcome]) -> bool {
 impl Outcome {
     fn issue(&mut self, report: &mut Report, code: &'static str, reason: String) {
         self.reason = reason;
-        if self.kind == Kind::Gate {
-            report.add(code, &self.id, &self.reason);
-        }
+        report.add(code, &self.id, &self.reason);
+    }
+
+    fn block(&mut self, reason: String) {
+        self.status = "BLOCKED";
+        self.resolved = false;
+        self.origin = None;
+        self.origin_dirty = None;
+        self.reason = reason;
     }
 }
 
@@ -103,6 +151,108 @@ fn inactive(row: &Row) -> Option<String> {
     }
 }
 
+fn parse(input: &str) -> Result<Vec<Row>> {
+    #[derive(Deserialize)]
+    struct Matrix {
+        flows: Vec<toml::Spanned<toml::Value>>,
+    }
+    let matrix: Matrix = toml::from_str(input)?;
+    // Deserialize each table independently. A schema error belongs to its
+    // indexed row even when a field has the wrong TOML type.
+    let mut entries = matrix.flows.into_iter().peekable();
+    let mut rows = Vec::new();
+    while let Some(entry) = entries.next() {
+        let span = entry.span().start..entries.peek().map_or(input.len(), |e| e.span().start);
+        let value = entry.into_inner();
+        let mut row: Row = value.clone().try_into().unwrap_or_else(|_| Row {
+            id: value
+                .get("id")
+                .and_then(|v| v.as_str())
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("flows[{}]", rows.len() + 1)),
+            lane: value
+                .get("lane")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .into(),
+            ..Row::default()
+        });
+        row.text = input[span].to_owned();
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
+struct Job<'a> {
+    row: &'a Row,
+    result: &'a mut Outcome,
+    before: Fingerprint,
+}
+
+fn select<'a>(
+    rows: &'a [Row],
+    opts: &Options,
+    results: &'a mut Vec<Outcome>,
+    report: &mut Report,
+) -> Vec<(&'a Row, &'a mut Outcome)> {
+    let mut selected = Vec::new();
+    for (i, row) in rows.iter().enumerate() {
+        if opts.row.as_ref().is_some_and(|id| *id != row.id)
+            || opts.lane.as_ref().is_some_and(|lane| *lane != row.lane)
+        {
+            continue;
+        }
+        let inactive = inactive(row);
+        let mut result = Outcome {
+            id: row.id.clone(),
+            kind: row.kind,
+            selected: inactive.is_none(),
+            resolved: false,
+            status: if inactive.is_some() {
+                "NOT TESTED"
+            } else {
+                "BLOCKED"
+            },
+            reason: inactive.unwrap_or_else(|| "see findings".into()),
+            invalid: false,
+            origin: None,
+            origin_dirty: None,
+            fingerprint: None,
+        };
+        let prefix = format!("flows[{}]", i + 1);
+        let issues = report
+            .findings
+            .iter()
+            .filter(|f| {
+                f.location.starts_with(&prefix)
+                    || f.location == row.id
+                    || f.location == "matrix" && (f.code != "environment" || result.selected)
+            })
+            .map(|f| format!("[{}] {}", f.code, f.message))
+            .collect::<Vec<_>>();
+        let mut runnable = None;
+        if !issues.is_empty() {
+            result.block(issues.join(", "));
+        } else if result.selected && row.heavy && opts.skip_heavy {
+            result.status = "SKIPPED";
+            result.reason = "(--skip-heavy)".into();
+        } else if result.selected {
+            runnable = Some(row);
+        }
+        selected.push(runnable);
+        results.push(result);
+    }
+    if results.is_empty() {
+        report.add("selection", "matrix", "no matching row or lane");
+    }
+
+    selected
+        .into_iter()
+        .zip(results)
+        .filter_map(|(row, result)| row.map(|row| (row, result)))
+        .collect()
+}
+
 pub fn inspect(
     root: &Path,
     path: &Path,
@@ -111,189 +261,251 @@ pub fn inspect(
     results: &mut Vec<Outcome>,
     report: &mut Report,
 ) -> Result<()> {
-    #[derive(Deserialize)]
-    struct Matrix {
-        flows: Vec<toml::Spanned<Row>>,
-    }
-    let matrix: Matrix = toml::from_str(input)?;
-    // For an array of tables toml spans only the header. Slice between
-    // parsed header offsets, so multiline strings cannot invent a boundary.
-    let mut entries = matrix.flows.into_iter().peekable();
-    let mut rows = Vec::new();
-    while let Some(entry) = entries.next() {
-        let span = entry.span().start..entries.peek().map_or(input.len(), |e| e.span().start);
-        let mut row = entry.into_inner();
-        row.text = input[span].to_owned();
-        rows.push(row);
-    }
-    let mut selected = Vec::new();
-    if let Some(opts) = &options {
-        for row in &rows {
-            if opts.row.as_ref().is_some_and(|id| *id != row.id)
-                || opts.lane.as_ref().is_some_and(|lane| *lane != row.lane)
-            {
-                continue;
+    let rows = parse(input)?;
+    let mut workspace = None;
+    if rows.iter().any(|row| !row.tests.is_empty()) {
+        match Workspace::load(root) {
+            Ok(ws) => {
+                ws.lint(&rows, report);
+                workspace = Some(ws);
             }
-            let reason = inactive(row);
-            if reason.is_none() {
-                selected.push(row);
-            }
-            results.push(Outcome {
-                id: row.id.clone(),
-                selected: reason.is_none(),
-                resolved: false,
-                status: if reason.is_some() {
-                    "NOT TESTED"
-                } else {
-                    "BLOCKED"
-                },
-                reason: reason.unwrap_or_else(|| "see findings".into()),
-                origin: None,
-                invalid: false,
-                kind: row.kind,
-            });
-        }
-        if results.is_empty() {
-            report.add("selection", "matrix", "no matching row or lane");
-            return Ok(());
+            Err(error) => report.add("environment", "matrix", error.to_string()),
         }
     }
-    if rows.iter().all(|r| r.tests.is_empty()) {
+    let Some(opts) = options else { return Ok(()) };
+    let selected = select(&rows, &opts, results, report);
+    if selected.is_empty() {
         return Ok(());
     }
-    let workspace = Workspace::load(root)?;
-    workspace.lint(&rows, report)?;
-    let Some(options) = options else {
+    let Some(ws) = workspace.as_mut() else {
         return Ok(());
     };
-    if !report.findings.is_empty() || selected.is_empty() {
-        return Ok(());
-    }
-    let jobs = selected
-        .into_iter()
-        .zip(results.iter_mut().filter(|r| r.selected))
-        .collect::<Vec<_>>();
-    execute(root, path, input, workspace, jobs, options.no_reuse, report)
-}
-
-fn execute(
-    root: &Path,
-    path: &Path,
-    input: &str,
-    workspace: Workspace<'_>,
-    mut jobs: Vec<(&Row, &mut Outcome)>,
-    no_reuse: bool,
-    report: &mut Report,
-) -> Result<()> {
-    let selected: Vec<&Row> = jobs.iter().map(|(r, _)| *r).collect();
-    let features = selected
-        .iter()
-        .flat_map(|r| r.features.iter().cloned())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect::<Vec<_>>()
-        .join(",");
     let source = Source::read(root)?;
     let ledger = Ledger::open(root)?;
-    let fingerprints = workspace.fingerprints(&selected, &features)?;
-    let list = nextest::discover(root, &features)?;
-    // Reject the entire binding before looking for a cached pass. Never
-    // schedule a subset of a row, even when other rows share some keys.
-    let mut complete = true;
-    jobs.retain_mut(|(row, result)| {
-        let issues = row
-            .tests
-            .iter()
-            .filter_map(|k| list.issue(k))
-            .collect::<Vec<_>>();
-        if issues.is_empty() {
-            return true;
-        }
-        result.issue(report, "discovery", issues.join(", "));
-        complete = false;
-        false
-    });
-    drop(list);
-    let mut pending = BTreeSet::new();
-    {
-        let _lock = ledger.lock()?;
-        for (row, result) in &mut jobs {
-            if !no_reuse {
-                match ledger.read(&row.id, &fingerprints[&row.id], &source)? {
-                    Lookup::Hit(origin) => {
-                        result.origin = Some(origin);
-                        continue;
-                    }
-                    Lookup::Invalid => {
-                        result.invalid = true;
-                        report.add(
-                            "invalid_record",
-                            &row.id,
-                            "INVALID last-success record. Run --no-reuse to replace it on success.",
-                        );
-                    }
-                    Lookup::Missing => {}
+    let mut groups = BTreeMap::<Build, Vec<Job>>::new();
+    for (row, result) in selected {
+        let before = match ws.fingerprint(row, &source) {
+            Ok(fp) => fp,
+            Err(error) => {
+                result.issue(report, "environment", error.to_string());
+                continue;
+            }
+        };
+        result.fingerprint = Some(before.key());
+        groups.entry(row.build()).or_default().push(Job {
+            row,
+            result,
+            before,
+        });
+    }
+    let mut completed = Vec::new();
+    let context = Execution {
+        root,
+        target: &ws.target,
+        ledger: &ledger,
+        source: &source,
+        no_reuse: opts.no_reuse,
+    };
+    for (build, mut jobs) in groups {
+        match context.execute(&build, &mut jobs, report) {
+            Ok(run) => completed.push((jobs, run)),
+            Err(error) => {
+                report.add("environment", "matrix", error.to_string());
+                for job in jobs {
+                    job.result.block(error.to_string());
                 }
             }
-            pending.extend(row.tests.iter().cloned());
         }
     }
-    let run = if pending.is_empty() {
-        None
-    } else {
-        Some(nextest::run(root, &workspace.target, &features, &pending)?)
-    };
-    if fs::read_to_string(path)? != input
-        || Source::read(root)? != source
-        || Workspace::load(root)?.fingerprints(&selected, &features)? != fingerprints
-    {
-        return Err("inputs changed during check".into());
+    if completed.is_empty() {
+        return Ok(());
     }
-    let mut records = Vec::new();
-    for (row, result) in jobs {
-        if let Some(run) = &run
-            && let Some((key, kind)) = row
-                .tests
-                .iter()
-                .find_map(|k| run.failures.get(k).map(|v| (k, *v)))
-        {
-            result.resolved = kind != "skipped";
-            result.status = if kind == "skipped" {
-                "SKIPPED"
-            } else {
-                "NOT TESTED"
-            };
-            result.issue(report, "execution", format!("{key} {kind}"));
-            complete = false;
-        } else if let Some(origin) = &result.origin {
-            result.resolved = true;
-            result.status = "REUSED PASS";
-            result.reason = format!("from {origin}");
-        } else if let Some(run) = &run {
-            result.resolved = true;
-            result.status = "RAN PASS";
-            result.reason = format!(
-                "({} test{})",
-                row.tests.len(),
-                if row.tests.len() == 1 { "" } else { "s" }
-            );
-            records.push((&row.id, &fingerprints[&row.id], &run.sha));
+    // Even a broken post-run workspace must not erase executed failures.
+    if let Err(error) = context.finalize(path, &mut completed, report) {
+        for (jobs, _) in completed {
+            for job in jobs {
+                if job.result.passed() {
+                    job.result.block(error.to_string());
+                }
+            }
         }
-    }
-    if complete && report.findings.is_empty() && !records.is_empty() {
-        let _lock = ledger.lock()?;
-        // Finish all fallible reads and temporary writes before publishing any row.
-        let pending = records
-            .into_iter()
-            .map(|(id, fp, sha)| ledger.prepare(id, fp, &source, sha))
-            .collect::<Result<Vec<_>>>()?;
-        for record in pending {
-            record.publish()?;
-        }
+        return Err(error);
     }
     Ok(())
 }
 
+impl Outcome {
+    fn passed(&self) -> bool {
+        matches!(self.status, "RAN PASS" | "REUSED PASS")
+    }
+}
+
+struct Execution<'a> {
+    root: &'a Path,
+    target: &'a Path,
+    ledger: &'a Ledger,
+    source: &'a Source,
+    no_reuse: bool,
+}
+
+impl Execution<'_> {
+    fn finalize(
+        &self,
+        path: &Path,
+        completed: &mut [(Vec<Job>, Option<nextest::Run>)],
+        report: &mut Report,
+    ) -> Result<()> {
+        let Self {
+            root,
+            source,
+            ledger,
+            ..
+        } = *self;
+        let current = parse(&fs::read_to_string(path)?)?;
+        let mut after = Workspace::load(root)?;
+        let now = Source::read(root)?;
+        for (jobs, _) in completed.iter_mut() {
+            for job in jobs {
+                let changed = match current.iter().find(|row| row.id == job.row.id) {
+                    None => Some("matrix row removed".to_owned()),
+                    Some(row) => match after.fingerprint(row, &now) {
+                        Ok(fp) => job.before.changed(&fp),
+                        Err(e) => Some(e.to_string()),
+                    },
+                };
+                if let Some(name) = changed {
+                    let reason = format!("input changed during check: {name}");
+                    if job.result.passed() {
+                        job.result.block(reason.clone());
+                    } else {
+                        job.result.reason.push_str(&format!(", {reason}"));
+                    }
+                    report.add("environment", &job.row.id, reason);
+                }
+            }
+        }
+        let _lock = ledger.lock()?;
+        let mut pending = Vec::new();
+        for (jobs, run) in completed.iter() {
+            if let Some(run) = run {
+                for job in jobs {
+                    if job.result.status == "RAN PASS" && !job.result.invalid {
+                        pending.push(ledger.prepare(
+                            &job.row.id,
+                            job.result.fingerprint.as_deref().unwrap(),
+                            source,
+                            run,
+                        )?);
+                    }
+                }
+            }
+        }
+        for record in pending {
+            record.publish()?;
+        }
+        if completed.iter().any(|(_, run)| run.is_some()) {
+            let retained = ledger.reports()?;
+            for run in completed.iter().filter_map(|(_, run)| run.as_ref()) {
+                run.finish(&retained)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn execute(
+        &self,
+        build: &Build,
+        jobs: &mut Vec<Job>,
+        report: &mut Report,
+    ) -> Result<Option<nextest::Run>> {
+        let list = nextest::discover(self.root, build)?;
+        jobs.retain_mut(|job| {
+            let issues = job
+                .row
+                .tests
+                .iter()
+                .filter_map(|key| list.issue(key, build.heavy))
+                .collect::<Vec<_>>();
+            if issues.is_empty() {
+                return true;
+            }
+            job.result.issue(report, "discovery", issues.join(", "));
+            false
+        });
+        drop(list);
+        let mut pending = BTreeSet::new();
+        {
+            let _lock = self.ledger.lock()?;
+            for Job { row, result, .. } in jobs.iter_mut() {
+                if !self.no_reuse {
+                    match self.ledger.read(
+                        &row.id,
+                        result.fingerprint.as_deref().unwrap(),
+                        self.source,
+                    )? {
+                        Lookup::Hit(origin, dirty) => {
+                            result.origin = Some(origin);
+                            result.origin_dirty = Some(dirty);
+                            continue;
+                        }
+                        Lookup::Invalid => {
+                            result.invalid = true;
+                            report.add(
+                                "invalid_record", &row.id,
+                                "INVALID last-success record. Run --no-reuse to replace it on success.",
+                            );
+                        }
+                        Lookup::Missing => {}
+                    }
+                }
+                pending.extend(row.tests.iter().cloned());
+            }
+        }
+        let run = if pending.is_empty() {
+            None
+        } else {
+            Some(nextest::run(self.root, self.target, build, &pending)?)
+        };
+        for Job { row, result, .. } in jobs {
+            if let Some(run) = &run
+                && let Some((key, kind)) = row
+                    .tests
+                    .iter()
+                    .find_map(|k| run.failures.get(k).map(|v| (k, *v)))
+            {
+                result.resolved = kind != "skipped";
+                result.status = if kind == "skipped" {
+                    "SKIPPED"
+                } else {
+                    "NOT TESTED"
+                };
+                result.origin = None;
+                result.origin_dirty = None;
+                result.issue(report, "execution", format!("{key} {kind}"));
+            } else if let Some(origin) = &result.origin {
+                result.resolved = true;
+                result.status = "REUSED PASS";
+                result.reason = format!(
+                    "from {origin}{}",
+                    if result.origin_dirty == Some(true) {
+                        " (dirty)"
+                    } else {
+                        ""
+                    }
+                );
+            } else if run.is_some() {
+                result.resolved = true;
+                result.status = "RAN PASS";
+                result.reason = format!(
+                    "({} test{})",
+                    row.tests.len(),
+                    if row.tests.len() == 1 { "" } else { "s" }
+                );
+            }
+        }
+        Ok(run)
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::local;

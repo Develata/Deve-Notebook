@@ -1,12 +1,12 @@
-use crate::{Result, git, nextest, output};
+use crate::{Result, environment, git, nextest, output};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeSet,
     env,
     fs::{self, File},
     io::{ErrorKind, Write},
     path::{Path, PathBuf},
-    process::Command,
     time::SystemTime,
 };
 
@@ -21,13 +21,24 @@ pub struct Source {
 }
 
 impl Source {
+    pub fn environment(&self) -> Result<Vec<u8>> {
+        Ok(serde_json::to_vec(&(
+            &self.toolchain,
+            &self.os,
+            &self.arch,
+            &self.nextest,
+        ))?)
+    }
     pub fn read(root: &Path) -> Result<Self> {
         Ok(Self {
             commit: git(root, &["rev-parse", "--verify", "HEAD"])?.trim().into(),
-            dirty: !git(root, &["status", "--porcelain"])?.is_empty(),
-            toolchain: output(Command::new("rustc").current_dir(root).arg("-Vv"))?
-                .trim()
-                .into(),
+            dirty: !git(root, &["status", "--porcelain", "--untracked-files=normal"])?.is_empty(),
+            toolchain: output(
+                environment::command(root, env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+                    .arg("-Vv"),
+            )?
+            .trim()
+            .into(),
             os: env::consts::OS.into(),
             arch: env::consts::ARCH.into(),
             nextest: nextest::VERSION.into(),
@@ -42,6 +53,7 @@ struct Record {
     fingerprint: String,
     source: Source,
     junit_sha256: String,
+    report: PathBuf,
     unix_ns: u64,
     checksum: String,
 }
@@ -63,6 +75,7 @@ impl Record {
             && s.nextest == source.nextest
             && matches!(s.commit.len(), 40 | 64)
             && s.commit.bytes().all(|c| c.is_ascii_hexdigit())
+            && self.report.file_name().is_some_and(|f| f == "report.xml")
             && self.junit_sha256.len() == 64
             && self.junit_sha256.bytes().all(|c| c.is_ascii_hexdigit())
             && self.unix_ns > 0)
@@ -72,7 +85,7 @@ impl Record {
 pub enum Lookup {
     Missing,
     Invalid,
-    Hit(String),
+    Hit(String, bool),
 }
 pub struct Ledger(PathBuf);
 
@@ -82,10 +95,16 @@ pub struct Pending {
     expired: Vec<PathBuf>,
 }
 
+impl Drop for Pending {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.temp);
+    }
+}
+
 impl Pending {
     pub fn publish(self) -> Result<()> {
-        fs::rename(self.temp, self.destination)?;
-        for path in self.expired {
+        fs::rename(&self.temp, &self.destination)?;
+        for path in &self.expired {
             fs::remove_file(path)?;
         }
         Ok(())
@@ -124,12 +143,40 @@ impl Ledger {
         if let Ok(mut record) = serde_json::from_slice::<Record>(&data)
             && record.matches(id, fp, source)?
         {
-            return Ok(Lookup::Hit(record.source.commit));
+            return Ok(Lookup::Hit(record.source.commit, record.source.dirty));
         }
         Ok(Lookup::Invalid)
     }
 
-    pub fn prepare(&self, id: &str, fp: &str, source: &Source, sha: &str) -> Result<Pending> {
+    // A less frequent row can still cite an older report. Protect it even
+    // after many runs of other rows in the same target directory.
+    pub fn reports(&self) -> Result<BTreeSet<PathBuf>> {
+        let mut retained = BTreeSet::new();
+        for entry in fs::read_dir(&self.0)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+            for record in fs::read_dir(entry.path())? {
+                let record = record?;
+                if record.file_type()?.is_file()
+                    && record.path().extension().is_some_and(|e| e == "json")
+                    && let Ok(record) = serde_json::from_slice::<Record>(&fs::read(record.path())?)
+                {
+                    retained.insert(record.report);
+                }
+            }
+        }
+        Ok(retained)
+    }
+
+    pub fn prepare(
+        &self,
+        id: &str,
+        fp: &str,
+        source: &Source,
+        run: &nextest::Run,
+    ) -> Result<Pending> {
         let dir = self.0.join(id);
         fs::create_dir_all(&dir)?;
         let unix_ns = SystemTime::now()
@@ -139,16 +186,13 @@ impl Ledger {
             row: id.into(),
             fingerprint: fp.into(),
             source: source.clone(),
-            junit_sha256: sha.into(),
+            junit_sha256: run.sha.clone(),
+            report: run.path.clone(),
             unix_ns,
             checksum: String::new(),
         };
         record.checksum = record.digest()?;
         let temp = dir.join(format!(".{unix_ns}.tmp"));
-        let mut file = File::create_new(&temp)?;
-        file.write_all(&serde_json::to_vec(&record)?)?;
-        file.sync_all()?;
-        drop(file);
         let destination = dir.join(format!("{fp}.json"));
         let mut records = Vec::new();
         for entry in fs::read_dir(dir)? {
@@ -174,10 +218,17 @@ impl Ledger {
             .skip(7)
             .map(|(_, path)| path)
             .collect();
-        Ok(Pending {
+        let mut file = File::create_new(&temp)?;
+        let pending = Pending {
             temp,
             destination,
             expired,
-        })
+        };
+        let write = file
+            .write_all(&serde_json::to_vec(&record)?)
+            .and_then(|()| file.sync_all());
+        drop(file);
+        write?;
+        Ok(pending)
     }
 }
