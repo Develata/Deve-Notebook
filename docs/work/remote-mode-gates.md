@@ -2,7 +2,7 @@
 
 The executable detail behind the outcome gates in ADR 0024 "Consequences". It moved here from the ADR at r4, after review finding N1: an ADR keeps the decisions, a work item keeps the scripts.
 
-- **Lands with:** the desktop shell (roadmap Phase 6) and Android (Phase 8).
+- **Lands with:** the desktop shell (roadmap Phase 6), and Android and iOS/iPadOS (Phase 8; iOS added by D58).
 - **Docs it updates:** this file, and the Phase 6 and Phase 8 gate lines in the roadmap.
 
 ## Signing
@@ -127,6 +127,12 @@ One case per row of decision 6's table:
 
 - **Key.** On the owner's device and on the minimum supported configuration: record the system version, the keystore feature version, the provider and the security level. Generate the key, restart, retrieve the same public key, and sign a canonical op that the host verifies. A device without the capability falls back read-only, or to the verified seed path.
 - **Backup.** Create a backup with pending entries, then confirm or abandon the entries. Restore cleanly and check that no old queue, temporary file or database side file comes back. Desktop backup exclusion is verified per platform.
+
+## iOS/iPadOS (D58)
+
+- **Key.** On a real device and on the minimum supported configuration: record the system version, the device model and where the key is kept (ADR 0024 decision 4 leaves the storage class to this spike). Generate the key, restart, retrieve the same public key, and sign a canonical op that the host verifies.
+- **Backup.** As for Android: back up with pending entries, confirm or abandon them, restore, and check that no old queue, temporary file, database side file or key item comes back.
+- **Termination.** The system terminates the app in the background with entries pending. On the next launch the entries are resent, and each request settles once.
 
 ## Footprint
 

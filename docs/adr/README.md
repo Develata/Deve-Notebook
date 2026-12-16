@@ -69,3 +69,4 @@ significant architecture decisions. ADR 0001–0015 shaped the legacy implementa
 | [0023](./0023-localization-and-platform-conventions.md) | Localization catalog and platform conventions | Proposed |
 | [0024](./0024-remote-client-mode.md) | Remote client mode for native apps | Accepted |
 | [0025](./0025-op-v1.md) | Op v1: rules version 1, frozen | Accepted (D42) |
+| [0026](./0026-embeddable-editor-and-renderer.md) | An independent project with an embeddable editor and renderer | Accepted (D57) |

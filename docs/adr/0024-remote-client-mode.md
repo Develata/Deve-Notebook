@@ -10,6 +10,7 @@
   - **r7 (2026-11-24): after the r6 delta review** (same record, appended). "Changes in r7" is at the end.
   - **r8 (2026-11-24): after the r7 check** (same record, appended). "Changes in r8" is at the end.
   - **Wording erratum (D56, 2026-12-16):** in decision 3's reconciliation, "committed after" reads "committed, not in the snapshot's closure" (owner item 12 (a) of `docs/work/2-p5.md`). The decision is unchanged.
+  - **Amended 2026-12-17 (D58):** iOS and iPadOS join remote mode. The changes: decision 2's shared client crate, decision 4's device key (left open), the storage line of decision 6, and the gates. On iOS remote mode is the only mode at first, since iOS allows no resident host process.
 - **Scope of r5.** This ADR decides remote mode **under rules v1**: the Op v1 format signed off as `docs/work/1b-b5.md` r9 (D35). Two parts moved out:
   - **Rules v2 (D31; [epochs-v2.md](../work/epochs-v2.md)).** Barriers, the lower bound, seals, late ops and rejoin. Under rules v1 nothing is reclaimed, so no op is ever late and nothing needs a rejoin. The r4 review's blockers 1–3 moved there.
   - **The adoption rules version (D33; [adoption.md](../work/adoption.md)).** `AdoptionReceipt` and partial adoption. The r4 review's blocker 7 moved there.
@@ -61,7 +62,7 @@ Alternatives considered:
      - The UI reaches a host only through the client protocol: commands, events and error codes.
      - Local IPC and remote WebSocket are two transports of the same protocol. A4 compares a command under the same permissions on both.
    - **Shared client crate.**
-     - The client side lives in one crate shared by desktop and Android.
+     - The client side lives in one crate shared by desktop, Android and iOS/iPadOS (iOS added by D58).
      - A browser client reuses it only if O2 picks the self-drawn route.
    - **Versions and capabilities** are exchanged at connect. A host refuses an incompatible session before any write.
    - **Authorization per command.** The server authorizes every command. Local-only commands return a stable error code over WS.
@@ -91,6 +92,7 @@ Alternatives considered:
      - **Desktop:** the OS keychain.
      - **Android:** the Keystore. Native Ed25519 needs KeyMint 2 (Android 13), reported as hardware keystore feature version 200.
      - Older or incapable devices use a seed encrypted by a Keystore-held key, or stay read-only. The fallback and the minimum version are left to the Android device spike.【开】
+     - **iOS/iPadOS** (D58): the Secure Enclave holds only P-256 keys, and CryptoKit's Ed25519 keys are software keys. So the Ed25519 key cannot live in the Secure Enclave; it is kept in the Keychain, possibly wrapped by a Secure Enclave key. The storage class and the minimum system version are left to the iOS device spike.【开】
    - **Signing domains.** Every signature the device key makes is one of these, each under its own domain tag, over bytes the device builds itself. It never signs bytes supplied by the server as they are.
      - **Ops:** `TAG_OP_SIG`, B5 §A.4.
      - **Enrolment requests:** `TAG_ENROL_SIG`, B5 §B.5.
@@ -236,7 +238,7 @@ Alternatives considered:
    - **Restart.** Nothing that reached the outbox is lost.
      - Closing the window does not ask, unless unsent text is on screen.
      - Commits from several windows are serialized through the device key's one signing path.
-   - **Storage.** The outbox, rejected records and their control metadata live in private storage, excluded from OS backup; on Android this is the no-backup directory.
+   - **Storage.** The outbox, rejected records and their control metadata live in private storage, excluded from OS backup; on Android this is the no-backup directory. On iOS/iPadOS the mechanism is fixed by the iOS device spike (D58).【开】
      - Each entry carries its device key ID.
      - Entries under an old or invalid key are shown with their count. They can be forwarded through an authorized channel after their original signature is verified. They keep their original request subject and ID, and are never silently re-signed with a new key.
    - **Removing or signing out** with a non-empty outbox or a rejected record asks first, naming the number of each.
@@ -291,7 +293,7 @@ Alternatives considered:
   - the canonical G-1 pair.
 
   Not in Op v1: `AdoptionReceipt` (D33), and barriers and their lower bound (D31).
-- **Acceptance gates for remote mode** (Phase 6, and Phase 8 for Android). Step-by-step scripts are in `docs/work/remote-mode-gates.md`.
+- **Acceptance gates for remote mode** (Phase 6, and Phase 8 for Android and iOS/iPadOS). Step-by-step scripts are in `docs/work/remote-mode-gates.md`.
   - **Signing:** device signature, right author.
   - **No local backend:** the outbox is the only repository data written.
   - **Resend (A1):** one effect per request, including compound commands and partial responses; terminal receipts only; the current state on repeat; backup restore points.
@@ -306,6 +308,7 @@ Alternatives considered:
     - the approval table's negative cases: another account, a challenge from another session or already consumed, a fingerprint mismatch, a grant that differs from the request, a widening, and re-approval after revocation.
   - **Mode switch:** the handover point.
   - **Android:** key capability; backup exclusion.
+  - **iOS/iPadOS** (D58): key storage; backup exclusion; resend after the system terminates the app.
   - **Footprint:** remote against full.
 - **UI reference boards:** D11 (connect form), D12 (remote chrome), D8 ⑤ (disconnected with pending writes), D16 ⑥ (removing a remote repository with unsent writes).
 - **Risks:**
@@ -408,3 +411,5 @@ Alternatives considered:
 - AOSP Keystore release notes for Android 13: https://source.android.com/docs/security/features/keystore
 - Android PackageManager `FEATURE_HARDWARE_KEYSTORE`: https://developer.android.com/reference/android/content/pm/PackageManager#FEATURE_HARDWARE_KEYSTORE
 - Android Auto Backup file scope: https://developer.android.com/identity/data/autobackup
+- Apple CryptoKit `SecureEnclave` (P-256 only among elliptic curves): https://developer.apple.com/documentation/cryptokit/secureenclave
+- docs/research/2026-11-18-decision-log.md (D58) and docs/research/2026-12-17-embeddable-libraries/joint-record.md (item 2)

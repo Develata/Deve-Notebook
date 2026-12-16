@@ -8,7 +8,8 @@
 
 自托管的协作 Markdown 笔记本。多个人和多个 AI agent 可以几乎同时编辑同一批文档；完整历史保留；设备之间点对点同步，部署以服务器优先。【定 D1–D5】
 
-- 平台：Windows、macOS、Linux、Android 原生客户端；服务器部署后可从外网浏览器访问；Docker Compose 部署。不做 iOS。【定 D14】
+- 平台：Windows、macOS、Linux、Android 原生客户端；iOS/iPadOS 客户端（Phase 8 与 Android 同期交付，首期为远程模式，见 §9）；服务器部署后可从外网浏览器访问；Docker Compose 部署。【定 D14；其中"不做 iOS"由 D58 取代】
+- 独立项目：Deve 以自己的笔记本为首个消费者。`deve-editor`、`deve-render` 也可以被外部宿主直接链接（§5，ADR 0026）。外部宿主是候选使用方，依赖只从它指向 Deve。【定 D57】
 - 暂不做：托管多租户 SaaS、插件市场、默认全文索引、Markdown 源码之外的富文本模型。【议】
 
 ## 2. 不变量
@@ -67,6 +68,7 @@ Op v1 已于 Phase 1b 结束时冻结（ADR 0025，D42）：规则版本 1 以 `
 apps/deve            CLI、host、serve、mcp 子命令
 apps/deve-desktop    自绘桌面壳（Windows / macOS / Linux）
 apps/deve-android    Android 壳（dex 输入法桥 + 纯 Rust 打包）
+iOS/iPadOS 壳        远程模式（Phase 8）；目录与形态由 iPad 探针和工作项定
 web client           形态未定【开 O2】
 plugins/*            进程外插件，作为 Actor 接入
         │
@@ -84,7 +86,8 @@ deve-render          Markdown（comrak）+ 数学（RaTeX）→ 显示列表；c
 **进程模型**：一个仓库同一时刻只由一个 **host 进程**打开（redb 5.0.0 默认的 `ExclusiveWriter` 模式在文件上分几段加字节范围锁：Linux 与 macOS 用 `fcntl(F_OFD_SETLK)` 的 OFD 锁，Windows 用 `LockFileEx`；锁冲突映射为 `DatabaseAlreadyOpen`。Linux 上另有一次短暂的 `File::try_lock` 探测，用来识别旧版 redb。若文件系统两种锁都不支持，源码允许无锁打开，所以“同一时刻只有一个 host”只在支持锁的文件系统上成立。OFD 锁归打开的文件描述所有，所以同一进程里再打开、再关闭同一文件，不会像 POSIX 记录锁那样连带释放锁。字节范围锁返回不支持时，才退回 `File::try_lock` 锁整个文件（见其 CHANGELOG 的“File locking changes”，以及源码 `file_backend/range_lock.rs`、`optimized.rs`；2026-12-02 更正，此前写的是 `flock`）。第二个进程打开时返回 `DatabaseAlreadyOpen`，macOS 上由两进程测试 `crates/deve-proto-bench/tests/redb_lock.rs` 验证，Linux 在 B6 主机上复测；D39 起从 2.6.3 改为 5.0.0）。host 负责 watcher、投影任务和同步；CLI、stdio MCP、桌面 UI 都通过本机 IPC（Unix socket / Windows named pipe）连接 host，必要时自动拉起它。启动规则：先探测现有 host 的 IPC 端点；没有则自己担任 host；已有时，桌面作为客户端连接，`deve serve` 请求现有 host 显式移交，不能移交就报出占用者和解决办法。【议】原生客户端另有**远程模式**：不启动本地 host，经 WebSocket 用同一套客户端协议（命令、事件、错误码）连接服务器上的 host；远程窗口不打开本地账本，只在应用私有目录（不进系统备份）保留已签名、待确认的写入，确认后删除；断线后只读，只有断线瞬间已在进行的组字仍可提交。远程模式信任服务器给出的读取结果与确认，但服务器不能代设备签名或改动已签操作。【定 ADR 0024，D38】
 
 - `deve-crdt` 是形式化目标：参考解释器与优化实现并存，两者在相同事件上输出的 `(字符 ID, 值, 作者)` 序列必须一致。【定 ADR 0017】
-- `deve-editor`、`deve-render` 只依赖 `deve-model` 和 core 暴露的 API；不与 StickyMD 共享仓库，需要的逻辑带出处与测试逐项移植【定 D22】。
+- `deve-editor`、`deve-render` 可以被外部宿主直接链接：它们只依赖 `deve-model` 和一套由宿主实现的编辑接口，不依赖 `deve-core`、`deve-ledger` 或 `redb`。文档读写、权限、回执、历史和平台能力都由宿主经这套接口提供；Deve 自己的界面实现同一接口，经 `deve-protocol` 访问 host。外部渲染宿主的依赖树里没有 `deve-core`、`deve-ledger`、`redb`。【定 D57，ADR 0026】不与 StickyMD 共享仓库，需要的逻辑带出处与测试逐项移植【定 D22】。
+- 分页视图是派生视图，和实时、源码、分屏、预览四种模式正交，可以直接编辑；页码不写进文件，也不进账本；断页与页面几何归 `deve-render`。【定 D60，ADR 0021】
 - 数学渲染识别 `$`、`$$`、`` $`…`$ ``、```` ```math ````，以及 `\(…\)`、`\[…\]`；生成只用 `$` 形式，另有一键命令把后两种转为 `$` 形式【定 D21】。
 - 依赖沿用已有选择：`redb`、`ed25519-dalek`、`sha2`、`ropey`、`similar`；每个新依赖都要说明内存代价（768 MB 目标）。
 
@@ -134,9 +137,10 @@ deve-render          Markdown（comrak）+ 数学（RaTeX）→ 显示列表；c
 - **服务器**：`deve serve` 单二进制（同时是 host）；Docker Compose 一个服务、一个数据卷（账本、归档、投影目录）。TLS 交给反向代理。备份是数据卷之外的一致快照（含归档）。【定 D14】
 - **桌面**：自绘壳，输入法经 winit `Ime` 进入组字协议；已知缺口：Windows 只有 IMM32（无 TSF），X11 只有 XIM。【定 ADR 0020】
 - **Android**：NativeActivity + Rust 构建步骤生成的小 dex 输入法桥，`InMemoryDexClassLoader`（API 26+）加载；dex 版本 039 要求 Android 9+，最低 API 与 dex 版本由真机 spike 定。尽量不用 Gradle 打包。真机行为未验证。【定方向 D16】
+- **iOS/iPadOS**：Phase 8 与 Android 同期交付，首期为远程模式，因为 iOS 不允许常驻 host 进程，也不能下载执行本地原生插件；完整本地 peer 另立项目、单独验收。iPad 输入探针在 6a 固定组字接口之前完成。设备密钥：Secure Enclave 只能保存 P-256 密钥，Op v1 用 Ed25519，所以密钥怎样保存由 iOS 真机 spike 定【开】。【定 D58】
 - **浏览器**：外网浏览器访问是硬需求；客户端形态【开 O2】，见 roadmap。
-- **远程模式**：桌面与 Android 可按仓库选择只连服务器、不跑本地 host；设备密钥仍在本机签名，账号密码只用于登记会话（可读、可提交登记请求，不能写），登记由所有者根密钥批准并核对指纹。【定 ADR 0024，D38】
-- **组字协议**：`deve-editor` 定义一套与平台无关的组字语义（组字区间、提交、取消、设置选区、组字期间的远端修改），语义接近 Android `InputConnection`；各平台只写桥接。接口在三个平台的输入探针完成后才固定。【议】
+- **远程模式**：桌面与 Android 可按仓库选择只连服务器、不跑本地 host（iOS/iPadOS 首期只有远程模式）；设备密钥仍在本机签名，账号密码只用于登记会话（可读、可提交登记请求，不能写），登记由所有者根密钥批准并核对指纹。【定 ADR 0024，D38】
+- **组字协议**：`deve-editor` 定义一套与平台无关的组字语义（组字区间、提交、取消、设置选区、组字期间的远端修改），语义接近 Android `InputConnection`；各平台只写桥接。接口在桌面、浏览器、Android、iPad 的输入探针都完成后才固定。【议】
 
 ## 10. 验收不变量
 

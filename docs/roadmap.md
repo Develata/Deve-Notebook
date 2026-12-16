@@ -9,6 +9,12 @@
 - 门槛是可执行的测试或命令，写在"验收门"里，不是文字检查。
 - 文档随阶段逐步更新（见"文档轨道"）。【定 D17】
 - 一次只推进一小块。【定 D16】
+- **阶段顺序**【定 D59】：
+  - 主线 2 → 3 → 4 → 5 → 5b。
+  - 输入探针（桌面、浏览器、Android、iPad）与实时渲染 spike 现在起并行。
+  - P8 之后，6a 中能独立判定成败的库部分与 Phase 3、4 并行，只报告"库通过"。6a 的完整门等 Phase 3 的真实发布文件，远程模式的门等 Phase 5，与 epoch 有关的门等 5b。
+  - 6a 的证据分三级报告：库通过、某个平台壳通过、Deve 全链通过。
+  - 首次发布门（D31、5b）不变。Deve 是独立项目，不为外部使用方的阶段排期（D57）。
 
 ## 阶段
 
@@ -109,17 +115,18 @@
 - 成员与租约作为账本操作；屏障签署；所有者签发 epoch 清单；热层回收；离线归队两条路径；按仓库授权的 `forget`。
 - 验收门：spike 3 的场景在真实同步上重跑；签发者崩溃恢复后，迟到的第二份后继清单使删段暂停并保留证据；归档可达时离线设备以原签名精确归队，不可达时生成带来源的审阅提案；所有者缺席时编辑照常、回收暂停。
 
-### 输入探针（Phase 6a 固定组字接口之前完成，可从现在起并行）
+### 输入探针（Phase 6a 固定组字接口之前完成，现在起并行，D59）
 
 - **桌面**：在 StickyMD 上实测真实拼音组字、候选窗位置、10 万字文档的事件到上屏延迟（它的输入法与延迟都还没测过）；Windows 与 Linux 各留一份实测记录。
 - **浏览器**：隐藏 textarea 组字桥——候选提交、取消、emoji 前后的选区、组字期间的远端插入。
 - **Android**：在所有者真机上安装签名 APK，记录 Gboard 拼音（26 键、9 键）与搜狗的 `InputConnection` 调用序列；验证 ART 接受全 native 方法的 dex；据此定 dex 版本与最低 API。
+- **iPad**（D58）：在 iPad 真机上记录系统拼音（屏幕键盘与外接键盘）和第三方输入法经 `UITextInput` 的调用序列与候选窗位置；验证 winit 在 iPadOS 上能否送出组字事件、自绘栈能否运行；据此定 iOS 壳的输入桥、是否需要自写 Swift 或 Objective-C 源码，以及最低系统版本。
 
 ### Phase 6 — 编辑器内核与桌面客户端（自绘）
 
 - 界面参考稿（Penpot 导出与界面清单）：`docs/research/2026-11-ui-reference/`。
-- 实时渲染 spike（6a 固定编辑器接口之前完成）：在 10 万字文档上验证块级脏区、只排可见区、文档级高度索引与公式缓存（全量 comrak 解析约 1 ms，瓶颈在解析之后，见竞品调研 §2.1–2.2），光标所在元素显示源码、其余渲染；测光标移动、打字、组字时的 p99，并验证源码偏移与渲染位置之间的映射（光标、选区、组字区间、作者栏、diff 覆盖层）。【定 D20，ADR 0021】
-- 6a `deve-editor` + `deve-render`：组字协议、选区、撤销接线、Markdown 与 RaTeX 渲染（含 `\(…\)`、`\[…\]`，以及移植自 StickyMD 的一键转 `$` 命令【定 D21】；数学引擎与转换逻辑按 `docs/research/2026-11-19-stickymd-sharing.md` 移植）；编辑模式以实时渲染为默认和首要模式，源码、分屏、预览为次要模式；起点行为继承旧版 Hybrid Decoration（`docs/plan/10_rendering.md`）。
+- 实时渲染 spike（现在起与主线并行，6a 固定编辑器接口之前完成，D59）：在 10 万字文档上验证块级脏区、只排可见区、文档级高度索引与公式缓存（全量 comrak 解析约 1 ms，瓶颈在解析之后，见竞品调研 §2.1–2.2），光标所在元素显示源码、其余渲染；测光标移动、打字、组字时的 p99，并验证源码偏移与渲染位置之间的映射（光标、选区、组字区间、作者栏、diff 覆盖层）。【定 D20，ADR 0021】
+- 6a `deve-editor` + `deve-render`：组字协议、选区、撤销接线、Markdown 与 RaTeX 渲染（含 `\(…\)`、`\[…\]`，以及移植自 StickyMD 的一键转 `$` 命令【定 D21】；数学引擎与转换逻辑按 `docs/research/2026-11-19-stickymd-sharing.md` 移植）；编辑模式以实时渲染为默认和首要模式，源码、分屏、预览为次要模式；起点行为继承旧版 Hybrid Decoration（`docs/plan/10_rendering.md`）。`deve-editor`、`deve-render` 可被外部宿主直接链接，依赖树里没有 `deve-core`、`deve-ledger`、`redb`【定 D57，ADR 0026】。多行多列分页视图：断页与页面几何在 `deve-render`【定 D60，ADR 0021】。
 - 6b 桌面壳：macOS → Windows（TSF 缺口）→ Linux（先 Wayland，X11 XIM 较脆弱）；目录树、审阅界面。
 - 投影方言以 ADR 0022 为准：生成集 G、识别集 R、可见性与激活规则。等号行合并的规则在移植时定义（该 ADR §6）。
 - 验收门：先由 CLI 拉起 host 再开桌面应用，桌面作为客户端连接；每个已支持平台上真实拼音组字通过（实时渲染模式下也要通过）；10 万字文档在实时渲染与源码两种模式下打字与滚动 p99 ≤ 16.7 ms；应用内 RaTeX 正确渲染测试公式集；ADR 0022 Consequences 中标为 Phase 6a 的门：
@@ -127,6 +134,8 @@
   - 视图用例与远程请求；
   - Enter 规则；
   - 语法命令与定界符转换。
+- 可嵌入边界（ADR 0026）：外部渲染宿主夹具的 `cargo tree` 不含 `deve-core`、`deve-ledger`、`redb`；两个内存宿主重放同一串输入（其中一个拒绝写入）。
+- 分页视图（ADR 0021，D60）：6a 用差分测试验断页规则，10 万字文档在分页视图下打字与滚动 p99 ≤ 16.7 ms；6b、7、8 各壳验改列数、跳页、平移、缩放与导出。
 - 远程模式（【定 ADR 0024，D38】）：桌面不启动本地 host，经 WS 连服务器。验收门的逐步脚本见 `docs/work/remote-mode-gates.md`，要点如下：
   - 编辑带本机设备签名与正确作者；
   - 远程窗口及其子进程不启动 host、不开账本，只写待发队列及其控制元数据；
@@ -147,9 +156,10 @@
 - 验收门：真实浏览器经外网完成编辑、断线重连、读回，Op 作者正确。
 - **可用**：外网浏览器可编辑。
 
-### Phase 8 — Android
+### Phase 8 — Android 与 iOS/iPadOS
 
 - dex 输入法桥、纯 Rust APK 打包（或经评估后的退路）、Android 壳。
+- iOS/iPadOS 壳（D58）：与 Android 同期交付，首期为远程模式，因为 iOS 不允许常驻 host 进程；完整本地 peer 另立项目、单独验收。输入桥与壳的形态按 iPad 探针的结果定。验收门：iPad 真机上系统拼音组字通过；远程模式通过 Phase 6 的同一组远程验收，另加 iOS 专项：密钥的保存方式与真机签验、备份排除、被系统终止后补发且只落账一次（脚本见 `docs/work/remote-mode-gates.md`）。
 - 验收门：所有者真机上 Gboard 与搜狗拼音组字通过；与服务器同步；远程模式（【定 ADR 0024，D38】）通过 Phase 6 的同一组远程验收，另加：后台进程被系统回收后，待发队列在下次启动时补发且只落账一次；设备密钥在所有者真机与最低支持配置上生成、重启后取回、签名并由 host 验签，并记录功能版本、provider 与安全级别；恢复旧的系统备份不会带回待发队列及其旁路文件（脚本见 `docs/work/remote-mode-gates.md`）。
 
 ### Phase 9 — 扩展
@@ -190,7 +200,7 @@
 | `plan/07_network`、`08_auth`、`23_threat_model`、`06_backup`（其余）、`18_release`（服务器、Docker 与 CLI 分发；桌面、Web、Android 分发分别在 6、7、8）、`21_perf_budget`、`22_reliability_observability`（运维与遥测）、`09_web_thin_client_ledger`（退役）；`dev-runbook.md`；`features/05_network`、`09_auth`、`15_release`（服务器与 Docker 部分；桌面、Android 打包与签名部分分别保留到 Phase 6、8）、`16_web_thin_client_ledger`、`operations/cli_server_runtime`、`net_*`、`auth_*`、`release_*`（同上按平台）、`tech_*`；`acceptance-cases/06_network`、`08_auth`、`12_tech_release`（同上按平台） | 5 | design 层 `sync.md`、`deploy.md`；运维手册 |
 | `plan/10_rendering`、`11_ui_design/02_desktop`、`18_release`（桌面分发）、`11_ui_design/index`、`13_i18n`、`15_settings`、`14_commands`（界面部分）；`features/03_rendering`、`08_ui_design*`（桌面）、`11_i18n`、`13_settings`、`operations/rendering_*`、`settings_*`、`i18n_*`、`locale_*`、`ui_*`；`acceptance-cases/03_rendering`、`05_ui`、`09_i18n`、`11_commands_settings`（设置部分） | 6 | design 层 `editor.md`、`ui.md`；用户指南 |
 | `plan/11_ui_design/01_web`、`18_release`（Web 部分）；`features/08_ui_design_01_web` | 7 | design 层 `web.md` |
-| `plan/11_ui_design/03_mobile`、`18_release`（Android 部分）；`features/08_ui_design_03_mobile`；`acceptance-cases/13_ui_mobile_chat_regression`（移动壳部分）、`17_mobile_surface_switcher` | 8 | design 层 `android.md` |
+| `plan/11_ui_design/03_mobile`、`18_release`（Android 与 iOS 部分；iOS 行由 D58 从退役改为留到本阶段）；`features/08_ui_design_03_mobile`；`acceptance-cases/13_ui_mobile_chat_regression`（移动壳部分）、`17_mobile_surface_switcher` | 8 | design 层 `android.md`、`ios.md` |
 | `plan/19_plugins`、`plan/plugins/`、`ai-chat-streaming.md`；`features/17_plugins`、`operations/plugin_*`、`operations/ai_*`、`operations/search_*`；`acceptance-cases/10_plugins`、`16_search`、`13_ui_mobile_chat_regression`（chat 部分） | 9 | design 层 `plugins.md`、`search.md` |
 
 ## 迭代流程（agent 自迭代）【定 D19】
