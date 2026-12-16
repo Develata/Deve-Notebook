@@ -129,7 +129,7 @@ Platforms with both modes only.
 ## Android
 
 - **Key.** On the owner's device and on the minimum supported configuration: record the system version, the keystore feature version, the provider and the security level. Generate the key, restart, retrieve the same public key, and sign a canonical op that the host verifies. A device without the capability falls back read-only, or to the verified seed path.
-- **Backup.** Create a backup with pending entries, then confirm or abandon the entries. Restore cleanly and check that no old queue, temporary file or database side file comes back. Desktop backup exclusion is verified per platform.
+- **Backup.** Before the backup, create an identifiable pending entry and a durable rejected record, and confirm that both and their control metadata exist (owner, 2026-12-17: otherwise the check passes with nothing to exclude). Back up, confirm or abandon the entry, restore cleanly, and check by their identifiers that no old queue entry, rejected record, control metadata, temporary file or database side file comes back. Desktop backup exclusion is verified per platform.
 
 ## iOS/iPadOS (D58)
 
