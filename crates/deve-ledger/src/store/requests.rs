@@ -390,7 +390,7 @@ pub(super) fn write_streamed_command(
     #[cfg(feature = "testkit")] fault: &mut super::testkit::Fault,
 ) -> Result<Header> {
     let mut detail_len = 0u64;
-    let detail_tag = command.detail.emit(&mut |bytes| {
+    let (detail_tag, detail_items) = command.detail.emit(&mut |bytes| {
         detail_len = detail_len
             .checked_add(bytes.len() as u64)
             .ok_or(StoreError::CounterOverflow)?;
@@ -422,8 +422,8 @@ pub(super) fn write_streamed_command(
     pages.flush()?;
     drop(pages);
     let mut pages = PageWriter::new(rows, key, Section::Detail, DETAIL_PAGE_BYTES, &mut hash);
-    let emitted_tag = command.detail.emit(&mut |bytes| pages.append(bytes))?;
-    if emitted_tag != detail_tag || pages.total != detail_len {
+    let (emitted_tag, emitted_items) = command.detail.emit(&mut |bytes| pages.append(bytes))?;
+    if emitted_tag != detail_tag || emitted_items != detail_items || pages.total != detail_len {
         return Err(StoreError::StoreCorrupt(
             "streamed detail changed between passes",
         ));

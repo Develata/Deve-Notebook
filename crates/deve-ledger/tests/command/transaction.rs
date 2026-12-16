@@ -1,13 +1,15 @@
 use super::harness::{forged, frame, insert, node, signed, text_op};
-use super::support::{Signed, World};
+use super::support::{Signed, World, branch};
 use super::*;
 use deve_ledger::store::codec::{Detail, Failing};
 use deve_ledger::store::{
     AdmittedKind, AliasChange, CommandSettlement, CrashEvent, DeviceSignError, FramePlan, Limits,
     Prepared, Result, StoreError, with_command_parked, with_commit_failure, with_crash_observer,
 };
-use deve_ledger::{Response, State};
-use deve_model::{BranchId, IntentId, Op, RepoId, Target, code::Code};
+use deve_ledger::{Hold, Response, State};
+use deve_model::{
+    BranchId, Frontier, IntentId, IntentKey, Op, OpId, Payload, RepoId, Target, code::Code,
+};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -105,6 +107,28 @@ fn deliver(store: &mut Store, world: &World, names: &[&str]) {
             "{name}: {response:?}"
         );
     }
+}
+
+fn count_capacity_holds<T>(run: impl FnOnce() -> T) -> (T, usize) {
+    let holds = Rc::new(Cell::new(0));
+    let observed = Rc::clone(&holds);
+    let answer = with_crash_observer(
+        move |event| {
+            if matches!(
+                event,
+                CrashEvent::Barrier {
+                    site: "text_hold",
+                    phase: "after",
+                    ..
+                }
+            ) {
+                observed.set(observed.get() + 1);
+            }
+        },
+        false,
+        run,
+    );
+    (answer, holds.get())
 }
 
 #[test]
@@ -284,13 +308,13 @@ fn command_cut_reads_are_counted_apart_from_judgment() {
         .settle_command(request("D1", 1), repo("R1"), [1; 32], CLOCK, |cut| {
             assert_eq!(cut.header(t)?.unwrap().kind, AdmittedKind::Insert);
             assert_eq!(cut.op(t)?, Some(world.get("t0").op.clone()));
-            assert!(cut.covers_l(t, g)?);
-            assert!(cut.covers_l(t, t)?);
-            assert!(!cut.covers_r(t, g)?);
-            assert!(cut.covers_r(t, t)?);
+            assert_eq!(cut.covers_l(t, g)?, Some(true));
+            assert_eq!(cut.covers_l(t, t)?, Some(true));
+            assert_eq!(cut.covers_r(t, g)?, Some(false));
+            assert_eq!(cut.covers_r(t, t)?, Some(true));
             assert_eq!(
                 cut.maximal_l(&[g, t].into_iter().collect())?,
-                [t].into_iter().collect()
+                Some([t].into_iter().collect())
             );
             assert_eq!(cut.heads(doc, BranchId::MAIN)?, [t].into_iter().collect());
             let op = &world.get("t0").op;
@@ -320,6 +344,263 @@ fn command_cut_reads_are_counted_apart_from_judgment() {
     );
     assert_eq!(store.take_a3_counters(), Default::default());
     assert_eq!(tables(&store), original);
+}
+
+#[test]
+fn command_cuts_return_none_for_non_admitted_reach_inputs() {
+    let world = World::build();
+    let (_db, mut store) = Database::with(Options {
+        limits: Limits::uniform(6),
+        ..Options::default()
+    });
+    deliver(&mut store, &world, &["g1", "c0"]);
+    let c = world.id("c0");
+    let parked = world.get("tX");
+    assert_eq!(
+        store.deliver(&frame(parked), CLOCK).unwrap(),
+        Response::New(State::Parked)
+    );
+    let rejected = text_op(&world, "c0", insert(99, "x"), &[], &[c], 2207);
+    assert_eq!(
+        store.deliver(&frame(&rejected), CLOCK).unwrap(),
+        Response::New(State::Rejected(deve_ledger::Rejection::OutOfRange))
+    );
+    let held = text_op(&world, "c0", insert(0, "123456"), &[], &[c], 2208);
+    assert_eq!(
+        store.deliver(&frame(&held), CLOCK).unwrap(),
+        Response::New(State::Held(Hold::CapacityExceeded))
+    );
+    let unknown = OpId([0xff; 32]);
+    assert_eq!(store.state(&unknown).unwrap(), None);
+    let missing = [unknown, parked.id, rejected.id, held.id];
+
+    let reader = store.reader();
+    reader
+        .at_cut(|cut| {
+            for id in missing {
+                for (head, member) in [(c, id), (id, c)] {
+                    assert_eq!(cut.covers_l(head, member)?, None);
+                    assert_eq!(cut.covers_r(head, member)?, None);
+                }
+                assert_eq!(cut.maximal_l(&[c, id].into_iter().collect())?, None);
+            }
+            assert_eq!(
+                cut.maximal_l(&Frontier::default())?,
+                Some(Frontier::default())
+            );
+            Ok(())
+        })
+        .unwrap();
+    assert!(reader.initialized().unwrap());
+    assert!(reader.at_cut(|cut| cut.header(c)).unwrap().is_some());
+
+    let calls = Cell::new(0);
+    let frames = [world.get("m1")];
+    let answer = store
+        .settle_command(request("D1", 1), repo("R1"), [1; 32], CLOCK, |cut| {
+            for id in missing {
+                for (head, member) in [(c, id), (id, c)] {
+                    assert_eq!(cut.covers_l(head, member)?, None);
+                    assert_eq!(cut.covers_r(head, member)?, None);
+                }
+                assert_eq!(cut.maximal_l(&[c, id].into_iter().collect())?, None);
+            }
+            assert_eq!(cut.reads().membership, 16);
+            assert_eq!(cut.reads().maxima, 4);
+            assert_eq!(cut.reads().headers, 0);
+            Ok(prepare_plan(&frames, &calls))
+        })
+        .unwrap();
+    assert_eq!(command_receipt(answer).state, ReceiptState::Committed);
+    assert!(store.initialized().unwrap());
+    assert!(reader.at_cut(|cut| cut.op(frames[0].id)).unwrap().is_some());
+}
+
+#[test]
+fn command_cuts_keep_missing_admitted_rows_as_corruption() {
+    let world = World::build();
+    let id = world.id("g1");
+    for (table, command_cut) in [
+        ("reach_L_op", false),
+        ("reach_R_op", false),
+        ("heights", false),
+        ("reach_L_op", true),
+        ("reach_R_op", true),
+        ("heights", true),
+    ] {
+        let (_db, mut store) = Database::create();
+        deliver(&mut store, &world, &["g1"]);
+        store.test_edit_raw_row(table, &id.0, None).unwrap();
+        let frontier = [id].into_iter().collect();
+        let result = if command_cut {
+            store
+                .settle_command(request("D1", 1), repo("R1"), [1; 32], CLOCK, |cut| {
+                    match table {
+                        "reach_L_op" => {
+                            cut.covers_l(id, id)?;
+                        }
+                        "reach_R_op" => {
+                            cut.covers_r(id, id)?;
+                        }
+                        _ => {
+                            cut.maximal_l(&frontier)?;
+                        }
+                    }
+                    Ok(Prepared::<Plan<'_>>::Unrecorded(Code::ClockUnavailable))
+                })
+                .map(|_| ())
+        } else {
+            store.reader().at_cut(|cut| {
+                match table {
+                    "reach_L_op" => {
+                        cut.covers_l(id, id)?;
+                    }
+                    "reach_R_op" => {
+                        cut.covers_r(id, id)?;
+                    }
+                    _ => {
+                        cut.maximal_l(&frontier)?;
+                    }
+                }
+                Ok(())
+            })
+        };
+        assert!(
+            matches!(result, Err(StoreError::StoreCorrupt(reason)) if reason == table),
+            "{table}, CommandCut={command_cut}: {result:?}"
+        );
+        assert!(matches!(store.initialized(), Err(StoreError::StoreStopped)));
+    }
+}
+
+#[test]
+fn command_cut_materializations_and_previews_count_separately() {
+    let world = World::build();
+    let (_db, mut store) = Database::create();
+    deliver(&mut store, &world, &["g1", "g2", "c0", "t0", "k1", "m1"]);
+    let text_undo = undo(world.get("t0"), 2211);
+    let tree_undo = undo(world.get("m1"), 2212);
+    let doc = node(&world, "c0");
+    store.set_a3_counting(true);
+    let before = tables(&store);
+    store
+        .settle_command(request("D1", 1), repo("R1"), [1; 32], CLOCK, |cut| {
+            let mut text = cut
+                .text_view(doc, &[world.id("k1")].into_iter().collect(), BranchId::MAIN)?
+                .unwrap();
+            let mut tree = cut
+                .tree_view(&[world.id("m1")].into_iter().collect(), BranchId::MAIN)?
+                .unwrap();
+            assert_eq!(text.text(), "ab");
+            assert_eq!(tree.nodes().len(), 2);
+            let replay = cut.reads();
+            assert_eq!(
+                (
+                    replay.materializations,
+                    replay.previews,
+                    replay.scanned,
+                    replay.fed,
+                    replay.membership
+                ),
+                (2, 0, 4, 3, 4)
+            );
+            assert_eq!(
+                cut.preview_text(&mut text, text_undo.id, &text_undo.op)?,
+                Ok(())
+            );
+            assert_eq!(
+                cut.preview_tree(&mut tree, tree_undo.id, &tree_undo.op)?,
+                Ok(())
+            );
+            assert_eq!(text.text(), "");
+            assert_eq!(tree.nodes().keys().copied().collect::<Vec<_>>(), [doc]);
+            let reads = cut.reads();
+            assert_eq!(reads.previews, 2);
+            assert_eq!(
+                reads,
+                deve_ledger::store::CommandReads {
+                    previews: 2,
+                    ..replay
+                }
+            );
+            Ok(Prepared::<Plan<'_>>::Unrecorded(Code::ClockUnavailable))
+        })
+        .unwrap();
+    let reads = store.command_reads();
+    assert_eq!(
+        (
+            reads.materializations,
+            reads.previews,
+            reads.scanned,
+            reads.fed,
+            reads.membership
+        ),
+        (2, 2, 4, 3, 4)
+    );
+    assert_eq!(store.take_a3_counters(), Default::default());
+    assert_eq!(tables(&store), before);
+}
+
+fn undo(source: &Signed, intent: u64) -> Signed {
+    let mut op = source.op.clone();
+    op.intent = IntentId::from_u64(intent);
+    op.parents = [source.id].into_iter().collect();
+    op.auth_deps = Frontier::default();
+    op.payload = Payload::Undo {
+        target: IntentKey {
+            author: source.op.author,
+            intent: source.op.intent,
+        },
+    };
+    signed(op, "D1")
+}
+
+#[test]
+fn command_cut_previews_refuse_wrong_scope() {
+    let world = World::build();
+    let (db, mut store) = Database::create();
+    deliver(&mut store, &world, &["g1", "g2", "c0", "t0", "m1"]);
+    let doc = node(&world, "c0");
+    let before = tables(&store);
+    let answer = store.settle_command(request("D1", 1), repo("R1"), [1; 32], CLOCK, |cut| {
+        let mut text = cut
+            .text_view(doc, &[world.id("t0")].into_iter().collect(), BranchId::MAIN)?
+            .unwrap();
+        let mut tree = cut
+            .tree_view(&[world.id("m1")].into_iter().collect(), BranchId::MAIN)?
+            .unwrap();
+        let other_doc = world.get("tm");
+        assert!(
+            matches!(
+                cut.preview_text(&mut text, other_doc.id, &other_doc.op),
+                Err(StoreError::StoreCorrupt("text preview scope"))
+            ),
+            "text preview must refuse another document"
+        );
+        let proposal = world.get("k1");
+        let result = cut.preview_text(&mut text, proposal.id, &proposal.op);
+        assert!(
+            matches!(result, Err(StoreError::StoreCorrupt("text preview scope"))),
+            "text preview must refuse an invisible branch: {result:?}"
+        );
+        let mut other_branch = undo(world.get("m1"), 2213).op;
+        other_branch.branch = branch("B");
+        let other_branch = signed(other_branch, "D1");
+        let result = cut.preview_tree(&mut tree, other_branch.id, &other_branch.op);
+        assert!(matches!(
+            result,
+            Err(StoreError::StoreCorrupt("tree preview scope"))
+        ));
+        assert_eq!(cut.reads().previews, 3);
+        result.map(|_| Prepared::<Plan<'_>>::Unrecorded(Code::ClockUnavailable))
+    });
+    assert!(matches!(
+        answer,
+        Err(StoreError::StoreCorrupt("tree preview scope"))
+    ));
+    assert!(matches!(store.initialized(), Err(StoreError::StoreStopped)));
+    store = db.restart(store);
+    assert_eq!(tables(&store), before);
 }
 
 #[test]
@@ -445,11 +726,19 @@ fn parking_defect(case: &str) {
     };
     plan.forge = (case == "copy").then_some(0);
     let before = tables(&store);
-    let result = with_command_parked(parked.id, || {
-        command(&mut store, 1, Prepared::Plan { plan, detail })
+    let (result, holds) = count_capacity_holds(|| {
+        with_command_parked(parked.id, || {
+            command(&mut store, 1, Prepared::Plan { plan, detail })
+        })
     });
+    let reason = if case == "hold" {
+        assert_eq!(holds, 1, "the parked dependency must be held in the trial");
+        "command parked behind terminal judgment"
+    } else {
+        "command parked with admitted dependencies"
+    };
     assert!(
-        matches!(result, Err(StoreError::StoreCorrupt(_))),
+        matches!(result, Err(StoreError::StoreCorrupt(actual)) if actual == reason),
         "{result:?}"
     );
     assert_eq!(calls.get(), frames.len());
@@ -467,6 +756,60 @@ fn parking_defect(case: &str) {
     )
     .unwrap();
     assert_eq!(tables(&store), before);
+}
+
+#[test]
+fn command_hold_without_rejection_is_reported() {
+    hold_without_rejection(false);
+}
+
+#[test]
+fn command_first_of_two_holds_is_reported() {
+    hold_without_rejection(true);
+}
+
+fn hold_without_rejection(two: bool) {
+    let world = World::build();
+    let (_db, mut store) = Database::with(Options {
+        limits: Limits::uniform(6),
+        ..Options::default()
+    });
+    deliver(&mut store, &world, &["g1", "c0", "m1"]);
+    let first = text_op(
+        &world,
+        "m1",
+        insert(0, "123456"),
+        &[],
+        &[world.id("m1")],
+        2214,
+    );
+    let second = text_op(
+        &world,
+        "c0",
+        insert(0, "abcdef"),
+        &[],
+        &[world.id("c0")],
+        2215,
+    );
+    let frames = [&first, &second];
+    let frames = &frames[..if two { 2 } else { 1 }];
+    let before = tables(&store);
+    let (answer, holds) =
+        count_capacity_holds(|| command(&mut store, 1, prepare_plan(frames, &Cell::new(0))));
+    assert_eq!(
+        holds,
+        frames.len(),
+        "each built op must be held in the trial"
+    );
+    verify_rejection(
+        answer.unwrap(),
+        "CapacityExceeded",
+        Some(Failing {
+            index: 0,
+            op: Some(first.id),
+        }),
+    );
+    assert_only_requests(&before, &tables(&store));
 }
 
 #[test]
@@ -490,8 +833,11 @@ fn command_later_direct_rejection_beats_hold_and_restores() {
     let bad = signed(bad, "D1");
     let frames = [&big, &bad];
     let before = tables(&store);
+    let (answer, holds) =
+        count_capacity_holds(|| command(&mut store, 1, prepare_plan(&frames, &Cell::new(0))));
+    assert_eq!(holds, 1, "the earlier text op must be held in the trial");
     verify_rejection(
-        command(&mut store, 1, prepare_plan(&frames, &Cell::new(0))).unwrap(),
+        answer.unwrap(),
         "WrongRepository",
         Some(Failing {
             index: 1,
@@ -683,10 +1029,11 @@ fn signer_failure(index: usize, error: DeviceSignError) {
 #[test]
 fn command_publishes_hot_only_after_successful_commit() {
     let world = World::build();
-    let (db, mut store) = Database::with(Options {
+    let options = Options {
         replica_budget: 100_000,
         ..Options::default()
-    });
+    };
+    let (db, mut store) = Database::with(options);
     deliver(&mut store, &world, &["g1", "c0"]);
     let before = tables(&store);
     let trace = Rc::new(RefCell::new(Vec::new()));
@@ -713,6 +1060,45 @@ fn command_publishes_hot_only_after_successful_commit() {
         }
     )));
     assert!(matches!(store.initialized(), Err(StoreError::StoreStopped)));
-    store = db.restart(store);
+    store.close().unwrap();
+    store = Store::open(&db.0, repo("R1"), options, CLOCK).unwrap();
     assert_eq!(tables(&store), before);
+    let doc = node(&world, "c0");
+    assert!(store.test_hot().is_empty());
+    trace.borrow_mut().clear();
+    let events = Rc::clone(&trace);
+    let answer = with_crash_observer(
+        move |event| events.borrow_mut().push(event),
+        false,
+        || {
+            command(
+                &mut store,
+                5,
+                prepare_plan(&[world.get("t0")], &Cell::new(0)),
+            )
+        },
+    )
+    .unwrap();
+    assert_eq!(command_receipt(answer).state, ReceiptState::Committed);
+    let trace = trace.borrow();
+    let committed = trace
+        .iter()
+        .position(|e| matches!(e, CrashEvent::Committed(_)))
+        .unwrap();
+    let published = trace
+        .iter()
+        .position(|e| {
+            matches!(
+                e,
+                CrashEvent::Barrier {
+                    site: "command_hot",
+                    phase: "publish",
+                    ..
+                }
+            )
+        })
+        .unwrap();
+    assert!(committed < published);
+    assert!(store.test_hot().iter().any(|(id, _)| *id == doc));
+    store.test_check_hot().unwrap();
 }

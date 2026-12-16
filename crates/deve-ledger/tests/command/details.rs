@@ -8,6 +8,7 @@ use deve_ledger::store::codec::{
 };
 use deve_ledger::store::{
     CommandSettlement, DeviceSignError, FramePlan, PageAnswer, Prepared, RequestStatus, Result,
+    StoreError,
 };
 use deve_model::code::Code;
 use deve_model::request::{Command, CommandBase, EditInput, Splice as EditSplice};
@@ -428,6 +429,95 @@ fn command_streamed_second_pass_mismatch_is_atomic() {
     assert!(matches!(
         answer,
         Err(deve_ledger::store::StoreError::StoreCorrupt(
+            "streamed detail changed between passes"
+        ))
+    ));
+    store = db.restart(store);
+    assert_eq!(tables(&store), before);
+}
+
+#[test]
+fn command_streamed_second_pass_rejects_inexact_iterator_length() {
+    struct Miscount<I>(I, isize);
+    impl<I: ExactSizeIterator> Iterator for Miscount<I> {
+        type Item = I::Item;
+
+        fn next(&mut self) -> Option<Self::Item> {
+            self.0.next()
+        }
+
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            let len = self.0.len().saturating_add_signed(self.1);
+            (len, Some(len))
+        }
+    }
+    impl<I: ExactSizeIterator> ExactSizeIterator for Miscount<I> {}
+
+    let world = World::build();
+    for offset in [-1, 1] {
+        let (db, mut store) = Database::create();
+        initialized(&mut store, &world);
+        let before = tables(&store);
+        let second_pass = Cell::new(false);
+        let detail = CommandDetail::Stream(Box::new(|out: &mut DetailWriter<'_>| {
+            // The same 2048 rows would produce the same byte length on both passes.
+            let nodes = (0..2048).map(|i| (NodeId(numbered(i)), None, None));
+            let offset = if second_pass.replace(true) { offset } else { 0 };
+            out.tree_positions(Miscount(nodes, offset))
+        }));
+        let answer = store.settle_command(request("D1", 1), repo("R1"), [1; 32], CLOCK, |_| {
+            Ok(Prepared::<NoPlan>::Refused {
+                code: Code::BaseConflictRunBroken,
+                detail,
+            })
+        });
+        assert!(
+            matches!(
+                answer,
+                Err(StoreError::StoreCorrupt("streamed detail count"))
+            ),
+            "iterator length offset {offset}: {answer:?}"
+        );
+        store = db.restart(store);
+        assert_eq!(tables(&store), before);
+    }
+}
+
+#[test]
+fn command_streamed_second_pass_rejects_changed_item_total() {
+    let world = World::build();
+    let (db, mut store) = Database::create();
+    initialized(&mut store, &world);
+    let before = tables(&store);
+    let second_pass = Cell::new(false);
+    let detail = CommandDetail::Stream(Box::new(|out: &mut DetailWriter<'_>| {
+        // Each bare node occupies 34 bytes. Trade 34 name bytes for a second node.
+        if second_pass.replace(true) {
+            out.tree_positions(
+                [
+                    (NodeId(numbered(1)), Some((NodeId::ROOT, "a")), None),
+                    (NodeId(numbered(2)), None, None),
+                ]
+                .into_iter(),
+            )
+        } else {
+            let name = "a".repeat(35);
+            out.tree_positions(std::iter::once((
+                NodeId(numbered(1)),
+                Some((NodeId::ROOT, name.as_str())),
+                None,
+            )))
+        }
+    }));
+    let answer = store.settle_command(request("D1", 1), repo("R1"), [1; 32], CLOCK, |_| {
+        Ok(Prepared::<NoPlan>::Refused {
+            code: Code::BaseConflictRunBroken,
+            detail,
+        })
+    });
+    assert!(matches!(
+        answer,
+        Err(StoreError::StoreCorrupt(
             "streamed detail changed between passes"
         ))
     ));

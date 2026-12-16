@@ -1,10 +1,10 @@
-use super::harness::{frame, ledger, node};
+use super::harness::{frame, ledger, node, signed};
 use super::support::{World, branch};
 use super::*;
 use deve_crdt::text::{ReferenceText, TextReplica};
 use deve_crdt::tree::{MoveTree, TreeReplica};
 use deve_ledger::store::{
-    ChangeSink, CrashEvent, DeliveryBudget, DeliverySliceLimits, LiveCutInvalid, Reader,
+    Admission, ChangeSink, CrashEvent, DeliveryBudget, DeliverySliceLimits, LiveCutInvalid, Reader,
     StoreError, with_crash_observer,
 };
 use deve_ledger::{Response, State};
@@ -231,7 +231,7 @@ fn command_read_cut_keeps_history_and_heads_coherent_with_appends() {
                 Ok(true)
             })?;
             assert_eq!(tail, [(old.0 + 1, world.id("tX"))]);
-            assert!(cut.covers_l(world.id("tX"), world.id("g1"))?);
+            assert_eq!(cut.covers_l(world.id("tX"), world.id("g1"))?, Some(true));
             Ok(())
         })
         .unwrap();
@@ -375,47 +375,85 @@ fn command_view_updates_use_commit_runs() {
     }
     let world = World::build();
     let (_db, mut store) = Database::create();
-    let [g, c, t, x] = ["g1", "c0", "t0", "tX"].map(|id| frame(world.get(id)));
-    store.deliver_batch(&[&g, &c, &t], CLOCK).unwrap();
+    let [g, k, c, t] = ["g1", "g2", "c0", "t0"].map(|id| frame(world.get(id)));
+    store.deliver_batch(&[&g, &k, &c, &t], CLOCK).unwrap();
     let doc = node(&world, "c0");
     let reader = store.reader();
     let frontier = [world.id("t0")].into_iter().collect();
-    let (mut text, _) = reader
-        .text_view(doc, &frontier, BranchId::MAIN)
-        .unwrap()
+    let b = branch("B");
+    let views = [BranchId::MAIN, b].map(|branch| {
+        let (text, _) = reader.text_view(doc, &frontier, branch).unwrap().unwrap();
+        let (tree, _) = reader.tree_view(&frontier, branch).unwrap().unwrap();
+        (branch, text, tree)
+    });
+    let mut tree_edit = world.get("m1").op.clone();
+    tree_edit.branch = b;
+    let tree_edit = signed(tree_edit, "D1");
+    let [proposal, main] = ["k1", "tX"].map(|id| frame(world.get(id)));
+    let slice = store
+        .deliver_product_slice(
+            &[&proposal, &main, &frame(&tree_edit)],
+            cap(4, usize::MAX),
+            CLOCK,
+        )
         .unwrap();
-    let (mut tree, _) = reader
-        .tree_view(&frontier, BranchId::MAIN)
-        .unwrap()
-        .unwrap();
-    let info = store
-        .deliver_product_slice(&[&x], cap(4, usize::MAX), CLOCK)
-        .unwrap()
-        .commit
-        .unwrap();
-    let mut sink = Sink(Vec::new());
-    assert!(reader.update_text(&mut text, &info, &mut sink).unwrap());
-    assert!(reader.update_tree(&mut tree, &info).unwrap());
-    assert_eq!(sink.0, [(0, world.id("tX"), 0, 1)]);
-    let frontier = [world.id("tX")].into_iter().collect();
+    assert_eq!(slice.consumed, 3);
+    let info = slice.commit.unwrap();
     assert_eq!(
-        text.text(),
-        reader
-            .text_view(doc, &frontier, BranchId::MAIN)
-            .unwrap()
-            .unwrap()
-            .0
-            .text()
+        info.admissions,
+        [
+            Admission {
+                id: world.id("k1"),
+                target: Target::Doc(doc),
+                branch: b
+            },
+            Admission {
+                id: world.id("tX"),
+                target: Target::Doc(doc),
+                branch: BranchId::MAIN
+            },
+            Admission {
+                id: tree_edit.id,
+                target: Target::Tree,
+                branch: b
+            },
+        ],
+        "first admissions preserve targets and branches"
     );
-    assert_eq!(
-        tree.nodes(),
-        reader
-            .tree_view(&frontier, BranchId::MAIN)
-            .unwrap()
-            .unwrap()
-            .0
-            .nodes()
-    );
+    for (branch, mut text, mut tree) in views {
+        let mut sink = Sink(Vec::new());
+        assert!(reader.update_text(&mut text, &info, &mut sink).unwrap());
+        assert!(reader.update_tree(&mut tree, &info).unwrap());
+        let (cold_text, cold_tree) = reader
+            .at_cut(|cut| {
+                let text_heads = cut.heads(Target::Doc(doc), branch)?;
+                let tree_heads = cut.heads(Target::Tree, branch)?;
+                Ok((
+                    cut.text_view(doc, &text_heads, branch)?.unwrap().0,
+                    cut.tree_view(&tree_heads, branch)?.unwrap().0,
+                ))
+            })
+            .unwrap();
+        assert_eq!(
+            text.text(),
+            cold_text.text(),
+            "updated text differs from cold view on {branch:?}"
+        );
+        assert!(text.visible_runs().eq(cold_text.visible_runs()));
+        assert_eq!(
+            tree.nodes(),
+            cold_tree.nodes(),
+            "updated tree differs from cold view on {branch:?}"
+        );
+        if branch == BranchId::MAIN {
+            assert_eq!(sink.0, [(0, world.id("tX"), 0, 1)]);
+        } else {
+            assert_eq!(
+                sink.0.iter().map(|entry| entry.1).collect::<Vec<_>>(),
+                [world.id("k1"), world.id("tX")]
+            );
+        }
+    }
 }
 
 fn recv<T>(rx: &Receiver<T>) -> T {

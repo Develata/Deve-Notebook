@@ -2,6 +2,7 @@
 
 use super::disk::{ReadRows, Tab};
 use super::lifecycle::Versions;
+use super::reach::{Index, Query};
 use super::stop::Stop;
 use super::{AdmittedHeader, Result, Store, StoreError, TextView, TreeView, ViewReplayWork};
 use deve_model::{BranchId, DocId, Frontier, Op, OpId, RepoId, Target};
@@ -93,6 +94,10 @@ impl Drop for DatabaseOwner {
 }
 
 /// Concurrent handle for committed snapshots, sharing the writer's stop.
+///
+/// Closing or dropping the [`Store`] on the same thread inside a reader
+/// callback (including a text update's change sink) deadlocks. Close waits
+/// for the callback's read to finish.
 #[derive(Clone)]
 pub struct Reader {
     db: Weak<Database>,
@@ -175,6 +180,8 @@ impl Reader {
 
     /// Compose a page from one committed snapshot. The snapshot cannot
     /// escape the closure, so a caller releases it before sending a page.
+    /// Closing or dropping the store inside this closure on the same thread
+    /// deadlocks.
     pub fn at_cut<T>(&self, read: impl for<'cut> FnOnce(ReadCut<'cut>) -> Result<T>) -> Result<T> {
         self.read(|rows| {
             read(ReadCut {
@@ -186,6 +193,9 @@ impl Reader {
 }
 
 /// Queryable facts from a single committed read transaction.
+///
+/// Closing or dropping the [`Store`] inside this cut's reader closure on the
+/// same thread deadlocks because close waits for the closure to return.
 pub struct ReadCut<'a> {
     rows: &'a ReadRows,
     versions: &'a Versions,
@@ -202,25 +212,27 @@ impl ReadCut<'_> {
         super::command_cut::admitted_op(self.rows, self.versions, id)
     }
 
-    /// Inclusive L membership for admitted IDs.
-    pub fn covers_l(&self, head: OpId, id: OpId) -> Result<bool> {
-        super::reach::Query::new(self.rows, super::reach::Index::L).head_covers(head, id)
+    /// Inclusive L membership, or `None` if either ID is not admitted.
+    pub fn covers_l(&self, head: OpId, id: OpId) -> Result<Option<bool>> {
+        super::command_cut::checked_covers(self.rows, Index::L, head, id)
     }
 
-    /// Inclusive R membership for admitted IDs.
-    pub fn covers_r(&self, head: OpId, id: OpId) -> Result<bool> {
-        super::reach::Query::new(self.rows, super::reach::Index::R).head_covers(head, id)
+    /// Inclusive R membership, or `None` if either ID is not admitted.
+    pub fn covers_r(&self, head: OpId, id: OpId) -> Result<Option<bool>> {
+        super::command_cut::checked_covers(self.rows, Index::R, head, id)
     }
 
-    /// L-maximal elements of an admitted set.
-    pub fn maximal_l(&self, set: &Frontier) -> Result<Frontier> {
-        super::command_cut::maximal(self.rows, set, |head, id| self.covers_l(head, id))
+    /// L-maximal elements, or `None` if any member is not admitted.
+    pub fn maximal_l(&self, set: &Frontier) -> Result<Option<Frontier>> {
+        let query = Query::new(self.rows, Index::L);
+        super::command_cut::maximal(self.rows, set, |head, id| query.head_covers(head, id))
     }
 
     /// Visible R heads of a text or tree target at this snapshot's tip.
     pub fn heads(&self, target: Target, branch: BranchId) -> Result<Frontier> {
+        let query = Query::new(self.rows, Index::R);
         super::command_cut::branch_heads(self.rows, target, branch, |head, id| {
-            self.covers_r(head, id)
+            query.head_covers(head, id)
         })
     }
 

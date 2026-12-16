@@ -100,7 +100,7 @@ reads! {
     headers,
     /// Admitted body queries.
     bodies,
-    /// Inclusive L or R membership probes.
+    /// Inclusive L or R membership probes, including calls with non-admitted IDs.
     membership,
     /// L maxima queries.
     maxima,
@@ -234,14 +234,16 @@ impl<'cut> CommandCut<'cut> {
         admitted_op(self.rows, self.versions, id)
     }
 
-    /// Inclusive membership under both dependency edges. IDs must be admitted.
-    pub fn covers_l(&self, head: OpId, id: OpId) -> Result<bool> {
-        self.covers(Index::L, head, id)
+    /// Inclusive membership under both dependency edges, or `None` if either ID is not admitted.
+    pub fn covers_l(&self, head: OpId, id: OpId) -> Result<Option<bool>> {
+        self.count(|r| r.membership += 1);
+        checked_covers(self.rows, Index::L, head, id)
     }
 
-    /// Inclusive membership under own-DAG parents. IDs must be admitted.
-    pub fn covers_r(&self, head: OpId, id: OpId) -> Result<bool> {
-        self.covers(Index::R, head, id)
+    /// Inclusive membership under own-DAG parents, or `None` if either ID is not admitted.
+    pub fn covers_r(&self, head: OpId, id: OpId) -> Result<Option<bool>> {
+        self.count(|r| r.membership += 1);
+        checked_covers(self.rows, Index::R, head, id)
     }
 
     fn covers(&self, index: Index, head: OpId, id: OpId) -> Result<bool> {
@@ -249,17 +251,17 @@ impl<'cut> CommandCut<'cut> {
         Query::new(self.rows, index).head_covers(head, id)
     }
 
-    /// Inclusion-maximal members of an admitted set under L.
-    pub fn maximal_l(&self, set: &Frontier) -> Result<Frontier> {
+    /// Inclusion-maximal members under L, or `None` if any member is not admitted.
+    pub fn maximal_l(&self, set: &Frontier) -> Result<Option<Frontier>> {
         self.count(|r| r.maxima += 1);
-        maximal(self.rows, set, |head, id| self.covers_l(head, id))
+        maximal(self.rows, set, |head, id| self.covers(Index::L, head, id))
     }
 
     /// Per-target visible R heads at the cut.
     pub fn heads(&self, target: Target, branch: BranchId) -> Result<Frontier> {
         self.count(|r| r.heads += 1);
         branch_heads(self.rows, target, branch, |head, id| {
-            self.covers_r(head, id)
+            self.covers(Index::R, head, id)
         })
     }
 
@@ -375,11 +377,28 @@ pub(super) fn admitted_op<T: ReadableTable<Key, Value>>(
     Ok(Some(decoded.op))
 }
 
+pub(super) fn checked_covers<T: ReadableTable<Key, Value>>(
+    rows: &Rows<T>,
+    index: Index,
+    head: OpId,
+    id: OpId,
+) -> Result<Option<bool>> {
+    if !rows.is_admitted(&head)? || (id != head && !rows.is_admitted(&id)?) {
+        return Ok(None);
+    }
+    Query::new(rows, index).head_covers(head, id).map(Some)
+}
+
 pub(super) fn maximal<T: ReadableTable<Key, Value>>(
     rows: &Rows<T>,
     set: &Frontier,
     mut covers: impl FnMut(OpId, OpId) -> Result<bool>,
-) -> Result<Frontier> {
+) -> Result<Option<Frontier>> {
+    for id in set.iter() {
+        if !rows.is_admitted(id)? {
+            return Ok(None);
+        }
+    }
     let mut by_height = Vec::with_capacity(set.len());
     for &id in set.iter() {
         let row = rows.required(Tab::Heights, &id.0)?;
@@ -399,7 +418,7 @@ pub(super) fn maximal<T: ReadableTable<Key, Value>>(
         }
         maximal.push((height, candidate));
     }
-    Ok(maximal.into_iter().map(|(_, id)| id).collect())
+    Ok(Some(maximal.into_iter().map(|(_, id)| id).collect()))
 }
 
 pub(super) fn branch_heads<T: ReadableTable<Key, Value>>(

@@ -35,13 +35,23 @@ impl From<Detail> for CommandDetail<'_> {
 }
 
 impl CommandDetail<'_> {
-    pub(in crate::store) fn emit(&self, emit: &mut dyn FnMut(&[u8]) -> Result<()>) -> Result<u16> {
-        let mut writer = DetailWriter { emit, tag: None };
+    pub(in crate::store) fn emit(
+        &self,
+        emit: &mut dyn FnMut(&[u8]) -> Result<()>,
+    ) -> Result<(u16, u64)> {
+        let mut writer = DetailWriter {
+            emit,
+            tag: None,
+            items: 0,
+        };
         match self {
             Self::Value(detail) => writer.value(detail)?,
             Self::Stream(source) => source.emit(&mut writer)?,
         }
-        writer.tag.ok_or_else(|| bad("missing detail"))
+        Ok((
+            writer.tag.ok_or_else(|| bad("missing detail"))?,
+            writer.items,
+        ))
     }
 }
 
@@ -50,6 +60,7 @@ impl CommandDetail<'_> {
 pub struct DetailWriter<'a> {
     emit: &'a mut dyn FnMut(&[u8]) -> Result<()>,
     tag: Option<u16>,
+    items: u64,
 }
 
 /// Fixed fields of one conflict hunk.
@@ -86,14 +97,34 @@ impl DetailWriter<'_> {
         self.bytes(&value.to_be_bytes())
     }
 
-    fn ids(&mut self, ids: impl ExactSizeIterator<Item = OpId>) -> Result<()> {
-        self.u64(ids.len() as u64)?;
-        let mut order = Order::default();
-        for id in ids {
-            order.push(id)?;
-            self.bytes(&id.0)?;
+    fn count(&mut self, count: u64) -> Result<()> {
+        self.items = self
+            .items
+            .checked_add(count)
+            .ok_or_else(|| bad("streamed detail count"))?;
+        self.u64(count)
+    }
+
+    fn entries<I: ExactSizeIterator>(
+        &mut self,
+        entries: I,
+        mut write: impl FnMut(&mut Self, I::Item) -> Result<()>,
+    ) -> Result<()> {
+        let mut left = entries.len() as u64;
+        self.count(left)?;
+        for entry in entries {
+            take(&mut left)?;
+            write(self, entry)?;
         }
-        Ok(())
+        exhausted(left)
+    }
+
+    fn ids(&mut self, ids: impl ExactSizeIterator<Item = OpId>) -> Result<()> {
+        let mut order = Order::default();
+        self.entries(ids, |output, id| {
+            order.push(id)?;
+            output.bytes(&id.0)
+        })
     }
 
     /// Write an existing typed value through its canonical encoder.
@@ -116,20 +147,18 @@ impl DetailWriter<'_> {
         if ranges.len() == 0 {
             return Err(bad("empty overlaps"));
         }
-        self.u64(ranges.len() as u64)?;
         let mut order = Order::default();
-        for range in ranges {
+        self.entries(ranges, |output, range| {
             order.push(range)?;
             check_range(range)?;
             if range.reason == RangeReason::AmbiguousSlide {
                 return Err(bad("overlap reason"));
             }
-            self.u32(range.splice_index)?;
-            self.u32(range.lo)?;
-            self.u32(range.hi)?;
-            self.u8(range.reason as u8)?;
-        }
-        Ok(())
+            output.u32(range.splice_index)?;
+            output.u32(range.lo)?;
+            output.u32(range.hi)?;
+            output.u8(range.reason as u8)
+        })
     }
 
     /// Emit tree placements in strictly increasing node order. Positions
@@ -141,21 +170,20 @@ impl DetailWriter<'_> {
         >,
     ) -> Result<()> {
         self.start(0x12)?;
-        self.u64(nodes.len() as u64)?;
         let mut order = Order::default();
-        for (node, base, current) in nodes {
+        self.entries(nodes, |output, (node, base, current)| {
             order.push(node)?;
-            self.bytes(&node.0)?;
+            output.bytes(&node.0)?;
             for position in [base, current] {
-                self.u8(u8::from(position.is_some()))?;
+                output.u8(u8::from(position.is_some()))?;
                 if let Some((parent, name)) = position {
-                    self.bytes(&parent.0)?;
-                    self.u32(u32::try_from(name.len()).map_err(|_| bad("position name"))?)?;
-                    self.bytes(name.as_bytes())?;
+                    output.bytes(&parent.0)?;
+                    output.u32(u32::try_from(name.len()).map_err(|_| bad("position name"))?)?;
+                    output.bytes(name.as_bytes())?;
                 }
             }
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     /// Emit a signing refusal with candidates and revocations in ID order.
@@ -169,19 +197,17 @@ impl DetailWriter<'_> {
     {
         self.start(0x13)?;
         self.u8(reason as u8)?;
-        self.u64(candidates.len() as u64)?;
         let mut order = Order::default();
-        for (grant, expiry, revocations) in candidates {
+        self.entries(candidates, |output, (grant, expiry, revocations)| {
             order.push(grant)?;
-            self.bytes(&grant.0)?;
+            output.bytes(&grant.0)?;
             let expiry = expiry.filter(|t| *t != 0);
-            self.u8(u8::from(expiry.is_some()))?;
+            output.u8(u8::from(expiry.is_some()))?;
             if let Some(expiry) = expiry {
-                self.u64(expiry)?;
+                output.u64(expiry)?;
             }
-            self.ids(revocations)?;
-        }
-        Ok(())
+            output.ids(revocations)
+        })
     }
 
     /// Emit a range conflict from ordered Frontier, splice and hunk sources.
@@ -204,7 +230,7 @@ impl DetailWriter<'_> {
             self.ids(frontier)?;
         }
         self.u8(1)?;
-        self.u64(splice_count)?;
+        self.count(splice_count)?;
         let mut writer = SplicesWriter {
             output: self,
             left: splice_count,
@@ -212,7 +238,7 @@ impl DetailWriter<'_> {
         };
         splices(&mut writer)?;
         exhausted(writer.left)?;
-        self.u64(hunk_count)?;
+        self.count(hunk_count)?;
         let mut writer = HunksWriter {
             output: self,
             left: hunk_count,
@@ -227,7 +253,7 @@ impl DetailWriter<'_> {
         count: u64,
         write: impl FnOnce(&mut SegmentsWriter<'_, '_>) -> Result<()>,
     ) -> Result<()> {
-        self.u64(count)?;
+        self.count(count)?;
         let mut writer = SegmentsWriter {
             output: self,
             left: count,
@@ -314,9 +340,8 @@ impl HunksWriter<'_, '_> {
         output.anchor(left)?;
         output.anchor(right)?;
         output.segments(intruding_count, intruding)?;
-        output.u64(missing.len() as u64)?;
         let mut previous: Option<Missing> = None;
-        for miss in missing {
+        output.entries(missing, |output, miss| {
             if let Some(last) = previous
                 && last.left == miss.left
                 && last.right == miss.right
@@ -327,16 +352,15 @@ impl HunksWriter<'_, '_> {
             previous = Some(miss);
             output.run(miss.run)?;
             output.anchor(miss.left)?;
-            output.anchor(miss.right)?;
-        }
-        output.u64(starts.len() as u64)?;
+            output.anchor(miss.right)
+        })?;
         let mut first = None;
         let mut order = Order::default();
-        for start in starts {
+        output.entries(starts, |output, start| {
             first.get_or_insert(start);
             order.push(start)?;
-            output.u32(start)?;
-        }
+            output.u32(start)
+        })?;
         if range.reason == RangeReason::AmbiguousSlide
             && (first != Some(lo)
                 || first != Some(range.lo)
@@ -370,10 +394,9 @@ impl SegmentsWriter<'_, '_> {
         self.previous_hi = Some(hi);
         self.output.u32(lo)?;
         self.output.u32(hi)?;
-        self.output.u64(runs.len() as u64)?;
         let mut width = u64::from(hi - lo);
         let mut previous = None;
-        for run in runs {
+        self.output.entries(runs, |output, run| {
             if let Some(last) = previous
                 && adjacent(last, run)?
             {
@@ -383,8 +406,8 @@ impl SegmentsWriter<'_, '_> {
             width = width
                 .checked_sub(u64::from(run.len))
                 .ok_or_else(|| bad("segment run length"))?;
-            self.output.run(run)?;
-        }
+            output.run(run)
+        })?;
         if width != 0 {
             return Err(bad("segment run length"));
         }

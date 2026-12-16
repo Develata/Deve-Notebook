@@ -459,7 +459,7 @@ impl Trial {
         for index in 0..count {
             let op = plan.body(index)?;
             for dep in dependencies(&op) {
-                if !earlier.contains(dep) && !admitted(rows, dep)? {
+                if !earlier.contains(dep) && !rows.is_admitted(dep)? {
                     return Err(StoreError::StoreCorrupt("command plan dependency"));
                 }
             }
@@ -632,6 +632,9 @@ impl Trial {
                     Some(State::Parked) | None => {
                         unsatisfied = true;
                         if !failed.contains(dep) && !explained.contains(dep) {
+                            // Preflight makes every unsatisfied dependency an earlier
+                            // built op. An absent one was rejected or copy-refused,
+                            // and build order already checked every parked one.
                             return Err(StoreError::StoreCorrupt("unexplained command parking"));
                         }
                     }
@@ -646,10 +649,4 @@ impl Trial {
         }
         Ok(())
     }
-}
-
-fn admitted(rows: &WriteRows<'_>, id: &OpId) -> Result<bool> {
-    Ok(rows
-        .record(id)?
-        .is_some_and(|record| record.state == State::Admitted))
 }
