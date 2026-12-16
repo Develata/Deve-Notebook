@@ -64,6 +64,7 @@ Each command vector carries:
 | C8 | `doc.edit`: insert U+0000 at the end | `store_C7` | committed; U+0000 in text is legal |
 | AC1 | `anchor.create`, empty base | `store_S` | committed: `parents` empty, `auth_deps {gH}`, an empty Frontier. It is no longer `AN3`. |
 | AC2 | `anchor.create`, base `{t0}` | `store_S` | committed: `auth_deps = max_L({gH, t0}) = {gH, t0}`, Frontier `{t0}`. The JSON lists `t0` first: name arrays follow raw `OpId` order, as the body does. |
+| AC3 | `anchor.create`, base `{gH, t0}` | `store_S` | committed: `auth_deps {gH, t0}`, Frontier `{gH, t0}`. The only legal vector whose sets hold two IDs: `B`'s base and the payload's Frontier, each in raw `OpId` order (`t0` first). Added 2026-12-16 at the owner's request ("三件事按你的建议办"). |
 | UN1 | `undo.intent` | `store_S` | committed: `Undo(P, t0)`, `parents {t0}`, `auth_deps {gH}` |
 | RD1 | `redo.ops`, an empty set | `store_S` | `InvalidRevert`, recorded |
 | AL1 | `branch.alias.put`, no `expected` | `store_S` | committed, with no ops (`gH` covers `B`) |
@@ -209,6 +210,16 @@ It exits 0 only if every check below passes. Each is an explicit check, or a str
 | The decoder returns a wrong method for X1's `a/b` only (the r2 re-review) | X1 does not decode back (its header) |
 | `gH` without `TREE` (the r2 re-review) | `store_S`: no signing grant |
 | `gH` with proposals `none` (the r2 re-review) | `store_S`: no signing grant |
+
+**Controls for AC3** (2026-12-16), run the same way, each in `--check` and generate mode (12 runs, each exit 1; the unmutated copy exit 0). The same three mutations run on the generator before AC3 (`c75f22a6a`): the first exited 1 there too (at N4), the other two exited 0, so AC3 is what catches them.
+
+| Mutation | Caught by | Before AC3 |
+|---|---|---|
+| The generator's decoder keeps the first ID of a set | AC3's field `B` does not decode back | caught (N4) |
+| The anchor payload's Frontier keeps the first base ID | AC3's built op: 289 bytes, not 321 | survived |
+| The typed base kept in the given order, not sorted | `set32`: not strictly increasing (AC3) | survived |
+
+On the Rust side, with `deve-model`'s command codec mutated and restored by SHA-256, `command_form_p5_catalog_vectors` fails on AC3 when the reader keeps the first ID of a set and when the writer writes the base's first ID only (`command_form_redo_encodes_nonempty_sets_in_raw_order` fails on both too).
 
 ## Evidence class
 

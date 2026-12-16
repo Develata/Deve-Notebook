@@ -858,6 +858,17 @@ def main():
         "base appears twice in the body",
         built_json(ac2_built, [([], ["gH", "t0"], 286)]))
 
+    # AC3: a base of two IDs, {gH, t0}, an antichain under L (AC2: neither is in the other's ledger past).
+    # The only legal vector whose sets hold more than one ID: B's base and the payload's Frontier, each a set32
+    # of two, in raw OpId order (t0 before gH); auth_deps = max_L({gH} ∪ {gH, t0}) = {gH, t0}.
+    ac3 = {"B": Bv(MAIN, [oid["gH"], oid["t0"]], intent(2017)), "name": "at-gH-t0", "message": ""}
+    check(len(ac3["B"]["base"]) == 2, "AC3: a base of two IDs")
+    ac3_built = build_anchor(lg, stores[S], r1, p, ac3)
+    put("AC3", "anchor.create", p, ac3, S,
+        "committed: one Anchor, parents none, auth_deps {gH, t0}, Frontier {gH, t0}." + S_EXP,
+        "a set of two IDs in B's base and in the payload's Frontier, each in raw OpId order",
+        built_json(ac3_built, [([], ["gH", "t0"], 321)]))
+
     # UN1: parents = the base's doc heads {t0}; witnesses {gH, c0}; c0 is covered only by the parent t0
     # (ledger_past(gH) = {g1}), so auth_deps = {gH}.
     un1 = {"B": Bv(MAIN, [oid["t0"]], intent(2008)), "target_author": p, "target_intent": b5_intent["t0"]}

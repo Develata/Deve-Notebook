@@ -83,6 +83,41 @@
    "request_len": 167,
    "store": "store_S"
   },
+  "AC3": {
+   "args": {
+    "B": {
+     "base": [
+      "t0",
+      "gH"
+     ],
+     "branch": "MAIN",
+     "intent": 2017
+    },
+    "message": "",
+    "name": "at-gH-t0"
+   },
+   "author": "P",
+   "built_ops": [
+    {
+     "auth_deps": [
+      "t0",
+      "gH"
+     ],
+     "body": "0001eaeef6fd567c6e27ad54d9418c2902375613c0042d02e349401936ad8f057b790000000000000000000000000000000000ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1500000000000000000000000000000000000000000000000000000000000000001176cb959c071d0b67fbaca94e521fd6b44c7330cd0ace9bcd1542905c6fed73a000000000000000000000000000007e100000000000000020aac3d8f8b127b8b6f0cbb7f352c5aaa0e6d104a77efdf3ea7278f5b7a3eb9b4176cb959c071d0b67fbaca94e521fd6b44c7330cd0ace9bcd1542905c6fed73a100000000861742d67482d743000000000000000020aac3d8f8b127b8b6f0cbb7f352c5aaa0e6d104a77efdf3ea7278f5b7a3eb9b4176cb959c071d0b67fbaca94e521fd6b44c7330cd0ace9bcd1542905c6fed73a",
+     "body_len": 321,
+     "op_id": "d88e2ea654aa88923217cb27534b4c0aad6ad103d5f2032daedc707a8c30d183",
+     "parents": []
+    }
+   ],
+   "digest": "2767006285a3a20b1828bd964e29b2d515edf3789e82cbfe518f92164693a9f9",
+   "expected": "committed: one Anchor, parents none, auth_deps {gH, t0}, Frontier {gH, t0}. Signed by K under gH.",
+   "method": "anchor.create",
+   "method_version": 1,
+   "note": "a set of two IDs in B's base and in the payload's Frontier, each in raw OpId order",
+   "request": "0001eaeef6fd567c6e27ad54d9418c2902375613c0042d02e349401936ad8f057b79010000000d616e63686f722e6372656174650001500000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000020aac3d8f8b127b8b6f0cbb7f352c5aaa0e6d104a77efdf3ea7278f5b7a3eb9b4176cb959c071d0b67fbaca94e521fd6b44c7330cd0ace9bcd1542905c6fed73a000000000000000000000000000007e10000000861742d67482d743000000000",
+   "request_len": 202,
+   "store": "store_S"
+  },
   "AL1": {
    "args": {
     "expected": null,
