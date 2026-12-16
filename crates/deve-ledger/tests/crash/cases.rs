@@ -26,6 +26,7 @@ pub enum Work {
     OtherRepository(RequestKey, Frames),
     Record(RequestKey, Box<RequestRecord>),
     Rebuild,
+    RecoverDerived,
     Read(DocId),
 }
 
@@ -166,6 +167,10 @@ impl Scenario {
                         .unwrap();
                 }
                 Work::Rebuild => store.as_mut().unwrap().rebuild_derived().unwrap(),
+                Work::RecoverDerived => {
+                    assert!(store.is_none());
+                    Store::recover_derived(path, repo("R1"), options(self.limits)).unwrap();
+                }
                 Work::Read(doc) => {
                     assert!(store.as_ref().unwrap().text(doc).unwrap().is_some());
                 }
@@ -366,7 +371,7 @@ pub fn scenario(name: &str, input: &str) -> Scenario {
             Work::Record(request(1), Box::new(wide_record())),
             None,
         )),
-        "rebuild" => {
+        "rebuild" | "recover-derived" => {
             setup.push(write(&["g1", "c0", "m1", "tm"]));
             let a = text_op(&world, "m1", insert(0, "x"), &[world.id("tm")], &[], 9501);
             let b = text_op(&world, "m1", insert(0, "y"), &[world.id("tm")], &[], 9502);
@@ -383,7 +388,12 @@ pub fn scenario(name: &str, input: &str) -> Scenario {
                 Work::Request(request(2), wires(&world, &["tm"])),
                 timed,
             ));
-            steps.push(step(Work::Rebuild, None));
+            let work = if name == "rebuild" {
+                Work::Rebuild
+            } else {
+                Work::RecoverDerived
+            };
+            steps.push(step(work, None));
         }
         "load-open" | "load-restore" | "load-judge" | "load-read" => {
             let t0 = world.get("t0");
@@ -450,7 +460,10 @@ pub fn scenario(name: &str, input: &str) -> Scenario {
         }
         _ => panic!("unknown crash case {name}"),
     }
-    if !matches!(name, "create" | "raise" | "open-missing") {
+    if !matches!(
+        name,
+        "create" | "raise" | "open-missing" | "recover-derived"
+    ) {
         steps.insert(0, step(Work::Open(limits), None));
     }
     Scenario {

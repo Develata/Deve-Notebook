@@ -15,7 +15,7 @@ const PRIMARY: [&str; 8] = [
     "rejected_seen",
     "aliases",
 ];
-const OTHER_DERIVED: [&str; 9] = [
+const OTHER_DERIVED: [&str; 12] = [
     "docs",
     "waiting",
     "grants_by_grantee",
@@ -25,6 +25,9 @@ const OTHER_DERIVED: [&str; 9] = [
     "counters",
     "delivery",
     "claim_ops",
+    "heights",
+    "history_order",
+    "intents",
 ];
 
 type Table = Vec<(Vec<u8>, Vec<u8>)>;
@@ -266,10 +269,15 @@ fn check_rebuild(damage: Damage) {
                     );
                 }
             });
-            let missing = if only_node { "reach_L_node" } else { "docs" };
-            assert!(
-                matches!(Store::open(&dir.0, repo("R1"), options, NO_TIME), Err(StoreError::StoreCorrupt(t)) if t == missing)
-            );
+            let refused = Store::open(&dir.0, repo("R1"), options, NO_TIME);
+            if only_node {
+                assert!(matches!(
+                    refused,
+                    Err(StoreError::StoreCorrupt("reach_L_node"))
+                ));
+            } else {
+                assert!(matches!(refused, Err(StoreError::DerivedMissing)));
+            }
             assert!(matches!(
                 Store::recover_derived(&dir.0, repo("R2"), options),
                 Err(StoreError::PinMismatch)
