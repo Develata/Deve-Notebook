@@ -1,0 +1,561 @@
+use super::*;
+use deve_core::{CommitEvent, Node, ReadError, TextChange, ViewDelta};
+use deve_ledger::Ledger;
+use deve_ledger::store::{DeliveryBudget, StoreError, ViewUpdateFault, with_view_update_fault};
+use deve_model::{ActorId, Target};
+use proptest::prelude::*;
+use std::collections::BTreeMap;
+
+#[test]
+fn views_no_visible_tree_change_advances_version() {
+    let w = World::build();
+    let (_dir, mut e) = engine(u64::MAX);
+    admit_names(&mut e, &w, &["g1", "c0"]);
+    let stream = e.subscribe(MAIN, Scope::Tree).unwrap();
+    let before = e.view_get(MAIN, &At::Tip, Scope::Tree, None, ALL).unwrap();
+    let mut noop = w.get("c0").op.clone();
+    noop.intent = IntentId::from_u64(1120);
+    noop.parents = f(&w, ["c0"]);
+    noop.auth_deps = Frontier::root();
+    let Payload::Move(mv) = &mut noop.payload else {
+        unreachable!()
+    };
+    mv.child = deve_model::NodeRef::Existing(id(&w, "c0"));
+    let noop = signed(noop, "D1");
+    let result = deliver(&mut e, &[&noop]);
+    assert_eq!(result.responses, [Response::New(State::Admitted)]);
+    let event = stream.try_recv().unwrap();
+    admitted_event(&result, &event);
+    let after = e.view_get(MAIN, &At::Tip, Scope::Tree, None, ALL).unwrap();
+    assert_eq!(before.items, after.items);
+    assert_eq!(after.version, [noop.id].into());
+    assert_eq!(event.views[0].version, after.version);
+    assert_eq!(event.views[0].delta, ViewDelta::Tree(Vec::new()));
+}
+
+fn history_height(ledger: &Ledger, id: OpId, cache: &mut BTreeMap<OpId, u64>) -> u64 {
+    if let Some(&height) = cache.get(&id) {
+        return height;
+    }
+    let op = ledger.op(&id).unwrap();
+    let height = op
+        .parents
+        .iter()
+        .chain(op.auth_deps.iter())
+        .map(|&dependency| history_height(ledger, dependency, cache) + 1)
+        .max()
+        .unwrap_or(0);
+    cache.insert(id, height);
+    height
+}
+
+fn admitted_event(slice: &DeliverySlice, event: &CommitEvent) {
+    let commit = slice.commit.as_ref().unwrap();
+    assert_eq!(event.position, commit.position());
+    assert_eq!(event.admissions, commit.admissions);
+    assert!(!event.reset);
+}
+
+#[test]
+fn views_lru_budget_proof_and_rebuild() {
+    let w = World::build();
+    let doc = Scope::Document(id(&w, "c0"));
+    for budget in [0, 5_200, u64::MAX] {
+        let (_dir, mut e) = engine(budget);
+        let wanted = [MAIN, branch("B"), branch("C")];
+        assert!(e.test_cache_state(MAIN, Scope::Tree).is_some());
+        admit_names(&mut e, &w, &["g1", "c0", "t0", "g2", "k1"]);
+        for branch in wanted {
+            e.view_get(branch, &At::Tip, doc, None, ALL).unwrap();
+        }
+        assert_eq!(e.test_cache_state(branch("C"), doc).is_some(), budget != 0);
+        assert_eq!(e.test_cache_state(MAIN, doc).is_some(), budget == u64::MAX);
+        assert_eq!(
+            e.test_cache_state(branch("B"), doc).is_some(),
+            budget == u64::MAX
+        );
+        e.view_get(branch("C"), &At::Tip, Scope::Tree, None, ALL)
+            .unwrap();
+        assert_eq!(
+            e.test_cache_state(branch("C"), Scope::Tree).is_some(),
+            budget != 0
+        );
+        assert!(e.test_cache_state(MAIN, Scope::Tree).is_some());
+        let before = document(&mut e, MAIN, &At::Tip, id(&w, "c0"));
+        e.rebuild_derived().unwrap();
+        for branch in wanted {
+            assert!(e.test_cache_state(branch, doc).is_none());
+            assert!(e.test_cache_state(branch, Scope::Tree).is_none());
+        }
+        assert_eq!(document(&mut e, MAIN, &At::Tip, id(&w, "c0")), before);
+    }
+}
+
+#[test]
+fn views_stale_version_proof_is_rejected() {
+    let w = World::build();
+    let (_dir, mut e) = engine(u64::MAX);
+    let doc = id(&w, "c0");
+    admit_names(&mut e, &w, &["g1", "c0", "t0"]);
+    assert_eq!(document(&mut e, MAIN, &At::Tip, doc).1.text, "ab");
+    let stale = e.test_cache_state(MAIN, Scope::Document(doc)).unwrap();
+    e.test_skip_next_commit_info();
+    admit_names(&mut e, &w, &["tX"]);
+    assert_eq!(
+        e.test_cache_state(MAIN, Scope::Document(doc)).unwrap(),
+        stale
+    );
+    e.take_view_work();
+    assert_eq!(document(&mut e, MAIN, &At::Tip, doc).1.text, "Xab");
+    let work = e.take_view_work();
+    assert_eq!(work.loads, 1);
+    assert_eq!(work.hits, 0);
+    assert_eq!(
+        e.test_cache_state(MAIN, Scope::Document(doc)).unwrap().1,
+        f(&w, ["tX"])
+    );
+}
+
+#[test]
+fn views_gap_drops_entries_and_reports_a_reset() {
+    let w = World::build();
+    let (_dir, mut e) = engine(u64::MAX);
+    let doc = Scope::Document(id(&w, "c0"));
+    admit_names(&mut e, &w, &["g1", "c0", "t0"]);
+    let subscription = e.subscribe(MAIN, doc).unwrap();
+    e.view_get(MAIN, &At::Tip, doc, None, ALL).unwrap();
+    e.test_skip_next_commit_info();
+    admit_names(&mut e, &w, &["tX"]);
+    assert!(subscription.try_recv().is_err());
+    admit_names(&mut e, &w, &["g7"]);
+    let reset = subscription.try_recv().unwrap();
+    assert!(reset.reset);
+    assert!(reset.views.is_empty());
+    assert_eq!(reset.admissions[0].id, w.id("g7"));
+    assert!(e.test_cache_state(MAIN, doc).is_none());
+    assert_eq!(document(&mut e, MAIN, &At::Tip, id(&w, "c0")).1.text, "Xab");
+}
+
+#[test]
+fn views_delivery_eviction_drops_entries() {
+    let w = World::build();
+    let directory = tempfile::tempdir().unwrap();
+    let options = Options {
+        delivery: DeliveryBudget {
+            row_bytes: 0,
+            total_bytes: 0,
+            max_age_ms: None,
+        },
+        ..Options::default()
+    };
+    let store = Store::create(directory.path(), &descriptor(), repo("R1"), options, CLOCK).unwrap();
+    let mut e = Engine::new(store, directory.path(), u64::MAX).unwrap();
+    let view = Scope::Document(id(&w, "c0"));
+    let sub = e.subscribe(MAIN, view).unwrap();
+    e.view_get(MAIN, &At::Tip, view, None, ALL).unwrap();
+    assert!(e.test_cache_state(MAIN, view).is_some());
+    admit_names(&mut e, &w, &["g1", "c0", "t0"]);
+    assert!(sub.try_recv().unwrap().reset);
+    assert!(e.test_cache_state(MAIN, view).is_none());
+    assert_eq!(document(&mut e, MAIN, &At::Tip, id(&w, "c0")).1.text, "ab");
+}
+
+fn update_failure(fault: ViewUpdateFault) {
+    let w = World::build();
+    let (directory, mut e) = engine(u64::MAX);
+    bootstrap(&mut e, &w);
+    let doc = Scope::Document(id(&w, "c0"));
+    let tree = e.subscribe(MAIN, Scope::Tree).unwrap();
+    let text = e.subscribe(MAIN, doc).unwrap();
+    e.view_get(MAIN, &At::Tip, doc, None, ALL).unwrap();
+    let reader = e.test_reader();
+    let ops = [w.get("c0"), w.get("t0")];
+    e.take_view_work();
+    let result = with_view_update_fault(2, fault, || {
+        e.settle_command(request(1), repo("R1"), [1; 32], CLOCK, |_| {
+            Ok(plan(&ops, None))
+        })
+    });
+    match fault {
+        ViewUpdateFault::Io => assert!(
+            matches!(result, Err(StoreError::Io(error)) if error.to_string() == "view update test fault")
+        ),
+        ViewUpdateFault::Corrupt => assert!(matches!(
+            result,
+            Err(StoreError::StoreCorrupt("view update test fault"))
+        )),
+    }
+    assert_eq!(e.take_view_work().updates, 1);
+    assert!(tree.try_recv().is_err() && text.try_recv().is_err());
+    assert!(matches!(
+        reader.initialized(),
+        Err(StoreError::StoreStopped)
+    ));
+    assert!(matches!(
+        e.view_get(MAIN, &At::Tip, doc, None, ALL),
+        Err(ReadError::Store(StoreError::StoreStopped))
+    ));
+    assert!(matches!(
+        e.settle_entry(request(2), repo("R1"), [2; 32], &[], CLOCK),
+        Err(StoreError::StoreStopped)
+    ));
+    e.close().unwrap();
+
+    let store = Store::open(directory.path(), repo("R1"), Options::default(), CLOCK).unwrap();
+    let mut reopened = Engine::new(store, directory.path(), 0).unwrap();
+    let replay = reopened
+        .settle_command::<Plan<'_>>(request(1), repo("R1"), [1; 32], CLOCK, |_| {
+            panic!("committed command was prepared again")
+        })
+        .unwrap();
+    assert_eq!(
+        command_receipt(replay)
+            .inline_ops
+            .iter()
+            .map(|op| op.id)
+            .collect::<Vec<_>>(),
+        [w.id("c0"), w.id("t0")]
+    );
+    assert_eq!(
+        document(&mut reopened, MAIN, &At::Tip, id(&w, "c0")).1.text,
+        "ab"
+    );
+}
+
+#[test]
+fn views_second_update_io_stops_without_partial_events() {
+    update_failure(ViewUpdateFault::Io);
+}
+
+#[test]
+fn views_second_update_corruption_stops_without_partial_events() {
+    update_failure(ViewUpdateFault::Corrupt);
+}
+
+#[test]
+fn views_events_exclude_failed_trial_waiting_receipts_duplicates_and_aliases() {
+    let w = World::build();
+    let (_dir, mut e) = engine(u64::MAX);
+    let doc = Scope::Document(id(&w, "c0"));
+    let events = e.subscribe(MAIN, doc).unwrap();
+    let first = bootstrap(&mut e, &w);
+    assert_eq!(events.try_recv().unwrap().admissions[0].id, w.id("g1"));
+    let g = frame(w.get("g1"));
+    assert_eq!(
+        receipt(
+            e.settle_entry(first.key, repo("R1"), first.digest, &[&g], CLOCK)
+                .unwrap()
+        ),
+        first
+    );
+    assert!(events.try_recv().is_err());
+    let t = frame(w.get("t0"));
+    let pending = [t.as_slice()];
+    let digest = RequestV1::signed_entry(repo("R1"), &pending)
+        .unwrap()
+        .digest();
+    assert!(matches!(
+        e.settle_entry(request(2), repo("R1"), digest, &pending, CLOCK)
+            .unwrap(),
+        Settlement::Waiting { .. }
+    ));
+    assert!(events.try_recv().is_err());
+    assert!(deliver(&mut e, &[w.get("t0")]).commit.is_none());
+    let ops = [w.get("c0"), w.get("t0")];
+    let failed = e
+        .settle_command(request(1), repo("R1"), [1; 32], CLOCK, |_| {
+            Ok(plan(&ops, Some(1)))
+        })
+        .unwrap();
+    assert_eq!(
+        failed,
+        CommandSettlement::SignerFailed(DeviceSignError::SignRefused)
+    );
+    assert!(events.try_recv().is_err());
+    assert!(
+        document(&mut e, MAIN, &At::Tip, id(&w, "c0"))
+            .1
+            .text
+            .is_empty()
+    );
+    for (number, prepared) in [
+        (3, Prepared::AlreadyAchieved),
+        (
+            4,
+            Prepared::Alias(deve_ledger::store::AliasChange::Put {
+                name: "proposal".into(),
+                branch: branch("B"),
+            }),
+        ),
+    ] {
+        assert!(
+            command_receipt(
+                e.settle_command::<Plan<'_>>(
+                    request(number),
+                    repo("R1"),
+                    [number; 32],
+                    CLOCK,
+                    |_| Ok(prepared)
+                )
+                .unwrap()
+            )
+            .inline_ops
+            .is_empty()
+        );
+        assert!(events.try_recv().is_err());
+    }
+    let mut bad = w.get("t0").op.clone();
+    bad.payload = Payload::Insert {
+        pos: 9,
+        text: "x".into(),
+    };
+    let bad = signed(bad, "D1");
+    let rejected = [w.get("c0"), &bad];
+    let result = e
+        .settle_command(request(5), repo("R1"), [5; 32], CLOCK, |_| {
+            Ok(plan(&rejected, None))
+        })
+        .unwrap();
+    assert!(
+        matches!(result, CommandSettlement::Settled { settlement: Settlement::Receipt(r), commit: None } if matches!(r.state, ReceiptState::Rejected { .. }))
+    );
+    assert!(events.try_recv().is_err());
+
+    let slice = deliver(&mut e, &[w.get("c0")]);
+    let event = events.try_recv().unwrap();
+    admitted_event(&slice, &event);
+    assert_eq!(
+        event.admissions.iter().map(|op| op.id).collect::<Vec<_>>(),
+        [w.id("c0"), w.id("t0")]
+    );
+    assert_eq!(document(&mut e, MAIN, &At::Tip, id(&w, "c0")).1.text, "ab");
+    assert!(deliver(&mut e, &[w.get("t0")]).commit.is_none());
+    assert!(events.try_recv().is_err());
+}
+
+type Scalar = (OpId, u32, char, ActorId);
+
+fn scalars(page: &DocumentPage) -> Vec<Scalar> {
+    char_ids(page)
+        .into_iter()
+        .zip(page.text.chars())
+        .zip(
+            page.runs
+                .iter()
+                .flat_map(|run| std::iter::repeat_n(run.author, run.len as usize)),
+        )
+        .map(|(((id, offset), ch), author)| (id, offset, ch, author))
+        .collect()
+}
+
+fn apply_text(client: &mut Vec<Scalar>, edits: &[TextChange]) {
+    for edit in edits {
+        match edit {
+            TextChange::Insert { pos, run, text } => {
+                assert_eq!(text.chars().count(), run.len as usize);
+                let pos = *pos as usize;
+                client.splice(
+                    pos..pos,
+                    text.chars()
+                        .enumerate()
+                        .map(|(offset, ch)| (run.op, run.offset + offset as u32, ch, run.author)),
+                );
+            }
+            TextChange::Delete { pos, len } => {
+                client.drain(*pos as usize..(*pos + *len) as usize);
+            }
+        }
+    }
+}
+
+fn assert_condition_v(
+    e: &mut Engine,
+    doc: DocId,
+    branch: BranchId,
+    ledger: &Ledger,
+    text: &[Scalar],
+    tree: &BTreeMap<NodeId, Node>,
+) {
+    let (version, doc_page) = document(e, branch, &At::Tip, doc);
+    let cached = scalars(&doc_page);
+    let oracle = ledger.snapshot();
+    let expected: Vec<_> = oracle
+        .docs
+        .get(&doc)
+        .into_iter()
+        .flat_map(|doc| &doc.visible)
+        .map(|ch| (ch.id.op, ch.id.offset, ch.value, ch.author))
+        .collect();
+    assert_eq!(cached, expected);
+    assert_eq!(cached, text);
+    let reader = e.test_reader();
+    let cold = reader.text_view(doc, &version, branch).unwrap().unwrap().0;
+    assert_eq!(cold.text(), doc_page.text);
+    let cold_ids: Vec<_> = cold
+        .visible_runs()
+        .flat_map(|(id, offset, len)| (offset..offset + len).map(move |offset| (id, offset)))
+        .collect();
+    assert_eq!(char_ids(&doc_page), cold_ids);
+    let history = e
+        .history_list(branch, &At::Tip, doc, Default::default(), None, ALL)
+        .unwrap();
+    let mut heights = BTreeMap::new();
+    let mut expected_history: Vec<_> = ledger
+        .ops()
+        .filter(|(id, state)| {
+            *state == State::Admitted && ledger.op(id).unwrap().target == Target::Doc(doc)
+        })
+        .map(|(id, _)| (history_height(ledger, id, &mut heights), id))
+        .collect();
+    expected_history.sort_unstable();
+    let actual_history: Vec<_> = history.items.iter().map(|row| row.position.key).collect();
+    assert_eq!(actual_history, expected_history);
+    let page = e
+        .view_get(branch, &At::Tip, Scope::Tree, None, ALL)
+        .unwrap();
+    let SnapshotPage::Tree(items) = page.items else {
+        panic!("tree page")
+    };
+    let cold_tree = reader
+        .tree_view(&page.version, branch)
+        .unwrap()
+        .unwrap()
+        .0
+        .nodes();
+    assert_eq!(cold_tree, oracle.tree.nodes);
+    assert_eq!(items.len(), tree.len());
+    for node in items {
+        assert_eq!(tree[&node.id], node);
+        assert_eq!(cold_tree[&node.id].name, node.name);
+        assert_eq!(cold_tree[&node.id].parent, node.parent);
+        assert_eq!(ledger.node_kind(&node.id), Some(node.kind));
+    }
+}
+
+#[test]
+fn views_three_branches_consume_one_commit_and_rope_edits() {
+    let w = World::build();
+    let (_dir, mut e) = engine(u64::MAX);
+    bootstrap(&mut e, &w);
+    admit_names(&mut e, &w, &["c0", "t0", "g2", "k1"]);
+    let doc = id(&w, "c0");
+    let branches = [MAIN, branch("B"), branch("C")];
+    let streams = branches.map(|branch| e.subscribe(branch, Scope::Document(doc)).unwrap());
+    let mut prior = branches.map(|branch| {
+        let text = document(&mut e, branch, &At::Tip, doc).1;
+        assert!(e.test_cache_state(branch, Scope::Document(doc)).unwrap().2);
+        scalars(&text)
+    });
+    let mut unicode = w.get("tX").op.clone();
+    unicode.payload = Payload::Insert {
+        pos: 1,
+        text: "🐍e\u{301}\r\n".to_owned(),
+    };
+    let unicode = signed(unicode, "D1");
+    e.take_view_work();
+    let slice = deliver(&mut e, &[&unicode]);
+    let events = streams.each_ref().map(|stream| stream.try_recv().unwrap());
+    assert!(std::sync::Arc::ptr_eq(&events[0], &events[2]));
+    admitted_event(&slice, &events[0]);
+    assert_eq!(e.take_view_work().updates, 3);
+    for (index, branch) in branches.into_iter().enumerate() {
+        let delta = events[0]
+            .views
+            .iter()
+            .find(|view| view.branch == branch && view.scope == Scope::Document(doc))
+            .unwrap();
+        let ViewDelta::Text(edits) = &delta.delta else {
+            panic!("text delta")
+        };
+        apply_text(&mut prior[index], edits);
+        let (version, actual) = document(&mut e, branch, &At::Tip, doc);
+        assert_eq!(delta.version, version);
+        assert_eq!(prior[index], scalars(&actual));
+        assert_eq!(
+            document(&mut e, branch, &At::Frontier(version), doc).1,
+            actual
+        );
+    }
+    let no_effect = anchor(&w, 1102, MAIN, Frontier::root(), Frontier::root());
+    let slice = deliver(&mut e, &[&no_effect]);
+    let event = streams[0].try_recv().unwrap();
+    admitted_event(&slice, &event);
+    assert!(
+        event
+            .views
+            .iter()
+            .all(|view| view.delta == ViewDelta::Text(Vec::new()))
+    );
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(12))]
+    #[test]
+    fn views_random_delivery_commit_condition_v(
+        order in prop::collection::vec((0usize..11, any::<bool>()), 1..22)
+    ) {
+        let w = World::build();
+        let mut c = w.get("tX").op.clone();
+        c.branch = branch("C");
+        c.payload = Payload::Insert { pos: 0, text: "🦀".to_owned() };
+        let c = signed(c, "D1");
+        let names = ["c0", "t0", "tX", "g2", "k1", "uP", "uA", "m1", "g7", "e1"];
+        let pool: Vec<_> = names.iter().map(|name| w.get(name)).chain([&c]).collect();
+        let branches = [MAIN, branch("B"), branch("C")];
+        let doc = id(&w, "c0");
+        for budget in [0, 5_200, u64::MAX] {
+            let (_dir, mut e) = engine(budget);
+            bootstrap(&mut e, &w);
+            let streams = branches.map(|branch| {
+                (e.subscribe(branch, Scope::Document(doc)).unwrap(), e.subscribe(branch, Scope::Tree).unwrap())
+            });
+            let gn = frame(w.get("g1"));
+            let mut ledgers = branches.map(|_| {
+                let mut ledger = Ledger::new(repo("R1"), &descriptor(), &[1]).unwrap();
+                assert_eq!(ledger.deliver(&gn), Response::New(State::Admitted));
+                ledger
+            });
+            let mut texts: [Vec<Scalar>; 3] = Default::default();
+            let mut trees: [BTreeMap<NodeId, Node>; 3] = Default::default();
+            for (step, (index, command)) in order.iter().copied().chain((0..pool.len()).map(|i| (i, false))).enumerate() {
+                let op = pool[index];
+                let bytes = frame(op);
+                for (branch, reference) in branches.into_iter().zip(&mut ledgers) {
+                    if op.op.target == Target::Repository || deve_ledger::visible(&op.op, branch) {
+                        reference.deliver(&bytes);
+                    }
+                }
+                if command && op.op.target != Target::Repository
+                    && op.op.parents.iter().chain(op.op.auth_deps.iter()).all(|id| {
+                        e.test_reader().at_cut(|cut| cut.header(*id)).unwrap().is_some()
+                    })
+                {
+                    let ops = [op];
+                    let n = (step + 1) as u8;
+                    e.settle_command(request(n), repo("R1"), [n; 32], CLOCK, |_| Ok(plan(&ops, None))).unwrap();
+                } else {
+                    deliver(&mut e, &[op]);
+                }
+                if let Ok(event) = streams[0].0.try_recv() {
+                    assert!(!event.reset);
+                    for (index, (text_stream, tree_stream)) in streams.iter().enumerate() {
+                        if index != 0 { assert_eq!(text_stream.try_recv().unwrap(), event); }
+                        assert_eq!(tree_stream.try_recv().unwrap(), event);
+                        for view in event.views.iter().filter(|view| view.branch == branches[index]) {
+                            match &view.delta {
+                                ViewDelta::Text(edits) => apply_text(&mut texts[index], edits),
+                                ViewDelta::Tree(edits) => for edit in edits {
+                                    assert_eq!(trees[index].remove(&edit.id), edit.before);
+                                    if let Some(after) = &edit.after { trees[index].insert(edit.id, after.clone()); }
+                                }
+                            }
+                        }
+                    }
+                }
+                for (index, branch) in branches.into_iter().enumerate() {
+                    assert_condition_v(&mut e, doc, branch, &ledgers[index], &texts[index], &trees[index]);
+                }
+            }
+        }
+    }
+}

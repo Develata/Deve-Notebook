@@ -1,0 +1,723 @@
+use super::*;
+use deve_core::{HistoryFilter, InclusionState, ReadError};
+use deve_ledger::store::{AliasChange, RequestStatus};
+use deve_model::request::{Command, CommandBase, EditInput};
+use deve_model::{NodeKind, Target};
+
+#[test]
+fn views_command_receipt_paged_detail_at_fixed_fingerprint() {
+    use deve_ledger::store::PageAnswer;
+    use deve_ledger::store::codec::{Overlap, RangeReason, Section, encode_detail};
+    let (_dir, mut e) = engine(0);
+    let w = World::build();
+    bootstrap(&mut e, &w);
+    let detail = Detail::Overlaps(
+        (0..11_000)
+            .map(|i| Overlap {
+                splice_index: i,
+                lo: i,
+                hi: i + 1,
+                reason: RangeReason::RunBroken,
+            })
+            .collect(),
+    );
+    let (tag, expected) = encode_detail(&detail).unwrap();
+    let ops = [w.get("c0")];
+    let receipt = command_receipt(
+        e.settle_command(request(1), repo("R1"), [1; 32], CLOCK, |_| {
+            Ok(Prepared::Plan {
+                plan: Plan {
+                    ops: &ops,
+                    fail_at: None,
+                },
+                detail: detail.into(),
+            })
+        })
+        .unwrap(),
+    );
+    assert_eq!(receipt.detail_tag, tag);
+    let mut contents = Vec::new();
+    for number in 0..3 {
+        let answer = e
+            .request_detail(
+                receipt.key,
+                receipt.digest,
+                receipt.fingerprint,
+                Section::Detail,
+                number,
+            )
+            .unwrap();
+        let PageAnswer::Page(bytes) = answer else {
+            panic!("expected detail page, got {answer:?}")
+        };
+        contents.extend(bytes);
+        if number == 0 {
+            admit_names(&mut e, &w, &["t0"]);
+        }
+    }
+    assert_eq!(contents, expected);
+    assert_eq!(
+        e.request_detail(
+            receipt.key,
+            receipt.digest,
+            receipt.fingerprint,
+            Section::Detail,
+            3
+        )
+        .unwrap(),
+        PageAnswer::NoSuchPage
+    );
+}
+
+#[test]
+fn views_next_base_after_synthetic_cross_dag_undo_and_resend() {
+    let (_dir, mut e) = engine(u64::MAX);
+    let w = World::build();
+    bootstrap(&mut e, &w);
+    admit_names(&mut e, &w, &["c0", "t0", "m1"]);
+    let mut second = w.get("tm").op.clone();
+    second.intent = w.get("t0").op.intent;
+    let second = signed(second, "D1");
+    admit(&mut e, &[&second]);
+    let u1 = w.get("uP");
+    let mut u2 = u1.op.clone();
+    u2.target = second.op.target;
+    u2.parents = [second.id].into();
+    let u2 = signed(u2, "D1");
+    let ops = [u1, &u2];
+    let outcome = e
+        .settle_command(request(1), repo("R1"), [1; 32], CLOCK, |_| {
+            Ok(plan(&ops, None))
+        })
+        .unwrap();
+    let receipt = command_receipt(outcome);
+    let command = Command::UndoIntent {
+        base: CommandBase {
+            branch: MAIN,
+            base: [w.id("t0"), second.id].into(),
+            intent: u1.op.intent,
+        },
+        target_author: w.get("t0").op.author,
+        target_intent: w.get("t0").op.intent,
+    };
+    let next = [u1.id, u2.id].into();
+    assert_eq!(
+        e.next_base(&command, receipt.inline_ops.iter().map(|op| op.id))
+            .unwrap(),
+        Some(next)
+    );
+    admit_names(&mut e, &w, &["tX", "m2"]);
+    let resend = e
+        .settle_command::<Plan<'_>>(request(1), repo("R1"), [1; 32], CLOCK, |_| {
+            panic!("resend prepared again")
+        })
+        .unwrap();
+    let resend = command_receipt(resend);
+    assert_eq!(resend, receipt);
+    let next = e
+        .next_base(&command, resend.inline_ops.iter().map(|op| op.id))
+        .unwrap()
+        .unwrap();
+    assert_eq!(next, [u1.id, u2.id].into());
+    for op in [u1, &u2] {
+        assert_eq!(
+            e.project_base(&next, MAIN, op.op.target).unwrap().parents,
+            [op.id].into()
+        );
+    }
+    assert!(
+        document(&mut e, MAIN, &At::Frontier(next.clone()), id(&w, "c0"))
+            .1
+            .text
+            .is_empty()
+    );
+    assert!(
+        document(&mut e, MAIN, &At::Frontier(next), id(&w, "m1"))
+            .1
+            .text
+            .is_empty()
+    );
+}
+
+#[test]
+fn views_closure_crosses_invisible_dependencies() {
+    let (_dir, mut e) = engine(0);
+    let w = World::build();
+    let mut through = main_after_hidden(&w).op;
+    through.parents = Frontier::root();
+    through.payload = Payload::Insert {
+        pos: 0,
+        text: "M".into(),
+    };
+    let through = signed(through, "D1");
+    admit_names(&mut e, &w, &["g1", "g2", "c0", "t0", "k1"]);
+    admit(&mut e, &[&through]);
+    let doc = id(&w, "c0");
+    let base = [through.id].into();
+    let projected = e.project_base(&base, MAIN, Target::Doc(doc)).unwrap();
+    assert_eq!(projected.parents, [through.id, w.id("t0")].into());
+    assert_eq!(projected.base, [through.id].into());
+    let at = At::Frontier(base);
+    let (_, data) = document(&mut e, MAIN, &at, doc);
+    assert_eq!(data.text.chars().count(), 3);
+    assert!(char_ids(&data).contains(&(w.id("t0"), 0)));
+    assert!(!char_ids(&data).iter().any(|&(id, _)| id == w.id("k1")));
+    assert_eq!(
+        e.tree_list(MAIN, &at, NodeId::ROOT, None, ALL)
+            .unwrap()
+            .items[0]
+            .id,
+        doc
+    );
+}
+
+#[test]
+fn views_closure_first_and_branch_theorem() {
+    for budget in [0, 5_000, u64::MAX] {
+        let (_dir, mut e) = engine(budget);
+        let w = World::build();
+        let m = main_after_hidden(&w);
+        admit_names(&mut e, &w, &["g1", "g2", "c0", "t0", "k1"]);
+        admit(&mut e, &[&m]);
+        let at = At::Frontier([m.id].into());
+        for (branch, text, expected) in [
+            (
+                MAIN,
+                "abM",
+                vec![(w.id("t0"), 0), (w.id("t0"), 1), (m.id, 0)],
+            ),
+            (
+                branch("B"),
+                "zabM",
+                vec![(w.id("k1"), 0), (w.id("t0"), 0), (w.id("t0"), 1), (m.id, 0)],
+            ),
+            (
+                branch("C"),
+                "abM",
+                vec![(w.id("t0"), 0), (w.id("t0"), 1), (m.id, 0)],
+            ),
+        ] {
+            let doc = id(&w, "c0");
+            let (_, page) = document(&mut e, branch, &at, doc);
+            assert_eq!(page.text, text);
+            assert_eq!(char_ids(&page), expected);
+            let projection = e
+                .project_base(&[m.id].into(), branch, Target::Doc(doc))
+                .unwrap();
+            assert_eq!(
+                projection.parents,
+                if branch == support::branch("B") {
+                    [m.id, w.id("k1")].into()
+                } else {
+                    [m.id].into()
+                }
+            );
+            let tree = e
+                .project_base(&[m.id].into(), branch, Target::Tree)
+                .unwrap();
+            assert_eq!(tree.parents, f(&w, ["c0"]));
+            assert_eq!(
+                e.tree_list(branch, &at, NodeId::ROOT, None, ALL)
+                    .unwrap()
+                    .items[0]
+                    .id,
+                doc
+            );
+            assert_eq!(document(&mut e, branch, &At::Tip, doc).1, page);
+        }
+        admit_names(&mut e, &w, &["tX"]);
+        assert_eq!(document(&mut e, MAIN, &at, id(&w, "c0")).1.text, "abM");
+        e.rebuild_derived().unwrap();
+        assert_eq!(
+            char_ids(&document(&mut e, MAIN, &at, id(&w, "c0")).1),
+            [(w.id("t0"), 0), (w.id("t0"), 1), (m.id, 0)]
+        );
+    }
+}
+
+#[test]
+fn views_governance_anchor_versions_and_inclusion() {
+    let (dir, mut e) = engine(0);
+    let w = World::build();
+    let before = e.repo_status().unwrap();
+    assert_eq!(before.directory, dir.path().canonicalize().unwrap());
+    assert_eq!(before.repo, repo("R1"));
+    assert_eq!(before.readable_versions, [1]);
+    assert!(!before.initialized);
+    let init = bootstrap(&mut e, &w);
+    assert!(
+        matches!(e.request_status(init.key, init.digest).unwrap(), RequestStatus::Receipt(r) if r == init)
+    );
+    assert!(e.repo_status().unwrap().initialized);
+    admit_names(&mut e, &w, &["AN3", "c0", "t0", "g2", "k1", "AN2"]);
+    let empty = At::Anchor(w.id("AN3"));
+    let (r, items) = e
+        .view_inclusion(MAIN, &empty, &[w.id("tX"), w.id("k1")])
+        .unwrap();
+    assert!(r.is_empty());
+    assert_eq!(items[0].state, InclusionState::Unknown);
+    assert_eq!(items[1].state, InclusionState::CommittedAfter);
+    assert!(!items[1].visible);
+    assert!(
+        document(&mut e, MAIN, &empty, id(&w, "c0"))
+            .1
+            .text
+            .is_empty()
+    );
+    let empty_anchors = e.anchor_list(MAIN, &empty, None, None, ALL).unwrap();
+    assert!(
+        empty_anchors.version.is_empty()
+            && empty_anchors.items.is_empty()
+            && empty_anchors.next.is_none()
+    );
+    let (grants, heads) = e.identity_grants(&empty, None, None, ALL).unwrap();
+    assert!(
+        grants.version.is_empty()
+            && grants.items.is_empty()
+            && grants.next.is_none()
+            && heads.is_empty()
+    );
+    let other = At::Anchor(w.id("AN2"));
+    let anchors = e.anchor_list(MAIN, &other, None, None, ALL).unwrap();
+    assert_eq!(anchors.version, f(&w, ["k1"]));
+    assert!(anchors.items.is_empty());
+    assert!(matches!(
+        e.view_get(MAIN, &other, Scope::Tree, None, ALL),
+        Err(ReadError::AnchorBranchMismatch)
+    ));
+    assert!(matches!(
+        e.view_get(MAIN, &At::Anchor(w.id("t0")), Scope::Tree, None, ALL),
+        Err(ReadError::UnknownAnchor)
+    ));
+    assert!(matches!(
+        e.view_get(MAIN, &At::Frontier(f(&w, ["k1"])), Scope::Tree, None, ALL),
+        Err(ReadError::UnknownBase)
+    ));
+    assert!(matches!(
+        e.view_get(MAIN, &At::Frontier(f(&w, ["tX"])), Scope::Tree, None, ALL),
+        Err(ReadError::UnknownBase)
+    ));
+    admit_names(&mut e, &w, &["tX", "g7"]);
+    let (r2, items) = e
+        .view_inclusion(MAIN, &At::Frontier(r.clone()), &[w.id("tX")])
+        .unwrap();
+    assert_eq!(r, r2);
+    assert_eq!(items[0].state, InclusionState::CommittedAfter);
+    let a = anchor(&w, 1001, MAIN, f(&w, ["g7"]), Frontier::root());
+    admit(&mut e, &[&a]);
+    let at = At::Anchor(a.id);
+    let (r, text) = document(&mut e, MAIN, &at, id(&w, "c0"));
+    assert_eq!(r, f(&w, ["tX"]));
+    assert_eq!(text.text, "Xab");
+    assert_eq!(
+        document(&mut e, MAIN, &At::Frontier(r.clone()), id(&w, "c0")),
+        (r.clone(), text)
+    );
+    assert!(
+        e.anchor_list(MAIN, &At::Frontier(r), None, None, ALL)
+            .unwrap()
+            .items
+            .is_empty()
+    );
+    let (page, heads) = e.identity_grants(&at, None, None, ALL).unwrap();
+    assert_eq!(page.version, f(&w, ["g7"]));
+    assert_eq!(heads, f(&w, ["g7"]));
+    assert_eq!(
+        page.items.iter().map(|item| item.id).collect::<Vec<_>>(),
+        [w.id("g1"), w.id("g7")]
+    );
+    let (page, heads) = e
+        .identity_grants(&At::Frontier([a.id].into()), Some(key("D4")), None, ALL)
+        .unwrap();
+    assert_eq!(page.version, [a.id].into());
+    assert_eq!(heads, f(&w, ["g7"]));
+    assert_eq!(page.items[0].id, w.id("g7"));
+    assert_eq!(page.items.len(), 1);
+    assert!(matches!(
+        e.view_get(MAIN, &At::Frontier(f(&w, ["g7"])), Scope::Tree, None, ALL),
+        Err(ReadError::UnknownBase)
+    ));
+    let (r, items) = e
+        .view_inclusion(MAIN, &at, &[w.id("tX"), w.id("g7")])
+        .unwrap();
+    assert_eq!(r, f(&w, ["tX"]));
+    assert_eq!(
+        e.project_base(&f(&w, ["g7"]), MAIN, Target::Doc(id(&w, "c0")))
+            .unwrap()
+            .parents,
+        f(&w, ["tX"])
+    );
+    assert_eq!(items[0].state, InclusionState::Included);
+    assert_eq!(items[1].state, InclusionState::CommittedAfter);
+    assert!(!items[1].visible);
+}
+
+#[test]
+fn views_next_base_projections_and_scope_reuse() {
+    let (_dir, mut e) = engine(0);
+    let w = World::build();
+    bootstrap(&mut e, &w);
+    admit_names(&mut e, &w, &["c0", "t0", "m1", "tm"]);
+    let at = At::Frontier(f(&w, ["t0", "tm"]));
+    let doc = id(&w, "c0");
+    let (r, text) = document(&mut e, MAIN, &at, doc);
+    assert_eq!(r, f(&w, ["t0", "m1"]));
+    assert_eq!(text.text, "ab");
+    let fixed = At::Frontier(r);
+    assert_eq!(document(&mut e, MAIN, &fixed, doc).1, text);
+    assert_eq!(document(&mut e, MAIN, &at, id(&w, "m1")).1.text, "z");
+    assert!(
+        document(&mut e, MAIN, &fixed, id(&w, "m1"))
+            .1
+            .text
+            .is_empty()
+    );
+    admit_names(&mut e, &w, &["tX", "g7"]);
+    let ops = [w.get("e1")];
+    let outcome = e
+        .settle_command(request(1), repo("R1"), [1; 32], CLOCK, |_| {
+            Ok(plan(&ops, None))
+        })
+        .unwrap();
+    let receipt = command_receipt(outcome);
+    let base = CommandBase {
+        branch: MAIN,
+        base: f(&w, ["t0"]),
+        intent: IntentId::from_u64(3),
+    };
+    let edit = Command::DocEdit {
+        doc,
+        base: base.clone(),
+        merge: false,
+        input: EditInput::Splices(Vec::new()),
+    };
+    let next = e
+        .next_base(&edit, receipt.inline_ops.iter().map(|op| op.id))
+        .unwrap()
+        .unwrap();
+    assert_eq!(next, f(&w, ["e1"]));
+    let (r, text) = document(&mut e, MAIN, &At::Frontier(next.clone()), doc);
+    assert_eq!(r, next);
+    assert_eq!(text.text, "Xa");
+    assert_eq!(char_ids(&text), [(w.id("tX"), 0), (w.id("t0"), 0)]);
+    assert_eq!(
+        e.project_base(&next, MAIN, Target::Doc(doc))
+            .unwrap()
+            .parents,
+        f(&w, ["e1", "tX"])
+    );
+    assert_eq!(
+        e.project_base(&next, MAIN, Target::Tree).unwrap().parents,
+        f(&w, ["c0"])
+    );
+    assert_eq!(e.next_base(&edit, []).unwrap(), Some(base.base.clone()));
+    let create = Command::AnchorCreate {
+        base: base.clone(),
+        name: "a",
+        message: "",
+    };
+    assert_eq!(
+        e.next_base(&create, [w.id("AN3")]).unwrap(),
+        Some(base.base)
+    );
+    let alias = Command::BranchAliasPut {
+        name: "other",
+        expected: None,
+        to: branch("B"),
+        intent: IntentId::from_u64(4),
+    };
+    assert_eq!(e.next_base(&alias, []).unwrap(), None);
+    // The independent receipt ops stand for two target DAGs.
+    let multi = e.next_base(&edit, [w.id("e1"), w.id("tm")]).unwrap();
+    assert_eq!(multi, Some(f(&w, ["e1", "tm"])));
+    let resend = e
+        .settle_command::<Plan<'_>>(request(1), repo("R1"), [1; 32], CLOCK, |_| {
+            panic!("already recorded")
+        })
+        .unwrap();
+    assert_eq!(command_receipt(resend), receipt);
+}
+
+#[test]
+fn views_anchor_tip_ledger_maximality_and_fixed_pages() {
+    let (_dir, mut e) = engine(0);
+    let w = World::build();
+    admit_names(&mut e, &w, &["g1", "AN3"]);
+    let first = e.anchor_list(MAIN, &At::Tip, None, None, ALL).unwrap();
+    assert_eq!(first.version, f(&w, ["AN3"]));
+    let a2 = anchor(&w, 1002, MAIN, Frontier::root(), f(&w, ["AN3"]));
+    let others: Vec<_> = (1010..1040)
+        .map(|n| anchor(&w, n, MAIN, Frontier::root(), Frontier::root()))
+        .collect();
+    admit(&mut e, &[&a2]);
+    admit(&mut e, &others.iter().collect::<Vec<_>>());
+    let first = e
+        .anchor_list(MAIN, &At::Tip, None, None, NonZeroUsize::MIN)
+        .unwrap();
+    let expected: Frontier = std::iter::once(a2.id)
+        .chain(others.iter().map(|op| op.id))
+        .collect();
+    assert_eq!(first.version, expected);
+    let late = anchor(&w, 1040, MAIN, Frontier::root(), [a2.id].into());
+    // Grant is inherited from a2, as with AN3.
+    let mut op = late.op;
+    op.auth_deps = Frontier::root();
+    let late = signed(op, "D1");
+    admit(&mut e, &[&late]);
+    e.rebuild_derived().unwrap();
+    let second = e
+        .anchor_list(MAIN, &At::Tip, None, first.next.as_ref(), ALL)
+        .unwrap();
+    assert_eq!(second.version, expected);
+    assert!(second.next.is_none());
+    let actual: Vec<_> = first.items.into_iter().chain(second.items).collect();
+    assert_eq!(actual.len(), 32);
+    assert!(actual.iter().any(|row| row.id == w.id("AN3")));
+    assert!(!actual.iter().any(|row| row.id == late.id));
+    assert_eq!(
+        e.anchor_list(MAIN, &At::Frontier(expected), None, None, ALL)
+            .unwrap()
+            .items,
+        actual
+    );
+}
+
+#[test]
+fn views_d36_anchor_first_error_order() {
+    use deve_ledger::{AnchorFault, Rejection};
+    let (_dir, mut e) = engine(0);
+    let w = World::build();
+    admit_names(&mut e, &w, &["g1", "g2", "c0", "t0", "k1", "tX"]);
+    let mut triple = w.get("AN6").op.clone();
+    let Payload::Anchor(payload) = &mut triple.payload else {
+        unreachable!()
+    };
+    payload.frontier = f(&w, ["k1", "t0", "tX"]);
+    let triple = signed(triple, "D1");
+    let result = deliver(&mut e, &[&triple, w.get("AN6"), w.get("AN1")]);
+    assert_eq!(
+        result.responses,
+        [
+            AnchorFault::NotInPast,
+            AnchorFault::NotAntichain,
+            AnchorFault::NotVisible
+        ]
+        .map(|fault| Response::New(State::Rejected(Rejection::InvalidAnchor(fault))))
+    );
+}
+
+#[test]
+fn views_tree_resolution_ambiguity_and_checkout() {
+    let (_dir, mut e) = engine(0);
+    let w = World::build();
+    admit_names(&mut e, &w, &["g1", "c0", "m1", "t0"]);
+    assert_eq!(
+        e.tree_resolve(MAIN, &At::Tip, NodeId::ROOT, &["notes.md"])
+            .unwrap(),
+        (f(&w, ["m1"]), id(&w, "c0"), NodeKind::Doc)
+    );
+    let doc = Scope::Document(id(&w, "c0"));
+    let prefix = e
+        .view_checkout(MAIN, &At::Tip, doc, None, NonZeroUsize::MIN)
+        .unwrap();
+    admit_names(&mut e, &w, &["tX"]);
+    let suffix = e
+        .view_checkout(MAIN, &At::Tip, doc, prefix.next.as_ref(), ALL)
+        .unwrap();
+    assert_eq!(suffix.version, prefix.version);
+    let (SnapshotPage::Document(prefix), SnapshotPage::Document(suffix)) =
+        (prefix.items, suffix.items)
+    else {
+        panic!("expected text pages");
+    };
+    assert_eq!((prefix.text.as_str(), suffix.text.as_str()), ("a", "b"));
+    let mut dup = w.get("m1").op.clone();
+    dup.intent = IntentId::from_u64(1003);
+    let Payload::Move(mv) = &mut dup.payload else {
+        unreachable!()
+    };
+    mv.name = "notes.md".into();
+    let dup = signed(dup, "D1");
+    admit(&mut e, &[&dup]);
+    let Err(ReadError::AmbiguousPath(error)) =
+        e.tree_resolve(MAIN, &At::Tip, NodeId::ROOT, &["notes.md", "missing"])
+    else {
+        panic!("expected ambiguity at the first component");
+    };
+    let mut expected = [
+        (id(&w, "c0"), NodeKind::Doc),
+        (NodeId(dup.id.0), NodeKind::Doc),
+    ];
+    expected.sort_by_key(|(id, _)| *id);
+    assert_eq!(error.candidates, expected);
+    assert_eq!(error.component, 0);
+    assert_eq!(error.parent, NodeId::ROOT);
+    assert_eq!(error.version, [w.id("m1"), dup.id].into());
+}
+
+#[test]
+fn views_history_positions_heights_and_rebuild() {
+    let (_dir, mut e) = engine(0);
+    let w = World::build();
+    let names = ["g1", "c0", "t0", "tX", "g7", "e1"];
+    admit_names(&mut e, &w, &names);
+    let doc = id(&w, "c0");
+    let read = |e: &Engine, at: &At, size: usize| {
+        let limit = NonZeroUsize::new(size).unwrap();
+        let mut cursor = None;
+        let mut pages = Vec::new();
+        loop {
+            let page = e
+                .history_list(
+                    MAIN,
+                    at,
+                    doc,
+                    HistoryFilter::default(),
+                    cursor.as_ref(),
+                    limit,
+                )
+                .unwrap();
+            assert_eq!(page.version, f(&w, ["e1"]));
+            cursor = page.next.clone();
+            pages.push(page);
+            if cursor.is_none() {
+                break;
+            }
+        }
+        pages
+    };
+    let fixed = At::Frontier(f(&w, ["e1"]));
+    let expected = [(2, w.id("t0")), (3, w.id("tX")), (5, w.id("e1"))];
+    let sizes = [1, 2, 3, 50];
+    let before = sizes.map(|size| read(&e, &fixed, size));
+    for pages in &before {
+        let keys: Vec<_> = pages
+            .iter()
+            .flat_map(|page| &page.items)
+            .filter(|fragment| fragment.last)
+            .map(|fragment| fragment.position.key)
+            .collect();
+        assert_eq!(keys, expected);
+    }
+    assert_eq!(before[0][1].items[0].position.offset, 1);
+    let first = e
+        .history_list(
+            MAIN,
+            &At::Tip,
+            doc,
+            HistoryFilter::default(),
+            None,
+            NonZeroUsize::MIN,
+        )
+        .unwrap();
+    e.test_reader()
+        .at_cut(|cut| {
+            let target = Target::Doc(doc);
+            let before = cut.heads(target, MAIN)?;
+            admit_names(&mut e, &w, &["e1b"]);
+            assert!(
+                e.test_reader()
+                    .at_cut(|current| current.header(w.id("e1b")))?
+                    .is_some()
+            );
+            assert_eq!(cut.heads(target, MAIN)?, before);
+            assert!(cut.header(w.id("e1b"))?.is_none());
+            Ok(())
+        })
+        .unwrap();
+    e.rebuild_derived().unwrap();
+    let second = e
+        .history_list(
+            MAIN,
+            &At::Tip,
+            doc,
+            HistoryFilter::default(),
+            first.next.as_ref(),
+            NonZeroUsize::MIN,
+        )
+        .unwrap();
+    assert_eq!(second, before[0][1]);
+    let after = sizes.map(|size| read(&e, &fixed, size));
+    assert_eq!(before, after);
+    let encodings = |pages: &[deve_core::Page<
+        Vec<deve_core::HistoryFragment>,
+        deve_core::HistoryPosition,
+    >]| {
+        pages
+            .iter()
+            .map(|page| {
+                page.items
+                    .iter()
+                    .map(|fragment| encode(&fragment.op))
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+    };
+    for (before, after) in before.iter().zip(&after) {
+        assert_eq!(encodings(before), encodings(after));
+    }
+    let filtered = e
+        .history_list(
+            MAIN,
+            &fixed,
+            doc,
+            HistoryFilter {
+                author: Some(support::actor("U1")),
+                intent: None,
+            },
+            None,
+            ALL,
+        )
+        .unwrap();
+    assert_eq!(filtered.items[0].position.key, expected[2]);
+    assert_eq!(filtered.items.len(), 1);
+}
+
+#[test]
+fn views_alias_cursor_and_receipt_pages() {
+    use deve_ledger::store::PageAnswer;
+    use deve_ledger::store::codec::Section;
+    let (_dir, mut e) = engine(0);
+    let w = World::build();
+    bootstrap(&mut e, &w);
+    assert_eq!(
+        e.branch_alias_list(None, ALL).unwrap().0,
+        [("main".to_owned(), MAIN)]
+    );
+    let mut put = |n, name: &str| {
+        command_receipt(
+            e.settle_command::<Plan<'_>>(request(n), repo("R1"), [n; 32], CLOCK, |_| {
+                Ok(Prepared::Alias(AliasChange::Put {
+                    name: name.to_owned(),
+                    branch: branch("B"),
+                }))
+            })
+            .unwrap(),
+        )
+    };
+    put(1, "alpha");
+    let receipt = put(2, "beta");
+    let (rows, next) = e.branch_alias_list(None, NonZeroUsize::MIN).unwrap();
+    assert_eq!(rows, [("alpha".to_owned(), branch("B"))]);
+    assert_eq!(e.branch_alias_resolve("main").unwrap(), Some(MAIN));
+    assert_eq!(e.branch_alias_resolve("beta").unwrap(), Some(branch("B")));
+    assert_eq!(e.branch_alias_resolve("absent").unwrap(), None);
+    assert_eq!(
+        e.request_detail(receipt.key, receipt.digest, [0; 32], Section::Detail, 0)
+            .unwrap(),
+        PageAnswer::ReceiptChanged
+    );
+    e.rebuild_derived().unwrap();
+    assert_eq!(
+        e.branch_alias_list(next.as_ref(), ALL).unwrap().0,
+        [("beta".to_owned(), branch("B")), ("main".to_owned(), MAIN)]
+    );
+    e.settle_command::<Plan<'_>>(request(3), repo("R1"), [3; 32], CLOCK, |_| {
+        Ok(Prepared::Alias(AliasChange::Remove("beta".to_owned())))
+    })
+    .unwrap();
+    assert!(matches!(
+        e.branch_alias_list(next.as_ref(), ALL),
+        Err(ReadError::AliasesChanged)
+    ));
+}

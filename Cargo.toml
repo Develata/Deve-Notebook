@@ -1,5 +1,5 @@
 [workspace]
-members = ["apps/deve", "crates/deve-model", "crates/deve-crdt", "crates/deve-ledger", "crates/deve-proto-bench"]
+members = ["apps/deve", "crates/deve-model", "crates/deve-crdt", "crates/deve-ledger", "crates/deve-core", "crates/deve-proto-bench"]
 # Evidence tools with heavy dependencies stay out of the workspace gates.
 exclude = ["tools/loro-diff"]
 resolver = "3"
@@ -20,6 +20,7 @@ thiserror = "2"
 proptest = "1"
 deve-crdt = { path = "crates/deve-crdt" }
 deve-ledger = { path = "crates/deve-ledger" }
+deve-core = { path = "crates/deve-core" }
 # Op v1 hashing and signing (deve-ledger, docs/work/1b-b5.md §A.4, §A.5; report §5).
 # sha2: SHA-256, no heap, a few KiB of code. ed25519-dalek: strict verification
 # and signing from a seed; legacy_compatibility stays off (§A.5). Its
@@ -61,11 +62,9 @@ anyhow = "1"
 # and Apple targets. Memory: the read cache, set explicitly (64 MiB in B6; the
 # default is 1 GiB), plus a write transaction's dirty pages.
 redb = "5.0.0"
-# Bench only (deve-proto-bench, docs/work/1b-b6.md B6.7, D41): the viewer
-# text each hot document keeps, updated from `apply_reporting`'s changes.
-# Architecture §5 names it. 1.6.1 is the latest stable release (2.0 is in
-# beta); it indexes by char, matching F1's Unicode scalar positions. Memory:
-# about the text's UTF-8 bytes plus a small tree overhead per 1 KiB chunk.
+# Product viewer: each text entry with live interest keeps a rope (roughly its
+# UTF-8 bytes plus a small tree overhead per chunk), charged to the view budget.
+# Rope positions count Unicode scalars, matching F1.
 ropey = "1.6.1"
 
 [workspace.lints.rust]
