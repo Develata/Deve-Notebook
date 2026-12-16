@@ -10,6 +10,7 @@
 //! semantics the algorithms implement are pinned in
 //! `docs/work/1a-semantics.md` and `docs/work/1b-undo.md`.
 
+pub mod code;
 mod frontier;
 mod id;
 mod op;
