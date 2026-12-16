@@ -20,14 +20,13 @@ Until now `docs/architecture.md` §5 said that `deve-editor` and `deve-render` d
 - **Batched calls.** Frequent paths pass the visible content in batches: no callback per glyph, and no copy of the whole text per frame.
 - **Files stay as they are.** A component in a document is an ordinary Markdown reference, such as an image, with its structured state in the host's own records. No instance IDs or hidden markers go into `.md` files (ADR 0022 §1). New fenced syntax, if Deve ever needs it, is a dialect decision under ADR 0022 §7, not a consumer's.
 
-Not decided here, each left to a work item with data:
+Not decided here: crate names, bindings and the ABI, each left to a work item with data. UniFFI is compared with a C ABI plus a thin wrapper by experiment first.
 
-- crate names, bindings and the ABI; UniFFI is compared with a C ABI plus a thin wrapper by experiment first;
-- whether any outside document takes Deve's ledger as its authority. The study showed that two stores with their own commit points cannot form one atomic publish.
+**Not authorized:** an outside document taking Deve's ledger as its authority. The study showed that two stores with their own commit points cannot form one atomic publish. If it is ever needed, it is a case of its own, which first shows: one publish point on the device; idempotence; a frozen version can be read back; correct permissions; restore from backup. No embedding work item carries this authorization.
 
 ## Consequences
 
-- **The gate.** For an outside render-host fixture, `cargo tree` shows no `deve-core`, `deve-ledger` or `redb`. It runs with Phase 6a's build checks and has its row in the acceptance matrix (D61).
+- **The gate.** For an outside render-host fixture, `cargo tree` shows no `deve-core`, `deve-ledger` or `redb`. It runs with Phase 6a's build checks. The Phase 6a work item registers it as a row of the acceptance matrix (D61), and it passes only on execution evidence.
 - **Three proofs of the boundary,** before any outside consumer relies on it:
   1. two in-memory hosts replay one input stream, and one of them refuses a write;
   2. small independent Swift and Kotlin hosts on real devices measure input methods, the screen reader, calls across the boundary, latency and memory;

@@ -10,7 +10,7 @@
   - **r7 (2026-11-24): after the r6 delta review** (same record, appended). "Changes in r7" is at the end.
   - **r8 (2026-11-24): after the r7 check** (same record, appended). "Changes in r8" is at the end.
   - **Wording erratum (D56, 2026-12-16):** in decision 3's reconciliation, "committed after" reads "committed, not in the snapshot's closure" (owner item 12 (a) of `docs/work/2-p5.md`). The decision is unchanged.
-  - **Amended 2026-12-17 (D58):** iOS and iPadOS join remote mode. The changes: decision 2's shared client crate, decision 4's device key (left open), the storage line of decision 6, and the gates. On iOS remote mode is the only mode at first, since iOS allows no resident host process.
+  - **Amended 2026-12-17 (D58):** iOS and iPadOS join remote mode. The changes: decision 1 (remote mode only on iOS at first, since iOS allows no resident host process; decision 8 does not apply there), decision 2's shared client crate, decision 4's device key (left open), the storage line of decision 6, and the gates (the two-mode rows are scoped to platforms with both modes).
 - **Scope of r5.** This ADR decides remote mode **under rules v1**: the Op v1 format signed off as `docs/work/1b-b5.md` r9 (D35). Two parts moved out:
   - **Rules v2 (D31; [epochs-v2.md](../work/epochs-v2.md)).** Barriers, the lower bound, seals, late ops and rejoin. Under rules v1 nothing is reclaimed, so no op is ever late and nothing needs a rejoin. The r4 review's blockers 1–3 moved there.
   - **The adoption rules version (D33; [adoption.md](../work/adoption.md)).** `AdoptionReceipt` and partial adoption. The r4 review's blocker 7 moved there.
@@ -56,6 +56,7 @@ Alternatives considered:
    - **Full mode** is the current design: a local host, a local ledger, and the device as a peer.
    - **Remote mode** runs no local host for that repository. The app is a client of the host inside `deve serve`.
    - The mode is chosen per repository when connecting. The welcome screen offers both and states the trade-offs.
+   - **iOS/iPadOS** (D58) has remote mode only, until a full local peer there is accepted as a project of its own. Its welcome screen offers remote mode alone, and decision 8 (switching) does not apply there.
 
 2. **One client protocol, two transports.**
    - **Same protocol.**
@@ -92,7 +93,7 @@ Alternatives considered:
      - **Desktop:** the OS keychain.
      - **Android:** the Keystore. Native Ed25519 needs KeyMint 2 (Android 13), reported as hardware keystore feature version 200.
      - Older or incapable devices use a seed encrypted by a Keystore-held key, or stay read-only. The fallback and the minimum version are left to the Android device spike.【开】
-     - **iOS/iPadOS** (D58): the Secure Enclave holds only P-256 keys, and CryptoKit's Ed25519 keys are software keys. So the Ed25519 key cannot live in the Secure Enclave; it is kept in the Keychain, possibly wrapped by a Secure Enclave key. The storage class and the minimum system version are left to the iOS device spike.【开】
+     - **iOS/iPadOS** (D58): CryptoKit's Secure Enclave API offers no Ed25519 key, and CryptoKit's Ed25519 keys are software keys. A candidate is a Keychain item, possibly wrapped by a Secure Enclave key. Where the key is kept, what a backup and restore do to it, and the minimum system version are left to the iOS device spike.【开】
    - **Signing domains.** Every signature the device key makes is one of these, each under its own domain tag, over bytes the device builds itself. It never signs bytes supplied by the server as they are.
      - **Ops:** `TAG_OP_SIG`, B5 §A.4.
      - **Enrolment requests:** `TAG_ENROL_SIG`, B5 §B.5.
@@ -306,10 +307,10 @@ Alternatives considered:
   - **Enrolment:**
     - read-only session; grant replayable from the ledger;
     - the approval table's negative cases: another account, a challenge from another session or already consumed, a fingerprint mismatch, a grant that differs from the request, a widening, and re-approval after revocation.
-  - **Mode switch:** the handover point.
+  - **Mode switch** (platforms with both modes): the handover point.
   - **Android:** key capability; backup exclusion.
   - **iOS/iPadOS** (D58): key storage; backup exclusion; resend after the system terminates the app.
-  - **Footprint:** remote against full.
+  - **Footprint** (platforms with both modes): remote against full.
 - **UI reference boards:** D11 (connect form), D12 (remote chrome), D8 ⑤ (disconnected with pending writes), D16 ⑥ (removing a remote repository with unsent writes).
 - **Risks:**
   - History and playback depend on server latency.

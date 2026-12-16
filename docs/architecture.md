@@ -137,7 +137,7 @@ deve-render          Markdown（comrak）+ 数学（RaTeX）→ 显示列表；c
 - **服务器**：`deve serve` 单二进制（同时是 host）；Docker Compose 一个服务、一个数据卷（账本、归档、投影目录）。TLS 交给反向代理。备份是数据卷之外的一致快照（含归档）。【定 D14】
 - **桌面**：自绘壳，输入法经 winit `Ime` 进入组字协议；已知缺口：Windows 只有 IMM32（无 TSF），X11 只有 XIM。【定 ADR 0020】
 - **Android**：NativeActivity + Rust 构建步骤生成的小 dex 输入法桥，`InMemoryDexClassLoader`（API 26+）加载；dex 版本 039 要求 Android 9+，最低 API 与 dex 版本由真机 spike 定。尽量不用 Gradle 打包。真机行为未验证。【定方向 D16】
-- **iOS/iPadOS**：Phase 8 与 Android 同期交付，首期为远程模式，因为 iOS 不允许常驻 host 进程，也不能下载执行本地原生插件；完整本地 peer 另立项目、单独验收。iPad 输入探针在 6a 固定组字接口之前完成。设备密钥：Secure Enclave 只能保存 P-256 密钥，Op v1 用 Ed25519，所以密钥怎样保存由 iOS 真机 spike 定【开】。【定 D58】
+- **iOS/iPadOS**：Phase 8 与 Android 同期交付，首期为远程模式，因为 iOS 不允许常驻 host 进程，也不能下载执行本地原生插件；完整本地 peer 另立项目、单独验收。iPad 输入探针在 6a 固定组字接口之前完成。设备密钥：CryptoKit 的 Secure Enclave 接口没有 Ed25519 密钥，而 Op v1 用 Ed25519；密钥存在哪里、备份恢复后怎样，由 iOS 真机 spike 定【开】。【定 D58】
 - **浏览器**：外网浏览器访问是硬需求；客户端形态【开 O2】，见 roadmap。
 - **远程模式**：桌面与 Android 可按仓库选择只连服务器、不跑本地 host（iOS/iPadOS 首期只有远程模式）；设备密钥仍在本机签名，账号密码只用于登记会话（可读、可提交登记请求，不能写），登记由所有者根密钥批准并核对指纹。【定 ADR 0024，D38】
 - **组字协议**：`deve-editor` 定义一套与平台无关的组字语义（组字区间、提交、取消、设置选区、组字期间的远端修改），语义接近 Android `InputConnection`；各平台只写桥接。接口在桌面、浏览器、Android、iPad 的输入探针都完成后才固定。【议】

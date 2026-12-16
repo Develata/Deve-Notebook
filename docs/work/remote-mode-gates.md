@@ -13,7 +13,7 @@ A remote client edits through WS. Its ops carry its own device signature and the
 
 - **Scope:** the remote window and the processes it starts. They run no host for the repository, separate or embedded. They open or create no ledger, and run no watcher, projection or peer sync.
 - **Writes:** from a cold start through edit, disconnect, reconnect and quit, the outbox (entries and control metadata) is the only repository data written.
-- **After a switch from full mode:** a CLI is still connected to the local host. The remote window does not open the old ledger, and the CLI can still commit.
+- **After a switch from full mode** (platforms with both modes): a CLI is still connected to the local host. The remote window does not open the old ledger, and the CLI can still commit.
 
 ## Resend (A1 over WS)
 
@@ -58,8 +58,9 @@ A remote client edits through WS. Its ops carry its own device signature and the
 - Resuming after a received but unapplied event does not lose it.
 - A write whose acknowledgement was lost is not shown twice after a new snapshot. The host's three answers are covered:
   - included in this snapshot;
-  - committed after it;
+  - committed, not in the snapshot's closure (D56's wording erratum: a set relation, not a time order);
   - unknown.
+- With a reused Frontier, an op committed earlier but outside that Frontier's closure is answered as committed, not included (S2's `view.inclusion` erratum).
 - A slow consumer meets backpressure instead of unbounded memory.
 - A snapshot larger than the reassembly limit is refused with a stable error, and the previous complete state stays visible.
 - A cursor invalidated by compaction leads to a fresh snapshot, with the outbox kept.
@@ -120,6 +121,8 @@ One case per row of decision 6's table:
 
 ## Mode switch
 
+Platforms with both modes only.
+
 - The window's handover point is observed: from the start of the switch no new input is accepted, and its composition and in-flight commands finish or are cancelled before the outbox drains or the Frontier is fixed.
 - Cancelling keeps the remaining entries.
 
@@ -130,10 +133,12 @@ One case per row of decision 6's table:
 
 ## iOS/iPadOS (D58)
 
-- **Key.** On a real device and on the minimum supported configuration: record the system version, the device model and where the key is kept (ADR 0024 decision 4 leaves the storage class to this spike). Generate the key, restart, retrieve the same public key, and sign a canonical op that the host verifies.
-- **Backup.** As for Android: back up with pending entries, confirm or abandon them, restore, and check that no old queue, temporary file, database side file or key item comes back.
+iOS/iPadOS has remote mode only at first (ADR 0024 decision 1). It runs every gate in this file except the rows for platforms with both modes (after a switch from full mode, mode switch, footprint against full mode); those wait for a full local peer on iOS.
+
+- **Key.** On a real device and on the minimum supported configuration: record the system version, the device model and where the key is kept (ADR 0024 decision 4 leaves this to the spike). Generate the key, restart, retrieve the same public key, and sign a canonical op that the host verifies.
+- **Backup.** As for Android: back up with pending entries, confirm or abandon them, restore, and check that no old queue, rejected record, control metadata, temporary file or database side file comes back. What a restore does to the device key is recorded and decided by the spike, not assumed here.
 - **Termination.** The system terminates the app in the background with entries pending. On the next launch the entries are resent, and each request settles once.
 
 ## Footprint
 
-Measure peak RSS and disk use of remote mode against full mode on the same document set, counting child processes.
+Platforms with both modes. Measure peak RSS and disk use of remote mode against full mode on the same document set, counting child processes.
