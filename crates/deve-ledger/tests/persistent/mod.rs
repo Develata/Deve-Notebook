@@ -475,7 +475,49 @@ pub fn compare_derived(persistent: &Store, reference: &Reference) {
                 .map(move |id| ([key.as_slice(), id.0.as_slice()].concat(), vec![]))
         })
         .collect();
+    // P5-2's admission tables (S1 §4), derived from the reference alone:
+    // h(o) = 0 with no dependencies, else 1 + max h(d) over parents and auth_deps.
+    let mut memo: BTreeMap<OpId, u64> = BTreeMap::new();
+    fn height_of(reference: &Reference, id: OpId, memo: &mut BTreeMap<OpId, u64>) -> u64 {
+        if let Some(h) = memo.get(&id) {
+            return *h;
+        }
+        let op = reference.op(&id).unwrap();
+        let deps: Vec<OpId> = op
+            .parents
+            .iter()
+            .chain(op.auth_deps.iter())
+            .copied()
+            .collect();
+        let h = deps
+            .into_iter()
+            .map(|d| height_of(reference, d, memo) + 1)
+            .max()
+            .unwrap_or(0);
+        memo.insert(id, h);
+        h
+    }
+    let mut heights_rows = Expected::new();
+    let mut history_rows = Expected::new();
+    let mut intent_rows = Expected::new();
+    for (id, state) in reference.ops() {
+        if state != State::Admitted {
+            continue;
+        }
+        let op = reference.op(&id).unwrap();
+        let h = height_of(reference, id, &mut memo);
+        let dag = dag_bytes(op.target);
+        heights_rows.insert(id.0.to_vec(), versioned(&h.to_be_bytes()));
+        history_rows.insert([dag.as_slice(), &h.to_be_bytes(), &id.0].concat(), vec![]);
+        intent_rows.insert(
+            [op.author.0.as_slice(), &op.intent.0, &dag, &id.0].concat(),
+            vec![],
+        );
+    }
     for (table, want) in [
+        ("heights", heights_rows),
+        ("history_order", history_rows),
+        ("intents", intent_rows),
         ("docs", doc_rows),
         ("waiting", waiting),
         ("grants_by_grantee", grants),

@@ -247,6 +247,36 @@ fn derived_open_refuses_each_short_table() {
 }
 
 #[test]
+fn derived_open_refuses_each_long_table() {
+    let options = Options::default();
+    let world = World::build();
+    for table in TABLES {
+        let dir = Directory::new();
+        let mut store = create(&dir, options);
+        seed(&mut store, &world, &["g1", "c0", "t0"]);
+        let (key, value) = store.table_rows(table).unwrap().remove(0);
+        // A row for an OpId no op has, with a well-formed key and value.
+        let mut extra = key.clone();
+        let id = extra.len() - 32;
+        extra[id..].fill(0xfe);
+        assert_ne!(extra, key);
+        store
+            .test_edit_raw_row(table, &extra, Some(&value))
+            .unwrap();
+        let lengths = snapshot(&store, TABLES).map(|rows| rows.len());
+        assert_eq!(lengths.iter().filter(|&&len| len == 4).count(), 1);
+        store.close().unwrap();
+        assert!(
+            matches!(
+                Store::open(&dir.0, repo("R1"), options, NO_TIME),
+                Err(StoreError::DerivedMissing)
+            ),
+            "missed long {table}"
+        );
+    }
+}
+
+#[test]
 fn derived_open_reports_missing_table_even_at_zero_rows() {
     for table in TABLES {
         let dir = Directory::new();

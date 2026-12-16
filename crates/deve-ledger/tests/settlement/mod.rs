@@ -22,7 +22,10 @@ use deve_model::{BranchId, RepoId};
 use std::collections::{BTreeMap, BTreeSet};
 
 const REQUEST_TABLES: [&str; 4] = ["requests", "request_chunks", "rejected_seen", "claim_ops"];
-const LEDGER_TABLES: [&str; 19] = [
+const LEDGER_TABLES: [&str; 22] = [
+    "heights",
+    "history_order",
+    "intents",
     "meta",
     "ops",
     "dag_log",
