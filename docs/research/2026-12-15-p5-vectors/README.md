@@ -64,7 +64,7 @@ Each command vector carries:
 | C8 | `doc.edit`: insert U+0000 at the end | `store_C7` | committed; U+0000 in text is legal |
 | AC1 | `anchor.create`, empty base | `store_S` | committed: `parents` empty, `auth_deps {gH}`, an empty Frontier. It is no longer `AN3`. |
 | AC2 | `anchor.create`, base `{t0}` | `store_S` | committed: `auth_deps = max_L({gH, t0}) = {gH, t0}`, Frontier `{t0}`. The JSON lists `t0` first: name arrays follow raw `OpId` order, as the body does. |
-| AC3 | `anchor.create`, base `{gH, t0}` | `store_S` | committed: `auth_deps {gH, t0}`, Frontier `{gH, t0}`. The only legal vector whose sets hold two IDs: `B`'s base and the payload's Frontier, each in raw `OpId` order (`t0` first). Added 2026-12-16 at the owner's request ("三件事按你的建议办"). |
+| AC3 | `anchor.create`, base `{t0, m1}` | `store_S` | committed: `auth_deps {gH, t0, m1}`, Frontier `{t0, m1}`, a 353-byte body. The only vector whose command base, `B.base`, holds more than one ID; the payload's Frontier repeats it. Both are in raw `OpId` order (`t0` first); the typed input gives them in the other order, so the sort is exercised. Added 2026-12-16 at the owner's request ("三件事按你的建议办"). |
 | UN1 | `undo.intent` | `store_S` | committed: `Undo(P, t0)`, `parents {t0}`, `auth_deps {gH}` |
 | RD1 | `redo.ops`, an empty set | `store_S` | `InvalidRevert`, recorded |
 | AL1 | `branch.alias.put`, no `expected` | `store_S` | committed, with no ops (`gH` covers `B`) |
@@ -211,15 +211,23 @@ It exits 0 only if every check below passes. Each is an explicit check, or a str
 | `gH` without `TREE` (the r2 re-review) | `store_S`: no signing grant |
 | `gH` with proposals `none` (the r2 re-review) | `store_S`: no signing grant |
 
-**Controls for AC3** (2026-12-16), run the same way, each in `--check` and generate mode (12 runs, each exit 1; the unmutated copy exit 0). The same three mutations run on the generator before AC3 (`c75f22a6a`): the first exited 1 there too (at N4), the other two exited 0, so AC3 is what catches them.
+**Containment.** Since AC3, the script checks S2 §2.1's containment for every vector whose answer comes after it (every one with a `B` but NB1): each base head admitted in the vector's store and visible on the request's branch. Visibility is B5 §B.3's, for text and tree ops only; a grant has no branch view, so it is never a base head. A first version of AC3 had the base `{gH, t0}` and was refused by the review for that reason (it would answer `UnknownBase`).
+
+**Controls for AC3** (2026-12-16), run the same way. Each mutation ran in `--check` and in generate mode: 8 runs, each exit 1, with the check below; the unmutated copy exited 0. The first three also ran on the generator before AC3 (`c75f22a6a`): 6 runs, each exit 0, so AC3 is what catches them there. M4 has no counterpart before AC3.
 
 | Mutation | Caught by | Before AC3 |
 |---|---|---|
-| The generator's decoder keeps the first ID of a set | AC3's field `B` does not decode back | caught (N4) |
-| The anchor payload's Frontier keeps the first base ID | AC3's built op: 289 bytes, not 321 | survived |
-| The typed base kept in the given order, not sorted | `set32`: not strictly increasing (AC3) | survived |
+| M1: the generator's decoder returns the first ID of a set, after its order check (`return tuple(ids)[:1]`) | AC3's field `B` does not decode back | survived |
+| M2: the anchor payload's Frontier keeps the first base ID (`set32(b["base"][:1])`) | AC3's built op: 321 bytes, not 353 | survived |
+| M3: the typed base kept in its given order (`tuple(base)` for `tuple(sorted(base))`) | `set32`: not strictly increasing (AC3) | survived |
+| M4: AC3 back to the base `{gH, t0}`, with that version's expected op | containment: a base head not admitted and visible (`UnknownBase`) | — |
 
-On the Rust side, with `deve-model`'s command codec mutated and restored by SHA-256, `command_form_p5_catalog_vectors` fails on AC3 when the reader keeps the first ID of a set and when the writer writes the base's first ID only (`command_form_redo_encodes_nonempty_sets_in_raw_order` fails on both too).
+**On the Rust side** (`crates/deve-model/src/request/command.rs`, SHA-256 `fdc26e5e…6b04e86` before and after both runs): `cargo test --locked -p deve-model --test command_form` exits 101 for each mutation, and `command_form_p5_catalog_vectors` fails on AC3; `command_form_redo_encodes_nonempty_sets_in_raw_order` fails on both too.
+
+| Mutation | AC3's failure |
+|---|---|
+| The reader keeps the first ID of a set: `Ok(ids.iter().take(1).copied().map(OpId))` | `AC3: decoded typed input` (`command_form.rs:239`) |
+| The writer writes the base's first ID only: `self.set32(base.base.len().min(1), base.base.iter().take(1))` | `AC3: request bytes differ` (`command_form.rs:215`) |
 
 ## Evidence class
 

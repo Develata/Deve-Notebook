@@ -474,6 +474,17 @@ class Store:
         self.revoked = {ledger.name[ledger.op[n]["revokes"]] for n in self.ops
                         if ledger.op[n]["kind"] == P_REVOCATION}
 
+    def contains(self, base, branch):
+        """S2 §2.1's containment: every explicit head admitted here and visible on `branch` (B5 §B.3:
+        text and tree ops only; `vis(p, MAIN)` iff `branch(p) = MAIN`, else `branch(p) ∈ {b, MAIN}`).
+        Governance ops have no branch view, so a grant is never a visible head."""
+        for i in base:
+            n = self.lg.name[i]
+            o = self.lg.op[n]
+            if n not in self.ops or o["target"][0] not in ("Doc", "Tree") or o["branch"] not in (MAIN, branch):
+                return False
+        return True
+
     def host_grants(self):
         return [n for n in self.ops if self.lg.op[n]["kind"] == P_GRANT
                 and self.lg.op[n]["grant_fields"]["grantee"] == self.host and n not in self.revoked]
@@ -769,6 +780,9 @@ def main():
             check(typed_d[f] == typed[f], "%s: field %s decodes to %r, not %r" % (name, f, typed_d[f], typed[f]))
         check(validate(method, typed) is None, name + ": a field fails its bound")
         st = stores[store]
+        if "B" in typed and not expected.startswith("AuthorNotBound"):
+            check(st.contains(typed["B"]["base"], typed["B"]["branch"]),
+                  name + ": a base head is not admitted and visible on the branch (S2 §2.1: UnknownBase)")
         bound = st.bound_author()
         if expected.startswith("AuthorNotBound"):
             check(bound is None, name + ": the store binds an author")
@@ -858,16 +872,17 @@ def main():
         "base appears twice in the body",
         built_json(ac2_built, [([], ["gH", "t0"], 286)]))
 
-    # AC3: a base of two IDs, {gH, t0}, an antichain under L (AC2: neither is in the other's ledger past).
-    # The only legal vector whose sets hold more than one ID: B's base and the payload's Frontier, each a set32
-    # of two, in raw OpId order (t0 before gH); auth_deps = max_L({gH} ∪ {gH, t0}) = {gH, t0}.
-    ac3 = {"B": Bv(MAIN, [oid["gH"], oid["t0"]], intent(2017)), "name": "at-gH-t0", "message": ""}
+    # AC3: a base of two IDs, {t0, m1}: a text op and a tree op, both admitted and on MAIN, neither in the other's
+    # ledger past (ledger_past(t0) = {c0, g1}; m1 is a tree Move). The only vector whose command base holds more
+    # than one ID: B's base and the payload's Frontier, each a set32 of two, in raw OpId order; auth_deps =
+    # max_L({gH} ∪ {t0, m1}) = {gH, t0, m1}. A grant is no base head (S2 §2.1, B5 §B.3), so gH stays out of it.
+    ac3 = {"B": Bv(MAIN, [oid["m1"], oid["t0"]], intent(2017)), "name": "at-t0-m1", "message": ""}
     check(len(ac3["B"]["base"]) == 2, "AC3: a base of two IDs")
     ac3_built = build_anchor(lg, stores[S], r1, p, ac3)
     put("AC3", "anchor.create", p, ac3, S,
-        "committed: one Anchor, parents none, auth_deps {gH, t0}, Frontier {gH, t0}." + S_EXP,
-        "a set of two IDs in B's base and in the payload's Frontier, each in raw OpId order",
-        built_json(ac3_built, [([], ["gH", "t0"], 321)]))
+        "committed: one Anchor, parents none, auth_deps {gH, t0, m1}, Frontier {t0, m1}." + S_EXP,
+        "a command base of two IDs, in B and in the payload's Frontier, each in raw OpId order",
+        built_json(ac3_built, [([], ["gH", "t0", "m1"], 353)]))
 
     # UN1: parents = the base's doc heads {t0}; witnesses {gH, c0}; c0 is covered only by the parent t0
     # (ledger_past(gH) = {g1}), so auth_deps = {gH}.
