@@ -125,6 +125,7 @@ fn open_locked(
             #[cfg(feature = "store-metrics")]
             let check = || super::metrics_open::timed(|p| &mut p.frame_count, check);
             check()?;
+            rows.check_admission_counts()?;
             Ok::<_, StoreError>((root_key, old, rows))
         };
         #[cfg(feature = "store-metrics")]
@@ -270,6 +271,8 @@ pub(super) fn recover(directory: &Path, pin: RepoId, options: Options<'_>) -> Re
         &db,
         &versions,
         options.entropy,
+        #[cfg(feature = "testkit")]
+        false,
         #[cfg(feature = "testkit")]
         false,
     )?;

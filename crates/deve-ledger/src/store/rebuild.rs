@@ -23,6 +23,19 @@ impl Store {
     /// Rebuilds the projections in one transaction and resets delivery
     /// to an empty history with a fresh generation.
     pub fn rebuild_derived(&mut self) -> Result<()> {
+        self.rebuild_online(
+            #[cfg(feature = "testkit")]
+            false,
+        )
+    }
+
+    /// Rebuilds while taking the newest ready op first, for order comparisons.
+    #[cfg(feature = "testkit")]
+    pub fn test_rebuild_derived_reverse_ready(&mut self) -> Result<()> {
+        self.rebuild_online(true)
+    }
+
+    fn rebuild_online(&mut self, #[cfg(feature = "testkit")] reverse_ready: bool) -> Result<()> {
         self.active_write()?;
         let result = rebuild(
             &self.db,
@@ -30,6 +43,8 @@ impl Store {
             self.entropy,
             #[cfg(feature = "testkit")]
             std::mem::take(&mut self.rebuild_fault),
+            #[cfg(feature = "testkit")]
+            reverse_ready,
         );
         self.write_exit(matches!(
             result,
@@ -60,6 +75,7 @@ pub(super) fn rebuild(
     versions: &Versions,
     entropy: fn(&mut [u8]) -> io::Result<()>,
     #[cfg(feature = "testkit")] fail_before_commit: bool,
+    #[cfg(feature = "testkit")] reverse_ready: bool,
 ) -> Result<BTreeSet<DocId>> {
     #[cfg(feature = "testkit")]
     super::crash::begin();
@@ -82,7 +98,12 @@ pub(super) fn rebuild(
     let held = {
         let mut rows = WriteRows::write(&txn)?;
         super::reach::reset(&mut rows)?;
-        reproject(&mut rows, versions)?;
+        reproject(
+            &mut rows,
+            versions,
+            #[cfg(feature = "testkit")]
+            reverse_ready,
+        )?;
         super::requests::rebuild_claims(&mut rows)?;
         #[cfg(feature = "testkit")]
         super::crash::barrier("rebuild_claims", "after");
@@ -150,7 +171,11 @@ pub(super) fn audit(rows: &ReadRows, versions: &Versions) -> Result<()> {
     Ok(())
 }
 
-fn reproject(rows: &mut WriteRows<'_>, versions: &Versions) -> Result<()> {
+fn reproject(
+    rows: &mut WriteRows<'_>,
+    versions: &Versions,
+    #[cfg(feature = "testkit")] reverse_ready: bool,
+) -> Result<()> {
     let mut dag = BTreeMap::<OpId, EdgeList>::new();
     let mut docs = BTreeMap::new();
     let mut waiters = Vec::new();
@@ -202,7 +227,14 @@ fn reproject(rows: &mut WriteRows<'_>, versions: &Versions) -> Result<()> {
         .iter()
         .filter_map(|(id, edges)| (edges.remaining == 0).then_some(*id))
         .collect();
-    while let Some(id) = ready.pop_front() {
+    let next_ready = VecDeque::pop_front;
+    #[cfg(feature = "testkit")]
+    let next_ready = if reverse_ready {
+        VecDeque::pop_back
+    } else {
+        next_ready
+    };
+    while let Some(id) = next_ready(&mut ready) {
         let record = rows
             .record(&id)?
             .filter(|r| r.state == State::Admitted)

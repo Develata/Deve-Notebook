@@ -447,6 +447,63 @@ fn crash_rebuild() {
 }
 
 #[test]
+fn derived_offline_recovery_kill_preserves_old_tables() {
+    let name = "recover-derived";
+    let scenario = scenario(name, "");
+    let baseline = Directory::new();
+    oracle::prepare(&scenario, &baseline.0);
+    let pristine = oracle::inspect(&baseline.0);
+    let mut store = cases::open(&baseline.0, scenario.limits);
+    let tables = ["heights", "history_order", "intents"];
+    for table in tables {
+        store.test_replace_derived(table, b"old", b"wrong").unwrap();
+    }
+    store.close().unwrap();
+    let old = oracle::inspect(&baseline.0);
+
+    let repaired = copy_store(&baseline.0);
+    let mut trace = Process::start(name, "", &repaired.0, "*", false);
+    trace.wait_clean();
+    assert_eq!(trace.progress.committed.len(), 1);
+    let rebuilt = oracle::inspect(&repaired.0);
+    for table in tables {
+        assert_ne!(old.tables[table], rebuilt.tables[table]);
+        assert_eq!(rebuilt.tables[table], pristine.tables[table]);
+    }
+    cases::open(&repaired.0, scenario.limits).close().unwrap();
+
+    let before_commit = select_barriers(
+        &trace.progress.barriers,
+        &[
+            "derived_drop.after",
+            "reproject.after@middle",
+            "rebuild_generation.after",
+            "commit.before",
+        ],
+    );
+    for target in before_commit {
+        assert_eq!(target.cut, CrashCut::BeforeCommit);
+        let directory = copy_store(&baseline.0);
+        let mut process = Process::start(name, "", &directory.0, &target.name, false);
+        let reached = stop(&mut process, &target.name);
+        assert_eq!(reached, target);
+        kill(name, &mut process, &reached);
+        let after = oracle::inspect(&directory.0);
+        let changed: Vec<_> = old
+            .tables
+            .iter()
+            .filter_map(|(name, rows)| (after.tables.get(name) != Some(rows)).then_some(name))
+            .collect();
+        assert!(
+            changed.is_empty(),
+            "partial rebuild at {}: {changed:?}",
+            target.name
+        );
+        assert_eq!(after, old);
+    }
+}
+
+#[test]
 fn crash_settle_committed() {
     check_case(
         "committed",

@@ -475,7 +475,48 @@ pub fn compare_derived(persistent: &Store, reference: &Reference) {
                 .map(move |id| ([key.as_slice(), id.0.as_slice()].concat(), vec![]))
         })
         .collect();
+    // P5-2's admission tables (S1 §4), derived from the reference alone:
+    // h(o) = 0 with no dependencies, else 1 + max h(d) over parents and auth_deps.
+    // Heights are computed in the reference's admission order, which is
+    // causal, so every dependency's height is known before its dependant's.
+    let mut height = BTreeMap::<OpId, u64>::new();
+    for &(_, id) in reference.admissions() {
+        let op = reference.op(&id).unwrap();
+        let h = op
+            .parents
+            .iter()
+            .chain(op.auth_deps.iter())
+            .map(|d| {
+                let dependency = height
+                    .get(d)
+                    .unwrap_or_else(|| panic!("{id:?} admitted before its dependency {d:?}"));
+                dependency + 1
+            })
+            .max()
+            .unwrap_or(0);
+        assert!(height.insert(id, h).is_none(), "{id:?} admitted twice");
+    }
+    let mut heights_rows = Expected::new();
+    let mut history_rows = Expected::new();
+    let mut intent_rows = Expected::new();
+    for (id, state) in reference.ops() {
+        if state != State::Admitted {
+            continue;
+        }
+        let op = reference.op(&id).unwrap();
+        let h = height[&id];
+        let dag = dag_bytes(op.target);
+        heights_rows.insert(id.0.to_vec(), versioned(&h.to_be_bytes()));
+        history_rows.insert([dag.as_slice(), &h.to_be_bytes(), &id.0].concat(), vec![]);
+        intent_rows.insert(
+            [op.author.0.as_slice(), &op.intent.0, &dag, &id.0].concat(),
+            vec![],
+        );
+    }
     for (table, want) in [
+        ("heights", heights_rows),
+        ("history_order", history_rows),
+        ("intents", intent_rows),
         ("docs", doc_rows),
         ("waiting", waiting),
         ("grants_by_grantee", grants),

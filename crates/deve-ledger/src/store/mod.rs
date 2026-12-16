@@ -122,6 +122,9 @@ pub enum StoreError {
     /// Persisted bytes violate the store format or its invariants.
     #[error("StoreCorrupt: {0}")]
     StoreCorrupt(&'static str),
+    /// An admission projection is absent or its count differs from the log.
+    #[error("DerivedMissing")]
+    DerivedMissing,
     /// The stored schema version is unknown to this build.
     #[error("SchemaUnsupported: {0}")]
     SchemaUnsupported(u32),

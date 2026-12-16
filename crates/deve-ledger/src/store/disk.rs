@@ -8,8 +8,8 @@ use crate::state::created_kind;
 use crate::{AnchorFault, Hold, Level, Rejection, State};
 use deve_model::{ActorId, BranchId, DocId, NodeKind, Op, OpId, Payload, Target};
 use redb::{
-    AccessGuard, ReadOnlyTable, ReadTransaction, ReadableTable, Table, TableDefinition,
-    WriteTransaction,
+    AccessGuard, ReadOnlyTable, ReadTransaction, ReadableTable, ReadableTableMetadata, Table,
+    TableDefinition, WriteTransaction,
 };
 use std::ops::Index;
 
@@ -39,6 +39,7 @@ tables! {
         Aliases = "aliases",
     }
     derived {
+        Heights = "heights", HistoryOrder = "history_order", Intents = "intents",
         Docs = "docs", Waiting = "waiting", Grants = "grants_by_grantee",
         Revocations = "revocations_by_grant", Levels = "control_levels", Heads = "heads",
         Counters = "counters", Delivery = "delivery", ClaimOps = "claim_ops",
@@ -57,12 +58,17 @@ pub(super) type ReadRows = Rows<ReadTable>;
 pub(super) type WriteRows<'a> = Rows<WriteTable<'a>>;
 
 impl Tab {
+    const ADMISSION: [Self; 3] = [Self::Heights, Self::HistoryOrder, Self::Intents];
+
     pub(super) fn definition(self) -> TableDefinition<'static, Key, Value> {
         TableDefinition::new(self.name())
     }
 
     pub(super) fn open(self, txn: &ReadTransaction) -> Result<ReadTable> {
         txn.open_table(self.definition()).map_err(|e| match e {
+            redb::TableError::TableDoesNotExist(_) if Self::ADMISSION.contains(&self) => {
+                StoreError::DerivedMissing
+            }
             redb::TableError::TableDoesNotExist(_) => StoreError::StoreCorrupt(self.name()),
             other => other.into(),
         })
@@ -79,6 +85,16 @@ impl<T> Index<Tab> for Rows<T> {
 }
 
 impl ReadRows {
+    pub(super) fn check_admission_counts(&self) -> Result<()> {
+        let admitted = self[Tab::DagLog].len()?;
+        for tab in Tab::ADMISSION {
+            if self[tab].len()? != admitted {
+                return Err(StoreError::DerivedMissing);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn read(txn: &ReadTransaction) -> Result<Self> {
         let tables = Tab::ALL
             .iter()
@@ -226,6 +242,23 @@ pub(super) fn log_key(target: Target, seq: u64) -> [u8; 41] {
     let mut key = [0; 41];
     key[..33].copy_from_slice(&bytes::dag(target));
     key[33..].copy_from_slice(&seq.to_be_bytes());
+    key
+}
+
+pub(super) fn history_key(target: Target, height: u64, id: OpId) -> [u8; 73] {
+    let mut key = [0; 73];
+    key[..33].copy_from_slice(&bytes::dag(target));
+    key[33..41].copy_from_slice(&height.to_be_bytes());
+    key[41..].copy_from_slice(&id.0);
+    key
+}
+
+pub(super) fn intent_key(op: &Op, id: OpId) -> [u8; 113] {
+    let mut key = [0; 113];
+    key[..32].copy_from_slice(&op.author.0);
+    key[32..48].copy_from_slice(&op.intent.0);
+    key[48..81].copy_from_slice(&bytes::dag(op.target));
+    key[81..].copy_from_slice(&id.0);
     key
 }
 
