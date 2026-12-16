@@ -477,25 +477,24 @@ pub fn compare_derived(persistent: &Store, reference: &Reference) {
         .collect();
     // P5-2's admission tables (S1 §4), derived from the reference alone:
     // h(o) = 0 with no dependencies, else 1 + max h(d) over parents and auth_deps.
-    let mut memo: BTreeMap<OpId, u64> = BTreeMap::new();
-    fn height_of(reference: &Reference, id: OpId, memo: &mut BTreeMap<OpId, u64>) -> u64 {
-        if let Some(h) = memo.get(&id) {
-            return *h;
-        }
+    // Heights are computed in the reference's admission order, which is
+    // causal, so every dependency's height is known before its dependant's.
+    let mut height = BTreeMap::<OpId, u64>::new();
+    for &(_, id) in reference.admissions() {
         let op = reference.op(&id).unwrap();
-        let deps: Vec<OpId> = op
+        let h = op
             .parents
             .iter()
             .chain(op.auth_deps.iter())
-            .copied()
-            .collect();
-        let h = deps
-            .into_iter()
-            .map(|d| height_of(reference, d, memo) + 1)
+            .map(|d| {
+                let dependency = height
+                    .get(d)
+                    .unwrap_or_else(|| panic!("{id:?} admitted before its dependency {d:?}"));
+                dependency + 1
+            })
             .max()
             .unwrap_or(0);
-        memo.insert(id, h);
-        h
+        assert!(height.insert(id, h).is_none(), "{id:?} admitted twice");
     }
     let mut heights_rows = Expected::new();
     let mut history_rows = Expected::new();
@@ -505,7 +504,7 @@ pub fn compare_derived(persistent: &Store, reference: &Reference) {
             continue;
         }
         let op = reference.op(&id).unwrap();
-        let h = height_of(reference, id, &mut memo);
+        let h = height[&id];
         let dag = dag_bytes(op.target);
         heights_rows.insert(id.0.to_vec(), versioned(&h.to_be_bytes()));
         history_rows.insert([dag.as_slice(), &h.to_be_bytes(), &id.0].concat(), vec![]);

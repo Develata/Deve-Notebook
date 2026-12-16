@@ -14,7 +14,7 @@ a new temporary directory on each invocation.
 ```bash
 set -euo pipefail
 fixture_files="$PWD/crates/deve-ledger/tests/fixtures"
-baseline=$(mktemp -d)
+baseline=$(cd "$(mktemp -d)" && pwd -P)
 git archive 08c3557d9 | tar -x -C "$baseline"
 cp "$fixture_files/make_pre_p5_store.rs" "$baseline/crates/deve-ledger/tests/"
 cd "$baseline"
