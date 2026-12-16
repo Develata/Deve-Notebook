@@ -1,0 +1,305 @@
+//! Committed read snapshots, with a close barrier and the shared stop.
+
+use super::disk::{ReadRows, Tab};
+use super::lifecycle::Versions;
+use super::stop::Stop;
+use super::{AdmittedHeader, Result, Store, StoreError, TextView, TreeView, ViewReplayWork};
+use deve_model::{BranchId, DocId, Frontier, Op, OpId, RepoId, Target};
+use redb::{Database, ReadableDatabase, ReadableTable};
+use std::ops::Deref;
+use std::sync::{Arc, Condvar, Mutex, Weak};
+
+#[derive(Default)]
+struct Gate {
+    state: Mutex<Admission>,
+    drained: Condvar,
+}
+
+#[derive(Default)]
+struct Admission {
+    closed: bool,
+    in_flight: usize,
+}
+
+pub(super) struct DatabaseOwner {
+    db: Option<Arc<Database>>,
+    gate: Arc<Gate>,
+}
+
+impl DatabaseOwner {
+    pub(super) fn new(db: Database) -> Self {
+        Self {
+            db: Some(Arc::new(db)),
+            gate: Arc::default(),
+        }
+    }
+
+    pub(super) fn reader(
+        &self,
+        repo: RepoId,
+        stopped: &Arc<Stop>,
+        versions: &Versions,
+        _site: &'static str,
+    ) -> Reader {
+        Reader {
+            db: Arc::downgrade(self.db.as_ref().expect("open database")),
+            gate: self.gate.clone(),
+            stopped: stopped.clone(),
+            versions: versions.clone(),
+            repo,
+            #[cfg(feature = "testkit")]
+            site: _site,
+        }
+    }
+
+    pub(super) fn close(mut self) -> Result<()> {
+        self.close_inner()
+    }
+
+    fn close_inner(&mut self) -> Result<()> {
+        if let Some(db) = self.db.take() {
+            let mut state = self.gate.state.lock().expect("reader admission");
+            state.closed = true;
+            #[cfg(feature = "testkit")]
+            {
+                super::crash::barrier("reader_close", "closed");
+                #[cfg(feature = "store-metrics")]
+                super::crash::barrier("metrics_close", "closed");
+            }
+            drop(
+                self.gate
+                    .drained
+                    .wait_while(state, |state| state.in_flight != 0)
+                    .expect("readers draining"),
+            );
+            Arc::into_inner(db).expect("readers drained").close()?;
+        }
+        Ok(())
+    }
+}
+
+impl Deref for DatabaseOwner {
+    type Target = Database;
+
+    fn deref(&self) -> &Database {
+        self.db.as_deref().expect("open database")
+    }
+}
+
+impl Drop for DatabaseOwner {
+    fn drop(&mut self) {
+        let _ = self.close_inner();
+    }
+}
+
+/// Concurrent handle for committed snapshots, sharing the writer's stop.
+#[derive(Clone)]
+pub struct Reader {
+    db: Weak<Database>,
+    gate: Arc<Gate>,
+    pub(super) stopped: Arc<Stop>,
+    pub(super) versions: Versions,
+    pub(super) repo: RepoId,
+    #[cfg(feature = "testkit")]
+    site: &'static str,
+}
+
+struct InFlight<'a> {
+    db: Option<Arc<Database>>,
+    gate: &'a Gate,
+}
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        drop(self.db.take());
+        let mut state = self.gate.state.lock().expect("reader admission");
+        state.in_flight -= 1;
+        if state.in_flight == 0 {
+            self.gate.drained.notify_all();
+        }
+    }
+}
+
+impl Reader {
+    fn admit(&self) -> Result<InFlight<'_>> {
+        let mut state = self.gate.state.lock().expect("reader admission");
+        if state.closed {
+            return Err(StoreError::StoreStopped);
+        }
+        self.stopped.active()?;
+        #[cfg(feature = "testkit")]
+        super::crash::barrier(self.site, "admission");
+        let db = self.db.upgrade().ok_or(StoreError::StoreStopped)?;
+        state.in_flight += 1;
+        Ok(InFlight {
+            db: Some(db),
+            gate: &self.gate,
+        })
+    }
+
+    pub(super) fn read_txn<T>(
+        &self,
+        read: impl FnOnce(&redb::ReadTransaction) -> Result<T>,
+    ) -> Result<T> {
+        self.read_txn_with(|| (), |txn, ()| read(txn))
+    }
+
+    pub(super) fn read_txn_with<T, M>(
+        &self,
+        begin: impl FnOnce() -> M,
+        read: impl FnOnce(&redb::ReadTransaction, M) -> Result<T>,
+    ) -> Result<T> {
+        let flight = self.admit()?;
+        self.stopped.read_result((|| {
+            let marker = begin();
+            let txn = flight.db.as_ref().expect("admitted read").begin_read()?;
+            #[cfg(feature = "testkit")]
+            super::crash::barrier(self.site, "snapshot");
+            read(&txn, marker)
+        })())
+    }
+
+    pub(super) fn read<T>(&self, read: impl FnOnce(&ReadRows) -> Result<T>) -> Result<T> {
+        self.read_txn(|txn| read(&ReadRows::read(txn)?))
+    }
+
+    /// Whether any operation has been admitted.
+    pub fn initialized(&self) -> Result<bool> {
+        self.read_txn(|txn| super::identity::initialized(&Tab::DagLog.open(txn)?))
+    }
+
+    /// The repository pin shared with the writer.
+    pub fn repo(&self) -> RepoId {
+        self.repo
+    }
+
+    /// Compose a page from one committed snapshot. The snapshot cannot
+    /// escape the closure, so a caller releases it before sending a page.
+    pub fn at_cut<T>(&self, read: impl for<'cut> FnOnce(ReadCut<'cut>) -> Result<T>) -> Result<T> {
+        self.read(|rows| {
+            read(ReadCut {
+                rows,
+                versions: &self.versions,
+            })
+        })
+    }
+}
+
+/// Queryable facts from a single committed read transaction.
+pub struct ReadCut<'a> {
+    rows: &'a ReadRows,
+    versions: &'a Versions,
+}
+
+impl ReadCut<'_> {
+    /// An admitted op's header, if present.
+    pub fn header(&self, id: OpId) -> Result<Option<AdmittedHeader>> {
+        super::command_cut::admitted_header(self.rows, id)
+    }
+
+    /// An admitted op's body, if present.
+    pub fn op(&self, id: OpId) -> Result<Option<Op>> {
+        super::command_cut::admitted_op(self.rows, self.versions, id)
+    }
+
+    /// Inclusive L membership for admitted IDs.
+    pub fn covers_l(&self, head: OpId, id: OpId) -> Result<bool> {
+        super::reach::Query::new(self.rows, super::reach::Index::L).head_covers(head, id)
+    }
+
+    /// Inclusive R membership for admitted IDs.
+    pub fn covers_r(&self, head: OpId, id: OpId) -> Result<bool> {
+        super::reach::Query::new(self.rows, super::reach::Index::R).head_covers(head, id)
+    }
+
+    /// L-maximal elements of an admitted set.
+    pub fn maximal_l(&self, set: &Frontier) -> Result<Frontier> {
+        super::command_cut::maximal(self.rows, set, |head, id| self.covers_l(head, id))
+    }
+
+    /// Visible R heads of a text or tree target at this snapshot's tip.
+    pub fn heads(&self, target: Target, branch: BranchId) -> Result<Frontier> {
+        super::command_cut::branch_heads(self.rows, target, branch, |head, id| {
+            self.covers_r(head, id)
+        })
+    }
+
+    /// A text view and replay counts at an explicit Frontier.
+    pub fn text_view(
+        &self,
+        doc: DocId,
+        frontier: &Frontier,
+        branch: BranchId,
+    ) -> Result<Option<(TextView, ViewReplayWork)>> {
+        super::view_replica::load_text(self.rows, self.versions, doc, frontier, branch)
+    }
+
+    /// A tree view and replay counts at an explicit Frontier.
+    pub fn tree_view(
+        &self,
+        frontier: &Frontier,
+        branch: BranchId,
+    ) -> Result<Option<(TreeView, ViewReplayWork)>> {
+        super::view_replica::load_tree(self.rows, self.versions, frontier, branch)
+    }
+
+    /// Iterate a target's admitted history keys after the supplied exclusive
+    /// position, in stable (height, OpId) order. The callback returns false
+    /// to end this page. Membership and payload filters can use this same cut.
+    pub fn visit_history(
+        &self,
+        target: Target,
+        after: Option<(u64, OpId)>,
+        mut visit: impl FnMut(u64, OpId) -> Result<bool>,
+    ) -> Result<()> {
+        use super::disk::history_key;
+        use std::ops::Bound::{Excluded, Included};
+        let start = history_key(target, 0, OpId([0; 32]));
+        let after = after.map(|(h, id)| history_key(target, h, id));
+        let low = after
+            .as_ref()
+            .map_or(Included(start.as_slice()), |key| Excluded(key.as_slice()));
+        let high = history_key(target, u64::MAX, OpId([255; 32]));
+        if matches!(low, Excluded(key) if key == high.as_slice()) {
+            return Ok(());
+        }
+        for row in self.rows[Tab::HistoryOrder].range((low, Included(high.as_slice())))? {
+            let (key, value) = row?;
+            let raw = super::bytes::fixed::<73>(key.value())?;
+            if !value.value().is_empty() {
+                return Err(StoreError::StoreCorrupt("history index value"));
+            }
+            let height = u64::from_be_bytes(super::bytes::fixed(&raw[33..41])?);
+            let id = OpId(super::bytes::fixed(&raw[41..])?);
+            if !visit(height, id)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Read the alias bindings from this cut in bare UTF-8 key order.
+    pub fn visit_aliases(
+        &self,
+        mut visit: impl FnMut(&str, BranchId) -> Result<bool>,
+    ) -> Result<()> {
+        for row in self.rows[Tab::Aliases].iter()? {
+            let (key, value) = row?;
+            let name = std::str::from_utf8(key.value())
+                .map_err(|_| StoreError::StoreCorrupt("alias key"))?;
+            let branch = BranchId(super::bytes::fixed(super::bytes::payload(value.value())?)?);
+            if !visit(name, branch)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Store {
+    /// Makes a read handle without keeping the database open after close.
+    pub fn reader(&self) -> Reader {
+        self.db
+            .reader(self.repo, &self.stopped, &self.versions, "reader")
+    }
+}

@@ -1,16 +1,13 @@
 //! Instrumented entries used by the spike 2 harness.
 
 use super::disk::{ReadRows, Tab, heads_prefix};
-use super::lifecycle::Versions;
-use super::{Clock, Result, Settlement, Store, StoreError, engine, stop::Stop};
+use super::{Clock, Result, Settlement, Store, StoreError, engine};
 use crate::Response;
 use deve_crdt::text::{EgWalkerText, TextReplica, VisibleChange, to_string};
 use deve_model::{BranchId, DocId, OpId, RepoId, Target};
-use redb::{Database, ReadableDatabase, ReadableTable, ReadableTableMetadata};
+use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 use std::cell::Cell;
 use std::collections::BTreeSet;
-use std::ops::Deref;
-use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 /// Visible changes from one admitted event, after its transaction commits.
@@ -194,7 +191,7 @@ impl Store {
         clock: Clock<'_>,
     ) -> Result<(Response, Vec<AdmittedChanges>)> {
         let mut observation = Observation::new(docs);
-        let answer = self.run_delivery_with(
+        let (answer, _) = self.run_delivery_with(
             clock,
             #[cfg(feature = "testkit")]
             |_| super::CrashContent::Frames { start: 0, end: 1 },
@@ -306,7 +303,7 @@ impl Store {
             return Ok((Vec::new(), 0));
         }
         let mut elapsed = elapsed();
-        let responses = self.run_delivery_with(
+        let (responses, _) = self.run_delivery_with(
             clock,
             #[cfg(feature = "testkit")]
             |responses| super::CrashContent::Frames {
@@ -323,117 +320,17 @@ impl Store {
 
     /// Returns a reader that shares committed read cuts and the handle's stop.
     pub fn metrics_reader(&self) -> MetricsReader {
-        MetricsReader {
-            db: Arc::downgrade(self.db.db.as_ref().expect("open database")),
-            gate: self.db.gate.clone(),
-            stopped: self.stopped.clone(),
-            versions: self.versions.clone(),
-        }
-    }
-}
-
-#[derive(Default)]
-struct Gate {
-    state: Mutex<Admission>,
-    drained: Condvar,
-}
-
-#[derive(Default)]
-struct Admission {
-    closed: bool,
-    in_flight: usize,
-}
-
-pub(super) struct DatabaseOwner {
-    db: Option<Arc<Database>>,
-    gate: Arc<Gate>,
-}
-
-impl DatabaseOwner {
-    pub(super) fn new(db: Database) -> Self {
-        Self {
-            db: Some(Arc::new(db)),
-            gate: Arc::default(),
-        }
-    }
-
-    pub(super) fn close(mut self) -> Result<()> {
-        self.close_inner()
-    }
-
-    fn close_inner(&mut self) -> Result<()> {
-        if let Some(db) = self.db.take() {
-            let mut state = self.gate.state.lock().expect("reader admission");
-            state.closed = true;
-            #[cfg(feature = "testkit")]
-            super::crash::barrier("metrics_close", "closed");
-            drop(
-                self.gate
-                    .drained
-                    .wait_while(state, |state| state.in_flight != 0)
-                    .expect("readers draining"),
-            );
-            Arc::into_inner(db).expect("readers drained").close()?;
-        }
-        Ok(())
-    }
-}
-
-impl Deref for DatabaseOwner {
-    type Target = Database;
-
-    fn deref(&self) -> &Database {
-        self.db.as_deref().expect("open database")
-    }
-}
-
-impl Drop for DatabaseOwner {
-    fn drop(&mut self) {
-        let _ = self.close_inner();
+        MetricsReader(
+            self.db
+                .reader(self.repo, &self.stopped, &self.versions, "metrics_read"),
+        )
     }
 }
 
 /// A concurrent cold reader for the measurement harness.
-pub struct MetricsReader {
-    db: Weak<Database>,
-    gate: Arc<Gate>,
-    stopped: Arc<Stop>,
-    versions: Versions,
-}
-
-struct InFlight<'a> {
-    db: Option<Arc<Database>>,
-    gate: &'a Gate,
-}
-
-impl Drop for InFlight<'_> {
-    fn drop(&mut self) {
-        drop(self.db.take());
-        let mut state = self.gate.state.lock().expect("reader admission");
-        state.in_flight -= 1;
-        if state.in_flight == 0 {
-            self.gate.drained.notify_all();
-        }
-    }
-}
+pub struct MetricsReader(super::Reader);
 
 impl MetricsReader {
-    fn admit(&self) -> Result<InFlight<'_>> {
-        let mut state = self.gate.state.lock().expect("reader admission");
-        if state.closed {
-            return Err(StoreError::StoreStopped);
-        }
-        self.stopped.active()?;
-        #[cfg(feature = "testkit")]
-        super::crash::barrier("metrics_read", "admission");
-        let db = self.db.upgrade().ok_or(StoreError::StoreStopped)?;
-        state.in_flight += 1;
-        Ok(InFlight {
-            db: Some(db),
-            gate: &self.gate,
-        })
-    }
-
     /// Loads the document from one committed snapshot without touching the judging cache.
     pub fn text(&self, doc: DocId) -> Result<Option<String>> {
         self.read_text(doc, |text, _| to_string(&text.replica.visible()))
@@ -469,20 +366,15 @@ impl MetricsReader {
         doc: DocId,
         read: impl FnOnce(engine::Text, u64, Instant) -> T,
     ) -> Result<Option<T>> {
-        let flight = self.admit()?;
-        self.stopped.read_result((|| {
-            let start = Instant::now();
-            let txn = flight.db.as_ref().expect("admitted read").begin_read()?;
-            let rows = ReadRows::read(&txn)?;
-            #[cfg(feature = "testkit")]
-            super::crash::barrier("metrics_read", "snapshot");
+        self.0.read_txn_with(Instant::now, |txn, start| {
+            let rows = ReadRows::read(txn)?;
             let ops = rows.docs(doc)?.next_seq;
             if ops == 0 {
                 return Ok(None);
             }
-            let text = engine::load_text(&rows, &self.versions, doc)?;
+            let text = engine::load_text(&rows, &self.0.versions, doc)?;
             Ok(Some(read(text, ops, start)))
-        })())
+        })
     }
 }
 

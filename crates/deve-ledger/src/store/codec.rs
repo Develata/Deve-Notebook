@@ -2,7 +2,9 @@
 //! page keys carry the request's namespace; the fingerprint binds content.
 
 mod detail;
+mod streamed;
 pub use detail::*;
+pub use streamed::*;
 
 use super::bytes::{self, Reader};
 use super::{Result, StoreError};
@@ -182,8 +184,7 @@ pub(super) fn encode_with(
     let mut pages = Vec::new();
     let detail = match &record.outcome {
         Outcome::Committed { ops, detail } => {
-            header.u8(1);
-            header.u64(ops.len() as u64);
+            commit_header(&mut header, ops.len() as u64);
             append_ops(&mut pages, Section::Ops, ops, 33, |w, op| {
                 w.bytes(&op.id.0);
                 w.u8(u8::from(op.new));
@@ -195,14 +196,7 @@ pub(super) fn encode_with(
             failing,
             detail,
         } => {
-            check_rejection(record.form, code, *failing)?;
-            header.u8(2);
-            header.str(code);
-            header.u8(u8::from(failing.is_some()));
-            if let Some(failing) = failing {
-                header.u32(failing.index);
-                header.option(failing.op.as_ref().map(|id| &id.0));
-            }
+            rejection_header(&mut header, record.form, code, *failing)?;
             Some(detail)
         }
         Outcome::Waiting { ops } => {
@@ -245,6 +239,28 @@ pub(super) fn encode_with(
         pages,
         fingerprint,
     })
+}
+
+pub(super) fn commit_header(header: &mut Writer, count: u64) {
+    header.u8(1);
+    header.u64(count);
+}
+
+pub(super) fn rejection_header(
+    header: &mut Writer,
+    form: Form,
+    code: &str,
+    failing: Option<Failing>,
+) -> Result<()> {
+    check_rejection(form, code, failing)?;
+    header.u8(2);
+    header.str(code);
+    header.u8(u8::from(failing.is_some()));
+    if let Some(failing) = failing {
+        header.u32(failing.index);
+        header.option(failing.op.as_ref().map(|id| &id.0));
+    }
+    Ok(())
 }
 
 fn check_rejection(form: Form, code: &str, failing: Option<Failing>) -> Result<()> {

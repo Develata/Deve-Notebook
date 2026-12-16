@@ -8,13 +8,13 @@ use super::engine::{self, Engine, Settings, TrialEffects};
 use super::lifecycle::Versions;
 use super::probes::{decode_kept, dependencies};
 use super::requests;
-use super::{Clock, Receipt, Result, Store, StoreError, WriteOutcome, immediate};
-use crate::{Hold, Response, State, op_id, parse_frame};
-use deve_model::{OpId, RepoId, Target};
+use super::{Clock, CommitInfo, Receipt, Result, Store, StoreError, WriteOutcome, immediate};
+use crate::{Hold, Response, State, decode_body, op_id, parse_frame, verify_op};
+use deve_model::{OpId, Payload, RepoId, SignerKey, Target};
 use redb::ReadableTable;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Answer to a signed-entry settlement call.
+/// Answer from the request writer.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[allow(
     clippy::large_enum_variant,
@@ -27,6 +27,12 @@ pub enum Settlement {
     EmptySignedEntry,
     /// The request key holds a record with a different digest.
     RequestConflict,
+    /// The store has admitted no op and the request cannot bootstrap it.
+    NotInitialized,
+    /// A genesis grant was submitted after the store was initialized.
+    InitLedgerNotEmpty,
+    /// A command session or signing environment refusal before the trial.
+    Unrecorded(deve_model::code::Code),
     /// The recorded terminal receipt, including on a resend.
     Receipt(Receipt),
     /// The entry claimed its ID while waiting on these dependencies.
@@ -37,6 +43,47 @@ pub enum Settlement {
 }
 
 impl Store {
+    /// Settle a product signed entry, applying the bootstrap rule after the
+    /// request lookup and before the trial.
+    pub fn settle_entry(
+        &mut self,
+        key: RequestKey,
+        repo: RepoId,
+        digest: [u8; 32],
+        frames: &[&[u8]],
+        clock: Clock<'_>,
+    ) -> Result<Settlement> {
+        self.settle_entry_with_commit(key, repo, digest, frames, clock)
+            .map(|(answer, _)| answer)
+    }
+
+    /// Settle a product signed entry and return its first admissions on commit.
+    pub fn settle_entry_with_commit(
+        &mut self,
+        key: RequestKey,
+        repo: RepoId,
+        digest: [u8; 32],
+        frames: &[&[u8]],
+        clock: Clock<'_>,
+    ) -> Result<(Settlement, Option<CommitInfo>)> {
+        self.active_write()?;
+        if repo != self.repo {
+            return Ok((Settlement::RepositoryMismatch, None));
+        }
+        let result = self.settle_transaction(
+            key,
+            digest,
+            frames,
+            clock,
+            true,
+            #[cfg(feature = "store-metrics")]
+            None,
+        );
+        let answer = self.finish_write(result)?;
+        self.active()?;
+        Ok(answer)
+    }
+
     /// Settles a signed entry in one Immediate transaction. The caller supplies
     /// a verified namespace and digest. Frames are judged in supplied order.
     pub fn settle_signed_entry(
@@ -80,10 +127,11 @@ impl Store {
             digest,
             frames,
             clock,
+            false,
             #[cfg(feature = "store-metrics")]
             visible,
         );
-        self.finish_write(result)
+        self.finish_write(result).map(|(answer, _)| answer)
     }
 
     fn settle_transaction(
@@ -92,8 +140,9 @@ impl Store {
         digest: [u8; 32],
         frames: &[&[u8]],
         clock: Clock<'_>,
+        bootstrap: bool,
         #[cfg(feature = "store-metrics")] visible: Option<&mut super::metrics::Observation>,
-    ) -> Result<WriteOutcome<Settlement>> {
+    ) -> Result<WriteOutcome<(Settlement, Option<CommitInfo>)>> {
         #[cfg(feature = "testkit")]
         super::crash::begin();
         let mut txn = immediate(&self.db)?;
@@ -119,31 +168,24 @@ impl Store {
             &mut self.held,
             &mut self.hot,
         )?;
-        let recorded_header = requests::lookup(&engine.rows[Tab::Requests], key)?;
-        #[cfg(feature = "testkit")]
-        super::crash::barrier("terminal_lookup", "after");
-        if let Some(header) = recorded_header {
-            let recorded = if header.digest != digest {
-                Some(Settlement::RequestConflict)
-            } else if let HeaderOutcome::Terminal(terminal) = header.outcome {
-                Some(Settlement::Receipt(requests::receipt(
-                    self.repo,
-                    key,
-                    digest,
-                    terminal,
-                    &engine.rows[Tab::Chunks],
-                )?))
-            } else {
-                None
-            };
-            if let Some(answer) = recorded {
-                drop(engine);
-                drop(savepoint);
-                txn.abort()?;
-                #[cfg(feature = "testkit")]
-                super::crash::ended();
-                return Ok(WriteOutcome::Answer(answer));
-            }
+        if let Some(answer) =
+            request_lookup(self.repo, key, digest, &engine.rows, Form::SignedEntry)?
+        {
+            drop(engine);
+            drop(savepoint);
+            txn.abort()?;
+            #[cfg(feature = "testkit")]
+            super::crash::ended();
+            return Ok(WriteOutcome::Answer((answer, None)));
+        }
+
+        if bootstrap && let Some(answer) = bootstrap_answer(&engine.rows, self.root_key, frames)? {
+            drop(engine);
+            drop(savepoint);
+            txn.abort()?;
+            #[cfg(feature = "testkit")]
+            super::crash::ended();
+            return Ok(WriteOutcome::Answer((answer, None)));
         }
 
         #[cfg(feature = "store-metrics")]
@@ -155,11 +197,14 @@ impl Store {
             super::crash::ended();
             return Ok(WriteOutcome::ObservationRefused(doc));
         }
+        if bootstrap {
+            engine.capture_commit_info();
+        }
         engine.trial = Some(TrialEffects::default());
         let trial = Trial::run(&mut engine, frames, clock)?;
         let (outcome, missing) = trial.judge(&engine.rows, &self.versions, key)?;
         let retained = self.retained_delivery_bytes;
-        let (answer, retained, replicas) = if matches!(&outcome, Outcome::Committed { .. }) {
+        let (answer, retained, replicas, info) = if matches!(&outcome, Outcome::Committed { .. }) {
             drop(trial);
             let record = signed_record(digest, outcome, clock);
             let encoded = codec::encode(&record)?;
@@ -171,37 +216,12 @@ impl Store {
                 &mut self.settlement_fault,
             )?;
             let answer = settlement_answer(self.repo, key, header, None, &engine.rows)?;
-            let (retained, replicas) = engine.finish_settlement(clock, retained)?;
-            (answer, retained, replicas)
+            let (retained, replicas, info) = engine.finish_settlement(clock, retained)?;
+            (answer, retained, replicas, info)
         } else {
             let effects = engine.trial.take().expect("settlement trial");
             let replicas = engine.discard_trial();
-            #[cfg(feature = "testkit")]
-            self.settlement_fault
-                .check(super::SettlementFault::BeforeRestore)?;
-            #[cfg(feature = "testkit")]
-            super::crash::barrier("restore", "before");
-            txn.restore_savepoint(&savepoint)?;
-            #[cfg(feature = "testkit")]
-            super::crash::barrier("restore", "after");
-            #[cfg(feature = "testkit")]
-            self.settlement_fault
-                .check(super::SettlementFault::AfterRestore)?;
-
-            let mut rows = WriteRows::write(&txn)?;
-            if effects.tree_applied {
-                drop(std::mem::take(&mut self.tree));
-                let load = || engine::load_tree(&rows, &self.versions, Target::Tree);
-                #[cfg(feature = "testkit")]
-                let load = || self.observations.load(load);
-                let tree = load()?;
-                #[cfg(feature = "testkit")]
-                super::crash::barrier("restore_tree", "install");
-                self.tree = tree;
-            }
-            for doc in effects.new_holds {
-                self.held.remove(&doc);
-            }
+            let mut rows = self.restore_trial(&mut txn, &savepoint, effects)?;
             let record = signed_record(digest, outcome, clock);
             let encoded = codec::encode(&record)?;
             let header = requests::write_record(
@@ -217,7 +237,7 @@ impl Store {
                 super::crash::barrier("rejected_seen", "after");
             }
             let answer = settlement_answer(self.repo, key, header, missing, &rows)?;
-            (answer, retained, replicas)
+            (answer, retained, replicas, None)
         };
 
         drop(savepoint);
@@ -234,8 +254,107 @@ impl Store {
         if self.active().is_ok() {
             self.hot.publish(replicas);
         }
-        Ok(WriteOutcome::Answer(answer))
+        Ok(WriteOutcome::Answer((answer, info)))
     }
+
+    pub(super) fn restore_trial<'txn>(
+        &mut self,
+        txn: &'txn mut redb::WriteTransaction,
+        savepoint: &redb::Savepoint,
+        effects: TrialEffects,
+    ) -> Result<WriteRows<'txn>> {
+        #[cfg(feature = "testkit")]
+        self.settlement_fault
+            .check(super::SettlementFault::BeforeRestore)?;
+        #[cfg(feature = "testkit")]
+        super::crash::barrier("restore", "before");
+        txn.restore_savepoint(savepoint)?;
+        #[cfg(feature = "testkit")]
+        super::crash::barrier("restore", "after");
+        #[cfg(feature = "testkit")]
+        self.settlement_fault
+            .check(super::SettlementFault::AfterRestore)?;
+
+        let rows = WriteRows::write(txn)?;
+        if effects.tree_applied {
+            drop(std::mem::take(&mut self.tree));
+            let load = || engine::load_tree(&rows, &self.versions, Target::Tree);
+            #[cfg(feature = "testkit")]
+            let load = || self.observations.load(load);
+            let tree = load()?;
+            #[cfg(feature = "testkit")]
+            super::crash::barrier("restore_tree", "install");
+            self.tree = tree;
+        }
+        for doc in effects.new_holds {
+            self.held.remove(&doc);
+        }
+        Ok(rows)
+    }
+}
+
+pub(super) fn request_lookup(
+    repo: RepoId,
+    key: RequestKey,
+    digest: [u8; 32],
+    rows: &WriteRows<'_>,
+    form: Form,
+) -> Result<Option<Settlement>> {
+    let header = requests::lookup(&rows[Tab::Requests], key)?;
+    #[cfg(feature = "testkit")]
+    super::crash::barrier("terminal_lookup", "after");
+    let Some(header) = header else {
+        return Ok(None);
+    };
+    if header.digest != digest {
+        return Ok(Some(Settlement::RequestConflict));
+    }
+    match header.outcome {
+        HeaderOutcome::Terminal(terminal) => Ok(Some(Settlement::Receipt(requests::receipt(
+            repo,
+            key,
+            digest,
+            terminal,
+            &rows[Tab::Chunks],
+        )?))),
+        HeaderOutcome::Waiting { .. } if form == Form::Command => {
+            Ok(Some(Settlement::RequestConflict))
+        }
+        HeaderOutcome::Waiting { .. } => Ok(None),
+    }
+}
+
+fn bootstrap_answer(
+    rows: &WriteRows<'_>,
+    root: SignerKey,
+    frames: &[&[u8]],
+) -> Result<Option<Settlement>> {
+    if !super::identity::initialized(&rows[Tab::DagLog])? {
+        return Ok(
+            (frames.is_empty() || !frames.iter().all(|wire| is_genesis(wire, root)))
+                .then_some(Settlement::NotInitialized),
+        );
+    }
+    if frames.iter().any(|wire| is_genesis(wire, root)) {
+        Ok(Some(Settlement::InitLedgerNotEmpty))
+    } else {
+        Ok(frames.is_empty().then_some(Settlement::EmptySignedEntry))
+    }
+}
+
+fn is_genesis(wire: &[u8], root: SignerKey) -> bool {
+    let Ok(frame) = parse_frame(wire) else {
+        return false;
+    };
+    let Ok(decoded) = decode_body(frame.body) else {
+        return false;
+    };
+    let op = decoded.op;
+    op.signer == root
+        && op.parents.is_empty()
+        && op.auth_deps.is_empty()
+        && matches!(op.payload, Payload::Grant(_))
+        && verify_op(frame.body, &root, frame.signature).is_ok()
 }
 
 fn signed_record(digest: [u8; 32], outcome: Outcome, clock: Clock<'_>) -> RequestRecord {
@@ -247,7 +366,7 @@ fn signed_record(digest: [u8; 32], outcome: Outcome, clock: Clock<'_>) -> Reques
     }
 }
 
-fn settlement_answer(
+pub(super) fn settlement_answer(
     repo: RepoId,
     key: RequestKey,
     header: codec::Header,

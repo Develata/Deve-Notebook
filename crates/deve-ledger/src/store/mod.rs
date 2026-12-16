@@ -5,6 +5,8 @@
 mod backend;
 mod bytes;
 pub mod codec;
+mod command;
+mod command_cut;
 mod commits;
 #[cfg(feature = "testkit")]
 mod crash;
@@ -21,6 +23,7 @@ mod metrics_open;
 mod metrics_rebuild;
 mod probes;
 mod reach;
+mod reader;
 mod reads;
 mod rebuild;
 mod replay;
@@ -31,6 +34,7 @@ mod stop;
 mod testkit;
 #[cfg(test)]
 mod tests;
+mod view_replica;
 
 #[cfg(any(feature = "testkit", feature = "store-metrics"))]
 pub use backend::StorageIo;
@@ -38,10 +42,18 @@ pub use backend::StorageIo;
 pub use backend::WriteTrace;
 pub use codec::ReceiptState;
 #[cfg(feature = "testkit")]
+pub use command::with_command_parked;
+pub use command::{AliasChange, CommandSettlement, DeviceSignError, FramePlan, Prepared};
+pub use command_cut::{AdmittedHeader, AdmittedKind, CommandCut, CommandReads};
+pub use commits::{Admission, CommitInfo, DeliveryPosition, LiveCut, LiveCutInvalid};
+#[cfg(feature = "testkit")]
 pub use crash::{
     CrashContent, CrashCut, CrashEvent, StoreInspection, inspect_store_copy, with_commit_failure,
     with_crash_observer, with_repair_observer,
 };
+pub use deve_crdt::ReplayError;
+pub use deve_crdt::text::{ChangeSink, FullOrder};
+pub use deve_crdt::tree::TreeEntry;
 #[cfg(feature = "store-metrics")]
 pub use metrics::{
     AdmittedChanges, JudgingReplica, MetricsReader, MetricsSnapshot, Slice, SliceTiming,
@@ -52,6 +64,7 @@ pub use metrics_open::OpenProfile;
 pub use metrics_rebuild::{AnswerDigest, MembershipSample, ReachAllocation};
 #[cfg(feature = "store-metrics")]
 pub use reach::measurement::MemoryIndex;
+pub use reader::{ReadCut, Reader};
 #[cfg(feature = "testkit")]
 pub use reads::ReadView;
 pub use requests::{PageAnswer, Receipt, RequestStatus};
@@ -64,6 +77,7 @@ pub(crate) use testkit::stored_row_predicate;
 pub use testkit::{
     Counters, JudgmentWork, KernelQuestion, QueryKind, QueryObservation, SettlementFault,
 };
+pub use view_replica::{TextView, TreeView, ViewReplayWork};
 
 #[cfg(any(feature = "testkit", feature = "store-metrics"))]
 /// Logical reads and work for one index query.
@@ -100,6 +114,39 @@ use std::time::{Duration, Instant};
 const BATCH_FRAMES: usize = 256;
 const BATCH_BYTES: usize = 4 * 1024 * 1024;
 const WRITER_SLICE: Duration = Duration::from_millis(4);
+
+/// Limits for a product delivery slice. The first frame and its whole
+/// fixpoint always run, including when they exceed a limit.
+#[derive(Clone, Copy, Debug)]
+pub struct DeliverySliceLimits {
+    /// Maximum number of frames.
+    pub frames: usize,
+    /// Maximum combined framing bytes.
+    pub bytes: usize,
+    /// Soft elapsed time checked between frames.
+    pub time: Duration,
+}
+
+impl Default for DeliverySliceLimits {
+    fn default() -> Self {
+        Self {
+            frames: BATCH_FRAMES,
+            bytes: BATCH_BYTES,
+            time: WRITER_SLICE,
+        }
+    }
+}
+
+/// The completed prefix of a delivery call.
+#[derive(Debug, Eq, PartialEq)]
+pub struct DeliverySlice {
+    /// Number of input frames consumed.
+    pub consumed: usize,
+    /// Responses in input order, each after that frame's fixpoint.
+    pub responses: Vec<Response>,
+    /// First admissions if this slice made an admission commit.
+    pub commit: Option<CommitInfo>,
+}
 
 enum WriteOutcome<T> {
     Answer(T),
@@ -294,10 +341,7 @@ pub type Clock<'a> = &'a dyn Fn() -> Option<u64>;
 
 /// One open store, bound to a pinned repository.
 pub struct Store {
-    #[cfg(not(feature = "store-metrics"))]
-    db: Database,
-    #[cfg(feature = "store-metrics")]
-    db: metrics::DatabaseOwner,
+    db: reader::DatabaseOwner,
     #[cfg(any(feature = "testkit", feature = "store-metrics"))]
     io: std::sync::Arc<backend::Counts>,
     repo: RepoId,
@@ -311,6 +355,7 @@ pub struct Store {
     held: BTreeSet<DocId>,
     stopped: Arc<stop::Stop>,
     hot: hot::Hot,
+    command_reads: command_cut::ReadCounters,
     #[cfg(feature = "testkit")]
     settlement_fault: testkit::Fault,
     #[cfg(feature = "testkit")]
@@ -339,7 +384,17 @@ impl Store {
         options: Options<'_>,
         clock: Clock<'_>,
     ) -> Result<Self> {
-        lifecycle::open(directory, pin, options, clock)
+        lifecycle::open(directory, pin, options, clock, false).map(|(store, _)| store)
+    }
+
+    /// Opens an existing store, reporting any admissions from a limit raise.
+    pub fn open_with_commit(
+        directory: &Path,
+        pin: RepoId,
+        options: Options<'_>,
+        clock: Clock<'_>,
+    ) -> Result<(Self, Option<CommitInfo>)> {
+        lifecycle::open(directory, pin, options, clock, true)
     }
 
     /// Restores all derived tables from primary data in one transaction.
@@ -435,6 +490,48 @@ impl Store {
         Ok(responses)
     }
 
+    /// Delivers the bounded prefix of an ordered input in one transaction.
+    pub fn deliver_product_slice(
+        &mut self,
+        frames: &[&[u8]],
+        limits: DeliverySliceLimits,
+        clock: Clock<'_>,
+    ) -> Result<DeliverySlice> {
+        self.active_write()?;
+        if frames.is_empty() {
+            return Ok(DeliverySlice {
+                consumed: 0,
+                responses: Vec::new(),
+                commit: None,
+            });
+        }
+        let (responses, commit) = self.run_delivery_with(
+            clock,
+            #[cfg(feature = "testkit")]
+            |responses| CrashContent::Frames {
+                start: 0,
+                end: Vec::len(responses),
+            },
+            #[cfg(feature = "store-metrics")]
+            None,
+            #[cfg(feature = "store-metrics")]
+            None,
+            |engine| {
+                engine.capture_commit_info();
+                let start = Instant::now();
+                engine.deliver_bounded(frames, clock, limits.frames, limits.bytes, || {
+                    start.elapsed() >= limits.time
+                })
+            },
+        )?;
+        self.active()?;
+        Ok(DeliverySlice {
+            consumed: responses.len(),
+            responses,
+            commit,
+        })
+    }
+
     #[cfg(any(feature = "testkit", feature = "store-metrics"))]
     /// Backend I/O calls since this handle opened.
     pub fn storage_io(&self) -> StorageIo {
@@ -495,6 +592,7 @@ impl Store {
             None,
             run,
         )
+        .map(|(output, _)| output)
     }
 
     fn run_delivery_with<T>(
@@ -504,7 +602,7 @@ impl Store {
         #[cfg(feature = "store-metrics")] visible: Option<&mut metrics::Observation>,
         #[cfg(feature = "store-metrics")] mut timing: Option<&mut metrics::DeliveryTiming>,
         run: impl FnOnce(&mut engine::Engine<'_, '_>) -> Result<T>,
-    ) -> Result<T> {
+    ) -> Result<(T, Option<CommitInfo>)> {
         self.active_write()?;
         let result = (|| {
             #[cfg(feature = "testkit")]
@@ -542,7 +640,8 @@ impl Store {
             if let Some(timing) = timing.as_mut() {
                 timing.cut_end = Some(std::time::Instant::now());
             }
-            let (retained_bytes, replicas) = engine.finish(clock, self.retained_delivery_bytes)?;
+            let (retained_bytes, replicas, info) =
+                engine.finish(clock, self.retained_delivery_bytes)?;
             if let Some(retained_bytes) = retained_bytes {
                 #[cfg(feature = "testkit")]
                 crash::content(describe(&output), clock);
@@ -564,7 +663,7 @@ impl Store {
             if self.active().is_ok() {
                 self.hot.publish(replicas);
             }
-            Ok(WriteOutcome::Answer(output))
+            Ok(WriteOutcome::Answer((output, info)))
         })();
         self.finish_write(result)
     }

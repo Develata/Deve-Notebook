@@ -1,0 +1,305 @@
+//! Branch-scoped replicas. Both writer preparation and readers load views
+//! from admitted rows without borrowing the judging cache.
+
+use super::disk::{Key, Rows, Value};
+use super::engine::{self, text_event, tree_event};
+use super::lifecycle::Versions;
+use super::probes::kept_body;
+use super::reach::{Index, Query};
+use super::replay::IndexedReplayPast;
+use super::{Admission, CommitInfo, Reader, Result, StoreError};
+use crate::State;
+use deve_crdt::ReplayError;
+use deve_crdt::text::{ChangeSink, EgWalkerText, FullOrder};
+use deve_crdt::tree::{MoveTree, TreeEntry, TreeReplica};
+use deve_model::{ActorId, BranchId, DocId, Frontier, NodeId, Op, OpId, Target};
+use redb::ReadableTable;
+use std::collections::BTreeMap;
+
+/// Logical work for one cold view materialization.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ViewReplayWork {
+    /// Physical log rows visited.
+    pub scanned: u64,
+    /// Log rows belonging to this closure and branch that reached the kernel.
+    pub fed: u64,
+    /// Inclusive L-membership probes for selecting the closure.
+    pub membership: u64,
+}
+
+/// Private text replica for one document and branch.
+pub struct TextView {
+    doc: DocId,
+    branch: BranchId,
+    replica: EgWalkerText,
+}
+
+impl TextView {
+    /// Streams run-form character identities in current visible order.
+    pub fn visible_runs(&self) -> impl Iterator<Item = (OpId, u32, u32)> + '_ {
+        self.replica.visible_runs()
+    }
+
+    /// Author and characters in a particular insert run, including hidden characters.
+    pub fn text_of(
+        &self,
+        id: OpId,
+        offset: u32,
+        len: u32,
+    ) -> Option<(ActorId, impl Iterator<Item = char> + '_)> {
+        self.replica.text_of(id, offset, len)
+    }
+
+    /// A reusable view of the full order, including hidden characters.
+    pub fn full_order(&self) -> FullOrder<'_> {
+        self.replica.full_order()
+    }
+
+    /// Current text in Unicode scalar order.
+    pub fn text(&self) -> String {
+        let mut text = String::new();
+        for (id, offset, len) in self.visible_runs() {
+            let (_, chars) = self.text_of(id, offset, len).expect("visible run");
+            text.extend(chars);
+        }
+        text
+    }
+
+    pub(super) fn preview<T: ReadableTable<Key, Value>>(
+        &mut self,
+        rows: &Rows<T>,
+        id: OpId,
+        op: &Op,
+    ) -> Result<std::result::Result<(), ReplayError>> {
+        if op.target != Target::Doc(self.doc) || !crate::visible(op, self.branch) {
+            return Err(StoreError::StoreCorrupt("text preview scope"));
+        }
+        let mut past = IndexedReplayPast::new(rows, op);
+        let result = self.replica.apply_checked(&text_event(id, op)?, &mut past);
+        past.judgment(result, "text preview")
+    }
+}
+
+/// Private tree replica for one branch.
+pub struct TreeView {
+    branch: BranchId,
+    replica: MoveTree,
+}
+
+impl TreeView {
+    /// Placed nodes and their positions in this view.
+    pub fn nodes(&self) -> BTreeMap<NodeId, TreeEntry> {
+        self.replica.nodes()
+    }
+
+    pub(super) fn preview<T: ReadableTable<Key, Value>>(
+        &mut self,
+        rows: &Rows<T>,
+        id: OpId,
+        op: &Op,
+    ) -> Result<std::result::Result<(), ReplayError>> {
+        if op.target != Target::Tree || !crate::visible(op, self.branch) {
+            return Err(StoreError::StoreCorrupt("tree preview scope"));
+        }
+        let mut past = IndexedReplayPast::new(rows, op);
+        let result = self.replica.apply_checked(&tree_event(id, op)?, &mut past);
+        past.judgment(result, "tree preview")
+    }
+}
+
+impl Reader {
+    /// A document view at an explicit Frontier. An unknown or pending
+    /// Frontier ID returns `None`.
+    pub fn text_view(
+        &self,
+        doc: DocId,
+        frontier: &Frontier,
+        branch: BranchId,
+    ) -> Result<Option<(TextView, ViewReplayWork)>> {
+        self.read(|rows| load_text(rows, &self.versions, doc, frontier, branch))
+    }
+
+    /// A tree view at an explicit Frontier. An unknown or pending Frontier
+    /// ID returns `None`.
+    pub fn tree_view(
+        &self,
+        frontier: &Frontier,
+        branch: BranchId,
+    ) -> Result<Option<(TreeView, ViewReplayWork)>> {
+        self.read(|rows| load_tree(rows, &self.versions, frontier, branch))
+    }
+
+    /// Apply the first admissions visible in a current text view. The caller
+    /// supplies a replica of the prefix immediately before this commit and
+    /// buffers the sink's output until every view has updated successfully.
+    /// Discard the view on error. An invalidated commit proof returns false
+    /// before changing the view.
+    pub fn update_text(
+        &self,
+        view: &mut TextView,
+        commit: &CommitInfo,
+        sink: &mut (impl ChangeSink + ?Sized),
+    ) -> Result<bool> {
+        self.update(
+            commit,
+            Target::Doc(view.doc),
+            view.branch,
+            |rows, entry, op| {
+                let mut past = IndexedReplayPast::new(rows, op);
+                let applied = view.replica.apply_admitted_reporting(
+                    &text_event(entry.id, op)?,
+                    &mut past,
+                    sink,
+                );
+                past.finish(applied, "text view update")
+            },
+        )
+    }
+
+    /// Apply the first admissions visible in a current tree view. The
+    /// caller supplies the preceding prefix and discards the view on error.
+    pub fn update_tree(&self, view: &mut TreeView, commit: &CommitInfo) -> Result<bool> {
+        self.update(commit, Target::Tree, view.branch, |rows, entry, op| {
+            let mut past = IndexedReplayPast::new(rows, op);
+            let applied = view
+                .replica
+                .apply_admitted(&tree_event(entry.id, op)?, &mut past);
+            past.finish(applied, "tree view update")
+        })
+    }
+
+    fn update(
+        &self,
+        commit: &CommitInfo,
+        target: Target,
+        branch: BranchId,
+        mut feed: impl FnMut(&super::disk::ReadRows, Admission, &Op) -> Result<()>,
+    ) -> Result<bool> {
+        let result = self.read(|rows| {
+            if !super::commits::position_available(rows, commit.position())? {
+                return Ok(false);
+            }
+            for &entry in &commit.admissions {
+                if entry.target != target || !crate::views::branch_visible(entry.branch, branch) {
+                    continue;
+                }
+                let record = rows
+                    .record(&entry.id)?
+                    .ok_or(StoreError::StoreCorrupt("view update op"))?;
+                if record.state != State::Admitted
+                    || record.header.target != target
+                    || record.header.branch != entry.branch
+                {
+                    return Err(StoreError::StoreCorrupt("view update header"));
+                }
+                let wire = rows.frame(&entry.id, &record)?;
+                let decoded = self.versions.stored_admitted(kept_body(wire.value())?)?;
+                if decoded.id != entry.id
+                    || decoded.op.target != target
+                    || decoded.op.branch != entry.branch
+                {
+                    return Err(StoreError::StoreCorrupt("view update frame"));
+                }
+                feed(rows, entry, &decoded.op)?;
+            }
+            Ok(true)
+        });
+        self.stopped.set_if(result.is_err());
+        result
+    }
+}
+
+pub(super) fn load_text<T: ReadableTable<Key, Value>>(
+    rows: &Rows<T>,
+    versions: &Versions,
+    doc: DocId,
+    frontier: &Frontier,
+    branch: BranchId,
+) -> Result<Option<(TextView, ViewReplayWork)>> {
+    let mut replica = EgWalkerText::new();
+    let work = load(
+        rows,
+        versions,
+        Target::Doc(doc),
+        frontier,
+        branch,
+        |id, op, past| Ok(replica.apply_admitted(&text_event(id, op)?, past)),
+    )?;
+    Ok(work.map(|work| {
+        (
+            TextView {
+                doc,
+                branch,
+                replica,
+            },
+            work,
+        )
+    }))
+}
+
+pub(super) fn load_tree<T: ReadableTable<Key, Value>>(
+    rows: &Rows<T>,
+    versions: &Versions,
+    frontier: &Frontier,
+    branch: BranchId,
+) -> Result<Option<(TreeView, ViewReplayWork)>> {
+    let mut replica = MoveTree::default();
+    let work = load(
+        rows,
+        versions,
+        Target::Tree,
+        frontier,
+        branch,
+        |id, op, past| Ok(replica.apply_admitted(&tree_event(id, op)?, past)),
+    )?;
+    Ok(work.map(|work| (TreeView { branch, replica }, work)))
+}
+
+fn load<T: ReadableTable<Key, Value>>(
+    rows: &Rows<T>,
+    versions: &Versions,
+    target: Target,
+    frontier: &Frontier,
+    branch: BranchId,
+    mut feed: impl FnMut(
+        OpId,
+        &Op,
+        &mut IndexedReplayPast<'_, T>,
+    ) -> Result<std::result::Result<(), deve_crdt::LogCorrupt>>,
+) -> Result<Option<ViewReplayWork>> {
+    for id in frontier.iter() {
+        if !rows
+            .record(id)?
+            .is_some_and(|row| row.state == State::Admitted)
+        {
+            return Ok(None);
+        }
+    }
+    let mut work = ViewReplayWork::default();
+    if frontier.is_empty() {
+        return Ok(Some(work));
+    }
+    let query = Query::new(rows, Index::L);
+    engine::log(rows, versions, target, |decoded| {
+        work.scanned += 1;
+        for &head in frontier.iter() {
+            work.membership += 1;
+            if query.head_covers(head, decoded.id)? {
+                if crate::visible(&decoded.op, branch) {
+                    work.fed += 1;
+                    let mut past = IndexedReplayPast::new(rows, &decoded.op);
+                    let applied = feed(decoded.id, &decoded.op, &mut past)?;
+                    past.finish(applied, "view replay")?;
+                }
+                break;
+            }
+        }
+        Ok(())
+    })?;
+    if let Target::Doc(doc) = target
+        && work.scanned != rows.docs(doc)?.next_seq
+    {
+        return Err(StoreError::StoreCorrupt("view docs sequence"));
+    }
+    Ok(Some(work))
+}

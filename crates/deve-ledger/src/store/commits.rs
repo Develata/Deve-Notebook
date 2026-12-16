@@ -3,7 +3,7 @@
 use super::bytes::{self, Reader};
 use super::disk::{self, ReadRows, Tab, WriteRows};
 use super::{Clock, DeliveryBudget, Result, StoreError};
-use deve_model::{Op, OpId};
+use deve_model::{BranchId, Frontier, Op, OpId, Target};
 use redb::ReadableTable;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, btree_map::Entry};
@@ -20,8 +20,281 @@ pub(super) const DELIVERY_COUNTERS: [&[u8]; 4] = [GENERATION, NEXT, THROUGH, PRE
 
 type Heads = BTreeMap<[u8; 49], Vec<OpId>>;
 
+/// One first admission, in the order it entered the commit's log.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Admission {
+    /// Admitted operation.
+    pub id: OpId,
+    /// Operation's DAG.
+    pub target: Target,
+    /// Operation's own branch.
+    pub branch: BranchId,
+}
+
+/// Admission commit and its prefix proof. Opaque to callers until the
+/// transaction has committed successfully.
+#[derive(Debug, Eq, PartialEq)]
+pub struct CommitInfo {
+    /// Delivery generation in which the commit was made.
+    pub generation: [u8; 16],
+    /// Commit number within that generation.
+    pub number: u64,
+    /// Prefix fingerprint through this commit.
+    pub fingerprint: [u8; 32],
+    /// First admissions, including woken operations.
+    pub admissions: Vec<Admission>,
+}
+
+impl CommitInfo {
+    /// Cursor for the committed admission prefix.
+    pub fn position(&self) -> DeliveryPosition {
+        DeliveryPosition {
+            generation: self.generation,
+            number: self.number,
+            fingerprint: self.fingerprint,
+        }
+    }
+}
+
+/// Proof of a delivery prefix in one generation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DeliveryPosition {
+    /// Delivery generation.
+    pub generation: [u8; 16],
+    /// Last applied commit, or zero at the beginning of a generation.
+    pub number: u64,
+    /// Fingerprint of that prefix.
+    pub fingerprint: [u8; 32],
+}
+
+/// Why the requested delivery position cannot be served.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LiveCutInvalid {
+    /// The cursor is from another generation.
+    NewGeneration,
+    /// The position is beyond the current delivery tip.
+    AheadOfHead,
+    /// An intervening row has been evicted or abbreviated.
+    Evicted,
+    /// The position's stored fingerprint differs from the cursor.
+    PrefixMismatch,
+}
+
+/// The raw head groups at a validated delivery position.
+#[derive(Debug, Eq, PartialEq)]
+pub struct LiveCut {
+    /// The checked position.
+    pub position: DeliveryPosition,
+    /// Current high-water mark, read in the same transaction.
+    pub high_water: u64,
+    /// One raw R-head group per input group, in input order.
+    pub heads: Vec<Frontier>,
+}
+
+impl super::Reader {
+    /// Read raw (DAG, own branch) head groups at the current live position.
+    pub fn live_tip(&self, groups: &[(Target, BranchId)]) -> Result<LiveCut> {
+        self.read(|rows| {
+            let state = DeliveryState::read(rows)?;
+            let position = DeliveryPosition {
+                generation: state.generation,
+                number: state.tip,
+                fingerprint: state.fingerprint(rows, state.tip)?,
+            };
+            live_heads(rows, groups, position, state.tip)
+        })
+    }
+
+    /// Validate a delivery position and reconstruct its raw head groups.
+    /// The caller can merge proposal and MAIN groups using R membership.
+    pub fn live_cut(
+        &self,
+        position: DeliveryPosition,
+        groups: &[(Target, BranchId)],
+    ) -> Result<std::result::Result<LiveCut, LiveCutInvalid>> {
+        self.read(|rows| {
+            let state = DeliveryState::read(rows)?;
+            let invalid = if position.generation != state.generation {
+                Some(LiveCutInvalid::NewGeneration)
+            } else if position.number > state.tip {
+                Some(LiveCutInvalid::AheadOfHead)
+            } else if position.number < state.through {
+                Some(LiveCutInvalid::Evicted)
+            } else if position.fingerprint != state.fingerprint(rows, position.number)? {
+                Some(LiveCutInvalid::PrefixMismatch)
+            } else {
+                None
+            };
+            if let Some(invalid) = invalid {
+                return Ok(Err(invalid));
+            }
+            Ok(Ok(live_heads(rows, groups, position, state.tip)?))
+        })
+    }
+}
+
+struct DeliveryState {
+    generation: [u8; 16],
+    tip: u64,
+    through: u64,
+}
+
+impl DeliveryState {
+    fn read(rows: &ReadRows) -> Result<Self> {
+        let tip = u64::from_be_bytes(read_counter(rows, NEXT)?)
+            .checked_sub(1)
+            .ok_or(StoreError::StoreCorrupt("next_commit"))?;
+        let through = u64::from_be_bytes(read_counter(rows, THROUGH)?);
+        if through > tip {
+            return Err(StoreError::StoreCorrupt("evicted_through"));
+        }
+        Ok(Self {
+            generation: read_counter(rows, GENERATION)?,
+            tip,
+            through,
+        })
+    }
+
+    fn fingerprint(&self, rows: &ReadRows, position: u64) -> Result<[u8; 32]> {
+        if position == self.through {
+            read_counter(rows, PREDECESSOR)
+        } else {
+            Ok(row_prefix(
+                rows.required(Tab::Delivery, &position.to_be_bytes())?
+                    .value(),
+            )?
+            .0)
+        }
+    }
+}
+
+pub(super) fn position_available(rows: &ReadRows, position: DeliveryPosition) -> Result<bool> {
+    let state = DeliveryState::read(rows)?;
+    Ok(position.generation == state.generation
+        && position.number >= state.through
+        && position.number <= state.tip
+        && position.fingerprint == state.fingerprint(rows, position.number)?)
+}
+
+fn live_heads(
+    rows: &ReadRows,
+    groups: &[(Target, BranchId)],
+    position: DeliveryPosition,
+    high_water: u64,
+) -> Result<LiveCut> {
+    let mut heads: BTreeMap<_, Option<Frontier>> = groups
+        .iter()
+        .map(|&(target, branch)| (disk::heads_prefix(target, branch), None))
+        .collect();
+    let mut remaining = heads.len();
+    if position.number < high_water && remaining != 0 {
+        let mut expected = position.number + 1;
+        for entry in rows[Tab::Delivery]
+            .range(expected.to_be_bytes().as_slice()..=high_water.to_be_bytes().as_slice())?
+        {
+            let (key, value) = entry?;
+            if key.value() != expected.to_be_bytes() {
+                return Err(StoreError::StoreCorrupt("live cut delivery sequence"));
+            }
+            visit_before_heads(value.value(), |group, frontier| {
+                if let Some(slot @ None) = heads.get_mut(&group) {
+                    *slot = Some(frontier);
+                    remaining -= 1;
+                }
+            })?;
+            expected += 1;
+            if remaining == 0 {
+                break;
+            }
+        }
+        if remaining != 0 && expected <= high_water {
+            return Err(StoreError::StoreCorrupt("live cut delivery sequence"));
+        }
+    }
+    for (key, slot) in &mut heads {
+        if slot.is_none() {
+            *slot = Some(
+                rows.suffixes::<32>(Tab::Heads, key)?
+                    .into_iter()
+                    .map(OpId)
+                    .collect(),
+            );
+        }
+    }
+    Ok(LiveCut {
+        position,
+        high_water,
+        heads: groups
+            .iter()
+            .map(|&(target, branch)| {
+                heads[&disk::heads_prefix(target, branch)]
+                    .as_ref()
+                    .expect("head group")
+                    .clone()
+            })
+            .collect(),
+    })
+}
+
+fn visit_before_heads(value: &[u8], mut visit: impl FnMut([u8; 49], Frontier)) -> Result<()> {
+    let mut reader = Reader::versioned(value)?;
+    if reader.u8()? != 1 {
+        return Err(StoreError::StoreCorrupt("live cut delivery form"));
+    }
+    reader.take(32)?;
+    reader.option(Reader::u64)?;
+    let ids = reader.u32()? as usize;
+    reader.take(
+        ids.checked_mul(32)
+            .ok_or(StoreError::StoreCorrupt("delivery IDs"))?,
+    )?;
+    let group_count = reader.u32()?;
+    reader.count(u64::from(group_count), 53)?;
+    let mut previous = None;
+    for _ in 0..group_count {
+        let group = reader.array::<49>()?;
+        if previous.is_some_and(|prev| prev >= group) {
+            return Err(StoreError::StoreCorrupt("delivery head groups"));
+        }
+        previous = Some(group);
+        let count = reader.u32()?;
+        reader.count(u64::from(count), 32)?;
+        let mut frontier = Vec::with_capacity(count as usize);
+        for _ in 0..count {
+            let id = OpId(reader.array()?);
+            if frontier.last().is_some_and(|prev| *prev >= id) {
+                return Err(StoreError::StoreCorrupt("delivery before heads"));
+            }
+            frontier.push(id);
+        }
+        visit(group, frontier.into_iter().collect());
+    }
+    reader.finish()
+}
+
+enum Admissions {
+    Ids(Vec<OpId>),
+    Info(Vec<Admission>),
+}
+
+impl Admissions {
+    fn len(&self) -> usize {
+        match self {
+            Self::Ids(ids) => ids.len(),
+            Self::Info(entries) => entries.len(),
+        }
+    }
+
+    fn ids(&self) -> impl ExactSizeIterator<Item = &OpId> {
+        (0..self.len()).map(|index| match self {
+            Self::Ids(ids) => &ids[index],
+            Self::Info(entries) => &entries[index].id,
+        })
+    }
+}
+
 pub(super) struct Commit {
-    ids: Vec<OpId>,
+    admissions: Admissions,
     heads: Option<Heads>,
     size: usize,
     budget: DeliveryBudget,
@@ -31,15 +304,27 @@ impl Commit {
     pub(super) fn new(budget: DeliveryBudget) -> Self {
         // Version, form, fingerprint, time flag and the two list lengths.
         Self {
-            ids: Vec::new(),
+            admissions: Admissions::Ids(Vec::new()),
             heads: Some(Heads::new()),
             size: 1 + 1 + 32 + 1 + 4 + 4,
             budget,
         }
     }
 
+    pub(super) fn capture_info(&mut self) {
+        debug_assert_eq!(self.admissions.len(), 0);
+        self.admissions = Admissions::Info(Vec::new());
+    }
+
     pub(super) fn admission(&mut self, rows: &WriteRows<'_>, op: &Op, id: OpId) -> Result<()> {
-        self.ids.push(id);
+        match &mut self.admissions {
+            Admissions::Ids(ids) => ids.push(id),
+            Admissions::Info(entries) => entries.push(Admission {
+                id,
+                target: op.target,
+                branch: op.branch,
+            }),
+        }
         self.size = self.size.saturating_add(32);
         if self.size > self.budget.row_bytes {
             self.heads = None;
@@ -72,14 +357,14 @@ impl Commit {
         Ok(())
     }
 
-    pub(super) fn write(
+    pub(super) fn write_with_info(
         self,
         rows: &mut WriteRows<'_>,
         clock: Clock<'_>,
         mut total: u64,
-    ) -> Result<u64> {
-        if self.ids.is_empty() {
-            return Ok(total);
+    ) -> Result<(u64, Option<CommitInfo>)> {
+        if self.admissions.len() == 0 {
+            return Ok((total, None));
         }
         let n = counter(rows, NEXT)?;
         let previous_number = n
@@ -99,8 +384,8 @@ impl Commit {
         hash.update(TAG);
         hash.update(prev);
         hash.update(n.to_be_bytes());
-        hash.update((self.ids.len() as u64).to_be_bytes());
-        for id in &self.ids {
+        hash.update((self.admissions.len() as u64).to_be_bytes());
+        for id in self.admissions.ids() {
             hash.update(id.0);
         }
         let fp: [u8; 32] = hash.finalize().into();
@@ -115,7 +400,7 @@ impl Commit {
         writer.bytes(&fp);
         bytes::put_time(&mut writer, committed);
         if let Some(heads) = heads {
-            writer.ids(self.ids.iter().map(|id| &id.0));
+            writer.ids(self.admissions.ids().map(|id| &id.0));
             writer.count(heads.len());
             for (prefix, ids) in heads {
                 writer.bytes(&prefix);
@@ -159,7 +444,16 @@ impl Commit {
             &bytes::value(&through.to_be_bytes()),
         )?;
         rows.put(Tab::Counters, PREDECESSOR, &bytes::value(&predecessor))?;
-        Ok(total)
+        let info = match self.admissions {
+            Admissions::Ids(_) => None,
+            Admissions::Info(admissions) => Some(CommitInfo {
+                generation: read_counter(rows, GENERATION)?,
+                number: n,
+                fingerprint: fp,
+                admissions,
+            }),
+        };
+        Ok((total, info))
     }
 }
 
@@ -213,7 +507,10 @@ fn counter(rows: &WriteRows<'_>, key: &[u8]) -> Result<u64> {
     Ok(u64::from_be_bytes(read_counter(rows, key)?))
 }
 
-pub(super) fn read_counter<const N: usize>(rows: &WriteRows<'_>, key: &[u8]) -> Result<[u8; N]> {
+pub(super) fn read_counter<const N: usize>(
+    rows: &disk::Rows<impl ReadableTable<disk::Key, disk::Value>>,
+    key: &[u8],
+) -> Result<[u8; N]> {
     bytes::fixed(bytes::payload(rows.required(Tab::Counters, key)?.value())?)
 }
 
