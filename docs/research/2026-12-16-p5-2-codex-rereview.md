@@ -1,0 +1,46 @@
+> Record. codex-reviewer's narrow review of Claude's edits to P5-2 (`e0fe3ab41`, `9691b3dff`); its should-fixes were fixed in `163c2bd3e` (same-model check). Local paths are shortened; links point to the files in the repo, whose line numbers may have moved since.
+
+**PASS / no blocker。** 核对了 `p5-2-derived-tables` 的 `9691b3dff`，工作区干净。A2 的错误断言正确，A3 的 oracle 字节布局和高度公式正确。应修三处：A1 的相对临时路径、A2 的错误优先级文档、A3 的深链递归。全程只读。Cargo gates、fixture 重新生成、崩溃实跑和 mutation 结果均未独立复验。
+
+## A1 · fixture 复现脚本
+
+- **SHOULD_FIX** — [README.md:17](../../crates/deve-ledger/tests/fixtures/README.md:17) — GNU `mktemp -d` 会用 `$TMPDIR` 拼接并输出路径。若仓库根已有 `scratch/`，且 `TMPDIR=scratch`，解包和复制生成器可以成功。随后 `cd "$baseline"` 改变路径基准，`P5_FIXTURE_OUTPUT` 和最后的 `cp` 会再次从新目录解析 `scratch/tmp.…`，复现失败。最小修复是在切换目录前把 `baseline` 转成绝对路径。macOS 自带的 `mktemp` 支持单独传 `-d`。 [GNU Coreutils 源码](https://github.com/coreutils/coreutils/blob/master/src/mktemp.c) · [Apple mktemp 手册](https://raw.githubusercontent.com/apple-oss-distributions/shell_cmds/main/mktemp/mktemp.1)
+- **NEEDS_VERIFICATION** — [生成器](../../crates/deve-ledger/tests/fixtures/make_pre_p5_store.rs:18) — 静态核对了 baseline 的归档内容、toolchain、lockfile 和测试入口。生成器注入固定熵、禁用时钟并在复制前关闭 store。我直接读取了已提交 fixture 的 redb 表目录，确认 schema 1、三个 admission 表均缺失，`dag_log` 的 `g1`、`c0`、`t0` 三条 frame 与仓库向量逐字节相同。文件为 `131072` 字节，SHA-256 是 `0a03a26669350408fa3075c00425ff66545221a11e2680b0f39f3767ccf12eca`。绝对路径下的复现链路静态成立，物理文件能否生成同一 SHA-256 仍需在可写环境跑一次并比对。 [Cargo integration tests](https://doc.rust-lang.org/cargo/reference/cargo-targets.html#integration-tests)
+
+## A2 · pre-P2b 拒绝路径与优先级
+
+**新断言正确。** 我直接读取了 `pre-p2b.bin` 的已提交表目录。它是 R1 的 schema 1，八张主表都在，`ops`、`dag_log`、`pending_frames` 均为空。三个 admission 表和全部 `reach_*` 表都缺失。`Tab::ALL` 先打开主表，再打开 `heights`、`history_order`、`intents`，然后才到其他派生表。第一次缺表是 `heights`，redb 返回 `TableDoesNotExist`，仓库将其映射为 `DerivedMissing`。测试在有记录的 create、无记录的 create 和 adopt 三条入口都保留了逻辑快照比较。 [disk.rs:35](../../crates/deve-ledger/src/store/disk.rs:35) · [initialization.rs:317](../../apps/deve/src/identity_tests/initialization.rs:317) · [redb 5.0.0 的只读事务实现](https://docs.rs/redb/5.0.0/src/redb/transactions.rs.html#2690-2707)
+
+| 核对项 | 治理原文与判断 |
+|---|---|
+| admission 缺表 | “On a miss it refuses with `StoreError::DerivedMissing`; it never creates or fills a table by itself.” D56 owner item 7 也明确规定 “an open without the three tables, or with a row count unequal to `dag_log`'s, refuses with `DerivedMissing`”。当前实现让任一 admission 缺表先于其他派生表缺失所触发的 `StoreCorrupt`。 [P5-2](../../docs/work/2-p5.md:143) · [owner item 7](../../docs/work/2-p5.md:433) |
+| P2b 缺表 | “An ordinary open of a store that lacks any of them is `StoreCorrupt`, naming the table, as for every table.” 验收条款也写道 “An ordinary open is then `StoreCorrupt`, naming the table, and the recovery entry rebuilds.” 三张 admission 表齐全、只缺 `reach_L_node` 时，当前行为仍是 `StoreCorrupt("reach_L_node")`，恢复测试保留了这项断言。 [P2b 缺表规则](../../docs/work/2-p2b.md:84) · [P2b 验收](../../docs/work/2-p2b.md:152) · [recovery.rs:272](../../crates/deve-ledger/tests/reachability/recovery.rs:272) |
+| frame count 与 admission count | P2d 规定 “At open, after the binding, table-set and limits checks and before any raise or service, in the same read transaction: `ops.len() == dag_log.len() + pending_frames.len()`, with checked addition.” 当前顺序是检查表是否存在、检查 limits、检查 frame count、检查 admission count。两种计数同时失配时，`StoreCorrupt("ops frame count")` 优先。若 admission 表本身缺失，前面的表集检查先拒绝。 [P2d](../../docs/work/2-p2d.md:160) · [lifecycle.rs:111](../../crates/deve-ledger/src/store/lifecycle.rs:111) |
+| init 的拒绝和保护 | P4b 原文是 “a store created before P2b's tables exist, once P2b lands: refused, untouched (with P2b).” 实施记录明确 “No table is added, no row is written, and nothing is patched, migrated or replaced.” 这里的保护是逻辑内容一致。redb 的可写打开和关闭会维护 header 与分配器状态。 [P4b 验收](../../docs/work/2-p4b.md:331) · [P4b 实施记录](../../docs/work/2-p4b.md:567) · [redb 5.0.0 关闭实现](https://github.com/cberner/redb/blob/v5.0.0/src/db.rs#L2140-L2186) |
+
+**SHOULD_FIX** — [P4b 的 store 规则](../../docs/work/2-p4b.md:150) — 仍无条件写着 “A store without P2b's tables, once P2b lands, is `StoreCorrupt` (P2b's spec), and `init` leaves it alone.” P5 的签字文本规定了缺表和计数失配的错误类型，对同时存在多种故障时的顺序没有逐项明文。旧句单独阅读会让调用者对双缺表得到错误预期。最小修复是给 P4b 加一条指向 D56 item 7 的限定，并在 P5-2 记下两段检查顺序。记录已签规则在旧 fixture 上的结果无需重开 owner 决策。若要把其他复合损坏场景的错误顺序也设为稳定公开契约，再交 owner 确认。
+
+## A3 · admission oracle 与负控
+
+**(a) 独立性与字节布局成立。** 新 oracle 从 reference 的 `Op` 和状态推导期望值。`dag_bytes` 和 `versioned` 都定义在测试模块，store 只通过 `table_rows` 提供实际值。仓库 DAG 编码为 `00` 加 32 个零字节，树为 `01` 加 32 个零字节，文档为 `02` 加 `DocId`。三表分别是 32 字节键配 `01 ‖ u64_be`，73 字节 `dag ‖ h ‖ OpId` 键配空值，以及 113 字节 `author ‖ intent ‖ dag ‖ OpId` 键配空值。符合 S1。 [oracle](../../crates/deve-ledger/tests/persistent/mod.rs:478) · [测试 DAG 编码](../../crates/deve-ledger/tests/persistent/mod.rs:575) · [S1 编码规则](../../docs/work/2-s1.md:98) · [S1 §4](../../docs/work/2-s1.md:295)
+
+**(b) 高度公式覆盖跨 DAG 依赖。** 递推合并 `parents` 和 `auth_deps`，以全局 `OpId` 查找依赖，无 target 过滤。每条依赖在子 op 前 admitted，因此按 admission 顺序归纳可得所需高度。现有 `derived_height_crosses_dags_on_wake_and_limit_raise` 还显式构造了文档 op，较高的直接依赖是树 DAG 的 `tm`，期望高度为 `4`。 [stage 7](../../crates/deve-ledger/src/rules.rs:110) · [跨 DAG 测试](../../crates/deve-ledger/tests/derived_tables.rs:346)
+
+**(c) 已追到以下调用链。**
+
+| 测试 | 到达 `compare_derived` 的路径 |
+|---|---|
+| `fixture_table_order`、`fixture_reverse_order`、`fixture_random_0` 至 `_7` | 共用 `check`，在整个输入流结束后比较。 [fixtures.rs:15](../../crates/deve-ledger/tests/store_cases/fixtures.rs:15) |
+| `randomized_batches_reopen` | 调用 `Pair::rebuild`，在重建前、重建后和再次打开后比较。 [store_cases/mod.rs:72](../../crates/deve-ledger/tests/store_cases/mod.rs:72) · [persistent/mod.rs:291](../../crates/deve-ledger/tests/persistent/mod.rs:291) |
+| `mixed_delivery_and_settlement_reopen` | 经 `Check::compare` 比较。`LEDGER_TABLES` 的 22 项包含三表，`settle_live` 对未新提交的请求比较前后快照。 [settlement/random.rs:13](../../crates/deve-ledger/tests/settlement/random.rs:13) · [表清单](../../crates/deve-ledger/tests/settlement/mod.rs:25) · [settle_live](../../crates/deve-ledger/tests/settlement/mod.rs:192) · [Check::compare](../../crates/deve-ledger/tests/settlement/mod.rs:252) |
+| `crash_random_delivery`、`crash_random_delivery_extra`、`crash_random_mixed`、`crash_random_mixed_extra` | `run` 经 `prepare` 和 `verify_prefix` 检查 baseline 与允许的提交候选。候选重放调用 `compare_semantics`，再调用 `compare_derived`。两个 `_extra` 标为 `#[ignore]`。 [crash/random.rs:154](../../crates/deve-ledger/tests/crash/random.rs:154) · [crash/oracle.rs:116](../../crates/deve-ledger/tests/crash/oracle.rs:116) · [verify_prefix](../../crates/deve-ledger/tests/crash/oracle.rs:515) · [rustc 的测试参数](https://doc.rust-lang.org/rustc/tests/index.html#ignoring-tests) |
+| `crash_delivery`、`crash_queued_between_transactions`、`crash_raise`、`crash_rebuild` | 共用 `check_case`，经 `prepare` 和提交候选到同一 oracle。`derived_offline_recovery_kill_preserves_old_tables` 对 pristine baseline 走 `prepare`，恢复后及 kill 后用整表快照核验。 [check_case](../../crates/deve-ledger/tests/crash/tests.rs:79) · [崩溃与离线恢复用例](../../crates/deve-ledger/tests/crash/tests.rs:403) |
+| `group_e_wrong_derived_rows_and_fault_before_commit`、`group_e_all_derived_tables_missing`、`group_e_one_reach_table_missing` | `check_rebuild` 在破坏前和恢复后均调用 `compare_derived`。`derived_recovers_pre_p5_store` 则直接用显式高度的 `expected_rows` 验证恢复结果。 [recovery.rs:215](../../crates/deve-ledger/tests/reachability/recovery.rs:215) · [恢复后的比较与入口](../../crates/deve-ledger/tests/reachability/recovery.rs:303) · [fixture 恢复测试](../../crates/deve-ledger/tests/derived_tables.rs:184) |
+
+**NICE_TO_HAVE** — [reachability/mod.rs:300](../../crates/deve-ledger/tests/reachability/mod.rs:300) — `group_b_random_deliveries_and_settlements_with_reopen` 和 `group_b_random_live_continuation_then_reopen` 只调用 `compare_ledger`。这两项会生成多个依赖的合法 op，但此次改动未将三表的字节比较接到这条路径。最小补法是在共享 helper 的现有 live 和 reopen 检查点调用 `compare_derived`。
+
+**(d) SHOULD_FIX** — [persistent/mod.rs:481](../../crates/deve-ledger/tests/persistent/mod.rs:481) — `reference.ops()` 按到达顺序遍历。合法长链若由链尾先到，等前驱补齐后，oracle 可能从第一个未缓存的链尾递归到根，栈深是链长，足够深时会中止测试。有效 reference 中，admitted op 的传递依赖均已存储且 admitted，`reference.op(...).unwrap()` 不会因合法的缺依赖而失败。若 op 只出现在被测 store，完整表比较会报差异。最小修复是按现有 `reference.admissions()` 的因果顺序迭代推导高度，并给缺失依赖的诊断带上两个 ID。栈溢出的具体阈值未测。 [reference 的遍历顺序](../../crates/deve-ledger/src/ledger.rs:560) · [admission 顺序的记录](../../crates/deve-ledger/src/state.rs:262) · [Rust 线程栈文档](https://doc.rust-lang.org/std/thread/index.html#stack-size)
+
+**(e) 多行负例构造正确。** 每轮只替换一张表的现有键末尾 32 字节，并复用原值。`[0xfe; 32]` 与三个种子 op 的 ID 都不同。三张表的键和值保持合法编码，额外行指向不存在的 op。open 路径只读取计数，故在这组输入上是 `4 != 3` 触发拒绝。把 `!=` 改成 `<` 会让多行输入通过此检查。 [长表测试](../../crates/deve-ledger/tests/derived_tables.rs:250) · [计数实现](../../crates/deve-ledger/src/store/disk.rs:88)
+
+**NEEDS_VERIFICATION** — `take(2)` 有一个可以从仓库独立推导的确定性反例。已接入 oracle 的 `fixture_table_order` 会交付 `e1b`。它先枚举 parent `t0`，再按原始 ID 枚举 `auth_deps` 中的 `c0` 和 `g7`，高度依次为 `2`、`1`、`4`。截断会跳过 `g7`，把 `e1b` 的高度从 `5` 算成 `3`。这证明新断言有区分力。仓库没有足以独立确认“旧提交全部通过”或“新提交两个指定的 crash 随机测试都在 `compare_derived` 失败”的候选绑定运行记录。最小验证是在对应提交分别注入单个 mutant，保留测试名、首个失败断言与退出码。`!=` 改 `<` 的实跑结果也同样待验。 [e1b fixture](../../crates/deve-ledger/tests/common/fixtures.rs:444) · [依赖排序](../../crates/deve-ledger/tests/support/mod.rs:218) · [生产迭代顺序](../../crates/deve-ledger/src/store/probes.rs:20)

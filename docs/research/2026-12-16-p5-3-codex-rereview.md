@@ -1,0 +1,11 @@
+> Record. codex-reviewer's narrow review of Claude's fixes to P5-3 (`8581f1784`); its should-fixes were fixed in `2f5c8dace` (same-model check). Local paths are shortened; links point to the files in the repo, whose line numbers may have moved since.
+
+**PASS / no blocker** — `6bae8aff7..8581f1784` 只改动了 `crates/deve-crdt/`。`apply`、`apply_checked`、`apply_reporting` 的执行路径，以及 `ReplayError`、`ReplayPast`、`LogCorrupt` 的定义均未改动。发现两项测试问题和一项待 P5-6 验证的集成风险。
+
+- **SHOULD_FIX** — [admitted_reporting.rs:242](../../crates/deve-crdt/tests/admitted_reporting.rs:242) — 新断言把原始回调直接与 maximal runs 比较，比[签署规格](../../docs/work/2-p5.md:152)更严格。例如，把恢复 `cd` 的 `(pos=3, offset=0, len=2)` 拆成 `(3, 0, 1)` 和 `(4, 1, 1)`，仍符合 `ChangeSink` 契约，却会让测试失败 — 合法的内部切分会触发假回归 — 对 sink 和参考结果都归并后再比较。若要保留原始回调断言，可以检查每条回调都落在单个预期区间内。
+- **SHOULD_FIX** — [slot_tests.rs:48](../../crates/deve-crdt/src/text/reference/slot_tests.rs:48) — 同一 handle 确实被用于多个区间，且结果逐一与 `ReferenceText` 比较。但如果以后退化为每次查询都调用 `rebuild(0)`，结果和查询计数都可能照样通过 — 测试会漏掉本提交要修复的性能回归 — 增加一个定向测试，独立计数实际重建次数，断言无 walker 或晚 base 时，同一 handle 的多次查询合计只重建一次。
+- **NEEDS_VERIFICATION** — [slots.rs:57](../../crates/deve-crdt/src/text/egwalker/slots.rs:57) — `full_order()` 会在构造时重建，而计数器只记录查询。这符合 P5-6 对查询次数的要求，但如果调用方提前构造 handle，负例即使显示零次查询，也可能已经回放整份历史 — P5-6 接入时，应在首个满足触发条件且需要实际查询的 slot 上创建 handle，并验证零查询路径的重建次数也为零。
+
+**源码核验。** 父提交和本提交都优先取 `walker`，缺失时才取 `retained`，随后检查 base。任一被选中的 base 0 walker 都会复用，晚 base 或两者皆空则重建。若人为构造「晚 base 的 `walker` 与 base 0 的 `retained` 并存」，新旧路径都会重建。正常提交会清除旧 `retained`，并在需要保留时通过 `walker.take()` 转移，因此该组合不会出现在正常完成的副本中。handle 持有 `&EgWalkerText`，这两个字段都是普通 `Option<Walker>`，后续查询可以重新读取同一选择。`deve_crdt::text::FullOrder` 可由外部命名，其私有字段不会暴露 `Walker`。对有效查询，直接入口和 handle 都恰好计一次，同一线程内跨临时副本累计。 [Rust `Option::or`](https://doc.rust-lang.org/std/option/enum.Option.html#method.or) · [Rust 共享引用与内部可变性](https://doc.rust-lang.org/reference/interior-mutability.html) · [Rust 可见性与重导出](https://doc.rust-lang.org/reference/visibility-and-privacy.html) · [Rust `LocalKey`](https://doc.rust-lang.org/std/thread/struct.LocalKey.html)
+
+**验证范围。** 直接运行已有的 debug 和 release 定向测试产物，每种构建各通过 11 项，包含百万字符 Undo 的单 run 断言。工作树保持干净。未从该 SHA 重新构建，也未独立复跑 workspace gates、Wasm 构建、P5-6 命令级验收或 P5-7 性能测量。
