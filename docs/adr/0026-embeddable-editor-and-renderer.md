@@ -22,7 +22,7 @@ Until now `docs/architecture.md` §5 said that `deve-editor` and `deve-render` d
 
 Not decided here: crate names, bindings and the ABI, each left to a work item with data. UniFFI is compared with a C ABI plus a thin wrapper by experiment first.
 
-**Not authorized:** an outside document taking Deve's ledger as its authority. The study showed that two stores with their own commit points cannot form one atomic publish. If it is ever needed, it is a case of its own, which first shows: one publish point on the device; idempotence; a frozen version can be read back; correct permissions; restore from backup. No embedding work item carries this authorization.
+**Not authorized:** this ADR does not let any outside document take Deve's ledger as its authority, and no embedding work item carries that authorization. For an application with a store of its own, the study showed that two stores with their own commit points cannot form one atomic publish; if it is ever needed, it is a case of its own, which first shows: one publish point on the device; idempotence; a frozen version can be read back; correct permissions; restore from backup.
 
 ## Consequences
 

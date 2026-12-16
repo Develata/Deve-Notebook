@@ -133,10 +133,10 @@ Platforms with both modes only.
 
 ## iOS/iPadOS (D58)
 
-iOS/iPadOS has remote mode only at first (ADR 0024 decision 1). It runs every gate in this file except the rows for platforms with both modes (after a switch from full mode, mode switch, footprint against full mode); those wait for a full local peer on iOS.
+iOS/iPadOS has remote mode only at first (ADR 0024 decision 1). It runs the shared remote-mode gates that apply to it and the iOS/iPadOS gates below; the Android section is Android's. The rows for platforms with both modes (after a switch from full mode, mode switch, footprint against full mode) wait for a full local peer on iOS.
 
 - **Key.** On a real device and on the minimum supported configuration: record the system version, the device model and where the key is kept (ADR 0024 decision 4 leaves this to the spike). Generate the key, restart, retrieve the same public key, and sign a canonical op that the host verifies.
-- **Backup.** As for Android: back up with pending entries, confirm or abandon them, restore, and check that no old queue, rejected record, control metadata, temporary file or database side file comes back. What a restore does to the device key is recorded and decided by the spike, not assumed here.
+- **Backup.** Before the backup, create an identifiable pending entry and a durable rejected record, and confirm that both and their control metadata exist. Back up, confirm or abandon the entry, restore, and check by their identifiers that no old queue entry, rejected record, control metadata, temporary file or database side file comes back. What a restore does to the device key is recorded and decided by the spike, not assumed here.
 - **Termination.** The system terminates the app in the background with entries pending. On the next launch the entries are resent, and each request settles once.
 
 ## Footprint
