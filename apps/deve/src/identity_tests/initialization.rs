@@ -334,11 +334,10 @@ fn pre_p2b_store_is_refused_and_left_logically_untouched() {
     // Compare logical contents: redb 5.0.0 rewrites the header on open (S1 §1 erratum; page_manager.rs:1479) and commits allocator state on close (db.rs:2170).
     let snapshot = || store_snapshot(&p.store);
     let check_refusal = |mode, out, before: StoreSnapshot| {
+        // The fixture also lacks P5's admission tables, which open checks first
+        // (P5-2: a missing admission table refuses with `DerivedMissing`).
         assert!(
-            matches!(
-                out,
-                Err(InitError::Store(StoreError::StoreCorrupt("reach_L_op")))
-            ),
+            matches!(out, Err(InitError::Store(StoreError::DerivedMissing))),
             "{out:?}"
         );
         let after = snapshot();
