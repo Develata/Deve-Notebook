@@ -5,6 +5,7 @@ use deve_model::CharId;
 #[cfg(feature = "testkit")]
 thread_local! {
     static SLOT_QUERIES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static FULL_ORDER_REBUILDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// The replica's full FugueMax order, for repeated slot queries.
@@ -58,6 +59,8 @@ impl EgWalkerText {
         let rebuilt = match self.walker.as_ref().or(self.retained.as_ref()) {
             Some(w) if w.base() == 0 => None,
             _ => {
+                #[cfg(feature = "testkit")]
+                FULL_ORDER_REBUILDS.with(|c| c.set(c.get().saturating_add(1)));
                 let (walker, _) = self
                     .rebuild(0)
                     .expect("sound replica can rebuild full order");
@@ -76,6 +79,14 @@ impl EgWalkerText {
     #[doc(hidden)]
     pub fn order_in_slot_calls() -> u64 {
         SLOT_QUERIES.with(std::cell::Cell::get)
+    }
+
+    /// Cumulative full-order rebuilds on the current thread, by handles
+    /// and by [`Self::order_in_slot`] alike.
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn full_order_rebuilds() -> u64 {
+        FULL_ORDER_REBUILDS.with(std::cell::Cell::get)
     }
 }
 

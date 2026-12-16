@@ -122,6 +122,32 @@ fn maximal_runs(edits: &[VisibleChange]) -> Vec<Run> {
     runs
 }
 
+// Merges each sink insert run that continues the previous one: same op,
+// consecutive offsets, adjacent positions.
+fn merge_continuing(runs: &[Run]) -> Vec<Run> {
+    let mut merged: Vec<Run> = Vec::new();
+    for &run in runs {
+        match (merged.last_mut(), run) {
+            (
+                Some(Run::Insert {
+                    pos: p,
+                    op: o,
+                    offset: f,
+                    len: l,
+                }),
+                Run::Insert {
+                    pos,
+                    op,
+                    offset,
+                    len,
+                },
+            ) if *p + *l == pos && *o == op && *f + *l == offset => *l += len,
+            _ => merged.push(run),
+        }
+    }
+    merged
+}
+
 fn no_validation(replica: &EgWalkerText) {
     let counts = replica.replay_counters();
     assert_eq!(counts.judgments, 0);
@@ -237,9 +263,10 @@ fn admitted_reporting_fragmented_restore_and_spans_crossing_source_inserts() {
             compare_event(&mut checked, &mut admitted, &events[*i], &mut past);
         }
         let (runs, expected) = compare_event(&mut checked, &mut admitted, &events[4], &mut past);
-        // The sink's own runs, not only their expansion: the restore is
-        // split by the concurrent insert and by the source-insert boundary.
-        assert_eq!(runs.0, maximal_runs(&expected));
+        // The sink's own runs, merged where one continues the previous
+        // (the contract allows that split), not only their expansion: the
+        // restore is split by the concurrent insert and the source boundary.
+        assert_eq!(merge_continuing(&runs.0), maximal_runs(&expected));
         assert_eq!(
             maximal_runs(&expected),
             [

@@ -19,7 +19,8 @@ fn verify_reference(
     events: &[TextEvent],
     delivery: impl IntoIterator<Item = usize>,
     label: impl std::fmt::Debug,
-) {
+) -> u64 {
+    let mut handle_rebuilds = 0;
     let mut reference = ReferenceText::default();
     let mut checked = EgWalkerText::with_node_capacity(true, 3);
     let mut admitted = EgWalkerText::new();
@@ -45,30 +46,45 @@ fn verify_reference(
             )
             .chain(std::iter::once((full.len(), None)))
             .collect();
-        for replica in [&checked, &admitted] {
-            // One handle answers every slot of this version with one rebuild.
-            let order = replica.full_order();
-            replica.order_in_slot(None, None, &mut out);
-            assert_eq!(out, full, "{label:?} after {event:?}");
-            order.order_in_slot(None, None, &mut out);
-            assert_eq!(out, full, "{label:?} after {event:?}, handle");
-            for pair in bounds.windows(2).chain(bounds.windows(3)) {
+        let slots: Vec<_> = std::iter::once((0, None, full.len(), None))
+            .chain(bounds.windows(2).chain(bounds.windows(3)).map(|pair| {
                 let (start, left) = pair[0];
                 let (end, right) = pair[pair.len() - 1];
-                let expected = &full[start + usize::from(left.is_some())..end];
+                (start + usize::from(left.is_some()), left, end, right)
+            }))
+            .collect();
+        for replica in [&checked, &admitted] {
+            for &(start, left, end, right) in &slots {
                 replica.order_in_slot(left, right, &mut out);
                 assert_eq!(
-                    out, expected,
+                    out,
+                    full[start..end],
                     "{label:?} after {event:?}, in ({left:?}, {right:?})"
                 );
+            }
+            // One handle answers every slot of this version with at most
+            // one rebuild, made when the handle is built.
+            let before = EgWalkerText::full_order_rebuilds();
+            let order = replica.full_order();
+            let built = EgWalkerText::full_order_rebuilds() - before;
+            assert!(built <= 1, "{label:?} after {event:?}: {built} rebuilds");
+            for &(start, left, end, right) in &slots {
                 order.order_in_slot(left, right, &mut out);
                 assert_eq!(
-                    out, expected,
+                    out,
+                    full[start..end],
                     "{label:?} after {event:?}, in ({left:?}, {right:?}), handle"
                 );
             }
+            assert_eq!(
+                EgWalkerText::full_order_rebuilds() - before,
+                built,
+                "{label:?} after {event:?}: a handle query rebuilt"
+            );
+            handle_rebuilds += built;
         }
     }
+    handle_rebuilds
 }
 
 fn event(id: u64, parents: &[u64], op: TextOp) -> TextEvent {
@@ -122,6 +138,7 @@ fn redo(id: u64, parent: u64, target: u64) -> TextEvent {
 
 #[test]
 fn order_in_slot_reference_random_delivery_prefixes() {
+    let mut handle_rebuilds = 0;
     for seed in 1..=24 {
         let config = TextUndoConfig {
             text: TextHistoryConfig {
@@ -133,13 +150,14 @@ fn order_in_slot_reference_random_delivery_prefixes() {
         let events = text_undo_history(&mut Rng::new(seed), &config);
         let mut rng = Rng::new(seed * 73);
         for delivery in 0..3 {
-            verify_reference(
+            handle_rebuilds += verify_reference(
                 &events,
                 random_delivery_order(&events, &mut rng),
                 (seed, delivery),
             );
         }
     }
+    assert!(handle_rebuilds > 0, "no handle needed a rebuild");
 }
 
 #[test]
