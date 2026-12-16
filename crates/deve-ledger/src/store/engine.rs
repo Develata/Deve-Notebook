@@ -605,6 +605,29 @@ pub(super) struct Text {
 // P2d-3 M5, in events, inserted scalars, parent links and fixed bytes.
 pub(super) const REPLICA_CHARGE: [u64; 4] = [108, 5, 40, 4644];
 
+pub(super) fn replica_charge(totals: Limits) -> Option<u64> {
+    let [events, chars, links] = totals.fields().map(u128::from);
+    let [a, b, c, d] = REPLICA_CHARGE.map(u128::from);
+    u64::try_from(a * events + b * chars + c * links + d).ok()
+}
+
+pub(super) fn add_event(totals: Limits, chars: u64, parents: usize) -> Result<Limits> {
+    let add = |a: u64, b: u64| a.checked_add(b).ok_or(StoreError::CounterOverflow);
+    Ok(Limits {
+        events: add(totals.events, 1)?,
+        chars: add(totals.chars, chars)?,
+        parent_links: add(totals.parent_links, parents as u64)?,
+    })
+}
+
+pub(super) fn add_text_event(totals: Limits, event: &TextEvent) -> Result<Limits> {
+    let chars = match &event.op {
+        TextOp::Insert { text, .. } => text.chars().count() as u64,
+        _ => 0,
+    };
+    add_event(totals, chars, event.text_parents.len())
+}
+
 impl Text {
     #[cfg(feature = "store-metrics")]
     pub(super) fn metrics_totals(&self) -> Limits {
@@ -694,9 +717,7 @@ impl Text {
     }
 
     pub(super) fn charge(&self) -> Option<u64> {
-        let [events, chars, links] = self.totals.fields().map(u128::from);
-        let [a, b, c, d] = REPLICA_CHARGE.map(u128::from);
-        u64::try_from(a * events + b * chars + c * links + d).ok()
+        replica_charge(self.totals)
     }
 
     #[cfg(feature = "testkit")]
@@ -709,16 +730,7 @@ impl Text {
     }
 
     fn next_totals(&self, event: &TextEvent) -> Result<Limits> {
-        let chars = match &event.op {
-            TextOp::Insert { text, .. } => text.chars().count() as u64,
-            _ => 0,
-        };
-        let add = |a: u64, b: u64| a.checked_add(b).ok_or(StoreError::CounterOverflow);
-        Ok(Limits {
-            events: add(self.totals.events, 1)?,
-            chars: add(self.totals.chars, chars)?,
-            parent_links: add(self.totals.parent_links, event.text_parents.len() as u64)?,
-        })
+        add_text_event(self.totals, event)
     }
 }
 

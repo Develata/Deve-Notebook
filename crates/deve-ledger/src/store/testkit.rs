@@ -13,6 +13,49 @@ use std::{
 
 use super::QueryWork;
 
+/// Failure injected before applying one view entry's committed update.
+#[derive(Clone, Copy, Debug)]
+pub enum ViewUpdateFault {
+    /// Ordinary storage I/O failure.
+    Io,
+    /// Corruption discovered while reading the admitted log.
+    Corrupt,
+}
+
+thread_local! {
+    static VIEW_UPDATE_FAULT: Cell<Option<(usize, ViewUpdateFault)>> = const { Cell::new(None) };
+}
+
+/// Injects a one-shot failure at the Nth view entry update on the writer
+/// thread. The scope restores any previous hook, including on unwind.
+pub fn with_view_update_fault<T>(nth: usize, fault: ViewUpdateFault, run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<(usize, ViewUpdateFault)>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            VIEW_UPDATE_FAULT.set(self.0);
+        }
+    }
+    assert!(nth > 0);
+    let _restore = Restore(VIEW_UPDATE_FAULT.replace(Some((nth, fault))));
+    run()
+}
+
+pub(super) fn check_view_update_fault() -> Result<()> {
+    match VIEW_UPDATE_FAULT.take() {
+        Some((1, ViewUpdateFault::Io)) => {
+            Err(std::io::Error::other("view update test fault").into())
+        }
+        Some((1, ViewUpdateFault::Corrupt)) => {
+            Err(StoreError::StoreCorrupt("view update test fault"))
+        }
+        Some((n, fault)) => {
+            VIEW_UPDATE_FAULT.set(Some((n - 1, fault)));
+            Ok(())
+        }
+        None => Ok(()),
+    }
+}
+
 /// The rule that requested an index query.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum QueryKind {
