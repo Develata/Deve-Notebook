@@ -237,10 +237,9 @@ fn admitted_reporting_fragmented_restore_and_spans_crossing_source_inserts() {
             compare_event(&mut checked, &mut admitted, &events[*i], &mut past);
         }
         let (runs, expected) = compare_event(&mut checked, &mut admitted, &events[4], &mut past);
-        assert_eq!(
-            maximal_runs(&expanded_edits(&admitted, &runs.0)),
-            maximal_runs(&expected)
-        );
+        // The sink's own runs, not only their expansion: the restore is
+        // split by the concurrent insert and by the source-insert boundary.
+        assert_eq!(runs.0, maximal_runs(&expected));
         assert_eq!(
             maximal_runs(&expected),
             [

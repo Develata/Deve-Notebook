@@ -1,9 +1,21 @@
+use super::walker::Walker;
 use super::{EgWalkerText, Kind};
 use deve_model::CharId;
 
 #[cfg(feature = "testkit")]
 thread_local! {
     static SLOT_QUERIES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The replica's full FugueMax order, for repeated slot queries.
+///
+/// Built by [`EgWalkerText::full_order`]. It borrows the replica's walker
+/// when that walker is rooted at the empty prefix; otherwise it owns a
+/// walker rebuilt once from the empty prefix, shared by every query on
+/// the handle and dropped with it. The replica is never changed.
+pub struct FullOrder<'a> {
+    text: &'a EgWalkerText,
+    rebuilt: Option<Walker>,
 }
 
 impl EgWalkerText {
@@ -19,7 +31,61 @@ impl EgWalkerText {
     /// hidden characters anywhere in the slot. In that case, or when no
     /// walker is retained, the query reconstructs the walker from the
     /// empty prefix, sharing the event store and using its final effect
-    /// counts. The temporary walker is discarded after the query.
+    /// counts. The temporary walker is discarded after the query; use
+    /// [`Self::full_order`] to answer several slots with one rebuild.
+    ///
+    /// # Panics
+    ///
+    /// If an anchor is not a visible character of the replica, if the
+    /// anchors are out of order, or if the replica's event store cannot
+    /// be replayed from the empty prefix (a corrupt replica).
+    pub fn order_in_slot(
+        &self,
+        left: Option<CharId>,
+        right: Option<CharId>,
+        out: &mut Vec<(CharId, bool)>,
+    ) {
+        self.full_order().order_in_slot(left, right, out);
+    }
+
+    /// The full order, rebuilt at most once for all queries on the handle.
+    ///
+    /// # Panics
+    ///
+    /// If the replica's event store cannot be replayed from the empty
+    /// prefix (a corrupt replica).
+    pub fn full_order(&self) -> FullOrder<'_> {
+        let rebuilt = match self.walker.as_ref().or(self.retained.as_ref()) {
+            Some(w) if w.base() == 0 => None,
+            _ => {
+                let (walker, _) = self
+                    .rebuild(0)
+                    .expect("sound replica can rebuild full order");
+                Some(walker)
+            }
+        };
+        FullOrder {
+            text: self,
+            rebuilt,
+        }
+    }
+
+    /// Cumulative slot queries on the current thread, across all replicas
+    /// and handles. Compare around a command to observe its queries.
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn order_in_slot_calls() -> u64 {
+        SLOT_QUERIES.with(std::cell::Cell::get)
+    }
+}
+
+impl FullOrder<'_> {
+    /// As [`EgWalkerText::order_in_slot`], on this handle's full order.
+    ///
+    /// # Panics
+    ///
+    /// If an anchor is not a visible character of the replica, or if the
+    /// anchors are out of order.
     pub fn order_in_slot(
         &self,
         left: Option<CharId>,
@@ -29,33 +95,24 @@ impl EgWalkerText {
         #[cfg(feature = "testkit")]
         SLOT_QUERIES.with(|c| c.set(c.get().saturating_add(1)));
 
+        let text = self.text;
         let number = |id: CharId| {
-            let op = self.store.find(&id.op).expect("slot anchor must exist");
-            let r = self.store.rec(op);
+            let op = text.store.find(&id.op).expect("slot anchor must exist");
+            let r = text.store.rec(op);
             assert!(r.kind == Kind::Insert && id.offset < r.len, "slot anchor");
             r.chars_start + id.offset
         };
         let left = left.map(number);
         let right = right.map(number);
-        let rebuilt;
-        let walker = match self.walker.as_ref().or(self.retained.as_ref()) {
-            Some(w) if w.base() == 0 => w,
-            _ => {
-                (rebuilt, _) = self
-                    .rebuild(0)
-                    .expect("sound replica can rebuild full order");
-                &rebuilt
-            }
+        let walker = match &self.rebuilt {
+            Some(w) => w,
+            None => text
+                .walker
+                .as_ref()
+                .or(text.retained.as_ref())
+                .expect("full order keeps its walker"),
         };
         out.clear();
-        walker.order_in_slot(&self.store, left, right, out);
-    }
-
-    /// Cumulative slot calls on the current thread, across all replicas.
-    /// Compare around a command to observe queries on its temporary views.
-    #[cfg(feature = "testkit")]
-    #[doc(hidden)]
-    pub fn order_in_slot_calls() -> u64 {
-        SLOT_QUERIES.with(std::cell::Cell::get)
+        walker.order_in_slot(&text.store, left, right, out);
     }
 }

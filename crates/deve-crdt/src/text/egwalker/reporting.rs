@@ -8,7 +8,9 @@ impl EgWalkerText {
     ///
     /// The preconditions of [`Self::apply_admitted`] apply. Insertion runs
     /// name one source op each. An insert from [`Self::apply_reporting`]
-    /// can comprise several such runs at consecutive positions.
+    /// can comprise several such runs at consecutive positions. Runs are
+    /// not guaranteed maximal: one callback can continue the previous one
+    /// (same op, consecutive offsets, adjacent positions).
     ///
     /// On error the sink receives no callbacks. Discard the replica.
     /// Reporting uses time and storage proportional to the edit log.

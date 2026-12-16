@@ -46,16 +46,25 @@ fn verify_reference(
             .chain(std::iter::once((full.len(), None)))
             .collect();
         for replica in [&checked, &admitted] {
+            // One handle answers every slot of this version with one rebuild.
+            let order = replica.full_order();
             replica.order_in_slot(None, None, &mut out);
             assert_eq!(out, full, "{label:?} after {event:?}");
+            order.order_in_slot(None, None, &mut out);
+            assert_eq!(out, full, "{label:?} after {event:?}, handle");
             for pair in bounds.windows(2).chain(bounds.windows(3)) {
                 let (start, left) = pair[0];
                 let (end, right) = pair[pair.len() - 1];
+                let expected = &full[start + usize::from(left.is_some())..end];
                 replica.order_in_slot(left, right, &mut out);
                 assert_eq!(
-                    out,
-                    full[start + usize::from(left.is_some())..end],
+                    out, expected,
                     "{label:?} after {event:?}, in ({left:?}, {right:?})"
+                );
+                order.order_in_slot(left, right, &mut out);
+                assert_eq!(
+                    out, expected,
+                    "{label:?} after {event:?}, in ({left:?}, {right:?}), handle"
                 );
             }
         }
@@ -175,6 +184,12 @@ fn order_in_slot_call_counter_includes_ephemeral_replicas() {
     EgWalkerText::new().order_in_slot(None, None, &mut out);
     assert!(out.is_empty(), "output is replaced");
     assert_eq!(EgWalkerText::order_in_slot_calls(), before + 1);
+    // A handle counts its queries, not its construction.
+    let order = replica.full_order();
+    assert_eq!(EgWalkerText::order_in_slot_calls(), before + 1);
+    order.order_in_slot(None, None, &mut out);
+    order.order_in_slot(None, None, &mut out);
+    assert_eq!(EgWalkerText::order_in_slot_calls(), before + 3);
 }
 
 fn fixture_id(vectors: &Value, label: &str) -> OpId {
