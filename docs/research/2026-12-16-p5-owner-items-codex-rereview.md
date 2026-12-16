@@ -1,4 +1,4 @@
-> Record. codex-reviewer (gpt-6.3-astra, max, read-only), the narrow re-review of `8279967ec`. BLOCK, the second blocker round; its findings are fixed in the commit that adds this record, a same-model check. Local paths are shortened; links point to the files in the repo, whose line numbers may have moved since.
+> Record. codex-reviewer (gpt-6.3-astra, max, read-only), the narrow re-review of `8279967ec`. BLOCK, the second blocker round. Its findings are fixed in `2e5a222e4`, a same-model check (Claude's own runs, no further review), which the owner accepted under the review stop rule with no third round (2026-12-16, relayed by the orchestrating session: "Accept (A)"). `2e5a222e4` is not wording only: besides the notes in P2b and P5, it changes the vector generator's containment check, where an unknown ID now makes the check fail instead of raising `KeyError` (no vector changed), and a comment in `crates/deve-model/tests/command_form.rs`. Local paths are shortened; links point to the files in the repo, whose line numbers may have moved since.
 
 Verdict: BLOCK
 
