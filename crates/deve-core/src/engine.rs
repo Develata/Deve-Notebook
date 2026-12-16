@@ -5,7 +5,7 @@ use crate::{Scope, Subscription};
 use deve_ledger::store::codec::RequestKey;
 use deve_ledger::store::{
     Clock, CommandCut, CommandSettlement, CommitInfo, DeliverySlice, DeliverySliceLimits,
-    FramePlan, Prepared, Reader, Result, Settlement, Store, StoreError,
+    FramePlan, Prepared, Reader, Result, Settlement, Store,
 };
 use deve_model::{BranchId, RepoId};
 use std::path::{Path, PathBuf};
@@ -29,7 +29,6 @@ pub struct Engine {
     pub(crate) views: Views,
     store: Store,
     directory: PathBuf,
-    post_commit_failed: bool,
     #[cfg(feature = "testkit")]
     skip_commit_info: bool,
 }
@@ -46,17 +45,9 @@ impl Engine {
             store,
             views,
             directory,
-            post_commit_failed: false,
             #[cfg(feature = "testkit")]
             skip_commit_info: false,
         })
-    }
-
-    pub(crate) fn active(&self) -> Result<()> {
-        if self.post_commit_failed {
-            return Err(StoreError::StoreStopped);
-        }
-        Ok(())
     }
 
     fn after_commit(&mut self, commit: Option<&CommitInfo>) -> Result<()> {
@@ -69,7 +60,9 @@ impl Engine {
         let events = match self.views.update(&self.reader, commit) {
             Ok(events) => events,
             Err(error) => {
-                self.post_commit_failed = true;
+                // Covers all reads in Views::update, including the live cut,
+                // delivery proofs and placements outside replica updates.
+                self.reader.stop_after_commit_error(&error);
                 self.views.clear();
                 return Err(error);
             }
@@ -80,7 +73,6 @@ impl Engine {
 
     /// Subscribes to future commit boundaries and changes of the given view.
     pub fn subscribe(&mut self, branch: BranchId, scope: Scope) -> Result<Subscription> {
-        self.active()?;
         self.reader.initialized()?;
         Ok(self.views.subscribe(branch, scope))
     }
@@ -92,7 +84,6 @@ impl Engine {
 
     /// The repository pin, instance, initialization state and readable rules.
     pub fn repo_status(&self) -> Result<RepoStatus> {
-        self.active()?;
         Ok(RepoStatus {
             repo: self.reader.repo(),
             directory: self.directory.clone(),
@@ -108,7 +99,6 @@ impl Engine {
         limits: DeliverySliceLimits,
         clock: Clock<'_>,
     ) -> Result<DeliverySlice> {
-        self.active()?;
         let slice = self.store.deliver_product_slice(frames, limits, clock)?;
         self.after_commit(slice.commit.as_ref())?;
         Ok(slice)
@@ -123,7 +113,6 @@ impl Engine {
         frames: &[&[u8]],
         clock: Clock<'_>,
     ) -> Result<Settlement> {
-        self.active()?;
         let (settlement, commit) = self
             .store
             .settle_entry_with_commit(key, repo, digest, frames, clock)?;
@@ -140,7 +129,6 @@ impl Engine {
         clock: Clock<'_>,
         prepare: impl for<'cut> FnOnce(CommandCut<'cut>) -> Result<Prepared<'a, P>>,
     ) -> Result<CommandSettlement> {
-        self.active()?;
         let settlement = self
             .store
             .settle_command(key, repo, digest, clock, prepare)?;
@@ -152,11 +140,12 @@ impl Engine {
 
     /// Rebuilds derived tables from the committed ledger.
     pub fn rebuild_derived(&mut self) -> Result<()> {
-        self.active()?;
         self.store.rebuild_derived()?;
-        let result = self.views.rebuilt(&self.reader);
-        self.post_commit_failed = result.is_err();
-        result
+        if let Err(error) = self.views.rebuilt(&self.reader) {
+            self.reader.stop_after_commit_error(&error);
+            return Err(error);
+        }
+        Ok(())
     }
 
     /// Closes the repository after in-flight readers drain.

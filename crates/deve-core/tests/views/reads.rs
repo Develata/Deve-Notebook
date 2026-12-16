@@ -556,6 +556,42 @@ fn views_tree_resolution_ambiguity_and_checkout() {
 }
 
 #[test]
+fn views_history_received_ms_local_across_fragments_and_clockless_admission() {
+    let (_dir, mut e) = engine(0);
+    let w = World::build();
+    admit_names(&mut e, &w, &["g1", "c0", "t0"]);
+    let slice = e
+        .deliver_product_slice(
+            &[&frame(w.get("tX"))],
+            DeliverySliceLimits::default(),
+            &|| None,
+        )
+        .unwrap();
+    assert_eq!(slice.responses, [Response::New(State::Admitted)]);
+
+    let mut cursor = None;
+    for (name, offset, time) in [("t0", 0, Some(100)), ("t0", 1, Some(100)), ("tX", 0, None)] {
+        let page = e
+            .history_list(
+                MAIN,
+                &At::Tip,
+                id(&w, "c0"),
+                HistoryFilter::default(),
+                cursor.as_ref(),
+                NonZeroUsize::MIN,
+            )
+            .unwrap();
+        assert_eq!(page.items.len(), 1);
+        let row = &page.items[0];
+        assert_eq!(row.position.key.1, w.id(name));
+        assert_eq!(row.position.offset, offset);
+        assert_eq!(row.received_ms_local, time);
+        cursor = page.next;
+    }
+    assert!(cursor.is_none());
+}
+
+#[test]
 fn views_history_positions_heights_and_rebuild() {
     let (_dir, mut e) = engine(0);
     let w = World::build();
@@ -671,6 +707,37 @@ fn views_history_positions_heights_and_rebuild() {
         .unwrap();
     assert_eq!(filtered.items[0].position.key, expected[2]);
     assert_eq!(filtered.items.len(), 1);
+}
+
+#[test]
+fn views_alias_cursor_checks_rebindings_before_the_page_position() {
+    let (_dir, mut e) = engine(0);
+    bootstrap(&mut e, &World::build());
+    let put = |e: &mut Engine, n, branch| {
+        command_receipt(
+            e.settle_command::<Plan<'_>>(request(n), repo("R1"), [n; 32], CLOCK, |_| {
+                Ok(Prepared::Alias(AliasChange::Put {
+                    name: "draft".to_owned(),
+                    branch,
+                }))
+            })
+            .unwrap(),
+        )
+    };
+    put(&mut e, 1, branch("B"));
+    let (rows, next) = e.branch_alias_list(None, NonZeroUsize::MIN).unwrap();
+    assert_eq!(rows, [("draft".to_owned(), branch("B"))]);
+    let cursor = next.unwrap();
+    put(&mut e, 2, branch("C"));
+    assert!(matches!(
+        e.branch_alias_list(Some(&cursor), ALL),
+        Err(ReadError::AliasesChanged)
+    ));
+    put(&mut e, 3, branch("B"));
+    assert_eq!(
+        e.branch_alias_list(Some(&cursor), ALL).unwrap(),
+        (vec![("main".to_owned(), MAIN)], None)
+    );
 }
 
 #[test]

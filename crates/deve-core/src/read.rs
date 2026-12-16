@@ -7,10 +7,9 @@ use deve_ledger::store::{PageAnswer, ReadCut, RequestStatus, StoreError, TextVie
 use deve_model::request::Command;
 use deve_model::{
     ActorId, Anchor, BranchId, DocId, Frontier, IntentId, NodeId, NodeKind, Op, OpId, Payload,
-    SignerKey, Target,
+    SignerKey, Target, alias_fingerprint,
 };
 use std::num::NonZeroUsize;
-use std::sync::Arc;
 
 /// A product read failure.
 #[derive(Debug, thiserror::Error)]
@@ -181,8 +180,7 @@ impl<P> PageCursor<P> {
 /// A continuation of a host-local alias listing.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AliasCursor {
-    // An in-process proof of exact mapping equality.
-    rows: Arc<[(String, BranchId)]>,
+    fingerprint: [u8; 32],
     position: usize,
 }
 
@@ -216,6 +214,8 @@ pub struct HistoryPosition {
 pub struct HistoryFragment {
     /// Operation and the starting offset of this fragment.
     pub position: HistoryPosition,
+    /// Host-local receive time, repeated on each fragment, absent without a clock.
+    pub received_ms_local: Option<u64>,
     /// The envelope and payload, with the insertion or revert payload sliced.
     pub op: Op,
     /// Whether this fragment completes the row.
@@ -263,7 +263,6 @@ pub struct Inclusion {
 }
 
 type TreePage = Page<Vec<Node>, (String, NodeId)>;
-type AliasRows = Arc<[(String, BranchId)]>;
 type AliasPage = (Vec<(String, BranchId)>, Option<AliasCursor>);
 type GrantsPage = (Page<Vec<GrantRow>, (u64, OpId)>, Frontier);
 
@@ -388,7 +387,6 @@ impl Engine {
         limit: NonZeroUsize,
     ) -> Result<TreePage, ReadError> {
         let query = Query::Tree(branch, parent);
-        self.active()?;
         with_cut(&self.reader, |cut| {
             let version = page_version(&cut, cursor, &query, || {
                 version::branch_version(&cut, at, branch, None, false)
@@ -436,7 +434,6 @@ impl Engine {
         {
             return Err(ReadError::InvalidPath);
         }
-        self.active()?;
         with_cut(&self.reader, |cut| {
             let version = version::branch_version(&cut, at, branch, None, false)?;
             let nodes = self.views.tree(&cut, &version, branch)?;
@@ -479,7 +476,6 @@ impl Engine {
         limit: NonZeroUsize,
     ) -> Result<Page<SnapshotPage, SnapshotPosition>, ReadError> {
         let query = Query::Snapshot(branch, scope);
-        self.active()?;
         with_cut(&self.reader, |cut| {
             let doc = match scope {
                 Scope::Document(doc) => Some(doc),
@@ -547,7 +543,6 @@ impl Engine {
         limit: NonZeroUsize,
     ) -> Result<Page<Vec<HistoryFragment>, HistoryPosition>, ReadError> {
         let query = Query::History(branch, doc, filter);
-        self.active()?;
         with_cut(&self.reader, |cut| {
             let version = page_version(&cut, cursor, &query, || {
                 version::branch_version(&cut, at, branch, Some(doc), false)
@@ -581,6 +576,7 @@ impl Engine {
                 let (used, last) = slice_history(&mut op.payload, offset, left);
                 items.push(HistoryFragment {
                     position: HistoryPosition { key, offset },
+                    received_ms_local: cut.received(id)?,
                     op,
                     last,
                 });
@@ -616,7 +612,6 @@ impl Engine {
         limit: NonZeroUsize,
     ) -> Result<Page<Vec<AnchorRow>, (u64, OpId)>, ReadError> {
         let query = Query::Anchors(branch, name.map(str::to_owned));
-        self.active()?;
         with_cut(&self.reader, |cut| {
             let version = page_version(&cut, cursor, &query, || {
                 version::resolve(&cut, at, None, || {
@@ -645,7 +640,6 @@ impl Engine {
         limit: NonZeroUsize,
     ) -> Result<GrantsPage, ReadError> {
         let query = Query::Grants(grantee);
-        self.active()?;
         with_cut(&self.reader, |cut| {
             let version = page_version(&cut, cursor, &query, || {
                 version::resolve(&cut, at, None, || {
@@ -670,13 +664,13 @@ impl Engine {
         })
     }
 
-    /// Lists host-local alias bindings in bare UTF-8 key order.
+    /// Lists host-local alias bindings in bare UTF-8 key order. Each page
+    /// recomputes the whole table's fingerprint, including implicit `main`.
     pub fn branch_alias_list(
         &self,
         cursor: Option<&AliasCursor>,
         limit: NonZeroUsize,
     ) -> Result<AliasPage, ReadError> {
-        self.active()?;
         with_cut(&self.reader, |cut| {
             let mut rows = Vec::new();
             cut.visit_aliases(|name, branch| {
@@ -689,9 +683,10 @@ impl Engine {
             })?;
             let main = rows.partition_point(|(name, _)| name.as_str() < "main");
             rows.insert(main, ("main".to_owned(), BranchId::MAIN));
-            let rows: AliasRows = rows.into();
+            let fingerprint = alias_fingerprint(rows.iter().map(|(name, id)| (name.as_str(), *id)))
+                .ok_or(StoreError::StoreCorrupt("invalid alias table"))?;
             let start = if let Some(cursor) = cursor {
-                if cursor.rows != rows {
+                if cursor.fingerprint != fingerprint {
                     return Err(ReadError::AliasesChanged);
                 }
                 cursor.position
@@ -699,18 +694,17 @@ impl Engine {
                 0
             };
             let end = start.saturating_add(limit.get()).min(rows.len());
-            let items = rows[start..end].to_vec();
             let next = (end < rows.len()).then_some(AliasCursor {
-                rows,
+                fingerprint,
                 position: end,
             });
+            let items = rows.into_iter().take(end).skip(start).collect();
             Ok((items, next))
         })
     }
 
     /// Looks up a bare local alias. The reserved main branch is implicit.
     pub fn branch_alias_resolve(&self, name: &str) -> Result<Option<BranchId>, ReadError> {
-        self.active()?;
         with_cut(&self.reader, |cut| {
             let mut result = None;
             cut.visit_aliases(|alias, branch| {
@@ -732,7 +726,6 @@ impl Engine {
         key: RequestKey,
         digest: [u8; 32],
     ) -> deve_ledger::store::Result<RequestStatus> {
-        self.active()?;
         self.reader.request_status(key, digest)
     }
 
@@ -745,7 +738,6 @@ impl Engine {
         section: Section,
         number: u64,
     ) -> deve_ledger::store::Result<PageAnswer> {
-        self.active()?;
         self.reader
             .request_page(key, digest, fingerprint, section, number)
     }
@@ -757,7 +749,6 @@ impl Engine {
         at: &At,
         ids: &[OpId],
     ) -> Result<(Frontier, Vec<Inclusion>), ReadError> {
-        self.active()?;
         with_cut(&self.reader, |cut| {
             let version = version::branch_version(&cut, at, branch, None, true)?;
             let mut items = Vec::with_capacity(ids.len());
@@ -787,7 +778,6 @@ impl Engine {
         ops: impl IntoIterator<Item = OpId>,
     ) -> Result<Option<Frontier>, ReadError> {
         use Command::*;
-        self.active()?;
         with_cut(&self.reader, |cut| {
             let base = match command {
                 BranchAliasPut { .. } | BranchAliasRemove { .. } => return Ok(None),
@@ -820,7 +810,6 @@ impl Engine {
         branch: BranchId,
         target: Target,
     ) -> Result<Projection, ReadError> {
-        self.active()?;
         with_cut(&self.reader, |cut| {
             let frontier = version::resolve(&cut, &At::Frontier(frontier.clone()), None, || {
                 unreachable!("explicit version")

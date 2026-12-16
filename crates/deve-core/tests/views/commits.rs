@@ -1,7 +1,10 @@
 use super::*;
 use deve_core::{CommitEvent, Node, ReadError, TextChange, ViewDelta};
 use deve_ledger::Ledger;
-use deve_ledger::store::{DeliveryBudget, StoreError, ViewUpdateFault, with_view_update_fault};
+use deve_ledger::store::{
+    DeliveryBudget, RequestStatus, StoreError, ViewUpdateFault, ViewUpdatePoint,
+    with_view_update_fault,
+};
 use deve_model::{ActorId, Target};
 use proptest::prelude::*;
 use std::collections::BTreeMap;
@@ -160,7 +163,7 @@ fn views_delivery_eviction_drops_entries() {
     assert_eq!(document(&mut e, MAIN, &At::Tip, id(&w, "c0")).1.text, "ab");
 }
 
-fn update_failure(fault: ViewUpdateFault) {
+fn update_failure(point: ViewUpdatePoint, fault: ViewUpdateFault) {
     let w = World::build();
     let (directory, mut e) = engine(u64::MAX);
     bootstrap(&mut e, &w);
@@ -171,7 +174,7 @@ fn update_failure(fault: ViewUpdateFault) {
     let reader = e.test_reader();
     let ops = [w.get("c0"), w.get("t0")];
     e.take_view_work();
-    let result = with_view_update_fault(2, fault, || {
+    let result = with_view_update_fault(point, fault, || {
         e.settle_command(request(1), repo("R1"), [1; 32], CLOCK, |_| {
             Ok(plan(&ops, None))
         })
@@ -185,7 +188,11 @@ fn update_failure(fault: ViewUpdateFault) {
             Err(StoreError::StoreCorrupt("view update test fault"))
         )),
     }
-    assert_eq!(e.take_view_work().updates, 1);
+    let completed = match point {
+        ViewUpdatePoint::LiveCut => 0,
+        ViewUpdatePoint::Entry(n) => n - 1,
+    };
+    assert_eq!(e.take_view_work().updates, completed as u64);
     assert!(tree.try_recv().is_err() && text.try_recv().is_err());
     assert!(matches!(
         reader.initialized(),
@@ -203,17 +210,18 @@ fn update_failure(fault: ViewUpdateFault) {
 
     let store = Store::open(directory.path(), repo("R1"), Options::default(), CLOCK).unwrap();
     let mut reopened = Engine::new(store, directory.path(), 0).unwrap();
+    let RequestStatus::Receipt(stored) = reopened.request_status(request(1), [1; 32]).unwrap()
+    else {
+        panic!("missing committed receipt")
+    };
     let replay = reopened
         .settle_command::<Plan<'_>>(request(1), repo("R1"), [1; 32], CLOCK, |_| {
             panic!("committed command was prepared again")
         })
         .unwrap();
+    assert_eq!(command_receipt(replay), stored);
     assert_eq!(
-        command_receipt(replay)
-            .inline_ops
-            .iter()
-            .map(|op| op.id)
-            .collect::<Vec<_>>(),
+        stored.inline_ops.iter().map(|op| op.id).collect::<Vec<_>>(),
         [w.id("c0"), w.id("t0")]
     );
     assert_eq!(
@@ -224,12 +232,17 @@ fn update_failure(fault: ViewUpdateFault) {
 
 #[test]
 fn views_second_update_io_stops_without_partial_events() {
-    update_failure(ViewUpdateFault::Io);
+    update_failure(ViewUpdatePoint::Entry(2), ViewUpdateFault::Io);
 }
 
 #[test]
 fn views_second_update_corruption_stops_without_partial_events() {
-    update_failure(ViewUpdateFault::Corrupt);
+    update_failure(ViewUpdatePoint::Entry(2), ViewUpdateFault::Corrupt);
+}
+
+#[test]
+fn views_post_commit_live_cut_io_stops_without_events_and_preserves_receipt() {
+    update_failure(ViewUpdatePoint::LiveCut, ViewUpdateFault::Io);
 }
 
 #[test]
