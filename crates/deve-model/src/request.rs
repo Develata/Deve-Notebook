@@ -4,15 +4,21 @@ use crate::RepoId;
 use sha2::{Digest, Sha256};
 use std::fmt;
 
+mod command;
+pub use command::{Command, CommandBase, CommandV1, DecodeError, EditInput, Splice};
+
+const REQUEST_VERSION: u16 = 1;
+const COMMAND_FORM: u8 = 0x01;
+
 /// Domain of the SHA-256 request digest, including its terminator.
 pub const TAG_REQUEST_DIGEST: &[u8] = b"deve-notebook.request-digest\0";
 
-/// Structural errors constructing a signed entry.
+/// Structural errors constructing a request.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum RequestError {
     /// A signed entry needs at least one occurrence.
     Empty,
-    /// A count or frame length exceeded u32.
+    /// A count or length exceeded u32.
     Length,
 }
 
@@ -27,18 +33,20 @@ impl fmt::Display for RequestError {
 impl std::error::Error for RequestError {}
 
 /// A validated form of a v1 request.
-#[derive(Clone, Copy)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RequestForm<'a> {
+    /// A durable method from the v1 command catalog.
+    Command(CommandV1<'a>),
     /// Ordered, unmodified, complete frame occurrences.
     SignedEntry(SignedEntry<'a>),
 }
 
 /// Checked frame lengths borrow the original list and frame bytes.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SignedEntry<'a>(&'a [&'a [u8]]);
 
 /// The fields covered by the digest. Request ID and creating key are external.
-#[derive(Clone, Copy)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RequestV1<'a> {
     /// The expected repository.
     pub repo: RepoId,
@@ -61,6 +69,27 @@ fn check_lengths(
 }
 
 impl<'a> RequestV1<'a> {
+    /// Build a command request whose lengths fit the canonical encoding.
+    pub fn command(
+        repo: RepoId,
+        author: crate::ActorId,
+        command: Command<'a>,
+    ) -> Result<Self, RequestError> {
+        Ok(Self {
+            repo,
+            form: RequestForm::Command(CommandV1::new(author, command)?),
+        })
+    }
+
+    /// Decode a complete canonical command request, borrowing UTF-8 from `bytes`.
+    pub fn decode_command(bytes: &'a [u8]) -> Result<Self, DecodeError> {
+        let (repo, command) = CommandV1::decode(bytes)?;
+        Ok(Self {
+            repo,
+            form: RequestForm::Command(command),
+        })
+    }
+
     /// Borrow the occurrences without interpreting or deduplicating their frames.
     pub fn signed_entry(repo: RepoId, frames: &'a [&'a [u8]]) -> Result<Self, RequestError> {
         check_lengths(frames.len(), frames.iter().map(|frame| frame.len()))?;
@@ -72,13 +101,17 @@ impl<'a> RequestV1<'a> {
 
     /// Stream canonical bytes, without a domain tag.
     pub fn emit(&self, mut sink: impl FnMut(&[u8])) {
-        sink(&1u16.to_be_bytes());
+        sink(&REQUEST_VERSION.to_be_bytes());
         sink(&self.repo.0);
-        match self.form {
+        match &self.form {
+            RequestForm::Command(command) => {
+                sink(&[COMMAND_FORM]);
+                command.emit(sink);
+            }
             RequestForm::SignedEntry(SignedEntry(frames)) => {
                 sink(&[0x02]);
                 sink(&(frames.len() as u32).to_be_bytes());
-                for frame in frames {
+                for frame in *frames {
                     sink(&(frame.len() as u32).to_be_bytes());
                     sink(frame);
                 }

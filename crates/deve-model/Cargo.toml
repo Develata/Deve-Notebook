@@ -11,5 +11,9 @@ publish.workspace = true
 [dependencies]
 sha2.workspace = true
 
+[dev-dependencies]
+# Reads the independent B5, S2 and P5 vectors. Test-only and already locked in the workspace.
+serde_json.workspace = true
+
 [lints]
 workspace = true
