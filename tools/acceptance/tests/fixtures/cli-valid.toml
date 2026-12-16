@@ -1,4 +1,5 @@
 due = ["P6"]
+closed = []
 
 [[flows]]
 id = "cli_fixture"

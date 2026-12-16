@@ -1,0 +1,183 @@
+use crate::{Result, git, nextest, output};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    env,
+    fs::{self, File},
+    io::{ErrorKind, Write},
+    path::{Path, PathBuf},
+    process::Command,
+    time::SystemTime,
+};
+
+#[derive(Serialize, Deserialize, PartialEq, Eq, Clone)]
+pub struct Source {
+    commit: String,
+    dirty: bool,
+    toolchain: String,
+    os: String,
+    arch: String,
+    nextest: String,
+}
+
+impl Source {
+    pub fn read(root: &Path) -> Result<Self> {
+        Ok(Self {
+            commit: git(root, &["rev-parse", "--verify", "HEAD"])?.trim().into(),
+            dirty: !git(root, &["status", "--porcelain"])?.is_empty(),
+            toolchain: output(Command::new("rustc").current_dir(root).arg("-Vv"))?
+                .trim()
+                .into(),
+            os: env::consts::OS.into(),
+            arch: env::consts::ARCH.into(),
+            nextest: nextest::VERSION.into(),
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Record {
+    row: String,
+    fingerprint: String,
+    source: Source,
+    junit_sha256: String,
+    unix_ns: u64,
+    checksum: String,
+}
+
+impl Record {
+    fn digest(&self) -> Result<String> {
+        Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(self)?)))
+    }
+
+    fn matches(&mut self, id: &str, fp: &str, source: &Source) -> Result<bool> {
+        let checksum = std::mem::take(&mut self.checksum);
+        let s = &self.source;
+        Ok(self.digest()? == checksum
+            && self.row == id
+            && self.fingerprint == fp
+            && s.toolchain == source.toolchain
+            && s.os == source.os
+            && s.arch == source.arch
+            && s.nextest == source.nextest
+            && matches!(s.commit.len(), 40 | 64)
+            && s.commit.bytes().all(|c| c.is_ascii_hexdigit())
+            && self.junit_sha256.len() == 64
+            && self.junit_sha256.bytes().all(|c| c.is_ascii_hexdigit())
+            && self.unix_ns > 0)
+    }
+}
+
+pub enum Lookup {
+    Missing,
+    Invalid,
+    Hit(String),
+}
+pub struct Ledger(PathBuf);
+
+pub struct Pending {
+    temp: PathBuf,
+    destination: PathBuf,
+    expired: Vec<PathBuf>,
+}
+
+impl Pending {
+    pub fn publish(self) -> Result<()> {
+        fs::rename(self.temp, self.destination)?;
+        for path in self.expired {
+            fs::remove_file(path)?;
+        }
+        Ok(())
+    }
+}
+
+impl Ledger {
+    pub fn open(root: &Path) -> Result<Self> {
+        let common = git(
+            root,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        )?;
+        let dir = Path::new(common.trim_end()).join("deve/acceptance-ledger");
+        fs::create_dir_all(&dir)?;
+        Ok(Self(dir))
+    }
+
+    pub fn lock(&self) -> Result<File> {
+        let file = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.0.join("lock"))?;
+        file.lock()?;
+        Ok(file)
+    }
+
+    pub fn read(&self, id: &str, fp: &str, source: &Source) -> Result<Lookup> {
+        let path = self.0.join(id).join(format!("{fp}.json"));
+        let data = match fs::read(path) {
+            Ok(data) => data,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Lookup::Missing),
+            Err(e) => return Err(e.into()),
+        };
+        if let Ok(mut record) = serde_json::from_slice::<Record>(&data)
+            && record.matches(id, fp, source)?
+        {
+            return Ok(Lookup::Hit(record.source.commit));
+        }
+        Ok(Lookup::Invalid)
+    }
+
+    pub fn prepare(&self, id: &str, fp: &str, source: &Source, sha: &str) -> Result<Pending> {
+        let dir = self.0.join(id);
+        fs::create_dir_all(&dir)?;
+        let unix_ns = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)?
+            .as_nanos() as u64;
+        let mut record = Record {
+            row: id.into(),
+            fingerprint: fp.into(),
+            source: source.clone(),
+            junit_sha256: sha.into(),
+            unix_ns,
+            checksum: String::new(),
+        };
+        record.checksum = record.digest()?;
+        let temp = dir.join(format!(".{unix_ns}.tmp"));
+        let mut file = File::create_new(&temp)?;
+        file.write_all(&serde_json::to_vec(&record)?)?;
+        file.sync_all()?;
+        drop(file);
+        let destination = dir.join(format!("{fp}.json"));
+        let mut records = Vec::new();
+        for entry in fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|ext| ext == "json")
+                && path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            {
+                if path == destination && path.is_file() {
+                    continue;
+                }
+                let time =
+                    serde_json::from_slice::<Record>(&fs::read(&path)?).map_or(0, |r| r.unix_ns);
+                records.push((time, path));
+            }
+        }
+        records.sort_unstable();
+        let expired = records
+            .into_iter()
+            .rev()
+            .skip(7)
+            .map(|(_, path)| path)
+            .collect();
+        Ok(Pending {
+            temp,
+            destination,
+            expired,
+        })
+    }
+}

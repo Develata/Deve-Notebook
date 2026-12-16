@@ -22,7 +22,7 @@ fn text_and_json_success_only_report_structure() {
     assert!(text.stderr.is_empty());
     assert_eq!(
         String::from_utf8(text.stdout).unwrap(),
-        "Acceptance matrix is well-formed: 1 planned, 0 required, 0 conditional. Execution is not checked until batch 2.\n"
+        "Acceptance matrix is well-formed: 1 planned, 0 required, 0 conditional. Execution not checked.\n"
     );
     let json = lint("cli-valid.toml", true);
     assert_eq!(json.status.code(), Some(0));
@@ -50,5 +50,5 @@ fn failed_lint_reports_finding_in_the_selected_format() {
     assert!(json.starts_with(
         r#"{"well_formed":false,"execution_checked":false,"counts":null,"findings":[{"code":"toml_parse","location":"matrix","message":"#
     ));
-    assert!(json.contains(r"\u000a"));
+    assert!(json.contains(r"\n"));
 }

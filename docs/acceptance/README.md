@@ -9,7 +9,9 @@ runnable commands and negative controls.
 
 ## Schema
 
-The top-level `due` array declares the accepted work-item IDs. Every
+The top-level `due` array declares the accepted work-item IDs. List completed
+items in `closed`, a required subset of `due` that can be empty. Closing an
+item makes any remaining or reintroduced `planned` row for it a lint error. Every
 `[[flows]]` entry uses the following fields.
 
 | Field | Meaning |
@@ -30,11 +32,12 @@ The top-level `due` array declares the accepted work-item IDs. Every
 | `lane` | `pr` for routine checks, `linux+macos` for evidence on both OSes, `macos` for a Mac-specific check, or `external` for a dedicated run. A platform lane can also carry an external evidence contract. |
 | `tests` | Exact nextest keys `{ binary = "package::target", test = "module::function" }`. Top-level tests use the function name alone. Every listed key is required when the binding applies. |
 | `features` | Optional package-qualified Cargo features for the Rust binding, such as `["deve-ledger/store", "deve-ledger/testkit"]`. |
+| `inputs` | Optional repository-relative paths to additional files read by the tests. Include every out-of-package file detected in the bound package. |
 | `external` | An external evidence contract with an artifact path pattern in `artifact` and required artifact field names in `fields`. Braces mark runtime substitutions. The work item owns the workload and its thresholds. |
 | `control` | Optional reference to the work item's negative control. |
 | `legacy` | Optional legacy `requirement_id` or `case_id` values for clearly overlapping behavior. A reference only addresses the overlap described in the row. P8 records the dispositions of the legacy cases. |
 
-Every list that appears must be non-empty and have distinct entries. A required
+Lists must have distinct entries and, except for `closed`, be non-empty. A required
 row takes either `tests` or `external`. A planned row omits `tests` and may
 describe its future external evidence. A conditional row may describe either
 binding and states the decision that activates it.
@@ -87,9 +90,80 @@ must also fall inside its section, including subsections up to the next
 heading of equal or higher rank. Edits above the clause can change its line
 number without breaking the reference.
 
-JSON has `well_formed`, `execution_checked` (always false in batch 1),
+Lint JSON has `well_formed`, `execution_checked` (always false),
 `counts` (planned, required and conditional, or null on error), and
 `findings` (each with `code`, `location` and `message`). Lint exits with 0
 for a well-formed matrix, 1 for findings and 2 for invalid command syntax.
-Batch 2 adds compiled discovery and execution checks. Batch 3 adds CI and the
-reverse check from spec clauses to rows.
+
+Lint scans tracked Rust files throughout each bound package, including tests
+outside the selected binary. It checks literal `include_str!` and
+`include_bytes!` paths, `concat!` with `env!("CARGO_MANIFEST_DIR")` and
+literal `.join(...)` chains from the manifest directory. Simple local string
+bindings are recognized. This is a lexical check. Declare dynamic reads,
+generated paths and other macro expansions explicitly. Paths must stay inside
+the repository and point to files.
+
+## Check
+
+Run in the checkout with Git, the pinned Rust toolchain and **cargo-nextest
+0.9.151**. The standalone tool uses serde and serde_json for typed Cargo and
+nextest output and ledger records, quick-xml for JUnit and sha2 for digests.
+These dependencies stay outside the product workspace.
+
+```sh
+cargo run --locked -q --manifest-path tools/acceptance/Cargo.toml -- check
+cargo run --locked -q --manifest-path tools/acceptance/Cargo.toml -- check --json --row store_resend
+cargo run --locked -q --manifest-path tools/acceptance/Cargo.toml -- check --lane pr
+cargo run --locked -q --manifest-path tools/acceptance/Cargo.toml -- check --no-reuse
+```
+
+Choose at most one of `--row ID` and `--lane LANE`. All rows in scope are
+reported. The default includes `pr`, `linux+macos` on either named OS and
+`macos` on a Mac. A result covers only the current OS. Other lanes, external
+evidence, planned and conditional rows and outstanding human or agent
+judgments are `NOT TESTED`. Exit 0 means no findings in scope. It gives no
+credit for unverified rows. Unknown selections fail. JSON adds `rows` with
+the status, reason, invalid-record flag and origin commit on reuse.
+`execution_checked` indicates a checked fresh execution in this invocation.
+
+Every check of runnable rows lists compiled tests with `--locked --workspace`
+and the union of their features, even on a cache hit. The binary ID must exist,
+its short binary name must be unique and each named test must be listed and
+enabled. Nextest runs the remaining exact pairs once, without retries or
+fail-fast. A fresh directory under Cargo's `target/nextest/acceptance-*/`
+holds the configuration and `report.xml`. The report must be fresh, carry
+the generated report name and nextest run UUID, and match the expected set
+exactly, with no duplicates. Missing tools, build errors, identity mismatches,
+unreadable storage or incomplete evidence block the run. A failed test gives
+its rows `NOT TESTED` with a failure finding. A skipped test gives its rows
+`SKIPPED` with a reason. Either exits 1 and preserves all previous records.
+
+## Reuse (D63 and D64)
+
+The SHA-256 fingerprint covers the following inputs.
+
+- Tracked files throughout each bound package and its transitive workspace
+  dependencies. Locked Cargo metadata supplies the declared path edges for
+  normal, dev and build dependencies, including optional edges.
+- Root Cargo manifest, lockfile, toolchain file, tool sources and the tool's
+  own Cargo manifest and lockfile, plus the row's declared files. Declare new
+  file inputs or add them to Git before relying on reuse.
+- The original row text from its TOML header up to the next row or EOF,
+  the sorted feature union and the Cargo test and nextest default profiles.
+  A narrower selection can change the feature union and force a fresh run.
+
+Paths are repository-relative and sorted. Each file contributes its content
+digest. Lengths frame variable fields. Fingerprints are rechecked before
+publication. Commit and dirty state describe origin, so unrelated commits
+can reuse unchanged inputs. OS, architecture, rustc and nextest must match.
+
+Linked worktrees share `<git common dir>/deve/acceptance-ledger/<row>/<fingerprint>.json`.
+A short file lock protects lookups and publication. Only a complete successful
+selection publishes records, each by temporary file and rename. The newest
+eight per row are retained by recorded time. Each record binds the origin,
+environment, fingerprint, JUnit SHA-256 and Unix time in nanoseconds. A checksum
+detects accidental edits. A malformed or mismatched record is `INVALID`. The
+row runs and the finding keeps the command red. Use `--no-reuse` to replace
+invalid records after a successful run. Always use it at phase exit.
+
+Batch 3 adds CI and the reverse check from spec clauses to rows.

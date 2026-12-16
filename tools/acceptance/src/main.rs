@@ -1,64 +1,153 @@
-//! Lint the Deve-Notebook acceptance matrix.
-
+//! Validate acceptance bindings and check execution evidence.
+mod check;
+mod inputs;
+mod ledger;
 mod matrix;
+mod nextest;
+mod scan;
 mod source;
 
+use matrix::{Finding, Report};
+use serde::Serialize;
 use std::{
-    env,
-    ffi::OsStr,
-    fmt::Write,
+    env, fs,
     path::{Path, PathBuf},
-    process::ExitCode,
+    process::{Command, ExitCode},
 };
 
-use matrix::{Finding, Report};
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+fn output(command: &mut Command) -> Result<String> {
+    let result = command.output().map_err(|e| format!("{command:?}: {e}"))?;
+    if !result.status.success() {
+        return Err(format!(
+            "{command:?}: {}\n{}",
+            result.status,
+            String::from_utf8_lossy(&result.stderr)
+        )
+        .into());
+    }
+    Ok(String::from_utf8(result.stdout)?)
+}
+
+fn git(root: &Path, args: &[&str]) -> Result<String> {
+    output(Command::new("git").current_dir(root).args(args))
+}
+
+#[derive(Serialize)]
+struct Response {
+    well_formed: bool,
+    execution_checked: bool,
+    counts: Option<matrix::Counts>,
+    findings: Vec<Finding>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rows: Option<Vec<check::Outcome>>,
+}
 
 fn main() -> ExitCode {
-    let mut args = env::args_os().skip(1);
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut args = env::args().skip(1);
+    let check = match args.next().as_deref() {
+        Some("check") => true,
+        Some("lint") => false,
+        _ => return usage(),
+    };
+    let mut options = check::Options::default();
     let mut matrix = None;
     let mut json = false;
-    if args.next().as_deref() != Some(OsStr::new("lint")) {
-        return usage();
-    }
     while let Some(arg) = args.next() {
-        match arg.to_str() {
-            Some("--json") if !json => json = true,
-            Some("--matrix") if matrix.is_none() => {
+        match arg.as_str() {
+            "--json" if !json => json = true,
+            "--matrix" if matrix.is_none() => {
                 let Some(path) = args.next() else {
                     return usage();
                 };
                 matrix = Some(PathBuf::from(path));
             }
+            "--no-reuse" if check && !options.no_reuse => options.no_reuse = true,
+            "--row" | "--lane" if check && options.row.is_none() && options.lane.is_none() => {
+                let Some(value) = args.next() else {
+                    return usage();
+                };
+                if arg == "--row" {
+                    options.row = Some(value);
+                } else if matrix::LANES.contains(&value.as_str()) {
+                    options.lane = Some(value);
+                } else {
+                    return usage();
+                }
+            }
             _ => return usage(),
         }
     }
-    let matrix = matrix.unwrap_or_else(|| repo.join("docs/acceptance/flows.toml"));
-    let report = match std::fs::read_to_string(&matrix) {
-        Ok(input) => matrix::lint(&input, &repo),
+    let root = git(Path::new("."), &["rev-parse", "--show-toplevel"])
+        .map(|p| PathBuf::from(p.trim_end()))
+        .unwrap_or_else(|_| Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
+    let path = matrix.unwrap_or_else(|| root.join("docs/acceptance/flows.toml"));
+    let mut results = Vec::new();
+    let report = match fs::read_to_string(&path) {
+        Ok(input) => {
+            let mut report = matrix::lint(&input, &root);
+            if report.findings.is_empty()
+                && let Err(error) = check::inspect(
+                    &root,
+                    &path,
+                    &input,
+                    check.then_some(options),
+                    &mut results,
+                    &mut report,
+                )
+            {
+                report.add("environment", "matrix", error.to_string());
+            }
+            report
+        }
         Err(error) => Report::from_finding(Finding {
             code: "matrix_read",
-            location: matrix.display().to_string(),
+            location: path.display().to_string(),
             message: error.to_string(),
         }),
     };
+    let ok = report.findings.is_empty();
     if json {
-        println!("{}", report_json(&report));
-    } else if report.findings.is_empty() {
-        let counts = report.counts;
+        let well_formed = report.findings.iter().all(|f| {
+            matches!(
+                f.code,
+                "environment" | "execution" | "selection" | "invalid_record"
+            )
+        });
         println!(
-            "Acceptance matrix is well-formed: {} planned, {} required, {} conditional. Execution is not checked until batch 2.",
-            counts.planned, counts.required, counts.conditional
+            "{}",
+            serde_json::to_string(&Response {
+                well_formed,
+                execution_checked: results.iter().any(|r| r.status == "RAN PASS" || r.failed),
+                counts: well_formed.then_some(report.counts),
+                findings: report.findings,
+                rows: check.then_some(results),
+            })
+            .unwrap()
         );
     } else {
-        for finding in &report.findings {
-            eprintln!(
-                "{} [{}]: {}",
-                finding.location, finding.code, finding.message
+        if !check && ok {
+            let counts = report.counts;
+            println!(
+                "Acceptance matrix is well-formed: {} planned, {} required, {} conditional. Execution not checked.",
+                counts.planned, counts.required, counts.conditional
             );
         }
+        for row in results {
+            println!(
+                "{} {} {}{}",
+                row.id,
+                row.status,
+                if row.invalid { "INVALID record, " } else { "" },
+                row.reason
+            );
+        }
+        for f in report.findings {
+            eprintln!("{} [{}]: {}", f.location, f.code, f.message);
+        }
     }
-    if report.findings.is_empty() {
+    if ok {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
@@ -66,51 +155,8 @@ fn main() -> ExitCode {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("Usage: deve-acceptance lint [--json] [--matrix PATH]");
+    eprintln!(
+        "Usage: deve-acceptance lint|check [--json] [--matrix PATH]\n       check options: [--row ID | --lane LANE] [--no-reuse]"
+    );
     ExitCode::from(2)
-}
-
-fn report_json(report: &Report) -> String {
-    let well_formed = report.findings.is_empty();
-    let mut output =
-        format!("{{\"well_formed\":{well_formed},\"execution_checked\":false,\"counts\":");
-    if well_formed {
-        let counts = &report.counts;
-        write!(
-            output,
-            "{{\"planned\":{},\"required\":{},\"conditional\":{}}}",
-            counts.planned, counts.required, counts.conditional
-        )
-        .unwrap();
-    } else {
-        output.push_str("null");
-    }
-    output.push_str(",\"findings\":[");
-    for (i, finding) in report.findings.iter().enumerate() {
-        if i > 0 {
-            output.push(',');
-        }
-        output.push_str("{\"code\":");
-        json_string(&mut output, finding.code);
-        output.push_str(",\"location\":");
-        json_string(&mut output, &finding.location);
-        output.push_str(",\"message\":");
-        json_string(&mut output, &finding.message);
-        output.push('}');
-    }
-    output.push_str("]}");
-    output
-}
-
-fn json_string(output: &mut String, value: &str) {
-    output.push('"');
-    for c in value.chars() {
-        match c {
-            '"' => output.push_str("\\\""),
-            '\\' => output.push_str("\\\\"),
-            '\u{0}'..='\u{1f}' => write!(output, "\\u{:04x}", u32::from(c)).unwrap(),
-            _ => output.push(c),
-        }
-    }
-    output.push('"');
 }

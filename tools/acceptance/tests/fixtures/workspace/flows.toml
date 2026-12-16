@@ -1,0 +1,32 @@
+due = ["X"]
+closed = ["X"]
+
+[[flows]]
+id = "first"
+outcome = "The reference file matches."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "X"
+spec = "spec.md#Sample"
+covers = ["X"]
+state = "required"
+mode = "automated"
+lane = "pr"
+inputs = ["input.txt"]
+tests = [{ binary = "sample::gate", test = "bound" }]
+
+[[flows]]
+id = "second"
+outcome = "The second test completes."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "X"
+spec = "spec.md#Sample"
+covers = ["X"]
+state = "required"
+mode = "automated"
+lane = "pr"
+inputs = ["input.txt"]
+tests = [{ binary = "sample::gate", test = "second" }]

@@ -1,5 +1,6 @@
 # Source of flow-to-verification bindings. See README.md for the schema.
 due = ["W4", "P4", "P5-1", "P5-4", "P5-5", "P5-6", "P5-7", "P6", "P7", "P8"]
+closed = ["W4", "P4", "P5-1", "P5-4"]
 
 # Existing library and process test bindings
 
@@ -16,6 +17,11 @@ covers = ["C3"]
 state = "required"
 mode = "automated"
 lane = "pr"
+inputs = [
+  "docs/research/2026-11-24-b5-vectors/vectors.json",
+  "docs/research/2026-12-02-s2-vectors/vectors.json",
+  "docs/research/2026-12-15-p5-vectors/vectors.json",
+]
 tests = [{ binary = "deve-model::command_form", test = "command_form_p5_catalog_vectors" }]
 
 [[flows]]
@@ -32,6 +38,9 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-crdt/testkit"]
+inputs = [
+  "docs/research/2026-12-15-p5-vectors/vectors_item6.json",
+]
 tests = [{ binary = "deve-crdt::text_differential", test = "reference_and_egwalker_agree" }]
 
 [[flows]]
@@ -48,6 +57,12 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-ledger/store", "deve-ledger/testkit"]
+inputs = [
+  "docs/research/2026-11-24-b5-vectors/vectors.json",
+  "docs/research/2026-11-24-b5-vectors/vectors_b7.json",
+  "docs/research/2026-12-02-s2-vectors/vectors.json",
+  "docs/research/2026-12-05-s1-record-vectors/vectors.json",
+]
 tests = [{ binary = "deve-ledger::command", test = "transaction::command_rows_commit_refuse_retry_already_achieved_and_alias" }]
 
 [[flows]]

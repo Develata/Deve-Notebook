@@ -1,4 +1,5 @@
 due = ["P6", "P7"]
+closed = []
 
 [[flows]]
 id = "verified_shape"

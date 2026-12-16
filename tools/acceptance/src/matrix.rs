@@ -14,7 +14,7 @@ const PHASES: &[&str] = &[
 ];
 const STATES: &[&str] = &["planned", "required", "conditional"];
 const MODES: &[&str] = &["automated", "agent", "review", "manual"];
-const LANES: &[&str] = &["pr", "linux+macos", "macos", "external"];
+pub const LANES: &[&str] = &["pr", "linux+macos", "macos", "external"];
 const FLOW_FIELDS: &[&str] = &[
     "id",
     "outcome",
@@ -33,11 +33,12 @@ const FLOW_FIELDS: &[&str] = &[
     "tests",
     "external",
     "features",
+    "inputs",
     "control",
     "legacy",
 ];
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize)]
 pub struct Counts {
     pub planned: usize,
     pub required: usize,
@@ -48,7 +49,7 @@ pub struct Counts {
 #[path = "matrix_tests.rs"]
 mod tests;
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
 pub struct Finding {
     pub code: &'static str,
     pub location: String,
@@ -69,7 +70,7 @@ impl Report {
         }
     }
 
-    fn add(&mut self, code: &'static str, location: &str, message: impl Into<String>) {
+    pub fn add(&mut self, code: &'static str, location: &str, message: impl Into<String>) {
         self.findings.push(Finding {
             code,
             location: location.into(),
@@ -91,8 +92,17 @@ pub fn lint(input: &str, repo: &Path) -> Report {
     };
     let mut report = Report::default();
     let mut top = Fields::new(&document, "matrix", &mut report);
-    top.reject_unknown(&["due", "flows"]);
+    top.reject_unknown(&["due", "closed", "flows"]);
     let due = top.strings("due", true);
+    let closed = top.strings("closed", true);
+    for item in &closed {
+        if !due.contains(item) {
+            top.add(
+                "unknown_closed",
+                format!("closed work item {item:?} is not in due"),
+            );
+        }
+    }
     let Some(rows) = top.array("flows", true) else {
         return report;
     };
@@ -136,7 +146,29 @@ pub fn lint(input: &str, repo: &Path) -> Report {
         flow.choice("surface", SURFACES);
         flow.choice("audience", AUDIENCES);
         flow.choice("phase", PHASES);
-        flow.choice("due", &due);
+        let item = flow.choice("due", &due);
+        if table.get("state").and_then(Value::as_str) == Some("planned")
+            && let Some(item) = item.filter(|item| closed.contains(item))
+        {
+            flow.add(
+                "overdue",
+                format!("planned row is due in closed work item {item}"),
+            );
+        }
+        for path in flow.strings("inputs", false) {
+            if path.contains(['\\', ':'])
+                || path.split('/').any(|part| matches!(part, "" | "." | ".."))
+                || !root
+                    .join(path)
+                    .canonicalize()
+                    .is_ok_and(|p| p.starts_with(&root) && p.is_file())
+            {
+                flow.add(
+                    "invalid_input",
+                    format!("expected a repository file: {path:?}"),
+                );
+            }
+        }
         flow.choice("lane", LANES);
         flow.strings("covers", true);
         flow.string("control", false);
@@ -308,7 +340,7 @@ impl<'table, 'report> Fields<'table, 'report> {
     fn array(&mut self, key: &str, required: bool) -> Option<&'table [Value]> {
         let value = self.value(key, required)?;
         match value.as_array() {
-            Some(items) if !items.is_empty() => Some(items),
+            Some(items) if key == "closed" || !items.is_empty() => Some(items),
             _ => {
                 self.add("invalid_type", format!("{key} must be a non-empty array"));
                 None

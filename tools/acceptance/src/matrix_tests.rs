@@ -69,7 +69,7 @@ fn invalid_and_duplicate_ids() {
 
 #[test]
 fn missing_wrong_type_and_undeclared_values() {
-    for line in VALID.lines().skip(3).take_while(|line| !line.is_empty()) {
+    for line in VALID.lines().skip(4).take_while(|line| !line.is_empty()) {
         let (key, _) = line.split_once(" = ").unwrap();
         if ["features", "tests", "control", "legacy"].contains(&key) {
             continue;
@@ -187,6 +187,21 @@ fn required_evidence_and_test_keys() {
         ),
         "conflicting_evidence",
         "choose tests or external evidence",
+    );
+}
+
+#[test]
+fn closed_must_be_an_explicit_subset_of_due() {
+    rejects(&changed("closed = []", ""), "missing_field", "closed");
+    rejects(
+        &changed("closed = []", r#"closed = ["P8"]"#),
+        "unknown_closed",
+        "P8",
+    );
+    rejects(
+        &changed("closed = []", r#"closed = ["P7"]"#),
+        "overdue",
+        "P7",
     );
 }
 
