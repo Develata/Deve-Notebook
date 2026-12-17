@@ -1,6 +1,6 @@
 # 实时渲染 spike：Stage A 联合记录
 
-- 日期：2026-12-17。状态：**所有者已按建议定下三项（分页现在做最小版；公式先显示源码；来不及时短暂显示源码），记为 D66。**
+- 日期：2026-12-17。状态：**所有者已按建议定下三项（分页现在做最小版；公式先显示源码；来不及时短暂显示源码），记为 D66。** Stage B 已完成并经独立审查（无阻断，四项应修已修）：结果见 [`experiments/live-render-spike/results/RESULTS.md`](../../../experiments/live-render-spike/results/RESULTS.md)；真实拼音、真实 M2、异步迟到结果和首次分页阻塞仍待验证。
 - 材料：
   - Codex 研究：`codex-study.md`（`gpt-6.3-astra`，max，只读）；提示词：`prompt.md`。
   - Claude 事先写下的立场：`claude-positions.md`（研究开始前入库，`35a0af1af`）。
