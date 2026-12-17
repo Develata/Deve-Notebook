@@ -1,0 +1,16 @@
+due = ["P6"]
+closed = []
+
+[[flows]]
+id = "cli_fixture"
+outcome = "A locally invoked check reads its matrix and reports its structure."
+surface = "cli"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/1a.md#W4 — Shared history generator and bounded exhaustive checks"
+quote = "The same for move histories: up to 4 moves over 3 nodes"
+covers = ["fixture"]
+state = "planned"
+mode = "automated"
+lane = "pr"
