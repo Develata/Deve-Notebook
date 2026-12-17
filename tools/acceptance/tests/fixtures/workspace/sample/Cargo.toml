@@ -1,0 +1,10 @@
+[package]
+name = "sample"
+version.workspace = true
+edition = "2024"
+
+[features]
+enabled = []
+
+[dev-dependencies]
+helper = { path = "../helper" }

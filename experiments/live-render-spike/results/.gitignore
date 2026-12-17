@@ -1,0 +1,5 @@
+# Keep only these in-process review receipts eligible for version control.
+!/review-math/math.log
+!/review-live/math.log
+!/review-matrix/matrix.log
+!/review-matrix/stress.log

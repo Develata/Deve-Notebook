@@ -14,13 +14,18 @@ Deve-Notebook is being rebuilt from scratch: a self-hosted collaborative Markdow
 
 Each work item states its goal, roadmap phase, acceptance commands, boundaries, and the docs it updates. Update docs in the same commit as the behaviour (see the docs track in the roadmap).
 
+Update the acceptance row in `docs/acceptance/flows.toml` in the same change as an observable flow. Run the named tests through the required surfaces. Record negative controls and unavailable environments in the work item. An item closes only when its due rows have execution evidence (`docs/acceptance/README.md`).
+
 ## Gates
 
 ```bash
 cargo fmt --all --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
+cargo run --locked -q --manifest-path tools/acceptance/Cargo.toml -- check
 ```
+
+The matrix check reuses a recorded pass only when every input of a row is unchanged; a phase exit runs it with `--no-reuse` in a fresh `CARGO_TARGET_DIR`.
 
 Changes to `deve-crdt`, `deve-ledger`, sync or history also need property or differential tests and a cross-model review before they land.
 

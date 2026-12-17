@@ -11,7 +11,7 @@ At commit `85e6554f1` the legacy implementation had about 340k lines of tracked 
 
 - Treat the re-architecture as its own long-running project, driven mainly by agent self-iteration with owner-made skeleton decisions.
 - Build a new core and replace the legacy implementation directly: no migration layer, no recovery-baseline phase, no fixes to legacy data-safety bugs. Those bugs become acceptance invariants of the new core (`docs/architecture.md` §10).
-- Target platforms: native Windows, macOS, Linux and Android (no iOS); a server deployment reachable from a browser over the internet; Docker Compose deployment.
+- Target platforms: native Windows, macOS, Linux and Android; iOS and iPadOS (amended 2026-12-17, D58, which replaces D14's "no iOS": Phase 8 ships an iOS/iPadOS client alongside Android, remote mode first); a server deployment reachable from a browser over the internet; Docker Compose deployment.
 - Update the documents under `docs/` progressively as each roadmap phase lands (`docs/roadmap.md`, docs track), instead of freezing or discarding them wholesale.
 
 ## Consequences
@@ -24,4 +24,4 @@ At commit `85e6554f1` the legacy implementation had about 340k lines of tracked 
 
 - docs/architecture.md
 - docs/roadmap.md
-- docs/research/2026-11-18-decision-log.md (D1, D13, D14, D17)
+- docs/research/2026-11-18-decision-log.md (D1, D13, D14, D17, D58)

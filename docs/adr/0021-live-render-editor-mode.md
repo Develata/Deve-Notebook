@@ -12,17 +12,26 @@ The native clients inherit StickyMD's three editor modes: source, split, and pre
 - Live rendering is the first-priority and default editor mode. Headings, emphasis, lists, links, code and math (RaTeX) render in place; the raw syntax of the line or block under the caret or selection is revealed so it can be edited. Source, split and preview remain as secondary modes.
 - Carry over the legacy Hybrid Decoration rules as the starting behaviour: inactive regions hide syntax markers; block math, Mermaid and tables show a derived companion preview below their source while the caret is inside; headings keep their level's line height whether their syntax is revealed or hidden.
 - Live rendering is a view over the same text model and the same operations as source mode. It introduces no rich-text document model and no second persisted representation.
+- **Paged view** (added 2026-12-17, D60). A multi-row, multi-column paged view is a derived view over the same text, orthogonal to the live, source, split and preview modes, and editable in place. It offers fixed paper, a column count, jump to page, pan, zoom and export. Changing the column count, zoom or pan only rearranges the pages; it never breaks them again. Page numbers are never written into Markdown or the signed history. The default paper, column count and zoom steps are set after trial use.
 
 ## Consequences
 
 - The editor needs block-level dirty regions, viewport-only layout, a document-level height index and a formula cache, so that live rendering meets the same gates as source mode (the competitor survey measured a full comrak parse of 100k characters at about 1 ms; the cost is after parsing — `docs/research/2026-11-19-competitor-survey.md` §2.1–2.2): real Pinyin composition, and p99 event-to-present ≤ 16.7 ms when typing and scrolling a 100k-character document.
 - Caret, selection, IME composition range, the attribution gutter and diff overlays all need a mapping between source offsets and rendered positions, including across revealed and hidden syntax.
-- A live-render spike runs before the Phase 6a editor interface is frozen (`docs/roadmap.md` Phase 6). As the default mode, its gates are the primary editor gates, and it is the largest single item of Phase 6 work.
+- A live-render spike runs before the Phase 6a editor interface is frozen (`docs/roadmap.md` Phase 6). As the default mode, its gates are the primary editor gates, and it is the largest single item of Phase 6 work. Since D59 (2026-12-17) the spike runs in parallel with the main line from now.
+- The paged view (D60) puts page breaking and page geometry in `deve-render`:
+  - **Breaking.** Paragraphs and code break between visual lines. Tables break between rows and may repeat their header. Display math, images and Mermaid move whole to the next page, and are scaled down when larger than a page. No input makes an empty page repeat forever.
+  - **Reflow** starts at the first affected block and stops where the following state matches the previous layout. Breaks far from the viewport are filled in in the background.
+  - **Editing across a break.** A caret, selection or composition that spans a page boundary is still one text range.
+  - **Export** to PDF lays out a frozen text version again.
+  - **Gates.** Phase 6a checks breaking against a reference by differential tests, and the 100k-character p99 budget in the paged view. Each shell (Phases 6b, 7, 8) checks its operations.
+  - The view stores no ink and gives pages no permanent identity.
 
 ## References
 
 - docs/roadmap.md (Phase 6)
 - docs/plan/10_rendering.md (legacy Hybrid Decoration, behaviour inventory)
 - docs/research/2026-11-ui-reference/inventory.md
-- docs/research/2026-11-18-decision-log.md (D20)
+- docs/research/2026-11-18-decision-log.md (D20, D59, D60)
+- docs/research/2026-12-17-embeddable-libraries/joint-record.md (the paged view, item 5)
 - docs/research/2026-11-19-competitor-survey.md (§2.1–2.2; its R9 ordering — live preview after the three-mode gates — is superseded by D20, its technique is adopted)

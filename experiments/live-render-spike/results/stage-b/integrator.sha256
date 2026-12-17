@@ -1,0 +1,4 @@
+43d3aa80bde246d980b9954427f6f30c5cadd2a28b8ad0487b91e39f979b9e65  src/math/cache.rs
+a769a48541030f97e17de1eb75ccea6b4f2c2fcb48e718d426635f01c462bb2f  src/math/engine.rs
+ea0d88d8065c75a782d59fc92440d8de840707ff7d9c19fd45fc5a431b4fc475  src/math/painter.rs
+ca8aef07c550b434d5320ea995c63d7e081b679db0a9b9734ced8c28efd361ce  src/math/path_painter.rs

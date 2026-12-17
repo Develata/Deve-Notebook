@@ -2,7 +2,7 @@
 
 The executable detail behind the outcome gates in ADR 0024 "Consequences". It moved here from the ADR at r4, after review finding N1: an ADR keeps the decisions, a work item keeps the scripts.
 
-- **Lands with:** the desktop shell (roadmap Phase 6) and Android (Phase 8).
+- **Lands with:** the desktop shell (roadmap Phase 6), and Android and iOS/iPadOS (Phase 8; iOS added by D58).
 - **Docs it updates:** this file, and the Phase 6 and Phase 8 gate lines in the roadmap.
 
 ## Signing
@@ -13,7 +13,7 @@ A remote client edits through WS. Its ops carry its own device signature and the
 
 - **Scope:** the remote window and the processes it starts. They run no host for the repository, separate or embedded. They open or create no ledger, and run no watcher, projection or peer sync.
 - **Writes:** from a cold start through edit, disconnect, reconnect and quit, the outbox (entries and control metadata) is the only repository data written.
-- **After a switch from full mode:** a CLI is still connected to the local host. The remote window does not open the old ledger, and the CLI can still commit.
+- **After a switch from full mode** (platforms with both modes): a CLI is still connected to the local host. The remote window does not open the old ledger, and the CLI can still commit.
 
 ## Resend (A1 over WS)
 
@@ -58,8 +58,9 @@ A remote client edits through WS. Its ops carry its own device signature and the
 - Resuming after a received but unapplied event does not lose it.
 - A write whose acknowledgement was lost is not shown twice after a new snapshot. The host's three answers are covered:
   - included in this snapshot;
-  - committed after it;
+  - committed, not in the snapshot's closure (D56's wording erratum: a set relation, not a time order);
   - unknown.
+- With a reused Frontier, an op committed earlier but outside that Frontier's closure is answered as committed, not included (S2's `view.inclusion` erratum).
 - A slow consumer meets backpressure instead of unbounded memory.
 - A snapshot larger than the reassembly limit is refused with a stable error, and the previous complete state stays visible.
 - A cursor invalidated by compaction leads to a fresh snapshot, with the outbox kept.
@@ -120,14 +121,24 @@ One case per row of decision 6's table:
 
 ## Mode switch
 
+Platforms with both modes only.
+
 - The window's handover point is observed: from the start of the switch no new input is accepted, and its composition and in-flight commands finish or are cancelled before the outbox drains or the Frontier is fixed.
 - Cancelling keeps the remaining entries.
 
 ## Android
 
 - **Key.** On the owner's device and on the minimum supported configuration: record the system version, the keystore feature version, the provider and the security level. Generate the key, restart, retrieve the same public key, and sign a canonical op that the host verifies. A device without the capability falls back read-only, or to the verified seed path.
-- **Backup.** Create a backup with pending entries, then confirm or abandon the entries. Restore cleanly and check that no old queue, temporary file or database side file comes back. Desktop backup exclusion is verified per platform.
+- **Backup.** Before the backup, create an identifiable pending entry and a durable rejected record, and confirm that both and their control metadata exist (owner, 2026-12-17: otherwise the check passes with nothing to exclude). Back up, confirm or abandon the entry, restore cleanly, and check by their identifiers that no old queue entry, rejected record, control metadata, temporary file or database side file comes back. Desktop backup exclusion is verified per platform.
+
+## iOS/iPadOS (D58)
+
+iOS/iPadOS has remote mode only at first (ADR 0024 decision 1). It runs the shared remote-mode gates that apply to it and the iOS/iPadOS gates below; the Android section is Android's. The rows for platforms with both modes (after a switch from full mode, mode switch, footprint against full mode) wait for a full local peer on iOS.
+
+- **Key.** On a real device and on the minimum supported configuration: record the system version, the device model and where the key is kept (ADR 0024 decision 4 leaves this to the spike). Generate the key, restart, retrieve the same public key, and sign a canonical op that the host verifies.
+- **Backup.** Before the backup, create an identifiable pending entry and a durable rejected record, and confirm that both and their control metadata exist. Back up, confirm or abandon the entry, restore, and check by their identifiers that no old queue entry, rejected record, control metadata, temporary file or database side file comes back. What a restore does to the device key is recorded and decided by the spike, not assumed here.
+- **Termination.** The system terminates the app in the background with entries pending. On the next launch the entries are resent, and each request settles once.
 
 ## Footprint
 
-Measure peak RSS and disk use of remote mode against full mode on the same document set, counting child processes.
+Platforms with both modes. Measure peak RSS and disk use of remote mode against full mode on the same document set, counting child processes.
