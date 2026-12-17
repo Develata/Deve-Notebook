@@ -4,7 +4,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::{self, BufRead, BufReader, Read, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Stdio},
     thread,
@@ -31,6 +31,7 @@ pub const FIELDS: &[&str] = &[
 ];
 pub const TIMEOUT: Duration = Duration::from_secs(600);
 const LIMIT: usize = 4096;
+const JSON_LIMIT: usize = 4 * 1024 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -40,97 +41,67 @@ struct SelectionEvidence {
 }
 
 impl SelectionEvidence {
-    fn read(mut reader: impl BufRead) -> io::Result<Option<Self>> {
-        fn peek_nonspace(reader: &mut impl BufRead) -> io::Result<Option<u8>> {
-            loop {
-                match reader.fill_buf()?.first().copied() {
-                    Some(b' ' | b'\t'..=b'\r') => reader.consume(1),
-                    byte => return Ok(byte),
-                }
-            }
+    fn parse(bytes: &[u8]) -> Option<Self> {
+        // A derived struct also accepts a positional array. Require the object
+        // form and let serde_json check the entire stream, including whitespace.
+        if !bytes.trim_ascii_start().starts_with(b"{") {
+            return None;
         }
-
-        // Serde also accepts positional arrays for structs. Require an object
-        // before decoding directly into the struct so duplicate keys fail.
-        if peek_nonspace(&mut reader)? != Some(b'{') {
-            return Ok(None);
-        }
-        let evidence =
-            match Self::deserialize(&mut serde_json::Deserializer::from_reader(&mut reader)) {
-                Ok(value) => value,
-                Err(e) if e.is_io() => return Err(e.into()),
-                Err(_) => return Ok(None),
-            };
+        let evidence: Self = serde_json::from_slice(bytes).ok()?;
+        let invalid =
+            |s: &String| s.contains('\0') || s.bytes().all(|b| matches!(b, b' ' | b'\t'..=b'\r'));
         if evidence.selections.is_empty()
             || evidence.selections.len() != evidence.dependency_trees.len()
             || evidence
                 .selections
                 .iter()
-                .any(|args| args.is_empty() || args.iter().any(String::is_empty))
-            || evidence.dependency_trees.iter().any(String::is_empty)
-            || peek_nonspace(&mut reader)?.is_some()
+                .any(|args| args.is_empty() || args.iter().any(invalid))
+            || evidence.dependency_trees.iter().any(invalid)
         {
-            return Ok(None);
+            return None;
         }
-        Ok(Some(evidence))
+        Some(evidence)
     }
 }
 
 struct Stream {
     sha: String,
     excerpt: String,
+    count: u64,
     complete: bool,
     evidence: Option<SelectionEvidence>,
 }
 
-struct Capture<R> {
-    reader: R,
-    head: usize,
-    hash: Sha256,
-    prefix: Vec<u8>,
-    tail: Vec<u8>,
-    count: u64,
-}
-
-impl<R: Read> Read for Capture<R> {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        let n = self.reader.read(buffer)?;
-        self.hash.update(&buffer[..n]);
-        self.count += n as u64;
-        let take = n.min(self.head - self.prefix.len());
-        self.prefix.extend_from_slice(&buffer[..take]);
-        if self.head < LIMIT {
-            self.tail.extend_from_slice(&buffer[take..n]);
-            self.tail
-                .drain(..self.tail.len().saturating_sub(LIMIT - self.head));
+fn capture(mut reader: impl Read, head: usize, selections: bool) -> io::Result<Stream> {
+    let mut hash = Sha256::new();
+    let mut count = 0u64;
+    let mut prefix = Vec::new();
+    let mut tail = Vec::new();
+    let mut buffer = [0; 8192];
+    let keep = if selections { JSON_LIMIT } else { head };
+    loop {
+        let n = match reader.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        hash.update(&buffer[..n]);
+        count += n as u64;
+        let take = n.min(keep - prefix.len());
+        prefix.extend_from_slice(&buffer[..take]);
+        if head < LIMIT {
+            tail.extend_from_slice(&buffer[take..n]);
+            tail.drain(..tail.len().saturating_sub(LIMIT - head));
         }
-        Ok(n)
     }
-}
-
-fn capture(reader: impl Read, head: usize, selections: bool) -> io::Result<Stream> {
-    let mut stream = Capture {
-        reader,
-        head,
-        hash: Sha256::new(),
-        prefix: Vec::new(),
-        tail: Vec::new(),
-        count: 0,
-    };
-    let evidence = if selections {
-        SelectionEvidence::read(BufReader::new(&mut stream))?
+    // Never decode an oversized stream, even if its prefix is valid JSON.
+    let evidence = if selections && count <= JSON_LIMIT as u64 {
+        SelectionEvidence::parse(&prefix)
     } else {
         None
     };
-    // A parse error can leave a pipe full. Always drain it for the child and digest.
-    io::copy(&mut stream, &mut io::sink())?;
-    let Capture {
-        hash,
-        mut prefix,
-        tail,
-        count,
-        ..
-    } = stream;
+    prefix.truncate(head);
     if count > LIMIT as u64 && !tail.is_empty() {
         prefix.extend_from_slice(b"\n[... omitted ...]\n");
     }
@@ -138,6 +109,7 @@ fn capture(reader: impl Read, head: usize, selections: bool) -> io::Result<Strea
     Ok(Stream {
         sha: format!("{:x}", hash.finalize()),
         excerpt: String::from_utf8_lossy(&prefix).into_owned(),
+        count,
         complete: count <= LIMIT as u64 && std::str::from_utf8(&prefix).is_ok(),
         evidence,
     })
@@ -147,9 +119,72 @@ pub struct Run {
     pub spawned: bool,
     pub verdict: &'static str,
     pub reason: String,
-    code: Option<i32>,
-    stdout: Stream,
-    stderr: Stream,
+    data: serde_json::Value,
+}
+
+impl Run {
+    fn from_output(
+        external: &External,
+        spawned: bool,
+        mut verdict: &'static str,
+        mut reason: String,
+        code: Option<i32>,
+        stdout: Stream,
+        stderr: Stream,
+    ) -> Self {
+        let mut data = serde_json::json!({
+            "exit_code": code,
+            "stdout_sha256": stdout.sha, "stderr_sha256": stderr.sha,
+            "stdout_excerpt": stdout.excerpt, "stderr_excerpt": stderr.excerpt,
+        });
+        let text = stdout.excerpt.trim();
+        for field in &external.fields {
+            let value = match field.as_str() {
+                "script_exit_code" | "dependency_tree" if !stdout.complete => {
+                    serde_json::Value::Null
+                }
+                "script_exit_code" if text.bytes().all(|b| b.is_ascii_digit()) => {
+                    serde_json::json!(text.parse::<u8>().ok())
+                }
+                "script_exit_code" => serde_json::Value::Null,
+                "dependency_tree" if text.is_empty() => serde_json::Value::Null,
+                "dependency_tree" => text.into(),
+                _ => continue,
+            };
+            if code == Some(0) && value.is_null() {
+                verdict = "BLOCKED";
+                reason.push_str(&format!(", missing or incomplete {field} on stdout"));
+            }
+            data[field] = value;
+        }
+        if external.fields.iter().any(|f| f == "selections") {
+            if let Some(evidence) = stdout.evidence {
+                data["selections"] = evidence.selections.into();
+                data["dependency_trees"] = evidence.dependency_trees.into();
+            } else {
+                data["selections"] = serde_json::Value::Null;
+                data["dependency_trees"] = serde_json::Value::Null;
+                if stdout.count > JSON_LIMIT as u64 {
+                    verdict = "BLOCKED";
+                    reason.push_str(&format!(
+                        ", selections and dependency_trees stdout ({} bytes) exceeds 4 MiB ({JSON_LIMIT} bytes)",
+                        stdout.count
+                    ));
+                } else if code == Some(0) {
+                    verdict = "BLOCKED";
+                    reason.push_str(
+                        ", missing or invalid selections and dependency_trees JSON on stdout",
+                    );
+                }
+            }
+        }
+        Self {
+            spawned,
+            verdict,
+            reason,
+            data,
+        }
+    }
 }
 
 fn terminate(child: &mut Child) {
@@ -179,18 +214,19 @@ pub fn run(root: &Path, external: &External, timeout: Duration) -> io::Result<Ru
     {
         Ok(child) => child,
         Err(e) => {
-            return Ok(Run {
-                spawned: false,
-                verdict: if e.kind() == io::ErrorKind::NotFound {
+            return Ok(Run::from_output(
+                external,
+                false,
+                if e.kind() == io::ErrorKind::NotFound {
                     "BLOCKED"
                 } else {
                     "NOT TESTED"
                 },
-                reason: format!("cannot spawn bash (no exit code): {e}"),
-                code: None,
-                stdout: capture(io::empty(), LIMIT, false)?,
-                stderr: capture(io::empty(), LIMIT, false)?,
-            });
+                format!("cannot spawn bash (no exit code): {e}"),
+                None,
+                capture(io::empty(), LIMIT, false)?,
+                capture(io::empty(), LIMIT, false)?,
+            ));
         }
     };
     let out = child.stdout.take().unwrap();
@@ -250,14 +286,9 @@ pub fn run(root: &Path, external: &External, timeout: Duration) -> io::Result<Ru
             )
         }
     };
-    Ok(Run {
-        spawned: true,
-        verdict,
-        reason,
-        code,
-        stdout,
-        stderr,
-    })
+    Ok(Run::from_output(
+        external, true, verdict, reason, code, stdout, stderr,
+    ))
 }
 
 // Index object IDs catch staging even when worktree bytes don't change.
@@ -322,7 +353,9 @@ fn artifact_path(root: &Path, target: &Path, pattern: &str, source: &Source) -> 
 }
 
 fn checksum(value: &serde_json::Value) -> Result<String> {
-    Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(value)?)))
+    let mut hash = Sha256::new();
+    serde_json::to_writer(&mut hash, value)?;
+    Ok(format!("{:x}", hash.finalize()))
 }
 
 // A failed run has no ledger record but still owns its intact artifact.
@@ -346,7 +379,7 @@ fn owned(path: &Path, row: &str) -> Result<bool> {
 
 impl Run {
     pub fn publish(
-        &self,
+        &mut self,
         root: &Path,
         target: &Path,
         row: &str,
@@ -356,43 +389,6 @@ impl Run {
     ) -> Result<(PathBuf, String)> {
         let path = artifact_path(root, target, &external.artifact, source)?;
         let parent = path.parent().unwrap();
-        let mut data = serde_json::json!({
-            "row": row,
-            "source_sha": source.commit, "dirty": source.dirty, "toolchain": source.toolchain,
-            "os": source.os, "command": external.command, "exit_code": self.code, "verdict": self.verdict,
-            "stdout_sha256": self.stdout.sha, "stderr_sha256": self.stderr.sha,
-            "stdout_excerpt": self.stdout.excerpt, "stderr_excerpt": self.stderr.excerpt, "fingerprint": fp,
-        });
-        let mut missing = None;
-        for field in &external.fields {
-            let text = self.stdout.excerpt.trim();
-            let value = match field.as_str() {
-                "selections" => {
-                    serde_json::json!(self.stdout.evidence.as_ref().map(|e| &e.selections))
-                }
-                "dependency_trees" => {
-                    serde_json::json!(self.stdout.evidence.as_ref().map(|e| &e.dependency_trees))
-                }
-                "script_exit_code" | "dependency_tree" if !self.stdout.complete => {
-                    serde_json::Value::Null
-                }
-                "script_exit_code" if text.bytes().all(|b| b.is_ascii_digit()) => {
-                    serde_json::json!(text.parse::<u8>().ok())
-                }
-                "script_exit_code" => serde_json::Value::Null,
-                "dependency_tree" if text.is_empty() => serde_json::Value::Null,
-                "dependency_tree" => serde_json::json!(text),
-                _ => continue,
-            };
-            if self.verdict == "RAN PASS" && value.is_null() {
-                // Publish this blocked attempt before reporting the failed contract.
-                data["verdict"] = "BLOCKED".into();
-                missing.get_or_insert(field);
-            }
-            data[field] = value;
-        }
-        data["artifact_checksum"] = checksum(&data)?.into();
-        let bytes = serde_json::to_vec_pretty(&data)?;
         let replace = path.try_exists()?;
         if replace && !owned(&path, row)? {
             return Err(format!(
@@ -401,6 +397,20 @@ impl Run {
             )
             .into());
         }
+        // Reuse the captured arrays when a late ledger failure requires
+        // republishing the same attempt with a blocked verdict.
+        let data = &mut self.data;
+        data.as_object_mut().unwrap().remove("artifact_checksum");
+        data["row"] = row.into();
+        data["source_sha"] = source.commit.as_str().into();
+        data["dirty"] = source.dirty.into();
+        data["toolchain"] = source.toolchain.as_str().into();
+        data["os"] = source.os.as_str().into();
+        data["command"] = external.command.as_deref().into();
+        data["verdict"] = self.verdict.into();
+        data["fingerprint"] = fp.into();
+        data["artifact_checksum"] = checksum(data)?.into();
+        let bytes = serde_json::to_vec_pretty(data)?;
         let temp = parent.join(format!(".acceptance-{}-{fp}.tmp", std::process::id()));
         let mut file = fs::File::create_new(&temp)?;
         let write = file.write_all(&bytes).and_then(|()| file.sync_all());
@@ -417,14 +427,6 @@ impl Run {
             let _ = fs::remove_file(temp);
         }
         publish?;
-        if let Some(field) = missing {
-            if matches!(field.as_str(), "selections" | "dependency_trees") {
-                return Err(
-                    "missing or invalid selections and dependency_trees JSON on stdout".into(),
-                );
-            }
-            return Err(format!("missing or incomplete {field} on stdout").into());
-        }
         Ok((path, format!("{:x}", Sha256::digest(bytes))))
     }
 }
@@ -446,6 +448,6 @@ mod tests {
         assert_eq!(result.verdict, "NOT TESTED");
         assert!(result.reason.contains("timeout after"));
         assert!(result.reason.contains("before timeout"));
-        assert_eq!(result.code, None);
+        assert!(result.data["exit_code"].is_null());
     }
 }

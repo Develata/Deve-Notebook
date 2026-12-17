@@ -60,7 +60,10 @@ The gate verdict records the final decision. Both `review` and `manual`
 contracts require `owner_receipt`. Use the binary SHA-256 as
 `binary_identity` for measured builds. P6 measurements (observations and measured builds with `binary_identity`) include `inputs_sha256`,
 `seed` and `workload`. A contract with `external.command` requires `command`
-in its fields. An executable command may request only the fields recorded below.
+in its fields. Every `external.fields` list must request `selections` and
+`dependency_trees` together or omit both. Neither can be combined with
+`script_exit_code` or `dependency_tree`. An executable command may request
+only the fields recorded below.
 Keep the original evidence contract on lane `external` until every field can
 be recorded. Never substitute a successful exit or a log excerpt for a
 required list of tests, selections or dependency trees. When a literal
@@ -232,20 +235,26 @@ through 255, after trimming surrounding whitespace. The wrapper
 sends the script's diagnostics to stderr and prints the inner status before
 asserting it. Missing or truncated evidence prevents a pass.
 
-If an executable command requests either `selections` or `dependency_trees`,
-it must request both. On exit 0, its entire UTF-8 stdout must be one JSON
-object with exactly these two keys, each appearing once. Only ASCII whitespace
-may surround the object. Send diagnostics to stderr.
+For commands requesting `selections` and `dependency_trees`, stdout is limited
+to **4 MiB (4,194,304 bytes)** including surrounding whitespace. Beyond the
+limit the runner stops buffering, drains and hashes the entire stream, and
+reports `BLOCKED` with the byte count and limit. It never accepts a prefix.
+On exit 0, the entire UTF-8 stream must be one JSON object with exactly these
+two keys, each appearing once. Only JSON whitespace (space, tab, LF and CR)
+may surround the object. VT and FF are invalid there. Send diagnostics to stderr.
 
 - `selections` is a nonempty array of nonempty arrays. Each inner array holds
   the Cargo arguments for one selection, each argument a nonempty string.
 - `dependency_trees` is an array of the same length. Each entry is a nonempty
   string containing the `cargo tree` output for the selection at that index.
 
-The artifact stores both arrays in order, even when stdout exceeds the
-4096-byte excerpt limit. Missing or invalid evidence blocks the row and
-revokes any success for that fingerprint. A nonzero exit keeps its usual
-failure status without requiring JSON.
+Each argument and tree must contain at least one character outside ASCII
+whitespace (space, tab, LF, VT, FF and CR) and must not contain U+0000.
+The artifact preserves both arrays in order, even beyond the 4096-byte
+excerpt limit. On exit 0, missing or invalid evidence blocks the row and
+is reported alongside any other failure, including input changes. Within
+the size limit, a nonzero exit keeps its usual failure status without
+requiring JSON. Valid arrays are still recorded.
 
 ### Command bindings
 
@@ -347,13 +356,14 @@ Command rows compare the full input set.
 The next invocation still hashes the full package contents.
 
 Linked worktrees share `<git common dir>/deve/acceptance-ledger/<row>/<fingerprint>.json`.
-A short file lock protects lookups, revocation and publication. A failure or
-skip in the execution report revokes the affected row's success for unchanged
-inputs, including a cache hit sharing that test. A deliberate `--skip-heavy`
-does not revoke evidence. After a complete JUnit
+A short file lock protects lookups, revocation and publication. If an executed
+row does not finish with `RAN PASS`, the tool revokes the success for its
+**starting fingerprint**, even if inputs changed during the run. A failed
+or skipped test also revokes cache hits sharing that test. A deliberate
+`--skip-heavy` does not revoke evidence. After a complete JUnit
 report each passing row can publish even if a different row failed. Each
 record is published by temporary file and rename. A shared ledger failure blocks
-the run. Failed commands also revoke an unchanged success. Records include
+the run. Records include
 the origin, environment, fingerprint, JUnit or command artifact path
 and SHA-256, Unix time in nanoseconds and a checksum. A command hit requires
 the original artifact digest. A run with another fingerprint at the same

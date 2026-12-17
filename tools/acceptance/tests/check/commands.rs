@@ -576,67 +576,155 @@ fn boundary_pipeline_distinguishes_dev_and_normal_edges_in_fixture() {
 #[test]
 fn stdout_contracts_reject_missing_malformed_or_truncated_evidence() {
     let f = commands("typed-evidence");
-    for (field, script) in [
-        ("dependency_tree", "true"),
-        ("dependency_tree", "printf %05000d 1"),
-        ("script_exit_code", "echo ok"),
-        ("script_exit_code", "echo 256"),
-        ("script_exit_code", "echo +4"),
+    for (field, stdout) in [
+        ("dependency_tree", ""),
+        ("dependency_tree", &"x".repeat(5000)),
+        ("script_exit_code", "ok"),
+        ("script_exit_code", "256"),
+        ("script_exit_code", "+4"),
     ] {
         f.write(
             "flows.toml",
-            &second(script).replace(
-                "\"command\", \"verdict\"",
-                &format!("\"command\", \"{field}\", \"verdict\""),
-            ),
+            &COMMANDS
+                .replace("cat input.txt", "cat response.json")
+                .replace("stdout_excerpt", field),
         );
-        let run = f.run(SECOND, false, false);
-        assert_eq!(run["rows"][0]["status"], "BLOCKED");
-        assert!(run["rows"][0]["reason"].as_str().unwrap().contains(field));
+        let record = seed(&f, "4");
+        f.write("response.json", stdout);
+        let run = f.run(FORCE_FIRST, false, false);
+        let row = &run["rows"][0];
+        assert_eq!(row["fingerprint"], record["fingerprint"]);
+        assert_eq!(row["status"], "BLOCKED");
+        assert!(row["reason"].as_str().unwrap().contains(field));
+        assert!(f.records().is_empty());
     }
 }
 
 #[test]
 fn selection_fields_must_be_requested_together() {
     let f = commands("selection-lint");
-    for (field, missing) in [
-        ("selections", "dependency_trees"),
-        ("dependency_trees", "selections"),
-    ] {
-        f.write("flows.toml", &COMMANDS.replace("stdout_excerpt", field));
-        let lint = f.run(&["lint"], false, false);
-        assert_eq!(lint["findings"][0]["code"], "evidence_field", "{lint}");
-        assert!(
-            lint["findings"][0]["message"]
-                .as_str()
-                .unwrap()
-                .contains(missing)
-        );
-        let check = f.run(&["check", "--row", "first"], false, false);
-        assert_eq!(check["rows"][0]["status"], "BLOCKED", "{check}");
-        assert!(!f.0.join("target/acceptance").exists());
-        assert!(!f.0.join(".git/deve/acceptance-ledger/first").exists());
+    let external = COMMANDS
+        .replacen(r#"lane = "pr""#, r#"lane = "external""#, 1)
+        .replace(r#"inputs = ["input.txt", "docs"]"#, "");
+    let (before, rest) = external.split_once(", command = ").unwrap();
+    let (_, after) = rest.split_once(", fields = ").unwrap();
+    let no_command = format!("{before}, fields = {after}");
+    for matrix in [COMMANDS, &external, &no_command] {
+        for (fields, problem) in [
+            ("selections", "dependency_trees"),
+            ("dependency_trees", "selections"),
+            (
+                r#"selections", "dependency_trees", "script_exit_code"#,
+                "script_exit_code",
+            ),
+            (
+                r#"selections", "dependency_trees", "dependency_tree"#,
+                "dependency_tree",
+            ),
+        ] {
+            f.write("flows.toml", &matrix.replace("stdout_excerpt", fields));
+            let lint = f.run(&["lint"], false, false);
+            assert_eq!(lint["findings"][0]["code"], "evidence_field", "{lint}");
+            assert!(
+                lint["findings"][0]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains(problem),
+                "{lint}"
+            );
+            let check = f.run(FIRST, false, false);
+            assert_eq!(check["rows"][0]["status"], "BLOCKED", "{check}");
+            assert!(!f.0.join("target/acceptance").exists());
+            assert!(!f.0.join(".git/deve/acceptance-ledger/first").exists());
+        }
     }
+}
+
+const FIRST: &[&str] = &["check", "--row", "first"];
+const FORCE_FIRST: &[&str] = &["check", "--row", "first", "--no-reuse"];
+const VALID: &str = r#"{"selections":[["a"]],"dependency_trees":["x"]}"#;
+
+fn selection_fixture(name: &str, script: &str) -> Fixture {
+    let f = commands(name);
+    // The response and control flags deliberately stay outside the fingerprint.
+    let matrix = COMMANDS
+        .replace("cat input.txt", script)
+        .replace(r#""stdout_excerpt""#, r#""selections", "dependency_trees""#);
+    f.write("flows.toml", &matrix);
+    f
+}
+
+fn seed(f: &Fixture, stdout: &str) -> Value {
+    f.write("response.json", stdout);
+    let pass = f.run(FORCE_FIRST, true, false);
+    assert_eq!(pass["rows"][0]["status"], "RAN PASS");
+    let [path] = f.records().try_into().unwrap();
+    let record = read(path);
+    assert_eq!(record["fingerprint"], pass["rows"][0]["fingerprint"]);
+    record
+}
+
+#[test]
+fn changed_input_revokes_the_starting_fingerprint_across_heads() {
+    let f = selection_fixture(
+        "changed-json",
+        "cat response.json; if test -f mutate; then printf changed >>input.txt; fi",
+    );
+    let record = seed(&f, VALID);
+    // Use another existing commit in the disposable clone, leaving the index
+    // and files alone. The old artifact stays intact at its SHA-specific path.
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .current_dir(&f.0)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    git(&["update-ref", "--no-deref", "HEAD", "HEAD^"]);
+    let head = git(&["rev-parse", "HEAD"]);
+    assert_ne!(record["source"]["commit"], head);
+    let original = fs::read(f.0.join("input.txt")).unwrap();
+    f.write("response.json", "ok");
+    f.write("mutate", "");
+    let failed = f.run(FORCE_FIRST, false, false);
+    let row = &failed["rows"][0];
+    assert_eq!(row["fingerprint"], record["fingerprint"]);
+    assert_eq!(row["status"], "BLOCKED");
+    assert!(f.records().is_empty());
+    let artifact =
+        f.0.join("target/acceptance")
+            .join(&head)
+            .join(env::consts::OS)
+            .join("first.json");
+    assert_eq!(read(artifact)["verdict"], "BLOCKED");
+    fs::write(f.0.join("input.txt"), original).unwrap();
+    fs::rename(f.0.join("mutate"), f.0.join("done")).unwrap();
+    let retry = f.run(FIRST, false, false);
+    assert_eq!(retry["rows"][0]["fingerprint"], record["fingerprint"]);
+    assert_eq!(retry["rows"][0]["status"], "BLOCKED");
+    assert!(f.records().is_empty());
+    let reason = row["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("input changed during check") && reason.contains("selections"),
+        "{row}"
+    );
+    assert_eq!(
+        read(PathBuf::from(record["report"].as_str().unwrap()))["verdict"],
+        "RAN PASS"
+    );
 }
 
 #[test]
 fn selection_evidence_uses_complete_stdout_and_revokes_a_previous_pass() {
-    let f = commands("selection-json");
-    // Vary the response without changing the fingerprint, even on forced reruns.
-    let matrix = COMMANDS
-        .replace("cat input.txt", "cat response.json")
-        .replace(r#""stdout_excerpt""#, r#""selections", "dependency_trees""#);
-    f.write("flows.toml", &matrix);
+    let f = selection_fixture("selection-json", "cat response.json");
     let evidence = serde_json::json!({
         "selections": [["-p", "sample"], ["-p", "sample", "--no-default-features"]],
         "dependency_trees": ["sample\n└── helper\n".repeat(500), "sample\n"],
     });
-    let stdout = format!(" \t\n\x0b{evidence}\x0c\r\n");
-    f.write("response.json", &stdout);
-    let first = &["check", "--row", "first"];
-    let ran = f.run(first, true, false);
-    assert_eq!(ran["rows"][0]["status"], "RAN PASS");
-    let record = read(f.records().pop().unwrap());
+    let stdout = format!(" \t\n\r{evidence}\t \r\n");
+    let record = seed(&f, &stdout);
     let artifact = || read(PathBuf::from(record["report"].as_str().unwrap()));
     let data = artifact();
     assert_eq!(data["verdict"], "RAN PASS");
@@ -651,12 +739,17 @@ fn selection_evidence_uses_complete_stdout_and_revokes_a_previous_pass() {
         format!("{:x}", Sha256::digest(&stdout))
     );
     assert_eq!(
-        f.run(first, true, false)["rows"][0]["status"],
+        f.run(FIRST, true, false)["rows"][0]["status"],
         "REUSED PASS"
     );
 
-    let force = &["check", "--row", "first", "--no-reuse"];
     let invalid = [
+        &format!("\x0b{VALID}"),
+        &format!("{VALID}\x0c"),
+        r#"{"selections":[[" \r\t\u000b"]],"dependency_trees":["x"]}"#,
+        r#"{"selections":[["a"]],"dependency_trees":[" \n\f"]}"#,
+        r#"{"selections":[["a\u0000b"]],"dependency_trees":["x"]}"#,
+        r#"{"selections":[["a"]],"dependency_trees":["x\u0000"]}"#,
         "",
         "ok",
         r#"log {"selections":[["a"]],"dependency_trees":["x"]}"#,
@@ -690,8 +783,10 @@ fn selection_evidence_uses_complete_stdout_and_revokes_a_previous_pass() {
         .map(|s| s.as_bytes())
         .chain([invalid_utf8.as_slice()])
     {
+        let seeded = seed(&f, VALID);
+        assert_eq!(seeded["fingerprint"], record["fingerprint"]);
         fs::write(f.0.join("response.json"), bytes).unwrap();
-        let failed = f.run(force, false, false);
+        let failed = f.run(FORCE_FIRST, false, false);
         let row = &failed["rows"][0];
         assert_eq!(
             row["status"],
@@ -713,15 +808,95 @@ fn selection_evidence_uses_complete_stdout_and_revokes_a_previous_pass() {
         assert!(blocked["selections"].is_null() && blocked["dependency_trees"].is_null());
         assert!(f.records().is_empty());
     }
+}
+
+#[test]
+fn nonzero_exit_revokes_even_with_valid_selection_evidence() {
+    let f = selection_fixture(
+        "json-exit",
+        r#"cat response.json; if test -n "$FIXTURE_FAIL"; then exit 23; fi"#,
+    );
+    for stdout in ["ok", VALID] {
+        let record = seed(&f, VALID);
+        f.write("response.json", stdout);
+        let failed = f.run(FORCE_FIRST, false, true);
+        let row = &failed["rows"][0];
+        assert_eq!(row["status"], "NOT TESTED");
+        assert_eq!(row["fingerprint"], record["fingerprint"]);
+        assert_eq!(failed["execution_checked"], true);
+        let data = read(PathBuf::from(record["report"].as_str().unwrap()));
+        assert_eq!(data["verdict"], "NOT TESTED");
+        assert_eq!(data["exit_code"], 23);
+        let expected = serde_json::from_str::<Value>(stdout).unwrap_or_default();
+        for field in ["selections", "dependency_trees"] {
+            assert_eq!(data.get(field), Some(&expected[field]));
+        }
+        assert!(f.records().is_empty());
+    }
+}
+
+#[test]
+fn selection_stdout_limit_counts_and_hashes_the_whole_pipe() {
+    const CAP: usize = 4 * 1024 * 1024;
+    let f = selection_fixture("json-limit", "cat response.json");
+    // A complete object right up to the cap cannot hide even one extra space.
+    let mut stdout = VALID.replace('x', &"x".repeat(CAP - VALID.len()));
+    assert_eq!(stdout.len(), CAP - 1);
+    for _ in 0..2 {
+        let record = seed(&f, &stdout);
+        let data = read(PathBuf::from(record["report"].as_str().unwrap()));
+        assert_eq!(
+            data["dependency_trees"][0].as_str().unwrap().len(),
+            CAP - VALID.len()
+        );
+        assert_eq!(
+            data["stdout_sha256"],
+            format!("{:x}", Sha256::digest(&stdout))
+        );
+        stdout.push(' ');
+    }
+    assert_eq!(stdout.len(), CAP + 1);
+    let record = read(f.records().pop().unwrap());
     f.write("response.json", &stdout);
-    assert_eq!(f.run(first, true, false)["rows"][0]["status"], "RAN PASS");
-    f.write("fail-flag", "on");
-    let failed = f.run(force, false, false);
-    assert_eq!(failed["rows"][0]["status"], "NOT TESTED");
-    assert_eq!(failed["execution_checked"], true);
-    let data = artifact();
-    assert_eq!(data["verdict"], "NOT TESTED");
-    assert_eq!(data["exit_code"], 23);
+    let failed = f.run(&["check", "--no-reuse"], false, false);
+    let row = &failed["rows"][0];
+    assert_eq!(row["fingerprint"], record["fingerprint"]);
+    assert_eq!(row["status"], "BLOCKED");
+    assert_eq!(failed["rows"][1]["status"], "RAN PASS");
+    let reason = row["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("4 MiB") && reason.contains("4194305"),
+        "{reason}"
+    );
+    let data = read(PathBuf::from(record["report"].as_str().unwrap()));
+    assert_eq!(data["verdict"], "BLOCKED");
+    assert_eq!(data["exit_code"], 0);
+    assert_eq!(
+        data["stdout_sha256"],
+        format!("{:x}", Sha256::digest(&stdout))
+    );
+    assert!(data["selections"].is_null() && data["dependency_trees"].is_null());
+    assert!(f.records().is_empty());
+}
+
+#[test]
+fn broken_post_run_matrix_still_revokes_and_reports_invalid_stdout() {
+    let f = selection_fixture(
+        "broken-matrix",
+        "cat response.json; if test -f mutate; then printf broken >>flows.toml; fi",
+    );
+    let record = seed(&f, VALID);
+    f.write("response.json", "ok");
+    f.write("mutate", "");
+    let failed = f.run(FORCE_FIRST, false, false);
+    let row = &failed["rows"][0];
+    assert_eq!(row["fingerprint"], record["fingerprint"]);
+    assert_eq!(row["status"], "BLOCKED");
+    assert!(row["reason"].as_str().unwrap().contains("selections"));
+    assert_eq!(
+        read(PathBuf::from(record["report"].as_str().unwrap()))["verdict"],
+        "BLOCKED"
+    );
     assert!(f.records().is_empty());
 }
 
@@ -764,11 +939,16 @@ fn missing_field_supersedes_an_earlier_pass() {
 
 #[test]
 fn late_ledger_failure_cannot_leave_a_passing_command_artifact() {
-    let f = commands("late-failure");
+    let f = selection_fixture("late-failure", "cat response.json");
+    let record = seed(&f, VALID);
     // Fail pruning after both records have been published.
-    fs::create_dir_all(f.0.join("target")).unwrap();
     f.write("target/nextest", "not a directory");
-    let failed = f.run(&["check"], false, false);
+    let failed = f.run(&["check", "--no-reuse"], false, false);
+    assert_eq!(failed["rows"][0]["fingerprint"], record["fingerprint"]);
+    let data = read(PathBuf::from(record["report"].as_str().unwrap()));
+    assert_eq!(data["verdict"], "BLOCKED");
+    assert_eq!(data["selections"][0][0], "a");
+    assert_eq!(data["dependency_trees"][0], "x");
     for row in failed["rows"].as_array().unwrap() {
         assert_eq!(row["status"], "BLOCKED");
     }

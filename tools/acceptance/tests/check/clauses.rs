@@ -399,9 +399,23 @@ fn external_commands_cannot_pass_on_exit_status_alone() {
                 "lane = \"external\"",
                 "lane = \"pr\"\ninputs = [\"Cargo.lock\"]",
             )
-            .replace("scripts/check-product-features.sh", "printf ok");
+            .replace("scripts/check-product-features.sh", "cat response.json");
         f.write("flows.toml", &matrix);
-        let rejected = f.run(&["check", "--row", id], false, false);
+        let ledger = f.0.join(".git/deve/acceptance-ledger").join(id);
+        let mut seeded = None;
+        if id == "product_features" {
+            f.write(
+                "response.json",
+                r#"{"selections":[["-p","sample"]],"dependency_trees":["sample"]}"#,
+            );
+            let pass = f.run(&["check", "--row", id], true, false);
+            assert_eq!(pass["rows"][0]["status"], "RAN PASS");
+            let fp = pass["rows"][0]["fingerprint"].as_str().unwrap();
+            assert!(ledger.join(format!("{fp}.json")).is_file());
+            seeded = Some(fp.to_owned());
+            f.write("response.json", "ok");
+        }
+        let rejected = f.run(&["check", "--row", id, "--no-reuse"], false, false);
         assert_eq!(rejected["rows"][0]["status"], "BLOCKED");
         if id == "diff_v1_tests" {
             for field in ["listed_tests", "executed_tests"] {
@@ -409,6 +423,8 @@ fn external_commands_cannot_pass_on_exit_status_alone() {
             }
         } else {
             assert_eq!(rejected["well_formed"], true);
+            assert_eq!(rejected["rows"][0]["fingerprint"], seeded.unwrap());
+            assert_eq!(fs::read_dir(ledger).unwrap().count(), 0);
             let data = artifact(&f, id);
             assert_eq!(data["exit_code"], 0);
             assert_eq!(data["stdout_excerpt"], "ok");
