@@ -9,8 +9,8 @@ The original spike ran on a MacBook Pro arm64 with macOS 27.2. The D65 host now 
 | M3 footprint, empty note, 6 s after launch | 43 MB (peak 44 MB); `ps` RSS 92 MB | verified |
 | M3 footprint, doc-100k loaded, 5–8 s after launch | 44 / 52 / 45 MB over 3 launches (peak = same); RSS 103–117 MB | verified |
 | M4 size | stripped binary 9.6 MB; `.app` 9.1 MB on disk (no extra assets; fonts from the system) | verified |
-| M1 IME · VM | NEEDS MANUAL CHECK · no Pinyin or screenshots. [Access log](raw/preflight.log) · [binary SHA-256](raw/ARTIFACTS.sha256) | BLOCKED |
-| M2 latency · VM | NEEDS MANUAL CHECK · no guest access or quiet window. [Access log](raw/preflight.log) · [host load](raw/host-load.tsv) · [binary SHA-256](raw/ARTIFACTS.sha256) | BLOCKED |
+| M1 IME · VM | Not run: the IME call survey moves to 6a's interface design (D68). Guest reachable since 2026-12-17 evening. [Access log](raw/preflight.log) · [binary SHA-256](raw/ARTIFACTS.sha256) | SKIPPED (D68) |
+| M2 latency · VM | Not run: rehearsal only, no M2 data (D68). Latency is verified at 6a's acceptance on Deve's own editor. [Host load](raw/host-load.tsv) · [binary SHA-256](raw/ARTIFACTS.sha256) | SKIPPED (D68) |
 | M5 RaTeX | built in (native math preview, StickyMD feature); in-app check pending | — |
 
 ## S — macOS desktop input, D64/D65 (2026-12-17)
@@ -18,6 +18,31 @@ The original spike ran on a MacBook Pro arm64 with macOS 27.2. The D65 host now 
 **VM BLOCKED.** No guest GUI session was reached. No real input was posted, no screenshot
 was captured, and no latency percentile or IME call sequence is available. Leave both
 gates open. The host campaign is a separate step even if VM p99 is below the limit.
+
+**Update, 2026-12-17 evening: rehearsal only, then stopped by D68.**
+
+- **Transport resolved.** SSH from the agent's own process tree stays blocked by the host's
+  Local Network privacy control (the shell descends from the Claude app). Run from
+  Terminal.app, which holds the grant, the runner reaches the clone with the existing key.
+- **Guest preflight RAN PASS** (`raw/probe-check-preflight-1797508468343117000/`): macOS 27.2
+  (26B123), VirtualMac2,1, 4 vCPU, 8 GiB; 1024×768 points at scale 2.00, max 60 FPS;
+  AX 1, PostEvent 1, screen capture 1; source `com.apple.keylayout.ABC`; ABC and
+  Pinyin – Simplified (`com.apple.inputmethod.SCIM.ITABC`) enabled. Transferred inputs verified.
+- **Rehearsal RAN PASS, not M2 data.** Trial receipts `raw/trial-S-{typing,wheel,idle}-*`
+  pass `analyze.py`'s per-receipt checks: saved bytes, event counts (120/120/10), clock
+  order and offset, viewport advance for the wheel. They ran under a host 1-minute load
+  of 12–46, so their latencies are not reported.
+- **D68 (owner).** No performance measurement before the editor exists: the recorded
+  campaign was stopped before its first round (zero `record-S-*` receipts). The IME call
+  survey moves to 6a's interface design; latency is verified once at 6a's acceptance on
+  Deve's own editor. The clone `deve-probe` is stopped and kept.
+- **Host load log.** `raw/host-load.tsv` also holds the evening's samples (19:56–20:47 UTC+8).
+  A second sampler, started by mistake, overlapped for about a minute around 20:23; no
+  gate decision used that window.
+- **Evidence.** `raw/SHA256SUMS` is regenerated over every raw file. The evening's evidence
+  is archived in `target/deve-probe-step2-d68.tar.gz` (SHA-256
+  `f985bdfdaf57776636560980b89226e50a13b3993bf997bbd8c0eadae647b5a4`), beside the
+  earlier `target/deve-probe-step2.tar.gz`.
 
 ### Identity and environment
 
@@ -45,9 +70,9 @@ No M1 logging enters the M2 build. Both packages use the spike's Release overrid
 
 | VM workload | VM recorded / planned | VM queue | VM wait | VM draw | VM seen→present | VM event→present | VM status |
 |---|---:|---|---|---|---|---|---|
-| Typing at scalar 50,000 | 0 / 3 × 120 | — | — | — | — | — | BLOCKED |
-| Wheel | 0 / 3 × 120 | — | — | — | — | — | BLOCKED |
-| First key after ≥3 s idle | 0 / 3 × 10 | — | — | — | — | — | BLOCKED |
+| Typing at scalar 50,000 | 0 / 3 × 120 | — | — | — | — | — | SKIPPED (D68) |
+| Wheel | 0 / 3 × 120 | — | — | — | — | — | SKIPPED (D68) |
+| First key after ≥3 s idle | 0 / 3 × 10 | — | — | — | — | — | SKIPPED (D68) |
 
 Every dash means p50/p95/p99/max unavailable. The frozen comparison is p99 ≤16.7 ms
 for each sustained workload separately. Idle is descriptive. Neither comparison is possible.
@@ -77,7 +102,7 @@ Planned method ([runner](../macos/README.md), unverified in guest):
   it before parsing. See `raw/replay.log` and `raw/verification.log`. Historical
   end-of-document samples are excluded from this campaign.
 
-### M1 and native ranges · VM · NEEDS MANUAL CHECK
+### M1 and native ranges · VM · SKIPPED (D68), survey moved to 6a design
 
 All rows are **BLOCKED** by transport. Both native calls and winit deliveries are
 **NOT TESTED**. No guest note saves, text commits, preedit movement, selection changes, undo, rects or
@@ -126,6 +151,9 @@ on a supplemental AppKit bridge after real traces. No interface decision is froz
 
 ### Human prerequisites and one-minute check
 
+Item 1 is resolved: run the runner from Terminal.app (see the evening update above).
+Items 2–3 apply when 6a's interface design resumes the IME survey (D68).
+
 1. On the host check System Settings → Privacy & Security → Local Network for the
    application running Codex. If already enabled, confirm direct SSH connectivity to
    the clone and that Remote Login is on inside it. Recheck via the linked runner.
@@ -145,7 +173,7 @@ on a supplemental AppKit bridge after real traces. No interface decision is froz
 
 ### Retention before removing the worktree
 
-Preserve `target/deve-probe-step2.tar.gz` outside this worktree before removal.
+Preserve `target/deve-probe-step2.tar.gz` and `target/deve-probe-step2-d68.tar.gz` outside this worktree before removal.
 It contains the following ignored evidence plus the scripts, patches, corpus, SPEC
 and report. The archive is the portable copy of these files. Build caches and exported
 sources can be regenerated. Paths below are relative to `experiments/ui-spike`.
