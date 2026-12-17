@@ -103,8 +103,8 @@ fn check_nextest(value: &toml::Value) -> Result<()> {
     Ok(())
 }
 
-fn configuration(root: &Path) -> Result<DigestMap> {
-    let mut config = DigestMap::new();
+fn configuration(root: &Path) -> Result<BTreeMap<String, CachedFile>> {
+    let mut config = BTreeMap::new();
     let mut dirs = root
         .ancestors()
         .enumerate()
@@ -152,9 +152,48 @@ fn configuration(root: &Path) -> Result<DigestMap> {
                 .into());
             }
         }
-        config.insert(label, Sha256::digest(bytes).into());
+        config.insert(label, CachedFile::new(&path, &bytes, BTreeSet::new())?);
     }
     Ok(config)
+}
+
+#[cfg(unix)]
+fn executable_bits(path: &Path) -> Result<u8> {
+    use std::os::unix::fs::PermissionsExt;
+    Ok((fs::metadata(path)?.permissions().mode() & 0o111) as u8)
+}
+
+#[cfg(not(unix))]
+fn executable_bits(_: &Path) -> Result<u8> {
+    Ok(0)
+}
+
+struct CachedFile {
+    digest: [u8; 32],
+    executable: u8,
+    names: BTreeSet<String>,
+}
+
+impl CachedFile {
+    fn new(path: &Path, bytes: &[u8], names: BTreeSet<String>) -> Result<Self> {
+        Ok(Self {
+            digest: Sha256::digest(bytes).into(),
+            executable: executable_bits(path)?,
+            names,
+        })
+    }
+
+    fn digest(&self, row: &Row) -> [u8; 32] {
+        if row.command().is_some() {
+            Sha256::new()
+                .chain_update(self.digest)
+                .chain_update([self.executable])
+                .finalize()
+                .into()
+        } else {
+            self.digest
+        }
+    }
 }
 
 pub struct Workspace<'a> {
@@ -164,16 +203,19 @@ pub struct Workspace<'a> {
     edges: BTreeMap<PathBuf, Vec<PathBuf>>,
     files: BTreeSet<String>,
     features: BTreeSet<String>,
-    config: DigestMap,
+    config: BTreeMap<String, CachedFile>,
     scanned: BTreeMap<PathBuf, Result<scan::References>>,
     present: BTreeSet<String>,
-    cache: BTreeMap<String, ([u8; 32], BTreeSet<String>)>,
+    cache: BTreeMap<String, CachedFile>,
 }
 
 impl<'a> Workspace<'a> {
     // A failing property can append a seed during execution. Scope this
     // exception to the post-run comparison, never the stored cache key.
     fn affects(&self, row: &Row, input: &str) -> bool {
+        if row.command().is_some() {
+            return true;
+        }
         let Some(file) = input.strip_prefix("file ") else {
             return true;
         };
@@ -283,12 +325,13 @@ impl<'a> Workspace<'a> {
         Ok(workspace)
     }
 
-    // Missing packages have no inputs. Their keys must still pass compiled
-    // discovery before a fingerprint can be used for lookup or publication.
+    // Missing test packages are diagnosed in discovery. Command packages
+    // must resolve before a fingerprint can be used.
     fn packages(&self, row: &Row) -> BTreeSet<&PathBuf> {
         row.tests
             .iter()
             .filter_map(|k| self.dirs.get(k.binary.split("::").next().unwrap()))
+            .chain(row.packages.iter().filter_map(|p| self.dirs.get(p)))
             .collect()
     }
 
@@ -314,6 +357,11 @@ impl<'a> Workspace<'a> {
 
     pub fn lint(&self, rows: &[Row], report: &mut Report) {
         for row in rows {
+            if row.required()
+                && let Err(e) = self.check_packages(row)
+            {
+                report.add("invalid_input", &row.id, e.to_string());
+            }
             for feature in &row.features {
                 if !self.features.contains(feature) {
                     report.add(
@@ -323,10 +371,20 @@ impl<'a> Workspace<'a> {
                     );
                 }
             }
+            for input in &row.inputs {
+                if self.root.join(input).is_dir()
+                    && !self.files.iter().any(|p| Path::new(p).starts_with(input))
+                {
+                    report.warnings.push(format!(
+                        "{}: input directory {input:?} has no tracked or non-ignored files",
+                        row.id
+                    ));
+                }
+            }
             let bound = self.packages(row);
             for dir in self.closure(row) {
                 let files = match &self.scanned[dir] {
-                    Ok(refs) if bound.contains(dir) => &refs.data,
+                    Ok(refs) if row.command().is_none() && bound.contains(dir) => &refs.data,
                     Ok(_) => continue,
                     Err(error) => {
                         report.add("invalid_input", &row.id, error.to_string());
@@ -346,6 +404,15 @@ impl<'a> Workspace<'a> {
         }
     }
 
+    fn check_packages(&self, row: &Row) -> Result<()> {
+        for name in &row.packages {
+            if !self.dirs.contains_key(name) {
+                return Err(format!("unknown workspace package {name}").into());
+            }
+        }
+        Ok(())
+    }
+
     fn closure(&self, row: &Row) -> BTreeSet<&PathBuf> {
         let mut dirs = self.packages(row);
         let mut todo: Vec<_> = dirs.iter().copied().collect();
@@ -360,6 +427,7 @@ impl<'a> Workspace<'a> {
     }
 
     fn paths(&self, row: &Row) -> Result<BTreeSet<String>> {
+        self.check_packages(row)?;
         let dirs = self.closure(row);
         let mut files: BTreeSet<&str> = self
             .files
@@ -387,42 +455,102 @@ impl<'a> Workspace<'a> {
                 .values()
                 .map(|dir| dir.join("Cargo.toml").to_string_lossy().replace('\\', "/")),
         );
-        paths.extend(row.inputs.iter().cloned());
+        for input in &row.inputs {
+            let path = self.root.join(input);
+            if path.is_dir() {
+                if path.canonicalize()? != path {
+                    return Err(format!("redirected input directory: {input}").into());
+                }
+                paths.extend(
+                    self.files
+                        .iter()
+                        .filter(|p| Path::new(p).starts_with(input))
+                        .cloned(),
+                );
+            } else {
+                paths.insert(input.clone());
+            }
+        }
         Ok(paths)
     }
 
+    fn clippy_configs(&self, row: &Row, fp: &mut Fingerprint) -> Result<()> {
+        // Each linted member starts lookup at its own manifest directory.
+        // Read candidate files directly, including those ignored by Git.
+        let mut dirs: BTreeSet<_> = self.root.ancestors().map(Path::to_owned).collect();
+        if let Some(dir) = env::var_os("CLIPPY_CONF_DIR") {
+            dirs.extend(self.root.join(dir).ancestors().map(Path::to_owned));
+        }
+        for package in self.closure(row) {
+            dirs.extend(package.ancestors().map(|dir| self.root.join(dir)));
+        }
+        for dir in dirs {
+            for file in ["clippy.toml", ".clippy.toml"] {
+                let path = dir.join(file);
+                if path.try_exists()? {
+                    let config = CachedFile::new(&path, &fs::read(&path)?, BTreeSet::new())?;
+                    fp.0.insert(format!("clippy {}", path.display()), config.digest(row));
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn fingerprint(&mut self, row: &Row, source: &Source) -> Result<Fingerprint> {
-        let mut fp = Fingerprint(self.config.clone());
-        fp.add("build", row.build().to_string().as_bytes());
+        let mut fp = Fingerprint(
+            self.config
+                .iter()
+                .map(|(label, file)| (label.clone(), file.digest(row)))
+                .collect(),
+        );
+        let clippy = row
+            .command()
+            .is_some_and(|cmd| cmd.split_whitespace().any(|word| word == "clippy"));
+        if let Some(command) = row.command() {
+            fp.add("bash -c", command.as_bytes());
+            if clippy {
+                self.clippy_configs(row, &mut fp)?;
+            }
+        } else {
+            fp.add("build", row.build().to_string().as_bytes());
+        }
         fp.add("matrix row", row.text.as_bytes());
         fp.add("toolchain / OS / arch / nextest", &source.environment()?);
         let mut literals = BTreeSet::new();
         for path in self.paths(row)? {
             if !self.cache.contains_key(&path) {
                 let absolute = self.root.join(&path);
-                if !absolute
+                let resolved = absolute
                     .canonicalize()
-                    .map_err(|e| format!("{path}: {e}"))?
-                    .starts_with(self.root)
+                    .map_err(|e| format!("{path}: {e}"))?;
+                if !resolved.starts_with(self.root) || resolved.starts_with(self.root.join(".git"))
                 {
                     return Err(format!("input outside repository: {path}").into());
                 }
-                let bytes = fs::read(absolute).map_err(|e| format!("{path}: {e}"))?;
-                let names = if path.ends_with(".rs") {
+                let bytes = fs::read(&absolute).map_err(|e| format!("{path}: {e}"))?;
+                // Tool sources invalidate every row on edit, but their string
+                // literals are not environment reads by the package under test.
+                let names = if path.ends_with(".rs") && !path.starts_with("tools/acceptance/src/") {
                     scan::environment(std::str::from_utf8(&bytes)?, &self.present)
                 } else {
                     BTreeSet::new()
                 };
                 self.cache
-                    .insert(path.clone(), (Sha256::digest(bytes).into(), names));
+                    .insert(path.clone(), CachedFile::new(&absolute, &bytes, names)?);
             }
-            let (digest, names) = &self.cache[&path];
-            literals.extend(names.iter().cloned());
-            fp.0.insert(format!("file {path}"), *digest);
+            let file = &self.cache[&path];
+            literals.extend(file.names.iter().cloned());
+            fp.0.insert(format!("file {path}"), file.digest(row));
         }
         for (key, value) in env::vars_os() {
             let key = key.to_string_lossy();
-            if environment::tracked(&key, literals.contains(key.as_ref())) {
+            if row.command().is_some() && environment::shell_override(&key) {
+                continue;
+            }
+            let shell = row.command().is_some()
+                && (matches!(key.as_ref(), "PATH" | "RIPGREP_CONFIG_PATH")
+                    || clippy && key == "CLIPPY_CONF_DIR");
+            if environment::tracked(&key, shell || literals.contains(key.as_ref())) {
                 fp.add(&format!("env {key}"), value.as_encoded_bytes());
             }
         }

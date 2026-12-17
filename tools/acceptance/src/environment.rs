@@ -38,3 +38,21 @@ pub fn tracked(name: &str, literal: bool) -> bool {
             || name.starts_with("CARGO_")
             || name.starts_with("NEXTEST_"))
 }
+
+pub fn shell_override(name: &str) -> bool {
+    matches!(
+        name,
+        "BASH_ENV" | "ENV" | "SHELLOPTS" | "BASHOPTS" | "LC_ALL"
+    ) || name.starts_with("BASH_FUNC_")
+}
+
+pub fn bash(root: &Path) -> Command {
+    let mut cmd = command(root, "bash");
+    for (key, _) in env::vars_os() {
+        if shell_override(&key.to_string_lossy()) {
+            cmd.env_remove(key);
+        }
+    }
+    cmd.env("LC_ALL", "C");
+    cmd
+}

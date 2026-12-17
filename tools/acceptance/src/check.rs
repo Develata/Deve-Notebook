@@ -1,7 +1,7 @@
 use crate::{
-    Result,
+    Result, command,
     inputs::{Fingerprint, Workspace},
-    ledger::{Ledger, Lookup, Source},
+    ledger::{Evidence, Ledger, Lookup, Source},
     matrix::Report,
     nextest,
 };
@@ -77,11 +77,34 @@ pub struct Row {
     heavy: bool,
     #[serde(default)]
     pub inputs: Vec<String>,
+    #[serde(default)]
+    pub packages: Vec<String>,
+    external: Option<External>,
     #[serde(skip)]
     pub text: String,
 }
 
+#[derive(Deserialize)]
+pub struct External {
+    pub command: Option<String>,
+    pub artifact: String,
+    pub fields: Vec<String>,
+    reuse: Option<bool>,
+}
+
 impl Row {
+    pub fn command(&self) -> Option<&str> {
+        self.external
+            .as_ref()?
+            .command
+            .as_deref()
+            .filter(|_| self.mode == "automated" && self.lane != "external")
+    }
+
+    pub fn required(&self) -> bool {
+        self.state == "required"
+    }
+
     pub fn build(&self) -> Build {
         let mut features = self.features.clone();
         features.sort();
@@ -140,10 +163,12 @@ fn local(lane: &str, os: &str) -> bool {
     )
 }
 
-fn inactive(row: &Row) -> Option<String> {
-    if !local(&row.lane, std::env::consts::OS) || row.tests.is_empty() && row.state == "required" {
+fn inactive(row: &Row, explicit: bool) -> Option<String> {
+    if !local(&row.lane, std::env::consts::OS)
+        || row.tests.is_empty() && row.command().is_none() && row.required()
+    {
         Some(format!("lane {} requires separate evidence", row.lane))
-    } else if row.state != "required" {
+    } else if !row.required() && !(explicit && row.state == "planned" && row.command().is_some()) {
         Some(format!("{} ({})", row.state, row.lane))
     } else if row.mode != "automated" {
         Some(format!("{} judgment required", row.mode))
@@ -188,6 +213,7 @@ struct Job<'a> {
     row: &'a Row,
     result: &'a mut Outcome,
     before: Fingerprint,
+    command: Option<command::Run>,
 }
 
 fn select<'a>(
@@ -203,7 +229,7 @@ fn select<'a>(
         {
             continue;
         }
-        let inactive = inactive(row);
+        let inactive = inactive(row, opts.row.is_some());
         let mut result = Outcome {
             id: row.id.clone(),
             kind: row.kind,
@@ -265,7 +291,10 @@ pub fn inspect(
     let started = SystemTime::now();
     let rows = parse(input)?;
     let mut workspace = None;
-    if rows.iter().any(|row| !row.tests.is_empty()) {
+    if rows
+        .iter()
+        .any(|row| !row.tests.is_empty() || row.command().is_some())
+    {
         match Workspace::load(root, &rows) {
             Ok(ws) => {
                 ws.lint(&rows, report);
@@ -285,6 +314,7 @@ pub fn inspect(
     let source = Source::read(root)?;
     let ledger = Ledger::open(root)?;
     let mut groups = BTreeMap::<Build, Vec<Job>>::new();
+    let mut commands = Vec::new();
     for (row, result) in selected {
         let before = match ws.fingerprint(row, &source) {
             Ok(fp) => fp,
@@ -294,11 +324,17 @@ pub fn inspect(
             }
         };
         result.fingerprint = Some(before.key());
-        groups.entry(row.build()).or_default().push(Job {
+        let job = Job {
             row,
             result,
             before,
-        });
+            command: None,
+        };
+        if row.command().is_some() {
+            commands.push(job);
+        } else {
+            groups.entry(row.build()).or_default().push(job);
+        }
     }
     let mut completed = Vec::new();
     let context = Execution {
@@ -315,6 +351,17 @@ pub fn inspect(
             Err(error) => {
                 report.add("environment", "matrix", error.to_string());
                 for job in jobs {
+                    job.result.block(error.to_string());
+                }
+            }
+        }
+    }
+    if !commands.is_empty() {
+        match context.execute_commands(&mut commands, report) {
+            Ok(()) => completed.push((commands, None)),
+            Err(error) => {
+                report.add("environment", "matrix", error.to_string());
+                for job in commands {
                     job.result.block(error.to_string());
                 }
             }
@@ -386,7 +433,7 @@ impl Execution<'_> {
                         job.result.reason.push_str(&format!(", {reason}"));
                     }
                     report.add("environment", &job.row.id, reason);
-                } else if matches!(job.result.status, "NOT TESTED" | "SKIPPED") {
+                } else if !job.result.passed() {
                     // Only executed jobs reach finalize, including cache hits
                     // whose shared test was rerun for a different row.
                     revoke.push((&job.row.id, job.result.fingerprint.as_deref().unwrap()));
@@ -397,18 +444,77 @@ impl Execution<'_> {
         for (id, fp) in revoke {
             ledger.revoke(id, fp)?;
         }
+        if let Err(error) = self.publish(completed, report) {
+            // A shared ledger or retention failure blocks all fresh passes.
+            // Supersede command evidence and revoke any records already renamed
+            // while still holding the publication lock.
+            for job in completed.iter_mut().flat_map(|(jobs, _)| jobs) {
+                if job.result.status != "RAN PASS" {
+                    continue;
+                }
+                let Some(command) = &mut job.command else {
+                    continue;
+                };
+                command.verdict = "BLOCKED";
+                let id = &job.row.id;
+                let fp = job.result.fingerprint.as_deref().unwrap();
+                let external = job.row.external.as_ref().unwrap();
+                if let Err(e) = command.publish(root, self.target, id, external, source, fp) {
+                    report.add(
+                        "environment",
+                        id,
+                        format!("cannot mark artifact blocked: {e}"),
+                    );
+                }
+                if let Err(e) = ledger.revoke(id, fp) {
+                    report.add(
+                        "environment",
+                        id,
+                        format!("cannot revoke command pass: {e}"),
+                    );
+                }
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn publish(
+        &self,
+        completed: &mut [(Vec<Job>, Option<nextest::Run>)],
+        report: &mut Report,
+    ) -> Result<()> {
+        let Self {
+            root,
+            source,
+            ledger,
+            ..
+        } = *self;
         let mut pending = Vec::new();
-        for (jobs, run) in completed.iter() {
-            if let Some(run) = run {
-                for job in jobs {
-                    if job.result.status == "RAN PASS" && !job.result.invalid {
-                        pending.push(ledger.prepare(
-                            &job.row.id,
-                            job.result.fingerprint.as_deref().unwrap(),
-                            source,
-                            run,
-                        )?);
+        for (jobs, run) in completed.iter_mut() {
+            for job in jobs {
+                let fp = job.result.fingerprint.as_deref().unwrap();
+                let evidence = if let Some(command) = &mut job.command {
+                    command.verdict = job.result.status;
+                    let external = job.row.external.as_ref().unwrap();
+                    match command.publish(root, self.target, &job.row.id, external, source, fp) {
+                        Ok((path, sha)) => Evidence::Command(path, sha),
+                        Err(error) => {
+                            let reason = format!("command evidence failed: {error}");
+                            report.add("environment", &job.row.id, &reason);
+                            job.result.block(format!("{}, {reason}", job.result.reason));
+                            ledger
+                                .revoke(&job.row.id, job.result.fingerprint.as_deref().unwrap())?;
+                            continue;
+                        }
                     }
+                } else if let Some(run) = run {
+                    Evidence::Junit(run)
+                } else {
+                    continue;
+                };
+                if job.result.status == "RAN PASS" && !job.result.invalid {
+                    pending.push(ledger.prepare(&job.row.id, fp, source, evidence)?);
                 }
             }
         }
@@ -421,22 +527,27 @@ impl Execution<'_> {
         nextest::prune(self.target, self.started, &ledger.reports()?)
     }
 
-    fn execute(
-        &self,
-        build: &Build,
-        jobs: &mut Vec<Job>,
-        report: &mut Report,
-    ) -> Result<Option<nextest::Run>> {
-        nextest::check_version(self.root)?;
+    fn lookup(&self, jobs: &mut [Job], report: &mut Report) -> Result<()> {
         if !self.no_reuse {
             let _lock = self.ledger.lock()?;
             for Job { row, result, .. } in jobs.iter_mut() {
+                if row
+                    .external
+                    .as_ref()
+                    .is_some_and(|e| e.reuse == Some(false))
+                {
+                    continue;
+                }
                 match self.ledger.read(
                     &row.id,
                     result.fingerprint.as_deref().unwrap(),
                     self.source,
                 )? {
                     Lookup::Hit(origin, dirty) => {
+                        result.resolved = true;
+                        result.status = "REUSED PASS";
+                        result.reason =
+                            format!("from {origin}{}", if dirty { " (dirty)" } else { "" });
                         result.origin = Some(origin);
                         result.origin_dirty = Some(dirty);
                     }
@@ -452,6 +563,66 @@ impl Execution<'_> {
                 }
             }
         }
+        Ok(())
+    }
+
+    fn execute_commands(&self, jobs: &mut [Job], report: &mut Report) -> Result<()> {
+        self.lookup(jobs, report)?;
+        for job in jobs {
+            let result = &mut job.result;
+            if result.origin.is_some() {
+                continue;
+            }
+            let before = match command::tracked_state(self.root) {
+                Ok(state) => state,
+                Err(e) => {
+                    result.issue(
+                        report,
+                        "environment",
+                        format!("cannot snapshot tracked files: {e}"),
+                    );
+                    continue;
+                }
+            };
+            match command::run(self.root, job.row.command().unwrap(), command::TIMEOUT) {
+                Ok(run) => {
+                    result.status = run.verdict;
+                    result.resolved = run.spawned && run.verdict != "BLOCKED";
+                    result.reason = run.reason.clone();
+                    if !result.passed() {
+                        report.add("execution", &job.row.id, &result.reason);
+                    }
+                    job.command = Some(run);
+                }
+                Err(e) => {
+                    result.status = "NOT TESTED";
+                    result.issue(report, "execution", format!("command capture failed: {e}"));
+                }
+            }
+            let reason = match command::tracked_state(self.root) {
+                Ok(after) if before == after => continue,
+                Ok(_) => "command changed tracked files (index or working tree)".to_owned(),
+                Err(e) => format!("cannot compare tracked files: {e}"),
+            };
+            report.add("execution", &job.row.id, &reason);
+            if result.passed() {
+                result.status = "NOT TESTED";
+                result.reason = reason;
+            } else {
+                result.reason.push_str(&format!(", {reason}"));
+            }
+        }
+        Ok(())
+    }
+
+    fn execute(
+        &self,
+        build: &Build,
+        jobs: &mut Vec<Job>,
+        report: &mut Report,
+    ) -> Result<Option<nextest::Run>> {
+        nextest::check_version(self.root)?;
+        self.lookup(jobs, report)?;
         if !build.heavy || jobs.iter().any(|job| job.result.origin.is_none()) {
             let list = nextest::discover(self.root, build)?;
             jobs.retain_mut(|job| {
@@ -495,18 +666,7 @@ impl Execution<'_> {
                 result.origin = None;
                 result.origin_dirty = None;
                 result.issue(report, "execution", format!("{key} {kind}"));
-            } else if let Some(origin) = &result.origin {
-                result.resolved = true;
-                result.status = "REUSED PASS";
-                result.reason = format!(
-                    "from {origin}{}",
-                    if result.origin_dirty == Some(true) {
-                        " (dirty)"
-                    } else {
-                        ""
-                    }
-                );
-            } else if run.is_some() {
+            } else if result.origin.is_none() && run.is_some() {
                 result.resolved = true;
                 result.status = "RAN PASS";
                 result.reason = format!(

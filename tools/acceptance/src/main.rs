@@ -1,5 +1,6 @@
 //! Validate acceptance bindings and check execution evidence.
 mod check;
+mod command;
 mod environment;
 mod inputs;
 mod ledger;
@@ -43,6 +44,8 @@ struct Response {
     notice: Option<&'static str>,
     counts: Option<matrix::Counts>,
     findings: Vec<Finding>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    warnings: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     rows: Option<Vec<check::Outcome>>,
 }
@@ -129,6 +132,7 @@ fn main() -> ExitCode {
                 execution_checked: check::execution_checked(&results),
                 counts: well_formed.then_some(report.counts),
                 findings: report.findings,
+                warnings: report.warnings,
                 rows: check.then_some(results),
             })
             .unwrap()
@@ -157,6 +161,9 @@ fn main() -> ExitCode {
                 if row.invalid { "INVALID record, " } else { "" },
                 row.reason
             );
+        }
+        for warning in report.warnings {
+            eprintln!("warning: {warning}");
         }
         for f in report.findings {
             eprintln!("{} [{}]: {}", f.location, f.code, f.message);

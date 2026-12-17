@@ -1,0 +1,74 @@
+--- a/apps/stickymd-mac/src/platform/macos/input_latency.rs
++++ b/apps/stickymd-mac/src/platform/macos/input_latency.rs
+@@ -2,7 +2,7 @@
+ //! unless `STICKYMD_DIAGNOSTIC_INPUT_LATENCY` names an output file, and then records timestamps
+ //! only, never a key's identity or the note's text:
+ //!
+-//! - every key-down: the event's own timestamp, and when the main thread saw it (a local event
++//! - every key-down or scroll wheel event: the event's own timestamp, and when the main thread saw it (a local event
+ //!   monitor runs before AppKit dispatches the event);
+ //! - every presented frame: when `present` returned, and how long drawing it took.
+ //!
+@@ -32,13 +32,14 @@
+ pub const ENV: &str = "STICKYMD_DIAGNOSTIC_INPUT_LATENCY";
+ /// Samples kept per kind; a measurement run types a few hundred keys.
+ const CAPACITY: usize = 8192;
+-/// `NSEventMaskKeyDown`.
+-const KEY_DOWN_MASK: u64 = 1 << 10;
++/// NSEventTypeScrollWheel, also the bit index in NSEventMask.
++const SCROLL: u64 = 22;
++const INPUT_MASK: u64 = (1 << 10) | (1 << SCROLL);
+ 
+ struct Recorder {
+     path: PathBuf,
+-    /// `(event, seen)` per key-down.
+-    keys: Vec<(u64, u64)>,
++    /// `(event, seen, is_wheel)` per input.
++    keys: Vec<(u64, u64, bool)>,
+     /// `(presented, drawn)` per frame; `drawn` is the drawing time in nanoseconds.
+     frames: Vec<(u64, u64)>,
+     dropped_keys: u64,
+@@ -79,10 +80,12 @@
+             // SAFETY: AppKit hands the monitor a live NSEvent for the duration of the call.
+             let stamp: f64 = unsafe { msg_send![event, timestamp] };
+             let seen = now_ns();
++            // SAFETY: same live NSEvent. NSEventType is NSUInteger on macOS.
++            let kind: u64 = unsafe { msg_send![event, type] };
+             RECORDER.with(|recorder| {
+                 if let Some(recorder) = recorder.borrow_mut().as_mut() {
+                     if recorder.keys.len() < CAPACITY {
+-                        recorder.keys.push(((stamp * 1e9) as u64, seen));
++                        recorder.keys.push(((stamp * 1e9) as u64, seen, kind == SCROLL));
+                     } else {
+                         recorder.dropped_keys += 1;
+                     }
+@@ -96,7 +99,7 @@
+     let monitor: Option<Retained<AnyObject>> = unsafe {
+         msg_send![
+             class!(NSEvent),
+-            addLocalMonitorForEventsMatchingMask: KEY_DOWN_MASK,
++            addLocalMonitorForEventsMatchingMask: INPUT_MASK,
+             handler: &*block
+         ]
+     };
+@@ -140,7 +143,7 @@
+             return;
+         };
+         let mut text = String::with_capacity(48 * (recorder.keys.len() + recorder.frames.len()));
+-        let _ = writeln!(text, "stickymd-input-latency 4");
++        let _ = writeln!(text, "stickymd-input-latency 5");
+         let _ = writeln!(
+             text,
+             "dropped {} {}",
+@@ -148,8 +151,9 @@
+         );
+         let [presented, deferred, created, failed] = super::frame_presenter::counters();
+         let _ = writeln!(text, "presenter {presented} {deferred} {created} {failed}");
+-        for (event, seen) in &recorder.keys {
+-            let _ = writeln!(text, "key {event} {seen}");
++        for (event, seen, wheel) in &recorder.keys {
++            let kind = if *wheel { "wheel" } else { "key" };
++            let _ = writeln!(text, "{kind} {event} {seen}");
+         }
+         for (presented, drawn) in &recorder.frames {
+             let _ = writeln!(text, "frame {presented} {drawn}");

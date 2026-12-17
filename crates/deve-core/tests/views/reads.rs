@@ -657,40 +657,81 @@ fn views_anchor_tip_ledger_maximality_and_fixed_pages() {
 #[test]
 #[ignore = "heavy: V2 width, run in release"]
 fn views_anchor_tip_v2_width() {
-    const WIDTH: u64 = 32_763;
+    const WIDTH: usize = 32_763;
+    const PAGE: usize = 1000;
     let (_dir, mut e) = engine(0);
     let w = World::build();
-    admit_names(&mut e, &w, &["g1"]);
-    let anchors: Vec<_> = (0..WIDTH)
+    admit_names(&mut e, &w, &["g1", "g2"]);
+    let anchors: Vec<_> = (0..WIDTH as u64)
         .map(|n| anchor(&w, 100_000 + n, MAIN, Frontier::root(), Frontier::root()))
         .collect();
     for chunk in anchors.chunks(1024) {
         admit(&mut e, &chunk.iter().collect::<Vec<_>>());
     }
-    let expected: Frontier = anchors.iter().map(|op| op.id).collect();
-    let page = NonZeroUsize::new(1000).unwrap();
-    let first = e.anchor_list(MAIN, &At::Tip, None, None, page).unwrap();
-    assert_eq!(first.version.len(), WIDTH as usize);
-    assert_eq!(first.version, expected);
-    // An anchor admitted between pages joins neither the version nor the listing.
+    // Two more maximal Repository ops that the MAIN listing must filter out:
+    // a grant and an anchor of another branch.
+    let other = anchor(&w, 99_998, branch("B"), Frontier::root(), Frontier::root());
+    admit(&mut e, &[&other]);
+    let listed_expected: Frontier = anchors.iter().map(|op| op.id).collect();
+    let version: Frontier = listed_expected
+        .iter()
+        .copied()
+        .chain([w.id("g2"), other.id])
+        .collect();
+    let payloads: std::collections::BTreeMap<OpId, deve_model::Anchor> = anchors
+        .iter()
+        .map(|op| {
+            let Payload::Anchor(a) = &op.op.payload else {
+                unreachable!()
+            };
+            (op.id, a.clone())
+        })
+        .collect();
+    let page = NonZeroUsize::new(PAGE).unwrap();
+
+    // Pages the whole listing, checking every page's version, size and payloads.
+    let list_all = |e: &mut Engine, at: &At, late: Option<&Signed>| {
+        let mut pages = Vec::new();
+        let mut cursor = None;
+        loop {
+            let p = e
+                .anchor_list(MAIN, at, None, cursor.as_ref(), page)
+                .unwrap();
+            assert_eq!(p.version, version);
+            assert!((1..=PAGE).contains(&p.items.len()));
+            for row in &p.items {
+                assert_eq!(Some(&row.anchor), payloads.get(&row.id));
+            }
+            cursor = p.next.clone();
+            pages.push(p);
+            assert!(pages.len() <= WIDTH.div_ceil(PAGE), "no progress");
+            if cursor.is_none() {
+                return pages;
+            }
+            if let (1, Some(late)) = (pages.len(), late) {
+                // An anchor admitted between pages joins neither the version nor the listing.
+                admit(e, &[late]);
+            }
+        }
+    };
     let late = anchor(&w, 99_999, MAIN, Frontier::root(), Frontier::root());
-    admit(&mut e, &[&late]);
-    let mut listed: Vec<_> = first.items.iter().map(|row| row.id).collect();
-    let mut next = first.next.clone();
-    while let Some(cursor) = next {
-        let p = e
-            .anchor_list(MAIN, &At::Tip, None, Some(&cursor), page)
-            .unwrap();
-        assert_eq!(p.version, expected);
-        listed.extend(p.items.iter().map(|row| row.id));
-        next = p.next;
-    }
-    assert_eq!(listed.len(), WIDTH as usize);
-    assert_eq!(listed.iter().copied().collect::<Frontier>(), expected);
-    let reuse = e
-        .anchor_list(MAIN, &At::Frontier(expected.clone()), None, None, page)
-        .unwrap();
-    assert_eq!(reuse.items, first.items);
+    let pages = list_all(&mut e, &At::Tip, Some(&late));
+    assert_eq!(pages.len(), WIDTH.div_ceil(PAGE));
+    let listed: Vec<OpId> = pages
+        .iter()
+        .flat_map(|p| p.items.iter().map(|row| row.id))
+        .collect();
+    assert_eq!(listed.len(), WIDTH);
+    assert_eq!(
+        listed.iter().copied().collect::<Frontier>(),
+        listed_expected
+    );
+    // The returned version, reused, gives the same pages, page by page.
+    let reuse = list_all(&mut e, &At::Frontier(version.clone()), None);
+    assert_eq!(
+        reuse.iter().map(|p| &p.items).collect::<Vec<_>>(),
+        pages.iter().map(|p| &p.items).collect::<Vec<_>>()
+    );
 }
 
 #[test]
