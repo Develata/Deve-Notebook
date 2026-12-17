@@ -1426,6 +1426,24 @@ fn pinned_config(cases: u32) -> Config {
 proptest! {
     #![proptest_config(pinned_config(512))]
 
+    #[test]
+    fn borrowed_placements_match_nodes_after_every_prefix(
+        history in history_strategy(),
+        absent in (MAX_EVENTS as u64 + 1)..u64::MAX,
+    ) {
+        for &seed in &history.order_seeds {
+            let mut replica = MoveTree::default();
+            for i in sample_order(&history.events, seed) {
+                replica.apply(&history.events[i]).unwrap();
+                let nodes = replica.nodes();
+                prop_assert!(replica.iter().eq(nodes.iter().map(|(&id, entry)| (id, entry))));
+                for id in nodes.keys().copied().chain([ROOT, TRASH, NodeId::from_u64(absent)]) {
+                    prop_assert_eq!(replica.node(id), nodes.get(&id));
+                }
+            }
+        }
+    }
+
     /// Incremental undo–do–redo equals the definitional replay after every
     /// prefix of several causal delivery orders, on histories with control
     /// ops; invariants hold after every prefix; invalid events fail and
