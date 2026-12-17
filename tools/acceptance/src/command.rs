@@ -1,5 +1,5 @@
 //! Command rows produce bounded JSON evidence, independently of nextest.
-use crate::{Result, environment, git, ledger::Source};
+use crate::{Result, check::External, environment, git, ledger::Source};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -21,6 +21,9 @@ pub const FIELDS: &[&str] = &[
     "stdout_sha256",
     "stderr_sha256",
     "stdout_excerpt",
+    "stderr_excerpt",
+    "dependency_tree",
+    "script_exit_code",
     "fingerprint",
 ];
 pub const TIMEOUT: Duration = Duration::from_secs(600);
@@ -29,11 +32,14 @@ const LIMIT: usize = 4096;
 struct Stream {
     sha: String,
     excerpt: String,
+    complete: bool,
 }
 
-fn capture(mut reader: impl Read) -> io::Result<Stream> {
+fn capture(mut reader: impl Read, head: usize) -> io::Result<Stream> {
     let mut hash = Sha256::new();
     let mut prefix = Vec::new();
+    let mut tail = Vec::new();
+    let mut count = 0u64;
     let mut buffer = [0; 8192];
     loop {
         let n = reader.read(&mut buffer)?;
@@ -41,15 +47,24 @@ fn capture(mut reader: impl Read) -> io::Result<Stream> {
             break;
         }
         hash.update(&buffer[..n]);
-        prefix.extend_from_slice(&buffer[..n.min(LIMIT - prefix.len())]);
+        count += n as u64;
+        let take = n.min(head - prefix.len());
+        prefix.extend_from_slice(&buffer[..take]);
+        if head < LIMIT {
+            tail.extend_from_slice(&buffer[take..n]);
+            tail.drain(..tail.len().saturating_sub(LIMIT - head));
+        }
     }
+    prefix.extend(tail);
     Ok(Stream {
         sha: format!("{:x}", hash.finalize()),
         excerpt: String::from_utf8_lossy(&prefix).into_owned(),
+        complete: count <= LIMIT as u64 && std::str::from_utf8(&prefix).is_ok(),
     })
 }
 
 pub struct Run {
+    pub spawned: bool,
     pub verdict: &'static str,
     pub reason: String,
     code: Option<i32>,
@@ -70,7 +85,7 @@ fn terminate(child: &mut Child) {
 
 pub fn run(root: &Path, script: &str, timeout: Duration) -> io::Result<Run> {
     let start = Instant::now();
-    let mut cmd = environment::command(root, "bash");
+    let mut cmd = environment::bash(root);
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     let mut child = match cmd
@@ -83,6 +98,7 @@ pub fn run(root: &Path, script: &str, timeout: Duration) -> io::Result<Run> {
         Ok(child) => child,
         Err(e) => {
             return Ok(Run {
+                spawned: false,
                 verdict: if e.kind() == io::ErrorKind::NotFound {
                     "BLOCKED"
                 } else {
@@ -90,15 +106,15 @@ pub fn run(root: &Path, script: &str, timeout: Duration) -> io::Result<Run> {
                 },
                 reason: format!("cannot spawn bash (no exit code): {e}"),
                 code: None,
-                stdout: capture(io::empty())?,
-                stderr: capture(io::empty())?,
+                stdout: capture(io::empty(), LIMIT)?,
+                stderr: capture(io::empty(), LIMIT)?,
             });
         }
     };
     let out = child.stdout.take().unwrap();
     let err = child.stderr.take().unwrap();
-    let stdout = thread::spawn(move || capture(out));
-    let stderr = thread::spawn(move || capture(err));
+    let stdout = thread::spawn(move || capture(out, LIMIT));
+    let stderr = thread::spawn(move || capture(err, LIMIT / 8));
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) if stdout.is_finished() && stderr.is_finished() => break Some(status),
@@ -145,11 +161,7 @@ pub fn run(root: &Path, script: &str, timeout: Duration) -> io::Result<Run> {
             ),
         ),
         Some(s) => {
-            let missing = code == Some(127) && !stderr.excerpt.is_empty()
-                || stderr.excerpt.lines().any(|line| {
-                    line.contains(": command not found")
-                        || line.contains(": No such file or directory") && line.starts_with("bash:")
-                });
+            let missing = code == Some(127);
             (
                 if missing { "BLOCKED" } else { "NOT TESTED" },
                 format!("{s}: {}", stderr.excerpt),
@@ -157,6 +169,7 @@ pub fn run(root: &Path, script: &str, timeout: Duration) -> io::Result<Run> {
         }
     };
     Ok(Run {
+        spawned: true,
         verdict,
         reason,
         code,
@@ -165,47 +178,152 @@ pub fn run(root: &Path, script: &str, timeout: Duration) -> io::Result<Run> {
     })
 }
 
+// Index object IDs catch staging even when worktree bytes don't change.
+// Compare the full unstaged patch too: porcelain status alone can't see
+// another edit to an already dirty file.
+pub fn tracked_state(root: &Path) -> Result<[u8; 32]> {
+    let index = git(root, &["ls-files", "--stage", "-z"])?;
+    let diff = std::process::Command::new("git")
+        .current_dir(root)
+        .args([
+            "diff",
+            "--binary",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+        ])
+        .output()?;
+    if !diff.status.success() {
+        return Err(format!("git diff: {}", String::from_utf8_lossy(&diff.stderr)).into());
+    }
+    Ok(Sha256::new()
+        .chain_update(Sha256::digest(index))
+        .chain_update(diff.stdout)
+        .finalize()
+        .into())
+}
+
+fn artifact_path(root: &Path, target: &Path, pattern: &str, source: &Source) -> Result<PathBuf> {
+    let relative = pattern
+        .strip_prefix("target/")
+        .ok_or("missing target prefix")?
+        .replace("{source_sha}", &source.commit)
+        .replace("{os}", &source.os);
+    fs::create_dir_all(target)?;
+    let target = target.canonicalize()?;
+    let path = target.join(relative);
+    let parent = path.parent().ok_or("missing artifact parent")?;
+    for dir in parent.ancestors().take_while(|dir| *dir != target) {
+        if dir.is_symlink() {
+            return Err(format!("redirected artifact path: {}", dir.display()).into());
+        }
+    }
+    fs::create_dir_all(parent)?;
+    if parent.canonicalize()? != parent || path.is_symlink() {
+        return Err(format!("redirected artifact path: {}", path.display()).into());
+    }
+    if let Ok(local) = path.strip_prefix(root)
+        && !git(
+            root,
+            &[
+                "--literal-pathspecs",
+                "ls-files",
+                "--",
+                local.to_str().ok_or("non-UTF8 artifact path")?,
+            ],
+        )?
+        .is_empty()
+    {
+        return Err(format!("refusing to replace tracked artifact: {}", path.display()).into());
+    }
+    Ok(path)
+}
+
+fn checksum(value: &serde_json::Value) -> Result<String> {
+    Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(value)?)))
+}
+
+// A failed run has no ledger record but still owns its intact artifact.
+fn owned(path: &Path, row: &str) -> Result<bool> {
+    if !path.is_file() || path.is_symlink() {
+        return Ok(false);
+    }
+    let bytes = fs::read(path)?;
+    let Ok(mut previous) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return Ok(false);
+    };
+    if previous["row"] != row || serde_json::to_vec_pretty(&previous)? != bytes {
+        return Ok(false);
+    }
+    let expected = previous
+        .as_object_mut()
+        .unwrap()
+        .remove("artifact_checksum");
+    Ok(expected == Some(checksum(&previous)?.into()))
+}
+
 impl Run {
     pub fn publish(
         &self,
         root: &Path,
-        pattern: &str,
+        target: &Path,
+        row: &str,
+        external: &External,
         source: &Source,
-        script: &str,
         fp: &str,
     ) -> Result<(PathBuf, String)> {
-        let relative = pattern
-            .replace("{source_sha}", &source.commit)
-            .replace("{os}", &source.os);
-        let path = root.join(&relative);
-        let parent = path.parent().ok_or("missing artifact parent")?;
-        if !git(root, &["--literal-pathspecs", "ls-files", "--", &relative])?.is_empty() {
-            return Err(format!("refusing to replace tracked artifact: {relative}").into());
-        }
-        // Refuse redirection before creating any directories or replacing a file.
-        for dir in parent.ancestors().take_while(|dir| *dir != root) {
-            if dir.is_symlink() {
-                return Err(format!("redirected artifact path: {}", dir.display()).into());
-            }
-        }
-        fs::create_dir_all(parent)?;
-        if parent.canonicalize()? != parent || path.is_symlink() {
-            return Err(format!("redirected artifact path: {}", path.display()).into());
-        }
-        let bytes = serde_json::to_vec_pretty(&serde_json::json!({
+        let path = artifact_path(root, target, &external.artifact, source)?;
+        let parent = path.parent().unwrap();
+        let mut data = serde_json::json!({
+            "row": row,
             "source_sha": source.commit, "dirty": source.dirty, "toolchain": source.toolchain,
-            "os": source.os, "command": script, "exit_code": self.code, "verdict": self.verdict,
+            "os": source.os, "command": external.command, "exit_code": self.code, "verdict": self.verdict,
             "stdout_sha256": self.stdout.sha, "stderr_sha256": self.stderr.sha,
-            "stdout_excerpt": self.stdout.excerpt, "fingerprint": fp,
-        }))?;
+            "stdout_excerpt": self.stdout.excerpt, "stderr_excerpt": self.stderr.excerpt, "fingerprint": fp,
+        });
+        for field in &external.fields {
+            let text = self.stdout.excerpt.trim();
+            let value = match field.as_str() {
+                "script_exit_code" => serde_json::json!(text.parse::<u8>().ok()),
+                "dependency_tree" if text.is_empty() => serde_json::Value::Null,
+                "dependency_tree" => serde_json::json!(text),
+                _ => continue,
+            };
+            if self.verdict == "RAN PASS" && (!self.stdout.complete || value.is_null()) {
+                return Err(format!("missing or incomplete {field} on stdout").into());
+            }
+            data[field] = if self.stdout.complete {
+                value
+            } else {
+                serde_json::Value::Null
+            };
+        }
+        data["artifact_checksum"] = checksum(&data)?.into();
+        let bytes = serde_json::to_vec_pretty(&data)?;
+        let replace = path.try_exists()?;
+        if replace && !owned(&path, row)? {
+            return Err(format!(
+                "refusing to overwrite non-artifact or other row: {}",
+                path.display()
+            )
+            .into());
+        }
         let temp = parent.join(format!(".acceptance-{}-{fp}.tmp", std::process::id()));
         let mut file = fs::File::create_new(&temp)?;
         let write = file.write_all(&bytes).and_then(|()| file.sync_all());
         drop(file);
-        if let Err(error) = write.and_then(|()| fs::rename(&temp, &path)) {
+        let publish = write.and_then(|()| {
+            if replace {
+                fs::rename(&temp, &path)
+            } else {
+                // Create without clobbering a destination that appeared meanwhile.
+                fs::hard_link(&temp, &path)
+            }
+        });
+        if !replace || publish.is_err() {
             let _ = fs::remove_file(temp);
-            return Err(error.into());
         }
+        publish?;
         Ok((path, format!("{:x}", Sha256::digest(bytes))))
     }
 }

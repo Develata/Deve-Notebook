@@ -538,10 +538,10 @@ features = ["deve-core/testkit"]
 inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
 tests = [{ binary = "deve-core::views", test = "commits::views_second_update_io_stops_without_partial_events" }]
 
-# External evidence needs a cargo tree artifact outside the authorized test cadence.
+# The signed host pipeline and the all-target dependency clause have separate verdicts.
 [[flows]]
 id = "core_dependency_boundary"
-outcome = "The direct normal dependencies of deve-core exclude deve-crdt."
+outcome = "The signed host and default-feature cargo tree pipeline for deve-core exits successfully."
 surface = "external"
 audience = "both"
 phase = "2"
@@ -553,9 +553,41 @@ state = "planned"
 mode = "automated"
 lane = "pr"
 inputs = ["Cargo.lock"]
-external = { artifact = "target/acceptance/{source_sha}/p5-5/core_dependency_boundary.json", command = "set -o pipefail\ncargo tree --locked -p deve-core -e normal --prefix none --depth 1 | awk 'NR > 1 && $1 == \"deve-crdt\" { found = 1 } END { exit found }'", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "stdout_excerpt"] }
+external = { artifact = "target/acceptance/{source_sha}/p5-5/core_dependency_boundary.json", command = "set -o pipefail\ncargo tree --locked -p deve-core -e normal --prefix none --depth 1 | awk 'NR > 1 && $1 == \"deve-crdt\" { found = 1 } END { exit found }' || exit $?\ncargo tree --locked -p deve-core -e normal --prefix none --depth 1", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "dependency_tree"] }
 
-# External evidence needs a no-default-features build artifact outside the authorized test cadence.
+[[flows]]
+id = "core_workspace_dependencies"
+outcome = "Across all features and targets, the direct normal workspace dependencies of deve-core are exactly deve-ledger with store and deve-model."
+surface = "external"
+audience = "both"
+phase = "2"
+due = "P5-5"
+spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
+quote = "Depends on `deve-ledger[store]` and `deve-model` only"
+covers = ["deve-core"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+inputs = ["Cargo.lock"]
+external = { artifact = "target/acceptance/{source_sha}/p5-5/core_workspace_dependencies.json", command = '''
+set -o pipefail
+members=$(cargo tree --locked --workspace --all-features --target all -e normal --depth 0 --prefix none) || exit $?
+cargo tree --locked -p deve-core --all-features --target all -e normal --depth 1 --prefix none --format '{p}|{f}' |
+members="$members" awk -F '[|]' '
+  BEGIN { n = split(ENVIRON["members"], roots, "\n"); for (i = 1; i <= n; i++) member[roots[i]] = 1 }
+  { print }
+  NF != 2 { bad = 1 }
+  NR == 1 { if ($1 !~ /^deve-core v/ || !($1 in member)) bad = 1; next }
+  $1 in member {
+    if ($1 ~ /^deve-ledger v/ && $2 ~ /(^|,)store(,|$)/) ledger = 1
+    else if ($1 ~ /^deve-model v/) model = 1
+    else bad = 1
+  }
+  END { exit (bad || !ledger || !model) }
+'
+''', fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "dependency_tree", "stdout_excerpt"] }
+
+
 [[flows]]
 id = "build_deve_no_defaults"
 outcome = "Building deve alone with no default features succeeds."
@@ -1783,7 +1815,30 @@ state = "planned"
 mode = "automated"
 lane = "pr"
 inputs = ["apps"]
-external = { artifact = "target/acceptance/{source_sha}/p5-6/apps_without_test_limits.json", command = "rc=0; rg -n 'with_diff_limits|DiffLimits::for_tests' apps/ || rc=$?; test \"$rc\" -eq 1", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
+external = { artifact = "target/acceptance/{source_sha}/p5-6/apps_without_test_limits.json", reuse = false, command = "rc=0; rg -n 'with_diff_limits|DiffLimits::for_tests' apps/ || rc=$?; test \"$rc\" -eq 1", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
+
+[[flows]]
+id = "apps_no_test_limit_callers"
+outcome = "Neither with_diff_limits nor for_tests occurs in tracked or non-ignored untracked files under apps/."
+surface = "external"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#Text (6b)"
+quote = "An acceptance check fails if `with_diff_limits` or `for_tests` appears under `apps/`"
+covers = ["DiffLimits"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+inputs = ["apps"]
+external = { artifact = "target/acceptance/{source_sha}/p5-6/apps_no_test_limit_callers.json", command = '''
+absent() {
+  rc=0
+  git grep -a -n -E "$@" -e 'with_diff_limits|for_tests' -- apps/ || rc=$?
+  test "$rc" -eq 1
+}
+absent && absent --untracked --exclude-standard
+''', fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "stdout_excerpt"] }
 
 [[flows]]
 id = "product_features"
@@ -1797,10 +1852,8 @@ quote = "the product build of deve has deve-core without testkit (fails closed; 
 covers = ["deve-core"]
 state = "planned"
 mode = "automated"
-lane = "pr"
-packages = ["deve"]
-inputs = ["scripts/check-product-features.sh"]
-external = { artifact = "target/acceptance/{source_sha}/p5-6/product_features.json", command = "scripts/check-product-features.sh", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "stdout_excerpt"] }
+lane = "external"
+external = { artifact = "target/acceptance/{source_sha}/p5-6/product_features.json", command = "scripts/check-product-features.sh", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "selections", "dependency_trees"] }
 
 [[flows]]
 id = "product_features_unknown_package"
@@ -1817,7 +1870,7 @@ mode = "automated"
 lane = "pr"
 packages = ["deve"]
 inputs = ["scripts/check-product-features.sh"]
-external = { artifact = "target/acceptance/{source_sha}/p5-6/product_features_unknown_package.json", command = "rc=0; scripts/check-product-features.sh -p no-such-package || rc=$?; test \"$rc\" -eq 2", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "stdout_excerpt"] }
+external = { artifact = "target/acceptance/{source_sha}/p5-6/product_features_unknown_package.json", command = "export CRATE=deve-core\nrc=0; scripts/check-product-features.sh -p no-such-package >&2 || rc=$?; printf \"%s\\n\" \"$rc\" || exit 1; test \"$rc\" -eq 2", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "script_exit_code", "stderr_excerpt"] }
 
 [[flows]]
 id = "product_features_forced_testkit"
@@ -1834,7 +1887,7 @@ mode = "automated"
 lane = "pr"
 packages = ["deve"]
 inputs = ["scripts/check-product-features.sh"]
-external = { artifact = "target/acceptance/{source_sha}/p5-6/product_features_forced_testkit.json", command = "rc=0; scripts/check-product-features.sh -p deve --features deve-core/testkit || rc=$?; test \"$rc\" -eq 4", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "stdout_excerpt"] }
+external = { artifact = "target/acceptance/{source_sha}/p5-6/product_features_forced_testkit.json", command = "export CRATE=deve-core\nrc=0; scripts/check-product-features.sh -p deve --features deve-core/testkit >&2 || rc=$?; printf \"%s\\n\" \"$rc\" || exit 1; test \"$rc\" -eq 4", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "script_exit_code", "stderr_excerpt"] }
 
 [[flows]]
 id = "product_features_cargo_failure"
@@ -1851,7 +1904,7 @@ mode = "automated"
 lane = "pr"
 packages = ["deve"]
 inputs = ["scripts/check-product-features.sh"]
-external = { artifact = "target/acceptance/{source_sha}/p5-6/product_features_cargo_failure.json", command = "rc=0; CARGO=false scripts/check-product-features.sh || rc=$?; test \"$rc\" -eq 2", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "stdout_excerpt"] }
+external = { artifact = "target/acceptance/{source_sha}/p5-6/product_features_cargo_failure.json", command = "export CRATE=deve-core\nrc=0; CARGO=false scripts/check-product-features.sh >&2 || rc=$?; printf \"%s\\n\" \"$rc\" || exit 1; test \"$rc\" -eq 2", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "script_exit_code", "stderr_excerpt"] }
 
 [[flows]]
 id = "product_features_silent_cargo"
@@ -1868,7 +1921,7 @@ mode = "automated"
 lane = "pr"
 packages = ["deve"]
 inputs = ["scripts/check-product-features.sh"]
-external = { artifact = "target/acceptance/{source_sha}/p5-6/product_features_silent_cargo.json", command = "rc=0; CARGO=true scripts/check-product-features.sh || rc=$?; test \"$rc\" -eq 6", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "stdout_excerpt"] }
+external = { artifact = "target/acceptance/{source_sha}/p5-6/product_features_silent_cargo.json", command = "export CRATE=deve-core\nrc=0; CARGO=true scripts/check-product-features.sh >&2 || rc=$?; printf \"%s\\n\" \"$rc\" || exit 1; test \"$rc\" -eq 6", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "script_exit_code", "stderr_excerpt"] }
 
 [[flows]]
 id = "product_features_empty_inverted"
@@ -1885,7 +1938,7 @@ mode = "automated"
 lane = "pr"
 packages = ["deve"]
 inputs = ["scripts/check-product-features.sh", "scripts/fake-cargo-empty-inverted.sh"]
-external = { artifact = "target/acceptance/{source_sha}/p5-6/product_features_empty_inverted.json", command = "rc=0; CARGO=scripts/fake-cargo-empty-inverted.sh scripts/check-product-features.sh || rc=$?; test \"$rc\" -eq 6", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "stdout_excerpt"] }
+external = { artifact = "target/acceptance/{source_sha}/p5-6/product_features_empty_inverted.json", command = "export CRATE=deve-core\nrc=0; CARGO=scripts/fake-cargo-empty-inverted.sh scripts/check-product-features.sh >&2 || rc=$?; printf \"%s\\n\" \"$rc\" || exit 1; test \"$rc\" -eq 6", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "script_exit_code", "stderr_excerpt"] }
 
 [[flows]]
 id = "engine_not_initialized_command"
@@ -3015,9 +3068,8 @@ quote = "cargo test --locked -p deve-core --features testkit diff_v1"
 covers = ["deve-core", "diff_v1"]
 state = "planned"
 mode = "automated"
-lane = "pr"
-packages = ["deve-core"]
-external = { artifact = "target/acceptance/{source_sha}/p5-6/diff_v1_tests.json", command = "cargo test --locked -p deve-core --features testkit diff_v1", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "stdout_excerpt"] }
+lane = "external"
+external = { artifact = "target/acceptance/{source_sha}/p5-6/diff_v1_tests.json", command = "cargo test --locked -p deve-core --features testkit diff_v1", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "listed_tests", "executed_tests"] }
 
 # Superseded by engine_diff_constants when P5-7 freezes V1.
 [[flows]]
@@ -3180,7 +3232,7 @@ mode = "automated"
 lane = "pr"
 packages = ["deve", "deve-proto-bench"]
 inputs = ["scripts/check-product-features.sh"]
-external = { artifact = "target/acceptance/{source_sha}/p5-7/product_features_joint.json", command = "rc=0; scripts/check-product-features.sh -p deve -p deve-proto-bench --features deve-proto-bench/engine || rc=$?; test \"$rc\" -eq 4", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "stdout_excerpt"] }
+external = { artifact = "target/acceptance/{source_sha}/p5-7/product_features_joint.json", command = "export CRATE=deve-core\nrc=0; scripts/check-product-features.sh -p deve -p deve-proto-bench --features deve-proto-bench/engine >&2 || rc=$?; printf \"%s\\n\" \"$rc\" || exit 1; test \"$rc\" -eq 4", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "script_exit_code", "stderr_excerpt"] }
 
 [[flows]]
 id = "clippy_bench_engine"

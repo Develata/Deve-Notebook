@@ -69,9 +69,19 @@ fn command_artifact_reuse_and_local_revocation() {
     let rejected = read(artifact);
     assert_eq!(rejected["exit_code"], 23);
     assert_eq!(rejected["verdict"], "NOT TESTED");
+    assert!(reason.ends_with("final-error"));
+    assert!(
+        rejected["stderr_excerpt"]
+            .as_str()
+            .unwrap()
+            .ends_with("final-error")
+    );
     assert_eq!(
         rejected["stderr_sha256"],
-        format!("{:x}", Sha256::digest(format!("rejected {:09000}", 0)))
+        format!(
+            "{:x}",
+            Sha256::digest(format!("rejected {:09000} final-error", 0))
+        )
     );
     let retry = f.run(&["check"], false, false);
     assert_eq!(retry["rows"][0]["status"], "NOT TESTED");
@@ -140,12 +150,19 @@ fn command_contracts_and_planned_selection() {
             "invalid_input",
         ),
         (
-            COMMANDS.replace("stdout_excerpt", "dependency_tree"),
+            COMMANDS.replace(
+                "command = 'printf second'",
+                "reuse = 1, command = 'printf second'",
+            ),
+            "invalid_reuse",
+        ),
+        (
+            COMMANDS.replace("stdout_excerpt", "listed_tests"),
             "evidence_field",
         ),
         (
-            COMMANDS.replace("lane = \"pr\"", "lane = \"external\""),
-            "command_lane",
+            COMMANDS.replace("lane = \"pr\"\npackages", "lane = \"external\"\npackages"),
+            "packages_without_command",
         ),
     ] {
         f.write("flows.toml", &changed);
@@ -199,6 +216,7 @@ fn missing_bash_blocks_execution() {
         std::os::unix::fs::symlink(binary, dir.join(name)).unwrap();
     }
     let result = f.with_env(&["check"], false, &[("PATH", dir.to_str().unwrap())]);
+    assert_eq!(result["execution_checked"], false);
     for row in result["rows"].as_array().unwrap() {
         assert_eq!(row["status"], "BLOCKED");
         assert!(
@@ -209,6 +227,10 @@ fn missing_bash_blocks_execution() {
             "{result}"
         );
     }
+    f.write("bin/bash", "not executable");
+    let denied = f.with_env(&["check"], false, &[("PATH", dir.to_str().unwrap())]);
+    assert_eq!(denied["rows"][0]["status"], "NOT TESTED");
+    assert_eq!(denied["execution_checked"], false);
 }
 
 #[test]
@@ -218,7 +240,20 @@ fn corrupted_command_evidence_requires_a_fresh_run() {
     f.write("target/acceptance/second.json", "{}");
     let invalid = f.run(&["check"], false, false);
     assert_eq!(invalid["rows"][1]["invalid_record"], true);
-    assert_eq!(invalid["rows"][1]["status"], "RAN PASS");
+    assert_eq!(invalid["rows"][1]["status"], "BLOCKED");
+    assert_eq!(invalid["rows"][0]["status"], "REUSED PASS");
+    assert_eq!(
+        fs::read_to_string(f.0.join("target/acceptance/second.json")).unwrap(),
+        "{}"
+    );
+    let forced = f.run(&["check", "--no-reuse"], false, false);
+    assert_eq!(forced["rows"][0]["status"], "RAN PASS");
+    assert_eq!(forced["rows"][1]["status"], "BLOCKED");
+    fs::rename(
+        f.0.join("target/acceptance/second.json"),
+        f.0.join("preserved"),
+    )
+    .unwrap();
     f.run(&["check", "--no-reuse"], true, false);
     let clean = f.run(&["check"], true, false);
     assert_eq!(clean["rows"][1]["status"], "REUSED PASS");
@@ -251,6 +286,245 @@ fn commands_follow_tests_and_publish_independent_evidence() {
     let hit = f.run(&["check"], true, false);
     assert_eq!(hit["rows"][0]["status"], "REUSED PASS");
     assert_eq!(hit["rows"][1]["status"], "REUSED PASS");
+
+    let artifact = PathBuf::from(read(f.records().pop().unwrap())["report"].as_str().unwrap());
+    fs::write(&artifact, b"local notes").unwrap();
+    let denied = f.run(&["check", "--no-reuse"], false, false);
+    assert_eq!(denied["rows"][0]["status"], "BLOCKED");
+    assert_eq!(denied["rows"][1]["status"], "RAN PASS");
+    assert!(f.records().is_empty());
+    assert_eq!(fs::read(artifact).unwrap(), b"local notes");
+    assert_eq!(
+        f.run(&["check"], false, false)["rows"][1]["status"],
+        "REUSED PASS"
+    );
+}
+
+fn second(script: &str) -> String {
+    COMMANDS.replace("'printf second'", &serde_json::to_string(script).unwrap())
+}
+
+const SECOND: &[&str] = &["check", "--row", "second"];
+
+#[test]
+fn shell_startup_cannot_supply_a_pass_or_change_identity() {
+    let f = commands("shell-env");
+    f.write("startup", "grep() { return 0; }");
+    let startup = f.0.join("startup");
+    let vars = [
+        ("BASH_ENV", startup.to_str().unwrap()),
+        ("ENV", startup.to_str().unwrap()),
+        ("SHELLOPTS", "noclobber"),
+        ("BASHOPTS", "nocasematch"),
+        ("BASH_FUNC_grep%%", "() { return 0; }"),
+        ("LC_ALL", "POSIX"),
+    ];
+    f.write("flows.toml", &second("grep never_matches input.txt"));
+    let bad = f.with_env(SECOND, false, &vars);
+    let clean = f.run(SECOND, false, false);
+    assert_eq!(bad["rows"][0]["status"], "NOT TESTED");
+    assert_eq!(
+        bad["rows"][0]["fingerprint"],
+        clean["rows"][0]["fingerprint"]
+    );
+    f.write(
+        "flows.toml",
+        &second(
+            r#"test -z "$BASH_ENV$ENV" && test "$LC_ALL" = C && [[ a != A ]] && [[ $- != *C* ]]"#,
+        ),
+    );
+    f.with_env(SECOND, true, &vars);
+    assert_eq!(
+        f.run(SECOND, true, false)["rows"][0]["status"],
+        "REUSED PASS"
+    );
+    for (script, verdict, executed) in [
+        ("exit 127", "BLOCKED", false),
+        (
+            "echo 'bash: tool: command not found' >&2; exit 1",
+            "NOT TESTED",
+            true,
+        ),
+        (
+            "rc=0; missing_tool_for_wrapper || rc=$?; test $rc -eq 1",
+            "NOT TESTED",
+            true,
+        ),
+    ] {
+        f.write("flows.toml", &second(script));
+        let run = f.run(SECOND, false, false);
+        assert_eq!(run["rows"][0]["status"], verdict);
+        assert_eq!(run["execution_checked"], executed);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_new_shell_path_is_a_safe_cache_miss() {
+    let f = commands("session-path");
+    let path = env::var("PATH").unwrap();
+    for session in ["one", "two"] {
+        let path = format!("{}/fnm_multishells/{session}/bin:{path}", f.0.display());
+        let run = f.with_env(SECOND, true, &[("PATH", &path)]);
+        assert_eq!(run["rows"][0]["status"], "RAN PASS");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn executable_mode_is_part_of_each_command_file_digest() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = commands("mode");
+    f.write("sample/tool.sh", "#!/bin/sh\nexit 0\n");
+    f.write("flows.toml", &second("./sample/tool.sh"));
+    let chmod = |mode| {
+        fs::set_permissions(f.0.join("sample/tool.sh"), fs::Permissions::from_mode(mode)).unwrap()
+    };
+    chmod(0o755);
+    let first = f.run(SECOND, true, false);
+    chmod(0o644);
+    let denied = f.run(SECOND, false, false);
+    assert_ne!(
+        first["rows"][0]["fingerprint"],
+        denied["rows"][0]["fingerprint"]
+    );
+    assert_eq!(denied["rows"][0]["status"], "NOT TESTED");
+    assert_eq!(
+        read(f.0.join("target/acceptance/second.json"))["exit_code"],
+        126
+    );
+}
+
+#[test]
+fn edits_outside_declared_inputs_fail_only_the_writer() {
+    let f = commands("tracked");
+    f.write("docs/spec.md", "# Sample\nAlready dirty\n");
+    for script in ["printf changed >>docs/spec.md", "git add docs/spec.md"] {
+        f.write("flows.toml", &second(script).replace(", \"docs\"", ""));
+        let run = f.run(&["check", "--no-reuse"], false, false);
+        assert_eq!(run["rows"][0]["status"], "RAN PASS");
+        assert_eq!(run["rows"][1]["status"], "NOT TESTED");
+        assert!(
+            run["findings"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("tracked files")
+        );
+        assert_eq!(
+            read(f.0.join("target/acceptance/second.json"))["verdict"],
+            "NOT TESTED"
+        );
+    }
+}
+
+#[test]
+fn ignored_directory_warns_and_clippy_config_is_local_to_clippy() {
+    let f = commands("clippy");
+    fs::create_dir(f.0.join("ignored")).unwrap();
+    f.write(".gitignore", "/ignored/\n/target/\n");
+    f.write("ignored/x", "data");
+    f.write(
+        "flows.toml",
+        &second("cargo clippy --version").replace("\"docs\"", "\"ignored\""),
+    );
+    let lint = f.run(&["lint"], true, false);
+    assert!(lint["warnings"][0].as_str().unwrap().contains("ignored"));
+    let check = |vars: &[(&str, &str)], first, second| {
+        let json = f.with_env(&["check"], true, vars);
+        assert_eq!(json["rows"][0]["status"], first);
+        assert_eq!(json["rows"][1]["status"], second);
+    };
+    check(&[], "RAN PASS", "RAN PASS");
+    check(&[("CRATE", "irrelevant")], "REUSED PASS", "REUSED PASS");
+    for path in ["clippy.toml", ".clippy.toml"] {
+        f.write(path, "# changed");
+        check(&[], "REUSED PASS", "RAN PASS");
+    }
+    let vars = [("CLIPPY_CONF_DIR", "ignored")];
+    check(&vars, "REUSED PASS", "RAN PASS");
+    f.write("ignored/clippy.toml", "# ignored too");
+    check(&vars, "REUSED PASS", "RAN PASS");
+}
+
+#[cfg(unix)]
+#[test]
+fn publish_uses_cargo_target_and_rejects_redirection_or_foreign_files() {
+    use std::os::unix::fs::symlink;
+    let f = commands("command-target");
+    fs::create_dir(f.0.join("real")).unwrap();
+    symlink("real", f.0.join("target")).unwrap();
+    f.run(&["check"], true, false);
+    let dest = f.0.join("real/acceptance/second.json");
+    assert_eq!(read(dest.clone())["row"], "second");
+    let first = read(f.records().pop().unwrap());
+    let foreign = fs::read(first["report"].as_str().unwrap()).unwrap();
+    fs::write(&dest, &foreign).unwrap();
+    let denied = f.run(&["check", "--no-reuse"], false, false);
+    assert_eq!(denied["rows"][0]["status"], "RAN PASS");
+    assert_eq!(denied["rows"][1]["status"], "BLOCKED");
+    assert_eq!(fs::read(&dest).unwrap(), foreign);
+    let custom = [("CARGO_TARGET_DIR", "custom")];
+    f.with_env(&["check", "--no-reuse"], true, &custom);
+    assert!(f.0.join("custom/acceptance/second.json").is_file());
+    let tracked = "custom/acceptance/second.json";
+    assert!(
+        std::process::Command::new("git")
+            .current_dir(&f.0)
+            .args(["add", "-f", tracked])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let denied = f.with_env(&["check", "--no-reuse"], false, &custom);
+    assert_eq!(denied["rows"][0]["status"], "RAN PASS");
+    assert!(
+        denied["rows"][1]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("tracked artifact")
+    );
+    symlink(f.0.join("docs"), f.0.join("custom/acceptance/link")).unwrap();
+    f.write(
+        "flows.toml",
+        &COMMANDS.replace("second.json", "link/note.txt"),
+    );
+    let run = f.with_env(&["check", "--no-reuse"], false, &custom);
+    assert_eq!(run["rows"][0]["status"], "RAN PASS");
+    assert_eq!(run["rows"][1]["status"], "BLOCKED");
+    assert!(!f.0.join("docs/note.txt").exists());
+    for path in [
+        "Cargo.toml",
+        "input.txt",
+        "docs/notes.md",
+        "target/other.json",
+    ] {
+        f.write(
+            "flows.toml",
+            &COMMANDS.replace("target/acceptance/second.json", path),
+        );
+        assert_eq!(
+            f.run(&["lint"], false, false)["findings"][0]["code"],
+            "artifact_path"
+        );
+    }
+}
+
+#[test]
+fn absent_ignored_local_manifest_join_does_not_hide_external_misses() {
+    let f = commands("manifest-join");
+    f.write(".gitignore", "/sample/traces/\n");
+    let source = r#"fn trace() { let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")); let _ = base.join("traces").join("C2.json"); }"#;
+    f.write("sample/tests/trace.rs", source);
+    f.run(&["lint"], true, false);
+    f.run(SECOND, true, false);
+    f.write(
+        "sample/tests/trace.rs",
+        &source.replace("traces", "../traces"),
+    );
+    assert_eq!(
+        f.run(&["lint"], false, false)["findings"][0]["code"],
+        "invalid_input"
+    );
 }
 
 #[test]
@@ -291,4 +565,26 @@ fn boundary_pipeline_distinguishes_dev_and_normal_edges_in_fixture() {
         &manifest.replace("[dev-dependencies]", "[dependencies]"),
     );
     assert_eq!(check(false), "NOT TESTED");
+}
+
+#[test]
+fn stdout_contracts_reject_missing_malformed_or_truncated_evidence() {
+    let f = commands("typed-evidence");
+    for (field, script) in [
+        ("dependency_tree", "true"),
+        ("dependency_tree", "printf %05000d 1"),
+        ("script_exit_code", "echo ok"),
+        ("script_exit_code", "echo 256"),
+    ] {
+        f.write(
+            "flows.toml",
+            &second(script).replace(
+                "\"command\", \"verdict\"",
+                &format!("\"command\", \"{field}\", \"verdict\""),
+            ),
+        );
+        let run = f.run(SECOND, false, false);
+        assert_eq!(run["rows"][0]["status"], "BLOCKED");
+        assert!(run["rows"][0]["reason"].as_str().unwrap().contains(field));
+    }
 }

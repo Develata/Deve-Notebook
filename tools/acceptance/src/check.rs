@@ -85,9 +85,11 @@ pub struct Row {
 }
 
 #[derive(Deserialize)]
-struct External {
-    command: Option<String>,
-    artifact: String,
+pub struct External {
+    pub command: Option<String>,
+    pub artifact: String,
+    pub fields: Vec<String>,
+    reuse: Option<bool>,
 }
 
 impl Row {
@@ -96,7 +98,7 @@ impl Row {
             .as_ref()?
             .command
             .as_deref()
-            .filter(|_| self.mode == "automated")
+            .filter(|_| self.mode == "automated" && self.lane != "external")
     }
 
     pub fn required(&self) -> bool {
@@ -449,14 +451,17 @@ impl Execution<'_> {
                 let evidence = if let Some(command) = &mut job.command {
                     command.verdict = job.result.status;
                     let external = job.row.external.as_ref().unwrap();
-                    let (path, sha) = command.publish(
-                        root,
-                        &external.artifact,
-                        source,
-                        job.row.command().unwrap(),
-                        fp,
-                    )?;
-                    Evidence::Command(path, sha)
+                    match command.publish(root, self.target, &job.row.id, external, source, fp) {
+                        Ok((path, sha)) => Evidence::Command(path, sha),
+                        Err(error) => {
+                            let reason = format!("artifact publication failed: {error}");
+                            report.add("environment", &job.row.id, &reason);
+                            job.result.block(format!("{}, {reason}", job.result.reason));
+                            ledger
+                                .revoke(&job.row.id, job.result.fingerprint.as_deref().unwrap())?;
+                            continue;
+                        }
+                    }
                 } else if let Some(run) = run {
                     Evidence::Junit(run)
                 } else {
@@ -480,6 +485,13 @@ impl Execution<'_> {
         if !self.no_reuse {
             let _lock = self.ledger.lock()?;
             for Job { row, result, .. } in jobs.iter_mut() {
+                if row
+                    .external
+                    .as_ref()
+                    .is_some_and(|e| e.reuse == Some(false))
+                {
+                    continue;
+                }
                 match self.ledger.read(
                     &row.id,
                     result.fingerprint.as_deref().unwrap(),
@@ -515,10 +527,21 @@ impl Execution<'_> {
             if result.origin.is_some() {
                 continue;
             }
+            let before = match command::tracked_state(self.root) {
+                Ok(state) => state,
+                Err(e) => {
+                    result.issue(
+                        report,
+                        "environment",
+                        format!("cannot snapshot tracked files: {e}"),
+                    );
+                    continue;
+                }
+            };
             match command::run(self.root, job.row.command().unwrap(), command::TIMEOUT) {
                 Ok(run) => {
                     result.status = run.verdict;
-                    result.resolved = run.verdict != "BLOCKED";
+                    result.resolved = run.spawned && run.verdict != "BLOCKED";
                     result.reason = run.reason.clone();
                     if !result.passed() {
                         report.add("execution", &job.row.id, &result.reason);
@@ -529,6 +552,18 @@ impl Execution<'_> {
                     result.status = "NOT TESTED";
                     result.issue(report, "execution", format!("command capture failed: {e}"));
                 }
+            }
+            let reason = match command::tracked_state(self.root) {
+                Ok(after) if before == after => continue,
+                Ok(_) => "command changed tracked files (index or working tree)".to_owned(),
+                Err(e) => format!("cannot compare tracked files: {e}"),
+            };
+            report.add("execution", &job.row.id, &reason);
+            if result.passed() {
+                result.status = "NOT TESTED";
+                result.reason = reason;
+            } else {
+                result.reason.push_str(&format!(", {reason}"));
             }
         }
         Ok(())

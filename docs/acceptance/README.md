@@ -36,7 +36,7 @@ item makes any remaining or reintroduced `planned` row for it a lint error, incl
 | `features` | Optional package-qualified Cargo features for the Rust binding, such as `["deve-ledger/store", "deve-ledger/testkit"]`. |
 | `packages` | Workspace package names for an automated command. Each includes the transitive workspace dependency closure. |
 | `inputs` | Repository-relative files read by the check. Commands may also declare directories. Declare out-of-package test data. Literal Rust source imports are tracked automatically. |
-| `external` | An evidence contract with a path pattern in `artifact` and required field names in `fields`. An automated row with a literal `command` here runs under `check`. The work item owns the workload and its thresholds. |
+| `external` | An evidence contract with a path pattern in `artifact` and required field names in `fields`. An automated row with a literal `command` here runs under `check` on a runnable lane. On lane `external` the command describes a separate run. The work item owns the workload and its thresholds. |
 | `control` | Optional `{ spec = "...", quote = "..." }` pointing to a negative control listed in a governing work item. Both fields are mandatory. The row’s anchor rules apply. |
 | `legacy` | Optional legacy `requirement_id` or `case_id` values for clearly overlapping behavior. A reference only addresses the overlap described in the row. P8 records the dispositions of the legacy cases. |
 
@@ -51,7 +51,7 @@ dependency graph check can declare `inputs = ["Cargo.lock"]` since all
 member manifests are always included. A build declares its package.
 For a script, declare the script itself and any files or packages it reads.
 
-External artifact paths must be unique across rows, be relative, use forward slashes and allow only
+External artifact paths must be unique across rows, start with `target/acceptance/`, use forward slashes and allow only
 `{source_sha}` and `{os}` substitutions. Empty, `.` and `..` components are
 invalid. Every contract requires `source_sha`, `toolchain` and `os`. Gates also
 require `verdict`. Agent evidence names two independent reviewers and their
@@ -60,7 +60,12 @@ The gate verdict records the final decision. Both `review` and `manual`
 contracts require `owner_receipt`. Use the binary SHA-256 as
 `binary_identity` for measured builds. P6 measurements (observations and measured builds with `binary_identity`) include `inputs_sha256`,
 `seed` and `workload`. A contract with `external.command` requires `command`
-in its fields. Automated commands may request only the fields recorded below.
+in its fields. An executable command may request only the fields recorded below.
+Keep the original evidence contract on lane `external` until every field can
+be recorded. Never substitute a successful exit or a log excerpt for a
+required list of tests, selections or dependency trees. When a literal
+acceptance command verifies only part of a clause, keep its own row and
+add a separate row anchored to the clause for the full assertion.
 Other external contracts still require separate evidence. Closing a work item
 requires checking the actual evidence, including every observation.
 
@@ -121,6 +126,9 @@ Lint JSON has `well_formed`, `execution_checked` (always false),
 `counts` (planned, required and conditional, or null on error), and
 `findings` (each with `code`, `location` and `message`). Lint exits with 0
 for a well-formed matrix, 1 for findings and 2 for invalid command syntax.
+A directory with no tracked or non-ignored files contributes no file digests.
+Lint and check issue a nonfatal warning in stderr or the JSON `warnings` array.
+Declare ignored inputs individually.
 
 Lint scans tracked and non-ignored untracked Rust files throughout each bound package, including tests
 outside the selected binary. It checks literal `include_str!` and
@@ -178,22 +186,55 @@ or skipped job makes this false. Context-only rows do not affect it.
 
 Only run trusted matrices. After the test groups, each selected command
 without a valid hit runs from the workspace root with `bash -c`, closed
-stdin, the same environment policy as tests and a 600-second timeout.
-The invocation owns its verdict, including any `set -o pipefail` needed.
-Exit 0 gives `RAN PASS`. A missing Bash or tool gives `BLOCKED`. Other
-failures, including timeouts and spawn errors, give `NOT TESTED`. The
-diagnostic includes the exit status when available and up to the first
-4096 bytes of stderr. Failures cause exit 1 and other rows still run.
+stdin and a 600-second timeout. In addition to the test environment policy,
+the runner clears `BASH_ENV`, `ENV`, `SHELLOPTS`, `BASHOPTS` and every
+`BASH_FUNC_*`, and sets `LC_ALL=C`. Unix timeout cleanup uses `/bin/kill`
+on the process group. The command owns pipeline and wrapper exit statuses.
 
-The tool writes JSON at the repository-relative `external.artifact` path,
-expanding `{source_sha}` and `{os}`. Choose a dedicated output outside the
-inputs, normally under `target/acceptance/`. The tool refuses tracked
-destinations and symlink redirection. Each attempt records `source_sha`,
-`dirty`, `toolchain`, `os`, `command`, `exit_code` (null without an exit code),
-`verdict`, `stdout_sha256`, `stderr_sha256`, `stdout_excerpt` and `fingerprint`.
-Digests cover the complete byte streams. The excerpt decodes the first
-4096 stdout bytes as UTF-8 with replacement. Keep secrets out of commands
-and diagnostic output. Reuse cites the original run.
+Exit 0 can earn `RAN PASS`. A missing Bash or shell exit 127 gives `BLOCKED`.
+Other failures give `NOT TESTED`, including a wrapper that converts 127 to 1.
+A spawn error always leaves `execution_checked` false. Before and after
+each command, the tool compares Git index entries and the unstaged binary
+diff, including pre-existing edits. A change fails the command and produces
+a finding even outside declared inputs. The tool leaves the edit in place.
+Avoid concurrent edits during verification.
+
+For publication, `target/` means the target directory reported by Cargo,
+including a custom directory or a symlinked target. The rest of the path
+expands `{source_sha}` and `{os}`. Choose a dedicated output outside the
+inputs. The tool rejects redirections below the target root and tracked
+destinations. Only an intact artifact from the same row may be replaced,
+including a previous failure. An artifact publication failure blocks that
+row, revokes its success and leaves other rows eligible to publish. Preserve
+or move aside legacy, edited or unrelated files before retrying.
+
+JSON records `row`, `artifact_checksum`, `source_sha`, the initial `dirty`
+flag, `toolchain`, `os`, `command`, `exit_code` (null without an exit code),
+`verdict`, `stdout_sha256`, `stderr_sha256`, `stdout_excerpt`, `stderr_excerpt`
+and `fingerprint`. Digests cover the complete streams. Excerpts decode up to
+4096 bytes with UTF-8 replacement. Stdout keeps the beginning. Stderr and
+failure diagnostics keep the first 512 and last 3584 bytes of long output.
+Keep secrets out of commands and diagnostic output.
+
+Two optional fields consume complete UTF-8 stdout within that bound.
+`dependency_tree` requires a nonempty tree printed by the command.
+`script_exit_code` requires a decimal status from 0 through 255. The wrapper
+sends the script's diagnostics to stderr and prints the inner status before
+asserting it. Missing or truncated evidence prevents a pass.
+
+- P5-5 runs the signed host pipeline and prints its tree.
+  `core_workspace_dependencies` separately compares depth-one normal edges
+  with workspace roots across all features and targets and checks `store`.
+- P5-6 keeps the literal `rg` scan. It sets `external.reuse = false` because
+  user and parent ignore files can change its result. This optional boolean
+  defaults to true on executable commands. `apps_no_test_limit_callers`
+  searches tracked files first, then includes non-ignored untracked files
+  in a second Git search. A single `--untracked` search can omit tracked
+  files covered by an ignore rule.
+- `diff_v1_tests` stays external until P5-6 binds exact test keys.
+  `product_features` needs the actual selections and trees. The reference
+  script prints only `ok` on success. Its six fault controls can already
+  specify a checkable script status.
 
 ### Rust tests
 
@@ -237,7 +278,7 @@ Each SHA-256 fingerprint covers the following inputs.
 - Every workspace member's manifest, the root manifest and lockfile,
   `rust-toolchain.toml`, the tool's manifest and lockfile and the row's
   declared files. Command directories include tracked and non-ignored
-  untracked files recursively. Member manifests matter because Cargo can unify features.
+  untracked files recursively. Command file digests include Unix execute bits. Member manifests matter because Cargo can unify features.
 - The row's original TOML from its header to the next row or EOF, its own
   literal command or sorted test features and profile, OS, architecture, nextest version and
   `-Vv` from `RUSTC` or `rustc`. Commit and dirty state describe the origin.
@@ -255,8 +296,13 @@ Each SHA-256 fingerprint covers the following inputs.
   `CARGO_BIN_NAME`, `CARGO_PRIMARY_PACKAGE`) and `PROPTEST_*` from child
   commands and excludes them from identity. If any `PROPTEST_*` was set, a
   text or JSON notice reports it. Cargo config that would inject these
-  variables through `[env]` blocks the run. Commands also hash `PATH`,
-  `BASH_ENV`, `CRATE` and `RIPGREP_CONFIG_PATH`.
+  variables through `[env]` blocks the run. Commands also hash `PATH` and
+  `RIPGREP_CONFIG_PATH`. Per-session paths such as fnm's
+  `fnm_multishells/<pid>_<timestamp>/bin` can cause a safe cache miss
+  between shells. No PATH component is normalized away.
+- Clippy commands include `CLIPPY_CONF_DIR`, `clippy.toml` and
+  `.clippy.toml` at the workspace root, the override directory and their
+  ancestors, including ignored files.
 
 Sorted names are length-framed and paired with fixed-size digests. After
 classifying tests and commands, the tool checks the inputs again per row. Changed
@@ -273,7 +319,7 @@ skip in the execution report revokes the affected row's success for unchanged
 inputs, including a cache hit sharing that test. A deliberate `--skip-heavy`
 does not revoke evidence. After a complete JUnit
 report each passing row can publish even if a different row failed. Each
-record is published by temporary file and rename. Publication errors block
+record is published by temporary file and rename. A shared ledger failure blocks
 the run. Failed commands also revoke an unchanged success. Records include
 the origin, environment, fingerprint, JUnit or command artifact path
 and SHA-256, Unix time in nanoseconds and a checksum. A command hit requires

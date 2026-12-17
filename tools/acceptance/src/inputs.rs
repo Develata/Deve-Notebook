@@ -103,8 +103,8 @@ fn check_nextest(value: &toml::Value) -> Result<()> {
     Ok(())
 }
 
-fn configuration(root: &Path) -> Result<DigestMap> {
-    let mut config = DigestMap::new();
+fn configuration(root: &Path) -> Result<BTreeMap<String, CachedFile>> {
+    let mut config = BTreeMap::new();
     let mut dirs = root
         .ancestors()
         .enumerate()
@@ -152,9 +152,48 @@ fn configuration(root: &Path) -> Result<DigestMap> {
                 .into());
             }
         }
-        config.insert(label, Sha256::digest(bytes).into());
+        config.insert(label, CachedFile::new(&path, &bytes, BTreeSet::new())?);
     }
     Ok(config)
+}
+
+#[cfg(unix)]
+fn executable_bits(path: &Path) -> Result<u8> {
+    use std::os::unix::fs::PermissionsExt;
+    Ok((fs::metadata(path)?.permissions().mode() & 0o111) as u8)
+}
+
+#[cfg(not(unix))]
+fn executable_bits(_: &Path) -> Result<u8> {
+    Ok(0)
+}
+
+struct CachedFile {
+    digest: [u8; 32],
+    executable: u8,
+    names: BTreeSet<String>,
+}
+
+impl CachedFile {
+    fn new(path: &Path, bytes: &[u8], names: BTreeSet<String>) -> Result<Self> {
+        Ok(Self {
+            digest: Sha256::digest(bytes).into(),
+            executable: executable_bits(path)?,
+            names,
+        })
+    }
+
+    fn digest(&self, row: &Row) -> [u8; 32] {
+        if row.command().is_some() {
+            Sha256::new()
+                .chain_update(self.digest)
+                .chain_update([self.executable])
+                .finalize()
+                .into()
+        } else {
+            self.digest
+        }
+    }
 }
 
 pub struct Workspace<'a> {
@@ -164,10 +203,10 @@ pub struct Workspace<'a> {
     edges: BTreeMap<PathBuf, Vec<PathBuf>>,
     files: BTreeSet<String>,
     features: BTreeSet<String>,
-    config: DigestMap,
+    config: BTreeMap<String, CachedFile>,
     scanned: BTreeMap<PathBuf, Result<scan::References>>,
     present: BTreeSet<String>,
-    cache: BTreeMap<String, ([u8; 32], BTreeSet<String>)>,
+    cache: BTreeMap<String, CachedFile>,
 }
 
 impl<'a> Workspace<'a> {
@@ -332,6 +371,16 @@ impl<'a> Workspace<'a> {
                     );
                 }
             }
+            for input in &row.inputs {
+                if self.root.join(input).is_dir()
+                    && !self.files.iter().any(|p| Path::new(p).starts_with(input))
+                {
+                    report.warnings.push(format!(
+                        "{}: input directory {input:?} has no tracked or non-ignored files",
+                        row.id
+                    ));
+                }
+            }
             let bound = self.packages(row);
             for dir in self.closure(row) {
                 let files = match &self.scanned[dir] {
@@ -426,9 +475,35 @@ impl<'a> Workspace<'a> {
     }
 
     pub fn fingerprint(&mut self, row: &Row, source: &Source) -> Result<Fingerprint> {
-        let mut fp = Fingerprint(self.config.clone());
+        let mut fp = Fingerprint(
+            self.config
+                .iter()
+                .map(|(label, file)| (label.clone(), file.digest(row)))
+                .collect(),
+        );
+        let clippy = row
+            .command()
+            .is_some_and(|cmd| cmd.split_whitespace().any(|word| word == "clippy"));
         if let Some(command) = row.command() {
             fp.add("bash -c", command.as_bytes());
+            if clippy {
+                let override_dir = env::var_os("CLIPPY_CONF_DIR").map(|dir| self.root.join(dir));
+                for base in std::iter::once(self.root).chain(override_dir.as_deref()) {
+                    for dir in base.ancestors() {
+                        for file in ["clippy.toml", ".clippy.toml"] {
+                            let path = dir.join(file);
+                            if path.try_exists()? {
+                                let config =
+                                    CachedFile::new(&path, &fs::read(&path)?, BTreeSet::new())?;
+                                fp.0.insert(
+                                    format!("clippy {}", path.display()),
+                                    config.digest(row),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
         } else {
             fp.add("build", row.build().to_string().as_bytes());
         }
@@ -445,26 +520,29 @@ impl<'a> Workspace<'a> {
                 {
                     return Err(format!("input outside repository: {path}").into());
                 }
-                let bytes = fs::read(absolute).map_err(|e| format!("{path}: {e}"))?;
-                let names = if path.ends_with(".rs") {
+                let bytes = fs::read(&absolute).map_err(|e| format!("{path}: {e}"))?;
+                // Tool sources invalidate every row on edit, but their string
+                // literals are not environment reads by the package under test.
+                let names = if path.ends_with(".rs") && !path.starts_with("tools/acceptance/src/") {
                     scan::environment(std::str::from_utf8(&bytes)?, &self.present)
                 } else {
                     BTreeSet::new()
                 };
                 self.cache
-                    .insert(path.clone(), (Sha256::digest(bytes).into(), names));
+                    .insert(path.clone(), CachedFile::new(&absolute, &bytes, names)?);
             }
-            let (digest, names) = &self.cache[&path];
-            literals.extend(names.iter().cloned());
-            fp.0.insert(format!("file {path}"), *digest);
+            let file = &self.cache[&path];
+            literals.extend(file.names.iter().cloned());
+            fp.0.insert(format!("file {path}"), file.digest(row));
         }
         for (key, value) in env::vars_os() {
             let key = key.to_string_lossy();
+            if row.command().is_some() && environment::shell_override(&key) {
+                continue;
+            }
             let shell = row.command().is_some()
-                && matches!(
-                    key.as_ref(),
-                    "PATH" | "BASH_ENV" | "CRATE" | "RIPGREP_CONFIG_PATH"
-                );
+                && (matches!(key.as_ref(), "PATH" | "RIPGREP_CONFIG_PATH")
+                    || clippy && key == "CLIPPY_CONF_DIR");
             if environment::tracked(&key, shell || literals.contains(key.as_ref())) {
                 fp.add(&format!("env {key}"), value.as_encoded_bytes());
             }

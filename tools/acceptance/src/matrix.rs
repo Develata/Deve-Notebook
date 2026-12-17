@@ -63,6 +63,7 @@ pub struct Finding {
 pub struct Report {
     pub counts: Counts,
     pub findings: Vec<Finding>,
+    pub warnings: Vec<String>,
 }
 
 impl Report {
@@ -151,7 +152,8 @@ pub fn lint(input: &str, repo: &Path, matrix: &Path) -> Report {
         flow.choice("audience", AUDIENCES);
         flow.choice("phase", PHASES);
         let item = flow.choice("due", &due);
-        let executable = table.get("mode").and_then(Value::as_str) == Some("automated")
+        let executable = table.get("lane").and_then(Value::as_str) != Some("external")
+            && table.get("mode").and_then(Value::as_str) == Some("automated")
             && table
                 .get("external")
                 .and_then(|e| e.get("command"))
@@ -160,9 +162,6 @@ pub fn lint(input: &str, repo: &Path, matrix: &Path) -> Report {
         if executable {
             if packages.is_empty() && !table.contains_key("inputs") {
                 flow.add("missing_inputs", "command requires packages or inputs");
-            }
-            if table.get("lane").and_then(Value::as_str) == Some("external") {
-                flow.add("command_lane", "external lane cannot run commands");
             }
         } else if table.contains_key("packages") {
             flow.add(
@@ -352,7 +351,7 @@ fn check_evidence(flow: &mut Fields<'_, '_>, closed_item: Option<&str>, executab
         flow.add("conflicting_evidence", "choose tests or external evidence");
     }
     check_tests(flow);
-    check_external(flow, kind, mode);
+    check_external(flow, kind, mode, executable);
 }
 
 fn check_tests(flow: &mut Fields<'_, '_>) {
@@ -387,22 +386,36 @@ fn check_tests(flow: &mut Fields<'_, '_>) {
     }
 }
 
-fn check_external(flow: &mut Fields<'_, '_>, kind: Option<&str>, mode: Option<&str>) {
+fn check_external(
+    flow: &mut Fields<'_, '_>,
+    kind: Option<&str>,
+    mode: Option<&str>,
+    executable: bool,
+) {
     if let Some(external) = flow.value("external", false) {
         let location = format!("{}.external", flow.location);
         if let Some(table) = external.as_table() {
             let mut external = Fields::new(table, &location, flow.report);
-            external.reject_unknown(&["artifact", "fields", "command"]);
+            external.reject_unknown(&["artifact", "fields", "command", "reuse"]);
+            if let Some(reuse) = external.value("reuse", false)
+                && (!executable || !reuse.is_bool())
+            {
+                external.add(
+                    "invalid_reuse",
+                    "reuse must be a boolean on an executable command",
+                );
+            }
             if let Some(path) = external.string("artifact", true) {
                 let literal = path.replace("{source_sha}", "sha").replace("{os}", "os");
-                if literal.contains(['\\', ':', '{', '}'])
+                if !path.starts_with("target/acceptance/")
+                    || literal.contains(['\\', ':', '{', '}'])
                     || literal
                         .split('/')
                         .any(|p| matches!(p, "" | "." | "..") || p.eq_ignore_ascii_case(".git"))
                 {
                     external.add(
                         "artifact_path",
-                        "expected a relative artifact path using only {source_sha} and {os}",
+                        "expected a relative artifact path under target/acceptance/ using only {source_sha} and {os}",
                     );
                 }
             }
@@ -428,7 +441,7 @@ fn check_external(flow: &mut Fields<'_, '_>, kind: Option<&str>, mode: Option<&s
             }
             if command.is_some() {
                 required.push("command");
-                if mode == Some("automated") {
+                if executable {
                     for field in &fields {
                         if !crate::command::FIELDS.contains(field) {
                             external

@@ -1,3 +1,5 @@
+#[path = "check/clauses.rs"]
+mod clauses;
 #[path = "check/commands.rs"]
 mod commands;
 
