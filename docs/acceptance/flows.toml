@@ -553,11 +553,15 @@ state = "planned"
 mode = "automated"
 lane = "pr"
 inputs = ["Cargo.lock"]
-external = { artifact = "target/acceptance/{source_sha}/p5-5/core_dependency_boundary.json", command = "set -o pipefail\ncargo tree --locked -p deve-core -e normal --prefix none --depth 1 | awk 'NR > 1 && $1 == \"deve-crdt\" { found = 1 } END { exit found }' || exit $?\ncargo tree --locked -p deve-core -e normal --prefix none --depth 1", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "dependency_tree"] }
+external = { artifact = "target/acceptance/{source_sha}/p5-5/core_dependency_boundary.json", command = '''
+set -o pipefail
+cargo tree --locked -p deve-core -e normal --prefix none --depth 1 |
+awk '{ print } NR > 1 && $1 == "deve-crdt" { found = 1 } END { exit found }'
+''', fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "dependency_tree"] }
 
 [[flows]]
 id = "core_workspace_dependencies"
-outcome = "Across all features and targets, the direct normal workspace dependencies of deve-core are exactly deve-ledger with store and deve-model."
+outcome = "Only deve-ledger and deve-model are direct project dependencies of deve-core across all features, targets and build edges, with store enabled even without default features."
 surface = "external"
 audience = "both"
 phase = "2"
@@ -571,20 +575,34 @@ lane = "pr"
 inputs = ["Cargo.lock"]
 external = { artifact = "target/acceptance/{source_sha}/p5-5/core_workspace_dependencies.json", command = '''
 set -o pipefail
-members=$(cargo tree --locked --workspace --all-features --target all -e normal --depth 0 --prefix none) || exit $?
-cargo tree --locked -p deve-core --all-features --target all -e normal --depth 1 --prefix none --format '{p}|{f}' |
-members="$members" awk -F '[|]' '
-  BEGIN { n = split(ENVIRON["members"], roots, "\n"); for (i = 1; i <= n; i++) member[roots[i]] = 1 }
-  { print }
-  NF != 2 { bad = 1 }
-  NR == 1 { if ($1 !~ /^deve-core v/ || !($1 in member)) bad = 1; next }
-  $1 in member {
-    if ($1 ~ /^deve-ledger v/ && $2 ~ /(^|,)store(,|$)/) ledger = 1
-    else if ($1 ~ /^deve-model v/) model = 1
-    else bad = 1
-  }
-  END { exit (bad || !ledger || !model) }
-'
+members=$(cargo tree --locked --workspace --all-features --target all -e normal,build --depth 0 --prefix none) || exit $?
+check_tree() {
+  cargo tree --locked -p deve-core --depth 1 --prefix none --format '{p}|{f}' "$@" |
+  members="$members" awk -F '[|]' '
+    BEGIN {
+      n = split(ENVIRON["members"], roots, "\n")
+      for (i = 1; i <= n; i++) {
+        member[roots[i]] = 1
+        split(roots[i], parts, " ")
+        names[parts[1]] = 1
+      }
+    }
+    { print }
+    NF != 2 { bad = 1 }
+    NR == 1 { if ($1 !~ /^deve-core v/ || !($1 in member)) bad = 1; next }
+    $1 in member {
+      if ($1 ~ /^deve-ledger v/ && $2 ~ /(^|,)store(,|$)/) ledger = 1
+      else if ($1 ~ /^deve-model v/) model = 1
+      else bad = 1
+      next
+    }
+    { split($1, parts, " "); if (parts[1] in names || parts[1] ~ /^deve-/) bad = 1 }
+    END { exit (bad || !ledger || !model) }
+  '
+}
+check_tree --all-features --target all -e normal,build || exit $?
+# Build edges cannot supply a missing normal dependency or its store feature.
+check_tree --no-default-features -e normal
 ''', fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "dependency_tree", "stdout_excerpt"] }
 
 
@@ -1819,7 +1837,7 @@ external = { artifact = "target/acceptance/{source_sha}/p5-6/apps_without_test_l
 
 [[flows]]
 id = "apps_no_test_limit_callers"
-outcome = "Neither with_diff_limits nor for_tests occurs in tracked or non-ignored untracked files under apps/."
+outcome = "Neither with_diff_limits nor for_tests occurs in any file under apps/, including ignored files and symlink targets."
 surface = "external"
 audience = "both"
 phase = "2"
@@ -1831,13 +1849,10 @@ state = "planned"
 mode = "automated"
 lane = "pr"
 inputs = ["apps"]
-external = { artifact = "target/acceptance/{source_sha}/p5-6/apps_no_test_limit_callers.json", command = '''
-absent() {
-  rc=0
-  git grep -a -n -E "$@" -e 'with_diff_limits|for_tests' -- apps/ || rc=$?
-  test "$rc" -eq 1
-}
-absent && absent --untracked --exclude-standard
+external = { artifact = "target/acceptance/{source_sha}/p5-6/apps_no_test_limit_callers.json", reuse = false, command = '''
+rc=0
+rg --no-config --no-ignore --hidden --follow --text --encoding none -n 'with_diff_limits|for_tests' apps/ || rc=$?
+test "$rc" -eq 1
 ''', fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "stdout_excerpt"] }
 
 [[flows]]

@@ -474,6 +474,28 @@ impl<'a> Workspace<'a> {
         Ok(paths)
     }
 
+    fn clippy_configs(&self, row: &Row, fp: &mut Fingerprint) -> Result<()> {
+        // Each linted member starts lookup at its own manifest directory.
+        // Read candidate files directly, including those ignored by Git.
+        let mut dirs: BTreeSet<_> = self.root.ancestors().map(Path::to_owned).collect();
+        if let Some(dir) = env::var_os("CLIPPY_CONF_DIR") {
+            dirs.extend(self.root.join(dir).ancestors().map(Path::to_owned));
+        }
+        for package in self.closure(row) {
+            dirs.extend(package.ancestors().map(|dir| self.root.join(dir)));
+        }
+        for dir in dirs {
+            for file in ["clippy.toml", ".clippy.toml"] {
+                let path = dir.join(file);
+                if path.try_exists()? {
+                    let config = CachedFile::new(&path, &fs::read(&path)?, BTreeSet::new())?;
+                    fp.0.insert(format!("clippy {}", path.display()), config.digest(row));
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn fingerprint(&mut self, row: &Row, source: &Source) -> Result<Fingerprint> {
         let mut fp = Fingerprint(
             self.config
@@ -487,22 +509,7 @@ impl<'a> Workspace<'a> {
         if let Some(command) = row.command() {
             fp.add("bash -c", command.as_bytes());
             if clippy {
-                let override_dir = env::var_os("CLIPPY_CONF_DIR").map(|dir| self.root.join(dir));
-                for base in std::iter::once(self.root).chain(override_dir.as_deref()) {
-                    for dir in base.ancestors() {
-                        for file in ["clippy.toml", ".clippy.toml"] {
-                            let path = dir.join(file);
-                            if path.try_exists()? {
-                                let config =
-                                    CachedFile::new(&path, &fs::read(&path)?, BTreeSet::new())?;
-                                fp.0.insert(
-                                    format!("clippy {}", path.display()),
-                                    config.digest(row),
-                                );
-                            }
-                        }
-                    }
-                }
+                self.clippy_configs(row, &mut fp)?;
             }
         } else {
             fp.add("build", row.build().to_string().as_bytes());

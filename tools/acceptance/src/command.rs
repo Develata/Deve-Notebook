@@ -55,6 +55,9 @@ fn capture(mut reader: impl Read, head: usize) -> io::Result<Stream> {
             tail.drain(..tail.len().saturating_sub(LIMIT - head));
         }
     }
+    if count > LIMIT as u64 && !tail.is_empty() {
+        prefix.extend_from_slice(b"\n[... omitted ...]\n");
+    }
     prefix.extend(tail);
     Ok(Stream {
         sha: format!("{:x}", hash.finalize()),
@@ -281,16 +284,22 @@ impl Run {
             "stdout_sha256": self.stdout.sha, "stderr_sha256": self.stderr.sha,
             "stdout_excerpt": self.stdout.excerpt, "stderr_excerpt": self.stderr.excerpt, "fingerprint": fp,
         });
+        let mut missing = None;
         for field in &external.fields {
             let text = self.stdout.excerpt.trim();
             let value = match field.as_str() {
-                "script_exit_code" => serde_json::json!(text.parse::<u8>().ok()),
+                "script_exit_code" if text.bytes().all(|b| b.is_ascii_digit()) => {
+                    serde_json::json!(text.parse::<u8>().ok())
+                }
+                "script_exit_code" => serde_json::Value::Null,
                 "dependency_tree" if text.is_empty() => serde_json::Value::Null,
                 "dependency_tree" => serde_json::json!(text),
                 _ => continue,
             };
             if self.verdict == "RAN PASS" && (!self.stdout.complete || value.is_null()) {
-                return Err(format!("missing or incomplete {field} on stdout").into());
+                // Publish this blocked attempt before reporting the failed contract.
+                data["verdict"] = "BLOCKED".into();
+                missing.get_or_insert(field);
             }
             data[field] = if self.stdout.complete {
                 value
@@ -324,6 +333,9 @@ impl Run {
             let _ = fs::remove_file(temp);
         }
         publish?;
+        if let Some(field) = missing {
+            return Err(format!("missing or incomplete {field} on stdout").into());
+        }
         Ok((path, format!("{:x}", Sha256::digest(bytes))))
     }
 }

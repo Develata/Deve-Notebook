@@ -74,6 +74,12 @@ fn command_artifact_reuse_and_local_revocation() {
         rejected["stderr_excerpt"]
             .as_str()
             .unwrap()
+            .contains("\n[... omitted ...]\n")
+    );
+    assert!(
+        rejected["stderr_excerpt"]
+            .as_str()
+            .unwrap()
             .ends_with("final-error")
     );
     assert_eq!(
@@ -486,12 +492,12 @@ fn publish_uses_cargo_target_and_rejects_redirection_or_foreign_files() {
     symlink(f.0.join("docs"), f.0.join("custom/acceptance/link")).unwrap();
     f.write(
         "flows.toml",
-        &COMMANDS.replace("second.json", "link/note.txt"),
+        &COMMANDS.replace("second.json", "link/sub/note.txt"),
     );
     let run = f.with_env(&["check", "--no-reuse"], false, &custom);
     assert_eq!(run["rows"][0]["status"], "RAN PASS");
     assert_eq!(run["rows"][1]["status"], "BLOCKED");
-    assert!(!f.0.join("docs/note.txt").exists());
+    assert!(!f.0.join("docs/sub").exists());
     for path in [
         "Cargo.toml",
         "input.txt",
@@ -575,6 +581,7 @@ fn stdout_contracts_reject_missing_malformed_or_truncated_evidence() {
         ("dependency_tree", "printf %05000d 1"),
         ("script_exit_code", "echo ok"),
         ("script_exit_code", "echo 256"),
+        ("script_exit_code", "echo +4"),
     ] {
         f.write(
             "flows.toml",
@@ -586,5 +593,110 @@ fn stdout_contracts_reject_missing_malformed_or_truncated_evidence() {
         let run = f.run(SECOND, false, false);
         assert_eq!(run["rows"][0]["status"], "BLOCKED");
         assert!(run["rows"][0]["reason"].as_str().unwrap().contains(field));
+    }
+}
+
+#[test]
+fn edited_same_row_artifact_is_preserved() {
+    let f = commands("checksum");
+    f.run(SECOND, true, false);
+    let path = f.0.join("target/acceptance/second.json");
+    let mut data = read(path.clone());
+    data["stdout_excerpt"] = "edited".into();
+    let edited = serde_json::to_vec_pretty(&data).unwrap();
+    fs::write(&path, &edited).unwrap();
+    let blocked = f.run(&["check", "--row", "second", "--no-reuse"], false, false);
+    assert_eq!(blocked["rows"][0]["status"], "BLOCKED");
+    assert_eq!(fs::read(path).unwrap(), edited);
+}
+
+#[test]
+fn missing_field_supersedes_an_earlier_pass() {
+    let f = commands("field-failure");
+    let matrix = |cmd| {
+        second(cmd).replace(
+            "\"command\", \"verdict\"",
+            "\"command\", \"script_exit_code\", \"verdict\"",
+        )
+    };
+    f.write("flows.toml", &matrix("echo 4"));
+    f.run(SECOND, true, false);
+    let artifact = || read(f.0.join("target/acceptance/second.json"));
+    assert_eq!(artifact()["script_exit_code"], 4);
+    f.write("flows.toml", &matrix("true"));
+    let failed = f.run(SECOND, false, false);
+    assert_eq!(failed["rows"][0]["status"], "BLOCKED");
+    assert_eq!(artifact()["verdict"], "BLOCKED");
+    assert_eq!(artifact()["fingerprint"], failed["rows"][0]["fingerprint"]);
+    assert!(artifact()["script_exit_code"].is_null());
+    f.write("flows.toml", &matrix("echo 4"));
+    assert_eq!(f.run(SECOND, true, false)["rows"][0]["status"], "RAN PASS");
+}
+
+#[test]
+fn late_ledger_failure_cannot_leave_a_passing_command_artifact() {
+    let f = commands("late-failure");
+    // Fail pruning after both records have been published.
+    fs::create_dir_all(f.0.join("target")).unwrap();
+    f.write("target/nextest", "not a directory");
+    let failed = f.run(&["check"], false, false);
+    for row in failed["rows"].as_array().unwrap() {
+        assert_eq!(row["status"], "BLOCKED");
+    }
+    let path = f.0.join("target/acceptance/second.json");
+    assert!(!path.exists() || read(path)["verdict"] == "BLOCKED");
+    assert!(f.records().is_empty());
+    fs::rename(f.0.join("target/nextest"), f.0.join("preserved")).unwrap();
+    for row in f.run(&["check"], true, false)["rows"].as_array().unwrap() {
+        assert_eq!(row["status"], "RAN PASS");
+    }
+}
+
+#[test]
+fn clippy_tracks_nested_dependency_configs_even_if_ignored() {
+    let f = commands("nested-clippy");
+    fs::create_dir(f.0.join("crates")).unwrap();
+    fs::rename(f.0.join("helper"), f.0.join("crates/helper")).unwrap();
+    for (path, from, to) in [
+        ("Cargo.toml", "\"helper\"", "\"crates/helper\""),
+        ("sample/Cargo.toml", "../helper", "../crates/helper"),
+        ("crates/helper/Cargo.toml", "../other", "../../other"),
+    ] {
+        f.write(
+            path,
+            &fs::read_to_string(f.0.join(path))
+                .unwrap()
+                .replace(from, to),
+        );
+    }
+    f.write(
+        "flows.toml",
+        &second("cargo clippy --locked -p sample --tests"),
+    );
+    f.write(".git/info/exclude", "crates/helper/.clippy.toml\n");
+    let first = f.run(SECOND, true, false);
+    assert_eq!(first["rows"][0]["status"], "RAN PASS");
+    assert_eq!(
+        f.run(SECOND, true, false)["rows"][0]["status"],
+        "REUSED PASS"
+    );
+    for path in ["crates/clippy.toml", "crates/helper/.clippy.toml"] {
+        f.write(path, "this is = = broken");
+        // Force Cargo to revisit the package without changing its source digest.
+        let src = "crates/helper/src/lib.rs";
+        f.write(src, &fs::read_to_string(f.0.join(src)).unwrap());
+        let failed = f.run(SECOND, false, false);
+        let row = &failed["rows"][0];
+        assert_ne!(row["fingerprint"], first["rows"][0]["fingerprint"]);
+        assert_eq!(row["status"], "NOT TESTED");
+        assert!(
+            row["reason"].as_str().unwrap().contains("clippy.toml"),
+            "{row}"
+        );
+        fs::rename(
+            f.0.join(path),
+            f.0.join(format!("saved-{}", path.replace('/', "-"))),
+        )
+        .unwrap();
     }
 }

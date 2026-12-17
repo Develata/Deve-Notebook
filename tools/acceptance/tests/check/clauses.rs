@@ -77,9 +77,18 @@ fn invoke(f: &Fixture, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
-#[test]
-fn strict_edges_reject_optional_target_missing_and_unexpected_members() {
-    let f = Fixture::new("core-edges");
+const BASE: &str = "\
+[package]
+name='deve-core'
+version='0.1.0'
+edition='2024'
+[dependencies]
+deve-ledger={path='../helper',features=['store']}
+deve-model={path='../other'}
+";
+
+fn core_fixture(name: &str) -> Fixture {
+    let f = Fixture::new(name);
     f.write(
         "Cargo.toml",
         "[workspace]\nresolver='3'\nmembers=['sample','helper','other','extra']\n",
@@ -93,7 +102,13 @@ fn strict_edges_reject_optional_target_missing_and_unexpected_members() {
     ] {
         f.write(&format!("{dir}/Cargo.toml"), &format!("[package]\nname='{package}'\nversion='0.1.0'\nedition='2024'\n[features]\nstore=[]\n"));
     }
-    let base = "[package]\nname='deve-core'\nversion='0.1.0'\nedition='2024'\n[dependencies]\ndeve-ledger={path='../helper',features=['store']}\ndeve-model={path='../other'}\n";
+    f.write("sample/Cargo.toml", BASE);
+    f
+}
+
+#[test]
+fn strict_edges_reject_optional_target_missing_and_unexpected_members() {
+    let f = core_fixture("core-edges");
     let id = "core_workspace_dependencies";
     let check = |manifest: &str, ok| {
         f.write("sample/Cargo.toml", manifest);
@@ -104,7 +119,7 @@ fn strict_edges_reject_optional_target_missing_and_unexpected_members() {
         );
     };
     check(
-        &format!("{base}[dev-dependencies]\ndeve-crdt={{path='../extra'}}\n"),
+        &format!("{BASE}[dev-dependencies]\ndeve-crdt={{path='../extra'}}\n"),
         true,
     );
     let tree = artifact(&f, id);
@@ -118,7 +133,7 @@ fn strict_edges_reject_optional_target_missing_and_unexpected_members() {
         "deve-crdt={path='../extra',optional=true}\n[features]\nopt=['dep:deve-crdt']",
         "[target.'cfg(windows)'.dependencies]\ndeve-crdt={path='../extra'}",
     ] {
-        check(&format!("{base}{extra}"), false);
+        check(&format!("{BASE}{extra}"), false);
         assert!(
             artifact(&f, id)["dependency_tree"]
                 .as_str()
@@ -135,13 +150,146 @@ fn strict_edges_reject_optional_target_missing_and_unexpected_members() {
             "RAN PASS"
         );
     }
-    check(&base.replace(",features=['store']", ""), false);
-    check(base.split_once("deve-model=").unwrap().0, false);
+    check(&BASE.replace(",features=['store']", ""), false);
+    check(BASE.split_once("deve-model=").unwrap().0, false);
     f.write(
         "extra/Cargo.toml",
         "[package]\nname='unexpected'\nversion='0.1.0'\nedition='2024'\n",
     );
-    check(&format!("{base}unexpected={{path='../extra'}}"), false);
+    check(&format!("{BASE}unexpected={{path='../extra'}}"), false);
+}
+
+#[test]
+fn store_cannot_depend_on_a_core_feature() {
+    let f = core_fixture("core-store");
+    let manifest = BASE.replace(",features=['store']", "");
+    f.write(
+        "sample/Cargo.toml",
+        &format!("{manifest}[features]\ntestkit=['deve-ledger/store']\n"),
+    );
+    invoke(&f, &["cargo", "generate-lockfile", "--offline"]);
+    let id = "core_workspace_dependencies";
+    assert_eq!(
+        run(&f, id, "inputs = [\"Cargo.lock\"]", false),
+        "NOT TESTED"
+    );
+    let evidence = artifact(&f, id);
+    let ledgers = evidence["dependency_tree"]
+        .as_str()
+        .unwrap()
+        .lines()
+        .filter(|line| line.starts_with("deve-ledger "))
+        .collect::<Vec<_>>();
+    assert!(ledgers.iter().any(|line| line.ends_with("|store")));
+    assert!(ledgers.iter().any(|line| line.ends_with('|')));
+}
+
+#[test]
+fn strict_edges_include_build_dependencies() {
+    let f = core_fixture("core-build");
+    f.write(
+        "sample/Cargo.toml",
+        &format!("{BASE}[build-dependencies]\ndeve-crdt={{path='../extra'}}\n"),
+    );
+    invoke(&f, &["cargo", "generate-lockfile", "--offline"]);
+    let id = "core_workspace_dependencies";
+    assert_eq!(
+        run(&f, id, "inputs = [\"Cargo.lock\"]", false),
+        "NOT TESTED"
+    );
+    assert!(
+        artifact(&f, id)["dependency_tree"]
+            .as_str()
+            .unwrap()
+            .contains("deve-crdt")
+    );
+}
+
+#[test]
+fn strict_edges_check_the_package_name_of_renamed_git_dependencies() {
+    let f = core_fixture("core-git");
+    // Cargo's directory source replacement keeps the locked Git identity offline.
+    fs::create_dir_all(f.0.join("vendor/lib/src")).unwrap();
+    fs::create_dir_all(f.0.join(".cargo")).unwrap();
+    f.write("vendor/lib/src/lib.rs", "");
+    f.write(
+        "vendor/lib/.cargo-checksum.json",
+        r#"{"files":{},"package":null}"#,
+    );
+    let url = "https://example.invalid/fixture";
+    f.write(
+        ".cargo/config.toml",
+        &format!(
+            "[source.remote]\ngit='{url}'\nreplace-with='local'\n\
+         [source.local]\ndirectory='vendor'\n[net]\noffline=true\n"
+        ),
+    );
+    invoke(&f, &["cargo", "generate-lockfile", "--offline"]);
+    let lock = fs::read_to_string(f.0.join("Cargo.lock")).unwrap();
+    let id = "core_workspace_dependencies";
+    for (name, allowed) in [
+        ("ordinary", true),
+        ("deve-crdt", false),
+        ("deve-new", false),
+        ("peer", false),
+    ] {
+        if name == "peer" {
+            f.write(
+                "extra/Cargo.toml",
+                "[package]\nname='peer'\nversion='0.1.0'\nedition='2024'\n",
+            );
+        }
+        f.write(
+            "vendor/lib/Cargo.toml",
+            &format!("[package]\nname='{name}'\nversion='0.2.0'\nedition='2024'\n"),
+        );
+        f.write(
+            "sample/Cargo.toml",
+            &format!("{BASE}alias={{package='{name}',git='{url}'}}\n"),
+        );
+        let mut updated = lock.replace(
+            "dependencies = [",
+            &format!("dependencies = [\n \"{name} 0.2.0\","),
+        );
+        if name == "peer" {
+            updated = updated.replace("deve-crdt", "peer");
+        }
+        f.write("Cargo.lock", &format!(
+            "{updated}\n[[package]]\nname='{name}'\nversion='0.2.0'\nsource='git+{url}#{:040}'\n", 1
+        ));
+        assert_eq!(
+            run(&f, id, "inputs = [\"Cargo.lock\"]", allowed),
+            if allowed { "RAN PASS" } else { "NOT TESTED" }
+        );
+        let tree = artifact(&f, id);
+        assert!(
+            tree["dependency_tree"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("{name} v0.2.0 ({url}#")),
+            "{tree}"
+        );
+    }
+}
+
+#[test]
+fn signed_boundary_records_the_single_tree_it_checked() {
+    let f = core_fixture("core-single-tree");
+    invoke(&f, &["cargo", "generate-lockfile", "--offline"]);
+    let id = "core_dependency_boundary";
+    bind(&f, id, "inputs = [\"Cargo.lock\"]");
+    let matrix = fs::read_to_string(f.0.join("flows.toml")).unwrap();
+    let fake = "cargo() { echo call >> calls; echo 'deve-core v1'; }";
+    f.write(
+        "flows.toml",
+        &matrix.replace("command = \"", &format!("command = \"{fake}\\n")),
+    );
+    assert_eq!(
+        f.run(&["check", "--row", id], true, false)["rows"][0]["status"],
+        "RAN PASS"
+    );
+    assert_eq!(fs::read_to_string(f.0.join("calls")).unwrap(), "call\n");
+    assert_eq!(artifact(&f, id)["dependency_tree"], "deve-core v1");
 }
 
 #[test]
@@ -166,12 +314,61 @@ fn strict_app_scan_reads_ignored_tracked_and_hidden_untracked_callers() {
     f.write(".gitignore", "/target/\napps/caller.rs\napps/ignored.rs\n");
     assert_eq!(run(&f, id, inputs, false), "NOT TESTED");
     f.write("apps/caller.rs", "fn normal() {}");
+    assert_eq!(run(&f, id, inputs, true), "RAN PASS");
     f.write("apps/ignored.rs", "for_tests()");
+    assert_eq!(run(&f, id, inputs, false), "NOT TESTED");
+    // A BOM must not make the scanner transcode away matching bytes.
+    fs::write(f.0.join("apps/ignored.rs"), b"\xff\xfe\0for_tests()").unwrap();
+    assert_eq!(run(&f, id, inputs, false), "NOT TESTED");
+    f.write("apps/ignored.rs", "");
+    assert_eq!(run(&f, id, inputs, true), "RAN PASS");
     assert_eq!(run(&f, id, inputs, true), "RAN PASS");
     f.write("apps/.hidden.rs", "x::for_tests()");
     assert_eq!(run(&f, id, inputs, false), "NOT TESTED");
     f.write("apps/.hidden.rs", "with_diff_limits()");
     assert_eq!(run(&f, id, inputs, false), "NOT TESTED");
+}
+
+#[test]
+fn strict_scan_reads_disk_even_when_git_trusts_the_index() {
+    let f = Fixture::new("apps-index");
+    fs::create_dir(f.0.join("apps")).unwrap();
+    f.write("apps/main.rs", "");
+    invoke(&f, &["git", "add", "apps"]);
+    invoke(
+        &f,
+        &["git", "update-index", "--assume-unchanged", "apps/main.rs"],
+    );
+    f.write(".git/info/exclude", "apps/main.rs\n");
+    f.write("apps/main.rs", "DiffLimits::for_tests()");
+    assert_eq!(
+        run(
+            &f,
+            "apps_no_test_limit_callers",
+            "inputs = [\"apps\"]",
+            false
+        ),
+        "NOT TESTED"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn strict_scan_follows_a_tracked_link_outside_apps() {
+    let f = Fixture::new("apps-link");
+    fs::create_dir(f.0.join("apps")).unwrap();
+    f.write("shared.rs", "with_diff_limits()");
+    std::os::unix::fs::symlink("../shared.rs", f.0.join("apps/link.rs")).unwrap();
+    invoke(&f, &["git", "add", "apps", "shared.rs"]);
+    assert_eq!(
+        run(
+            &f,
+            "apps_no_test_limit_callers",
+            "inputs = [\"apps\"]",
+            false
+        ),
+        "NOT TESTED"
+    );
 }
 
 #[test]

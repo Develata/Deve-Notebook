@@ -444,6 +444,52 @@ impl Execution<'_> {
         for (id, fp) in revoke {
             ledger.revoke(id, fp)?;
         }
+        if let Err(error) = self.publish(completed, report) {
+            // A shared ledger or retention failure blocks all fresh passes.
+            // Supersede command evidence and revoke any records already renamed
+            // while still holding the publication lock.
+            for job in completed.iter_mut().flat_map(|(jobs, _)| jobs) {
+                if job.result.status != "RAN PASS" {
+                    continue;
+                }
+                let Some(command) = &mut job.command else {
+                    continue;
+                };
+                command.verdict = "BLOCKED";
+                let id = &job.row.id;
+                let fp = job.result.fingerprint.as_deref().unwrap();
+                let external = job.row.external.as_ref().unwrap();
+                if let Err(e) = command.publish(root, self.target, id, external, source, fp) {
+                    report.add(
+                        "environment",
+                        id,
+                        format!("cannot mark artifact blocked: {e}"),
+                    );
+                }
+                if let Err(e) = ledger.revoke(id, fp) {
+                    report.add(
+                        "environment",
+                        id,
+                        format!("cannot revoke command pass: {e}"),
+                    );
+                }
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn publish(
+        &self,
+        completed: &mut [(Vec<Job>, Option<nextest::Run>)],
+        report: &mut Report,
+    ) -> Result<()> {
+        let Self {
+            root,
+            source,
+            ledger,
+            ..
+        } = *self;
         let mut pending = Vec::new();
         for (jobs, run) in completed.iter_mut() {
             for job in jobs {
@@ -454,7 +500,7 @@ impl Execution<'_> {
                     match command.publish(root, self.target, &job.row.id, external, source, fp) {
                         Ok((path, sha)) => Evidence::Command(path, sha),
                         Err(error) => {
-                            let reason = format!("artifact publication failed: {error}");
+                            let reason = format!("command evidence failed: {error}");
                             report.add("environment", &job.row.id, &reason);
                             job.result.block(format!("{}, {reason}", job.result.reason));
                             ledger

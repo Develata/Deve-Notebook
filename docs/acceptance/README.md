@@ -197,15 +197,23 @@ A spawn error always leaves `execution_checked` false. Before and after
 each command, the tool compares Git index entries and the unstaged binary
 diff, including pre-existing edits. A change fails the command and produces
 a finding even outside declared inputs. The tool leaves the edit in place.
-Avoid concurrent edits during verification.
+This comparison detects changes during one invocation. If a command rewrites
+a tracked non-input file, a retry with the new bytes already present can
+pass because the snapshots agree. Restoring that file later does not
+invalidate the retry's fingerprint. Resolve the original finding before
+retrying and avoid concurrent edits during verification.
 
 For publication, `target/` means the target directory reported by Cargo,
 including a custom directory or a symlinked target. The rest of the path
 expands `{source_sha}` and `{os}`. Choose a dedicated output outside the
 inputs. The tool rejects redirections below the target root and tracked
 destinations. Only an intact artifact from the same row may be replaced,
-including a previous failure. An artifact publication failure blocks that
-row, revokes its success and leaves other rows eligible to publish. Preserve
+including a previous failure. Missing or incomplete fields on exit 0 replace
+an earlier pass with a `BLOCKED` artifact for this attempt. A publication
+failure blocks that row, revokes its success and leaves other rows eligible
+to publish. If a later ledger or retention step fails, the tool marks fresh
+command passes `BLOCKED` and revokes their records under the same lock.
+It reports any failures of those writes. Preserve
 or move aside legacy, edited or unrelated files before retrying.
 
 JSON records `row`, `artifact_checksum`, `source_sha`, the initial `dirty`
@@ -213,24 +221,29 @@ flag, `toolchain`, `os`, `command`, `exit_code` (null without an exit code),
 `verdict`, `stdout_sha256`, `stderr_sha256`, `stdout_excerpt`, `stderr_excerpt`
 and `fingerprint`. Digests cover the complete streams. Excerpts decode up to
 4096 bytes with UTF-8 replacement. Stdout keeps the beginning. Stderr and
-failure diagnostics keep the first 512 and last 3584 bytes of long output.
+failure diagnostics keep the first 512 and last 3584 bytes of long output
+with a separate `[... omitted ...]` line between them.
 Keep secrets out of commands and diagnostic output.
 
 Two optional fields consume complete UTF-8 stdout within that bound.
 `dependency_tree` requires a nonempty tree printed by the command.
-`script_exit_code` requires a decimal status from 0 through 255. The wrapper
+`script_exit_code` requires ASCII decimal digits without a sign, from 0
+through 255, after trimming surrounding whitespace. The wrapper
 sends the script's diagnostics to stderr and prints the inner status before
 asserting it. Missing or truncated evidence prevents a pass.
 
-- P5-5 runs the signed host pipeline and prints its tree.
-  `core_workspace_dependencies` separately compares depth-one normal edges
-  with workspace roots across all features and targets and checks `store`.
-- P5-6 keeps the literal `rg` scan. It sets `external.reuse = false` because
-  user and parent ignore files can change its result. This optional boolean
-  defaults to true on executable commands. `apps_no_test_limit_callers`
-  searches tracked files first, then includes non-ignored untracked files
-  in a second Git search. A single `--untracked` search can omit tracked
-  files covered by an ignore rule.
+- P5-5 records the tree as the signed host pipeline checks it.
+  `core_workspace_dependencies` checks direct normal and build edges across
+  all features and targets. Only `deve-ledger` and `deve-model` may come from
+  the workspace. A nonmember with a member's name or a `deve-` prefix fails
+  even under a dependency alias. The second tree checks normal edges with
+  `--no-default-features` so a feature or build dependency cannot supply
+  a missing `deve-ledger[store]` or `deve-model`. Both trees are recorded.
+- Both P5-6 scans set `external.reuse = false` (the default is true).
+  User and parent ignore files can affect the literal `rg` scan.
+  `apps_no_test_limit_callers` searches bytes on disk, including hidden,
+  ignored and binary files, follows symlinks and disables ripgrep config
+  and transcoding. Some of these files lie outside the fingerprint.
 - `diff_v1_tests` stays external until P5-6 binds exact test keys.
   `product_features` needs the actual selections and trees. The reference
   script prints only `ok` on success. Its six fault controls can already
@@ -300,9 +313,12 @@ Each SHA-256 fingerprint covers the following inputs.
   `RIPGREP_CONFIG_PATH`. Per-session paths such as fnm's
   `fnm_multishells/<pid>_<timestamp>/bin` can cause a safe cache miss
   between shells. No PATH component is normalized away.
-- Clippy commands include `CLIPPY_CONF_DIR`, `clippy.toml` and
-  `.clippy.toml` at the workspace root, the override directory and their
-  ancestors, including ignored files.
+- Clippy commands include `CLIPPY_CONF_DIR` and both `clippy.toml` and
+  `.clippy.toml` in each package directory in the declared workspace
+  dependency closure, the workspace root, the override directory and
+  all their ancestors, including ignored files. A fingerprint miss reruns
+  the command. Cargo can still cache lint results when a config first
+  appears, so use a fresh target directory for a guaranteed rebuild.
 
 Sorted names are length-framed and paired with fixed-size digests. After
 classifying tests and commands, the tool checks the inputs again per row. Changed
