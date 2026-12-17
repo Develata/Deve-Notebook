@@ -1861,6 +1861,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 inputs = ["docs/research/2026-12-15-p5-diff/diff_v1.py", "docs/research/2026-12-15-p5-diff/trace_digests.py", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+control = { spec = "docs/work/2-p5.md#P5-6 step 2, the diff v1 (2026-12-17)", quote = "a tampered digest fails `--check`" }
 external = { artifact = "target/acceptance/{source_sha}/p5-6/diff_v1_trace_digests_current.json", command = "python3 -I -B docs/research/2026-12-15-p5-diff/trace_digests.py --check", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
 
 [[flows]]
@@ -1877,6 +1878,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 inputs = ["Cargo.lock"]
+control = { spec = "docs/work/2-p5.md#P5-6 step 2, the diff v1 (2026-12-17)", quote = "but fails the parse (1)" }
 external = { artifact = "target/acceptance/{source_sha}/p5-6/workspace_without_similar_parsed.json", command = "python3 -I -c \"import sys, tomllib; d = tomllib.load(open('Cargo.lock', 'rb')); sys.exit(any(p['name'] == 'similar' for p in d['package']))\"", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
 
 [[flows]]
@@ -1894,6 +1896,7 @@ mode = "automated"
 lane = "pr"
 packages = ["deve-core"]
 inputs = ["Cargo.lock"]
+control = { spec = "docs/work/2-p5.md#P5-6 step 2, the diff v1 (2026-12-17)", quote = "the row fails (101) while the workspace gate passes" }
 external = { artifact = "target/acceptance/{source_sha}/p5-6/deve_core_product_lint.json", command = "cargo clippy --locked -p deve-core --lib -- -D warnings", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
 
 [[flows]]
