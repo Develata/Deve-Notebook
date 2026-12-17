@@ -221,6 +221,26 @@ inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_tree_resolution_ambiguity_and_checkout" }]
 
 [[flows]]
+id = "engine_tree_resolve_path"
+outcome = "At a fixed cut, tree.resolve walks a multi-level path one level at a time by parent ID and raw name bytes, from ROOT or TRASH, returning the unique node with its kind, PathNotFound when a level has no match, PathNotADirectory when a document must be descended, and InvalidPath for a refused component."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-5"
+spec = "docs/work/2-s2.md#§7 Names and paths (D48)"
+quote = "Each level looks up `(parent_id, name's raw UTF-8 bytes)`."
+covers = ["R4", "tree.resolve"]
+state = "required"
+mode = "automated"
+lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [
+  { binary = "deve-core::views", test = "pages::views_tree_resolve_and_list_directory_children" },
+  { binary = "deve-core::views", test = "pages::views_tree_resolve_errors_and_trash" },
+]
+
+[[flows]]
 id = "engine_anchor_branch_view"
 outcome = "When a MAIN document read uses an admitted anchor with governance head g7, it returns Xab at a reusable document base."
 surface = "engine"
