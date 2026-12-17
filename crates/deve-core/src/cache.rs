@@ -1,7 +1,7 @@
 //! Current and immutable branch replicas share one byte-budgeted LRU.
 
 use crate::events::{CommitEvent, Interest, RunEdits, ViewChanges, ViewDelta, tree_changes};
-use crate::read::{DocumentPage, ReadError, Scope, document_page};
+use crate::read::{DocumentPage, Scope, document_page};
 use crate::rope::Viewer;
 use crate::version::{self, ViewTarget};
 use deve_ledger::store::{
@@ -313,14 +313,14 @@ impl Views {
         cut: &ReadCut<'_>,
         frontier: &Frontier,
         branch: BranchId,
-        extract: impl FnOnce(&TreeView) -> std::result::Result<T, ReadError>,
-    ) -> std::result::Result<T, ReadError> {
+        extract: impl FnOnce(&TreeView) -> T,
+    ) -> Result<T> {
         self.read(cut, frontier, (ViewTarget::Tree, branch), |replica| {
             let Replica::Tree(view) = replica else {
                 unreachable!("tree entry")
             };
             extract(view)
-        })?
+        })
     }
 
     pub(crate) fn update(&mut self, reader: &Reader, commit: &CommitInfo) -> Result<CommitEvent> {

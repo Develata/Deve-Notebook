@@ -419,8 +419,8 @@ impl Engine {
                     .into_iter()
                     .map(|(name, id)| tree_node(&cut, id, parent, name))
                     .collect::<deve_ledger::store::Result<Vec<_>>>()?;
-                Ok((nodes, more))
-            })?;
+                Ok::<_, ReadError>((nodes, more))
+            })??;
             let next = more.then(|| {
                 let node = nodes.last().expect("nonzero page size");
                 (node.name.clone(), node.id)
@@ -476,7 +476,7 @@ impl Engine {
                     }
                 }
                 Ok((parent, node_kind))
-            })?;
+            })??;
             Ok((version, parent, node_kind))
         })
     }
@@ -529,8 +529,8 @@ impl Engine {
                             .take(limit.get())
                             .map(|(id, entry)| tree_node(&cut, id, entry.parent, &entry.name))
                             .collect::<deve_ledger::store::Result<Vec<_>>>()?;
-                        Ok((nodes, entries.next().is_some()))
-                    })?;
+                        Ok::<_, ReadError>((nodes, entries.next().is_some()))
+                    })??;
                     let next = more.then(|| {
                         SnapshotPosition::Node(nodes.last().expect("nonzero page size").id)
                     });
