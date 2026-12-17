@@ -1,6 +1,7 @@
 //! The single-writer repository engine and its fixed-cut views.
 
 mod cache;
+mod command;
 mod engine;
 mod events;
 mod read;
@@ -8,6 +9,7 @@ mod rope;
 mod version;
 
 pub use cache::ViewWork;
+pub use command::{CommandAnswer, CommandError, DeviceSignError, DeviceSigner, FieldError};
 pub use engine::{Engine, RepoStatus};
 pub use events::{CommitEvent, Subscription, TextChange, TreeChange, ViewChanges, ViewDelta};
 pub use read::{

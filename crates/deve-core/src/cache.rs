@@ -308,6 +308,15 @@ impl Views {
         })
     }
 
+    /// Borrow only with both the live prefix and the writer's R heads proven.
+    pub(crate) fn current_tree(&self, branch: BranchId, heads: &Frontier) -> Option<&TreeView> {
+        let entry = self.get((ViewTarget::Tree, branch))?;
+        let Replica::Tree(tree) = &entry.replica else {
+            return None;
+        };
+        (self.applied == self.tip && entry.heads == *heads).then_some(tree)
+    }
+
     pub(crate) fn tree<T>(
         &mut self,
         cut: &ReadCut<'_>,

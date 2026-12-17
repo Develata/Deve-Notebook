@@ -33,6 +33,31 @@ fn descriptor() -> Descriptor {
     }
 }
 
+struct ViewSigner;
+
+impl deve_core::DeviceSigner for ViewSigner {
+    fn public_key(&self) -> deve_model::SignerKey {
+        key("D1")
+    }
+    fn sign_op_body(&self, body: &[u8]) -> Result<[u8; 64], DeviceSignError> {
+        Ok(sign_op(&seed("D1"), body))
+    }
+}
+
+fn view_engine(
+    store: Store,
+    path: &std::path::Path,
+    budget: u64,
+) -> deve_ledger::store::Result<Engine> {
+    Engine::new(
+        store,
+        path,
+        budget,
+        Box::new(ViewSigner),
+        Box::new(|| Some(100)),
+    )
+}
+
 fn engine(budget: u64) -> (tempfile::TempDir, Engine) {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::create(
@@ -43,7 +68,7 @@ fn engine(budget: u64) -> (tempfile::TempDir, Engine) {
         CLOCK,
     )
     .unwrap();
-    let engine = Engine::new(store, directory.path(), budget).unwrap();
+    let engine = view_engine(store, directory.path(), budget).unwrap();
     (directory, engine)
 }
 

@@ -26,5 +26,9 @@ serde_json.workspace = true
 name = "views"
 path = "tests/views/main.rs"
 
+[[test]]
+name = "commands"
+path = "tests/commands/main.rs"
+
 [lints]
 workspace = true

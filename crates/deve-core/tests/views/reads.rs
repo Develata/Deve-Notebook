@@ -1067,7 +1067,7 @@ fn views_request_status_in_creating_key_namespace() {
     ));
     e.close().unwrap();
     let store = Store::open(dir.path(), repo("R1"), Options::default(), CLOCK).unwrap();
-    let e = Engine::new(store, dir.path(), 0).unwrap();
+    let e = view_engine(store, dir.path(), 0).unwrap();
     assert_eq!(
         e.request_status(init.key, init.digest).unwrap(),
         RequestStatus::Receipt(init)

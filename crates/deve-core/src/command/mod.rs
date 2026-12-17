@@ -1,0 +1,237 @@
+//! Command preparation at the writer cut. No signature is requested here.
+
+mod auth;
+mod graph;
+mod tree;
+
+use crate::cache::Views;
+pub use deve_ledger::store::DeviceSignError;
+use deve_ledger::store::codec::Detail;
+use deve_ledger::store::{
+    CommandCut, CommandSettlement, FramePlan, Prepared, Result, StoreError, identity::GrantAtCut,
+};
+use deve_ledger::{MAX_ANCHOR_MESSAGE_LEN, MAX_ANCHOR_NAME_LEN, MAX_NAME_LEN};
+use deve_model::code::{Code, InvalidParamsReason};
+use deve_model::request::{Command, CommandBase, EditInput};
+use deve_model::{ActorId, NodeId, NodeKind, Op, RepoId, SignerKey};
+
+/// The device adds the op signature domain tag to the bare canonical body.
+pub trait DeviceSigner {
+    /// Key whose grants and session binding the host uses.
+    fn public_key(&self) -> SignerKey;
+    /// Sign one bare body, adding the domain tag exactly once.
+    fn sign_op_body(&self, body: &[u8]) -> std::result::Result<[u8; 64], DeviceSignError>;
+}
+
+/// A caller or writer error outside the settlement protocol.
+#[derive(Debug, thiserror::Error)]
+pub enum CommandError {
+    /// A signed entry belongs on the entry path.
+    #[error("expected a command, got a signed entry")]
+    SignedEntry,
+    /// This build has no builder for the method.
+    #[error("command not implemented in this build")]
+    NotImplemented,
+    /// Original writer failure.
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
+/// Row 1 errors, before any lookup or claim.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FieldError {
+    /// None for whole text until the versioned diff limits exist.
+    InvalidParams(Option<InvalidParamsReason>),
+    /// The main branch cannot be rebound or removed.
+    AliasReserved,
+}
+
+/// The typed answer for the protocol adapter.
+#[derive(Debug, Eq, PartialEq)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "One inline settlement per command"
+)]
+pub enum CommandAnswer {
+    /// A malformed argument, never recorded.
+    FieldError(FieldError),
+    /// The writer's answer, including unrecorded session or clock errors.
+    Settled(CommandSettlement),
+}
+
+pub(crate) fn fields(method: &Command<'_>) -> std::result::Result<(), FieldError> {
+    use Command::*;
+    use InvalidParamsReason::*;
+    let invalid = |reason| FieldError::InvalidParams(Some(reason));
+    match method {
+        TreeRename { node, .. }
+        | TreeMove { node, .. }
+        | TreeDelete { node, .. }
+        | TreeRestore { node, .. }
+            if node.is_reserved() =>
+        {
+            Err(invalid(ReservedNode))
+        }
+        DocCreate { name, .. } | DirCreate { name, .. } | TreeRename { name, .. }
+            if !(1..=MAX_NAME_LEN).contains(&name.len())
+                || matches!(*name, "." | "..")
+                || name.contains(['/', '\0']) =>
+        {
+            Err(invalid(InvalidName))
+        }
+        AnchorCreate { name, .. } if !(1..=MAX_ANCHOR_NAME_LEN).contains(&name.len()) => {
+            Err(invalid(InvalidName))
+        }
+        AnchorCreate { message, .. } if message.len() > MAX_ANCHOR_MESSAGE_LEN => {
+            Err(invalid(MessageTooLong))
+        }
+        BranchAliasPut { name: "main", .. } | BranchAliasRemove { name: "main", .. } => {
+            Err(FieldError::AliasReserved)
+        }
+        DocEdit {
+            input: EditInput::Whole(_),
+            ..
+        } => Err(FieldError::InvalidParams(None)),
+        _ => Ok(()),
+    }
+}
+
+pub(crate) enum Builder<'a> {
+    Create {
+        base: &'a CommandBase,
+        parent: NodeId,
+        name: &'a str,
+        kind: NodeKind,
+    },
+}
+
+pub(crate) struct Session<'a> {
+    pub(crate) key: SignerKey,
+    pub(crate) author: ActorId,
+    pub(crate) repo: RepoId,
+    pub(crate) now: Option<u64>,
+    pub(crate) signer: &'a dyn DeviceSigner,
+}
+
+impl<'a> Builder<'a> {
+    pub(crate) fn for_method(method: &'a Command<'_>) -> Option<Self> {
+        match *method {
+            Command::DocCreate {
+                ref base,
+                parent,
+                name,
+            } => Some(Self::Create {
+                base,
+                parent,
+                name,
+                kind: NodeKind::Doc,
+            }),
+            Command::DirCreate {
+                ref base,
+                parent,
+                name,
+            } => Some(Self::Create {
+                base,
+                parent,
+                name,
+                kind: NodeKind::Dir,
+            }),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn prepare(
+        self,
+        cut: &CommandCut<'_>,
+        views: &Views,
+        session: Session<'a>,
+    ) -> Result<Decision<'a>> {
+        if session.key != session.signer.public_key() {
+            return Ok(Prepared::Unrecorded(Code::CommandNeedsHostSession));
+        }
+        let grants = cut.grants(session.key)?;
+        if !auth::bound(&grants, session.author) {
+            return Ok(Prepared::Unrecorded(Code::AuthorNotBound));
+        }
+        let context = Context {
+            cut,
+            views,
+            session,
+            grants,
+        };
+        match self {
+            Self::Create {
+                base,
+                parent,
+                name,
+                kind,
+            } => context.create(base, parent, name, kind),
+        }
+    }
+}
+
+struct Context<'a, 'cut, 'txn> {
+    cut: &'cut CommandCut<'txn>,
+    views: &'cut Views,
+    session: Session<'a>,
+    grants: Vec<GrantAtCut>,
+}
+
+type Decision<'a> = Prepared<'a, Plan<'a>>;
+
+fn refuse(code: Code, detail: Detail) -> Decision<'static> {
+    Prepared::Refused {
+        code,
+        detail: detail.into(),
+    }
+}
+
+// Only the recipe knows how many bodies its method produces. The cut and
+// temporary graph are gone before the store asks for the first signature.
+enum Recipe {
+    Create(Op),
+}
+
+pub(crate) struct Plan<'a> {
+    signer: &'a dyn DeviceSigner,
+    recipe: Recipe,
+}
+
+impl<'a> Plan<'a> {
+    fn preflight(self, cut: &CommandCut<'_>, mut graph: graph::Graph) -> Result<Decision<'a>> {
+        let mut detail = Detail::None;
+        for index in 0..self.frame_count() {
+            let op = self.body(index)?;
+            let id = match graph.build(cut, &op, index + 1 < self.frame_count())? {
+                Ok(id) => id,
+                Err(too_wide) => return Ok(refuse(Code::BaseNotRepresentable, too_wide)),
+            };
+            match self.recipe {
+                Recipe::Create(_) => detail = Detail::Created(NodeId(id.0)),
+            }
+        }
+        Ok(Prepared::Plan {
+            plan: self,
+            detail: detail.into(),
+        })
+    }
+}
+
+impl FramePlan for Plan<'_> {
+    fn frame_count(&self) -> usize {
+        match self.recipe {
+            Recipe::Create(_) => 1,
+        }
+    }
+
+    fn body(&self, index: usize) -> Result<Op> {
+        match (&self.recipe, index) {
+            (Recipe::Create(op), 0) => Ok(op.clone()),
+            _ => Err(StoreError::StoreCorrupt("command recipe index")),
+        }
+    }
+
+    fn sign(&mut self, _: usize, body: &[u8]) -> std::result::Result<[u8; 64], DeviceSignError> {
+        self.signer.sign_op_body(body)
+    }
+}

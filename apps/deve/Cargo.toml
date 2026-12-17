@@ -15,6 +15,7 @@ default = ["owner"]
 owner = ["dep:age", "dep:bip39"]
 
 [dependencies]
+deve-core.workspace = true
 deve-ledger = { workspace = true, features = ["store"] }
 deve-model.workspace = true
 thiserror.workspace = true

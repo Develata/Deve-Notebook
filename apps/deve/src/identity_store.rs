@@ -1,14 +1,14 @@
-//! Ledger calls shared by init and ordinary signed entries. In P4b one
-//! exclusive Store handle covers status, emptiness and settlement.
+//! Ledger calls shared by init and ordinary signed entries. The writer
+//! checks the request identity and bootstrap rule in one transaction.
 
+use deve_ledger::Descriptor;
 use deve_ledger::store::{
     Clock, Options, Receipt, RequestStatus, Settlement, Store, StoreError,
     codec::RequestKey,
     identity::{AuthorRead, Cut, Grants, IdentityCut, IdentityError},
 };
-use deve_ledger::{Descriptor, parse_frame, verify_op};
 use deve_model::{
-    Payload, RepoId, SignerKey,
+    RepoId, SignerKey,
     request::{RequestError, RequestV1},
 };
 use std::path::Path;
@@ -74,7 +74,7 @@ impl Entry {
 /// Refusal of the entry point, distinct from a recorded B5 rejection.
 #[derive(Debug, thiserror::Error)]
 pub enum SubmitError {
-    /// A new genesis grant requires a completely empty ledger.
+    /// A new genesis grant requires a ledger without admitted operations.
     #[error("InitLedgerNotEmpty")]
     InitLedgerNotEmpty,
     /// A prepared journal batch names a different store instance.
@@ -104,7 +104,7 @@ pub trait IdentityStore: Sized {
     ) -> Result<Self, StoreError>;
     /// Pin of this handle.
     fn repo(&self) -> RepoId;
-    /// Whether the ledger contains neither operations nor requests nor claims.
+    /// Whether the ledger contains no admitted operation.
     fn empty(&self) -> Result<bool, StoreError>;
     /// The recorded status of the given identity.
     fn status(&self, key: RequestKey, digest: [u8; 32]) -> Result<RequestStatus, StoreError>;
@@ -140,7 +140,7 @@ impl IdentityStore for Store {
         Store::repo(self)
     }
     fn empty(&self) -> Result<bool, StoreError> {
-        self.identity_empty()
+        Ok(!self.initialized()?)
     }
     fn status(&self, key: RequestKey, digest: [u8; 32]) -> Result<RequestStatus, StoreError> {
         self.request_status(key, digest)
@@ -155,37 +155,10 @@ impl IdentityStore for Store {
         Store::close(self)
     }
     fn settle(&mut self, entry: &Entry, clock: Clock<'_>) -> Result<Settlement, SubmitError> {
-        if self.repo() == entry.repo {
-            match self.status(entry.key, entry.digest)? {
-                RequestStatus::Receipt(receipt) => return Ok(Settlement::Receipt(receipt)),
-                RequestStatus::RequestConflict => return Ok(Settlement::RequestConflict),
-                _ => {}
-            }
-            if entry
-                .frames
-                .iter()
-                .any(|frame| genesis(frame, self.root_key()))
-                && !self.empty()?
-            {
-                return Err(SubmitError::InitLedgerNotEmpty);
-            }
-        }
         let refs: Vec<_> = entry.frames.iter().map(Vec::as_slice).collect();
-        Ok(self.settle_signed_entry(entry.key, entry.repo, entry.digest, &refs, clock)?)
+        match self.settle_entry(entry.key, entry.repo, entry.digest, &refs, clock)? {
+            Settlement::InitLedgerNotEmpty => Err(SubmitError::InitLedgerNotEmpty),
+            answer => Ok(answer),
+        }
     }
-}
-
-fn genesis(frame: &[u8], root: SignerKey) -> bool {
-    let Ok(frame) = parse_frame(frame) else {
-        return false;
-    };
-    let Ok(decoded) = deve_ledger::decode_body(frame.body) else {
-        return false;
-    };
-    let op = decoded.op;
-    op.signer == root
-        && op.parents.is_empty()
-        && op.auth_deps.is_empty()
-        && matches!(op.payload, Payload::Grant(_))
-        && verify_op(frame.body, &root, frame.signature).is_ok()
 }
