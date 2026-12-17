@@ -442,6 +442,9 @@ fn check_external(
             if command.is_some() {
                 required.push("command");
                 if executable {
+                    if fields.contains(&"selections") || fields.contains(&"dependency_trees") {
+                        required.extend(["selections", "dependency_trees"]);
+                    }
                     for field in &fields {
                         if !crate::command::FIELDS.contains(field) {
                             external

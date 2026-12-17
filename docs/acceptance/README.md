@@ -232,6 +232,23 @@ through 255, after trimming surrounding whitespace. The wrapper
 sends the script's diagnostics to stderr and prints the inner status before
 asserting it. Missing or truncated evidence prevents a pass.
 
+If an executable command requests either `selections` or `dependency_trees`,
+it must request both. On exit 0, its entire UTF-8 stdout must be one JSON
+object with exactly these two keys, each appearing once. Only ASCII whitespace
+may surround the object. Send diagnostics to stderr.
+
+- `selections` is a nonempty array of nonempty arrays. Each inner array holds
+  the Cargo arguments for one selection, each argument a nonempty string.
+- `dependency_trees` is an array of the same length. Each entry is a nonempty
+  string containing the `cargo tree` output for the selection at that index.
+
+The artifact stores both arrays in order, even when stdout exceeds the
+4096-byte excerpt limit. Missing or invalid evidence blocks the row and
+revokes any success for that fingerprint. A nonzero exit keeps its usual
+failure status without requiring JSON.
+
+### Command bindings
+
 - P5-5 records the tree as the signed host pipeline checks it.
   `core_workspace_dependencies` checks direct normal and build edges across
   all features and targets. Only `deve-ledger` and `deve-model` may come from
@@ -245,9 +262,9 @@ asserting it. Missing or truncated evidence prevents a pass.
   ignored and binary files, follows symlinks and disables ripgrep config
   and transcoding. Some of these files lie outside the fingerprint.
 - `diff_v1_tests` stays external until P5-6 binds exact test keys.
-  `product_features` needs the actual selections and trees. The reference
-  script prints only `ok` on success. Its six fault controls can already
-  specify a checkable script status.
+  `product_features` stays external until the P5-6 script emits the paired
+  JSON evidence. The reference script prints only `ok` on success. Its six
+  fault controls can already specify a checkable script status.
 
 ### Rust tests
 

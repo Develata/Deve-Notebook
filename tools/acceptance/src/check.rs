@@ -584,7 +584,8 @@ impl Execution<'_> {
                     continue;
                 }
             };
-            match command::run(self.root, job.row.command().unwrap(), command::TIMEOUT) {
+            let external = job.row.external.as_ref().unwrap();
+            match command::run(self.root, external, command::TIMEOUT) {
                 Ok(run) => {
                     result.status = run.verdict;
                     result.resolved = run.spawned && run.verdict != "BLOCKED";

@@ -1,9 +1,10 @@
-//! Command rows produce bounded JSON evidence, independently of nextest.
+//! Command rows produce JSON evidence with bounded excerpts, independently of nextest.
 use crate::{Result, check::External, environment, git, ledger::Source};
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::{self, Read, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Stdio},
     thread,
@@ -23,38 +24,113 @@ pub const FIELDS: &[&str] = &[
     "stdout_excerpt",
     "stderr_excerpt",
     "dependency_tree",
+    "selections",
+    "dependency_trees",
     "script_exit_code",
     "fingerprint",
 ];
 pub const TIMEOUT: Duration = Duration::from_secs(600);
 const LIMIT: usize = 4096;
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SelectionEvidence {
+    selections: Vec<Vec<String>>,
+    dependency_trees: Vec<String>,
+}
+
+impl SelectionEvidence {
+    fn read(mut reader: impl BufRead) -> io::Result<Option<Self>> {
+        fn peek_nonspace(reader: &mut impl BufRead) -> io::Result<Option<u8>> {
+            loop {
+                match reader.fill_buf()?.first().copied() {
+                    Some(b' ' | b'\t'..=b'\r') => reader.consume(1),
+                    byte => return Ok(byte),
+                }
+            }
+        }
+
+        // Serde also accepts positional arrays for structs. Require an object
+        // before decoding directly into the struct so duplicate keys fail.
+        if peek_nonspace(&mut reader)? != Some(b'{') {
+            return Ok(None);
+        }
+        let evidence =
+            match Self::deserialize(&mut serde_json::Deserializer::from_reader(&mut reader)) {
+                Ok(value) => value,
+                Err(e) if e.is_io() => return Err(e.into()),
+                Err(_) => return Ok(None),
+            };
+        if evidence.selections.is_empty()
+            || evidence.selections.len() != evidence.dependency_trees.len()
+            || evidence
+                .selections
+                .iter()
+                .any(|args| args.is_empty() || args.iter().any(String::is_empty))
+            || evidence.dependency_trees.iter().any(String::is_empty)
+            || peek_nonspace(&mut reader)?.is_some()
+        {
+            return Ok(None);
+        }
+        Ok(Some(evidence))
+    }
+}
+
 struct Stream {
     sha: String,
     excerpt: String,
     complete: bool,
+    evidence: Option<SelectionEvidence>,
 }
 
-fn capture(mut reader: impl Read, head: usize) -> io::Result<Stream> {
-    let mut hash = Sha256::new();
-    let mut prefix = Vec::new();
-    let mut tail = Vec::new();
-    let mut count = 0u64;
-    let mut buffer = [0; 8192];
-    loop {
-        let n = reader.read(&mut buffer)?;
-        if n == 0 {
-            break;
+struct Capture<R> {
+    reader: R,
+    head: usize,
+    hash: Sha256,
+    prefix: Vec<u8>,
+    tail: Vec<u8>,
+    count: u64,
+}
+
+impl<R: Read> Read for Capture<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let n = self.reader.read(buffer)?;
+        self.hash.update(&buffer[..n]);
+        self.count += n as u64;
+        let take = n.min(self.head - self.prefix.len());
+        self.prefix.extend_from_slice(&buffer[..take]);
+        if self.head < LIMIT {
+            self.tail.extend_from_slice(&buffer[take..n]);
+            self.tail
+                .drain(..self.tail.len().saturating_sub(LIMIT - self.head));
         }
-        hash.update(&buffer[..n]);
-        count += n as u64;
-        let take = n.min(head - prefix.len());
-        prefix.extend_from_slice(&buffer[..take]);
-        if head < LIMIT {
-            tail.extend_from_slice(&buffer[take..n]);
-            tail.drain(..tail.len().saturating_sub(LIMIT - head));
-        }
+        Ok(n)
     }
+}
+
+fn capture(reader: impl Read, head: usize, selections: bool) -> io::Result<Stream> {
+    let mut stream = Capture {
+        reader,
+        head,
+        hash: Sha256::new(),
+        prefix: Vec::new(),
+        tail: Vec::new(),
+        count: 0,
+    };
+    let evidence = if selections {
+        SelectionEvidence::read(BufReader::new(&mut stream))?
+    } else {
+        None
+    };
+    // A parse error can leave a pipe full. Always drain it for the child and digest.
+    io::copy(&mut stream, &mut io::sink())?;
+    let Capture {
+        hash,
+        mut prefix,
+        tail,
+        count,
+        ..
+    } = stream;
     if count > LIMIT as u64 && !tail.is_empty() {
         prefix.extend_from_slice(b"\n[... omitted ...]\n");
     }
@@ -63,6 +139,7 @@ fn capture(mut reader: impl Read, head: usize) -> io::Result<Stream> {
         sha: format!("{:x}", hash.finalize()),
         excerpt: String::from_utf8_lossy(&prefix).into_owned(),
         complete: count <= LIMIT as u64 && std::str::from_utf8(&prefix).is_ok(),
+        evidence,
     })
 }
 
@@ -86,7 +163,9 @@ fn terminate(child: &mut Child) {
     let _ = child.wait();
 }
 
-pub fn run(root: &Path, script: &str, timeout: Duration) -> io::Result<Run> {
+pub fn run(root: &Path, external: &External, timeout: Duration) -> io::Result<Run> {
+    let script = external.command.as_deref().unwrap();
+    let selections = external.fields.iter().any(|field| field == "selections");
     let start = Instant::now();
     let mut cmd = environment::bash(root);
     #[cfg(unix)]
@@ -109,15 +188,15 @@ pub fn run(root: &Path, script: &str, timeout: Duration) -> io::Result<Run> {
                 },
                 reason: format!("cannot spawn bash (no exit code): {e}"),
                 code: None,
-                stdout: capture(io::empty(), LIMIT)?,
-                stderr: capture(io::empty(), LIMIT)?,
+                stdout: capture(io::empty(), LIMIT, false)?,
+                stderr: capture(io::empty(), LIMIT, false)?,
             });
         }
     };
     let out = child.stdout.take().unwrap();
     let err = child.stderr.take().unwrap();
-    let stdout = thread::spawn(move || capture(out, LIMIT));
-    let stderr = thread::spawn(move || capture(err, LIMIT / 8));
+    let stdout = thread::spawn(move || capture(out, LIMIT, selections));
+    let stderr = thread::spawn(move || capture(err, LIMIT / 8, false));
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) if stdout.is_finished() && stderr.is_finished() => break Some(status),
@@ -288,6 +367,15 @@ impl Run {
         for field in &external.fields {
             let text = self.stdout.excerpt.trim();
             let value = match field.as_str() {
+                "selections" => {
+                    serde_json::json!(self.stdout.evidence.as_ref().map(|e| &e.selections))
+                }
+                "dependency_trees" => {
+                    serde_json::json!(self.stdout.evidence.as_ref().map(|e| &e.dependency_trees))
+                }
+                "script_exit_code" | "dependency_tree" if !self.stdout.complete => {
+                    serde_json::Value::Null
+                }
                 "script_exit_code" if text.bytes().all(|b| b.is_ascii_digit()) => {
                     serde_json::json!(text.parse::<u8>().ok())
                 }
@@ -296,16 +384,12 @@ impl Run {
                 "dependency_tree" => serde_json::json!(text),
                 _ => continue,
             };
-            if self.verdict == "RAN PASS" && (!self.stdout.complete || value.is_null()) {
+            if self.verdict == "RAN PASS" && value.is_null() {
                 // Publish this blocked attempt before reporting the failed contract.
                 data["verdict"] = "BLOCKED".into();
                 missing.get_or_insert(field);
             }
-            data[field] = if self.stdout.complete {
-                value
-            } else {
-                serde_json::Value::Null
-            };
+            data[field] = value;
         }
         data["artifact_checksum"] = checksum(&data)?.into();
         let bytes = serde_json::to_vec_pretty(&data)?;
@@ -334,6 +418,11 @@ impl Run {
         }
         publish?;
         if let Some(field) = missing {
+            if matches!(field.as_str(), "selections" | "dependency_trees") {
+                return Err(
+                    "missing or invalid selections and dependency_trees JSON on stdout".into(),
+                );
+            }
             return Err(format!("missing or incomplete {field} on stdout").into());
         }
         Ok((path, format!("{:x}", Sha256::digest(bytes))))
@@ -348,7 +437,11 @@ mod tests {
     fn command_timeout_catches_a_pipeline() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/workspace");
         let start = Instant::now();
-        let result = run(&root, "bash slow.sh", Duration::from_millis(500)).unwrap();
+        let external = serde_json::from_value(serde_json::json!({
+            "command": "bash slow.sh", "fields": [], "artifact": "unused"
+        }))
+        .unwrap();
+        let result = run(&root, &external, Duration::from_millis(500)).unwrap();
         assert!(start.elapsed() < Duration::from_secs(5));
         assert_eq!(result.verdict, "NOT TESTED");
         assert!(result.reason.contains("timeout after"));

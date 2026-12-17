@@ -372,7 +372,7 @@ fn strict_scan_follows_a_tracked_link_outside_apps() {
 }
 
 #[test]
-fn commands_with_unrecordable_fields_remain_external_even_when_selected() {
+fn external_commands_cannot_pass_on_exit_status_alone() {
     let f = Fixture::new("external");
     assert!(
         invoke(
@@ -388,24 +388,34 @@ fn commands_with_unrecordable_fields_remain_external_even_when_selected() {
         )
         .contains("running 0 tests")
     );
-    for (id, fields) in [
-        ("diff_v1_tests", ["listed_tests", "executed_tests"]),
-        ("product_features", ["selections", "dependency_trees"]),
-    ] {
+    for id in ["diff_v1_tests", "product_features"] {
         assert_eq!(run(&f, id, "", true), "NOT TESTED");
         assert_eq!(row(id)["lane"].as_str(), Some("external"));
-        let path = f.0.join("flows.toml");
-        f.write(
-            "flows.toml",
-            &fs::read_to_string(path).unwrap().replace(
+        // Simulate promotion only in the fixture. The reference product
+        // script prints "ok" on success, which supplies neither array.
+        let matrix = fs::read_to_string(f.0.join("flows.toml"))
+            .unwrap()
+            .replace(
                 "lane = \"external\"",
                 "lane = \"pr\"\ninputs = [\"Cargo.lock\"]",
-            ),
-        );
+            )
+            .replace("scripts/check-product-features.sh", "printf ok");
+        f.write("flows.toml", &matrix);
         let rejected = f.run(&["check", "--row", id], false, false);
         assert_eq!(rejected["rows"][0]["status"], "BLOCKED");
-        for field in fields {
-            assert!(rejected["findings"].to_string().contains(field));
+        if id == "diff_v1_tests" {
+            for field in ["listed_tests", "executed_tests"] {
+                assert!(rejected["findings"].to_string().contains(field));
+            }
+        } else {
+            assert_eq!(rejected["well_formed"], true);
+            let data = artifact(&f, id);
+            assert_eq!(data["exit_code"], 0);
+            assert_eq!(data["stdout_excerpt"], "ok");
+            assert_eq!(data["verdict"], "BLOCKED");
+            for field in ["selections", "dependency_trees"] {
+                assert_eq!(data.get(field), Some(&Value::Null));
+            }
         }
     }
 }

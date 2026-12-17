@@ -597,6 +597,135 @@ fn stdout_contracts_reject_missing_malformed_or_truncated_evidence() {
 }
 
 #[test]
+fn selection_fields_must_be_requested_together() {
+    let f = commands("selection-lint");
+    for (field, missing) in [
+        ("selections", "dependency_trees"),
+        ("dependency_trees", "selections"),
+    ] {
+        f.write("flows.toml", &COMMANDS.replace("stdout_excerpt", field));
+        let lint = f.run(&["lint"], false, false);
+        assert_eq!(lint["findings"][0]["code"], "evidence_field", "{lint}");
+        assert!(
+            lint["findings"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains(missing)
+        );
+        let check = f.run(&["check", "--row", "first"], false, false);
+        assert_eq!(check["rows"][0]["status"], "BLOCKED", "{check}");
+        assert!(!f.0.join("target/acceptance").exists());
+        assert!(!f.0.join(".git/deve/acceptance-ledger/first").exists());
+    }
+}
+
+#[test]
+fn selection_evidence_uses_complete_stdout_and_revokes_a_previous_pass() {
+    let f = commands("selection-json");
+    // Vary the response without changing the fingerprint, even on forced reruns.
+    let matrix = COMMANDS
+        .replace("cat input.txt", "cat response.json")
+        .replace(r#""stdout_excerpt""#, r#""selections", "dependency_trees""#);
+    f.write("flows.toml", &matrix);
+    let evidence = serde_json::json!({
+        "selections": [["-p", "sample"], ["-p", "sample", "--no-default-features"]],
+        "dependency_trees": ["sample\n└── helper\n".repeat(500), "sample\n"],
+    });
+    let stdout = format!(" \t\n\x0b{evidence}\x0c\r\n");
+    f.write("response.json", &stdout);
+    let first = &["check", "--row", "first"];
+    let ran = f.run(first, true, false);
+    assert_eq!(ran["rows"][0]["status"], "RAN PASS");
+    let record = read(f.records().pop().unwrap());
+    let artifact = || read(PathBuf::from(record["report"].as_str().unwrap()));
+    let data = artifact();
+    assert_eq!(data["verdict"], "RAN PASS");
+    assert_eq!(data["selections"], evidence["selections"]);
+    assert_eq!(data["dependency_trees"], evidence["dependency_trees"]);
+    assert_eq!(
+        data["stdout_excerpt"].as_str().unwrap(),
+        String::from_utf8_lossy(&stdout.as_bytes()[..4096])
+    );
+    assert_eq!(
+        data["stdout_sha256"],
+        format!("{:x}", Sha256::digest(&stdout))
+    );
+    assert_eq!(
+        f.run(first, true, false)["rows"][0]["status"],
+        "REUSED PASS"
+    );
+
+    let force = &["check", "--row", "first", "--no-reuse"];
+    let invalid = [
+        "",
+        "ok",
+        r#"log {"selections":[["a"]],"dependency_trees":["x"]}"#,
+        r#"{"selections":[["a"]],"dependency_trees":["x"]} extra"#,
+        r#"{"selections":[["a"]],"dependency_trees":["x"]}!"#,
+        r#"{"selections":[["a"]],"dependency_trees":["x"],"extra":1}"#,
+        r#"{"selections":[["a"]],"selections":[["b"]],"dependency_trees":["x"]}"#,
+        r#"{"selections":[["a"]],"dependency_trees":["x"],"dependency_trees":["y"]}"#,
+        r#"{"selections":[["a"]]}"#,
+        r#"{"dependency_trees":["x"]}"#,
+        r#"{"selections":[],"dependency_trees":[]}"#,
+        r#"{"selections":[["a"]],"dependency_trees":[]}"#,
+        r#"{"selections":[[]],"dependency_trees":["x"]}"#,
+        r#"{"selections":["a"],"dependency_trees":["x"]}"#,
+        r#"{"selections":[["a",1]],"dependency_trees":["x"]}"#,
+        r#"{"selections":[[""]],"dependency_trees":["x"]}"#,
+        r#"{"selections":[["a"]],"dependency_trees":[""]}"#,
+        r#"{"selections":[["a"]],"dependency_trees":[false]}"#,
+        r#"{"selections":[["a"]],"dependency_trees":["x","y"]}"#,
+        r#"[[["a"]],["x"]]"#,
+        &format!(
+            r#"{{"selections":[["a"]],"dependency_trees":["x"]}}{}!"#,
+            " ".repeat(4096)
+        ),
+        &format!("bad{}", "x".repeat(100_000)),
+        &format!("{stdout}{{}}"),
+    ];
+    let invalid_utf8 = b"{\"selections\":[[\"a\"]],\"dependency_trees\":[\"\xff\"]}";
+    for bytes in invalid
+        .iter()
+        .map(|s| s.as_bytes())
+        .chain([invalid_utf8.as_slice()])
+    {
+        fs::write(f.0.join("response.json"), bytes).unwrap();
+        let failed = f.run(force, false, false);
+        let row = &failed["rows"][0];
+        assert_eq!(
+            row["status"],
+            "BLOCKED",
+            "{}",
+            String::from_utf8_lossy(bytes)
+        );
+        let reason = row["reason"].as_str().unwrap();
+        assert!(reason.contains("selections") && reason.contains("dependency_trees"));
+        assert_eq!(row["fingerprint"], data["fingerprint"]);
+        assert_eq!(failed["execution_checked"], false);
+        let blocked = artifact();
+        assert_eq!(blocked["verdict"], "BLOCKED");
+        assert_eq!(blocked["exit_code"], 0);
+        assert_eq!(
+            blocked["stdout_sha256"],
+            format!("{:x}", Sha256::digest(bytes))
+        );
+        assert!(blocked["selections"].is_null() && blocked["dependency_trees"].is_null());
+        assert!(f.records().is_empty());
+    }
+    f.write("response.json", &stdout);
+    assert_eq!(f.run(first, true, false)["rows"][0]["status"], "RAN PASS");
+    f.write("fail-flag", "on");
+    let failed = f.run(force, false, false);
+    assert_eq!(failed["rows"][0]["status"], "NOT TESTED");
+    assert_eq!(failed["execution_checked"], true);
+    let data = artifact();
+    assert_eq!(data["verdict"], "NOT TESTED");
+    assert_eq!(data["exit_code"], 23);
+    assert!(f.records().is_empty());
+}
+
+#[test]
 fn edited_same_row_artifact_is_preserved() {
     let f = commands("checksum");
     f.run(SECOND, true, false);
