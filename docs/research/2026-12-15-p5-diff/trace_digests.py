@@ -23,8 +23,9 @@ The sets, each enumerated in this order:
   diff_v1.py's `random_checks(182, 20000)` draws from CPython's
   `random.Random(182)`, collected by standing in for its `check_pair`; no
   limits. Its entry also carries `inputs_sha256`, the SHA-256 of
-  a + U+001F + b + "\n" per pair, so a port of the generator can be checked
-  on its own. A port needs: MT19937 seeded by init_by_array with key [182];
+  a + U+001F + b + "\\n" per pair, so a port of the generator can be checked
+  on its own. With g() the next tempered 32-bit MT19937 output, a port
+  needs: MT19937 seeded by init_by_array with key [182];
   random() = ((g() >> 5) * 2**26 + (g() >> 6)) / 2**53; randrange(0, n) and
   choice(s) draw _randbelow(n) (n = len(s) for choice): k = n.bit_length(),
   repeat r = g() >> (32 - k) until r < n. Draw order as in random_checks.
@@ -46,6 +47,7 @@ below(n) = next() % n. One random pair:
         else: insert alpha[below(len(alpha))] at i
 Draws happen in exactly the order written.
 
+Checked with CPython 3.13 (any Python 3 with the same `random` runs it).
 Run from the repository root: `python3 -I <this file> --check` (exit 0 when
 trace_digests.json matches), or without arguments to rewrite it.
 """
@@ -61,9 +63,12 @@ OUT = HERE / "trace_digests.json"
 SEP = "\x1f"
 MASK = (1 << 64) - 1
 
+# Load the reference from its source bytes, never from a cached .pyc, whose
+# validation by timestamp and size could let a stale reference pass --check.
 spec = importlib.util.spec_from_file_location("diff_v1", HERE / "diff_v1.py")
 diff_v1 = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(diff_v1)
+sys.modules["diff_v1"] = diff_v1
+exec(compile((HERE / "diff_v1.py").read_bytes(), str(HERE / "diff_v1.py"), "exec"), diff_v1.__dict__)
 
 
 class SplitMix64:
@@ -171,9 +176,9 @@ def main(argv):
     if len(argv) == 2 and argv[0] == "--dump":
         sys.stdout.writelines(SETS[argv[1]]())
         return 0
-    text = json.dumps(digests(), indent=2, sort_keys=True) + "\n"
+    data = (json.dumps(digests(), indent=2, sort_keys=True) + "\n").encode()
     if argv == ["--check"]:
-        if OUT.read_text() != text:
+        if OUT.read_bytes() != data:
             print("trace_digests.json differs from the reference's output", file=sys.stderr)
             return 1
         print("trace digests match")
@@ -181,7 +186,7 @@ def main(argv):
     if argv:
         print("usage: trace_digests.py [--check | --dump SET]", file=sys.stderr)
         return 2
-    OUT.write_text(text)
+    OUT.write_bytes(data)
     return 0
 
 
