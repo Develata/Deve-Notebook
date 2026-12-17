@@ -349,39 +349,3 @@ pub fn pairs(alpha: &[char], max: usize) -> Vec<(String, String)> {
     }
     out
 }
-
-/// `trace_digests.py`'s canonical line (`u64::MAX` limits print as `inf`).
-pub fn line(a: &str, b: &str, d_max: u64, w_max: u64, r: &ODiff) -> String {
-    let opt = |x: Option<String>| x.unwrap_or_else(|| "-".into());
-    let lim = |x: u64| {
-        if x == u64::MAX {
-            "inf".to_string()
-        } else {
-            x.to_string()
-        }
-    };
-    let hunks: Vec<String> = r
-        .hunks
-        .iter()
-        .map(|(p, l, t)| format!("{p},{l},{}", t.iter().collect::<String>()))
-        .collect();
-    let ranges: Vec<String> = r
-        .ranges
-        .iter()
-        .map(|(lo, hi)| format!("{lo},{hi}"))
-        .collect();
-    let f = [
-        a.to_string(),
-        b.to_string(),
-        lim(d_max),
-        lim(w_max),
-        r.trace.reason.to_string(),
-        opt(r.trace.d.map(|x| x.to_string())),
-        opt(r.trace.d_stop.map(|x| x.to_string())),
-        opt(r.trace.k_stop.map(|x| x.to_string())),
-        r.trace.w.to_string(),
-        hunks.join(";"),
-        ranges.join(";"),
-    ];
-    f.join("\u{1f}") + "\n"
-}

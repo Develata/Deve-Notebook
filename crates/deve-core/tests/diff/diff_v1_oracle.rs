@@ -20,6 +20,8 @@ fn reason(r: StopReason) -> &'static str {
     }
 }
 
+/// A hunk with its insertion read from the draft range it names (raw hunks
+/// name the middle's own text, at the same draft offset).
 fn hunk(draft: &[char], h: &Hunk) -> OHunk {
     let ins = draft[h.ins.start as usize..h.ins.end as usize].to_vec();
     (h.pos as usize, h.del as usize, ins)
@@ -41,7 +43,7 @@ fn same(a: &str, b: &str, d_max: u32, w_max: u64) -> ODiff {
         .map(|r| r.map(|(lo, hi)| (lo as usize, hi as usize)))
         .collect();
     assert_eq!(got_ranges, ranges, "ranges: {ctx}");
-    let raw: Vec<OHunk> = got.trace.raw.iter().map(|h| hunk_raw(&bc, h)).collect();
+    let raw: Vec<OHunk> = got.trace.raw.iter().map(|h| hunk(&bc, h)).collect();
     assert_eq!(raw, want.raw, "raw hunks: {ctx}");
     let t = &got.trace;
     assert_eq!(reason(t.reason), want.trace.reason, "reason: {ctx}");
@@ -50,13 +52,6 @@ fn same(a: &str, b: &str, d_max: u32, w_max: u64) -> ODiff {
     assert_eq!(t.k_stop, want.trace.k_stop, "k_stop: {ctx}");
     assert_eq!(t.w, want.trace.w, "W: {ctx}");
     want
-}
-
-/// Raw hunks name their insertion as a draft range too (before the slide the
-/// range is the middle's own text, which the replay places at the same
-/// offset), so the same conversion applies.
-fn hunk_raw(draft: &[char], h: &Hunk) -> OHunk {
-    hunk(draft, h)
 }
 
 #[test]
