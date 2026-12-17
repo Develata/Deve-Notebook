@@ -142,7 +142,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::views", test = "commits::views_random_delivery_commit_condition_v" },
   { binary = "deve-core::views", test = "commits::views_historical_pages_share_budget_and_skip_commits" },
@@ -162,7 +162,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::views", test = "reads::views_closure_crosses_invisible_dependencies" },
   { binary = "deve-core::views", test = "reads::views_closure_first_and_branch_theorem" },
@@ -183,7 +183,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_closure_first_and_branch_theorem" }]
 
 [[flows]]
@@ -200,7 +200,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "commits::views_historical_pages_share_budget_and_skip_commits" }]
 
 [[flows]]
@@ -217,7 +217,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_tree_resolution_ambiguity_and_checkout" }]
 
 [[flows]]
@@ -234,7 +234,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::views", test = "pages::views_tree_resolve_and_list_directory_children" },
   { binary = "deve-core::views", test = "pages::views_tree_resolve_errors_and_trash" },
@@ -254,7 +254,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_governance_anchor_versions_and_inclusion" }]
 
 [[flows]]
@@ -271,7 +271,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_governance_anchor_versions_and_inclusion" }]
 
 [[flows]]
@@ -288,7 +288,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_governance_anchor_versions_and_inclusion" }]
 
 [[flows]]
@@ -305,7 +305,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_governance_anchor_versions_and_inclusion" }]
 
 [[flows]]
@@ -322,7 +322,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_anchor_list_filters_foreign_cut_and_branch_version" }]
 
 [[flows]]
@@ -339,7 +339,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_d36_anchor_first_error_order" }]
 
 [[flows]]
@@ -356,7 +356,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_governance_anchor_versions_and_inclusion" }]
 
 [[flows]]
@@ -373,7 +373,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::views", test = "reads::views_anchor_tip_ledger_maximality_and_fixed_pages" },
   { binary = "deve-core::views", test = "pages::views_grants_tip_pages_keep_governance_heads" },
@@ -393,7 +393,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::views", test = "pages::views_history_tip_append_and_rebuild_to_end" },
   { binary = "deve-core::views", test = "pages::views_history_intent_undo_delete_and_split_revert" },
@@ -415,7 +415,7 @@ mode = "automated"
 lane = "pr"
 legacy = ["STORE-005"]
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_closure_first_and_branch_theorem" }]
 
 [[flows]]
@@ -432,7 +432,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_history_positions_heights_and_rebuild" }]
 
 [[flows]]
@@ -449,7 +449,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_alias_cursor_and_receipt_pages" }]
 
 [[flows]]
@@ -466,7 +466,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_next_base_after_synthetic_cross_dag_undo_and_resend" }]
 
 [[flows]]
@@ -483,7 +483,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::views", test = "commits::views_three_branches_consume_one_commit_and_rope_edits" },
   { binary = "deve-core::views", test = "commits::views_random_delivery_commit_condition_v" },
@@ -504,7 +504,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "commits::views_events_exclude_failed_trial_waiting_receipts_duplicates_and_aliases" }]
 
 [[flows]]
@@ -521,7 +521,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "commits::views_stale_version_proof_is_rejected" }]
 
 [[flows]]
@@ -538,7 +538,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "commits::views_second_update_corruption_stops_without_partial_events" }]
 
 [[flows]]
@@ -555,7 +555,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "commits::views_second_update_io_stops_without_partial_events" }]
 
 # The signed host pipeline and the all-target dependency clause have separate verdicts.
@@ -656,7 +656,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_next_base_projections_and_scope_reuse" }]
 
 [[flows]]
@@ -673,7 +673,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_next_base_projections_and_scope_reuse" }]
 
 [[flows]]
@@ -690,7 +690,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_governance_anchor_versions_and_inclusion" }]
 
 [[flows]]
@@ -707,7 +707,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_anchor_tip_ledger_maximality_and_fixed_pages" }]
 
 [[flows]]
@@ -724,7 +724,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 heavy = true
 tests = [{ binary = "deve-core::views", test = "reads::views_anchor_tip_v2_width" }]
 
@@ -742,7 +742,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_anchor_tip_ledger_maximality_and_fixed_pages" }]
 
 [[flows]]
@@ -759,7 +759,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_anchor_list_filters_foreign_cut_and_branch_version" }]
 
 [[flows]]
@@ -776,7 +776,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_governance_anchor_versions_and_inclusion" }]
 
 [[flows]]
@@ -793,7 +793,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_governance_anchor_versions_and_inclusion" }]
 
 [[flows]]
@@ -810,7 +810,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::views", test = "pages::views_grants_tip_pages_keep_governance_heads" },
   { binary = "deve-core::views", test = "pages::views_grants_rejects_unadmitted_frontier_head" },
@@ -846,7 +846,7 @@ mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
 tests = [{ binary = "deve-core::views", test = "reads::views_next_base_projections_and_scope_reuse" }]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 
 [[flows]]
 id = "engine_no_event_receipt"
@@ -862,7 +862,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "commits::views_events_exclude_failed_trial_waiting_receipts_duplicates_and_aliases" }]
 
 [[flows]]
@@ -879,7 +879,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "commits::views_events_exclude_failed_trial_waiting_receipts_duplicates_and_aliases" }]
 
 [[flows]]
@@ -896,7 +896,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "commits::views_events_exclude_failed_trial_waiting_receipts_duplicates_and_aliases" }]
 
 [[flows]]
@@ -913,7 +913,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "commits::views_events_exclude_failed_trial_waiting_receipts_duplicates_and_aliases" }]
 
 [[flows]]
@@ -930,7 +930,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "commits::views_events_exclude_failed_trial_waiting_receipts_duplicates_and_aliases" }]
 
 [[flows]]
@@ -947,7 +947,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "commits::views_events_exclude_failed_trial_waiting_receipts_duplicates_and_aliases" }]
 
 [[flows]]
@@ -964,7 +964,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "commits::views_no_visible_tree_change_advances_version" }]
 
 [[flows]]
@@ -981,7 +981,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_governance_anchor_versions_and_inclusion" }]
 
 [[flows]]
@@ -998,7 +998,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::views", test = "pages::views_tree_list_name_bytes_and_id_ties" },
   { binary = "deve-core::views", test = "pages::views_tree_list_pages_match_sorted_children" },
@@ -1020,7 +1020,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "pages::views_rope_checkout_partial_runs_and_utf8" }]
 
 [[flows]]
@@ -1037,7 +1037,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::views", test = "pages::views_tree_snapshot_and_checkout_by_id" },
   { binary = "deve-core::views", test = "pages::views_random_tree_pages_match_sorted_nodes" },
@@ -1057,7 +1057,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_alias_cursor_and_receipt_pages" }]
 
 [[flows]]
@@ -1074,7 +1074,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_alias_cursor_and_receipt_pages" }]
 
 [[flows]]
@@ -1091,7 +1091,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_request_status_in_creating_key_namespace" }]
 
 [[flows]]
@@ -1108,7 +1108,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_request_status_in_creating_key_namespace" }]
 
 [[flows]]
@@ -1125,7 +1125,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_request_status_in_creating_key_namespace" }]
 
 [[flows]]
@@ -1142,7 +1142,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_request_status_in_creating_key_namespace" }]
 
 [[flows]]
@@ -1159,7 +1159,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::views", test = "reads::views_request_detail_skips_inline_ops" },
   { binary = "deve-core::views", test = "reads::views_request_detail_inline_boundary" },
@@ -1180,7 +1180,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_next_base_projections_and_scope_reuse" }]
 
 [[flows]]
@@ -1197,7 +1197,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_next_base_projections_and_scope_reuse" }]
 
 [[flows]]
@@ -1214,7 +1214,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_next_base_projections_and_scope_reuse" }]
 
 [[flows]]
@@ -1231,7 +1231,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "commits::views_three_branches_consume_one_commit_and_rope_edits" }]
 
 [[flows]]
@@ -1248,7 +1248,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "pages::views_inclusion_tip_early_concurrent_and_rebuild" }]
 
 [[flows]]
@@ -1265,7 +1265,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "pages::views_inclusion_tip_early_concurrent_and_rebuild" }]
 
 [[flows]]
@@ -1282,7 +1282,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_next_base_after_synthetic_cross_dag_undo_and_resend" }]
 
 [[flows]]
@@ -1299,7 +1299,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "pages::views_history_tip_append_and_rebuild_to_end" }]
 
 [[flows]]
@@ -1825,7 +1825,7 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Acceptance commands"
 quote = "python3 -I docs/research/2026-12-15-p5-diff/diff_v1.py"
 covers = ["doc.edit"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
 inputs = ["docs/research/2026-12-15-p5-diff/diff_v1.py"]
@@ -1841,7 +1841,7 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Acceptance commands"
 quote = "rc=0; grep -q '^name = \"similar\"$' Cargo.lock || rc=$?; test \"$rc\" -eq 1   # 1 = absent; 0 or 2 fail"
 covers = ["similar"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
 inputs = ["Cargo.lock"]
@@ -2908,10 +2908,15 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Text (6b)"
 quote = "the tie `aa → bab` gives `[(0,0,\"b\"), (1,1,\"b\")]`"
 covers = ["C1", "T8", "doc.edit"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
 control = { spec = "docs/work/2-p5.md#The oracle (Claude) and the tests", quote = "ties sent to the insert (`aa → bab`" }
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::diff", test = "diff_v1::tie_aa_bab" },
+]
 
 [[flows]]
 id = "engine_diff_revisited_diagonal"
@@ -2923,9 +2928,14 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Text (6b)"
 quote = "`abbaab → bba` (the r3 re-review's counterexample: rounds 1 and 3 match `(3,2) → (4,3)` on diagonal 1 twice) gives `D = 3`"
 covers = ["C1", "T8", "doc.edit"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::diff", test = "diff_v1::revisited_diagonal_abbaab_bba" },
+]
 
 [[flows]]
 id = "engine_diff_quadratic_work"
@@ -2937,9 +2947,14 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Text (6b)"
 quote = "at `W_max = 10,000` stops at round 198, diagonal −196, with `W = 10,000`"
 covers = ["C1", "T8", "doc.edit"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::diff", test = "diff_v1::quadratic_work_a_bm" },
+]
 
 [[flows]]
 id = "engine_diff_work_cutoff"
@@ -2951,9 +2966,14 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Text (6b)"
 quote = "completing at `W_max = 2n + 11` and falling back at `2n + 10`"
 covers = ["C1", "T8", "doc.edit"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::diff", test = "diff_v1::work_cutoff_azb" },
+]
 
 [[flows]]
 id = "engine_diff_distance_cutoff"
@@ -2965,9 +2985,14 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#The oracle (Claude) and the tests"
 quote = "`a zⁿ b → c zⁿ d` at `W_max = 2n + 10` and `2n + 11` and at `D_max` 3 and 4"
 covers = ["C1", "T8", "doc.edit"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::diff", test = "diff_v1::distance_cutoff_azb" },
+]
 
 [[flows]]
 id = "engine_diff_precheck"
@@ -2979,9 +3004,14 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Text (6b)"
 quote = "the pre-check on `N′ = 5, M′ = 1` at `D_max` 6, 4 and 3"
 covers = ["C1", "T8", "doc.edit"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::diff", test = "diff_v1::precheck_xaaaaay_xby" },
+]
 
 [[flows]]
 id = "engine_diff_trace"
@@ -2993,9 +3023,15 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#The oracle (Claude) and the tests"
 quote = "a trace-equality differential against the reference on its exhaustive and random sets"
 covers = ["C1", "T8", "doc.edit"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::diff", test = "diff_v1::trace_matches_reference_digests" },
+  { binary = "deve-core::diff", test = "diff_v1::properties_replay_and_distance" },
+]
 
 [[flows]]
 id = "engine_diff_snake_cap"
@@ -3007,10 +3043,15 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#The oracle (Claude) and the tests"
 quote = "the reference stops at round 2, diagonal 0, `W = 5`"
 covers = ["C1", "T8", "doc.edit"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
 control = { spec = "docs/work/2-p5.md#The oracle (Claude) and the tests", quote = "the `W` check made only at a diagonal's start" }
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::diff", test = "diff_v1::snake_cap_w5" },
+]
 
 [[flows]]
 id = "engine_diff_fallback_slide"
@@ -3022,10 +3063,15 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#The oracle (Claude) and the tests"
 quote = "a fallback that skips the slide (its hunk reports no slide range, against the reference's `[0, 0]`)"
 covers = ["C1", "T8", "doc.edit"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
 control = { spec = "docs/work/2-p5.md#The oracle (Claude) and the tests", quote = "a fallback that skips the slide (its hunk reports no slide range" }
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::diff", test = "diff_v1::fallback_slide_range" },
+]
 
 [[flows]]
 id = "engine_diff_slide"
@@ -3037,10 +3083,15 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Text (6b)"
 quote = "`aab → aaab`'s raw hunk at 2 slides to 0 (range `[0, 2]`)"
 covers = ["C1", "T8", "doc.edit"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
 control = { spec = "docs/work/2-p5.md#The oracle (Claude) and the tests", quote = "the slide skipped on an ordinary hunk" }
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::diff", test = "diff_v1::slide_aab_aaab" },
+]
 
 [[flows]]
 id = "engine_diff_slide_lf"
@@ -3067,9 +3118,14 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Text (6b)"
 quote = "`aⁿ → aⁿ⁺¹` (one-sided, no search) gives the range `[0, n]`"
 covers = ["C1", "T8", "doc.edit"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::diff", test = "diff_v1::one_sided_long" },
+]
 
 [[flows]]
 id = "engine_hidden_x2"
@@ -3109,10 +3165,30 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Acceptance commands"
 quote = "cargo test --locked -p deve-core --features testkit diff_v1"
 covers = ["deve-core", "diff_v1"]
-state = "planned"
+state = "required"
 mode = "automated"
-lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/p5-6/diff_v1_tests.json", command = "cargo test --locked -p deve-core --features testkit diff_v1", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "listed_tests", "executed_tests"] }
+lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::diff", test = "diff_v1::counterexample_ab_ba" },
+  { binary = "deve-core::diff", test = "diff_v1::distance_cutoff_azb" },
+  { binary = "deve-core::diff", test = "diff_v1::fallback_slide_range" },
+  { binary = "deve-core::diff", test = "diff_v1::one_sided_long" },
+  { binary = "deve-core::diff", test = "diff_v1::precheck_xaaaaay_xby" },
+  { binary = "deve-core::diff", test = "diff_v1::properties_replay_and_distance" },
+  { binary = "deve-core::diff", test = "diff_v1::quadratic_work_a_bm" },
+  { binary = "deve-core::diff", test = "diff_v1::revisited_diagonal_abbaab_bba" },
+  { binary = "deve-core::diff", test = "diff_v1::slide_aab_aaab" },
+  { binary = "deve-core::diff", test = "diff_v1::slide_lf_splices" },
+  { binary = "deve-core::diff", test = "diff_v1::snake_cap_w5" },
+  { binary = "deve-core::diff", test = "diff_v1::tie_aa_bab" },
+  { binary = "deve-core::diff", test = "diff_v1::trace_matches_reference_digests" },
+  { binary = "deve-core::diff", test = "diff_v1::work_cutoff_azb" },
+  { binary = "deve-core::diff", test = "diff_v1_oracle::exhaustive_unlimited" },
+  { binary = "deve-core::diff", test = "diff_v1_oracle::limits_sweep" },
+  { binary = "deve-core::diff", test = "diff_v1_oracle::random_thresholds" },
+]
 
 # Superseded by engine_diff_constants when P5-7 freezes V1.
 [[flows]]
