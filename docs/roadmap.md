@@ -203,6 +203,8 @@
 | `plan/11_ui_design/03_mobile`、`18_release`（Android 与 iOS 部分；iOS 行由 D58 从退役改为留到本阶段）；`features/08_ui_design_03_mobile`；`acceptance-cases/13_ui_mobile_chat_regression`（移动壳部分）、`17_mobile_surface_switcher` | 8 | design 层 `android.md`、`ios.md` |
 | `plan/19_plugins`、`plan/plugins/`、`ai-chat-streaming.md`；`features/17_plugins`、`operations/plugin_*`、`operations/ai_*`、`operations/search_*`；`acceptance-cases/10_plugins`、`16_search`、`13_ui_mobile_chat_regression`（chat 部分） | 9 | design 层 `plugins.md`、`search.md` |
 
+重建流程的测试绑定维护于 `docs/acceptance/flows.toml`（D61、D64）。替代旧行时登记旧 ID、替代范围及执行证据；后移行保留至指定阶段。
+
 ## 迭代流程（agent 自迭代）【定 D19】
 
 - **Work item**：目标、所属阶段、验收命令、改动边界、需要更新的文档。
