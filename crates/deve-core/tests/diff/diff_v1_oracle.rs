@@ -61,7 +61,7 @@ fn same(a: &str, b: &str, d_max: u32, w_max: u64) -> ODiff {
     let ac: Vec<char> = a.chars().collect();
     let bc: Vec<char> = b.chars().collect();
     let want = oracle::diff(&ac, &bc, u64::from(d_max), w_max);
-    let got: DiffResult = diff_v1(&ac[..], b, DiffLimits::for_tests(d_max, w_max));
+    let got: DiffResult = diff_v1(&ac[..], b, DiffLimits::for_tests(d_max, w_max)).unwrap();
     let ctx = format!("{a:?} -> {b:?} at d_max {d_max}, w_max {w_max}");
     let hunks: Vec<OHunk> = got.hunks.iter().map(|h| hunk(&bc, h)).collect();
     assert_eq!(hunks, want.hunks, "hunks: {ctx}");

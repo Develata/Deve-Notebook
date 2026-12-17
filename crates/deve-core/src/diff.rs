@@ -73,6 +73,11 @@ pub struct DiffResult {
     pub trace: Trace,
 }
 
+/// An internal invariant failed while computing or replaying the diff.
+#[derive(Debug, thiserror::Error)]
+#[error("DiffDefect: {0}")]
+pub struct DiffDefect(&'static str);
+
 /// Forward access to the base view's visible text.
 #[cfg_attr(
     feature = "testkit",
@@ -90,10 +95,8 @@ pub trait BaseText {
 
 impl BaseText for str {
     fn len(&self) -> u32 {
-        self.chars()
-            .count()
-            .try_into()
-            .expect("scalar length fits u32")
+        // Trim rejects any extra scalars beyond this coordinate range.
+        self.chars().count().try_into().unwrap_or(u32::MAX)
     }
 
     fn scalars_from(&self, start: u32) -> impl Iterator<Item = char> + '_ {
@@ -101,9 +104,10 @@ impl BaseText for str {
     }
 }
 
+#[cfg(feature = "testkit")]
 impl BaseText for [char] {
     fn len(&self) -> u32 {
-        self.len().try_into().expect("scalar length fits u32")
+        self.len().try_into().unwrap_or(u32::MAX)
     }
 
     fn scalars_from(&self, start: u32) -> impl Iterator<Item = char> + '_ {
@@ -113,7 +117,12 @@ impl BaseText for [char] {
 
 /// Trim prefix first. The trailing run of equal pairs in the remaining
 /// aligned tails is the longest suffix that does not overlap that prefix.
-fn trim<B: BaseText + ?Sized>(base: &B, draft: &str, n: u32, m: u32) -> (u32, u32) {
+fn trim<B: BaseText + ?Sized>(
+    base: &B,
+    draft: &str,
+    n: u32,
+    m: u32,
+) -> Result<(u32, u32), DiffDefect> {
     let p = base
         .scalars_from(0)
         .take(n.min(m) as usize)
@@ -121,23 +130,35 @@ fn trim<B: BaseText + ?Sized>(base: &B, draft: &str, n: u32, m: u32) -> (u32, u3
         .take_while(|(x, y)| x == y)
         .count() as u32;
     let r = n.min(m) - p;
-    let s = base
-        .scalars_from(n - r)
-        .zip(draft.scalars_from(m - r))
-        .fold(0, |run, (x, y)| if x == y { run + 1 } else { 0 });
-    (p, s)
+    // Only p is known to exist. A stale length could make a direct seek
+    // to n - r index past the last run, so skip the excess in the iterator.
+    let mut tail = base.scalars_from(p).skip((n - p - r) as usize);
+    let mut s = 0;
+    for y in draft.scalars_from(m - r) {
+        let x = tail.next().ok_or(DiffDefect("short base tail"))?;
+        s = if x == y { s + 1 } else { 0 };
+    }
+    if tail.next().is_some() {
+        return Err(DiffDefect("long base tail"));
+    }
+    Ok((p, s))
 }
 
 /// Compute the v1 splices, including the slide on every fallback.
 ///
 /// Time O(N + M + W_max). Only nonempty middles passing the length check
-/// are collected (4 bytes per scalar). W <= W_max. The flat table holds
-/// at most min((D_max+1)(D_max+2)/2, W_max) four-byte values, plus one
-/// offset and first diagonal per round. Backtracking uses O(D) output space.
+/// are collected (4 bytes per scalar). W <= W_max. Round buffers hold at
+/// most min((D_max+1)(D_max+2)/2, W_max) four-byte values, plus one lo,
+/// pointer and length per round. Backtracking uses O(D) output space.
 /// Sliding and replay stream the inputs and never copy a window.
-pub fn diff_v1<B: BaseText + ?Sized>(base: &B, draft: &str, limits: DiffLimits) -> DiffResult {
-    let (n, m) = (base.len(), BaseText::len(draft));
-    let (p, s) = trim(base, draft, n, m);
+pub fn diff_v1<B: BaseText + ?Sized>(
+    base: &B,
+    draft: &str,
+    limits: DiffLimits,
+) -> Result<DiffResult, DiffDefect> {
+    let n = base.len();
+    let m = u32::try_from(draft.chars().count()).map_err(|_| DiffDefect("draft exceeds u32"))?;
+    let (p, s) = trim(base, draft, n, m)?;
     let (na, nb) = (n - p - s, m - p - s);
     let mut trace = Trace {
         reason: StopReason::Equal,
@@ -148,11 +169,11 @@ pub fn diff_v1<B: BaseText + ?Sized>(base: &B, draft: &str, limits: DiffLimits) 
         raw: Vec::new(),
     };
     if na == 0 && nb == 0 {
-        return DiffResult {
+        return Ok(DiffResult {
             hunks: vec![],
             ranges: vec![],
             trace,
-        };
+        });
     }
     trace.reason = if na == 0 || nb == 0 {
         StopReason::OneSided
@@ -162,8 +183,11 @@ pub fn diff_v1<B: BaseText + ?Sized>(base: &B, draft: &str, limits: DiffLimits) 
         let mut a = Vec::with_capacity(na as usize);
         let mut b = Vec::with_capacity(nb as usize);
         a.extend(base.scalars_from(p).take(na as usize));
+        if a.len() != na as usize {
+            return Err(DiffDefect("short base middle"));
+        }
         b.extend(draft.scalars_from(p).take(nb as usize));
-        search(&a, &b, p, limits, &mut trace)
+        search(&a, &b, p, limits, &mut trace)?
     };
     if trace.reason != StopReason::Myers {
         trace.raw.push(Hunk {
@@ -172,23 +196,23 @@ pub fn diff_v1<B: BaseText + ?Sized>(base: &B, draft: &str, limits: DiffLimits) 
             ins: p..m - s,
         });
     }
-    let (hunks, ranges) = slide(base, draft, n, &trace.raw);
-    check_replay(base, draft, &hunks);
-    DiffResult {
+    let (hunks, ranges) = slide(base, draft, n, &trace.raw)?;
+    check_replay(base, draft, &hunks)?;
+    Ok(DiffResult {
         hunks,
         ranges,
         trace,
-    }
+    })
 }
 
-/// Values at lo, lo+2, ... occupy one contiguous slice of the shared table.
+/// Values at lo, lo+2, ... in one completed round.
 struct Round {
     lo: i64,
-    offset: usize,
+    values: Box<[u32]>,
 }
 
-// x >= k and x <= M' + k. Thus zero is impossible for positive k,
-// and u32::MAX is impossible otherwise (draft <= 16 MiB).
+// For k > 0 a point has x >= k >= 1. For k <= 0, x = u32::MAX forces
+// k = 0, y = m and x = n: the end point, never read as a predecessor.
 fn no_point(k: i64) -> u32 {
     if k > 0 { 0 } else { u32::MAX }
 }
@@ -202,12 +226,12 @@ struct Move {
 impl Round {
     /// The same predecessor choice drives both search and backtrack. Only
     /// the preceding round is visible, so +/-d have at most one predecessor.
-    fn step(&self, values: &[u32], k: i64, n: u32, m: u32) -> Option<Move> {
+    fn step(&self, k: i64, n: u32, m: u32) -> Option<Move> {
         let point = |diag: i64| {
             // k +/- 1 has the previous round's parity. A negative offset
             // or an index beyond this slice means an out-of-range diagonal.
             let i = usize::try_from((diag - self.lo) / 2).ok()?;
-            values.get(i).copied().filter(|&x| x != no_point(diag))
+            self.values.get(i).copied().filter(|&x| x != no_point(diag))
         };
         let right = point(k - 1).filter(|&x| x < n);
         let down = point(k + 1).filter(|&x| i64::from(x) - (k + 1) < i64::from(m));
@@ -242,43 +266,38 @@ impl Trace {
     }
 }
 
-fn search(a: &[char], b: &[char], p: u32, limits: DiffLimits, trace: &mut Trace) -> StopReason {
+fn search(
+    a: &[char],
+    b: &[char],
+    p: u32,
+    limits: DiffLimits,
+    trace: &mut Trace,
+) -> Result<StopReason, DiffDefect> {
     // Slice lengths came from the u32 middle lengths. All k and k +/- 1
     // are within +/- (u32::MAX + 1), so signed differences fit i64.
     let (n, m) = (a.len() as u32, b.len() as u32);
-    // Even an unlimited test budget must not overflow the intermediate
-    // product. Grow on demand, capping geometric growth at the probe bound
-    // so a last short round need not double an already large allocation.
-    let count = u128::from(limits.d_max) + 1;
-    let bound = (count * (count + 1) / 2).min(u128::from(limits.w_max));
-    let max_values = usize::try_from(bound).unwrap_or(usize::MAX);
-    let mut values = Vec::new();
     let mut rounds: Vec<Round> = Vec::new();
     for d in 0..=u32::MAX {
         if d > limits.d_max {
             trace.d_stop = Some(d);
-            return StopReason::DMax;
+            return Ok(StopReason::DMax);
         }
         let radius = i64::from(d);
         let mut lo = -radius.min(i64::from(m));
         lo += (lo + radius) % 2;
         let hi = radius.min(i64::from(n));
-        let offset = values.len();
-        // lo and hi have the same parity or hi is one past the last k.
-        let width = usize::try_from((hi - lo) / 2 + 1).unwrap();
-        let needed = offset.saturating_add(width).min(max_values);
-        if needed > values.capacity() {
-            let capacity = needed
-                .max(values.capacity().saturating_mul(2))
-                .min(max_values);
-            values.reserve_exact(capacity - offset);
-        }
+        // Each push costs at least one unit. Even the last partial round
+        // fits the remaining budget and never grows its buffer.
+        let width = ((hi - lo) / 2 + 1) as u64;
+        let capacity = usize::try_from(width.min(limits.w_max - trace.w))
+            .map_err(|_| DiffDefect("round width exceeds usize"))?;
+        let mut values = Vec::with_capacity(capacity);
         for k in (lo..=hi).step_by(2) {
             if !trace.unit(limits.w_max, d, k) {
-                return StopReason::WMax;
+                return Ok(StopReason::WMax);
             }
             let mut x = if let Some(prev) = rounds.last() {
-                let Some(mv) = prev.step(&values[prev.offset..offset], k, n, m) else {
+                let Some(mv) = prev.step(k, n, m) else {
                     values.push(no_point(k));
                     continue;
                 };
@@ -290,35 +309,35 @@ fn search(a: &[char], b: &[char], p: u32, limits: DiffLimits, trace: &mut Trace)
             let mut y = (i64::from(x) - k) as u32;
             while x < n && y < m && a[x as usize] == b[y as usize] {
                 if !trace.unit(limits.w_max, d, k) {
-                    values.push(x);
-                    return StopReason::WMax;
+                    return Ok(StopReason::WMax);
                 }
                 x += 1;
                 y += 1;
             }
             values.push(x);
             if x == n && y == m {
-                rounds.push(Round { lo, offset });
                 trace.d = Some(d);
-                trace.raw = backtrack(&rounds, &values, p, n, m);
-                return StopReason::Myers;
+                trace.raw = backtrack(&rounds, p, n, m)?;
+                return Ok(StopReason::Myers);
             }
         }
-        rounds.push(Round { lo, offset });
+        rounds.push(Round {
+            lo,
+            values: values.into_boxed_slice(),
+        });
     }
-    unreachable!("the end is reachable in at most n + m edits")
+    Err(DiffDefect("search exhausted u32 rounds"))
 }
 
 /// Walk backwards over edits, skipping each whole snake at once. A nonempty
 /// snake separates runs. Otherwise extend the current hunk toward the origin.
-fn backtrack(rounds: &[Round], values: &[u32], p: u32, n: u32, m: u32) -> Vec<Hunk> {
+fn backtrack(rounds: &[Round], p: u32, n: u32, m: u32) -> Result<Vec<Hunk>, DiffDefect> {
     let mut raw: Vec<Hunk> = Vec::new();
     let (mut x, mut k) = (n, i64::from(n) - i64::from(m));
-    for pair in rounds.windows(2).rev() {
-        let prev = &pair[0];
+    for prev in rounds.iter().rev() {
         let mv = prev
-            .step(&values[prev.offset..pair[1].offset], k, n, m)
-            .expect("stored point has a predecessor");
+            .step(k, n, m)
+            .ok_or(DiffDefect("stored point has no predecessor"))?;
         // Both endpoints are in-grid, so y fits u32 and adding the trimmed
         // prefix to either coordinate stays within its original text.
         let y = (i64::from(mv.x) - k) as u32;
@@ -339,7 +358,7 @@ fn backtrack(rounds: &[Round], values: &[u32], p: u32, n: u32, m: u32) -> Vec<Hu
         (x, k) = (mv.prev_x, mv.prev_k);
     }
     raw.reverse();
-    raw
+    Ok(raw)
 }
 
 /// Monotone scalar windows. Track actual consumption because a prefix
@@ -354,16 +373,25 @@ impl<I: Iterator<Item = char>> Cursor<I> {
         Self { chars, pos: 0 }
     }
 
-    fn window(&mut self, start: u32, len: u32) -> impl Iterator<Item = char> + '_ {
-        assert!(start >= self.pos);
+    fn window(
+        &mut self,
+        start: u32,
+        len: u32,
+    ) -> Result<impl Iterator<Item = char> + '_, DiffDefect> {
+        if start < self.pos {
+            return Err(DiffDefect("cursor moved backwards"));
+        }
         if start > self.pos {
-            self.chars.nth((start - self.pos - 1) as usize).unwrap();
+            self.chars
+                .nth((start - self.pos - 1) as usize)
+                .ok_or(DiffDefect("cursor start past end"))?;
             self.pos = start;
         }
-        self.chars
+        Ok(self
+            .chars
             .by_ref()
             .take(len as usize)
-            .inspect(|_| self.pos += 1)
+            .inspect(|_| self.pos += 1))
     }
 }
 
@@ -381,7 +409,7 @@ fn slide<B: BaseText + ?Sized>(
     draft: &str,
     n: u32,
     raw: &[Hunk],
-) -> (Vec<Hunk>, SlideRanges) {
+) -> Result<(Vec<Hunk>, SlideRanges), DiffDefect> {
     let mut hunks = Vec::with_capacity(raw.len());
     let mut ranges = Vec::with_capacity(raw.len());
     let mut prefix_base = Cursor::new(base.scalars_from(0));
@@ -394,13 +422,13 @@ fn slide<B: BaseText + ?Sized>(
         let before = h.pos - left;
         let after = right - (h.pos + h.del);
         let extra_prefix = prefix_base
-            .window(h.pos, after)
-            .zip(prefix_draft.window(h.ins.start, after))
+            .window(h.pos, after)?
+            .zip(prefix_draft.window(h.ins.start, after)?)
             .take_while(|(x, y)| x == y)
             .count() as u32;
         let shift = suffix_base
-            .window(left + h.del, before)
-            .zip(suffix_draft.window(h.ins.end - before, before))
+            .window(left + h.del, before)?
+            .zip(suffix_draft.window(h.ins.end - before, before)?)
             .fold(0, |run, (x, y)| if x == y { run + 1 } else { 0 });
         let lo = h.pos - shift;
         ranges.push(Some((lo, h.pos + extra_prefix)));
@@ -411,23 +439,37 @@ fn slide<B: BaseText + ?Sized>(
         });
         left = h.pos + h.del;
     }
-    (hunks, ranges)
+    Ok((hunks, ranges))
 }
 
 /// Insertions already reference the draft. Check their offsets and compare
 /// every remaining (unchanged) scalar, including the final tail.
-fn check_replay<B: BaseText + ?Sized>(base: &B, draft: &str, hunks: &[Hunk]) {
+fn check_replay<B: BaseText + ?Sized>(
+    base: &B,
+    draft: &str,
+    hunks: &[Hunk],
+) -> Result<(), DiffDefect> {
     let mut a = base.scalars_from(0);
     let mut b = draft.chars();
     let (mut x, mut y) = (0, 0);
     for h in hunks {
-        assert!(h.pos >= x && h.ins.start >= y);
+        if h.pos < x || h.ins.start < y || h.ins.end < h.ins.start {
+            return Err(DiffDefect("replay offsets out of order"));
+        }
         let gap = (h.pos - x) as usize;
-        assert_eq!(gap, (h.ins.start - y) as usize);
-        assert!(a.by_ref().take(gap).eq(b.by_ref().take(gap)));
-        assert_eq!(a.by_ref().take(h.del as usize).count(), h.del as usize);
-        assert_eq!(b.by_ref().take(h.ins.len()).count(), h.ins.len());
+        if gap != (h.ins.start - y) as usize || !a.by_ref().take(gap).eq(b.by_ref().take(gap)) {
+            return Err(DiffDefect("replay gap mismatch"));
+        }
+        if a.by_ref().take(h.del as usize).count() != h.del as usize {
+            return Err(DiffDefect("replay deletion past base"));
+        }
+        if b.by_ref().take(h.ins.len()).count() != h.ins.len() {
+            return Err(DiffDefect("replay insertion past draft"));
+        }
         (x, y) = (h.pos + h.del, h.ins.end);
     }
-    assert!(a.eq(b));
+    if !a.eq(b) {
+        return Err(DiffDefect("replay tail mismatch"));
+    }
+    Ok(())
 }

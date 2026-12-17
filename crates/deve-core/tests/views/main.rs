@@ -1,5 +1,4 @@
 //! Product view tests.
-#![cfg(feature = "testkit")]
 
 mod commits;
 #[path = "../../../deve-ledger/tests/common/mod.rs"]

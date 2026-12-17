@@ -1,11 +1,11 @@
 // Named expectations from diff_v1.py, with insertion text expressed as
 // scalar spans at the corresponding positions in the draft.
 use super::corpus;
-use deve_core::diff::{DiffLimits, DiffResult, Hunk, StopReason, Trace, diff_v1};
+use deve_core::diff::{BaseText, DiffLimits, DiffResult, Hunk, StopReason, Trace, diff_v1};
 use std::ops::Range;
 
 fn run(a: &str, b: &str, d: u32, w: u64) -> DiffResult {
-    diff_v1(a, b, DiffLimits::for_tests(d, w))
+    diff_v1(a, b, DiffLimits::for_tests(d, w)).unwrap()
 }
 
 fn unlimited(a: &str, b: &str) -> DiffResult {
@@ -65,6 +65,24 @@ fn one_sided(raw: Hunk, placed: Hunk, range: (u32, u32)) -> DiffResult {
             w: 0,
             raw: vec![raw],
         },
+    }
+}
+
+#[test]
+fn defect_on_inconsistent_base() {
+    struct ShortBase;
+    impl BaseText for ShortBase {
+        fn len(&self) -> u32 {
+            2
+        }
+
+        fn scalars_from(&self, start: u32) -> impl Iterator<Item = char> + '_ {
+            ['a'][start as usize..].iter().copied()
+        }
+    }
+
+    for draft in ["", "a", "ab", "xy"] {
+        assert!(diff_v1(&ShortBase, draft, DiffLimits::for_tests(4, 20)).is_err());
     }
 }
 
@@ -280,7 +298,7 @@ fn properties_replay_and_distance() {
     assert_eq!(unlimited(a, b), expected);
     let scalars: Vec<_> = a.chars().collect();
     assert_eq!(
-        diff_v1(&scalars[..], b, DiffLimits::for_tests(2, 7)),
+        diff_v1(&scalars[..], b, DiffLimits::for_tests(2, 7)).unwrap(),
         expected
     );
 }

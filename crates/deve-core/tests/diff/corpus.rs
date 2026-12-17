@@ -64,6 +64,94 @@ impl SplitMix64 {
     }
 }
 
+// CPython v3.13.0, Modules/_randommodule.c and Lib/random.py. Only the
+// single-word seed and small positive bounds used by random_checks.
+mod cpython {
+    const N: usize = 624;
+    const HIGH: u32 = 1 << 31;
+
+    pub(super) struct Random {
+        state: [u32; N],
+        index: usize,
+    }
+
+    impl Random {
+        pub(super) fn new(seed: u32) -> Self {
+            // MT19937 init_by_array with key [seed]. All mixing is mod 2^32.
+            let mix = |x: u32, factor| (x ^ (x >> 30)).wrapping_mul(factor);
+            let mut state = [0; N];
+            state[0] = 19_650_218;
+            for i in 1..N {
+                state[i] = mix(state[i - 1], 1_812_433_253).wrapping_add(i as u32);
+            }
+            let mut i = 1;
+            for step in 0..(2 * N - 1) {
+                let prev = state[i - 1];
+                state[i] = if step < N {
+                    (state[i] ^ mix(prev, 1_664_525)).wrapping_add(seed)
+                } else {
+                    (state[i] ^ mix(prev, 1_566_083_941)).wrapping_sub(i as u32)
+                };
+                i += 1;
+                if i == N {
+                    state[0] = state[N - 1];
+                    i = 1;
+                }
+            }
+            state[0] = HIGH;
+            Self { state, index: 0 }
+        }
+
+        fn word(&mut self) -> u32 {
+            // Twist one word at a time in a ring, then temper its output.
+            let i = self.index;
+            self.index = (i + 1) % N;
+            let y = (self.state[i] & HIGH) | (self.state[self.index] & !HIGH);
+            let odd = if y & 1 == 0 { 0 } else { 0x9908_b0df };
+            self.state[i] = self.state[(i + 397) % N] ^ (y >> 1) ^ odd;
+            let mut x = self.state[i];
+            x ^= x >> 11;
+            x ^= (x << 7) & 0x9d2c_5680;
+            x ^= (x << 15) & 0xefc6_0000;
+            x ^ (x >> 18)
+        }
+
+        fn random(&mut self) -> f64 {
+            let high = u64::from(self.word() >> 5);
+            let low = u64::from(self.word() >> 6);
+            ((high << 26) | low) as f64 / (1u64 << 53) as f64
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            // _randbelow draws getrandbits(n.bit_length()), even for powers of two.
+            let bits = n.ilog2() + 1;
+            loop {
+                let r = (self.word() >> (32 - bits)) as usize;
+                if r < n {
+                    return r;
+                }
+            }
+        }
+
+        pub(super) fn pair(&mut self) -> (String, String) {
+            let alpha: &[u8] = if self.random() < 0.5 { b"ab" } else { b"abcd" };
+            let a: String = (0..self.below(200))
+                .map(|_| char::from(alpha[self.below(alpha.len())]))
+                .collect();
+            let mut b = a.clone();
+            for _ in 0..self.below(12) {
+                let i = self.below(b.len() + 1);
+                if !b.is_empty() && self.random() < 0.5 {
+                    b.remove(i.min(b.len() - 1));
+                } else {
+                    b.insert(i, char::from(alpha[self.below(alpha.len())]));
+                }
+            }
+            (a, b)
+        }
+    }
+}
+
 fn field(out: &mut String, value: Option<impl Display>, absent: &str) {
     if let Some(value) = value {
         write!(out, "{value}").unwrap();
@@ -75,7 +163,7 @@ fn field(out: &mut String, value: Option<impl Display>, absent: &str) {
 
 fn line(out: &mut String, a: &str, b: &str, limits: Option<(u32, u64)>) {
     let (d, w) = limits.unwrap_or((u32::MAX, u64::MAX));
-    let result = diff_v1(a, b, DiffLimits::for_tests(d, w));
+    let result = diff_v1(a, b, DiffLimits::for_tests(d, w)).unwrap();
     let trace = result.trace;
     let reason = match trace.reason {
         StopReason::Equal => "equal",
@@ -98,7 +186,7 @@ fn line(out: &mut String, a: &str, b: &str, limits: Option<(u32, u64)>) {
         if i != 0 {
             out.push(';');
         }
-        // All four sets are ASCII, hence these scalar indices are byte offsets.
+        // All sets are ASCII, hence these scalar indices are byte offsets.
         let text = &b[h.ins.start as usize..h.ins.end as usize];
         write!(out, "{},{},{text}", h.pos, h.del).unwrap();
     }
@@ -115,17 +203,24 @@ fn line(out: &mut String, a: &str, b: &str, limits: Option<(u32, u64)>) {
     out.push('\n');
 }
 
-fn lines(set: &str, mut consume: impl FnMut(&[u8])) {
+fn lines(set: &str, mut consume: impl FnMut(&str, &str, &[u8])) {
     let mut buf = String::new();
     let mut visit = |a: &str, b: &str, limits| {
         line(&mut buf, a, b, limits);
-        consume(buf.as_bytes());
+        consume(a, b, buf.as_bytes());
     };
     match set {
         "binary7" => pairs("ab", 7, |a, b| visit(a, b, None)),
         "ternary5" => pairs("abc", 5, |a, b| visit(a, b, None)),
         "random" => {
             let mut rng = SplitMix64(182);
+            for _ in 0..20_000 {
+                let (a, b) = rng.pair();
+                visit(&a, &b, None);
+            }
+        }
+        "reference_random" => {
+            let mut rng = cpython::Random::new(182);
             for _ in 0..20_000 {
                 let (a, b) = rng.pair();
                 visit(&a, &b, None);
@@ -146,13 +241,32 @@ pub fn check_digests() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../docs/research/2026-12-15-p5-diff/trace_digests.json");
     let expected: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-    for set in ["binary7", "ternary5", "random", "limits"] {
+    for set in [
+        "binary7",
+        "ternary5",
+        "random",
+        "reference_random",
+        "limits",
+    ] {
         let mut hash = Sha256::new();
+        let mut inputs = Sha256::new();
         let mut cases = 0u64;
-        lines(set, |bytes| {
+        lines(set, |a, b, bytes| {
+            if set == "reference_random" {
+                inputs.update(a);
+                inputs.update(b"\x1f");
+                inputs.update(b);
+                inputs.update(b"\n");
+            }
             hash.update(bytes);
             cases += 1;
         });
+        if set == "reference_random" {
+            assert_eq!(
+                expected[set]["inputs_sha256"],
+                format!("{:x}", inputs.finalize())
+            );
+        }
         let digest = format!("{:x}", hash.finalize());
         if expected[set]["cases"] != cases || expected[set]["sha256"] != digest {
             // Regenerate only on failure so the passing path retains one line.
@@ -163,7 +277,7 @@ pub fn check_digests() {
                 .keep()
                 .unwrap();
             let mut out = BufWriter::new(file);
-            lines(set, |bytes| out.write_all(bytes).unwrap());
+            lines(set, |_, _, bytes| out.write_all(bytes).unwrap());
             out.flush().unwrap();
             panic!(
                 "{set}: expected {}, got {cases} cases, {digest}. Compare {} with trace_digests.py --dump {set}",
