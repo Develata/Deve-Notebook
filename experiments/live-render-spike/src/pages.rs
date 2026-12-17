@@ -61,7 +61,7 @@ impl Editor {
         if let Some(v) = view {
             assert!(v.columns > 0 && v.zoom > 0. && v.zoom.is_finite())
         }
-        let y = self.caret().map(|r| r.y);
+        let y = self.caret().map(|r| Anchor::Caret(r.y));
         self.cost = Cost::default();
         self.rev.projection += 1;
         self.pages = view;
@@ -74,7 +74,7 @@ impl Editor {
             self.layout(None, true)
         }
     }
-    pub(crate) fn paginate(&mut self, v: Arrangement, anchor: Option<f32>) {
+    pub(crate) fn paginate(&mut self, v: Arrangement, anchor: Option<Anchor>) {
         let mut cursor = State::default();
         // Slot identity follows equality-checked suffixes across splices. A clean
         // run with matching incoming state reuses its rows, including continuation.
@@ -101,15 +101,12 @@ impl Editor {
             self.cost.reflow += 1;
             self.cost.page += t.elapsed()
         }
-        if let Some(y) = anchor {
-            self.ensure(self.target().0);
-            if let Some((i, j, r)) = self.caret_row() {
-                let b = &self.slots[i];
-                let pos = b.breaks.as_ref().unwrap().rows[j];
-                self.scroll = v.origin(pos.page).1
-                    + (pos.used + r.y * (PAPER / b.measures[j]).min(1.)) * v.zoom
-                    - y
-            }
+        if let Some((i, j, top, y)) = anchor.and_then(|a| self.anchor_row(a)) {
+            let b = &self.slots[i];
+            let pos = b.breaks.as_ref().unwrap().rows[j];
+            self.scroll = v.origin(pos.page).1
+                + (pos.used + top * (PAPER / b.measures[j]).min(1.)) * v.zoom
+                - y
         }
         let t = Instant::now();
         let max = (v.origin(cursor.page).1 + (PAPER + 32.) * v.zoom - VIEW).max(0.);

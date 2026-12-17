@@ -214,12 +214,20 @@ impl Native {
         };
         if !self.manual {
             assert!(os != 0);
-            assert_eq!(self.typing, matches!(input, Input::Type(_)))
+            assert_eq!(self.typing, matches!(input, Input::Type(_)));
+            if let Input::Scroll(step) = input
+                && (step - 36.).abs() > 0.01
+            {
+                println!("Unexpected native scroll step {step} pt");
+                self.bad_scroll += 1;
+            }
         }
-        let old = self.e.scroll;
+        let witness = (!self.manual && !self.typing).then(|| probe::ScrollWitness::new(&self.e));
         self.log.input(&mut self.d, &mut self.e, input, os);
         self.cursor();
-        if !self.manual && !self.typing && self.e.scroll <= old {
+        if let Some(w) = witness
+            && (w.movement(&self.e) - 36.).abs() > 0.01
+        {
             self.bad_scroll += 1
         }
         if !self.manual && self.log.len() >= 120 {

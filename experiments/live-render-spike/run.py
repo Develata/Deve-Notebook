@@ -16,6 +16,10 @@ def fingerprint(out):
     files = [*sorted(Path('src').rglob('*.rs')), *sorted(Path('tests').glob('*.rs')),
              Path('Cargo.toml'), Path('Cargo.lock'), Path('../ui-spike/corpus/doc-100k.md'),
              Path('../../rust-toolchain.toml'), Path(APP)]
+    with (out / 'harness.sha256').open('x') as receipt:
+        for p in [*files[:-1], Path('inject.swift'), Path('run.py'), Path('report.py'),
+                  Path('LICENSE-StickyMD'), Path('LICENSE-RaTeX')]:
+            print(hashlib.sha256(p.read_bytes()).hexdigest(), p, sep='  ', file=receipt)
     with (out / 'identity.txt').open('x') as log:
         for cmd in ['git rev-parse HEAD', 'rustc -Vv', 'cargo -V', 'sw_vers',
                     'sysctl -n machdep.cpu.brand_string', 'date -u']:
@@ -44,10 +48,13 @@ def idle(out):
     return False
 
 
-def diagnostic(out):
+def diagnostic(out, names=("matrix", "stress")):
     print('in-process, not M2',flush=True)
-    for name in ['matrix','stress']:
-        print(name, 'idle' if idle(out) else 'diagnostic',flush=True)
+    for name in names:
+        status = 'idle' if idle(out) else 'diagnostic'
+        print(name, status, flush=True)
+        with (out / 'conditions.txt').open('a') as receipt:
+            print(name, status, time.time(), sep=',', file=receipt)
         with (out / (name+'.log')).open('x') as log:
             p = subprocess.Popen([APP,name],stdout=log,stderr=subprocess.STDOUT)
             while p.poll() is None:
@@ -92,14 +99,17 @@ def native(out):
 
 if __name__=='__main__':
     cli=argparse.ArgumentParser()
-    cli.add_argument('mode',choices=['diagnostic','native','manual'])
+    cli.add_argument('mode',choices=['diagnostic','math','native','manual'])
     cli.add_argument('--out',default='results/run-'+str(int(time.time())))
     args=cli.parse_args()
     out=Path(args.out)
     out.mkdir(exist_ok=False)
     subprocess.run(['cargo','build','--locked','--release'],check=True)
     fingerprint(out)
-    if args.mode=='manual':
+    if args.mode=='math':
+        diagnostic(out, ['math'])
+        subprocess.run(['python3','report.py',str(out),'--math-only'],check=True)
+    elif args.mode=='manual':
         for name in ['manual-continuous-live','manual-paged-live','manual-paged-live-break']:
             with (out/(name+'.log')).open('x') as log:
                 subprocess.run([APP,name],stdout=log,check=True)

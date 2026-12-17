@@ -33,7 +33,7 @@ impl Canvas<'_> {
     }
 }
 impl Editor {
-    pub fn paint(&mut self, c: &mut Canvas) -> bool {
+    pub fn paint(&mut self, c: &mut Canvas) -> Vec<usize> {
         c.pixels.fill(0xffffff);
         if let Some(v) = self.pages {
             c.pixels.fill(0xe8eaee);
@@ -56,7 +56,7 @@ impl Editor {
         };
         let selection = self.text.sel.range();
         let mut failed = Vec::new();
-        let mut late = false;
+        let mut late = Vec::new();
         for f in &self.visible {
             let slot = &self.slots[f.block];
             let geo = slot.geo.as_ref().unwrap();
@@ -86,6 +86,17 @@ impl Editor {
                 let x = f.x + l.inset * z;
                 let y = f.y + l.top * z;
                 let baseline = y + l.baseline * z;
+                if l.placeholder {
+                    let side = l.cells[0].right * z;
+                    c.rect(x, y, side, side, 0xbb3311);
+                    c.rect(
+                        x + 2.,
+                        y + 2.,
+                        (side - 4.).max(0.),
+                        (side - 4.).max(0.),
+                        0xffffff,
+                    );
+                }
                 if !row.derived {
                     let mut mark = |r, dy: f32, h: f32, col| {
                         for cell in p.fragments(l, slot.base, r) {
@@ -170,8 +181,11 @@ impl Editor {
                         if result.is_err() {
                             failed.push(f.block)
                         }
-                        self.cost.math += t.elapsed();
-                        late |= t.elapsed() > self.budget;
+                        let elapsed = t.elapsed();
+                        self.cost.math += elapsed;
+                        if elapsed > self.budget && late.last() != Some(&f.block) {
+                            late.push(f.block);
+                        }
                     } else {
                         let glyph = g.physical((x * c.dpi, baseline * c.dpi), scale);
                         self.glyphs.with_pixels(
@@ -196,25 +210,37 @@ impl Editor {
             self.glyphs.image_cache.clear()
         }
         if !failed.is_empty() {
-            for &i in &failed {
-                let s = &mut self.slots[i];
-                s.block.tokens.retain(|t| !matches!(t.1, Action::Math(..)));
-                s.invalidate();
-            }
-            self.layout(None, false);
+            let anchor = self.first_text();
             for i in failed {
-                if let Some(g) = &mut self.slots[i].geo {
-                    g.projection.errors += 1
-                }
+                self.slots[i].raster_error = true;
             }
+            self.layout(anchor, false);
             return self.paint(c);
         }
-        !late
+        late
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn source_shape_failure_is_visible() {
+        let mut e = Editor::new("head\n[test:shape-error]\ntail", false, 0);
+        let mut pixels = vec![0; 480000];
+        e.paint(&mut Canvas {
+            pixels: &mut pixels,
+            width: 800,
+            height: 600,
+            dpi: 1.,
+        });
+        let f = e.visible[1];
+        let g = e.slots[f.block].geo.as_ref().unwrap();
+        assert_eq!(g.projection.errors, 1);
+        let l = &g.rows[f.row].lines[0];
+        assert!(l.placeholder && l.height > 0.);
+        assert_eq!(pixels[f.y as usize * 800 + f.x as usize], 0xbb3311);
+        assert!(e.visible[2].y >= f.y + l.height);
+    }
     #[test]
     fn failed_raster_reverts_to_source() {
         let mut e = Editor::new("a\n\n$x$\n\n$y$", true, 0);

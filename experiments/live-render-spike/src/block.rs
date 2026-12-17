@@ -104,7 +104,10 @@ impl Geometry {
                     .find(|t| matches!(t.1, Action::Math(_, MathKind::Display)))
             {
                 let i = p.run.text.len();
-                if let Ok(o) = Object::measure(math, i, tex.clone(), *k, size, WIDTH) {
+                let t = Instant::now();
+                let result = Object::measure(math, i, tex.clone(), *k, size, WIDTH);
+                p.math_time += t.elapsed();
+                if let Ok(o) = result {
                     p.run.objects.push(o);
                     p.push(end..end, "\u{fffc}", Kind::Companion);
                     companion = Some(i..i + 3);
@@ -141,7 +144,11 @@ impl Geometry {
             for (i, &a) in starts.iter().enumerate() {
                 let z = starts.get(i + 1).copied().unwrap_or(stop);
                 let len = text[a..z].trim_end_matches(['\r', '\n']).len();
-                if let Some(lines) = p.run.shape(fonts, a..a + len, size, WIDTH) {
+                if let Some(lines) = p
+                    .run
+                    .shape(fonts, a..a + len, size, WIDTH)
+                    .filter(|l| !l.is_empty())
+                {
                     for l in lines {
                         rows.push(Row {
                             height: l.height.ceil(),
@@ -149,20 +156,30 @@ impl Geometry {
                             ..Default::default()
                         })
                     }
+                } else if mode.source && !mode.companion {
+                    p.errors += 1;
+                    let line = Line::placeholder(a..a + len, size);
+                    rows.push(Row {
+                        height: line.height,
+                        lines: vec![line],
+                        ..Default::default()
+                    });
                 } else {
                     failed = true
                 }
             }
         }
-        if let Some(r) = companion
-            && let Some(lines) = p.run.shape(fonts, r, size, WIDTH)
-        {
-            rows.push(Row {
-                height: lines.iter().map(|l| l.height.ceil()).sum(),
-                lines,
-                derived: true,
-                ..Default::default()
-            });
+        if let Some(r) = companion {
+            if let Some(lines) = p.run.shape(fonts, r, size, WIDTH).filter(|l| !l.is_empty()) {
+                rows.push(Row {
+                    height: lines.iter().map(|l| l.height.ceil()).sum(),
+                    lines,
+                    derived: true,
+                    ..Default::default()
+                });
+            } else {
+                failed = true;
+            }
         }
         if table {
             let cols = b.rows.iter().map(Vec::len).max().unwrap_or(1).max(1);
@@ -182,7 +199,11 @@ impl Geometry {
                         break;
                     }
                     let mut top = 3.;
-                    if let Some(lines) = p.run.shape(fonts, a..z, size, (w - 8.).max(1.)) {
+                    if let Some(lines) = p
+                        .run
+                        .shape(fonts, a..z, size, (w - 8.).max(1.))
+                        .filter(|l| !l.is_empty())
+                    {
                         for mut l in lines {
                             l.inset = j as f32 * w + 4.;
                             l.top = top;
@@ -203,7 +224,8 @@ impl Geometry {
                 b,
                 &Mode {
                     source: true,
-                    ..Default::default()
+                    companion: false,
+                    ..mode.clone()
                 },
                 fonts,
                 math,
@@ -219,6 +241,9 @@ impl Geometry {
     }
 }
 pub struct Slot {
+    pub late: bool,
+    pub(crate) raster_error: bool,
+    pub(crate) reserved_first: f32,
     pub breaks: Option<crate::pages::Breaks>,
     pub base: usize,
     pub block: Block,
@@ -232,6 +257,9 @@ impl Slot {
         let height =
             (block.raw.lines().count().max(1) + block.raw.chars().count() / 60) as f32 * 27.;
         Self {
+            late: false,
+            raster_error: false,
+            reserved_first: 0.,
             breaks: None,
             base,
             block,

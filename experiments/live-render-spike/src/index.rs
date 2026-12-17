@@ -62,19 +62,6 @@ pub fn checked(raw: &str, lines: &[usize], pos: Sourcepos) -> Option<Range<usize
     }
     raw.get(a..b).map(|_| a..b)
 }
-pub fn plain(raw: &str) -> Vec<(usize, Block)> {
-    let lines = starts(raw);
-    lines
-        .iter()
-        .enumerate()
-        .map(|(i, &a)| {
-            (
-                a,
-                Block::source(&raw[a..lines.get(i + 1).copied().unwrap_or(raw.len())]),
-            )
-        })
-        .collect()
-}
 pub fn parse(raw: &str, deadline: Option<Instant>) -> Option<Vec<(usize, Block)>> {
     let mut opts = Options::default();
     let e = &mut opts.extension;

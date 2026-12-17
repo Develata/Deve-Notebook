@@ -20,6 +20,7 @@ pub struct Projection {
     pub pieces: Vec<Piece>,
     pub run: Inline,
     pub errors: usize,
+    pub(crate) math_time: std::time::Duration,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Affinity {
@@ -66,7 +67,11 @@ impl Projection {
                 Action::Decode(s) => p.push(r.clone(), s, Kind::Decoded),
                 Action::Mark(s) => p.push(r.clone(), s, Kind::Transient),
                 Action::Math(tex, k) => {
-                    match Object::measure(math, p.run.text.len(), tex.clone(), *k, size, width) {
+                    let t = std::time::Instant::now();
+                    let result =
+                        Object::measure(math, p.run.text.len(), tex.clone(), *k, size, width);
+                    p.math_time += t.elapsed();
+                    match result {
                         Ok(o) => {
                             p.run.objects.push(o);
                             p.push(r.clone(), "\u{fffc}", Kind::Replacement)

@@ -5,12 +5,20 @@ use std::{ops::Range, sync::Arc};
 use unicode_segmentation::UnicodeSegmentation;
 
 pub fn font_system() -> FontSystem {
-    // GB18030Bitmap produced infinite advances for monospaced Chinese on this Mac.
+    use cosmic_text::skrifa::prelude::*;
+    // Inspect the same unscaled metrics as cosmic-text, without caching every font.
     // Rebuild the fallback index after filtering the in-process database.
     let (locale, mut db) = FontSystem::new().into_locale_and_db();
     let rejected: Vec<_> = db
         .faces()
-        .filter(|f| f.post_script_name == "GB18030Bitmap")
+        .filter(|f| {
+            db.with_face_data(f.id, |data, index| {
+                FontRef::from_index(data, index).is_ok_and(|font| {
+                    let m = font.metrics(Size::unscaled(), LocationRef::default());
+                    m.units_per_em != 0 && m.ascent.is_finite() && m.descent.is_finite()
+                })
+            }) != Some(true)
+        })
         .map(|f| f.id)
         .collect();
     for id in rejected {
@@ -77,6 +85,7 @@ impl Cell {
 #[derive(Debug, Default)]
 pub struct Line {
     pub start: usize,
+    pub placeholder: bool,
     pub height: f32,
     pub baseline: f32,
     pub glyphs: Vec<LayoutGlyph>,
@@ -85,6 +94,21 @@ pub struct Line {
     pub top: f32,
 }
 impl Line {
+    pub(crate) fn placeholder(bytes: Range<usize>, size: f32) -> Self {
+        Self {
+            start: bytes.start,
+            height: (size * 1.4).ceil(),
+            baseline: size,
+            placeholder: true,
+            cells: vec![Cell {
+                bytes,
+                left: 0.,
+                right: size,
+                rtl: false,
+            }],
+            ..Self::default()
+        }
+    }
     pub fn hit(&self, x: f32) -> usize {
         let x = x - self.inset;
         self.cells
@@ -135,18 +159,22 @@ impl Inline {
         width: f32,
     ) -> Option<Vec<Line>> {
         let offset = bytes.start;
-        let text = &self.text[bytes.clone()];
+        let source = &self.text[bytes.clone()];
+        #[cfg(test)]
+        if source == "[test:shape-error]" {
+            return None;
+        }
         // Bidi class B inside a logical line can trigger ShapeLine's mixed-paragraph
         // assertion. Substitute equal-byte-width spaces for shaping only.
         let normalized;
-        let text = if text.contains(['\u{85}', '\u{2029}', '\x1c', '\x1d', '\x1e']) {
-            normalized = text
+        let text = if source.contains(['\n', '\r', '\u{85}', '\u{2029}', '\x1c', '\x1d', '\x1e']) {
+            normalized = source
                 .replace('\u{85}', "\u{a0}")
                 .replace('\u{2029}', "\u{2002}")
-                .replace(['\x1c', '\x1d', '\x1e'], " ");
+                .replace(['\n', '\r', '\x1c', '\x1d', '\x1e'], " ");
             &normalized[..]
         } else {
-            text
+            source
         };
         let base = Attrs::new();
         let mut attrs = AttrsList::new(&base);
@@ -202,10 +230,10 @@ impl Inline {
         if count != 0 {
             return None;
         }
-        let bounds: Vec<_> = text
+        let bounds: Vec<_> = source
             .grapheme_indices(true)
             .map(|(i, _)| i)
-            .chain([text.len()])
+            .chain([source.len()])
             .collect();
         let mut lines = Vec::new();
         for mut l in shaped.layout(

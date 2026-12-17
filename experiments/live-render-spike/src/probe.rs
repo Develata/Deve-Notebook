@@ -85,6 +85,40 @@ pub fn setup(d: &mut Display, live: bool, paged: bool) -> Editor {
     assert!(e.caret().is_some());
     e
 }
+// Height corrections above the viewport also change the scroll coordinate.
+// Use a shared row near the middle of the screen to measure actual movement.
+pub struct ScrollWitness {
+    base: usize,
+    row: usize,
+    y: f32,
+}
+impl ScrollWitness {
+    pub fn new(e: &Editor) -> Self {
+        let f = e
+            .visible
+            .iter()
+            .min_by(|a, b| {
+                let distance = |f: &Fragment| {
+                    (f.y + 0.5 * e.slots[f.block].measures[f.row] * f.scale - VIEW / 2.).abs()
+                };
+                distance(a).total_cmp(&distance(b))
+            })
+            .expect("visible scroll reference");
+        Self {
+            base: e.slots[f.block].base,
+            row: f.row,
+            y: f.y,
+        }
+    }
+    pub fn movement(self, e: &Editor) -> f32 {
+        let f = e
+            .visible
+            .iter()
+            .find(|f| e.slots[f.block].base == self.base && f.row == self.row)
+            .expect("scroll step lost the reference row");
+        self.y - f.y
+    }
+}
 fn series(
     d: &mut Display,
     e: &mut Editor,
@@ -97,10 +131,22 @@ fn series(
     let mut min = f32::MAX;
     let mut max = f32::MIN;
     let mut moved = 0;
+    let mut drawn = 0;
+    let check_scroll = name.starts_with("S2-") || name.ends_with("-S1");
+    let mut travel = Vec::with_capacity(120);
     for input in inputs {
         let t = Instant::now();
         let prev = e.scroll;
+        let witness = check_scroll.then(|| ScrollWitness::new(e));
+        let before = e.math.counters();
         log.input(d, e, input, 0);
+        let after = e.math.counters();
+        if after.raster_hits + after.rasterizations > before.raster_hits + before.rasterizations {
+            drawn += 1;
+        }
+        if let Some(w) = witness {
+            travel.push(w.movement(e));
+        }
         let delta = e.scroll - prev;
         min = min.min(delta);
         max = max.max(delta);
@@ -114,7 +160,7 @@ fn series(
     let cpu = usage().0 - start;
     log.write(name);
     println!(
-        "CHECK {name} cpu_us={cpu} n={} moved={moved} min={min} max={max} clipped={} rev={} caret={} hash={} errors={} {:?}",
+        "CHECK {name} cpu_us={cpu} n={} moved={moved} min={min} max={max} clipped={} rev={} caret={} hash={} errors={} drawn={drawn} {:?}",
         log.len(),
         e.clipped,
         e.rev.doc,
@@ -127,17 +173,23 @@ fn series(
             .sum::<usize>(),
         e.math.counters()
     );
-    if name.starts_with("S2-") {
-        assert_eq!(moved, 120);
-        assert!(if name.ends_with("return") {
-            max < 0.
-        } else {
-            min > 0.
-        });
+    if name.contains("-math-") {
+        assert_eq!(drawn, 120);
+        assert!(e.caret().is_some() || name.ends_with("S1"));
     }
-    if name.contains("-S1") {
-        assert_eq!(moved, 120);
-        assert!(min > 0.)
+    if check_scroll {
+        let expected = if name.ends_with("-S1") {
+            36.
+        } else if name.ends_with("return") {
+            -220.
+        } else {
+            220.
+        };
+        let low = travel.iter().copied().fold(f32::INFINITY, f32::min);
+        let high = travel.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        println!("TRAVEL {name} {} {low} {high}", travel.len());
+        assert_eq!(travel.len(), 120);
+        assert!(travel.iter().all(|d| (d - expected).abs() <= 0.01));
     }
 }
 pub fn matrix(d: &mut Display, rounds: usize) {
@@ -160,6 +212,49 @@ pub fn matrix(d: &mut Display, rounds: usize) {
             };
             series(d, &mut e, &name, std::iter::repeat_n(key, 120), 40);
             verify(&e, typing, 120);
+        }
+    }
+}
+// Additional cells, separate from the original eight and the native protocol.
+// Scalar 50,000 edits the denominator of display formula 096 with its live companion.
+pub fn math_matrix(d: &mut Display) {
+    let text = dense(true);
+    for r in 1..=3 {
+        for k in 0..4 {
+            let i = if r == 2 { 3 - k } else { k };
+            let (paged, typing) = (i >= 2, i % 2 == 0);
+            let name = format!(
+                "{r}-{}-math-{}",
+                if paged { "paged" } else { "continuous" },
+                if typing { "T1" } else { "S1" }
+            );
+            let mut e = Editor::new(&text, true, 50000);
+            let byte = e.text.sel.active;
+            assert_eq!(e.text.rope.len_chars(), 100000);
+            assert!(e.slots[e.at(byte)].mode.companion);
+            if paged {
+                e.arrange(Some(Arrangement::default()));
+            }
+            d.draw(&mut e);
+            println!(
+                "START {name} byte={byte} hash={} {:?}",
+                hash(&text),
+                e.math.counters()
+            );
+            assert!(e.math.counters().rasterizations > 0);
+            let key = if typing {
+                Input::Type("x".into())
+            } else {
+                Input::Scroll(36.)
+            };
+            series(d, &mut e, &name, std::iter::repeat_n(key, 120), 40);
+            let mut expected = text.clone();
+            if typing {
+                expected.insert_str(byte, &"x".repeat(120));
+            }
+            assert_eq!(e.text.sel.active, byte + if typing { 120 } else { 0 });
+            assert_eq!(e.text.raw, expected);
+            assert_eq!(e.text.rope, expected.as_str());
         }
     }
 }

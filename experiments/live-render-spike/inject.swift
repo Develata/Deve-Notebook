@@ -25,7 +25,7 @@ for _ in 0..<120 {
         }
     } else {
         let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
-                            wheel1: -72, wheel2: 0, wheel3: 0)!
+                            wheel1: -36, wheel2: 0, wheel3: 0)!
         wheel.location = CGPoint(x: frame.midX, y: frame.midY)
         wheel.postToPid(pid)
     }

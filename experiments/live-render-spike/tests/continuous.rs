@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 fn fenwick() {
     let mut v = vec![2.; 203];
     let mut h = Heights::new(v.iter().copied());
+    let mut caught = false;
     for i in 0..500 {
         let j = i * 117 % v.len();
         let n = (i * 23 % 37 + 1) as f32;
@@ -19,8 +20,11 @@ fn fenwick() {
             })
             .unwrap();
         assert_eq!(h.locate(y), expected);
-        assert_ne!(h.locate(y) + 1, expected);
+        // Wrong implementation treats the lower row edge as inclusive.
+        let inclusive = (0..v.len()).find(|&j| h.prefix(j + 1) >= y).unwrap();
+        caught |= inclusive != expected;
     }
+    assert!(caught, "fixture must exercise an exact row boundary");
 }
 #[test]
 fn dialect() {
@@ -161,7 +165,9 @@ fn reveal_and_fallback() {
     let (a, s) = e.apply(Input::Type("w".into()));
     e.update(a, s, t);
     let stale = e.pending.unwrap();
-    assert!(e.slots.iter().all(|s| s.block.tokens.is_empty()));
+    assert!(e.slots[0].mode.source);
+    assert_eq!(e.slots[0].block.raw, "wabc\n");
+    assert!(!e.slots[2].mode.source && !e.slots[2].block.tokens.is_empty());
     e.handle(Input::Type("z".into()));
     assert!(!e.finish(stale));
     assert!(e.text.raw.starts_with("wzabc"));
@@ -175,7 +181,9 @@ fn edits_match_whole() {
     );
     assert_ne!(e.slots[2].block.links, e.slots[4].block.links);
     let mut seed = 5usize;
+    let mut caught = false;
     for i in 0..45 {
+        let old: Vec<_> = e.slots.iter().map(|s| (s.base, s.block.clone())).collect();
         seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
         let at = e
             .text
@@ -200,8 +208,18 @@ fn edits_match_whole() {
             e.ensure(j);
             let a = &e.slots[j];
             let b = &reference.slots[j];
-            assert_eq!(a.block, b.block);
-            assert_eq!(a.base, b.base);
+            let matches = |base, block: &Block| base == b.base && *block == b.block;
+            assert!(matches(a.base, &a.block));
+            // Mutant reuses an equal suffix without rebasing its origins.
+            let back = e.slots.len() - j;
+            if let Some(k) = old.len().checked_sub(back)
+                && old[k..]
+                    .iter()
+                    .zip(&e.slots[j..])
+                    .all(|((_, block), s)| *block == s.block)
+            {
+                caught |= !matches(old[k].0, &old[k].1);
+            }
             let p = &a.geo.as_ref().unwrap().projection;
             let q = &b.geo.as_ref().unwrap().projection;
             assert!(p.covered(&a.block.raw));
@@ -210,9 +228,7 @@ fn edits_match_whole() {
             assert_eq!(a.measures, b.measures);
         }
     }
-    let mut bad = e.slots[0].block.clone();
-    bad.raw.push('x');
-    assert_ne!(bad, e.slots[0].block)
+    assert!(caught, "no shifted reusable suffix");
 }
 #[test]
 fn backspace_reveals_first() {

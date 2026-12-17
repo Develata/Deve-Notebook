@@ -49,12 +49,20 @@ def stats(series):
     return [round(data[ceil(p*len(data))-1],6) for p in (.5,.95,.99,1)]
 
 
-def read(root, matrix_only=False):
+def read(root, matrix_only=False, math_only=False):
+    drawn={}
+    travel={}
     events=defaultdict(list)
     frames=defaultdict(list)
     counts={}
     for path in sorted(root.glob('*.log')):
         for line in path.read_text().splitlines():
+            if line.startswith('TRAVEL '):
+                _,name,count,low,high=line.split()
+                check(name not in travel,'duplicate travel')
+                travel[name]=(int(count),float(low),float(high))
+            if line.startswith('CHECK ') and ' drawn=' in line:
+                drawn[line.split()[1]]=int(line.split(' drawn=')[1].split()[0])
             if line[:2] not in ('E,','F,','Q,'):
                 continue
             kind,name,*fields=line.split(',')
@@ -68,7 +76,11 @@ def read(root, matrix_only=False):
     native=any(k.startswith('native-') for k in counts)
     expected={f'{r}-{mode}-{view}-{case}' for r in [1,2,3] for mode in ['continuous','paged']
               for view in ['source','live'] for case in ['T1','S1']}
-    if native:
+    if math_only:
+        expected={f'{r}-{mode}-math-{case}' for r in [1,2,3] for mode in ['continuous','paged']
+                  for case in ['T1','S1']}
+        check(drawn==dict.fromkeys(expected,120),'missing formula draws')
+    elif native:
         expected={'native-'+k for k in expected}
     elif not matrix_only:
         expected.update(['T2','C1','C2','D1','F1','P1','P2','forced-fallback','memory-typing',
@@ -82,8 +94,13 @@ def read(root, matrix_only=False):
         check(all(bool(e.os)==native for e in es),name+' clock')
         if name.endswith('T1'):
             check(all(e.doc==e.seq for e in es),name+' revision')
-        if name.endswith('S1'):
-            check(all(a.y<b.y for a,b in zip(es,es[1:])),name+' ineffective scroll')
+        if name.endswith('S1') or name.startswith('S2-'):
+            if math_only or name in drawn:
+                step=36 if name.endswith('S1') else -220 if name.endswith('return') else 220
+                count,low,high=travel.get(name,(0,0,0))
+                check(count==n and abs(low-step)<=.01 and abs(high-step)<=.01,name+' row travel')
+            elif name.endswith('S1'):
+                check(all(a.y<b.y for a,b in zip(es,es[1:])),name+' ineffective scroll')
         if name=='P2':
             check(all(f.reflow==0 for f in fs),'arrangement caused reflow')
         if name=='forced-fallback':
@@ -119,5 +136,5 @@ def negatives():
 if __name__=='__main__':
     negatives()
     if len(sys.argv)>1:
-        read(Path(sys.argv[1]), '--matrix-only' in sys.argv[2:])
+        read(Path(sys.argv[1]), '--matrix-only' in sys.argv[2:], '--math-only' in sys.argv[2:])
 

@@ -31,13 +31,10 @@ fn unstyled_boundaries() {
 fn positions_vs_utf16_prefixes() {
     let raw = "a😀\r\nb👩‍💻";
     let oracle = |x| {
-        raw.char_indices()
+        raw.grapheme_indices(true)
             .map(|(i, _)| i)
             .chain([raw.len()])
-            .find(|&i| {
-                raw[..i].encode_utf16().count() == x
-                    && !(raw[..i].ends_with('\r') && raw[i..].starts_with('\n'))
-            })
+            .find(|&i| raw[..i].encode_utf16().count() == x)
     };
     for x in 0..=raw.encode_utf16().count() + 1 {
         assert_eq!(utf16_byte(raw, x), oracle(x))
@@ -45,7 +42,7 @@ fn positions_vs_utf16_prefixes() {
     assert_ne!(Some(2), oracle(2));
 }
 #[test]
-fn same_display_different_links_and_origins() {
+fn suffix_links_rebase_after_multibyte_insert() {
     let mut e = Editor::new("top\n\n[same](abc)\n\n[same](xyz)", true, 0);
     e.handle(Input::Type("文".into()));
     let indexed: Vec<_> = e
@@ -63,12 +60,6 @@ fn same_display_different_links_and_origins() {
         .map(|u| (e.text.raw.find(&format!("[same]({u})")).unwrap(), *u))
         .collect();
     assert_eq!(indexed, reference);
-    let mut stale = indexed.clone();
-    stale[1].1 = stale[0].1;
-    assert_ne!(stale, reference);
-    let mut stale_origin = indexed;
-    stale_origin[1].0 -= 3;
-    assert_ne!(stale_origin, reference)
 }
 #[test]
 fn no_write_no_parse_and_atomic_commit() {
@@ -82,6 +73,8 @@ fn no_write_no_parse_and_atomic_commit() {
         active: end,
     };
     let before = e.parses;
+    let faithful = |app: &Editor| app.text.raw == raw && app.text.rope == raw;
+    let no_parse = |app: &Editor| app.parses == before;
     for i in [
         Input::Select(s),
         Input::Scroll(1.),
@@ -89,17 +82,27 @@ fn no_write_no_parse_and_atomic_commit() {
         Input::Cancel,
     ] {
         e.handle(i);
-        assert_eq!((&e.text.raw[..], e.parses, e.text.rev), (raw, before, 0))
+        assert!(faithful(&e) && no_parse(&e) && e.text.rev == 0)
     }
-    assert_ne!(e.text.raw, raw.replace("\r\n", "\n"));
-    assert_ne!(e.parses, before + 1);
+    // Mutants normalize on open or route a scroll through an empty write.
+    let mut wrong = Editor::new(&raw.replace("\r\n", "\n"), true, 0);
+    assert!(!faithful(&wrong));
+    wrong.handle(Input::Scroll(1.));
+    wrong.handle(Input::Type(String::new()));
+    assert!(!no_parse(&wrong));
     e.handle(Input::Preedit("zhong".into(), None));
     e.handle(Input::Commit("中".into()));
     let mut reference = raw.to_string();
     reference.replace_range(begin..end, "中");
-    assert_eq!(e.text.raw, reference);
-    assert_ne!(reference, format!("{}中中", &raw[..begin]));
+    let committed_once =
+        |app: &Editor| app.text.raw == reference && app.text.rope == reference.as_str();
+    assert!(committed_once(&e));
     assert_eq!(e.text.rev, 1);
+    // A shell erroneously forwards both IME commit and character input.
+    e.handle(Input::Type("中".into()));
+    assert!(!committed_once(&e));
+    e.handle(Input::Undo);
+    assert!(committed_once(&e));
     e.handle(Input::Undo);
     assert_eq!(e.text.raw, raw);
 }
@@ -109,10 +112,17 @@ fn bad_formula_keeps_exact_source() {
     let blocks = parse(s, None).unwrap();
     let b = &blocks.last().unwrap().1;
     let p = Projection::build(&b.raw, &b.tokens, &mut MathEngine::new(), 17., 680.);
+    let preserves = |p: &Projection| p.run.text == b.raw && p.covered(&b.raw);
     assert_eq!(p.errors, 1);
-    assert_eq!(p.run.text, b.raw);
-    assert_ne!(p.run.text, "\u{fffc}");
-    assert!(p.covered(&b.raw));
+    assert!(preserves(&p));
+    // Mutant substitutes a valid formula on parse failure.
+    let wrong = [Token(
+        0..b.raw.len(),
+        Action::Math("0".into(), live_render_spike::math::MathKind::Inline),
+    )];
+    let q = Projection::build(&b.raw, &wrong, &mut MathEngine::new(), 17., 680.);
+    assert_eq!(q.run.objects.len(), 1);
+    assert!(!preserves(&q));
 }
 #[test]
 fn unclosed_fence_and_long_paragraph() {

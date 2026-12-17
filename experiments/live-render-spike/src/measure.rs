@@ -63,9 +63,9 @@ impl Default for Log {
 impl Display {
     pub fn draw(&mut self, e: &mut Editor) {
         let mut frame = Frame::default();
-        self.render(e, &mut frame, None);
+        self.render(e, &mut frame, false);
     }
-    fn render(&mut self, e: &mut Editor, f: &mut Frame, deadline: Option<Instant>) {
+    fn render(&mut self, e: &mut Editor, f: &mut Frame, feedback: bool) {
         let size = self.window.inner_size();
         let mut buf = self.surface.buffer_mut().unwrap();
         let mut canvas = Canvas {
@@ -74,13 +74,9 @@ impl Display {
             height: size.height as usize,
             dpi: self.window.scale_factor() as f32,
         };
-        let math = e.cost.math;
-        let ready = e.paint(&mut canvas);
-        if let Some(d) = deadline
-            && e.pending.is_none()
-            && (!ready || (e.cost.math > math && Instant::now() > d))
-        {
-            e.show_source();
+        let late = e.paint(&mut canvas);
+        if feedback && !late.is_empty() {
+            e.show_source(&late);
             e.paint(&mut canvas);
         }
         f.complete = e.pending.is_none();
@@ -122,7 +118,7 @@ impl Log {
                 draw: now(),
                 ..Default::default()
             };
-            d.render(e, &mut f, (attempt == 0).then_some(t + e.budget));
+            d.render(e, &mut f, attempt == 0);
             f.cost = std::mem::take(&mut e.cost);
             let ok = f.success;
             self.frames.push(f);

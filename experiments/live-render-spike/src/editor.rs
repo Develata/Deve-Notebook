@@ -52,7 +52,15 @@ pub struct Rect {
     pub y: f32,
     pub h: f32,
 }
+#[derive(Clone, Copy, Debug)]
+pub enum Anchor {
+    Caret(f32),
+    Source { byte: usize, y: f32 },
+}
+
 pub struct Editor {
+    late_math: Vec<usize>,
+    feedback_anchor: Option<Anchor>,
     pub pages: Option<crate::pages::Arrangement>,
     pub text: Text,
     pub live: bool,
@@ -73,12 +81,15 @@ pub struct Editor {
     pub clipped: usize,
     pub affinity: Affinity,
     indexed: u64,
+    partial: bool,
 }
 impl Editor {
     pub fn new(s: &str, live: bool, pos: usize) -> Self {
         let mut text = Text::new(1, Box::new(Memory(0, Rope::from_str(s))));
-        text.sel = Selection::at(text.rope.char_to_byte(pos));
+        text.sel = Selection::at(boundary_after(s, text.rope.char_to_byte(pos)));
         let mut e = Self {
+            late_math: vec![],
+            feedback_anchor: None,
             pages: None,
             text,
             live,
@@ -99,9 +110,10 @@ impl Editor {
             clipped: 0,
             affinity: Affinity::After,
             indexed: u64::MAX,
+            partial: false,
         };
         e.rebuild(None);
-        e.layout(Some(VIEW / 2.), false);
+        e.layout(Some(Anchor::Caret(VIEW / 2.)), false);
         e
     }
     pub fn at(&self, byte: usize) -> usize {
@@ -109,7 +121,7 @@ impl Editor {
             .partition_point(|s| s.base <= byte)
             .saturating_sub(1)
     }
-    fn reconcile(&mut self, blocks: Vec<(usize, Block)>) {
+    fn reconcile(&mut self, blocks: Vec<(usize, Block)>) -> Range<usize> {
         let old = &mut self.slots;
         let prefix = old
             .iter()
@@ -145,6 +157,7 @@ impl Editor {
             self.heights = Heights::new(old.iter().map(|s| s.height));
             self.cost.height += t.elapsed();
         }
+        prefix..n - suffix
     }
     fn rebuild(&mut self, deadline: Option<Instant>) {
         self.parses += 1;
@@ -154,17 +167,53 @@ impl Editor {
         let t = Instant::now();
         let before = self.cost.height;
         if let Some(blocks) = result {
-            self.reconcile(blocks);
-            self.indexed = self.text.rev
+            let changed = self.reconcile(blocks);
+            self.indexed = self.text.rev;
+            self.partial = false;
+            if self.live && deadline.is_some_and(|d| t >= d) && !changed.is_empty() {
+                for slot in &mut self.slots[changed] {
+                    slot.late = true;
+                }
+                self.pending = Some(self.rev);
+            }
         } else {
-            self.fallback()
+            // Cooperative cancellation. Keep the surrounding slots (including their
+            // measured heights) and patch only the splice until the full parse.
+            let (old, end) = &self.text.splice;
+            let i = self.at(old.start);
+            let j = self.at(old.end);
+            let start = self.slots[i].base;
+            let stop = end + (self.slots[j].range().end - old.end);
+            let slot = &mut self.slots[i];
+            slot.block = Block::source(&self.text.raw[start..stop]);
+            slot.late = true;
+            slot.invalidate();
+            if j > i {
+                // Only slots consumed by the replacement disappear. Rebuild the
+                // Fenwick tree from the retained measurements, never estimates.
+                self.slots.drain(i + 1..=j);
+                let start = Instant::now();
+                self.heights = Heights::new(self.slots.iter().map(|s| s.height));
+                self.cost.height += start.elapsed();
+            }
+            for slot in &mut self.slots[i + 1..] {
+                slot.base = slot.base - old.end + end;
+            }
+            self.pending = Some(self.rev);
+            self.indexed = self.text.rev;
+            self.partial = true;
         }
         self.cost.index += t.elapsed().saturating_sub(self.cost.height - before);
     }
-    fn fallback(&mut self) {
-        self.pending = Some(self.rev);
-        self.indexed = u64::MAX;
-        self.reconcile(index::plain(&self.text.raw));
+    fn clear_feedback(&mut self) {
+        if self.pending.take().is_some() {
+            for s in &mut self.slots {
+                s.late = false;
+                s.reserved_first = 0.;
+            }
+        }
+        self.feedback_anchor = None;
+        self.late_math.clear();
     }
     fn modes(&mut self) {
         let sel = self.text.mark.as_ref().map_or(self.text.sel, |m| m.target);
@@ -186,7 +235,9 @@ impl Editor {
                 && self.affinity == Affinity::After
                 && (s.base..=s.range().end).contains(&sel.active)
                 && backspace_target(&s.block.tokens, sel.active - s.base).is_some();
-            let source = !self.live
+            let source = s.raster_error
+                || s.late
+                || !self.live
                 || !edge
                     && reveal(
                         s.base,
@@ -210,7 +261,9 @@ impl Editor {
             let mode = Mode {
                 joined: if i == first { joined.clone() } else { None },
                 source,
-                companion: source
+                companion: !s.raster_error
+                    && !s.late
+                    && source
                     && self.live
                     && i == first
                     && range.is_empty()
@@ -230,7 +283,7 @@ impl Editor {
         if s.geo.is_some() {
             return;
         }
-        let g = Geometry::build(
+        let mut g = Geometry::build(
             &s.block,
             &s.mode,
             &mut self.fonts,
@@ -238,6 +291,20 @@ impl Editor {
             &mut self.cost,
         );
         let t = Instant::now();
+        if s.raster_error {
+            g.projection.errors += 1;
+        }
+        if s.late
+            && let Some(row) = g.rows.first_mut()
+            && let Some(line) = row.lines.first_mut()
+        {
+            // Keep the top of a partially clipped tall object visible in source mode.
+            row.height = row.height.max(s.reserved_first);
+            line.height = line.height.max(s.reserved_first);
+        }
+        if g.projection.math_time > self.budget && !g.projection.run.objects.is_empty() {
+            self.late_math.push(i);
+        }
         s.measures = g.rows.iter().map(|r| r.height).collect();
         let h = s.measures.iter().sum();
         self.heights.update(i, h - s.height);
@@ -269,11 +336,14 @@ impl Editor {
     }
     pub(crate) fn caret_row(&self) -> Option<(usize, usize, Rect)> {
         let (i, d) = self.target();
+        self.position_row(i, d, self.affinity)
+    }
+    fn position_row(&self, i: usize, d: usize, bias: Affinity) -> Option<(usize, usize, Rect)> {
         let g = self.slots[i].geo.as_ref()?;
         let mut fallback = None;
         for (j, row) in g.rows.iter().enumerate().filter(|(_, r)| !r.derived) {
             for l in &row.lines {
-                if let Some(x) = l.caret(d, self.affinity == Affinity::After) {
+                if let Some(x) = l.caret(d, bias == Affinity::After) {
                     let item = (
                         i,
                         j,
@@ -285,7 +355,7 @@ impl Editor {
                     );
                     fallback = Some(item);
                     if l.cells.iter().any(|c| {
-                        if self.affinity == Affinity::After {
+                        if bias == Affinity::After {
                             c.bytes.start == d
                         } else {
                             c.bytes.end == d
@@ -339,7 +409,54 @@ impl Editor {
         hit.byte += s.base;
         Some(hit)
     }
-    pub fn layout(&mut self, anchor: Option<f32>, scrolling: bool) {
+    pub(crate) fn first_text(&self) -> Option<Anchor> {
+        self.visible
+            .iter()
+            .filter_map(|f| {
+                let slot = &self.slots[f.block];
+                let g = slot.geo.as_ref()?;
+                let row = &g.rows[f.row];
+                if row.derived {
+                    return None;
+                }
+                let (y, line) = row
+                    .lines
+                    .iter()
+                    .filter_map(|l| {
+                        let y = f.y + l.top * f.scale;
+                        (!l.cells.is_empty() && y + l.height * f.scale > 0. && y < VIEW)
+                            .then_some((y, l))
+                    })
+                    .min_by(|a, b| a.0.total_cmp(&b.0))?;
+                let byte = slot.base + g.projection.map(line.start, false, Affinity::After)?;
+                Some((y, byte))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(y, byte)| Anchor::Source { byte, y })
+    }
+    pub(crate) fn anchor_row(&mut self, anchor: Anchor) -> Option<(usize, usize, f32, f32)> {
+        let (i, j, r, y) = match anchor {
+            Anchor::Caret(y) => {
+                self.ensure(self.target().0);
+                let (i, j, r) = self.caret_row()?;
+                (i, j, r, y)
+            }
+            Anchor::Source { byte, y } => {
+                let i = self.at(byte);
+                self.ensure(i);
+                let s = &self.slots[i];
+                let d = s
+                    .geo
+                    .as_ref()?
+                    .projection
+                    .map(byte - s.base, true, Affinity::After)?;
+                let (_, j, r) = self.position_row(i, d, Affinity::After)?;
+                (i, j, r, y)
+            }
+        };
+        Some((i, j, r.y, y))
+    }
+    pub fn layout(&mut self, anchor: Option<Anchor>, scrolling: bool) {
         let t = Instant::now();
         self.modes();
         self.cost.project += t.elapsed();
@@ -347,14 +464,11 @@ impl Editor {
             return self.paginate(v, anchor);
         }
         let n = self.slots.len();
-        if let Some(y) = anchor {
-            let i = self.target().0;
-            self.ensure(i);
-            if let Some((_, j, r)) = self.caret_row() {
-                self.scroll =
-                    self.heights.prefix(i) + self.slots[i].measures[..j].iter().sum::<f32>() + r.y
-                        - y;
-            }
+        let pinned = anchor
+            .and_then(|a| self.anchor_row(a))
+            .map(|(i, j, top, y)| (i, self.slots[i].measures[..j].iter().sum::<f32>() + top - y));
+        if let Some((i, offset)) = pinned {
+            self.scroll = self.heights.prefix(i) + offset;
         }
         self.scroll = self
             .scroll
@@ -373,11 +487,8 @@ impl Editor {
             }
         }
         let t = Instant::now();
-        let desired = if let (Some(y), Some((i, j, r))) = (anchor, self.caret_row()) {
-            self.heights.prefix(i) + self.slots[i].measures[..j].iter().sum::<f32>() + r.y - y
-        } else {
-            self.heights.prefix(first) + offset
-        };
+        let (i, offset) = pinned.unwrap_or((first, offset));
+        let desired = self.heights.prefix(i) + offset;
         self.scroll = desired.clamp(0., (self.heights.prefix(n) - VIEW).max(0.));
         if (desired - self.scroll).abs() > 0.5 && !scrolling {
             self.clipped += 1
@@ -404,9 +515,15 @@ impl Editor {
         }
         self.cost.height += t.elapsed();
     }
-    pub fn apply(&mut self, input: Input) -> (Option<f32>, bool) {
+    pub fn apply(&mut self, input: Input) -> (Option<Anchor>, bool) {
         self.cost = Cost::default();
-        let mut anchor = self.caret().map(|r| r.y);
+        let mut anchor = self.caret().map(|r| Anchor::Caret(r.y));
+        let top = matches!(
+            input,
+            Input::Type(_) | Input::Backspace | Input::Undo | Input::Commit(_)
+        )
+        .then(|| self.first_text())
+        .flatten();
         let mut scroll = false;
         self.rev.projection += 1;
         let old = self.text.mark.is_some();
@@ -438,8 +555,9 @@ impl Editor {
                 self.rev.scroll += 1
             }
             Input::Select(s) => {
-                self.text.select(s);
-                anchor = Some(VIEW / 2.)
+                if self.text.select(s) {
+                    anchor = Some(Anchor::Caret(VIEW / 2.))
+                }
             }
             Input::Arrow(right) => {
                 let a = self.text.step(right);
@@ -458,14 +576,14 @@ impl Editor {
                         hit.bias
                     };
                     self.text.select(Selection::at(hit.byte));
-                    anchor = Some(
+                    anchor = Some(Anchor::Caret(
                         self.visible
                             .iter()
                             .find(|f| {
                                 y >= f.y && y < f.y + self.slots[f.block].measures[f.row] * f.scale
                             })
                             .map_or(y, |f| f.y),
-                    );
+                    ));
                 }
             }
             Input::Backspace => {
@@ -488,33 +606,64 @@ impl Editor {
         if old || self.text.mark.is_some() {
             self.rev.composition += 1
         }
+        if self.rev.doc != self.text.rev
+            && let Some(Anchor::Source { byte, y }) = top
+        {
+            let (old, end) = &self.text.splice;
+            let byte = if byte < old.start {
+                byte
+            } else if byte >= old.end {
+                byte - old.end + end
+            } else {
+                old.start
+            };
+            anchor = Some(Anchor::Source { byte, y });
+        }
         self.rev.doc = self.text.rev;
         (anchor, scroll)
     }
-    pub fn update(&mut self, anchor: Option<f32>, scroll: bool, received: Instant) {
-        let deadline = received + self.budget;
-        self.pending = None;
+    pub fn update(&mut self, anchor: Option<Anchor>, scroll: bool, received: Instant) {
+        self.clear_feedback();
         if self.indexed != self.text.rev {
-            self.rebuild(Some(deadline))
+            self.rebuild(Some(received + self.budget))
+        } else if self.partial {
+            self.rebuild(None)
         }
         self.layout(anchor, scroll);
-        if self.live
-            && self.pending.is_none()
-            && Instant::now() > deadline
-            && (self.cost.math > Duration::ZERO || self.cost.parse > Duration::ZERO)
-        {
-            self.fallback();
-            self.layout(anchor, scroll)
+        if self.pending.is_some() {
+            self.feedback_anchor = anchor;
         }
+        if !self.late_math.is_empty() {
+            let late = std::mem::take(&mut self.late_math);
+            self.show_source(&late)
+        }
+    }
+    pub fn show_source(&mut self, blocks: &[usize]) {
+        if blocks.is_empty() {
+            return;
+        }
+        let anchor = self.first_text();
+        if self.pending.is_none() {
+            self.feedback_anchor = anchor;
+        }
+        for &i in blocks {
+            let slot = &mut self.slots[i];
+            slot.reserved_first = slot.measures.first().copied().unwrap_or(0.);
+            slot.late = true;
+        }
+        self.pending = Some(self.rev);
+        self.layout(anchor, false);
     }
     pub fn finish(&mut self, token: Revision) -> bool {
         if self.rev != token || self.pending != Some(token) {
             return false;
         }
-        let y = self.caret().map(|r| r.y);
-        self.pending = None;
-        self.rebuild(None);
-        self.layout(y, false);
+        let anchor = self.feedback_anchor.or_else(|| self.first_text());
+        self.clear_feedback();
+        if self.partial {
+            self.rebuild(None);
+        }
+        self.layout(anchor, false);
         true
     }
     pub fn handle(&mut self, input: Input) {
@@ -524,12 +673,5 @@ impl Editor {
         if let Some(token) = self.pending {
             self.finish(token);
         }
-    }
-}
-impl Editor {
-    pub fn show_source(&mut self) {
-        let y = self.caret().map(|r| r.y);
-        self.fallback();
-        self.layout(y, false)
     }
 }

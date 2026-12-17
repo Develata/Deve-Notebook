@@ -58,6 +58,7 @@ impl ApplicationHandler for App {
             d.window.scale_factor()
         );
         match std::env::args().nth(1).as_deref() {
+            Some("math") => probe::math_matrix(&mut d),
             Some("matrix") => probe::matrix(&mut d, 3),
             Some("stress") => probe::stress(&mut d),
             #[cfg(feature = "alloc-probe")]

@@ -1,7 +1,7 @@
 //! Scalar positions stop at the host boundary. Internally only checked UTF-8 slices.
 use ropey::Rope;
 use std::ops::Range;
-use unicode_segmentation::UnicodeSegmentation;
+use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 #[derive(Clone, Debug, PartialEq)]
 pub struct Edit {
     pub span: Range<u32>,
@@ -80,6 +80,8 @@ pub struct Text {
     pub sel: Selection,
     pub mark: Option<Mark>,
     serial: u64,
+    // Old UTF-8 span and new end, including undo and IME commits.
+    pub(crate) splice: (Range<usize>, usize),
     pub refused: Option<Edit>,
     undo: Vec<(Range<usize>, String)>,
 }
@@ -94,7 +96,20 @@ pub fn utf16_byte(text: &str, n: usize) -> Option<usize> {
     (left == 0).then_some(text.len())
 }
 pub fn legal(text: &str, i: usize) -> bool {
-    text.is_char_boundary(i) && !(text[..i].ends_with('\r') && text[i..].starts_with('\n'))
+    text.is_char_boundary(i)
+        && GraphemeCursor::new(i, text.len(), true).is_boundary(text, 0) == Ok(true)
+}
+
+// A splice can join graphemes across its end. Advance the resulting caret,
+// but keep the exact scalar splice for undo.
+pub(crate) fn boundary_after(text: &str, i: usize) -> usize {
+    if legal(text, i) {
+        return i;
+    }
+    GraphemeCursor::new(i, text.len(), true)
+        .next_boundary(text, 0)
+        .expect("complete UTF-8 input")
+        .unwrap_or(text.len())
 }
 impl Text {
     pub fn new(doc: u64, host: Box<dyn Host>) -> Self {
@@ -108,6 +123,7 @@ impl Text {
             sel: Selection::default(),
             mark: None,
             serial: 0,
+            splice: (0..0, 0),
             refused: None,
             undo: vec![],
         }
@@ -189,9 +205,10 @@ impl Text {
         self.undo.push((r.start..at, self.raw[r.clone()].into()));
         self.rope.remove(span.start as usize..span.end as usize);
         self.rope.insert(span.start as usize, s);
+        self.splice = (r.clone(), at);
         self.raw.replace_range(r, s);
         self.rev = next;
-        self.sel = Selection::at(at + usize::from(!legal(&self.raw, at)));
+        self.sel = Selection::at(boundary_after(&self.raw, at));
         self.refused = None;
         true
     }
