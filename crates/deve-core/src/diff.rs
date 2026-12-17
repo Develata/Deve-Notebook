@@ -149,7 +149,8 @@ fn trim<B: BaseText + ?Sized>(
 /// Time O(N + M + W_max). Only nonempty middles passing the length check
 /// are collected (4 bytes per scalar). W <= W_max. Round buffers hold at
 /// most min((D_max+1)(D_max+2)/2, W_max) four-byte values, plus one lo,
-/// pointer and length per round. Backtracking uses O(D) output space.
+/// pointer and length per round (that vector grows by doubling, so O(D)
+/// words at most). Backtracking uses O(D) output space.
 /// Sliding and replay stream the inputs and never copy a window.
 pub fn diff_v1<B: BaseText + ?Sized>(
     base: &B,

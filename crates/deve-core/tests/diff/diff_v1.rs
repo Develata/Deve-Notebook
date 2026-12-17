@@ -68,21 +68,49 @@ fn one_sided(raw: Hunk, placed: Hunk, range: (u32, u32)) -> DiffResult {
     }
 }
 
-#[test]
-fn defect_on_inconsistent_base() {
-    struct ShortBase;
-    impl BaseText for ShortBase {
-        fn len(&self) -> u32 {
-            2
-        }
+/// A base whose reported length disagrees with the scalars it yields.
+struct LyingBase {
+    real: &'static str,
+    len: u32,
+}
 
-        fn scalars_from(&self, start: u32) -> impl Iterator<Item = char> + '_ {
-            ['a'][start as usize..].iter().copied()
-        }
+impl BaseText for LyingBase {
+    fn len(&self) -> u32 {
+        self.len
     }
 
-    for draft in ["", "a", "ab", "xy"] {
-        assert!(diff_v1(&ShortBase, draft, DiffLimits::for_tests(4, 20)).is_err());
+    fn scalars_from(&self, start: u32) -> impl Iterator<Item = char> + '_ {
+        self.real.chars().skip(start as usize)
+    }
+}
+
+#[test]
+fn defect_on_inconsistent_base() {
+    // (yielded text, reported length, draft, the check that fires)
+    let cases = [
+        // Length too large.
+        ("a", 2, "", "DiffDefect: cursor start past end"),
+        ("a", 2, "a", "DiffDefect: replay deletion past base"),
+        ("a", 2, "ab", "DiffDefect: short base tail"),
+        ("a", 2, "xy", "DiffDefect: short base tail"),
+        // Length too large with no aligned tail (r = 0): the trim passes.
+        ("aaaa", 5, "aa", "DiffDefect: replay tail mismatch"),
+        // Length too small.
+        ("ab", 1, "", "DiffDefect: long base tail"),
+        ("ab", 1, "a", "DiffDefect: long base tail"),
+        ("ab", 1, "ab", "DiffDefect: long base tail"),
+        ("ab", 1, "b", "DiffDefect: long base tail"),
+    ];
+    for (real, len, draft, want) in cases {
+        let base = LyingBase { real, len };
+        let got = diff_v1(&base, draft, DiffLimits::for_tests(4, 20))
+            .map(|_| ())
+            .map_err(|e| e.to_string());
+        assert_eq!(
+            got,
+            Err(want.to_string()),
+            "{real:?} reported as {len}, draft {draft:?}"
+        );
     }
 }
 

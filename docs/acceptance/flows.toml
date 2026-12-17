@@ -1880,6 +1880,23 @@ inputs = ["Cargo.lock"]
 external = { artifact = "target/acceptance/{source_sha}/p5-6/workspace_without_similar_parsed.json", command = "python3 -I -c \"import sys, tomllib; d = tomllib.load(open('Cargo.lock', 'rb')); sys.exit(any(p['name'] == 'similar' for p in d['package']))\"", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
 
 [[flows]]
+id = "deve_core_product_lint"
+outcome = "deve-core's library builds and lints warning-free in its product configuration, without testkit, which its self dev-dependency enables in every build that includes test targets."
+surface = "external"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#For the owner's sign-off"
+quote = "the product binary is built by its own Cargo invocation"
+covers = ["deve-core"]
+state = "required"
+mode = "automated"
+lane = "pr"
+packages = ["deve-core"]
+inputs = ["Cargo.lock"]
+external = { artifact = "target/acceptance/{source_sha}/p5-6/deve_core_product_lint.json", command = "cargo clippy --locked -p deve-core --lib -- -D warnings", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
+
+[[flows]]
 id = "apps_without_test_limits"
 outcome = "Scanning apps/ for with_diff_limits or DiffLimits::for_tests exits 1 with no matches."
 surface = "external"
