@@ -162,7 +162,7 @@ enum Query {
     Snapshot(BranchId, Scope),
     History(BranchId, DocId, HistoryFilter),
     Anchors(BranchId, Option<String>),
-    Grants(Option<SignerKey>),
+    Grants(Option<SignerKey>, Frontier),
 }
 
 impl<P> PageCursor<P> {
@@ -286,6 +286,10 @@ fn page_version<P>(
     if cursor.query != *query {
         return Err(ReadError::PageCursorInvalid);
     }
+    cursor_version(cut, cursor)
+}
+
+fn cursor_version<P>(cut: &ReadCut<'_>, cursor: &PageCursor<P>) -> Result<Frontier, ReadError> {
     for &id in cursor.version.iter() {
         if cut.header(id)?.is_none() {
             return Err(ReadError::FrontierUnknown);
@@ -614,9 +618,7 @@ impl Engine {
         let query = Query::Anchors(branch, name.map(str::to_owned));
         with_cut(&self.reader, |cut| {
             let version = page_version(&cut, cursor, &query, || {
-                version::resolve(&cut, at, None, || {
-                    version::repository_heads(&cut, None, false)
-                })
+                version::repository_version(&cut, at, false)
             })?;
             let (items, next) = repository_page(&cut, &version, cursor, limit, |id, op| {
                 if let Payload::Anchor(anchor) = op.payload
@@ -639,14 +641,26 @@ impl Engine {
         cursor: Option<&PageCursor<(u64, OpId)>>,
         limit: NonZeroUsize,
     ) -> Result<GrantsPage, ReadError> {
-        let query = Query::Grants(grantee);
         with_cut(&self.reader, |cut| {
-            let version = page_version(&cut, cursor, &query, || {
-                version::resolve(&cut, at, None, || {
-                    version::repository_heads(&cut, None, true)
-                })
-            })?;
-            let governance = version::repository_heads(&cut, Some(&version), true)?;
+            let (version, governance) = match cursor {
+                Some(c) => {
+                    let Query::Grants(key, heads) = &c.query else {
+                        return Err(ReadError::PageCursorInvalid);
+                    };
+                    if *key != grantee {
+                        return Err(ReadError::PageCursorInvalid);
+                    }
+                    (cursor_version(&cut, c)?, heads.clone())
+                }
+                None => {
+                    let version = version::repository_version(&cut, at, true)?;
+                    let heads = match at {
+                        At::Tip => version.clone(),
+                        _ => version::repository_heads(&cut, Some(&version), true)?,
+                    };
+                    (version, heads)
+                }
+            };
             let (items, next) = repository_page(&cut, &version, cursor, limit, |id, op| {
                 let matches = match &op.payload {
                     Payload::Grant(grant) => grantee.is_none_or(|key| key == grant.grantee),
@@ -660,7 +674,19 @@ impl Engine {
                 };
                 Ok(matches.then_some(GrantRow { id, op }))
             })?;
-            Ok((page(version, query, items, next), governance))
+            let next = next.map(|position| PageCursor {
+                version: version.clone(),
+                query: Query::Grants(grantee, governance.clone()),
+                position,
+            });
+            Ok((
+                Page {
+                    version,
+                    items,
+                    next,
+                },
+                governance,
+            ))
         })
     }
 
@@ -811,14 +837,9 @@ impl Engine {
         target: Target,
     ) -> Result<Projection, ReadError> {
         with_cut(&self.reader, |cut| {
-            let frontier = version::resolve(&cut, &At::Frontier(frontier.clone()), None, || {
-                unreachable!("explicit version")
-            })?;
-            let mut heads = version::replay_heads(&cut, &frontier, branch, Some(target))?;
-            let parents = version::ViewTarget::from_target(target)
-                .and_then(|target| heads.remove(&target))
-                .unwrap_or_default();
-            let base = version::maximal(&cut, parents.clone())?;
+            version::check_frontier(&cut, frontier, None)?;
+            let parents = version::replay_heads(&cut, frontier, branch, target)?;
+            let base = version::maximal(&cut, &parents)?;
             Ok(Projection { base, parents })
         })
     }

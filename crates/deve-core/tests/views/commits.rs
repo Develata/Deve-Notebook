@@ -109,7 +109,18 @@ fn views_stale_version_proof_is_rejected() {
         stale
     );
     e.take_view_work();
-    assert_eq!(document(&mut e, MAIN, &At::Tip, doc).1.text, "Xab");
+    let (version, page) = document(&mut e, MAIN, &At::Tip, doc);
+    let (cold, _) = e
+        .test_reader()
+        .text_view(doc, &version, MAIN)
+        .unwrap()
+        .unwrap();
+    assert_eq!(page.text, "Xab");
+    assert_eq!(cold.text(), page.text);
+    assert_eq!(
+        char_ids(&page),
+        [(w.id("tX"), 0), (w.id("t0"), 0), (w.id("t0"), 1)]
+    );
     let work = e.take_view_work();
     assert_eq!(work.loads, 1);
     assert_eq!(work.hits, 0);
@@ -156,11 +167,128 @@ fn views_delivery_eviction_drops_entries() {
     let view = Scope::Document(id(&w, "c0"));
     let sub = e.subscribe(MAIN, view).unwrap();
     e.view_get(MAIN, &At::Tip, view, None, ALL).unwrap();
-    assert!(e.test_cache_state(MAIN, view).is_some());
+    // A subscription to an unknown document cannot install an empty replica.
+    assert!(e.test_cache_state(MAIN, view).is_none());
     admit_names(&mut e, &w, &["g1", "c0", "t0"]);
     assert!(sub.try_recv().unwrap().reset);
     assert!(e.test_cache_state(MAIN, view).is_none());
     assert_eq!(document(&mut e, MAIN, &At::Tip, id(&w, "c0")).1.text, "ab");
+}
+
+#[test]
+fn views_abbreviated_commit_updates_resident_views() {
+    let w = World::build();
+    let directory = tempfile::tempdir().unwrap();
+    let options = Options {
+        delivery: DeliveryBudget {
+            row_bytes: 0,
+            ..DeliveryBudget::default()
+        },
+        ..Options::default()
+    };
+    let store = Store::create(directory.path(), &descriptor(), repo("R1"), options, CLOCK).unwrap();
+    let mut e = Engine::new(store, directory.path(), u64::MAX).unwrap();
+    admit_names(&mut e, &w, &["g1", "c0", "t0"]);
+    let doc = id(&w, "c0");
+    let sub = e.subscribe(MAIN, Scope::Document(doc)).unwrap();
+    let (before, _) = document(&mut e, MAIN, &At::Tip, doc);
+    let previous = e.test_cache_state(MAIN, Scope::Tree).unwrap().0;
+    e.take_view_work();
+    let slice = deliver(&mut e, &[w.get("tX")]);
+    admitted_event(&slice, &sub.try_recv().unwrap());
+    assert!(e.test_reader().live_cut(previous, &[]).unwrap().is_err());
+    assert_ne!(before, f(&w, ["tX"]));
+    assert_eq!(document(&mut e, MAIN, &At::Tip, doc).1.text, "Xab");
+    assert!(e.test_cache_state(MAIN, Scope::Tree).is_some());
+    let work = e.take_view_work();
+    assert_eq!((work.updates, work.loads, work.hits), (1, 0, 1));
+}
+
+#[test]
+fn views_oversized_and_unknown_never_evict_other_entries() {
+    let w = World::build();
+    let (_dir, mut e) = engine(5_200);
+    admit_names(&mut e, &w, &["g1", "c0", "m1", "t0"]);
+    let small = id(&w, "m1");
+    let large = id(&w, "c0");
+    document(&mut e, MAIN, &At::Tip, small);
+    let unknown = NodeId([0x5a; 32]);
+    assert!(document(&mut e, MAIN, &At::Tip, unknown).1.text.is_empty());
+    assert!(e.test_cache_state(MAIN, Scope::Document(unknown)).is_none());
+    let mut op = w.get("tX").op.clone();
+    op.payload = Payload::Insert {
+        pos: 0,
+        text: "x".repeat(200),
+    };
+    let op = signed(op, "D1");
+    admit(&mut e, &[&op]);
+    let scope = Scope::Document(large);
+    for _ in 0..2 {
+        assert_eq!(document(&mut e, MAIN, &At::Tip, large).1.text.len(), 202);
+        assert!(e.test_cache_state(MAIN, scope).is_none());
+    }
+    let _sub = e.subscribe(MAIN, scope).unwrap();
+    document(&mut e, MAIN, &At::Tip, large);
+    assert!(e.test_cache_state(MAIN, scope).is_none());
+    e.take_view_work();
+    document(&mut e, MAIN, &At::Tip, small);
+    assert_eq!(e.take_view_work().hits, 1);
+}
+
+#[test]
+fn views_historical_pages_share_budget_and_skip_commits() {
+    let w = World::build();
+    let doc = id(&w, "c0");
+    let scope = Scope::Document(doc);
+    for budget in [0, 5_200, u64::MAX] {
+        let (_dir, mut e) = engine(budget);
+        admit_names(&mut e, &w, &["g1", "c0", "t0", "tX"]);
+        let first = e
+            .view_get(MAIN, &At::Tip, scope, None, NonZeroUsize::MIN)
+            .unwrap();
+        admit_names(&mut e, &w, &["g7", "e1"]);
+        e.take_view_work();
+        let second = e
+            .view_get(
+                MAIN,
+                &At::Tip,
+                scope,
+                first.next.as_ref(),
+                NonZeroUsize::MIN,
+            )
+            .unwrap();
+        assert_eq!(first.version, second.version);
+        assert_eq!(e.take_view_work().loads, 1);
+        assert_eq!(
+            e.test_cache_state(MAIN, scope).is_some(),
+            budget == u64::MAX
+        );
+        admit_names(&mut e, &w, &["e1b"]);
+        let third = e
+            .view_get(MAIN, &At::Tip, scope, second.next.as_ref(), ALL)
+            .unwrap();
+        assert_eq!(third.version, first.version);
+        assert!(third.next.is_none());
+        let mut text = String::new();
+        for page in [first.items, second.items, third.items] {
+            let SnapshotPage::Document(data) = page else {
+                panic!()
+            };
+            text.push_str(&data.text);
+        }
+        assert_eq!(text, "Xab");
+        assert_eq!(
+            document(&mut e, MAIN, &At::Frontier(first.version), doc)
+                .1
+                .text,
+            text
+        );
+        let work = e.take_view_work();
+        assert_eq!(work.updates, u64::from(budget == u64::MAX));
+        assert_eq!(work.hits, if budget == 0 { 0 } else { 2 });
+        assert_eq!(work.loads, if budget == 0 { 2 } else { 0 });
+        assert_eq!(document(&mut e, MAIN, &At::Tip, doc).1.text, "Xa");
+    }
 }
 
 fn update_failure(point: ViewUpdatePoint, fault: ViewUpdateFault) {
@@ -251,8 +379,11 @@ fn views_events_exclude_failed_trial_waiting_receipts_duplicates_and_aliases() {
     let (_dir, mut e) = engine(u64::MAX);
     let doc = Scope::Document(id(&w, "c0"));
     let events = e.subscribe(MAIN, doc).unwrap();
+    let tree = e.subscribe(MAIN, Scope::Tree).unwrap();
     let first = bootstrap(&mut e, &w);
-    assert_eq!(events.try_recv().unwrap().admissions[0].id, w.id("g1"));
+    let init = events.try_recv().unwrap();
+    assert_eq!(init.admissions[0].id, w.id("g1"));
+    assert_eq!(tree.try_recv().unwrap(), init);
     let g = frame(w.get("g1"));
     assert_eq!(
         receipt(
@@ -261,7 +392,7 @@ fn views_events_exclude_failed_trial_waiting_receipts_duplicates_and_aliases() {
         ),
         first
     );
-    assert!(events.try_recv().is_err());
+    assert!(events.try_recv().is_err() && tree.try_recv().is_err());
     let t = frame(w.get("t0"));
     let pending = [t.as_slice()];
     let digest = RequestV1::signed_entry(repo("R1"), &pending)
@@ -272,7 +403,7 @@ fn views_events_exclude_failed_trial_waiting_receipts_duplicates_and_aliases() {
             .unwrap(),
         Settlement::Waiting { .. }
     ));
-    assert!(events.try_recv().is_err());
+    assert!(events.try_recv().is_err() && tree.try_recv().is_err());
     assert!(deliver(&mut e, &[w.get("t0")]).commit.is_none());
     let ops = [w.get("c0"), w.get("t0")];
     let failed = e
@@ -284,7 +415,7 @@ fn views_events_exclude_failed_trial_waiting_receipts_duplicates_and_aliases() {
         failed,
         CommandSettlement::SignerFailed(DeviceSignError::SignRefused)
     );
-    assert!(events.try_recv().is_err());
+    assert!(events.try_recv().is_err() && tree.try_recv().is_err());
     assert!(
         document(&mut e, MAIN, &At::Tip, id(&w, "c0"))
             .1
@@ -315,7 +446,13 @@ fn views_events_exclude_failed_trial_waiting_receipts_duplicates_and_aliases() {
             .inline_ops
             .is_empty()
         );
-        assert!(events.try_recv().is_err());
+        if number == 4 {
+            assert_eq!(
+                e.branch_alias_resolve("proposal").unwrap(),
+                Some(branch("B"))
+            );
+        }
+        assert!(events.try_recv().is_err() && tree.try_recv().is_err());
     }
     let mut bad = w.get("t0").op.clone();
     bad.payload = Payload::Insert {
@@ -332,10 +469,11 @@ fn views_events_exclude_failed_trial_waiting_receipts_duplicates_and_aliases() {
     assert!(
         matches!(result, CommandSettlement::Settled { settlement: Settlement::Receipt(r), commit: None } if matches!(r.state, ReceiptState::Rejected { .. }))
     );
-    assert!(events.try_recv().is_err());
+    assert!(events.try_recv().is_err() && tree.try_recv().is_err());
 
     let slice = deliver(&mut e, &[w.get("c0")]);
     let event = events.try_recv().unwrap();
+    assert_eq!(tree.try_recv().unwrap(), event);
     admitted_event(&slice, &event);
     assert_eq!(
         event.admissions.iter().map(|op| op.id).collect::<Vec<_>>(),
@@ -343,7 +481,7 @@ fn views_events_exclude_failed_trial_waiting_receipts_duplicates_and_aliases() {
     );
     assert_eq!(document(&mut e, MAIN, &At::Tip, id(&w, "c0")).1.text, "ab");
     assert!(deliver(&mut e, &[w.get("t0")]).commit.is_none());
-    assert!(events.try_recv().is_err());
+    assert!(events.try_recv().is_err() && tree.try_recv().is_err());
 }
 
 type Scalar = (OpId, u32, char, ActorId);
@@ -484,6 +622,17 @@ fn views_three_branches_consume_one_commit_and_rope_edits() {
         let (version, actual) = document(&mut e, branch, &At::Tip, doc);
         assert_eq!(delta.version, version);
         assert_eq!(prior[index], scalars(&actual));
+        let (cold, _) = e
+            .test_reader()
+            .text_view(doc, &version, branch)
+            .unwrap()
+            .unwrap();
+        assert_eq!(cold.text(), actual.text);
+        let cold_ids: Vec<_> = cold
+            .visible_runs()
+            .flat_map(|(op, start, len)| (start..start + len).map(move |offset| (op, offset)))
+            .collect();
+        assert_eq!(cold_ids, char_ids(&actual));
         assert_eq!(
             document(&mut e, branch, &At::Frontier(version), doc).1,
             actual
@@ -530,6 +679,7 @@ proptest! {
             });
             let mut texts: [Vec<Scalar>; 3] = Default::default();
             let mut trees: [BTreeMap<NodeId, Node>; 3] = Default::default();
+            let mut previous = branches.map(|_| Frontier::root());
             for (step, (index, command)) in order.iter().copied().chain((0..pool.len()).map(|i| (i, false))).enumerate() {
                 let op = pool[index];
                 let bytes = frame(op);
@@ -567,6 +717,20 @@ proptest! {
                 }
                 for (index, branch) in branches.into_iter().enumerate() {
                     assert_condition_v(&mut e, doc, branch, &ledgers[index], &texts[index], &trees[index]);
+                    let old = &previous[index];
+                    let (cold, _) = e.test_reader().text_view(doc, old, branch).unwrap().unwrap();
+                    let mut expected = Vec::new();
+                    for (id, offset, len) in cold.visible_runs() {
+                        let (author, chars) = cold.text_of(id, offset, len).unwrap();
+                        expected.extend((offset..offset + len).zip(chars).map(|(i, ch)| (id, i, ch, author)));
+                    }
+                    let at = At::Frontier(old.clone());
+                    for _ in 0..2 {
+                        let (r, data) = document(&mut e, branch, &at, doc);
+                        assert_eq!(&r, old);
+                        assert_eq!(scalars(&data), expected);
+                    }
+                    previous[index] = document(&mut e, branch, &At::Tip, doc).0;
                 }
             }
         }

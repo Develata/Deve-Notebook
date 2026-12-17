@@ -10,32 +10,45 @@ pub(crate) struct Viewer {
 }
 
 impl Viewer {
-    pub(crate) fn from_view(view: &TextView) -> Self {
-        let mut viewer = Self {
-            text: Rope::from_str(&view.text()),
-            runs: Vec::new(),
-        };
+    pub(crate) fn from_view(view: &TextView, available: u64) -> Option<Self> {
+        let mut runs: Vec<TextRun> = Vec::new();
+        let mut text = String::new();
         for (op, offset, len) in view.visible_runs() {
-            let (author, _) = view.text_of(op, offset, len).expect("visible text run");
-            viewer.runs.push(TextRun {
-                op,
-                offset,
-                len,
-                author,
-            });
-            viewer.join(viewer.runs.len() - 1);
+            let (author, chars) = view.text_of(op, offset, len).expect("visible run");
+            text.extend(chars);
+            if let Some(prior) = runs.last_mut()
+                && prior.op == op
+                && prior.offset + prior.len == offset
+            {
+                prior.len += len;
+            } else {
+                runs.push(TextRun {
+                    op,
+                    offset,
+                    len,
+                    author,
+                });
+            }
+            if Self::estimate(text.len(), runs.capacity()) > available {
+                return None;
+            }
         }
-        viewer
+        (Self::estimate(text.len(), runs.capacity()) <= available).then(|| Self {
+            text: Rope::from_str(&text),
+            runs,
+        })
     }
 
     pub(crate) fn charge(&self) -> u64 {
-        let bytes = self.text.len_bytes() as u64;
+        Self::estimate(self.text.len_bytes(), self.runs.capacity())
+    }
+
+    fn estimate(bytes: usize, capacity: usize) -> u64 {
+        let bytes = bytes as u64;
         // Estimate the rope's tree overhead plus the run allocation.
         bytes
             .saturating_add(bytes.div_ceil(1024).max(1).saturating_mul(128))
-            .saturating_add(
-                (self.runs.capacity() as u64).saturating_mul(size_of::<TextRun>() as u64),
-            )
+            .saturating_add((capacity as u64).saturating_mul(size_of::<TextRun>() as u64))
     }
 
     pub(crate) fn apply(&mut self, edits: &[TextChange]) {

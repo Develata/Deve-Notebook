@@ -4,6 +4,7 @@
 mod commits;
 #[path = "../../../deve-ledger/tests/common/mod.rs"]
 mod common;
+mod pages;
 mod reads;
 #[path = "../../../deve-ledger/tests/support/mod.rs"]
 mod support;

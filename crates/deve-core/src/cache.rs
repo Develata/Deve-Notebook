@@ -1,4 +1,4 @@
-//! Byte-budgeted, current branch replicas. Historical cuts replay cold.
+//! Current and immutable branch replicas share one byte-budgeted LRU.
 
 use crate::events::{CommitEvent, Interest, RunEdits, ViewChanges, ViewDelta, tree_changes};
 use crate::read::{DocumentPage, Scope, document_page};
@@ -8,11 +8,22 @@ use deve_ledger::store::{
     CommitInfo, DeliveryPosition, ReadCut, Reader, Result, StoreError, TextView, TreeEntry,
     TreeView, ViewReplayWork,
 };
-use deve_model::{BranchId, DocId, Frontier, NodeId};
+use deve_model::{BranchId, DocId, Frontier, NodeId, NodeKind, OpId};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 type Key = (ViewTarget, BranchId);
 const MAIN_TREE: Key = (ViewTarget::Tree, BranchId::MAIN);
+
+// Keep live keys contiguous by target. Only the current MAIN tree is exempt.
+// The two indexes share a single copy of each immutable version.
+#[derive(Clone, Eq, Ord, PartialEq, PartialOrd)]
+enum CacheKey {
+    Live(Key),
+    Fixed(Key, Arc<Frontier>),
+}
+
+use CacheKey::{Fixed, Live};
 
 enum Replica {
     Text(Box<TextView>, Option<Viewer>),
@@ -22,7 +33,6 @@ enum Replica {
 struct Entry {
     replica: Replica,
     heads: Frontier,
-    position: DeliveryPosition,
     used: u128,
     charge: Option<u64>,
 }
@@ -37,14 +47,19 @@ impl Entry {
         }
     }
 
-    fn set_interest(&mut self, interested: bool) {
+    fn set_interest(&mut self, interested: bool, budget: u64) -> bool {
         if let Replica::Text(view, viewer) = &mut self.replica {
             if interested && viewer.is_none() {
-                *viewer = Some(Viewer::from_view(view));
+                *viewer = view
+                    .charge()
+                    .and_then(|base| budget.checked_sub(base))
+                    .and_then(|available| Viewer::from_view(view, available));
+                return viewer.is_some();
             } else if !interested {
                 *viewer = None;
             }
         }
+        true
     }
 }
 
@@ -69,8 +84,8 @@ pub(crate) struct Views {
     budget: u64,
     bytes: u128,
     use_id: u128,
-    by_use: BTreeSet<(u128, Key)>,
-    entries: BTreeMap<Key, Entry>,
+    by_use: BTreeSet<(u128, CacheKey)>,
+    entries: BTreeMap<CacheKey, Entry>,
     main: Option<Entry>,
     applied: DeliveryPosition,
     tip: DeliveryPosition,
@@ -95,7 +110,7 @@ impl Views {
         };
         reader.at_cut(|cut| {
             let heads = cut.heads(MAIN_TREE.0.target(), MAIN_TREE.1)?;
-            views.main = Some(views.load(&cut, MAIN_TREE, &heads, heads.clone(), position)?);
+            views.main = Some(views.load(&cut, MAIN_TREE, &heads, heads.clone())?);
             Ok(())
         })?;
         Ok(views)
@@ -108,9 +123,10 @@ impl Views {
     pub(crate) fn subscribe(&mut self, branch: BranchId, scope: Scope) -> crate::Subscription {
         let subscription = self.interest.subscribe(branch, scope);
         let key = (scope.target(), branch);
-        if let Some(mut entry) = self.remove(key) {
-            entry.set_interest(true);
-            self.insert(key, entry);
+        if let Some(mut entry) = self.remove(&Live(key))
+            && entry.set_interest(true, self.budget)
+        {
+            self.insert(Live(key), entry);
             self.trim();
         }
         subscription
@@ -136,7 +152,6 @@ impl Views {
         key: Key,
         frontier: &Frontier,
         heads: Frontier,
-        position: DeliveryPosition,
     ) -> Result<Entry> {
         let (replica, work) = match key.0 {
             ViewTarget::Doc(doc) => {
@@ -164,7 +179,6 @@ impl Views {
         Ok(Entry {
             replica,
             heads,
-            position,
             used: self.use_id,
             charge: None,
         })
@@ -174,37 +188,42 @@ impl Views {
         if key == MAIN_TREE {
             self.main.as_ref()
         } else {
-            self.entries.get(&key)
+            self.entries.get(&Live(key))
         }
     }
 
-    fn remove(&mut self, key: Key) -> Option<Entry> {
-        if key == MAIN_TREE {
+    fn remove(&mut self, key: &CacheKey) -> Option<Entry> {
+        if *key == Live(MAIN_TREE) {
             return self.main.take();
         }
-        let entry = self.entries.remove(&key)?;
-        self.by_use.remove(&(entry.used, key));
+        let entry = self.entries.remove(key)?;
+        self.by_use.remove(&(entry.used, key.clone()));
         self.bytes -= u128::from(entry.charge.expect("resident entry charge"));
         Some(entry)
     }
 
-    fn insert(&mut self, key: Key, mut entry: Entry) {
-        if key == MAIN_TREE {
+    fn insert(&mut self, key: CacheKey, mut entry: Entry) {
+        if key == Live(MAIN_TREE) {
             self.main = Some(entry);
-        } else if let Some(charge) = entry.charge().filter(|&charge| charge <= self.budget)
-            && self.budget != 0
+        } else if self.budget != 0
+            && let Some(charge) = entry.charge()
+            && let Some(charge) = charge.checked_add(match &key {
+                Live(_) => 0,
+                Fixed(_, f) => (f.len() * size_of::<OpId>()) as u64,
+            })
+            && charge <= self.budget
         {
             entry.charge = Some(charge);
             self.bytes += u128::from(charge);
-            self.by_use.insert((entry.used, key));
+            self.by_use.insert((entry.used, key.clone()));
             self.entries.insert(key, entry);
         }
     }
 
     fn trim(&mut self) {
         while self.bytes > u128::from(self.budget) {
-            let &(_, key) = self.by_use.first().expect("charged view");
-            self.remove(key);
+            let (_, key) = self.by_use.first().expect("charged view").clone();
+            self.remove(&key);
         }
     }
 
@@ -226,24 +245,45 @@ impl Views {
                 break;
             }
         }
-        if !current {
-            let entry = self.load(cut, key, frontier, Frontier::root(), self.tip)?;
-            return Ok(extract(&entry.replica));
+        if let ViewTarget::Doc(doc) = key.0
+            && heads.is_empty()
+            && !cut
+                .header(OpId(doc.0))?
+                .is_some_and(|h| h.creates == Some(NodeKind::Doc))
+        {
+            return Ok(extract(&self.load(cut, key, frontier, heads)?.replica));
         }
 
         self.use_id += 1;
-        let mut entry = match self.remove(key) {
-            Some(entry) if entry.position == self.tip && entry.heads == heads => {
+        let cache_key = if current {
+            Live(key)
+        } else if self.budget == 0 {
+            return Ok(extract(
+                &self.load(cut, key, frontier, Frontier::root())?.replica,
+            ));
+        } else {
+            Fixed(key, Arc::new(frontier.clone()))
+        };
+        // The fixed key itself proves the replica. Only live replicas
+        // consume commits, and they all share the same applied prefix.
+        let mut entry = match self.remove(&cache_key) {
+            Some(entry) if !current || (self.applied == self.tip && entry.heads == heads) => {
                 self.work.hits = self.work.hits.saturating_add(1);
                 entry
             }
-            _ => self.load(cut, key, frontier, heads, self.tip)?,
+            _ => self.load(
+                cut,
+                key,
+                frontier,
+                if current { heads } else { Frontier::root() },
+            )?,
         };
-        // A zero-budget entry remains transient even with a subscriber.
-        entry.set_interest(self.budget != 0 && self.interest.has(key));
+        if !entry.set_interest(current && self.interest.has(key), self.budget) {
+            return Ok(extract(&entry.replica));
+        }
         let result = extract(&entry.replica);
         entry.used = self.use_id;
-        self.insert(key, entry);
+        self.insert(cache_key, entry);
         self.trim();
         Ok(result)
     }
@@ -295,48 +335,55 @@ impl Views {
         }
 
         let watched = self.interest.keys();
-        let keys: BTreeSet<_> = self
-            .entries
-            .keys()
-            .copied()
-            .chain(watched.iter().copied())
-            .chain([MAIN_TREE])
-            .collect();
         let admitted: BTreeSet<_> = commit
             .admissions
             .iter()
             .filter_map(|entry| Some((ViewTarget::from_target(entry.target)?, entry.branch)))
             .collect();
-        let touched: BTreeSet<_> = keys
+        let mut touched = BTreeSet::new();
+        for key @ (target, branch) in admitted {
+            if branch == BranchId::MAIN {
+                let last = (target, BranchId([u8::MAX; 16]));
+                for (cache_key, _) in self.entries.range(Live(key)..=Live(last)) {
+                    if let Live(key) = cache_key {
+                        touched.insert(*key);
+                    }
+                }
+                touched.extend(watched.range(key..=last).copied());
+                if key == MAIN_TREE {
+                    touched.insert(key);
+                }
+            } else if watched.contains(&key) || self.get(key).is_some() {
+                touched.insert(key);
+            }
+        }
+        let mut missing: Vec<_> = touched
             .iter()
             .copied()
-            .filter(|&key @ (target, _)| {
-                admitted.contains(&key) || admitted.contains(&(target, BranchId::MAIN))
-            })
+            .filter(|&key| self.get(key).is_none())
             .collect();
-
-        let missing: Vec<_> = keys
-            .iter()
-            .copied()
-            .filter(|&key| {
-                (touched.contains(&key) || key == MAIN_TREE)
-                    && self.get(key).is_none_or(|entry| entry.position != previous)
-            })
-            .collect();
+        if self.main.is_none() && !touched.contains(&MAIN_TREE) {
+            missing.push(MAIN_TREE);
+        }
         let groups: Vec<_> = missing
             .iter()
             .flat_map(|&(target, branch)| {
                 [(target.target(), branch), (target.target(), BranchId::MAIN)]
             })
             .collect();
-        let Ok(prior) = reader.live_cut(previous, &groups)? else {
-            self.clear();
-            return Ok(CommitEvent::reset(commit));
+        let prior = if missing.is_empty() {
+            Vec::new()
+        } else {
+            let Ok(prior) = reader.live_cut(previous, &groups)? else {
+                self.clear();
+                return Ok(CommitEvent::reset(commit));
+            };
+            prior.heads
         };
         let mut before = BTreeMap::new();
         let mut after = BTreeMap::new();
         reader.at_cut(|cut| {
-            for (&key, groups) in missing.iter().zip(prior.heads.chunks_exact(2)) {
+            for (&key, groups) in missing.iter().zip(prior.chunks_exact(2)) {
                 let mut heads: Vec<_> = groups[0].iter().copied().collect();
                 if key.1 != BranchId::MAIN {
                     for &main in groups[1].iter() {
@@ -353,7 +400,7 @@ impl Views {
                     }
                 }
                 let heads: Frontier = heads.into_iter().collect();
-                before.insert(key, self.load(&cut, key, &heads, heads.clone(), previous)?);
+                before.insert(key, self.load(&cut, key, &heads, heads.clone())?);
             }
             for &(target, branch) in &touched {
                 after.insert((target, branch), cut.heads(target.target(), branch)?);
@@ -362,14 +409,12 @@ impl Views {
         })?;
 
         let mut deltas = BTreeMap::new();
-        for key in keys {
-            let Some(mut entry) = self
-                .remove(key)
-                .filter(|entry| entry.position == previous)
+        touched.extend(missing);
+        for key in touched {
+            let mut entry = self
+                .remove(&Live(key))
                 .or_else(|| before.remove(&key))
-            else {
-                continue;
-            };
+                .expect("resident or loaded view");
             let live = watched.contains(&key);
             if let Some(heads) = after.remove(&key) {
                 let delta = match &mut entry.replica {
@@ -398,9 +443,9 @@ impl Views {
                 entry.heads = heads;
                 deltas.insert(key, delta);
             }
-            entry.position = self.tip;
-            entry.set_interest(live && self.budget != 0);
-            self.insert(key, entry);
+            if entry.set_interest(live, self.budget) {
+                self.insert(Live(key), entry);
+            }
         }
         self.trim();
         let views = reader.at_cut(|cut| {
@@ -433,7 +478,7 @@ impl Views {
     ) -> Option<(DeliveryPosition, Frontier, bool)> {
         let entry = self.get((scope.target(), branch))?;
         Some((
-            entry.position,
+            self.applied,
             entry.heads.clone(),
             matches!(entry.replica, Replica::Text(_, Some(_))),
         ))

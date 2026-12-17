@@ -3,7 +3,7 @@
 use crate::ReadError;
 use deve_ledger::store::{AdmittedHeader, AdmittedKind, ReadCut, StoreError};
 use deve_model::{BranchId, Frontier, NodeId, NodeKind, Op, OpId, Payload, Target};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 /// A version selector. The connection resolves frontier references before calling core.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -62,42 +62,56 @@ pub(crate) fn header(cut: &ReadCut<'_>, id: OpId) -> deve_ledger::store::Result<
         .ok_or(StoreError::StoreCorrupt("missing admitted header"))
 }
 
-pub(crate) fn maximal(cut: &ReadCut<'_>, ids: Frontier) -> deve_ledger::store::Result<Frontier> {
-    cut.maximal_l(&ids)?
+pub(crate) fn maximal(cut: &ReadCut<'_>, ids: &Frontier) -> deve_ledger::store::Result<Frontier> {
+    cut.maximal_l(ids)?
         .ok_or(StoreError::StoreCorrupt("missing version member"))
 }
 
-pub(crate) fn resolve(
+pub(crate) fn check_frontier(
+    cut: &ReadCut<'_>,
+    frontier: &Frontier,
+    branch: Option<BranchId>,
+) -> Result<(), ReadError> {
+    for &id in frontier.iter() {
+        if !cut
+            .header(id)?
+            .is_some_and(|h| branch.is_none_or(|b| visible_header(&h, b)))
+        {
+            return Err(ReadError::UnknownBase);
+        }
+    }
+    Ok(())
+}
+
+fn anchor_frontier(
+    cut: &ReadCut<'_>,
+    id: OpId,
+    branch: Option<BranchId>,
+) -> Result<Frontier, ReadError> {
+    let Some(op) = cut.op(id)? else {
+        return Err(ReadError::UnknownAnchor);
+    };
+    let Payload::Anchor(anchor) = op.payload else {
+        return Err(ReadError::UnknownAnchor);
+    };
+    if branch.is_some_and(|b| b != op.branch) {
+        return Err(ReadError::AnchorBranchMismatch);
+    }
+    Ok(anchor.frontier)
+}
+
+pub(crate) fn repository_version(
     cut: &ReadCut<'_>,
     at: &At,
-    branch: Option<BranchId>,
-    tip: impl FnOnce() -> deve_ledger::store::Result<Frontier>,
+    governance_only: bool,
 ) -> Result<Frontier, ReadError> {
     match at {
-        At::Tip => Ok(tip()?),
+        At::Tip => Ok(repository_heads(cut, None, governance_only)?),
         At::Frontier(f) => {
-            for &id in f.iter() {
-                if !cut
-                    .header(id)?
-                    .is_some_and(|h| branch.is_none_or(|b| visible_header(&h, b)))
-                {
-                    return Err(ReadError::UnknownBase);
-                }
-            }
+            check_frontier(cut, f, None)?;
             Ok(f.clone())
         }
-        At::Anchor(id) => {
-            let Some(op) = cut.op(*id)? else {
-                return Err(ReadError::UnknownAnchor);
-            };
-            let Payload::Anchor(anchor) = op.payload else {
-                return Err(ReadError::UnknownAnchor);
-            };
-            if branch.is_some_and(|b| b != op.branch) {
-                return Err(ReadError::AnchorBranchMismatch);
-            }
-            Ok(anchor.frontier)
-        }
+        At::Anchor(id) => anchor_frontier(cut, *id, None),
     }
 }
 
@@ -117,57 +131,32 @@ pub(crate) fn contains(
     Ok(false)
 }
 
-/// Traverses dependencies unconditionally, including through ops invisible
-/// on the requested branch. Selection happens in the visitor.
-fn visit_closure(
-    cut: &ReadCut<'_>,
-    frontier: &Frontier,
-    mut visit: impl FnMut(OpId, Op),
-) -> deve_ledger::store::Result<()> {
-    let mut seen = BTreeSet::new();
-    let mut todo: Vec<_> = frontier.iter().copied().collect();
-    while let Some(id) = todo.pop() {
-        if seen.insert(id) {
-            let op = op(cut, id)?;
-            todo.extend(op.parents.iter().chain(op.auth_deps.iter()).copied());
-            visit(id, op);
-        }
-    }
-    Ok(())
-}
-
-#[derive(Default)]
-struct Dag {
-    members: BTreeSet<OpId>,
-    parents: BTreeSet<OpId>,
-}
-
+/// History height puts every R parent before its children. Keep only the
+/// running heads, selecting by full L membership before branch visibility.
+/// An invisible dependency can still witness membership.
 pub(crate) fn replay_heads(
     cut: &ReadCut<'_>,
     frontier: &Frontier,
     branch: BranchId,
-    target: Option<Target>,
-) -> deve_ledger::store::Result<BTreeMap<ViewTarget, Frontier>> {
-    let mut dags = BTreeMap::<_, Dag>::new();
-    visit_closure(cut, frontier, |id, op| {
-        if target.is_none_or(|t| t == op.target)
-            && let Some(target) = ViewTarget::from_target(op.target)
-            && deve_ledger::visible(&op, branch)
-        {
-            let dag = dags.entry(target).or_default();
-            dag.members.insert(id);
-            dag.parents.extend(op.parents.iter().copied());
+    target: Target,
+) -> deve_ledger::store::Result<Frontier> {
+    if target == Target::Repository || frontier.is_empty() {
+        return Ok(Frontier::root());
+    }
+    let mut heads = BTreeSet::new();
+    cut.visit_history(target, None, |_, id| {
+        if contains(cut, frontier, id)? {
+            let op = op(cut, id)?;
+            if deve_ledger::visible(&op, branch) {
+                for parent in op.parents.iter() {
+                    heads.remove(parent);
+                }
+                heads.insert(id);
+            }
         }
+        Ok(true)
     })?;
-    Ok(dags
-        .into_iter()
-        .map(|(target, dag)| {
-            (
-                target,
-                dag.members.difference(&dag.parents).copied().collect(),
-            )
-        })
-        .collect())
+    Ok(heads.into_iter().collect())
 }
 
 pub(crate) fn branch_tip(
@@ -176,28 +165,44 @@ pub(crate) fn branch_tip(
     doc: Option<NodeId>,
     all: bool,
 ) -> deve_ledger::store::Result<Frontier> {
-    let tree = cut.heads(Target::Tree, branch)?;
+    scope_heads(cut, branch, doc, all, None)
+}
+
+fn scope_heads(
+    cut: &ReadCut<'_>,
+    branch: BranchId,
+    doc: Option<NodeId>,
+    all: bool,
+    frontier: Option<&Frontier>,
+) -> deve_ledger::store::Result<Frontier> {
+    let target_heads = |target| match frontier {
+        Some(f) => replay_heads(cut, f, branch, target),
+        None => cut.heads(target, branch),
+    };
+    let tree = target_heads(Target::Tree)?;
     if !all && doc.is_none() {
         return Ok(tree);
     }
     let mut heads: Vec<_> = tree.iter().copied().collect();
     if let Some(doc) = doc {
-        heads.extend(cut.heads(Target::Doc(doc), branch)?.iter().copied());
+        heads.extend(target_heads(Target::Doc(doc))?.iter().copied());
     }
     if all {
         cut.visit_history(Target::Tree, None, |_, id| {
             let header = header(cut, id)?;
-            if header.creates == Some(NodeKind::Doc) && visible_header(&header, branch) {
-                heads.extend(
-                    cut.heads(Target::Doc(NodeId(id.0)), branch)?
-                        .iter()
-                        .copied(),
-                );
+            if header.creates == Some(NodeKind::Doc)
+                && visible_header(&header, branch)
+                && match frontier {
+                    Some(f) => contains(cut, f, id)?,
+                    None => true,
+                }
+            {
+                heads.extend(target_heads(Target::Doc(NodeId(id.0)))?.iter().copied());
             }
             Ok(true)
         })?;
     }
-    maximal(cut, heads.into_iter().collect())
+    maximal(cut, &heads.into_iter().collect())
 }
 
 pub(crate) fn branch_version(
@@ -207,32 +212,17 @@ pub(crate) fn branch_version(
     doc: Option<NodeId>,
     all: bool,
 ) -> Result<Frontier, ReadError> {
-    let resolved = resolve(cut, at, Some(branch), || branch_tip(cut, branch, doc, all))?;
-    if matches!(at, At::Tip) {
-        return Ok(resolved);
+    match at {
+        At::Tip => Ok(branch_tip(cut, branch, doc, all)?),
+        At::Frontier(f) => {
+            check_frontier(cut, f, Some(branch))?;
+            Ok(scope_heads(cut, branch, doc, all, Some(f))?)
+        }
+        At::Anchor(id) => {
+            let f = anchor_frontier(cut, *id, Some(branch))?;
+            Ok(scope_heads(cut, branch, doc, all, Some(&f))?)
+        }
     }
-    let tree_only = !all && doc.is_none();
-    let mut heads = replay_heads(cut, &resolved, branch, tree_only.then_some(Target::Tree))?;
-    let tree = heads.remove(&ViewTarget::Tree).unwrap_or_default();
-    if tree_only {
-        return Ok(tree);
-    }
-    let extra = if all {
-        heads.into_values().collect::<Vec<_>>()
-    } else {
-        vec![
-            heads
-                .remove(&ViewTarget::Doc(doc.expect("document scope")))
-                .unwrap_or_default(),
-        ]
-    };
-    Ok(maximal(
-        cut,
-        tree.iter()
-            .chain(extra.iter().flat_map(Frontier::iter))
-            .copied()
-            .collect(),
-    )?)
 }
 
 pub(crate) fn repository_heads(
@@ -256,5 +246,5 @@ pub(crate) fn repository_heads(
         }
         Ok(true)
     })?;
-    maximal(cut, candidates.into_iter().collect())
+    maximal(cut, &candidates.into_iter().collect())
 }
