@@ -370,6 +370,7 @@ fn views_second_update_corruption_stops_without_partial_events() {
 
 #[test]
 fn views_post_commit_live_cut_io_stops_without_events_and_preserves_receipt() {
+    // The subscribed document is not resident at commit, so its update reaches LiveCut.
     update_failure(ViewUpdatePoint::LiveCut, ViewUpdateFault::Io);
 }
 

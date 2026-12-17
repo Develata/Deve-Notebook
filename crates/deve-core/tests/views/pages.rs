@@ -163,8 +163,10 @@ fn views_inclusion_tip_early_concurrent_and_rebuild() {
     let ids = ["c0", "t0", "k1", "tm", "tX"].map(|n| w.id(n));
     let (tip, items) = e.view_inclusion(MAIN, &At::Tip, &ids).unwrap();
     assert_eq!(tip, f(&w, ["t0", "tm"]));
-    assert_eq!(items[1].state, Included);
-    assert_eq!(items[3].state, Included);
+    assert_eq!(
+        items.iter().map(|i| i.state).collect::<Vec<_>>(),
+        [Included, Included, CommittedAfter, Included, Unknown]
+    );
     let at = At::Frontier(f(&w, ["tm"]));
     let (r, items) = e.view_inclusion(MAIN, &at, &ids).unwrap();
     assert_eq!(r, f(&w, ["tm"]));
@@ -187,6 +189,25 @@ fn views_inclusion_tip_early_concurrent_and_rebuild() {
             .unwrap(),
         (r, items)
     );
+}
+
+#[test]
+fn views_grants_rejects_unadmitted_frontier_head() {
+    let (_dir, mut e) = engine(0);
+    let w = World::build();
+    admit_names(&mut e, &w, &["g1"]);
+    assert_eq!(
+        deliver(&mut e, &[w.get("t0")]).responses,
+        [Response::New(State::Parked)]
+    );
+    let at = At::Frontier(f(&w, ["t0"]));
+    assert!(matches!(
+        e.identity_grants(&at, None, None, ALL),
+        Err(ReadError::UnknownBase)
+    ));
+    admit_names(&mut e, &w, &["c0"]);
+    let (page, _) = e.identity_grants(&at, None, None, ALL).unwrap();
+    assert_eq!(page.version, f(&w, ["t0"]));
 }
 
 #[test]

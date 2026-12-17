@@ -754,7 +754,6 @@ state = "planned"
 mode = "automated"
 lane = "pr"
 
-# P5-6 must return next_base for both alias commands through the command builder.
 [[flows]]
 id = "engine_next_base_alias"
 outcome = "Both branch.alias.put and branch.alias.remove return None for next_base."
@@ -765,9 +764,12 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "`branch.alias.put` and `branch.alias.remove`, which have no `B`, no next base"
 covers = ["C8", "branch.alias.put", "branch.alias.remove"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+tests = [{ binary = "deve-core::views", test = "reads::views_next_base_projections_and_scope_reuse" }]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
 
 [[flows]]
 id = "engine_no_event_receipt"

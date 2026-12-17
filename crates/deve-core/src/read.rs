@@ -2,7 +2,7 @@
 
 use crate::version;
 use crate::{At, Engine, Projection};
-use deve_ledger::store::codec::{DETAIL_PAGE_BYTES, RequestKey, Section};
+use deve_ledger::store::codec::{RequestKey, Section};
 use deve_ledger::store::{PageAnswer, ReadCut, RequestStatus, StoreError, TextView};
 use deve_model::request::Command;
 use deve_model::{
@@ -764,25 +764,8 @@ impl Engine {
         section: Section,
         number: u64,
     ) -> deve_ledger::store::Result<PageAnswer> {
-        let page = |number| {
-            self.reader
-                .request_page(key, digest, fingerprint, section, number)
-        };
-        // Keep the ledger's key, digest and fingerprint checks ahead of the inline filter.
-        match (section, number, page(number)?) {
-            (Section::Ops, 0, PageAnswer::Page(_)) => Ok(PageAnswer::NoSuchPage),
-            (Section::Detail, 0, PageAnswer::Page(bytes)) if bytes.len() < DETAIL_PAGE_BYTES => {
-                Ok(PageAnswer::NoSuchPage)
-            }
-            // A full first page is inline only when the detail is exactly one page. Page 1
-            // is read under the same fingerprint, which binds both reads to one content.
-            (Section::Detail, 0, PageAnswer::Page(bytes)) => match page(1)? {
-                PageAnswer::NoSuchPage => Ok(PageAnswer::NoSuchPage),
-                PageAnswer::Page(_) => Ok(PageAnswer::Page(bytes)),
-                changed => Ok(changed),
-            },
-            (_, _, answer) => Ok(answer),
-        }
+        self.reader
+            .request_detail_page(key, digest, fingerprint, section, number)
     }
 
     /// Classifies IDs against the returned branch version, with admission at this cut.

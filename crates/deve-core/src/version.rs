@@ -3,7 +3,6 @@
 use crate::ReadError;
 use deve_ledger::store::{AdmittedHeader, AdmittedKind, ReadCut, StoreError};
 use deve_model::{BranchId, Frontier, NodeId, NodeKind, Op, OpId, Payload, Target};
-use std::collections::BTreeSet;
 
 /// A version selector. The connection resolves frontier references before calling core.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -131,9 +130,9 @@ pub(crate) fn contains(
     Ok(false)
 }
 
-/// History height puts every R parent before its children. Keep only the
-/// running heads, selecting by full L membership before branch visibility.
-/// An invisible dependency can still witness membership.
+/// History height puts every R ancestor before its descendants. Each visible
+/// member replaces precisely the running heads it covers. L membership still
+/// uses the full frontier, including paths through invisible dependencies.
 pub(crate) fn replay_heads(
     cut: &ReadCut<'_>,
     frontier: &Frontier,
@@ -143,20 +142,30 @@ pub(crate) fn replay_heads(
     if target == Target::Repository || frontier.is_empty() {
         return Ok(Frontier::root());
     }
-    let mut heads = BTreeSet::new();
-    cut.visit_history(target, None, |_, id| {
-        if contains(cut, frontier, id)? {
-            let op = op(cut, id)?;
-            if deve_ledger::visible(&op, branch) {
-                for parent in op.parents.iter() {
-                    heads.remove(parent);
-                }
-                heads.insert(id);
+    let mut heads = Vec::new();
+    let mut peers = Vec::new();
+    let mut level = 0;
+    cut.visit_history(target, None, |height, id| {
+        if !visible_header(&header(cut, id)?, branch) || !contains(cut, frontier, id)? {
+            return Ok(true);
+        }
+        // Equal-height ops cannot cover one another. Keep them out of the scan.
+        if height != level {
+            heads.append(&mut peers);
+            level = height;
+        }
+        let mut i = 0;
+        while i < heads.len() {
+            if cut.covers_r(id, heads[i])? == Some(true) {
+                heads.swap_remove(i);
+            } else {
+                i += 1;
             }
         }
+        peers.push(id);
         Ok(true)
     })?;
-    Ok(heads.into_iter().collect())
+    Ok(heads.into_iter().chain(peers).collect())
 }
 
 pub(crate) fn branch_tip(

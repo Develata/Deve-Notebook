@@ -50,29 +50,35 @@ fn views_request_detail_skips_inline_ops() {
 
 #[test]
 fn views_request_detail_inline_boundary() {
-    use deve_ledger::store::PageAnswer;
     use deve_ledger::store::codec::{Position, Section, TreePositions, encode_detail};
+    use deve_ledger::store::{CrashEvent, PageAnswer, with_crash_observer};
     use deve_model::code::Code;
+    use std::{cell::Cell, rc::Rc};
 
     let (_dir, mut e) = engine(0);
     let w = World::build();
     bootstrap(&mut e, &w);
-    for (n, len) in [(1, 65_535), (2, 65_537), (3, 65_536)] {
-        // Eight count bytes, then 256 positions with 70 bytes each plus the name.
-        // All but the first position take 256 bytes (186-byte name).
-        let first_len = len - 8 - 255 * 256 - 70;
-        let detail = Detail::TreePositions(
-            (1..=256)
-                .map(|i| TreePositions {
-                    node: NodeId::from_u64(i),
-                    base: Some(Position {
-                        parent: NodeId::ROOT,
-                        name: "x".repeat(if i == 1 { first_len } else { 186 }),
-                    }),
-                    current: None,
-                })
-                .collect(),
-        );
+    for (n, len) in (1..).zip([0usize, 65_535, 65_536, 65_537, 131_072, 131_073]) {
+        let detail = if len == 0 {
+            Detail::None
+        } else {
+            // Eight count bytes, then 70 bytes per position plus its name.
+            // All but the first position take 256 bytes (186-byte name).
+            let count = (len - 8).div_ceil(256);
+            let first_len = len - 8 - (count - 1) * 256 - 70;
+            Detail::TreePositions(
+                (1..=count)
+                    .map(|i| TreePositions {
+                        node: NodeId::from_u64(i as u64),
+                        base: Some(Position {
+                            parent: NodeId::ROOT,
+                            name: "x".repeat(if i == 1 { first_len } else { 186 }),
+                        }),
+                        current: None,
+                    })
+                    .collect(),
+            )
+        };
         let (_, expected) = encode_detail(&detail).unwrap();
         assert_eq!(expected.len(), len);
         let result = e
@@ -92,18 +98,35 @@ fn views_request_detail_inline_boundary() {
         };
         assert_eq!(r.detail_bytes, len as u64);
         let page = |number| {
-            e.request_detail(r.key, r.digest, r.fingerprint, Section::Detail, number)
-                .unwrap()
+            let snapshots = Rc::new(Cell::new(0));
+            let observed = snapshots.clone();
+            let answer = with_crash_observer(
+                move |event| {
+                    if let CrashEvent::Barrier {
+                        phase: "snapshot", ..
+                    } = event
+                    {
+                        observed.set(observed.get() + 1);
+                    }
+                },
+                false,
+                || e.request_detail(r.key, r.digest, r.fingerprint, Section::Detail, number),
+            )
+            .unwrap();
+            assert_eq!(snapshots.get(), 1, "len = {len}, page = {number}");
+            answer
         };
         if len <= 65_536 {
             assert_eq!(r.inline_detail.as_ref(), Some(&expected));
-            assert!(matches!(page(0), PageAnswer::NoSuchPage), "len = {len}");
-            assert_eq!(page(1), PageAnswer::NoSuchPage);
         } else {
             assert!(r.inline_detail.is_none());
-            assert_eq!(page(0), PageAnswer::Page(expected[..65_536].to_vec()));
-            assert_eq!(page(1), PageAnswer::Page(expected[65_536..].to_vec()));
-            assert_eq!(page(2), PageAnswer::NoSuchPage);
+        }
+        let mut pages = expected.chunks(65_536).filter(|_| len > 65_536);
+        for number in 0..=3 {
+            let answer = pages
+                .next()
+                .map_or(PageAnswer::NoSuchPage, |p| PageAnswer::Page(p.to_vec()));
+            assert_eq!(page(number), answer, "len = {len}, page = {number}");
         }
     }
 }
@@ -559,6 +582,12 @@ fn views_next_base_projections_and_scope_reuse() {
         intent: IntentId::from_u64(4),
     };
     assert_eq!(e.next_base(&alias, []).unwrap(), None);
+    let remove = Command::BranchAliasRemove {
+        name: "other",
+        expected: branch("B"),
+        intent: IntentId::from_u64(5),
+    };
+    assert_eq!(e.next_base(&remove, []).unwrap(), None);
     // The independent receipt ops stand for two target DAGs.
     let multi = e.next_base(&edit, [w.id("e1"), w.id("tm")]).unwrap();
     assert_eq!(multi, Some(f(&w, ["e1", "tm"])));
