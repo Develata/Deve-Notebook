@@ -239,6 +239,16 @@ pub struct MoveTree {
 }
 
 impl MoveTree {
+    /// Borrows the current placement of `id`, or `None` for a reserved or unplaced node.
+    pub fn node(&self, id: NodeId) -> Option<&TreeEntry> {
+        self.tree.get(&id)
+    }
+
+    /// Borrows all current placements in ascending [`NodeId`] order.
+    pub fn iter(&self) -> impl Iterator<Item = (NodeId, &TreeEntry)> + '_ {
+        self.tree.iter().map(|(&id, entry)| (id, entry))
+    }
+
     /// How many log entries every replay has redone since this replica was
     /// created: a move that finds `k` newer entries adds `k + 1`, a control
     /// op that changes an undone bit adds the entries with `ts ≥` the

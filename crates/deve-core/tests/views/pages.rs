@@ -1,8 +1,26 @@
 use super::*;
 use deve_core::{HistoryFilter, InclusionState, Node, ReadError, SnapshotPosition};
-use deve_model::NodeKind;
+use deve_model::{NodeKind, NodeRef, TreeMove};
+use proptest::prelude::*;
+use proptest::test_runner::RngSeed;
 
 const ONE: NonZeroUsize = NonZeroUsize::MIN;
+
+fn create_node(mut op: Op, parent: NodeId, name: &str, kind: NodeKind) -> (Signed, Node) {
+    op.payload = Payload::Move(TreeMove {
+        child: NodeRef::New(kind),
+        new_parent: parent,
+        name: name.into(),
+    });
+    let op = signed(op, "D1");
+    let node = Node {
+        id: NodeId(op.id.0),
+        parent,
+        name: name.into(),
+        kind,
+    };
+    (op, node)
+}
 
 fn tree_fixture(e: &mut Engine, w: &World) -> (Frontier, Vec<Node>) {
     admit_names(e, w, &["g1", "c0"]);
@@ -24,20 +42,10 @@ fn tree_fixture(e: &mut Engine, w: &World) -> (Frontier, Vec<Node>) {
     {
         let mut op = w.get("m1").op.clone();
         op.intent = IntentId::from_u64(2000 + n as u64);
-        let Payload::Move(mv) = &mut op.payload else {
-            unreachable!()
-        };
-        mv.name = name.into();
-        mv.new_parent = parent;
-        let op = signed(op, "D1");
+        let (op, node) = create_node(op, parent, name, NodeKind::Doc);
         admit(e, &[&op]);
         heads.push(op.id);
-        nodes.push(Node {
-            id: NodeId(op.id.0),
-            parent,
-            name: name.into(),
-            kind: NodeKind::Doc,
-        });
+        nodes.push(node);
     }
     (heads.into_iter().collect(), nodes)
 }
@@ -67,6 +75,116 @@ fn views_tree_list_name_bytes_and_id_ties() {
         }
     }
     assert!(cursor.is_none());
+}
+
+#[test]
+fn views_tree_list_pages_match_sorted_children() {
+    let (_dir, mut e) = engine(0);
+    let w = World::build();
+    let (version, nodes) = tree_fixture(&mut e, &w);
+    assert_list_pages(&mut e, &version, &nodes, NodeId::ROOT);
+}
+
+fn assert_list_pages(e: &mut Engine, version: &Frontier, nodes: &[Node], parent: NodeId) {
+    let mut children: Vec<_> = nodes
+        .iter()
+        .filter(|n| n.parent == parent)
+        .cloned()
+        .collect();
+    children.sort_by(|a, b| (a.name.as_bytes(), a.id).cmp(&(b.name.as_bytes(), b.id)));
+    for size in [1, 2, 3, children.len(), ALL.get()] {
+        let limit = NonZeroUsize::new(size).unwrap();
+        let mut cursor = None;
+        let mut chunks = children.chunks(size).peekable();
+        while let Some(expected) = chunks.next() {
+            let page = e
+                .tree_list(MAIN, &At::Tip, parent, cursor.as_ref(), limit)
+                .unwrap();
+            assert_eq!(&page.version, version);
+            assert_eq!(page.items, expected);
+            assert_eq!(page.next.is_some(), chunks.peek().is_some(), "limit {size}");
+            if let Some(next) = &page.next {
+                let last = expected.last().unwrap();
+                assert_eq!(next.position(), &(last.name.clone(), last.id));
+            }
+            cursor = page.next;
+        }
+    }
+}
+
+fn directory_fixture(e: &mut Engine, seed: u64, names: &[&str]) -> (Frontier, NodeId, Vec<Node>) {
+    let w = World::build();
+    let (dir, node) = create_node(w.get("c0").op.clone(), NodeId::ROOT, "dir", NodeKind::Dir);
+    let parent = node.id;
+    let mut nodes = vec![node];
+    let mut children = Vec::new();
+    for (i, &name) in names.iter().enumerate() {
+        let mut op = w.get("m1").op.clone();
+        op.parents = [dir.id].into();
+        // Node IDs hash the creating moves, so vary the intents even for equal names.
+        op.intent = IntentId::from_u64(seed.wrapping_add(i as u64));
+        let (child, node) = create_node(op, parent, name, NodeKind::Doc);
+        nodes.push(node);
+        children.push(child);
+    }
+    admit(e, &[w.get("g1"), &dir]);
+    admit(e, &children.iter().collect::<Vec<_>>());
+    (children.iter().map(|op| op.id).collect(), parent, nodes)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 6,
+        rng_seed: RngSeed::Fixed(0xd67),
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
+    #[test]
+    fn views_random_tree_pages_match_sorted_nodes(
+        seed in any::<u64>(),
+        names in prop::collection::vec(
+            prop::sample::select(vec!["a", "aa", "Z", "é", "e\u{301}", "树", "🦀"]), 16..26
+        ),
+    ) {
+        let (_dir, mut e) = engine(u64::MAX);
+        let (version, parent, mut nodes) = directory_fixture(&mut e, seed, &names);
+        assert_list_pages(&mut e, &version, &nodes, parent);
+
+        nodes.sort_by_key(|n| n.id);
+        for size in [2, 3] {
+            let limit = NonZeroUsize::new(size).unwrap();
+            let mut cursor = None;
+            for (i, expected) in nodes.chunks(size).enumerate() {
+                let page = e
+                    .view_checkout(MAIN, &At::Tip, Scope::Tree, cursor.as_ref(), limit)
+                    .unwrap();
+                assert_eq!(page.version, version);
+                assert_eq!(page.items, SnapshotPage::Tree(expected.to_vec()));
+                assert_eq!(page.next.is_some(), i + 1 < nodes.len().div_ceil(size));
+                cursor = page.next;
+            }
+        }
+    }
+}
+
+#[test]
+fn views_tree_resolve_and_list_directory_children() {
+    let (_dir, mut e) = engine(0);
+    let (version, parent, nodes) = directory_fixture(&mut e, 3000, &["child", "other"]);
+    assert_eq!(
+        e.tree_resolve(MAIN, &At::Tip, NodeId::ROOT, &["dir", "child"])
+            .unwrap(),
+        (version.clone(), nodes[1].id, NodeKind::Doc)
+    );
+    assert_list_pages(&mut e, &version, &nodes, parent);
+    assert!(matches!(
+        e.tree_resolve(MAIN, &At::Tip, NodeId::ROOT, &["dir", "missing"]),
+        Err(ReadError::PathNotFound)
+    ));
+    assert!(matches!(
+        e.tree_resolve(MAIN, &At::Tip, NodeId::ROOT, &["dir", "child", "other"]),
+        Err(ReadError::PathNotADirectory)
+    ));
 }
 
 #[test]

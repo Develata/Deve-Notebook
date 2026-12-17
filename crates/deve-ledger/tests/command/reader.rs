@@ -8,7 +8,9 @@ use deve_ledger::store::{
     StoreError, ViewUpdateFault, ViewUpdatePoint, with_crash_observer, with_view_update_fault,
 };
 use deve_ledger::{Response, State};
-use deve_model::{BranchId, Frontier, OpId, Payload, Target, TextEvent, TextOp, TreeEvent, TreeOp};
+use deve_model::{
+    BranchId, Frontier, NodeId, OpId, Payload, Target, TextEvent, TextOp, TreeEvent, TreeOp,
+};
 use std::collections::HashSet;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
@@ -323,6 +325,37 @@ fn command_open_raise_reports_admission() {
         store.reader().live_tip(&[]).unwrap().position,
         commit.position()
     );
+}
+
+#[test]
+fn command_borrowed_tree_view_matches_nodes() {
+    let world = World::build();
+    let (_db, mut store) = Database::create();
+    for id in ["g1", "c0", "m1"] {
+        assert_eq!(
+            store.deliver(&frame(world.get(id)), CLOCK).unwrap(),
+            Response::New(State::Admitted)
+        );
+    }
+    let reader = store.reader();
+    for (head, count) in [("c0", 1), ("m1", 2)] {
+        let frontier = [world.id(head)].into_iter().collect();
+        let (tree, _) = reader
+            .tree_view(&frontier, BranchId::MAIN)
+            .unwrap()
+            .unwrap();
+        let nodes = tree.nodes();
+        assert_eq!(nodes.len(), count);
+        assert!(tree.iter().eq(nodes.iter().map(|(&id, entry)| (id, entry))));
+        for id in [
+            NodeId::ROOT,
+            NodeId::TRASH,
+            node(&world, "c0"),
+            node(&world, "m1"),
+        ] {
+            assert_eq!(tree.node(id), nodes.get(&id));
+        }
+    }
 }
 
 #[test]
