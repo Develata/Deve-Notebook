@@ -979,7 +979,12 @@ mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
 inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
-tests = [{ binary = "deve-core::views", test = "pages::views_tree_list_name_bytes_and_id_ties" }]
+tests = [
+  { binary = "deve-core::views", test = "pages::views_tree_list_name_bytes_and_id_ties" },
+  { binary = "deve-core::views", test = "pages::views_tree_list_pages_match_sorted_children" },
+  { binary = "deve-core::views", test = "pages::views_random_tree_pages_match_sorted_nodes" },
+  { binary = "deve-core::views", test = "pages::views_tree_resolve_and_list_directory_children" },
+]
 
 [[flows]]
 id = "engine_checkout_document"
@@ -1013,7 +1018,10 @@ mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
 inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
-tests = [{ binary = "deve-core::views", test = "pages::views_tree_snapshot_and_checkout_by_id" }]
+tests = [
+  { binary = "deve-core::views", test = "pages::views_tree_snapshot_and_checkout_by_id" },
+  { binary = "deve-core::views", test = "pages::views_random_tree_pages_match_sorted_nodes" },
+]
 
 [[flows]]
 id = "engine_alias_list"
