@@ -86,6 +86,12 @@ deve-render          Markdown（comrak）+ 数学（RaTeX）→ 显示列表；c
 **进程模型**：一个仓库同一时刻只由一个 **host 进程**打开（redb 5.0.0 默认的 `ExclusiveWriter` 模式在文件上分几段加字节范围锁：Linux 与 macOS 用 `fcntl(F_OFD_SETLK)` 的 OFD 锁，Windows 用 `LockFileEx`；锁冲突映射为 `DatabaseAlreadyOpen`。Linux 上另有一次短暂的 `File::try_lock` 探测，用来识别旧版 redb。若文件系统两种锁都不支持，源码允许无锁打开，所以“同一时刻只有一个 host”只在支持锁的文件系统上成立。OFD 锁归打开的文件描述所有，所以同一进程里再打开、再关闭同一文件，不会像 POSIX 记录锁那样连带释放锁。字节范围锁返回不支持时，才退回 `File::try_lock` 锁整个文件（见其 CHANGELOG 的“File locking changes”，以及源码 `file_backend/range_lock.rs`、`optimized.rs`；2026-12-02 更正，此前写的是 `flock`）。第二个进程打开时返回 `DatabaseAlreadyOpen`，macOS 上由两进程测试 `crates/deve-proto-bench/tests/redb_lock.rs` 验证，Linux 在 B6 主机上复测；D39 起从 2.6.3 改为 5.0.0）。host 负责 watcher、投影任务和同步；CLI、stdio MCP、桌面 UI 都通过本机 IPC（Unix socket / Windows named pipe）连接 host，必要时自动拉起它。启动规则：先探测现有 host 的 IPC 端点；没有则自己担任 host；已有时，桌面作为客户端连接，`deve serve` 请求现有 host 显式移交，不能移交就报出占用者和解决办法。【议】原生客户端另有**远程模式**：不启动本地 host，经 WebSocket 用同一套客户端协议（命令、事件、错误码）连接服务器上的 host；远程窗口不打开本地账本，只在应用私有目录（不进系统备份）保留已签名、待确认的写入，确认后删除；断线后只读，只有断线瞬间已在进行的组字仍可提交。远程模式信任服务器给出的读取结果与确认，但服务器不能代设备签名或改动已签操作。【定 ADR 0024，D38】
 
 - `deve-crdt` 是形式化目标：参考解释器与优化实现并存，两者在相同事件上输出的 `(字符 ID, 值, 作者)` 序列必须一致。【定 ADR 0017】
+- `deve-core` 是仓库引擎：只依赖 `deve-ledger`（`store` 特性）与 `deve-model`，`deve-crdt` 的类型经 `deve-ledger` 转出，不直接依赖。它在单一写线程上持有 store。
+  - 它负责视图缓存：一个按字节预算管理的 LRU，`MAIN` 树常驻且不计入预算。
+  - 它负责在固定读取点上的各类读取及其返回版本，负责每次提交之后的视图更新与事件发布，也负责计算下一个 base。
+  - 它从不自行写入或解释账本字节：提交、回执与停止状态都交给 `deve-ledger`。
+  - 缓存条目只有在版本证明（精确的 R heads 或固定版本）相符时才会被使用，任何缺口都会让条目冷加载；提交出错时不发布任何事件。
+  - 命令的 ID 从不取自 rope。【定 D56，P5-5】
 - `deve-editor`、`deve-render` 可以被外部宿主直接链接：它们只依赖 `deve-model` 和一套由宿主实现的编辑接口，不依赖 `deve-core`、`deve-ledger` 或 `redb`。文档读写、权限、回执、历史和平台能力都由宿主经这套接口提供；Deve 自己的界面实现同一接口，经 `deve-protocol` 访问 host。外部渲染宿主的依赖树里没有 `deve-core`、`deve-ledger`、`redb`。【定 D57，ADR 0026】不与 StickyMD 共享仓库，需要的逻辑带出处与测试逐项移植【定 D22】。
 - 分页视图是派生视图，和实时、源码、分屏、预览四种模式正交，可以直接编辑；页码不写进文件，也不进账本；断页与页面几何归 `deve-render`。【定 D60，ADR 0021】
 - 数学渲染识别 `$`、`$$`、`` $`…`$ ``、```` ```math ````，以及 `\(…\)`、`\[…\]`；生成只用 `$` 形式，另有一键命令把后两种转为 `$` 形式【定 D21】。
