@@ -112,6 +112,16 @@ impl TreeView {
         self.replica.nodes()
     }
 
+    /// Borrows the placement of `id` if it is placed in this view.
+    pub fn node(&self, id: NodeId) -> Option<&TreeEntry> {
+        self.replica.node(id)
+    }
+
+    /// Borrows all placements in this view in ascending [`NodeId`] order.
+    pub fn iter(&self) -> impl Iterator<Item = (NodeId, &TreeEntry)> + '_ {
+        self.replica.iter()
+    }
+
     pub(super) fn preview<T: ReadableTable<Key, Value>>(
         &mut self,
         rows: &Rows<T>,
