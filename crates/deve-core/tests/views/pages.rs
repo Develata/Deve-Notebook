@@ -70,6 +70,28 @@ fn views_tree_list_name_bytes_and_id_ties() {
 }
 
 #[test]
+fn views_tree_list_pages_match_sorted_children() {
+    let (_dir, mut e) = engine(0);
+    let w = World::build();
+    let (version, mut nodes) = tree_fixture(&mut e, &w);
+    nodes.retain(|n| n.parent == NodeId::ROOT);
+    nodes.sort_by_key(|n| (n.name.clone(), n.id));
+    for size in [2, 3, nodes.len(), usize::MAX] {
+        let limit = NonZeroUsize::new(size).unwrap();
+        let mut cursor = None;
+        for (i, expected) in nodes.chunks(size).enumerate() {
+            let page = e
+                .tree_list(MAIN, &At::Tip, NodeId::ROOT, cursor.as_ref(), limit)
+                .unwrap();
+            assert_eq!(page.version, version);
+            assert_eq!(page.items, expected);
+            assert_eq!(page.next.is_some(), i + 1 < nodes.len().div_ceil(size));
+            cursor = page.next;
+        }
+    }
+}
+
+#[test]
 fn views_tree_snapshot_and_checkout_by_id() {
     let (_dir, mut e) = engine(u64::MAX);
     let w = World::build();

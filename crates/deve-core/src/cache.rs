@@ -1,14 +1,14 @@
 //! Current and immutable branch replicas share one byte-budgeted LRU.
 
 use crate::events::{CommitEvent, Interest, RunEdits, ViewChanges, ViewDelta, tree_changes};
-use crate::read::{DocumentPage, Scope, document_page};
+use crate::read::{DocumentPage, ReadError, Scope, document_page};
 use crate::rope::Viewer;
 use crate::version::{self, ViewTarget};
 use deve_ledger::store::{
-    CommitInfo, DeliveryPosition, ReadCut, Reader, Result, StoreError, TextView, TreeEntry,
-    TreeView, ViewReplayWork,
+    CommitInfo, DeliveryPosition, ReadCut, Reader, Result, StoreError, TextView, TreeView,
+    ViewReplayWork,
 };
-use deve_model::{BranchId, DocId, Frontier, NodeId, NodeKind, OpId};
+use deve_model::{BranchId, DocId, Frontier, NodeKind, OpId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -308,18 +308,19 @@ impl Views {
         })
     }
 
-    pub(crate) fn tree(
+    pub(crate) fn tree<T>(
         &mut self,
         cut: &ReadCut<'_>,
         frontier: &Frontier,
         branch: BranchId,
-    ) -> Result<BTreeMap<NodeId, TreeEntry>> {
+        extract: impl FnOnce(&TreeView) -> std::result::Result<T, ReadError>,
+    ) -> std::result::Result<T, ReadError> {
         self.read(cut, frontier, (ViewTarget::Tree, branch), |replica| {
             let Replica::Tree(view) = replica else {
                 unreachable!("tree entry")
             };
-            view.nodes()
-        })
+            extract(view)
+        })?
     }
 
     pub(crate) fn update(&mut self, reader: &Reader, commit: &CommitInfo) -> Result<CommitEvent> {

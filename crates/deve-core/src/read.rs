@@ -9,6 +9,7 @@ use deve_model::{
     ActorId, Anchor, BranchId, DocId, Frontier, IntentId, NodeId, NodeKind, Op, OpId, Payload,
     SignerKey, Target, alias_fingerprint,
 };
+use std::collections::BinaryHeap;
 use std::num::NonZeroUsize;
 
 /// A product read failure.
@@ -317,21 +318,18 @@ fn kind(cut: &ReadCut<'_>, id: NodeId) -> deve_ledger::store::Result<NodeKind> {
         .ok_or(StoreError::StoreCorrupt("missing node kind"))
 }
 
-fn tree_nodes(
+fn tree_node(
     cut: &ReadCut<'_>,
-    nodes: impl IntoIterator<Item = (NodeId, deve_ledger::store::TreeEntry)>,
-) -> deve_ledger::store::Result<Vec<Node>> {
-    nodes
-        .into_iter()
-        .map(|(id, entry)| {
-            Ok(Node {
-                id,
-                parent: entry.parent,
-                name: entry.name,
-                kind: kind(cut, id)?,
-            })
-        })
-        .collect()
+    id: NodeId,
+    parent: NodeId,
+    name: &str,
+) -> deve_ledger::store::Result<Node> {
+    Ok(Node {
+        id,
+        parent,
+        name: name.to_owned(),
+        kind: kind(cut, id)?,
+    })
 }
 
 pub(crate) fn document_page(
@@ -395,23 +393,34 @@ impl Engine {
             let version = page_version(&cut, cursor, &query, || {
                 version::branch_version(&cut, at, branch, None, false)
             })?;
-            let mut nodes: Vec<_> = self
-                .views
-                .tree(&cut, &version, branch)?
-                .into_iter()
-                .filter(|(id, node)| {
-                    node.parent == parent
-                        && cursor.is_none_or(|c| {
-                            (node.name.as_str(), *id) > (c.position.0.as_str(), c.position.1)
-                        })
-                })
-                .collect();
-            nodes.sort_unstable_by(|(a, node_a), (b, node_b)| {
-                (&node_a.name, a).cmp(&(&node_b.name, b))
-            });
-            let more = nodes.len() > limit.get();
-            nodes.truncate(limit.get());
-            let nodes = tree_nodes(&cut, nodes)?;
+            let after = cursor.map(|c| (c.position.0.as_str(), c.position.1));
+            let (nodes, more) = self.views.tree(&cut, &version, branch, |tree| {
+                // ID order differs from listing order. Keep just the smallest
+                // page of (name, ID) keys after the cursor, largest key on top.
+                let mut keys = BinaryHeap::new();
+                let mut more = false;
+                for (id, entry) in tree.iter() {
+                    let key = (entry.name.as_str(), id);
+                    if entry.parent != parent || after.is_some_and(|pos| key <= pos) {
+                        continue;
+                    }
+                    if keys.len() < limit.get() {
+                        keys.push(key);
+                    } else {
+                        more = true;
+                        let mut largest = keys.peek_mut().expect("nonzero page size");
+                        if key < *largest {
+                            *largest = key;
+                        }
+                    }
+                }
+                let nodes = keys
+                    .into_sorted_vec()
+                    .into_iter()
+                    .map(|(name, id)| tree_node(&cut, id, parent, name))
+                    .collect::<deve_ledger::store::Result<Vec<_>>>()?;
+                Ok((nodes, more))
+            })?;
             let next = more.then(|| {
                 let node = nodes.last().expect("nonzero page size");
                 (node.name.clone(), node.id)
@@ -440,32 +449,34 @@ impl Engine {
         }
         with_cut(&self.reader, |cut| {
             let version = version::branch_version(&cut, at, branch, None, false)?;
-            let nodes = self.views.tree(&cut, &version, branch)?;
-            let (mut parent, mut node_kind) = (root, NodeKind::Dir);
-            for (component, &name) in components.iter().enumerate() {
-                if node_kind != NodeKind::Dir {
-                    return Err(ReadError::PathNotADirectory);
-                }
-                let candidates = nodes
-                    .iter()
-                    .filter(|(_, entry)| entry.parent == parent && entry.name == name)
-                    .map(|(&id, _)| Ok((id, kind(&cut, id)?)))
-                    .collect::<deve_ledger::store::Result<Vec<_>>>()?;
-                match candidates.as_slice() {
-                    [] => return Err(ReadError::PathNotFound),
-                    &[(id, kind)] => (parent, node_kind) = (id, kind),
-                    _ => {
-                        return Err(ReadError::AmbiguousPath(Box::new(AmbiguousPath {
-                            branch,
-                            version,
-                            parent,
-                            component,
-                            name: name.to_owned(),
-                            candidates,
-                        })));
+            let (parent, node_kind) = self.views.tree(&cut, &version, branch, |tree| {
+                let (mut parent, mut node_kind) = (root, NodeKind::Dir);
+                for (component, &name) in components.iter().enumerate() {
+                    if node_kind != NodeKind::Dir {
+                        return Err(ReadError::PathNotADirectory);
+                    }
+                    let candidates = tree
+                        .iter()
+                        .filter(|(_, entry)| entry.parent == parent && entry.name == name)
+                        .map(|(id, _)| Ok((id, kind(&cut, id)?)))
+                        .collect::<deve_ledger::store::Result<Vec<_>>>()?;
+                    match candidates.as_slice() {
+                        [] => return Err(ReadError::PathNotFound),
+                        &[(id, kind)] => (parent, node_kind) = (id, kind),
+                        _ => {
+                            return Err(ReadError::AmbiguousPath(Box::new(AmbiguousPath {
+                                branch,
+                                version: version.clone(),
+                                parent,
+                                component,
+                                name: name.to_owned(),
+                                candidates,
+                            })));
+                        }
                     }
                 }
-            }
+                Ok((parent, node_kind))
+            })?;
             Ok((version, parent, node_kind))
         })
     }
@@ -509,10 +520,17 @@ impl Engine {
                         None => None,
                         _ => return Err(ReadError::PageCursorInvalid),
                     };
-                    let mut nodes = self.views.tree(&cut, &version, branch)?;
-                    nodes.retain(|id, _| after.is_none_or(|after| *id > after));
-                    let more = nodes.len() > limit.get();
-                    let nodes = tree_nodes(&cut, nodes.into_iter().take(limit.get()))?;
+                    let (nodes, more) = self.views.tree(&cut, &version, branch, |tree| {
+                        let mut entries = tree
+                            .iter()
+                            .skip_while(|(id, _)| after.is_some_and(|pos| *id <= pos));
+                        let nodes = entries
+                            .by_ref()
+                            .take(limit.get())
+                            .map(|(id, entry)| tree_node(&cut, id, entry.parent, &entry.name))
+                            .collect::<deve_ledger::store::Result<Vec<_>>>()?;
+                        Ok((nodes, entries.next().is_some()))
+                    })?;
                     let next = more.then(|| {
                         SnapshotPosition::Node(nodes.last().expect("nonzero page size").id)
                     });
