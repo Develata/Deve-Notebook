@@ -1,5 +1,6 @@
 //! Validate acceptance bindings and check execution evidence.
 mod check;
+mod command;
 mod environment;
 mod inputs;
 mod ledger;

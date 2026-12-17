@@ -1,3 +1,6 @@
+#[path = "check/commands.rs"]
+mod commands;
+
 use serde_json::Value;
 use std::{
     fs,

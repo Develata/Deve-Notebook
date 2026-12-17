@@ -1,0 +1,32 @@
+due = ["X"]
+closed = []
+
+[[flows]]
+id = "first"
+outcome = "The command reads a declared file from the root."
+surface = "external"
+audience = "both"
+phase = "2"
+due = "X"
+spec = "docs/spec.md#Sample"
+covers = ["X"]
+state = "required"
+mode = "automated"
+lane = "pr"
+inputs = ["input.txt", "docs"]
+external = { artifact = "target/acceptance/{source_sha}/{os}/first.json", command = 'set -o pipefail; if test -f fail-flag; then printf "rejected %09000d" 0 >&2; exit 23; fi; test -z "$PROPTEST_CASES$CARGO_PKG_NAME" && cat input.txt', fields = ["source_sha", "dirty", "toolchain", "os", "command", "exit_code", "verdict", "stdout_sha256", "stderr_sha256", "stdout_excerpt", "fingerprint"] }
+
+[[flows]]
+id = "second"
+outcome = "The package command succeeds independently."
+surface = "external"
+audience = "both"
+phase = "2"
+due = "X"
+spec = "docs/spec.md#Sample"
+covers = ["X"]
+state = "required"
+mode = "automated"
+lane = "pr"
+packages = ["sample"]
+external = { artifact = "target/acceptance/second.json", command = 'printf second', fields = ["source_sha", "toolchain", "os", "command", "verdict"] }

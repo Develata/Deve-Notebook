@@ -104,7 +104,9 @@ pub fn external(root: &Path, package: &Path, file: &Path) -> Result<References> 
                     }
                     _ => continue,
                 };
-                let mut path = package.clone();
+                // Preserve relative joins so optional, absent package-local
+                // files follow the same rule as literal includes.
+                let mut path = std::path::PathBuf::new();
                 if let [",", suffix, ..] = tail
                     && suffix.starts_with('"')
                 {
@@ -126,7 +128,7 @@ pub fn external(root: &Path, package: &Path, file: &Path) -> Result<References> 
                     path.push(component);
                     tail = next;
                 }
-                if path != package {
+                if !path.as_os_str().is_empty() {
                     record(
                         &package,
                         path.to_str().ok_or("non-UTF8 input")?,

@@ -463,8 +463,9 @@ quote = "cargo tree --locked -p deve-core -e normal --prefix none --depth 1"
 covers = ["deve-core"]
 state = "planned"
 mode = "automated"
-lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/p5-5/core_dependency_boundary.json", command = "set -o pipefail\ncargo tree --locked -p deve-core -e normal --prefix none --depth 1 | awk 'NR > 1 && $1 == \"deve-crdt\" { found = 1 } END { exit found }'", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "dependency_tree"] }
+lane = "pr"
+inputs = ["Cargo.lock"]
+external = { artifact = "target/acceptance/{source_sha}/p5-5/core_dependency_boundary.json", command = "set -o pipefail\ncargo tree --locked -p deve-core -e normal --prefix none --depth 1 | awk 'NR > 1 && $1 == \"deve-crdt\" { found = 1 } END { exit found }'", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "stdout_excerpt"] }
 
 [[flows]]
 id = "build_deve_no_defaults"
@@ -478,7 +479,8 @@ quote = "cargo build --locked -p deve --no-default-features"
 covers = ["deve"]
 state = "planned"
 mode = "automated"
-lane = "external"
+lane = "pr"
+packages = ["deve"]
 external = { artifact = "target/acceptance/{source_sha}/p5-5/build_deve_no_defaults.json", command = "cargo build --locked -p deve --no-default-features", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
 
 [[flows]]
@@ -1532,7 +1534,8 @@ quote = "python3 -I docs/research/2026-12-15-p5-diff/diff_v1.py"
 covers = ["doc.edit"]
 state = "planned"
 mode = "automated"
-lane = "external"
+lane = "pr"
+inputs = ["docs/research/2026-12-15-p5-diff/diff_v1.py"]
 external = { artifact = "target/acceptance/{source_sha}/p5-6/diff_v1_reference.json", command = "python3 -I docs/research/2026-12-15-p5-diff/diff_v1.py", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
 
 [[flows]]
@@ -1547,7 +1550,8 @@ quote = "rc=0; grep -q '^name = \"similar\"$' Cargo.lock || rc=$?; test \"$rc\" 
 covers = ["similar"]
 state = "planned"
 mode = "automated"
-lane = "external"
+lane = "pr"
+inputs = ["Cargo.lock"]
 external = { artifact = "target/acceptance/{source_sha}/p5-6/workspace_without_similar.json", command = "rc=0; grep -q '^name = \"similar\"$' Cargo.lock || rc=$?; test \"$rc\" -eq 1   # 1 = absent; 0 or 2 fail", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
 
 [[flows]]
@@ -1562,7 +1566,8 @@ quote = "rc=0; rg -n 'with_diff_limits|DiffLimits::for_tests' apps/ || rc=$?; te
 covers = ["DiffLimits"]
 state = "planned"
 mode = "automated"
-lane = "external"
+lane = "pr"
+inputs = ["apps"]
 external = { artifact = "target/acceptance/{source_sha}/p5-6/apps_without_test_limits.json", command = "rc=0; rg -n 'with_diff_limits|DiffLimits::for_tests' apps/ || rc=$?; test \"$rc\" -eq 1", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
 
 [[flows]]
@@ -1577,8 +1582,10 @@ quote = "the product build of deve has deve-core without testkit (fails closed; 
 covers = ["deve-core"]
 state = "planned"
 mode = "automated"
-lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/p5-6/product_features.json", command = "scripts/check-product-features.sh", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "selections", "dependency_trees"] }
+lane = "pr"
+packages = ["deve"]
+inputs = ["scripts/check-product-features.sh"]
+external = { artifact = "target/acceptance/{source_sha}/p5-6/product_features.json", command = "scripts/check-product-features.sh", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "stdout_excerpt"] }
 
 [[flows]]
 id = "product_features_unknown_package"
@@ -1592,8 +1599,10 @@ quote = "rc=0; scripts/check-product-features.sh -p no-such-package || rc=$?; te
 covers = ["deve-core"]
 state = "planned"
 mode = "automated"
-lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/p5-6/product_features_unknown_package.json", command = "rc=0; scripts/check-product-features.sh -p no-such-package || rc=$?; test \"$rc\" -eq 2", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "script_exit_code"] }
+lane = "pr"
+packages = ["deve"]
+inputs = ["scripts/check-product-features.sh"]
+external = { artifact = "target/acceptance/{source_sha}/p5-6/product_features_unknown_package.json", command = "rc=0; scripts/check-product-features.sh -p no-such-package || rc=$?; test \"$rc\" -eq 2", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "stdout_excerpt"] }
 
 [[flows]]
 id = "product_features_forced_testkit"
@@ -1607,8 +1616,10 @@ quote = "rc=0; scripts/check-product-features.sh -p deve --features deve-core/te
 covers = ["deve-core"]
 state = "planned"
 mode = "automated"
-lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/p5-6/product_features_forced_testkit.json", command = "rc=0; scripts/check-product-features.sh -p deve --features deve-core/testkit || rc=$?; test \"$rc\" -eq 4", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "script_exit_code"] }
+lane = "pr"
+packages = ["deve"]
+inputs = ["scripts/check-product-features.sh"]
+external = { artifact = "target/acceptance/{source_sha}/p5-6/product_features_forced_testkit.json", command = "rc=0; scripts/check-product-features.sh -p deve --features deve-core/testkit || rc=$?; test \"$rc\" -eq 4", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "stdout_excerpt"] }
 
 [[flows]]
 id = "product_features_cargo_failure"
@@ -1622,8 +1633,10 @@ quote = "rc=0; CARGO=false scripts/check-product-features.sh || rc=$?; test \"$r
 covers = ["deve-core"]
 state = "planned"
 mode = "automated"
-lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/p5-6/product_features_cargo_failure.json", command = "rc=0; CARGO=false scripts/check-product-features.sh || rc=$?; test \"$rc\" -eq 2", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "script_exit_code"] }
+lane = "pr"
+packages = ["deve"]
+inputs = ["scripts/check-product-features.sh"]
+external = { artifact = "target/acceptance/{source_sha}/p5-6/product_features_cargo_failure.json", command = "rc=0; CARGO=false scripts/check-product-features.sh || rc=$?; test \"$rc\" -eq 2", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "stdout_excerpt"] }
 
 [[flows]]
 id = "product_features_silent_cargo"
@@ -1637,8 +1650,10 @@ quote = "rc=0; CARGO=true scripts/check-product-features.sh || rc=$?; test \"$rc
 covers = ["deve-core"]
 state = "planned"
 mode = "automated"
-lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/p5-6/product_features_silent_cargo.json", command = "rc=0; CARGO=true scripts/check-product-features.sh || rc=$?; test \"$rc\" -eq 6", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "script_exit_code"] }
+lane = "pr"
+packages = ["deve"]
+inputs = ["scripts/check-product-features.sh"]
+external = { artifact = "target/acceptance/{source_sha}/p5-6/product_features_silent_cargo.json", command = "rc=0; CARGO=true scripts/check-product-features.sh || rc=$?; test \"$rc\" -eq 6", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "stdout_excerpt"] }
 
 [[flows]]
 id = "product_features_empty_inverted"
@@ -1652,8 +1667,10 @@ quote = "rc=0; CARGO=scripts/fake-cargo-empty-inverted.sh scripts/check-product-
 covers = ["deve-core"]
 state = "planned"
 mode = "automated"
-lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/p5-6/product_features_empty_inverted.json", command = "rc=0; CARGO=scripts/fake-cargo-empty-inverted.sh scripts/check-product-features.sh || rc=$?; test \"$rc\" -eq 6", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "script_exit_code"] }
+lane = "pr"
+packages = ["deve"]
+inputs = ["scripts/check-product-features.sh", "scripts/fake-cargo-empty-inverted.sh"]
+external = { artifact = "target/acceptance/{source_sha}/p5-6/product_features_empty_inverted.json", command = "rc=0; CARGO=scripts/fake-cargo-empty-inverted.sh scripts/check-product-features.sh || rc=$?; test \"$rc\" -eq 6", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "stdout_excerpt"] }
 
 [[flows]]
 id = "engine_not_initialized_command"
@@ -2783,8 +2800,9 @@ quote = "cargo test --locked -p deve-core --features testkit diff_v1"
 covers = ["deve-core", "diff_v1"]
 state = "planned"
 mode = "automated"
-lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/p5-6/diff_v1_tests.json", command = "cargo test --locked -p deve-core --features testkit diff_v1", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "listed_tests", "executed_tests"] }
+lane = "pr"
+packages = ["deve-core"]
+external = { artifact = "target/acceptance/{source_sha}/p5-6/diff_v1_tests.json", command = "cargo test --locked -p deve-core --features testkit diff_v1", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "stdout_excerpt"] }
 
 # Superseded by engine_diff_constants when P5-7 freezes V1.
 [[flows]]
@@ -2944,8 +2962,10 @@ quote = "rc=0; scripts/check-product-features.sh -p deve -p deve-proto-bench --f
 covers = ["deve-core"]
 state = "planned"
 mode = "automated"
-lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/p5-7/product_features_joint.json", command = "rc=0; scripts/check-product-features.sh -p deve -p deve-proto-bench --features deve-proto-bench/engine || rc=$?; test \"$rc\" -eq 4", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "script_exit_code"] }
+lane = "pr"
+packages = ["deve", "deve-proto-bench"]
+inputs = ["scripts/check-product-features.sh"]
+external = { artifact = "target/acceptance/{source_sha}/p5-7/product_features_joint.json", command = "rc=0; scripts/check-product-features.sh -p deve -p deve-proto-bench --features deve-proto-bench/engine || rc=$?; test \"$rc\" -eq 4", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "stdout_excerpt"] }
 
 [[flows]]
 id = "clippy_bench_engine"
@@ -2959,7 +2979,8 @@ quote = "cargo clippy --locked -p deve-proto-bench --all-targets --features engi
 covers = ["deve-proto-bench"]
 state = "planned"
 mode = "automated"
-lane = "external"
+lane = "pr"
+packages = ["deve-proto-bench"]
 external = { artifact = "target/acceptance/{source_sha}/p5-7/clippy_bench_engine.json", command = "cargo clippy --locked -p deve-proto-bench --all-targets --features engine -- -D warnings", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
 
 [[flows]]
