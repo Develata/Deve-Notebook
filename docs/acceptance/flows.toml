@@ -653,7 +653,8 @@ mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
 inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
-tests = [{ binary = "deve-core::views", test = "reads::views_anchor_tip_ledger_maximality_and_fixed_pages" }]
+heavy = true
+tests = [{ binary = "deve-core::views", test = "reads::views_anchor_tip_v2_width" }]
 
 [[flows]]
 id = "engine_anchor_tip_reuse"
@@ -743,14 +744,14 @@ tests = [
   { binary = "deve-core::views", test = "pages::views_grants_rejects_unadmitted_frontier_head" },
 ]
 
-# P5-6 must return the original base from a real already-achieved command. An empty ops argument alone cannot prove that path.
+# Due P5-6 (scope row C8: "P5-5 (read), P5-6 (test)"): only P5-6's command builder produces a real already-achieved command.
 [[flows]]
 id = "engine_next_base_achieved"
 outcome = "A zero-op already-achieved command returns its original B as next_base."
 surface = "engine"
 audience = "both"
 phase = "2"
-due = "P5-5"
+due = "P5-6"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "a zero-op result (\"already achieved\", a dropped no-op), `B` itself"
 covers = ["C8"]

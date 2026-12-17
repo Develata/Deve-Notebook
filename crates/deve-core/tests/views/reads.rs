@@ -653,6 +653,46 @@ fn views_anchor_tip_ledger_maximality_and_fixed_pages() {
     );
 }
 
+/// P4b's vector V2 width: `A_tip` with 32,763 concurrent maximal anchors, listed across pages.
+#[test]
+#[ignore = "heavy: V2 width, run in release"]
+fn views_anchor_tip_v2_width() {
+    const WIDTH: u64 = 32_763;
+    let (_dir, mut e) = engine(0);
+    let w = World::build();
+    admit_names(&mut e, &w, &["g1"]);
+    let anchors: Vec<_> = (0..WIDTH)
+        .map(|n| anchor(&w, 100_000 + n, MAIN, Frontier::root(), Frontier::root()))
+        .collect();
+    for chunk in anchors.chunks(1024) {
+        admit(&mut e, &chunk.iter().collect::<Vec<_>>());
+    }
+    let expected: Frontier = anchors.iter().map(|op| op.id).collect();
+    let page = NonZeroUsize::new(1000).unwrap();
+    let first = e.anchor_list(MAIN, &At::Tip, None, None, page).unwrap();
+    assert_eq!(first.version.len(), WIDTH as usize);
+    assert_eq!(first.version, expected);
+    // An anchor admitted between pages joins neither the version nor the listing.
+    let late = anchor(&w, 99_999, MAIN, Frontier::root(), Frontier::root());
+    admit(&mut e, &[&late]);
+    let mut listed: Vec<_> = first.items.iter().map(|row| row.id).collect();
+    let mut next = first.next.clone();
+    while let Some(cursor) = next {
+        let p = e
+            .anchor_list(MAIN, &At::Tip, None, Some(&cursor), page)
+            .unwrap();
+        assert_eq!(p.version, expected);
+        listed.extend(p.items.iter().map(|row| row.id));
+        next = p.next;
+    }
+    assert_eq!(listed.len(), WIDTH as usize);
+    assert_eq!(listed.iter().copied().collect::<Frontier>(), expected);
+    let reuse = e
+        .anchor_list(MAIN, &At::Frontier(expected.clone()), None, None, page)
+        .unwrap();
+    assert_eq!(reuse.items, first.items);
+}
+
 #[test]
 fn views_d36_anchor_first_error_order() {
     use deve_ledger::{AnchorFault, Rejection};
