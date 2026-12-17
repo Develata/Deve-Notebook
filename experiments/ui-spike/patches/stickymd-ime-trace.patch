@@ -1,0 +1,37 @@
+--- a/crates/stickymd-desktop/src/shell/handler.rs
++++ b/crates/stickymd-desktop/src/shell/handler.rs
+@@ -206,6 +206,8 @@
+                 self.handle_key(event, is_synthetic);
+             }
+             WindowEvent::Ime(event) => {
++                let sel = self.app.editor.selection;
++                eprintln!("M1 {} ime {event:?} selection_bytes {} {}", self.timestamp_ms(), sel.anchor.byte, sel.active.byte);
+                 self.handle_ime(event);
+                 self.refresh_window_guards();
+             }
+--- a/crates/stickymd-desktop/src/shell/presentation.rs
++++ b/crates/stickymd-desktop/src/shell/presentation.rs
+@@ -66,6 +66,11 @@
+                 .as_mut()
+                 .and_then(|projection| projection.ui_text_field_caret(&display, cursor, spec))
+             {
++                let (ox, oy) = (0, 0);
++                eprintln!("M1 {} rect_px {} {} {} {} scale {}", self.timestamp_ms(),
++                    ox as i32 + caret.x.round() as i32, oy as i32 + caret.y.round() as i32,
++                    caret.width.max(1.0).round() as u32, caret.height.max(1.0).round() as u32,
++                    window.scale_factor());
+                 window.set_ime_cursor_area(
+                     PhysicalPosition::new(caret.x.round() as i32, caret.y.round() as i32),
+                     PhysicalSize::new(
+@@ -84,6 +89,11 @@
+             return;
+         };
+         if let Some(caret) = projection.ime_caret_rect(self.app.editor.selection.active.byte) {
++            let (ox, oy) = origin;
++            eprintln!("M1 {} rect_px {} {} {} {} scale {}", self.timestamp_ms(),
++                ox as i32 + caret.x.round() as i32, oy as i32 + caret.y.round() as i32,
++                caret.width.max(1.0).round() as u32, caret.height.max(1.0).round() as u32,
++                window.scale_factor());
+             window.set_ime_cursor_area(
+                 PhysicalPosition::new(
+                     origin.0 as i32 + caret.x.round() as i32,

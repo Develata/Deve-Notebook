@@ -4,7 +4,7 @@
 #   build-stickymd.sh [stickymd-repo] [output-dir]
 set -eu
 spike=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-repo=${1:-/Users/develata/gitclone/StickyMD}
+repo=${1:-"$HOME/gitclone/StickyMD"}
 output=${2:-"$spike/target/apps/S"}
 target=aarch64-apple-darwin
 export CARGO_TARGET_DIR="$spike/target/stickymd"
@@ -12,7 +12,12 @@ export CARGO_PROFILE_RELEASE_OPT_LEVEL=3 CARGO_PROFILE_RELEASE_LTO=thin \
        CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 CARGO_PROFILE_RELEASE_PANIC=unwind \
        CARGO_PROFILE_RELEASE_STRIP=true
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$repo/Cargo.toml" | head -n 1)
-echo "StickyMD $(git -C "$repo" rev-parse --short HEAD) v$version"
+if [ -e "$repo/.git" ]; then
+    revision=$(git -C "$repo" rev-parse --short HEAD)
+else
+    revision="archive ${STICKYMD_REVISION:?identify the exported source}"
+fi
+echo "StickyMD $revision v$version"
 cargo build --manifest-path "$repo/Cargo.toml" -p stickymd-mac --release --locked --target "$target"
 cargo build --manifest-path "$repo/Cargo.toml" -p stickymd-smoke --release --locked --target "$target"
 mkdir -p "$output"
