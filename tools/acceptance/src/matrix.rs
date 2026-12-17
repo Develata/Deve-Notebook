@@ -439,6 +439,19 @@ fn check_external(
             if mode == Some("agent") {
                 required.extend(["reviewer_1", "verdict_1", "reviewer_2", "verdict_2"]);
             }
+            if fields.contains(&"selections") || fields.contains(&"dependency_trees") {
+                required.extend(["selections", "dependency_trees"]);
+                for field in ["script_exit_code", "dependency_tree"] {
+                    if fields.contains(&field) {
+                        external.add(
+                            "evidence_field",
+                            format!(
+                                "selections and dependency_trees cannot be combined with {field}"
+                            ),
+                        );
+                    }
+                }
+            }
             if command.is_some() {
                 required.push("command");
                 if executable {

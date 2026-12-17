@@ -213,6 +213,7 @@ struct Job<'a> {
     row: &'a Row,
     result: &'a mut Outcome,
     before: Fingerprint,
+    executed: bool,
     command: Option<command::Run>,
 }
 
@@ -328,6 +329,7 @@ pub fn inspect(
             row,
             result,
             before,
+            executed: false,
             command: None,
         };
         if row.command().is_some() {
@@ -350,8 +352,13 @@ pub fn inspect(
             Ok(run) => completed.push((jobs, run)),
             Err(error) => {
                 report.add("environment", "matrix", error.to_string());
-                for job in jobs {
+                for job in &mut jobs {
                     job.result.block(error.to_string());
+                }
+                // A malformed or missing report after an execution attempt
+                // must still invalidate earlier successes.
+                if jobs.iter().any(|job| job.executed) {
+                    completed.push((jobs, None));
                 }
             }
         }
@@ -400,22 +407,16 @@ struct Execution<'a> {
 }
 
 impl Execution<'_> {
-    fn finalize(
+    fn recheck_inputs(
         &self,
         path: &Path,
         completed: &mut [(Vec<Job>, Option<nextest::Run>)],
         report: &mut Report,
     ) -> Result<()> {
-        let Self {
-            root,
-            source,
-            ledger,
-            ..
-        } = *self;
+        let root = self.root;
         let current = parse(&fs::read_to_string(path)?)?;
         let mut after = Workspace::load(root, &current)?;
         let now = Source::read(root)?;
-        let mut revoke = Vec::new();
         for (jobs, _) in completed.iter_mut() {
             for job in jobs {
                 let changed = match current.iter().find(|row| row.id == job.row.id) {
@@ -433,45 +434,60 @@ impl Execution<'_> {
                         job.result.reason.push_str(&format!(", {reason}"));
                     }
                     report.add("environment", &job.row.id, reason);
-                } else if !job.result.passed() {
-                    // Only executed jobs reach finalize, including cache hits
-                    // whose shared test was rerun for a different row.
-                    revoke.push((&job.row.id, job.result.fingerprint.as_deref().unwrap()));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn finalize(
+        &self,
+        path: &Path,
+        completed: &mut [(Vec<Job>, Option<nextest::Run>)],
+        report: &mut Report,
+    ) -> Result<()> {
+        let Self {
+            root,
+            source,
+            ledger,
+            ..
+        } = *self;
+        if let Err(error) = self.recheck_inputs(path, completed, report) {
+            // A broken post-run workspace precludes a pass, but must not
+            // prevent revocation or erase individual execution failures.
+            report.add("environment", "matrix", error.to_string());
+            for job in completed.iter_mut().flat_map(|(jobs, _)| jobs) {
+                if job.result.passed() {
+                    job.result.block(error.to_string());
                 }
             }
         }
         let _lock = ledger.lock()?;
-        for (id, fp) in revoke {
-            ledger.revoke(id, fp)?;
-        }
         if let Err(error) = self.publish(completed, report) {
             // A shared ledger or retention failure blocks all fresh passes.
             // Supersede command evidence and revoke any records already renamed
             // while still holding the publication lock.
             for job in completed.iter_mut().flat_map(|(jobs, _)| jobs) {
-                if job.result.status != "RAN PASS" {
+                if !job.executed {
                     continue;
                 }
-                let Some(command) = &mut job.command else {
-                    continue;
-                };
-                command.verdict = "BLOCKED";
                 let id = &job.row.id;
                 let fp = job.result.fingerprint.as_deref().unwrap();
-                let external = job.row.external.as_ref().unwrap();
-                if let Err(e) = command.publish(root, self.target, id, external, source, fp) {
-                    report.add(
-                        "environment",
-                        id,
-                        format!("cannot mark artifact blocked: {e}"),
-                    );
+                if job.result.status == "RAN PASS"
+                    && let Some(command) = &mut job.command
+                {
+                    command.verdict = "BLOCKED";
+                    let external = job.row.external.as_ref().unwrap();
+                    if let Err(e) = command.publish(root, self.target, id, external, source, fp) {
+                        report.add(
+                            "environment",
+                            id,
+                            format!("cannot mark artifact blocked: {e}"),
+                        );
+                    }
                 }
                 if let Err(e) = ledger.revoke(id, fp) {
-                    report.add(
-                        "environment",
-                        id,
-                        format!("cannot revoke command pass: {e}"),
-                    );
+                    report.add("environment", id, format!("cannot revoke pass: {e}"));
                 }
             }
             return Err(error);
@@ -490,6 +506,13 @@ impl Execution<'_> {
             ledger,
             ..
         } = *self;
+        // Always revoke the fingerprint captured before execution, including
+        // when the inputs changed and can later be restored.
+        for job in completed.iter().flat_map(|(jobs, _)| jobs) {
+            if job.executed && !job.result.passed() {
+                ledger.revoke(&job.row.id, job.result.fingerprint.as_deref().unwrap())?;
+            }
+        }
         let mut pending = Vec::new();
         for (jobs, run) in completed.iter_mut() {
             for job in jobs {
@@ -584,7 +607,9 @@ impl Execution<'_> {
                     continue;
                 }
             };
-            match command::run(self.root, job.row.command().unwrap(), command::TIMEOUT) {
+            let external = job.row.external.as_ref().unwrap();
+            job.executed = true;
+            match command::run(self.root, external, command::TIMEOUT) {
                 Ok(run) => {
                     result.status = run.verdict;
                     result.resolved = run.spawned && run.verdict != "BLOCKED";
@@ -648,6 +673,10 @@ impl Execution<'_> {
         let run = if pending.is_empty() {
             None
         } else {
+            // A cache hit may share a test with a row that needs a fresh run.
+            for job in jobs.iter_mut() {
+                job.executed = job.row.tests.iter().any(|key| pending.contains(key));
+            }
             Some(nextest::run(self.root, self.target, build, &pending)?)
         };
         for Job { row, result, .. } in jobs {
