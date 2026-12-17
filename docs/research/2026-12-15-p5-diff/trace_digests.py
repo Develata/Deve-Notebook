@@ -1,0 +1,163 @@
+"""Digests of diff_v1.py's traces, for the Rust builder's differential test (P5-6 step 2).
+
+The Rust test cannot run Python, so this script runs `diff_v1.diff` on four
+fixed input sets and publishes, per set, the number of cases and the SHA-256 of
+one canonical line per case. The Rust test formats its own results the same way
+and compares the digests. `--dump SET` prints the lines, to find a mismatch.
+
+Canonical line, fields joined by U+001F, ended by "\\n":
+    a, b, d_max, w_max, reason, D, d_stop, k_stop, w, hunks, ranges
+- d_max and w_max: decimal, or "inf" for the reference's defaults (no limit);
+- reason: equal | one-sided | precheck | d_max | w_max | myers;
+- D, d_stop, k_stop: decimal, or "-" when the reference has none;
+- hunks: the final (slid) hunks, "pos,del,text" joined by ";" (empty if none);
+- ranges: each hunk's slide range "lo,hi", joined by ";" (empty if none).
+All strings here use the letters a, b, c, d only, so no escaping is needed.
+
+The sets, each enumerated in this order:
+- binary7: every pair over {a, b}, lengths 0..=7 each; for la, for lb, for a in
+  product(repeat=la), for b in product(repeat=lb); no limits.
+- ternary5: the same over {a, b, c}, lengths 0..=5; no limits.
+- random: 20,000 pairs from splitmix64 seeded with 182 (below); no limits.
+- limits: every pair over {a, b}, lengths 0..=5 each, in binary7's order, and
+  for each pair, for d_max in (0, 1, 2, 3, 4), for w_max in (0, 1, 2, 3, 5, 8,
+  13, 21, 34).
+
+splitmix64 (state s, all arithmetic mod 2^64):
+    s += 0x9E3779B97F4A7C15; z = s
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EB
+    return z ^ (z >> 31)
+below(n) = next() % n. One random pair:
+    alpha = "ab" if below(2) == 0 else "abcd"
+    a = below(200) letters, each alpha[below(len(alpha))]
+    b = list(a); then repeat below(12) times:
+        i = below(len(b) + 1)
+        if b and below(2) == 0: delete b[min(i, len(b) - 1)]
+        else: insert alpha[below(len(alpha))] at i
+Draws happen in exactly the order written.
+
+Run from the repository root: `python3 -I <this file> --check` (exit 0 when
+trace_digests.json matches), or without arguments to rewrite it.
+"""
+import hashlib
+import importlib.util
+import itertools
+import json
+import pathlib
+import sys
+
+HERE = pathlib.Path(__file__).resolve().parent
+OUT = HERE / "trace_digests.json"
+SEP = "\x1f"
+MASK = (1 << 64) - 1
+
+spec = importlib.util.spec_from_file_location("diff_v1", HERE / "diff_v1.py")
+diff_v1 = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(diff_v1)
+
+
+class SplitMix64:
+    def __init__(self, seed):
+        self.s = seed & MASK
+
+    def next(self):
+        self.s = (self.s + 0x9E3779B97F4A7C15) & MASK
+        z = self.s
+        z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & MASK
+        z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & MASK
+        return z ^ (z >> 31)
+
+    def below(self, n):
+        return self.next() % n
+
+
+def opt(x):
+    return "-" if x is None else str(x)
+
+
+def line(a, b, d_max=None, w_max=None):
+    kw = {}
+    if d_max is not None:
+        kw["d_max"] = d_max
+    if w_max is not None:
+        kw["w_max"] = w_max
+    hunks, ranges, tr = diff_v1.diff(a, b, **kw)
+    fields = [
+        a, b,
+        "inf" if d_max is None else str(d_max),
+        "inf" if w_max is None else str(w_max),
+        tr["reason"], opt(tr["D"]), opt(tr["d_stop"]), opt(tr["k_stop"]), str(tr["w"]),
+        ";".join(f"{p},{l},{t}" for p, l, t in hunks),
+        ";".join("-" if r is None else f"{r[0]},{r[1]}" for r in ranges),
+    ]
+    return SEP.join(fields) + "\n"
+
+
+def pairs(alpha, maxlen):
+    for la in range(maxlen + 1):
+        for lb in range(maxlen + 1):
+            for a in itertools.product(alpha, repeat=la):
+                for b in itertools.product(alpha, repeat=lb):
+                    yield "".join(a), "".join(b)
+
+
+def random_pairs(seed, cases):
+    rng = SplitMix64(seed)
+    for _ in range(cases):
+        alpha = "ab" if rng.below(2) == 0 else "abcd"
+        a = "".join(alpha[rng.below(len(alpha))] for _ in range(rng.below(200)))
+        b = list(a)
+        for _ in range(rng.below(12)):
+            i = rng.below(len(b) + 1)
+            if b and rng.below(2) == 0:
+                del b[min(i, len(b) - 1)]
+            else:
+                b.insert(i, alpha[rng.below(len(alpha))])
+        yield a, "".join(b)
+
+
+SETS = {
+    "binary7": lambda: (line(a, b) for a, b in pairs("ab", 7)),
+    "ternary5": lambda: (line(a, b) for a, b in pairs("abc", 5)),
+    "random": lambda: (line(a, b) for a, b in random_pairs(182, 20_000)),
+    "limits": lambda: (
+        line(a, b, d, w)
+        for a, b in pairs("ab", 5)
+        for d in (0, 1, 2, 3, 4)
+        for w in (0, 1, 2, 3, 5, 8, 13, 21, 34)
+    ),
+}
+
+
+def digests():
+    out = {}
+    for name, make in SETS.items():
+        h, n = hashlib.sha256(), 0
+        for text in make():
+            h.update(text.encode())
+            n += 1
+        out[name] = {"cases": n, "sha256": h.hexdigest()}
+    return out
+
+
+def main(argv):
+    if len(argv) == 2 and argv[0] == "--dump":
+        sys.stdout.writelines(SETS[argv[1]]())
+        return 0
+    text = json.dumps(digests(), indent=2, sort_keys=True) + "\n"
+    if argv == ["--check"]:
+        if OUT.read_text() != text:
+            print("trace_digests.json differs from the reference's output", file=sys.stderr)
+            return 1
+        print("trace digests match")
+        return 0
+    if argv:
+        print("usage: trace_digests.py [--check | --dump SET]", file=sys.stderr)
+        return 2
+    OUT.write_text(text)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

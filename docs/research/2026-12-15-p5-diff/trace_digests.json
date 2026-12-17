@@ -1,0 +1,18 @@
+{
+  "binary7": {
+    "cases": 65025,
+    "sha256": "260f132e40032a095d4341695aaf0cd854b165baf60c08a3080f98feac0a1df5"
+  },
+  "limits": {
+    "cases": 178605,
+    "sha256": "e1d28a0da76f892212888e4bf00c4995947404f982aba626f43ac04339f72322"
+  },
+  "random": {
+    "cases": 20000,
+    "sha256": "e9214954db4b37e7050af7e031cbda31210f6e7ea47193a9adb772438cd8a03c"
+  },
+  "ternary5": {
+    "cases": 132496,
+    "sha256": "3ef684bf619a3d145d995f759c0b2adaf2a00e4f62ac7f44a0c99b5b62cd4a7f"
+  }
+}
