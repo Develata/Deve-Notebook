@@ -1,4 +1,4 @@
-# 验收矩阵第 1–2 批：独立审查记录
+# 验收矩阵第 1–3a 批：独立审查记录
 
 - 日期：2026-12-17。实现：Codex（gpt-6.3-astra，high）。审查：每轮一位新开的 Opus（跨模型、对抗性，只拿中性材料）。接收：Claude 重跑验收命令和负对照。
 - 合入 main：`292bd905a`（批次 1 `78c4ece56`，批次 2 `5b0340733`，修复 `8b7d2be79`、`424e5058b`、`0e3da0626`）。
@@ -29,3 +29,17 @@
 ## 留给第 3 批
 
 CI 接入（含工具自身的 fmt、clippy、测试），从规格条款到矩阵行的反查，分片并集检查，`phase` 与 `due` 的关联。
+
+## 第 3a 批：`check` 执行命令行
+
+- 实现：Codex（gpt-6.3-astra，high），三轮（`90b0b77f7`、`9ff14c8e4`、`f7848b563`）。审查：两位新开的 Opus。合入 main：`922717dfd`。
+- 规则（Claude 定）：工作项给出的字面验收命令弱于它所服务的条款时，保留一行跑字面命令（证明签过的命令能过），另建一行检查条款本身、锚在说出承诺的那句话上。由此新增 `core_workspace_dependencies`（P5-5）和 `apps_no_test_limit_callers`（P5-6）。
+
+| 轮次 | 对象 | 结论 | 主要发现与处置 |
+|---|---|---|---|
+| r1 | 命令行（`90b0b77f7`） | 工具无阻断；1 个行阻断，5 项应修 | `core_dependency_boundary` 的 `cargo tree` 只看默认 feature 和本机平台，可选 feature 或 `cfg(windows)` 引入 deve-crdt 仍判通过：按上面的规则另建严格行。应修：bash 启动环境（`BASH_FUNC_*`、`BASH_ENV`、`BASHOPTS`）和中文 locale 改变判定且被复用；执行位不在指纹里；`rg` 被 ignore 文件骗过；退出码证明不了 `diff_v1_tests` 选中了测试（退回 external）；产物可写出 `target/`、覆盖输入、一行发布失败挡住他行。已修（`9ff14c8e4`）。 |
+| r2 窄复审 | r1 修复（`9ff14c8e4`） | 无阻断，4 项应修 | 严格依赖行没查无 feature 时 `store` 是否打开；git 源改名的 `deve-*` 能混过；`apps/` 扫描被 assume-unchanged 加本地 exclude、被符号链接绕过；clippy 配置指纹没按 clippy 的查找路径。另补两处未被测试钉住的保护、失败行不再留下显示通过的产物。已修并各带负对照（`f7848b563`），按停止规则签收。 |
+
+- Claude 的接收检查：每轮重跑工具 fmt、clippy、测试（最终 86 项）、`lint`、五条命令行 `--no-reuse` 实跑（均 RAN PASS）、根工作区 fmt；`crates`、`apps`、`scripts`、根 `Cargo.toml`/`Cargo.lock` 无改动。真实工作区负对照：`apps/` 下放一个隐藏的未跟踪调用文件，字面 `rg` 行照样通过（已知弱点），严格行 NOT TESTED，删除后重跑通过。
+- 默认 `check` 只跑 required 的命令行；`--row` 可单跑 planned 行。P5-5 的三条命令行随本批改为 required，P5-5 关闭。
+- 仍记在 README 的限制：命令改写了非输入的已跟踪文件后，文件已是新内容时再跑抓不到；PATH 中 fnm 的会话目录使复用失效（只会多跑，不会误判）；只在 macOS 上验证。

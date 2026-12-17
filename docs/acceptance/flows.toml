@@ -1,6 +1,6 @@
 # Source of flow-to-verification bindings. See README.md for the schema.
 due = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5", "P5-6", "P5-7", "P6", "P7", "P8"]
-closed = ["W2", "W4", "P4", "P5-1", "P5-4"]
+closed = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5"]
 
 # Existing library and process test bindings
 
@@ -549,7 +549,7 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#Acceptance commands"
 quote = "cargo tree --locked -p deve-core -e normal --prefix none --depth 1"
 covers = ["deve-core"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
 inputs = ["Cargo.lock"]
@@ -569,7 +569,7 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "Depends on `deve-ledger[store]` and `deve-model` only"
 covers = ["deve-core"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
 inputs = ["Cargo.lock"]
@@ -616,7 +616,7 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#Acceptance commands"
 quote = "cargo build --locked -p deve --no-default-features"
 covers = ["deve"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
 packages = ["deve"]
