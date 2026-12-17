@@ -734,6 +734,50 @@ fn command_request_detail_page_matches_masked_request_page() {
 }
 
 #[test]
+fn command_request_detail_page_detects_corrupt_inline_chunks() {
+    use deve_ledger::store::Reader;
+
+    let key = request("D1", 1);
+    let record = RequestRecord {
+        digest: [1; 32],
+        form: Form::Command,
+        outcome: Outcome::Committed {
+            ops: vec![ReceiptOp {
+                id: OpId(numbered(1)),
+                new: true,
+            }],
+            detail: Detail::Created(NodeId::from_u64(1)),
+        },
+        received: None,
+    };
+    let encoded = codec::encode(&record).unwrap();
+    let fingerprint = encoded.fingerprint.unwrap();
+    for section in [Section::Ops, Section::Detail] {
+        let mut damaged = encoded
+            .pages
+            .iter()
+            .find(|p| p.section == section && p.number == 0)
+            .unwrap()
+            .value
+            .clone();
+        damaged[0] = 0xff; // Invalid chunk version, with the payload and length intact.
+        for read in [Reader::request_page, Reader::request_detail_page] {
+            // A corruption error stops all readers of this store.
+            let (_db, mut store) = Database::create();
+            store.write_test_record(key, &record).unwrap();
+            store
+                .test_edit_raw_row("request_chunks", &key.chunk_key(section, 0), Some(&damaged))
+                .unwrap();
+            let result = read(&store.reader(), key, record.digest, fingerprint, section, 0);
+            assert!(
+                matches!(result, Err(StoreError::StoreCorrupt(..))),
+                "{section:?} page 0: {result:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn command_request_detail_page_checks_proof_before_masking() {
     use PageAnswer::{ReceiptChanged, RequestConflict, Unknown, Waiting};
 

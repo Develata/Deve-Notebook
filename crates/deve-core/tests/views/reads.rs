@@ -1,14 +1,34 @@
 use super::*;
 use deve_core::{HistoryFilter, InclusionState, ReadError};
-use deve_ledger::store::{AliasChange, RequestStatus};
+use deve_ledger::store::codec::Section;
+use deve_ledger::store::{AliasChange, CrashEvent, PageAnswer, RequestStatus, with_crash_observer};
 use deve_model::request::{Command, CommandBase, EditInput};
 use deve_model::{NodeKind, Target};
 
+fn single_snapshot_page(e: &Engine, r: &Receipt, section: Section, number: u64) -> PageAnswer {
+    use std::{cell::Cell, rc::Rc};
+
+    let snapshots = Rc::new(Cell::new(0));
+    let observed = snapshots.clone();
+    let answer = with_crash_observer(
+        move |event| {
+            if let CrashEvent::Barrier {
+                phase: "snapshot", ..
+            } = event
+            {
+                observed.set(observed.get() + 1);
+            }
+        },
+        false,
+        || e.request_detail(r.key, r.digest, r.fingerprint, section, number),
+    )
+    .unwrap();
+    assert_eq!(snapshots.get(), 1, "{section:?} page {number}");
+    answer
+}
+
 #[test]
 fn views_request_detail_skips_inline_ops() {
-    use deve_ledger::store::PageAnswer;
-    use deve_ledger::store::codec::Section;
-
     let (_dir, mut e) = engine(0);
     let w = World::build();
     bootstrap(&mut e, &w);
@@ -26,10 +46,7 @@ fn views_request_detail_skips_inline_ops() {
     );
     assert_eq!(r.op_count, 2049);
     assert_eq!(r.inline_ops.len(), 1024);
-    let page = |number| {
-        e.request_detail(r.key, digest, r.fingerprint, Section::Ops, number)
-            .unwrap()
-    };
+    let page = |number| single_snapshot_page(&e, &r, Section::Ops, number);
     assert!(matches!(page(0), PageAnswer::NoSuchPage));
     let entry = |name, new| {
         let mut bytes = w.id(name).0.to_vec();
@@ -50,10 +67,8 @@ fn views_request_detail_skips_inline_ops() {
 
 #[test]
 fn views_request_detail_inline_boundary() {
-    use deve_ledger::store::codec::{Position, Section, TreePositions, encode_detail};
-    use deve_ledger::store::{CrashEvent, PageAnswer, with_crash_observer};
+    use deve_ledger::store::codec::{Position, TreePositions, encode_detail};
     use deve_model::code::Code;
-    use std::{cell::Cell, rc::Rc};
 
     let (_dir, mut e) = engine(0);
     let w = World::build();
@@ -97,25 +112,7 @@ fn views_request_detail_inline_boundary() {
             panic!("expected a recorded refusal")
         };
         assert_eq!(r.detail_bytes, len as u64);
-        let page = |number| {
-            let snapshots = Rc::new(Cell::new(0));
-            let observed = snapshots.clone();
-            let answer = with_crash_observer(
-                move |event| {
-                    if let CrashEvent::Barrier {
-                        phase: "snapshot", ..
-                    } = event
-                    {
-                        observed.set(observed.get() + 1);
-                    }
-                },
-                false,
-                || e.request_detail(r.key, r.digest, r.fingerprint, Section::Detail, number),
-            )
-            .unwrap();
-            assert_eq!(snapshots.get(), 1, "len = {len}, page = {number}");
-            answer
-        };
+        let page = |number| single_snapshot_page(&e, &r, Section::Detail, number);
         if len <= 65_536 {
             assert_eq!(r.inline_detail.as_ref(), Some(&expected));
         } else {
@@ -133,8 +130,7 @@ fn views_request_detail_inline_boundary() {
 
 #[test]
 fn views_command_receipt_paged_detail_at_fixed_fingerprint() {
-    use deve_ledger::store::PageAnswer;
-    use deve_ledger::store::codec::{Overlap, RangeReason, Section, encode_detail};
+    use deve_ledger::store::codec::{Overlap, RangeReason, encode_detail};
     let (_dir, mut e) = engine(0);
     let w = World::build();
     bootstrap(&mut e, &w);
@@ -917,8 +913,6 @@ fn views_alias_cursor_checks_rebindings_before_the_page_position() {
 
 #[test]
 fn views_alias_cursor_and_receipt_pages() {
-    use deve_ledger::store::PageAnswer;
-    use deve_ledger::store::codec::Section;
     let (_dir, mut e) = engine(0);
     let w = World::build();
     bootstrap(&mut e, &w);

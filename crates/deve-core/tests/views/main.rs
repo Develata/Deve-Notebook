@@ -6,6 +6,7 @@ mod commits;
 mod common;
 mod pages;
 mod reads;
+mod replay;
 #[path = "../../../deve-ledger/tests/support/mod.rs"]
 mod support;
 

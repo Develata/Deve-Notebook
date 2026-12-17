@@ -130,9 +130,12 @@ pub(crate) fn contains(
     Ok(false)
 }
 
-/// History height puts every R ancestor before its descendants. Each visible
-/// member replaces precisely the running heads it covers. L membership still
-/// uses the full frontier, including paths through invisible dependencies.
+/// Stage 9 (WrongParentDag, BranchViolation) keeps each visible op's R
+/// parents on the same target and visible on the read branch. R edges are
+/// also L edges, so closure_L(F) contains those parents. Thus removing
+/// direct parents leaves exactly the R-maximal visible ops. In height order
+/// we can instead remove the running heads each op covers, using headers
+/// and reachability alone. L paths may cross invisible dependencies.
 pub(crate) fn replay_heads(
     cut: &ReadCut<'_>,
     frontier: &Frontier,
