@@ -1058,7 +1058,6 @@ features = ["deve-core/testkit"]
 inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_request_status_in_creating_key_namespace" }]
 
-# The engine also serves the inline ops page at index zero. Restricting request.detail needs a separate read-contract decision.
 [[flows]]
 id = "engine_request_detail"
 outcome = "Reading request.detail by receipt fingerprint returns only the remaining ops pages and, for detail over 64 KiB, the whole detail in 64 KiB pages with a possibly shorter last page."
@@ -1069,9 +1068,16 @@ due = "P5-5"
 spec = "docs/work/2-s2.md#1.5 Settlement outcomes"
 quote = "Only what the inline part leaves out comes in pages"
 covers = ["request.detail"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [
+  { binary = "deve-core::views", test = "reads::views_request_detail_skips_inline_ops" },
+  { binary = "deve-core::views", test = "reads::views_request_detail_inline_boundary" },
+  { binary = "deve-core::views", test = "reads::views_command_receipt_paged_detail_at_fixed_fingerprint" },
+]
 
 [[flows]]
 id = "engine_c0_version"
@@ -3488,6 +3494,21 @@ covers = ["subscription-credit"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
+
+# deve-core's in-process subscription channels are unbounded until P6.
+[[flows]]
+id = "ipc_subscriber_queue_bound"
+outcome = "A paused subscriber or one that never reads holds bounded memory, with no unbounded event queue in the engine or the host."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#5.4 Credit and acknowledgements"
+quote = "It holds no hot replica and no unbounded queue, and never blocks the cache's eviction."
+covers = ["subscription-backpressure"]
+state = "planned"
+mode = "automated"
+lane = "pr"
 
 [[flows]]
 id = "ipc_slow_subscriber_transactions"

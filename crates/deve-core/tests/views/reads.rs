@@ -5,6 +5,110 @@ use deve_model::request::{Command, CommandBase, EditInput};
 use deve_model::{NodeKind, Target};
 
 #[test]
+fn views_request_detail_skips_inline_ops() {
+    use deve_ledger::store::PageAnswer;
+    use deve_ledger::store::codec::Section;
+
+    let (_dir, mut e) = engine(0);
+    let w = World::build();
+    bootstrap(&mut e, &w);
+    let create = frame(w.get("c0"));
+    let insert = frame(w.get("t0"));
+    let mut frames = vec![create.as_slice(); 2049];
+    frames[1024] = &insert;
+    frames[2048] = &insert;
+    let digest = RequestV1::signed_entry(repo("R1"), &frames)
+        .unwrap()
+        .digest();
+    let r = receipt(
+        e.settle_entry(request(1), repo("R1"), digest, &frames, CLOCK)
+            .unwrap(),
+    );
+    assert_eq!(r.op_count, 2049);
+    assert_eq!(r.inline_ops.len(), 1024);
+    let page = |number| {
+        e.request_detail(r.key, digest, r.fingerprint, Section::Ops, number)
+            .unwrap()
+    };
+    assert!(matches!(page(0), PageAnswer::NoSuchPage));
+    let entry = |name, new| {
+        let mut bytes = w.id(name).0.to_vec();
+        bytes.push(u8::from(new));
+        bytes
+    };
+    let mut expected = entry("t0", true);
+    expected.extend(entry("c0", false).repeat(1023));
+    assert_eq!(page(1), PageAnswer::Page(expected));
+    assert_eq!(page(2), PageAnswer::Page(entry("t0", false)));
+    assert_eq!(page(3), PageAnswer::NoSuchPage);
+    assert_eq!(
+        e.request_detail(r.key, digest, [0; 32], Section::Ops, 0)
+            .unwrap(),
+        PageAnswer::ReceiptChanged
+    );
+}
+
+#[test]
+fn views_request_detail_inline_boundary() {
+    use deve_ledger::store::PageAnswer;
+    use deve_ledger::store::codec::{Position, Section, TreePositions, encode_detail};
+    use deve_model::code::Code;
+
+    let (_dir, mut e) = engine(0);
+    let w = World::build();
+    bootstrap(&mut e, &w);
+    for (n, len) in [(1, 65_535), (2, 65_537), (3, 65_536)] {
+        // Eight count bytes, then 256 positions with 70 bytes each plus the name.
+        // All but the first position take 256 bytes (186-byte name).
+        let first_len = len - 8 - 255 * 256 - 70;
+        let detail = Detail::TreePositions(
+            (1..=256)
+                .map(|i| TreePositions {
+                    node: NodeId::from_u64(i),
+                    base: Some(Position {
+                        parent: NodeId::ROOT,
+                        name: "x".repeat(if i == 1 { first_len } else { 186 }),
+                    }),
+                    current: None,
+                })
+                .collect(),
+        );
+        let (_, expected) = encode_detail(&detail).unwrap();
+        assert_eq!(expected.len(), len);
+        let result = e
+            .settle_command::<Plan<'_>>(request(n), repo("R1"), [n; 32], CLOCK, |_| {
+                Ok(Prepared::Refused {
+                    code: Code::NodeChangedName,
+                    detail: detail.into(),
+                })
+            })
+            .unwrap();
+        let CommandSettlement::Settled {
+            settlement: Settlement::Receipt(r),
+            ..
+        } = result
+        else {
+            panic!("expected a recorded refusal")
+        };
+        assert_eq!(r.detail_bytes, len as u64);
+        let page = |number| {
+            e.request_detail(r.key, r.digest, r.fingerprint, Section::Detail, number)
+                .unwrap()
+        };
+        if len <= 65_536 {
+            assert_eq!(r.inline_detail.as_ref(), Some(&expected));
+            assert!(matches!(page(0), PageAnswer::NoSuchPage), "len = {len}");
+            assert_eq!(page(1), PageAnswer::NoSuchPage);
+        } else {
+            assert!(r.inline_detail.is_none());
+            assert_eq!(page(0), PageAnswer::Page(expected[..65_536].to_vec()));
+            assert_eq!(page(1), PageAnswer::Page(expected[65_536..].to_vec()));
+            assert_eq!(page(2), PageAnswer::NoSuchPage);
+        }
+    }
+}
+
+#[test]
 fn views_command_receipt_paged_detail_at_fixed_fingerprint() {
     use deve_ledger::store::PageAnswer;
     use deve_ledger::store::codec::{Overlap, RangeReason, Section, encode_detail};
