@@ -443,6 +443,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "deve-core"
+version = "0.0.0"
+dependencies = [
+ "deve-ledger",
+ "deve-model",
+ "proptest",
+ "ropey",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "deve-crdt"
 version = "0.0.0"
 dependencies = [

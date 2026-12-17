@@ -11,6 +11,11 @@
 /debug
 /release
 **/*.rs.bk
+# Rust Analyzer flycheck artifacts
+**/target/rust-analyzer/
+
+# Python
+__pycache__/
 
 # Node
 node_modules/
@@ -18,11 +23,18 @@ node_modules/
 # npx repomix
 repomix-output.xml
 
-# Agents
+# Editors and local agent files
 .vscode/
-
-.trae/
 .idea/
+.trae/
+.qoder/
+/.codegraph/
+/.claude_tmp/
+/.workbuddy/
+/.agents/
+.sisyphus/evidence/
+.sisyphus/trunk-out/
+.omc/*
 
 .opencode/*
 !.opencode/command/
@@ -35,9 +47,8 @@ repomix-output.xml
 .codex-tmp/
 /target_codex*
 
-.omc/*
-
-
+# Agent work orders (local; never committed)
+/.handoff/
 
 # OS
 Thumbs.db
@@ -50,7 +61,7 @@ deve.db
 /data/
 vault/
 Vault_old/
-test/
+/test/
 
 # Web
 dist
@@ -70,18 +81,10 @@ apps/mobile/gen/schemas/
 tmp/
 *.swp
 *.swo
-.DS_Store
 *.redb
 
-# Configuration
-config.toml
+# Configuration (root only; a local .cargo/config.toml stays visible)
+/config.toml
 
 # Temp
 deve_cli_running.exe
-
-# Rust Analyzer flycheck artifacts
-**/target/rust-analyzer/
-
-# Sisyphus agent workspace
-.sisyphus/evidence/
-.sisyphus/trunk-out/

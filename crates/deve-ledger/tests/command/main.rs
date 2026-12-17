@@ -12,6 +12,7 @@ mod reader;
 #[path = "../support/mod.rs"]
 mod support;
 mod transaction;
+mod view_updates;
 
 use deve_ledger::store::codec::RequestKey;
 use deve_ledger::store::{Options, Receipt, ReceiptState, Settlement, Store};

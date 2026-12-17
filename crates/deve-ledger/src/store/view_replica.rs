@@ -7,7 +7,7 @@ use super::lifecycle::Versions;
 use super::probes::kept_body;
 use super::reach::{Index, Query};
 use super::replay::IndexedReplayPast;
-use super::{Admission, CommitInfo, Reader, Result, StoreError};
+use super::{Admission, CommitInfo, Limits, Reader, Result, StoreError};
 use crate::State;
 use deve_crdt::ReplayError;
 use deve_crdt::text::{ChangeSink, EgWalkerText, FullOrder};
@@ -32,9 +32,15 @@ pub struct TextView {
     doc: DocId,
     branch: BranchId,
     replica: EgWalkerText,
+    totals: Option<Limits>,
 }
 
 impl TextView {
+    /// Estimated byte charge, using the judging cache's formula.
+    pub fn charge(&self) -> Option<u64> {
+        self.totals.and_then(engine::replica_charge)
+    }
+
     /// Streams run-form character identities in current visible order.
     pub fn visible_runs(&self) -> impl Iterator<Item = (OpId, u32, u32)> + '_ {
         self.replica.visible_runs()
@@ -75,8 +81,15 @@ impl TextView {
             return Err(StoreError::StoreCorrupt("text preview scope"));
         }
         let mut past = IndexedReplayPast::new(rows, op);
-        let result = self.replica.apply_checked(&text_event(id, op)?, &mut past);
-        past.judgment(result, "text preview")
+        let event = text_event(id, op)?;
+        let result = self.replica.apply_checked(&event, &mut past);
+        let judgment = past.judgment(result, "text preview")?;
+        if judgment.is_ok() {
+            self.totals = self
+                .totals
+                .and_then(|totals| engine::add_text_event(totals, &event).ok());
+        }
+        Ok(judgment)
     }
 }
 
@@ -84,9 +97,16 @@ impl TextView {
 pub struct TreeView {
     branch: BranchId,
     replica: MoveTree,
+    totals: Option<Limits>,
 }
 
 impl TreeView {
+    /// Estimated byte charge using the judging cache's formula, with zero
+    /// inserted text scalars.
+    pub fn charge(&self) -> Option<u64> {
+        self.totals.and_then(engine::replica_charge)
+    }
+
     /// Placed nodes and their positions in this view.
     pub fn nodes(&self) -> BTreeMap<NodeId, TreeEntry> {
         self.replica.nodes()
@@ -102,8 +122,15 @@ impl TreeView {
             return Err(StoreError::StoreCorrupt("tree preview scope"));
         }
         let mut past = IndexedReplayPast::new(rows, op);
-        let result = self.replica.apply_checked(&tree_event(id, op)?, &mut past);
-        past.judgment(result, "tree preview")
+        let event = tree_event(id, op)?;
+        let result = self.replica.apply_checked(&event, &mut past);
+        let judgment = past.judgment(result, "tree preview")?;
+        if judgment.is_ok() {
+            self.totals = self
+                .totals
+                .and_then(|totals| engine::add_event(totals, 0, event.parents.len()).ok());
+        }
+        Ok(judgment)
     }
 }
 
@@ -146,12 +173,15 @@ impl Reader {
             view.branch,
             |rows, entry, op| {
                 let mut past = IndexedReplayPast::new(rows, op);
-                let applied = view.replica.apply_admitted_reporting(
-                    &text_event(entry.id, op)?,
-                    &mut past,
-                    sink,
-                );
-                past.finish(applied, "text view update")
+                let event = text_event(entry.id, op)?;
+                let applied = view
+                    .replica
+                    .apply_admitted_reporting(&event, &mut past, sink);
+                past.finish(applied, "text view update")?;
+                view.totals = view
+                    .totals
+                    .and_then(|totals| engine::add_text_event(totals, &event).ok());
+                Ok(())
             },
         )
     }
@@ -161,10 +191,13 @@ impl Reader {
     pub fn update_tree(&self, view: &mut TreeView, commit: &CommitInfo) -> Result<bool> {
         self.update(commit, Target::Tree, view.branch, |rows, entry, op| {
             let mut past = IndexedReplayPast::new(rows, op);
-            let applied = view
-                .replica
-                .apply_admitted(&tree_event(entry.id, op)?, &mut past);
-            past.finish(applied, "tree view update")
+            let event = tree_event(entry.id, op)?;
+            let applied = view.replica.apply_admitted(&event, &mut past);
+            past.finish(applied, "tree view update")?;
+            view.totals = view
+                .totals
+                .and_then(|totals| engine::add_event(totals, 0, event.parents.len()).ok());
+            Ok(())
         })
     }
 
@@ -179,6 +212,8 @@ impl Reader {
             if !super::commits::position_available(rows, commit.position())? {
                 return Ok(false);
             }
+            #[cfg(feature = "testkit")]
+            super::testkit::check_view_update_fault()?;
             for &entry in &commit.admissions {
                 if entry.target != target || !crate::views::branch_visible(entry.branch, branch) {
                     continue;
@@ -204,7 +239,11 @@ impl Reader {
             }
             Ok(true)
         });
-        self.stopped.set_if(result.is_err());
+        // This path runs after a durable commit. Preserve the original
+        // failure and stop even for an ordinary storage error.
+        if let Err(error) = &result {
+            self.stop_after_commit_error(error);
+        }
         result
     }
 }
@@ -217,13 +256,18 @@ pub(super) fn load_text<T: ReadableTable<Key, Value>>(
     branch: BranchId,
 ) -> Result<Option<(TextView, ViewReplayWork)>> {
     let mut replica = EgWalkerText::new();
+    let mut totals = Some(Limits::uniform(0));
     let work = load(
         rows,
         versions,
         Target::Doc(doc),
         frontier,
         branch,
-        |id, op, past| Ok(replica.apply_admitted(&text_event(id, op)?, past)),
+        |id, op, past| {
+            let event = text_event(id, op)?;
+            totals = totals.and_then(|totals| engine::add_text_event(totals, &event).ok());
+            Ok(replica.apply_admitted(&event, past))
+        },
     )?;
     Ok(work.map(|work| {
         (
@@ -231,6 +275,7 @@ pub(super) fn load_text<T: ReadableTable<Key, Value>>(
                 doc,
                 branch,
                 replica,
+                totals,
             },
             work,
         )
@@ -244,15 +289,30 @@ pub(super) fn load_tree<T: ReadableTable<Key, Value>>(
     branch: BranchId,
 ) -> Result<Option<(TreeView, ViewReplayWork)>> {
     let mut replica = MoveTree::default();
+    let mut totals = Some(Limits::uniform(0));
     let work = load(
         rows,
         versions,
         Target::Tree,
         frontier,
         branch,
-        |id, op, past| Ok(replica.apply_admitted(&tree_event(id, op)?, past)),
+        |id, op, past| {
+            let event = tree_event(id, op)?;
+            totals =
+                totals.and_then(|totals| engine::add_event(totals, 0, event.parents.len()).ok());
+            Ok(replica.apply_admitted(&event, past))
+        },
     )?;
-    Ok(work.map(|work| (TreeView { branch, replica }, work)))
+    Ok(work.map(|work| {
+        (
+            TreeView {
+                branch,
+                replica,
+                totals,
+            },
+            work,
+        )
+    }))
 }
 
 fn load<T: ReadableTable<Key, Value>>(

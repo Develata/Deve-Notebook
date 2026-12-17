@@ -2,7 +2,7 @@
 
 use deve_model::code::{Code, InvalidParamsReason};
 use deve_model::request::{Command, CommandBase, DecodeError, EditInput, RequestV1, Splice};
-use deve_model::{ActorId, BranchId, Frontier, IntentId, NodeId, OpId, RepoId};
+use deve_model::{ActorId, BranchId, Frontier, IntentId, NodeId, OpId, RepoId, alias_fingerprint};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -237,6 +237,40 @@ fn assert_command(name: &str, vector: &Value, request: &RequestV1<'_>) {
     let raw = request_bytes(vector);
     let decoded = RequestV1::decode_command(&raw).unwrap_or_else(|err| panic!("{name}: {err}"));
     assert_eq!(&decoded, request, "{name}: decoded typed input");
+}
+
+#[test]
+fn alias_fingerprint_p5_vectors() {
+    let cases = &vectors(P5)["alias_fingerprints"];
+    for key in ["F1", "F2"] {
+        let case = &cases[key];
+        let mut rows: Vec<_> = case["rows"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(name, id)| (name.as_str(), branch(id)))
+            .collect();
+        rows.sort_unstable_by_key(|row| row.0);
+        let expected: [u8; 32] = bytes(&case["fingerprint"]).try_into().unwrap();
+        assert_eq!(alias_fingerprint(rows.iter().copied()), Some(expected));
+        rows.retain(|row| row.0 != "main");
+        assert_eq!(alias_fingerprint(rows), Some(expected));
+    }
+}
+
+#[test]
+fn alias_fingerprint_requires_order_and_unique_names() {
+    let b = BranchId([b'B'; 16]);
+    let c = BranchId([b'C'; 16]);
+    assert_eq!(alias_fingerprint([("z", b), ("a", c)]), None);
+    assert_eq!(alias_fingerprint([("a", b), ("a", c)]), None);
+    assert_eq!(alias_fingerprint([("main", b)]), None);
+    assert_eq!(alias_fingerprint([("main", BranchId::MAIN); 2]), None);
+    let implicit = alias_fingerprint([("a", b), ("é", c)]).unwrap();
+    assert_eq!(
+        alias_fingerprint([("a", b), ("main", BranchId::MAIN), ("é", c)]),
+        Some(implicit)
+    );
 }
 
 #[test]
