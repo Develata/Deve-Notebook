@@ -1,4 +1,4 @@
-# 验收矩阵第 1–3a 批：独立审查记录
+# 验收矩阵第 1–3b 批：独立审查记录
 
 - 日期：2026-12-17。实现：Codex（gpt-6.3-astra，high）。审查：每轮一位新开的 Opus（跨模型、对抗性，只拿中性材料）。接收：Claude 重跑验收命令和负对照。
 - 合入 main：`292bd905a`（批次 1 `78c4ece56`，批次 2 `5b0340733`，修复 `8b7d2be79`、`424e5058b`、`0e3da0626`）。
@@ -43,3 +43,15 @@ CI 接入（含工具自身的 fmt、clippy、测试），从规格条款到矩�
 - Claude 的接收检查：每轮重跑工具 fmt、clippy、测试（最终 86 项）、`lint`、五条命令行 `--no-reuse` 实跑（均 RAN PASS）、根工作区 fmt；`crates`、`apps`、`scripts`、根 `Cargo.toml`/`Cargo.lock` 无改动。真实工作区负对照：`apps/` 下放一个隐藏的未跟踪调用文件，字面 `rg` 行照样通过（已知弱点），严格行 NOT TESTED，删除后重跑通过。
 - 默认 `check` 只跑 required 的命令行；`--row` 可单跑 planned 行。P5-5 的三条命令行随本批改为 required，P5-5 关闭。
 - 仍记在 README 的限制：命令改写了非输入的已跟踪文件后，文件已是新内容时再跑抓不到；PATH 中 fnm 的会话目录使复用失效（只会多跑，不会误判）；只在 macOS 上验证。
+
+## 第 3b-1 批：`selections` 与 `dependency_trees` 字段
+
+- 缘由：P5-6 的 `product_features` 行要这两个字段，工具记不了，这行只能留在 external 通道。契约（Claude 定）：命令成功时 stdout 恰好是一个 JSON 对象，`selections` 为非空的参数数组列表，`dependency_trees` 为等长的非空字符串列表；两字段必须同时请求；任何偏差挡住该行，退出码或摘录不能顶替。
+- 实现：Codex（gpt-6.3-astra，high），两轮（`86f6f9d12`、`67e925d63`）。审查：一位新开的 Opus。合入 main：`21c5b1325`。
+
+| 轮次 | 对象 | 结论 | 主要发现与处置 |
+|---|---|---|---|
+| r1 | `86f6f9d12` | PASS，无阻断；2 项应修，7 项小问题 | 应修：JSON 对象全量留在内存并多次复制，205 MB 输出占 810 MB，分配失败会中止整个 `check`；运行中输入被改时只报“输入变化”，不撤销起始指纹的通过记录，HEAD 变化后可被 REUSED PASS（机制早于本批）。小问题：VT/FF 被当作空白；lint 未拒绝永不可同时满足的字段组合，配对检查只管可执行行；纯空白或含 NUL 的字符串算有效；负对照的撤销只验证了第一例。 |
+| 修复 | `67e925d63` | 按停止规则签收 | 这类行 stdout 上限 4 MiB，超限挡住该行但继续排空管道、摘要覆盖全流（215 MB 输入峰值 RSS 约 30 MiB）；任何执行过而未 RAN PASS 的运行都撤销起始指纹的记录，字段契约在每次退出码 0 的运行上都检查并列入原因；外围空白只认空格、TAB、LF、CR；配对与互斥检查覆盖所有 `external.fields`；拒绝纯空白和含 U+0000 的字符串；每个负对照先写入同指纹的成功记录再验证撤销。 |
+
+- Claude 的接收检查：工具 fmt、clippy、测试（29+61+2 = 92 项）、`lint`（249 planned / 71 required）、`check --skip-heavy`（70 行通过，退出 0）；`crates`、`apps`、`scripts`、`flows.toml`、根 `Cargo.toml`/`Cargo.lock` 无改动。负对照：把新测试放到旧候选 `86f6f9d12` 的源码上跑，撤销测试（断言起始指纹记录已清空）和上限测试都失败，新代码上通过。
