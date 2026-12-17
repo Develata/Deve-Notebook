@@ -166,6 +166,7 @@ inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
 tests = [
   { binary = "deve-core::views", test = "reads::views_closure_crosses_invisible_dependencies" },
   { binary = "deve-core::views", test = "reads::views_closure_first_and_branch_theorem" },
+  { binary = "deve-core::views", test = "replay::views_replay_heads_match_decoded_direct_parents" },
 ]
 
 [[flows]]
@@ -737,7 +738,10 @@ mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
 inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
-tests = [{ binary = "deve-core::views", test = "pages::views_grants_tip_pages_keep_governance_heads" }]
+tests = [
+  { binary = "deve-core::views", test = "pages::views_grants_tip_pages_keep_governance_heads" },
+  { binary = "deve-core::views", test = "pages::views_grants_rejects_unadmitted_frontier_head" },
+]
 
 # P5-6 must return the original base from a real already-achieved command. An empty ops argument alone cannot prove that path.
 [[flows]]
