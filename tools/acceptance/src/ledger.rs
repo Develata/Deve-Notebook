@@ -76,6 +76,7 @@ impl Record {
             && matches!(s.commit.len(), 40 | 64)
             && s.commit.bytes().all(|c| c.is_ascii_hexdigit())
             && self.report.file_name().is_some_and(|f| f == "report.xml")
+            && self.report.is_file()
             && self.junit_sha256.len() == 64
             && self.junit_sha256.bytes().all(|c| c.is_ascii_hexdigit())
             && self.unix_ns > 0)
@@ -133,6 +134,14 @@ impl Ledger {
         Ok(file)
     }
 
+    pub fn revoke(&self, id: &str, fp: &str) -> Result<()> {
+        match fs::remove_file(self.0.join(id).join(format!("{fp}.json"))) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
     pub fn read(&self, id: &str, fp: &str, source: &Source) -> Result<Lookup> {
         let path = self.0.join(id).join(format!("{fp}.json"));
         let data = match fs::read(path) {
@@ -186,7 +195,7 @@ impl Ledger {
             row: id.into(),
             fingerprint: fp.into(),
             source: source.clone(),
-            junit_sha256: run.sha.clone(),
+            junit_sha256: run.evidence.sha.clone(),
             report: run.path.clone(),
             unix_ns,
             checksum: String::new(),

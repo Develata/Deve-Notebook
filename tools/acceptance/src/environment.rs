@@ -27,7 +27,11 @@ pub fn command(root: &Path, program: impl AsRef<OsStr>) -> Command {
 
 pub fn tracked(name: &str, literal: bool) -> bool {
     !remove(name)
-        && !matches!(name, "CARGO_HOME" | "CARGO_TARGET_DIR")
+        && !matches!(
+            name,
+            "CARGO_HOME" | "CARGO_TARGET_DIR" | "RUST_RECURSION_COUNT"
+        )
+        && !name.starts_with("RUSTUP_")
         && !name.starts_with("CARGO_TERM_")
         && (literal
             || name.starts_with("RUST")

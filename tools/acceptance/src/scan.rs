@@ -1,4 +1,4 @@
-//! A lexical lint for literal file references, not a Rust evaluator.
+//! Lexical scan of Rust file references and environment reads.
 use crate::Result;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -6,14 +6,37 @@ use std::{
     path::Path,
 };
 
-pub fn external(root: &Path, package: &Path, file: &Path) -> Result<BTreeSet<String>> {
+#[derive(Default)]
+pub struct References {
+    pub data: BTreeSet<String>,
+    pub code: BTreeSet<String>,
+}
+
+fn binding<'a>(tokens: &[&'a str]) -> Option<(&'a str, &'a str)> {
+    match tokens {
+        ["let", name, "=", value, ..]
+        | [
+            "const" | "static" | "let",
+            name,
+            ":",
+            "&",
+            "str",
+            "=",
+            value,
+            ..,
+        ] if value.starts_with('"') => Some((name, value)),
+        _ => None,
+    }
+}
+
+pub fn external(root: &Path, package: &Path, file: &Path) -> Result<References> {
     let text = fs::read_to_string(root.join(file))?;
     let tokens = tokens(&text);
     let mut constants = BTreeMap::new();
     let mut manifest_vars = BTreeSet::new();
-    let mut found = BTreeSet::new();
+    let mut found = References::default();
     let package = root.join(package);
-    let mut record = |base: &Path, value: &str| -> Result<()> {
+    let record = |base: &Path, value: &str, paths: &mut BTreeSet<String>| -> Result<()> {
         let path = base.join(value);
         if !value.contains("..") && !Path::new(value).is_absolute() && !path.exists() {
             return Ok(());
@@ -25,7 +48,10 @@ pub fn external(root: &Path, package: &Path, file: &Path) -> Result<BTreeSet<Str
             let relative = path
                 .strip_prefix(root)
                 .map_err(|_| format!("{} leaves repository", path.display()))?;
-            found.insert(relative.to_string_lossy().replace('\\', "/"));
+            if relative.starts_with(".git") || !path.is_file() {
+                return Err(format!("invalid repository input: {}", path.display()).into());
+            }
+            paths.insert(relative.to_string_lossy().replace('\\', "/"));
         }
         Ok(())
     };
@@ -41,9 +67,19 @@ pub fn external(root: &Path, package: &Path, file: &Path) -> Result<BTreeSet<Str
                 manifest_vars.insert(*name);
             }
         }
+        if let Some((name, value)) = binding(rest) {
+            constants.insert(name, value);
+        }
         match rest {
-            ["let", name, "=", value, ..] if value.starts_with('"') => {
-                constants.insert(*name, *value);
+            ["#", "[", "path", "=", value, "]", ..]
+            | ["include", "!", "(" | "[" | "{", value, ..]
+                if value.starts_with('"') =>
+            {
+                record(
+                    root.join(file).parent().unwrap(),
+                    &value[1..],
+                    &mut found.code,
+                )?;
             }
             [
                 "include_str" | "include_bytes",
@@ -52,7 +88,11 @@ pub fn external(root: &Path, package: &Path, file: &Path) -> Result<BTreeSet<Str
                 value,
                 ..,
             ] if value.starts_with('"') => {
-                record(root.join(file).parent().unwrap(), &value[1..])?;
+                record(
+                    root.join(file).parent().unwrap(),
+                    &value[1..],
+                    &mut found.data,
+                )?;
             }
             _ => {
                 let mut tail = match rest {
@@ -68,7 +108,11 @@ pub fn external(root: &Path, package: &Path, file: &Path) -> Result<BTreeSet<Str
                 if let [",", suffix, ..] = tail
                     && suffix.starts_with('"')
                 {
-                    record(&package, suffix[1..].trim_start_matches('/'))?;
+                    record(
+                        &package,
+                        suffix[1..].trim_start_matches('/'),
+                        &mut found.data,
+                    )?;
                     continue;
                 }
                 while tail.starts_with(&[")"]) {
@@ -83,7 +127,11 @@ pub fn external(root: &Path, package: &Path, file: &Path) -> Result<BTreeSet<Str
                     tail = next;
                 }
                 if path != package {
-                    record(&package, path.to_str().ok_or("non-UTF8 input")?)?;
+                    record(
+                        &package,
+                        path.to_str().ok_or("non-UTF8 input")?,
+                        &mut found.data,
+                    )?;
                 }
             }
         }
@@ -101,6 +149,12 @@ fn tokens(mut s: &str) -> Vec<&str> {
         }
         if s.starts_with("//") {
             s = s.split_once('\n').map_or("", |(_, r)| r);
+            continue;
+        }
+        // A double quote in a character literal must not swallow the
+        // next string opener (including in byte characters).
+        if let Some(rest) = s.strip_prefix("'\"'").or_else(|| s.strip_prefix("'\\\"'")) {
+            s = rest;
             continue;
         }
         if s.starts_with("/*") {
@@ -141,17 +195,50 @@ fn tokens(mut s: &str) -> Vec<&str> {
     out
 }
 
-// Direct reads outside the build-tool namespaces. Computed names are
-// beyond this lexical scan, just as for file paths.
-pub fn environment(text: &str) -> BTreeSet<String> {
-    tokens(text)
-        .windows(4)
-        .filter_map(|window| {
-            let literal = match window {
-                ["var" | "var_os", "(", name, _] | ["env" | "option_env", "!", "(", name] => name,
-                _ => return None,
-            };
-            literal.strip_prefix('"').map(str::to_owned)
-        })
-        .collect()
+// Resolve simple names even when declared after use. Also retain any
+// present literal key, covering aliases, shadowing and cross-file reads.
+pub fn environment(text: &str, present: &BTreeSet<String>) -> BTreeSet<String> {
+    let tokens = tokens(text);
+    let bindings: BTreeMap<_, _> = (0..tokens.len())
+        .filter_map(|i| binding(&tokens[i..]))
+        .collect();
+    let mut names = BTreeSet::new();
+    for (i, token) in tokens.iter().enumerate() {
+        if let Some(name) = token.strip_prefix('"')
+            && present.contains(name)
+        {
+            names.insert(name.to_owned());
+        }
+        let arg = match &tokens[i..] {
+            ["var" | "var_os", "(", arg, ..] | ["env" | "option_env", "!", "(", arg, ..] => arg,
+            _ => continue,
+        };
+        if let Some(name) = bindings.get(arg).unwrap_or(arg).strip_prefix('"') {
+            names.insert(name.to_owned());
+        }
+    }
+    names
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_bindings_without_the_present_literal_fallback() {
+        let source = r#"
+            let quote = '"';
+            let local: &str = "LOCAL";
+            var_os(local);
+            var(GLOBAL);
+            static GLOBAL: &str = "STATIC";
+            const KEY: &str = "CONST";
+            var_os(KEY);
+            let unused = "UNUSED";
+        "#;
+        assert_eq!(
+            environment(source, &BTreeSet::new()),
+            BTreeSet::from(["LOCAL", "STATIC", "CONST"].map(String::from))
+        );
+    }
 }

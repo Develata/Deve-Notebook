@@ -500,6 +500,8 @@ fn environment_and_ignored_config_control_reuse() {
             ("PROPTEST_CASES", "1"),
             ("CARGO_PKG_VERSION", "bogus"),
             ("CARGO_TERM_COLOR", "never"),
+            ("RUST_RECURSION_COUNT", "2"),
+            ("RUSTUP_ACCEPTANCE_FIXTURE", "ignored"),
         ],
     );
     assert_eq!(cleared["rows"][0]["status"], "REUSED PASS", "{cleared}");
@@ -666,6 +668,52 @@ fn heavy_ignored_test_requires_release_and_can_be_skipped() {
         "RAN PASS"
     );
     assert!(f.0.join("ran").exists());
+    let release = f.0.join("target/release");
+    fs::rename(&release, f.0.join("target/saved-release")).unwrap();
+    let hit = f.run(&["check", "--row", "first"], true, false);
+    assert_eq!(hit["rows"][0]["status"], "REUSED PASS");
+    assert!(!release.exists(), "heavy cache hit rebuilt release");
+    f.write(
+        "flows.toml",
+        &MATRIX
+            .replace("inputs =", "heavy = true\ninputs =")
+            .replace("\"bound\"", "\"ignored\""),
+    );
+    let mixed = f.run(&["check"], true, false);
+    assert_eq!(mixed["rows"][0]["status"], "REUSED PASS");
+    assert_eq!(mixed["rows"][1]["status"], "RAN PASS");
+    assert!(release.exists());
+}
+
+#[test]
+fn missing_evidence_is_invalid_and_only_abandoned_reports_are_pruned() {
+    let f = Fixture::new("reports");
+    let one = ["check", "--row", "first"];
+    f.run(&one, true, false);
+    let record: Value = serde_json::from_slice(&fs::read(&f.records()[0]).unwrap()).unwrap();
+    let xml = Path::new(record["report"].as_str().unwrap());
+    let dir = xml.parent().unwrap();
+    fs::rename(dir.join(".completed"), f.0.join("saved-marker")).unwrap();
+    let active = dir.with_file_name("acceptance-1-1");
+    fs::create_dir(&active).unwrap();
+    let owner = fs::File::create_new(active.join(".running")).unwrap();
+    owner.lock().unwrap();
+    fs::write(
+        active.join("nextest.toml"),
+        "[profile.default.junit]\nreport-name = \"acceptance-1-1\"\n",
+    )
+    .unwrap();
+    let hit = f.run(&one, true, false);
+    assert_eq!(hit["rows"][0]["status"], "REUSED PASS");
+    assert!(xml.is_file() && active.is_dir());
+    drop(owner);
+    fs::rename(xml, f.0.join("saved-report")).unwrap();
+    let invalid = f.run(&one, false, false);
+    assert_eq!(invalid["rows"][0]["invalid_record"], true);
+    assert_eq!(invalid["rows"][0]["status"], "RAN PASS");
+    assert!(!active.exists());
+    f.run(&["check", "--row", "first", "--no-reuse"], true, false);
+    assert!(!dir.exists());
 }
 
 #[cfg(unix)]
@@ -801,4 +849,197 @@ fn observation_is_overdue_after_closure() {
     assert_eq!(result["findings"][0]["code"], "overdue");
     assert_eq!(result["rows"][0]["status"], "BLOCKED");
     assert_eq!(result["rows"][1]["status"], "RAN PASS");
+}
+
+#[test]
+fn constenv_and_indirect_literal_changes_force_execution() {
+    let f = Fixture::new("constenv");
+    for binding in [
+        r#"const V: &str = "FIXTURE_FAIL";"#,
+        r#"static V: &str = "FIXTURE_FAIL";"#,
+        r#"let V: &str = "FIXTURE_FAIL";"#,
+        r#"let names = [r"FIXTURE_FAIL"]; let V = names[0];"#,
+    ] {
+        f.write(
+            "sample/tests/gate.rs",
+            &GATE.replace(
+                r#"assert!(std::env::var_os("FIXTURE_FAIL").is_none());"#,
+                &format!("{binding} assert!(std::env::var_os(V).is_none());"),
+            ),
+        );
+        let args = ["check", "--row", "first"];
+        let pass = f.run(&args, true, false);
+        let fail = f.run(&args, false, true);
+        assert_eq!(fail["rows"][0]["status"], "NOT TESTED");
+        assert_ne!(
+            pass["rows"][0]["fingerprint"],
+            fail["rows"][0]["fingerprint"]
+        );
+    }
+}
+
+#[test]
+fn pathattr_and_include_follow_code_outside_the_package_closure() {
+    let f = Fixture::new("pathattr");
+    fs::create_dir_all(f.0.join("solo/src")).unwrap();
+    f.write("solo/src/lib.rs", "");
+    f.write(
+        "solo/Cargo.toml",
+        &include_str!("fixtures/workspace/other/Cargo.toml").replace("other", "solo"),
+    );
+    f.write(
+        "Cargo.toml",
+        &include_str!("fixtures/workspace/Cargo.toml").replace("\"other\"", "\"other\",\"solo\""),
+    );
+    f.write(
+        "Cargo.lock",
+        &format!(
+            "{}\n[[package]]\nname=\"solo\"\nversion=\"0.0.0\"\n",
+            include_str!("fixtures/workspace/Cargo.lock")
+        ),
+    );
+    for code in [
+        r#"#[path = "../../solo/src/shared.rs"] mod shared;"#,
+        r#"mod shared { include!("../../solo/src/shared.rs"); }"#,
+    ] {
+        let gate = format!(
+            "{code}\n{}",
+            GATE.replace(
+                "fn bound() {",
+                r#"fn bound() { assert_eq!(shared::V,"one");"#
+            )
+        );
+        f.write("sample/tests/gate.rs", &gate);
+        f.write("solo/src/shared.rs", r#"pub const V:&str="one";"#);
+        let args = ["check", "--row", "first"];
+        let pass = f.run(&args, true, false);
+        f.write("solo/src/shared.rs", r#"pub const V:&str="two";"#);
+        let fail = f.run(&args, false, false);
+        assert_eq!(fail["findings"][0]["code"], "execution");
+        assert_ne!(
+            pass["rows"][0]["fingerprint"],
+            fail["rows"][0]["fingerprint"]
+        );
+        f.write(
+            "sample/tests/gate.rs",
+            &gate.replace("../../solo/src/shared.rs", "../../../../Cargo.toml"),
+        );
+        assert!(
+            f.run(&["lint"], false, false)
+                .to_string()
+                .contains("leaves repository")
+        );
+    }
+}
+
+#[test]
+fn ontimeout_and_success_overrides_cannot_publish() {
+    let f = Fixture::new("ontimeout");
+    fs::create_dir(f.0.join(".config")).unwrap();
+    f.write(
+        "sample/tests/gate.rs",
+        &GATE.replace(
+            "fn bound() {",
+            r#"fn bound() {
+                std::thread::sleep(std::time::Duration::from_secs(5));
+                panic!("never reached");"#,
+        ),
+    );
+    let timeout = r#"slow-timeout = { period = "1s", terminate-after = 1, on-timeout = "pass" }"#;
+    for setting in [
+        format!("[profile.default]\n{timeout}"),
+        format!("[[profile.custom.overrides]]\nfilter = 'all()'\n{timeout}"),
+        "[profile.custom.slow-timeout]\non-timeout = 'fail'".into(),
+        "[profile.default]\nleak-timeout = { period = '1s', result = 'pass' }".into(),
+        "[profile.default]\nflaky-result = 'pass'".into(),
+        "[profile.default]\nrun-extra-args = ['--list']".into(),
+        "[[profile.default.overrides]]\nfilter='all()'\nrun-extra-args=['--skip=bound']".into(),
+        "[[profile.default.overrides]]\nfilter = 'all()'\njunit.flaky-fail-status = 'success'"
+            .into(),
+    ] {
+        f.write(".config/nextest.toml", &setting);
+        let blocked = f.run(&["check", "--row", "first"], false, false);
+        assert_eq!(blocked["rows"][0]["status"], "BLOCKED");
+        assert!(
+            blocked["rows"][0]["reason"]
+                .as_str()
+                .unwrap()
+                .contains(".config/nextest.toml"),
+            "{blocked}"
+        );
+        assert!(!f.0.join(".git/deve/acceptance-ledger/first").exists());
+    }
+}
+
+#[test]
+fn unchanged_failure_revokes_forced_and_shared_successes() {
+    for shared in [false, true] {
+        let f = Fixture::new("revocation");
+        f.write(
+            "sample/tests/gate.rs",
+            &GATE.replace(
+                r#"std::env::var_os("FIXTURE_FAIL").is_none()"#,
+                r#"!std::path::Path::new("../fail-now").exists()"#,
+            ),
+        );
+        if shared {
+            f.write(
+                "flows.toml",
+                &MATRIX.replace("test = \"second\"", "test = \"bound\""),
+            );
+        }
+        let one = ["check", "--row", "first"];
+        let selection: &[&str] = if shared { &one } else { &["check"] };
+        let pass = f.run(selection, true, false);
+        f.write("fail-now", "yes");
+        let failure = if shared {
+            f.run(&["check"], false, false)
+        } else {
+            f.run(&["check", "--no-reuse"], false, false)
+        };
+        assert_eq!(
+            failure["rows"][0]["fingerprint"],
+            pass["rows"][0]["fingerprint"]
+        );
+        assert_eq!(failure["rows"][0]["status"], "NOT TESTED");
+        assert!(f.records().is_empty());
+        let retry = f.run(selection, false, false);
+        assert_eq!(retry["rows"][0]["status"], "NOT TESTED");
+        if !shared {
+            assert_eq!(retry["rows"][1]["status"], "REUSED PASS");
+        }
+    }
+}
+
+#[test]
+fn persist_only_affects_rows_bound_to_the_regression_binary() {
+    let f = Fixture::new("persist");
+    fs::create_dir(f.0.join("sample/proptest-regressions")).unwrap();
+    f.write("sample/proptest-regressions/gate.txt", "old");
+    f.write("sample/tests/peer.rs", "#[test] fn second() {}");
+    f.write(
+        "flows.toml",
+        &MATRIX.replace(
+            "sample::gate\", test = \"second",
+            "sample::peer\", test = \"second",
+        ),
+    );
+    f.write(
+        "sample/tests/gate.rs",
+        &GATE.replace(
+            "fn bound() {",
+            r#"fn bound() { std::fs::write("proptest-regressions/gate.txt","new").unwrap();"#,
+        ),
+    );
+    let check = || f.run(&["check", "--no-reuse"], false, true);
+    let result = check();
+    let reason = result["rows"][0]["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("bound failed") && reason.contains("sample/proptest-regressions/gate.txt"),
+        "{result}"
+    );
+    assert_eq!(result["rows"][1]["status"], "RAN PASS", "{result}");
+    f.write("flows.toml", MATRIX);
+    f.write("sample/proptest-regressions/gate.txt", "old");
+    assert_eq!(check()["rows"][1]["status"], "BLOCKED");
 }

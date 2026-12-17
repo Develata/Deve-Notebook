@@ -11,7 +11,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
+    fs::{self, File, TryLockError},
     path::{Path, PathBuf},
     process::{self, Command},
     time::SystemTime,
@@ -59,7 +59,7 @@ struct Case {
     ignored: bool,
 }
 
-pub fn discover(root: &Path, build: &Build) -> Result<List> {
+pub fn check_version(root: &Path) -> Result<()> {
     let version = output(environment::command(root, "cargo").args(["nextest", "--version"]))
         .map_err(|e| format!("cargo-nextest {VERSION} required: {e}"))?;
     if version.split_whitespace().nth(1) != Some(VERSION) {
@@ -69,6 +69,10 @@ pub fn discover(root: &Path, build: &Build) -> Result<List> {
         )
         .into());
     }
+    Ok(())
+}
+
+pub fn discover(root: &Path, build: &Build) -> Result<List> {
     let list: List = serde_json::from_str(&output(
         command(root, "list", build).args(["--message-format", "json"]),
     )?)?;
@@ -100,50 +104,73 @@ impl List {
 }
 
 pub struct Run {
-    pub failures: BTreeMap<Key, &'static str>,
-    pub sha: String,
+    pub evidence: Evidence,
     pub path: PathBuf,
+    // A slow, concurrent check may predate the check doing retention.
+    _owner: File,
 }
 
-impl Run {
-    // Only prune completed, tool-owned output. Concurrent runs do not have
-    // the marker until after publication under the ledger lock.
-    pub fn finish(&self, retained: &BTreeSet<PathBuf>) -> Result<()> {
-        let dir = self.path.parent().unwrap();
-        fs::write(dir.join(".completed"), b"deve-acceptance")?;
-        let mut completed = Vec::new();
-        for entry in fs::read_dir(dir.parent().unwrap())? {
-            let entry = entry?;
-            if !entry.file_type()?.is_dir()
-                || !entry
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with("acceptance-")
-            {
-                continue;
-            }
-            let marker = entry.path().join(".completed");
-            if fs::read(&marker).is_ok_and(|data| data == b"deve-acceptance") {
-                completed.push((marker.metadata()?.modified()?, entry.path()));
-            }
+pub struct Evidence {
+    pub failures: BTreeMap<Key, &'static str>,
+    pub sha: String,
+}
+
+// Called once under the ledger lock, after publication. Only touch our
+// own files. An interrupted run may predate the owner-lock convention.
+pub fn prune(target: &Path, started: SystemTime, retained: &BTreeSet<PathBuf>) -> Result<()> {
+    let parent = target.join("nextest");
+    if !parent.try_exists()? {
+        return Ok(());
+    }
+    let mut completed = Vec::new();
+    let mut expired = Vec::new();
+    for entry in fs::read_dir(parent)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !entry.file_type()?.is_dir() || !name.starts_with("acceptance-") {
+            continue;
         }
-        completed.sort_unstable();
-        for (_, dir) in completed.into_iter().rev().skip(8) {
-            if retained.contains(&dir.join("report.xml")) {
-                continue;
-            }
-            for name in ["report.xml", "nextest.toml", ".completed"] {
-                let path = dir.join(name);
-                if path.is_file() {
-                    fs::remove_file(path)?;
+        let dir = entry.path();
+        let marker = dir.join(".completed");
+        if fs::read(&marker).is_ok_and(|data| data == b"deve-acceptance") {
+            completed.push((marker.metadata()?.modified()?, dir));
+        } else if !marker.try_exists()?
+            && entry.metadata()?.modified()? < started
+            && fs::read_to_string(dir.join("nextest.toml")).is_ok_and(|s| {
+                s.lines()
+                    .any(|line| line == format!("report-name = \"{name}\""))
+            })
+        {
+            let owner = dir.join(".running");
+            if owner.try_exists()? {
+                let file = File::options().read(true).write(true).open(owner)?;
+                match file.try_lock() {
+                    Ok(()) => {}
+                    Err(TryLockError::WouldBlock) => continue,
+                    Err(TryLockError::Error(e)) => return Err(e.into()),
                 }
             }
-            if fs::read_dir(&dir)?.next().is_none() {
-                fs::remove_dir(dir)?;
+            expired.push(dir);
+        }
+    }
+    completed.sort_unstable();
+    expired.extend(completed.into_iter().rev().skip(8).map(|(_, dir)| dir));
+    for dir in expired {
+        if retained.contains(&dir.join("report.xml")) {
+            continue;
+        }
+        for name in ["report.xml", "nextest.toml", ".completed", ".running"] {
+            let path = dir.join(name);
+            if path.is_file() {
+                fs::remove_file(path)?;
             }
         }
-        Ok(())
+        if fs::read_dir(&dir)?.next().is_none() {
+            fs::remove_dir(dir)?;
+        }
     }
+    Ok(())
 }
 
 fn exact(value: &str) -> String {
@@ -181,6 +208,8 @@ pub fn run(root: &Path, target: &Path, build: &Build, keys: &BTreeSet<Key>) -> R
     let dir = target.join("nextest").join(&name);
     fs::create_dir_all(dir.parent().unwrap())?;
     fs::create_dir(&dir)?;
+    let owner = File::create_new(dir.join(".running"))?;
+    owner.lock()?;
     let config = dir.join("nextest.toml");
     let path = dir.join("report.xml");
     fs::write(
@@ -207,11 +236,15 @@ pub fn run(root: &Path, target: &Path, build: &Build, keys: &BTreeSet<Key>) -> R
         .find_map(|l| l.trim_start().strip_prefix("Nextest run ID "))
         .and_then(|s| s.split_whitespace().next())
         .ok_or_else(|| format!("nextest run ID unavailable: {log}"))?;
-    let run = report(&path, start, &name, uuid, keys)?;
-    if !result.status.success() && run.failures.is_empty() {
+    let evidence = report(&path, start, &name, uuid, keys)?;
+    if !result.status.success() && evidence.failures.is_empty() {
         return Err(format!("nextest failed without a reported failure: {log}").into());
     }
-    Ok(run)
+    Ok(Run {
+        evidence,
+        path,
+        _owner: owner,
+    })
 }
 
 fn attr(tag: &BytesStart<'_>, key: &str) -> Result<String> {
@@ -229,7 +262,7 @@ fn report(
     name: &str,
     uuid: &str,
     expected: &BTreeSet<Key>,
-) -> Result<Run> {
+) -> Result<Evidence> {
     if path.metadata()?.modified()? < start {
         return Err("stale JUnit report".into());
     }
@@ -314,9 +347,8 @@ fn report(
         )
         .into());
     }
-    Ok(Run {
+    Ok(Evidence {
         failures,
-        path: path.to_owned(),
         sha: format!("{:x}", Sha256::digest(&bytes)),
     })
 }

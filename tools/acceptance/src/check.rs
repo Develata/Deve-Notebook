@@ -10,6 +10,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::Path,
+    time::SystemTime,
 };
 
 #[derive(Default)]
@@ -261,10 +262,11 @@ pub fn inspect(
     results: &mut Vec<Outcome>,
     report: &mut Report,
 ) -> Result<()> {
+    let started = SystemTime::now();
     let rows = parse(input)?;
     let mut workspace = None;
     if rows.iter().any(|row| !row.tests.is_empty()) {
-        match Workspace::load(root) {
+        match Workspace::load(root, &rows) {
             Ok(ws) => {
                 ws.lint(&rows, report);
                 workspace = Some(ws);
@@ -300,6 +302,7 @@ pub fn inspect(
     }
     let mut completed = Vec::new();
     let context = Execution {
+        started,
         root,
         target: &ws.target,
         ledger: &ledger,
@@ -341,6 +344,7 @@ impl Outcome {
 }
 
 struct Execution<'a> {
+    started: SystemTime,
     root: &'a Path,
     target: &'a Path,
     ledger: &'a Ledger,
@@ -362,14 +366,15 @@ impl Execution<'_> {
             ..
         } = *self;
         let current = parse(&fs::read_to_string(path)?)?;
-        let mut after = Workspace::load(root)?;
+        let mut after = Workspace::load(root, &current)?;
         let now = Source::read(root)?;
+        let mut revoke = Vec::new();
         for (jobs, _) in completed.iter_mut() {
             for job in jobs {
                 let changed = match current.iter().find(|row| row.id == job.row.id) {
                     None => Some("matrix row removed".to_owned()),
                     Some(row) => match after.fingerprint(row, &now) {
-                        Ok(fp) => job.before.changed(&fp),
+                        Ok(fp) => job.before.changed(&fp, &after, row),
                         Err(e) => Some(e.to_string()),
                     },
                 };
@@ -381,10 +386,17 @@ impl Execution<'_> {
                         job.result.reason.push_str(&format!(", {reason}"));
                     }
                     report.add("environment", &job.row.id, reason);
+                } else if matches!(job.result.status, "NOT TESTED" | "SKIPPED") {
+                    // Only executed jobs reach finalize, including cache hits
+                    // whose shared test was rerun for a different row.
+                    revoke.push((&job.row.id, job.result.fingerprint.as_deref().unwrap()));
                 }
             }
         }
         let _lock = ledger.lock()?;
+        for (id, fp) in revoke {
+            ledger.revoke(id, fp)?;
+        }
         let mut pending = Vec::new();
         for (jobs, run) in completed.iter() {
             if let Some(run) = run {
@@ -403,13 +415,10 @@ impl Execution<'_> {
         for record in pending {
             record.publish()?;
         }
-        if completed.iter().any(|(_, run)| run.is_some()) {
-            let retained = ledger.reports()?;
-            for run in completed.iter().filter_map(|(_, run)| run.as_ref()) {
-                run.finish(&retained)?;
-            }
+        for run in completed.iter().filter_map(|(_, run)| run.as_ref()) {
+            fs::write(run.path.with_file_name(".completed"), b"deve-acceptance")?;
         }
-        Ok(())
+        nextest::prune(self.target, self.started, &ledger.reports()?)
     }
 
     fn execute(
@@ -418,49 +427,53 @@ impl Execution<'_> {
         jobs: &mut Vec<Job>,
         report: &mut Report,
     ) -> Result<Option<nextest::Run>> {
-        let list = nextest::discover(self.root, build)?;
-        jobs.retain_mut(|job| {
-            let issues = job
-                .row
-                .tests
-                .iter()
-                .filter_map(|key| list.issue(key, build.heavy))
-                .collect::<Vec<_>>();
-            if issues.is_empty() {
-                return true;
-            }
-            job.result.issue(report, "discovery", issues.join(", "));
-            false
-        });
-        drop(list);
-        let mut pending = BTreeSet::new();
-        {
+        nextest::check_version(self.root)?;
+        if !self.no_reuse {
             let _lock = self.ledger.lock()?;
             for Job { row, result, .. } in jobs.iter_mut() {
-                if !self.no_reuse {
-                    match self.ledger.read(
-                        &row.id,
-                        result.fingerprint.as_deref().unwrap(),
-                        self.source,
-                    )? {
-                        Lookup::Hit(origin, dirty) => {
-                            result.origin = Some(origin);
-                            result.origin_dirty = Some(dirty);
-                            continue;
-                        }
-                        Lookup::Invalid => {
-                            result.invalid = true;
-                            report.add(
-                                "invalid_record", &row.id,
-                                "INVALID last-success record. Run --no-reuse to replace it on success.",
-                            );
-                        }
-                        Lookup::Missing => {}
+                match self.ledger.read(
+                    &row.id,
+                    result.fingerprint.as_deref().unwrap(),
+                    self.source,
+                )? {
+                    Lookup::Hit(origin, dirty) => {
+                        result.origin = Some(origin);
+                        result.origin_dirty = Some(dirty);
                     }
+                    Lookup::Invalid => {
+                        result.invalid = true;
+                        report.add(
+                            "invalid_record",
+                            &row.id,
+                            "INVALID last-success record. Run --no-reuse to replace it on success.",
+                        );
+                    }
+                    Lookup::Missing => {}
                 }
-                pending.extend(row.tests.iter().cloned());
             }
         }
+        if !build.heavy || jobs.iter().any(|job| job.result.origin.is_none()) {
+            let list = nextest::discover(self.root, build)?;
+            jobs.retain_mut(|job| {
+                let issues = job
+                    .row
+                    .tests
+                    .iter()
+                    .filter_map(|key| list.issue(key, build.heavy))
+                    .collect::<Vec<_>>();
+                if issues.is_empty() {
+                    return true;
+                }
+                job.result.block(issues.join(", "));
+                report.add("discovery", &job.row.id, &job.result.reason);
+                false
+            });
+        }
+        let pending: BTreeSet<_> = jobs
+            .iter()
+            .filter(|job| job.result.origin.is_none())
+            .flat_map(|job| job.row.tests.iter().cloned())
+            .collect();
         let run = if pending.is_empty() {
             None
         } else {
@@ -471,7 +484,7 @@ impl Execution<'_> {
                 && let Some((key, kind)) = row
                     .tests
                     .iter()
-                    .find_map(|k| run.failures.get(k).map(|v| (k, *v)))
+                    .find_map(|k| run.evidence.failures.get(k).map(|v| (k, *v)))
             {
                 result.resolved = kind != "skipped";
                 result.status = if kind == "skipped" {
