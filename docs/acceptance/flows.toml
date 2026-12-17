@@ -1848,6 +1848,38 @@ inputs = ["Cargo.lock"]
 external = { artifact = "target/acceptance/{source_sha}/p5-6/workspace_without_similar.json", command = "rc=0; grep -q '^name = \"similar\"$' Cargo.lock || rc=$?; test \"$rc\" -eq 1   # 1 = absent; 0 or 2 fail", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
 
 [[flows]]
+id = "diff_v1_trace_digests_current"
+outcome = "Regenerating the diff_v1 trace digests from the Python reference reproduces trace_digests.json byte for byte, so the digests the builder's differential test meets are the reference's current output on its five sets, the reference's own random set included."
+surface = "external"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#The oracle (Claude) and the tests"
+quote = "a trace-equality differential against the reference on its exhaustive and random sets"
+covers = ["doc.edit", "diff_v1"]
+state = "required"
+mode = "automated"
+lane = "pr"
+inputs = ["docs/research/2026-12-15-p5-diff/diff_v1.py", "docs/research/2026-12-15-p5-diff/trace_digests.py", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+external = { artifact = "target/acceptance/{source_sha}/p5-6/diff_v1_trace_digests_current.json", command = "python3 -I -B docs/research/2026-12-15-p5-diff/trace_digests.py --check", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
+
+[[flows]]
+id = "workspace_without_similar_parsed"
+outcome = "Parsing Cargo.lock as TOML finds no package named similar in any member's build, whatever the key spacing; a parse failure fails the row."
+surface = "external"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#Acceptance commands"
+quote = "`Cargo.lock` covers every feature of every member"
+covers = ["similar"]
+state = "required"
+mode = "automated"
+lane = "pr"
+inputs = ["Cargo.lock"]
+external = { artifact = "target/acceptance/{source_sha}/p5-6/workspace_without_similar_parsed.json", command = "python3 -I -c \"import sys, tomllib; d = tomllib.load(open('Cargo.lock', 'rb')); sys.exit(any(p['name'] == 'similar' for p in d['package']))\"", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
+
+[[flows]]
 id = "apps_without_test_limits"
 outcome = "Scanning apps/ for with_diff_limits or DiffLimits::for_tests exits 1 with no matches."
 surface = "external"
@@ -3188,6 +3220,7 @@ tests = [
   { binary = "deve-core::diff", test = "diff_v1_oracle::exhaustive_unlimited" },
   { binary = "deve-core::diff", test = "diff_v1_oracle::limits_sweep" },
   { binary = "deve-core::diff", test = "diff_v1_oracle::random_thresholds" },
+  { binary = "deve-core::diff", test = "diff_v1_oracle::reference_random_inputs" },
 ]
 
 # Superseded by engine_diff_constants when P5-7 freezes V1.

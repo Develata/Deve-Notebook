@@ -11,6 +11,11 @@
     "cases": 20000,
     "sha256": "e9214954db4b37e7050af7e031cbda31210f6e7ea47193a9adb772438cd8a03c"
   },
+  "reference_random": {
+    "cases": 20000,
+    "inputs_sha256": "cfaac6cebf369bda5b1dbf84ad317758cdde4ccca3a80cc1137e599f0be0768a",
+    "sha256": "cb3ec862a5f30c9457cf939ca90b72e7ae65ea2dda2dfc2c2bc9ffa78cb7839e"
+  },
   "ternary5": {
     "cases": 132496,
     "sha256": "3ef684bf619a3d145d995f759c0b2adaf2a00e4f62ac7f44a0c99b5b62cd4a7f"

@@ -1,6 +1,6 @@
 """Digests of diff_v1.py's traces, for the Rust builder's differential test (P5-6 step 2).
 
-The Rust test cannot run Python, so this script runs `diff_v1.diff` on four
+The Rust test cannot run Python, so this script runs `diff_v1.diff` on five
 fixed input sets and publishes, per set, the number of cases and the SHA-256 of
 one canonical line per case. The Rust test formats its own results the same way
 and compares the digests. `--dump SET` prints the lines, to find a mismatch.
@@ -19,6 +19,15 @@ The sets, each enumerated in this order:
   product(repeat=la), for b in product(repeat=lb); no limits.
 - ternary5: the same over {a, b, c}, lengths 0..=5; no limits.
 - random: 20,000 pairs from splitmix64 seeded with 182 (below); no limits.
+- reference_random: the reference's own random set, the 20,000 pairs that
+  diff_v1.py's `random_checks(182, 20000)` draws from CPython's
+  `random.Random(182)`, collected by standing in for its `check_pair`; no
+  limits. Its entry also carries `inputs_sha256`, the SHA-256 of
+  a + U+001F + b + "\n" per pair, so a port of the generator can be checked
+  on its own. A port needs: MT19937 seeded by init_by_array with key [182];
+  random() = ((g() >> 5) * 2**26 + (g() >> 6)) / 2**53; randrange(0, n) and
+  choice(s) draw _randbelow(n) (n = len(s) for choice): k = n.bit_length(),
+  repeat r = g() >> (32 - k) until r < n. Draw order as in random_checks.
 - limits: every pair over {a, b}, lengths 0..=5 each, in binary7's order, and
   for each pair, for d_max in (0, 1, 2, 3, 4), for w_max in (0, 1, 2, 3, 5, 8,
   13, 21, 34).
@@ -117,10 +126,23 @@ def random_pairs(seed, cases):
         yield a, "".join(b)
 
 
+def reference_random_pairs(seed, cases):
+    """diff_v1.py's own random_checks inputs, in its order."""
+    out = []
+    saved = diff_v1.check_pair
+    diff_v1.check_pair = lambda a, b: out.append((a, b))
+    try:
+        diff_v1.random_checks(seed, cases)
+    finally:
+        diff_v1.check_pair = saved
+    return out
+
+
 SETS = {
     "binary7": lambda: (line(a, b) for a, b in pairs("ab", 7)),
     "ternary5": lambda: (line(a, b) for a, b in pairs("abc", 5)),
     "random": lambda: (line(a, b) for a, b in random_pairs(182, 20_000)),
+    "reference_random": lambda: (line(a, b) for a, b in reference_random_pairs(182, 20_000)),
     "limits": lambda: (
         line(a, b, d, w)
         for a, b in pairs("ab", 5)
@@ -138,6 +160,10 @@ def digests():
             h.update(text.encode())
             n += 1
         out[name] = {"cases": n, "sha256": h.hexdigest()}
+    inputs = hashlib.sha256()
+    for a, b in reference_random_pairs(182, 20_000):
+        inputs.update((a + SEP + b + "\n").encode())
+    out["reference_random"]["inputs_sha256"] = inputs.hexdigest()
     return out
 
 

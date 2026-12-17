@@ -1,10 +1,18 @@
 //! The builder's diff against Claude's independent oracle (P5-6, 6b): exact
 //! hunks, slide ranges, raw hunks and trace, exhaustively on small alphabets,
 //! over a limits sweep, and on seeded random pairs at both sides of each
-//! input's D and W thresholds.
+//! input's D and W thresholds. The random pairs are two sets: splitmix64's,
+//! and the reference's own (`diff_v1.py`'s `random_checks`, CPython's
+//! Mersenne Twister seeded with 182, through `pyrandom`).
 
 #[path = "../oracle/diff_v1.rs"]
 mod oracle;
+#[path = "../oracle/pyrandom.rs"]
+mod pyrandom;
+
+use std::path::Path;
+
+use sha2::{Digest, Sha256};
 
 use deve_core::diff::{DiffLimits, DiffResult, Hunk, StopReason, diff_v1};
 use oracle::{ODiff, OHunk};
@@ -27,6 +35,27 @@ fn hunk(draft: &[char], h: &Hunk) -> OHunk {
     (h.pos as usize, h.del as usize, ins)
 }
 
+/// The draft range each hunk of an ordered script inserts: its base position
+/// shifted by the net length change of the hunks before it.
+fn draft_ranges(script: &[OHunk]) -> Vec<(usize, usize)> {
+    let mut shift = 0isize;
+    script
+        .iter()
+        .map(|(pos, del, ins)| {
+            let start = pos.checked_add_signed(shift).unwrap();
+            shift += ins.len() as isize - *del as isize;
+            (start, start + ins.len())
+        })
+        .collect()
+}
+
+fn ins_ranges(script: &[Hunk]) -> Vec<(usize, usize)> {
+    script
+        .iter()
+        .map(|h| (h.ins.start as usize, h.ins.end as usize))
+        .collect()
+}
+
 /// Compares every field; panics with the input on the first difference.
 fn same(a: &str, b: &str, d_max: u32, w_max: u64) -> ODiff {
     let ac: Vec<char> = a.chars().collect();
@@ -45,6 +74,16 @@ fn same(a: &str, b: &str, d_max: u32, w_max: u64) -> ODiff {
     assert_eq!(got_ranges, ranges, "ranges: {ctx}");
     let raw: Vec<OHunk> = got.trace.raw.iter().map(|h| hunk(&bc, h)).collect();
     assert_eq!(raw, want.raw, "raw hunks: {ctx}");
+    assert_eq!(
+        ins_ranges(&got.hunks),
+        draft_ranges(&want.hunks),
+        "draft ranges: {ctx}"
+    );
+    assert_eq!(
+        ins_ranges(&got.trace.raw),
+        draft_ranges(&want.raw),
+        "raw draft ranges: {ctx}"
+    );
     let t = &got.trace;
     assert_eq!(reason(t.reason), want.trace.reason, "reason: {ctx}");
     assert_eq!(t.d.map(u64::from), want.trace.d, "D: {ctx}");
@@ -75,8 +114,27 @@ fn limits_sweep() {
 }
 
 #[test]
+fn reference_random_inputs() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/research/2026-12-15-p5-diff/trace_digests.json");
+    let json: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let mut hash = Sha256::new();
+    for (a, b) in pyrandom::reference_random_pairs(182, 20_000) {
+        hash.update(format!("{a}\u{1f}{b}\n"));
+    }
+    assert_eq!(
+        json["reference_random"]["inputs_sha256"],
+        format!("{:x}", hash.finalize())
+    );
+}
+
+#[test]
 fn random_thresholds() {
-    for (a, b) in oracle::random_pairs(182, 20_000) {
+    let sets = [
+        oracle::random_pairs(182, 20_000),
+        pyrandom::reference_random_pairs(182, 20_000),
+    ];
+    for (a, b) in sets.into_iter().flatten() {
         let free = same(&a, &b, u32::MAX, u64::MAX);
         if free.trace.reason != "myers" {
             continue;

@@ -155,16 +155,12 @@ fn backtrack(n: i64, m: i64, rounds: &[HashMap<i64, i64>], d_end: i64, k_end: i6
         } else {
             (xr + 1, k - 1, b'R')
         };
-        for _ in 0..(x - x0) {
-            moves.push(b'M');
-        }
+        moves.extend(std::iter::repeat_n(b'M', (x - x0) as usize));
         moves.push(mv);
         x = if mv == b'R' { x0 - 1 } else { x0 };
         k = kp;
     }
-    for _ in 0..x {
-        moves.push(b'M');
-    }
+    moves.extend(std::iter::repeat_n(b'M', x as usize));
     moves.reverse();
     moves
 }
