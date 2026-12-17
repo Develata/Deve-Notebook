@@ -32,7 +32,7 @@ pub enum Decision {
     /// Row 8: a recorded refusal, by its full code string (`Code::name`).
     Refused(&'static str),
     /// The op to sign, with the grant chosen.
-    Plan(Op),
+    Plan(Box<Op>),
 }
 
 /// A creation command as the oracle needs it.
@@ -314,7 +314,7 @@ impl World {
             } else {
                 [grant].into()
             };
-        Decision::Plan(Op {
+        Decision::Plan(Box::new(Op {
             rules: 1,
             repo: c.repo,
             target: Target::Tree,
@@ -330,6 +330,6 @@ impl World {
                 new_parent: c.parent,
                 name: c.name.to_string(),
             }),
-        })
+        }))
     }
 }

@@ -30,5 +30,9 @@ path = "tests/views/main.rs"
 name = "commands"
 path = "tests/commands/main.rs"
 
+[[test]]
+name = "oracle_commands"
+path = "tests/oracle_commands/main.rs"
+
 [lints]
 workspace = true

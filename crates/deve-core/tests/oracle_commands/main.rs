@@ -439,7 +439,7 @@ fn scenario(seed_value: u64, seen: &mut std::collections::BTreeMap<String, usize
         };
         *seen.entry(label).or_default() += 1;
         if let Decision::Plan(op) = decision {
-            case.world.insert(op_id(&encode(&op)), op);
+            case.world.insert(op_id(&encode(&op)), *op);
         }
     }
 }
