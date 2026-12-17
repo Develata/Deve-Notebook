@@ -645,6 +645,177 @@ fn command_ops_page_boundary_and_order() {
     check_inserts(1025);
 }
 
+// No typed S1 detail encodes to one byte. Build a page-level fixture only,
+// retaining the version byte and binding the shortened payload to a fresh proof.
+fn write_one_byte_detail(store: &mut Store, key: RequestKey, record: &RequestRecord) {
+    let mut encoded = codec::encode(record).unwrap();
+    let page = encoded.pages.last_mut().unwrap();
+    assert_eq!(page.section, Section::Detail);
+    page.value.truncate(2);
+    // The terminal header ends in detail_bytes, fingerprint, and absent received.
+    assert_eq!(record.received, None);
+    let proof = encoded.value.len() - 32 - 1;
+    encoded.value[proof - 8..proof].copy_from_slice(&1u64.to_be_bytes());
+    let fingerprint = codec::receipt_fingerprint(&encoded.value[..proof], &encoded.pages).unwrap();
+    encoded.value[proof..proof + 32].copy_from_slice(&fingerprint);
+    store
+        .test_edit_raw_row("requests", &key.bytes(), Some(&encoded.value))
+        .unwrap();
+    for page in encoded.pages {
+        let chunk = key.chunk_key(page.section, page.number);
+        store
+            .test_edit_raw_row("request_chunks", &chunk, Some(&page.value))
+            .unwrap();
+    }
+}
+
+#[test]
+fn command_request_detail_page_matches_masked_request_page() {
+    let (_db, mut store) = Database::create();
+    let reader = store.reader();
+    for (n, len) in (1..).zip([0usize, 1, 65_535, 65_536, 65_537, 131_072, 131_073]) {
+        let key = request("D1", n);
+        let digest = [n; 32];
+        let detail = match len {
+            0 => Detail::None,
+            1 => Detail::Created(NodeId::from_u64(1)),
+            // Count and one position with a variable-length name.
+            _ => Detail::TreePositions(vec![TreePositions {
+                node: NodeId::from_u64(1),
+                base: Some(Position {
+                    parent: NodeId::ROOT,
+                    name: "x".repeat(len - 8 - 70),
+                }),
+                current: None,
+            }]),
+        };
+        let ops = (0..2049)
+            .map(|i| ReceiptOp {
+                id: OpId(numbered(i)),
+                new: true,
+            })
+            .collect();
+        let record = RequestRecord {
+            digest,
+            form: Form::Command,
+            outcome: Outcome::Committed { ops, detail },
+            received: None,
+        };
+        if len == 1 {
+            write_one_byte_detail(&mut store, key, &record);
+        } else {
+            store.write_test_record(key, &record).unwrap();
+        }
+        let RequestStatus::Receipt(r) = reader.request_status(key, digest).unwrap() else {
+            panic!("missing receipt")
+        };
+        assert_eq!(r.detail_bytes, len as u64);
+        assert_eq!(r.inline_detail.is_some(), len <= 65_536);
+        for section in [Section::Ops, Section::Detail, Section::Claim] {
+            for number in 0..=3 {
+                let raw = reader
+                    .request_page(key, digest, r.fingerprint, section, number)
+                    .unwrap();
+                let expected = match section {
+                    Section::Ops if number == 0 => PageAnswer::NoSuchPage,
+                    Section::Detail if len <= 65_536 => PageAnswer::NoSuchPage,
+                    _ => raw,
+                };
+                assert_eq!(
+                    reader
+                        .request_detail_page(key, digest, r.fingerprint, section, number)
+                        .unwrap(),
+                    expected,
+                    "len = {len}, {section:?} page {number}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn command_request_detail_page_detects_corrupt_inline_chunks() {
+    use deve_ledger::store::Reader;
+
+    let key = request("D1", 1);
+    let record = RequestRecord {
+        digest: [1; 32],
+        form: Form::Command,
+        outcome: Outcome::Committed {
+            ops: vec![ReceiptOp {
+                id: OpId(numbered(1)),
+                new: true,
+            }],
+            detail: Detail::Created(NodeId::from_u64(1)),
+        },
+        received: None,
+    };
+    let encoded = codec::encode(&record).unwrap();
+    let fingerprint = encoded.fingerprint.unwrap();
+    for section in [Section::Ops, Section::Detail] {
+        let mut damaged = encoded
+            .pages
+            .iter()
+            .find(|p| p.section == section && p.number == 0)
+            .unwrap()
+            .value
+            .clone();
+        damaged[0] = 0xff; // Invalid chunk version, with the payload and length intact.
+        for read in [Reader::request_page, Reader::request_detail_page] {
+            // A corruption error stops all readers of this store.
+            let (_db, mut store) = Database::create();
+            store.write_test_record(key, &record).unwrap();
+            store
+                .test_edit_raw_row("request_chunks", &key.chunk_key(section, 0), Some(&damaged))
+                .unwrap();
+            let result = read(&store.reader(), key, record.digest, fingerprint, section, 0);
+            assert!(
+                matches!(result, Err(StoreError::StoreCorrupt(..))),
+                "{section:?} page 0: {result:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn command_request_detail_page_checks_proof_before_masking() {
+    use PageAnswer::{ReceiptChanged, RequestConflict, Unknown, Waiting};
+
+    let (_db, mut store) = Database::create();
+    let reader = store.reader();
+    let world = World::build();
+    let g = frame(world.get("g1"));
+    let t = frame(world.get("t0"));
+    let r = committed(entry(&mut store, request("R", 1), &[&g]));
+    let waiting = request("D1", 2);
+    assert!(matches!(
+        entry(&mut store, waiting, &[&t]),
+        Settlement::Waiting { .. }
+    ));
+    for (key, digest, expected) in [
+        (request("D1", 1), r.digest, Unknown),
+        (waiting, r.digest, RequestConflict),
+        (waiting, digest(&[&t]), Waiting),
+        (r.key, [0; 32], RequestConflict),
+        (r.key, r.digest, ReceiptChanged),
+    ] {
+        for section in [Section::Ops, Section::Detail, Section::Claim] {
+            for number in 0..=3 {
+                let raw = reader
+                    .request_page(key, digest, [0; 32], section, number)
+                    .unwrap();
+                assert_eq!(raw, expected);
+                assert_eq!(
+                    reader
+                        .request_detail_page(key, digest, [0; 32], section, number)
+                        .unwrap(),
+                    raw
+                );
+            }
+        }
+    }
+}
+
 fn check_inserts(count: usize) {
     let world = World::build();
     let (_db, mut store) = Database::create();

@@ -138,9 +138,15 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "a readable entry equals a trusted cold replay at its branch and Frontier"
 covers = ["R1", "R2"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [
+  { binary = "deve-core::views", test = "commits::views_random_delivery_commit_condition_v" },
+  { binary = "deve-core::views", test = "commits::views_historical_pages_share_budget_and_skip_commits" },
+]
 
 [[flows]]
 id = "engine_branch_view_closure"
@@ -152,9 +158,16 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "named `views_*`:** the view theorem's two clauses"
 covers = ["R4"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [
+  { binary = "deve-core::views", test = "reads::views_closure_crosses_invisible_dependencies" },
+  { binary = "deve-core::views", test = "reads::views_closure_first_and_branch_theorem" },
+  { binary = "deve-core::views", test = "replay::views_replay_heads_match_decoded_direct_parents" },
+]
 
 [[flows]]
 id = "engine_k1_view"
@@ -166,9 +179,12 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "`k1` at `{m}` is `abM` hot, cold and stale, asserting IDs"
 covers = ["R1", "R2", "R6"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "reads::views_closure_first_and_branch_theorem" }]
 
 [[flows]]
 id = "engine_branch_read_reuse"
@@ -180,9 +196,12 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "a returned version, given back as `frontier(R)` to the **same method with the same scope**"
 covers = ["R4", "view.get", "tree.resolve"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "commits::views_historical_pages_share_budget_and_skip_commits" }]
 
 [[flows]]
 id = "engine_tree_resolve_ambiguity"
@@ -194,9 +213,12 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "`tree.resolve` (raw components, `AmbiguousPath` with every candidate)"
 covers = ["R4", "tree.resolve"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "reads::views_tree_resolution_ambiguity_and_checkout" }]
 
 [[flows]]
 id = "engine_anchor_branch_view"
@@ -208,9 +230,12 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "`view.get(MAIN, anchor(A))` for its document gives `Xab` and returns that document's base"
 covers = ["R9", "view.get"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "reads::views_governance_anchor_versions_and_inclusion" }]
 
 [[flows]]
 id = "engine_grants_anchor_version"
@@ -222,9 +247,12 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "`identity.grants(anchor(A))` sees `g7`, returns the version `{g7}` and the governance heads `{g7}`"
 covers = ["R9", "identity.grants"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "reads::views_governance_anchor_versions_and_inclusion" }]
 
 [[flows]]
 id = "engine_anchor_empty_reads"
@@ -236,9 +264,12 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "**An empty anchor** (`AN3`, empty payload): `F = ∅`, so `anchor.list(…, anchor(AN3))` lists nothing"
 covers = ["R9"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "reads::views_governance_anchor_versions_and_inclusion" }]
 
 [[flows]]
 id = "engine_anchor_branch_check"
@@ -250,9 +281,12 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "against `view.get` on that branch (`AnchorBranchMismatch`)"
 covers = ["R4", "R9"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "reads::views_governance_anchor_versions_and_inclusion" }]
 
 [[flows]]
 id = "engine_anchor_list_branch_filter"
@@ -264,9 +298,12 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "`anchor.list(MAIN, anchor(A))` for an anchor of another branch (a filter, not a mismatch)"
 covers = ["R9", "anchor.list"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "reads::views_anchor_list_filters_foreign_cut_and_branch_version" }]
 
 [[flows]]
 id = "engine_anchor_error_order"
@@ -278,9 +315,12 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "D36's order `NotInPast → NotAntichain → NotVisible`"
 covers = ["R4", "D36"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "reads::views_d36_anchor_first_error_order" }]
 
 [[flows]]
 id = "engine_inclusion_fixed_version"
@@ -292,9 +332,12 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "an `unknown` can become `committed_after` after a later commit"
 covers = ["R4", "view.inclusion"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "reads::views_governance_anchor_versions_and_inclusion" }]
 
 [[flows]]
 id = "engine_anchor_grant_fixed_pages"
@@ -306,9 +349,15 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "every page of a read uses the version its first page resolved"
 covers = ["R5", "R9", "anchor.list", "identity.grants"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [
+  { binary = "deve-core::views", test = "reads::views_anchor_tip_ledger_maximality_and_fixed_pages" },
+  { binary = "deve-core::views", test = "pages::views_grants_tip_pages_keep_governance_heads" },
+]
 
 [[flows]]
 id = "engine_history_pagination"
@@ -320,9 +369,16 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "history pages at sizes 1, 2, 3 and large, a page boundary inside one op"
 covers = ["R5", "history.list"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [
+  { binary = "deve-core::views", test = "pages::views_history_tip_append_and_rebuild_to_end" },
+  { binary = "deve-core::views", test = "pages::views_history_intent_undo_delete_and_split_revert" },
+  { binary = "deve-core::views", test = "reads::views_history_positions_heights_and_rebuild" },
+]
 
 [[flows]]
 id = "engine_rebuild_view"
@@ -334,10 +390,13 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "**rebuild equality on one store, before and after `rebuild_derived`:** the `k1` view ID by ID"
 covers = ["R5", "R6"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
 legacy = ["STORE-005"]
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "reads::views_closure_first_and_branch_theorem" }]
 
 [[flows]]
 id = "engine_rebuild_history"
@@ -349,9 +408,12 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "every history page of a fixed Frontier byte for byte"
 covers = ["R5", "history.list"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "reads::views_history_positions_heights_and_rebuild" }]
 
 [[flows]]
 id = "engine_rebuild_alias"
@@ -363,9 +425,12 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "alias reads after an alias command"
 covers = ["C5", "R5"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "reads::views_alias_cursor_and_receipt_pages" }]
 
 [[flows]]
 id = "engine_next_base_read"
@@ -377,9 +442,12 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "`next_base(request) = heads_L(B ∪ ops)`, one Frontier over every DAG the request touched"
 covers = ["C8"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "reads::views_next_base_after_synthetic_cross_dag_undo_and_resend" }]
 
 [[flows]]
 id = "engine_committed_events"
@@ -391,9 +459,16 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "one commit boundary per transaction with a first admission"
 covers = ["V1"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [
+  { binary = "deve-core::views", test = "commits::views_three_branches_consume_one_commit_and_rope_edits" },
+  { binary = "deve-core::views", test = "commits::views_random_delivery_commit_condition_v" },
+  { binary = "deve-core::views", test = "commits::views_abbreviated_commit_updates_resident_views" },
+]
 
 [[flows]]
 id = "engine_no_failed_trial_event"
@@ -405,9 +480,12 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "nothing for receipts, duplicates, waiting, rejections, aliases, \"already achieved\", a failed trial"
 covers = ["V1", "T3"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "commits::views_events_exclude_failed_trial_waiting_receipts_duplicates_and_aliases" }]
 
 [[flows]]
 id = "engine_missed_view_update"
@@ -419,9 +497,12 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "**gap** (missed commit info), a generation change, an eviction: the entry is dropped and loads cold"
 covers = ["R1", "V1"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "commits::views_stale_version_proof_is_rejected" }]
 
 [[flows]]
 id = "engine_corrupt_view_update"
@@ -433,9 +514,12 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "this call answers `StoreCorrupt`, later calls `StoreStopped`"
 covers = ["V1"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "commits::views_second_update_corruption_stops_without_partial_events" }]
 
 [[flows]]
 id = "engine_view_update_storage_error"
@@ -447,10 +531,14 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "its original `StoreError` class is kept, not turned into corruption"
 covers = ["V1"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "commits::views_second_update_io_stops_without_partial_events" }]
 
+# External evidence needs a cargo tree artifact outside the authorized test cadence.
 [[flows]]
 id = "core_dependency_boundary"
 outcome = "The direct normal dependencies of deve-core exclude deve-crdt."
@@ -466,6 +554,7 @@ mode = "automated"
 lane = "external"
 external = { artifact = "target/acceptance/{source_sha}/p5-5/core_dependency_boundary.json", command = "set -o pipefail\ncargo tree --locked -p deve-core -e normal --prefix none --depth 1 | awk 'NR > 1 && $1 == \"deve-crdt\" { found = 1 } END { exit found }'", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "dependency_tree"] }
 
+# External evidence needs a no-default-features build artifact outside the authorized test cadence.
 [[flows]]
 id = "build_deve_no_defaults"
 outcome = "Building deve alone with no default features succeeds."
@@ -491,9 +580,12 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "`e1`'s `{e1}` is `Xa`"
 covers = ["R4", "view.get"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "reads::views_next_base_projections_and_scope_reuse" }]
 
 [[flows]]
 id = "engine_e1_next_parents"
@@ -505,9 +597,12 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "So after `e1`, the next text op's `parents` are `{e1, tX}`"
 covers = ["C8"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "reads::views_next_base_projections_and_scope_reuse" }]
 
 [[flows]]
 id = "engine_governance_branch_base"
@@ -519,9 +614,12 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "`{g7}` reused as a branch read's `at` is `UnknownBase`"
 covers = ["R9", "identity.grants"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "reads::views_governance_anchor_versions_and_inclusion" }]
 
 [[flows]]
 id = "engine_anchor_tip_dominated"
@@ -533,9 +631,12 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "`A_tip` with `A2.parents = {AN3}`"
 covers = ["R9", "anchor.list"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "reads::views_anchor_tip_ledger_maximality_and_fixed_pages" }]
 
 [[flows]]
 id = "engine_anchor_tip_concurrent"
@@ -547,9 +648,13 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "many concurrent anchors, as P4b's vector V2"
 covers = ["R9", "anchor.list"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+heavy = true
+tests = [{ binary = "deve-core::views", test = "reads::views_anchor_tip_v2_width" }]
 
 [[flows]]
 id = "engine_anchor_tip_reuse"
@@ -561,9 +666,12 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "`anchor.list` at `tip` with anchors appended and a rebuild between pages"
 covers = ["R5", "R9", "anchor.list"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "reads::views_anchor_tip_ledger_maximality_and_fixed_pages" }]
 
 [[flows]]
 id = "engine_anchor_list_branch_version"
@@ -575,9 +683,12 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "a branch read's version reused for `anchor.list` lists only the anchors in its closure"
 covers = ["R9", "anchor.list"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "reads::views_anchor_list_filters_foreign_cut_and_branch_version" }]
 
 [[flows]]
 id = "engine_inclusion_governance"
@@ -589,9 +700,12 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "at `anchor({g7})`, `tX` `included` and `g7` `committed_after`"
 covers = ["R9", "view.inclusion"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "reads::views_governance_anchor_versions_and_inclusion" }]
 
 [[flows]]
 id = "engine_inclusion_other_branch"
@@ -603,9 +717,12 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "an op admitted on another branch only (`committed_after`, not visible)"
 covers = ["R4", "view.inclusion"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "reads::views_governance_anchor_versions_and_inclusion" }]
 
 [[flows]]
 id = "engine_grants_no_branch"
@@ -617,17 +734,24 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "`identity.grants(at, grantee?)`"
 covers = ["R4", "identity.grants"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [
+  { binary = "deve-core::views", test = "pages::views_grants_tip_pages_keep_governance_heads" },
+  { binary = "deve-core::views", test = "pages::views_grants_rejects_unadmitted_frontier_head" },
+]
 
+# Due P5-6 (scope row C8: "P5-5 (read), P5-6 (test)"): only P5-6's command builder produces a real already-achieved command.
 [[flows]]
 id = "engine_next_base_achieved"
 outcome = "A zero-op already-achieved command returns its original B as next_base."
 surface = "engine"
 audience = "both"
 phase = "2"
-due = "P5-5"
+due = "P5-6"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "a zero-op result (\"already achieved\", a dropped no-op), `B` itself"
 covers = ["C8"]
@@ -645,9 +769,12 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "`branch.alias.put` and `branch.alias.remove`, which have no `B`, no next base"
 covers = ["C8", "branch.alias.put", "branch.alias.remove"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+tests = [{ binary = "deve-core::views", test = "reads::views_next_base_projections_and_scope_reuse" }]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
 
 [[flows]]
 id = "engine_no_event_receipt"
@@ -659,9 +786,12 @@ due = "P5-5"
 spec = "docs/work/2-s2.md#5.1 The live stream"
 quote = "- **These produce no document or tree event:** a returned receipt"
 covers = ["V1"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "commits::views_events_exclude_failed_trial_waiting_receipts_duplicates_and_aliases" }]
 
 [[flows]]
 id = "engine_no_event_duplicate"
@@ -673,9 +803,12 @@ due = "P5-5"
 spec = "docs/work/2-s2.md#5.1 The live stream"
 quote = "- **These produce no document or tree event:** a returned receipt, a pure duplicate"
 covers = ["V1"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "commits::views_events_exclude_failed_trial_waiting_receipts_duplicates_and_aliases" }]
 
 [[flows]]
 id = "engine_no_event_waiting"
@@ -687,9 +820,12 @@ due = "P5-5"
 spec = "docs/work/2-s2.md#5.1 The live stream"
 quote = "- **These produce no document or tree event:** a returned receipt, a pure duplicate, `waiting`"
 covers = ["V1"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "commits::views_events_exclude_failed_trial_waiting_receipts_duplicates_and_aliases" }]
 
 [[flows]]
 id = "engine_no_event_rejection"
@@ -701,9 +837,12 @@ due = "P5-5"
 spec = "docs/work/2-s2.md#5.1 The live stream"
 quote = "- **These produce no document or tree event:** a returned receipt, a pure duplicate, `waiting`, a rejection"
 covers = ["V1"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "commits::views_events_exclude_failed_trial_waiting_receipts_duplicates_and_aliases" }]
 
 [[flows]]
 id = "engine_no_event_alias"
@@ -715,9 +854,12 @@ due = "P5-5"
 spec = "docs/work/2-s2.md#6.3 Branch aliases (r2)"
 quote = "**A write is a request** that commits with no ops and no event"
 covers = ["V1"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "commits::views_events_exclude_failed_trial_waiting_receipts_duplicates_and_aliases" }]
 
 [[flows]]
 id = "engine_no_event_achieved"
@@ -729,9 +871,12 @@ due = "P5-5"
 spec = "docs/work/2-s2.md#5.1 The live stream"
 quote = "- **These produce no document or tree event:** a returned receipt, a pure duplicate, `waiting`, a rejection, and a command already achieved with zero ops"
 covers = ["V1"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "commits::views_events_exclude_failed_trial_waiting_receipts_duplicates_and_aliases" }]
 
 [[flows]]
 id = "engine_invisible_admission"
@@ -743,9 +888,12 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "an admission with no visible change still advances the Frontier"
 covers = ["V1"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "commits::views_no_visible_tree_change_advances_version" }]
 
 [[flows]]
 id = "engine_repo_status"
@@ -757,9 +905,12 @@ due = "P5-5"
 spec = "docs/work/2-s2.md#§6 The command catalog (D48; Q1)"
 quote = "**`repo.status()`** returns the repository, the instance, the state and the readable versions."
 covers = ["repo.status"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "reads::views_governance_anchor_versions_and_inclusion" }]
 
 [[flows]]
 id = "engine_tree_list"
@@ -771,9 +922,12 @@ due = "P5-5"
 spec = "docs/work/2-s2.md#§6 The command catalog (D48; Q1)"
 quote = "`tree.list(branch, at, parent: NodeId, P?)` pages"
 covers = ["R4", "tree.list"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "pages::views_tree_list_name_bytes_and_id_ties" }]
 
 [[flows]]
 id = "engine_checkout_document"
@@ -785,9 +939,12 @@ due = "P5-5"
 spec = "docs/work/2-s2.md#§6 The command catalog (D48; Q1)"
 quote = "**A document** exports as its raw UTF-8."
 covers = ["R5", "view.checkout"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "pages::views_rope_checkout_partial_runs_and_utf8" }]
 
 [[flows]]
 id = "engine_checkout_tree"
@@ -799,9 +956,12 @@ due = "P5-5"
 spec = "docs/work/2-s2.md#§6 The command catalog (D48; Q1)"
 quote = "**The tree** exports as one record stream ordered by ID"
 covers = ["R5", "view.checkout"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "pages::views_tree_snapshot_and_checkout_by_id" }]
 
 [[flows]]
 id = "engine_alias_list"
@@ -813,9 +973,12 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "`branch.alias.list`/`resolve` (owner item 12 (b))"
 covers = ["C5", "branch.alias.list"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "reads::views_alias_cursor_and_receipt_pages" }]
 
 [[flows]]
 id = "engine_alias_resolve"
@@ -827,9 +990,12 @@ due = "P5-5"
 spec = "docs/work/2-s2.md#§6 The command catalog (D48; Q1)"
 quote = "`branch.alias.resolve(name)`"
 covers = ["C5", "branch.alias.resolve"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "reads::views_alias_cursor_and_receipt_pages" }]
 
 [[flows]]
 id = "engine_request_status_terminal"
@@ -841,9 +1007,12 @@ due = "P5-5"
 spec = "docs/work/2-s2.md#1.5 Settlement outcomes"
 quote = "- the recorded terminal receipt;"
 covers = ["C2", "request.status"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "reads::views_request_status_in_creating_key_namespace" }]
 
 [[flows]]
 id = "engine_request_status_claim"
@@ -855,9 +1024,12 @@ due = "P5-5"
 spec = "docs/work/2-s2.md#1.5 Settlement outcomes"
 quote = "- `waiting` for a claim, meaning \"resend to judge again\";"
 covers = ["C2", "request.status"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "reads::views_request_status_in_creating_key_namespace" }]
 
 [[flows]]
 id = "engine_request_status_conflict"
@@ -869,9 +1041,12 @@ due = "P5-5"
 spec = "docs/work/2-s2.md#1.5 Settlement outcomes"
 quote = "- `RequestConflict`;"
 covers = ["C2", "request.status"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "reads::views_request_status_in_creating_key_namespace" }]
 
 [[flows]]
 id = "engine_request_status_unknown"
@@ -883,9 +1058,12 @@ due = "P5-5"
 spec = "docs/work/2-s2.md#1.5 Settlement outcomes"
 quote = "- `unknown` when there is no record, for example after a restore to a point before the request."
 covers = ["C2", "request.status"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "reads::views_request_status_in_creating_key_namespace" }]
 
 [[flows]]
 id = "engine_request_detail"
@@ -897,9 +1075,16 @@ due = "P5-5"
 spec = "docs/work/2-s2.md#1.5 Settlement outcomes"
 quote = "Only what the inline part leaves out comes in pages"
 covers = ["request.detail"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [
+  { binary = "deve-core::views", test = "reads::views_request_detail_skips_inline_ops" },
+  { binary = "deve-core::views", test = "reads::views_request_detail_inline_boundary" },
+  { binary = "deve-core::views", test = "reads::views_command_receipt_paged_detail_at_fixed_fingerprint" },
+]
 
 [[flows]]
 id = "engine_c0_version"
@@ -911,9 +1096,12 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "S1's `F = {t0, tm}` read for document `c0` returns `{t0, m1}`"
 covers = ["R4", "view.get"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "reads::views_next_base_projections_and_scope_reuse" }]
 
 [[flows]]
 id = "engine_c0_reuse_same"
@@ -925,9 +1113,12 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "reused for `c0` (same content) and for `m1` (without `tm`)"
 covers = ["R4", "view.get"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "reads::views_next_base_projections_and_scope_reuse" }]
 
 [[flows]]
 id = "engine_c0_reuse_other"
@@ -939,9 +1130,12 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "which reads `c0` the same but reads document `m1` without `tm`"
 covers = ["R4", "view.get"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "reads::views_next_base_projections_and_scope_reuse" }]
 
 [[flows]]
 id = "engine_three_branch_commit"
@@ -953,9 +1147,12 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "one commit updating entries on three branches, measured in P5-7"
 covers = ["R1", "V1"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "commits::views_three_branches_consume_one_commit_and_rope_edits" }]
 
 [[flows]]
 id = "engine_inclusion_early_concurrent"
@@ -967,9 +1164,12 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#For the owner's sign-off"
 quote = "an op admitted before the snapshot but concurrent with it, outside its closure, is also `committed_after`"
 covers = ["view.inclusion"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "pages::views_inclusion_tip_early_concurrent_and_rebuild" }]
 
 [[flows]]
 id = "engine_inclusion_rebuild"
@@ -981,9 +1181,12 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#For the owner's sign-off"
 quote = "an early concurrent op, a late op, an unknown op, a cross-branch op, and a rebuild between two calls"
 covers = ["view.inclusion", "R5"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "pages::views_inclusion_tip_early_concurrent_and_rebuild" }]
 
 [[flows]]
 id = "engine_next_base_read_resend"
@@ -995,9 +1198,12 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "`next_base` after a cross-DAG undo, after other writes and after a resend (both control ops kept)"
 covers = ["C8"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "reads::views_next_base_after_synthetic_cross_dag_undo_and_resend" }]
 
 [[flows]]
 id = "engine_history_rebuild_between_pages"
@@ -1009,9 +1215,12 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "a page boundary inside one op, a rebuild between pages, appends during a read"
 covers = ["history.list", "R5"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [{ binary = "deve-core::views", test = "pages::views_history_tip_append_and_rebuild_to_end" }]
 
 [[flows]]
 id = "model_alias_fingerprint_vectors"
@@ -1023,9 +1232,15 @@ due = "P5-5"
 spec = "docs/work/2-p5.md#For the owner's sign-off"
 quote = "the alias fingerprint: SHA-256 over the rows sorted by raw name bytes"
 covers = ["branch.alias.list", "alias-fingerprint"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+inputs = [
+  "docs/research/2026-11-24-b5-vectors/vectors.json",
+  "docs/research/2026-12-02-s2-vectors/vectors.json",
+  "docs/research/2026-12-15-p5-vectors/vectors.json",
+]
+tests = [{ binary = "deve-model::command_form", test = "alias_fingerprint_p5_vectors" }]
 
 # P5-6 — Engine commands
 
@@ -3286,6 +3501,21 @@ covers = ["subscription-credit"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
+
+# deve-core's in-process subscription channels are unbounded until P6.
+[[flows]]
+id = "ipc_subscriber_queue_bound"
+outcome = "A paused subscriber or one that never reads holds bounded memory, with no unbounded event queue in the engine or the host."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#5.4 Credit and acknowledgements"
+quote = "It holds no hot replica and no unbounded queue, and never blocks the cache's eviction."
+covers = ["subscription-backpressure"]
+state = "planned"
+mode = "automated"
+lane = "pr"
 
 [[flows]]
 id = "ipc_slow_subscriber_transactions"

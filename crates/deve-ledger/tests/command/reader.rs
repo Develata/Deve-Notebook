@@ -5,7 +5,7 @@ use deve_crdt::text::{ReferenceText, TextReplica};
 use deve_crdt::tree::{MoveTree, TreeReplica};
 use deve_ledger::store::{
     Admission, ChangeSink, CrashEvent, DeliveryBudget, DeliverySliceLimits, LiveCutInvalid, Reader,
-    StoreError, with_crash_observer,
+    StoreError, ViewUpdateFault, ViewUpdatePoint, with_crash_observer, with_view_update_fault,
 };
 use deve_ledger::{Response, State};
 use deve_model::{BranchId, Frontier, OpId, Payload, Target, TextEvent, TextOp, TreeEvent, TreeOp};
@@ -196,6 +196,60 @@ fn command_live_cut_abbreviated_and_evicted() {
         reader.live_cut(now, &[]).unwrap().unwrap(),
         reader.live_tip(&[]).unwrap()
     );
+}
+
+#[test]
+fn command_explicit_post_commit_stop_reaches_writer_and_readers() {
+    let world = World::build();
+    let (_db, mut store) = Database::create();
+    let reader = store.reader();
+    let other = store.reader();
+    let position = reader.live_tip(&[]).unwrap().position;
+    store.deliver(&frame(world.get("g1")), CLOCK).unwrap();
+    let error = with_view_update_fault(ViewUpdatePoint::LiveCut, ViewUpdateFault::Io, || {
+        reader.live_cut(position, &[]).unwrap_err()
+    });
+    assert!(matches!(error, StoreError::Io(_)));
+    assert!(other.initialized().unwrap());
+    reader.stop_after_commit_error(&error);
+    assert!(matches!(other.initialized(), Err(StoreError::StoreStopped)));
+    assert!(matches!(
+        store.deliver(&frame(world.get("c0")), CLOCK),
+        Err(StoreError::StoreStopped)
+    ));
+}
+
+#[test]
+fn command_read_cut_received_only_for_admitted_ops_with_a_clock() {
+    let world = World::build();
+    let (_db, mut store) = Database::create();
+    let [g, c, t] = ["g1", "c0", "t0"].map(|name| frame(world.get(name)));
+    let reader = store.reader();
+    assert_eq!(
+        store.deliver(&c, CLOCK).unwrap(),
+        Response::New(State::Parked)
+    );
+    reader
+        .at_cut(|cut| {
+            for id in [world.id("c0"), world.id("t0")] {
+                assert!(cut.header(id)?.is_none());
+                assert_eq!(cut.received(id)?, None);
+            }
+            Ok(())
+        })
+        .unwrap();
+    store.deliver(&g, &|| Some(200)).unwrap();
+    store.deliver(&t, &|| None).unwrap();
+    reader
+        .at_cut(|cut| {
+            for (name, time) in [("g1", Some(200)), ("c0", Some(100)), ("t0", None)] {
+                let id = world.id(name);
+                assert!(cut.header(id)?.is_some());
+                assert_eq!(cut.received(id)?, time);
+            }
+            Ok(())
+        })
+        .unwrap();
 }
 
 #[test]

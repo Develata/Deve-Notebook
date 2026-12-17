@@ -227,6 +227,10 @@ pub(super) fn lookup(
         .transpose()
 }
 
+fn detail_is_inline(detail_bytes: u64) -> bool {
+    detail_bytes <= DETAIL_PAGE_BYTES as u64
+}
+
 pub(super) fn receipt(
     repo: RepoId,
     key: RequestKey,
@@ -241,7 +245,7 @@ pub(super) fn receipt(
         terminal.op_count,
         codec::read_ops_page,
     )?;
-    let inline_detail = if terminal.detail_bytes <= DETAIL_PAGE_BYTES as u64 {
+    let inline_detail = if detail_is_inline(terminal.detail_bytes) {
         Some(inline_page(
             chunks,
             key,
@@ -601,6 +605,11 @@ fn request_status(
     }
 }
 
+enum PageScope {
+    All,
+    OmittedFromReceipt,
+}
+
 fn request_page(
     txn: &redb::ReadTransaction,
     key: RequestKey,
@@ -608,6 +617,26 @@ fn request_page(
     fingerprint: [u8; 32],
     section: Section,
     number: u64,
+) -> Result<PageAnswer> {
+    read_page(
+        txn,
+        key,
+        digest,
+        fingerprint,
+        section,
+        number,
+        PageScope::All,
+    )
+}
+
+fn read_page(
+    txn: &redb::ReadTransaction,
+    key: RequestKey,
+    digest: [u8; 32],
+    fingerprint: [u8; 32],
+    section: Section,
+    number: u64,
+    scope: PageScope,
 ) -> Result<PageAnswer> {
     let requests = Tab::Requests.open(txn)?;
     let Some(header) = lookup(&requests, key)? else {
@@ -636,6 +665,13 @@ fn request_page(
     if section == Section::Ops && payload.chunks_exact(33).any(|entry| entry[32] > 1) {
         return Err(StoreError::StoreCorrupt("flag"));
     }
+    // Validate even inline chunks before masking them, preserving corruption errors.
+    if matches!(scope, PageScope::OmittedFromReceipt)
+        && ((section == Section::Ops && number == 0)
+            || (section == Section::Detail && detail_is_inline(terminal.detail_bytes)))
+    {
+        return Ok(PageAnswer::NoSuchPage);
+    }
     Ok(PageAnswer::Page(payload.to_vec()))
 }
 
@@ -655,5 +691,27 @@ impl super::Reader {
         number: u64,
     ) -> Result<PageAnswer> {
         self.read_txn(|txn| request_page(txn, key, digest, fingerprint, section, number))
+    }
+
+    /// Reads a page omitted from the receipt summary, checking its proof at the same cut.
+    pub fn request_detail_page(
+        &self,
+        key: RequestKey,
+        digest: [u8; 32],
+        fingerprint: [u8; 32],
+        section: Section,
+        number: u64,
+    ) -> Result<PageAnswer> {
+        self.read_txn(|txn| {
+            read_page(
+                txn,
+                key,
+                digest,
+                fingerprint,
+                section,
+                number,
+                PageScope::OmittedFromReceipt,
+            )
+        })
     }
 }
