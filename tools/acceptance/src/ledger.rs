@@ -12,10 +12,10 @@ use std::{
 
 #[derive(Serialize, Deserialize, PartialEq, Eq, Clone)]
 pub struct Source {
-    commit: String,
-    dirty: bool,
-    toolchain: String,
-    os: String,
+    pub commit: String,
+    pub dirty: bool,
+    pub toolchain: String,
+    pub os: String,
     arch: String,
     nextest: String,
 }
@@ -52,7 +52,10 @@ struct Record {
     row: String,
     fingerprint: String,
     source: Source,
-    junit_sha256: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    junit_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    command_sha256: Option<String>,
     report: PathBuf,
     unix_ns: u64,
     checksum: String,
@@ -75,12 +78,23 @@ impl Record {
             && s.nextest == source.nextest
             && matches!(s.commit.len(), 40 | 64)
             && s.commit.bytes().all(|c| c.is_ascii_hexdigit())
-            && self.report.file_name().is_some_and(|f| f == "report.xml")
+            && match (&self.junit_sha256, &self.command_sha256) {
+                (Some(sha), None) => {
+                    self.report.file_name().is_some_and(|f| f == "report.xml")
+                        && sha.len() == 64
+                        && sha.bytes().all(|c| c.is_ascii_hexdigit())
+                }
+                (None, Some(_)) => true,
+                _ => false,
+            }
             && self.report.is_file()
-            && self.junit_sha256.len() == 64
-            && self.junit_sha256.bytes().all(|c| c.is_ascii_hexdigit())
             && self.unix_ns > 0)
     }
+}
+
+pub enum Evidence<'a> {
+    Junit(&'a nextest::Run),
+    Command(PathBuf, String),
 }
 
 pub enum Lookup {
@@ -152,6 +166,23 @@ impl Ledger {
         if let Ok(mut record) = serde_json::from_slice::<Record>(&data)
             && record.matches(id, fp, source)?
         {
+            if let Some(expected) = record.command_sha256 {
+                let Ok(bytes) = fs::read(&record.report) else {
+                    return Ok(Lookup::Invalid);
+                };
+                if format!("{:x}", Sha256::digest(&bytes)) != expected {
+                    // A fixed artifact path can be superseded by a run with
+                    // other inputs at the same source SHA. Never reuse it.
+                    if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes)
+                        && value["fingerprint"]
+                            .as_str()
+                            .is_some_and(|other| other != fp)
+                    {
+                        return Ok(Lookup::Missing);
+                    }
+                    return Ok(Lookup::Invalid);
+                }
+            }
             return Ok(Lookup::Hit(record.source.commit, record.source.dirty));
         }
         Ok(Lookup::Invalid)
@@ -184,19 +215,24 @@ impl Ledger {
         id: &str,
         fp: &str,
         source: &Source,
-        run: &nextest::Run,
+        evidence: Evidence<'_>,
     ) -> Result<Pending> {
         let dir = self.0.join(id);
         fs::create_dir_all(&dir)?;
         let unix_ns = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)?
             .as_nanos() as u64;
+        let (report, junit_sha256, command_sha256) = match evidence {
+            Evidence::Junit(run) => (run.path.clone(), Some(run.evidence.sha.clone()), None),
+            Evidence::Command(path, sha) => (path, None, Some(sha)),
+        };
         let mut record = Record {
             row: id.into(),
             fingerprint: fp.into(),
             source: source.clone(),
-            junit_sha256: run.evidence.sha.clone(),
-            report: run.path.clone(),
+            junit_sha256,
+            command_sha256,
+            report,
             unix_ns,
             checksum: String::new(),
         };

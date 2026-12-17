@@ -36,6 +36,7 @@ const FLOW_FIELDS: &[&str] = &[
     "features",
     "heavy",
     "inputs",
+    "packages",
     "control",
     "legacy",
 ];
@@ -62,6 +63,7 @@ pub struct Finding {
 pub struct Report {
     pub counts: Counts,
     pub findings: Vec<Finding>,
+    pub warnings: Vec<String>,
 }
 
 impl Report {
@@ -150,18 +152,42 @@ pub fn lint(input: &str, repo: &Path, matrix: &Path) -> Report {
         flow.choice("audience", AUDIENCES);
         flow.choice("phase", PHASES);
         let item = flow.choice("due", &due);
+        let executable = table.get("lane").and_then(Value::as_str) != Some("external")
+            && table.get("mode").and_then(Value::as_str) == Some("automated")
+            && table
+                .get("external")
+                .and_then(|e| e.get("command"))
+                .is_some();
+        let packages = flow.strings("packages", false);
+        if executable {
+            if packages.is_empty() && !table.contains_key("inputs") {
+                flow.add("missing_inputs", "command requires packages or inputs");
+            }
+        } else if table.contains_key("packages") {
+            flow.add(
+                "packages_without_command",
+                "packages require an automated command",
+            );
+        }
+        // Future commands can refer to scripts due with their implementation.
+        let future = executable && table.get("state").and_then(Value::as_str) != Some("required");
         for path in flow.strings("inputs", false) {
             if path.contains(['\\', ':'])
                 || path.split('/').any(|part| {
                     matches!(part, "" | "." | "..") || part.eq_ignore_ascii_case(".git")
                 })
-                || !root.join(path).canonicalize().is_ok_and(|p| {
-                    p.starts_with(&root) && !p.starts_with(root.join(".git")) && p.is_file()
-                })
+                || match root.join(path).canonicalize() {
+                    Ok(p) => {
+                        !p.starts_with(&root)
+                            || p.starts_with(root.join(".git"))
+                            || !(p.is_file() || executable && p.is_dir() && p == root.join(path))
+                    }
+                    Err(e) => !future || e.kind() != std::io::ErrorKind::NotFound,
+                }
             {
                 flow.add(
                     "invalid_input",
-                    format!("expected a repository file: {path:?}"),
+                    format!("invalid repository file or directory: {path:?}"),
                 );
             }
         }
@@ -211,7 +237,11 @@ pub fn lint(input: &str, repo: &Path, matrix: &Path) -> Report {
                 format!("artifact {path:?} already belongs to another row"),
             );
         }
-        check_evidence(&mut flow, item.filter(|item| closed.contains(item)));
+        check_evidence(
+            &mut flow,
+            item.filter(|item| closed.contains(item)),
+            executable,
+        );
     }
     report
 }
@@ -232,7 +262,7 @@ fn check_anchor(fields: &mut Fields<'_, '_>, sources: &mut Sources<'_>) {
     }
 }
 
-fn check_evidence(flow: &mut Fields<'_, '_>, closed_item: Option<&str>) {
+fn check_evidence(flow: &mut Fields<'_, '_>, closed_item: Option<&str>, executable: bool) {
     let kind = if flow.table.contains_key("kind") {
         flow.choice("kind", &["gate", "observation"])
     } else {
@@ -283,12 +313,13 @@ fn check_evidence(flow: &mut Fields<'_, '_>, closed_item: Option<&str>) {
     }
     if has_external
         && !has_tests
+        && !executable
         && state == Some("required")
         && flow.table.get("lane").and_then(Value::as_str) == Some("pr")
     {
         flow.add(
             "external_lane",
-            "required pr rows cannot use external evidence",
+            "required pr rows need tests or an automated command",
         );
     }
     match state {
@@ -320,7 +351,7 @@ fn check_evidence(flow: &mut Fields<'_, '_>, closed_item: Option<&str>) {
         flow.add("conflicting_evidence", "choose tests or external evidence");
     }
     check_tests(flow);
-    check_external(flow, kind, mode);
+    check_external(flow, kind, mode, executable);
 }
 
 fn check_tests(flow: &mut Fields<'_, '_>) {
@@ -355,20 +386,36 @@ fn check_tests(flow: &mut Fields<'_, '_>) {
     }
 }
 
-fn check_external(flow: &mut Fields<'_, '_>, kind: Option<&str>, mode: Option<&str>) {
+fn check_external(
+    flow: &mut Fields<'_, '_>,
+    kind: Option<&str>,
+    mode: Option<&str>,
+    executable: bool,
+) {
     if let Some(external) = flow.value("external", false) {
         let location = format!("{}.external", flow.location);
         if let Some(table) = external.as_table() {
             let mut external = Fields::new(table, &location, flow.report);
-            external.reject_unknown(&["artifact", "fields", "command"]);
+            external.reject_unknown(&["artifact", "fields", "command", "reuse"]);
+            if let Some(reuse) = external.value("reuse", false)
+                && (!executable || !reuse.is_bool())
+            {
+                external.add(
+                    "invalid_reuse",
+                    "reuse must be a boolean on an executable command",
+                );
+            }
             if let Some(path) = external.string("artifact", true) {
                 let literal = path.replace("{source_sha}", "sha").replace("{os}", "os");
-                if literal.contains(['\\', ':', '{', '}'])
-                    || literal.split('/').any(|p| matches!(p, "" | "." | ".."))
+                if !path.starts_with("target/acceptance/")
+                    || literal.contains(['\\', ':', '{', '}'])
+                    || literal
+                        .split('/')
+                        .any(|p| matches!(p, "" | "." | "..") || p.eq_ignore_ascii_case(".git"))
                 {
                     external.add(
                         "artifact_path",
-                        "expected a relative artifact path using only {source_sha} and {os}",
+                        "expected a relative artifact path under target/acceptance/ using only {source_sha} and {os}",
                     );
                 }
             }
@@ -394,6 +441,14 @@ fn check_external(flow: &mut Fields<'_, '_>, kind: Option<&str>, mode: Option<&s
             }
             if command.is_some() {
                 required.push("command");
+                if executable {
+                    for field in &fields {
+                        if !crate::command::FIELDS.contains(field) {
+                            external
+                                .add("evidence_field", format!("command does not record {field}"));
+                        }
+                    }
+                }
             }
             for field in required {
                 if !fields.contains(&field) {

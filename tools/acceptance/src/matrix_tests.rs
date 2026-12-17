@@ -202,7 +202,7 @@ fn required_evidence_and_test_keys() {
         &changed(
             &format!("tests = [{TEST}]"),
             &format!(
-                "tests = [{TEST}]\nexternal = {{ artifact = \"receipt.json\", fields = [\"source_sha\", \"toolchain\", \"os\", \"verdict\"] }}"
+                "tests = [{TEST}]\nexternal = {{ artifact = \"target/acceptance/receipt.json\", fields = [\"source_sha\", \"toolchain\", \"os\", \"verdict\"] }}"
             ),
         ),
         "conflicting_evidence",
@@ -447,7 +447,17 @@ fn bindings_require_consistent_state_mode_lane_and_features() {
 
 #[test]
 fn artifact_paths_binding_and_gate_verdict() {
-    for path in ["/tmp/a", "x/../a", "C:/a", "{nope}", "{os", "x}", "{{os}}"] {
+    for path in [
+        "Cargo.toml",
+        "/tmp/a",
+        "x/../a",
+        "C:/a",
+        "target/acceptance/../a",
+        "target/acceptance/{nope}",
+        "target/acceptance/{os",
+        "target/acceptance/x}",
+        "target/acceptance/{{os}}",
+    ] {
         rejects(
             &changed("target/acceptance/{source_sha}/script.json", path),
             "artifact_path",
