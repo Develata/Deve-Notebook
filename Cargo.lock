@@ -447,11 +447,13 @@ dependencies = [
 name = "deve-core"
 version = "0.0.0"
 dependencies = [
+ "deve-core",
  "deve-ledger",
  "deve-model",
  "proptest",
  "ropey",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.21",
 ]
