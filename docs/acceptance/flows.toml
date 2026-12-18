@@ -1996,6 +1996,63 @@ test "$rc" -eq 1
 ''', fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "stdout_excerpt"] }
 
 [[flows]]
+id = "commands_step1_tests"
+outcome = "Running the locked deve-core commands and oracle_commands targets executes every test named in P5-6 step 1's part record, including the seeded differential against Claude's command oracle, and exits successfully."
+surface = "external"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#Acceptance commands"
+quote = "each part's record lists its new tests"
+covers = ["deve-core"]
+state = "required"
+mode = "automated"
+lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+control = { spec = "docs/work/2-p5.md#P5-6 step 1, the command path, `doc.create` and `dir.create` (2026-12-19)", quote = "A lease valid at its deadline second" }
+tests = [
+  { binary = "deve-core::commands", test = "bootstrap::command_on_uninitialized_store" },
+  { binary = "deve-core::commands", test = "bootstrap::entry_on_uninitialized_store" },
+  { binary = "deve-core::commands", test = "bootstrap::genesis_only_entry_settles" },
+  { binary = "deve-core::commands", test = "decode::alias_reserved" },
+  { binary = "deve-core::commands", test = "decode::anchor_name_length" },
+  { binary = "deve-core::commands", test = "decode::field_priority" },
+  { binary = "deve-core::commands", test = "decode::message_too_long" },
+  { binary = "deve-core::commands", test = "decode::pending_methods_are_unrecorded" },
+  { binary = "deve-core::commands", test = "decode::reserved_node" },
+  { binary = "deve-core::commands", test = "decode::tree_name_dot" },
+  { binary = "deve-core::commands", test = "decode::tree_name_length" },
+  { binary = "deve-core::commands", test = "decode::tree_name_nul" },
+  { binary = "deve-core::commands", test = "decode::tree_name_slash" },
+  { binary = "deve-core::commands", test = "decode::whole_before_v1" },
+  { binary = "deve-core::commands", test = "settle::commit_failure_publishes_no_event" },
+  { binary = "deve-core::commands", test = "settle::failed_entry_with_revocation_then_command_signs" },
+  { binary = "deve-core::commands", test = "settle::refused_resend_after_reopen" },
+  { binary = "deve-core::commands", test = "settle::request_id_conflict" },
+  { binary = "deve-core::commands", test = "settle::resend_after_commit_before_reply" },
+  { binary = "deve-core::commands", test = "signing::clock_unavailable_unrecorded" },
+  { binary = "deve-core::commands", test = "signing::grant_selection_least_not_dominated" },
+  { binary = "deve-core::commands", test = "signing::lease_deadline_after_restart" },
+  { binary = "deve-core::commands", test = "signing::leased_op_delivered_after_deadline" },
+  { binary = "deve-core::commands", test = "signing::parked_revocation_does_not_revoke" },
+  { binary = "deve-core::commands", test = "signing::receipt_after_revocation" },
+  { binary = "deve-core::commands", test = "signing::refusal_order_and_scope" },
+  { binary = "deve-core::commands", test = "signing::session_checks" },
+  { binary = "deve-core::commands", test = "signing::signer_failure_is_retryable" },
+  { binary = "deve-core::commands", test = "temp_graph::covers_through_built_ops" },
+  { binary = "deve-core::commands", test = "temp_graph::g9_and_missing_dependency_precede_signing" },
+  { binary = "deve-core::commands", test = "tree_create::containment_before_state" },
+  { binary = "deve-core::commands", test = "tree_create::create_directory" },
+  { binary = "deve-core::commands", test = "tree_create::create_document" },
+  { binary = "deve-core::commands", test = "tree_create::name_exists_lists_holders" },
+  { binary = "deve-core::commands", test = "tree_create::parent_document" },
+  { binary = "deve-core::commands", test = "tree_create::parent_unplaced" },
+  { binary = "deve-core::commands", test = "tree_create::stale_creation_uses_current_visible_tree_heads" },
+  { binary = "deve-core::oracle_commands", test = "create_against_oracle" },
+]
+
+[[flows]]
 id = "product_features"
 outcome = "For default, no-default and all deve features the product check exits 0 with deve-core present and testkit absent on normal and build edges."
 surface = "external"
@@ -3366,6 +3423,7 @@ features = ["deve-core/testkit"]
 inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::diff", test = "diff_v1::counterexample_ab_ba" },
+  { binary = "deve-core::diff", test = "diff_v1::defect_on_inconsistent_base" },
   { binary = "deve-core::diff", test = "diff_v1::distance_cutoff_azb" },
   { binary = "deve-core::diff", test = "diff_v1::fallback_slide_range" },
   { binary = "deve-core::diff", test = "diff_v1::one_sided_long" },
