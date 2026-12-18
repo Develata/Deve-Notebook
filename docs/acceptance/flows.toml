@@ -1348,9 +1348,14 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Authorization and signing (6a)"
 quote = "exclude revoked and expired near-candidates; drop any in another's L past; take the smallest `OpId`"
 covers = ["C4", "T7"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "signing::grant_selection_least_not_dominated" },
+]
 
 [[flows]]
 id = "engine_signing_session"
@@ -1362,9 +1367,14 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Authorization and signing (6a)"
 quote = "a host-key session and the bound author, else `CommandNeedsHostSession` or `AuthorNotBound`"
 covers = ["C4"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "signing::session_checks" },
+]
 
 [[flows]]
 id = "engine_lease_deadline"
@@ -1376,9 +1386,14 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Authorization and signing (6a)"
 quote = "`valid(g) ⇔ ⌊now_ms / 1000⌋ < g.lease_term`, or `lease_term = 0`"
 covers = ["C4", "T8"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "signing::lease_deadline_after_restart" },
+]
 
 [[flows]]
 id = "engine_leased_op_late_delivery"
@@ -1390,9 +1405,14 @@ due = "P5-6"
 spec = "docs/work/2-s2.md#2.9 Tests this section asks of P5 and P7"
 quote = "an op signed before the deadline and delivered after it is admitted"
 covers = ["C4", "T8", "entry.submit"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "signing::leased_op_delivered_after_deadline" },
+]
 
 [[flows]]
 id = "engine_clock_unavailable"
@@ -1404,9 +1424,14 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Authorization and signing (6a)"
 quote = "None left, one excluded only for want of a clock: `ClockUnavailable`"
 covers = ["C4", "T7"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "signing::clock_unavailable_unrecorded" },
+]
 
 [[flows]]
 id = "engine_resend"
@@ -1418,9 +1443,14 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Scope"
 quote = "a resend, including after a stop between commit and reply"
 covers = ["A1", "C2", "T1"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "settle::resend_after_commit_before_reply" },
+]
 
 [[flows]]
 id = "engine_request_id_conflict"
@@ -1432,9 +1462,14 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Scope"
 quote = "the same ID with other content or target"
 covers = ["A1", "C2", "T1"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "settle::request_id_conflict" },
+]
 
 [[flows]]
 id = "engine_refused_resend"
@@ -1446,9 +1481,14 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Scope"
 quote = "from a real command: refused and resent"
 covers = ["C2", "T7"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "settle::refused_resend_after_reopen" },
+]
 
 [[flows]]
 id = "engine_rename_keeps_doc_id"
@@ -1587,9 +1627,14 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Scope"
 quote = "with or without `--merge`; earlier receipts still return"
 covers = ["A1", "C4", "T2", "T7"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "signing::receipt_after_revocation" },
+]
 
 [[flows]]
 id = "engine_trial_isolation"
@@ -1615,9 +1660,14 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Scope"
 quote = "revocation of the host's grant, then a command that must still be signed"
 covers = ["T3"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "settle::failed_entry_with_revocation_then_command_signs" },
+]
 
 [[flows]]
 id = "engine_signer_failure_rollback"
@@ -1671,9 +1721,14 @@ due = "P5-6"
 spec = "docs/work/2-s2.md#§6 The command catalog (D48; Q1)"
 quote = "`doc.create(parent: NodeId, B, name)` and `dir.create(parent: NodeId, B, name)`"
 covers = ["C6", "T8", "doc.create"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "tree_create::create_document" },
+]
 
 [[flows]]
 id = "engine_create_directory"
@@ -1685,9 +1740,14 @@ due = "P5-6"
 spec = "docs/work/2-s2.md#§6 The command catalog (D48; Q1)"
 quote = "`dir.create(parent: NodeId, B, name)` return the creating move's `OpId`, which is the new node's ID"
 covers = ["C6", "T8", "dir.create"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "tree_create::create_directory" },
+]
 
 [[flows]]
 id = "engine_move_node"
@@ -1945,9 +2005,11 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Acceptance commands"
 quote = "the product build of deve has deve-core without testkit (fails closed; see 6b's three layers)"
 covers = ["deve-core"]
-state = "planned"
+state = "required"
 mode = "automated"
-lane = "external"
+lane = "pr"
+packages = ["deve"]
+inputs = ["scripts/check-product-features.sh"]
 external = { artifact = "target/acceptance/{source_sha}/p5-6/product_features.json", command = "scripts/check-product-features.sh", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "selections", "dependency_trees"] }
 
 [[flows]]
@@ -1960,7 +2022,7 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Acceptance commands"
 quote = "rc=0; scripts/check-product-features.sh -p no-such-package || rc=$?; test \"$rc\" -eq 2"
 covers = ["deve-core"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
 packages = ["deve"]
@@ -1977,7 +2039,7 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Acceptance commands"
 quote = "rc=0; scripts/check-product-features.sh -p deve --features deve-core/testkit || rc=$?; test \"$rc\" -eq 4"
 covers = ["deve-core"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
 packages = ["deve"]
@@ -1994,7 +2056,7 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Acceptance commands"
 quote = "rc=0; CARGO=false scripts/check-product-features.sh || rc=$?; test \"$rc\" -eq 2"
 covers = ["deve-core"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
 packages = ["deve"]
@@ -2011,7 +2073,7 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Acceptance commands"
 quote = "rc=0; CARGO=true scripts/check-product-features.sh || rc=$?; test \"$rc\" -eq 6"
 covers = ["deve-core"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
 packages = ["deve"]
@@ -2028,7 +2090,7 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Acceptance commands"
 quote = "rc=0; CARGO=scripts/fake-cargo-empty-inverted.sh scripts/check-product-features.sh || rc=$?; test \"$rc\" -eq 6"
 covers = ["deve-core"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
 packages = ["deve"]
@@ -2045,9 +2107,14 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#The bootstrap rule (owner item 4 (b))"
 quote = "any other signed entry, and **every command**, is refused with `NotInitialized`"
 covers = ["C7"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "bootstrap::command_on_uninitialized_store" },
+]
 
 [[flows]]
 id = "engine_not_initialized_entry"
@@ -2059,9 +2126,14 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#The bootstrap rule (owner item 4 (b))"
 quote = "any other signed entry, and **every command**, is refused with `NotInitialized`"
 covers = ["C7"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "bootstrap::entry_on_uninitialized_store" },
+]
 
 [[flows]]
 id = "engine_genesis_bootstrap"
@@ -2073,9 +2145,14 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#The bootstrap rule (owner item 4 (b))"
 quote = "a bootstrap-eligible entry goes on to settlement"
 covers = ["C7", "entry.submit"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "bootstrap::genesis_only_entry_settles" },
+]
 
 [[flows]]
 id = "engine_alias_unauthorized_revoked"
@@ -2129,9 +2206,14 @@ due = "P5-6"
 spec = "docs/work/2-s2.md#6.3 Branch aliases (r2)"
 quote = "a `put` or `remove` of `main` is refused with `AliasReserved`"
 covers = ["C5"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "decode::alias_reserved" },
+]
 
 [[flows]]
 id = "engine_decode_reserved_node"
@@ -2143,9 +2225,14 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Tree, anchors, aliases (6c)"
 quote = "`InvalidParams` with reason `ReservedNode`"
 covers = ["C6"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "decode::reserved_node" },
+]
 
 [[flows]]
 id = "engine_decode_message_too_long"
@@ -2157,9 +2244,14 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Tree, anchors, aliases (6c)"
 quote = "an over-long message is `InvalidParams` with reason `MessageTooLong`"
 covers = ["C6", "anchor.create"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "decode::message_too_long" },
+]
 
 [[flows]]
 id = "engine_priority_containment"
@@ -2381,9 +2473,14 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#For the owner's sign-off"
 quote = "fields in parameter order: `ROOT` or `TRASH`"
 covers = ["C6"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "decode::field_priority" },
+]
 
 [[flows]]
 id = "engine_tree_node_not_in_base"
@@ -2423,9 +2520,14 @@ due = "P5-6"
 spec = "docs/work/2-s2.md#2.5 Tree commands"
 quote = "otherwise `NodeNotPlaced{parent}`"
 covers = ["C6", "T8"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "tree_create::parent_unplaced" },
+]
 
 [[flows]]
 id = "engine_tree_dst_unplaced"
@@ -2451,9 +2553,14 @@ due = "P5-6"
 spec = "docs/work/2-s2.md#2.5 Tree commands"
 quote = "`NotADirectoryTarget{parent}` for a placed document"
 covers = ["C6", "T8"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "tree_create::parent_document" },
+]
 
 [[flows]]
 id = "engine_tree_dst_document"
@@ -2535,9 +2642,14 @@ due = "P5-6"
 spec = "docs/work/2-s2.md#2.5 Tree commands"
 quote = "or `NameExists`, naming every node that holds it"
 covers = ["C6", "T8"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "tree_create::name_exists_lists_holders" },
+]
 
 [[flows]]
 id = "engine_tree_cycle"
@@ -2733,10 +2845,15 @@ due = "P5-6"
 spec = "docs/work/2-s1.md#§5 Transactions"
 quote = "Its receipt is sent only after the commit (plan, Q4; S2 §1.6), and so are its events."
 covers = ["T3", "V1"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
 control = { spec = "docs/work/2-p5.md#The oracle (Claude) and the tests", quote = "events published before the commit, with a commit failure injected" }
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "settle::commit_failure_publishes_no_event" },
+]
 
 [[flows]]
 id = "engine_e1_witness"
@@ -2875,9 +2992,14 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Vectors"
 quote = "| A tree name (`doc.create`, `dir.create`, `tree.rename`) | 1–255 bytes of UTF-8, no `/`, no U+0000, not `.` or `..` | `InvalidParams` (`InvalidName`) |"
 covers = ["C6", "InvalidName"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "decode::tree_name_nul" },
+]
 
 [[flows]]
 id = "engine_tree_name_slash"
@@ -2889,9 +3011,14 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Vectors"
 quote = "| A tree name (`doc.create`, `dir.create`, `tree.rename`) | 1–255 bytes of UTF-8, no `/`, no U+0000, not `.` or `..` | `InvalidParams` (`InvalidName`) |"
 covers = ["C6", "InvalidName"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "decode::tree_name_slash" },
+]
 
 [[flows]]
 id = "engine_tree_name_length"
@@ -2903,9 +3030,14 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Vectors"
 quote = "| A tree name (`doc.create`, `dir.create`, `tree.rename`) | 1–255 bytes of UTF-8, no `/`, no U+0000, not `.` or `..` | `InvalidParams` (`InvalidName`) |"
 covers = ["C6", "InvalidName"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "decode::tree_name_length" },
+]
 
 [[flows]]
 id = "engine_tree_name_dot"
@@ -2917,9 +3049,14 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Vectors"
 quote = "| A tree name (`doc.create`, `dir.create`, `tree.rename`) | 1–255 bytes of UTF-8, no `/`, no U+0000, not `.` or `..` | `InvalidParams` (`InvalidName`) |"
 covers = ["C6", "InvalidName"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "decode::tree_name_dot" },
+]
 
 [[flows]]
 id = "engine_anchor_name_length"
@@ -2931,9 +3068,14 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Vectors"
 quote = "| An anchor name | 1–255 bytes; U+0000 allowed | `InvalidParams` (`InvalidName`) |"
 covers = ["C6", "anchor.create", "InvalidName"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "decode::anchor_name_length" },
+]
 
 [[flows]]
 id = "engine_diff_counterexample"
@@ -3254,12 +3396,16 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Text (6b)"
 quote = "Until then, `Engine::new` answers a `whole` input"
 covers = ["doc.edit", "DiffLimits"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "decode::whole_before_v1" },
+]
 
 # P5-7 — Evidence from the fixed benchmark workloads
-
 [[flows]]
 id = "engine_a3_at_scale"
 outcome = "Across the pinned warm, cold and stale append workloads at 10³, 10⁴ and 10⁵ ops, the engine meets the A3 counter limits and the lane-specific hit and load assertions."
