@@ -1969,7 +1969,7 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Acceptance commands"
 quote = "rc=0; rg -n 'with_diff_limits|DiffLimits::for_tests' apps/ || rc=$?; test \"$rc\" -eq 1"
 covers = ["DiffLimits"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
 inputs = ["apps"]
@@ -1985,7 +1985,7 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Text (6b)"
 quote = "An acceptance check fails if `with_diff_limits` or `for_tests` appears under `apps/`"
 covers = ["DiffLimits"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
 inputs = ["apps"]
@@ -2017,6 +2017,7 @@ tests = [
   { binary = "deve-core::commands", test = "bootstrap::genesis_only_entry_settles" },
   { binary = "deve-core::commands", test = "decode::alias_reserved" },
   { binary = "deve-core::commands", test = "decode::anchor_name_length" },
+  { binary = "deve-core::commands", test = "decode::field_error_precedes_request_lookup" },
   { binary = "deve-core::commands", test = "decode::field_priority" },
   { binary = "deve-core::commands", test = "decode::message_too_long" },
   { binary = "deve-core::commands", test = "decode::pending_methods_are_unrecorded" },
@@ -2049,7 +2050,11 @@ tests = [
   { binary = "deve-core::commands", test = "tree_create::parent_document" },
   { binary = "deve-core::commands", test = "tree_create::parent_unplaced" },
   { binary = "deve-core::commands", test = "tree_create::stale_creation_uses_current_visible_tree_heads" },
+  { binary = "deve-core::oracle_commands", test = "anchor_head_is_not_contained" },
+  { binary = "deve-core::oracle_commands", test = "concurrent_moves_replay_by_timestamp" },
   { binary = "deve-core::oracle_commands", test = "create_against_oracle" },
+  { binary = "deve-core::oracle_commands", test = "grant_dominated_through_auth_deps" },
+  { binary = "deve-core::oracle_commands", test = "proposal_sees_main" },
 ]
 
 [[flows]]
@@ -2067,7 +2072,7 @@ mode = "automated"
 lane = "pr"
 packages = ["deve"]
 inputs = ["scripts/check-product-features.sh"]
-external = { artifact = "target/acceptance/{source_sha}/p5-6/product_features.json", command = "scripts/check-product-features.sh", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "selections", "dependency_trees"] }
+external = { artifact = "target/acceptance/{source_sha}/p5-6/product_features.json", command = "export CRATE=deve-core\nscripts/check-product-features.sh", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "selections", "dependency_trees"] }
 
 [[flows]]
 id = "product_features_unknown_package"
@@ -2522,7 +2527,7 @@ lane = "pr"
 
 [[flows]]
 id = "engine_field_priority"
-outcome = "With multiple malformed fields, decoding returns -32602 for the first in parameter order before settlement and an independent read finds no record."
+outcome = "With multiple malformed fields, the command answers the typed field error (InvalidParams with its reason) of the first in parameter order, before any clock read or settlement, and an independent read finds no record."
 surface = "engine"
 audience = "both"
 phase = "2"
@@ -2549,9 +2554,14 @@ due = "P5-6"
 spec = "docs/work/2-s2.md#2.5 Tree commands"
 quote = "or the command is refused with `NodeNotInBase`"
 covers = ["C6", "T8"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "tree_create::containment_before_state" },
+]
 
 [[flows]]
 id = "engine_tree_node_unplaced"

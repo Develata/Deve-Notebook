@@ -1,10 +1,19 @@
 //! The builder's command path against Claude's independent command oracle
 //! (P5-6 step 1): seeded random stores of grants (leases, revocations,
-//! dominated and sibling grants, unbound authors) and tree histories (trashed
-//! directories, documents), then `doc.create`/`dir.create` commands with
-//! random sessions, authors, parents, names, bases and clock readings. Each
-//! answer must equal the oracle's decision: the unrecorded code, the recorded
-//! code, or the exact op, compared by its `OpId` (so every field and byte).
+//! dominated and sibling grants, grants dominated through `auth_deps`,
+//! unbound authors) and tree histories (trashed directories, documents, a
+//! proposal branch), then `doc.create`/`dir.create` commands with random
+//! sessions, authors, branches, parents, names, bases and clock readings; and
+//! fixed cases for B5's visibility and 1a's replay order.
+//!
+//! Each answer must equal the oracle's decision whole (2-p5.md, "The oracle"):
+//! - unrecorded: the code, no signature, and no record on an independent read;
+//! - refused: the code, no failing frame, zero ops, the detail's tag and bytes,
+//!   no signature, and the same receipt on an independent read;
+//! - committed: the receipt's one new op and its `Created` detail, exactly one
+//!   signature, over the oracle's body; and the builder's frame and the
+//!   oracle's, each given to its own copy of the reference `Ledger` holding
+//!   the same history, are both admitted.
 
 #[path = "../../../deve-ledger/tests/common/mod.rs"]
 mod common;
@@ -14,12 +23,15 @@ mod oracle;
 mod support;
 
 use deve_core::{CommandAnswer, DeviceSigner, Engine};
-use deve_ledger::store::codec::RequestKey;
+use deve_ledger::store::codec::{self, Detail, ReceiptOp, RequestKey};
 use deve_ledger::store::{
-    CommandSettlement, DeliverySliceLimits, DeviceSignError, Options, ReceiptState, Settlement,
-    Store,
+    CommandSettlement, DeliverySliceLimits, DeviceSignError, Options, Receipt, ReceiptState,
+    RequestStatus, Settlement, Store,
 };
-use deve_ledger::{Descriptor, Response, State, encode, encode_frame, op_id, sign_op};
+use deve_ledger::{
+    Descriptor, Ledger, Response, State, decode_body, encode, encode_frame, op_id, parse_frame,
+    sign_op,
+};
 use deve_model::request::{Command, CommandBase, RequestV1};
 use deve_model::{
     ActorId, ActorKind, AuthorEntry, BranchId, Caps, Frontier, Grant, IntentId, NodeId, NodeKind,
@@ -27,19 +39,58 @@ use deve_model::{
     TreeMove,
 };
 use oracle::{Create, Decision};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
-use support::{World as Fixtures, actor, key, repo, seed};
+use support::{World as Fixtures, actor, branch, key, repo, seed, unhex};
 
 const CLOCK: deve_ledger::store::Clock<'static> = &|| Some(100);
 
-struct TestSigner(&'static str);
+fn p5_vectors() -> &'static serde_json::Value {
+    static V: OnceLock<serde_json::Value> = OnceLock::new();
+    V.get_or_init(|| {
+        serde_json::from_str(include_str!(
+            "../../../../docs/research/2026-12-15-p5-vectors/vectors.json"
+        ))
+        .unwrap()
+    })
+}
 
-impl DeviceSigner for TestSigner {
+fn fixtures() -> &'static Fixtures {
+    static W: OnceLock<Fixtures> = OnceLock::new();
+    W.get_or_init(Fixtures::build)
+}
+
+/// A B5 fixture's frame, or P5's host grant `gH`.
+fn fixture(name: &str) -> Vec<u8> {
+    if name == "gH" {
+        let body = unhex(
+            p5_vectors()["p5_fixture_ops"]["gH"]["body"]
+                .as_str()
+                .unwrap(),
+        );
+        return encode_frame(&body, &sign_op(&seed("R"), &body));
+    }
+    let f = fixtures().get(name);
+    encode_frame(&f.body, &f.signature)
+}
+
+/// Every body the device signed, with its signature, in order.
+type Signed = (Vec<u8>, [u8; 64]);
+
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<Signed>>>);
+
+struct Recorder(&'static str, Log);
+
+impl DeviceSigner for Recorder {
     fn public_key(&self) -> SignerKey {
         key(self.0)
     }
     fn sign_op_body(&self, body: &[u8]) -> Result<[u8; 64], DeviceSignError> {
-        Ok(sign_op(&seed(self.0), body))
+        let signature = sign_op(&seed(self.0), body);
+        self.1.0.lock().unwrap().push((body.to_vec(), signature));
+        Ok(signature)
     }
 }
 
@@ -61,18 +112,24 @@ impl SplitMix64 {
     }
 }
 
-/// One store under test: the engine and the oracle's copy of its ops.
+/// One store under test: the engine, the oracle's copy of its ops, and the
+/// reference `Ledger` holding the same history.
 struct Case {
     _dir: tempfile::TempDir,
     engine: Engine,
     world: oracle::World,
+    ledger: Ledger,
+    log: Log,
+    genesis: OpId,
     governance_head: OpId,
     next_intent: u64,
     next_request: u64,
 }
 
 impl Case {
-    fn new() -> Self {
+    /// A store bootstrapped by `frames[0]`, a genesis grant, then the rest
+    /// delivered in order; each must be admitted.
+    fn with_frames(frames: &[Vec<u8>]) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let descriptor = Descriptor {
             root_key: key("R"),
@@ -86,43 +143,54 @@ impl Case {
             CLOCK,
         )
         .unwrap();
+        let log = Log::default();
         let mut engine = Engine::new(
             store,
             dir.path(),
             u64::MAX,
-            Box::new(TestSigner("K")),
+            Box::new(Recorder("K", log.clone())),
             Box::new(|| Some(0)),
         )
         .unwrap();
-        // Bootstrap with B5's genesis grant g1 (grantee D1, authors E and P).
-        let fixtures = Fixtures::build();
-        let g1 = fixtures.get("g1");
-        let frame = encode_frame(&g1.body, &g1.signature);
-        let inputs = [frame.as_slice()];
+        let inputs = [frames[0].as_slice()];
         let digest = RequestV1::signed_entry(repo("R1"), &inputs)
             .unwrap()
             .digest();
-        let key = RequestKey {
+        let entry = RequestKey {
             creating_key: key("D1"),
             request_id: [0; 16],
         };
         match engine
-            .settle_entry(key, repo("R1"), digest, &inputs, CLOCK)
+            .settle_entry(entry, repo("R1"), digest, &inputs, CLOCK)
             .unwrap()
         {
             Settlement::Receipt(r) => assert_eq!(r.state, ReceiptState::Committed),
             other => panic!("bootstrap: {other:?}"),
         }
+        let mut ledger = Ledger::new(repo("R1"), &descriptor, &[1]).unwrap();
+        assert_eq!(ledger.deliver(&frames[0]), Response::New(State::Admitted));
+        let genesis = op_id(parse_frame(&frames[0]).unwrap().body);
         let mut world = oracle::World::default();
-        world.insert(g1.id, g1.op.clone());
-        Self {
+        world.insert(genesis, decode(&frames[0]));
+        let mut case = Self {
             _dir: dir,
             engine,
             world,
-            governance_head: g1.id,
+            ledger,
+            log,
+            genesis,
+            governance_head: genesis,
             next_intent: 1,
             next_request: 1,
+        };
+        for frame in &frames[1..] {
+            case.admit(frame);
         }
+        case
+    }
+
+    fn new() -> Self {
+        Self::with_frames(&[fixture("g1")])
     }
 
     fn intent(&mut self) -> IntentId {
@@ -130,11 +198,9 @@ impl Case {
         IntentId::from_u64(10_000 + self.next_intent)
     }
 
-    /// Delivers one op signed by `signer`, which must be admitted.
-    fn deliver(&mut self, op: Op, signer: &str) -> OpId {
-        let body = encode(&op);
-        let id = op_id(&body);
-        let frame = encode_frame(&body, &sign_op(&seed(signer), &body));
+    /// Delivers one frame, which the engine and the reference ledger must
+    /// both admit.
+    fn admit(&mut self, frame: &[u8]) -> OpId {
         let limits = DeliverySliceLimits {
             frames: usize::MAX,
             bytes: usize::MAX,
@@ -142,18 +208,21 @@ impl Case {
         };
         let slice = self
             .engine
-            .deliver_product_slice(&[frame.as_slice()], limits, CLOCK)
+            .deliver_product_slice(&[frame], limits, CLOCK)
             .unwrap();
-        assert_eq!(
-            slice.responses,
-            vec![Response::New(State::Admitted)],
-            "{op:?}"
-        );
-        self.world.insert(id, op);
+        assert_eq!(slice.responses, vec![Response::New(State::Admitted)]);
+        assert_eq!(self.ledger.deliver(frame), Response::New(State::Admitted));
+        let id = op_id(parse_frame(frame).unwrap().body);
+        self.world.insert(id, decode(frame));
         id
     }
 
-    fn governance(&mut self, parents: Frontier, payload: Payload) -> OpId {
+    fn deliver(&mut self, op: Op, signer: &str) -> OpId {
+        let body = encode(&op);
+        self.admit(&encode_frame(&body, &sign_op(&seed(signer), &body)))
+    }
+
+    fn governance(&mut self, parents: Frontier, auth_deps: Frontier, payload: Payload) -> OpId {
         let intent = self.intent();
         let op = Op {
             rules: 1,
@@ -165,7 +234,7 @@ impl Case {
             grant: None,
             intent,
             parents,
-            auth_deps: Frontier::root(),
+            auth_deps,
             payload,
         };
         self.deliver(op, "R")
@@ -186,21 +255,20 @@ impl Case {
         let caps = *rng.pick(&[Caps::ALL_V1, Caps::ALL_V1, Caps::TREE, Caps::TEXT]);
         let lease_term = *rng.pick(&[0, 0, 50, 100]);
         let main = rng.below(8) != 0;
-        // A sibling of the earlier grants, or one that dominates them.
-        let parents = if rng.below(2) == 0 {
-            [self
-                .world
-                .ops
-                .keys()
-                .copied()
-                .find(|id| self.is_genesis(*id))
-                .unwrap()]
-            .into()
-        } else {
-            [self.governance_head].into()
+        // A sibling of the earlier grants, one that dominates them through
+        // `parents`, or one that dominates them through `auth_deps` only.
+        let (parents, auth_deps) = match rng.below(3) {
+            0 => ([self.genesis].into(), Frontier::root()),
+            1 => ([self.governance_head].into(), Frontier::root()),
+            // The two sets must be disjoint (B5's `Deps`).
+            _ if self.governance_head != self.genesis => {
+                ([self.genesis].into(), [self.governance_head].into())
+            }
+            _ => ([self.genesis].into(), Frontier::root()),
         };
         let id = self.governance(
             parents,
+            auth_deps,
             Payload::Grant(Grant {
                 grantee: key("K"),
                 authors,
@@ -216,13 +284,10 @@ impl Case {
         id
     }
 
-    fn is_genesis(&self, id: OpId) -> bool {
-        matches!(&self.world.ops[&id].payload, Payload::Grant(g) if g.grantee == key("D1"))
-    }
-
     fn revoke(&mut self, grant: OpId) {
         let id = self.governance(
             [grant].into(),
+            Frontier::root(),
             Payload::Revocation(Revocation {
                 grant,
                 reason: RevocationReason::Revoked,
@@ -231,26 +296,24 @@ impl Case {
         self.governance_head = id;
     }
 
-    /// A tree move by `D1` for author `P` under `g1`, on the current heads.
-    fn peer_move(&mut self, child: NodeRef, new_parent: NodeId, name: &str) -> OpId {
-        let g1 = self
-            .world
-            .ops
-            .keys()
-            .copied()
-            .find(|id| self.is_genesis(*id))
-            .unwrap();
-        let parents: Frontier = self.world.tree_heads().into_iter().collect();
+    /// A `MAIN` tree move by `D1` for author `P` under the genesis grant.
+    fn peer_move_on(
+        &mut self,
+        parents: Frontier,
+        intent: IntentId,
+        child: NodeRef,
+        new_parent: NodeId,
+        name: &str,
+    ) -> OpId {
         let past: std::collections::BTreeSet<OpId> = parents
             .iter()
             .flat_map(|h| self.world.closure_l(*h))
             .collect();
-        let auth_deps: Frontier = if past.contains(&g1) {
+        let auth_deps: Frontier = if past.contains(&self.genesis) {
             Frontier::root()
         } else {
-            [g1].into()
+            [self.genesis].into()
         };
-        let intent = self.intent();
         let op = Op {
             rules: 1,
             repo: repo("R1"),
@@ -258,7 +321,7 @@ impl Case {
             branch: BranchId::MAIN,
             signer: key("D1"),
             author: actor("P"),
-            grant: Some(g1),
+            grant: Some(self.genesis),
             intent,
             parents,
             auth_deps,
@@ -271,61 +334,177 @@ impl Case {
         self.deliver(op, "D1")
     }
 
-    /// The engine's answer, reduced to an [`Outcome`].
-    fn command(
+    fn peer_move(&mut self, child: NodeRef, new_parent: NodeId, name: &str) -> OpId {
+        let parents = self.world.tree_heads(BranchId::MAIN).into_iter().collect();
+        let intent = self.intent();
+        self.peer_move_on(parents, intent, child, new_parent, name)
+    }
+
+    /// Runs one command and checks the builder's whole outcome against the
+    /// oracle's decision; returns the outcome's label.
+    fn check(
         &mut self,
         session: SignerKey,
         now_ms: Option<u64>,
         request: &RequestV1<'_>,
-    ) -> Outcome {
+        decision: Decision,
+        what: &str,
+    ) -> String {
         self.next_request += 1;
         let mut request_id = [0; 16];
         request_id[..8].copy_from_slice(&self.next_request.to_be_bytes());
+        let key = RequestKey {
+            creating_key: session,
+            request_id,
+        };
         self.engine.test_set_clock(Box::new(move || now_ms));
-        match self.engine.command(session, request_id, request).unwrap() {
-            CommandAnswer::Settled(CommandSettlement::Unrecorded(code)) => {
-                Outcome::Unrecorded(code.name().into())
+        let answer = self.engine.command(session, request_id, request).unwrap();
+        let signed: Vec<_> = std::mem::take(&mut *self.log.0.lock().unwrap());
+        let status = self.engine.request_status(key, request.digest()).unwrap();
+        let CommandAnswer::Settled(answer) = answer else {
+            panic!("{what}: field error {answer:?}")
+        };
+        match decision {
+            Decision::Unrecorded(code) => {
+                let CommandSettlement::Unrecorded(got) = answer else {
+                    panic!("{what}: want unrecorded {code}, got {answer:?}")
+                };
+                assert_eq!(got.name(), code, "{what}");
+                assert!(signed.is_empty(), "{what}: signed");
+                assert_eq!(status, RequestStatus::Unknown, "{what}");
+                code.into()
             }
-            CommandAnswer::Settled(CommandSettlement::Settled {
-                settlement: Settlement::Receipt(receipt),
-                commit,
-            }) => match receipt.state {
-                ReceiptState::Committed => {
-                    let ids: Vec<OpId> = commit
-                        .expect("a new commit")
-                        .admissions
-                        .iter()
-                        .map(|a| a.id)
-                        .collect();
-                    Outcome::Committed(ids)
+            Decision::Refused(code, detail) => {
+                let r = receipt(answer, what);
+                assert_eq!(
+                    r.state,
+                    ReceiptState::Rejected {
+                        code: code.into(),
+                        failing: None,
+                    },
+                    "{what}"
+                );
+                assert_eq!(r.op_count, 0, "{what}");
+                assert!(r.inline_ops.is_empty(), "{what}");
+                check_detail(&r, &detail, what);
+                assert!(signed.is_empty(), "{what}: signed");
+                assert_eq!(status, RequestStatus::Receipt(r), "{what}");
+                code.into()
+            }
+            Decision::Plan(op) => {
+                let body = encode(&op);
+                let id = op_id(&body);
+                let r = receipt(answer, what);
+                assert_eq!(r.state, ReceiptState::Committed, "{what}");
+                assert_eq!(r.op_count, 1, "{what}");
+                assert_eq!(r.inline_ops, vec![ReceiptOp { id, new: true }], "{what}");
+                check_detail(&r, &Detail::Created(NodeId(id.0)), what);
+                assert_eq!(status, RequestStatus::Receipt(r), "{what}");
+                assert_eq!(signed.len(), 1, "{what}: signatures");
+                let (got_body, got_signature) = &signed[0];
+                assert_eq!(got_body, &body, "{what}: signed body");
+                let ours = encode_frame(&body, &sign_op(&seed("K"), &body));
+                let theirs = encode_frame(got_body, got_signature);
+                let mut reference = self.ledger.clone();
+                assert_eq!(
+                    reference.deliver(&ours),
+                    Response::New(State::Admitted),
+                    "{what}: the oracle's frame"
+                );
+                assert_eq!(
+                    self.ledger.deliver(&theirs),
+                    Response::New(State::Admitted),
+                    "{what}: the builder's frame"
+                );
+                self.world.insert(id, *op);
+                if self.world.ops[&id].auth_deps.is_empty() {
+                    "committed, no witness".into()
+                } else {
+                    "committed, grant witness".into()
                 }
-                ReceiptState::Rejected { code, .. } => Outcome::Refused(code),
-            },
-            other => panic!("unexpected answer: {other:?}"),
+            }
         }
     }
-}
 
-/// A command's observable outcome.
-#[derive(Debug, Eq, PartialEq)]
-enum Outcome {
-    Unrecorded(String),
-    Refused(String),
-    /// The admitted ops' IDs, in order.
-    Committed(Vec<OpId>),
-}
-
-fn expected(decision: &Decision) -> Outcome {
-    match decision {
-        Decision::Unrecorded(code) => Outcome::Unrecorded((*code).into()),
-        Decision::Refused(code) => Outcome::Refused((*code).into()),
-        Decision::Plan(op) => Outcome::Committed(vec![op_id(&encode(op))]),
+    /// One creation command, decided by the oracle and checked.
+    #[allow(clippy::too_many_arguments)]
+    fn create(
+        &mut self,
+        session: SignerKey,
+        author: ActorId,
+        on: BranchId,
+        base: Frontier,
+        parent: NodeId,
+        name: &str,
+        kind: NodeKind,
+        now_ms: Option<u64>,
+    ) -> (Decision, String) {
+        let intent = self.intent();
+        let command_base = CommandBase {
+            branch: on,
+            base: base.clone(),
+            intent,
+        };
+        let command = match kind {
+            NodeKind::Doc => Command::DocCreate {
+                parent,
+                base: command_base,
+                name,
+            },
+            NodeKind::Dir => Command::DirCreate {
+                parent,
+                base: command_base,
+                name,
+            },
+        };
+        let request = RequestV1::command(repo("R1"), author, command).unwrap();
+        let decision = self.world.create(&Create {
+            repo: repo("R1"),
+            host_key: key("K"),
+            session_key: session,
+            author,
+            branch: on,
+            base: &base,
+            intent,
+            parent,
+            name,
+            kind,
+            now_ms,
+        });
+        let what =
+            format!("{kind:?} {name:?} under {parent:?} on {on:?}, base {base:?}, now {now_ms:?}");
+        let label = self.check(session, now_ms, &request, decision.clone(), &what);
+        (decision, label)
     }
 }
+
+fn decode(frame: &[u8]) -> Op {
+    decode_body(parse_frame(frame).unwrap().body).unwrap().op
+}
+
+fn receipt(answer: CommandSettlement, what: &str) -> Receipt {
+    let CommandSettlement::Settled {
+        settlement: Settlement::Receipt(r),
+        ..
+    } = answer
+    else {
+        panic!("{what}: want a receipt, got {answer:?}")
+    };
+    r
+}
+
+fn check_detail(r: &Receipt, detail: &Detail, what: &str) {
+    let (tag, bytes) = codec::encode_detail(detail).unwrap();
+    assert_eq!(r.detail_tag, tag, "{what}: detail tag");
+    assert_eq!(r.inline_detail.as_ref(), Some(&bytes), "{what}: {detail:?}");
+}
+
+/// Outcome labels, per method.
+type Seen = BTreeMap<(NodeKind, String), usize>;
 
 /// One seeded scenario: a governance prefix, then commands interleaved with
 /// peer tree moves.
-fn scenario(seed_value: u64, seen: &mut std::collections::BTreeMap<String, usize>) {
+fn scenario(seed_value: u64, seen: &mut Seen, facets: &mut BTreeMap<&'static str, usize>) {
     let mut rng = SplitMix64(seed_value);
     let mut case = Case::new();
     let mut grants = Vec::new();
@@ -338,12 +517,13 @@ fn scenario(seed_value: u64, seen: &mut std::collections::BTreeMap<String, usize
         }
     }
     let names = ["a", "b", "c"];
+    let proposal = branch("B");
     for step in 0..24 {
-        let tree = case.world.tree();
-        let nodes: Vec<NodeId> = tree.keys().copied().collect();
-        // Now and then a peer trashes a node or creates a document.
-        if !nodes.is_empty() && rng.below(6) == 0 {
-            let n = *rng.pick(&nodes);
+        let tree = case.world.tree(BranchId::MAIN);
+        let main_nodes: Vec<NodeId> = tree.keys().copied().collect();
+        // Now and then a peer trashes a node or creates a document on MAIN.
+        if !main_nodes.is_empty() && rng.below(6) == 0 {
+            let n = *rng.pick(&main_nodes);
             let name = tree[&n].1.clone();
             case.peer_move(NodeRef::Existing(n), NodeId::TRASH, &name);
             continue;
@@ -353,6 +533,14 @@ fn scenario(seed_value: u64, seen: &mut std::collections::BTreeMap<String, usize
             case.peer_move(NodeRef::New(NodeKind::Doc), NodeId::ROOT, name);
             continue;
         }
+        let on = if rng.below(4) == 0 {
+            proposal
+        } else {
+            BranchId::MAIN
+        };
+        let nodes: Vec<NodeId> = case.world.tree(on).keys().copied().collect();
+        // Any tree op, on either branch: one only the proposal sees is not
+        // visible on MAIN.
         let tree_ops: Vec<OpId> = case
             .world
             .ops
@@ -365,7 +553,7 @@ fn scenario(seed_value: u64, seen: &mut std::collections::BTreeMap<String, usize
             1 if !tree_ops.is_empty() => [*rng.pick(&tree_ops)].into(),
             2 => [OpId([0x5a; 32])].into(),
             3 => [grants[0]].into(),
-            _ => case.world.tree_heads().into_iter().collect(),
+            _ => case.world.tree_heads(on).into_iter().collect(),
         };
         let parent = match rng.below(8) {
             0 => NodeId::TRASH,
@@ -394,64 +582,57 @@ fn scenario(seed_value: u64, seen: &mut std::collections::BTreeMap<String, usize
             Some(99_999),
             Some(100_000),
         ]);
-        let intent = case.intent();
-        let command_base = CommandBase {
-            branch: BranchId::MAIN,
-            base: base.clone(),
-            intent,
-        };
-        let command = match kind {
-            NodeKind::Doc => Command::DocCreate {
-                parent,
-                base: command_base,
-                name,
-            },
-            NodeKind::Dir => Command::DirCreate {
-                parent,
-                base: command_base,
-                name,
-            },
-        };
-        let request = RequestV1::command(repo("R1"), author, command).unwrap();
-        let decision = case.world.create(&Create {
-            repo: repo("R1"),
-            host_key: key("K"),
-            session_key: session,
-            author,
-            branch: BranchId::MAIN,
-            base: &base,
-            intent,
-            parent,
-            name,
-            kind,
-            now_ms,
+        let hidden = on == BranchId::MAIN
+            && base
+                .iter()
+                .any(|h| case.world.ops.get(h).is_some_and(|o| o.branch == proposal));
+        let (decision, label) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            case.create(session, author, on, base, parent, name, kind, now_ms)
+        }))
+        .unwrap_or_else(|e| {
+            eprintln!("seed {seed_value}, step {step}");
+            std::panic::resume_unwind(e)
         });
-        let got = case.command(session, now_ms, &request);
-        assert_eq!(
-            got,
-            expected(&decision),
-            "seed {seed_value}, step {step}: {kind:?} {name:?} under {parent:?}, base {base:?}, now {now_ms:?}"
-        );
-        let label = match &got {
-            Outcome::Unrecorded(c) | Outcome::Refused(c) => c.clone(),
-            Outcome::Committed(_) => "committed".into(),
+        let facet = match &decision {
+            Decision::Refused("NameExists", Detail::TreePositions(v)) if v.len() > 1 => {
+                Some("NameExists, several holders")
+            }
+            Decision::Refused("UnknownBase", _) if hidden => {
+                Some("UnknownBase, a head only the proposal sees")
+            }
+            Decision::Plan(op) if op.branch == proposal => Some("committed on the proposal"),
+            _ => None,
         };
-        *seen.entry(label).or_default() += 1;
-        if let Decision::Plan(op) = decision {
-            case.world.insert(op_id(&encode(&op)), *op);
+        if let Some(f) = facet {
+            *facets.entry(f).or_default() += 1;
         }
+        *seen.entry((kind, label)).or_default() += 1;
     }
 }
 
 #[test]
 fn create_against_oracle() {
-    let mut seen = std::collections::BTreeMap::new();
+    let mut seen = Seen::new();
+    let mut facets = BTreeMap::new();
     for seed_value in 0..64 {
-        scenario(seed_value, &mut seen);
+        scenario(seed_value, &mut seen, &mut facets);
     }
-    // Every outcome the oracle models is reached.
+    eprintln!(
+        "{seen:#?}
+{facets:#?}"
+    );
+    for f in [
+        "NameExists, several holders",
+        "UnknownBase, a head only the proposal sees",
+        "committed on the proposal",
+    ] {
+        assert!(facets.contains_key(f), "{f} never reached");
+    }
+    // Every outcome the oracle models is reached by each method; a committed
+    // op both with and without the grant as its witness.
     let all = [
-        "committed",
+        "committed, no witness",
+        "committed, grant witness",
         "AuthorNotBound",
         "CommandNeedsHostSession",
         "ClockUnavailable",
@@ -464,8 +645,225 @@ fn create_against_oracle() {
         "SigningRefused:LeaseExpired",
         "SigningRefused:NoGrant",
     ];
-    eprintln!("{seen:?}");
-    for code in all {
-        assert!(seen.contains_key(code), "{code} never reached: {seen:?}");
+    for kind in [NodeKind::Doc, NodeKind::Dir] {
+        for code in all {
+            assert!(
+                seen.contains_key(&(kind, code.to_string())),
+                "{kind:?}: {code} never reached"
+            );
+        }
     }
+    let labels: std::collections::BTreeSet<&str> = seen.keys().map(|(_, l)| l.as_str()).collect();
+    assert!(
+        labels.iter().all(|l| all.contains(l)),
+        "an outcome outside the modelled list: {labels:?}"
+    );
+}
+
+/// `store_S`: `g1`, `gH`, `c0`, `t0`, `m1`.
+fn store_s(extra: &[Vec<u8>]) -> Case {
+    let mut frames: Vec<Vec<u8>> = ["g1", "gH", "c0", "t0", "m1"]
+        .iter()
+        .map(|n| fixture(n))
+        .collect();
+    frames.extend_from_slice(extra);
+    Case::with_frames(&frames)
+}
+
+fn plan_grant(d: &Decision) -> OpId {
+    match d {
+        Decision::Plan(op) => op.grant.unwrap(),
+        other => panic!("want a plan: {other:?}"),
+    }
+}
+
+/// B5 §B.3: an anchor has no branch view, so a base naming one is not
+/// contained, even on `MAIN`.
+#[test]
+fn anchor_head_is_not_contained() {
+    let mut case = store_s(&[fixture("AN3")]);
+    let anchor = op_id(parse_frame(&fixture("AN3")).unwrap().body);
+    let (d, _) = case.create(
+        key("K"),
+        actor("P"),
+        BranchId::MAIN,
+        [anchor].into(),
+        NodeId::ROOT,
+        "new",
+        NodeKind::Doc,
+        Some(1000),
+    );
+    assert_eq!(d, Decision::Refused("UnknownBase", Detail::None));
+}
+
+/// B5 §B.3: a proposal sees `MAIN`'s tree ops, so `m1` is a valid base on
+/// `B`, and the move is built on `MAIN`'s heads.
+#[test]
+fn proposal_sees_main() {
+    let mut case = store_s(&[]);
+    let m1 = op_id(parse_frame(&fixture("m1")).unwrap().body);
+    let (d, _) = case.create(
+        key("K"),
+        actor("P"),
+        branch("B"),
+        [m1].into(),
+        NodeId::ROOT,
+        "new",
+        NodeKind::Dir,
+        Some(1000),
+    );
+    let Decision::Plan(op) = &d else {
+        panic!("{d:?}")
+    };
+    assert_eq!(op.parents, [m1].into());
+}
+
+/// 1a §3: concurrent moves apply in `(lamport, OpId)` order, not by ID among
+/// the ready ones. `X` and `Y` move one node from the same head; `Z` follows
+/// `X` and trashes it. With `Z < Y` by ID, a ready-set order would apply `Y`
+/// last and leave the node at `ROOT/taken`; the sorted replay leaves it in
+/// `TRASH`, so creating `ROOT/taken` succeeds.
+#[test]
+fn concurrent_moves_replay_by_timestamp() {
+    let mut case = store_s(&[]);
+    let head = case.peer_move(NodeRef::New(NodeKind::Dir), NodeId::ROOT, "n");
+    let node = NodeId(head.0);
+    // Choose intents so that X < Y and Z < Y by ID.
+    let body = |case: &Case, parents: Frontier, intent: u64, to: NodeId, name: &str| {
+        let past: std::collections::BTreeSet<OpId> = parents
+            .iter()
+            .flat_map(|h| case.world.closure_l(*h))
+            .collect();
+        let op = Op {
+            rules: 1,
+            repo: repo("R1"),
+            target: Target::Tree,
+            branch: BranchId::MAIN,
+            signer: key("D1"),
+            author: actor("P"),
+            grant: Some(case.genesis),
+            intent: IntentId::from_u64(intent),
+            parents,
+            auth_deps: if past.contains(&case.genesis) {
+                Frontier::root()
+            } else {
+                [case.genesis].into()
+            },
+            payload: Payload::Move(TreeMove {
+                child: NodeRef::Existing(node),
+                new_parent: to,
+                name: name.into(),
+            }),
+        };
+        op_id(&encode(&op))
+    };
+    let (mut xi, mut yi, mut zi) = (None, None, None);
+    'search: for x in 4000..4100 {
+        let xid = body(&case, [head].into(), x, NodeId::ROOT, "interim");
+        for y in 5000..5100 {
+            let yid = body(&case, [head].into(), y, NodeId::ROOT, "taken");
+            if xid > yid {
+                continue;
+            }
+            for z in 6000..6100 {
+                // X's past holds the genesis grant, so Z needs no witness.
+                let zop_id = {
+                    let op = Op {
+                        rules: 1,
+                        repo: repo("R1"),
+                        target: Target::Tree,
+                        branch: BranchId::MAIN,
+                        signer: key("D1"),
+                        author: actor("P"),
+                        grant: Some(case.genesis),
+                        intent: IntentId::from_u64(z),
+                        parents: [xid].into(),
+                        auth_deps: Frontier::root(),
+                        payload: Payload::Move(TreeMove {
+                            child: NodeRef::Existing(node),
+                            new_parent: NodeId::TRASH,
+                            name: "interim".into(),
+                        }),
+                    };
+                    op_id(&encode(&op))
+                };
+                if zop_id < yid {
+                    (xi, yi, zi) = (Some(x), Some(y), Some(z));
+                    break 'search;
+                }
+            }
+        }
+    }
+    let (x, y, z) = (xi.unwrap(), yi.unwrap(), zi.unwrap());
+    let xid = case.peer_move_on(
+        [head].into(),
+        IntentId::from_u64(x),
+        NodeRef::Existing(node),
+        NodeId::ROOT,
+        "interim",
+    );
+    let yid = case.peer_move_on(
+        [head].into(),
+        IntentId::from_u64(y),
+        NodeRef::Existing(node),
+        NodeId::ROOT,
+        "taken",
+    );
+    let zid = case.peer_move_on(
+        [xid].into(),
+        IntentId::from_u64(z),
+        NodeRef::Existing(node),
+        NodeId::TRASH,
+        "interim",
+    );
+    assert!(xid < yid && zid < yid);
+    assert_eq!(case.world.tree(BranchId::MAIN)[&node].0, NodeId::TRASH);
+    let (d, _) = case.create(
+        key("K"),
+        actor("P"),
+        BranchId::MAIN,
+        [yid, zid].into(),
+        NodeId::ROOT,
+        "taken",
+        NodeKind::Doc,
+        Some(1000),
+    );
+    assert!(matches!(d, Decision::Plan(_)), "{d:?}");
+}
+
+/// S2 §1.3: a grant whose `auth_deps` hold an older grant dominates it,
+/// though its `parents` do not; the command signs under the newer grant even
+/// when the older one has the smaller ID.
+#[test]
+fn grant_dominated_through_auth_deps() {
+    let gh = decode(&fixture("gH"));
+    let gh_id = op_id(&encode(&gh));
+    let g1 = op_id(parse_frame(&fixture("g1")).unwrap().body);
+    let newer = (3000..3100)
+        .map(|n| {
+            let mut op = gh.clone();
+            op.intent = IntentId::from_u64(n);
+            op.parents = [g1].into();
+            op.auth_deps = [gh_id].into();
+            op
+        })
+        .find(|op| op_id(&encode(op)) > gh_id)
+        .unwrap();
+    let newer_id = op_id(&encode(&newer));
+    let frame = {
+        let body = encode(&newer);
+        encode_frame(&body, &sign_op(&seed("R"), &body))
+    };
+    let mut case = store_s(&[frame]);
+    let (d, _) = case.create(
+        key("K"),
+        actor("P"),
+        BranchId::MAIN,
+        Frontier::root(),
+        NodeId::ROOT,
+        "x",
+        NodeKind::Doc,
+        Some(1000),
+    );
+    assert_eq!(plan_grant(&d), newer_id);
 }

@@ -37,8 +37,34 @@ impl DeviceSigner for Signer {
         key(self.0)
     }
     fn sign_op_body(&self, body: &[u8]) -> Result<[u8; 64], DeviceSignError> {
+        SIGNATURES.with(|n| n.set(n.get() + 1));
         Ok(sign_op(&seed(self.0), body))
     }
+}
+
+thread_local! {
+    static SIGNATURES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Signatures made by any harness `Signer` on this test's thread.
+fn signatures() -> usize {
+    SIGNATURES.with(|n| n.get())
+}
+
+/// The ROOT children named `name`, read from the tip.
+fn root_named(e: &mut Engine, name: &str) -> Vec<deve_core::Node> {
+    e.tree_list(
+        MAIN,
+        &At::Tip,
+        NodeId::ROOT,
+        None,
+        std::num::NonZeroUsize::MAX,
+    )
+    .unwrap()
+    .items
+    .into_iter()
+    .filter(|n| n.name == name)
+    .collect()
 }
 
 fn vectors() -> &'static serde_json::Value {

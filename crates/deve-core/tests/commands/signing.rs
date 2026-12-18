@@ -52,15 +52,18 @@ fn session_checks() {
         run(&mut e, req("K", 2), &bad),
         CommandSettlement::Unrecorded(Code::AuthorNotBound)
     );
+    assert_eq!(signatures(), 0);
     let mut e = db.reopen(e);
     absent(&e, req("D2", 1), &r);
     absent(&e, req("K", 2), &bad);
     let ok = committed(&mut e, 1, &r);
+    assert_eq!(signatures(), 1);
     // A matching host receipt under the same ID cannot cross namespaces.
     assert_eq!(
         run(&mut e, req("D2", 1), &r),
         CommandSettlement::Unrecorded(Code::CommandNeedsHostSession)
     );
+    assert_eq!(signatures(), 1);
     let e = db.reopen(e);
     persisted(&e, &ok);
     absent(&e, req("D2", 1), &r);
@@ -75,6 +78,7 @@ fn session_checks() {
         run(&mut e, req("D1", 1), &r),
         CommandSettlement::Unrecorded(Code::AuthorNotBound)
     );
+    assert_eq!(signatures(), 1);
     absent(&db.reopen(e), req("D1", 1), &r);
 }
 
@@ -138,7 +142,9 @@ fn lease_deadline_after_restart() {
         Some(9999)
     );
     e.test_set_clock(Box::new(|| Some(10000)));
+    let signed = signatures();
     let expired = receipt(run(&mut e, req("K", 2), &create("after")));
+    assert_eq!(signatures(), signed);
     rejected(
         &expired,
         Code::SigningRefusedLeaseExpired,
@@ -195,11 +201,13 @@ fn clock_unavailable_unrecorded() {
         run(&mut e, req("K", 1), &r),
         CommandSettlement::Unrecorded(Code::ClockUnavailable)
     );
+    assert_eq!(signatures(), 0);
     let mut e = db.reopen(e);
     absent(&e, req("K", 1), &r);
     let ok = committed(&mut e, 1, &r);
     e.test_set_clock(Box::new(|| None));
     let conflict = receipt(run(&mut e, req("K", 2), &r));
+    assert_eq!(signatures(), 1);
     assert!(matches!(&conflict.state,ReceiptState::Rejected {code,..} if code=="NameExists"));
     let g = signed(&grant(18, 0, [id(&leased())].into()), "R");
     assert_eq!(deliver(&mut e, &g), Response::New(State::Admitted));

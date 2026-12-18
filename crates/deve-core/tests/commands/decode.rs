@@ -194,15 +194,17 @@ fn field_priority() {
 #[test]
 fn whole_before_v1() {
     for merge in [false, true] {
-        check(
-            Command::DocEdit {
-                doc: NodeId([1; 32]),
-                base: base(1),
-                merge,
-                input: EditInput::Whole(""),
-            },
-            Some(FieldError::InvalidParams(None)),
-        );
+        for draft in ["", "a whole draft"] {
+            check(
+                Command::DocEdit {
+                    doc: NodeId([1; 32]),
+                    base: base(1),
+                    merge,
+                    input: EditInput::Whole(draft),
+                },
+                Some(FieldError::InvalidParams(None)),
+            );
+        }
     }
     check(
         Command::DocEdit {
@@ -213,4 +215,30 @@ fn whole_before_v1() {
         },
         None,
     );
+}
+
+#[test]
+fn field_error_precedes_request_lookup() {
+    // A recorded entry (a duplicate of an admitted op) holds the key.
+    let db = Db::host();
+    let mut e = db.engine();
+    let k = req("D1", 9);
+    let held = entry(&mut e, k, &[&fixture("c0")]);
+    let Settlement::Receipt(held) = held else {
+        panic!("{held:?}")
+    };
+    let r = request(Command::TreeDelete {
+        node: NodeId::ROOT,
+        base: base(1),
+    });
+    assert_eq!(
+        e.command(k.creating_key, k.request_id, &r).unwrap(),
+        CommandAnswer::FieldError(FieldError::InvalidParams(Some(ReservedNode)))
+    );
+    let e = db.reopen(e);
+    assert_eq!(
+        e.request_status(k, r.digest()).unwrap(),
+        RequestStatus::RequestConflict
+    );
+    persisted(&e, &held);
 }

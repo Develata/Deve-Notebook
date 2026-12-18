@@ -1,22 +1,26 @@
 //! Claude's independent command oracle (P5-6, step 1): the session checks,
 //! grant selection with leases and the clock, `parents`, minimal `auth_deps`,
-//! and `doc.create`/`dir.create`.
+//! and `doc.create`/`dir.create` with their recorded details.
 //!
-//! Written from `docs/work/2-s2.md` §1.2, §1.3, §2.1, §2.5 and §2.6 and
-//! `docs/work/2-p5.md` (6a) only, never from the builder. It works on an
-//! explicit map of admitted ops: closures by depth-first search, grants and
-//! revocations by a scan, the tree by direct replay. Its scope:
-//! - every non-governance op is on `MAIN`;
-//! - the tree history holds only `Move`s, applied in a topological order with
-//!   ties by `OpId` (the differential builds a totally ordered tree history);
-//! - every revocation is admitted (no parked revocation);
+//! Written from `docs/work/2-s2.md` §1.2, §1.3, §2.1, §2.5 and §2.6,
+//! `docs/work/2-s1.md` §3 (detail tags `0x0002`, `0x0012`, `0x0013`),
+//! `docs/work/1b-b5.md` §B.3 (visibility) and `docs/work/1a-semantics.md` §3
+//! (the tree's sorted replay), never from the builder. It works on an explicit
+//! map of admitted ops: closures by depth-first search, grants and revocations
+//! by a scan, each tree by a sorted replay of its view. Its scope:
+//! - the tree history holds only `Move`s;
+//! - every op it holds is admitted, so a parked revocation never reaches it;
 //! - G9 is not modelled: the differential builds small bodies.
 
+use deve_ledger::store::codec::{Candidate, Detail, Position, SigningReason, TreePositions};
 use deve_model::{
     ActorId, BranchId, Caps, Frontier, IntentId, NodeId, NodeKind, NodeRef, Op, OpId, Payload,
     ProposalScope, RepoId, SignerKey, Target, TreeMove,
 };
 use std::collections::{BTreeMap, BTreeSet};
+
+/// A tree: each placed or trashed node's (parent, name, kind).
+pub type Tree = BTreeMap<NodeId, (NodeId, String, NodeKind)>;
 
 /// The admitted ops of one store, by ID.
 #[derive(Default)]
@@ -29,9 +33,9 @@ pub struct World {
 pub enum Decision {
     /// Row 5 or 8a: nothing recorded; the code's name.
     Unrecorded(&'static str),
-    /// Row 8: a recorded refusal, by its full code string (`Code::name`).
-    Refused(&'static str),
-    /// The op to sign, with the grant chosen.
+    /// Row 8: a recorded refusal, by its full code string, and its detail.
+    Refused(&'static str, Detail),
+    /// The op to sign; its receipt's detail is `Created` with its ID.
     Plan(Box<Op>),
 }
 
@@ -51,16 +55,15 @@ pub struct Create<'a> {
     pub now_ms: Option<u64>,
 }
 
-fn governance(op: &Op) -> bool {
-    matches!(op.payload, Payload::Grant(_) | Payload::Revocation(_))
+/// B5 §B.3: only text and tree ops have a branch view; a proposal sees
+/// `MAIN` too.
+pub fn visible(op: &Op, branch: BranchId) -> bool {
+    matches!(op.target, Target::Tree | Target::Doc(_))
+        && (op.branch == branch || (branch != BranchId::MAIN && op.branch == BranchId::MAIN))
 }
 
 impl World {
     pub fn insert(&mut self, id: OpId, op: Op) {
-        assert!(
-            governance(&op) || op.branch == BranchId::MAIN,
-            "oracle scope: MAIN only"
-        );
         self.ops.insert(id, op);
     }
 
@@ -81,50 +84,72 @@ impl World {
         ids.into_iter().flat_map(|id| self.closure_l(id)).collect()
     }
 
-    /// The tree's heads: tree ops that are no other tree op's parent.
-    pub fn tree_heads(&self) -> BTreeSet<OpId> {
-        let tree: Vec<(&OpId, &Op)> = self
-            .ops
+    /// The tree ops of `view(set, branch)`.
+    fn tree_view(&self, set: Option<&BTreeSet<OpId>>, branch: BranchId) -> BTreeMap<OpId, &Op> {
+        self.ops
             .iter()
-            .filter(|(_, o)| o.target == Target::Tree)
+            .filter(|(id, o)| {
+                o.target == Target::Tree && visible(o, branch) && set.is_none_or(|s| s.contains(id))
+            })
+            .map(|(id, o)| (*id, o))
+            .collect()
+    }
+
+    /// The current tree's heads on `branch`: its tree ops that are no other
+    /// such op's parent.
+    pub fn tree_heads(&self, branch: BranchId) -> BTreeSet<OpId> {
+        let view = self.tree_view(None, branch);
+        let parents: BTreeSet<OpId> = view
+            .values()
+            .flat_map(|o| o.parents.iter().copied())
             .collect();
-        let parents: BTreeSet<OpId> = tree
-            .iter()
-            .flat_map(|(_, o)| o.parents.iter().copied())
-            .collect();
-        tree.iter()
-            .map(|(id, _)| **id)
+        view.keys()
+            .copied()
             .filter(|id| !parents.contains(id))
             .collect()
     }
 
-    /// Direct replay of every tree `Move`: each node's (parent, name, kind).
-    /// A cyclic move is skipped.
-    pub fn tree(&self) -> BTreeMap<NodeId, (NodeId, String, NodeKind)> {
-        let mut left: BTreeMap<OpId, &Op> = self
-            .ops
-            .iter()
-            .filter(|(_, o)| o.target == Target::Tree)
-            .map(|(id, o)| (*id, o))
+    /// The current tree on `branch`.
+    pub fn tree(&self, branch: BranchId) -> Tree {
+        Self::replay(&self.tree_view(None, branch))
+    }
+
+    /// 1a §3's sorted replay: the moves in increasing `(lamport, OpId)`,
+    /// `lamport(e) = 1 + max lamport(parents)`; a move that would put a node
+    /// under itself or a descendant is skipped.
+    pub fn replay(view: &BTreeMap<OpId, &Op>) -> Tree {
+        fn lamport(id: OpId, view: &BTreeMap<OpId, &Op>, memo: &mut BTreeMap<OpId, u64>) -> u64 {
+            if let Some(&l) = memo.get(&id) {
+                return l;
+            }
+            let l = 1 + view[&id]
+                .parents
+                .iter()
+                .map(|p| lamport(*p, view, memo))
+                .max()
+                .unwrap_or(0);
+            memo.insert(id, l);
+            l
+        }
+        let mut memo = BTreeMap::new();
+        let mut order: Vec<(u64, OpId)> = view
+            .keys()
+            .map(|&id| (lamport(id, view, &mut memo), id))
             .collect();
-        let mut nodes: BTreeMap<NodeId, (NodeId, String, NodeKind)> = BTreeMap::new();
-        while let Some(next) = left
-            .iter()
-            .find(|(_, o)| o.parents.iter().all(|p| !left.contains_key(p)))
-            .map(|(id, _)| *id)
-        {
-            let op = left.remove(&next).unwrap();
+        order.sort_unstable();
+        let mut nodes = Tree::new();
+        for (_, id) in order {
             let Payload::Move(TreeMove {
                 child,
                 new_parent,
                 name,
-            }) = &op.payload
+            }) = &view[&id].payload
             else {
                 panic!("oracle scope: Move only");
             };
             let (node, kind) = match child {
-                NodeRef::New(kind) => (NodeId(next.0), *kind),
-                NodeRef::Existing(id) => (*id, nodes[id].2),
+                NodeRef::New(kind) => (NodeId(id.0), *kind),
+                NodeRef::Existing(n) => (*n, nodes[n].2),
             };
             let mut up = *new_parent;
             let mut cyclic = up == node;
@@ -139,30 +164,28 @@ impl World {
                 nodes.insert(node, (*new_parent, name.clone(), kind));
             }
         }
-        assert!(left.is_empty(), "acyclic history");
         nodes
     }
 
-    fn revoked(&self) -> BTreeSet<OpId> {
+    /// The admitted revocations of `grant`, by ID.
+    fn revocations(&self, grant: OpId) -> Vec<OpId> {
         self.ops
-            .values()
-            .filter_map(|o| match &o.payload {
-                Payload::Revocation(r) => Some(r.grant),
-                _ => None,
-            })
+            .iter()
+            .filter(|(_, o)| matches!(&o.payload, Payload::Revocation(r) if r.grant == grant))
+            .map(|(id, _)| *id)
             .collect()
     }
 
     /// S2 §1.2's bound author: the authors of the host key's admitted,
     /// unrevoked grants, when there is exactly one.
     pub fn bound_author(&self, host: SignerKey) -> Option<ActorId> {
-        let revoked = self.revoked();
         let authors: BTreeSet<ActorId> = self
             .ops
             .iter()
-            .filter(|(id, _)| !revoked.contains(id))
-            .filter_map(|(_, op)| match &op.payload {
-                Payload::Grant(g) if g.grantee == host => Some(g),
+            .filter_map(|(id, op)| match &op.payload {
+                Payload::Grant(g) if g.grantee == host && self.revocations(*id).is_empty() => {
+                    Some(g)
+                }
                 _ => None,
             })
             .flat_map(|g| g.authors.iter().map(|a| a.actor))
@@ -170,7 +193,8 @@ impl World {
         (authors.len() == 1).then(|| *authors.first().unwrap())
     }
 
-    /// S2 §1.3 and §2.6's grant choice; `Err` is the refusal.
+    /// S2 §1.3 and §2.6's grant choice; `Err` is the refusal, with S1 §3's
+    /// tag `0x0013` detail.
     pub fn select_grant(
         &self,
         host: SignerKey,
@@ -178,8 +202,7 @@ impl World {
         branch: BranchId,
         caps: u16,
         now_ms: Option<u64>,
-    ) -> Result<OpId, Decision> {
-        let revoked = self.revoked();
+    ) -> Result<OpId, Box<Decision>> {
         // Near-candidates: before revoked and expired grants are excluded.
         let near: Vec<(OpId, u64)> = self
             .ops
@@ -209,7 +232,7 @@ impl World {
         let mut clock_only = false;
         let mut cands = BTreeSet::new();
         for &(id, term) in &near {
-            if revoked.contains(&id) {
+            if !self.revocations(id).is_empty() {
                 continue;
             }
             match (term, now_s) {
@@ -233,29 +256,67 @@ impl World {
             return Ok(g);
         }
         if clock_only {
-            return Err(Decision::Unrecorded("ClockUnavailable"));
+            return Err(Box::new(Decision::Unrecorded("ClockUnavailable")));
         }
-        Err(Decision::Refused(
-            if near.iter().any(|(id, _)| revoked.contains(id)) {
-                "SigningRefused:Revoked"
-            } else if near.iter().any(|&(_, t)| t != 0) {
-                "SigningRefused:LeaseExpired"
-            } else {
-                "SigningRefused:NoGrant"
-            },
-        ))
+        let (code, reason) = if near.iter().any(|(id, _)| !self.revocations(*id).is_empty()) {
+            ("SigningRefused:Revoked", SigningReason::Revoked)
+        } else if near.iter().any(|&(_, t)| t != 0) {
+            ("SigningRefused:LeaseExpired", SigningReason::LeaseExpired)
+        } else {
+            ("SigningRefused:NoGrant", SigningReason::NoGrant)
+        };
+        let candidates = near
+            .iter()
+            .map(|&(grant, term)| Candidate {
+                grant,
+                expires_at: (term != 0).then_some(term),
+                revocations: self.revocations(grant),
+            })
+            .collect();
+        Err(Box::new(Decision::Refused(
+            code,
+            Detail::SigningRefused { reason, candidates },
+        )))
     }
 
-    fn placed(tree: &BTreeMap<NodeId, (NodeId, String, NodeKind)>, mut n: NodeId) -> bool {
+    /// S2 §2.5: the node on `n`'s path to `ROOT` that breaks it in `tree`,
+    /// either the one whose parent is `TRASH` or one with no position; `None`
+    /// when `n` is placed.
+    fn breaker(tree: &Tree, n: NodeId) -> Option<NodeId> {
+        if n == NodeId::ROOT {
+            return None;
+        }
+        let mut cur = n;
         loop {
-            if n == NodeId::ROOT {
-                return true;
-            }
-            match tree.get(&n) {
-                Some((p, _, _)) => n = *p,
-                None => return false,
+            match tree.get(&cur) {
+                None => return Some(cur),
+                Some((p, _, _)) if *p == NodeId::TRASH => return Some(cur),
+                Some((p, _, _)) if *p == NodeId::ROOT => return None,
+                Some((p, _, _)) => cur = *p,
             }
         }
+    }
+
+    /// S1 §3's tag `0x0012`: each named node once, by ID, with its positions
+    /// in `B` and `C`.
+    fn positions(b: &Tree, c: &Tree, nodes: impl IntoIterator<Item = NodeId>) -> Detail {
+        let at = |t: &Tree, n: &NodeId| {
+            t.get(n).map(|(parent, name, _)| Position {
+                parent: *parent,
+                name: name.clone(),
+            })
+        };
+        let nodes: BTreeSet<NodeId> = nodes.into_iter().collect();
+        Detail::TreePositions(
+            nodes
+                .iter()
+                .map(|n| TreePositions {
+                    node: *n,
+                    base: at(b, n),
+                    current: at(c, n),
+                })
+                .collect(),
+        )
     }
 
     /// `doc.create` and `dir.create`, in S2's order.
@@ -267,47 +328,65 @@ impl World {
         if self.bound_author(c.host_key) != Some(c.author) {
             return Decision::Unrecorded("AuthorNotBound");
         }
-        // Containment (S2 §2.1): every head admitted and visible on the branch.
+        // Containment (S2 §2.1): every head admitted and visible on the
+        // branch, checked before any filtering.
         for h in c.base.iter() {
-            match self.ops.get(h) {
-                Some(op) if !governance(op) && op.branch == c.branch => {}
-                _ => return Decision::Refused("UnknownBase"),
+            if !self.ops.get(h).is_some_and(|op| visible(op, c.branch)) {
+                return Decision::Refused("UnknownBase", Detail::None);
             }
         }
-        // IDs resolve in B = view(closure_L(base), branch) (S2 §2.5, A2).
+        // B = view(closure_L(base), branch); IDs resolve in B (S2 §2.5, A2).
         let past = self.closure_all(c.base.iter().copied());
-        let created_in_b = |n: NodeId| {
-            let id = OpId(n.0);
-            past.contains(&id)
-                && matches!(
-                    &self.ops[&id].payload,
-                    Payload::Move(TreeMove {
-                        child: NodeRef::New(_),
-                        ..
-                    })
-                )
+        let view_b = self.tree_view(Some(&past), c.branch);
+        let tree_b = Self::replay(&view_b);
+        let tree_c = self.tree(c.branch);
+        let in_b = |n: NodeId| {
+            n == NodeId::ROOT
+                || n == NodeId::TRASH
+                || view_b.get(&OpId(n.0)).is_some_and(|op| {
+                    matches!(
+                        op.payload,
+                        Payload::Move(TreeMove {
+                            child: NodeRef::New(_),
+                            ..
+                        })
+                    )
+                })
         };
-        if c.parent != NodeId::ROOT && c.parent != NodeId::TRASH && !created_in_b(c.parent) {
-            return Decision::Refused("NodeNotInBase");
+        if !in_b(c.parent) {
+            return Decision::Refused(
+                "NodeNotInBase",
+                Self::positions(&tree_b, &tree_c, [c.parent]),
+            );
         }
         // Preconditions in C.
-        let tree = self.tree();
-        if !Self::placed(&tree, c.parent) {
-            return Decision::Refused("NodeNotPlaced:parent");
+        if let Some(breaker) = Self::breaker(&tree_c, c.parent) {
+            return Decision::Refused(
+                "NodeNotPlaced:parent",
+                Self::positions(&tree_b, &tree_c, [c.parent, breaker]),
+            );
         }
-        if c.parent != NodeId::ROOT && tree[&c.parent].2 != NodeKind::Dir {
-            return Decision::Refused("NotADirectoryTarget:parent");
+        if c.parent != NodeId::ROOT && tree_c[&c.parent].2 != NodeKind::Dir {
+            return Decision::Refused(
+                "NotADirectoryTarget:parent",
+                Self::positions(&tree_b, &tree_c, [c.parent]),
+            );
         }
-        if tree.values().any(|(p, n, _)| *p == c.parent && n == c.name) {
-            return Decision::Refused("NameExists");
+        let holders: Vec<NodeId> = tree_c
+            .iter()
+            .filter(|(_, (p, n, _))| *p == c.parent && n == c.name)
+            .map(|(id, _)| *id)
+            .collect();
+        if !holders.is_empty() {
+            return Decision::Refused("NameExists", Self::positions(&tree_b, &tree_c, holders));
         }
         let grant = match self.select_grant(c.host_key, c.author, c.branch, Caps::TREE, c.now_ms) {
             Ok(g) => g,
-            Err(refusal) => return refusal,
+            Err(refusal) => return *refusal,
         };
         // The Move is built on C's tree heads (S2 §2.5); `auth_deps` are the
         // grant unless the parents' L past already holds it (S2 §2.6).
-        let parents = self.tree_heads();
+        let parents = self.tree_heads(c.branch);
         let auth_deps: BTreeSet<OpId> =
             if self.closure_all(parents.iter().copied()).contains(&grant) {
                 BTreeSet::new()

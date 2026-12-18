@@ -21,9 +21,21 @@ fn resend_after_commit_before_reply() {
     };
     let stream = e.subscribe(MAIN, Scope::Tree).unwrap();
     let tip = e.test_reader().live_tip(&[]).unwrap();
+    let signed = signatures();
     assert_eq!(committed(&mut e, 1, &r), original);
     assert_eq!(e.test_reader().live_tip(&[]).unwrap(), tip);
     assert!(stream.try_recv().is_err());
+    assert_eq!(signatures(), signed);
+    let mut e = db.reopen(e);
+    assert_eq!(
+        root_named(&mut e, "stop"),
+        [deve_core::Node {
+            id: NodeId(original.inline_ops[0].id.0),
+            kind: NodeKind::Doc,
+            name: "stop".into(),
+            parent: NodeId::ROOT,
+        }]
+    );
     e.close().unwrap();
     assert_eq!(db.open().ops().unwrap().len(), 6);
 }
@@ -48,8 +60,18 @@ fn request_id_conflict() {
             }
         );
     }
-    let e = db.reopen(e);
+    let mut e = db.reopen(e);
     persisted(&e, &first);
+    assert_eq!(
+        root_named(&mut e, "one"),
+        [deve_core::Node {
+            id: NodeId(first.inline_ops[0].id.0),
+            kind: NodeKind::Doc,
+            name: "one".into(),
+            parent: NodeId::ROOT,
+        }]
+    );
+    assert!(root_named(&mut e, "two").is_empty());
     e.close().unwrap();
     assert_eq!(db.open().ops().unwrap().len(), 6);
 }
