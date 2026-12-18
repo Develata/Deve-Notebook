@@ -523,6 +523,20 @@ fn absent_ignored_local_manifest_join_does_not_hide_external_misses() {
     f.write("sample/tests/trace.rs", source);
     f.run(&["lint"], true, false);
     f.run(SECOND, true, false);
+    // The scanner leaves package-local files to the Git file list. An
+    // ignored file needs its own declaration even with a literal join.
+    fs::create_dir(f.0.join("sample/traces")).unwrap();
+    f.write("sample/traces/C2.json", "1");
+    let status = || f.run(SECOND, true, false)["rows"][0]["status"].clone();
+    assert_eq!(status(), "REUSED PASS");
+    f.write(
+        "flows.toml",
+        &format!("{COMMANDS}\ninputs = [\"sample/traces/C2.json\"]\n"),
+    );
+    assert_eq!(status(), "RAN PASS");
+    assert_eq!(status(), "REUSED PASS");
+    f.write("sample/traces/C2.json", "2");
+    assert_eq!(status(), "RAN PASS");
     f.write(
         "sample/tests/trace.rs",
         &source.replace("traces", "../traces"),

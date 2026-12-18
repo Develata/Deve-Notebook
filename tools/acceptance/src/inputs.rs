@@ -226,7 +226,12 @@ impl<'a> Workspace<'a> {
             && let Some((package, _)) = self.dirs.iter().find(|(_, path)| path == &Path::new(dir))
         {
             let binary = format!("{package}::{target}");
-            return row.tests.iter().any(|test| test.binary == binary);
+            return row.tests.iter().any(|test| test.binary == binary)
+                || self.closure(row).into_iter().any(|dir| {
+                    self.scanned[dir]
+                        .as_ref()
+                        .is_ok_and(|refs| refs.data.contains(file))
+                });
         }
         true
     }
@@ -381,8 +386,7 @@ impl<'a> Workspace<'a> {
                     ));
                 }
             }
-            // Data the scanner finds already enters the fingerprint through
-            // `paths`; `inputs` is only for reads it cannot see.
+            // Recorded data already enters the fingerprint through `paths`.
             for dir in self.closure(row) {
                 if let Err(error) = &self.scanned[dir] {
                     report.add("invalid_input", &row.id, error.to_string());

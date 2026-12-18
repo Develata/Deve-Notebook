@@ -236,6 +236,106 @@ fn lint_closed_and_external_inputs() {
     );
 }
 
+#[test]
+fn scanned_regression_changes_block_only_readers() {
+    let f = Fixture::new("scanned-regression");
+    let file = "helper/proptest-regressions/peer.txt";
+    fs::create_dir(f.0.join("helper/proptest-regressions")).unwrap();
+    f.write(file, "old");
+    // Both rows fingerprint helper, but only the first scans sample.
+    fs::create_dir(f.0.join("helper/tests")).unwrap();
+    f.write("helper/tests/unique.rs", "#[test] fn second() {}");
+    f.write(
+        "flows.toml",
+        &MATRIX.replace(
+            r#"binary = "sample::gate", test = "second""#,
+            r#"binary = "helper::unique", test = "second""#,
+        ),
+    );
+    f.write(
+        "sample/tests/gate.rs",
+        r#"#[test]
+        fn bound() {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../helper/proptest-regressions/peer.txt");
+            assert_eq!(std::fs::read(&path).unwrap(), b"old");
+            std::fs::write(path, "new").unwrap();
+        }"#,
+    );
+    let result = f.run(&["check"], false, false);
+    assert_eq!(fs::read(f.0.join(file)).unwrap(), b"new");
+    assert_eq!(result["rows"][0]["status"], "BLOCKED", "{result}");
+    assert_eq!(
+        result["rows"][0]["reason"],
+        format!("input changed during check: file {file}")
+    );
+    assert_eq!(result["rows"][1]["status"], "RAN PASS", "{result}");
+    assert!(!f.0.join(".git/deve/acceptance-ledger/first").exists());
+}
+
+fn invalid_scanned_path(f: &Fixture, path: &str) {
+    let lint = f.run(&["lint"], false, false);
+    let finding = &lint["findings"][0];
+    assert_eq!(finding["code"], "invalid_input", "{lint}");
+    assert!(
+        finding["message"].as_str().unwrap().contains(path),
+        "{lint}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn scanned_data_rejects_symlink_components_before_reuse() {
+    use std::os::unix::fs::symlink;
+    let f = Fixture::new("scanned-link");
+    f.write("helper/a.txt", "A");
+    f.write("helper/b.txt", "B");
+    fs::create_dir(f.0.join("shared")).unwrap();
+    let path = "shared/selected.txt";
+    let gate = r#"#[test]
+        fn bound() {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../shared/selected.txt");
+            assert_eq!(std::fs::read(path).unwrap(), b"A");
+        }"#;
+    f.write("sample/tests/gate.rs", gate);
+    f.write(path, "A");
+    let pass = f.run(&["check", "--row", "first"], true, false);
+    assert_eq!(pass["rows"][0]["status"], "RAN PASS");
+    // Both targets already belong to the package closure.
+    for target in ["../helper/a.txt", "../helper/b.txt"] {
+        fs::remove_file(f.0.join(path)).unwrap();
+        symlink(target, f.0.join(path)).unwrap();
+        invalid_scanned_path(&f, path);
+    }
+    symlink("helper", f.0.join("alias")).unwrap();
+    for reference in ["alias/a.txt", "alias/../helper/a.txt"] {
+        f.write("sample/tests/gate.rs", &gate.replace(path, reference));
+        invalid_scanned_path(&f, reference);
+    }
+}
+
+#[test]
+fn scanned_data_obeys_repository_path_rules() {
+    let f = Fixture::new("scanned-path");
+    for path in [
+        "vendor/x/.git/HEAD",
+        "vendor/y/.GIT/HEAD",
+        #[cfg(unix)]
+        "vendor/x/a:b",
+        #[cfg(unix)]
+        r"vendor/x/a\b",
+    ] {
+        fs::create_dir_all(f.0.join(path).parent().unwrap()).unwrap();
+        f.write(path, "data");
+        f.write(
+            "sample/tests/gate.rs",
+            &format!(r#"const DATA: &[u8] = include_bytes!(r"../../{path}");"#),
+        );
+        invalid_scanned_path(&f, path);
+    }
+}
+
 /// Reads the scanner finds need no `inputs` entry: each form still puts the
 /// file in the fingerprint, so editing it forces a new run.
 #[test]
@@ -245,30 +345,55 @@ fn lexical_data_reads_need_no_declaration() {
         "flows.toml",
         &MATRIX.replace("inputs = [\"input.txt\"]", ""),
     );
-    let read = r#"assert_eq!(include_str!("../../input.txt").trim(), helper::EXPECTED);"#;
-    assert!(GATE.contains(read));
-    for form in [
-        r#"include_str!("../../input.txt")"#,
-        r#"include_bytes!(r"../../input.txt")"#,
-        r#"std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../input.txt")"#,
-        r#"{ let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")); base.join("..").join("input.txt") }"#,
-        r#"include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../input.txt"))"#,
+    f.write(
+        "shared.rs",
+        r#"pub const DATA: &str = include_str!("input.txt");"#,
+    );
+    f.write(".gitignore", "/target/\n/input.txt\n");
+    let original = fs::read_to_string(f.0.join("input.txt")).unwrap();
+    for (source, read) in [
+        ("", r#"include_str!("../../input.txt")"#),
+        (r#"#[path = "../../shared.rs"] mod shared;"#, "shared::DATA"),
+        (
+            r#"mod shared { include!("../../shared.rs"); }"#,
+            "shared::DATA",
+        ),
+        (
+            "",
+            r#"std::str::from_utf8(include_bytes!(r"../../input.txt")).unwrap()"#,
+        ),
+        (
+            "",
+            r#"std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../input.txt")).unwrap()"#,
+        ),
+        (
+            "",
+            r#"{
+            let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+            std::fs::read_to_string(base.join("..").join("input.txt")).unwrap()
+        }"#,
+        ),
+        (
+            "",
+            r#"include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../input.txt"))"#,
+        ),
     ] {
-        f.write(
-            "sample/tests/gate.rs",
-            &GATE.replace(read, &format!("let _ = {form};")),
+        let gate = format!(
+            "{source}\n#[test] fn bound() {{ assert_eq!(({read}).trim(), helper::EXPECTED); }}"
         );
+        f.write("sample/tests/gate.rs", &gate);
         let lint = f.run(&["lint"], true, false);
-        assert_eq!(lint["findings"], serde_json::json!([]), "{form}: {lint}");
-        let run = || f.run(&["check", "--row", "first", "--no-reuse"], true, false);
+        assert_eq!(lint["findings"], serde_json::json!([]), "{gate}: {lint}");
+        let run = || f.run(&["check", "--row", "first"], true, false);
         let before = run();
-        assert_eq!(before["rows"][0]["status"], "RAN PASS", "{form}");
-        let original = fs::read_to_string(f.0.join("input.txt")).unwrap();
+        assert_eq!(before["rows"][0]["status"], "RAN PASS", "{gate}");
+        assert_eq!(run()["rows"][0]["status"], "REUSED PASS", "{gate}");
         f.write("input.txt", &format!("{original}\n"));
         let after = run();
+        assert_eq!(after["rows"][0]["status"], "RAN PASS", "{gate}");
         assert_ne!(
             before["rows"][0]["fingerprint"], after["rows"][0]["fingerprint"],
-            "{form}: input.txt is not in the fingerprint"
+            "{gate}: input.txt is not in the fingerprint"
         );
         f.write("input.txt", &original);
     }

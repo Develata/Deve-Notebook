@@ -2,7 +2,7 @@ use std::{collections::BTreeSet, path::Path};
 
 use toml::{Table, Value};
 
-use crate::source::{Sources, legacy_ids};
+use crate::source::{Sources, legacy_ids, valid_repository_path};
 
 const SURFACES: &[&str] = &[
     "library", "engine", "ipc", "cli", "mcp", "ws", "desktop", "browser", "android", "ios",
@@ -172,10 +172,7 @@ pub fn lint(input: &str, repo: &Path, matrix: &Path) -> Report {
         // Future commands can refer to scripts due with their implementation.
         let future = executable && table.get("state").and_then(Value::as_str) != Some("required");
         for path in flow.strings("inputs", false) {
-            if path.contains(['\\', ':'])
-                || path.split('/').any(|part| {
-                    matches!(part, "" | "." | "..") || part.eq_ignore_ascii_case(".git")
-                })
+            if !valid_repository_path(path)
                 || match root.join(path).canonicalize() {
                     Ok(p) => {
                         !p.starts_with(&root)
@@ -408,10 +405,8 @@ fn check_external(
             if let Some(path) = external.string("artifact", true) {
                 let literal = path.replace("{source_sha}", "sha").replace("{os}", "os");
                 if !path.starts_with("target/acceptance/")
-                    || literal.contains(['\\', ':', '{', '}'])
-                    || literal
-                        .split('/')
-                        .any(|p| matches!(p, "" | "." | "..") || p.eq_ignore_ascii_case(".git"))
+                    || literal.contains(['{', '}'])
+                    || !valid_repository_path(&literal)
                 {
                     external.add(
                         "artifact_path",
