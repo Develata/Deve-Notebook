@@ -35,7 +35,7 @@ item makes any remaining or reintroduced `planned` row for it a lint error, incl
 | `heavy` | Boolean, default `false`. Only valid with `tests`. Selects release builds with ignored tests included. |
 | `features` | Optional package-qualified Cargo features for the Rust binding, such as `["deve-ledger/store", "deve-ledger/testkit"]`. |
 | `packages` | Workspace package names for an automated command. Each includes the transitive workspace dependency closure. |
-| `inputs` | Repository-relative files read by the check. Commands may also declare directories. Declare out-of-package test data. Literal Rust source imports are tracked automatically. |
+| `inputs` | Repository-relative files read by the check that the scanner cannot see. Commands may also declare directories. Literal Rust source imports and the data reads the lint scan finds are fingerprinted automatically and need no entry. |
 | `external` | An evidence contract with a path pattern in `artifact` and required field names in `fields`. An automated row with a literal `command` here runs under `check` on a runnable lane. On lane `external` the command describes a separate run. The work item owns the workload and its thresholds. |
 | `control` | Optional `{ spec = "...", quote = "..." }` pointing to a negative control listed in a governing work item. Both fields are mandatory. The row’s anchor rules apply. |
 | `legacy` | Optional legacy `requirement_id` or `case_id` values for clearly overlapping behavior. A reference only addresses the overlap described in the row. P8 records the dispositions of the legacy cases. |
@@ -141,6 +141,8 @@ bindings are recognized. Literal `#[path = "…"]` and `include!("…")` targets
 resolve from the declaring file. The tool follows these Rust source references
 across package boundaries in the workspace dependency closure and hashes the
 targets automatically. A target outside the repository is a finding.
+Data files found this way enter the fingerprint of every row whose
+package closure contains the reading file, with no `inputs` entry.
 This is a lexical check. Declare dynamic reads,
 generated paths and other macro expansions explicitly. Paths must stay inside
 the repository and avoid `.git`. Command input directories cannot be redirected

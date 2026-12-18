@@ -234,22 +234,43 @@ fn lint_closed_and_external_inputs() {
         f.run(&["lint"], false, false)["findings"][0]["code"],
         "overdue"
     );
+}
+
+/// Reads the scanner finds need no `inputs` entry: each form still puts the
+/// file in the fingerprint, so editing it forces a new run.
+#[test]
+fn lexical_data_reads_need_no_declaration() {
+    let f = Fixture::new("data");
     f.write(
         "flows.toml",
         &MATRIX.replace("inputs = [\"input.txt\"]", ""),
     );
-    for code in [
-        GATE,
+    let read = r#"assert_eq!(include_str!("../../input.txt").trim(), helper::EXPECTED);"#;
+    assert!(GATE.contains(read));
+    for form in [
+        r#"include_str!("../../input.txt")"#,
         r#"include_bytes!(r"../../input.txt")"#,
-        r#"Path::new(env!("CARGO_MANIFEST_DIR")).join("../input.txt")"#,
-        r#"let base = Path::new(env!("CARGO_MANIFEST_DIR")); base.join("..").join("input.txt")"#,
+        r#"std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../input.txt")"#,
+        r#"{ let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")); base.join("..").join("input.txt") }"#,
         r#"include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../input.txt"))"#,
     ] {
-        f.write("sample/tests/gate.rs", code);
-        assert_eq!(
-            f.run(&["lint"], false, false)["findings"][0]["code"],
-            "undeclared_input"
+        f.write(
+            "sample/tests/gate.rs",
+            &GATE.replace(read, &format!("let _ = {form};")),
         );
+        let lint = f.run(&["lint"], true, false);
+        assert_eq!(lint["findings"], serde_json::json!([]), "{form}: {lint}");
+        let run = || f.run(&["check", "--row", "first", "--no-reuse"], true, false);
+        let before = run();
+        assert_eq!(before["rows"][0]["status"], "RAN PASS", "{form}");
+        let original = fs::read_to_string(f.0.join("input.txt")).unwrap();
+        f.write("input.txt", &format!("{original}\n"));
+        let after = run();
+        assert_ne!(
+            before["rows"][0]["fingerprint"], after["rows"][0]["fingerprint"],
+            "{form}: input.txt is not in the fingerprint"
+        );
+        f.write("input.txt", &original);
     }
 }
 

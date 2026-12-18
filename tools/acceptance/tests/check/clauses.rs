@@ -388,9 +388,12 @@ fn external_commands_cannot_pass_on_exit_status_alone() {
         )
         .contains("running 0 tests")
     );
-    for id in ["diff_v1_tests", "product_features"] {
+    let id = "product_features";
+    assert_eq!(row(id)["lane"].as_str(), Some("external"));
+    // `unrecordable` swaps in fields no command can record (the shape of
+    // P5-6's former `diff_v1_tests` contract): lint blocks the row.
+    for unrecordable in [true, false] {
         assert_eq!(run(&f, id, "", true), "NOT TESTED");
-        assert_eq!(row(id)["lane"].as_str(), Some("external"));
         // Simulate promotion only in the fixture. The reference product
         // script prints "ok" on success, which supplies neither array.
         let matrix = fs::read_to_string(f.0.join("flows.toml"))
@@ -400,10 +403,20 @@ fn external_commands_cannot_pass_on_exit_status_alone() {
                 "lane = \"pr\"\ninputs = [\"Cargo.lock\"]",
             )
             .replace("scripts/check-product-features.sh", "cat response.json");
+        let matrix = if unrecordable {
+            let swapped = matrix.replace(
+                r#""selections", "dependency_trees""#,
+                r#""listed_tests", "executed_tests""#,
+            );
+            assert_ne!(swapped, matrix);
+            swapped
+        } else {
+            matrix
+        };
         f.write("flows.toml", &matrix);
         let ledger = f.0.join(".git/deve/acceptance-ledger").join(id);
         let mut seeded = None;
-        if id == "product_features" {
+        if !unrecordable {
             f.write(
                 "response.json",
                 r#"{"selections":[["-p","sample"]],"dependency_trees":["sample"]}"#,
@@ -417,7 +430,7 @@ fn external_commands_cannot_pass_on_exit_status_alone() {
         }
         let rejected = f.run(&["check", "--row", id, "--no-reuse"], false, false);
         assert_eq!(rejected["rows"][0]["status"], "BLOCKED");
-        if id == "diff_v1_tests" {
+        if unrecordable {
             for field in ["listed_tests", "executed_tests"] {
                 assert!(rejected["findings"].to_string().contains(field));
             }

@@ -381,24 +381,11 @@ impl<'a> Workspace<'a> {
                     ));
                 }
             }
-            let bound = self.packages(row);
+            // Data the scanner finds already enters the fingerprint through
+            // `paths`; `inputs` is only for reads it cannot see.
             for dir in self.closure(row) {
-                let files = match &self.scanned[dir] {
-                    Ok(refs) if row.command().is_none() && bound.contains(dir) => &refs.data,
-                    Ok(_) => continue,
-                    Err(error) => {
-                        report.add("invalid_input", &row.id, error.to_string());
-                        continue;
-                    }
-                };
-                for file in files.iter() {
-                    if !row.inputs.contains(file) {
-                        report.add(
-                            "undeclared_input",
-                            &row.id,
-                            format!("declare {file:?} in inputs"),
-                        );
-                    }
+                if let Err(error) = &self.scanned[dir] {
+                    report.add("invalid_input", &row.id, error.to_string());
                 }
             }
         }
@@ -561,6 +548,33 @@ impl<'a> Workspace<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The P5 diff tests read the reference digests through a
+    /// `CARGO_MANIFEST_DIR` join; the row's fingerprint covers the file with
+    /// no `inputs` entry.
+    #[test]
+    fn scanned_data_is_fingerprinted_without_declaration() -> Result<()> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()?;
+        let matrix: toml::Table =
+            fs::read_to_string(root.join("docs/acceptance/flows.toml"))?.parse()?;
+        let mut row: Row = matrix["flows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|flow| flow["id"].as_str() == Some("diff_v1_tests"))
+            .unwrap()
+            .clone()
+            .try_into()?;
+        row.inputs.clear();
+        let mut workspace = Workspace::load(&root, std::slice::from_ref(&row))?;
+        let fp = workspace.fingerprint(&row, &Source::read(&root)?)?;
+        let path = "docs/research/2026-12-15-p5-diff/trace_digests.json";
+        let digest: [u8; 32] = Sha256::digest(fs::read(root.join(path))?).into();
+        assert_eq!(fp.0.get(&format!("file {path}")), Some(&digest));
+        Ok(())
+    }
 
     #[test]
     fn ledger_fingerprint_covers_both_p1_oracle_sources() -> Result<()> {
