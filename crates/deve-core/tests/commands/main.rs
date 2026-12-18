@@ -1,5 +1,4 @@
 //! End-to-end command tests with the product writer, real signatures and reopen.
-#![cfg(feature = "testkit")]
 
 mod bootstrap;
 #[path = "../../../deve-ledger/tests/common/mod.rs"]

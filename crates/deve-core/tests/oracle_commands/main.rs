@@ -5,7 +5,6 @@
 //! random sessions, authors, parents, names, bases and clock readings. Each
 //! answer must equal the oracle's decision: the unrecorded code, the recorded
 //! code, or the exact op, compared by its `OpId` (so every field and byte).
-#![cfg(feature = "testkit")]
 
 #[path = "../../../deve-ledger/tests/common/mod.rs"]
 mod common;
