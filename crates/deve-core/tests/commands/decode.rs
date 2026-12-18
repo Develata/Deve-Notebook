@@ -195,6 +195,7 @@ fn field_priority() {
 fn whole_before_v1() {
     for merge in [false, true] {
         for draft in ["", "a whole draft"] {
+            let diffs = deve_core::diff::calls_on_this_thread();
             check(
                 Command::DocEdit {
                     doc: NodeId([1; 32]),
@@ -204,6 +205,7 @@ fn whole_before_v1() {
                 },
                 Some(FieldError::InvalidParams(None)),
             );
+            assert_eq!(deve_core::diff::calls_on_this_thread(), diffs, "a diff ran");
         }
     }
     check(

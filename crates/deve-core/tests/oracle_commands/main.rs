@@ -25,8 +25,8 @@ mod support;
 use deve_core::{CommandAnswer, DeviceSigner, Engine};
 use deve_ledger::store::codec::{self, Detail, ReceiptOp, RequestKey};
 use deve_ledger::store::{
-    CommandSettlement, DeliverySliceLimits, DeviceSignError, Options, Receipt, ReceiptState,
-    RequestStatus, Settlement, Store,
+    Admission, CommandSettlement, DeliverySliceLimits, DeviceSignError, Options, Receipt,
+    ReceiptState, RequestStatus, Settlement, Store,
 };
 use deve_ledger::{
     Descriptor, Ledger, Response, State, decode_body, encode, encode_frame, op_id, parse_frame,
@@ -375,7 +375,8 @@ impl Case {
                 code.into()
             }
             Decision::Refused(code, detail) => {
-                let r = receipt(answer, what);
+                let (r, admissions) = receipt(answer, what);
+                assert_eq!(admissions, None, "{what}: a refusal admits nothing");
                 assert_eq!(
                     r.state,
                     ReceiptState::Rejected {
@@ -394,7 +395,17 @@ impl Case {
             Decision::Plan(op) => {
                 let body = encode(&op);
                 let id = op_id(&body);
-                let r = receipt(answer, what);
+                let (r, admissions) = receipt(answer, what);
+                // No history here parks an op, so the commit wakes none.
+                assert_eq!(
+                    admissions,
+                    Some(vec![Admission {
+                        id,
+                        target: Target::Tree,
+                        branch: op.branch,
+                    }]),
+                    "{what}: admissions"
+                );
                 assert_eq!(r.state, ReceiptState::Committed, "{what}");
                 assert_eq!(r.op_count, 1, "{what}");
                 assert_eq!(r.inline_ops, vec![ReceiptOp { id, new: true }], "{what}");
@@ -482,15 +493,16 @@ fn decode(frame: &[u8]) -> Op {
     decode_body(parse_frame(frame).unwrap().body).unwrap().op
 }
 
-fn receipt(answer: CommandSettlement, what: &str) -> Receipt {
+/// The receipt, and the first admissions of the commit that answered it.
+fn receipt(answer: CommandSettlement, what: &str) -> (Receipt, Option<Vec<Admission>>) {
     let CommandSettlement::Settled {
         settlement: Settlement::Receipt(r),
-        ..
+        commit,
     } = answer
     else {
         panic!("{what}: want a receipt, got {answer:?}")
     };
-    r
+    (r, commit.map(|c| c.admissions))
 }
 
 fn check_detail(r: &Receipt, detail: &Detail, what: &str) {
@@ -866,4 +878,50 @@ fn grant_dominated_through_auth_deps() {
         Some(1000),
     );
     assert_eq!(plan_grant(&d), newer_id);
+}
+
+/// S1 §3, `0x0013`: a candidate lists every admitted revocation of its
+/// grant, in ID order; here two concurrent ones of `gH`. A TEXT-only grant
+/// keeps `P` bound to `K`.
+#[test]
+fn candidate_lists_every_revocation() {
+    let mut case = store_s(&[]);
+    let gh = op_id(parse_frame(&fixture("gH")).unwrap().body);
+    let genesis = case.genesis;
+    case.governance(
+        [genesis].into(),
+        Frontier::root(),
+        Payload::Grant(Grant {
+            grantee: key("K"),
+            authors: vec![AuthorEntry {
+                actor: actor("P"),
+                kind: ActorKind::Person,
+                label: "P".into(),
+            }],
+            main: true,
+            proposals: ProposalScope::Any,
+            caps: Caps(Caps::TEXT),
+            lease_term: 0,
+            enrolment: None,
+            label: "text".into(),
+        }),
+    );
+    case.revoke(gh);
+    case.revoke(gh);
+    let (d, _) = case.create(
+        key("K"),
+        actor("P"),
+        BranchId::MAIN,
+        Frontier::root(),
+        NodeId::ROOT,
+        "x",
+        NodeKind::Dir,
+        Some(1000),
+    );
+    let Decision::Refused("SigningRefused:Revoked", Detail::SigningRefused { candidates, .. }) = &d
+    else {
+        panic!("{d:?}")
+    };
+    let c = candidates.iter().find(|c| c.grant == gh).unwrap();
+    assert_eq!(c.revocations.len(), 2);
 }

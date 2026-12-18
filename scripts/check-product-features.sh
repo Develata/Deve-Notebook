@@ -23,13 +23,20 @@
 # external `grep`, whose own failure (a redirect that cannot be made) would read as
 # "no match". A command substitution that cannot make its pipe yields empty text with
 # status 0, so every tree must also be non-empty and start with its root's whole
-# line: a package name, ` v`, and a full `X.Y.Z` version.
+# line. Each tree is printed with `--format` so that its root line ends in `|END`:
+# `{p}|END` forward, `{p}|{f}|END` inverted, where `{f}` is the comma-separated
+# list of the crate's enabled features. A tree cut anywhere, even inside its root
+# line, therefore fails 6, and `testkit` is refused from the root line itself,
+# whether or not the feature line that names it survived. A root line is a
+# package name, ` v`, a version `X.Y.Z` with an optional non-empty pre-release
+# and build part, and an optional ` (source)`; the forward root must be the
+# selection's first `-p` package, the inverted root the checked crate.
 # The JSON is escaped by Bash's own expansions, with no external program.
 # `CARGO` may name another program, for the fault-injection controls.
 set -u
 crate=${CRATE:-deve-core}
 edges=normal,build
-version='v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]*)?( |$)'
+version='v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?( \([^|]*\))?'
 nl=$'\n'
 selections=()
 trees=()
@@ -73,10 +80,11 @@ record() {  # record TREE SELECTION...: keep one selection's evidence
 }
 
 check() {  # check SELECTION...
-  local deps feats
-  deps=$(run -e "$edges" "$@") || exit $?
-  # The first line is the first selected package's own `name vX.Y.Z (...)`.
-  [[ "${deps%%"$nl"*}" =~ ^[a-z][a-z0-9_-]*\ $version ]] || { echo "FAIL(6): no tree for $*" >&2; exit 6; }
+  local deps feats root enabled package='[a-z][a-z0-9_-]*'
+  [ "${1-}" = -p ] && [ "$#" -ge 2 ] && package=$2
+  deps=$(run -e "$edges" --format '{p}|END' "$@") || exit $?
+  # The first line is the first selected package's own `name vX.Y.Z (...)|END`.
+  [[ "${deps%%"$nl"*}" =~ ^$package\ $version\|END$ ]] || { echo "FAIL(6): no tree for $*" >&2; exit 6; }
   if ! line "$deps" "$crate v"; then
     if [ "$mode" = control ]; then
       record "$deps" "$@"
@@ -87,9 +95,12 @@ check() {  # check SELECTION...
   fi
   # The inverted feature tree lists every feature of the crate that the
   # selection enables, whichever package's feature turned it on.
-  feats=$(run -e "$edges,features" -i "$crate" "$@") || exit $?
-  [[ "${feats%%"$nl"*}" =~ ^"$crate"\ $version ]] || { echo "FAIL(6): no inverted tree for $*" >&2; exit 6; }
-  if line "$feats" "$crate feature \"testkit\""; then
+  feats=$(run -e "$edges,features" -i "$crate" --format '{p}|{f}|END' "$@") || exit $?
+  root=${feats%%"$nl"*}
+  [[ "$root" =~ ^"$crate"\ $version\|[a-z0-9_,-]*\|END$ ]] || { echo "FAIL(6): no inverted tree for $*" >&2; exit 6; }
+  enabled=${root%|END}
+  enabled=${enabled##*|}
+  if [[ ",$enabled," == *,testkit,* ]] || line "$feats" "$crate feature \"testkit\""; then
     echo "FAIL(4): $crate's testkit enabled in $*" >&2
     exit 4
   fi
