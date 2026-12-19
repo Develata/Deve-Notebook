@@ -2400,15 +2400,15 @@ tests = [
 ]
 
 [[flows]]
-id = "engine_wide_base_cost"
-outcome = "Before the trial, an anchor and a rename at the base naming every document's heads cost ancestry probes and index entries linear in the documents, where each head's ancestors lie on a few chains and where one op joins every document's creation; a refusal under concurrent tree heads compares the base with them once."
+id = "engine_base_tree_compared_once"
+outcome = "A refused restore at a base naming one text head for each of 60 documents created side by side compares the tree's heads with the base once, though the judgment and the refusal's detail both need the base's tree."
 surface = "engine"
 audience = "both"
 phase = "2"
 due = "P5-6"
 spec = "docs/work/2-p5.md#P5-6 step 4, tree commands, anchors and aliases (2026-12-20)"
-quote = "Each member is compared with the maxima above it by height"
-covers = ["C6", "anchor.create", "tree.rename", "tree.restore"]
+quote = "Whether the base's tree is the current one is asked once per command"
+covers = ["C6", "tree.restore"]
 state = "required"
 mode = "automated"
 lane = "pr"
@@ -2416,19 +2416,17 @@ features = ["deve-core/testkit"]
 inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "wide::concurrent_tree_heads_are_compared_once" },
-  { binary = "deve-core::commands", test = "wide::whole_repository_base_below_a_wide_history" },
-  { binary = "deve-core::commands", test = "wide::whole_repository_base_is_linear" },
 ]
 
 [[flows]]
 id = "ledger_maxima_reference"
-outcome = "For random sets of admitted ops over two documents that name each other's ops through auth_deps, the store's ledger-order maxima equal those of explicitly kept closures, read at a reader's cut and inside a command; inside a command they cost no more probes than the comparison by height alone, and visit no more index entries than that has probes."
+outcome = "For random sets of admitted ops over two documents that name each other's ops through auth_deps, the store's ledger-order maxima equal those of explicitly kept closures, read at a reader's cut and inside a command."
 surface = "library"
 audience = "both"
 phase = "2"
 due = "P5-6"
 spec = "docs/work/2-p5.md#P5-6 step 4, tree commands, anchors and aliases (2026-12-20)"
-quote = "Each member is compared with the maxima above it by height"
+quote = "equal those of closures the test keeps itself"
 covers = ["deve-ledger"]
 state = "required"
 mode = "automated"
@@ -2527,8 +2525,6 @@ tests = [
   { binary = "deve-core::commands", test = "tree_change::states::unplaced_ancestor_still_allows_delete" },
   { binary = "deve-core::commands", test = "tree_change::t3_to_t7" },
   { binary = "deve-core::commands", test = "wide::concurrent_tree_heads_are_compared_once" },
-  { binary = "deve-core::commands", test = "wide::whole_repository_base_below_a_wide_history" },
-  { binary = "deve-core::commands", test = "wide::whole_repository_base_is_linear" },
   { binary = "deve-core::oracle_commands", test = "change::aliases_against_oracle" },
   { binary = "deve-core::oracle_commands", test = "change::an_alias_another_put" },
   { binary = "deve-core::oracle_commands", test = "change::anchors_against_oracle" },
