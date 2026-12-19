@@ -827,9 +827,14 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "a zero-op result (\"already achieved\", a dropped no-op), `B` itself"
 covers = ["C8"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "edit::state::all_noop_equal_whole_and_next_base_achieved" },
+]
 
 [[flows]]
 id = "engine_next_base_alias"
@@ -1514,9 +1519,14 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Scope"
 quote = "a stale base with and without overlap, including Q9's `abc`/`X`"
 covers = ["A1", "T1", "doc.edit"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "edit::stale_disjoint_edit" },
+]
 
 [[flows]]
 id = "engine_stale_overlap"
@@ -1528,9 +1538,14 @@ due = "P5-6"
 spec = "docs/work/2.md#Decisions needed (owner)"
 quote = "giving the current Frontier and the overlapping ranges. Nothing is committed."
 covers = ["A1", "T1", "doc.edit"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "edit::detail::stale_overlap" },
+]
 
 [[flows]]
 id = "engine_stale_k1_delete"
@@ -1542,10 +1557,15 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Scope"
 quote = "a stale delete of `[0, 1)` targets `a`"
 covers = ["A1", "R6", "T8", "doc.edit"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 control = { spec = "docs/work/2-p5.md#The oracle (Claude) and the tests", quote = "no branch filter (`zabM`)" }
+tests = [
+  { binary = "deve-core::commands", test = "edit::stale_k1_delete" },
+]
 
 [[flows]]
 id = "engine_base_not_representable"
@@ -1557,9 +1577,14 @@ due = "P5-6"
 spec = "docs/work/2-s2.md#2.1 Versions and the base"
 quote = "when the exact `parents` and the required witnesses leave no room for even one scalar, the command is refused before signing, and the draft is kept"
 covers = ["C1", "G9"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "edit::state::priority_g9_and_late_refusal" },
+]
 
 [[flows]]
 id = "engine_g9_exact_parents"
@@ -1571,9 +1596,15 @@ due = "P5-6"
 spec = "docs/work/2-s2.md#2.9 Tests this section asks of P5 and P7"
 quote = "the exact `parents` the host recomputes exceed the base's document heads (`{e1, tX}`)"
 covers = ["C1", "T8", "G9"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+control = { spec = "docs/work/2-p5.md#P5-6 step 3, `doc.edit` (2026-12-19)", quote = "The request's L heads as text `parents`" }
+tests = [
+  { binary = "deve-core::commands", test = "edit::g9_exact_parents_and_stale_closure" },
+]
 
 [[flows]]
 id = "engine_conflict_detail_pages"
@@ -1585,9 +1616,14 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Scope"
 quote = "a large `BaseConflict` paged (inline part, pages, fingerprint)"
 covers = ["T7", "request.detail"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "edit::detail::conflict_detail_pages" },
+]
 
 [[flows]]
 id = "engine_chunked_insert"
@@ -1599,9 +1635,15 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Text (6b)"
 quote = "later chunks parent on the earlier chunk only"
 covers = ["C1", "T8", "doc.edit"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "edit::text::chunk_chain_then_earlier_splice" },
+  { binary = "deve-core::commands", test = "edit::text::chunked_insert" },
+]
 
 [[flows]]
 id = "engine_revocation_stops_signing"
@@ -1613,9 +1655,14 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Scope"
 quote = "after the host's grant is revoked, an old-base command signs nothing, with or without `--merge`"
 covers = ["C4", "T2"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "edit::state::revocation_stops_signing_and_achieved_authorization" },
+]
 
 [[flows]]
 id = "engine_receipt_after_revocation"
@@ -1646,9 +1693,16 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Scope"
 quote = "Trial isolation in one surviving engine: a late `OutOfRange` on a parent the first op created"
 covers = ["T3"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "edit::trial::capacity_hold" },
+  { binary = "deve-core::commands", test = "edit::trial::late_rejection" },
+  { binary = "deve-core::commands", test = "edit::trial::wake_then_reject" },
+]
 
 [[flows]]
 id = "engine_trial_revocation_isolation"
@@ -1679,9 +1733,15 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Scope"
 quote = "a signer failure at the second and at the last frame"
 covers = ["T3"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "edit::trial::signer_failure_last" },
+  { binary = "deve-core::commands", test = "edit::trial::signer_failure_second" },
+]
 
 [[flows]]
 id = "engine_stale_tree_delete"
@@ -1871,9 +1931,16 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#The oracle (Claude) and the tests"
 quote = "the final splices after the diff and slide, target IDs, bodies, detail"
 covers = ["C1", "T8", "doc.edit"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors_item6.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::oracle_commands", test = "edit::edit_against_oracle" },
+  { binary = "deve-core::oracle_commands", test = "models::slide_model" },
+  { binary = "deve-core::oracle_commands", test = "models::whole_vectors" },
+]
 
 [[flows]]
 id = "diff_v1_reference"
@@ -2056,6 +2123,182 @@ tests = [
   { binary = "deve-core::oracle_commands", test = "create_against_oracle" },
   { binary = "deve-core::oracle_commands", test = "grant_dominated_through_auth_deps" },
   { binary = "deve-core::oracle_commands", test = "proposal_sees_main" },
+]
+
+[[flows]]
+id = "engine_decode_splices_out_of_order"
+outcome = "Splices that overlap, go backwards or overflow a position are refused at decode with SplicesOutOfOrder, before the clock or any lookup, and leave no record on reread."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-s2.md#2.2 Text edits"
+quote = "is refused when the request is decoded, with `SplicesOutOfOrder`"
+covers = ["C6", "doc.edit"]
+state = "required"
+mode = "automated"
+lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "decode::splices_out_of_order" },
+]
+
+[[flows]]
+id = "engine_edit_document_states"
+outcome = "An edit of a document that moved to TRASH after its base gets BaseConflict:MovedToTrash, of one already dead at its base TargetTrashed, and of one unplaced by an undo TargetUnplaced, each naming the node that breaks its path, itself or an ancestor, and each refusal reads the same after reopen; a restored document takes the edit again."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-s2.md#2.3 The document's state"
+quote = "it or an ancestor is unplaced, through undo"
+covers = ["C1", "C6", "doc.edit"]
+state = "required"
+mode = "automated"
+lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "edit::state::priority_state" },
+  { binary = "deve-core::commands", test = "edit::state::unplaced_self_and_ancestor_then_trashed" },
+]
+
+[[flows]]
+id = "engine_merge_ambiguous_slide"
+outcome = "When the net change since the base touches a whole draft's slide range, a boundary gap or an anchor, the edit is refused with BaseConflict:AmbiguousSlide and its candidate starts, with --merge too."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-s2.md#2.2 Text edits"
+quote = "the refusal of an ambiguous slide"
+covers = ["C1", "doc.edit"]
+state = "required"
+mode = "automated"
+lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+control = { spec = "docs/work/2-p5.md#P5-6 step 3, `doc.edit` (2026-12-19)", quote = "`--merge` letting an ambiguous slide through" }
+tests = [
+  { binary = "deve-core::commands", test = "edit::text::ambiguous_slide_range_boundaries_anchors_and_merge" },
+]
+
+[[flows]]
+id = "engine_edit_builder_defect"
+outcome = "When the diff finds its own invariant broken, the command answers with a builder defect, not a damaged store: nothing is signed or recorded, and the same request then commits on the same engine."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#P5-6 step 3, `doc.edit` (2026-12-19)"
+quote = "A `DiffDefect` is `CommandError::BuilderDefect`"
+covers = ["doc.edit"]
+state = "required"
+mode = "automated"
+lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core", test = "command::edit::tests::diff_defect_aborts_without_stopping" },
+]
+
+[[flows]]
+id = "engine_edit_differential"
+outcome = "Over seeded random histories, every doc.edit answer equals Claude's independent oracle: the code, the detail's bytes, the signed bodies in order, the receipt, next_base and the resulting text by character ID, and the reference Ledger admits the frames."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#The oracle (Claude) and the tests"
+quote = "It returns each command's full decision"
+covers = ["C1", "T8", "doc.edit"]
+state = "required"
+mode = "automated"
+lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors_item6.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+control = { spec = "docs/work/2-p5.md#P5-6 step 3, `doc.edit` (2026-12-19)", quote = "Intruders repeated in every enclosing hunk" }
+tests = [
+  { binary = "deve-core::oracle_commands", test = "edit::edit_against_oracle" },
+  { binary = "deve-core::oracle_commands", test = "edit::item6_ranges" },
+  { binary = "deve-core::oracle_commands", test = "edit::right_siblings_by_right_origin" },
+  { binary = "deve-core::oracle_commands", test = "edit::text_views_against_oracle" },
+]
+
+[[flows]]
+id = "commands_step3_tests"
+outcome = "Running the locked deve-core library, commands and oracle_commands targets executes every test named in P5-6 step 3's part record and exits successfully."
+surface = "external"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#Acceptance commands"
+quote = "each part's record lists its new tests"
+covers = ["deve-core"]
+state = "required"
+mode = "automated"
+lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors_item6.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core", test = "command::edit::tests::diff_defect_aborts_without_stopping" },
+  { binary = "deve-core", test = "command::edit::tests::slot_trigger_zero_and_shared_once" },
+  { binary = "deve-core::commands", test = "decode::splices_out_of_order" },
+  { binary = "deve-core::commands", test = "edit::c6_c7_c8_bytes_and_e1_witness" },
+  { binary = "deve-core::commands", test = "edit::cx2_witness_covered_only_by_create" },
+  { binary = "deve-core::commands", test = "edit::detail::conflict_detail_pages" },
+  { binary = "deve-core::commands", test = "edit::detail::hidden_mirror" },
+  { binary = "deve-core::commands", test = "edit::detail::hidden_restored_and_shared_slot" },
+  { binary = "deve-core::commands", test = "edit::detail::hidden_x2" },
+  { binary = "deve-core::commands", test = "edit::detail::merge_hidden_receipts" },
+  { binary = "deve-core::commands", test = "edit::detail::stale_overlap" },
+  { binary = "deve-core::commands", test = "edit::detail::two_hunk_refusal" },
+  { binary = "deve-core::commands", test = "edit::detail::x9_repeated_missing_and_merged_offsets" },
+  { binary = "deve-core::commands", test = "edit::g9_exact_parents_and_stale_closure" },
+  { binary = "deve-core::commands", test = "edit::session_edits_returned_base" },
+  { binary = "deve-core::commands", test = "edit::stale_disjoint_edit" },
+  { binary = "deve-core::commands", test = "edit::stale_k1_delete" },
+  { binary = "deve-core::commands", test = "edit::state::all_noop_equal_whole_and_next_base_achieved" },
+  { binary = "deve-core::commands", test = "edit::state::every_state_precedes_a_text_conflict" },
+  { binary = "deve-core::commands", test = "edit::state::noop_splice" },
+  { binary = "deve-core::commands", test = "edit::state::priority_authorization" },
+  { binary = "deve-core::commands", test = "edit::state::priority_base" },
+  { binary = "deve-core::commands", test = "edit::state::priority_conflict" },
+  { binary = "deve-core::commands", test = "edit::state::priority_containment" },
+  { binary = "deve-core::commands", test = "edit::state::priority_g9_and_late_refusal" },
+  { binary = "deve-core::commands", test = "edit::state::priority_state" },
+  { binary = "deve-core::commands", test = "edit::state::revocation_stops_signing_and_achieved_authorization" },
+  { binary = "deve-core::commands", test = "edit::state::unplaced_self_and_ancestor_then_trashed" },
+  { binary = "deve-core::commands", test = "edit::text::ambiguous_slide_range_boundaries_anchors_and_merge" },
+  { binary = "deve-core::commands", test = "edit::text::chunk_chain_then_earlier_splice" },
+  { binary = "deve-core::commands", test = "edit::text::chunk_parents" },
+  { binary = "deve-core::commands", test = "edit::text::chunked_insert" },
+  { binary = "deve-core::commands", test = "edit::text::diff_counterexample" },
+  { binary = "deve-core::commands", test = "edit::text::diff_fallback_run_broken" },
+  { binary = "deve-core::commands", test = "edit::text::diff_slide_lf" },
+  { binary = "deve-core::commands", test = "edit::text::merge_missing_insert_neighbors" },
+  { binary = "deve-core::commands", test = "edit::text::merge_real_delete_and_interrupted_run" },
+  { binary = "deve-core::commands", test = "edit::text::replace_both_dirty_and_pure_delete" },
+  { binary = "deve-core::commands", test = "edit::text::replace_internal_break" },
+  { binary = "deve-core::commands", test = "edit::text::replace_outer_insertions_and_clean_gap" },
+  { binary = "deve-core::commands", test = "edit::text::retyped_is_not_restored" },
+  { binary = "deve-core::commands", test = "edit::text::slide_insert_leftmost_and_clean_merge" },
+  { binary = "deve-core::commands", test = "edit::text::touching_splices_and_same_point" },
+  { binary = "deve-core::commands", test = "edit::trial::capacity_hold" },
+  { binary = "deve-core::commands", test = "edit::trial::late_rejection" },
+  { binary = "deve-core::commands", test = "edit::trial::signer_failure_last" },
+  { binary = "deve-core::commands", test = "edit::trial::signer_failure_second" },
+  { binary = "deve-core::commands", test = "edit::trial::wake_then_reject" },
+  { binary = "deve-core::commands", test = "temp_graph::g9_precedes_missing_dependency" },
+  { binary = "deve-core::oracle_commands", test = "edit::edit_against_oracle" },
+  { binary = "deve-core::oracle_commands", test = "edit::item6_ranges" },
+  { binary = "deve-core::oracle_commands", test = "edit::right_siblings_by_right_origin" },
+  { binary = "deve-core::oracle_commands", test = "edit::text_views_against_oracle" },
+  { binary = "deve-core::oracle_commands", test = "models::chunk_model" },
+  { binary = "deve-core::oracle_commands", test = "models::replace_model" },
+  { binary = "deve-core::oracle_commands", test = "models::slide_model" },
+  { binary = "deve-core::oracle_commands", test = "models::whole_vectors" },
 ]
 
 [[flows]]
@@ -2436,9 +2679,15 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#For the owner's sign-off"
 quote = "then `C`'s document state"
 covers = ["C1", "C6"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "edit::state::every_state_precedes_a_text_conflict" },
+  { binary = "deve-core::commands", test = "edit::state::priority_state" },
+]
 
 [[flows]]
 id = "engine_priority_conflict"
@@ -2909,9 +3158,15 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#The oracle (Claude) and the tests"
 quote = "the replace model's 5,992 cases (943 accepted) and both same-gap orders"
 covers = ["C1", "T8", "doc.edit"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors_item6.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+control = { spec = "docs/work/2-p5.md#P5-6 step 3, `doc.edit` (2026-12-19)", quote = "Always the left gap" }
+tests = [
+  { binary = "deve-core::oracle_commands", test = "models::replace_model" },
+]
 
 [[flows]]
 id = "engine_chunk_model"
@@ -2937,10 +3192,15 @@ due = "P5-6"
 spec = "docs/work/2-s2.md#2.9 Tests this section asks of P5 and P7"
 quote = "the test asserts each chunk's `parents`"
 covers = ["C1", "T8", "doc.edit"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 control = { spec = "docs/work/2-p5.md#The oracle (Claude) and the tests", quote = "a later chunk parenting on the `Delete` (`LXRY`)" }
+tests = [
+  { binary = "deve-core::commands", test = "edit::text::chunk_parents" },
+]
 
 [[flows]]
 id = "engine_diff_fallback_run_broken"
@@ -2952,9 +3212,14 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#The oracle (Claude) and the tests"
 quote = "a fallback whose middle holds a concurrent insert, refused `RunBroken`"
 covers = ["C1", "doc.edit"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "edit::text::diff_fallback_run_broken" },
+]
 
 [[flows]]
 id = "engine_merge_hidden_receipts"
@@ -2966,10 +3231,15 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#The oracle (Claude) and the tests"
 quote = "the success-receipt pair of the r2 re-review"
 covers = ["C1", "doc.edit"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors_item6.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 control = { spec = "docs/work/2-p5.md#The oracle (Claude) and the tests", quote = "a query that ignores hidden characters (the success pair's receipts become equal)" }
+tests = [
+  { binary = "deve-core::commands", test = "edit::detail::merge_hidden_receipts" },
+]
 
 [[flows]]
 id = "engine_two_hunk_refusal"
@@ -2981,9 +3251,14 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#The oracle (Claude) and the tests"
 quote = "a refusal with two hunks sharing anchors"
 covers = ["C1", "doc.edit"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors_item6.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "edit::detail::two_hunk_refusal" },
+]
 
 [[flows]]
 id = "engine_commit_failure_no_event"
@@ -3015,9 +3290,14 @@ due = "P5-6"
 spec = "docs/work/2-s2.md#Errata after D52"
 quote = "`e1` omits the creating move, which `t0` brings; `e1b` carries it (G12)."
 covers = ["T8", "C1", "G12"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "edit::c6_c7_c8_bytes_and_e1_witness" },
+]
 
 [[flows]]
 id = "engine_achieved_authorization"
@@ -3029,9 +3309,15 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#For the owner's sign-off"
 quote = "\"already achieved\" still checks authorization, so a session without a grant gets no success record"
 covers = ["C4"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+control = { spec = "docs/work/2-p5.md#P5-6 step 3, `doc.edit` (2026-12-19)", quote = "\"Already achieved\" answered before authorization" }
+tests = [
+  { binary = "deve-core::commands", test = "edit::state::revocation_stops_signing_and_achieved_authorization" },
+]
 
 [[flows]]
 id = "engine_redo_highest_grant"
@@ -3057,9 +3343,15 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Text (6b)"
 quote = "a splice `(p, 0, \"\")` is checked for order and range with the others, then dropped before the conflict checks"
 covers = ["C1", "doc.edit"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+control = { spec = "docs/work/2-p5.md#P5-6 step 3, `doc.edit` (2026-12-19)", quote = "no-op splices dropped before the range check" }
+tests = [
+  { binary = "deve-core::commands", test = "edit::state::noop_splice" },
+]
 
 [[flows]]
 id = "engine_edit_all_noop"
@@ -3071,9 +3363,14 @@ due = "P5-6"
 spec = "docs/work/2-s2.md#Errata after D52"
 quote = "A `doc.edit` with none left, or whose `whole` equals `B`'s text, commits zero ops as \"already achieved\"."
 covers = ["C1", "doc.edit"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "edit::state::all_noop_equal_whole_and_next_base_achieved" },
+]
 
 [[flows]]
 id = "engine_edit_equal_whole"
@@ -3085,9 +3382,14 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#For the owner's sign-off"
 quote = "or whose `whole` equals `B`'s text, commits with zero ops as \"already achieved\""
 covers = ["C1", "doc.edit"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "edit::state::all_noop_equal_whole_and_next_base_achieved" },
+]
 
 [[flows]]
 id = "engine_redo_empty"
@@ -3237,10 +3539,15 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#The oracle (Claude) and the tests"
 quote = "the counterexample `B = ab`, draft `ba`, `C = Xab`, accepted with the IDs the reference names"
 covers = ["C1", "T8", "doc.edit"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 control = { spec = "docs/work/2-p5.md#The oracle (Claude) and the tests", quote = "the comparison reversed to `V[k − 1] > V[k + 1]`" }
+tests = [
+  { binary = "deve-core::commands", test = "edit::text::diff_counterexample" },
+]
 
 [[flows]]
 id = "engine_diff_tie"
@@ -3447,10 +3754,15 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#The oracle (Claude) and the tests"
 quote = "repeated characters (`aab → aaab`, `x\\ny\\nz\\n → x\\nz\\n`) through the slide"
 covers = ["C1", "T8", "doc.edit"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 control = { spec = "docs/work/2-p5.md#The oracle (Claude) and the tests", quote = "a final-string-only check (S2 §2.2's LF vector, the surviving LF's ID)" }
+tests = [
+  { binary = "deve-core::commands", test = "edit::text::diff_slide_lf" },
+]
 
 [[flows]]
 id = "engine_diff_one_sided"
@@ -3481,9 +3793,14 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#The oracle (Claude) and the tests"
 quote = "S1's example and its mirror, and a refusal with two hunks sharing anchors"
 covers = ["C1", "doc.edit"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors_item6.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "edit::detail::hidden_x2" },
+]
 
 [[flows]]
 id = "engine_hidden_mirror"
@@ -3495,9 +3812,14 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#The oracle (Claude) and the tests"
 quote = "S1's example and its mirror, and a refusal with two hunks sharing anchors"
 covers = ["C1", "doc.edit"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors_item6.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "edit::detail::hidden_mirror" },
+]
 
 [[flows]]
 id = "diff_v1_tests"

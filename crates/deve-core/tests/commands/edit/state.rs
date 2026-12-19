@@ -147,6 +147,44 @@ fn priority_state() {
     );
 }
 
+// The same deletion of a character that is already gone, in each state: the
+// text conflict shows only when the document is live.
+#[test]
+fn every_state_precedes_a_text_conflict() {
+    let outcome = |change: Option<Payload>, trashed_in_base: bool| {
+        let (_db, mut e, b) = setup("ab");
+        admit(&mut e, &peer(b, 21, del(0, 1)));
+        let t = change.map(|p| admit(&mut e, &tree_op(world().id("c0"), 62, p)));
+        let trashed = t.filter(|_| trashed_in_base);
+        let r = request(Command::DocEdit {
+            doc: doc(),
+            base: CommandBase {
+                base: [b].into_iter().chain(trashed).collect(),
+                ..base(500)
+            },
+            merge: false,
+            input: list(&[(0, 1, "")]),
+        });
+        let before = signatures();
+        let got = receipt(run(&mut e, req("K", 1), &r));
+        persisted(&e, &got);
+        assert_eq!(before, signatures());
+        let ReceiptState::Rejected { code, .. } = got.state else {
+            panic!("{got:?}")
+        };
+        code
+    };
+    let trash = || Some(place(NodeRef::Existing(doc()), NodeId::TRASH));
+    for (change, in_base, code) in [
+        (None, false, Code::BaseConflictRunBroken),
+        (trash(), false, Code::BaseConflictMovedToTrash),
+        (trash(), true, Code::TargetTrashed),
+        (Some(undo(6)), false, Code::TargetUnplaced),
+    ] {
+        assert_eq!(outcome(change, in_base), code.name());
+    }
+}
+
 #[test]
 fn unplaced_self_and_ancestor_then_trashed() {
     for ancestor in [false, true] {
