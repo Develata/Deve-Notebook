@@ -14,9 +14,7 @@ pub struct References {
 
 // Inspect the original path before canonicalization loses the link identity.
 // Even a component followed by ".." can redirect the rest of the lookup.
-fn check_data_path(root: &Path, path: &Path) -> Result<()> {
-    let outside = || format!("{} leaves repository", path.display());
-    let relative = path.strip_prefix(root).map_err(|_| outside())?;
+pub fn check_path(root: &Path, relative: &Path) -> Result<()> {
     let mut current = root.to_owned();
     for part in relative.components() {
         match part {
@@ -26,16 +24,21 @@ fn check_data_path(root: &Path, path: &Path) -> Result<()> {
                 continue;
             }
             Component::Normal(name) => current.push(name),
-            _ => return Err(outside().into()),
+            _ => return Err(format!("{} leaves repository", relative.display()).into()),
         }
         match fs::symlink_metadata(&current) {
             Ok(meta) if meta.is_symlink() => {
-                return Err(format!("symlink in scanned data path: {}", path.display()).into());
+                return Err(format!(
+                    "symlink {} in scanned path: {}",
+                    current.strip_prefix(root)?.display(),
+                    relative.display()
+                )
+                .into());
             }
             Ok(_) => {}
             // The caller handles optional missing package-local files.
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
-            Err(e) => return Err(format!("{}: {e}", path.display()).into()),
+            Err(e) => return Err(format!("{}: {e}", relative.display()).into()),
         }
     }
     Ok(())
@@ -75,7 +78,15 @@ fn binding<'a>(tokens: &[&'a str]) -> Option<(&'a str, &'a str)> {
     }
 }
 
-pub fn external(root: &Path, package: &Path, file: &Path) -> Result<References> {
+fn check_literal(value: &str) -> Result<()> {
+    if value.contains('\\') {
+        return Err(format!("backslash in path literal: {value}").into());
+    }
+    Ok(())
+}
+
+pub fn references(root: &Path, package: &Path, file: &Path) -> Result<References> {
+    check_path(root, file)?;
     let text = fs::read_to_string(root.join(file))?;
     let tokens = tokens(&text);
     let mut constants = BTreeMap::new();
@@ -87,29 +98,30 @@ pub fn external(root: &Path, package: &Path, file: &Path) -> Result<References> 
         Data,
     }
     let mut record = |base: &Path, value: &str, kind: Reference| -> Result<()> {
+        check_literal(value)?;
         let path = base.join(value);
-        let paths = match kind {
-            Reference::Code => &mut found.code,
-            Reference::Data => {
-                check_data_path(root, &path)?;
-                &mut found.data
-            }
-        };
-        if !value.contains("..") && !Path::new(value).is_absolute() && !path.exists() {
+        let original = path
+            .strip_prefix(root)
+            .map_err(|_| "reference leaves repository")?;
+        check_path(root, original)?;
+        if !value.contains("..") && !Path::new(value).is_absolute() && !path.try_exists()? {
             return Ok(());
         }
         let path = path
             .canonicalize()
-            .map_err(|e| format!("{}: {}: {e}", file.display(), path.display()))?;
+            .map_err(|e| format!("{}: {e}", original.display()))?;
         let relative = path
             .strip_prefix(root)
-            .map_err(|_| format!("{} leaves repository", path.display()))?;
+            .map_err(|_| format!("{} leaves repository", original.display()))?;
         let name = repository_path(relative)?;
-        if !path.starts_with(&package) {
-            if !path.is_file() {
-                return Err(format!("invalid repository input: {}", path.display()).into());
-            }
+        if path.is_file() {
+            let paths = match kind {
+                Reference::Code => &mut found.code,
+                Reference::Data => &mut found.data,
+            };
             paths.insert(name);
+        } else if !path.starts_with(&package) {
+            return Err(format!("invalid repository input: {name}").into());
         }
         Ok(())
     };
@@ -183,6 +195,7 @@ pub fn external(root: &Path, package: &Path, file: &Path) -> Result<References> 
                     let Some(component) = value.strip_prefix('"') else {
                         break;
                     };
+                    check_literal(component)?;
                     path.push(component);
                     tail = next;
                 }

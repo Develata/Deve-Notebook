@@ -289,6 +289,8 @@ pub fn inspect(
     results: &mut Vec<Outcome>,
     report: &mut Report,
 ) -> Result<()> {
+    // Match Cargo and the scanner even when the checkout itself is linked.
+    let root = &root.canonicalize()?;
     let started = SystemTime::now();
     let rows = parse(input)?;
     let mut workspace = None;

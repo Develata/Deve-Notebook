@@ -351,6 +351,33 @@ fn check_evidence(flow: &mut Fields<'_, '_>, closed_item: Option<&str>, executab
     check_external(flow, kind, mode, executable);
 }
 
+/// Unit tests share their package's source-based regression paths. Only
+/// integration tests have a target name that can narrow that set.
+pub struct BinaryId<'a> {
+    pub package: &'a str,
+    pub integration: Option<&'a str>,
+}
+
+impl<'a> BinaryId<'a> {
+    pub fn parse(id: &'a str) -> Option<Self> {
+        let valid = |s: &str| {
+            !s.is_empty() && !s.contains([':', '/', '\\']) && !s.contains(char::is_whitespace)
+        };
+        let (package, integration) = match id.split_once("::") {
+            None => (id, None),
+            Some((package, target)) => match target.strip_prefix("bin/") {
+                Some(bin) if valid(bin) => (package, None),
+                None if valid(target) => (package, Some(target)),
+                _ => return None,
+            },
+        };
+        valid(package).then_some(Self {
+            package,
+            integration,
+        })
+    }
+}
+
 fn check_tests(flow: &mut Fields<'_, '_>) {
     if let Some(tests) = flow.array("tests", false) {
         let mut keys = BTreeSet::new();
@@ -366,10 +393,11 @@ fn check_tests(flow: &mut Fields<'_, '_>) {
             if let (Some(binary), Some(name)) =
                 (test.string("binary", true), test.string("test", true))
             {
-                if !binary.split_once("::").is_some_and(|(package, target)| {
-                    !package.trim().is_empty() && !target.trim().is_empty()
-                }) {
-                    test.add("invalid_binary", "binary must use package::target");
+                if BinaryId::parse(binary).is_none() {
+                    test.add(
+                        "invalid_binary",
+                        "expected package, package::bin/name or package::target",
+                    );
                 }
                 if keys.insert((binary, name)) {
                     continue;

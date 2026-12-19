@@ -359,26 +359,34 @@ mod tests {
 
     #[test]
     fn junit_requires_fresh_complete_exact_evidence() {
+        for binary in ["sample::gate", "sample", "sample::bin/sample"] {
+            check_junit(binary);
+        }
+    }
+
+    fn check_junit(binary: &str) {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join(format!("target/fixture-{}.xml", process::id()));
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let keys = BTreeSet::from(["bound", "second"].map(|name| Key {
-            binary: "sample::gate".into(),
+            binary: binary.into(),
             test: name.into(),
         }));
-        let valid = r#"<testsuites name="fresh" uuid="id" tests="2" errors="0" failures="0" skipped="0">
-            <testsuite name="sample::gate">
-            <testcase classname="sample::gate" name="bound"/>
-            <testcase classname="sample::gate" name="second"/>
-            </testsuite></testsuites>"#;
+        let valid = format!(
+            r#"<testsuites name="fresh" uuid="id" tests="2" errors="0" failures="0" skipped="0">
+            <testsuite name="{binary}">
+            <testcase classname="{binary}" name="bound"/>
+            <testcase classname="{binary}" name="second"/>
+            </testsuite></testsuites>"#
+        );
         let check = |data: &str| {
             fs::write(&path, data).unwrap();
             report(&path, SystemTime::UNIX_EPOCH, "fresh", "id", &keys)
         };
-        assert!(check(valid).unwrap().failures.is_empty());
+        assert!(check(&valid).unwrap().failures.is_empty());
         let future = SystemTime::now() + std::time::Duration::from_secs(10);
         assert!(report(&path, future, "fresh", "id", &keys).is_err());
-        let second = r#"<testcase classname="sample::gate" name="second"/>"#;
+        let second = &format!(r#"<testcase classname="{binary}" name="second"/>"#);
         for bad in [
             String::new(),
             valid.replace(second, ""),
