@@ -1789,6 +1789,7 @@ tests = [
   { binary = "deve-core::commands", test = "tree_change::priority::delete_name_before_descendants" },
   { binary = "deve-core::commands", test = "tree_change::priority::delete_parent_before_name" },
   { binary = "deve-core::commands", test = "tree_change::priority::delete_trash_before_fields" },
+  { binary = "deve-core::commands", test = "tree_change::priority::duplicate_in_the_current_parent_under_the_current_name" },
   { binary = "deve-core::commands", test = "tree_change::priority::fields_before_authorization" },
   { binary = "deve-core::commands", test = "tree_change::priority::g9_before_signing_including_create" },
   { binary = "deve-core::commands", test = "tree_change::priority::missing_before_base_and_current" },
@@ -2311,6 +2312,7 @@ features = ["deve-core/testkit"]
 inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 control = { spec = "docs/work/2-p5.md#P5-6 step 4, tree commands, anchors and aliases (2026-12-20)", quote = "already achieved answered before authorization" }
 tests = [
+  { binary = "deve-core::commands", test = "tree_change::states::achieved_needs_a_clock" },
   { binary = "deve-core::commands", test = "tree_change::states::achieved_requires_grant_for_each_method" },
 ]
 
@@ -2331,6 +2333,7 @@ features = ["deve-core/testkit"]
 inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core", test = "command::tree::holders_exclude_the_moving_node" },
+  { binary = "deve-core::commands", test = "tree_change::priority::duplicate_in_the_current_parent_under_the_current_name" },
   { binary = "deve-core::commands", test = "tree_change::states::every_duplicate_holder" },
 ]
 
@@ -2378,6 +2381,63 @@ tests = [
 ]
 
 [[flows]]
+id = "engine_tree_on_proposal"
+outcome = "Given a rename, move, delete or restore on a proposal branch at a stale base, where the node's name and parent differ from MAIN's, the engine judges and signs it on the proposal's own trees, and a fresh read finds MAIN's tree unchanged."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-s2.md#2.1 Versions and the base"
+quote = "`B` is then `view(closure(base), branch)`"
+covers = ["C6", "T8", "tree.rename", "tree.move", "tree.delete", "tree.restore"]
+state = "required"
+mode = "automated"
+lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "tree_change::states::proposal_commands_read_the_proposals_trees" },
+]
+
+[[flows]]
+id = "engine_wide_base_cost"
+outcome = "An anchor and a rename at a base naming every document's head cost a number of ancestry probes linear in the documents, and a refusal under concurrent tree heads compares the base with them once."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#P5-6 step 4, tree commands, anchors and aliases (2026-12-20)"
+quote = "An antichain is its own maxima"
+covers = ["C6", "anchor.create"]
+state = "required"
+mode = "automated"
+lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "wide::concurrent_tree_heads_are_compared_once" },
+  { binary = "deve-core::commands", test = "wide::whole_repository_base_is_linear" },
+]
+
+[[flows]]
+id = "ledger_maxima_reference"
+outcome = "For random sets of admitted ops over two documents that name each other's ops through auth_deps, the store's ledger-order maxima equal those of explicitly kept closures, read at a reader's cut and inside a command, and an antichain costs no probe per pair."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#P5-6 step 4, tree commands, anchors and aliases (2026-12-20)"
+quote = "An antichain is its own maxima"
+covers = ["deve-ledger"]
+state = "required"
+mode = "automated"
+lane = "pr"
+features = ["deve-ledger/store", "deve-ledger/testkit"]
+tests = [
+  { binary = "deve-ledger::command", test = "transaction::maxima_of_random_sets_match_explicit_closures" },
+]
+
+[[flows]]
 id = "commands_step4_tests"
 outcome = "The tests named in P5-6 step 4's part record, in the locked deve-core library, commands and oracle_commands targets, run and pass."
 surface = "external"
@@ -2409,6 +2469,7 @@ tests = [
   { binary = "deve-core::commands", test = "anchor::ac1_ac2_ac3_bytes_and_reopen" },
   { binary = "deve-core::commands", test = "anchor::g9_repository_actual_body" },
   { binary = "deve-core::commands", test = "anchor::grant_covers_base" },
+  { binary = "deve-core::commands", test = "anchor::grant_covers_the_anchors_branch" },
   { binary = "deve-core::commands", test = "anchor::non_antichain_rejected_in_signed_trial" },
   { binary = "deve-core::commands", test = "anchor::proposal_and_covered_grant" },
   { binary = "deve-core::commands", test = "anchor::requires_anchor_capability" },
@@ -2424,6 +2485,7 @@ tests = [
   { binary = "deve-core::commands", test = "tree_change::priority::delete_name_before_descendants" },
   { binary = "deve-core::commands", test = "tree_change::priority::delete_parent_before_name" },
   { binary = "deve-core::commands", test = "tree_change::priority::delete_trash_before_fields" },
+  { binary = "deve-core::commands", test = "tree_change::priority::duplicate_in_the_current_parent_under_the_current_name" },
   { binary = "deve-core::commands", test = "tree_change::priority::fields_before_authorization" },
   { binary = "deve-core::commands", test = "tree_change::priority::g9_before_signing_including_create" },
   { binary = "deve-core::commands", test = "tree_change::priority::missing_before_base_and_current" },
@@ -2443,6 +2505,7 @@ tests = [
   { binary = "deve-core::commands", test = "tree_change::rename_keeps_doc_id_and_current_parent" },
   { binary = "deve-core::commands", test = "tree_change::restore_keeps_current_name" },
   { binary = "deve-core::commands", test = "tree_change::stale_delete_spares_replacement" },
+  { binary = "deve-core::commands", test = "tree_change::states::achieved_needs_a_clock" },
   { binary = "deve-core::commands", test = "tree_change::states::achieved_requires_grant_for_each_method" },
   { binary = "deve-core::commands", test = "tree_change::states::concurrently_restored" },
   { binary = "deve-core::commands", test = "tree_change::states::creation_undone_in_c_then_both_then_b" },
@@ -2453,6 +2516,8 @@ tests = [
   { binary = "deve-core::commands", test = "tree_change::states::lazy_tree_materialization" },
   { binary = "deve-core::commands", test = "tree_change::states::lost_descendant_is_safe" },
   { binary = "deve-core::commands", test = "tree_change::states::node_and_destination_under_trash" },
+  { binary = "deve-core::commands", test = "tree_change::states::proposal_commands_read_the_proposals_trees" },
+  { binary = "deve-core::commands", test = "tree_change::states::proposal_node_below_a_main_base" },
   { binary = "deve-core::commands", test = "tree_change::states::restore_out_of_a_trashed_directory" },
   { binary = "deve-core::commands", test = "tree_change::states::restore_to_a_trashed_parent_or_to_trash" },
   { binary = "deve-core::commands", test = "tree_change::states::restore_to_unplaced_destination" },
@@ -2460,6 +2525,8 @@ tests = [
   { binary = "deve-core::commands", test = "tree_change::states::source_under_trash_with_a_live_destination" },
   { binary = "deve-core::commands", test = "tree_change::states::unplaced_ancestor_still_allows_delete" },
   { binary = "deve-core::commands", test = "tree_change::t3_to_t7" },
+  { binary = "deve-core::commands", test = "wide::concurrent_tree_heads_are_compared_once" },
+  { binary = "deve-core::commands", test = "wide::whole_repository_base_is_linear" },
   { binary = "deve-core::oracle_commands", test = "change::aliases_against_oracle" },
   { binary = "deve-core::oracle_commands", test = "change::an_alias_another_put" },
   { binary = "deve-core::oracle_commands", test = "change::anchors_against_oracle" },
@@ -3242,6 +3309,7 @@ lane = "pr"
 features = ["deve-core/testkit"]
 inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
+  { binary = "deve-core::commands", test = "tree_change::states::proposal_node_below_a_main_base" },
   { binary = "deve-core::commands", test = "tree_create::containment_before_state" },
 ]
 
