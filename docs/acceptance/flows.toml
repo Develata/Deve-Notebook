@@ -1505,9 +1505,14 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Scope"
 quote = "a rename keeps the `DocId`"
 covers = ["A1", "C6", "T1", "tree.rename"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "tree_change::rename_keeps_doc_id_and_current_parent" },
+]
 
 [[flows]]
 id = "engine_stale_disjoint_edit"
@@ -1754,9 +1759,14 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Scope"
 quote = "T5 | A2 at engine level | Plan, P5; gate map"
 covers = ["A2", "T5", "tree.delete"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "tree_change::stale_delete_spares_replacement" },
+]
 
 [[flows]]
 id = "engine_tree_refusal_order"
@@ -1768,9 +1778,34 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Tree, anchors, aliases (6c)"
 quote = "S2 §2.5's check order, field by field; the `TRASH` check first; cycle and duplicate name last"
 covers = ["C6", "T8"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "tree_change::priority::authorization_before_g9" },
+  { binary = "deve-core::commands", test = "tree_change::priority::create_placement_before_kind_and_name" },
+  { binary = "deve-core::commands", test = "tree_change::priority::delete_name_before_descendants" },
+  { binary = "deve-core::commands", test = "tree_change::priority::delete_parent_before_name" },
+  { binary = "deve-core::commands", test = "tree_change::priority::delete_trash_before_fields" },
+  { binary = "deve-core::commands", test = "tree_change::priority::fields_before_authorization" },
+  { binary = "deve-core::commands", test = "tree_change::priority::g9_before_signing_including_create" },
+  { binary = "deve-core::commands", test = "tree_change::priority::missing_before_base_and_current" },
+  { binary = "deve-core::commands", test = "tree_change::priority::move_achieved_before_changed_parent" },
+  { binary = "deve-core::commands", test = "tree_change::priority::move_cycle_before_duplicate" },
+  { binary = "deve-core::commands", test = "tree_change::priority::move_destination_before_changed_parent" },
+  { binary = "deve-core::commands", test = "tree_change::priority::move_destination_placement_before_kind" },
+  { binary = "deve-core::commands", test = "tree_change::priority::move_node_before_destination" },
+  { binary = "deve-core::commands", test = "tree_change::priority::move_parent_before_cycle" },
+  { binary = "deve-core::commands", test = "tree_change::priority::rename_achieved_before_changed" },
+  { binary = "deve-core::commands", test = "tree_change::priority::rename_changed_before_duplicate" },
+  { binary = "deve-core::commands", test = "tree_change::priority::rename_placement_before_achieved" },
+  { binary = "deve-core::commands", test = "tree_change::priority::restore_base_before_current" },
+  { binary = "deve-core::commands", test = "tree_change::priority::restore_parent_before_destination" },
+  { binary = "deve-core::commands", test = "tree_change::priority::restore_placement_before_kind_and_duplicate" },
+  { binary = "deve-core::commands", test = "tree_change::priority::unknown_before_missing" },
+]
 
 [[flows]]
 id = "engine_create_document"
@@ -1820,9 +1855,15 @@ due = "P5-6"
 spec = "docs/work/2-s2.md#2.5 Tree commands"
 quote = "`move(n, dst)`, `dst ≠ TRASH` | `n` is placed"
 covers = ["C6", "T8", "tree.move"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "tree_change::move_follows_moved_destination" },
+  { binary = "deve-core::commands", test = "tree_change::move_keeps_current_name" },
+]
 
 [[flows]]
 id = "engine_delete_node"
@@ -1834,9 +1875,14 @@ due = "P5-6"
 spec = "docs/work/2-s2.md#2.5 Tree commands"
 quote = "`delete(n)`, and `move(n, TRASH)` | A `Move` to `TRASH` with `C`'s name."
 covers = ["C6", "T8", "tree.delete"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "tree_change::delete_live_node" },
+]
 
 [[flows]]
 id = "engine_restore_node"
@@ -1848,9 +1894,14 @@ due = "P5-6"
 spec = "docs/work/2-s2.md#2.5 Tree commands"
 quote = "`restore(n, dst)` | A move by ID out of `TRASH` into a placed directory."
 covers = ["C6", "T8", "tree.restore"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "tree_change::restore_keeps_current_name" },
+]
 
 [[flows]]
 id = "engine_anchor_create"
@@ -1862,9 +1913,15 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Tree, anchors, aliases (6c)"
 quote = "Anchors as owner item 3 (g); an anchor name and message checked against the field bounds"
 covers = ["C6", "anchor.create"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "anchor::ac1_ac2_ac3_bytes_and_reopen" },
+  { binary = "deve-core::commands", test = "anchor::proposal_and_covered_grant" },
+]
 
 [[flows]]
 id = "engine_alias_compare_and_set"
@@ -1876,9 +1933,14 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Tree, anchors, aliases (6c)"
 quote = "the CAS first, then authorization on the current branch, then on the target branch"
 covers = ["C5", "branch.alias.put", "branch.alias.remove"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "alias::compare_and_set" },
+]
 
 [[flows]]
 id = "engine_undo_intent"
@@ -2230,6 +2292,172 @@ tests = [
   { binary = "deve-core::oracle_commands", test = "edit::parents_below_by_auth_deps" },
   { binary = "deve-core::oracle_commands", test = "edit::right_siblings_by_right_origin" },
   { binary = "deve-core::oracle_commands", test = "edit::text_views_against_oracle" },
+]
+
+[[flows]]
+id = "engine_tree_already_achieved"
+outcome = "A rename, move, delete or restore whose effect already holds commits with zero ops while a grant allows it, and is refused when none does."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#For the owner's sign-off"
+quote = "still checks authorization, so a session without a grant gets no success record"
+covers = ["C6", "tree.rename", "tree.move", "tree.delete", "tree.restore"]
+state = "required"
+mode = "automated"
+lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+control = { spec = "docs/work/2-p5.md#P5-6 step 4, tree commands, anchors and aliases (2026-12-20)", quote = "already achieved answered before authorization" }
+tests = [
+  { binary = "deve-core::commands", test = "tree_change::states::achieved_requires_grant_for_each_method" },
+]
+
+[[flows]]
+id = "engine_tree_change_name_exists"
+outcome = "Given a rename, move or restore onto a name that other nodes hold, the engine returns NameExists naming the node and every holder, and a fresh read finds the tree unchanged."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-s2.md#2.5 Tree commands"
+quote = "refuse a new exact duplicate in the destination directory, excluding the node itself"
+covers = ["C6", "T8"]
+state = "required"
+mode = "automated"
+lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core", test = "command::tree::holders_exclude_the_moving_node" },
+  { binary = "deve-core::commands", test = "tree_change::states::every_duplicate_holder" },
+]
+
+[[flows]]
+id = "engine_anchor_not_antichain"
+outcome = "An anchor at a base that lists one of its own ancestors is refused as InvalidAnchor:NotAntichain with the signed op's ID, and a resend after reopen returns the same receipt."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/1b-b5.md#B.3 Branch views, document existence and anchors (G3, G4)"
+quote = "`F` is an antichain under ledger order (`NotAntichain`)"
+covers = ["C6", "anchor.create"]
+state = "required"
+mode = "automated"
+lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+control = { spec = "docs/work/2-p5.md#P5-6 step 4, tree commands, anchors and aliases (2026-12-20)", quote = "the anchor's Frontier reduced to its maxima" }
+tests = [
+  { binary = "deve-core::commands", test = "anchor::non_antichain_rejected_in_signed_trial" },
+]
+
+[[flows]]
+id = "engine_tree_anchor_alias_differential"
+outcome = "Over seeded random histories, every answer to a tree rename, move, delete or restore, an anchor and an alias write equals Claude's independent oracle: the code, the detail's bytes, the signed body, the receipt, next_base and the resulting tree or alias table, and the reference Ledger judges the frame alike."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#The oracle (Claude) and the tests"
+quote = "It returns each command's full decision"
+covers = ["C1", "C5", "C6", "T8", "anchor.create", "branch.alias.put", "branch.alias.remove", "tree.rename", "tree.move", "tree.delete", "tree.restore"]
+state = "required"
+mode = "automated"
+lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+control = { spec = "docs/work/2-p5.md#P5-6 step 4, tree commands, anchors and aliases (2026-12-20)", quote = "a move into the node itself taken for no cycle" }
+tests = [
+  { binary = "deve-core::oracle_commands", test = "change::aliases_against_oracle" },
+  { binary = "deve-core::oracle_commands", test = "change::an_alias_another_put" },
+  { binary = "deve-core::oracle_commands", test = "change::anchors_against_oracle" },
+  { binary = "deve-core::oracle_commands", test = "change::tree_commands_against_oracle" },
+]
+
+[[flows]]
+id = "commands_step4_tests"
+outcome = "Running the locked deve-core library, commands and oracle_commands targets executes every test named in P5-6 step 4's part record and exits successfully."
+surface = "external"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#Acceptance commands"
+quote = "each part's record lists its new tests"
+covers = ["deve-core"]
+state = "required"
+mode = "automated"
+lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "alias::al1_al2_al3" },
+  { binary = "deve-core::commands", test = "alias::clock_unavailable_on_either_branch" },
+  { binary = "deve-core::commands", test = "alias::compare_and_set" },
+  { binary = "deve-core::commands", test = "alias::empty_name_main_and_same_branch" },
+  { binary = "deve-core::commands", test = "alias::lifecycle_fingerprint_rebuild_and_resend" },
+  { binary = "deve-core::commands", test = "alias::priority_cas" },
+  { binary = "deve-core::commands", test = "alias::priority_current" },
+  { binary = "deve-core::commands", test = "alias::priority_target" },
+  { binary = "deve-core::commands", test = "alias::unauthorized_absent" },
+  { binary = "deve-core::commands", test = "alias::unauthorized_expired" },
+  { binary = "deve-core::commands", test = "alias::unauthorized_revoked" },
+  { binary = "deve-core::commands", test = "anchor::ac1_ac2_ac3_bytes_and_reopen" },
+  { binary = "deve-core::commands", test = "anchor::g9_repository_actual_body" },
+  { binary = "deve-core::commands", test = "anchor::grant_covers_base" },
+  { binary = "deve-core::commands", test = "anchor::non_antichain_rejected_in_signed_trial" },
+  { binary = "deve-core::commands", test = "anchor::proposal_and_covered_grant" },
+  { binary = "deve-core::commands", test = "anchor::requires_anchor_capability" },
+  { binary = "deve-core", test = "command::tree::holders_exclude_the_moving_node" },
+  { binary = "deve-core::commands", test = "decode::negative_tree_anchor_alias_vectors" },
+  { binary = "deve-core::commands", test = "decode::tree_anchor_and_alias_reach_session_check" },
+  { binary = "deve-core::commands", test = "tree_change::delete_live_node" },
+  { binary = "deve-core::commands", test = "tree_change::exact_current_tree_heads" },
+  { binary = "deve-core::commands", test = "tree_change::move_follows_moved_destination" },
+  { binary = "deve-core::commands", test = "tree_change::move_keeps_current_name" },
+  { binary = "deve-core::commands", test = "tree_change::next_base_and_resend_after_revocation" },
+  { binary = "deve-core::commands", test = "tree_change::priority::authorization_before_g9" },
+  { binary = "deve-core::commands", test = "tree_change::priority::create_placement_before_kind_and_name" },
+  { binary = "deve-core::commands", test = "tree_change::priority::delete_name_before_descendants" },
+  { binary = "deve-core::commands", test = "tree_change::priority::delete_parent_before_name" },
+  { binary = "deve-core::commands", test = "tree_change::priority::delete_trash_before_fields" },
+  { binary = "deve-core::commands", test = "tree_change::priority::fields_before_authorization" },
+  { binary = "deve-core::commands", test = "tree_change::priority::g9_before_signing_including_create" },
+  { binary = "deve-core::commands", test = "tree_change::priority::missing_before_base_and_current" },
+  { binary = "deve-core::commands", test = "tree_change::priority::move_achieved_before_changed_parent" },
+  { binary = "deve-core::commands", test = "tree_change::priority::move_cycle_before_duplicate" },
+  { binary = "deve-core::commands", test = "tree_change::priority::move_destination_before_changed_parent" },
+  { binary = "deve-core::commands", test = "tree_change::priority::move_destination_placement_before_kind" },
+  { binary = "deve-core::commands", test = "tree_change::priority::move_node_before_destination" },
+  { binary = "deve-core::commands", test = "tree_change::priority::move_parent_before_cycle" },
+  { binary = "deve-core::commands", test = "tree_change::priority::rename_achieved_before_changed" },
+  { binary = "deve-core::commands", test = "tree_change::priority::rename_changed_before_duplicate" },
+  { binary = "deve-core::commands", test = "tree_change::priority::rename_placement_before_achieved" },
+  { binary = "deve-core::commands", test = "tree_change::priority::restore_base_before_current" },
+  { binary = "deve-core::commands", test = "tree_change::priority::restore_parent_before_destination" },
+  { binary = "deve-core::commands", test = "tree_change::priority::restore_placement_before_kind_and_duplicate" },
+  { binary = "deve-core::commands", test = "tree_change::priority::unknown_before_missing" },
+  { binary = "deve-core::commands", test = "tree_change::rename_keeps_doc_id_and_current_parent" },
+  { binary = "deve-core::commands", test = "tree_change::restore_keeps_current_name" },
+  { binary = "deve-core::commands", test = "tree_change::stale_delete_spares_replacement" },
+  { binary = "deve-core::commands", test = "tree_change::states::achieved_requires_grant_for_each_method" },
+  { binary = "deve-core::commands", test = "tree_change::states::concurrently_restored" },
+  { binary = "deve-core::commands", test = "tree_change::states::creation_undone_in_c_then_both_then_b" },
+  { binary = "deve-core::commands", test = "tree_change::states::descendants_gained_only_including_subtrees" },
+  { binary = "deve-core::commands", test = "tree_change::states::every_duplicate_holder" },
+  { binary = "deve-core::commands", test = "tree_change::states::lazy_tree_materialization" },
+  { binary = "deve-core::commands", test = "tree_change::states::lost_descendant_is_safe" },
+  { binary = "deve-core::commands", test = "tree_change::states::node_and_destination_under_trash" },
+  { binary = "deve-core::commands", test = "tree_change::states::restore_requires_direct_trash_in_b_and_c" },
+  { binary = "deve-core::commands", test = "tree_change::states::restore_to_unplaced_destination" },
+  { binary = "deve-core::commands", test = "tree_change::states::unplaced_ancestor_still_allows_delete" },
+  { binary = "deve-core::commands", test = "tree_change::t3_to_t7" },
+  { binary = "deve-core::oracle_commands", test = "change::aliases_against_oracle" },
+  { binary = "deve-core::oracle_commands", test = "change::an_alias_another_put" },
+  { binary = "deve-core::oracle_commands", test = "change::anchors_against_oracle" },
+  { binary = "deve-core::oracle_commands", test = "change::tree_commands_against_oracle" },
 ]
 
 [[flows]]
@@ -2606,9 +2834,14 @@ due = "P5-6"
 spec = "docs/work/2-s2.md#6.3 Branch aliases (r2)"
 quote = "the write is refused with `AliasNotAuthorized{Revoked | LeaseExpired | NoGrant}`, which is recorded and terminal"
 covers = ["C5"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "alias::unauthorized_revoked" },
+]
 
 [[flows]]
 id = "engine_alias_unauthorized_expired"
@@ -2620,9 +2853,14 @@ due = "P5-6"
 spec = "docs/work/2-s2.md#6.3 Branch aliases (r2)"
 quote = "the write is refused with `AliasNotAuthorized{Revoked | LeaseExpired | NoGrant}`, which is recorded and terminal"
 covers = ["C5"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "alias::unauthorized_expired" },
+]
 
 [[flows]]
 id = "engine_alias_unauthorized_absent"
@@ -2634,9 +2872,14 @@ due = "P5-6"
 spec = "docs/work/2-s2.md#6.3 Branch aliases (r2)"
 quote = "the write is refused with `AliasNotAuthorized{Revoked | LeaseExpired | NoGrant}`, which is recorded and terminal"
 covers = ["C5"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "alias::unauthorized_absent" },
+]
 
 [[flows]]
 id = "engine_alias_reserved"
@@ -2706,9 +2949,16 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#For the owner's sign-off"
 quote = "containment (`UnknownBase`, `NodeNotInBase`)"
 covers = ["C1", "C6"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "edit::state::priority_containment" },
+  { binary = "deve-core::commands", test = "tree_change::priority::missing_before_base_and_current" },
+  { binary = "deve-core::commands", test = "tree_change::priority::unknown_before_missing" },
+]
 
 [[flows]]
 id = "engine_priority_base"
@@ -2720,9 +2970,15 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#For the owner's sign-off"
 quote = "then `B`'s targets and ranges"
 covers = ["C1", "C6"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "edit::state::priority_base" },
+  { binary = "deve-core::commands", test = "tree_change::priority::restore_base_before_current" },
+]
 
 [[flows]]
 id = "engine_priority_state"
@@ -2754,9 +3010,15 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#For the owner's sign-off"
 quote = "before text conflicts (`RunBroken`, `GapBroken`, `AmbiguousSlide`) and tree fields"
 covers = ["C1", "C6"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "edit::state::priority_conflict" },
+  { binary = "deve-core::commands", test = "tree_change::priority::fields_before_authorization" },
+]
 
 [[flows]]
 id = "engine_priority_authorization"
@@ -2768,9 +3030,15 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#For the owner's sign-off"
 quote = "then authorization (with `ClockUnavailable` there); then G9"
 covers = ["C1", "C6"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "edit::state::priority_authorization" },
+  { binary = "deve-core::commands", test = "tree_change::priority::authorization_before_g9" },
+]
 
 [[flows]]
 id = "engine_priority_g9"
@@ -2782,9 +3050,15 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#For the owner's sign-off"
 quote = "then G9. That is the order for an edit or tree request"
 covers = ["C1", "C6"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "edit::state::priority_g9_and_late_refusal" },
+  { binary = "deve-core::commands", test = "tree_change::priority::g9_before_signing_including_create" },
+]
 
 [[flows]]
 id = "engine_control_priority_containment"
@@ -2880,9 +3154,14 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Tree, anchors, aliases (6c)"
 quote = "the CAS first, then authorization on the current branch"
 covers = ["C5"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "alias::priority_cas" },
+]
 
 [[flows]]
 id = "engine_alias_priority_current"
@@ -2894,9 +3173,14 @@ due = "P5-6"
 spec = "docs/work/2-s2.md#6.3 Branch aliases (r2)"
 quote = "The check stops at the first branch without such a grant"
 covers = ["C5", "branch.alias.put"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "alias::priority_current" },
+]
 
 [[flows]]
 id = "engine_alias_priority_target"
@@ -2908,9 +3192,14 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Tree, anchors, aliases (6c)"
 quote = "the CAS first, then authorization on the current branch, then on the target branch."
 covers = ["C5", "branch.alias.put"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "alias::priority_target" },
+]
 
 [[flows]]
 id = "engine_field_priority"
@@ -2960,9 +3249,14 @@ due = "P5-6"
 spec = "docs/work/2-s2.md#2.5 Tree commands"
 quote = "a stale `move(n, D)` is refused with `NodeNotPlaced{node}`"
 covers = ["C6", "T8"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "tree_change::states::node_and_destination_under_trash" },
+]
 
 [[flows]]
 id = "engine_tree_parent_unplaced"
@@ -2993,9 +3287,14 @@ due = "P5-6"
 spec = "docs/work/2-s2.md#2.5 Tree commands"
 quote = "the move is refused with `NodeNotPlaced{dst}`"
 covers = ["C6", "T8"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "tree_change::states::node_and_destination_under_trash" },
+]
 
 [[flows]]
 id = "engine_tree_parent_document"
@@ -3026,9 +3325,14 @@ due = "P5-6"
 spec = "docs/work/2-s2.md#2.5 Tree commands"
 quote = "`dst` is a placed directory, found by ID"
 covers = ["C6", "T8"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "tree_change::priority::move_destination_before_changed_parent" },
+]
 
 [[flows]]
 id = "engine_tree_name_changed"
@@ -3040,9 +3344,14 @@ due = "P5-6"
 spec = "docs/work/2-s2.md#2.5 Tree commands"
 quote = "Otherwise its name must equal its name in `B`"
 covers = ["C6", "T8"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "tree_change::priority::rename_changed_before_duplicate" },
+]
 
 [[flows]]
 id = "engine_tree_parent_changed"
@@ -3054,9 +3363,14 @@ due = "P5-6"
 spec = "docs/work/2-s2.md#2.5 Tree commands"
 quote = "Otherwise `n`'s parent must equal its parent in `B`"
 covers = ["C6", "T8"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "tree_change::priority::move_parent_before_cycle" },
+]
 
 [[flows]]
 id = "engine_tree_not_trashed"
@@ -3068,9 +3382,15 @@ due = "P5-6"
 spec = "docs/work/2-s2.md#2.5 Tree commands"
 quote = "`B` must show `n` in `TRASH`"
 covers = ["C6", "T8"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "tree_change::priority::restore_base_before_current" },
+  { binary = "deve-core::commands", test = "tree_change::states::restore_requires_direct_trash_in_b_and_c" },
+]
 
 [[flows]]
 id = "engine_tree_descendants_changed"
@@ -3082,9 +3402,14 @@ due = "P5-6"
 spec = "docs/work/2-s2.md#2.5 Tree commands"
 quote = "a directory that gained descendants since `B`"
 covers = ["C6", "T8"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "tree_change::states::descendants_gained_only_including_subtrees" },
+]
 
 [[flows]]
 id = "engine_tree_name_exists"
@@ -3115,9 +3440,14 @@ due = "P5-6"
 spec = "docs/work/2-s2.md#2.5 Tree commands"
 quote = "A destination that is the node itself"
 covers = ["C6", "T8"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "tree_change::priority::move_cycle_before_duplicate" },
+]
 
 [[flows]]
 id = "engine_multi_dag_create_undo"
