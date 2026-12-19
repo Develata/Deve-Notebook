@@ -25,12 +25,13 @@
 # status 0, so every tree must also be non-empty and start with its root's whole
 # line. Each tree is printed with `--format` so that its root line ends in `|END`:
 # `{p}|END` forward, `{p}|{f}|END` inverted, where `{f}` is the comma-separated
-# list of the crate's enabled features. A tree cut anywhere, even inside its root
-# line, therefore fails 6, and `testkit` is refused from the root line itself,
-# whether or not the feature line that names it survived. A root line is a
+# list of the crate's enabled features. A tree cut inside its root line therefore
+# fails 6; one cut later is not detected, but cannot hide `testkit`, which is
+# refused from the inverted root line itself. A root line is a
 # package name, ` v`, a version `X.Y.Z` with an optional non-empty pre-release
 # and build part, and an optional ` (source)`; the forward root must be the
-# selection's first `-p` package, the inverted root the checked crate.
+# selection's `-p` package when the arguments start with `-p`, and the inverted
+# root the checked crate.
 # The JSON is escaped by Bash's own expansions, with no external program.
 # `CARGO` may name another program, for the fault-injection controls.
 set -u

@@ -2060,7 +2060,7 @@ tests = [
 
 [[flows]]
 id = "engine_session_author_lifetime"
-outcome = "On an initialized store, the author read when a session of the host's key opens stays bound in it while grants arrive or are revoked. For a new creation command whose other checks pass, the bound author gets a commit while one of its grants is unrevoked, else the recorded SigningRefused:Revoked naming its grants and their revocations; another author, or any author in a session opened without one, gets the unrecorded AuthorNotBound until a new session is opened. A settled request still returns its receipt, and a session of another key has no author and gets CommandNeedsHostSession."
+outcome = "On an initialized store, the author read when a session of the host's key opens stays bound in it while grants arrive or are revoked. A new creation command that passes its other checks commits for the bound author while a grant covering its branch and capability is neither revoked nor expired; once every grant covering them is revoked it gets the recorded SigningRefused:Revoked, naming S2's near-candidates and their revocations. Another author, or any author in a session opened without one, gets the unrecorded AuthorNotBound until a new session is opened. A settled request still returns its receipt. A session of another key has no author, and its new commands get CommandNeedsHostSession."
 surface = "engine"
 audience = "both"
 phase = "2"
@@ -2247,7 +2247,7 @@ tests = [
 
 [[flows]]
 id = "app_uninitialized_store_refuses"
-outcome = "Through apps/deve's identity store, a signed entry that is not bootstrap-eligible is refused with NotInitialized on a store with no admitted op, its request is unknown after reopen, and the first grant still settles. A command gets NotInitialized there; after the first grant, in a newly opened session, it commits with a signature that verifies under the device key file's public key."
+outcome = "Through apps/deve's identity store, a signed entry that is not bootstrap-eligible, one mixing a genesis grant with another frame included, sent under an unused request key to a store with no admitted op, is refused with NotInitialized and its request is unknown after reopen; the first grant still settles. A command gets NotInitialized there; after the first grant, in a newly opened session, it commits with a signature that verifies under the device key file's public key."
 surface = "library"
 audience = "both"
 phase = "2"

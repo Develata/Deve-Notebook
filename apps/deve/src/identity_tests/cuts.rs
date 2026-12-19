@@ -218,16 +218,16 @@ fn uninitialized_with_parked_or_refused_entries_and_author_is_unique() {
             rights(2, person()),
         )
         .unwrap();
-    for kind in 0..3 {
+    for kind in 0..4 {
         let dir = TempDir::new().unwrap();
         let mut s = db(dir.path(), &root);
         assert!(s.identity_empty().unwrap());
-        let e = Entry::new(
-            s.repo(),
-            key(2, 1),
-            vec![if kind == 2 { vec![] } else { parked.clone() }],
-        )
-        .unwrap();
+        let frames = match kind {
+            2 => vec![vec![]],
+            3 => vec![first(&root, 2, 1), parked.clone()],
+            _ => vec![parked.clone()],
+        };
+        let e = Entry::new(s.repo(), key(2, 1), frames).unwrap();
         if kind == 0 {
             assert_eq!(
                 s.deliver(&parked, NOW).unwrap(),
