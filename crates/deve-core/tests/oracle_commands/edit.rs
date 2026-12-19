@@ -106,8 +106,11 @@ impl Case {
             draft.doc, draft.on, draft.base, draft.merge, draft.input
         );
         let label = self.check(held, now_ms, &request, decision.clone(), &what);
-        if let Decision::Plan(ops, _) = &decision {
+        let made = self.world.ops.get(&OpId(draft.doc.0)).map(|op| &op.payload);
+        if matches!(made, Some(Payload::Move(m)) if m.child == NodeRef::New(NodeKind::Doc)) {
             self.check_text(draft.on, draft.doc);
+        }
+        if let Decision::Plan(ops, _) = &decision {
             let ids: Vec<OpId> = ops.iter().map(|op| op_id(&encode(op))).collect();
             let all: BTreeSet<OpId> = draft.base.iter().copied().chain(ids.clone()).collect();
             let maximal = |h: &OpId| {
@@ -120,20 +123,27 @@ impl Case {
                 all.iter().copied().filter(maximal).collect()
             };
             let got = self.engine.next_base(&command, ids).unwrap();
-            assert_eq!(got, Some(want), "{what}: next base");
+            assert_eq!(got.as_ref(), Some(&want), "{what}: next base");
+            self.check_text_at(draft.on, draft.doc, Some(want));
         }
         (decision, label)
     }
 
     /// The engine's document at the tip: the oracle's characters, by ID.
     fn check_text(&mut self, on: BranchId, doc: NodeId) {
-        let want = oracle::World::text(&self.world.text_view(None, on, doc));
+        self.check_text_at(on, doc, None);
+    }
+
+    /// The same at a version, or at the tip.
+    fn check_text_at(&mut self, on: BranchId, doc: NodeId, version: Option<Frontier>) {
+        let past = version
+            .as_ref()
+            .map(|v| self.world.closure_all(v.iter().copied()));
+        let want = oracle::World::text(&self.world.text_view(past.as_ref(), on, doc));
         let scope = Scope::Document(doc);
         let limit = NonZeroUsize::new(1 << 20).unwrap();
-        let page = self
-            .engine
-            .view_get(on, &At::Tip, scope, None, limit)
-            .unwrap();
+        let at = version.map_or(At::Tip, At::Frontier);
+        let page = self.engine.view_get(on, &at, scope, None, limit).unwrap();
         assert!(page.next.is_none(), "one page");
         let SnapshotPage::Document(page) = page.items else {
             panic!("a document page")
@@ -142,8 +152,9 @@ impl Case {
             let offsets = r.offset..r.offset + r.len;
             offsets.map(|offset| CharId { op: r.op, offset })
         });
-        let got: Vec<(CharId, char)> = ids.zip(page.text.chars()).collect();
-        assert_eq!(got, want);
+        let (want_ids, want_text): (Vec<CharId>, String) = want.into_iter().unzip();
+        assert_eq!(ids.collect::<Vec<_>>(), want_ids);
+        assert_eq!(page.text, want_text);
     }
 
     pub(crate) fn peer_text(&mut self, doc: NodeId, parents: Frontier, payload: Payload) -> OpId {
@@ -170,10 +181,10 @@ impl Case {
         }
         let at = self.world.text_view(Some(&past), BranchId::MAIN, doc);
         let len = oracle::World::text(&at).len();
-        // Only the peer's ops have an intent of their own.
+        // The peer's ops have an intent each; a command's share one.
         let own: Vec<IntentKey> = at
             .values()
-            .filter(|op| op.signer == key("D1") && !matches!(op.payload, Payload::Undo { .. }))
+            .filter(|op| op.author == actor("P") && !matches!(op.payload, Payload::Undo { .. }))
             .map(|op| IntentKey {
                 author: op.author,
                 intent: op.intent,
@@ -312,6 +323,22 @@ fn edit_scenario(
             1 => base = Frontier::root(),
             2 | 3 => base = [*rng.pick(&any)].into(),
             4 => doc = dir,
+            5..=8 if base.iter().all(|h| case.world.ops.contains_key(h)) => {
+                // Besides its maxima, some of the ops below them.
+                let below = case.world.closure_all(base.iter().copied());
+                let below: Vec<OpId> = below
+                    .into_iter()
+                    .filter(|id| {
+                        let op = &case.world.ops[id];
+                        op.target != Target::Repository
+                            && (op.branch == BranchId::MAIN || op.branch == on)
+                    })
+                    .collect();
+                if !below.is_empty() {
+                    let some = [*rng.pick(&below), *rng.pick(&below)];
+                    base = base.iter().copied().chain(some).collect();
+                }
+            }
             _ => {}
         }
         let known = base.iter().all(|h| case.world.ops.contains_key(h));
@@ -411,6 +438,114 @@ fn text_views_against_oracle() {
             case.random_text_op(&mut rng, doc);
             case.check_text(BranchId::MAIN, doc);
         }
+    }
+}
+
+/// Two heads of the document at the base, one below the other only through
+/// `auth_deps`: both are text parents (S2 §2.2: parents are own-DAG heads).
+#[test]
+fn parents_below_by_auth_deps() {
+    let mut case = Case::new();
+    case.host_grant(&["P"], Caps::ALL_V1, 0);
+    let doc = case.peer_move(NodeRef::New(NodeKind::Doc), NodeId::ROOT, "doc");
+    let doc = NodeId(doc.0);
+    let insert = |pos, text: &str| Payload::Insert {
+        pos,
+        text: text.into(),
+    };
+    let t = case.peer_text(doc, Frontier::root(), insert(0, "ab"));
+    let held = case.open(key("K"));
+    let limits = Limits {
+        d_max: 64,
+        w_max: 10_000,
+        body: 1 << 20,
+    };
+    let edit = |case: &mut Case, base: OpId, splice| {
+        let draft = Draft {
+            on: branch("B"),
+            base: [base].into(),
+            doc,
+            merge: false,
+            input: DraftInput::Splices(vec![splice]),
+        };
+        let intent = case.intent();
+        let (decision, _) = case.edit_in(&held, actor("P"), &draft, intent, limits, None);
+        let Decision::Plan(ops, _) = decision else {
+            panic!("{decision:?}")
+        };
+        ops[0].clone()
+    };
+    let k = op_id(&encode(&edit(&mut case, t, (0, 0, "z".into()))));
+    let intent = case.intent();
+    let target = Target::Doc(doc);
+    let witnesses = [OpId(doc.0), k];
+    let m = case.peer_op(target, [t].into(), intent, &witnesses, insert(2, "M"));
+    assert_eq!(case.world.ops[&m].auth_deps, [k].into());
+    // A later op makes the base stale.
+    case.peer_text(doc, [m].into(), insert(3, "X"));
+    let op = edit(&mut case, m, (0, 1, String::new()));
+    assert_eq!(op.parents, [k, m].into());
+}
+
+/// One intent in several requests: ops already admitted come back as
+/// duplicates (U13), beside a new one, and one undo takes all of an intent's.
+#[test]
+fn one_intent_in_several_requests() {
+    let mut case = Case::new();
+    case.host_grant(&["P"], Caps::ALL_V1, 0);
+    let doc = case.peer_move(NodeRef::New(NodeKind::Doc), NodeId::ROOT, "doc");
+    let doc = NodeId(doc.0);
+    let text = "ab".into();
+    let t = case.peer_text(doc, Frontier::root(), Payload::Insert { pos: 0, text });
+    let held = case.open(key("K"));
+    let limits = Limits {
+        d_max: 64,
+        w_max: 10_000,
+        body: 1 << 20,
+    };
+    let splice = |p, n, z: &str| (p, n, z.to_string());
+    let two = vec![splice(1, 0, "X"), splice(2, 0, "Y")];
+    let three = [vec![splice(0, 0, "Z")], two.clone()].concat();
+    let mut draft = Draft {
+        on: BranchId::MAIN,
+        base: [t].into(),
+        doc,
+        merge: true,
+        input: DraftInput::Splices(two.clone()),
+    };
+    let intent = case.intent();
+    let mut ops = Vec::new();
+    for (list, admitted) in [(two.clone(), 2), (two.clone(), 0), (three, 1)] {
+        draft.input = DraftInput::Splices(list);
+        let before = case.world.ops.len();
+        let (decision, _) = case.edit_in(&held, actor("P"), &draft, intent, limits, None);
+        let Decision::Plan(built, _) = decision else {
+            panic!("{decision:?}")
+        };
+        assert_eq!(case.world.ops.len() - before, admitted);
+        ops = built;
+    }
+    assert_eq!(ops.len(), 3);
+    let shown = |case: &Case| {
+        let view = case.world.text_view(None, BranchId::MAIN, doc);
+        oracle::World::text(&view).len()
+    };
+    assert_eq!(shown(&case), 5);
+    let heads = case.world.doc_base(BranchId::MAIN, doc);
+    let target = IntentKey {
+        author: actor("P"),
+        intent,
+    };
+    case.peer_text(doc, heads.into_iter().collect(), Payload::Undo { target });
+    case.check_text(BranchId::MAIN, doc);
+    assert_eq!(shown(&case), 2);
+    // From a base that shows the undone characters.
+    draft.base = ops.iter().map(|op| op_id(&encode(op))).collect();
+    let over = vec![splice(1, 3, "W")];
+    for (merge, list) in [(false, two), (false, over.clone()), (true, over)] {
+        (draft.merge, draft.input) = (merge, DraftInput::Splices(list));
+        let intent = case.intent();
+        case.edit_in(&held, actor("P"), &draft, intent, limits, None);
     }
 }
 

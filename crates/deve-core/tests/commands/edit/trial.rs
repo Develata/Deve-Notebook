@@ -1,5 +1,5 @@
 use super::*;
-use deve_ledger::store::{CrashEvent, Limits, with_crash_observer};
+use deve_ledger::store::{CrashEvent, FramePlan, Limits, Prepared, with_crash_observer};
 use std::{
     cell::Cell,
     rc::Rc,
@@ -201,4 +201,69 @@ fn capacity_hold() {
 #[test]
 fn wake_then_reject() {
     exercise(Fault::Wake)
+}
+
+/// Two ops given as they are, signed by `K`.
+struct Given([Op; 2]);
+impl FramePlan for Given {
+    fn frame_count(&self) -> usize {
+        2
+    }
+    fn body(&self, index: usize) -> deve_ledger::store::Result<Op> {
+        Ok(self.0[index].clone())
+    }
+    fn sign(&mut self, _: usize, body: &[u8]) -> Result<[u8; 64], DeviceSignError> {
+        Ok(sign_op(&seed("K"), body))
+    }
+}
+
+/// T3's own case, which no correct builder makes: an `OutOfRange` on a parent
+/// the first op created. The plan goes in below `Engine::command`.
+#[test]
+fn late_out_of_range() {
+    let (db, mut e, b) = setup("ab");
+    let stream = e.subscribe(MAIN, Scope::Document(doc())).unwrap();
+    let before = read(&mut e);
+    let tip = e.test_reader().live_tip(&[]).unwrap();
+    let mut first = op(&e, b);
+    first.parents = [b].into();
+    first.auth_deps = Frontier::root();
+    first.intent = IntentId::from_u64(500);
+    first.payload = ins(2, "c");
+    let mut late = first.clone();
+    let made = op_id(&encode(&first));
+    late.parents = [made].into();
+    late.payload = ins(9, "d");
+    let failing = op_id(&encode(&late));
+    let plan = Given([first, late]);
+    let settled = e.settle_command(req("K", 1), repo("R1"), [1; 32], CLOCK, |_| {
+        Ok(Prepared::Plan {
+            plan,
+            detail: Detail::None.into(),
+        })
+    });
+    assert_eq!(
+        receipt(settled.unwrap()).state,
+        ReceiptState::Rejected {
+            code: "OutOfRange".into(),
+            failing: Some(codec::Failing {
+                index: 1,
+                op: Some(failing),
+            }),
+        }
+    );
+    assert!(stream.try_recv().is_err());
+    assert_eq!(read(&mut e), before);
+    assert_eq!(e.test_reader().live_tip(&[]).unwrap(), tip);
+    for id in [made, failing] {
+        assert_eq!(e.test_reader().at_cut(|c| c.header(id)).unwrap(), None);
+    }
+    let ok = success(&mut e, 2, &edit(b, false, &[(2, 0, "Z")]), 1);
+    let event = stream.try_recv().unwrap();
+    let admitted: Vec<OpId> = event.admissions.iter().map(|a| a.id).collect();
+    assert_eq!(admitted, [ok.inline_ops[0].id]);
+    assert_eq!(event.views[0].version, admitted.into_iter().collect());
+    assert_eq!(read(&mut e).text, "abZ");
+    let mut e = db.reopen(e);
+    assert_eq!(read(&mut e).text, "abZ");
 }

@@ -215,13 +215,12 @@ fn replace_model() {
 /// does. Every insert and replace on bases of 1 and 2 characters, under
 /// `--merge`, so that old characters may be hidden and the new text may share
 /// its gap with a concurrent one, in both orders; three chunkings of 60
-/// characters (one chunk, two, four).
+/// characters (one chunk, then two and four compared with it).
 #[test]
 fn chunk_model() {
     let z: String = "abcdé".repeat(12);
     let done = each_batch(2, |some| {
-        let mut comparisons = 0;
-        let mut chunks = BTreeSet::new();
+        let (mut commands, mut comparisons) = (0, 0);
         let mut case = Case::model();
         for &(n, hidden, new) in some {
             let c = case.config(n, hidden, new);
@@ -229,35 +228,37 @@ fn chunk_model() {
                 for below in [false, true] {
                     let mut whole = None;
                     // The first chunk's envelope is 277 bytes, a later one's 245.
-                    for body in [1 << 20, 320, 278] {
+                    for (body, chunks) in [(1 << 20, 1), (320, 2), (278, 4)] {
                         let limits = Limits { body, ..WIDE };
                         case.engine.test_set_chunk_bound(body);
                         let mut d = draft(&c, true, (p, q - p, &z));
                         case.ordered(&mut d, &c.new, below, limits);
                         let on = case.world.ops.values().filter(|op| op.branch == d.on);
-                        chunks.insert(
-                            on.filter(|op| matches!(op.payload, Payload::Insert { .. }))
-                                .count(),
-                        );
+                        let inserts = on.filter(|op| matches!(op.payload, Payload::Insert { .. }));
+                        assert_eq!(inserts.count(), chunks);
+                        commands += 1;
                         let got = case.outcome(&d);
-                        let want = whole.get_or_insert_with(|| got.clone());
+                        let Some(want) = &whole else {
+                            whole = Some(got);
+                            continue;
+                        };
                         assert_eq!(&got, want, "{n} {hidden:b} {new:b} [{p}, {q}) {body}");
                         comparisons += 1;
                     }
                 }
             }
         }
-        (comparisons, chunks)
+        (commands, comparisons)
     });
-    let chunks: BTreeSet<usize> = done.iter().flat_map(|(_, c)| c).copied().collect();
-    assert_eq!(chunks, [1, 2, 4].into());
-    assert_eq!(done.iter().map(|(n, _)| n).sum::<u32>(), 1296);
+    let total = done.iter().fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+    assert_eq!(total, (1296, 864));
 }
 
 /// The named whole-draft vectors of `docs/work/2-p5.md` 6b through the
 /// command, each with `D_max` at `D - 1` and `D` and `W_max` at `W - 1` and
-/// `W`: at the current base, and with a concurrent character in the middle,
-/// with and without `--merge`.
+/// `W`, and at 6b's own limits: at the current base, and with a concurrent
+/// character in front or in the middle, with and without `--merge`. The long
+/// runs are short here; `diff_v1`'s tests take them at their full length.
 #[test]
 fn whole_vectors() {
     let azb = |x, n, y| format!("{x}{}{y}", "z".repeat(n));
@@ -269,10 +270,11 @@ fn whole_vectors() {
         ("x\ny\nz\n".into(), "x\nz\n".into()),
         ("abbaab".into(), "bba".into()),
         ("a".into(), "b".repeat(100)),
+        ("a".into(), "b".repeat(500)),
         (azb('a', 0, 'b'), azb('c', 0, 'd')),
         (azb('a', 10, 'b'), azb('c', 10, 'd')),
         (azb('a', 200, 'b'), azb('c', 200, 'd')),
-        ("xaaaaay".into(), "xby".into()),
+        ("xaaaaay".into(), "xby".into()), // the pre-check refuses `D_max` 3
         (long.clone(), format!("{long}a")),
         (String::from("équ\u{1f642}"), "éq\u{1f642}ù".into()),
     ];
@@ -284,6 +286,7 @@ fn whole_vectors() {
         let mut limits = BTreeSet::from([(d, w)]);
         limits.extend(d.checked_sub(1).map(|d| (d, w)));
         limits.extend(w.checked_sub(1).map(|w| (d, w)));
+        limits.extend([(3, 10_000), (4, 10_000), (6, 10_000), (1_000, 10_000)]);
         for (d_max, w_max) in limits {
             let mut case = Case::with_limits(&[fixture("g1")], d_max, w_max);
             case.host_grant(&["P"], Caps::ALL_V1, 0);
@@ -293,22 +296,26 @@ fn whole_vectors() {
                 ..WIDE
             };
             let (doc, t, base) = case.document(a);
-            case.whole(doc, &base, false, b, limits);
-            case.whole(doc, &base, false, a, limits);
-            let pos = a.chars().count() as u32 / 2;
-            let text = "Q".into();
-            case.peer_text(doc, [t].into(), Payload::Insert { pos, text });
             for merge in [false, true] {
-                codes.insert(match case.whole(doc, &base, merge, b, limits) {
-                    Decision::Refused(code, _) => code,
-                    Decision::Plan(..) => "committed",
-                    Decision::Unrecorded(code) => code,
-                });
+                case.whole(doc, &base, merge, b, limits);
+                case.whole(doc, &base, merge, a, limits);
+            }
+            for pos in [0, a.chars().count() as u32 / 2] {
+                let text = "Q".into();
+                case.peer_text(doc, [t].into(), Payload::Insert { pos, text });
+                for merge in [false, true] {
+                    codes.insert(match case.whole(doc, &base, merge, b, limits) {
+                        Decision::Refused(code, _) => code,
+                        Decision::Plan(..) => "committed",
+                        Decision::Unrecorded(code) => code,
+                    });
+                }
             }
         }
     }
     let want = [
         "BaseConflict:AmbiguousSlide",
+        "BaseConflict:GapBroken",
         "BaseConflict:RunBroken",
         "committed",
     ];
@@ -316,7 +323,9 @@ fn whole_vectors() {
 }
 
 /// Every base of 1 to 3 characters over `ab`, one concurrent character in
-/// every gap, every draft of at most 4: all small slides.
+/// every gap, every draft of at most 4, with and without `--merge`: all small
+/// slides, and (twice) a slide whose intruder also lies in an overlap that
+/// `--merge` skips.
 #[test]
 fn slide_model() {
     let words = |len: usize| {
@@ -326,7 +335,7 @@ fn slide_model() {
         })
     };
     let drafts: Vec<String> = (0..=4).flat_map(words).collect();
-    let (mut committed, mut slides, mut others) = (0, 0, 0);
+    let (mut committed, mut slides, mut others, mut mixed) = (0, 0, 0, 0);
     for base in (1..=3).flat_map(words) {
         let mut case = Case::model();
         for pos in 0..=base.len() as u32 {
@@ -340,9 +349,23 @@ fn slide_model() {
                     Decision::Refused(..) => others += 1,
                     Decision::Unrecorded(code) => panic!("{code}"),
                 }
+                // The first failing range names the reason: here a gap.
+                if let Decision::Refused("BaseConflict:AmbiguousSlide", Detail::BaseConflict(c)) =
+                    case.whole(doc, &at, true, draft, WIDE)
+                {
+                    let codec::Conflict::Ranges { hunks, .. } = c.conflict else {
+                        panic!("a slide's ranges")
+                    };
+                    if [("aab", "baba"), ("bba", "abab")].contains(&(&*base, &**draft)) && pos == 0
+                    {
+                        assert_eq!((hunks.len(), hunks[0].intruding.len()), (1, 1));
+                        mixed += 1;
+                    }
+                }
             }
         }
     }
     assert_eq!(committed + slides + others, 31 * (2 * 2 + 4 * 3 + 8 * 4));
     assert!(committed > 0 && slides > 0 && others > 0);
+    assert_eq!(mixed, 2);
 }

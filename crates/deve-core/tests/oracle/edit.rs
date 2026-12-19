@@ -243,13 +243,9 @@ impl World {
         let ids: Vec<CharId> = chars.iter().map(|(c, _)| *c).collect();
         let order = fugue::replay(&text_c).order;
         let cut = Cut { b: &ids, c: &order };
-        let hunks = cut.hunks(&splices);
         // `--merge` skips the overlap checks, never an ambiguous slide.
-        let failing: Vec<Hunk<CharId>> = hunks
-            .iter()
-            .filter(|h| !e.merge || h.range.reason == Reason::AmbiguousSlide)
-            .cloned()
-            .collect();
+        let failing: Vec<Hunk<CharId>> =
+            cut.hunks(&splices, |r| !e.merge || r.reason == Reason::AmbiguousSlide);
         if let Some(first) = failing.first() {
             let code = match first.range.reason {
                 Reason::RunBroken => "BaseConflict:RunBroken",
@@ -293,10 +289,11 @@ impl World {
             Ok(ops) => ops,
             Err(refusal) => return *refusal,
         };
-        let detail = if hunks.is_empty() {
+        let skipped: Vec<_> = splices.iter().flat_map(|s| cut.ranges(s)).collect();
+        let detail = if skipped.is_empty() {
             Detail::None
         } else {
-            Detail::Overlaps(hunks.iter().map(|h| overlap(&h.range)).collect())
+            Detail::Overlaps(skipped.iter().map(overlap).collect())
         };
         Decision::Plan(built, detail)
     }

@@ -42,6 +42,7 @@ use deve_model::{
     TreeMove,
 };
 use oracle::{Call, Create, Decision};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -425,17 +426,8 @@ impl Case {
             Decision::Refused(code, detail) => {
                 let (r, admissions) = receipt(answer, what);
                 assert_eq!(admissions, None, "{what}: a refusal admits nothing");
-                assert_eq!(
-                    r.state,
-                    ReceiptState::Rejected {
-                        code: code.into(),
-                        failing: None,
-                    },
-                    "{what}"
-                );
-                assert_eq!(r.op_count, 0, "{what}");
-                assert!(r.inline_ops.is_empty(), "{what}");
-                check_detail(&r, &detail, what);
+                let want = expected(key, request.digest(), Some(code), &[], &detail);
+                assert_eq!(r, want, "{what}: {detail:?}");
                 assert!(signed.is_empty(), "{what}: signed");
                 assert_eq!(status, RequestStatus::Receipt(r), "{what}");
                 code.into()
@@ -445,20 +437,26 @@ impl Case {
                 let ids: Vec<OpId> = bodies.iter().map(|b| op_id(b)).collect();
                 let (r, admissions) = receipt(answer, what);
                 // No history here parks an op, so the commit wakes none; a
-                // command without an op makes no delivery commit.
-                let admitted = ids.iter().zip(&ops).map(|(&id, op)| Admission {
-                    id,
-                    target: op.target,
-                    branch: op.branch,
-                });
-                let admitted: Vec<_> = admitted.collect();
-                let commit = (!ops.is_empty()).then_some(admitted);
+                // command without a new op makes no delivery commit.
+                let new = |id: &OpId| !self.world.ops.contains_key(id);
+                let admitted: Vec<_> = ids
+                    .iter()
+                    .zip(&ops)
+                    .filter(|(id, _)| new(id))
+                    .map(|(&id, op)| Admission {
+                        id,
+                        target: op.target,
+                        branch: op.branch,
+                    })
+                    .collect();
+                let commit = (!admitted.is_empty()).then_some(admitted);
                 assert_eq!(admissions, commit, "{what}: admissions");
-                assert_eq!(r.state, ReceiptState::Committed, "{what}");
-                assert_eq!(r.op_count, ops.len() as u64, "{what}");
-                let listed: Vec<_> = ids.iter().map(|&id| ReceiptOp { id, new: true }).collect();
-                assert_eq!(r.inline_ops, listed, "{what}");
-                check_detail(&r, &detail, what);
+                let listed: Vec<_> = ids
+                    .iter()
+                    .map(|&id| ReceiptOp { id, new: new(&id) })
+                    .collect();
+                let want = expected(key, request.digest(), None, &listed, &detail);
+                assert_eq!(r, want, "{what}: {detail:?}");
                 assert_eq!(status, RequestStatus::Receipt(r), "{what}");
                 let got: Vec<_> = signed.iter().map(|(b, _)| b.clone()).collect();
                 assert!(got == bodies, "{what}: signed bodies\n{ops:#?}\n{:#?}", {
@@ -469,7 +467,11 @@ impl Case {
                 for (body, (_, signature)) in bodies.iter().zip(&signed) {
                     let ours = encode_frame(body, &sign_op(&seed("K"), body));
                     let theirs = encode_frame(body, signature);
-                    let admitted = Response::New(State::Admitted);
+                    let admitted = if new(&op_id(body)) {
+                        Response::New(State::Admitted)
+                    } else {
+                        Response::Duplicate(State::Admitted)
+                    };
                     assert_eq!(reference.deliver(&ours), admitted, "{what}: the oracle's");
                     assert_eq!(
                         self.ledger.deliver(&theirs),
@@ -605,10 +607,60 @@ fn receipt(answer: CommandSettlement, what: &str) -> (Receipt, Option<Vec<Admiss
     (r, commit.map(|c| c.admissions))
 }
 
-fn check_detail(r: &Receipt, detail: &Detail, what: &str) {
-    let (tag, bytes) = codec::encode_detail(detail).unwrap();
-    assert_eq!(r.detail_tag, tag, "{what}: detail tag");
-    assert_eq!(r.inline_detail.as_ref(), Some(&bytes), "{what}: {detail:?}");
+/// The receipt of a decision, its fingerprint hashed here from S1 §3 and its
+/// errata after D52 (U1 to U3) over the record's bytes. Every section here fits
+/// in one page.
+fn expected(
+    key: RequestKey,
+    digest: [u8; 32],
+    code: Option<&str>,
+    ops: &[ReceiptOp],
+    detail: &Detail,
+) -> Receipt {
+    let (detail_tag, bytes) = codec::encode_detail(detail).unwrap();
+    assert!(ops.len() <= 1024 && bytes.len() <= 65536, "one page each");
+    // `requests`' value (S1 §3): version, digest, form (a command), state;
+    // a rejection's code and absent `failing`, or the op count; the detail's
+    // tag and length.
+    let mut hash = Sha256::new();
+    hash.update(b"deve-notebook.receipt\0");
+    hash.update([1]);
+    hash.update(digest);
+    hash.update([1]);
+    if let Some(code) = code {
+        hash.update([2]);
+        hash.update((code.len() as u32).to_be_bytes());
+        hash.update(code);
+        hash.update([0]);
+    } else {
+        hash.update([1]);
+        hash.update((ops.len() as u64).to_be_bytes());
+    }
+    hash.update(detail_tag.to_be_bytes());
+    hash.update((bytes.len() as u64).to_be_bytes());
+    for op in ops {
+        hash.update(op.id.0);
+        hash.update([u8::from(op.new)]);
+    }
+    hash.update(&bytes);
+    Receipt {
+        repo: repo("R1"),
+        key,
+        digest,
+        state: match code {
+            None => ReceiptState::Committed,
+            Some(code) => ReceiptState::Rejected {
+                code: code.into(),
+                failing: None,
+            },
+        },
+        op_count: ops.len() as u64,
+        detail_tag,
+        detail_bytes: bytes.len() as u64,
+        fingerprint: hash.finalize().into(),
+        inline_ops: ops.to_vec(),
+        inline_detail: Some(bytes),
+    }
 }
 
 /// Outcome labels, per method.

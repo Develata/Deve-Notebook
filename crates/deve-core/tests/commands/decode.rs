@@ -109,6 +109,42 @@ fn splices_out_of_order() {
     }
 }
 
+/// Splices out of order, no-ops included, are refused before the lookup: a key
+/// that holds a receipt answers with the field error, and keeps its receipt.
+#[test]
+fn splices_out_of_order_on_a_used_key() {
+    let db = Db::host();
+    let mut e = db.engine();
+    let k = req("K", 1);
+    let cmd = |list| {
+        request(Command::DocEdit {
+            doc: NodeId(world().id("c0").0),
+            base: base(1),
+            merge: false,
+            input: EditInput::Splices(list),
+        })
+    };
+    let splice = |pos, len| request::Splice { pos, len, text: "" };
+    let used = cmd(vec![splice(0, 0)]);
+    let kept = receipt(run(&mut e, k, &used));
+    e.test_set_clock(Box::new(|| panic!("field check must precede clock")));
+    let session = e.open_session(k.creating_key).unwrap();
+    for list in [
+        vec![splice(2, 0), splice(1, 0)],
+        vec![splice(0, 2), splice(1, 0)],
+    ] {
+        let answer = e.command(&session, k.request_id, &cmd(list)).unwrap();
+        assert_eq!(
+            answer,
+            CommandAnswer::FieldError(FieldError::SplicesOutOfOrder)
+        );
+    }
+    assert_eq!(
+        e.request_status(k, used.digest()).unwrap(),
+        RequestStatus::Receipt(kept)
+    );
+}
+
 #[test]
 fn reserved_node() {
     for node in [NodeId::ROOT, NodeId::TRASH] {

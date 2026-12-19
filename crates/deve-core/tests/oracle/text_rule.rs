@@ -157,15 +157,15 @@ impl<K: Copy + Ord> Cut<'_, K> {
         )
     }
 
-    /// Every failing range's hunk, in order; an intruder goes to the first
-    /// hunk whose anchors enclose it.
-    pub fn hunks(&self, splices: &[Splice]) -> Vec<Hunk<K>> {
+    /// The hunks of the failing ranges `listed` keeps, in order; an intruder
+    /// goes to the first of them whose anchors enclose it.
+    pub fn hunks(&self, splices: &[Splice], listed: impl Fn(&Range) -> bool) -> Vec<Hunk<K>> {
         let at = self.visible();
         let old: BTreeSet<K> = self.b.iter().copied().collect();
         let mut told = BTreeSet::new();
         let mut out = Vec::new();
         for s in splices {
-            for r in self.ranges(s) {
+            for r in self.ranges(s).into_iter().filter(&listed) {
                 let (left, right) = self.anchors(r.lo, r.hi);
                 let from = left.map_or(0, |k| at[&k] + 1);
                 let to = right.map_or(at.len(), |k| at[&k]);
