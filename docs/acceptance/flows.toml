@@ -1924,7 +1924,7 @@ lane = "pr"
 
 [[flows]]
 id = "engine_diff_oracle"
-outcome = "Given the S2 whole-edit vectors and threshold cases, the engine and independent oracle agree on the decision and detail, and for a committed edit on the final splices and target IDs."
+outcome = "Given the S2 whole-edit vectors and threshold cases, the engine and independent oracle agree on the final splices, target IDs, decision and detail."
 surface = "engine"
 audience = "both"
 phase = "2"
@@ -2128,7 +2128,7 @@ tests = [
 
 [[flows]]
 id = "engine_decode_splices_out_of_order"
-outcome = "Splices that overlap, go backwards, or overflow a position with a later splice to follow are refused at decode with SplicesOutOfOrder, before the clock or any lookup, and leave no record on reread."
+outcome = "Splices that overlap, go backwards, or overflow a position with a later splice to follow are refused at decode with SplicesOutOfOrder, before the clock and ahead of a receipt the key already holds, and leave no record on reread."
 surface = "engine"
 audience = "both"
 phase = "2"
@@ -2225,6 +2225,7 @@ control = { spec = "docs/work/2-p5.md#P5-6 step 3, `doc.edit` (2026-12-19)", quo
 tests = [
   { binary = "deve-core::oracle_commands", test = "edit::edit_against_oracle" },
   { binary = "deve-core::oracle_commands", test = "edit::item6_ranges" },
+  { binary = "deve-core::oracle_commands", test = "edit::many_parents_at_one_base" },
   { binary = "deve-core::oracle_commands", test = "edit::one_intent_in_several_requests" },
   { binary = "deve-core::oracle_commands", test = "edit::parents_below_by_auth_deps" },
   { binary = "deve-core::oracle_commands", test = "edit::right_siblings_by_right_origin" },
@@ -2301,6 +2302,7 @@ tests = [
   { binary = "deve-core::commands", test = "temp_graph::g9_precedes_missing_dependency" },
   { binary = "deve-core::oracle_commands", test = "edit::edit_against_oracle" },
   { binary = "deve-core::oracle_commands", test = "edit::item6_ranges" },
+  { binary = "deve-core::oracle_commands", test = "edit::many_parents_at_one_base" },
   { binary = "deve-core::oracle_commands", test = "edit::one_intent_in_several_requests" },
   { binary = "deve-core::oracle_commands", test = "edit::parents_below_by_auth_deps" },
   { binary = "deve-core::oracle_commands", test = "edit::right_siblings_by_right_origin" },

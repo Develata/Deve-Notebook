@@ -23,6 +23,21 @@ use deve_model::{
 };
 use std::collections::HashSet;
 
+/// Up to this many ops, their maxima are found pair by pair.
+const PAIRS: usize = 64;
+
+/// Splice index, range in B, last start of its slide, text.
+#[cfg(feature = "testkit")]
+pub(crate) type Normalized = Vec<(u32, u32, u32, u32, String)>;
+
+#[cfg(feature = "testkit")]
+thread_local! {
+    /// The last edit's splices after the diff and the slide. A refusal's
+    /// detail does not show them all.
+    pub(crate) static NORMALIZED: std::cell::RefCell<Option<Normalized>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 struct Base<'a> {
     text: &'a TextView,
     len: u32,
@@ -138,8 +153,10 @@ impl Heads<'_> {
     /// The document's R heads at B. B is contained in C, so each lies at or
     /// below one of C's. On a path down to it no op is in B, or it would not be
     /// a head there. So descend from C's heads through the ops outside B, and
-    /// keep the maxima of the ops of B met first: the cost follows the edits
-    /// since the base, not the history. A visible op's parents are visible.
+    /// keep the maxima of the ops of B met first. One op met, the usual case,
+    /// costs the edits since the base and no history; many cost at most one
+    /// walk of the document's own ops, which loading B's text has read already.
+    /// A visible op's parents are visible.
     fn parents(&self, cut: &CommandCut<'_>) -> Result<Frontier> {
         let mut seen = HashSet::new();
         let mut met = Vec::new();
@@ -157,16 +174,27 @@ impl Heads<'_> {
                 .ok_or(StoreError::StoreCorrupt("missing edit dependency"))?;
             stack.extend(op.parents.iter().copied());
         }
-        let mut heads = Vec::new();
-        'met: for &id in &met {
-            for &head in &met {
-                if head != id && cut.covers_r(head, id)? == Some(true) {
-                    continue 'met;
+        let mut below = HashSet::new();
+        if met.len() > PAIRS {
+            let mut stack = met.clone();
+            while let Some(id) = stack.pop() {
+                let op = cut
+                    .op(id)?
+                    .ok_or(StoreError::StoreCorrupt("missing edit dependency"))?;
+                stack.extend(op.parents.iter().filter(|p| below.insert(**p)));
+            }
+        } else {
+            for &id in &met {
+                for &head in &met {
+                    if head != id && cut.covers_r(head, id)? == Some(true) {
+                        below.insert(id);
+                        break;
+                    }
                 }
             }
-            heads.push(id);
         }
-        Ok(heads.into_iter().collect())
+        met.retain(|id| !below.contains(id));
+        Ok(met.into_iter().collect())
     }
 
     fn in_base(&self, cut: &CommandCut<'_>, id: OpId) -> Result<bool> {
@@ -303,6 +331,13 @@ impl<'a> Context<'a, '_, '_> {
                 return Ok(Prepared::Unrecorded(Code::ClockUnavailable));
             }
         };
+        #[cfg(feature = "testkit")]
+        NORMALIZED.set(Some(
+            edits
+                .iter()
+                .map(|e| (e.index, e.pos, e.width(), e.last, e.text.into()))
+                .collect(),
+        ));
         let changes = if same || edits.is_empty() {
             Changes::clean(edits)
         } else {

@@ -15,6 +15,8 @@ use deve_ledger::{MAX_ANCHOR_MESSAGE_LEN, MAX_ANCHOR_NAME_LEN, MAX_NAME_LEN};
 use deve_model::code::{Code, InvalidParamsReason};
 use deve_model::request::{Command, CommandBase, EditInput};
 use deve_model::{ActorId, DocId, NodeId, NodeKind, Op, RepoId, SignerKey};
+#[cfg(feature = "testkit")]
+pub(crate) use edit::{NORMALIZED, Normalized};
 
 /// The device adds the op signature domain tag to the bare canonical body.
 pub trait DeviceSigner {

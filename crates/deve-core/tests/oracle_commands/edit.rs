@@ -55,8 +55,23 @@ impl Case {
         limits: Limits,
         now_ms: Option<u64>,
     ) -> Decision {
+        self.decide_all(held, author, draft, intent, limits, now_ms)
+            .0
+    }
+
+    /// With the splices after the diff and the slide.
+    fn decide_all(
+        &self,
+        held: &Held,
+        author: ActorId,
+        draft: &Draft,
+        intent: IntentId,
+        limits: Limits,
+        now_ms: Option<u64>,
+    ) -> (Decision, Option<Vec<oracle::text_rule::Splice>>) {
         let list = draft.input.list();
-        self.world.edit(&Edit {
+        let mut splices = None;
+        let edit = Edit {
             call: Self::call(held, author, draft.on, &draft.base, intent, now_ms),
             doc: draft.doc,
             merge: draft.merge,
@@ -69,7 +84,9 @@ impl Case {
                 },
             },
             body_limit: limits.body,
-        })
+        };
+        let decision = self.world.edit(&edit, &mut splices);
+        (decision, splices)
     }
 
     /// One edit, decided by the oracle and checked.
@@ -100,12 +117,26 @@ impl Case {
             input,
         };
         let request = RequestV1::command(repo("R1"), author, command.clone()).unwrap();
-        let decision = self.decide(held, author, draft, intent, limits, now_ms);
+        let (decision, splices) = self.decide_all(held, author, draft, intent, limits, now_ms);
         let what = format!(
             "edit {:?} on {:?}, base {:?}, merge {}, {:?}, now {now_ms:?}",
             draft.doc, draft.on, draft.base, draft.merge, draft.input
         );
+        self.engine.test_take_splices();
         let label = self.check(held, now_ms, &request, decision.clone(), &what);
+        let splices = splices.map(|list| {
+            let seen = |s: oracle::text_rule::Splice| {
+                let [pos, len, last] = [s.starts.0, s.len, s.starts.1].map(|n| n as u32);
+                (s.index, pos, len, last, s.text)
+            };
+            list.into_iter().map(seen).collect::<Vec<_>>()
+        });
+        let reached = splices.is_some();
+        assert_eq!(self.engine.test_take_splices(), splices, "{what}: splices");
+        if reached {
+            // With the positions, B's text by character ID gives the targets.
+            self.check_text_at(draft.on, draft.doc, Some(draft.base.clone()));
+        }
         let made = self.world.ops.get(&OpId(draft.doc.0)).map(|op| &op.payload);
         if matches!(made, Some(Payload::Move(m)) if m.child == NodeRef::New(NodeKind::Doc)) {
             self.check_text(draft.on, draft.doc);
@@ -485,6 +516,83 @@ fn parents_below_by_auth_deps() {
     case.peer_text(doc, [m].into(), insert(3, "X"));
     let op = edit(&mut case, m, (0, 1, String::new()));
     assert_eq!(op.parents, [k, m].into());
+}
+
+/// More heads at the base than are compared pair by pair: a chain through
+/// `auth_deps`, so the base is one op, all siblings along `parents`. One more op
+/// lies above the first of them.
+#[test]
+fn many_parents_at_one_base() {
+    const N: usize = 100;
+    let mut case = Case::new();
+    case.host_grant(&["P"], Caps::ALL_V1, 0);
+    let doc = case.peer_move(NodeRef::New(NodeKind::Doc), NodeId::ROOT, "doc");
+    let doc = NodeId(doc.0);
+    let insert = || Payload::Insert {
+        pos: 1,
+        text: "x".into(),
+    };
+    let t = case.peer_text(doc, Frontier::root(), {
+        let text = "a".into();
+        Payload::Insert { pos: 0, text }
+    });
+    let mut chain = vec![OpId(doc.0)];
+    for _ in 0..N {
+        let intent = case.intent();
+        let last = [*chain.last().unwrap()];
+        chain.push(case.peer_op(Target::Doc(doc), [t].into(), intent, &last, insert()));
+    }
+    let first = chain[1];
+    let last = [*chain.last().unwrap()];
+    let intent = case.intent();
+    let above = case.peer_op(Target::Doc(doc), [first].into(), intent, &last, insert());
+    // Two later ops make the base stale and lead to `first` and the others.
+    let rest: Frontier = chain[2..].iter().copied().chain([above]).collect();
+    case.peer_text(doc, rest.clone(), insert());
+    case.peer_text(doc, [first].into(), insert());
+    let held = case.open(key("K"));
+    let draft = Draft {
+        on: BranchId::MAIN,
+        base: [above].into(),
+        doc,
+        merge: false,
+        input: DraftInput::Splices(vec![(0, 0, "y".into())]),
+    };
+    let limits = Limits {
+        d_max: 64,
+        w_max: 10_000,
+        body: 1 << 20,
+    };
+    let intent = case.intent();
+    let before = case.engine.test_command_reads();
+    let (decision, _) = case.edit_in(&held, actor("P"), &draft, intent, limits, None);
+    let reads = case.engine.test_command_reads();
+    let Decision::Plan(ops, _) = decision else {
+        panic!("{decision:?}")
+    };
+    assert_eq!(ops[0].parents, rest);
+    // Linear: pair by pair the maxima alone take about N * N probes.
+    let probes = reads.membership - before.membership;
+    assert!(probes < 10 * N as u64, "{probes}");
+    assert!(reads.bodies - before.bodies < 3 * N as u64);
+
+    // A create in the root asks nothing of its base, however long.
+    let before = case.engine.test_command_reads();
+    let (on, root, base) = (BranchId::MAIN, NodeId::ROOT, chain.into_iter().collect());
+    let (decision, _) = case.create_in(
+        &held,
+        actor("P"),
+        on,
+        base,
+        root,
+        "other",
+        NodeKind::Doc,
+        None,
+    );
+    assert!(matches!(decision, Decision::Plan(..)), "{decision:?}");
+    let reads = case.engine.test_command_reads();
+    let probes = reads.membership - before.membership;
+    assert!(probes < 10, "{probes}");
 }
 
 /// One intent in several requests: ops already admitted come back as

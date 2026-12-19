@@ -298,6 +298,13 @@ impl Engine {
         self.skip_commit_info = true;
     }
 
+    /// Take the splices the last `doc.edit` on this thread reached after the
+    /// diff and the slide: index, position, length, last start, text. `None` if
+    /// it was refused before them.
+    pub fn test_take_splices(&mut self) -> Option<crate::command::Normalized> {
+        crate::command::NORMALIZED.take()
+    }
+
     /// Index reads made at the writer's cuts so far.
     pub fn test_command_reads(&self) -> deve_ledger::store::CommandReads {
         self.store.command_reads()

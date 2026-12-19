@@ -86,7 +86,6 @@ impl<'a> Context<'a, '_, '_> {
                 return Ok(refuse(Code::UnknownBase, Detail::None));
             }
         }
-        let known = maxima(self.cut, &base.base)?;
         let parents = self.cut.heads(Target::Tree, branch)?;
         let cold;
         let current = match self.views.current_tree(branch, &parents) {
@@ -100,6 +99,7 @@ impl<'a> Context<'a, '_, '_> {
         // remains in the closure even if its node has no position.
         let reject = |code, mut nodes: Vec<NodeId>| {
             let stale;
+            let known = maxima(self.cut, &base.base)?;
             let before = if known == parents {
                 current
             } else {
@@ -118,7 +118,7 @@ impl<'a> Context<'a, '_, '_> {
                 .collect();
             Ok(refuse(code, Detail::TreePositions(rows)))
         };
-        let Some(parent_kind) = in_base(self.cut, &known, branch, parent)? else {
+        let Some(parent_kind) = in_base(self.cut, &base.base, branch, parent)? else {
             return reject(Code::NodeNotInBase, vec![parent]);
         };
         if let Some(broken) = broken_path(current, parent) {

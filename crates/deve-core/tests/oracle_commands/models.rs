@@ -258,7 +258,8 @@ fn chunk_model() {
 /// command, each with `D_max` at `D - 1` and `D` and `W_max` at `W - 1` and
 /// `W`, and at 6b's own limits: at the current base, and with a concurrent
 /// character in front or in the middle, with and without `--merge`. The long
-/// runs are short here; `diff_v1`'s tests take them at their full length.
+/// runs are short here, and a stop reason that leaves the same splices does not
+/// show: `diff_v1`'s tests compare the traces.
 #[test]
 fn whole_vectors() {
     let azb = |x, n, y| format!("{x}{}{y}", "z".repeat(n));
@@ -295,13 +296,14 @@ fn whole_vectors() {
                 w_max,
                 ..WIDE
             };
-            let (doc, t, base) = case.document(a);
+            let (doc, _, base) = case.document(a);
             for merge in [false, true] {
                 case.whole(doc, &base, merge, b, limits);
                 case.whole(doc, &base, merge, a, limits);
             }
-            for pos in [0, a.chars().count() as u32 / 2] {
-                let text = "Q".into();
+            for (pos, text) in [(0, "X"), (a.chars().count() as u32 / 2, "Q")] {
+                let (doc, t, base) = case.document(a);
+                let text = text.into();
                 case.peer_text(doc, [t].into(), Payload::Insert { pos, text });
                 for merge in [false, true] {
                     codes.insert(match case.whole(doc, &base, merge, b, limits) {
@@ -368,4 +370,23 @@ fn slide_model() {
     assert_eq!(committed + slides + others, 31 * (2 * 2 + 4 * 3 + 8 * 4));
     assert!(committed > 0 && slides > 0 && others > 0);
     assert_eq!(mixed, 2);
+
+    // A slide first, then a gap: both listed, but under `--merge` the slide.
+    let mut case = Case::model();
+    let (doc, t, at) = case.document("aab");
+    for pos in [0, 3] {
+        let text = "Q".into();
+        case.peer_text(doc, [t].into(), Payload::Insert { pos, text });
+    }
+    for (merge, listed) in [(false, 2), (true, 1)] {
+        let Decision::Refused("BaseConflict:AmbiguousSlide", Detail::BaseConflict(c)) =
+            case.whole(doc, &at, merge, "abX", WIDE)
+        else {
+            panic!("an ambiguous slide")
+        };
+        let codec::Conflict::Ranges { hunks, .. } = c.conflict else {
+            panic!("a slide's ranges")
+        };
+        assert_eq!(hunks.len(), listed);
+    }
 }

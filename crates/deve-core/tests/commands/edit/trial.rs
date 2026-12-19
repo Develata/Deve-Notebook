@@ -1,4 +1,5 @@
 use super::*;
+use deve_core::{Subscription, TextChange, TextRun, ViewChanges, ViewDelta};
 use deve_ledger::store::{CrashEvent, FramePlan, Limits, Prepared, with_crash_observer};
 use std::{
     cell::Cell,
@@ -31,6 +32,33 @@ impl DeviceSigner for Device {
             _ => Ok(sign_op(&seed("K"), body)),
         }
     }
+}
+
+/// The stream holds one event: `Z` inserted at 2, and nothing of the failed
+/// request.
+fn only_z(stream: &Subscription, id: OpId) {
+    let event = stream.try_recv().unwrap();
+    let admitted: Vec<OpId> = event.admissions.iter().map(|a| a.id).collect();
+    assert_eq!(admitted, [id]);
+    assert!(!event.reset);
+    let insert = TextChange::Insert {
+        pos: 2,
+        run: TextRun {
+            op: id,
+            offset: 0,
+            len: 1,
+            author: actor("P"),
+        },
+        text: "Z".into(),
+    };
+    let view = ViewChanges {
+        branch: MAIN,
+        scope: Scope::Document(doc()),
+        version: [id].into(),
+        delta: ViewDelta::Text(vec![insert]),
+    };
+    assert_eq!(event.views, [view]);
+    assert!(stream.try_recv().is_err());
 }
 
 fn exercise(fault: Fault) {
@@ -152,13 +180,7 @@ fn exercise(fault: Fault) {
     }
     e.test_set_signer(Box::new(Signer("K")));
     let ok = success(&mut e, 2, &edit(b, false, &[(2, 0, "Z")]), 1);
-    let event = stream.try_recv().unwrap();
-    assert_eq!(event.admissions.len(), 1);
-    assert_eq!(event.admissions[0].id, ok.inline_ops[0].id);
-    assert!(!event.reset);
-    assert_eq!(event.views.len(), 1);
-    assert_eq!(event.views[0].version, [ok.inline_ops[0].id].into());
-    assert!(stream.try_recv().is_err());
+    only_z(&stream, ok.inline_ops[0].id);
     assert_eq!(read(&mut e).text, "abZ");
     let mut e = db.reopen(e);
     persisted(&e, &ok);
@@ -259,10 +281,7 @@ fn late_out_of_range() {
         assert_eq!(e.test_reader().at_cut(|c| c.header(id)).unwrap(), None);
     }
     let ok = success(&mut e, 2, &edit(b, false, &[(2, 0, "Z")]), 1);
-    let event = stream.try_recv().unwrap();
-    let admitted: Vec<OpId> = event.admissions.iter().map(|a| a.id).collect();
-    assert_eq!(admitted, [ok.inline_ops[0].id]);
-    assert_eq!(event.views[0].version, admitted.into_iter().collect());
+    only_z(&stream, ok.inline_ops[0].id);
     assert_eq!(read(&mut e).text, "abZ");
     let mut e = db.reopen(e);
     assert_eq!(read(&mut e).text, "abZ");

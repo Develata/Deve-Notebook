@@ -164,7 +164,9 @@ impl World {
     }
 
     /// `doc.edit`, in owner item 3 (d)'s order.
-    pub fn edit(&self, e: &Edit<'_>) -> Decision {
+    /// `normalized` takes the splices after the diff and the slide, if it gets
+    /// that far.
+    pub fn edit(&self, e: &Edit<'_>, normalized: &mut Option<Vec<Splice>>) -> Decision {
         let c = &e.call;
         let past = match self.admit(c) {
             Ok(past) => past,
@@ -238,6 +240,8 @@ impl World {
                     .collect()
             }
         };
+
+        *normalized = Some(splices.clone());
 
         // The text conflicts.
         let ids: Vec<CharId> = chars.iter().map(|(c, _)| *c).collect();
