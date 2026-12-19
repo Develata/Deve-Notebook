@@ -109,8 +109,24 @@ fn command_slice_bounds_and_legacy_delivery_differential() {
         assert_eq!(slice.responses, batch.deliver_batch(prefix, CLOCK).unwrap());
         let (responses, cuts) = queued_with_cuts(&mut queued, prefix);
         assert_eq!(slice.responses, responses);
-        for cut in cuts {
-            replay.deliver_batch(&prefix[cut], CLOCK).unwrap();
+        let mut last_end = 0;
+        for &Range { start, end } in &cuts {
+            assert!(last_end <= start && start < end && end <= count);
+            assert_eq!(
+                replay.deliver_batch(&prefix[start..end], CLOCK).unwrap(),
+                slice.responses[start..end]
+            );
+            last_end = end;
+        }
+        // Only refusals and duplicates may fall outside the reported cuts.
+        for (i, response) in slice.responses.iter().enumerate() {
+            if matches!(response, Response::New(_)) {
+                assert!(
+                    cuts.iter().any(|cut| cut.contains(&i)),
+                    "no cut for new frame {}",
+                    next + i
+                );
+            }
         }
         next += count;
         assert_eq!(tables(&product), tables(&batch));
