@@ -18,7 +18,16 @@ fn row(id: &str) -> toml::Value {
 
 fn bind(f: &Fixture, id: &str, inputs: &str) {
     let r = row(id);
-    let external = &r["external"];
+    bind_command(
+        f,
+        id,
+        inputs,
+        r["lane"].as_str().unwrap(),
+        r["external"].as_table().unwrap(),
+    );
+}
+
+fn bind_command(f: &Fixture, id: &str, inputs: &str, lane: &str, external: &toml::Table) {
     let script = serde_json::to_string(external["command"].as_str().unwrap()).unwrap();
     let fields = external["fields"]
         .as_array()
@@ -31,7 +40,6 @@ fn bind(f: &Fixture, id: &str, inputs: &str) {
     } else {
         ""
     };
-    let lane = r["lane"].as_str().unwrap();
     f.write(
         "flows.toml",
         &format!(
@@ -388,52 +396,64 @@ fn external_commands_cannot_pass_on_exit_status_alone() {
         )
         .contains("running 0 tests")
     );
-    for id in ["diff_v1_tests", "product_features"] {
-        assert_eq!(run(&f, id, "", true), "NOT TESTED");
-        assert_eq!(row(id)["lane"].as_str(), Some("external"));
-        // Simulate promotion only in the fixture. The reference product
-        // script prints "ok" on success, which supplies neither array.
-        let matrix = fs::read_to_string(f.0.join("flows.toml"))
-            .unwrap()
-            .replace(
-                "lane = \"external\"",
-                "lane = \"pr\"\ninputs = [\"Cargo.lock\"]",
-            )
-            .replace("scripts/check-product-features.sh", "cat response.json");
-        f.write("flows.toml", &matrix);
-        let ledger = f.0.join(".git/deve/acceptance-ledger").join(id);
-        let mut seeded = None;
-        if id == "product_features" {
-            f.write(
-                "response.json",
-                r#"{"selections":[["-p","sample"]],"dependency_trees":["sample"]}"#,
-            );
-            let pass = f.run(&["check", "--row", id], true, false);
-            assert_eq!(pass["rows"][0]["status"], "RAN PASS");
-            let fp = pass["rows"][0]["fingerprint"].as_str().unwrap();
-            assert!(ledger.join(format!("{fp}.json")).is_file());
-            seeded = Some(fp.to_owned());
-            f.write("response.json", "ok");
-        }
-        let rejected = f.run(&["check", "--row", id, "--no-reuse"], false, false);
-        assert_eq!(rejected["rows"][0]["status"], "BLOCKED");
-        if id == "diff_v1_tests" {
-            for field in ["listed_tests", "executed_tests"] {
-                assert!(rejected["findings"].to_string().contains(field));
-            }
-        } else {
-            assert_eq!(rejected["well_formed"], true);
-            assert_eq!(rejected["rows"][0]["fingerprint"], seeded.unwrap());
-            assert_eq!(fs::read_dir(ledger).unwrap().count(), 0);
-            let data = artifact(&f, id);
-            assert_eq!(data["exit_code"], 0);
-            assert_eq!(data["stdout_excerpt"], "ok");
-            assert_eq!(data["verdict"], "BLOCKED");
-            for field in ["selections", "dependency_trees"] {
-                assert_eq!(data.get(field), Some(&Value::Null));
-            }
-        }
+    let id = "paired";
+    let mut contract = toml::toml! { command = "cat response.json" };
+    contract.insert(
+        "fields".into(),
+        row("product_features")["external"]["fields"].clone(),
+    );
+    bind_command(&f, id, "", "external", &contract);
+    let external = f.run(&["check", "--row", id], true, false);
+    assert_eq!(external["rows"][0]["status"], "NOT TESTED");
+    assert!(!f.0.join("target/acceptance/paired.json").exists());
+
+    // Simulate promotion with the same fields. Only stdout changes between
+    // attempts, so the blocked attempt must revoke the seeded fingerprint.
+    let inputs = r#"inputs = ["Cargo.lock"]"#;
+    bind_command(&f, id, inputs, "pr", &contract);
+    f.write(
+        "response.json",
+        r#"{"selections":[["-p","sample"]],"dependency_trees":["sample"]}"#,
+    );
+    let pass = f.run(&["check", "--row", id], true, false);
+    assert_eq!(pass["rows"][0]["status"], "RAN PASS");
+    let fp = pass["rows"][0]["fingerprint"].as_str().unwrap();
+    let ledger = f.0.join(".git/deve/acceptance-ledger").join(id);
+    assert!(ledger.join(format!("{fp}.json")).is_file());
+
+    f.write("response.json", "ok");
+    let rejected = f.run(&["check", "--row", id, "--no-reuse"], false, false);
+    assert_eq!(rejected["well_formed"], true);
+    assert_eq!(rejected["rows"][0]["status"], "BLOCKED");
+    assert_eq!(rejected["rows"][0]["fingerprint"], fp);
+    assert_eq!(fs::read_dir(ledger).unwrap().count(), 0);
+    let data = artifact(&f, id);
+    assert_eq!(data["exit_code"], 0);
+    assert_eq!(data["stdout_excerpt"], "ok");
+    assert_eq!(data["verdict"], "BLOCKED");
+    for field in ["selections", "dependency_trees"] {
+        assert_eq!(data.get(field), Some(&Value::Null));
     }
+
+    let unrecordable = toml::toml! {
+        command = "echo ok"
+        fields = ["source_sha", "toolchain", "os", "command", "verdict", "listed_tests", "executed_tests"]
+    };
+    bind_command(&f, "unrecordable", inputs, "pr", &unrecordable);
+    let blocked = f.run(&["check", "--row", "unrecordable"], false, false);
+    assert_eq!(blocked["well_formed"], false);
+    assert_eq!(blocked["rows"][0]["status"], "BLOCKED");
+    let findings = blocked["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 2);
+    for field in ["listed_tests", "executed_tests"] {
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding["code"] == "evidence_field"
+                    && finding["message"] == format!("command does not record {field}"))
+        );
+    }
+    assert!(!f.0.join("target/acceptance/unrecordable.json").exists());
 }
 
 #[cfg(unix)]

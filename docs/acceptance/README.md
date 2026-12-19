@@ -35,7 +35,7 @@ item makes any remaining or reintroduced `planned` row for it a lint error, incl
 | `heavy` | Boolean, default `false`. Only valid with `tests`. Selects release builds with ignored tests included. |
 | `features` | Optional package-qualified Cargo features for the Rust binding, such as `["deve-ledger/store", "deve-ledger/testkit"]`. |
 | `packages` | Workspace package names for an automated command. Each includes the transitive workspace dependency closure. |
-| `inputs` | Repository-relative files read by the check. Commands may also declare directories. Declare out-of-package test data. Literal Rust source imports are tracked automatically. |
+| `inputs` | Repository-relative files the check reads beyond the automatic coverage described under Lint. Commands may also declare directories. |
 | `external` | An evidence contract with a path pattern in `artifact` and required field names in `fields`. An automated row with a literal `command` here runs under `check` on a runnable lane. On lane `external` the command describes a separate run. The work item owns the workload and its thresholds. |
 | `control` | Optional `{ spec = "...", quote = "..." }` pointing to a negative control listed in a governing work item. Both fields are mandatory. The row’s anchor rules apply. |
 | `legacy` | Optional legacy `requirement_id` or `case_id` values for clearly overlapping behavior. A reference only addresses the overlap described in the row. P8 records the dispositions of the legacy cases. |
@@ -131,7 +131,7 @@ Lint JSON has `well_formed`, `execution_checked` (always false),
 for a well-formed matrix, 1 for findings and 2 for invalid command syntax.
 A directory with no tracked or non-ignored files contributes no file digests.
 Lint and check issue a nonfatal warning in stderr or the JSON `warnings` array.
-Declare ignored inputs individually.
+Declare ignored files individually when relying on a directory input.
 
 Lint scans tracked and non-ignored untracked Rust files throughout each bound package, including tests
 outside the selected binary. It checks literal `include_str!` and
@@ -141,11 +141,23 @@ bindings are recognized. Literal `#[path = "…"]` and `include!("…")` targets
 resolve from the declaring file. The tool follows these Rust source references
 across package boundaries in the workspace dependency closure and hashes the
 targets automatically. A target outside the repository is a finding.
-This is a lexical check. Declare dynamic reads,
-generated paths and other macro expansions explicitly. Paths must stay inside
-the repository and avoid `.git`. Command input directories cannot be redirected
-through symlinks. Planned and conditional commands can name future files and
-packages. They must exist before execution and when the row becomes required.
+
+For data reads, the scanner automatically adds the out-of-package regular files
+it records to every row whose dependency closure includes the scanned package.
+These files need no `inputs` entry, even when Git ignores them. The package
+file list covers tracked and non-ignored files. Declare ignored, untracked files
+inside the package explicitly, even for literal reads. This scan is lexical.
+Declare dynamic reads, generated paths and other macro expansions explicitly.
+
+Declared inputs and normalized scanned paths must be UTF-8 repository-relative
+paths with forward slashes. They cannot contain `\` or `:`, empty components,
+`.`, `..` or a `.git` component at any depth (case-insensitive). A relative Rust
+reference may use `..` to reach another package. Lint rejects any symlink
+component below the repository root in a scanned data reference, including
+the file itself. The root may be reached through symlinks. Command input
+directories cannot be redirected through symlinks. Planned and conditional
+commands can name future files and packages. They must exist before execution
+and when the row becomes required.
 
 ## Check
 
@@ -270,8 +282,7 @@ requiring JSON. Valid arrays are still recorded.
   `apps_no_test_limit_callers` searches bytes on disk, including hidden,
   ignored and binary files, follows symlinks and disables ripgrep config
   and transcoding. Some of these files lie outside the fingerprint.
-- `diff_v1_tests` stays external until P5-6 binds exact test keys.
-  `product_features` stays external until the P5-6 script emits the paired
+- `product_features` stays external until the P5-6 script emits the paired
   JSON evidence. The reference script prints only `ok` on success. Its six
   fault controls can already specify a checkable script status.
 
@@ -350,9 +361,10 @@ Sorted names are length-framed and paired with fixed-size digests. After
 classifying tests and commands, the tool checks the inputs again per row. Changed
 inputs are named and prevent a pass for the affected rows. Failures keep
 their test diagnostics. An unrelated dirty-state change does not block reuse.
-During this comparison, a change to `<package>/proptest-regressions/<target>.txt`
-affects only test rows binding `package::target` or explicitly declaring the file.
-Command rows compare the full input set.
+Scanned data is never exempt from this post-run comparison. A change to
+`<package>/proptest-regressions/<target>.txt` affects a test row if it binds
+`package::target`, declares the file in `inputs` or includes the file as scanned
+data anywhere in its package closure. Command rows compare the full input set.
 The next invocation still hashes the full package contents.
 
 Linked worktrees share `<git common dir>/deve/acceptance-ledger/<row>/<fingerprint>.json`.
