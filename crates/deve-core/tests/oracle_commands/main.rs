@@ -518,7 +518,7 @@ impl Case {
                     Some(op) => {
                         let content = |d| self.world.ops[d].target != Target::Repository;
                         assert!(op.auth_deps.iter().any(content), "{what}: its witnesses");
-                        "committed, document witness"
+                        "committed, content witness"
                     }
                 };
                 for (id, op) in ids.into_iter().zip(ops) {

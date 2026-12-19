@@ -181,10 +181,10 @@ impl Trees<'_, '_> {
     // Only field comparisons and refusal details need B's positions.
     fn before(&mut self) -> Result<&TreeView> {
         if matches!(self.before, Before::Unasked) {
-            let known = base::maxima(self.cut, &self.base.base)?;
-            self.before = if base::covers(self.cut, &known, self.parents)? {
+            self.before = if base::covers(self.cut, &self.base.base, self.parents)? {
                 Before::Current
             } else {
+                let known = base::maxima(self.cut, &self.base.base)?;
                 Before::Stale(Box::new(tree(self.cut, &known, self.base.branch)?))
             };
         }

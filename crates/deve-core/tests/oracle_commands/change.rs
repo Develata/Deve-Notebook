@@ -115,6 +115,7 @@ impl Case {
             let next = self.engine.next_base(&command, ops.iter().map(id_of));
             assert_eq!(next.unwrap(), Some(ask.base.clone()), "{what}: next base");
         }
+        self.check_tree(ask.on);
         (decision, label)
     }
 
@@ -669,6 +670,10 @@ fn anchor_scenario(seed_value: u64, seen: &mut Outcomes, facets: &mut Facets) {
             if !ops[0].auth_deps.contains(&ops[0].grant.unwrap()) {
                 reached("the grant is below the base");
             }
+            let of_a_doc = |d| matches!(case.world.ops[d].target, Target::Doc(_));
+            if ops[0].auth_deps.iter().any(of_a_doc) {
+                reached("a document's op as a witness");
+            }
         }
         if let Decision::Refused(code, _) = &decision
             && code.starts_with("SigningRefused")
@@ -694,6 +699,7 @@ fn anchors_against_oracle() {
         "several heads",
         "on the proposal",
         "the grant is below the base",
+        "a document's op as a witness",
         "refused on this branch, allowed on the other",
     ] {
         assert!(facets.contains_key(f), "{f} never reached");
@@ -703,7 +709,7 @@ fn anchors_against_oracle() {
         "anchor",
         &[
             "committed, grant witness",
-            "committed, document witness",
+            "committed, content witness",
             "UnknownBase",
             "InvalidAnchor:NotAntichain",
             "ClockUnavailable",
@@ -771,22 +777,23 @@ fn alias_scenario(seed_value: u64, seen: &mut Outcomes, facets: &mut Facets) {
             && let (Some(now), Some(to)) = (current, to)
         {
             // Which branch refused, and whether the other would have too,
-            // with another answer.
+            // with another answer. A clock that gives no time is no refusal.
             let of = |on| {
                 let grant = case
                     .world
                     .select_grant(key("K"), actor("P"), on, 0, ask.now_ms);
                 match grant.err().map(|refusal| *refusal) {
-                    Some(Decision::Refused(code, _)) => Some(code),
+                    Some(Decision::Refused(code, _) | Decision::Unrecorded(code)) => Some(code),
                     Some(other) => panic!("{other:?}"),
                     None => None,
                 }
             };
+            let refused = |code| code != "ClockUnavailable";
             let mut reached = |f| *facets.entry(f).or_default() += 1;
             match (of(now), of(to)) {
                 (None, Some(_)) => reached("only the new branch refuses"),
                 (Some(_), None) => reached("only the current branch refuses"),
-                (Some(a), Some(b)) if a != b => reached("the two refuse differently"),
+                (Some(a), Some(b)) if a != b && refused(b) => reached("the two refuse differently"),
                 _ => {}
             }
         }
@@ -800,7 +807,8 @@ fn alias_scenario(seed_value: u64, seen: &mut Outcomes, facets: &mut Facets) {
 #[test]
 fn aliases_against_oracle() {
     let (mut seen, mut facets) = (Outcomes::new(), Facets::new());
-    for seed_value in 0..64 {
+    // At seed 64 the current branch refuses where the new one lacks the clock.
+    for seed_value in 0..65 {
         alias_scenario(seed_value, &mut seen, &mut facets);
     }
     eprintln!("{seen:#?}\n{facets:#?}");
