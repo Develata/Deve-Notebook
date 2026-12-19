@@ -58,6 +58,10 @@ pub enum CommandError {
     /// This build has no builder for the method.
     #[error("command not implemented in this build")]
     NotImplemented,
+    /// The builder broke an invariant of its own. Nothing was recorded, the
+    /// store is intact and the writer keeps running.
+    #[error("command builder defect: {0}")]
+    BuilderDefect(&'static str),
     /// Original writer failure.
     #[error(transparent)]
     Store(#[from] StoreError),

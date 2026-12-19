@@ -198,8 +198,8 @@ impl Engine {
                         &mut defect,
                     )
                 })?;
-        if defect.is_some() {
-            return Err(deve_ledger::store::StoreError::StoreCorrupt("DiffDefect").into());
+        if let Some(defect) = defect {
+            return Err(CommandError::BuilderDefect(defect.0));
         }
         Ok(CommandAnswer::Settled(self.finish_command(settlement)?))
     }

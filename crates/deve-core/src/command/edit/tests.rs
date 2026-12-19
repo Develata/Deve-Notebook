@@ -119,10 +119,7 @@ fn diff_defect_aborts_without_stopping() {
         BAD_LENGTH.set(true);
         let got = e.command(&s, k.request_id, &r);
         BAD_LENGTH.set(false);
-        assert!(matches!(
-            got,
-            Err(CommandError::Store(StoreError::StoreCorrupt("DiffDefect")))
-        ));
+        assert!(matches!(got, Err(CommandError::BuilderDefect(_))));
         assert_eq!(SIGNED.get(), 0);
         assert_eq!(
             e.request_status(k, r.digest()).unwrap(),
