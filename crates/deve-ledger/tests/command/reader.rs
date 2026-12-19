@@ -12,13 +12,13 @@ use deve_ledger::{Response, State};
 use deve_model::{
     BranchId, Frontier, NodeId, OpId, Payload, Target, TextEvent, TextOp, TreeEvent, TreeOp,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn cap(frames: usize, bytes: usize) -> DeliverySliceLimits {
     DeliverySliceLimits {
@@ -63,15 +63,22 @@ fn command_slice_empty_and_indivisible_first_frame() {
 }
 
 /// `deliver_queued`, with the frames of each transaction that wrote. Its 4 ms slice is real time,
-/// so a slow machine cuts where a fast one does not, and the commit numbers differ.
+/// so a slow machine cuts where a fast one does not, and the commit numbers differ. No cut comes
+/// before the slice is spent: `frames` stays under the other two bounds.
 fn queued_with_cuts(store: &mut Store, frames: &[&[u8]]) -> (Vec<Response>, Vec<Range<usize>>) {
     let cuts = Rc::new(RefCell::new(Vec::new()));
     let seen = Rc::clone(&cuts);
+    let total = frames.len();
+    let begun = Cell::new(Instant::now());
     let responses = with_crash_observer(
-        move |event| {
-            if let CrashEvent::Content(_, CrashContent::Frames { start, end }, _) = event {
+        move |event| match event {
+            CrashEvent::Begin(_) => begun.set(Instant::now()),
+            CrashEvent::Content(_, CrashContent::Frames { start, end }, _) => {
+                let spent = begun.get().elapsed() >= DeliverySliceLimits::default().time;
+                assert!(end == total || spent, "cut after frame {end} of {total}");
                 seen.borrow_mut().push(start..end);
             }
+            _ => {}
         },
         false,
         || store.deliver_queued(frames, CLOCK).unwrap(),
