@@ -874,7 +874,7 @@ The engine's path errors do not carry `version`, `parent` and `component` yet. P
 | `branch` | `BranchId` | |
 | `author` | `ActorId` | |
 | `signer` | `SignerKey` | |
-| `grant?` | `OpId` | The grant it was signed under |
+| `grant` | `OpId` | The grant it was signed under. A document's op always has one: the root key signs none (B5 §B.4). |
 | `intent` | `IntentId` | |
 | `received_ms_local?` | `u64` | A local note. Absent when the host had no clock. |
 | `parents` | `set<OpId>` | Sliced |
@@ -1222,7 +1222,7 @@ A name so long that this call would pass 2 MiB can still be written by multipart
   - `CursorInvalid:Evicted`: the delivery cache no longer covers the subscription's position, so that `F₀` or the next commit cannot be rebuilt; or the next commit is over the delivery row's budget (S2 §5.1) or over `snapshot_bytes`. A new snapshot gives the state after that commit.
 
   A storage failure is the fatal Close instead (["Around the messages"](#around-the-messages)).
-- **`stream.reset`** is a subscription's last push. It needs no credit, so a subscriber that has used up its window still gets it. A later `stream.ack` or `stream.close` of an ended subscription answers `{}` and does nothing. A number this connection never had is `InvalidParams` on `subscription` (`Value`).
+- **`stream.reset`** is a subscription's last push. The examples list it as early as it can come. A host may first push a part of what the reset cuts short, and `message` counts on from there. It needs no credit, so a subscriber that has used up its window still gets it. A later `stream.ack` or `stream.close` of an ended subscription answers `{}` and does nothing. A number this connection never had is `InvalidParams` on `subscription` (`Value`).
 - **Order on the connection.** The answer to `stream.open` or `stream.resume` comes before the subscription's first push. The answer to `stream.close` comes after its last one: what was still queued is dropped. Pushes of different subscriptions, and a write's answer and the pushes of its commit, come in no fixed order.
 - **What a client installs** is a whole snapshot or a whole commit, with its version's heads (S2 §5.3). A version of over 64 heads arrives without them, and the client pages `frontier.heads` before it installs. If that answers `FrontierRefExpired`, the client discards what it has staged, keeps its last installed state, closes the subscription and opens a new one.
 - **The staged size** is what the client's staging is charged for a snapshot or a commit:
@@ -1363,7 +1363,7 @@ A lower `consumed_message` or an older cursor than before adds nothing. The curs
 
 | Variant | Content | Meaning |
 |---|---|---|
-| `text` | `list<TextChange>` | Applied one after another: each position counts after the changes before it |
+| `text` | `list<TextChange>` | Op by op, as the commit admitted them, and each op's from the start of the text. Applied one after another: each position counts after the changes before it. |
 | `tree` | `list<TreeChange>` | By ID |
 
 ### Type `TextChange`
@@ -1766,7 +1766,7 @@ A client keeps a token and sends it back, and never reads it. The layouts are fi
 
 ## Sizes
 
-`check.py` builds each case in the compact form and compares it with the last column. It gives every field its own widest value, also where two of them cannot occur together, so the column is an upper bound. For the document array and `view.inclusion` it is exact.
+`check.py` builds each case in the compact form and compares it with the last column. It gives every field its own widest value, also where two of them cannot occur together, so the column is an upper bound. For the document array and `view.inclusion` it is exact, the call and its answer having the same ID.
 
 | Case | Bound | Constructed |
 |---|---|---|
@@ -1779,16 +1779,16 @@ A client keeps a token and sends it back, and never reads it. The layouts are fi
 | A continuation of `history.list` | 4,096 | 675 |
 | A continuation of `anchor.list`, its name escaped | 4,096 | 2,002 |
 | A continuation of `identity.grants` | 4,096 | 507 |
-| A continuation of `branch.alias.list` | 4,096 | 283 |
-| `request.detail` | 4,096 | 425 |
+| A continuation of `branch.alias.list` | 4,096 | 287 |
+| `request.detail` | 4,096 | 437 |
 | `request.missing` | 4,096 | 379 |
 | `frontier.heads` | 4,096 | 258 |
 | 30,000 document IDs, as an array | 2,010,001 | 2,010,001 |
 | A write's answer with a full receipt and `next_base` | 262,144 | 180,594 |
 | A page of 1,024 ops of `request.detail` | 2,097,152 | 88,248 |
-| The answer to the widest `view.inclusion` call | 2,097,152 | 1,381,740 |
+| The answer to the widest `view.inclusion` call | 2,097,152 | 1,381,696 |
 | One `anchor.list` row with its page | 2,097,152 | 109,186 |
-| One fragment of `identity.grants` without its slices | 4,096 | 1,293 |
+| One fragment of `identity.grants` without its slices | 4,096 | 1,290 |
 | One fragment of `history.list` without its slices | 4,096 | 630 |
 | `AmbiguousPath` without its candidates | 8,192 | 6,567 |
 
@@ -1801,7 +1801,7 @@ Each entry of `examples.json` is one exchange: what the client sends, and what t
   - A `host` example can be replayed, as the next section says.
   - A `codec` example shows a form that needs a state the fixtures do not have. A test decodes and encodes it, and no host sends it. Its own values still agree: a receipt with its fingerprint and pages, a version with its heads, a token with its call and its page. `form` is `entry` where a receipt is a signed entry's.
 - **`send`** is the call, or **`raw`** its exact text where the spelling is the point. `binary` sends that text as a binary message, and `size` stands for a message of so many bytes.
-- **`fill`** puts generated base64 at a path: `head`, then so many `zeros`, or `unit` so many `times`, or the `ids` 1 to n of 32 bytes each, and of all that the bytes `from` to `to`. **`repeat`** says how often the one element of a list comes.
+- **`fill`** puts generated base64 at a path under `send` or `reply`: `head`, then so many `zeros`, or `unit` so many `times`, or the `ids` 1 to n of 32 bytes each, and of all that the bytes `from` to `to`. **`repeat`** says how often the one element of a list under `reply` comes.
 - **`reply`**, **`pushes`** and **`close`** are what comes back. `http` is a refused upgrade, and `pipe` a line of a starting host.
 - **`method`** types a reply that has no call. **`note`** is for the reader.
 
@@ -1811,9 +1811,16 @@ Each entry of `examples.json` is one exchange: what the client sends, and what t
 - **`hello`** goes first, with the parameters of the example of that name, and is not listed. An example with `session: "new"` sends its own first message instead.
 - **The session's key** is the store's `host_key` until `session.bind` succeeds.
 - **A store** is P5's ([the vector set](../research/2026-12-15-p5-vectors/README.md)), with every op signed by its own test seed. It is filled by the ledger's delivery, not by calls: one commit for each op of `admitted`, in that order. So `store_C7` stands at commit 4. `store_0` is empty, and `store_G` holds `g1` alone.
-- **`fixture`** gives the values that the exact bytes depend on: the `instance`, the `generation`, the `challenge` and the configured limits.
-- **`limits`** turns one knob for an example and for those in its `before`: the `challenge`, a page cut after `page_rows` rows, the number of `connections` or `subscriptions`, or the `clock` (null: none, also while the store is filled).
-- **`volatile`** lists the paths whose values a replay compares by type only: `frontier_ref`, `judgment`, cursors and `received_ms_local`, and in `hello`'s answer `instance`, `challenge` and the two configured limits.
+- **`connection: "new"`** sends the example's call on a new connection to the same host, after its `hello`. The former one is closed, with its assembly and its subscriptions, and its call IDs may occur again. The records, the judgments and the refs are the host's, and stay.
+- **`fixture`** gives the values that the exact bytes depend on: the `instance`, the `generation`, the `challenge`, and the configured limits `snapshot_bytes` and `read_deadline_ms`.
+- **`limits`** sets a host's budgets for an example and for those in its `before`:
+  - `page_rows`: the rows of a page;
+  - `held_heads`: the heads that all the held sets may have together, the least recently used going first;
+  - `connections`, `subscriptions`: their number, for the host and for one connection;
+  - `assemblies_bytes`, `snapshot_bytes`, `window_min_bytes`: as in `hello`'s `Limits`, whose answer they do not change;
+  - `window_max_bytes`, `window_total_bytes`: the cap of one window, and of a connection's together;
+  - `clock`: null for none, also while the store is filled.
+- **`volatile`** lists the paths whose values a replay compares by type only: `frontier_ref`, `judgment`, cursors and `received_ms_local`; in the answers of `hello` and `repo.status` the `instance`; and in `hello`'s the `challenge` and the two configured limits. A name that occurs twice in a chain is still one thing: equal refs belong to equal sets.
 - **`use`** replaces a value of `send` by the one that an earlier example's actual reply had there.
 - **Order.** The pushes of one subscription come as listed, after the answer that opened it. A write's answer may come before, between or after the pushes of its commit.
 
