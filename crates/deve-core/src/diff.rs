@@ -17,6 +17,18 @@ impl DiffLimits {
     }
 }
 
+#[cfg(feature = "testkit")]
+thread_local! {
+    static CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Calls of [`diff_v1`] on this thread, so a test can show that a path runs
+/// no diff (`engine_whole_before_v1`).
+#[cfg(feature = "testkit")]
+pub fn calls_on_this_thread() -> u64 {
+    CALLS.with(|n| n.get())
+}
+
 /// Why the search stopped or was bypassed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StopReason {
@@ -157,6 +169,8 @@ pub fn diff_v1<B: BaseText + ?Sized>(
     draft: &str,
     limits: DiffLimits,
 ) -> Result<DiffResult, DiffDefect> {
+    #[cfg(feature = "testkit")]
+    CALLS.with(|n| n.set(n.get() + 1));
     let n = base.len();
     let m = u32::try_from(draft.chars().count()).map_err(|_| DiffDefect("draft exceeds u32"))?;
     let (p, s) = trim(base, draft, n, m)?;

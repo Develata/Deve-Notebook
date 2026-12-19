@@ -428,6 +428,7 @@ version = "0.0.0"
 dependencies = [
  "age",
  "bip39",
+ "deve-core",
  "deve-ledger",
  "deve-model",
  "ed25519",

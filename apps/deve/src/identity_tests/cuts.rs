@@ -207,7 +207,7 @@ fn v1_reference_closure_heads_and_revocation_past() {
 }
 
 #[test]
-fn empty_includes_claim_parked_rejected_and_author_is_unique() {
+fn uninitialized_with_parked_or_refused_entries_and_author_is_unique() {
     let root = root(1);
     let signer = RootSigner::new(&root);
     let parked = signer
@@ -222,29 +222,29 @@ fn empty_includes_claim_parked_rejected_and_author_is_unique() {
         let dir = TempDir::new().unwrap();
         let mut s = db(dir.path(), &root);
         assert!(s.identity_empty().unwrap());
-        match kind {
-            0 => assert_eq!(
+        let e = Entry::new(
+            s.repo(),
+            key(2, 1),
+            vec![if kind == 2 { vec![] } else { parked.clone() }],
+        )
+        .unwrap();
+        if kind == 0 {
+            assert_eq!(
                 s.deliver(&parked, NOW).unwrap(),
                 Response::New(State::Parked)
-            ),
-            1 => assert!(matches!(
-                s.settle(
-                    &Entry::new(s.repo(), key(2, 1), vec![parked.clone()]).unwrap(),
-                    NOW
-                )
-                .unwrap(),
-                Settlement::Waiting { .. }
-            )),
-            _ => assert!(matches!(
-                s.settle(&Entry::new(s.repo(), key(2, 1), vec![vec![]]).unwrap(), NOW)
-                    .unwrap(),
-                Settlement::Receipt(_)
-            )),
+            );
+        } else {
+            assert_eq!(s.settle(&e, NOW).unwrap(), Settlement::NotInitialized);
         }
-        assert!(!s.identity_empty().unwrap());
-        if kind != 0 {
-            assert!(s.ops().unwrap().is_empty());
-        }
+        s.close().unwrap();
+        let s = open(dir.path(), &root);
+        assert!(s.empty().unwrap());
+        assert_eq!(s.identity_empty().unwrap(), kind != 0);
+        assert_eq!(
+            s.status(e.key(), e.digest()).unwrap(),
+            RequestStatus::Unknown
+        );
+        assert_eq!(s.ops().unwrap().len(), usize::from(kind == 0));
     }
     let dir = TempDir::new().unwrap();
     let mut s = db(dir.path(), &root);
