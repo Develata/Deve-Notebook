@@ -15,11 +15,11 @@
 | B7 | `BuilderDefect` is -32000, and only the engine's `CommandError::BuilderDefect`; every other defect of a builder stays `StoreCorrupt`. W14. | `row.BuilderDefect`, on a `doc.edit` | Its number, and that its call is an edit |
 | B8 | `StartDetail.path` says which path; `EndpointReason` gains `Io`, and `NameInUse` every name that may not be replaced; a fixed table of remedies. W24. | `pipe.EndpointRefused.*`; `TooLong` with a path of 104 bytes | Each reason has one remedy, and a path's length is measured. Controls: `r1` a path called too long; a reason without a remedy; a system error without its number |
 | B9 | — | `next-base.unavailable` now runs on a host whose sets hold one head; signed entries' refusals are sealed in their own form, with the failing op, and with no OpId after a framing fault; each tree code's detail shows its own cause; `history.list.kinds` and the anchor pages run on the store | `check_rejection`, `check_tree_detail`. Controls: `r1` a next base wider than it can be, an entry's refusal without its op, one sealed as a command's, an OpId for a frame that has none, a placed target called trashed, a history row under another op's ID, an anchor's token at the wrong height |
-| B10 | "Checks". | 427 of the 584 examples are replayed. The rest are typed, and held to what the stores give. | New: `host.py`, a model of the host with no code of `gen.py`. Coverage comes from the rule that fired, not from a label (`covers` is gone). All of the review's mutations are controls. `--sweep` then makes every single change of a value, and of a table's row: 43,569 and 2,182 of them |
+| B10 | "Checks". | 427 of the 584 examples are replayed. The rest are typed, and held to what the stores give. | New: `host.py`, a model of the host with no code of `gen.py`. Coverage comes from the rule that fired, not from a label (`covers` is gone). Each of the 18 rows of the review's table is a control named `r1`, pinned to the words of the rule that finds it. `--sweep` then makes every single change of a value, and of a table's row |
 
 **B3, accepted in part.** The review is right that the first numbers were less than the storage, that a deletion was charged 8 bytes, and that the insert's text was counted twice. It also asks for a separate reservation of real memory. Instead the one sum is made large enough to be that bound:
 
-- A Rust program with the fields of each element printed `size_of`: `Run` 72, `Node` 96, `TextChange` 104, `TreeChange` 152 (aarch64, rustc's own layout; part 1 asserts them at compile time). Those are the table's numbers. A `Content` is 32 bytes and a snapshot part's 48, inside the 128 of a part.
+- A Rust program with the fields of each element ([`wire/sizes.rs`](wire/sizes.rs)) printed `size_of`: `Run` 72, `Node` 96, `TextChange` 104, `TreeChange` 152 (aarch64, rustc's own layout; part 1 asserts them at compile time). Those are the table's numbers. A `Content` is 32 bytes and a snapshot part's 48, inside the 128 of a part.
 - The client keeps entries in storage of exactly their size, so there is no spare capacity to charge. The message being decoded is in that connection's budget (P6, "Limits").
 - The sum still depends on how runs and parts are cut. That is now stated: both ends count the same messages, and the host judges the parts it would send.
 
@@ -52,3 +52,29 @@
 - **`stream.commit.governance`** showed a second first grant on an initialized store, which is `InitLedgerNotEmpty`. It is `stream.commit.anchor` now.
 - **A document's history row always has a `grant`** (B5 §B.4: the root key signs no such op), so the member is no longer optional.
 - **The continuation of `branch.alias.list`** is 287 bytes since its row is a `u64`.
+
+## Which examples changed, and why
+
+Against `e189693af`, the last commit with the reviewed examples. 248 are as they were but for notes and labels, and 198 are new. The rest:
+
+| Examples | Changed by |
+|---|---|
+| `session.bind*`, `row.host-session`: no `limits.challenge` | S10: the challenge is the fixture's |
+| `session.bind.twice`: `AlreadySent` | B4 |
+| `row.*`, `fatal.*`: another `request_id` | None: the numbers moved by one |
+| `row.BuilderDefect`; `fatal.queued`'s Close | B7; B5 |
+| `request.detail.*`: `page` is a string | V1 |
+| `request.status.conflict` | B6 |
+| `receipt.*` of a tree code: the detail; of a signed entry: `form`, `failing`, the fingerprint | B9 |
+| `next-base.unavailable`, `request.detail`, `tree.resolve.ambiguous*`, `history.list.kinds`, `anchor.list.page-1`, `write.begin.budget`, `stream.resume.limit`, `stream.commit.unseen`, `stream.reset.snapshot`: from `codec` to `host`, so with the stores' own values | B9, S3, S6, S7 |
+| `identity.grants.kinds`, `view.checkout.page-1`, `history.list.fragment-1`, `view.inclusion` | B9, S4: values that the stores' ops give |
+| `view.get.no-docs` | W13 |
+| `stream.open.*`: `bytes`; `stream.commit*`: `version` for `fingerprint` | B3; W15 |
+| `stream.resume.generation` | S10: one fault only |
+| `branch.alias.list.page-1`, `.page-2`, `.changed`: the token | V1 |
+| `pipe.EndpointRefused.TooLong`, `.NameInUse` | B8 |
+| `hello.capability`, `frontier.heads.expired`, `write.part.too-large` | A second capability, a plainer ref, the form of `fill` |
+
+**Gone:** `stream.reset.` with five cursor codes (W5 leaves three codes); `stream.part.tree` (now `stream.commit.created`); `at.too-wide` (now `at.evicted`, `view.get.too-wide` and `anchor.list.too-wide`); `request.detail.detail` (now both pages); `stream.resume.AheadOfHead`, `.Evicted` and `.PrefixMismatch` (now `.ahead`, `.evicted` and `.prefix`, with a store's values).
+
+**The reviewer's own values still stand** (section 5 of the review): the `doc.edit` digest, both OpIds, its receipt and next base; the stream's two prefixes and two versions, and the sizes of its pushes but for `commit.end`, which has the version now; the `tree.list` token byte for byte; the two-part entry's digest and receipt; the `BadSignature` receipt; the waiting entry's digest. One is replaced: the wide detail's receipt was `fb029844527560aa` and is `3f0dbbd4f4c7580b`, since its 2,100 IDs are now the numbers 1 to 2,100, which `fill` can make. With the former IDs the checker's routine still gives `fb029844527560aa`.
