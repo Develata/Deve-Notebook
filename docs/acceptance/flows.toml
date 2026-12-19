@@ -4697,7 +4697,7 @@ external = { artifact = "target/acceptance/{source_sha}/p6/ipc_host_tail_latency
 
 [[flows]]
 id = "ipc_locks_unsupported"
-outcome = "Starting a host on a filesystem with no supported lock fails with LocksUnsupported before any writable open."
+outcome = "Starting a host on a filesystem with no supported lock fails with LocksUnsupported before any open that may write or repair the file."
 surface = "ipc"
 audience = "both"
 phase = "2"
@@ -5285,6 +5285,626 @@ state = "planned"
 mode = "automated"
 lane = "linux+macos"
 
+[[flows]]
+id = "ipc_strict_json"
+outcome = "Sending each JSON form S2 §4.2 refuses, at the top level and nested in a typed value, gets an error that names the field, changes nothing in the store, and leaves the connection ready for the next legal call."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#4.2 JSON and the canonical encoding (D48)"
+quote = "a duplicate member name, checked after unescaping, before any map is built; an unknown field, enum value or type; and `null`."
+covers = ["S2-4.2", "strict-json"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_duplicate_call_id"
+outcome = "Sending a call whose ID is still in flight closes the connection with the reason DuplicateCallId, and the call already running settles at most once."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#4.1 The JSON-RPC profile (Q7)"
+quote = "A second call with an `id` already in flight closes the connection.** The close frame's reason is `DuplicateCallId`. No JSON-RPC response is sent, since one wou"
+covers = ["S2-4.1", "call-id"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_notification_no_effect"
+outcome = "Sending a command without a call ID gets no answer and leaves no op, receipt or claim, and the session can still bind another key."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Sessions (parts 2 and 4)"
+quote = "A side-effecting message without an ID is not a call: it runs nothing and closes nothing."
+covers = ["S2-4.1", "session.bind"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_server_build_host"
+outcome = "A host built with --no-default-features starts with no root key present and serves a command, a signed entry and a read."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Parts"
+quote = "`ipc_server_build_host` (the `--no-default-features` host serves with no root key present)"
+covers = ["Q5", "H9"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_signal_shutdown"
+outcome = "After a running host gets SIGTERM its socket is gone, it exits with success, and the next open of the store needs no repair."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#The host's side"
+quote = "so that stopping a host does not cost the next start a repair"
+covers = ["auto-spawn", "shutdown"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "cli_runtime_acl"
+outcome = "Starting a host in a runtime directory that carries any ACL entry fails with EndpointRefused and the remedy, before a store or a socket is created."
+surface = "cli"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#The endpoint (part 3)"
+quote = "with no ACL entry of any kind"
+covers = ["O2", "endpoint"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "cli_start_after_exit"
+outcome = "When the spawned host dies before any report, after opening or after ready, all before hello, the CLI starts one replacement, and reports HostDied with the exit status when that one dies too."
+surface = "cli"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#The CLI's side"
+quote = "report `HostDied` with the exit status on the second in a row"
+covers = ["auto-spawn", "H6"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "cli_start_host_full"
+outcome = "When a live host answers HTTP 503 until the deadline, the CLI starts no other host and reports HostStartTimeout with the connection limit as the reason."
+surface = "cli"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#The CLI's side"
+quote = "If the last poll got HTTP 503, report `HostStartTimeout` with the connection limit as its reason."
+covers = ["auto-spawn", "limits"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_session_author_fixed"
+outcome = "After hello, admitting or revoking grants of the host's key does not change the author of the open session, also after a proof for the host's own key, and the next connection reads the author afresh."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Sessions (parts 2 and 4)"
+quote = "It lives until the connection closes, whatever grants come or go (D69)."
+covers = ["D69", "H17", "session.bind"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_command_field_order"
+outcome = "A command with several illegal fields gets one error that names the first in parameter order, with nothing recorded, and the same request ID then commits a legal command."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Sessions (parts 2 and 4)"
+quote = "its params, in parameter order, with the first failing field reported (P5-0)"
+covers = ["P5-0", "H1", "H16"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_empty_frames"
+outcome = "On an initialized store the widest entry of empty frames gets its recorded rejection through a multipart write, within the memory part 4a allows, and the host goes on."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Parts"
+quote = "on an initialized store, the widest empty entry gets its recorded rejection and only a multipart write can carry its JSON of over 12 MiB"
+covers = ["H15", "multipart"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_receipt_pages"
+outcome = "A receipt of 45,000 copies of one frame is read in 44 pages, and a rejected detail over 64 KiB in its pages, also after a restore with the same content, while a restore with other content gets PageCursorInvalid:ReceiptChanged."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Parts"
+quote = "45,000 copies of one frame in 44 pages, and a rejected detail over 64 KiB, also after a restore with the same content and with other content"
+covers = ["H2", "request.detail"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_missing_pages"
+outcome = "A signed entry waiting for more than 1,024 missing dependencies gets their count and a judgment, and its pages list every one of them once, in order."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Parts"
+quote = "`ipc_missing_pages` (over 1,024 missing dependencies)"
+covers = ["H2", "request.missing"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_multipart_invalid_command"
+outcome = "Assembled bytes that fail the strict decoding or a command's own bound get InvalidParams or MethodNotFound at write.finish, leave no claim, receipt or op, and the same request ID then commits a legal command."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Tests and evidence"
+quote = "After reconnect check `unknown`, no claim, receipt, `rejected_seen` entry or applied op."
+covers = ["H16", "multipart"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_init_running_host"
+outcome = "Running init's create mode against a host that is already serving the empty store commits the first grant once, and a new session then has its author."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#`init` and the identity commands (part 6, H8)"
+quote = "The seam of P4b (`IdentityStore`) gains an implementation over IPC, and the product uses only that one."
+covers = ["H8", "init"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_init_host_restart"
+outcome = "When the host is killed during init's first request, running init again through a new host settles the frozen request once, with no new signature."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Parts"
+quote = "`ipc_init_host_restart`"
+covers = ["H8", "init"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_init_two_configurations"
+outcome = "When a second configuration has initialized the store first, sending the first one's frozen entry gets InitLedgerNotEmpty and settles nothing."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Parts"
+quote = "Part 6 sends A's frozen entry with a raw client (D62)."
+covers = ["H8", "init"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_init_device_changed"
+outcome = "Running init with a record whose device key is lost or changed reports InitDeviceChanged with the verified person, the grant and whether that grant is admitted, or says that no host could tell."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#`init` and the identity commands (part 6, H8)"
+quote = "the answer carries the verified `ActorId`, the grant's `OpId`, and whether that grant is admitted, from `view.inclusion`"
+covers = ["O4", "init"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_adopt_author"
+outcome = "Adopt mode over IPC reads every page of the key's grants at one version and returns the same author as the ledger's own read, for none, one, repeated and several actors, and with a revocation on another page than its grant."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#`init` and the identity commands (part 6, H8)"
+quote = "Match revocations by grant ID across pages before deciding."
+covers = ["N9", "identity.grants"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_next_base_reply"
+outcome = "Every committed command except an alias write answers with the next base, on the first send and on a resend, and a following command on that base commits."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Versions, pages and tokens (parts 6 and 7)"
+quote = "Except for alias commands, a `committed` command's answer carries `next_base` on both first send and resend."
+covers = ["O5", "next-base"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_next_base_unavailable"
+outcome = "When the next base is too wide for the budget, the command's receipt still arrives with next_base unavailable and its count, on the first send and on a resend."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Versions, pages and tokens (parts 6 and 7)"
+quote = "Once a commit is durable, width alone can never withhold its receipt"
+covers = ["O5", "next-base", "G19"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_ambiguous_path_pages"
+outcome = "Resolving a path whose component has 33,000 candidates lists each of them once, in order, over several pages, also with components at the array's limit, and one byte over that limit is refused."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Tests and evidence"
+quote = "In `ipc_ambiguous_path_pages` give the first component 33,000 candidates."
+covers = ["O5", "tree.resolve"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_alias_name_pages"
+outcome = "Listing aliases returns a name longer than one message in fragments that join to the original name, with every other row once."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Tests and evidence"
+quote = "Also page the largest document set and split an alias longer than a message."
+covers = ["H3", "branch.alias.list"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_wide_scope_read"
+outcome = "Reading a set of 30,000 documents or the whole repository returns the tree and every document over pages that all carry one version, also when commits land between the pages."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Versions, pages and tokens (parts 6 and 7)"
+quote = "Their pages go through the tree first, then the documents in ID order, all at N6's version."
+covers = ["O3", "view.get", "view.checkout"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_wide_scope_stream_refused"
+outcome = "Opening or resuming a stream on a set of documents or on the repository is refused with InvalidParams, and the connection's other streams go on."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Versions, pages and tokens (parts 6 and 7)"
+quote = "`stream.open` and `stream.resume` on a wide scope are refused in Phase 2 with `InvalidParams`."
+covers = ["O3", "stream.open"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_token_damaged"
+outcome = "Sending a damaged page token or cursor, or one of another kind, query or version, gets InvalidParams that names the field, and the undamaged one still works."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Versions, pages and tokens (parts 6 and 7)"
+quote = "a damaged token, or one of another kind, query or version, is `InvalidParams` naming the field"
+covers = ["H3", "tokens"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_anchor_check_report"
+outcome = "An anchor check that takes over 2 seconds is logged with its request ID and its duration, and the request still settles."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#The host's side"
+quote = "An anchor check that takes over 2 seconds is logged with its request ID and duration, and the request goes on (S1 §11)."
+covers = ["H10", "N2", "Q-S1-4"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_frontier_invalid_length"
+outcome = "Beginning a Frontier registration whose length is not 4 + 32k gets InvalidParams, one of 524,288 heads gets FrontierTooWide, and a complete upload whose count disagrees with its length gets InvalidParams."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Sessions (parts 2 and 4)"
+quote = "First require `total_bytes = 4 + 32 × k` for some `u32` count `k`, else `InvalidParams`."
+covers = ["S2-5.6", "frontier.begin"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_frontier_cache_bound"
+outcome = "Registering more versions than the host holds, empty ones included, evicts the least recently used, whose refs then get FrontierRefExpired, while the host's charge stays within its bound."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Limits"
+quote = "Evict least recently used entries until the new one fits."
+covers = ["O10", "frontier_ref"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_resume_across_raise"
+outcome = "A cursor taken before the host restarts with higher limits resumes and gets each admission of the raise once, or is told to take a new snapshot."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#The host's side"
+quote = "A raise is durable and in the delivery cache, so a cursor sees it"
+covers = ["H5", "stream.resume"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_snapshot_too_large"
+outcome = "Opening a stream whose snapshot exceeds the limit tells the client so, with nothing installed, and the connection's other streams and calls go on."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Limits"
+quote = "`SnapshotTooLarge` for a snapshot, a reset for a commit"
+covers = ["S2-5.3", "SnapshotTooLarge"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_ack_behind_calls"
+outcome = "With every call slot of a connection taken, an ack sent behind the calls still returns credit, and the stream goes on."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Limits"
+quote = "so the calls drain by themselves and the `stream.ack` behind them is then read"
+covers = ["S2-5.4", "stream.ack"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_subscription_limits"
+outcome = "Opening or resuming a stream past the number of streams or the total window is refused with ResourceExhausted:Subscriptions, the open ones go on, and after one closes the same call succeeds."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Limits"
+quote = "Refuse `stream.open` or `stream.resume` with `ResourceExhausted:Subscriptions` before adding the stream."
+covers = ["O10", "stream.open"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_view_update_failure"
+outcome = "When a view's update fails after the commit is durable, no receipt and no event of that commit is sent, the host stops, and the next host returns the recorded receipt."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Failures (part 8)"
+quote = "The commit is durable, then a view update fails"
+covers = ["D67", "fatal"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_engine_panic"
+outcome = "When the engine thread panics, every connection closes, the process aborts without closing the store as if it were clean, and a resend to the next host settles once."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Failures (part 8)"
+quote = "An unwinding thread would drop the store, and that drop closes redb"
+covers = ["fatal"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_fatal_idle_subscriber"
+outcome = "When the host stops on StoreCorrupt, a subscriber that is writable and has no call open gets a Close with that code as its reason."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Failures (part 8)"
+quote = "Then flush a Close with the cause's code as its reason, even for an idle subscription."
+covers = ["C30", "fatal"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_fatal_blocked_subscriber"
+outcome = "When the host stops on StoreCorrupt while a subscriber's transport is blocked, the host exits by its deadline, and the client recovers its unanswered write and its stream from the next host."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Failures (part 8)"
+quote = "Drop the transport on failure or at the deadline, even if answers or the Close remain unsent."
+covers = ["C30", "fatal"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_rebind_recovery"
+outcome = "After a lost reply to a write under another key, a client binds that key on a new connection before it asks for the status or resends, and gets the one receipt."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Failures (part 8)"
+quote = "If it differs from `hello.host_key`, bind it with the new challenge first."
+covers = ["S2-1.2", "session.bind"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_rebind_detail"
+outcome = "After a disconnect between a receipt's pages under another key, binding that key again lets the pages go on, and the host key's own record under the same ID is not shown."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Tests and evidence"
+quote = "Disconnect after the inline page of a 1,025-occurrence receipt and, separately, between missing pages."
+covers = ["request.detail", "session.bind"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_rebind_missing"
+outcome = "After a disconnect between pages of missing dependencies under another key, binding that key again lets the old judgment go on while the host lives, and a resend gives a fresh one."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Tests and evidence"
+quote = "check that the receipt's pages go on, that the old judgment still answers while the host lives, and that a resend gives a fresh one"
+covers = ["request.missing", "session.bind"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_next_base_corrupt_page"
+outcome = "When a page the next base needs is damaged, request.status still answers from the inline pages, and a resend stops the host with StoreCorrupt and no receipt."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Versions, pages and tokens (parts 6 and 7)"
+quote = "A resend that finds a damaged required ops page stops with `StoreCorrupt` and no receipt"
+covers = ["next-base", "fatal"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "cli_recover_derived"
+outcome = "Running deve recover on a store with a missing derived table repairs it and the host starts again, while a missing receipt page is not repaired and the command says what its success does not prove."
+surface = "cli"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#`deve recover` (H7)"
+quote = "it rebuilds every derived table from the primary rows, and changes no primary row"
+covers = ["H7", "recover"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_host_ready_measurement"
+outcome = "Starting the finished host after a kill in both repair modes records the time until it is ready."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Parts"
+quote = "`ipc_host_ready_measurement` (both repair modes)"
+covers = ["H11", "D45"]
+kind = "observation"
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+external = { artifact = "target/acceptance/{source_sha}/p6/{os}/ipc_host_ready_measurement.json", fields = ["source_sha", "toolchain", "inputs_sha256", "seed", "workload", "binary_identity", "command", "os", "hardware", "profile", "samples", "exit_code", "repair_modes", "store_bytes", "ready_time"] }
+
+[[flows]]
+id = "ipc_joint_unlock_measurement"
+outcome = "Running the finished host on D40's workload beside one default owner unlock records the joint peak memory of both processes."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#What memory is promised (**O10**, *changed in r2 and r3*)"
+quote = "Part 9 measures it on D40's workload with one default owner unlock beside it"
+covers = ["H12", "O10", "Q5"]
+kind = "observation"
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+external = { artifact = "target/acceptance/{source_sha}/p6/{os}/ipc_joint_unlock_measurement.json", fields = ["source_sha", "toolchain", "inputs_sha256", "seed", "workload", "binary_identity", "command", "os", "hardware", "profile", "samples", "exit_code", "host_peak", "unlock_peak", "joint_peak"] }
+
 # P7 — Real CLI
 
 [[flows]]
@@ -5594,6 +6214,20 @@ covers = ["init", "journal"]
 state = "planned"
 mode = "automated"
 lane = "pr"
+
+[[flows]]
+id = "cli_init_two_configurations"
+outcome = "When a second configuration has initialized the store first, running init again with the first configuration's real journal reports InitLedgerNotEmpty, makes no new signature and keeps its record."
+surface = "cli"
+audience = "both"
+phase = "2"
+due = "P7"
+spec = "docs/work/2-p6.md#Parts"
+quote = "P4b's case with A's real journal, recovered with zero new signatures"
+covers = ["init", "journal"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
 
 # P8 — Phase exit
 
