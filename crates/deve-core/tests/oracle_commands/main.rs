@@ -554,6 +554,8 @@ type Seen = BTreeMap<(NodeKind, String), usize>;
 fn scenario(seed_value: u64, seen: &mut Seen, facets: &mut BTreeMap<&'static str, usize>) {
     let mut rng = SplitMix64(seed_value);
     let mut case = Case::new();
+    // Another key with one author, `P`, beside `D1` with two (`g1`).
+    case.admit(&fixture("g4"));
     let mut sessions = vec![case.open(key("K"))];
     let mut grants = Vec::new();
     for _ in 0..1 + rng.below(4) {
@@ -626,7 +628,7 @@ fn scenario(seed_value: u64, seen: &mut Seen, facets: &mut BTreeMap<&'static str
         let kind = *rng.pick(&[NodeKind::Doc, NodeKind::Dir, NodeKind::Dir]);
         let name = *rng.pick(&names);
         let held = if rng.below(10) == 0 {
-            case.open(key("D1"))
+            case.open(key(rng.pick::<&str>(&["D1", "D2"])))
         } else {
             // Mostly a session with an author: the others answer before any
             // other check.
