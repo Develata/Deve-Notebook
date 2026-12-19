@@ -1,3 +1,5 @@
+> Record. The second review of the P6 wire document, its examples and its checker (`b78fa3240..b1ad0065d`), by `codex-reviewer` (`gpt-6.3-astra`, max, read-only), 2026-12-20. BLOCKED: B2-01 to B2-08 are blockers, S2-01 to S2-09 should-fixes, N2-01 a suggestion. In Chinese, as the reviewer wrote it.
+
 **BLOCKED。建议暂缓冻结 `deve.v1` 和启动 Part 1。**
 
 第二轮修复确实消除了大量第一轮反例。我独立运行了全部 36 个带 `r1` 前缀的 controls，均命中了指定诊断。但新增的独立反例表明，checker 仍会接受违反已签署契约的结果，也会拒绝合法结果。B3 的内存上界论证仍然不成立。
