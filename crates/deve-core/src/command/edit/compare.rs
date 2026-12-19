@@ -196,7 +196,9 @@ impl Delta {
                 // Pass the run's targets by interval. Its other characters
                 // were already hidden in B, or never in it.
                 let (mut at, end) = (r.offset, r.offset + r.len);
-                while let Some(t) = self.b.slice(gap, slot.hi).next()
+                while gap < slot.hi
+                    && at < end
+                    && let Some(t) = self.b.slice(gap, slot.hi).next()
                     && t.op == r.op
                     && (at..end).contains(&t.offset)
                 {

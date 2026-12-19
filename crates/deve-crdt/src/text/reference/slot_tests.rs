@@ -219,11 +219,11 @@ fn order_in_slot_call_counter_includes_ephemeral_replicas() {
     assert_eq!(EgWalkerText::order_in_slot_calls(), before + 3);
 }
 
-/// The output follows the slot's runs, not its characters (D70): `n` characters
-/// with all but the first and last deleted, and one new in the middle.
+/// The output follows the slot's runs, not its characters (D70): between two
+/// visible characters, `n - 2` deleted ones and a new one in their middle.
 #[test]
 fn order_in_slot_lists_runs_not_characters() {
-    for n in [8, 1_000_000] {
+    for n in [9, 1_000_001] {
         let mut replica = EgWalkerText::new();
         let text = "a".repeat(n as usize);
         replica.apply(&insert(1, &[], 0, &text)).unwrap();

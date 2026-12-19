@@ -8,7 +8,11 @@ thread_local! {
     static FULL_ORDER_REBUILDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// Consecutive characters of one insert, all visible or all hidden.
+/// Consecutive characters of one insert, all visible or all hidden:
+/// `offset..offset + len`, counted in Unicode scalars.
+///
+/// Where one run ends and the next begins depends on how the replica was
+/// built. To compare two lists, expand them or join adjoining runs.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SlotRun {
     /// The insert.

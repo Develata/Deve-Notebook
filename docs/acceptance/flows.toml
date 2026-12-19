@@ -2233,23 +2233,42 @@ tests = [
 ]
 
 [[flows]]
-id = "engine_hidden_order_runs"
-outcome = "Replacing a whole base whose hidden runs only partly lie in it gives the independent oracle's answer in all 610 cases, and the hidden-order query lists a slot of a million characters in three runs as those three runs."
+id = "engine_partly_hidden_model"
+outcome = "Replacing a whole base of which some characters were deleted at it and some since, beside one new character, gives the independent oracle's answer in all 610 commands; in 228 of them a hidden run holds both kinds."
 surface = "engine"
 audience = "both"
 phase = "2"
 due = "P5-6"
-spec = "docs/work/2-p5.md#The hidden-order query (owner item 6: S1 as signed)"
-quote = "as runs `(op, offset, length, visible)` of one insert's consecutive characters"
+spec = "docs/work/2-p5.md#D70, the hidden-order query in runs (2026-12-20)"
+quote = "A hidden run may also hold characters that the base had already lost"
 covers = ["doc.edit"]
 state = "required"
 mode = "automated"
 lane = "pr"
-features = ["deve-core/testkit", "deve-crdt/testkit"]
+features = ["deve-core/testkit"]
 inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors_item6.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 control = { spec = "docs/work/2-p5.md#D70, the hidden-order query in runs (2026-12-20)", quote = "only the run's first interval taken" }
 tests = [
   { binary = "deve-core::oracle_commands", test = "models::partly_hidden_model" },
+]
+
+[[flows]]
+id = "library_hidden_order_runs"
+outcome = "The hidden-order query's runs expand to the reference interpreter's order and visibility for every slot of every delivery prefix, and a slot of a million characters in three runs is listed as three."
+surface = "library"
+audience = "agent"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#The hidden-order query (owner item 6: S1 as signed)"
+quote = "as runs `(op, offset, length, visible)` of one insert's consecutive characters"
+covers = ["deve-crdt"]
+state = "required"
+mode = "automated"
+lane = "pr"
+features = ["deve-crdt/testkit"]
+inputs = ["docs/research/2026-12-15-p5-vectors/vectors_item6.json"]
+control = { spec = "docs/work/2-p5.md#D70, the hidden-order query in runs (2026-12-20)", quote = "one run per character" }
+tests = [
   { binary = "deve-crdt", test = "text::reference::slot_tests::order_in_slot_lists_runs_not_characters" },
   { binary = "deve-crdt", test = "text::reference::slot_tests::order_in_slot_owner_item6_vectors" },
   { binary = "deve-crdt", test = "text::reference::slot_tests::order_in_slot_reference_late_critical_base_and_insert_delete_controls" },
