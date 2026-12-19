@@ -1420,6 +1420,7 @@ A snapshot over `snapshot_bytes` is reset with `SnapshotTooLarge`, as soon as th
 | `ClockUnavailable` | error | -32000 | `Empty` | Row 8a | same | same; gone at `write.finish` |
 | `SignRefused` | error | -32000 | `Empty` | The host's key store refused to sign; nothing is recorded | same | same; gone at `write.finish` |
 | `DeviceKeyUnavailable` | error | -32000 | `Empty` | The host's key is unavailable; nothing is recorded | same | same; gone at `write.finish` |
+| `BuilderDefect` | error | -32603 | `Empty` | A command's builder broke an invariant of its own, a bug: nothing is recorded, and the host goes on | same | same; gone at `write.finish` |
 | `SnapshotTooLarge` | reset | — | `SnapshotLimit` | A snapshot over `snapshot_bytes` | same | same |
 | `CursorInvalid:ScopeMismatch` | error, reset | -32000 | `Empty` | `stream.resume` | same | same |
 | `CursorInvalid:NewGeneration` | error, reset | -32000 | `Empty` | `stream.resume` | same | same |
@@ -1741,7 +1742,7 @@ Each entry of `examples.json` is one exchange: what the client sends, and what t
 - **`limits`** fixes a value that a test host takes as a knob: the `challenge`, a page cut after `page_rows` rows, the number of `connections` or `subscriptions`, or `clock` (null: none).
 - **`method`** types a reply that has no call, and **`covers`** names the rule or form the example is there for.
 - **`volatile`** lists the paths whose values a replay compares by type only: `challenge`, `instance`, `judgment`, `frontier_ref`, cursors and `received_ms_local`.
-- **The `host` replies are derived from the specs, not observed.** The first run through a real host (parts 4 to 8) tests them. A wrong one is corrected here, as a change to this spec.
+- **The `host` replies are derived from the specs.** A throwaway test ran the single calls that the engine already had on 2026-12-20 (`4301f1663`): creates, `doc.edit`, signed entries and the one-page reads gave the same receipts, versions, rows and codes. The others wait for a real host (parts 4 to 8). A wrong one is corrected here, as a change to this spec.
 
 ## Choices made here
 
@@ -1762,8 +1763,9 @@ S2 and P6 leave these open, and they are behaviour, not spelling. Each stands on
 | W11 | **A clean stop does not read further calls,** and closes with 1001. | P6 says "refuses new calls" and names no code. Not reading them needs none, and the client's recovery is the one it has for any disconnect. |
 | W12 | **Signer failures keep S2's key-file codes** `SignRefused` and `DeviceKeyUnavailable` on the wire. | P6 says "an error, unrecorded", and names none. |
 | W13 | **An empty document set is refused** (`Length`). | No caller needs it, and the tree has a scope of its own. |
+| W14 | **A new code `BuilderDefect`,** unrecorded, with JSON-RPC's number for an internal error. The host keeps running. | P5-6 step 3 gave the engine this error: the store is intact. Neither S2 nor P6 says what a client gets. Stopping the host, as for `StoreCorrupt`, would turn one bad command into an outage. |
 
-**Also in S2's errata with O5,** since this document needs them: `SnapshotTooLarge`'s row (W5), and the two signer codes as errors (W12).
+**Also in S2's errata with O5,** since this document needs them: `SnapshotTooLarge`'s row (W5), the two signer codes as errors (W12), and `BuilderDefect` (W14).
 
 ## Checks
 

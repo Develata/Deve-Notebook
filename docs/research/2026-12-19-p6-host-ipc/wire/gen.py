@@ -76,7 +76,7 @@ def result(r, id_="c1"):
 
 
 NUMBERS = {"ParseError": -32700, "InvalidRequest": -32600, "MethodNotFound": -32601, "InvalidParams": -32602,
-           "SplicesOutOfOrder": -32602, "AliasReserved": -32602}
+           "SplicesOutOfOrder": -32602, "AliasReserved": -32602, "BuilderDefect": -32603}
 
 
 def error(code, detail=None, id_="c1"):
@@ -505,7 +505,7 @@ def commands():
     ex("row.author", store="store_S0", send=call(m, q), reply=error("AuthorNotBound"))
     ex("row.host-session", before=["session.bind"], limits={"challenge": b64(b"\x11" * 32)},
        send=call(m, dict(p, creating_key=KEY["D2"].hex()), "c2"), reply=error("CommandNeedsHostSession", id_="c2"))
-    for code in ("ClockUnavailable", "SignRefused", "DeviceKeyUnavailable"):
+    for code in ("ClockUnavailable", "SignRefused", "DeviceKeyUnavailable", "BuilderDefect"):
         ex("row." + code, "codec", send=call(m, p), reply=error(code))
     for code in ("StoreCorrupt", "StoreIo", "CounterOverflow"):
         ex("fatal." + code, "codec", send=call(m, p), reply=error(code, {"outcome": "unknown"}), close=closed(1011, code))

@@ -832,7 +832,7 @@ ADDED_CODES = {
     "UnknownAnchor": "S2's errata, §5.6", "AnchorBranchMismatch": "S2's errata, §5.6",
     "StoreCorrupt": "S2 §8, the host's start", "CounterOverflow": "S2 §8, the host's start",
     "SignRefused": "S2 §8, P4's key files (W12)", "DeviceKeyUnavailable": "O5, W12", "StoreIo": "O5",
-    "StoreStopped": "O5", "ResourceExhausted:Versions": "O5", "ResourceExhausted:Subscriptions": "O5",
+    "StoreStopped": "O5", "BuilderDefect": "P5-6 step 3, W14", "ResourceExhausted:Versions": "O5", "ResourceExhausted:Subscriptions": "O5",
 }
 ADDED_METHODS = {"frontier.heads": "O5"}
 START_CODES = {"StoreMissing", "StoreLocked", "LocksUnsupported", "SchemaUnsupported", "StoreCorrupt", "PinMismatch",
