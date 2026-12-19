@@ -1,4 +1,4 @@
-> Record. Narrow re-review of `9812d775f` (the step 1 review fixes) by `codex-reviewer` (`gpt-6.3-astra`, max, read-only). PASS, no blocker: B1, B2, B3 and S1 closed. Its four SHOULD_FIX items, its NICE_TO_HAVE and its NEEDS_VERIFICATION were addressed by Claude in the re-review fix commit; the disposition of each is in 2-p5.md's step 1 record. The review is in Chinese, as the reviewer wrote it. Local paths are shortened.
+> Record. Narrow re-review of `9812d775f` (the step 1 review fixes) by `codex-reviewer` (`gpt-6.3-astra`, max, read-only). PASS, no blocker: B1, B2, B3 and S1 closed. Its four SHOULD_FIX items, its NICE_TO_HAVE and its NEEDS_VERIFICATION were addressed by Claude in `ee6774c16`; the disposition of each is in 2-p5.md's step 1 record. The review is in Chinese, as the reviewer wrote it. Local paths are shortened.
 
 # PASS / no blocker
 
