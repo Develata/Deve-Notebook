@@ -1388,9 +1388,8 @@ class Host:
         return "tree" if p["scope"] == "tree" else h(p["scope"]["doc"])
 
     def stream_open(self, p):
-        window, scope, n = self.admit_stream(p), self.scope_of(p), len(self.ledger.commits)
-        s = self.subscribe(scope, window, None)
-        s.n = n
+        window = self.admit_stream(p)
+        s = self.subscribe(self.scope_of(p), window, None)
         if not any(t.snapshot for t in self.live() if t is not s):
             self.snapshot(s)
         return self.opened(s)
@@ -1403,6 +1402,7 @@ class Host:
         return s
 
     def snapshot(self, s):
+        s.n = len(self.ledger.commits)
         scope, n = s.scope, s.n
         dag, heads = self.scope_at(scope, n)
         led = self.ledger
@@ -1431,7 +1431,7 @@ class Host:
             s.snapshot = False
             for other in self.live():
                 if other.snapshot:
-                    if not other.sent and not other.queue:
+                    if other.n is None:
                         self.snapshot(other)
                     break
 
@@ -1456,24 +1456,16 @@ class Host:
         if t[169:].hex() != p["frontier_fingerprint"] or t[169:] != fingerprint(self.scope_at(scope, n)[1]):
             raise bad("StateMismatch")
         s = self.subscribe(scope, self.admit_stream(p), n)
-        for i in range(n, len(self.ledger.commits)):
-            self.deliver(s, i + 1)
-            self.flush(s)
-            if s.ended:
-                break
+        self.flush(s)
         return self.opened(s)
 
     def commit(self, bodies):
-        model(sum(s.snapshot for s in self.live()) <= 1, "a commit while another snapshot waits to start")
         self.ledger.admit(bodies)
         for s in self.live():
-            self.deliver(s, len(self.ledger.commits))
             self.flush(s)
 
     def deliver(self, s, n):
         """Commit n, to a subscription that stands at n - 1."""
-        if s.ended:
-            return
         led = self.ledger
         (before, _), (after, heads) = self.scope_at(s.scope, n - 1), self.scope_at(s.scope, n)
         if s.scope == "tree":
@@ -1536,14 +1528,22 @@ class Host:
         self.release(s)
 
     def flush(self, s):
-        """Sends what the credit allows (S2 §5.4)."""
-        while not s.ended and s.queue:
+        """Finish the current batch before pulling another, and pull only with credit."""
+        credit = s.window - sum(n for i, n in s.lengths.items() if i > s.consumed)
+        while not s.ended and credit > 0:
+            if not s.queue:
+                if s.snapshot or s.n == len(self.ledger.commits):
+                    return
+                self.deliver(s, s.n + 1)
+                if s.ended:
+                    return
             method, installs, fields = s.queue[0]
             m = self.message(s, method, **fields)
             size = wire.width(wire.node(m))
-            if sum(n for i, n in s.lengths.items() if i > s.consumed) + size > s.window:
+            if size > credit:
                 s.sent -= 1
                 return
+            credit -= size
             s.queue.pop(0)
             s.lengths[s.sent] = size
             if installs is not None:

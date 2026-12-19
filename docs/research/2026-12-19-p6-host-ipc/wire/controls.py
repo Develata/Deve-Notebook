@@ -730,6 +730,13 @@ def cases():
         }
     )
     out.update({"r2 " + name: case for name, case in r2_cases().items()})
+    out["r3 an injected limit marked volatile"] = (
+        "hello.limits: its volatile paths: ['result.limits.snapshot_bytes']",
+        ex("hello.limits", "volatile", f=lambda paths: paths + ["result.limits.snapshot_bytes"]))
+    out["r3 expiry despite a listed revocation"] = (
+        "SigningRefused:LeaseExpired: its grants do not show it",
+        receipted("receipt.SigningRefused:LeaseExpired", RECEIPT, 1, redetail(
+            lambda b: b[:-8] + u64(1) + b"R" * 32)))
     return out
 
 
@@ -867,8 +874,8 @@ def r2_cases():
             ex("hello.limits", "reply.result.limits.assemblies_bytes", "67108864")),
         "the default staging limit advertised": ("hello.limits: reply.result.limits.snapshot_bytes",
             ex("hello.limits", "reply.result.limits.snapshot_bytes", "67108864")),
-        "a zero credit reset withheld": ("stream.reset.spent: pushes: 0 elements, the model has 1",
-            ex("stream.reset.spent", "pushes", drop=True)),
+        "a reset withheld with one byte left": ("stream.reset.one-byte: pushes: 0 elements, the model has 1",
+            ex("stream.reset.one-byte", "pushes", drop=True)),
         "resume without boundary zero": ("stream.ack.resume-zero: " + ANSWERED,
             ex("stream.ack.resume-zero", "reply", error("InvalidAck", id_="c4", sent="0"))),
         "a missing second page": ("missing receipt pages", without("request.detail.detail-1")),
@@ -1043,6 +1050,37 @@ def release_slot(r):
         "the queued snapshot did not follow the first end")
 
 
+def paused(r):
+    for limit, methods in ((1428, ["stream.part", "commit.end"]), (1427, ["stream.reset"])):
+        e = r.named("stream.commit.paused")
+        play = check.Play(r, dict(e, limits=dict(e["limits"], snapshot_bytes=limit)))
+        play.all()
+        h = play.host
+        s = h.subs[0]
+        need(s.n == 4 and not s.queue and not h.pushes, "a commit pulled without credit")
+        h.call(*r.sent("stream.ack.paused"))
+        need(s.n == 5 and [m["method"] for m in h.pushes] == methods, "the ack did not pull")
+
+
+def shield(r):
+    # Bootstrap with g4 alone so c0 can wait for g1 (B5 §F).
+    h = r.store("store_0")
+    method, p = r.sent("entry.submit")
+    sig = bytes.fromhex(r.vectors["B5"]["ops"]["g4"]["signature"])
+    p["frames"] = [host.b64(host.lp(r.bodies["g4"]) + sig)]
+    p["digest"] = check.wire.request_digest(check.wire.request_bytes(method, p))
+    need(h.call(method, p)["outcome"]["receipt"]["state"] == "committed", "g4 did not initialize the store")
+    bad = h.call(*r.sent("entry.submit.bad-dependency"))["outcome"]["receipt"]
+    need(bad["state"]["rejected"]["code"] == "BadSignature", "the bad copy of c0")
+    for name, missing in (("entry.submit.dependency", "g1"), ("entry.submit.waiting", "c0")):
+        method, p = r.sent(name)
+        wait = h.call(method, p)["outcome"].get("waiting")
+        need(wait and wait["count"] == 1, "the entry did not wait for " + missing)
+        page = dict(request_id=p["request_id"], digest=p["digest"], judgment=wait["judgment"], page=0)
+        need(h.call("request.missing", page)["missing"] == [r.vectors["B5"]["ops"][missing]["op_id"]],
+             "the missing op was not " + missing)
+
+
 def samples(r):
     rows = r.result("identity.grants.kinds")["rows"]
     visited = {int(at[5:at.index("]")]) for at, _, _ in places(rows, "rows") if at.startswith("rows[")}
@@ -1054,6 +1092,8 @@ def samples(r):
 
 
 PROBES = {
+    "r3 no pull without credit": paused,
+    "r3 a live claim shields c0": shield,
     "r2 the sweep sample": samples,
     "r2 the fixed cost and UTF-8": charges,
     "r2 no commit for a duplicate": duplicate_commit,

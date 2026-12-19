@@ -482,6 +482,7 @@ class Play:
             return x["raw"]
         send = copy.deepcopy(filled(x)["send"])
         for path, where in x.get("use", {}).items():
+            need(isinstance(where, str) and where.count("#") == 1, "use: expected example#path")
             name, at = where.split("#")
             need(name in self.actual, "use: %s did not run before" % name)
             need(get(send, path) == get(self.run.named(name), at), "use: the value it shows")
@@ -536,10 +537,10 @@ class Same:
     FIXTURE = {"hello": {"result.instance", "result.challenge", "result.limits.snapshot_bytes", "result.limits.read_deadline_ms"},
                "repo.status": {"result.instance"}}
 
-    def __init__(self, method=None, there=None, back=None):
+    def __init__(self, method=None, there=None, back=None, limits=()):
         self.there, self.back = {} if there is None else there, {} if back is None else back
         self.volatile = set()
-        self.fixture = self.FIXTURE.get(method, set())
+        self.fixture = self.FIXTURE.get(method, set()) - {"result.limits." + k for k in limits}
 
     def value(self, want, got, path):
         need(type(want) is type(got) or (isinstance(want, str) and isinstance(got, str)),
@@ -793,7 +794,7 @@ class Run:
 
     def compare(self, e, got, names):
         """The example against the model's exchange `got`. `names` are the chain's refs and judgments."""
-        same = Same(got.method, *names)
+        same = Same(got.method, *names, limits=e.get("limits", {}))
         need(("reply" in e) == (got.reply is not None), "its reply: the model has %s" % dump(node(got.reply))[:300])
         if "reply" in e:
             same.value(e["reply"], got.reply, "reply")
