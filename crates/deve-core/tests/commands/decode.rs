@@ -19,7 +19,7 @@ fn check(cmd: Command<'_>, error: Option<FieldError>) {
             request::RequestForm::Command(c)
                 if matches!(
                     c.command(),
-                    Command::DocCreate { .. } | Command::DirCreate { .. }
+                    Command::DocCreate { .. } | Command::DirCreate { .. } | Command::DocEdit { .. }
                 ) =>
             {
                 assert_eq!(
@@ -69,15 +69,43 @@ fn anchor<'a>(name: &'a str, message: &'a str) -> Command<'a> {
 
 #[test]
 fn pending_methods_are_unrecorded() {
-    for name in [
-        "T3", "T4", "T5", "T7", "C6", "AC1", "UN1", "RD1", "AL1", "AL3",
-    ] {
+    for name in ["T3", "T4", "T5", "T7", "AC1", "UN1", "RD1", "AL1", "AL3"] {
         let raw = unhex(vectors()["commands"][name]["request"].as_str().unwrap());
         let r = RequestV1::decode_command(&raw).unwrap();
         let request::RequestForm::Command(c) = r.form else {
             unreachable!()
         };
         check(c.into_command(), None);
+    }
+}
+
+#[test]
+fn splices_out_of_order() {
+    for name in ["X9", "X15"] {
+        let raw = unhex(vectors()["negative"][name]["request"].as_str().unwrap());
+        let r = RequestV1::decode_command(&raw).unwrap();
+        let request::RequestForm::Command(c) = r.form else {
+            unreachable!()
+        };
+        check(c.into_command(), Some(FieldError::SplicesOutOfOrder));
+    }
+    for (pos, len, next) in [(1, 2, 1), (2, 0, 1), (u32::MAX, 1, u32::MAX)] {
+        check(
+            Command::DocEdit {
+                doc: NodeId(world().id("c0").0),
+                base: base(1),
+                merge: true,
+                input: EditInput::Splices(vec![
+                    request::Splice { pos, len, text: "" },
+                    request::Splice {
+                        pos: next,
+                        len: 0,
+                        text: "Y",
+                    },
+                ]),
+            },
+            Some(FieldError::SplicesOutOfOrder),
+        );
     }
 }
 

@@ -13,8 +13,11 @@ pub(crate) struct Graph {
 
 impl Graph {
     pub(crate) fn covers_l(&self, cut: &CommandCut<'_>, head: OpId, id: OpId) -> Result<bool> {
-        if !self.built.contains_key(&head) {
+        let Some(edges) = self.built.get(&head) else {
             return Ok(cut.covers_l(head, id)? == Some(true));
+        };
+        if edges.contains(&id) {
+            return Ok(true);
         }
         let mut stack = vec![head];
         let mut seen = HashSet::new();
@@ -60,13 +63,23 @@ impl Graph {
         op: &Op,
         has_next: bool,
     ) -> Result<std::result::Result<OpId, Detail>> {
+        self.build_bounded(cut, op, has_next, MAX_BODY_LEN)
+    }
+
+    pub(crate) fn build_bounded(
+        &mut self,
+        cut: &CommandCut<'_>,
+        op: &Op,
+        has_next: bool,
+        limit: usize,
+    ) -> Result<std::result::Result<OpId, Detail>> {
         let body = encode(op);
-        if body.len() > MAX_BODY_LEN {
+        if body.len() > limit {
             return Ok(Err(Detail::BaseNotRepresentable {
                 dag: op.target,
                 exact_parent_count: op.parents.len() as u64,
                 required_bytes: body.len() as u64,
-                limit: MAX_BODY_LEN as u64,
+                limit: limit as u64,
             }));
         }
         let deps = || op.parents.iter().chain(op.auth_deps.iter()).copied();
@@ -80,5 +93,21 @@ impl Graph {
             self.built.insert(id, deps().collect());
         }
         Ok(Ok(id))
+    }
+
+    /// A text chain asks only about its fixed witnesses. Each built op
+    /// covers both by construction. Contract its past to these two edges,
+    /// retaining only IDs that can still be named as parents.
+    pub(crate) fn advance_text(
+        &mut self,
+        heads: &Frontier,
+        delete: Option<OpId>,
+        witnesses: &Frontier,
+    ) {
+        self.built
+            .retain(|id, _| heads.contains(id) || Some(*id) == delete);
+        for deps in self.built.values_mut() {
+            *deps = witnesses.iter().copied().collect();
+        }
     }
 }

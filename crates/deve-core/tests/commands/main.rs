@@ -4,6 +4,7 @@ mod bootstrap;
 #[path = "../../../deve-ledger/tests/common/mod.rs"]
 mod common;
 mod decode;
+mod edit;
 mod session;
 mod settle;
 mod signing;

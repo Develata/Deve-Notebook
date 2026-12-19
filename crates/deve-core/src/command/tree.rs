@@ -12,19 +12,19 @@ use deve_model::{
     code::Code, request::CommandBase,
 };
 
-fn tree(cut: &CommandCut<'_>, heads: &Frontier, branch: BranchId) -> Result<TreeView> {
+pub(super) fn tree(cut: &CommandCut<'_>, heads: &Frontier, branch: BranchId) -> Result<TreeView> {
     cut.tree_view(heads, branch)?
         .ok_or(StoreError::StoreCorrupt("missing command tree"))
 }
 
-fn position(tree: &TreeView, id: NodeId) -> Option<Position> {
+pub(super) fn position(tree: &TreeView, id: NodeId) -> Option<Position> {
     tree.node(id).map(|entry| Position {
         parent: entry.parent,
         name: entry.name.clone(),
     })
 }
 
-fn broken_path(tree: &TreeView, mut node: NodeId) -> Option<NodeId> {
+pub(super) fn broken_path(tree: &TreeView, mut node: NodeId) -> Option<NodeId> {
     while node != NodeId::ROOT {
         let Some(entry) = tree.node(node) else {
             return Some(node);
@@ -37,7 +37,11 @@ fn broken_path(tree: &TreeView, mut node: NodeId) -> Option<NodeId> {
     None
 }
 
-fn in_base(cut: &CommandCut<'_>, base: &CommandBase, node: NodeId) -> Result<Option<NodeKind>> {
+pub(super) fn in_base(
+    cut: &CommandCut<'_>,
+    base: &CommandBase,
+    node: NodeId,
+) -> Result<Option<NodeKind>> {
     if node.is_reserved() {
         return Ok(Some(NodeKind::Dir));
     }
@@ -129,7 +133,7 @@ impl<'a> Context<'a, '_, '_> {
                 return Ok(refuse(code, Detail::SigningRefused { reason, candidates }));
             }
         };
-        let graph = Graph::default();
+        let mut graph = Graph::default();
         let auth_deps = graph.auth_deps(self.cut, &parents, &[grant].into())?;
         let op = Op {
             rules: deve_ledger::RULES_V1,
@@ -148,10 +152,16 @@ impl<'a> Context<'a, '_, '_> {
                 name: name.to_owned(),
             }),
         };
-        Plan {
-            signer: self.call.signer,
-            recipe: Recipe::Create(op),
-        }
-        .preflight(self.cut, graph)
+        let detail = match graph.build(self.cut, &op, false)? {
+            Ok(id) => Detail::Created(NodeId(id.0)),
+            Err(too_wide) => return Ok(refuse(Code::BaseNotRepresentable, too_wide)),
+        };
+        Ok(Prepared::Plan {
+            plan: Plan {
+                signer: self.call.signer,
+                recipe: Recipe::Create(Box::new(op)),
+            },
+            detail: detail.into(),
+        })
     }
 }
