@@ -6,6 +6,7 @@ Record, 2026-12-19, run by Claude. It tests R5 of [review-r2.md](../review-r2.md
 
 - **Linux:** a default ACL without the owner's write bit gives a socket of mode 0500. The directory has no access ACL, so a check of that ACL alone finds nothing.
 - **macOS:** an inheritable deny entry gives the same failure, and the socket's mode still reads 0700. A check of the mode finds nothing, and `apps/deve/src/acl.rs` skips deny entries today.
+- **macOS, after the review of r3 (F1):** a plain `deny delete_child` lets the socket be made and never removed, and a new directory takes an inheritable entry from its parent.
 
 ```text
 Linux 7.0.14-linuxkit, ext4, uid 1000 (linux.py)
@@ -14,9 +15,11 @@ owner r-x: directory 0700, access ACL absent, socket 0500, connect while listeni
 owner rwx: directory 0700, access ACL absent, socket 0700, connect while listening: ok, after close: Connection refused
 
 macOS 27.3 (macos.py)
-no entry: socket 0700, connect while listening: ok, after close: Connection refused
-inheritable deny write: socket 0700, connect while listening: Permission denied, after close: Permission denied
-inheritable allow read: socket 0700, connect while listening: ok, after close: Connection refused
+no entry: socket 0700, connect while listening: ok, after close: Connection refused, unlink: ok
+inheritable deny write: socket 0700, connect while listening: Permission denied, after close: Permission denied, unlink: ok
+inheritable allow read: socket 0700, connect while listening: ok, after close: Connection refused, unlink: ok
+deny delete_child: socket 0700, connect while listening: ok, after close: Connection refused, unlink: Permission denied
+new directory under an inheritable entry: inherited deny add_file,file_inherit,directory_inherit
 ```
 
 **Commands.** `linux.py` ran as root in a container with no network, on an anonymous volume, and drops to uid 1000 itself. `macos.py` ran as the normal user.
@@ -26,4 +29,4 @@ docker run --rm -i --network none -v /v --entrypoint python3 <an image with Pyth
 python3 macos.py "$(mktemp -d)"
 ```
 
-**Not tested:** the product's own checks, other Linux file systems, and a directory that inherits its entries from a parent.
+**Not tested:** the product's own checks, other Linux file systems, and inheritance by a new directory on Linux.
