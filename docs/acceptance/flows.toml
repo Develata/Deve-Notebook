@@ -2059,6 +2059,34 @@ tests = [
 ]
 
 [[flows]]
+id = "engine_session_author_lifetime"
+outcome = "In one open session the author read at open stays bound while grants arrive or are revoked: the bound author gets a commit, or the recorded SigningRefused:Revoked with its grants and their revocations; any other author, and every author in a session opened without one, gets the unrecorded AuthorNotBound until a new session is opened; a settled request still returns its receipt."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-s2.md#1.2 Local identity and session binding"
+quote = "that author is bound for the session's lifetime"
+covers = ["T2"]
+state = "required"
+mode = "automated"
+lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+control = { spec = "docs/work/2-p5.md#P5-6 branch A, the session (D69, 2026-12-19)", quote = "The author derived again at the cut" }
+tests = [
+  { binary = "deve-core::commands", test = "session::another_key_has_no_author" },
+  { binary = "deve-core::commands", test = "session::author_replaced" },
+  { binary = "deve-core::commands", test = "session::no_author_until_reconnect" },
+  { binary = "deve-core::commands", test = "session::only_grant_revoked" },
+  { binary = "deve-core::commands", test = "session::resend_after_only_grant_revoked" },
+  { binary = "deve-core::commands", test = "session::second_grant_names_another_author" },
+  { binary = "deve-core::commands", test = "session::second_grant_names_the_same_author" },
+  { binary = "deve-core::commands", test = "session::session_is_a_plain_sendable_value" },
+  { binary = "deve-core::oracle_commands", test = "create_against_oracle" },
+]
+
+[[flows]]
 id = "product_features"
 outcome = "For default, no-default and all deve features the product check exits 0 with deve-core present and testkit absent on normal and build edges."
 surface = "external"
@@ -2215,6 +2243,59 @@ features = ["deve-core/testkit"]
 inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "bootstrap::genesis_only_entry_settles" },
+]
+
+[[flows]]
+id = "app_uninitialized_store_refuses"
+outcome = "Through apps/deve's identity store, a signed entry that is not a genesis grant is refused with NotInitialized on a store with no admitted op, its request is unknown after reopen, and the first grant still settles; a command gets NotInitialized there, and commits after the first grant with a signature that verifies under the device key file's public key."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#The bootstrap rule (owner item 4 (b))"
+quote = "no claim, no record, nothing settled"
+covers = ["C7"]
+state = "required"
+mode = "automated"
+lane = "pr"
+tests = [
+  { binary = "deve", test = "identity_tests::bootstrap::adopted_empty_store_and_device_signer" },
+  { binary = "deve", test = "identity_tests::bootstrap::waiting_entry_leaves_no_claim_then_init_succeeds" },
+  { binary = "deve", test = "identity_tests::cuts::uninitialized_with_parked_or_refused_entries_and_author_is_unique" },
+]
+
+[[flows]]
+id = "app_rejected_first_genesis"
+outcome = "A rejected first genesis leaves the store without an admitted op: another configuration's genesis settles, a resend of the rejected request returns its recorded receipt, and a later genesis is refused with InitLedgerNotEmpty and leaves no record."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#The bootstrap rule (owner item 4 (b))"
+quote = "A rejected first genesis leaves the store not initialized"
+covers = ["C7"]
+state = "required"
+mode = "automated"
+lane = "pr"
+tests = [
+  { binary = "deve", test = "identity_tests::bootstrap::rejected_genesis_does_not_block_another_configuration" },
+]
+
+[[flows]]
+id = "init_terminal_refusal_kept"
+outcome = "When the frozen first request of init is rejected or conflicts, a retry returns that settlement, sends nothing, and leaves init.request byte for byte as it was."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#The bootstrap rule (owner item 4 (b))"
+quote = "`init` stops with `init.request` kept and builds no other first grant"
+covers = ["C7"]
+state = "required"
+mode = "automated"
+lane = "pr"
+tests = [
+  { binary = "deve", test = "identity_tests::initialization::terminal_refusal_keeps_the_frozen_request_and_replacement_keys_are_refused" },
 ]
 
 [[flows]]
