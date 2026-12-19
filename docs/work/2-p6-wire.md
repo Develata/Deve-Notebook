@@ -1,6 +1,6 @@
 # Phase 2 P6, part 0: the wire document (`deve.v1`)
 
-- **Status: draft, not reviewed.** Part 0 of [2-p6.md](2-p6.md) (D71). `codex-reviewer` reviews it, then the owner answers ["Choices made here"](#choices-made-here), before part 1 starts. After that, a change to this document or its examples is a change to P6's spec.
+- **Status: draft r2,** after the [first review](../research/2026-12-19-p6-host-ipc/review-wire-r1.md). Part 0 of [2-p6.md](2-p6.md) (D71). `codex-reviewer` reviews it, then the owner answers ["Choices made here"](#choices-made-here), before part 1 starts. After that, a change to this document or its examples is a change to P6's spec.
 - **What it fixes:** the JSON of every call, result, error and push between a client and `deve host`, and the state after every refusal. What a call means is S2's ([2-s2.md](2-s2.md)) and P6's, cited here and not restated.
 - **The examples:** [`wire/examples.json`](../research/2026-12-19-p6-host-ipc/wire/examples.json), written by `gen.py`.
 - **The checker:** [`wire/check.py`](../research/2026-12-19-p6-host-ipc/wire/check.py). It reads the tables of this document as the schema, and shares no code with `gen.py`.
@@ -17,7 +17,7 @@
 | Name | JSON | Meaning |
 |---|---|---|
 | `bool` | boolean | `true` or `false` |
-| `u8`, `u16`, `u32` | number | Unsigned decimal, in range. No sign, fraction or exponent. |
+| `u8`, `u16`, `u32` | number | Unsigned decimal, in range. No sign, fraction or exponent. Judged by its text, of any length. |
 | `u64` | string | `0` or `[1-9][0-9]*`, at most `18446744073709551615` |
 | `Text` | string | Any Unicode scalar values. No normalization. |
 | `OpId`, `NodeId`, `DocId`, `RepoId`, `ActorId`, `SignerKey`, `Digest` | string | 64 lowercase hex digits |
@@ -25,7 +25,7 @@
 | `Bytes` | string | Canonical base64 (S2 §4.2) |
 | `Bytes32`, `Signature` | string | Canonical base64 of exactly 32 and 64 bytes |
 | `Token` | string | Canonical base64 of a token (["Tokens"](#tokens)). Opaque to a client. |
-| `PartData` | string | Base64 that the assembler checks, not the params decoder: bad base64 is `AssemblyBroken:InvalidBase64` |
+| `PartData` | string | To the params decoder, any JSON string, also one with a lone surrogate. The assembler checks it: what is not canonical base64 is `AssemblyBroken:InvalidBase64`. |
 
 - **Strict both ways.** The host and the client refuse an unknown member, an unknown variant and `null`. A new member or variant needs a capability that the client asked for in `hello`. Phase 2 has none.
 - **`params` is always an object,** `{}` when the method takes nothing. `result` is always an object.
@@ -48,15 +48,23 @@ The host takes one message through these steps, and the first that applies answe
 
 1. **Size.** Over 2 MiB, by the frame header or the sum of the frames: `MessageTooLarge` with `id` null, then Close.
 2. **A binary message:** `InvalidRequest` (`Binary`), `id` null.
-3. **JSON syntax** (RFC 8259): `ParseError`, `id` null. An escaped lone surrogate is legal syntax, and step 10 refuses it.
+3. **JSON syntax** (RFC 8259): `ParseError`, `id` null. So is nesting deeper than 127 arrays and objects, counting the message's own. An escaped lone surrogate is legal syntax. It keeps its identity, so two names that differ in one are two names, and step 10 refuses it in a value.
 4. **One object.** An array is `InvalidRequest` (`Batch`), another value `NotObject`, a member name that occurs twice at the top level `Duplicate`. `id` is null in all three.
-5. **The call ID.** With no `id` member the message is dropped, with no answer, whatever else it holds. An `id` that is not a string of 1–128 bytes of `[A-Za-z0-9._:-]` closes the connection with the reason `InvalidCallId`. An `id` still in flight closes it with `DuplicateCallId`. An ID is in flight until its response has been handed to the transport.
+5. **The call ID.** With no `id` member the message is dropped, with no answer, whatever else it holds. An `id` that is not a string of 1–128 bytes of `[A-Za-z0-9._:-]` closes the connection with the reason `InvalidCallId`. An `id` still in flight closes it with `DuplicateCallId`. An ID is in flight until its response has been handed to the transport. Then it may be used again.
 6. **The rest of the envelope:** a member other than the four is `InvalidRequest` (`Unknown`), then `jsonrpc` not `"2.0"` (`Version`), then a missing `method` or one that is not a string (`Method`).
 7. **`hello`.** Before it has succeeded, any other method is `HelloRequired`. After it has, `hello` is `InvalidRequest` (`HelloRepeated`).
 8. **The method:** `MethodNotFound`.
-9. **A write call** closes `session.bind` here, also when a later step refuses it. The write calls are the 12 commands, `entry.submit` and `write.begin`.
+9. **The bind call and the write calls** (below) are marked here, also when a later step refuses them.
 10. **The params,** below.
 11. **The method's own checks,** in the order its section gives.
+
+| Set | Calls | What it decides |
+|---|---|---|
+| Bind call | `session.bind` | A connection has one (S2 §1.2), whatever its answer. A second is `BindNotAllowed` (`AlreadySent`). |
+| Write calls | The 12 commands, `entry.submit`, `write.begin`, `write.finish` | After one, `session.bind` is `BindNotAllowed` (`AfterWrite`). |
+| Settling calls | The 12 commands, `entry.submit`, `write.finish` | Only these can change the store, so only their fatal errors carry `outcome`. |
+
+`write.part` and `write.abort` are in none of them: without an assembly they do nothing, and with one its `begin` has counted. A message that steps 1 to 8 end counts as nothing.
 
 ### Type `InvalidRequestDetail`
 
@@ -79,15 +87,13 @@ The host takes one message through these steps, and the first that applies answe
 
 ### The params
 
-**An object** is checked in this order, at every depth:
+**An object** is read field by field, in the table's order, each completely before the next: `Missing`; then `Duplicate`, when the member occurs twice, its name compared after unescaping; then its value. Last comes `Unknown`, on the object itself, when it has a member that the table does not have. So it is at every depth.
 
-1. a member the table does not have: `Unknown`, on the object itself;
-2. a member that occurs twice, compared after unescaping: `Duplicate`, on the first such member in the table's order;
-3. each member of the table, in the table's order, completely before the next one: `Missing`, then its value.
+**A choice** is a string, the name of a variant without content, or an object with exactly one member, a variant with content. An object with no member or with several, whatever their names, is `Type`, and so is any other value. A name that the choice does not have, or one in the other form, is `Variant`, on the choice.
 
-**A value** is checked in this order: `Null`, `Type`, then the rules of its type. An array checks its length first, then each element, then `Order`, on the first element that is not above the one before it. A command's own bound (`ReservedNode`, `InvalidName`, `MessageTooLong`, `AliasReserved`, `SplicesOutOfOrder`) is the last rule of its field, so it comes before any later field is read (P5-0).
+**A value** is checked in this order: `Null`, `Type`, then the rules of its type. A string's first rule is `Surrogate`. An array checks its length, then each element completely, then `Order`, on the first element that is not above the one before it. A field's own bound (`ReservedNode`, `InvalidName`, `MessageTooLong`, `AliasReserved`, `SplicesOutOfOrder`, and a `Value` or `Unsupported` that the field's row states) is the last rule of its field, so it comes before any later field is read (P5-0).
 
-So the member order a client chose never changes the answer. The one exception is **`hello`: its `version` is read first,** before unknown members. Another version answers `IncompatibleClient`, whatever else a later protocol put beside it.
+So neither the member order a client chose nor a fault further on changes the answer. **`hello.version` has such a bound,** and is the first field: another version is `IncompatibleClient`, whatever else a later protocol put beside it.
 
 ### Type `InvalidParamsDetail`
 
@@ -96,7 +102,14 @@ So the member order a client chose never changes the answer. The one exception i
 | `field` | `Text` | The path from `params`, such as `at.frontier[2]`; `params` for the object itself. Only names of this document and indices, never a client's text. |
 | `rule` | `ParamRule` | The rule that failed |
 
-At `write.finish` the assembled bytes are called `request`. A failure of their strict decoding names `request`, or `request.version`, `request.form`, `request.method_version`, `request.merge`, `request.input` or `request.expected` where that field's own value is wrong: `Value` for the two versions, `Variant` for the others. An entry with no frame is `Length` on `request`. A command's own bound then names `request.name` and so on, in the order above.
+**At `write.finish`** the assembled bytes are called `request`, and are read in their own order (S2 §1.4):
+
+1. `request.version` (`Value`), the repository, `request.form` (`Variant`);
+2. for a command: the method's string, `request.method_version` (`Value`), the author, and only then the method itself (`MethodNotFound`); then its arguments, with `request.merge`, `request.input` and `request.expected` as `Variant` on an unknown tag;
+3. for an entry: the frames, at least one (`Length`);
+4. `Trailing`.
+
+Any other failure names `request`. A count or a length that the remaining bytes cannot hold is `Length`, before any item is read; an item takes at least 32 bytes in a set, 12 in the splices and 4 in the frames. `Order` is judged once the set is read whole. After the decoding, a command's own bound names `request.name` and so on, in the order above.
 
 ### Type `ParamRule`
 
@@ -106,7 +119,7 @@ At `write.finish` the assembled bytes are called `request`. A failure of their s
 | `Duplicate` | — | The member occurs twice |
 | `Missing` | — | A required member is absent |
 | `Null` | — | `null` |
-| `Type` | — | Another JSON type; for a choice, neither a string nor an object with one member |
+| `Type` | — | Another JSON type; for a choice, also an object without exactly one member |
 | `Surrogate` | — | A lone surrogate |
 | `Integer` | — | Not the one decimal form of an unsigned integer, or out of range |
 | `Hex` | — | Not the exact number of lowercase hex digits |
@@ -114,7 +127,7 @@ At `write.finish` the assembled bytes are called `request`. A failure of their s
 | `Variant` | — | A choice this document does not have, or one spelled in the other form |
 | `Order` | — | A set is not strictly increasing |
 | `Length` | — | Too few or too many elements or bytes |
-| `Value` | — | A legal integer that this field does not take |
+| `Value` | — | A legal value of its type that this field does not take, or not in this call |
 | `ReservedNode` | — | `ROOT` or `TRASH` as a tree command's `node` (P5-0) |
 | `InvalidName` | — | A name outside its field's bounds (P5-0) |
 | `MessageTooLong` | — | An anchor's message over 16,384 bytes (P5-0) |
@@ -136,7 +149,9 @@ At `write.finish` the assembled bytes are called `request`. A failure of their s
 | `frontier_ref` | `FrontierRef` | Names the set while the host holds it (S2 §5.6) |
 | `heads?` | `set<OpId>[0..64]` | The heads. Present exactly when `count` is at most 64. |
 
-A set the host already holds keeps its `frontier_ref`, and using it makes it recent again. So every page of one listing carries the same ref.
+A set the host already holds keeps its `frontier_ref`, and using it makes it recent again. So the pages of one listing carry one set and one `fingerprint`, and one ref for as long as the host holds it. A set that is named again after an eviction or a restart gets a new ref.
+
+**The refs of one response are held together.** A page ends before the row whose ref would not fit beside the others. When even the first row's does not fit, the answer is `ResourceExhausted:Versions`.
 
 ### Type `At`
 
@@ -153,7 +168,7 @@ A set the host already holds keeps its `frontier_ref`, and using it makes it rec
 |---|---|---|
 | `tree` | — | The branch's tree |
 | `doc` | `DocId` | One document |
-| `docs` | `set<DocId>[1..30000]` | A set of documents |
+| `docs` | `set<DocId>[0..30000]` | A set of documents. An empty one has no part, and the tree's version. |
 | `repository` | — | The tree, then every document |
 
 ### Type `NodeKind`
@@ -222,7 +237,7 @@ A run names consecutive characters of one op at consecutive positions. Offsets, 
 
 | Field | Type | Meaning |
 |---|---|---|
-| `count` | `u32` | The number of heads |
+| `count` | `u64` | The number of heads |
 
 ### Type `Receipt`
 
@@ -310,7 +325,7 @@ Each command takes the six fields of the wrapper and then its own, in one flat o
 | `branch` | `BranchId` | |
 | `base` | `set<OpId>` | |
 | `intent` | `IntentId` | |
-| `name` | `Text` | 1–255 bytes, or `InvalidName` |
+| `name` | `Text` | 1–255 bytes without `/` or U+0000, and not `.` or `..`; else `InvalidName` |
 
 **Result:** `WriteAnswer`
 
@@ -445,7 +460,7 @@ Each command takes the six fields of the wrapper and then its own, in one flat o
 
 | Field | Type | Meaning |
 |---|---|---|
-| `name` | `Text` | Not `main`, or `AliasReserved` |
+| `name` | `Text` | Not `main`, or `AliasReserved`. No other bound (P5-0): it may be empty. |
 | `expected?` | `BranchId` | Absent: the name must be free |
 | `to` | `BranchId` | |
 | `intent` | `IntentId` | |
@@ -480,22 +495,29 @@ Each command takes the six fields of the wrapper and then its own, in one flat o
 
 ## Multipart writes
 
-One connection has at most one assembly, a write's or a Frontier's (S2 §4.3, §5.6).
+One connection has at most one assembly, a write's or a Frontier's (S2 §4.3, §5.6). Its `total_bytes` and `part_count` give each part a place: 256 KiB, and for the last part what is left. **An assembly never holds more than it declared,** and `begin` has charged that much.
 
 - **`begin`, its own checks:**
   1. `write.begin`: `CreatingKeyMismatch`, then `RequestTooLarge`. `frontier.begin`: `total_bytes` is `4 + 32 × k` for a `u32` `k`, else `InvalidParams` (`Value`), then `FrontierTooWide` (P6, "Sessions").
-  2. `total_bytes` at least 1, and `part_count` its number of 256 KiB parts: `InvalidParams` (`Value`) on the one that is wrong.
+  2. `total_bytes` at least 1, and `part_count` its number of 256 KiB parts: `InvalidParams` (`Value`) on the one that is wrong. So a legal `part_count` is at most 64.
   3. An open assembly with the same description answers its progress. Any other open assembly is `AssemblyLimit` (`Connection`), and goes on.
   4. The host's budget: `AssemblyLimit` (`Host`).
 - **`part`, `finish` and `abort`, their own checks:** `UnknownUpload` when the connection has no assembly of that kind under that ID. Then, for a write, `AssemblyBroken:IdentityChanged`.
-- **`part`:** then `Gap`, `InvalidBase64`, `PartTooLarge`, and for a repeated index `PartChanged`. A part that is neither full nor the last, or a last one of the wrong length, is found at `finish`.
-- **`finish`:** then `AssemblyBroken:Incomplete`. For a write, the strict decoding (`InvalidParams` or `MethodNotFound`), the command's own bounds, and S2 §1.5 from row 3. For a Frontier, its digest (`DigestMismatch`), then its count and its order (`InvalidParams` on `heads`, `Mismatch` and `Order`). **The assembly is gone after any `finish` that found it,** whatever the answer.
+- **`part`,** then, in this order:
+  1. `Gap`: the index is neither one already held nor the next one, or the assembly has no such part;
+  2. `InvalidBase64`;
+  3. `PartTooLarge`: more bytes than the part's place;
+  4. `PartChanged`: the index is held already, with other bytes. The same bytes are acknowledged.
+
+  A part shorter than its place is held as it came, an empty one too. The total then comes out short, and `finish` says so.
+- **`finish`,** then `AssemblyBroken:Incomplete`, when the number of parts or of bytes held is not the declared one. For a write, the strict decoding (["The params"](#the-params)), the command's own bounds, and S2 §1.5 from row 3. The decoder takes only canonical bytes, so the request encoded again is those bytes, and the digest is theirs. For a Frontier, its digest (`DigestMismatch`), then its count and its order (`InvalidParams` on `heads`, `Mismatch` and `Order`). **The assembly is gone after any `finish` that found it,** whatever the answer.
+- **The deadline** runs from the first `begin`. A repeated `begin` or part does not move it.
 
 ### Type `Upload`
 
 | Field | Type | Meaning |
 |---|---|---|
-| `upload_id` | `u32` | Numbered from 1 on each connection, never reused |
+| `upload_id` | `u32` | Numbered from 1 on each connection, never reused. After the last one, `begin` is `AssemblyLimit` (`Connection`). |
 | `received` | `u32` | The parts held so far |
 
 ### Type `Received`
@@ -633,7 +655,7 @@ One connection has at most one assembly, a write's or a Frontier's (S2 §4.3, §
 | `receipt` | `Receipt` | The recorded receipt |
 | `waiting` | — | A claim: resend to judge again |
 | `unknown` | — | No record |
-| `request_conflict` | — | A record with another digest |
+| `RequestConflict` | — | A record with another digest: the stable code, here as a result (S2 §1.5) |
 
 ### Method `request.detail`
 
@@ -645,7 +667,7 @@ One connection has at most one assembly, a write's or a Frontier's (S2 §4.3, §
 | `digest` | `Digest` | |
 | `fingerprint` | `Digest` | The receipt's |
 | `section` | `u8` | 1, the ops; 2, the detail; else `Value` |
-| `page` | `u32` | From 0 |
+| `page` | `u64` | From 0 |
 
 **Result:**
 
@@ -683,14 +705,21 @@ One connection has at most one assembly, a write's or a Frontier's (S2 §4.3, §
 |---|---|---|
 | `missing` | `set<OpId>[1..1024]` | |
 
-**Its own checks:** a judgment the host does not hold is `PageCursorInvalid:WaitingExpired`; one of another key, request ID or digest is `InvalidParams` on `judgment` (`Mismatch`); then `NoSuchPage`.
+**Its own checks:** a judgment that the host does not hold for the session's key is `PageCursorInvalid:WaitingExpired`, so no session learns of another key's; one of another request ID or digest is `InvalidParams` on `judgment` (`Mismatch`); then `NoSuchPage`.
 
 ## Reads
 
-- **Every page carries its `version`,** and `next` while the listing goes on. The host chooses the page's size. A page holds at least one row or fragment.
-- **A continuation** repeats the call with `page` set to `next`, and `at` naming the returned version (P6, "Versions, pages and tokens"). With a `page`, `at` as `tip` or `anchor` is `InvalidParams` on `at` (`Value`).
-- **A read's own checks:** `at` resolves (`FrontierRefExpired`, `UnknownAnchor`, `AnchorBranchMismatch`), then the token (`InvalidParams` on `page`, `Token`), then the heads (`UnknownBase`, or with a token `PageCursorInvalid:FrontierUnknown`), then the token's position (`Token`).
-- **A row too large for a page** goes out in fragments. Each repeats the row's fixed-width fields. Each `list`, `set` or `Text` marked *sliced* holds only this fragment's slice, possibly empty; the row's value is the slices joined in order. The sliced fields fill one after another in the table's order, and `more` is `true` on every fragment but the last.
+- **Every page carries its `version`,** and `next` while the listing goes on. The host chooses the page's size.
+- **Every page makes progress.** A listing with no row is one page, with an empty list and no `next`. Any other page holds at least one row or fragment, and `next` is past everything sent before it.
+- **A continuation** repeats the call with `page` set to `next`, and `at` naming the returned version (P6, "Versions, pages and tokens").
+- **A read's own checks,** in this order:
+  1. `tree.resolve`: `InvalidPath`, over all components.
+  2. With a `page`: `at` as `tip` or `anchor` is `InvalidParams` on `at` (`Value`).
+  3. `at` resolves: `FrontierRefExpired`, `UnknownAnchor`, `AnchorBranchMismatch`.
+  4. The token: `InvalidParams` on `page` (`Token`) when it is damaged, or of another kind, query or version.
+  5. The heads: `UnknownBase`, or with a token `PageCursorInvalid:FrontierUnknown`.
+  6. The token's position (`Token`).
+- **A row too large for a page** goes out in fragments. A `list`, `set` or `Text` marked *sliced* holds this fragment's slice, possibly empty, and the row's value is the slices joined in order. Each fragment repeats every other field, the optional ones and the payload's variant included. The sliced fields fill one after another in the table's order. `more` is `true` on every fragment but the last, and every fragment of such a row carries at least one element of a sliced field.
 - **A document that the version does not hold reads as empty,** with the version's own heads (S2's errata, the `AN3` reads). So does a directory's children under an ID the tree does not hold.
 
 ### Method `tree.list`
@@ -739,7 +768,7 @@ One connection has at most one assembly, a write's or a Frontier's (S2 §4.3, §
 | `id` | `NodeId` | |
 | `kind` | `NodeKind` | |
 
-`InvalidPath` is judged over all components, after `UnknownBase` and before any lookup.
+The engine's path errors do not carry `version`, `parent` and `component` yet. Part 6 adds them.
 
 ### Method `view.get`
 
@@ -757,7 +786,7 @@ One connection has at most one assembly, a write's or a Frontier's (S2 §4.3, §
 | Field | Type | Meaning |
 |---|---|---|
 | `version` | `Version` | |
-| `parts` | `list<ViewPart>` | The tree first, then the documents by ID. Each part of the scope appears at least once, also when it is empty. |
+| `parts` | `list<ViewPart>` | The tree first, then the documents by ID. An empty tree or document of the scope is one empty part. No other part is empty. |
 | `next?` | `Token` | |
 
 ### Type `ViewPart`
@@ -917,8 +946,6 @@ One connection has at most one assembly, a write's or a Frontier's (S2 §4.3, §
 | `message` | `Text[0..16384]` | |
 | `frontier` | `Version` | What the anchor names |
 
-A response never evicts a ref that it carries: the page ends before the row whose ref would, and always holds one row.
-
 ### Method `identity.grants`
 
 **Params:**
@@ -1051,6 +1078,8 @@ The branch is always `MAIN`, the author `ActorId::ROOT` and the grant absent (B5
 |---|---|---|
 | `branch?` | `BranchId` | Absent: no such alias |
 
+A name so long that this call would pass 2 MiB can still be written by multipart. A client looks it up in `branch.alias.list`, whose pages belong to one table (S2 §6.3).
+
 ### Method `frontier.heads`
 
 **Params:**
@@ -1064,7 +1093,7 @@ The branch is always `MAIN`, the author `ActorId::ROOT` and the grant absent (B5
 
 | Field | Type | Meaning |
 |---|---|---|
-| `heads` | `set<OpId>[1..1024]` | |
+| `heads` | `set<OpId>[1..1024]` | An empty set has no page |
 
 ### Method `view.inclusion`
 
@@ -1160,7 +1189,7 @@ The branch is always `MAIN`, the author `ActorId::ROOT` and the grant absent (B5
 | `key` | `SignerKey` | The session's key from now on |
 | `author?` | `ActorId` | Present only for the host's own key, as at `hello` |
 
-**Its own checks:** `BindNotAllowed` (`AlreadyBound`, `AfterWrite`, `RootKey`, in this order), then `BadSessionProof`.
+**Its own checks:** `BindNotAllowed` (`AlreadySent`, `AfterWrite`, `RootKey`, in this order), then `BadSessionProof`.
 
 ### Method `repo.status`
 
@@ -1184,29 +1213,40 @@ The branch is always `MAIN`, the author `ActorId::ROOT` and the grant absent (B5
 
 ## Streams
 
-- **One numbering.** `subscription` counts from 1 on each connection and is never reused. Every push of a subscription carries `message`, consecutive from 1, also across a snapshot and the changes after it. `part` counts from 0 in each snapshot and each commit.
-- **`stream.open`** answers at once, then pushes `snapshot.begin`, its parts and `snapshot.end`, then each commit after the cut. A subscription has one snapshot, so it needs no other ID.
+- **One numbering.** `subscription` counts from 1 on each connection and is never reused; after the last number, `stream.open` and `stream.resume` are `ResourceExhausted:Subscriptions`. Every push of a subscription carries `message`, consecutive from 1, also across a snapshot and the changes after it. `part` counts from 0 in each snapshot and each commit.
+- **`stream.open`** answers at once, then pushes `snapshot.begin`, its parts and `snapshot.end`, then each commit after the cut. A subscription has one snapshot, so it needs no other ID. An empty scope's snapshot has no part, and no part is empty.
 - **`stream.resume`** pushes the commits after the cursor, with no snapshot.
-- **A write's answer and the pushes of its commit** come in no fixed order.
-- **`stream.reset`** is a subscription's last push. A later `stream.ack` or `stream.close` of an ended subscription answers `{}` and does nothing. A number this connection never had is `InvalidParams` on `subscription` (`Value`).
-- **The staged size** is what the client's staging is charged, and both ends compute it from the entries as sent:
+- **Once either has answered, a failure is a push:** `stream.reset` with one of three codes.
+  - `ResourceExhausted:Versions`: a version it must send cannot be held. This can be the subscription's first push.
+  - `SnapshotTooLarge`: the snapshot's staged size is over `snapshot_bytes`.
+  - `CursorInvalid:Evicted`: the delivery cache no longer covers the subscription's position, so that `F₀` or the next commit cannot be rebuilt; or the next commit is over the delivery row's budget (S2 §5.1) or over `snapshot_bytes`. A new snapshot gives the state after that commit.
+
+  A storage failure is the fatal Close instead (["Around the messages"](#around-the-messages)).
+- **`stream.reset`** is a subscription's last push. It needs no credit, so a subscriber that has used up its window still gets it. A later `stream.ack` or `stream.close` of an ended subscription answers `{}` and does nothing. A number this connection never had is `InvalidParams` on `subscription` (`Value`).
+- **Order on the connection.** The answer to `stream.open` or `stream.resume` comes before the subscription's first push. The answer to `stream.close` comes after its last one: what was still queued is dropped. Pushes of different subscriptions, and a write's answer and the pushes of its commit, come in no fixed order.
+- **What a client installs** is a whole snapshot or a whole commit, with its version's heads (S2 §5.3). A version of over 64 heads arrives without them, and the client pages `frontier.heads` before it installs. If that answers `FrontierRefExpired`, the client discards what it has staged, keeps its last installed state, closes the subscription and opens a new one.
+- **The staged size** is what the client's staging is charged for a snapshot or a commit:
 
 | Entry | Bytes |
 |---|---|
-| A head of `snapshot.begin`'s version, listed or not | 32 |
-| Text, inserted or in a snapshot | Its UTF-8 bytes |
+| A head of the version in `snapshot.begin` or `commit.end`, listed or not | 32 |
+| A `snapshot.part` or a `stream.part` | 128 |
+| A snapshot's text | Its UTF-8 bytes |
 | A `Run` | 72 |
-| A `Node` | 65, and its name's bytes |
-| An `insert` change | 76, and its text |
-| A `delete` change | 8 |
-| A `TreeChange` | 33, and for each `before` and `after` 32 and its name's bytes |
+| A `Node` | 96, and its name's bytes |
+| A `TextChange` of either variant | 104, and an insert's text |
+| A `TreeChange` | 152, and the bytes of each name it has |
+
+- **It counts what was sent,** so both ends get one number from the same messages. How the host cuts runs and parts changes it, and the host judges the limit on the parts it would send.
+- **It also bounds what the client holds.** An element costs its widest variant's size in memory on a 64-bit system (the Rust types give 72, 96, 104 and 152, and part 1 asserts them at compile time). The client decodes one message at a time, inside that message's own budget, and moves the entries into storage of exactly their size, with no spare capacity. It adds a part's charge before it keeps the part.
+- **The client checks the host.** A staged size over `snapshot_bytes`, or a `message`, `part`, `parts`, `bytes`, run or fingerprint that does not agree, is the host's fault. The client discards what it has staged and closes the connection.
 
 ### Type `Subscription`
 
 | Field | Type | Meaning |
 |---|---|---|
 | `subscription` | `u32` | |
-| `window_bytes` | `u32` | The window granted: what was asked, or the connection's cap if that is less |
+| `window_bytes` | `u32` | The window granted: what was asked, or the host's maximum for one subscription if that is less |
 
 ### Method `stream.open`
 
@@ -1220,7 +1260,7 @@ The branch is always `MAIN`, the author `ActorId::ROOT` and the grant absent (B5
 
 **Result:** `Subscription`
 
-**Its own check:** `ResourceExhausted:Subscriptions`.
+**Its own check:** `ResourceExhausted:Subscriptions`, when the connection has its full number of subscriptions, or when their windows with the granted one would pass its total. A window is never lowered to what is left of the total.
 
 ### Method `stream.resume`
 
@@ -1250,7 +1290,13 @@ The branch is always `MAIN`, the author `ActorId::ROOT` and the grant absent (B5
 
 **Result:** `Empty`
 
-**Its own checks:** `InvalidAck` for a message not sent yet. An `applied_cursor` is `InvalidParams` (`Token`) unless it is a live cursor of this branch and scope, and `InvalidAck` when it is later than the last one sent. A lower number than before adds nothing.
+**Its own checks,** made on the connection, without a call to the engine (S2 §5.4):
+
+1. `consumed_message` beyond the last message sent is `InvalidAck`.
+2. `applied_cursor` that is not a live cursor of this instance, repository, generation, branch and scope is `InvalidParams` (`Token`).
+3. `applied_cursor` whose `n` this subscription cannot have installed is `InvalidAck`. It can have installed every `n` from its start (the snapshot's cut, or the cursor it resumed from) to its last `snapshot.end` or `commit.end` up to the highest `consumed_message` so far, this one included. Before the first `snapshot.end` is consumed, there is none.
+
+A lower `consumed_message` or an older cursor than before adds nothing. The cursor's fingerprints are not compared here: a client resumes with the cursor it holds, and `stream.resume` judges that one.
 
 ### Method `stream.close`
 
@@ -1362,7 +1408,7 @@ The branch is always `MAIN`, the author `ActorId::ROOT` and the grant absent (B5
 | `message` | `u64` | |
 | `parts` | `u32` | 0 when the commit changed nothing in this scope |
 | `cursor` | `Token` | |
-| `fingerprint` | `Digest` | The new version's |
+| `version` | `Version` | The new version. `stream.resume` echoes its fingerprint. |
 
 ### Push `stream.reset`
 
@@ -1379,7 +1425,7 @@ The branch is always `MAIN`, the author `ActorId::ROOT` and the grant absent (B5
 |---|---|---|
 | `limit?` | `u64` | `snapshot_bytes` |
 
-A snapshot over `snapshot_bytes` is reset with `SnapshotTooLarge`, as soon as the host knows it. A commit over it is reset with `CursorInvalid:Evicted`, as a commit over the delivery row's budget is (S2 §5.1), and a new snapshot recovers both.
+The host sends `SnapshotTooLarge` as soon as it knows. The client can then still read by pages.
 
 ## Errors
 
@@ -1403,16 +1449,16 @@ A snapshot over `snapshot_bytes` is reset with `SnapshotTooLarge`, as soon as th
 | `RequestTooLarge` | error | -32000 | `ByteLimit` | `write.begin` | same | same |
 | `AssemblyLimit` | error | -32000 | `AssemblyLimitDetail` | Either `begin` | same | same |
 | `UnknownUpload` | error | -32000 | `Empty` | Any call after `begin` | same | same |
-| `AssemblyBroken:Gap` | error | -32000 | `Empty` | Either `part`: an index past the next one | same | gone |
+| `AssemblyBroken:Gap` | error | -32000 | `Empty` | Either `part`: an index that is neither held nor the next one, or beyond the last part | same | gone |
 | `AssemblyBroken:PartChanged` | error | -32000 | `Empty` | Either `part`: an index already held, with other bytes | same | gone |
 | `AssemblyBroken:IdentityChanged` | error | -32000 | `Empty` | `write.part`, `write.finish`, `write.abort` | same | gone |
-| `AssemblyBroken:PartTooLarge` | error | -32000 | `Empty` | Either `part`: over 256 KiB | same | gone |
+| `AssemblyBroken:PartTooLarge` | error | -32000 | `Empty` | Either `part`: over the part's place, which is at most 256 KiB | same | gone |
 | `AssemblyBroken:InvalidBase64` | error | -32000 | `Empty` | Either `part` | same | gone |
-| `AssemblyBroken:Incomplete` | error | -32000 | `Empty` | Either `finish`: the count or the total differs | same | gone |
+| `AssemblyBroken:Incomplete` | error | -32000 | `Empty` | Either `finish`: the number of parts or of bytes differs from the declared one | same | gone |
 | `CreatingKeyMismatch` | error | -32000 | `SessionKey` | Row 2 | same | same |
 | `DigestMismatch` | error | -32000 | `ComputedDigest` | Row 3; `frontier.finish` | same | same; gone at a `finish` |
 | `RepositoryMismatch` | error | -32000 | `HostRepo` | Row 3a | same | same; gone at `write.finish` |
-| `RequestConflict` | error | -32000 | `Empty` | Row 4b; `request.detail` | same | same; gone at `write.finish` |
+| `RequestConflict` | error | -32000 | `Empty` | Row 4b; `request.detail`. From `request.status` it is a result. | same | same; gone at `write.finish` |
 | `NotInitialized` | error | -32000 | `Empty` | Row 4c | same | same; gone at `write.finish` |
 | `InitLedgerNotEmpty` | error | -32000 | `Empty` | Row 4c | same | same; gone at `write.finish` |
 | `CommandNeedsHostSession` | error | -32000 | `Empty` | Row 5 | same | same; gone at `write.finish` |
@@ -1420,14 +1466,14 @@ A snapshot over `snapshot_bytes` is reset with `SnapshotTooLarge`, as soon as th
 | `ClockUnavailable` | error | -32000 | `Empty` | Row 8a | same | same; gone at `write.finish` |
 | `SignRefused` | error | -32000 | `Empty` | The host's key store refused to sign; nothing is recorded | same | same; gone at `write.finish` |
 | `DeviceKeyUnavailable` | error | -32000 | `Empty` | The host's key is unavailable; nothing is recorded | same | same; gone at `write.finish` |
-| `BuilderDefect` | error | -32603 | `Empty` | A command's builder broke an invariant of its own, a bug: nothing is recorded, and the host goes on | same | same; gone at `write.finish` |
+| `BuilderDefect` | error | -32000 | `Empty` | Exactly the engine's `CommandError::BuilderDefect`: an edit's diff failed its own check (P5's `DiffDefect`) before anything was stored. Nothing is recorded, and the host goes on. Any other defect of a builder is `StoreCorrupt` (S2's errata, "Explained parking"). | same | same; gone at `write.finish` |
 | `SnapshotTooLarge` | reset | — | `SnapshotLimit` | A snapshot over `snapshot_bytes` | same | same |
-| `CursorInvalid:ScopeMismatch` | error, reset | -32000 | `Empty` | `stream.resume` | same | same |
-| `CursorInvalid:NewGeneration` | error, reset | -32000 | `Empty` | `stream.resume` | same | same |
-| `CursorInvalid:PrefixMismatch` | error, reset | -32000 | `Empty` | `stream.resume` | same | same |
-| `CursorInvalid:Evicted` | error, reset | -32000 | `Empty` | `stream.resume`; a slow subscriber; a commit over a budget | same | same |
-| `CursorInvalid:AheadOfHead` | error, reset | -32000 | `Empty` | `stream.resume` | same | same |
-| `CursorInvalid:StateMismatch` | error, reset | -32000 | `Empty` | `stream.resume` | same | same |
+| `CursorInvalid:ScopeMismatch` | error | -32000 | `Empty` | `stream.resume` | same | same |
+| `CursorInvalid:NewGeneration` | error | -32000 | `Empty` | `stream.resume` | same | same |
+| `CursorInvalid:PrefixMismatch` | error | -32000 | `Empty` | `stream.resume` | same | same |
+| `CursorInvalid:Evicted` | error, reset | -32000 | `Empty` | `stream.resume`; a subscriber that fell behind the cache; a commit over a budget | same | same |
+| `CursorInvalid:AheadOfHead` | error | -32000 | `Empty` | `stream.resume` | same | same |
+| `CursorInvalid:StateMismatch` | error | -32000 | `Empty` | `stream.resume` | same | same |
 | `InvalidAck` | error | -32000 | `LastSent` | `stream.ack` | same | same |
 | `PageCursorInvalid:FrontierUnknown` | error | -32000 | `Empty` | A continuation whose version the store lacks | same | same |
 | `PageCursorInvalid:AliasesChanged` | error | -32000 | `Empty` | `branch.alias.list` | same | same |
@@ -1442,7 +1488,7 @@ A snapshot over `snapshot_bytes` is reset with `SnapshotTooLarge`, as soon as th
 | `PathNotFound` | error | -32000 | `PathFailure` | `tree.resolve` | same | same |
 | `PathNotADirectory` | error | -32000 | `PathFailure` | `tree.resolve` | same | same |
 | `AmbiguousPath` | error | -32000 | `AmbiguousDetail` | `tree.resolve` | same | same |
-| `ResourceExhausted:Versions` | error | -32000 | `Empty` | A read whose version cannot be held | same | same |
+| `ResourceExhausted:Versions` | error, reset | -32000 | `Empty` | A read whose version, or whose first row, cannot be held; a stream's version that cannot | same | same |
 | `ResourceExhausted:Subscriptions` | error | -32000 | `Empty` | `stream.open`, `stream.resume` | same | same |
 | `StoreCorrupt` | error, close | -32000 | `FatalDetail` | P6, "Failures" | closed | gone |
 | `StoreIo` | error, close | -32000 | `FatalDetail` | P6, "Failures" | closed | gone |
@@ -1506,7 +1552,7 @@ A snapshot over `snapshot_bytes` is reset with `SnapshotTooLarge`, as soon as th
 
 | Variant | Content | Meaning |
 |---|---|---|
-| `AlreadyBound` | — | A `session.bind` succeeded before |
+| `AlreadySent` | — | This connection has sent a `session.bind` before, whatever its answer |
 | `AfterWrite` | — | After the first write call |
 | `RootKey` | — | The root key is never bound |
 
@@ -1590,7 +1636,7 @@ A snapshot over `snapshot_bytes` is reset with `SnapshotTooLarge`, as soon as th
 
 | Field | Type | Meaning |
 |---|---|---|
-| `outcome?` | `FatalOutcome` | Present when the call was a write |
+| `outcome?` | `FatalOutcome` | Present exactly when the call was a settling call |
 
 ### Type `FatalOutcome`
 
@@ -1610,7 +1656,7 @@ A snapshot over `snapshot_bytes` is reset with `SnapshotTooLarge`, as soon as th
 
 ## Around the messages
 
-**HTTP,** before the upgrade: 400 for a missing or other subprotocol, 503 at the connection limit. Each has an empty body and closes the connection.
+**HTTP,** before the upgrade: 400 when `deve.v1` is not among the subprotocols offered, 503 at the connection limit. Each has an empty body and closes the connection.
 
 | Close code | Reason | When |
 |---|---|---|
@@ -1619,7 +1665,10 @@ A snapshot over `snapshot_bytes` is reset with `SnapshotTooLarge`, as soon as th
 | 1011 | `StoreCorrupt`, `StoreIo`, `CounterOverflow` | The fatal sequence |
 | 1001 | empty | A clean stop: a signal or the idle exit |
 
-- **A clean stop** stops reading, so a call the host has not read gets no answer, only the Close. The client treats it as an unexpected disconnect: an unanswered write has an unknown outcome, and here the next host says `unknown`.
+- **A connection ends** with zero or more answers, then at most one Close. Any of them can be lost at a deadline.
+- **At a fatal stop** (P6, "Failures"), the call whose job failed gets the cause as its error, with `outcome: "unknown"` if it was a settling call. Each call still queued gets `StoreStopped`: it was not tried. Then comes the Close with the cause's code, also on a connection that had no call.
+- **At a clean stop,** the host settles the writes the engine has queued and sends what is ready. A call it has not read gets no answer.
+- **After either, an unanswered write is open.** It can be committed, rejected, waiting or unknown, and the Close does not tell. The client keeps its journal and follows P6's recovery: it connects again, binds the original key, asks `request.status`, and resends the original bytes on `unknown` or `waiting`. A stream resumes from the last installed cursor.
 - **The read, write and handshake deadlines** drop the connection with no Close frame.
 - **A frame that is not legal WebSocket,** or text that is not UTF-8, is closed by the WebSocket layer, with its own code.
 
@@ -1650,9 +1699,9 @@ One JSON line for each event, in the compact form, on the standard output of `de
 
 | Field | Type | Meaning |
 |---|---|---|
-| `path?` | `Bytes` | `EndpointRefused`: the path, raw |
+| `path?` | `Bytes` | `EndpointRefused`: the path at fault, raw. It is the directory, the one above it that fails, or for `TooLong`, `NameInUse` and `Io` on the name, the socket's whole path. |
 | `reason?` | `EndpointReason` | `EndpointRefused` |
-| `length?` | `u32` | `EndpointRefused` with `TooLong`: the path's bytes |
+| `errno?` | `u32` | `EndpointRefused` with `Io`: the system's error number |
 | `found?` | `u32` | `SchemaUnsupported`: the store's version |
 
 ### Type `EndpointReason`
@@ -1665,13 +1714,26 @@ One JSON line for each event, in the compact form, on the standard output of `de
 | `Mode` | — | Not 0700, or above it one that others can write, without the sticky bit |
 | `Acl` | — | It carries an ACL entry, or its ACL cannot be read |
 | `TooLong` | — | The socket's path is over 103 bytes |
-| `NameInUse` | — | The name is no socket of the user's, or one that still answers |
+| `NameInUse` | — | The name exists and is not a socket of the user's, or a connection to it was not refused with `ECONNREFUSED` |
+| `Io` | — | Another system call on the directory or the name failed, such as opening it, `unlink`, `bind` or `listen` |
+
+The CLI prints the path, the reason and the remedy. For `TooLong` it adds the path's length and the limit.
+
+| Reason | Remedy |
+|---|---|
+| `Missing` | Create it with mode 0700, or name another with `--runtime-dir` |
+| `NotADirectory`, `Owner` | `--runtime-dir` |
+| `Mode` | `chmod 700` when the path is the directory itself, else `--runtime-dir` |
+| `Acl` | `chmod -N` on macOS, `setfacl -b -k` on Linux, or `--runtime-dir` |
+| `TooLong` | `--runtime-dir` |
+| `NameInUse` | Stop what holds the name or remove the file, or `--runtime-dir` |
+| `Io` | What the system says for `errno`, or `--runtime-dir` |
 
 | Start code | Detail |
 |---|---|
 | `StoreMissing`, `StoreLocked`, `LocksUnsupported`, `StoreCorrupt`, `StoreIo`, `CounterOverflow`, `PinMismatch`, `LimitsLowered`, `DerivedMissing`, `DeviceKeyUnavailable` | `{}` |
 | `SchemaUnsupported` | `found` |
-| `EndpointRefused` | `path`, `reason`, and `length` for `TooLong` |
+| `EndpointRefused` | `path`, `reason`, and `errno` for `Io` |
 
 `HostStartTimeout` and `HostDied` are the CLI's own reports.
 
@@ -1685,10 +1747,10 @@ A client keeps a token and sends it back, and never reads it. The layouts are fi
 |---|---|---|
 | 1 | Live cursor | `SHA-256(instance)[32] ‖ generation[16] ‖ repo[32] ‖ branch[16] ‖ scope: u8 (0 tree, 1 document) ‖ DocId[32] (zeros for the tree) ‖ n: u64 ‖ prefix fingerprint[32] ‖ version fingerprint[32]` |
 | 2 | Read page | `query[32] ‖ version fingerprint[32] ‖ order: u8 (1) ‖ position` |
-| 3 | Alias page | `table fingerprint[32] ‖ row: u32 ‖ offset: u32` |
+| 3 | Alias page | `table fingerprint[32] ‖ row: u64 ‖ offset: u32` |
 
 - **`query`** is the SHA-256 of the compact form of `{"method":…,"params":…}`, with `at`, `page` and an empty `filter` left out.
-- **The position names the next thing to send:**
+- **The position names the next thing to send,** not the last one sent:
 
 | Method | Position |
 |---|---|
@@ -1698,13 +1760,15 @@ A client keeps a token and sends it back, and never reads it. The layouts are fi
 | `anchor.list` | `h: u64 ‖ OpId[32]` |
 | `history.list`, `identity.grants` | `h: u64 ‖ OpId[32] ‖ field: u8 ‖ offset: u32` |
 
-- **`field`** is 0 `parents`, 1 `auth_deps`, 2 the payload's first sliced field, 3 its second. `offset` counts elements, or scalars of a text. Both are 0 at the start of a row.
+- **`field`** is 0 `parents`, 1 `auth_deps`, 2 the payload's first sliced field, 3 its second. `offset` counts elements, or scalars of a text.
+- **A place has one position.** The start of a row, a document or an alias is field 0 and offset 0, also when that field is empty. Inside a row it is the first element not yet sent, in the first field that still has one. When no field has one, the row is complete, and the position is the start of the next. Any other position is `Token`.
+- **The engine's cursors differ:** a tree's or a repository's holds the last key sent (`read.rs`). Part 6 turns a position into the engine's cursor inside the cut that judges it (N7).
 
 ## Sizes
 
-`check.py` builds each widest case in the compact form and compares it with the last column.
+`check.py` builds each case in the compact form and compares it with the last column. It gives every field its own widest value, also where two of them cannot occur together, so the column is an upper bound. For the document array and `view.inclusion` it is exact.
 
-| Case | Bound | Widest |
+| Case | Bound | Constructed |
 |---|---|---|
 | `stream.part` with one insert run, without its text | 1,148 | 374 |
 | `snapshot.part` with one run, without its text | 1,148 | 357 |
@@ -1734,15 +1798,26 @@ Each entry of `examples.json` is one exchange: what the client sends, and what t
 
 - **`id`** is stable, and names the example in tests.
 - **`class`** is `host` or `codec`.
-  - A `host` example can be replayed. It names its `store`, the `session`, the examples to run `before` it, and any limit that is not the default. The stores are P5's ([the vector set](../research/2026-12-15-p5-vectors/README.md)), with every op signed by its own test seed.
-  - A `codec` example shows a form that needs a state the fixtures do not have. A test decodes and encodes it, and no host sends it.
-- **`send`** is the call, or **`raw`** its exact text where the spelling is the point. `binary` sends that text as a binary message. `size` stands for a message of so many bytes. `fill` puts the base64 of so many zero bytes at a path of `send`.
-- **`use`** replaces a value of `send` by the one an earlier example's actual reply had there, for the volatile ones.
+  - A `host` example can be replayed, as the next section says.
+  - A `codec` example shows a form that needs a state the fixtures do not have. A test decodes and encodes it, and no host sends it. Its own values still agree: a receipt with its fingerprint and pages, a version with its heads, a token with its call and its page. `form` is `entry` where a receipt is a signed entry's.
+- **`send`** is the call, or **`raw`** its exact text where the spelling is the point. `binary` sends that text as a binary message, and `size` stands for a message of so many bytes.
+- **`fill`** puts generated base64 at a path: `head`, then so many `zeros`, or `unit` so many `times`, or the `ids` 1 to n of 32 bytes each, and of all that the bytes `from` to `to`. **`repeat`** says how often the one element of a list comes.
 - **`reply`**, **`pushes`** and **`close`** are what comes back. `http` is a refused upgrade, and `pipe` a line of a starting host.
-- **`limits`** fixes a value that a test host takes as a knob: the `challenge`, a page cut after `page_rows` rows, the number of `connections` or `subscriptions`, or `clock` (null: none).
-- **`method`** types a reply that has no call, and **`covers`** names the rule or form the example is there for.
-- **`volatile`** lists the paths whose values a replay compares by type only: `challenge`, `instance`, `judgment`, `frontier_ref`, cursors and `received_ms_local`.
-- **The `host` replies are derived from the specs.** A throwaway test ran the single calls that the engine already had on 2026-12-20 (`4301f1663`): creates, `doc.edit`, signed entries and the one-page reads gave the same receipts, versions, rows and codes. The others wait for a real host (parts 4 to 8). A wrong one is corrected here, as a change to this spec.
+- **`method`** types a reply that has no call. **`note`** is for the reader.
+
+### The test host
+
+- **Each example starts fresh:** a new copy of its `store`, a new host and a new connection. The examples in `before` run first, in their order, on that one connection. Each call waits for what the one before it lists.
+- **`hello`** goes first, with the parameters of the example of that name, and is not listed. An example with `session: "new"` sends its own first message instead.
+- **The session's key** is the store's `host_key` until `session.bind` succeeds.
+- **A store** is P5's ([the vector set](../research/2026-12-15-p5-vectors/README.md)), with every op signed by its own test seed. It is filled by the ledger's delivery, not by calls: one commit for each op of `admitted`, in that order. So `store_C7` stands at commit 4. `store_0` is empty, and `store_G` holds `g1` alone.
+- **`fixture`** gives the values that the exact bytes depend on: the `instance`, the `generation`, the `challenge` and the configured limits.
+- **`limits`** turns one knob for an example and for those in its `before`: the `challenge`, a page cut after `page_rows` rows, the number of `connections` or `subscriptions`, or the `clock` (null: none, also while the store is filled).
+- **`volatile`** lists the paths whose values a replay compares by type only: `frontier_ref`, `judgment`, cursors and `received_ms_local`, and in `hello`'s answer `instance`, `challenge` and the two configured limits.
+- **`use`** replaces a value of `send` by the one that an earlier example's actual reply had there.
+- **Order.** The pushes of one subscription come as listed, after the answer that opened it. A write's answer may come before, between or after the pushes of its commit.
+
+The `host` replies are derived from the specs. A throwaway test ran the single calls that the engine already had on 2026-12-20 (`4301f1663`): creates, `doc.edit`, signed entries and the one-page reads gave the same receipts, versions, rows and codes. The others wait for a real host (parts 4 to 8). A wrong one is corrected here, as a change to this spec.
 
 ## Choices made here
 
@@ -1750,22 +1825,35 @@ S2 and P6 leave these open, and they are behaviour, not spelling. Each stands on
 
 | # | Choice | Why |
 |---|---|---|
-| W1 | **One order of errors in `params`:** unknown members, then repeated ones, then each field completely, in the table's order. Faults of the envelope are `InvalidRequest`. | The answer must not depend on the member order a client chose, and the examples are exact. |
-| W2 | **`hello.version` is read before anything else in `hello`.** | A later protocol may add members. Its client must get `IncompatibleClient`, not `InvalidParams`. |
+| W1 | **One order of errors in `params`:** field by field in the table's order, each field `Missing`, `Duplicate`, then its value; unknown members last. Faults of the envelope are `InvalidRequest`. | The answer must not depend on the member order a client chose, and the examples are exact. |
+| W2 | **`hello.version` is its first field,** so another version is `IncompatibleClient` whatever else is there. | A later protocol may add members. Its client must get that code, not `InvalidParams`. |
 | W3 | **A second `hello`** is `InvalidRequest`, and changes nothing. | S2 says only that it is the first call. Closing would also do, and gains nothing. |
 | W4 | **`request.detail` with no record, or only a claim,** is `PageCursorInvalid:ReceiptChanged`. | After a restore the receipt is no longer there. The client's next step is the same: ask for the status. |
-| W5 | **A snapshot over the limit is a pushed reset** with `SnapshotTooLarge`, not an error. | The host answers `stream.open` before it has read the pages, so it cannot know. This changes S2 §8's row. |
+| W5 | **A failure after `stream.open` or `stream.resume` has answered is a pushed reset:** `SnapshotTooLarge`, `ResourceExhausted:Versions` or `CursorInvalid:Evicted`, and no other code. | The host answers before it has read the pages, so it cannot know. This changes S2 §8's rows. |
 | W6 | **A commit over the client's staging limit** is reset with `CursorInvalid:Evicted`. | The client must take a new snapshot, and that code already says so for a commit over the delivery row's budget. `SnapshotTooLarge` would tell it that a snapshot cannot help. |
-| W7 | **A second `begin`** with the same description answers the progress; with another, it is refused, and the open assembly goes on. | S2 states the first half. Replacing the open one would lose its parts to a mistake. |
-| W8 | **A set already held keeps its ref,** and a page of `anchor.list` ends before it would evict a ref that it carries. | A page whose own refs had expired would be useless. The cost is shorter pages when anchors are wide. |
-| W9 | **An `applied_cursor` is checked** and then only noted. | The client resumes with its own cursor, so the host needs it for nothing else. A wrong one is a client fault worth reporting. |
-| W10 | **A window below the minimum is refused; one above the cap is lowered,** and the answer says what was granted. | S2 says "negotiated upward" and "capped". |
+| W7 | **A second `begin`** with the same description answers the progress, and does not extend the deadline; with another, it is refused, and the open assembly goes on. | S2 states the first half. Replacing the open one would lose its parts to a mistake. |
+| W8 | **A set already held keeps its ref.** The refs of one response are held together, so a page ends before a row whose ref does not fit. If the first row does not fit, the read is `ResourceExhausted:Versions`. | A page whose own refs had expired would be useless. The cost is shorter pages when anchors are wide. |
+| W9 | **An `applied_cursor` is checked** against what this subscription can have installed, on the connection alone, and then only noted. | The client resumes with its own cursor, so the host needs it for nothing else. A wrong one is a client fault worth reporting. |
+| W10 | **A window below the minimum is refused; one above the cap for one subscription is lowered,** and the answer says what was granted. A window is never lowered to fit the connection's total: that is `ResourceExhausted:Subscriptions`. | S2 says "negotiated upward" and "capped". |
 | W11 | **A clean stop does not read further calls,** and closes with 1001. | P6 says "refuses new calls" and names no code. Not reading them needs none, and the client's recovery is the one it has for any disconnect. |
 | W12 | **Signer failures keep S2's key-file codes** `SignRefused` and `DeviceKeyUnavailable` on the wire. | P6 says "an error, unrecorded", and names none. |
-| W13 | **An empty document set is refused** (`Length`). | No caller needs it, and the tree has a scope of its own. |
-| W14 | **A new code `BuilderDefect`,** unrecorded, with JSON-RPC's number for an internal error. The host keeps running. | P5-6 step 3 gave the engine this error: the store is intact. Neither S2 nor P6 says what a client gets. Stopping the host, as for `StoreCorrupt`, would turn one bad command into an outage. |
+| W13 | **An empty document set is legal.** Its answer has no part, and the tree's version. | A client that computes the set needs no special case. |
+| W14 | **A new code `BuilderDefect`,** unrecorded, only for the engine's error of that name: an edit's diff that failed its own check. The host keeps running. | P5-6 step 3 gave the engine this error, and the store is intact. Neither S2 nor P6 says what a client gets. Stopping the host, as for `StoreCorrupt`, would turn one bad command into an outage. |
+| W15 | **`commit.end` carries the new `version`,** not only its fingerprint. | S2 §5.3 has the client install the heads with each commit, and its next write names them as the base. A fingerprint does not give them. |
+| W16 | **The staged size is a fixed sum over what was sent** (["Streams"](#streams)), and the client discards and closes when the host's count differs. | P6 wants one limit that both ends compute alike and that bounds the client's memory. |
+| W17 | **No new code for a misshapen upload.** A part beyond the last is `Gap`, one over its place is `PartTooLarge`, and a short one is held until `finish` says `Incomplete`. | So the assembly never holds more than `begin` charged. |
+| W18 | **`stream.resume` checks in one order:** generation, scope, ahead of the head, evicted, prefix, state. | The first three need no history. A client's next step is the same for all. |
+| W19 | **JSON nested deeper than 127** is `ParseError`. | It is `serde_json`'s own limit, and it bounds the stack. |
+| W20 | **One `session.bind` for each connection,** also when it was refused. | S2 §1.2 says "at most once". Connecting again is cheap. |
+| W21 | **Alias names get no new limit.** A name too long for `branch.alias.resolve` is found through the list. | P5 left the name open, and a write can already store it. |
+| W22 | **A number that runs out refuses the next call** with the limit's own code. | It takes 2³² calls on one connection. |
+| W23 | **A read's checks have one order:** the path, `at`, the token, the heads, the position. | The examples are exact, and the engine already judges a path first. |
+| W24 | **`EndpointRefused` gains the reason `Io`** with the system's error number, and the CLI takes the remedy from a fixed table. | P6 lists the checks, but not a failed `bind` or `unlink`. |
+| W25 | **Another key's judgment is `WaitingExpired`,** like one that never was. | No session learns what another key has asked. |
 
-**Also in S2's errata with O5,** since this document needs them: `SnapshotTooLarge`'s row (W5), the two signer codes as errors (W12), and `BuilderDefect` (W14).
+**In S2's errata with O5,** since this document needs them: `SnapshotTooLarge`'s row, and `ResourceExhausted:Versions` also as a reset (W5); the two signer codes as errors (W12); `BuilderDefect` (W14); the version in each commit's end (W15).
+
+**Frozen with the document, and spelling only:** the outer form of a choice; the field names, the order of members and the widths of the integers; `message` equal to the code; the added facts in an error's detail, such as `computed`, `session_key` and `sent`; `new` as a flag; the token layouts; the numbering from 1; the shape of a pipe line.
 
 ## Checks
 
