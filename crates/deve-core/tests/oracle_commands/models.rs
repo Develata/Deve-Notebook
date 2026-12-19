@@ -211,6 +211,93 @@ fn replace_model() {
     assert_eq!(total, (5992, 943));
 }
 
+/// What the hidden-order query meets in a case of [`partly_hidden_model`]: is
+/// it called; does one hidden run hold characters deleted at the base and
+/// since; does one hold two intervals of the base's characters; does such an
+/// interval continue past the new character.
+fn hidden_shape(state: &[u32; 4], gap: usize) -> [bool; 4] {
+    let left = state[..gap].iter().rposition(|x| *x == 0);
+    let right = state[gap..].iter().position(|x| *x == 0);
+    let slot = [
+        &state[left.map_or(0, |i| i + 1)..gap],
+        &state[gap..right.map_or(4, |i| gap + i)],
+    ];
+    let called = slot.iter().any(|run| run.contains(&2));
+    let mixed = |run: &&[u32]| run.contains(&1) && run.contains(&2);
+    let split = |run: &&[u32]| {
+        let ends = run.iter().position(|x| *x == 2);
+        let ends = ends.zip(run.iter().rposition(|x| *x == 2));
+        ends.is_some_and(|(a, b)| run[a..b].contains(&1))
+    };
+    let over = slot[0].last() == Some(&2) && slot[1].first() == Some(&2);
+    [called, slot.iter().any(mixed), slot.iter().any(split), over]
+}
+
+/// Hidden runs that only partly lie in the base (D70). Each of four characters
+/// is kept, already deleted at the base, or deleted since; one new character is
+/// made beside any of them. The whole base is replaced, with and without
+/// `--merge`. Each case has a document of its own, so `C` stays as it was.
+#[test]
+fn partly_hidden_model() {
+    let states: Vec<[u32; 4]> = (0..81u32)
+        .map(|k| [k % 3, k / 3 % 3, k / 9 % 3, k / 27])
+        .filter(|s| s.contains(&2) && s.iter().filter(|x| **x != 1).count() > 1)
+        .collect();
+    // Refused and committed commands, commits that record a range at an inner
+    // gap, then the cases of each shape.
+    let run = |some: &[[u32; 4]]| {
+        let mut case = Case::model();
+        let mut counts = [0; 7];
+        for (state, gap) in some.iter().flat_map(|s| (0..=4).map(move |g| (s, g))) {
+            for (n, is) in counts[3..].iter_mut().zip(hidden_shape(state, gap)) {
+                *n += usize::from(is);
+            }
+            let (doc, t, _) = case.document("abcd");
+            let delete = |case: &mut Case, when| {
+                for pos in (0..4).filter(|i| state[*i as usize] == when) {
+                    case.peer_text(doc, [t].into(), Payload::Delete { pos, len: 1 });
+                }
+            };
+            delete(&mut case, 1);
+            let base = case.world.doc_base(BranchId::MAIN, doc);
+            delete(&mut case, 2);
+            let (pos, text) = (gap as u32, "X".into());
+            case.peer_text(doc, [t].into(), Payload::Insert { pos, text });
+            let n = state.iter().filter(|x| **x != 1).count() as u32;
+            for merge in [false, true] {
+                let held = case.open(key("K"));
+                let draft = Draft {
+                    on: BranchId([0xb7; 16]),
+                    base: base.iter().copied().collect(),
+                    doc,
+                    merge,
+                    input: DraftInput::Splices(vec![(0, n, "Z".into())]),
+                };
+                let intent = case.intent();
+                let (decision, _) = case.edit_in(&held, actor("P"), &draft, intent, WIDE, None);
+                match decision {
+                    Decision::Refused(..) if !merge => counts[0] += 1,
+                    Decision::Plan(_, Detail::Overlaps(list)) if merge => {
+                        counts[1] += 1;
+                        counts[2] += usize::from(list.iter().any(|r| r.lo == r.hi));
+                    }
+                    other => panic!("{state:?} {gap} {merge}: {other:?}"),
+                }
+            }
+        }
+        counts
+    };
+    let (states, run) = (&states, &run);
+    let counts = std::thread::scope(|scope| {
+        let work = |k| move || states.chunks(4).skip(k).step_by(4).map(run).collect();
+        let threads: Vec<_> = (0..4).map(|k| scope.spawn(work(k))).collect();
+        let done = threads.into_iter();
+        done.flat_map(|t| -> Vec<[usize; 7]> { t.join().unwrap() })
+            .fold([0; 7], |a, b| std::array::from_fn(|i| a[i] + b[i]))
+    });
+    assert_eq!(counts, [305, 305, 145, 222, 114, 18, 27]);
+}
+
 /// Study 3's claim: an insert's chain of chunks lands where the single insert
 /// does. Every insert and replace on bases of 1 and 2 characters, under
 /// `--merge`, so that old characters may be hidden and the new text may share

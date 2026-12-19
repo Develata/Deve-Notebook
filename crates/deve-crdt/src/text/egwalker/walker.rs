@@ -250,6 +250,7 @@
 use super::control::{self, Flip};
 use super::doc::Doc;
 use super::seq::{Cursor, Item, Seq, Summary};
+use super::slots::SlotRun;
 use super::store::{Kind, Store};
 use deve_model::{CharId, OpId};
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
@@ -680,7 +681,7 @@ impl Walker {
         store: &Store,
         left: Option<u32>,
         right: Option<u32>,
-        out: &mut Vec<(CharId, bool)>,
+        out: &mut Vec<SlotRun>,
     ) {
         debug_assert_eq!(self.base, 0);
         let anchor = |number| {
@@ -707,12 +708,12 @@ impl Walker {
                 let Key::Char(number) = r.key else {
                     unreachable!("a full walker has no base records");
                 };
-                let op = store.id(r.op);
-                let offset = number - store.rec(r.op).chars_start;
-                let visible = r.eff.visible();
-                out.extend(
-                    (offset + start..offset + end).map(|offset| (CharId { op, offset }, visible)),
-                );
+                out.push(SlotRun {
+                    op: store.id(r.op),
+                    offset: number - store.rec(r.op).chars_start + start,
+                    len: end - start,
+                    visible: r.eff.visible(),
+                });
             }
             if stop.is_some() {
                 return;

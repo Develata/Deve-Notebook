@@ -2,7 +2,7 @@ use super::*;
 use crate::testkit::{
     Rng, TextHistoryConfig, TextUndoConfig, random_delivery_order, text_undo_history,
 };
-use crate::text::{EgWalkerText, to_string};
+use crate::text::{EgWalkerText, SlotRun, to_string};
 use crate::{LogCorrupt, ReplayPast};
 use deve_model::{ActorId, IntentId, TextOp};
 use serde_json::Value;
@@ -13,6 +13,16 @@ impl ReplayPast for Exact {
     fn contains(&mut self, _: OpId, candidate: OpId) -> Result<bool, LogCorrupt> {
         Ok(self.0.contains(&candidate))
     }
+}
+
+/// The runs' characters, each with its visibility.
+fn chars(runs: &[SlotRun]) -> Vec<(CharId, bool)> {
+    assert!(runs.iter().all(|r| r.len > 0), "an empty run: {runs:?}");
+    let each = |r: &SlotRun| {
+        let (op, visible) = (r.op, r.visible);
+        (r.offset..r.offset + r.len).map(move |offset| (CharId { op, offset }, visible))
+    };
+    runs.iter().flat_map(each).collect()
 }
 
 fn verify_reference(
@@ -57,7 +67,7 @@ fn verify_reference(
             for &(start, left, end, right) in &slots {
                 replica.order_in_slot(left, right, &mut out);
                 assert_eq!(
-                    out,
+                    chars(&out),
                     full[start..end],
                     "{label:?} after {event:?}, in ({left:?}, {right:?})"
                 );
@@ -71,7 +81,7 @@ fn verify_reference(
             for &(start, left, end, right) in &slots {
                 order.order_in_slot(left, right, &mut out);
                 assert_eq!(
-                    out,
+                    chars(&out),
                     full[start..end],
                     "{label:?} after {event:?}, in ({left:?}, {right:?}), handle"
                 );
@@ -190,13 +200,12 @@ fn order_in_slot_reference_late_critical_base_and_insert_delete_controls() {
 fn order_in_slot_call_counter_includes_ephemeral_replicas() {
     let before = EgWalkerText::order_in_slot_calls();
     let mut replica = EgWalkerText::new();
-    let mut out = vec![(
-        CharId {
-            op: OpId::from_u64(9),
-            offset: 0,
-        },
-        true,
-    )];
+    let mut out = vec![SlotRun {
+        op: OpId::from_u64(9),
+        offset: 0,
+        len: 1,
+        visible: true,
+    }];
     replica.apply(&insert(1, &[], 0, "a")).unwrap();
     assert_eq!(EgWalkerText::order_in_slot_calls(), before);
     EgWalkerText::new().order_in_slot(None, None, &mut out);
@@ -208,6 +217,34 @@ fn order_in_slot_call_counter_includes_ephemeral_replicas() {
     order.order_in_slot(None, None, &mut out);
     order.order_in_slot(None, None, &mut out);
     assert_eq!(EgWalkerText::order_in_slot_calls(), before + 3);
+}
+
+/// The output follows the slot's runs, not its characters (D70): between two
+/// visible characters, `n - 2` deleted ones and a new one in their middle.
+#[test]
+fn order_in_slot_lists_runs_not_characters() {
+    for n in [9, 1_000_001] {
+        let mut replica = EgWalkerText::new();
+        let text = "a".repeat(n as usize);
+        replica.apply(&insert(1, &[], 0, &text)).unwrap();
+        replica.apply(&insert(2, &[1], n / 2, "X")).unwrap();
+        replica.apply(&delete(3, &[1], 1, n - 2)).unwrap();
+        let at = |offset| {
+            let op = OpId::from_u64(1);
+            Some(CharId { op, offset })
+        };
+        let run = |op, offset, len, visible| SlotRun {
+            op: OpId::from_u64(op),
+            offset,
+            len,
+            visible,
+        };
+        let mut out = Vec::new();
+        replica.order_in_slot(at(0), at(n - 1), &mut out);
+        let hidden = |from, to| run(1, from, to - from, false);
+        let want = [hidden(1, n / 2), run(2, 0, 1, true), hidden(n / 2, n - 1)];
+        assert_eq!(out, want);
+    }
 }
 
 fn fixture_id(vectors: &Value, label: &str) -> OpId {
@@ -317,7 +354,7 @@ fn order_in_slot_owner_item6_vectors() {
         }
         let mut out = Vec::new();
         replica.order_in_slot(None, None, &mut out);
-        assert_eq!(out, expected, "{name} full order");
+        assert_eq!(chars(&out), expected, "{name} full order");
         for slot in case["query_slots"].as_array().unwrap() {
             let (left, right) = (
                 slot[0].as_i64().unwrap(),
@@ -331,7 +368,7 @@ fn order_in_slot_owner_item6_vectors() {
                 &mut out,
             );
             assert_eq!(
-                out,
+                chars(&out),
                 expected[left.map_or(0, |i| i + 1)..right.unwrap_or(expected.len())],
                 "{name} slot"
             );
