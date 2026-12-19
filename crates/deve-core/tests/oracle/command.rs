@@ -1,6 +1,7 @@
-//! Claude's independent command oracle (P5-6, step 1): the session checks,
-//! grant selection with leases and the clock, `parents`, minimal `auth_deps`,
-//! and `doc.create`/`dir.create` with their recorded details.
+//! Claude's independent command oracle (P5-6, steps 1 and 3): the session
+//! checks, grant selection with leases and the clock, `parents`, minimal
+//! `auth_deps`, `doc.create`/`dir.create` with their recorded details, and
+//! `doc.edit` ([`edit`]).
 //!
 //! Written from `docs/work/2-s2.md` §1.2, §1.3, §2.1, §2.5 and §2.6,
 //! `docs/work/2-s1.md` §3 (detail tags `0x0002`, `0x0012`, `0x0013`),
@@ -8,11 +9,16 @@
 //! (the tree's sorted replay), never from the builder. It works on an explicit
 //! map of admitted ops: closures by depth-first search, grants and revocations
 //! by a scan, each tree by a sorted replay of its view. Its scope:
-//! - the tree history holds only `Move`s;
+//! - the tree history holds only `Move`s and `Undo`s;
 //! - every op it holds is admitted, so a parked revocation never reaches it;
-//! - G9 is not modelled: the differential builds small bodies.
+//! - G9 is modelled for `doc.edit` only: creations build small bodies.
+
+pub mod edit;
+mod fugue;
+pub mod text_rule;
 
 use deve_ledger::store::codec::{Candidate, Detail, Position, SigningReason, TreePositions};
+use deve_ledger::{encode, op_id};
 use deve_model::{
     ActorId, BranchId, Caps, Frontier, IntentId, NodeId, NodeKind, NodeRef, Op, OpId, Payload,
     ProposalScope, RepoId, SignerKey, Target, TreeMove,
@@ -35,12 +41,13 @@ pub enum Decision {
     Unrecorded(&'static str),
     /// Row 8: a recorded refusal, by its full code string, and its detail.
     Refused(&'static str, Detail),
-    /// The op to sign; its receipt's detail is `Created` with its ID.
-    Plan(Box<Op>),
+    /// The ops to sign, in build order, and the receipt's detail.
+    Plan(Vec<Op>, Detail),
 }
 
-/// A creation command as the oracle needs it.
-pub struct Create<'a> {
+/// What every command carries.
+#[derive(Clone, Copy)]
+pub struct Call<'a> {
     pub repo: RepoId,
     pub host_key: SignerKey,
     pub session_key: SignerKey,
@@ -50,11 +57,16 @@ pub struct Create<'a> {
     pub branch: BranchId,
     pub base: &'a Frontier,
     pub intent: IntentId,
+    /// The single clock reading, Unix milliseconds; `None` for no clock.
+    pub now_ms: Option<u64>,
+}
+
+/// A creation command.
+pub struct Create<'a> {
+    pub call: Call<'a>,
     pub parent: NodeId,
     pub name: &'a str,
     pub kind: NodeKind,
-    /// The single clock reading, Unix milliseconds; `None` for no clock.
-    pub now_ms: Option<u64>,
 }
 
 /// B5 §B.3: only text and tree ops have a branch view; a proposal sees
@@ -82,7 +94,7 @@ impl World {
         seen
     }
 
-    fn closure_all(&self, ids: impl IntoIterator<Item = OpId>) -> BTreeSet<OpId> {
+    pub fn closure_all(&self, ids: impl IntoIterator<Item = OpId>) -> BTreeSet<OpId> {
         ids.into_iter().flat_map(|id| self.closure_l(id)).collect()
     }
 
@@ -118,7 +130,8 @@ impl World {
 
     /// 1a §3's sorted replay: the moves in increasing `(lamport, OpId)`,
     /// `lamport(e) = 1 + max lamport(parents)`; a move that would put a node
-    /// under itself or a descendant is skipped.
+    /// under itself or a descendant is skipped, and so is one that an `Undo`
+    /// of the view covers (`1b-undo.md` §1, without `Revert`).
     pub fn replay(view: &BTreeMap<OpId, &Op>) -> Tree {
         fn lamport(id: OpId, view: &BTreeMap<OpId, &Op>, memo: &mut BTreeMap<OpId, u64>) -> u64 {
             if let Some(&l) = memo.get(&id) {
@@ -139,19 +152,36 @@ impl World {
             .map(|&id| (lamport(id, view, &mut memo), id))
             .collect();
         order.sort_unstable();
+        let mut undone = BTreeSet::new();
+        for (id, op) in view {
+            if let Payload::Undo { target } = &op.payload {
+                let mut stack = vec![*id];
+                while let Some(o) = stack.pop() {
+                    let past = view[&o];
+                    stack.extend(past.parents.iter().copied());
+                    if past.author == target.author && past.intent == target.intent {
+                        undone.insert(o);
+                    }
+                }
+            }
+        }
         let mut nodes = Tree::new();
         for (_, id) in order {
-            let Payload::Move(TreeMove {
-                child,
-                new_parent,
-                name,
-            }) = &view[&id].payload
-            else {
-                panic!("oracle scope: Move only");
+            let (child, new_parent, name) = match &view[&id].payload {
+                Payload::Move(TreeMove {
+                    child,
+                    new_parent,
+                    name,
+                }) => (child, new_parent, name),
+                Payload::Undo { .. } => continue,
+                other => panic!("oracle scope: {other:?}"),
             };
+            if undone.contains(&id) {
+                continue;
+            }
             let (node, kind) = match child {
                 NodeRef::New(kind) => (NodeId(id.0), *kind),
-                NodeRef::Existing(n) => (*n, nodes[n].2),
+                NodeRef::Existing(n) => (*n, Self::created(view, *n).unwrap()),
             };
             let mut up = *new_parent;
             let mut cyclic = up == node;
@@ -167,6 +197,28 @@ impl World {
             }
         }
         nodes
+    }
+
+    /// The kind of the node whose creating move is in `view`.
+    fn created(view: &BTreeMap<OpId, &Op>, n: NodeId) -> Option<NodeKind> {
+        match &view.get(&OpId(n.0))?.payload {
+            Payload::Move(TreeMove {
+                child: NodeRef::New(kind),
+                ..
+            }) => Some(*kind),
+            _ => None,
+        }
+    }
+
+    /// S2 §2.6: the witnesses that neither the parents' L past nor another
+    /// witness's holds.
+    pub fn auth_deps(&self, parents: &Frontier, witnesses: &BTreeSet<OpId>) -> Frontier {
+        let past = self.closure_all(parents.iter().copied());
+        let free = |w: &OpId| {
+            let mut others = witnesses.iter().filter(|o| *o != w);
+            !past.contains(w) && !others.any(|o| self.closure_l(*o).contains(w))
+        };
+        witnesses.iter().copied().filter(free).collect()
     }
 
     /// The admitted revocations of `grant`, by ID.
@@ -327,96 +379,94 @@ impl World {
         )
     }
 
-    /// `doc.create` and `dir.create`, in S2's order.
-    pub fn create(&self, c: &Create<'_>) -> Decision {
-        // Row 5.
+    /// Row 5, then containment (S2 §2.1): every head admitted and visible on
+    /// the branch, checked before any filtering. `Ok` is `closure_L(base)`.
+    fn admit(&self, c: &Call<'_>) -> Result<BTreeSet<OpId>, Box<Decision>> {
         if c.session_key != c.host_key {
-            return Decision::Unrecorded("CommandNeedsHostSession");
+            return Err(Box::new(Decision::Unrecorded("CommandNeedsHostSession")));
         }
         if c.session_author != Some(c.author) {
-            return Decision::Unrecorded("AuthorNotBound");
+            return Err(Box::new(Decision::Unrecorded("AuthorNotBound")));
         }
-        // Containment (S2 §2.1): every head admitted and visible on the
-        // branch, checked before any filtering.
-        for h in c.base.iter() {
-            if !self.ops.get(h).is_some_and(|op| visible(op, c.branch)) {
-                return Decision::Refused("UnknownBase", Detail::None);
-            }
+        let contained = |h: &OpId| self.ops.get(h).is_some_and(|op| visible(op, c.branch));
+        if !c.base.iter().all(contained) {
+            return Err(Box::new(Decision::Refused("UnknownBase", Detail::None)));
         }
-        // B = view(closure_L(base), branch); IDs resolve in B (S2 §2.5, A2).
-        let past = self.closure_all(c.base.iter().copied());
-        let view_b = self.tree_view(Some(&past), c.branch);
-        let tree_b = Self::replay(&view_b);
-        let tree_c = self.tree(c.branch);
-        let in_b = |n: NodeId| {
-            n == NodeId::ROOT
-                || n == NodeId::TRASH
-                || view_b.get(&OpId(n.0)).is_some_and(|op| {
-                    matches!(
-                        op.payload,
-                        Payload::Move(TreeMove {
-                            child: NodeRef::New(_),
-                            ..
-                        })
-                    )
-                })
-        };
-        if !in_b(c.parent) {
-            return Decision::Refused(
-                "NodeNotInBase",
-                Self::positions(&tree_b, &tree_c, [c.parent]),
-            );
-        }
-        // Preconditions in C.
-        if let Some(breaker) = Self::breaker(&tree_c, c.parent) {
-            return Decision::Refused(
-                "NodeNotPlaced:parent",
-                Self::positions(&tree_b, &tree_c, [c.parent, breaker]),
-            );
-        }
-        if c.parent != NodeId::ROOT && tree_c[&c.parent].2 != NodeKind::Dir {
-            return Decision::Refused(
-                "NotADirectoryTarget:parent",
-                Self::positions(&tree_b, &tree_c, [c.parent]),
-            );
-        }
-        let holders: Vec<NodeId> = tree_c
-            .iter()
-            .filter(|(_, (p, n, _))| *p == c.parent && n == c.name)
-            .map(|(id, _)| *id)
-            .collect();
-        if !holders.is_empty() {
-            return Decision::Refused("NameExists", Self::positions(&tree_b, &tree_c, holders));
-        }
-        let grant = match self.select_grant(c.host_key, c.author, c.branch, Caps::TREE, c.now_ms) {
-            Ok(g) => g,
-            Err(refusal) => return *refusal,
-        };
-        // The Move is built on C's tree heads (S2 §2.5); `auth_deps` are the
-        // grant unless the parents' L past already holds it (S2 §2.6).
-        let parents = self.tree_heads(c.branch);
-        let auth_deps: BTreeSet<OpId> =
-            if self.closure_all(parents.iter().copied()).contains(&grant) {
-                BTreeSet::new()
-            } else {
-                [grant].into()
-            };
-        Decision::Plan(Box::new(Op {
+        Ok(self.closure_all(c.base.iter().copied()))
+    }
+
+    /// The op of one command, on `target`.
+    fn op(
+        c: &Call<'_>,
+        target: Target,
+        grant: OpId,
+        parents: Frontier,
+        auth_deps: Frontier,
+        payload: Payload,
+    ) -> Op {
+        Op {
             rules: 1,
             repo: c.repo,
-            target: Target::Tree,
+            target,
             branch: c.branch,
             signer: c.host_key,
             author: c.author,
             grant: Some(grant),
             intent: c.intent,
-            parents: parents.into_iter().collect(),
-            auth_deps: auth_deps.into_iter().collect(),
-            payload: Payload::Move(TreeMove {
-                child: NodeRef::New(c.kind),
-                new_parent: c.parent,
-                name: c.name.to_string(),
-            }),
-        }))
+            parents,
+            auth_deps,
+            payload,
+        }
+    }
+
+    /// `doc.create` and `dir.create`, in S2's order.
+    pub fn create(&self, create: &Create<'_>) -> Decision {
+        let c = &create.call;
+        let parent = create.parent;
+        let past = match self.admit(c) {
+            Ok(past) => past,
+            Err(refusal) => return *refusal,
+        };
+        // B = view(closure_L(base), branch); IDs resolve in B (S2 §2.5, A2).
+        let view_b = self.tree_view(Some(&past), c.branch);
+        let tree_b = Self::replay(&view_b);
+        let tree_c = self.tree(c.branch);
+        let refuse = |code, nodes: Vec<NodeId>| {
+            Decision::Refused(code, Self::positions(&tree_b, &tree_c, nodes))
+        };
+        let reserved = [NodeId::ROOT, NodeId::TRASH].contains(&parent);
+        if !reserved && Self::created(&view_b, parent).is_none() {
+            return refuse("NodeNotInBase", vec![parent]);
+        }
+        // Preconditions in C.
+        if let Some(breaker) = Self::breaker(&tree_c, parent) {
+            return refuse("NodeNotPlaced:parent", vec![parent, breaker]);
+        }
+        if parent != NodeId::ROOT && tree_c[&parent].2 != NodeKind::Dir {
+            return refuse("NotADirectoryTarget:parent", vec![parent]);
+        }
+        let holders: Vec<NodeId> = tree_c
+            .iter()
+            .filter(|(_, (p, n, _))| *p == parent && n == create.name)
+            .map(|(id, _)| *id)
+            .collect();
+        if !holders.is_empty() {
+            return refuse("NameExists", holders);
+        }
+        let grant = match self.select_grant(c.host_key, c.author, c.branch, Caps::TREE, c.now_ms) {
+            Ok(g) => g,
+            Err(refusal) => return *refusal,
+        };
+        // The Move is built on C's tree heads (S2 §2.5).
+        let parents: Frontier = self.tree_heads(c.branch).into_iter().collect();
+        let auth_deps = self.auth_deps(&parents, &[grant].into());
+        let payload = Payload::Move(TreeMove {
+            child: NodeRef::New(create.kind),
+            new_parent: parent,
+            name: create.name.to_string(),
+        });
+        let op = Self::op(c, Target::Tree, grant, parents, auth_deps, payload);
+        let node = NodeId(op_id(&encode(&op)).0);
+        Decision::Plan(vec![op], Detail::Created(node))
     }
 }

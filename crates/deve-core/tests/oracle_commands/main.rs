@@ -1,5 +1,5 @@
 //! The builder's command path against Claude's independent command oracle
-//! (P5-6 step 1): seeded random stores of grants (leases, revocations,
+//! (P5-6 steps 1 and 3; `doc.edit` is in [`edit`]): seeded random stores of grants (leases, revocations,
 //! dominated and sibling grants, grants dominated through `auth_deps`,
 //! unbound authors), sessions held open across them, and tree histories (trashed directories, documents, a
 //! proposal branch), then `doc.create`/`dir.create` commands with random
@@ -10,18 +10,21 @@
 //! - unrecorded: the code, no signature, and no record on an independent read;
 //! - refused: the code, no failing frame, zero ops, the detail's tag and bytes,
 //!   no signature, and the same receipt on an independent read;
-//! - committed: the receipt's one new op and its `Created` detail, exactly one
-//!   signature, over the oracle's body; and the builder's frame and the
+//! - committed: the receipt's new ops in order and its detail, one signature
+//!   for each op, over the oracle's bodies; and the builder's frames and the
 //!   oracle's, each given to its own copy of the reference `Ledger` holding
-//!   the same history, are both admitted.
+//!   the same history, are all admitted.
 
 #[path = "../../../deve-ledger/tests/common/mod.rs"]
 mod common;
+mod edit;
+mod models;
 #[path = "../oracle/command.rs"]
 mod oracle;
 #[path = "../../../deve-ledger/tests/support/mod.rs"]
 mod support;
 
+use deve_core::diff::DiffLimits;
 use deve_core::{CommandAnswer, DeviceSigner, Engine, Session};
 use deve_ledger::store::codec::{self, Detail, ReceiptOp, RequestKey};
 use deve_ledger::store::{
@@ -38,7 +41,7 @@ use deve_model::{
     NodeRef, Op, OpId, Payload, ProposalScope, Revocation, RevocationReason, SignerKey, Target,
     TreeMove,
 };
-use oracle::{Create, Decision};
+use oracle::{Call, Create, Decision};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -139,6 +142,11 @@ impl Case {
     /// A store bootstrapped by `frames[0]`, a genesis grant, then the rest
     /// delivered in order; each must be admitted.
     fn with_frames(frames: &[Vec<u8>]) -> Self {
+        Self::with_limits(frames, 64, 10_000)
+    }
+
+    /// As [`Self::with_frames`], with the diff's `D_max` and `W_max`.
+    fn with_limits(frames: &[Vec<u8>], d_max: u32, w_max: u64) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let descriptor = Descriptor {
             root_key: key("R"),
@@ -153,12 +161,13 @@ impl Case {
         )
         .unwrap();
         let log = Log::default();
-        let mut engine = Engine::new(
+        let mut engine = Engine::with_diff_limits(
             store,
             dir.path(),
             u64::MAX,
             Box::new(Recorder("K", log.clone())),
             Box::new(|| Some(0)),
+            DiffLimits::for_tests(d_max, w_max),
         )
         .unwrap();
         let inputs = [frames[0].as_slice()];
@@ -294,6 +303,26 @@ impl Case {
         id
     }
 
+    /// A grant to `K` beside the genesis grant, for every branch.
+    fn host_grant(&mut self, authors: &[&str], caps: u16, lease_term: u64) -> OpId {
+        let person = |name: &&str| AuthorEntry {
+            actor: actor(name),
+            kind: ActorKind::Person,
+            label: (*name).into(),
+        };
+        let payload = Payload::Grant(Grant {
+            grantee: key("K"),
+            authors: authors.iter().map(person).collect(),
+            main: true,
+            proposals: ProposalScope::Any,
+            caps: Caps(caps),
+            lease_term,
+            enrolment: None,
+            label: "host".into(),
+        });
+        self.governance([self.genesis].into(), Frontier::root(), payload)
+    }
+
     fn revoke(&mut self, grant: OpId) {
         let id = self.governance(
             [grant].into(),
@@ -315,19 +344,29 @@ impl Case {
         new_parent: NodeId,
         name: &str,
     ) -> OpId {
-        let past: std::collections::BTreeSet<OpId> = parents
-            .iter()
-            .flat_map(|h| self.world.closure_l(*h))
-            .collect();
-        let auth_deps: Frontier = if past.contains(&self.genesis) {
-            Frontier::root()
-        } else {
-            [self.genesis].into()
-        };
+        let payload = Payload::Move(TreeMove {
+            child,
+            new_parent,
+            name: name.into(),
+        });
+        self.peer_op(Target::Tree, parents, intent, &[], payload)
+    }
+
+    /// A `MAIN` op by `D1` for author `P` under the genesis grant.
+    fn peer_op(
+        &mut self,
+        target: Target,
+        parents: Frontier,
+        intent: IntentId,
+        witnesses: &[OpId],
+        payload: Payload,
+    ) -> OpId {
+        let witnesses = witnesses.iter().copied().chain([self.genesis]).collect();
+        let auth_deps = self.world.auth_deps(&parents, &witnesses);
         let op = Op {
             rules: 1,
             repo: repo("R1"),
-            target: Target::Tree,
+            target,
             branch: BranchId::MAIN,
             signer: key("D1"),
             author: actor("P"),
@@ -335,11 +374,7 @@ impl Case {
             intent,
             parents,
             auth_deps,
-            payload: Payload::Move(TreeMove {
-                child,
-                new_parent,
-                name: name.into(),
-            }),
+            payload,
         };
         self.deliver(op, "D1")
     }
@@ -405,47 +440,55 @@ impl Case {
                 assert_eq!(status, RequestStatus::Receipt(r), "{what}");
                 code.into()
             }
-            Decision::Plan(op) => {
-                let body = encode(&op);
-                let id = op_id(&body);
+            Decision::Plan(ops, detail) => {
+                let bodies: Vec<_> = ops.iter().map(encode).collect();
+                let ids: Vec<OpId> = bodies.iter().map(|b| op_id(b)).collect();
                 let (r, admissions) = receipt(answer, what);
-                // No history here parks an op, so the commit wakes none.
-                assert_eq!(
-                    admissions,
-                    Some(vec![Admission {
-                        id,
-                        target: Target::Tree,
-                        branch: op.branch,
-                    }]),
-                    "{what}: admissions"
-                );
+                // No history here parks an op, so the commit wakes none; a
+                // command without an op makes no delivery commit.
+                let admitted = ids.iter().zip(&ops).map(|(&id, op)| Admission {
+                    id,
+                    target: op.target,
+                    branch: op.branch,
+                });
+                let admitted: Vec<_> = admitted.collect();
+                let commit = (!ops.is_empty()).then_some(admitted);
+                assert_eq!(admissions, commit, "{what}: admissions");
                 assert_eq!(r.state, ReceiptState::Committed, "{what}");
-                assert_eq!(r.op_count, 1, "{what}");
-                assert_eq!(r.inline_ops, vec![ReceiptOp { id, new: true }], "{what}");
-                check_detail(&r, &Detail::Created(NodeId(id.0)), what);
+                assert_eq!(r.op_count, ops.len() as u64, "{what}");
+                let listed: Vec<_> = ids.iter().map(|&id| ReceiptOp { id, new: true }).collect();
+                assert_eq!(r.inline_ops, listed, "{what}");
+                check_detail(&r, &detail, what);
                 assert_eq!(status, RequestStatus::Receipt(r), "{what}");
-                assert_eq!(signed.len(), 1, "{what}: signatures");
-                let (got_body, got_signature) = &signed[0];
-                assert_eq!(got_body, &body, "{what}: signed body");
-                let ours = encode_frame(&body, &sign_op(&seed("K"), &body));
-                let theirs = encode_frame(got_body, got_signature);
+                let got: Vec<_> = signed.iter().map(|(b, _)| b.clone()).collect();
+                assert!(got == bodies, "{what}: signed bodies\n{ops:#?}\n{:#?}", {
+                    let ops = got.iter().map(|b| decode_body(b).unwrap().op);
+                    ops.collect::<Vec<_>>()
+                });
                 let mut reference = self.ledger.clone();
-                assert_eq!(
-                    reference.deliver(&ours),
-                    Response::New(State::Admitted),
-                    "{what}: the oracle's frame"
-                );
-                assert_eq!(
-                    self.ledger.deliver(&theirs),
-                    Response::New(State::Admitted),
-                    "{what}: the builder's frame"
-                );
-                self.world.insert(id, *op);
-                if self.world.ops[&id].auth_deps.is_empty() {
-                    "committed, no witness".into()
-                } else {
-                    "committed, grant witness".into()
+                for (body, (_, signature)) in bodies.iter().zip(&signed) {
+                    let ours = encode_frame(body, &sign_op(&seed("K"), body));
+                    let theirs = encode_frame(body, signature);
+                    let admitted = Response::New(State::Admitted);
+                    assert_eq!(reference.deliver(&ours), admitted, "{what}: the oracle's");
+                    assert_eq!(
+                        self.ledger.deliver(&theirs),
+                        admitted,
+                        "{what}: the builder's"
+                    );
                 }
+                let label = match ops.first() {
+                    None => "committed, no op",
+                    Some(op) if op.auth_deps.is_empty() => "committed, no witness",
+                    Some(op) if op.auth_deps.contains(&op.grant.unwrap()) => {
+                        "committed, grant witness"
+                    }
+                    Some(_) => "committed, document witness",
+                };
+                for (id, op) in ids.into_iter().zip(ops) {
+                    self.world.insert(id, op);
+                }
+                label.into()
             }
         }
     }
@@ -459,6 +502,28 @@ impl Case {
             session,
             key: with,
             author,
+        }
+    }
+
+    /// What every command carries, for the oracle.
+    fn call<'a>(
+        held: &Held,
+        author: ActorId,
+        on: BranchId,
+        base: &'a Frontier,
+        intent: IntentId,
+        now_ms: Option<u64>,
+    ) -> Call<'a> {
+        Call {
+            repo: repo("R1"),
+            host_key: key("K"),
+            session_key: held.key,
+            session_author: held.author,
+            author,
+            branch: on,
+            base,
+            intent,
+            now_ms,
         }
     }
 
@@ -512,18 +577,10 @@ impl Case {
         };
         let request = RequestV1::command(repo("R1"), author, command).unwrap();
         let decision = self.world.create(&Create {
-            repo: repo("R1"),
-            host_key: key("K"),
-            session_key: held.key,
-            session_author: held.author,
-            author,
-            branch: on,
-            base: &base,
-            intent,
+            call: Self::call(held, author, on, &base, intent, now_ms),
             parent,
             name,
             kind,
-            now_ms,
         });
         let what =
             format!("{kind:?} {name:?} under {parent:?} on {on:?}, base {base:?}, now {now_ms:?}");
@@ -679,7 +736,7 @@ fn scenario(seed_value: u64, seen: &mut Seen, facets: &mut BTreeMap<&'static str
             std::panic::resume_unwind(e)
         });
         let lifetime = match &decision {
-            Decision::Plan(_) if fresh != Some(author) => {
+            Decision::Plan(..) if fresh != Some(author) => {
                 Some("committed for an author a new session would not have")
             }
             Decision::Refused("SigningRefused:Revoked", _) if fresh != Some(author) => {
@@ -697,7 +754,9 @@ fn scenario(seed_value: u64, seen: &mut Seen, facets: &mut BTreeMap<&'static str
             Decision::Refused("UnknownBase", _) if hidden => {
                 Some("UnknownBase, a head only the proposal sees")
             }
-            Decision::Plan(op) if op.branch == proposal => Some("committed on the proposal"),
+            Decision::Plan(ops, _) if ops[0].branch == proposal => {
+                Some("committed on the proposal")
+            }
             _ => None,
         };
         for f in facet.into_iter().chain(lifetime) {
@@ -772,7 +831,7 @@ fn store_s(extra: &[Vec<u8>]) -> Case {
 
 fn plan_grant(d: &Decision) -> OpId {
     match d {
-        Decision::Plan(op) => op.grant.unwrap(),
+        Decision::Plan(ops, _) => ops[0].grant.unwrap(),
         other => panic!("want a plan: {other:?}"),
     }
 }
@@ -812,10 +871,10 @@ fn proposal_sees_main() {
         NodeKind::Dir,
         Some(1000),
     );
-    let Decision::Plan(op) = &d else {
+    let Decision::Plan(ops, _) = &d else {
         panic!("{d:?}")
     };
-    assert_eq!(op.parents, [m1].into());
+    assert_eq!(ops[0].parents, [m1].into());
 }
 
 /// 1a §3: concurrent moves apply in `(lamport, OpId)` order, not by ID among
@@ -928,7 +987,7 @@ fn concurrent_moves_replay_by_timestamp() {
         NodeKind::Doc,
         Some(1000),
     );
-    assert!(matches!(d, Decision::Plan(_)), "{d:?}");
+    assert!(matches!(d, Decision::Plan(..)), "{d:?}");
 }
 
 /// S2 §1.3: a grant whose `auth_deps` hold an older grant dominates it,
