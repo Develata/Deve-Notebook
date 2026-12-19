@@ -2359,7 +2359,7 @@ tests = [
 
 [[flows]]
 id = "engine_tree_anchor_alias_differential"
-outcome = "Over seeded random histories, every answer to a tree rename, move, delete or restore, an anchor and an alias write equals Claude's independent oracle: the code, the detail's bytes, the signed body, the receipt and next_base, and after each answer the branch's whole tree with its version or the whole alias table; the reference Ledger judges the frame alike."
+outcome = "Over seeded random histories, every answer to a tree rename, move, delete or restore, an anchor and an alias write equals Claude's independent oracle: the code, the detail's bytes, the signed body, the receipt and next_base, and after each answer an independent read of the branch's whole tree with its version, or for an alias write of the whole alias table; the reference Ledger judges the frame alike."
 surface = "engine"
 audience = "both"
 phase = "2"
@@ -2401,14 +2401,14 @@ tests = [
 
 [[flows]]
 id = "engine_wide_base_cost"
-outcome = "An anchor and a rename at a base naming every document's head cost a number of ancestry probes linear in the documents, and a refusal under concurrent tree heads compares the base with them once."
+outcome = "Before the trial, an anchor and a rename at the base naming every document's heads cost ancestry probes and index entries linear in the documents, where each head's ancestors lie on a few chains and where one op joins every document's creation; a refusal under concurrent tree heads compares the base with them once."
 surface = "engine"
 audience = "both"
 phase = "2"
 due = "P5-6"
 spec = "docs/work/2-p5.md#P5-6 step 4, tree commands, anchors and aliases (2026-12-20)"
-quote = "An antichain is its own maxima"
-covers = ["C6", "anchor.create"]
+quote = "Each member is compared with the maxima above it by height"
+covers = ["C6", "anchor.create", "tree.rename", "tree.restore"]
 state = "required"
 mode = "automated"
 lane = "pr"
@@ -2416,18 +2416,19 @@ features = ["deve-core/testkit"]
 inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "wide::concurrent_tree_heads_are_compared_once" },
+  { binary = "deve-core::commands", test = "wide::whole_repository_base_below_a_wide_history" },
   { binary = "deve-core::commands", test = "wide::whole_repository_base_is_linear" },
 ]
 
 [[flows]]
 id = "ledger_maxima_reference"
-outcome = "For random sets of admitted ops over two documents that name each other's ops through auth_deps, the store's ledger-order maxima equal those of explicitly kept closures, read at a reader's cut and inside a command, and an antichain costs no probe per pair."
+outcome = "For random sets of admitted ops over two documents that name each other's ops through auth_deps, the store's ledger-order maxima equal those of explicitly kept closures, read at a reader's cut and inside a command; inside a command they cost no more probes than the comparison by height alone, and visit no more index entries than that has probes."
 surface = "library"
 audience = "both"
 phase = "2"
 due = "P5-6"
 spec = "docs/work/2-p5.md#P5-6 step 4, tree commands, anchors and aliases (2026-12-20)"
-quote = "An antichain is its own maxima"
+quote = "Each member is compared with the maxima above it by height"
 covers = ["deve-ledger"]
 state = "required"
 mode = "automated"
@@ -2526,6 +2527,7 @@ tests = [
   { binary = "deve-core::commands", test = "tree_change::states::unplaced_ancestor_still_allows_delete" },
   { binary = "deve-core::commands", test = "tree_change::t3_to_t7" },
   { binary = "deve-core::commands", test = "wide::concurrent_tree_heads_are_compared_once" },
+  { binary = "deve-core::commands", test = "wide::whole_repository_base_below_a_wide_history" },
   { binary = "deve-core::commands", test = "wide::whole_repository_base_is_linear" },
   { binary = "deve-core::oracle_commands", test = "change::aliases_against_oracle" },
   { binary = "deve-core::oracle_commands", test = "change::an_alias_another_put" },
@@ -3315,7 +3317,7 @@ tests = [
 
 [[flows]]
 id = "engine_tree_node_unplaced"
-outcome = "Given a move of a node under a trashed ancestor to a live directory, the engine returns NodeNotPlaced:node and a fresh read finds the tree unchanged."
+outcome = "Given a node and a live directory that are both in B, the node now under an ancestor in TRASH, a move of the node to the directory returns NodeNotPlaced:node and a fresh read finds the tree unchanged."
 surface = "engine"
 audience = "both"
 phase = "2"
@@ -3449,7 +3451,7 @@ tests = [
 
 [[flows]]
 id = "engine_tree_restore_through_ancestor"
-outcome = "Given a file inside a directory that is in TRASH, restoring the file to a live directory places it there, and after reopen the directory and its other files are still in TRASH."
+outcome = "Given a file inside a directory that is in TRASH in B and in C, an authorized restore of the file to a live directory of B where its name is free places it there, and after reopen the directory and its other files are still in TRASH."
 surface = "engine"
 audience = "both"
 phase = "2"
@@ -3468,14 +3470,14 @@ tests = [
 
 [[flows]]
 id = "engine_tree_not_trashed"
-outcome = "Given a restore of a node live in B, the engine returns NotTrashedInBase and a fresh read finds the tree unchanged."
+outcome = "Given a restore of a node live in B to a destination that is in B, the engine returns NotTrashedInBase and a fresh read finds the tree unchanged."
 surface = "engine"
 audience = "both"
 phase = "2"
 due = "P5-6"
 spec = "docs/work/2-s2.md#2.5 Tree commands"
 quote = "`B` must show `n` in `TRASH`"
-covers = ["C6", "T8"]
+covers = ["C6", "T8", "tree.restore"]
 state = "required"
 mode = "automated"
 lane = "pr"
@@ -3494,7 +3496,7 @@ phase = "2"
 due = "P5-6"
 spec = "docs/work/2-s2.md#2.5 Tree commands"
 quote = "a directory that gained descendants since `B`"
-covers = ["C6", "T8", "tree.delete"]
+covers = ["C6", "T8", "tree.delete", "tree.move"]
 state = "required"
 mode = "automated"
 lane = "pr"
@@ -3526,7 +3528,7 @@ tests = [
 
 [[flows]]
 id = "engine_tree_cycle"
-outcome = "Given a move of a directory, its placement and parent unchanged, under itself or a current descendant, the engine returns WouldCreateCycle and a fresh read finds the tree unchanged."
+outcome = "Given an authorized move of a directory, its placement and parent unchanged since B, into itself or a directory currently below it, the engine returns WouldCreateCycle and a fresh read finds the tree unchanged."
 surface = "engine"
 audience = "both"
 phase = "2"
