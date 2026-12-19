@@ -88,7 +88,7 @@ pub struct DiffResult {
 /// An internal invariant failed while computing or replaying the diff.
 #[derive(Debug, thiserror::Error)]
 #[error("DiffDefect: {0}")]
-pub struct DiffDefect(&'static str);
+pub struct DiffDefect(pub(crate) &'static str);
 
 /// Forward access to the base view's visible text.
 #[cfg_attr(

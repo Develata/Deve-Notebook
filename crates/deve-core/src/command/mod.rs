@@ -1,6 +1,7 @@
 //! Command preparation at the writer cut. No signature is requested here.
 
 mod auth;
+mod edit;
 mod graph;
 mod tree;
 
@@ -13,7 +14,9 @@ use deve_ledger::store::{
 use deve_ledger::{MAX_ANCHOR_MESSAGE_LEN, MAX_ANCHOR_NAME_LEN, MAX_NAME_LEN};
 use deve_model::code::{Code, InvalidParamsReason};
 use deve_model::request::{Command, CommandBase, EditInput};
-use deve_model::{ActorId, NodeId, NodeKind, Op, RepoId, SignerKey};
+use deve_model::{ActorId, DocId, NodeId, NodeKind, Op, RepoId, SignerKey};
+#[cfg(feature = "testkit")]
+pub(crate) use edit::{NORMALIZED, Normalized};
 
 /// The device adds the op signature domain tag to the bare canonical body.
 pub trait DeviceSigner {
@@ -57,6 +60,10 @@ pub enum CommandError {
     /// This build has no builder for the method.
     #[error("command not implemented in this build")]
     NotImplemented,
+    /// The builder broke an invariant of its own. Nothing was recorded, the
+    /// store is intact and the writer keeps running.
+    #[error("command builder defect: {0}")]
+    BuilderDefect(&'static str),
     /// Original writer failure.
     #[error(transparent)]
     Store(#[from] StoreError),
@@ -69,6 +76,8 @@ pub enum FieldError {
     InvalidParams(Option<InvalidParamsReason>),
     /// The main branch cannot be rebound or removed.
     AliasReserved,
+    /// Splices overlap or go backwards in the base.
+    SplicesOutOfOrder,
 }
 
 /// The typed answer for the protocol adapter.
@@ -84,7 +93,7 @@ pub enum CommandAnswer {
     Settled(CommandSettlement),
 }
 
-pub(crate) fn fields(method: &Command<'_>) -> std::result::Result<(), FieldError> {
+pub(crate) fn fields(method: &Command<'_>, whole: bool) -> std::result::Result<(), FieldError> {
     use Command::*;
     use InvalidParamsReason::*;
     let invalid = |reason| FieldError::InvalidParams(Some(reason));
@@ -116,12 +125,30 @@ pub(crate) fn fields(method: &Command<'_>) -> std::result::Result<(), FieldError
         DocEdit {
             input: EditInput::Whole(_),
             ..
-        } => Err(FieldError::InvalidParams(None)),
+        } if !whole => Err(FieldError::InvalidParams(None)),
+        DocEdit {
+            input: EditInput::Splices(list),
+            ..
+        } if list.windows(2).any(|pair| {
+            pair[0]
+                .pos
+                .checked_add(pair[0].len)
+                .is_none_or(|end| end > pair[1].pos)
+        }) =>
+        {
+            Err(FieldError::SplicesOutOfOrder)
+        }
         _ => Ok(()),
     }
 }
 
 pub(crate) enum Builder<'a> {
+    Edit {
+        doc: DocId,
+        base: &'a CommandBase,
+        merge: bool,
+        input: &'a EditInput<'a>,
+    },
     Create {
         base: &'a CommandBase,
         parent: NodeId,
@@ -130,8 +157,15 @@ pub(crate) enum Builder<'a> {
     },
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct EditLimits {
+    pub(crate) diff: Option<crate::diff::DiffLimits>,
+    pub(crate) body: usize,
+}
+
 /// One command as the engine received it.
 pub(crate) struct Call<'a> {
+    pub(crate) limits: EditLimits,
     pub(crate) session: Session,
     /// The request's author, equal to the session's once row 5 has passed.
     pub(crate) author: ActorId,
@@ -143,6 +177,17 @@ pub(crate) struct Call<'a> {
 impl<'a> Builder<'a> {
     pub(crate) fn for_method(method: &'a Command<'_>) -> Option<Self> {
         match *method {
+            Command::DocEdit {
+                doc,
+                ref base,
+                merge,
+                ref input,
+            } => Some(Self::Edit {
+                doc,
+                base,
+                merge,
+                input,
+            }),
             Command::DocCreate {
                 ref base,
                 parent,
@@ -172,6 +217,7 @@ impl<'a> Builder<'a> {
         cut: &CommandCut<'_>,
         views: &Views,
         call: Call<'a>,
+        defect: &mut Option<crate::diff::DiffDefect>,
     ) -> Result<Decision<'a>> {
         if call.session.key != call.signer.public_key() {
             return Ok(Prepared::Unrecorded(Code::CommandNeedsHostSession));
@@ -187,6 +233,12 @@ impl<'a> Builder<'a> {
             grants,
         };
         match self {
+            Self::Edit {
+                doc,
+                base,
+                merge,
+                input,
+            } => context.edit(doc, base, merge, input, defect),
             Self::Create {
                 base,
                 parent,
@@ -215,45 +267,28 @@ fn refuse(code: Code, detail: Detail) -> Decision<'static> {
 
 // Only the recipe knows how many bodies its method produces. The cut and
 // temporary graph are gone before the store asks for the first signature.
-enum Recipe {
-    Create(Op),
+enum Recipe<'a> {
+    Edit(Box<edit::Build<'a>>),
+    Create(Box<Op>),
 }
 
 pub(crate) struct Plan<'a> {
     signer: &'a dyn DeviceSigner,
-    recipe: Recipe,
-}
-
-impl<'a> Plan<'a> {
-    fn preflight(self, cut: &CommandCut<'_>, mut graph: graph::Graph) -> Result<Decision<'a>> {
-        let mut detail = Detail::None;
-        for index in 0..self.frame_count() {
-            let op = self.body(index)?;
-            let id = match graph.build(cut, &op, index + 1 < self.frame_count())? {
-                Ok(id) => id,
-                Err(too_wide) => return Ok(refuse(Code::BaseNotRepresentable, too_wide)),
-            };
-            match self.recipe {
-                Recipe::Create(_) => detail = Detail::Created(NodeId(id.0)),
-            }
-        }
-        Ok(Prepared::Plan {
-            plan: self,
-            detail: detail.into(),
-        })
-    }
+    recipe: Recipe<'a>,
 }
 
 impl FramePlan for Plan<'_> {
     fn frame_count(&self) -> usize {
         match self.recipe {
             Recipe::Create(_) => 1,
+            Recipe::Edit(ref edit) => edit.count,
         }
     }
 
     fn body(&self, index: usize) -> Result<Op> {
         match (&self.recipe, index) {
-            (Recipe::Create(op), 0) => Ok(op.clone()),
+            (Recipe::Create(op), 0) => Ok((**op).clone()),
+            (Recipe::Edit(edit), _) => edit.body(index),
             _ => Err(StoreError::StoreCorrupt("command recipe index")),
         }
     }

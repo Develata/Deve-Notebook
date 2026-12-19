@@ -34,6 +34,7 @@ pub struct Engine {
     pub(crate) reader: Reader,
     pub(crate) views: Views,
     store: Store,
+    edit_limits: command::EditLimits,
     signer: Box<dyn DeviceSigner + Send>,
     clock: Box<dyn Fn() -> Option<u64> + Send + Sync>,
     directory: PathBuf,
@@ -55,6 +56,10 @@ impl Engine {
         let reader = store.reader();
         let views = Views::new(&reader, view_budget)?;
         Ok(Self {
+            edit_limits: command::EditLimits {
+                diff: None,
+                body: deve_ledger::MAX_BODY_LEN,
+            },
             reader,
             store,
             signer,
@@ -158,7 +163,7 @@ impl Engine {
         let RequestForm::Command(method) = &request.form else {
             return Err(CommandError::SignedEntry);
         };
-        if let Err(error) = command::fields(method.command()) {
+        if let Err(error) = command::fields(method.command(), self.edit_limits.diff.is_some()) {
             return Ok(CommandAnswer::FieldError(error));
         }
         let builder = command::Builder::for_method(method.command());
@@ -172,6 +177,7 @@ impl Engine {
             creating_key: session.key,
             request_id,
         };
+        let mut defect = None;
         let settlement =
             self.store
                 .settle_command(key, request.repo, request.digest(), &|| now, |cut| {
@@ -182,14 +188,19 @@ impl Engine {
                         &cut,
                         &self.views,
                         command::Call {
+                            limits: self.edit_limits,
                             signer: self.signer.as_ref(),
                             session: *session,
                             author: method.author(),
                             repo: request.repo,
                             now,
                         },
+                        &mut defect,
                     )
                 })?;
+        if let Some(defect) = defect {
+            return Err(CommandError::BuilderDefect(defect.0));
+        }
         Ok(CommandAnswer::Settled(self.finish_command(settlement)?))
     }
 
@@ -240,6 +251,25 @@ impl Engine {
         self.signer = signer;
     }
 
+    /// Construct an engine with experimental whole-draft thresholds.
+    pub fn with_diff_limits(
+        store: Store,
+        directory: &Path,
+        view_budget: u64,
+        signer: Box<dyn DeviceSigner + Send>,
+        clock: Box<dyn Fn() -> Option<u64> + Send + Sync>,
+        limits: crate::diff::DiffLimits,
+    ) -> Result<Self> {
+        let mut engine = Self::new(store, directory, view_budget, signer, clock)?;
+        engine.edit_limits.diff = Some(limits);
+        Ok(engine)
+    }
+
+    /// Lower the encoded body limit for D50 and G9 tests.
+    pub fn test_set_chunk_bound(&mut self, bytes: usize) {
+        self.edit_limits.body = bytes.min(deve_ledger::MAX_BODY_LEN);
+    }
+
     /// Replace the clock for subsequent commands.
     pub fn test_set_clock(&mut self, clock: Box<dyn Fn() -> Option<u64> + Send + Sync>) {
         self.clock = clock;
@@ -266,6 +296,18 @@ impl Engine {
     /// Skip applying the next admission commit to simulate missing commit info.
     pub fn test_skip_next_commit_info(&mut self) {
         self.skip_commit_info = true;
+    }
+
+    /// Take the splices the last `doc.edit` on this thread reached after the
+    /// diff and the slide: index, position, length, last start, text. `None` if
+    /// it was refused before them.
+    pub fn test_take_splices(&mut self) -> Option<crate::command::Normalized> {
+        crate::command::NORMALIZED.take()
+    }
+
+    /// Index reads made at the writer's cuts so far.
+    pub fn test_command_reads(&self) -> deve_ledger::store::CommandReads {
+        self.store.command_reads()
     }
 
     /// Exposes the store reader for comparison with trusted cold replay.

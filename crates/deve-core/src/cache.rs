@@ -309,6 +309,20 @@ impl Views {
     }
 
     /// Borrow only with both the live prefix and the writer's R heads proven.
+    pub(crate) fn current_text(
+        &self,
+        doc: DocId,
+        branch: BranchId,
+        heads: &Frontier,
+    ) -> Option<&TextView> {
+        let entry = self.get((ViewTarget::Doc(doc), branch))?;
+        let Replica::Text(text, _) = &entry.replica else {
+            return None;
+        };
+        (self.applied == self.tip && entry.heads == *heads).then_some(text)
+    }
+
+    /// Borrow only with both the live prefix and the writer's R heads proven.
     pub(crate) fn current_tree(&self, branch: BranchId, heads: &Frontier) -> Option<&TreeView> {
         let entry = self.get((ViewTarget::Tree, branch))?;
         let Replica::Tree(tree) = &entry.replica else {

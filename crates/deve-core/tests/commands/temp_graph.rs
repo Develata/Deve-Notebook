@@ -45,6 +45,9 @@ fn covers_through_built_ops() {
                 assert!(graph.covers_l(&cut, second, id)?);
             }
             assert!(!graph.covers_l(&cut, second, world().id("m1"))?);
+            let parents = [second].into();
+            graph.advance_text(&parents, None, &[c, g].into());
+            assert!(graph.auth_deps(&cut, &parents, &[c, g].into())?.is_empty());
             Ok(Prepared::<Probe>::Unrecorded(Code::ClockUnavailable))
         })
         .unwrap();
@@ -52,6 +55,43 @@ fn covers_through_built_ops() {
         answer,
         CommandSettlement::Unrecorded(Code::ClockUnavailable)
     );
+}
+
+#[test]
+fn g9_precedes_missing_dependency() {
+    let db = Db::host();
+    let mut e = db.engine();
+    let answer = e
+        .settle_command::<Probe>(req("K", 3), repo("R1"), [3; 32], CLOCK, |cut| {
+            let mut op = world().get("t0").op.clone();
+            op.parents = [OpId::from_u64(123)].into();
+            assert!(cut.header(OpId::from_u64(123))?.is_none());
+            op.payload = Payload::Insert {
+                pos: 0,
+                text: "a".repeat(1 << 20),
+            };
+            // Returning the dependency error here would stop this writer.
+            let detail = graph::Graph::default()
+                .build(&cut, &op, false)?
+                .unwrap_err();
+            Ok(Prepared::Refused {
+                code: Code::BaseNotRepresentable,
+                detail: detail.into(),
+            })
+        })
+        .unwrap();
+    let bad = receipt(answer);
+    rejected(
+        &bad,
+        Code::BaseNotRepresentable,
+        Detail::BaseNotRepresentable {
+            dag: Target::Doc(NodeId(world().id("c0").0)),
+            exact_parent_count: 1,
+            required_bytes: (1 << 20) + 277,
+            limit: 1 << 20,
+        },
+    );
+    persisted(&db.reopen(e), &bad);
 }
 
 #[test]
