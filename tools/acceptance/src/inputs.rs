@@ -16,10 +16,15 @@ use std::{
 };
 
 #[derive(Deserialize)]
+struct Target {
+    src_path: PathBuf,
+}
+#[derive(Deserialize)]
 struct Package {
     name: String,
     features: BTreeMap<String, Vec<String>>,
     manifest_path: PathBuf,
+    targets: Vec<Target>,
     dependencies: Vec<Dependency>,
 }
 #[derive(Deserialize)]
@@ -213,6 +218,7 @@ pub struct Workspace<'a> {
     pub target: PathBuf,
     dirs: BTreeMap<String, PathBuf>,
     edges: BTreeMap<PathBuf, Vec<PathBuf>>,
+    targets: BTreeMap<PathBuf, Vec<PathBuf>>,
     files: BTreeSet<String>,
     features: BTreeSet<String>,
     config: BTreeMap<String, CachedFile>,
@@ -245,9 +251,11 @@ impl<'a> Workspace<'a> {
                     id.package == package && id.integration.is_none_or(|name| name == target)
                 })
                 || self.closure(row).into_iter().any(|dir| {
-                    self.scanned[dir]
-                        .as_ref()
-                        .is_ok_and(|refs| refs.data.contains(file) || refs.code.contains(file))
+                    self.scanned[dir].as_ref().is_ok_and(|refs| {
+                        refs.data.contains(file)
+                            || refs.code.contains(file)
+                            || refs.dirs.iter().any(|d| Path::new(file).starts_with(d))
+                    })
                 });
         }
         true
@@ -277,6 +285,7 @@ impl<'a> Workspace<'a> {
             ]))?)?;
         let mut dirs = BTreeMap::new();
         let mut edges = BTreeMap::<PathBuf, Vec<PathBuf>>::new();
+        let mut targets = BTreeMap::new();
         for p in meta.packages {
             let dir = p
                 .manifest_path
@@ -286,6 +295,10 @@ impl<'a> Workspace<'a> {
                 .to_owned();
             features.extend(p.features.keys().map(|f| format!("{}/{f}", p.name)));
             dirs.insert(p.name, dir.clone());
+            targets.insert(
+                dir.clone(),
+                p.targets.into_iter().map(|t| t.src_path).collect(),
+            );
             edges.insert(
                 dir,
                 p.dependencies
@@ -327,6 +340,7 @@ impl<'a> Workspace<'a> {
             target: meta.target_directory,
             dirs,
             edges,
+            targets,
             files,
             features,
             config,
@@ -360,6 +374,23 @@ impl<'a> Workspace<'a> {
     fn scan_package(&self, dir: &Path) -> Result<scan::References> {
         // Cargo can name a linked member for which Git lists no files.
         scan::check_path(self.root, dir)?;
+        // One rule for every way Cargo can compile a source that the file
+        // list misses: ignored, nested in another repository, outside the
+        // package, or a member path that differs only in case.
+        for source in &self.targets[dir] {
+            let name = source
+                .strip_prefix(self.root)
+                .map_err(|_| format!("{}: target source outside repository", dir.display()))?
+                .to_string_lossy()
+                .replace('\\', "/");
+            if !Path::new(&name).starts_with(dir) || !self.files.contains(&name) {
+                return Err(format!(
+                    "{name}: target source must be in {} and listed by Git",
+                    dir.display()
+                )
+                .into());
+            }
+        }
         let mut found = scan::References::default();
         let mut todo: Vec<_> = self
             .files
@@ -374,6 +405,7 @@ impl<'a> Workspace<'a> {
             let refs = scan::references(self.root, dir, Path::new(&path))
                 .map_err(|error| format!("{path}: {error}"))?;
             found.data.extend(refs.data);
+            found.dirs.extend(refs.dirs);
             todo.extend(refs.code);
         }
         Ok(found)
@@ -548,7 +580,13 @@ impl<'a> Workspace<'a> {
                 let bytes = fs::read(&absolute).map_err(|e| format!("{path}: {e}"))?;
                 // Tool sources invalidate every row on edit, but their string
                 // literals are not environment reads by the package under test.
-                let names = if path.ends_with(".rs") && !path.starts_with("tools/acceptance/src/") {
+                let code = path.ends_with(".rs")
+                    || self
+                        .scanned
+                        .values()
+                        .flatten()
+                        .any(|refs| refs.code.contains(&path));
+                let names = if code && !path.starts_with("tools/acceptance/src/") {
                     scan::environment(std::str::from_utf8(&bytes)?, &self.present)
                 } else {
                     BTreeSet::new()

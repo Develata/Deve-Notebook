@@ -31,7 +31,7 @@ item makes any remaining or reintroduced `planned` row for it a lint error, incl
 | `mode` | Required verification method from the ladder below. Changing it requires owner approval. |
 | `mode_reason` | Required for `review` and `manual`, forbidden otherwise. Explain in one sentence why no higher level works. |
 | `lane` | `pr` for routine checks, `linux+macos` for evidence on both OSes, `macos` for a Mac-specific check, or `external` for a dedicated run. A platform lane can also carry an external evidence contract. |
-| `tests` | Exact nextest keys such as `{ binary = "deve", test = "module::function" }`. Use `package` for library unit tests (even when the library has a different name), `package::bin/name` for binary unit tests and `package::target` for integration tests. Top-level tests use the function name alone. Every listed key is required when the binding applies. |
+| `tests` | Exact nextest keys such as `{ binary = "deve", test = "module::function" }`. Use `package` for library unit tests (even when the library has a different name), `package::bin/name` for binary unit tests and `package::target` for integration tests. Top-level tests use the function name alone. The binary's short name must be unique in the workspace, so a package whose library and binary share a name must rename one before either is bound. Every listed key is required when the binding applies. |
 | `heavy` | Boolean, default `false`. Only valid with `tests`. Selects release builds with ignored tests included. |
 | `features` | Optional package-qualified Cargo features for the Rust binding, such as `["deve-ledger/store", "deve-ledger/testkit"]`. |
 | `packages` | Workspace package names for an automated command. Each includes the transitive workspace dependency closure. |
@@ -135,15 +135,28 @@ Declare ignored files individually when relying on a directory input.
 
 Lint starts from tracked and non-ignored untracked Rust files throughout each
 bound package and its workspace dependencies, including tests outside the
-selected binary. It checks literal `include_str!` and
-`include_bytes!` paths, `concat!` with `env!("CARGO_MANIFEST_DIR")` and
-literal `.join(...)` chains from the manifest directory. Simple local string
-bindings are recognized. The scanner looks up literal `#[path = "…"]` and
-`include!("…")` references relative to the file containing them and follows
-regular source files recursively, including across package boundaries.
+selected binary. Every Cargo target source of those packages must lie in its
+package and be listed by Git. The scanner checks:
+
+- literal `include_str!` and `include_bytes!` paths;
+- `concat!` that starts with `env!("CARGO_MANIFEST_DIR")`, with its literals
+  joined;
+- literal `.join(...)` chains from `env!("CARGO_MANIFEST_DIR")`, or from a
+  `let`, `const` or `static` declared earlier in the file whose value contains
+  it and no `join`. A component is a string literal or an earlier simple
+  string binding;
+- literal `#[path = "…"]` and `include!("…")`, relative to the file containing
+  them. Those sources are followed recursively, across package boundaries,
+  with the file modules they declare.
+
 This is a lexical scan. It does not model inline module directories or expand
 arbitrary macros. Declare dynamic reads, generated paths and any inputs the
-scanner cannot resolve. A simple relative path without `..` may be absent.
+scanner cannot resolve. A simple relative path without `..` may be absent. A
+reference that stops at a directory is a finding outside the package. Inside
+it, no regression file below that directory is exempt from the check after
+the run. A test that writes to a path the scanner recognizes changes its own
+input and is `BLOCKED`, so write output below `target/` or a temporary
+directory.
 
 Rust test rows automatically hash existing regular files found by these
 references anywhere in their package closure, including package-local data

@@ -561,6 +561,7 @@ fn nextest_binary_ids_reject_malformed_parts() {
         "pkg::a::b",
         "pkg:gate",
         "pkg/bin",
+        r"pkg::bin/a\\b",
         "pkg name",
         "pkg::bin/ name",
     ] {

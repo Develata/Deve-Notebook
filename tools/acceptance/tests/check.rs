@@ -241,6 +241,17 @@ fn unit_seeds_are_never_exempt() {
             );
         }
     }
+    // A seed of another package in the closure belongs to its own tests.
+    fs::create_dir(f.0.join("helper/proptest-regressions")).unwrap();
+    f.write("helper/proptest-regressions/peer.txt", "old");
+    f.write(
+        "sample/src/lib.rs",
+        r#"#[test] fn bound() {
+            std::fs::write("../helper/proptest-regressions/peer.txt", "new").unwrap();
+        }"#,
+    );
+    let result = f.run(&["check", "--row", "first"], true, false);
+    assert_eq!(result["rows"][0]["status"], "RAN PASS", "{result}");
 }
 
 #[test]
@@ -424,6 +435,45 @@ fn local_regression_reads_block_changes_and_reuse_after_restore() {
 }
 
 #[test]
+fn local_regression_reads_are_tracked_in_every_recognized_form() {
+    let f = Fixture::new("seed-forms");
+    let seed = "sample/proptest-regressions/other.txt";
+    fs::create_dir(f.0.join("sample/proptest-regressions")).unwrap();
+    for read in [
+        r#"include!("../proptest-regressions/other.txt")"#,
+        r#"include!(concat!(env!("CARGO_MANIFEST_DIR"), "/proptest-regressions/", "other.txt"))"#,
+        r#"include!(concat!(env!("CARGO_MANIFEST_DIR"), "/proptest-regressions/", stringify!(other), ".txt"))"#,
+        r#"{
+            let name = ["other", "txt"].join(".");
+            let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("proptest-regressions");
+            std::fs::read_to_string(dir.join(name)).unwrap().parse::<i32>().unwrap()
+        }"#,
+    ] {
+        // The write is a runtime path, invisible to the scanner.
+        f.write(
+            "sample/tests/gate.rs",
+            &format!(
+                r#"#[test] fn bound() {{
+                    assert_eq!({read}, 1);
+                    std::fs::write("proptest-regressions/other.txt", "2").unwrap();
+                }}"#
+            ),
+        );
+        // Restoring the original input must not find a published pass.
+        for _ in 0..2 {
+            f.write(seed, "1");
+            let result = f.run(&["check", "--row", "first"], false, false);
+            assert_eq!(fs::read(f.0.join(seed)).unwrap(), b"2", "{read}: {result}");
+            assert_eq!(
+                result["rows"][0]["reason"],
+                format!("input changed during check: file {seed}"),
+                "{read}"
+            );
+        }
+    }
+}
+
+#[test]
 fn removing_a_scanned_seed_cannot_hide_its_reference() {
     let f = Fixture::new("remove-seed");
     let seed = "sample/proptest-regressions/other.txt";
@@ -538,6 +588,54 @@ fn linked_package_or_parent_is_a_finding_even_when_ignored() {
     }
 }
 
+/// Cargo compiles each of these sources and Git lists none of them in the
+/// package, so an edit could not change the fingerprint.
+#[test]
+fn every_cargo_target_source_must_be_listed_in_its_package() {
+    let f = Fixture::new("target-source");
+    let manifest = include_str!("fixtures/workspace/sample/Cargo.toml");
+    fs::create_dir(f.0.join("shared")).unwrap();
+    f.write("shared/gate.rs", "#[test] fn bound() {}");
+    let check = |source: &str| {
+        let lint = f.run(&["lint"], false, false);
+        let finding = &lint["findings"][0];
+        assert_eq!(finding["code"], "invalid_input", "{lint}");
+        let message = finding["message"].as_str().unwrap();
+        assert!(
+            message.contains(source)
+                && message.contains("listed by Git")
+                && !message.contains(&*f.0.to_string_lossy()),
+            "{lint}"
+        );
+        let blocked = f.run(&["check", "--row", "first"], false, false);
+        assert_eq!(blocked["rows"][0]["status"], "BLOCKED", "{blocked}");
+    };
+    for target in [
+        "[[test]]\nname = 'gate'\npath = '../shared/gate.rs'\n",
+        "[lib]\npath = '../shared/gate.rs'\n",
+    ] {
+        f.write("sample/Cargo.toml", &format!("{manifest}\n{target}"));
+        check("shared/gate.rs");
+    }
+    f.write("sample/Cargo.toml", manifest);
+    f.run(&["lint"], true, false);
+
+    let git = |args: &[&str]| {
+        let status = Command::new("git").current_dir(&f.0).args(args).status();
+        assert!(status.unwrap().success());
+    };
+    git(&["rm", "-r", "--quiet", "--cached", "sample"]);
+    f.run(&["lint"], true, false);
+    for ignored in ["/sample/", "/sample/tests/gate.rs"] {
+        f.write(".gitignore", &format!("/target/\n{ignored}\n"));
+        check("sample/tests/gate.rs");
+    }
+    f.write(".gitignore", "/target/\n");
+    f.run(&["lint"], true, false);
+    git(&["init", "--quiet", "sample"]);
+    check("sample/tests/gate.rs");
+}
+
 #[test]
 fn escaped_references_are_not_optional_missing_files() {
     let f = Fixture::new("escaped");
@@ -596,6 +694,13 @@ fn scanned_data_rejects_symlink_components_before_reuse() {
         f.write("sample/tests/gate.rs", &gate.replace(path, reference));
         invalid_scanned_path(&f, reference);
     }
+    f.write("sample/tests/gate.rs", &gate.replace(path, "shared"));
+    invalid_scanned_path(&f, "invalid repository input: shared");
+    // The source itself, which Git lists as a link.
+    f.write("shared/gate.rs", "#[test] fn bound() {}");
+    fs::remove_file(f.0.join("sample/tests/gate.rs")).unwrap();
+    symlink("../../shared/gate.rs", f.0.join("sample/tests/gate.rs")).unwrap();
+    invalid_scanned_path(&f, "symlink");
 }
 
 #[test]
@@ -659,6 +764,38 @@ fn lexical_data_reads_need_no_declaration() {
         (
             "",
             r#"include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../input.txt"))"#,
+        ),
+        (
+            "",
+            r#"include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "", "/..", "/input.txt"))"#,
+        ),
+        (
+            "",
+            r#"{
+            let root = env!("CARGO_MANIFEST_DIR");
+            std::fs::read_to_string(std::path::Path::new(root).join("../input.txt",)).unwrap()
+        }"#,
+        ),
+        (
+            "",
+            r#"{
+            let mut base: std::path::PathBuf = env!("CARGO_MANIFEST_DIR").into();
+            base = base.join("../input.txt");
+            std::fs::read_to_string(base).unwrap()
+        }"#,
+        ),
+        (
+            r#"const ROOT: &str = env!("CARGO_MANIFEST_DIR");"#,
+            r#"std::fs::read_to_string(std::path::Path::new(ROOT).join("../input.txt")).unwrap()"#,
+        ),
+        // Neither a raw byte string nor a nested comment may hide the read.
+        (
+            r#"const _: &[u8] = br"\";"#,
+            r#"include_str!("../../input.txt")"#,
+        ),
+        (
+            r#"/* /* nested */ " */"#,
+            r#"include_str!("../../input.txt")"#,
         ),
     ] {
         let gate = format!(
@@ -1310,6 +1447,19 @@ fn constenv_and_indirect_literal_changes_force_execution() {
             fail["rows"][0]["fingerprint"]
         );
     }
+    // Included source is code whatever its extension.
+    f.write(
+        "sample/read.inc",
+        r#"assert!(std::env::var_os("FIXTURE_FAIL").is_none())"#,
+    );
+    f.write(
+        "sample/tests/gate.rs",
+        r#"#[test] fn bound() { include!("../read.inc"); }"#,
+    );
+    let args = ["check", "--row", "first"];
+    f.run(&args, true, false);
+    let fail = f.run(&args, false, true);
+    assert_eq!(fail["rows"][0]["status"], "NOT TESTED", "{fail}");
 }
 
 #[test]
@@ -1344,8 +1494,27 @@ fn pathattr_and_include_follow_code_outside_the_package_closure() {
             )
         );
         f.write("sample/tests/gate.rs", &gate);
-        f.write("solo/src/shared.rs", r#"pub const V:&str="one";"#);
         let args = ["check", "--row", "first"];
+        // A module of the outside source, then a module of that module.
+        f.write("solo/src/shared.rs", "pub mod nested; pub use nested::V;");
+        assert!(
+            f.run(&["lint"], false, false)
+                .to_string()
+                .contains("solo/src/shared.rs: no source found for mod nested;")
+        );
+        fs::create_dir_all(f.0.join("solo/src/nested")).unwrap();
+        f.write("solo/src/nested.rs", "mod leaf; pub use leaf::V;");
+        for leaf in ["solo/src/nested/leaf.rs", "solo/src/nested.rs"] {
+            f.write(leaf, r#"pub const V:&str="one";"#);
+            let pass = f.run(&args, true, false);
+            assert_eq!(pass["rows"][0]["status"], "RAN PASS", "{leaf}: {pass}");
+            f.write(leaf, r#"pub const V:&str="two";"#);
+            let fail = f.run(&args, false, false);
+            assert_eq!(fail["findings"][0]["code"], "execution", "{leaf}: {fail}");
+        }
+        fs::remove_dir_all(f.0.join("solo/src/nested")).unwrap();
+        fs::remove_file(f.0.join("solo/src/nested.rs")).unwrap();
+        f.write("solo/src/shared.rs", r#"pub const V:&str="one";"#);
         let pass = f.run(&args, true, false);
         f.write("solo/src/shared.rs", r#"pub const V:&str="two";"#);
         let fail = f.run(&args, false, false);
@@ -1476,4 +1645,17 @@ fn persist_only_affects_rows_bound_to_the_regression_binary() {
     f.write("flows.toml", MATRIX);
     f.write("sample/proptest-regressions/gate.txt", "old");
     assert_eq!(check()["rows"][1]["status"], "BLOCKED");
+    // Only a file at the top level names its target.
+    let nested = "proptest-regressions/module/other.txt";
+    fs::create_dir(f.0.join("sample/proptest-regressions/module")).unwrap();
+    f.write(&format!("sample/{nested}"), "old");
+    f.write(
+        "sample/tests/gate.rs",
+        &format!(r#"#[test] fn bound() {{ std::fs::write("{nested}", "new").unwrap(); }}"#),
+    );
+    let result = f.run(&["check", "--row", "first"], false, false);
+    assert_eq!(
+        result["rows"][0]["reason"],
+        format!("input changed during check: file sample/{nested}")
+    );
 }

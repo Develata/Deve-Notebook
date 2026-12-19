@@ -13,24 +13,9 @@ fn bind(f: &Fixture, id: &str, inputs: &str) {
         .iter()
         .find(|r| r["id"].as_str() == Some(id))
         .unwrap();
-    let mut contract = toml::toml! {
-        fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"]
-    };
-    contract.insert("command".into(), row["external"]["command"].clone());
-    if id.starts_with("apps_") {
-        contract.insert("reuse".into(), false.into());
-    } else {
-        let field = if id.starts_with("core_") {
-            "dependency_tree"
-        } else {
-            "script_exit_code"
-        };
-        contract["fields"]
-            .as_array_mut()
-            .unwrap()
-            .push(field.into());
-    }
-    bind_command(f, id, inputs, "pr", &contract);
+    // Only the lane is the fixture's own, so a real row can move between
+    // lanes. Its reuse policy and evidence fields are under test here.
+    bind_command(f, id, inputs, "pr", row["external"].as_table().unwrap());
 }
 
 fn bind_command(f: &Fixture, id: &str, inputs: &str, lane: &str, external: &toml::Table) {

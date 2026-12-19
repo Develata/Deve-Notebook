@@ -10,6 +10,9 @@ use std::{
 pub struct References {
     pub data: BTreeSet<String>,
     pub code: BTreeSet<String>,
+    /// Package-local directories named by a reference. The files read below
+    /// them are unknown, so none of them may be exempt.
+    pub dirs: BTreeSet<String>,
 }
 
 // Inspect the original path before canonicalization loses the link identity.
@@ -93,6 +96,8 @@ pub fn references(root: &Path, package: &Path, file: &Path) -> Result<References
     let mut manifest_vars = BTreeSet::new();
     let mut found = References::default();
     let package = root.join(package);
+    let outside = !root.join(file).starts_with(&package);
+    let mut path_attribute = false;
     enum Reference {
         Code,
         Data,
@@ -122,16 +127,23 @@ pub fn references(root: &Path, package: &Path, file: &Path) -> Result<References
             paths.insert(name);
         } else if !path.starts_with(&package) {
             return Err(format!("invalid repository input: {name}").into());
+        } else {
+            found.dirs.insert(name);
         }
         Ok(())
     };
     for i in 0..tokens.len() {
         let rest = &tokens[i..];
-        if let ["let", name, "=", expr @ ..] = rest {
-            let expr = &expr[..expr.iter().position(|t| *t == ";").unwrap_or(expr.len())];
-            if expr
-                .windows(5)
-                .any(|s| s == ["env", "!", "(", "\"CARGO_MANIFEST_DIR", ")"])
+        if let ["let", "mut", statement @ ..] | ["let" | "const" | "static", statement @ ..] = rest
+        {
+            let end = statement.iter().position(|t| *t == ";");
+            let statement = &statement[..end.unwrap_or(statement.len())];
+            if let [name, ..] = statement
+                && let Some(equals) = statement.iter().position(|t| *t == "=")
+                && let expr = &statement[equals + 1..]
+                && expr
+                    .windows(5)
+                    .any(|s| s == ["env", "!", "(", "\"CARGO_MANIFEST_DIR", ")"])
                 && !expr.contains(&"join")
             {
                 manifest_vars.insert(*name);
@@ -145,11 +157,32 @@ pub fn references(root: &Path, package: &Path, file: &Path) -> Result<References
             | ["include", "!", "(" | "[" | "{", value, ..]
                 if value.starts_with('"') =>
             {
+                path_attribute = rest[0] == "#";
                 record(
                     root.join(file).parent().unwrap(),
                     &value[1..],
                     Reference::Code,
                 )?;
+            }
+            // Git lists the modules of the package itself. Follow those of a
+            // source outside it, wherever rustc could look for them.
+            ["mod", name, ";", ..] => {
+                if outside && !path_attribute {
+                    let source = root.join(file);
+                    let mut missing = true;
+                    for dir in [source.parent().unwrap(), &source.with_extension("")] {
+                        for module in [format!("{name}.rs"), format!("{name}/mod.rs")] {
+                            if dir.join(&module).try_exists()? {
+                                record(dir, &module, Reference::Code)?;
+                                missing = false;
+                            }
+                        }
+                    }
+                    if missing {
+                        return Err(format!("no source found for mod {name};").into());
+                    }
+                }
+                path_attribute = false;
             }
             [
                 "include_str" | "include_bytes",
@@ -166,31 +199,29 @@ pub fn references(root: &Path, package: &Path, file: &Path) -> Result<References
             }
             _ => {
                 let mut tail = match rest {
-                    ["env", "!", "(", "\"CARGO_MANIFEST_DIR", ")", tail @ ..] => tail,
-                    [name, tail @ ..]
-                        if manifest_vars.contains(name) && tail.starts_with(&[".", "join"]) =>
+                    ["env", "!", "(", "\"CARGO_MANIFEST_DIR", ")", ",", piece, ..]
+                        if piece.starts_with('"') =>
                     {
-                        tail
+                        let name = package.file_name().ok_or("missing package directory")?;
+                        let value =
+                            concatenation(name.to_str().ok_or("non-UTF8 input")?, &rest[5..]);
+                        let parent = package.parent().ok_or("missing package directory")?;
+                        record(parent, &value, Reference::Data)?;
+                        continue;
                     }
+                    ["env", "!", "(", "\"CARGO_MANIFEST_DIR", ")", tail @ ..] => tail,
+                    [name, tail @ ..] if manifest_vars.contains(name) => tail,
                     _ => continue,
                 };
                 // Preserve relative joins so optional, absent package-local
                 // files follow the same rule as literal includes.
                 let mut path = std::path::PathBuf::new();
-                if let [",", suffix, ..] = tail
-                    && suffix.starts_with('"')
-                {
-                    record(
-                        &package,
-                        suffix[1..].trim_start_matches('/'),
-                        Reference::Data,
-                    )?;
-                    continue;
-                }
                 while tail.starts_with(&[")"]) {
                     tail = &tail[1..];
                 }
-                while let [".", "join", "(", arg, ")", next @ ..] = tail {
+                while let [".", "join", "(", arg, ")", next @ ..]
+                | [".", "join", "(", arg, ",", ")", next @ ..] = tail
+                {
                     let value = constants.get(arg).copied().unwrap_or(arg);
                     let Some(component) = value.strip_prefix('"') else {
                         break;
@@ -212,6 +243,42 @@ pub fn references(root: &Path, package: &Path, file: &Path) -> Result<References
     Ok(found)
 }
 
+// concat! joins text, not path components. After a piece that is not a
+// literal only the directory is known.
+fn concatenation(package: &str, mut pieces: &[&str]) -> String {
+    let mut value = package.to_owned();
+    while let [",", piece, next @ ..] = pieces
+        && let Some(text) = piece.strip_prefix('"')
+    {
+        value.push_str(text);
+        pieces = next;
+    }
+    if !matches!(pieces, [")" | "]" | "}", ..] | [",", ")" | "]" | "}", ..]) {
+        value.truncate(value.rfind('/').unwrap_or(value.len()));
+    }
+    value
+}
+
+// Rust block comments nest.
+fn after_block_comment(s: &str) -> &str {
+    let bytes = s.as_bytes();
+    let (mut depth, mut end) = (1, 2);
+    while depth > 0 && end < bytes.len() {
+        match &bytes[end..] {
+            [b'/', b'*', ..] => {
+                depth += 1;
+                end += 2;
+            }
+            [b'*', b'/', ..] => {
+                depth -= 1;
+                end += 2;
+            }
+            _ => end += 1,
+        }
+    }
+    &s[end..]
+}
+
 // Keep a leading quote on literals to distinguish them from identifiers.
 fn tokens(mut s: &str) -> Vec<&str> {
     let mut out = Vec::new();
@@ -231,10 +298,10 @@ fn tokens(mut s: &str) -> Vec<&str> {
             continue;
         }
         if s.starts_with("/*") {
-            s = s.split_once("*/").map_or("", |(_, r)| r);
+            s = after_block_comment(s);
             continue;
         }
-        if let Some(raw) = s.strip_prefix('r') {
+        if let Some(raw) = ["r", "br", "cr"].iter().find_map(|p| s.strip_prefix(p)) {
             let body = raw.trim_start_matches('#');
             let hashes = &raw[..raw.len() - body.len()];
             if let Some(literal) = body.strip_prefix('"')
@@ -307,6 +374,18 @@ mod tests {
             repository_path(Path::new("vendor/�.txt")).unwrap(),
             "vendor/�.txt"
         );
+    }
+
+    #[test]
+    fn concatenation_joins_text_and_keeps_only_a_known_directory() {
+        for (source, value) in [
+            (r#", "/a/", "b.txt")"#, "pkg/a/b.txt"),
+            (r#", "-data", "/b.txt",)"#, "pkg-data/b.txt"),
+            (r#", "/a/b", stringify!(c))"#, "pkg/a"),
+            (r#", "-", stringify!(c))"#, "pkg-"),
+        ] {
+            assert_eq!(concatenation("pkg", &tokens(source)), value, "{source}");
+        }
     }
 
     #[test]
