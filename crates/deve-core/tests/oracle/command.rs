@@ -1,7 +1,8 @@
-//! Claude's independent command oracle (P5-6, steps 1 and 3): the session
+//! Claude's independent command oracle (P5-6, steps 1, 3 and 4): the session
 //! checks, grant selection with leases and the clock, `parents`, minimal
-//! `auth_deps`, `doc.create`/`dir.create` with their recorded details, and
-//! `doc.edit` ([`edit`]).
+//! `auth_deps`, `doc.create`/`dir.create` with their recorded details,
+//! `doc.edit` ([`edit`]), and the other tree commands, anchors and aliases
+//! ([`change`]).
 //!
 //! Written from `docs/work/2-s2.md` §1.2, §1.3, §2.1, §2.5 and §2.6,
 //! `docs/work/2-s1.md` §3 (detail tags `0x0002`, `0x0012`, `0x0013`),
@@ -10,9 +11,9 @@
 //! map of admitted ops: closures by depth-first search, grants and revocations
 //! by a scan, each tree by a sorted replay of its view. Its scope:
 //! - the tree history holds only `Move`s and `Undo`s;
-//! - every op it holds is admitted, so a parked revocation never reaches it;
-//! - G9 is modelled for `doc.edit` only: creations build small bodies.
+//! - every op it holds is admitted, so a parked revocation never reaches it.
 
+pub mod change;
 pub mod edit;
 mod fugue;
 pub mod text_rule;
@@ -28,10 +29,11 @@ use std::collections::{BTreeMap, BTreeSet};
 /// A tree: each placed or trashed node's (parent, name, kind).
 pub type Tree = BTreeMap<NodeId, (NodeId, String, NodeKind)>;
 
-/// The admitted ops of one store, by ID.
+/// The admitted ops of one store, by ID, and its aliases but `main`.
 #[derive(Default)]
 pub struct World {
     pub ops: BTreeMap<OpId, Op>,
+    pub aliases: BTreeMap<String, BranchId>,
 }
 
 /// The oracle's decision for one command.
@@ -41,6 +43,8 @@ pub enum Decision {
     Unrecorded(&'static str),
     /// Row 8: a recorded refusal, by its full code string, and its detail.
     Refused(&'static str, Detail),
+    /// One op signed, then refused by B5 in the trial: its code.
+    Rejected(&'static str, Box<Op>),
     /// The ops to sign, in build order, and the receipt's detail.
     Plan(Vec<Op>, Detail),
 }
@@ -67,6 +71,8 @@ pub struct Create<'a> {
     pub parent: NodeId,
     pub name: &'a str,
     pub kind: NodeKind,
+    /// The longest body a frame may have (G9).
+    pub body_limit: usize,
 }
 
 /// B5 §B.3: only text and tree ops have a branch view; a proposal sees
@@ -121,6 +127,11 @@ impl World {
             .copied()
             .filter(|id| !parents.contains(id))
             .collect()
+    }
+
+    /// The tree of `view(past, branch)`.
+    pub fn tree_at(&self, past: &BTreeSet<OpId>, branch: BranchId) -> Tree {
+        Self::replay(&self.tree_view(Some(past), branch))
     }
 
     /// The current tree on `branch`.
@@ -467,6 +478,7 @@ impl World {
         });
         let op = Self::op(c, Target::Tree, grant, parents, auth_deps, payload);
         let node = NodeId(op_id(&encode(&op)).0);
-        Decision::Plan(vec![op], Detail::Created(node))
+        Self::fits(&op, create.body_limit)
+            .unwrap_or(Decision::Plan(vec![op], Detail::Created(node)))
     }
 }

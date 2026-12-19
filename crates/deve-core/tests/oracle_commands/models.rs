@@ -317,7 +317,7 @@ fn chunk_model() {
                     // The first chunk's envelope is 277 bytes, a later one's 245.
                     for (body, chunks) in [(1 << 20, 1), (320, 2), (278, 4)] {
                         let limits = Limits { body, ..WIDE };
-                        case.engine.test_set_chunk_bound(body);
+                        case.limit_bodies(body);
                         let mut d = draft(&c, true, (p, q - p, &z));
                         case.ordered(&mut d, &c.new, below, limits);
                         let on = case.world.ops.values().filter(|op| op.branch == d.on);
@@ -396,7 +396,7 @@ fn whole_vectors() {
                     codes.insert(match case.whole(doc, &base, merge, b, limits) {
                         Decision::Refused(code, _) => code,
                         Decision::Plan(..) => "committed",
-                        Decision::Unrecorded(code) => code,
+                        Decision::Unrecorded(code) | Decision::Rejected(code, _) => code,
                     });
                 }
             }
@@ -436,7 +436,7 @@ fn slide_model() {
                     Decision::Plan(..) => committed += 1,
                     Decision::Refused("BaseConflict:AmbiguousSlide", _) => slides += 1,
                     Decision::Refused(..) => others += 1,
-                    Decision::Unrecorded(code) => panic!("{code}"),
+                    Decision::Unrecorded(code) | Decision::Rejected(code, _) => panic!("{code}"),
                 }
                 // The first failing range names the reason: here a gap.
                 if let Decision::Refused("BaseConflict:AmbiguousSlide", Detail::BaseConflict(c)) =
