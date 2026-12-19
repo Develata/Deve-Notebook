@@ -3,7 +3,7 @@
 - **Status: draft r2,** after the [first review](../research/2026-12-19-p6-host-ipc/review-wire-r1.md). Part 0 of [2-p6.md](2-p6.md) (D71). `codex-reviewer` reviews it, then the owner answers ["Choices made here"](#choices-made-here), before part 1 starts. After that, a change to this document or its examples is a change to P6's spec.
 - **What it fixes:** the JSON of every call, result, error and push between a client and `deve host`, and the state after every refusal. What a call means is S2's ([2-s2.md](2-s2.md)) and P6's, cited here and not restated.
 - **The examples:** [`wire/examples.json`](../research/2026-12-19-p6-host-ipc/wire/examples.json), written by `gen.py`.
-- **The checker:** [`wire/check.py`](../research/2026-12-19-p6-host-ipc/wire/check.py). It reads the tables of this document as the schema, and shares no code with `gen.py`.
+- **The checker:** [`wire/check.py`](../research/2026-12-19-p6-host-ipc/wire/check.py). It reads the tables of this document as the schema, replays the examples on a model of the host, and shares no code with `gen.py` (["Checks"](#checks)).
 
 **How to read a table.** The checker parses them, so their form is fixed:
 
@@ -1824,7 +1824,7 @@ Each entry of `examples.json` is one exchange: what the client sends, and what t
 - **`use`** replaces a value of `send` by the one that an earlier example's actual reply had there.
 - **Order.** The pushes of one subscription come as listed, after the answer that opened it. A write's answer may come before, between or after the pushes of its commit.
 
-The `host` replies are derived from the specs. A throwaway test ran the single calls that the engine already had on 2026-12-20 (`4301f1663`): creates, `doc.edit`, signed entries and the one-page reads gave the same receipts, versions, rows and codes. The others wait for a real host (parts 4 to 8). A wrong one is corrected here, as a change to this spec.
+The `host` replies are derived from the specs, twice: by `gen.py` and by the checker's model. A throwaway test ran the single calls that the engine already had on 2026-12-20 (`4301f1663`): creates, `doc.edit`, signed entries and the one-page reads gave the same receipts, versions, rows and codes. The others wait for a real host (parts 4 to 8). A wrong one is corrected here, as a change to this spec.
 
 ## Choices made here
 
@@ -1867,10 +1867,20 @@ S2 and P6 leave these open, and they are behaviour, not spelling. Each stands on
 ```bash
 python3 docs/research/2026-12-19-p6-host-ipc/wire/check.py
 python3 docs/research/2026-12-19-p6-host-ipc/wire/check.py --controls
+python3 docs/research/2026-12-19-p6-host-ipc/wire/check.py --sweep
+python3 docs/research/2026-12-19-p6-host-ipc/wire/gen.py --check
 ```
 
-The first reads this document, S2's catalog and code list, and `crates/deve-model/src/code.rs`, then every example. It decodes each message by the tables, in the order of checks above. It recomputes the digests, the fingerprints, the tokens' checksums and queries, the session proof's message, and the answers of the multipart calls. It fails unless every method, result form, code and refusal of S2 §4.2 has an example.
+**`check.py`** shares no code with `gen.py`. It checks:
 
-The second damages the document, its sources and the examples, one rule at a time. Each damage must be found by the rule it breaks.
+- **The document:** its tables against S2's catalog and code list, `crates/deve-model/src/code.rs`, and the constants of S1, S2 and P6.
+- **The `host` examples:** [`host.py`](../research/2026-12-19-p6-host-ipc/wire/host.py), a small model of the host, replays each chain on its store. It decodes by the tables in the order of checks above, verifies signatures, builds the ops, and works out texts, trees, versions, receipts, tokens, assemblies and pushes. Every example, also each in a `before`, must be what the model answers, and `volatile` exactly the paths that can differ.
+- **The `codec` examples:** their form and spelling, and what they can be held to. Receipts have their fingerprints, and S1's vectors are S1's. The pages of one version join to what the model answers in one. An error that only the host's surroundings cause stands on a call that the model settles.
+- **The coverage:** every method, result form, code and refusal of S2 §4.2 has an example, and every optional member one with it and one without it.
+- **The sizes** of the table above.
 
-**What it does not check:** signatures, the IDs of the ops a command builds, what a read returns, and the limits of a running host. Those wait for the real host (parts 4 to 8).
+What the model cannot decide it refuses, and the check fails. It knows the fixtures' ops, not the whole engine: only a real host shows that the engine agrees (parts 4 to 8).
+
+**`--controls`** damages the document, its sources and the examples, one rule at a time, the first review's cases among them. Each damage must be found by the rule it breaks.
+
+**`--sweep`** makes every single change of a value in an example, and of a row in this document's tables. Each must be found, but for the kinds listed with their reasons in `controls.py`. A changed call that still gets the listed answer is as good an example, and only counted.
