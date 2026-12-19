@@ -13,7 +13,8 @@ Standard library only. It shares no code with gen.py and imports nothing from it
     check.py              check the document and every example
     check.py --sizes      print the constructed cases, for the document's "Sizes" table
     check.py --controls   damage the inputs one rule at a time; its own rule must find each
-    check.py --sweep      change every value of every example; each change must be found, or be listed
+    check.py --sweep      change every value of every example and every row of the document's tables; each
+                          change must be found, or be listed with its reason
 """
 
 import base64
@@ -31,7 +32,7 @@ sys.path.insert(0, HERE)
 
 import host  # noqa: E402
 import wire  # noqa: E402
-from host import Host, Rejected, Unmodelled, parse_body, string  # noqa: E402
+from host import Host, Rejected, string  # noqa: E402
 from wire import (MESSAGE_LIMIT, TAGS, TYPE, Answer, Bad, Decoder, Doc, Fault, Obj, Syntax, dump, ids, need, node,  # noqa: E402
                   parse_json, steps, u16, u32, u64, width)
 
@@ -129,6 +130,20 @@ BOUNDS = {
 }
 
 # "Tokens": each kind's fields with their widths, and what the positions are made of.
+# The fields whose elements strictly increase; every other collection is a list. And the integers under 32 bits.
+SET_FIELDS = {"heads", "frontier", "docs", "parents", "auth_deps", "targets", "list", "base", "missing"}
+NARROW = {"section": "u8", "method_version": "u16", "detail_tag": "u16", "caps": "u16", "readable_versions": "u16"}
+SIZE_BOUNDS = {"1,148", "4,096", "8,192", "262,144", "2,010,001", "2,097,152"}
+MESSAGES = [
+    '{"jsonrpc":"2.0","id":<call ID>,"method":<name>,"params":{…}}', '{"jsonrpc":"2.0","id":<call ID>,"result":{…}}',
+    '{"jsonrpc":"2.0","id":<call ID or null>,"error":{"code":<number>,"message":<code>,"data":{"code":<code>,"detail":{…}}}}',
+    '{"jsonrpc":"2.0","method":<name>,"params":{…}}']
+# Found once the assembly is complete and gone: after `write.finish`'s bytes, or after either finish's.
+AT_FINISH = {**{c: "same; gone at `write.finish`" for c in (
+    "MethodNotFound", "SplicesOutOfOrder", "AliasReserved", "RepositoryMismatch", "RequestConflict", "NotInitialized",
+    "InitLedgerNotEmpty", "CommandNeedsHostSession", "AuthorNotBound", "ClockUnavailable", "SignRefused",
+    "DeviceKeyUnavailable", "BuilderDefect")},
+    "InvalidParams": "same; gone at a `finish` that found it", "DigestMismatch": "same; gone at a `finish`"}
 TOKENS = {
     1: [("SHA-256(instance)", 32), ("generation", 16), ("repo", 32), ("branch", 16), ("scope", 1), ("DocId", 32), ("n", 8),
         ("prefix fingerprint", 32), ("version fingerprint", 32)],
@@ -367,6 +382,7 @@ def filled(e):
     e = copy.deepcopy(e)
     for path, f in e.get("fill", {}).items():
         need(set(f) <= {"head", "zeros", "unit", "times", "ids", "from", "to"}, "its fill")
+        need(get(e, path) == "", "its fill: a value is there")
         raw = base64.b64decode(f.get("head", "")) + bytes(f.get("zeros", 0))
         raw += base64.b64decode(f.get("unit", "")) * f.get("times", 1)
         raw += b"".join(i.to_bytes(32, "big") for i in range(1, f.get("ids", 0) + 1))
@@ -447,7 +463,9 @@ class Play:
             return self.refused(out, Answer(None, "MessageTooLarge", {"limit": MESSAGE_LIMIT}, True))
         try:
             out.text = self.text_of(x)
-            id_, out.method, out.params = steps(doc, out.text, self.hello, x.get("binary", False), h.window_min(), h.marked)
+            seen = set()
+            id_, out.method, out.params = steps(doc, out.text, self.hello, x.get("binary", False), h.window_min(), h.marked, seen)
+            self.run.calls |= seen
         except Answer as a:
             return self.refused(out, a)
         try:
@@ -522,8 +540,9 @@ class Run:
         self.keys = vectors["B5"]["keys"]
         self.bodies = {n: bytes.fromhex(o["body"]) for n, o in vectors["B5"]["ops"].items()}
         self.bodies["gH"] = bytes.fromhex(vectors["P5"]["p5_fixture_ops"]["gH"]["body"])
+        self.known = set(self.keys.values()) | {x["inputs"]["creating_key"] for x in vectors["S1"]["core"] + vectors["S1"]["extra"]}
         self.by_id = {e["id"]: e for e in data["examples"]}
-        self.seen, self.used, self.carried = set(), set(), set()
+        self.seen, self.calls, self.used, self.carried = set(), set(), set(), set()
         self.rules, self.whys, self.equal, self.receipt_codes, self.http = set(), set(), set(), set(), set()
 
     def named(self, name):
@@ -551,6 +570,8 @@ class Run:
             return ["the model refuses: %s" % r.code]
         except (Bad, Syntax) as b:
             return [str(b) or type(b).__name__]
+        except (KeyError, IndexError, TypeError, ValueError, AttributeError) as b:
+            return ["malformed: %s %s" % (type(b).__name__, b)]
         return []
 
     # -------------------------------------------------------------- the document
@@ -567,7 +588,12 @@ class Run:
                 need(a is b or not b.startswith(a), "domain tags: %s is a prefix of %s" % (a, b))
         need(set(d.pushes) == {"snapshot.begin", "snapshot.part", "snapshot.end", "stream.part", "commit.end",
                                "stream.reset"}, "pushes")
-        for c, (ways, number, _) in d.errors.items():
+        reset = {n: t for n, t, _ in d.pushes["stream.reset"]}
+        need(d.errors["SnapshotTooLarge"][2] == reset["detail"], "SnapshotTooLarge: its detail")
+        for c, (ways, number, detail) in d.errors.items():
+            need((detail is None) == (set(ways) == {"close"}), "%s: its detail" % c)
+            want = AT_FINISH.get(c) or ("gone" if "close" in ways or c == "StoreStopped" or c.startswith("AssemblyBroken") else "same")
+            need(d.after[c][1] == want, "%s: its assembly" % c)
             need(number is None or number == NUMBERS.get(c, -32000), "%s: its number" % c)
             gone = "close" in ways or c == "StoreStopped"
             need((d.after[c][0] == "closed") == gone, "%s: its connection" % c)
@@ -583,6 +609,12 @@ class Run:
     def constants(self):
         """The numbers and lists of the document, against the ones written here and in host.py."""
         d = self.doc
+        names = lambda cell: set(re.findall(r"`(\w+)`", cell))
+        values = {k: names(c) for c, form, _ in d.rows[("Name", "JSON", "Meaning")] for k in [(form, _.split(" lower")[0])]}
+        need(values.get(("string", "64")) == wire.HEX32 and values.get(("string", "32")) == wire.HEX16, "the IDs' names")
+        need(set().union(*values.values()) == wire.HEX32 | wire.HEX16 | wire.PLAIN_TYPES, "the values' names")
+        need([r[1].strip("`") for r in d.rows[("Message", "Form")]] == MESSAGES, "the messages' forms")
+        need({"{:,}".format(b) for _, b, _ in d.sizes} == SIZE_BOUNDS, "the sizes' bounds")
         commands = {m for m, f in d.params.items() if f[:6] == d.types["Command"][1]}
         need(commands == host.COMMANDS and len(commands) == 12, "the commands")
         sets = {r[0]: set(re.findall(r"`([\w.]+)`", r[1])) | (commands if "12 commands" in r[1] else set())
@@ -597,6 +629,10 @@ class Run:
                 _, _, _, low, high = TYPE.match(t or "Empty").groups()
                 if low:
                     bounds[name, n] = int(low), int(high) if high else None
+                many, item, one = TYPE.match(t or "Empty").groups()[:3]
+                need(not many or (many == "set") == (n in SET_FIELDS), "%s.%s: a set or a list" % (name, n))
+                need((item or one) not in ("u8", "u16") and n not in NARROW or (item or one) == NARROW.get(n),
+                     "%s.%s: its width" % (name, n))
         need(bounds == BOUNDS, "bounds: %s" % sorted(set(bounds.items()) ^ set(BOUNDS.items())))
         kinds = {int(k): fields for k, _, fields in d.rows[("Kind", "Token", "Fields")]}
         need(set(kinds) == set(TOKENS), "the token kinds")
@@ -612,6 +648,7 @@ class Run:
         got = {" ".join(re.findall(r"`([\w.]+)`", m)): p for m, p in d.rows[("Method", "Position")]}
         need(got == POSITIONS, "the positions")
         charges = {re.sub(r"`", "", k): re.match(r"\d*", v).group() for k, v in d.rows[("Entry", "Bytes")]}
+        need("Its UTF-8 bytes" in [r[1] for r in d.rows[("Entry", "Bytes")]], "the staged sizes: a snapshot's text")
         want = {"A head of the version in snapshot.begin or commit.end, listed or not": "head",
                 "A snapshot.part or a stream.part": "part", "A snapshot's text": None, "A Run": "run", "A Node": "node",
                 "A TextChange of either variant": "text change", "A TreeChange": "tree change"}
@@ -802,7 +839,7 @@ class Run:
         if "send" in e:
             need(method is None, "its method twice")
             try:
-                id_, method, params = steps(self.doc, dump(node(e["send"])), True)
+                id_, method, params = steps(self.doc, dump(node(e["send"])), True, seen=self.calls)
             except Answer as a:
                 raise Bad("its call is refused: %s %s" % (a.code, a.detail))
             need(e.get("reply", {}).get("id") == id_, "the reply's ID")
@@ -828,16 +865,21 @@ class Run:
         need(code not in ("ClockUnavailable", "SignRefused", "DeviceKeyUnavailable") or method in host.SETTLING_CALLS,
              "%s: its call" % code)
         if method == "write.finish":
+            same = self.named("fatal.StoreIo")["send"]["params"]
+            need(e["send"]["params"] == {"upload_id": 1, **{k: same[k] for k in ("creating_key", "request_id", "digest")}},
+                 "not the request of fatal.StoreIo")
             return
         key = e["send"]["params"].get("creating_key") or self.keys["D2"]
-        store = [n for n, s in self.data["stores"].items() if s["bound_author"] and self.keys[s["host_key"]] == key][0]
-        got = Play(self, {"id": e["id"], "class": "host", "store": store, "send": e["send"]}).all()
+        store = [n for n, s in self.data["stores"].items() if s["bound_author"] and self.keys[s["host_key"]] == key]
+        need(store, "no store with its key")
+        got = Play(self, {"id": e["id"], "class": "host", "store": store[0], "send": e["send"]}).all()
         need(got.error is None, "without %s the model answers %s" % (code, got.error))
         receipt = got.reply["result"].get("outcome", {}).get("receipt") if method in host.SETTLING_CALLS else None
         need(not receipt or receipt["state"] == "committed", "without %s it is rejected" % code)
 
     def named_receipt(self, name, r):
         """A receipt that S1's vectors give, or the one for the code in its ID."""
+        need(r["repo"] == self.store("store_S").repo.hex() and r["creating_key"] in self.known, "its repository or key")
         for case in self.vectors["S1"]["core"] + self.vectors["S1"]["extra"]:
             if name == "s1." + case["name"]:
                 i = case["inputs"]
@@ -872,7 +914,8 @@ class Run:
     # -------------------------------------------------------------- the codec examples that belong together
     def pages(self):
         for name, check in (("a receipt's two detail pages", self.detail_pages), ("the pages of a version", self.split_pages),
-                            ("the alias pages", self.alias_pages), ("the grants of every kind", self.grant_kinds)):
+                            ("the alias pages", self.alias_pages), ("the grants of every kind", self.grant_kinds),
+                            ("the host's own key", self.host_key)):
             try:
                 check()
             except (Bad, Fault) as b:
@@ -898,7 +941,7 @@ class Run:
         need(len(raw) == int(r["detail_bytes"]) and "detail" not in r, "the detail's length")
         need(host.receipt_fingerprint(dict(r, detail=base64.b64encode(raw).decode()), 1) == r["fingerprint"], "the fingerprint")
 
-    SPLITS = (("parts", ["view.get.page-1", "view.get.page-2"]), ("parts", ["view.checkout.page-1"]),
+    SPLITS = (("parts", ["view.get.page-1", "view.get.page-2"]), ("parts", ["view.checkout.page-1", "view.checkout.page-2"]),
               ("rows", ["history.list.fragment-1", "history.list.fragment-2"]))
 
     def split_pages(self):
@@ -924,10 +967,14 @@ class Run:
                 done += len(got)
                 need(("next" in page) == (done < len(units)), "%s: its end" % name)
                 follows = page.get("next")
-                if follows:
+                if "next" in page:
                     fp = bytes.fromhex(page["version"]["fingerprint"])
                     need(follows == host.token(2, h.query(method, p) + fp + b"\x01" + units[done][1]), "%s: its next" % name)
-            need(done == len(units) or len(names) == 1, "%s: the last page" % names[-1])
+            need(done == len(units), "%s: the last page" % names[-1])
+            if member == "rows":
+                rows = [self.result(n)["rows"] for n in names]
+                need([[r["more"] for r in x] for x in rows] == [[True], [False]], "a fragment's more")
+                need(rows[0][0]["received_ms_local"] == rows[1][0]["received_ms_local"] != "0", "a fragment's time")
 
     @staticmethod
     def units(h, method, rows):
@@ -996,6 +1043,13 @@ class Run:
         same = Same()
         same.value(want, h.call(method, p), "result")
 
+    def host_key(self):
+        """The host's private key is in no public file, so this proof is a placeholder."""
+        s = self.data["stores"]["store_S"]
+        key = self.keys[s["host_key"]]
+        need(self.sent("session.bind.host-key")[1] == {"key": key, "signature": base64.b64encode(bytes(64)).decode()}, "its call")
+        need(self.result("session.bind.host-key") == {"key": key, "author": self.store("store_S").bound_author()}, "its answer")
+
     # -------------------------------------------------------------- the coverage
     def coverage(self):
         d = self.doc
@@ -1027,10 +1081,13 @@ class Run:
             if detail:
                 reach.add(detail)
                 types(d.types[detail][1], reach)
+        reach.add("PipeLine")
         types(d.types["PipeLine"][1], reach)
         for fields in d.params.values():
             types(fields, params)
-        miss = []
+        miss = ["a call's %s.%s %s" % (name, n, "present" if x else "absent")
+                for name, rows in [(n, d.types[n][1]) for n in params if d.types[n][0] == "struct"] + list(d.params.items())
+                for n, _, optional in rows if optional for x in (True, False) if (name, n, x) not in self.calls]
         for name in sorted(reach):
             kind, rows = d.types[name]
             for n, _, optional in rows:
@@ -1044,7 +1101,7 @@ class Run:
                 m = d.shared.get(m, m)
                 miss += ["%s: %s %s" % (m, n, "present" if x else "absent") for n, _, optional in fields if optional
                          for x in (True, False) if (m, n, x) not in self.seen]
-        need(not miss, "forms the host can write, with no example: %s" % miss)
+        need(not miss, "forms with no example: %s" % miss)
         used = reach | params | set(d.shared.values()) | {"Empty", "Command", "PipeLine"}
         need(set(d.types) <= used, "types nothing uses: %s" % sorted(set(d.types) - used))
 

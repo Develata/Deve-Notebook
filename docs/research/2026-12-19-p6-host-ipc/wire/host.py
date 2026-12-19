@@ -11,7 +11,6 @@ Unmodelled where it does not know, so a case outside it fails instead of passing
 import base64
 import functools
 import hashlib
-import re
 from collections import OrderedDict
 
 import wire

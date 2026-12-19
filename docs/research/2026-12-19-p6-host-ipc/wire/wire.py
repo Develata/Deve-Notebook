@@ -201,6 +201,7 @@ def node(v):
 BUILTIN = {"bool", "u8", "u16", "u32", "u64", "Text", "Bytes", "Bytes32", "Signature", "Token", "PartData"}
 HEX32 = {"OpId", "NodeId", "DocId", "RepoId", "ActorId", "SignerKey", "Digest"}
 HEX16 = {"BranchId", "IntentId", "RequestId", "Judgment", "FrontierRef"}
+PLAIN_TYPES = {"bool", "u8", "u16", "u32", "u64", "Text", "Bytes", "Bytes32", "Signature", "Token", "PartData"}
 TYPE = re.compile(r"(?:(list|set)<(\w+)>|(\w+))(?:\[(\d+)\.\.(\d*)\])?\Z")
 
 
@@ -515,7 +516,7 @@ class Answer(Exception):
         self.id, self.code, self.detail, self.close, self.why = id_, code, detail, close, why
 
 
-def steps(doc, text, hello_done, binary=False, window=MESSAGE_LIMIT, marked=lambda method: None):
+def steps(doc, text, hello_done, binary=False, window=MESSAGE_LIMIT, marked=lambda method: None, seen=None):
     """Steps 1 to 10. Returns (id, method, decoded params) or raises Answer. Step 9 calls `marked`."""
     if len(text.encode("utf-8", "surrogatepass")) > MESSAGE_LIMIT:
         raise Answer(None, "MessageTooLarge", {"limit": MESSAGE_LIMIT}, True)
@@ -554,7 +555,7 @@ def steps(doc, text, hello_done, binary=False, window=MESSAGE_LIMIT, marked=lamb
     try:
         if not msg.get("params"):
             raise Fault("params", "Missing")
-        decode = Decoder(doc, lambda *a: bounds(*a, window=window))
+        decode = Decoder(doc, lambda *a: bounds(*a, window=window), seen)
         return id_, method, decode.struct(doc.params[method], msg.get("params")[0], "", method)
     except Fault as f:
         raise Answer(id_, f.code, f.detail, f.code == "IncompatibleClient", f.why)
