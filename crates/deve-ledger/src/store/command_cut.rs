@@ -257,6 +257,13 @@ impl<'cut> CommandCut<'cut> {
         maximal(self.rows, set, |head, id| self.covers(Index::L, head, id))
     }
 
+    /// [`Self::maximal_l`] without its shortcut for an antichain, so that a
+    /// test can compare the two rules.
+    #[cfg(feature = "testkit")]
+    pub fn test_maximal_by_height(&self, set: &Frontier) -> Result<Frontier> {
+        by_height(self.rows, set, |head, id| self.covers(Index::L, head, id))
+    }
+
     /// Per-target visible R heads at the cut.
     pub fn heads(&self, target: Target, branch: BranchId) -> Result<Frontier> {
         self.count(|r| r.heads += 1);
@@ -389,16 +396,31 @@ pub(super) fn checked_covers<T: ReadableTable<Key, Value>>(
     Query::new(rows, index).head_covers(head, id).map(Some)
 }
 
+/// The maxima under L; `covers` is the caller's counted L query.
 pub(super) fn maximal<T: ReadableTable<Key, Value>>(
     rows: &Rows<T>,
     set: &Frontier,
-    mut covers: impl FnMut(OpId, OpId) -> Result<bool>,
+    covers: impl FnMut(OpId, OpId) -> Result<bool>,
 ) -> Result<Option<Frontier>> {
     for id in set.iter() {
         if !rows.is_admitted(id)? {
             return Ok(None);
         }
     }
+    // An ordinary version is an antichain, one head per document. B5's own
+    // check shows that without a probe per pair.
+    if set.len() > 1 && Query::new(rows, Index::L).antichain(set, None)? {
+        return Ok(Some(set.clone()));
+    }
+    by_height(rows, set, covers).map(Some)
+}
+
+/// The maxima of admitted members, each compared with the maxima above it.
+fn by_height<T: ReadableTable<Key, Value>>(
+    rows: &Rows<T>,
+    set: &Frontier,
+    mut covers: impl FnMut(OpId, OpId) -> Result<bool>,
+) -> Result<Frontier> {
     let mut by_height = Vec::with_capacity(set.len());
     for &id in set.iter() {
         let row = rows.required(Tab::Heights, &id.0)?;
@@ -418,7 +440,7 @@ pub(super) fn maximal<T: ReadableTable<Key, Value>>(
         }
         maximal.push((height, candidate));
     }
-    Ok(Some(maximal.into_iter().map(|(_, id)| id).collect()))
+    Ok(maximal.into_iter().map(|(_, id)| id).collect())
 }
 
 pub(super) fn branch_heads<T: ReadableTable<Key, Value>>(
