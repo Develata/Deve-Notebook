@@ -149,14 +149,14 @@ package and be listed by Git. The scanner checks:
   them. Those sources are followed recursively, across package boundaries,
   with the file modules they declare.
 
-This is a lexical scan. It does not model inline module directories or expand
-arbitrary macros. Declare dynamic reads, generated paths and any inputs the
-scanner cannot resolve. A simple relative path without `..` may be absent. A
-reference that stops at a directory is a finding outside the package. Inside
-it, no regression file below that directory is exempt from the check after
-the run. A test that writes to a path the scanner recognizes changes its own
-input and is `BLOCKED`, so write output below `target/` or a temporary
-directory.
+This is a lexical scan. It does not model inline module directories or
+`cfg_attr` paths, or expand arbitrary macros. Declare dynamic reads, generated
+paths and any inputs the scanner cannot resolve. A simple relative path without
+`..` may be absent. A reference that stops at a directory is a finding outside
+the package. Inside it, no regression file below that directory is exempt from
+the check after the run. A test that writes to a path the scanner recognizes
+changes its own input and is `BLOCKED`, so write output below `target/` or a
+temporary directory.
 
 Rust test rows automatically hash existing regular files found by these
 references anywhere in their package closure, including package-local data
