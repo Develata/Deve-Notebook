@@ -420,19 +420,27 @@ fn command_cuts_return_none_for_non_admitted_reach_inputs() {
 #[test]
 fn command_cuts_keep_missing_admitted_rows_as_corruption() {
     let world = World::build();
-    let id = world.id("g1");
-    for (table, command_cut) in [
-        ("reach_L_op", false),
-        ("reach_R_op", false),
-        ("heights", false),
-        ("reach_L_op", true),
-        ("reach_R_op", true),
-        ("heights", true),
-    ] {
+    // For `heights`, one member, then two of which neither covers the other and
+    // two of which one does, with either row missing.
+    let maxima = |of: &[&'static str]| ("heights", of[0], of.to_vec());
+    let cases = [
+        ("reach_L_op", "g1", vec![]),
+        ("reach_R_op", "g1", vec![]),
+        maxima(&["g1"]),
+        maxima(&["t0", "m1"]),
+        maxima(&["m1", "t0"]),
+        maxima(&["c0", "t0"]),
+        maxima(&["t0", "c0"]),
+    ];
+    for ((table, id, members), command_cut) in cases
+        .iter()
+        .flat_map(|case| [(case.clone(), false), (case.clone(), true)])
+    {
+        let id = world.id(id);
         let (_db, mut store) = Database::create();
-        deliver(&mut store, &world, &["g1"]);
+        deliver(&mut store, &world, &["g1", "c0", "t0", "m1"]);
         store.test_edit_raw_row(table, &id.0, None).unwrap();
-        let frontier = [id].into_iter().collect();
+        let frontier = members.iter().map(|name| world.id(name)).collect();
         let result = if command_cut {
             store
                 .settle_command(request("D1", 1), repo("R1"), [1; 32], CLOCK, |cut| {
@@ -1198,9 +1206,11 @@ fn command_publishes_hot_only_after_successful_commit() {
     store.test_check_hot().unwrap();
 }
 
-/// The maxima, with and without the shortcut for an antichain, against closures
-/// kept here, over random subsets of a history of two documents whose ops also
-/// name each other's through `auth_deps`.
+/// The maxima, by height, by the scan of the index and as the store chooses,
+/// against closures kept here, over random subsets of a history of two documents
+/// whose ops also name each other's through `auth_deps`. The choice never costs
+/// more probes than the rule by height, nor visits more entries than that has
+/// probes.
 #[test]
 fn maxima_of_random_sets_match_explicit_closures() {
     let world = World::build();
@@ -1250,8 +1260,8 @@ fn maxima_of_random_sets_match_explicit_closures() {
         past.push(closure);
     }
     let sets: Vec<BTreeSet<usize>> = (0..600)
-        .map(|_| {
-            (0..1 + rng.below(9))
+        .map(|i| {
+            (0..1 + rng.below(if i % 3 == 0 { 60 } else { 9 }))
                 .map(|_| rng.below(ids.len()))
                 .collect()
         })
@@ -1262,9 +1272,6 @@ fn maxima_of_random_sets_match_explicit_closures() {
         top.retain(|&i| !set.iter().any(|&j| j != i && past[j].contains(&i)));
         top
     };
-    let antichains = sets.iter().filter(|s| s.len() > 1 && maxima(s) == **s);
-    let antichains = antichains.count();
-    assert!((50..550).contains(&antichains), "{antichains}");
     store
         .reader()
         .at_cut(|cut| {
@@ -1276,15 +1283,34 @@ fn maxima_of_random_sets_match_explicit_closures() {
         .unwrap();
     store
         .settle_command(request("D1", 1), repo("R1"), [1; 32], CLOCK, |cut| {
+            let (mut antichains, mut scans) = (0, 0);
             for set in &sets {
-                let before = cut.reads().membership;
-                let top = maxima(set);
-                assert_eq!(cut.maximal_l(&named(set))?, Some(named(&top)));
-                if top == *set {
-                    assert_eq!(cut.reads().membership, before, "an antichain");
+                let cost = |budget: Option<u64>| {
+                    let before = cut.reads();
+                    let got = match budget {
+                        Some(n) => cut.test_maximal_within(&named(set), n)?,
+                        None => cut.maximal_l(&named(set))?,
+                    };
+                    assert_eq!(got, Some(named(&maxima(set))), "{budget:?}");
+                    let after = cut.reads();
+                    Ok::<_, StoreError>((
+                        after.membership - before.membership,
+                        after.maxima_entries - before.maxima_entries,
+                    ))
+                };
+                let (by_height, none) = cost(Some(u64::MAX))?;
+                assert_eq!(none, 0);
+                assert_eq!(cost(Some(0))?.0, 0, "the scan probes nothing");
+                let (probes, entries) = cost(None)?;
+                assert!(probes <= by_height && entries <= by_height);
+                if by_height <= set.len() as u64 {
+                    assert_eq!((probes, entries), (by_height, 0));
                 }
-                assert_eq!(cut.test_maximal_by_height(&named(set))?, named(&top));
+                antichains += usize::from(set.len() > 1 && maxima(set) == *set);
+                scans += usize::from(entries > 0);
             }
+            assert!(antichains > 50, "{antichains}");
+            assert!(scans > 50, "{scans}");
             Ok(Prepared::<Plan<'_>>::Unrecorded(Code::ClockUnavailable))
         })
         .unwrap();

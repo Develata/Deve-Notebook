@@ -222,6 +222,9 @@ fn query_sets(m: &Memory, deps: &[Vec<u32>], past: &[u64], sets: impl Iterator<I
         for check in [Check::Literal, Check::Scan] {
             assert_eq!(antichain(m, &members, check, || {}, false).unwrap(), want);
         }
+        let covered = |v: u32| bits(set).any(|w| past[w as usize] & (1 << v) != 0);
+        let top: Vec<_> = bits(set).map(|v| !covered(v)).collect();
+        assert_eq!(maxima(m, &members, || {}).unwrap(), top);
         let mut first = vec![None; m.chains.len()];
         for (o, ds) in deps.iter().enumerate() {
             let revoked = first.iter().enumerate().any(|(chain, &pos)| {

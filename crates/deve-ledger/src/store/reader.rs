@@ -243,7 +243,8 @@ impl ReadCut<'_> {
     /// L-maximal elements, or `None` if any member is not admitted.
     pub fn maximal_l(&self, set: &Frontier) -> Result<Option<Frontier>> {
         let query = Query::new(self.rows, Index::L);
-        super::command_cut::maximal(self.rows, set, |head, id| query.head_covers(head, id))
+        let covers = |head, id| query.head_covers(head, id);
+        Ok(super::command_cut::maximal(self.rows, set, None, covers)?.map(|(maximal, _)| maximal))
     }
 
     /// Visible R heads of a text or tree target at this snapshot's tip.
