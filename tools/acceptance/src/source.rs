@@ -103,12 +103,15 @@ impl<'a> Sources<'a> {
     }
 }
 
-fn read_spec(root: &Path, path: &str, tracked: &BTreeSet<String>) -> Result<String, String> {
-    if path.contains(['\\', ':'])
-        || path
+pub fn valid_repository_path(path: &str) -> bool {
+    !path.contains(['\\', ':'])
+        && !path
             .split('/')
             .any(|part| matches!(part, "" | "." | "..") || part.eq_ignore_ascii_case(".git"))
-    {
+}
+
+fn read_spec(root: &Path, path: &str, tracked: &BTreeSet<String>) -> Result<String, String> {
+    if !valid_repository_path(path) {
         return Err(format!("spec path {path:?} must be repository-relative"));
     }
     if !path.starts_with("docs/")

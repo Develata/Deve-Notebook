@@ -1,15 +1,61 @@
 //! Lexical scan of Rust file references and environment reads.
-use crate::Result;
+use crate::{Result, source::valid_repository_path};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::Path,
+    path::{Component, Path},
 };
 
 #[derive(Default)]
 pub struct References {
     pub data: BTreeSet<String>,
     pub code: BTreeSet<String>,
+}
+
+// Inspect the original path before canonicalization loses the link identity.
+// Even a component followed by ".." can redirect the rest of the lookup.
+fn check_data_path(root: &Path, path: &Path) -> Result<()> {
+    let outside = || format!("{} leaves repository", path.display());
+    let relative = path.strip_prefix(root).map_err(|_| outside())?;
+    let mut current = root.to_owned();
+    for part in relative.components() {
+        match part {
+            Component::CurDir => continue,
+            Component::ParentDir if current != root => {
+                current.pop();
+                continue;
+            }
+            Component::Normal(name) => current.push(name),
+            _ => return Err(outside().into()),
+        }
+        match fs::symlink_metadata(&current) {
+            Ok(meta) if meta.is_symlink() => {
+                return Err(format!("symlink in scanned data path: {}", path.display()).into());
+            }
+            Ok(_) => {}
+            // The caller handles optional missing package-local files.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(e) => return Err(format!("{}: {e}", path.display()).into()),
+        }
+    }
+    Ok(())
+}
+
+fn repository_path(relative: &Path) -> Result<String> {
+    let mut name = String::new();
+    for part in relative {
+        if !name.is_empty() {
+            name.push('/');
+        }
+        name.push_str(
+            part.to_str()
+                .ok_or_else(|| format!("non-UTF-8 input: {relative:?}"))?,
+        );
+    }
+    if !valid_repository_path(&name) {
+        return Err(format!("invalid repository input: {name}").into());
+    }
+    Ok(name)
 }
 
 fn binding<'a>(tokens: &[&'a str]) -> Option<(&'a str, &'a str)> {
@@ -36,22 +82,34 @@ pub fn external(root: &Path, package: &Path, file: &Path) -> Result<References> 
     let mut manifest_vars = BTreeSet::new();
     let mut found = References::default();
     let package = root.join(package);
-    let record = |base: &Path, value: &str, paths: &mut BTreeSet<String>| -> Result<()> {
+    enum Reference {
+        Code,
+        Data,
+    }
+    let mut record = |base: &Path, value: &str, kind: Reference| -> Result<()> {
         let path = base.join(value);
+        let paths = match kind {
+            Reference::Code => &mut found.code,
+            Reference::Data => {
+                check_data_path(root, &path)?;
+                &mut found.data
+            }
+        };
         if !value.contains("..") && !Path::new(value).is_absolute() && !path.exists() {
             return Ok(());
         }
         let path = path
             .canonicalize()
             .map_err(|e| format!("{}: {}: {e}", file.display(), path.display()))?;
+        let relative = path
+            .strip_prefix(root)
+            .map_err(|_| format!("{} leaves repository", path.display()))?;
+        let name = repository_path(relative)?;
         if !path.starts_with(&package) {
-            let relative = path
-                .strip_prefix(root)
-                .map_err(|_| format!("{} leaves repository", path.display()))?;
-            if relative.starts_with(".git") || !path.is_file() {
+            if !path.is_file() {
                 return Err(format!("invalid repository input: {}", path.display()).into());
             }
-            paths.insert(relative.to_string_lossy().replace('\\', "/"));
+            paths.insert(name);
         }
         Ok(())
     };
@@ -78,7 +136,7 @@ pub fn external(root: &Path, package: &Path, file: &Path) -> Result<References> 
                 record(
                     root.join(file).parent().unwrap(),
                     &value[1..],
-                    &mut found.code,
+                    Reference::Code,
                 )?;
             }
             [
@@ -91,7 +149,7 @@ pub fn external(root: &Path, package: &Path, file: &Path) -> Result<References> 
                 record(
                     root.join(file).parent().unwrap(),
                     &value[1..],
-                    &mut found.data,
+                    Reference::Data,
                 )?;
             }
             _ => {
@@ -113,7 +171,7 @@ pub fn external(root: &Path, package: &Path, file: &Path) -> Result<References> 
                     record(
                         &package,
                         suffix[1..].trim_start_matches('/'),
-                        &mut found.data,
+                        Reference::Data,
                     )?;
                     continue;
                 }
@@ -132,7 +190,7 @@ pub fn external(root: &Path, package: &Path, file: &Path) -> Result<References> 
                     record(
                         &package,
                         path.to_str().ok_or("non-UTF8 input")?,
-                        &mut found.data,
+                        Reference::Data,
                     )?;
                 }
             }
@@ -225,6 +283,18 @@ pub fn environment(text: &str, present: &BTreeSet<String>) -> BTreeSet<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_paths_cannot_alias_a_replacement_character() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+        let path = Path::new(OsStr::from_bytes(b"vendor/\xff.txt"));
+        assert!(repository_path(path).is_err());
+        assert_eq!(
+            repository_path(Path::new("vendor/�.txt")).unwrap(),
+            "vendor/�.txt"
+        );
+    }
 
     #[test]
     fn resolves_bindings_without_the_present_literal_fallback() {
