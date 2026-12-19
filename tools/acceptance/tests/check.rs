@@ -610,9 +610,12 @@ fn every_cargo_target_source_must_be_listed_in_its_package() {
         let blocked = f.run(&["check", "--row", "first"], false, false);
         assert_eq!(blocked["rows"][0]["status"], "BLOCKED", "{blocked}");
     };
+    // Cargo keeps `..`; only an absolute path names the outside file as Git does.
+    let absolute = format!("[lib]\npath = '{}/shared/gate.rs'\n", f.0.display());
     for target in [
         "[[test]]\nname = 'gate'\npath = '../shared/gate.rs'\n",
         "[lib]\npath = '../shared/gate.rs'\n",
+        &absolute,
     ] {
         f.write("sample/Cargo.toml", &format!("{manifest}\n{target}"));
         check("shared/gate.rs");
