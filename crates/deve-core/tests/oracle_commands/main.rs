@@ -112,10 +112,12 @@ impl SplitMix64 {
     }
 }
 
-/// An open session, with the author the oracle bound at the same moment.
+/// An open session, with the key it was opened for and the author the oracle
+/// bound at the same moment.
 #[derive(Clone, Copy)]
 struct Held {
     session: Session,
+    key: SignerKey,
     author: Option<ActorId>,
 }
 
@@ -352,7 +354,7 @@ impl Case {
     /// oracle's decision; returns the outcome's label.
     fn check(
         &mut self,
-        session: &Session,
+        held: &Held,
         now_ms: Option<u64>,
         request: &RequestV1<'_>,
         decision: Decision,
@@ -362,11 +364,14 @@ impl Case {
         let mut request_id = [0; 16];
         request_id[..8].copy_from_slice(&self.next_request.to_be_bytes());
         let key = RequestKey {
-            creating_key: session.key(),
+            creating_key: held.key,
             request_id,
         };
         self.engine.test_set_clock(Box::new(move || now_ms));
-        let answer = self.engine.command(session, request_id, request).unwrap();
+        let answer = self
+            .engine
+            .command(&held.session, request_id, request)
+            .unwrap();
         let signed: Vec<_> = std::mem::take(&mut *self.log.0.lock().unwrap());
         let status = self.engine.request_status(key, request.digest()).unwrap();
         let CommandAnswer::Settled(answer) = answer else {
@@ -446,11 +451,15 @@ impl Case {
     }
 
     /// Opens a session; both sides must bind the same author.
-    fn open(&self, session: SignerKey) -> Held {
-        let author = self.world.session_author(key("K"), session);
-        let session = self.engine.open_session(session).unwrap();
-        assert_eq!(session.author(), author);
-        Held { session, author }
+    fn open(&self, with: SignerKey) -> Held {
+        let author = self.world.session_author(key("K"), with);
+        let session = self.engine.open_session(with).unwrap();
+        assert_eq!((session.key(), session.author()), (with, author));
+        Held {
+            session,
+            key: with,
+            author,
+        }
     }
 
     /// [`Self::create_in`] a session opened just before the command.
@@ -505,7 +514,7 @@ impl Case {
         let decision = self.world.create(&Create {
             repo: repo("R1"),
             host_key: key("K"),
-            session_key: held.session.key(),
+            session_key: held.key,
             session_author: held.author,
             author,
             branch: on,
@@ -518,7 +527,7 @@ impl Case {
         });
         let what =
             format!("{kind:?} {name:?} under {parent:?} on {on:?}, base {base:?}, now {now_ms:?}");
-        let label = self.check(&held.session, now_ms, &request, decision.clone(), &what);
+        let label = self.check(held, now_ms, &request, decision.clone(), &what);
         (decision, label)
     }
 }
@@ -566,7 +575,7 @@ fn scenario(seed_value: u64, seen: &mut Seen, facets: &mut BTreeMap<&'static str
             case.revoke(g);
         }
     }
-    sessions.extend([case.open(key("K")); 2]);
+    sessions.push(case.open(key("K")));
     let names = ["a", "b", "c"];
     let proposal = branch("B");
     for step in 0..24 {
@@ -649,7 +658,7 @@ fn scenario(seed_value: u64, seen: &mut Seen, facets: &mut BTreeMap<&'static str
             _ => actor("P"),
         };
         // The author a session opened at this cut would have.
-        let fresh = case.world.session_author(key("K"), held.session.key());
+        let fresh = case.world.session_author(key("K"), held.key);
         let now_ms = *rng.pick(&[
             None,
             Some(0),

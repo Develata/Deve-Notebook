@@ -138,6 +138,7 @@ impl Engine {
 
     /// Opens a session bound to `key`. For the host's own key it derives the
     /// author from the key's admitted, unrevoked grants, now and only now.
+    /// The caller has already proved possession of any other key.
     pub fn open_session(&self, key: SignerKey) -> Result<Session> {
         let author = self
             .store

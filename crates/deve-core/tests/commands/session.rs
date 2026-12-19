@@ -39,7 +39,7 @@ fn host_session(e: &Engine) -> Session {
 
 fn commits(e: &mut Engine, s: &Session, n: u8, r: &RequestV1<'_>) -> Receipt {
     let before = signatures();
-    let receipt = receipt(run_in(e, s, n, r));
+    let receipt = receipt(run_in(e, s, [n; 16], r));
     assert_eq!(receipt.state, ReceiptState::Committed);
     assert_eq!(signatures(), before + 1);
     receipt
@@ -49,7 +49,7 @@ fn commits(e: &mut Engine, s: &Session, n: u8, r: &RequestV1<'_>) -> Receipt {
 fn not_bound(e: &mut Engine, s: &Session, n: u8, r: &RequestV1<'_>) {
     let before = signatures();
     assert_eq!(
-        run_in(e, s, n, r),
+        run_in(e, s, [n; 16], r),
         CommandSettlement::Unrecorded(Code::AuthorNotBound)
     );
     assert_eq!(signatures(), before);
@@ -65,7 +65,7 @@ fn revoked(
     grants: &[(OpId, OpId)],
 ) -> Receipt {
     let before = signatures();
-    let refusal = receipt(run_in(e, s, n, r));
+    let refusal = receipt(run_in(e, s, [n; 16], r));
     assert_eq!(signatures(), before);
     let mut candidates: Vec<_> = grants
         .iter()
@@ -120,12 +120,12 @@ fn only_grant_revoked() {
     not_bound(&mut e, &late, 3, &two);
 
     admit(&mut e, &grant_to("P", 901, [rv].into()));
-    assert_eq!(receipt(run_in(&mut e, &s, 2, &two)), refusal);
+    assert_eq!(receipt(run_in(&mut e, &s, [2; 16], &two)), refusal);
     commits(&mut e, &s, 3, &two);
     let mut e = db.reopen(e);
     let s = host_session(&e);
-    assert_eq!(receipt(run_in(&mut e, &s, 2, &two)), refusal);
-    assert_eq!(receipt(run_in(&mut e, &s, 1, &create("one"))), first);
+    assert_eq!(receipt(run_in(&mut e, &s, [2; 16], &two)), refusal);
+    assert_eq!(receipt(run_in(&mut e, &s, [1; 16], &create("one"))), first);
 }
 
 /// A second grant names another author. The bound author goes on working and
@@ -239,9 +239,9 @@ fn resend_after_only_grant_revoked() {
     assert_eq!(late.author(), None);
     let before = signatures();
     for s in [&s, &late] {
-        assert_eq!(receipt(run_in(&mut e, s, 1, &r)), first);
+        assert_eq!(receipt(run_in(&mut e, s, [1; 16], &r)), first);
         assert_eq!(
-            run_in(&mut e, s, 1, &create("other")),
+            run_in(&mut e, s, [1; 16], &create("other")),
             CommandSettlement::Settled {
                 settlement: Settlement::RequestConflict,
                 commit: None
@@ -250,7 +250,7 @@ fn resend_after_only_grant_revoked() {
     }
     let mut e = db.reopen(e);
     let s = host_session(&e);
-    assert_eq!(receipt(run_in(&mut e, &s, 1, &r)), first);
+    assert_eq!(receipt(run_in(&mut e, &s, [1; 16], &r)), first);
     assert_eq!(signatures(), before);
 }
 
@@ -269,7 +269,7 @@ fn another_key_has_no_author() {
     assert_eq!((s.key(), s.author()), (key("D2"), None));
     let r = create("one");
     assert_eq!(
-        run_in(&mut e, &s, 1, &r),
+        run_in(&mut e, &s, [1; 16], &r),
         CommandSettlement::Unrecorded(Code::CommandNeedsHostSession)
     );
     assert_eq!(signatures(), 0);

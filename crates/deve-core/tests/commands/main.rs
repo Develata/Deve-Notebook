@@ -223,12 +223,17 @@ fn req(signer: &str, n: u8) -> RequestKey {
 /// One command in a session of its own, opened just before it.
 fn run(e: &mut Engine, k: RequestKey, r: &RequestV1<'_>) -> CommandSettlement {
     let session = e.open_session(k.creating_key).unwrap();
-    run_in(e, &session, k.request_id[0], r)
+    run_in(e, &session, k.request_id, r)
 }
 
-/// Request `[n; 16]` in an open session.
-fn run_in(e: &mut Engine, session: &Session, n: u8, r: &RequestV1<'_>) -> CommandSettlement {
-    let CommandAnswer::Settled(answer) = e.command(session, [n; 16], r).unwrap() else {
+/// One command in an open session.
+fn run_in(
+    e: &mut Engine,
+    session: &Session,
+    request_id: [u8; 16],
+    r: &RequestV1<'_>,
+) -> CommandSettlement {
+    let CommandAnswer::Settled(answer) = e.command(session, request_id, r).unwrap() else {
         panic!("unexpected field error")
     };
     answer

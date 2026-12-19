@@ -27,7 +27,8 @@ pub trait DeviceSigner {
 /// author. [`crate::Engine::open_session`] is the only way to make one, so a
 /// host cannot name an author. The author is read once, at open, and stays
 /// for the session's lifetime (S2 §1.2); grants are judged at each command's
-/// cut. It borrows nothing from the engine.
+/// cut. It borrows nothing from the engine, and is meaningful only for the
+/// engine that opened it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Session {
     pub(crate) key: SignerKey,
