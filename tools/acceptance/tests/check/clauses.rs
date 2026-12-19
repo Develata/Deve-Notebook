@@ -3,28 +3,19 @@ use super::Fixture;
 use serde_json::Value;
 use std::{fs, process::Command};
 
-fn row(id: &str) -> toml::Value {
+fn bind(f: &Fixture, id: &str, inputs: &str) {
     let matrix: toml::Table = include_str!("../../../../docs/acceptance/flows.toml")
         .parse()
         .unwrap();
-    matrix["flows"]
+    let row = matrix["flows"]
         .as_array()
         .unwrap()
         .iter()
         .find(|r| r["id"].as_str() == Some(id))
-        .unwrap()
-        .clone()
-}
-
-fn bind(f: &Fixture, id: &str, inputs: &str) {
-    let r = row(id);
-    bind_command(
-        f,
-        id,
-        inputs,
-        r["lane"].as_str().unwrap(),
-        r["external"].as_table().unwrap(),
-    );
+        .unwrap();
+    // Only the lane is the fixture's own, so a real row can move between
+    // lanes. Its reuse policy and evidence fields are under test here.
+    bind_command(f, id, inputs, "pr", row["external"].as_table().unwrap());
 }
 
 fn bind_command(f: &Fixture, id: &str, inputs: &str, lane: &str, external: &toml::Table) {
@@ -397,11 +388,10 @@ fn external_commands_cannot_pass_on_exit_status_alone() {
         .contains("running 0 tests")
     );
     let id = "paired";
-    let mut contract = toml::toml! { command = "cat response.json" };
-    contract.insert(
-        "fields".into(),
-        row("product_features")["external"]["fields"].clone(),
-    );
+    let contract = toml::toml! {
+        command = "cat response.json"
+        fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "selections", "dependency_trees"]
+    };
     bind_command(&f, id, "", "external", &contract);
     let external = f.run(&["check", "--row", id], true, false);
     assert_eq!(external["rows"][0]["status"], "NOT TESTED");

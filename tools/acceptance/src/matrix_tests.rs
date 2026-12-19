@@ -521,11 +521,6 @@ fn evidence_contracts_and_governing_paths() {
         "artifact",
     );
     rejects(
-        &changed("deve-ledger::command", "nopackage"),
-        "invalid_binary",
-        "package",
-    );
-    rejects(
         &format!("{VALID}\ninputs = [\".git/HEAD\"]"),
         "invalid_input",
         "file",
@@ -549,4 +544,38 @@ fn evidence_contracts_and_governing_paths() {
     assert_eq!(check(&p6).findings.len(), 3);
     let required = VALID.replace("lane = \"external\"", "lane = \"pr\"");
     rejects(&required, "external_lane", "required pr");
+}
+
+#[test]
+fn nextest_binary_ids_reject_malformed_parts() {
+    for id in [
+        "::gate",
+        " ::gate",
+        "pkg::",
+        "pkg:: ",
+        "pkg::bin/",
+        "pkg::bin/ ",
+        "pkg::/gate",
+        "pkg::bin/a/b",
+        "pkg::example/name",
+        "pkg::a::b",
+        "pkg:gate",
+        "pkg/bin",
+        r"pkg::bin/a\\b",
+        "pkg name",
+        "pkg::bin/ name",
+    ] {
+        rejects(
+            &changed("deve-ledger::command", id),
+            "invalid_binary",
+            "package",
+        );
+    }
+    for id in ["", " "] {
+        rejects(
+            &changed("deve-ledger::command", id),
+            "invalid_type",
+            "binary",
+        );
+    }
 }

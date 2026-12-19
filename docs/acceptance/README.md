@@ -31,7 +31,7 @@ item makes any remaining or reintroduced `planned` row for it a lint error, incl
 | `mode` | Required verification method from the ladder below. Changing it requires owner approval. |
 | `mode_reason` | Required for `review` and `manual`, forbidden otherwise. Explain in one sentence why no higher level works. |
 | `lane` | `pr` for routine checks, `linux+macos` for evidence on both OSes, `macos` for a Mac-specific check, or `external` for a dedicated run. A platform lane can also carry an external evidence contract. |
-| `tests` | Exact nextest keys `{ binary = "package::target", test = "module::function" }`. Top-level tests use the function name alone. Every listed key is required when the binding applies. |
+| `tests` | Exact nextest keys such as `{ binary = "deve", test = "module::function" }`. Use `package` for library unit tests (even when the library has a different name), `package::bin/name` for binary unit tests and `package::target` for integration tests. Top-level tests use the function name alone. The binary's short name must be unique in the workspace, so a package whose library and binary share a name must rename one before either is bound. Every listed key is required when the binding applies. |
 | `heavy` | Boolean, default `false`. Only valid with `tests`. Selects release builds with ignored tests included. |
 | `features` | Optional package-qualified Cargo features for the Rust binding, such as `["deve-ledger/store", "deve-ledger/testkit"]`. |
 | `packages` | Workspace package names for an automated command. Each includes the transitive workspace dependency closure. |
@@ -133,28 +133,47 @@ A directory with no tracked or non-ignored files contributes no file digests.
 Lint and check issue a nonfatal warning in stderr or the JSON `warnings` array.
 Declare ignored files individually when relying on a directory input.
 
-Lint scans tracked and non-ignored untracked Rust files throughout each bound package, including tests
-outside the selected binary. It checks literal `include_str!` and
-`include_bytes!` paths, `concat!` with `env!("CARGO_MANIFEST_DIR")` and
-literal `.join(...)` chains from the manifest directory. Simple local string
-bindings are recognized. Literal `#[path = "…"]` and `include!("…")` targets
-resolve from the declaring file. The tool follows these Rust source references
-across package boundaries in the workspace dependency closure and hashes the
-targets automatically. A target outside the repository is a finding.
+Lint starts from tracked and non-ignored untracked Rust files throughout each
+bound package and its workspace dependencies, including tests outside the
+selected binary. Every Cargo target source of those packages must lie in its
+package and be listed by Git. The scanner checks:
 
-For data reads, the scanner automatically adds the out-of-package regular files
-it records to every row whose dependency closure includes the scanned package.
-These files need no `inputs` entry, even when Git ignores them. The package
-file list covers tracked and non-ignored files. Declare ignored, untracked files
-inside the package explicitly, even for literal reads. This scan is lexical.
-Declare dynamic reads, generated paths and other macro expansions explicitly.
+- literal `include_str!` and `include_bytes!` paths;
+- `concat!` that starts with `env!("CARGO_MANIFEST_DIR")`, with its literals
+  joined;
+- literal `.join(...)` chains from `env!("CARGO_MANIFEST_DIR")`, or from a
+  `let`, `const` or `static` declared earlier in the file whose value contains
+  it and no `join`. A component is a string literal or an earlier simple
+  string binding;
+- literal `#[path = "…"]` and `include!("…")`, relative to the file containing
+  them. Those sources are followed recursively, across package boundaries,
+  with the file modules they declare.
+
+This is a lexical scan. It does not model inline module directories or
+`cfg_attr` paths, or expand arbitrary macros. Declare dynamic reads, generated
+paths and any inputs the scanner cannot resolve. A simple relative path without
+`..` may be absent. A reference that stops at a directory is a finding outside
+the package. Inside it, no regression file below that directory is exempt from
+the check after the run. A test that writes to a path the scanner recognizes
+changes its own input and is `BLOCKED`, so write output below `target/` or a
+temporary directory.
+
+Rust test rows automatically hash existing regular files found by these
+references anywhere in their package closure, including package-local data
+and files Git ignores. Command rows also hash references outside the scanning
+package. For commands, declare ignored, untracked files inside the package
+explicitly, even for literal reads.
 
 Declared inputs and normalized scanned paths must be UTF-8 repository-relative
 paths with forward slashes. They cannot contain `\` or `:`, empty components,
 `.`, `..` or a `.git` component at any depth (case-insensitive). A relative Rust
-reference may use `..` to reach another package. Lint rejects any symlink
-component below the repository root in a scanned data reference, including
-the file itself. The root may be reached through symlinks. Command input
+reference may use `..` to reach another package within the repository. Lint
+rejects a backslash in a recognized path literal without decoding escapes.
+The tool resolves the checkout root first, so a symlink to the checkout is
+allowed. Below that root, lint rejects symlink components in scanned package
+directories, Rust sources and code or data references, including the final
+file and components followed by `..`. Reference findings identify the source
+file relative to the repository. Command input
 directories cannot be redirected through symlinks. Planned and conditional
 commands can name future files and packages. They must exist before execution
 and when the row becomes required.
@@ -361,11 +380,15 @@ Sorted names are length-framed and paired with fixed-size digests. After
 classifying tests and commands, the tool checks the inputs again per row. Changed
 inputs are named and prevent a pass for the affected rows. Failures keep
 their test diagnostics. An unrelated dirty-state change does not block reuse.
-Scanned data is never exempt from this post-run comparison. A change to
-`<package>/proptest-regressions/<target>.txt` affects a test row if it binds
-`package::target`, declares the file in `inputs` or includes the file as scanned
-data anywhere in its package closure. Command rows compare the full input set.
-The next invocation still hashes the full package contents.
+Only the post-run comparison can exempt a newly created or modified
+`<package>/proptest-regressions/<target>.txt` for an unrelated integration
+target. The exemption never applies if the row binds `package::target`,
+declares the file in `inputs` or the scanner finds a reference to it anywhere
+in the row's package closure, including inside the file's own package.
+Binding `package` or `package::bin/name` protects every regression input of
+that package because unit seeds follow source paths. Nested regression files
+and removed inputs always count. Command rows compare the full input set.
+The next invocation still hashes the full input set.
 
 Linked worktrees share `<git common dir>/deve/acceptance-ledger/<row>/<fingerprint>.json`.
 A short file lock protects lookups, revocation and publication. If an executed

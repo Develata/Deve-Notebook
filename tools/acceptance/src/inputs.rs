@@ -1,4 +1,11 @@
-use crate::{Result, check::Row, environment, git, ledger::Source, matrix::Report, output, scan};
+use crate::{
+    Result,
+    check::Row,
+    environment, git,
+    ledger::Source,
+    matrix::{BinaryId, Report},
+    output, scan,
+};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -9,10 +16,15 @@ use std::{
 };
 
 #[derive(Deserialize)]
+struct Target {
+    src_path: PathBuf,
+}
+#[derive(Deserialize)]
 struct Package {
     name: String,
     features: BTreeMap<String, Vec<String>>,
     manifest_path: PathBuf,
+    targets: Vec<Target>,
     dependencies: Vec<Dependency>,
 }
 #[derive(Deserialize)]
@@ -42,7 +54,12 @@ impl Fingerprint {
         self.0
             .keys()
             .chain(after.0.keys())
-            .find(|k| self.0.get(*k) != after.0.get(*k) && workspace.affects(row, k))
+            // Removing an input is never a seed append. Its reference may
+            // no longer resolve in the post-run scan.
+            .find(|k| match after.0.get(*k) {
+                None => true,
+                Some(digest) => self.0.get(*k) != Some(digest) && workspace.affects(row, k),
+            })
             .cloned()
     }
 }
@@ -201,6 +218,7 @@ pub struct Workspace<'a> {
     pub target: PathBuf,
     dirs: BTreeMap<String, PathBuf>,
     edges: BTreeMap<PathBuf, Vec<PathBuf>>,
+    targets: BTreeMap<PathBuf, Vec<PathBuf>>,
     files: BTreeSet<String>,
     features: BTreeSet<String>,
     config: BTreeMap<String, CachedFile>,
@@ -225,12 +243,19 @@ impl<'a> Workspace<'a> {
             && !row.inputs.iter().any(|p| p == file)
             && let Some((package, _)) = self.dirs.iter().find(|(_, path)| path == &Path::new(dir))
         {
-            let binary = format!("{package}::{target}");
-            return row.tests.iter().any(|test| test.binary == binary)
+            return row
+                .tests
+                .iter()
+                .filter_map(|test| BinaryId::parse(&test.binary))
+                .any(|id| {
+                    id.package == package && id.integration.is_none_or(|name| name == target)
+                })
                 || self.closure(row).into_iter().any(|dir| {
-                    self.scanned[dir]
-                        .as_ref()
-                        .is_ok_and(|refs| refs.data.contains(file))
+                    self.scanned[dir].as_ref().is_ok_and(|refs| {
+                        refs.data.contains(file)
+                            || refs.code.contains(file)
+                            || refs.dirs.iter().any(|d| Path::new(file).starts_with(d))
+                    })
                 });
         }
         true
@@ -260,6 +285,7 @@ impl<'a> Workspace<'a> {
             ]))?)?;
         let mut dirs = BTreeMap::new();
         let mut edges = BTreeMap::<PathBuf, Vec<PathBuf>>::new();
+        let mut targets = BTreeMap::new();
         for p in meta.packages {
             let dir = p
                 .manifest_path
@@ -269,6 +295,10 @@ impl<'a> Workspace<'a> {
                 .to_owned();
             features.extend(p.features.keys().map(|f| format!("{}/{f}", p.name)));
             dirs.insert(p.name, dir.clone());
+            targets.insert(
+                dir.clone(),
+                p.targets.into_iter().map(|t| t.src_path).collect(),
+            );
             edges.insert(
                 dir,
                 p.dependencies
@@ -310,6 +340,7 @@ impl<'a> Workspace<'a> {
             target: meta.target_directory,
             dirs,
             edges,
+            targets,
             files,
             features,
             config,
@@ -335,12 +366,31 @@ impl<'a> Workspace<'a> {
     fn packages(&self, row: &Row) -> BTreeSet<&PathBuf> {
         row.tests
             .iter()
-            .filter_map(|k| self.dirs.get(k.binary.split("::").next().unwrap()))
+            .filter_map(|k| self.dirs.get(BinaryId::parse(&k.binary)?.package))
             .chain(row.packages.iter().filter_map(|p| self.dirs.get(p)))
             .collect()
     }
 
     fn scan_package(&self, dir: &Path) -> Result<scan::References> {
+        // Cargo can name a linked member for which Git lists no files.
+        scan::check_path(self.root, dir)?;
+        // One rule for every way Cargo can compile a source that the file
+        // list misses: ignored, nested in another repository, outside the
+        // package, or a member path that differs only in case.
+        for source in &self.targets[dir] {
+            let name = source
+                .strip_prefix(self.root)
+                .map_err(|_| format!("{}: target source outside repository", dir.display()))?
+                .to_string_lossy()
+                .replace('\\', "/");
+            if !Path::new(&name).starts_with(dir) || !self.files.contains(&name) {
+                return Err(format!(
+                    "{name}: target source must be in {} and listed by Git",
+                    dir.display()
+                )
+                .into());
+            }
+        }
         let mut found = scan::References::default();
         let mut todo: Vec<_> = self
             .files
@@ -349,13 +399,14 @@ impl<'a> Workspace<'a> {
             .cloned()
             .collect();
         while let Some(path) = todo.pop() {
-            let refs = scan::external(self.root, dir, Path::new(&path))?;
-            found.data.extend(refs.data);
-            for target in refs.code {
-                if found.code.insert(target.clone()) {
-                    todo.push(target);
-                }
+            if !found.code.insert(path.clone()) {
+                continue;
             }
+            let refs = scan::references(self.root, dir, Path::new(&path))
+                .map_err(|error| format!("{path}: {error}"))?;
+            found.data.extend(refs.data);
+            found.dirs.extend(refs.dirs);
+            todo.extend(refs.code);
         }
         Ok(found)
     }
@@ -431,7 +482,15 @@ impl<'a> Workspace<'a> {
             .collect();
         for dir in dirs {
             let refs = self.scanned[dir].as_ref().map_err(|e| e.to_string())?;
-            files.extend(refs.code.iter().chain(&refs.data).map(String::as_str));
+            // Rust tests include even ignored files they reference. Commands
+            // declare ignored package-local files explicitly.
+            files.extend(
+                refs.code
+                    .iter()
+                    .chain(&refs.data)
+                    .filter(|path| !row.tests.is_empty() || !Path::new(path).starts_with(dir))
+                    .map(String::as_str),
+            );
         }
         files.extend([
             "Cargo.toml",
@@ -521,7 +580,13 @@ impl<'a> Workspace<'a> {
                 let bytes = fs::read(&absolute).map_err(|e| format!("{path}: {e}"))?;
                 // Tool sources invalidate every row on edit, but their string
                 // literals are not environment reads by the package under test.
-                let names = if path.ends_with(".rs") && !path.starts_with("tools/acceptance/src/") {
+                let code = path.ends_with(".rs")
+                    || self
+                        .scanned
+                        .values()
+                        .flatten()
+                        .any(|refs| refs.code.contains(&path));
+                let names = if code && !path.starts_with("tools/acceptance/src/") {
                     scan::environment(std::str::from_utf8(&bytes)?, &self.present)
                 } else {
                     BTreeSet::new()
@@ -553,6 +618,16 @@ impl<'a> Workspace<'a> {
 mod tests {
     use super::*;
 
+    fn fingerprint_for(binary: &str, root: &Path) -> Result<Fingerprint> {
+        let mut row = Row::default();
+        row.tests.push(crate::check::Key {
+            binary: binary.into(),
+            test: "fixture".into(),
+        });
+        let mut workspace = Workspace::load(root, std::slice::from_ref(&row))?;
+        workspace.fingerprint(&row, &Source::read(root)?)
+    }
+
     /// The P5 diff tests read the reference digests through a
     /// `CARGO_MANIFEST_DIR` join; the row's fingerprint covers the file with
     /// no `inputs` entry.
@@ -561,19 +636,7 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
             .canonicalize()?;
-        let matrix: toml::Table =
-            fs::read_to_string(root.join("docs/acceptance/flows.toml"))?.parse()?;
-        let mut row: Row = matrix["flows"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|flow| flow["id"].as_str() == Some("diff_v1_tests"))
-            .unwrap()
-            .clone()
-            .try_into()?;
-        row.inputs.clear();
-        let mut workspace = Workspace::load(&root, std::slice::from_ref(&row))?;
-        let fp = workspace.fingerprint(&row, &Source::read(&root)?)?;
+        let fp = fingerprint_for("deve-core::diff", &root)?;
         let path = "docs/research/2026-12-15-p5-diff/trace_digests.json";
         let digest: [u8; 32] = Sha256::digest(fs::read(root.join(path))?).into();
         assert_eq!(fp.0.get(&format!("file {path}")), Some(&digest));
@@ -585,18 +648,7 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
             .canonicalize()?;
-        let matrix: toml::Table =
-            fs::read_to_string(root.join("docs/acceptance/flows.toml"))?.parse()?;
-        let row: Row = matrix["flows"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|flow| flow["id"].as_str() == Some("store_resend"))
-            .unwrap()
-            .clone()
-            .try_into()?;
-        let mut workspace = Workspace::load(&root, std::slice::from_ref(&row))?;
-        let fp = workspace.fingerprint(&row, &Source::read(&root)?)?;
+        let fp = fingerprint_for("deve-ledger::command", &root)?;
         for name in ["index", "trie"] {
             let path = format!("crates/deve-proto-bench/src/p1/{name}.rs");
             let digest: [u8; 32] = Sha256::digest(fs::read(root.join(&path))?).into();
