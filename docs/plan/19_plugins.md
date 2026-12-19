@@ -5,12 +5,16 @@
 - `Layer`: `Peripheral / Deferred`
 - `Status`: `Deferred`
 - `Version`: `0.0.1`
-- `Last Review`: `2026-08-25`
+- `Last Review`: `2026-12-19`
 - `Counterpart Feature`: `docs/features/17_plugins.md`
 - `Counterpart Acceptance`: `docs/acceptance-cases/10_plugins.md`
 - `Primary Code Areas`: `crates/core/src/plugin/`, `docs/plan/plugins/`
 
-> 本章不要求新增完整插件平台。AI Chat 归 `16_ai_agent`；Rhai/plugin-host 只能作为外围兼容运行时。未来扩展仅保留 Trusted External Agent Runtime 与 Calculation Runtime。MCP 不作为插件/运行时方向。
+> 本章不要求新增完整插件平台。AI Chat 归 `16_ai_agent`；Rhai/plugin-host 只能作为外围兼容运行时。本文所述执行型运行时扩展仅保留 Trusted External Agent Runtime 与 Calculation Runtime。MCP 不作为插件/运行时方向。
+
+### 长期编辑器扩展方向（非执行型 Runtime Plugin）
+
+2026-12-19 确认研究可选编辑器 Plugin：语法/解析、投影、语义命令、工具栏及局部公式编辑，按需启用；不要求为视觉或语法扩展启动执行型运行时。内容回写仍经 Ledger-aware authority 路径；禁用、缺失或失败时保留未知源码并明确降级，不默认放宽 Markdown whitelist，不获得隐式文件、网络或程序执行权限。具体注册、生命周期、扩展语法、资源隔离与授权合同待独立设计和验收；本章现行 Rhai/Trusted CLI/Calculation 约束及首发范围不变。渲染目标归 [10_rendering](10_rendering.md)，决策历史见 [ADR 0016](../adr/0016-embeddable-notebook-editor.md)。
 
 ## 1. 章节状态
 

@@ -5,7 +5,7 @@
 - `Layer`: `Application / UI Shell`
 - `Status`: `Current UI Contract`
 - `Version`: `0.0.1`
-- `Last Review`: `2026-08-26`
+- `Last Review`: `2026-12-19`
 - `Counterpart Feature`: `docs/features/03_rendering.md`
 - `Counterpart Acceptance`: `docs/acceptance-cases/03_rendering.md`
 - `Primary Code Areas`: `apps/web/src/editor/`, `apps/web/js/extensions/`, `apps/web/src/components/outline_render/`, `apps/cli/src/server/handlers/document/`
@@ -44,6 +44,10 @@
 - 任意 HTML、`==highlight==`、emoji shortcode、footnote、wikilink 的完整语义支持。
 - 真正跨超大文档的完整 virtual rendering；批量应用/渐进调度基础设施不得被等同于完整虚拟渲染引擎。
 - rendering settings 的完整 GUI 持久化。
+
+### 1.2 Long-term Optional Editor Composition（长期可选目标）
+
+保留 Source-first、Hybrid 与只读 Reading/Preview；不为宿主新增第二份权威正文或强制独立 WYSIWYG 路径。长期研究可选工具栏（语义命令映射为 Markdown delta）、局部公式编辑浮窗（仅回写对应 LaTeX 源码）、固定纸张与自动分页、批注及稳定锚点，以及显式启用的编辑器语法/渲染扩展。未知扩展应保留源文本并可降级为普通 Markdown 阅读；未启用扩展不扩大当前 whitelist。宿主可按需装配已有 Notebook 能力，Reading 视图禁止用户编辑不意味着已授权的程序化写入无法更新投影；所有写入仍走既有 authority 路径。独立的编辑器扩展区别于执行型 plugin runtime，见 [19_plugins](19_plugins.md)。这些是 extended target，不替代现行 baseline；具体合同、性能及验收待设计，决策历史见 [ADR 0016](../adr/0016-embeddable-notebook-editor.md)。
 
 ## 2. Authoritative Entities
 

@@ -5,7 +5,7 @@
 - `Layer`: `Foundation`
 - `Status`: `Current MUST`
 - `Version`: `0.0.3`
-- `Last Review`: `2026-07-16`
+- `Last Review`: `2026-12-19`
 - `Counterpart Feature`: `docs/features/02_positioning.md`
 - `Counterpart Acceptance`: `docs/acceptance-cases/02_positioning.md`
 - `Primary Code Areas`: `apps/cli/src/commands/`, `crates/core/src/ledger/manager/`
@@ -75,6 +75,10 @@
 *   **Non-Blocking Interaction (非阻塞交互)**: 核心 UI 线程 **MUST** 保持轻量。耗时操作 (Heavy Tasks) **MUST** 提交至 Job Queue，并支持 Cancel/Degrade (取消/降级)。
 *   **No Proprietary Format (无私有格式)**: Projection 层（用户对于 Projection Workspace 的可见视图）**MUST NOT** 引入破坏标准 Markdown 语义的私有语法。
 *   **Ignored Files Strategy (忽略策略)**：核心在外部文件摄入边界 **MUST** 先应用 `.deveignore` 与内置忽略规则；被忽略路径 **MUST NOT** 经 watcher、目录重扫或启动扫描进入 Ledger、tree projection 或 `pending_fs_ops`。受控应用内创建属于显式 authority 写入，**MUST NOT** 被 `.deveignore` 隐式拦截。
+
+### Long-term Optional Host Composition（长期可选宿主装配）
+
+发起人于 2026-12-19 确认可嵌入的完整 Notebook 为长期方向：独立产品定位、Ledger 权威及低资源目标不变，其他宿主可按需装配通用编辑器和 Notebook 能力，而不必强制初始化无关可选模块。Edubot Whiteboard 是预期第二个真实消费者，不向 Notebook core 引入课堂领域依赖。具体依赖边界、生命周期、持久化、写入资格和资源隔离须另行完成工程蓝图与验收；不是首发要求，不改变现行本地 repo、writer gate、Projection Locator 或同步合同。决策历史见 [ADR 0016](../adr/0016-embeddable-notebook-editor.md)。
 
 ### Plugin MAY（插件可选）
 

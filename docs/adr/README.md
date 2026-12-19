@@ -60,3 +60,4 @@ blueprint in `docs/plan/`.
 | [0013](./0013-immutable-repo-id-host-local-alias.md) | Immutable RepoId and host-local repo alias | Accepted |
 | [0014](./0014-ownership-aware-local-repo-removal.md) | Ownership-aware local repository removal | Accepted; wire-epoch portion amended by 0015 |
 | [0015](./0015-typed-idempotent-document-create.md) | Typed idempotent Document Create | Accepted |
+| [0016](./0016-embeddable-notebook-editor.md) | Embeddable Notebook and optional editor extensions | Accepted (long-term direction; implementation pending) |
