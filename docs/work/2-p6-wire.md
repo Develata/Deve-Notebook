@@ -96,7 +96,7 @@ So the member order a client chose never changes the answer. The one exception i
 | `field` | `Text` | The path from `params`, such as `at.frontier[2]`; `params` for the object itself. Only names of this document and indices, never a client's text. |
 | `rule` | `ParamRule` | The rule that failed |
 
-At `write.finish` the assembled bytes are called `request`. A failure of their strict decoding names `request`, or `request.version`, `request.form`, `request.method_version`, `request.merge`, `request.input` or `request.expected` where that field's own value is wrong. A command's own bound then names `request.name` and so on, in the order above.
+At `write.finish` the assembled bytes are called `request`. A failure of their strict decoding names `request`, or `request.version`, `request.form`, `request.method_version`, `request.merge`, `request.input` or `request.expected` where that field's own value is wrong: `Value` for the two versions, `Variant` for the others. An entry with no frame is `Length` on `request`. A command's own bound then names `request.name` and so on, in the order above.
 
 ### Type `ParamRule`
 
@@ -1705,27 +1705,27 @@ A client keeps a token and sends it back, and never reads it. The layouts are fi
 
 | Case | Bound | Widest |
 |---|---|---|
-| `stream.part` with one insert run, without its text | 1,148 | @stream_part |
-| `snapshot.part` with one run, without its text | 1,148 | @snapshot_part |
-| A continuation of `view.get` without its document array | 4,096 | @view_get |
-| A continuation of `view.checkout` without its document array | 4,096 | @view_checkout |
-| A continuation of `tree.resolve` without its components | 4,096 | @tree_resolve |
-| A continuation of `tree.list` | 4,096 | @tree_list |
-| A continuation of `history.list` | 4,096 | @history_list |
-| A continuation of `anchor.list`, its name escaped | 4,096 | @anchor_list |
-| A continuation of `identity.grants` | 4,096 | @identity_grants |
-| A continuation of `branch.alias.list` | 4,096 | @alias_list |
-| `request.detail` | 4,096 | @request_detail |
-| `request.missing` | 4,096 | @request_missing |
-| `frontier.heads` | 4,096 | @frontier_heads |
-| 30,000 document IDs, as an array | 2,010,001 | @docs |
-| A write's answer with a full receipt and `next_base` | 262,144 | @receipt |
-| A page of 1,024 ops of `request.detail` | 2,097,152 | @detail_ops |
-| The answer to the widest `view.inclusion` call | 2,097,152 | @inclusion |
-| One `anchor.list` row with its page | 2,097,152 | @anchor_row |
-| One fragment of `identity.grants` without its slices | 4,096 | @grant_fragment |
-| One fragment of `history.list` without its slices | 4,096 | @history_fragment |
-| `AmbiguousPath` without its candidates | 8,192 | @ambiguous |
+| `stream.part` with one insert run, without its text | 1,148 | 374 |
+| `snapshot.part` with one run, without its text | 1,148 | 357 |
+| A continuation of `view.get` without its document array | 4,096 | 473 |
+| A continuation of `view.checkout` without its document array | 4,096 | 478 |
+| A continuation of `tree.resolve` without its components | 4,096 | 488 |
+| A continuation of `tree.list` | 4,096 | 868 |
+| A continuation of `history.list` | 4,096 | 675 |
+| A continuation of `anchor.list`, its name escaped | 4,096 | 2,002 |
+| A continuation of `identity.grants` | 4,096 | 507 |
+| A continuation of `branch.alias.list` | 4,096 | 283 |
+| `request.detail` | 4,096 | 425 |
+| `request.missing` | 4,096 | 379 |
+| `frontier.heads` | 4,096 | 258 |
+| 30,000 document IDs, as an array | 2,010,001 | 2,010,001 |
+| A write's answer with a full receipt and `next_base` | 262,144 | 180,594 |
+| A page of 1,024 ops of `request.detail` | 2,097,152 | 88,248 |
+| The answer to the widest `view.inclusion` call | 2,097,152 | 1,381,740 |
+| One `anchor.list` row with its page | 2,097,152 | 109,186 |
+| One fragment of `identity.grants` without its slices | 4,096 | 1,293 |
+| One fragment of `history.list` without its slices | 4,096 | 630 |
+| `AmbiguousPath` without its candidates | 8,192 | 6,567 |
 
 ## The examples
 
@@ -1735,8 +1735,11 @@ Each entry of `examples.json` is one exchange: what the client sends, and what t
 - **`class`** is `host` or `codec`.
   - A `host` example can be replayed. It names its `store`, the `session`, the examples to run `before` it, and any limit that is not the default. The stores are P5's ([the vector set](../research/2026-12-15-p5-vectors/README.md)), with every op signed by its own test seed.
   - A `codec` example shows a form that needs a state the fixtures do not have. A test decodes and encodes it, and no host sends it.
-- **`send`** is the call, or **`raw`** its exact text where the spelling is the point.
-- **`reply`**, **`pushes`** and **`close`** are what comes back.
+- **`send`** is the call, or **`raw`** its exact text where the spelling is the point. `binary` sends that text as a binary message. `size` stands for a message of so many bytes. `fill` puts the base64 of so many zero bytes at a path of `send`.
+- **`use`** replaces a value of `send` by the one an earlier example's actual reply had there, for the volatile ones.
+- **`reply`**, **`pushes`** and **`close`** are what comes back. `http` is a refused upgrade, and `pipe` a line of a starting host.
+- **`limits`** fixes a value that a test host takes as a knob: the `challenge`, a page cut after `page_rows` rows, the number of `connections` or `subscriptions`, or `clock` (null: none).
+- **`method`** types a reply that has no call, and **`covers`** names the rule or form the example is there for.
 - **`volatile`** lists the paths whose values a replay compares by type only: `challenge`, `instance`, `judgment`, `frontier_ref`, cursors and `received_ms_local`.
 - **The `host` replies are derived from the specs, not observed.** The first run through a real host (parts 4 to 8) tests them. A wrong one is corrected here, as a change to this spec.
 
@@ -1769,4 +1772,8 @@ python3 docs/research/2026-12-19-p6-host-ipc/wire/check.py
 python3 docs/research/2026-12-19-p6-host-ipc/wire/check.py --controls
 ```
 
-The first reads this document, S2's catalog and code list, and `crates/deve-model/src/code.rs`, then every example. The second damages the examples and the document one rule at a time, and fails unless each damage is found.
+The first reads this document, S2's catalog and code list, and `crates/deve-model/src/code.rs`, then every example. It decodes each message by the tables, in the order of checks above. It recomputes the digests, the fingerprints, the tokens' checksums and queries, the session proof's message, and the answers of the multipart calls. It fails unless every method, result form, code and refusal of S2 §4.2 has an example.
+
+The second damages the document, its sources and the examples, one rule at a time. Each damage must be found by the rule it breaks.
+
+**What it does not check:** signatures, the IDs of the ops a command builds, what a read returns, and the limits of a running host. Those wait for the real host (parts 4 to 8).
