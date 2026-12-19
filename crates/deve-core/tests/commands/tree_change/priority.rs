@@ -190,8 +190,10 @@ fn restore_parent_before_destination() {
     c.change(n, d, "x");
     c.change(a, TRASH, "A");
     c.reject(restore(b, n, a), Code::NodeChangedParent, &[n]);
-    c.change(d, TRASH, "D");
     c.achieved(restore(b, n, d));
+    // Trashed again, with its new directory.
+    c.change(d, TRASH, "D");
+    c.reject(restore(b, n, d), Code::NodeNotPlacedDst, &[d]);
 }
 
 #[test]

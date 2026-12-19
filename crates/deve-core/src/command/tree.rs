@@ -93,8 +93,11 @@ pub(super) fn in_base(
     })
 }
 
+// Under `TRASH`, itself or through an ancestor. A path that ends at a node
+// without a position is broken too, but not in `TRASH`.
 fn trashed(tree: &TreeView, node: NodeId) -> bool {
-    tree.node(node)
+    broken_path(tree, node)
+        .and_then(|broken| tree.node(broken))
         .is_some_and(|entry| entry.parent == NodeId::TRASH)
 }
 
@@ -277,7 +280,7 @@ impl Trees<'_, '_> {
 
     fn delete(&mut self, node: NodeId, kind: NodeKind) -> Result<Judgment> {
         let current = self.current;
-        if broken_path(current, node).is_some_and(|broken| trashed(current, broken)) {
+        if trashed(current, node) {
             return Ok(Achieved);
         }
         let before = self.before()?;

@@ -7,7 +7,7 @@
 use super::*;
 use deve_core::{At, Node, Scope, SnapshotPage};
 use deve_model::IntentKey;
-use oracle::change::{AliasWrite, Change, NewAnchor, TreeChange};
+use oracle::change::{AliasWrite, Change, NewAnchor, TreeChange, above};
 use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -390,12 +390,10 @@ fn tree_scenario(seed_value: u64, seen: &mut Outcomes, facets: &mut Facets) {
         if method == 4 && base.iter().all(|h| case.world.ops.contains_key(h)) {
             // Mostly a node that `B` shows in `TRASH`.
             let past = case.world.closure_all(base.iter().copied());
-            let trashed: Vec<NodeId> = case
-                .world
-                .tree_at(&past, on)
-                .into_iter()
-                .filter(|(_, (p, _, _))| *p == NodeId::TRASH)
-                .map(|(n, _)| n)
+            let tree = case.world.tree_at(&past, on);
+            let trashed = tree.keys().copied();
+            let trashed: Vec<NodeId> = trashed
+                .filter(|n| above(&tree, *n).contains(&NodeId::TRASH))
                 .collect();
             if !trashed.is_empty() && rng.below(5) != 0 {
                 node = *rng.pick(&trashed);
@@ -446,6 +444,9 @@ fn tree_scenario(seed_value: u64, seen: &mut Outcomes, facets: &mut Facets) {
                 }
                 if name == "delete" && tree[&node].0 != NodeId::ROOT {
                     reached("a nested node deleted");
+                }
+                if name == "restore" && tree[&node].0 != NodeId::TRASH {
+                    reached("restored out of a trashed directory");
                 }
             }
             Decision::Refused("NameExists", Detail::TreePositions(v)) if v.len() > 2 => {
@@ -522,6 +523,7 @@ fn tree_commands_against_oracle() {
         "committed on the proposal",
         "committed at a stale base",
         "a nested node deleted",
+        "restored out of a trashed directory",
         "NameExists, several holders",
         "a named node without a position",
         "a path broken above the named node",

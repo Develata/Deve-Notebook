@@ -12,17 +12,41 @@ fn node_and_destination_under_trash() {
     c.achieved(mv(b, n, TRASH));
 }
 
+/// One file comes out of a trashed directory, and the directory stays there.
 #[test]
-fn restore_requires_direct_trash_in_b_and_c() {
+fn restore_out_of_a_trashed_directory() {
+    let (mut c, a, d, n, _) = setup();
+    let left = c.doc(a, "left");
+    c.change(a, TRASH, "A");
+    let b = c.head;
+    c.reject(restore(b, n, a), Code::NodeNotPlacedDst, &[a]);
+    let mut c = c.apply(restore(b, n, d), n, d, "x");
+    assert_eq!(resolve(&mut c.e, ROOT, &["D", "x"]), n);
+    assert_eq!(resolve(&mut c.e, TRASH, &["A"]), a);
+    assert_eq!(resolve(&mut c.e, TRASH, &["A", "left"]), left);
+}
+
+#[test]
+fn restore_to_a_trashed_parent_or_to_trash() {
     let (mut c, a, d, n, _) = setup();
     c.change(a, TRASH, "A");
-    c.reject(restore(c.head, n, d), Code::NotTrashedInBase, &[n]);
     c.change(n, TRASH, "x");
     let b = c.head;
     c.reject(restore(b, n, TRASH), Code::NodeNotPlacedDst, &[TRASH]);
+    // Back in its directory, and as hidden as before.
     c.change(n, a, "x");
-    c.reject(restore(b, n, d), Code::NodeChangedParent, &[n]);
+    c.reject(restore(b, n, a), Code::NodeNotPlacedDst, &[a]);
+    c.apply(restore(b, n, d), n, d, "x");
+}
+
+#[test]
+fn directory_concurrently_restored() {
+    let (mut c, a, d, n, _) = setup();
+    c.change(a, TRASH, "A");
+    let b = c.head;
+    c.change(a, ROOT, "A");
     c.achieved(restore(b, n, a));
+    c.reject(restore(b, n, d), Code::NodeChangedParent, &[n]);
 }
 
 #[test]
@@ -138,6 +162,14 @@ fn restored_into_a_directory_without_a_position() {
     c.change(n, TRASH, "x");
     let b = c.head;
     c.change(n, a, "x");
+    c.undo(a);
+    c.achieved(restore(b, n, a));
+
+    // The same, with the node in `TRASH` through its directory.
+    let (mut c, a, _, n, _) = setup();
+    c.change(a, TRASH, "A");
+    let b = c.head;
+    c.undo(NodeId(b.0));
     c.undo(a);
     c.achieved(restore(b, n, a));
 }

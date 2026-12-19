@@ -2447,12 +2447,14 @@ tests = [
   { binary = "deve-core::commands", test = "tree_change::states::concurrently_restored" },
   { binary = "deve-core::commands", test = "tree_change::states::creation_undone_in_c_then_both_then_b" },
   { binary = "deve-core::commands", test = "tree_change::states::descendants_gained_only_including_subtrees" },
+  { binary = "deve-core::commands", test = "tree_change::states::directory_concurrently_restored" },
   { binary = "deve-core::commands", test = "tree_change::states::every_duplicate_holder" },
   { binary = "deve-core::commands", test = "tree_change::states::gained_under_a_directory_without_a_position" },
   { binary = "deve-core::commands", test = "tree_change::states::lazy_tree_materialization" },
   { binary = "deve-core::commands", test = "tree_change::states::lost_descendant_is_safe" },
   { binary = "deve-core::commands", test = "tree_change::states::node_and_destination_under_trash" },
-  { binary = "deve-core::commands", test = "tree_change::states::restore_requires_direct_trash_in_b_and_c" },
+  { binary = "deve-core::commands", test = "tree_change::states::restore_out_of_a_trashed_directory" },
+  { binary = "deve-core::commands", test = "tree_change::states::restore_to_a_trashed_parent_or_to_trash" },
   { binary = "deve-core::commands", test = "tree_change::states::restore_to_unplaced_destination" },
   { binary = "deve-core::commands", test = "tree_change::states::restored_into_a_directory_without_a_position" },
   { binary = "deve-core::commands", test = "tree_change::states::source_under_trash_with_a_live_destination" },
@@ -3378,6 +3380,25 @@ tests = [
 ]
 
 [[flows]]
+id = "engine_tree_restore_through_ancestor"
+outcome = "Given a file inside a directory that is in TRASH, restoring the file to a live directory places it there, and after reopen the directory and its other files are still in TRASH."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-s2.md#Errata after D52"
+quote = "under `TRASH`, itself or through an ancestor, in `B` and in `C` alike"
+covers = ["C6", "T8", "tree.restore"]
+state = "required"
+mode = "automated"
+lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "tree_change::states::restore_out_of_a_trashed_directory" },
+]
+
+[[flows]]
 id = "engine_tree_not_trashed"
 outcome = "Given a restore of a node live in B, the engine returns NotTrashedInBase and a fresh read finds the tree unchanged."
 surface = "engine"
@@ -3394,7 +3415,6 @@ features = ["deve-core/testkit"]
 inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "tree_change::priority::restore_base_before_current" },
-  { binary = "deve-core::commands", test = "tree_change::states::restore_requires_direct_trash_in_b_and_c" },
 ]
 
 [[flows]]

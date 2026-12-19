@@ -51,7 +51,7 @@ pub struct AliasWrite<'a> {
 }
 
 /// The nodes above `n`, from its parent up, as far as the tree goes.
-fn above(tree: &Tree, n: NodeId) -> Vec<NodeId> {
+pub fn above(tree: &Tree, n: NodeId) -> Vec<NodeId> {
     let mut path = Vec::new();
     let mut at = n;
     while let Some((parent, _, _)) = tree.get(&at) {
@@ -104,6 +104,8 @@ impl World {
             nodes.push(n);
             Err(("NameExists", nodes))
         };
+        // Itself or through an ancestor.
+        let trashed = |t: &Tree| above(t, n).contains(&NodeId::TRASH);
         match change {
             Change::Rename(new) => {
                 placed("NodeNotPlaced:node", n)?;
@@ -118,8 +120,7 @@ impl World {
                 Ok(Some((*dir, new.to_string())))
             }
             Change::Move(NodeId::TRASH) | Change::Delete => {
-                // Under `TRASH`: the node that breaks its path is in it.
-                if above(c, n).contains(&NodeId::TRASH) {
+                if trashed(c) {
                     return Ok(None);
                 }
                 if parent(c) != parent(b) {
@@ -156,10 +157,10 @@ impl World {
                 Ok(Some((dst, name)))
             }
             Change::Restore(dst) => {
-                if parent(b) != Some(NodeId::TRASH) {
+                if !trashed(b) {
                     return Err(("NotTrashedInBase", vec![n]));
                 }
-                if parent(c) != Some(NodeId::TRASH) {
+                if !trashed(c) {
                     if parent(c) == Some(dst) {
                         return Ok(None);
                     }
