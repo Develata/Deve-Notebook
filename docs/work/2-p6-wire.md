@@ -1,6 +1,6 @@
 # Phase 2 P6, part 0: the wire document (`deve.v1`)
 
-- **Status: draft r4, after the third review** ([record](../research/2026-12-19-p6-host-ipc/review-wire-r3.md)). Part 0 of [2-p6.md](2-p6.md) (D71). `codex-reviewer` reviews it, then the owner answers ["Choices made here"](#choices-made-here), before part 1 starts. After that, a change to this document or its examples is a change to P6's spec.
+- **Status: settled on 2026-12-20 (D71, D72).** Part 0 of [2-p6.md](2-p6.md). The fourth review found no blocker ([record](../research/2026-12-19-p6-host-ipc/review-wire-r4.md), [what changed after it](../research/2026-12-19-p6-host-ipc/review-wire-r4-fixes.md)). A change to this document or its examples is a change to P6's spec.
 - **What it fixes:** the JSON of every call, result, error and push between a client and `deve host`, and the state after every refusal. What a call means is S2's ([2-s2.md](2-s2.md)) and P6's, cited here and not restated.
 - **The examples:** [`wire/examples.json`](../research/2026-12-19-p6-host-ipc/wire/examples.json), written by `gen.py`.
 - **The checker:** [`wire/check.py`](../research/2026-12-19-p6-host-ipc/wire/check.py). It reads the tables of this document as the schema, replays the examples on a model of the host, and shares no code with `gen.py` (["Checks"](#checks)).
@@ -1834,7 +1834,7 @@ The `host` replies are derived from the specs, twice: by `gen.py` and by the che
 
 ## Choices made here
 
-S2 and P6 leave these open, and they are behaviour, not spelling. Each stands only if the owner accepts it.
+S2 and P6 leave these open, and they are behaviour, not spelling. The owner waived a review of P6 part 0's open points (D72), so Claude took each answer below and listed them to the owner, who may change any. D72 names W1 to W25. W26 and W27 came out of the second and third reviews and were taken the same way.
 
 | # | Choice | Why |
 |---|---|---|

@@ -1485,6 +1485,14 @@ def streams():
        send=call("stream.close", {"subscription": 1}, "c4"), reply=done("c4"), volatile=svol,
        pushes=snapshot(2, v1, [updated], 1024 + 2 * 32 + 128 + 5 + 2 * 72, cur1),
        note="W27. The second snapshot includes commit 5. No live change repeats it.", **C)
+    ex("stream.close.waiting", before=queued, limits={"window_min_bytes": small},
+       send=call("stream.close", {"subscription": 2}, "c3"), reply=done("c3"), note="It ends before its snapshot starts.", **C)
+    ex("stream.ack.after-waiting", before=queued + ["stream.close.waiting"], limits={"window_min_bytes": small},
+       volatile=["pushes[0].params.cursor"], send=call("stream.ack", dict(ack, consumed_message="2"), "c4"), reply=done("c4"),
+       pushes=whole[2:], note="The running snapshot goes on where it was.", **C)
+    ex("stream.ack.after-end", before=queued + ["stream.close.waiting", "stream.ack.after-waiting"],
+       limits={"window_min_bytes": small}, send=call("stream.ack", dict(ack, consumed_message="3"), "c5"), reply=done("c5"),
+       note="It ran once. Nothing follows.", **C)
 
     spent = sum(lengths)
     zero = {"window_min_bytes": spent}
@@ -1496,6 +1504,17 @@ def streams():
     ex("stream.ack.paused", before=["stream.open.full", "stream.commit.paused"], limits=zero,
        send=call("stream.ack", ack, "c3"), reply=done("c3"), volatile=end(1),
        pushes=change(1, 4, [edits], cur1, v1), note="The acknowledgement lets the host pull commit 5.", **C)
+    part1 = size1 - 2 * 32  # the commit's charge before its end names two heads
+    unread = dict(zero, snapshot_bytes=part1 - 1)
+    ex("stream.open.full-low", limits=unread, send=call("stream.open", dict(open_, window_bytes=spent)),
+       reply=begun(1, spent), volatile=svol, pushes=whole, **C)
+    ex("stream.commit.unread", before=["stream.open.full-low"], limits=unread, send=call("doc.edit", p, "c2"),
+       use={"params.base": "stream.open.full-low#pushes[0].params.version.heads"},
+       reply=at("c2", edit_answer(p)), volatile=[REF2],
+       note="The commit is too large. Without credit the host has not read it, so it sends no reset.", **C)
+    ex("stream.ack.unread", before=["stream.open.full-low", "stream.commit.unread"], limits=unread,
+       send=call("stream.ack", ack, "c3"), reply=done("c3"),
+       pushes=[push("stream.reset", subscription=1, message="4", code="CursorInvalid:Evicted", detail={})], **C)
 
     # Resets.
     reset = lambda sub, m, code, detail=None: push("stream.reset", subscription=sub, message=str(m), code=code, detail=detail or {})
@@ -1508,12 +1527,12 @@ def streams():
     ex("stream.reset.commit", before=["stream.reset.commit.open"], limits={"snapshot_bytes": size1 - 1}, send=call("doc.edit", p, "c2"),
        reply=at("c2", edit_answer(p)), volatile=[REF2], pushes=[reset(1, 4, "CursorInvalid:Evicted")],
        note="W6: the commit's staged size is one over the limit. The edit itself is kept.", **C)
-    low = {"window_min_bytes": spent + 1, "snapshot_bytes": size1 - 1}
+    low = {"window_min_bytes": spent + 1, "snapshot_bytes": part1 - 1}
     ex("stream.open.one-byte", limits=low, send=call("stream.open", dict(open_, window_bytes=spent + 1)),
        reply=begun(1, spent + 1), volatile=svol, pushes=whole, note="The snapshot leaves one byte of credit.", **C)
     ex("stream.reset.one-byte", before=["stream.open.one-byte"], limits=low, send=call("doc.edit", p, "c2"),
        reply=at("c2", edit_answer(p)), volatile=[REF2], pushes=[reset(1, 4, "CursorInvalid:Evicted")],
-       note="One byte lets the host pull the page and find the commit too large. The 126-byte reset needs no credit.", **C)
+       note="One byte lets the host pull the page. The part alone is over the limit. The 126-byte reset needs no credit.", **C)
     empty = version([])
     earlier = dict(resume, scope="tree", cursor=cursor(before[:2], empty), frontier_fingerprint=empty["fingerprint"])
     ex("stream.resume.reset", limits={"snapshot_bytes": 1056}, send=call("stream.resume", earlier), reply=begun(),
