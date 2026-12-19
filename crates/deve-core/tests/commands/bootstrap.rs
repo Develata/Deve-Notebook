@@ -36,8 +36,9 @@ fn entry_on_uninitialized_store() {
     for frames in [vec![t.as_slice()], vec![&g, &t], vec![b"bad"]] {
         let k = req("K", 1);
         let r = RequestV1::signed_entry(repo("R1"), &frames).unwrap();
+        let session = e.open_session(k.creating_key).unwrap();
         assert!(matches!(
-            e.command(k.creating_key, k.request_id, &r),
+            e.command(&session, k.request_id, &r),
             Err(CommandError::SignedEntry)
         ));
         assert_eq!(entry(&mut e, k, &frames), Settlement::NotInitialized);

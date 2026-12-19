@@ -1,12 +1,14 @@
 //! The repository's single writer and its product read handle.
 
 use crate::cache::{ViewWork, Views};
-use crate::{CommandAnswer, CommandError, DeviceSigner, Scope, Subscription, command};
+use crate::{CommandAnswer, CommandError, DeviceSigner, Scope, Session, Subscription, command};
 use deve_ledger::store::codec::RequestKey;
 use deve_ledger::store::{
-    Clock, CommandCut, CommandSettlement, CommitInfo, DeliverySlice, DeliverySliceLimits,
-    FramePlan, Prepared, Reader, Result, Settlement, Store,
+    Clock, CommandSettlement, CommitInfo, DeliverySlice, DeliverySliceLimits, Reader, Result,
+    Settlement, Store,
 };
+#[cfg(feature = "testkit")]
+use deve_ledger::store::{CommandCut, FramePlan, Prepared};
 use deve_model::{BranchId, RepoId};
 use deve_model::{
     SignerKey,
@@ -134,11 +136,22 @@ impl Engine {
         Ok(settlement)
     }
 
+    /// Opens a session bound to `key`. For the host's own key it derives the
+    /// author from the key's admitted, unrevoked grants, now and only now.
+    /// The caller has already proved possession of any other key.
+    pub fn open_session(&self, key: SignerKey) -> Result<Session> {
+        let author = self
+            .store
+            .identity_author(key)?
+            .session_author(self.signer.public_key(), key);
+        Ok(Session { key, author })
+    }
+
     /// Checks fields before consulting the writer. The injected clock returns
     /// Unix milliseconds, or None if this host has no usable wall clock.
     pub fn command(
         &mut self,
-        session_key: SignerKey,
+        session: &Session,
         request_id: [u8; 16],
         request: &RequestV1<'_>,
     ) -> std::result::Result<CommandAnswer, CommandError> {
@@ -156,7 +169,7 @@ impl Engine {
         }
         let now = (self.clock)();
         let key = RequestKey {
-            creating_key: session_key,
+            creating_key: session.key,
             request_id,
         };
         let settlement =
@@ -168,9 +181,9 @@ impl Engine {
                     builder.prepare(
                         &cut,
                         &self.views,
-                        command::Session {
+                        command::Call {
                             signer: self.signer.as_ref(),
-                            key: session_key,
+                            session: *session,
                             author: method.author(),
                             repo: request.repo,
                             now,
@@ -180,7 +193,9 @@ impl Engine {
         Ok(CommandAnswer::Settled(self.finish_command(settlement)?))
     }
 
-    /// Settles a command prepared at the store's writer cut.
+    /// Settles a command prepared by the caller at the store's writer cut. It
+    /// skips every check [`Engine::command`] makes, so only tests may have it.
+    #[cfg(feature = "testkit")]
     pub fn settle_command<'a, P: FramePlan>(
         &mut self,
         key: RequestKey,
