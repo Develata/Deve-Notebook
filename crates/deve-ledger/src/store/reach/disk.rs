@@ -474,33 +474,16 @@ impl<'a, T: ReadableTable<Key, Value>> Query<'a, T> {
         Ok(false)
     }
 
-    fn members(&self, set: &Frontier) -> Result<Vec<Row>> {
-        debug_assert_eq!(self.index, Index::L);
-        set.iter().map(|&id| self.row(id)).collect()
-    }
-
-    /// The entries [`Self::maxima`] visits.
-    pub(in crate::store) fn entries(&self, set: &Frontier) -> Result<u64> {
-        super::entries(self, &self.members(set)?)
-    }
-
-    /// The members that no other member covers, and the entries visited.
-    pub(in crate::store) fn maxima(&self, set: &Frontier) -> Result<(Frontier, u64)> {
-        let mut visited = 0;
-        let kept = super::maxima(self, &self.members(set)?, || visited += 1)?;
-        let kept = set
-            .iter()
-            .zip(kept)
-            .filter_map(|(&id, kept)| kept.then_some(id));
-        Ok((kept.collect(), visited))
-    }
-
     pub(in crate::store) fn antichain(
         &self,
         frontier: &Frontier,
         force: Option<Check>,
     ) -> Result<bool> {
-        let members = self.members(frontier)?;
+        debug_assert_eq!(self.index, Index::L);
+        let members = frontier
+            .iter()
+            .map(|&id| self.row(id))
+            .collect::<Result<Vec<_>>>()?;
         let check = match force {
             Some(check) => check,
             None => super::antichain_choice(self, &members)?,

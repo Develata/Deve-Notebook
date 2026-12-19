@@ -1206,11 +1206,8 @@ fn command_publishes_hot_only_after_successful_commit() {
     store.test_check_hot().unwrap();
 }
 
-/// The maxima, by height, by the scan of the index and as the store chooses,
-/// against closures kept here, over random subsets of a history of two documents
-/// whose ops also name each other's through `auth_deps`. The choice never costs
-/// more probes than the rule by height, nor visits more entries than that has
-/// probes.
+/// The maxima against closures kept here, over random subsets of a history of
+/// two documents whose ops also name each other's through `auth_deps`.
 #[test]
 fn maxima_of_random_sets_match_explicit_closures() {
     let world = World::build();
@@ -1283,34 +1280,9 @@ fn maxima_of_random_sets_match_explicit_closures() {
         .unwrap();
     store
         .settle_command(request("D1", 1), repo("R1"), [1; 32], CLOCK, |cut| {
-            let (mut antichains, mut scans) = (0, 0);
             for set in &sets {
-                let cost = |budget: Option<u64>| {
-                    let before = cut.reads();
-                    let got = match budget {
-                        Some(n) => cut.test_maximal_within(&named(set), n)?,
-                        None => cut.maximal_l(&named(set))?,
-                    };
-                    assert_eq!(got, Some(named(&maxima(set))), "{budget:?}");
-                    let after = cut.reads();
-                    Ok::<_, StoreError>((
-                        after.membership - before.membership,
-                        after.maxima_entries - before.maxima_entries,
-                    ))
-                };
-                let (by_height, none) = cost(Some(u64::MAX))?;
-                assert_eq!(none, 0);
-                assert_eq!(cost(Some(0))?.0, 0, "the scan probes nothing");
-                let (probes, entries) = cost(None)?;
-                assert!(probes <= by_height && entries <= by_height);
-                if by_height <= set.len() as u64 {
-                    assert_eq!((probes, entries), (by_height, 0));
-                }
-                antichains += usize::from(set.len() > 1 && maxima(set) == *set);
-                scans += usize::from(entries > 0);
+                assert_eq!(cut.maximal_l(&named(set))?, Some(named(&maxima(set))));
             }
-            assert!(antichains > 50, "{antichains}");
-            assert!(scans > 50, "{scans}");
             Ok(Prepared::<Plan<'_>>::Unrecorded(Code::ClockUnavailable))
         })
         .unwrap();

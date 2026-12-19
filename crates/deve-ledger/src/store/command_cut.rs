@@ -104,8 +104,6 @@ reads! {
     membership,
     /// L maxima queries.
     maxima,
-    /// Ancestry index entries visited by L maxima queries.
-    maxima_entries,
     /// Branch heads queries.
     heads,
     /// Intent member queries.
@@ -255,25 +253,8 @@ impl<'cut> CommandCut<'cut> {
 
     /// Inclusion-maximal members under L, or `None` if any member is not admitted.
     pub fn maximal_l(&self, set: &Frontier) -> Result<Option<Frontier>> {
-        self.maximal_within(set, None)
-    }
-
-    /// [`Self::maximal_l`] with this many probes before the scan of the index,
-    /// so that a test can compare the two rules.
-    #[cfg(feature = "testkit")]
-    pub fn test_maximal_within(&self, set: &Frontier, budget: u64) -> Result<Option<Frontier>> {
-        self.maximal_within(set, Some(budget))
-    }
-
-    fn maximal_within(&self, set: &Frontier, budget: Option<u64>) -> Result<Option<Frontier>> {
         self.count(|r| r.maxima += 1);
-        let covers = |head, id| self.covers(Index::L, head, id);
-        Ok(
-            maximal(self.rows, set, budget, covers)?.map(|(maximal, entries)| {
-                self.count(|r| r.maxima_entries += entries);
-                maximal
-            }),
-        )
+        maximal(self.rows, set, |head, id| self.covers(Index::L, head, id))
     }
 
     /// Per-target visible R heads at the cut.
@@ -408,19 +389,11 @@ pub(super) fn checked_covers<T: ReadableTable<Key, Value>>(
     Query::new(rows, index).head_covers(head, id).map(Some)
 }
 
-/// The maxima under L, or `None` if any member is not admitted, and the index
-/// entries visited for them. `covers` is the caller's counted L query.
-///
-/// Each member is compared with the maxima above it by height. Where that takes
-/// more probes than the members and their index entries number, one scan of the
-/// entries answers instead. So neither rule's cost is passed by more than a
-/// constant factor. `budget` replaces that number in a test.
 pub(super) fn maximal<T: ReadableTable<Key, Value>>(
     rows: &Rows<T>,
     set: &Frontier,
-    budget: Option<u64>,
     mut covers: impl FnMut(OpId, OpId) -> Result<bool>,
-) -> Result<Option<(Frontier, u64)>> {
+) -> Result<Option<Frontier>> {
     for id in set.iter() {
         if !rows.is_admitted(id)? {
             return Ok(None);
@@ -433,31 +406,19 @@ pub(super) fn maximal<T: ReadableTable<Key, Value>>(
         by_height.push((height, id));
     }
     by_height.sort_unstable_by(|a, b| b.cmp(a));
-    let query = Query::new(rows, Index::L);
-    // The index is asked for its size only once the members' number is spent.
-    let (mut left, mut sized) = (budget.unwrap_or(set.len() as u64), budget.is_some());
     let mut maximal = Vec::new();
     'candidate: for (height, candidate) in by_height {
         for &(head_height, head) in &maximal {
             if head_height == height {
                 break;
             }
-            if left == 0 && !sized {
-                sized = true;
-                left = query.entries(set)?.saturating_sub(set.len() as u64);
-            }
-            if left == 0 {
-                return query.maxima(set).map(Some);
-            }
-            left -= 1;
             if covers(head, candidate)? {
                 continue 'candidate;
             }
         }
         maximal.push((height, candidate));
     }
-    let maximal = maximal.into_iter().map(|(_, id)| id).collect();
-    Ok(Some((maximal, 0)))
+    Ok(Some(maximal.into_iter().map(|(_, id)| id).collect()))
 }
 
 pub(super) fn branch_heads<T: ReadableTable<Key, Value>>(

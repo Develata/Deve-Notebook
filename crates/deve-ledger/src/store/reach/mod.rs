@@ -159,7 +159,11 @@ pub(super) enum Check {
 fn antichain_choice(nodes: &impl Nodes, members: &[Row]) -> Result<Check> {
     let n = members.len() as u64;
     let literal = n.saturating_mul(n.saturating_sub(1));
-    Ok(if entries(nodes, members)? < literal {
+    let mut entries = 0u64;
+    for member in members {
+        entries = entries.saturating_add(trie::size(nodes, member.root)?);
+    }
+    Ok(if entries < literal {
         Check::Scan
     } else {
         Check::Literal
@@ -209,39 +213,6 @@ fn antichain(
         }
     }
     Ok(true)
-}
-
-fn entries(nodes: &impl Nodes, members: &[Row]) -> Result<u64> {
-    let mut entries = 0u64;
-    for member in members {
-        entries = entries.saturating_add(trie::size(nodes, member.root)?);
-    }
-    Ok(entries)
-}
-
-/// Which of the distinct members no other member covers, by one visit to each
-/// member's index entries. A chain's highest member covers its others.
-fn maxima(nodes: &impl Nodes, members: &[Row], mut tick: impl FnMut()) -> Result<Vec<bool>> {
-    let mut highest = HashMap::with_capacity(members.len());
-    for row in members {
-        let (top, _) = highest.entry(row.chain).or_insert((row.pos, false));
-        *top = row.pos.max(*top);
-    }
-    for row in members {
-        trie::any_entry(nodes, row.root, &mut |chain, pos| {
-            tick();
-            if chain != row.chain
-                && let Some((top, covered)) = highest.get_mut(&chain)
-            {
-                *covered |= pos >= *top;
-            }
-            false
-        })?;
-    }
-    Ok(members
-        .iter()
-        .map(|row| highest[&row.chain] == (row.pos, false))
-        .collect())
 }
 
 fn first_revocation(prior: Option<u64>, pos: u64) -> u64 {
