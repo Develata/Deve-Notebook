@@ -224,4 +224,47 @@ fn requires_anchor_capability() {
         },
     );
     persisted(&e, &got);
+    // The size is judged after the grant, and the base before it.
+    e.test_set_chunk_bound(1);
+    let sized = receipt(run(&mut e, req("K", 2), &anchor(Frontier::root(), MAIN)));
+    assert_eq!(sized.state, got.state);
+    let unknown = anchor([OpId::from_u64(41)].into(), MAIN);
+    let got = receipt(run(&mut e, req("K", 3), &unknown));
+    rejected(&got, Code::UnknownBase, Detail::None);
+}
+
+/// A grant for one branch signs no anchor on another, which B5 would refuse
+/// after the signature.
+#[test]
+fn grant_covers_the_anchors_branch() {
+    let b = support::branch("B");
+    for (granted, on) in [(MAIN, MAIN), (MAIN, b), (b, MAIN), (b, b)] {
+        let mut g = grant(11, 0, Frontier::root());
+        let Payload::Grant(ref mut fields) = g.payload else {
+            unreachable!()
+        };
+        fields.main = granted == MAIN;
+        fields.proposals = if fields.main {
+            ProposalScope::None
+        } else {
+            ProposalScope::List(vec![b])
+        };
+        let db = Db::new(&[signed(&g, "R")]);
+        let mut e = db.engine();
+        let count = signatures();
+        let got = receipt(run(&mut e, req("K", 1), &anchor(Frontier::root(), on)));
+        if granted == on {
+            assert_eq!(got.state, ReceiptState::Committed);
+        } else {
+            assert_eq!(signatures(), count);
+            rejected(
+                &got,
+                Code::SigningRefusedNoGrant,
+                Detail::SigningRefused {
+                    reason: codec::SigningReason::NoGrant,
+                    candidates: vec![],
+                },
+            );
+        }
+    }
 }

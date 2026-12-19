@@ -2,14 +2,6 @@
 //! position detail and checks the unchanged tree through a separate read.
 use super::*;
 
-fn create_under(head: OpId, parent: NodeId) -> Command<'static> {
-    Command::DirCreate {
-        parent,
-        base: at(head),
-        name: "x",
-    }
-}
-
 #[test]
 fn unknown_before_missing() {
     let (mut c, a, d, n, _) = setup();
@@ -139,6 +131,22 @@ fn move_cycle_before_duplicate() {
     c.doc(d, "A");
     c.reject(mv(b, a, d), Code::WouldCreateCycle, &[a, d]);
     c.reject(mv(b, a, a), Code::WouldCreateCycle, &[a]);
+    let deep = c.dir(d, "deep");
+    c.reject(mv(c.head, a, deep), Code::WouldCreateCycle, &[a, deep]);
+}
+
+/// The duplicate is judged where and as the node is now.
+#[test]
+fn duplicate_in_the_current_parent_under_the_current_name() {
+    let (mut c, _, d, n, b) = setup();
+    c.change(n, d, "x");
+    let holder = c.doc(d, "y");
+    c.reject(rename(b, n, "y"), Code::NameExists, &[n, holder]);
+
+    let (mut c, a, d, n, b) = setup();
+    c.change(n, a, "z");
+    let holder = c.doc(d, "z");
+    c.reject(mv(b, n, d), Code::NameExists, &[n, holder]);
 }
 
 #[test]

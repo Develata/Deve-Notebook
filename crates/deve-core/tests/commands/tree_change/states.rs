@@ -277,3 +277,75 @@ fn lazy_tree_materialization() {
         0
     );
 }
+
+/// Both trees of a proposal's command are the proposal's, and `MAIN` keeps its
+/// own. On the proposal the node has another name and parent than on `MAIN`.
+#[test]
+fn proposal_commands_read_the_proposals_trees() {
+    let on = support::branch("B");
+    for method in 0..4 {
+        let (mut c, a, d, n, _) = setup();
+        let main = snapshot(&mut c.e, At::Tip);
+        c.on = on;
+        c.change(n, if method == 3 { TRASH } else { d }, "z");
+        let b = c.head;
+        // So the base is stale.
+        c.change(a, ROOT, "other");
+        let (cmd, parent, name) = match method {
+            0 => (rename(b, n, "w"), d, "w"),
+            1 => (mv(b, n, ROOT), ROOT, "z"),
+            2 => (delete(b, n), TRASH, "z"),
+            _ => (restore(b, n, d), d, "z"),
+        };
+        let r = request(on_branch(cmd, on));
+        let got = c.send(&r);
+        assert_eq!(got.state, ReceiptState::Committed, "method {method}");
+        let mut want = expected([c.head].into(), base(990).intent, n, parent, name);
+        want.branch = on;
+        assert_eq!(op(&c.e, got.inline_ops[0].id), want);
+        assert_eq!(snapshot(&mut c.e, At::Tip), main);
+    }
+}
+
+/// A `MAIN` op can reach a proposal's node through its `auth_deps`. The node is
+/// then in the base's closure, and still not in the base's view.
+#[test]
+fn proposal_node_below_a_main_base() {
+    let (mut c, a, _, n, b) = setup();
+    c.on = support::branch("B");
+    let hidden = c.dir(ROOT, "hidden");
+    let mut text = world().get("t0").op.clone();
+    text.intent = base(900).intent;
+    text.parents = [world().id("t0")].into();
+    text.auth_deps = [c.head].into();
+    let m = admit(&mut c.e, &signed(&text, "D1"));
+    (c.on, c.head) = (MAIN, b);
+    for cmd in [
+        rename(m, hidden, "y"),
+        delete(m, hidden),
+        restore(m, hidden, a),
+        mv(m, n, hidden),
+        create_under(m, hidden),
+    ] {
+        c.reject(cmd, Code::NodeNotInBase, &[hidden]);
+    }
+}
+
+/// Without a usable clock a lease cannot be judged, so a change that already
+/// holds gets no receipt either.
+#[test]
+fn achieved_needs_a_clock() {
+    let g = signed(&grant(72, 10, Frontier::root()), "R");
+    let db = Db::new(&[fixture("g1"), fixture("c0"), fixture("m1"), g]);
+    let mut c = Case::open(db);
+    let n = NodeId(c.head.0);
+    let r = request(mv(c.head, n, ROOT));
+    c.e.test_set_clock(Box::new(|| None));
+    assert_eq!(
+        run_in(&mut c.e, &c.s, [55; 16], &r),
+        CommandSettlement::Unrecorded(Code::ClockUnavailable)
+    );
+    absent(&c.e, req("K", 55), &r);
+    c.e.test_set_clock(Box::new(|| Some(1000)));
+    c.achieved(mv(c.head, n, ROOT));
+}

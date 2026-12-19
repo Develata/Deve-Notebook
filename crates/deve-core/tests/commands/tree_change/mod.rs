@@ -44,6 +44,23 @@ fn restore(head: OpId, node: NodeId, dst: NodeId) -> Command<'static> {
         dst,
     }
 }
+fn create_under(head: OpId, parent: NodeId) -> Command<'static> {
+    Command::DirCreate {
+        parent,
+        base: at(head),
+        name: "x",
+    }
+}
+fn on_branch(mut cmd: Command<'_>, on: BranchId) -> Command<'_> {
+    match &mut cmd {
+        Command::TreeRename { base, .. }
+        | Command::TreeMove { base, .. }
+        | Command::TreeDelete { base, .. }
+        | Command::TreeRestore { base, .. } => base.branch = on,
+        _ => unreachable!(),
+    }
+    cmd
+}
 fn base_of(cmd: &Command<'_>) -> CommandBase {
     match cmd {
         Command::DocCreate { base, .. }
@@ -79,6 +96,8 @@ struct Case {
     s: Session,
     head: OpId,
     seq: u8,
+    /// The branch of the peer's ops.
+    on: BranchId,
 }
 
 impl Case {
@@ -91,6 +110,7 @@ impl Case {
             s,
             head: world().id("m1"),
             seq: 0,
+            on: MAIN,
         }
     }
 
@@ -98,6 +118,7 @@ impl Case {
         self.seq += 1;
         let mut op = world().get("c0").op.clone();
         op.intent = base(3000 + u64::from(self.seq)).intent;
+        op.branch = self.on;
         op.author = actor("P");
         op.parents = [self.head].into();
         op.auth_deps = Frontier::root();

@@ -15,6 +15,7 @@ mod support;
 mod temp_graph;
 mod tree_change;
 mod tree_create;
+mod wide;
 
 use deve_core::{
     At, CommandAnswer, CommandError, DeviceSignError, DeviceSigner, Engine, FieldError, Scope,

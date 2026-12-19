@@ -162,22 +162,36 @@ fn destination(tree: &TreeView, change: TreeMove) -> Judgment {
     Reject(Code::NameExists, conflicts)
 }
 
+/// The base's tree, once something has asked for it.
+enum Before {
+    Unasked,
+    Current,
+    Stale(Box<TreeView>),
+}
+
 struct Trees<'a, 'txn> {
     cut: &'a CommandCut<'txn>,
     base: &'a CommandBase,
     parents: &'a Frontier,
     current: &'a TreeView,
-    stale: Option<TreeView>,
+    before: Before,
 }
 
 impl Trees<'_, '_> {
     // Only field comparisons and refusal details need B's positions.
     fn before(&mut self) -> Result<&TreeView> {
-        if self.stale.is_none() && !base::covers(self.cut, &self.base.base, self.parents)? {
+        if matches!(self.before, Before::Unasked) {
             let known = base::maxima(self.cut, &self.base.base)?;
-            self.stale = Some(tree(self.cut, &known, self.base.branch)?);
+            self.before = if base::covers(self.cut, &known, self.parents)? {
+                Before::Current
+            } else {
+                Before::Stale(Box::new(tree(self.cut, &known, self.base.branch)?))
+            };
         }
-        Ok(self.stale.as_ref().unwrap_or(self.current))
+        Ok(match &self.before {
+            Before::Stale(tree) => tree,
+            _ => self.current,
+        })
     }
 
     fn kind(&self, node: NodeId) -> Result<Option<NodeKind>> {
@@ -293,7 +307,7 @@ impl Trees<'_, '_> {
             return Ok(Reject(Code::NodeChangedName, vec![node]));
         }
         if kind == NodeKind::Dir
-            && let Some(before) = &self.stale
+            && let Before::Stale(before) = &self.before
         {
             let prior: HashSet<_> = descendants(before, node).into_iter().collect();
             let mut gained = descendants(current, node);
@@ -330,7 +344,7 @@ impl<'a> Context<'a, '_, '_> {
             base,
             parents: &parents,
             current,
-            stale: None,
+            before: Before::Unasked,
         };
         let change = match trees.check(action)? {
             // A missing ID cannot have a position in B. Its detail therefore
