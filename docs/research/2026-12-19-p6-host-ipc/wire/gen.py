@@ -1165,9 +1165,11 @@ def reads():
     ex("view.checkout.tree", send=call("view.checkout", dict(v, scope="tree")), volatile=[REF],
        reply=result({"version": tree, "parts": [{"tree": nodes}]}))
     all_ = dict(v, scope="repository")
+    tok3 = page("view.checkout", all_, doc["fingerprint"], b"\0" + h(nodes[1]["id"]))
     ex("view.checkout.page-1", "codec", send=call("view.checkout", all_), note="A page cut between two nodes of the tree.",
-       reply=result({"version": doc, "parts": [{"tree": nodes[:1]}],
-                     "next": page("view.checkout", all_, doc["fingerprint"], b"\0" + h(nodes[1]["id"]))}))
+       reply=result({"version": doc, "parts": [{"tree": nodes[:1]}], "next": tok3}))
+    ex("view.checkout.page-2", "codec", send=call("view.checkout", dict(all_, at={"frontier": doc["heads"]}, page=tok3)),
+       reply=result({"version": doc, "parts": [{"tree": nodes[1:]}, out]}))
 
     hist = {"branch": MAIN, "at": "tip", "doc": c0}
     t0 = history_row(OID["t0"], {"insert": {"pos": 0, "text": "ab"}}, [], [OID["c0"]], p5.intent(7), signer="D1", grant="g1")
