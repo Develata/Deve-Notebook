@@ -2,9 +2,10 @@ use super::*;
 use deve_ledger::store::{SettlementFault, StoreError};
 
 fn interrupt(e: &mut Engine, r: &RequestV1<'_>, fault: SettlementFault) {
+    let session = e.open_session(key("K")).unwrap();
     e.fail_settlement_at(fault);
     assert!(
-        matches!(e.command(key("K"), [1;16], r), Err(CommandError::Store(StoreError::InjectedSettlementFault(f))) if f == fault)
+        matches!(e.command(&session, [1;16], r), Err(CommandError::Store(StoreError::InjectedSettlementFault(f))) if f == fault)
     );
 }
 

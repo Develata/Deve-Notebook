@@ -978,6 +978,10 @@ fn terminal_refusal_keeps_the_frozen_request_and_replacement_keys_are_refused() 
         let rejected = s
             .settle_signed_entry(e.key(), s.repo(), digest, &[b"bad frame"], NOW)
             .unwrap();
+        assert!(matches!(
+            &rejected,
+            Settlement::Receipt(r) if matches!(r.state, ReceiptState::Rejected { .. })
+        ));
         s.close().unwrap();
         let (out, t, n) = trace_create(&p, false, false);
         let Err(InitError::Settlement(result)) = out else {

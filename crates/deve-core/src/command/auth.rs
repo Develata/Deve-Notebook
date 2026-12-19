@@ -1,20 +1,12 @@
-//! The author's binding ignores scope, capability and lease. Grant selection
-//! uses the same admitted grant rows but applies all three constraints.
+//! Grant selection at the writer's cut: scope, capability, revocations, lease.
+//! The author it selects for was bound when the session opened.
 
-use super::{Context, GrantAtCut};
+use super::Context;
 use deve_ledger::store::{
     Result, StoreError,
     codec::{Candidate, SigningReason},
 };
-use deve_model::{ActorId, BranchId, Frontier, Grant, OpId, ProposalScope, code::Code};
-
-pub(super) fn bound(grants: &[GrantAtCut], author: ActorId) -> bool {
-    let mut authors = grants
-        .iter()
-        .filter(|g| g.revocations.is_empty())
-        .flat_map(|g| g.grant.authors.iter().map(|entry| entry.actor));
-    authors.next() == Some(author) && authors.all(|a| a == author)
-}
+use deve_model::{BranchId, Frontier, Grant, OpId, ProposalScope, code::Code};
 
 fn covers(grant: &Grant, branch: BranchId) -> bool {
     if branch == BranchId::MAIN {
@@ -37,10 +29,7 @@ pub(super) enum Selection {
 impl Context<'_, '_, '_> {
     pub(super) fn select(&self, branch: BranchId, capability: u16) -> Result<Selection> {
         let near = self.grants.iter().filter(|g| {
-            g.grant
-                .authors
-                .iter()
-                .any(|a| a.actor == self.session.author)
+            g.grant.authors.iter().any(|a| a.actor == self.call.author)
                 && covers(&g.grant, branch)
                 && g.grant.caps.contains(capability)
         });
@@ -55,7 +44,7 @@ impl Context<'_, '_, '_> {
                 }
                 let term = g.grant.lease_term;
                 if term != 0 {
-                    let Some(now) = self.session.now else {
+                    let Some(now) = self.call.now else {
                         missing_clock = true;
                         return None;
                     };

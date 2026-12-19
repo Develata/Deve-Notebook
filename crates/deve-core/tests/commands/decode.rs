@@ -9,7 +9,8 @@ fn check(cmd: Command<'_>, error: Option<FieldError>) {
     if error.is_some() {
         e.test_set_clock(Box::new(|| panic!("field check must precede clock")));
     }
-    let result = e.command(k.creating_key, k.request_id, &r);
+    let session = e.open_session(k.creating_key).unwrap();
+    let result = e.command(&session, k.request_id, &r);
     if let Some(reason) = error {
         assert_eq!(result.unwrap(), CommandAnswer::FieldError(reason));
     } else {
@@ -233,8 +234,9 @@ fn field_error_precedes_request_lookup() {
         node: NodeId::ROOT,
         base: base(1),
     });
+    let session = e.open_session(k.creating_key).unwrap();
     assert_eq!(
-        e.command(k.creating_key, k.request_id, &r).unwrap(),
+        e.command(&session, k.request_id, &r).unwrap(),
         CommandAnswer::FieldError(FieldError::InvalidParams(Some(ReservedNode)))
     );
     let e = db.reopen(e);

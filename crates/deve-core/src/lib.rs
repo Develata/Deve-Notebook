@@ -14,7 +14,9 @@ mod rope;
 mod version;
 
 pub use cache::ViewWork;
-pub use command::{CommandAnswer, CommandError, DeviceSignError, DeviceSigner, FieldError};
+pub use command::{
+    CommandAnswer, CommandError, DeviceSignError, DeviceSigner, FieldError, Session,
+};
 pub use engine::{Engine, RepoStatus};
 pub use events::{CommitEvent, Subscription, TextChange, TreeChange, ViewChanges, ViewDelta};
 pub use read::{

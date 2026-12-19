@@ -133,11 +133,11 @@ impl<'a> Context<'a, '_, '_> {
         let auth_deps = graph.auth_deps(self.cut, &parents, &[grant].into())?;
         let op = Op {
             rules: deve_ledger::RULES_V1,
-            repo: self.session.repo,
+            repo: self.call.repo,
             target: Target::Tree,
             branch,
-            signer: self.session.key,
-            author: self.session.author,
+            signer: self.call.session.key,
+            author: self.call.author,
             grant: Some(grant),
             intent: base.intent,
             parents,
@@ -149,7 +149,7 @@ impl<'a> Context<'a, '_, '_> {
             }),
         };
         Plan {
-            signer: self.session.signer,
+            signer: self.call.signer,
             recipe: Recipe::Create(op),
         }
         .preflight(self.cut, graph)
