@@ -1,11 +1,24 @@
 use super::walker::Walker;
 use super::{EgWalkerText, Kind};
-use deve_model::CharId;
+use deve_model::{CharId, OpId};
 
 #[cfg(feature = "testkit")]
 thread_local! {
     static SLOT_QUERIES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static FULL_ORDER_REBUILDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Consecutive characters of one insert, all visible or all hidden.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SlotRun {
+    /// The insert.
+    pub op: OpId,
+    /// First offset in the insert.
+    pub offset: u32,
+    /// Number of characters, never 0.
+    pub len: u32,
+    /// Visibility in the applied version.
+    pub visible: bool,
 }
 
 /// The replica's full FugueMax order, for repeated slot queries.
@@ -21,8 +34,9 @@ pub struct FullOrder<'a> {
 
 impl EgWalkerText {
     /// Replaces `out` with the characters strictly between the anchors
-    /// in FugueMax order. Each flag is visibility in the applied version.
-    /// `None` denotes the start (left) or end (right) of the full order.
+    /// in FugueMax order, as runs: one for each of the slot's records, so
+    /// a run may continue the one before it. `None` denotes the start
+    /// (left) or end (right) of the full order.
     ///
     /// The replica must be sound. Any supplied anchors must be visible
     /// and the left anchor must precede the right anchor.
@@ -44,7 +58,7 @@ impl EgWalkerText {
         &self,
         left: Option<CharId>,
         right: Option<CharId>,
-        out: &mut Vec<(CharId, bool)>,
+        out: &mut Vec<SlotRun>,
     ) {
         self.full_order().order_in_slot(left, right, out);
     }
@@ -101,7 +115,7 @@ impl FullOrder<'_> {
         &self,
         left: Option<CharId>,
         right: Option<CharId>,
-        out: &mut Vec<(CharId, bool)>,
+        out: &mut Vec<SlotRun>,
     ) {
         #[cfg(feature = "testkit")]
         SLOT_QUERIES.with(|c| c.set(c.get().saturating_add(1)));

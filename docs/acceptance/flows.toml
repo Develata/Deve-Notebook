@@ -2233,6 +2233,30 @@ tests = [
 ]
 
 [[flows]]
+id = "engine_hidden_order_runs"
+outcome = "Replacing a whole base whose hidden runs only partly lie in it gives the independent oracle's answer in all 610 cases, and the hidden-order query lists a slot of a million characters in three runs as those three runs."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#The hidden-order query (owner item 6: S1 as signed)"
+quote = "as runs `(op, offset, length, visible)` of one insert's consecutive characters"
+covers = ["doc.edit"]
+state = "required"
+mode = "automated"
+lane = "pr"
+features = ["deve-core/testkit", "deve-crdt/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors_item6.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+control = { spec = "docs/work/2-p5.md#D70, the hidden-order query in runs (2026-12-20)", quote = "only the run's first interval taken" }
+tests = [
+  { binary = "deve-core::oracle_commands", test = "models::partly_hidden_model" },
+  { binary = "deve-crdt", test = "text::reference::slot_tests::order_in_slot_lists_runs_not_characters" },
+  { binary = "deve-crdt", test = "text::reference::slot_tests::order_in_slot_owner_item6_vectors" },
+  { binary = "deve-crdt", test = "text::reference::slot_tests::order_in_slot_reference_late_critical_base_and_insert_delete_controls" },
+  { binary = "deve-crdt", test = "text::reference::slot_tests::order_in_slot_reference_random_delivery_prefixes" },
+]
+
+[[flows]]
 id = "commands_step3_tests"
 outcome = "Running the locked deve-core library, commands and oracle_commands targets executes every test named in P5-6 step 3's part record and exits successfully."
 surface = "external"

@@ -211,6 +211,60 @@ fn replace_model() {
     assert_eq!(total, (5992, 943));
 }
 
+/// Hidden runs that only partly lie in the base (D70). Each of four characters
+/// is kept, already deleted at the base, or deleted since; one new character is
+/// made beside any of them. The whole base is replaced, with and without
+/// `--merge`.
+#[test]
+fn partly_hidden_model() {
+    let states: Vec<[u32; 4]> = (0..81u32)
+        .map(|k| [k % 3, k / 3 % 3, k / 9 % 3, k / 27])
+        .filter(|s| s.contains(&2) && s.iter().filter(|x| **x != 1).count() > 1)
+        .collect();
+    let run = |some: &[[u32; 4]]| {
+        let mut case = Case::model();
+        let mut inner = 0;
+        for (state, gap) in some.iter().flat_map(|s| (0..=4).map(move |g| (s, g))) {
+            let (doc, t, _) = case.document("abcd");
+            for pos in (0..4).filter(|i| state[*i as usize] == 1) {
+                case.peer_text(doc, [t].into(), Payload::Delete { pos, len: 1 });
+            }
+            let base = case.world.doc_base(BranchId::MAIN, doc);
+            for pos in (0..4).filter(|i| state[*i as usize] == 2) {
+                case.peer_text(doc, [t].into(), Payload::Delete { pos, len: 1 });
+            }
+            let text = "X".into();
+            case.peer_text(doc, [t].into(), Payload::Insert { pos: gap, text });
+            let n = state.iter().filter(|x| **x != 1).count() as u32;
+            for merge in [false, true] {
+                let held = case.open(key("K"));
+                let draft = Draft {
+                    on: BranchId([0xb7; 16]),
+                    base: base.iter().copied().collect(),
+                    doc,
+                    merge,
+                    input: DraftInput::Splices(vec![(0, n, "Z".into())]),
+                };
+                let intent = case.intent();
+                let (decision, _) = case.edit_in(&held, actor("P"), &draft, intent, WIDE, None);
+                if let Decision::Plan(_, Detail::Overlaps(list)) = decision {
+                    assert!(merge);
+                    inner += usize::from(list.iter().any(|r| r.lo == r.hi));
+                }
+            }
+        }
+        inner
+    };
+    let (states, run) = (&states, &run);
+    let inner: usize = std::thread::scope(|scope| {
+        let work = |k| move || states.chunks(4).skip(k).step_by(4).map(run).sum::<usize>();
+        let threads: Vec<_> = (0..4).map(|k| scope.spawn(work(k))).collect();
+        threads.into_iter().map(|t| t.join().unwrap()).sum()
+    });
+    // Every state, and the commits that record a range at an inner gap.
+    assert_eq!((states.len(), inner), (61, 145));
+}
+
 /// Study 3's claim: an insert's chain of chunks lands where the single insert
 /// does. Every insert and replace on bases of 1 and 2 characters, under
 /// `--merge`, so that old characters may be hidden and the new text may share

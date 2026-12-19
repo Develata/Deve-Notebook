@@ -3,7 +3,7 @@
 //! Both replicas preserve the order of IDs visible in both versions.
 use super::Change;
 use deve_ledger::store::{
-    Result, StoreError, TextView,
+    Result, SlotRun, StoreError, TextView,
     codec::{Overlap, RangeReason, Run},
 };
 use deve_model::{CharId, code::Code};
@@ -13,7 +13,7 @@ fn query_slot(
     order: &deve_ledger::store::FullOrder<'_>,
     left: Option<CharId>,
     right: Option<CharId>,
-    out: &mut Vec<(CharId, bool)>,
+    out: &mut Vec<SlotRun>,
 ) {
     #[cfg(test)]
     super::tests::QUERIES.set(super::tests::QUERIES.get() + 1);
@@ -186,13 +186,23 @@ impl Delta {
                 &mut out,
             );
             let mut gap = slot.lo;
-            for &(id, visible) in &out {
-                if visible {
+            for r in &out {
+                if r.visible {
                     if gaps.last() != Some(&gap) {
                         gaps.push(gap)
                     }
-                } else if gap < slot.hi && self.b.id(gap) == Some(id) {
-                    gap += 1;
+                    continue;
+                }
+                // Pass the run's targets by interval. Its other characters
+                // were already hidden in B, or never in it.
+                let (mut at, end) = (r.offset, r.offset + r.len);
+                while let Some(t) = self.b.slice(gap, slot.hi).next()
+                    && t.op == r.op
+                    && (at..end).contains(&t.offset)
+                {
+                    let n = t.len.min(end - t.offset);
+                    gap += n;
+                    at = t.offset + n;
                 }
             }
             if gap != slot.hi {
