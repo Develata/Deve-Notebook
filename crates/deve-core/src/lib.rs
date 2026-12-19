@@ -1,6 +1,7 @@
 //! The single-writer repository engine and its fixed-cut views.
 
 mod cache;
+mod command;
 #[cfg(feature = "testkit")]
 pub mod diff;
 #[cfg(not(feature = "testkit"))]
@@ -13,6 +14,7 @@ mod rope;
 mod version;
 
 pub use cache::ViewWork;
+pub use command::{CommandAnswer, CommandError, DeviceSignError, DeviceSigner, FieldError};
 pub use engine::{Engine, RepoStatus};
 pub use events::{CommitEvent, Subscription, TextChange, TreeChange, ViewChanges, ViewDelta};
 pub use read::{

@@ -154,6 +154,19 @@ impl KeyStore for DeviceKey {
     }
 }
 
+impl deve_core::DeviceSigner for DeviceKey {
+    fn public_key(&self) -> SignerKey {
+        KeyStore::public_key(self)
+    }
+
+    fn sign_op_body(&self, body: &[u8]) -> Result<[u8; 64], deve_core::DeviceSignError> {
+        self.sign(Domain::OpSig, body).map_err(|error| match error {
+            SignError::Refused => deve_core::DeviceSignError::SignRefused,
+            SignError::Unavailable => deve_core::DeviceSignError::DeviceKeyUnavailable,
+        })
+    }
+}
+
 fn encode(key: &SigningKey) -> Result<Zeroizing<String>, DeviceKeyError> {
     // Dalek's SigningKey encoder includes the public key. KeypairBytes
     // lets the same PKCS#8 encoder emit the required v1 form.

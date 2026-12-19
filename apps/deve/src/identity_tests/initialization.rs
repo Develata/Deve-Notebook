@@ -89,7 +89,7 @@ impl IdentityStore for Recording {
         self.store.repo()
     }
     fn empty(&self) -> Result<bool, StoreError> {
-        self.store.identity_empty()
+        self.store.empty()
     }
     fn author(&self, k: SignerKey) -> Result<AuthorRead, StoreError> {
         self.store.identity_author(k)
@@ -997,6 +997,20 @@ fn terminal_refusal_keeps_the_frozen_request_and_replacement_keys_are_refused() 
             "conflict={conflict}"
         );
         assert_eq!(p.record(), bytes);
+        if !conflict {
+            let s = open(&p.store, &root(1));
+            assert!(s.empty().unwrap());
+            assert!(!s.identity_empty().unwrap());
+            s.close().unwrap();
+            let mut other = Paths::new(tmp.path());
+            other.config = tmp.path().join("other-config");
+            other.dev = tmp.path().join("other-device");
+            fixtures(5, 1);
+            let (_, grant, _) = created(other.create().unwrap());
+            let s = open(&p.store, &root(1));
+            assert_eq!(s.state(&grant).unwrap(), Some(State::Admitted));
+            assert_eq!(p.record(), bytes);
+        }
     }
 
     fixtures(2, 1);

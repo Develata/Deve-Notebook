@@ -1,0 +1,84 @@
+//! L reachability during the unsigned pass. Only the dependency edges of
+//! earlier bodies survive until the end of preparation.
+
+use deve_ledger::store::{CommandCut, Result, StoreError, codec::Detail};
+use deve_ledger::{MAX_BODY_LEN, encode, op_id};
+use deve_model::{Frontier, Op, OpId};
+use std::collections::{HashMap, HashSet};
+
+#[derive(Default)]
+pub(crate) struct Graph {
+    built: HashMap<OpId, Box<[OpId]>>,
+}
+
+impl Graph {
+    pub(crate) fn covers_l(&self, cut: &CommandCut<'_>, head: OpId, id: OpId) -> Result<bool> {
+        if !self.built.contains_key(&head) {
+            return Ok(cut.covers_l(head, id)? == Some(true));
+        }
+        let mut stack = vec![head];
+        let mut seen = HashSet::new();
+        while let Some(next) = stack.pop() {
+            if next == id {
+                return Ok(true);
+            }
+            if let Some(edges) = self.built.get(&next) {
+                if seen.insert(next) {
+                    stack.extend_from_slice(edges);
+                }
+            } else if cut.covers_l(next, id)? == Some(true) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    pub(crate) fn auth_deps(
+        &self,
+        cut: &CommandCut<'_>,
+        parents: &Frontier,
+        witnesses: &Frontier,
+    ) -> Result<Frontier> {
+        // A witness covered by a discarded witness is transitively covered too.
+        let mut remaining = Vec::new();
+        'witness: for &id in witnesses.iter() {
+            for &head in parents.iter().chain(witnesses.iter().filter(|&&w| w != id)) {
+                if self.covers_l(cut, head, id)? {
+                    continue 'witness;
+                }
+            }
+            remaining.push(id);
+        }
+        Ok(remaining.into_iter().collect())
+    }
+
+    /// Check the actual bytes before signing. Retain only dependencies that
+    /// a later occurrence could traverse, never payloads or signatures.
+    pub(crate) fn build(
+        &mut self,
+        cut: &CommandCut<'_>,
+        op: &Op,
+        has_next: bool,
+    ) -> Result<std::result::Result<OpId, Detail>> {
+        let body = encode(op);
+        if body.len() > MAX_BODY_LEN {
+            return Ok(Err(Detail::BaseNotRepresentable {
+                dag: op.target,
+                exact_parent_count: op.parents.len() as u64,
+                required_bytes: body.len() as u64,
+                limit: MAX_BODY_LEN as u64,
+            }));
+        }
+        let deps = || op.parents.iter().chain(op.auth_deps.iter()).copied();
+        for dep in deps() {
+            if !self.built.contains_key(&dep) && cut.header(dep)?.is_none() {
+                return Err(StoreError::StoreCorrupt("command builder dependency"));
+            }
+        }
+        let id = op_id(&body);
+        if has_next {
+            self.built.insert(id, deps().collect());
+        }
+        Ok(Ok(id))
+    }
+}

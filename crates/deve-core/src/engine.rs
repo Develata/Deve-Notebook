@@ -1,13 +1,17 @@
 //! The repository's single writer and its product read handle.
 
 use crate::cache::{ViewWork, Views};
-use crate::{Scope, Subscription};
+use crate::{CommandAnswer, CommandError, DeviceSigner, Scope, Subscription, command};
 use deve_ledger::store::codec::RequestKey;
 use deve_ledger::store::{
     Clock, CommandCut, CommandSettlement, CommitInfo, DeliverySlice, DeliverySliceLimits,
     FramePlan, Prepared, Reader, Result, Settlement, Store,
 };
 use deve_model::{BranchId, RepoId};
+use deve_model::{
+    SignerKey,
+    request::{RequestForm, RequestV1},
+};
 use std::path::{Path, PathBuf};
 
 /// Repository identity, local instance and readable formats.
@@ -28,6 +32,8 @@ pub struct Engine {
     pub(crate) reader: Reader,
     pub(crate) views: Views,
     store: Store,
+    signer: Box<dyn DeviceSigner + Send>,
+    clock: Box<dyn Fn() -> Option<u64> + Send + Sync>,
     directory: PathBuf,
     #[cfg(feature = "testkit")]
     skip_commit_info: bool,
@@ -36,13 +42,21 @@ pub struct Engine {
 impl Engine {
     /// Takes ownership of an open store. Supply the same directory that was
     /// used to open it. The view budget is in bytes.
-    pub fn new(store: Store, directory: &Path, view_budget: u64) -> Result<Self> {
+    pub fn new(
+        store: Store,
+        directory: &Path,
+        view_budget: u64,
+        signer: Box<dyn DeviceSigner + Send>,
+        clock: Box<dyn Fn() -> Option<u64> + Send + Sync>,
+    ) -> Result<Self> {
         let directory = directory.canonicalize()?;
         let reader = store.reader();
         let views = Views::new(&reader, view_budget)?;
         Ok(Self {
             reader,
             store,
+            signer,
+            clock,
             views,
             directory,
             #[cfg(feature = "testkit")]
@@ -120,6 +134,52 @@ impl Engine {
         Ok(settlement)
     }
 
+    /// Checks fields before consulting the writer. The injected clock returns
+    /// Unix milliseconds, or None if this host has no usable wall clock.
+    pub fn command(
+        &mut self,
+        session_key: SignerKey,
+        request_id: [u8; 16],
+        request: &RequestV1<'_>,
+    ) -> std::result::Result<CommandAnswer, CommandError> {
+        let RequestForm::Command(method) = &request.form else {
+            return Err(CommandError::SignedEntry);
+        };
+        if let Err(error) = command::fields(method.command()) {
+            return Ok(CommandAnswer::FieldError(error));
+        }
+        let builder = command::Builder::for_method(method.command());
+        // Pending methods must still pass the writer's bootstrap gate on
+        // fresh stores. This engine owns the only writer.
+        if builder.is_none() && self.reader.initialized()? {
+            return Err(CommandError::NotImplemented);
+        }
+        let now = (self.clock)();
+        let key = RequestKey {
+            creating_key: session_key,
+            request_id,
+        };
+        let settlement =
+            self.store
+                .settle_command(key, request.repo, request.digest(), &|| now, |cut| {
+                    let builder = builder.ok_or(deve_ledger::store::StoreError::StoreCorrupt(
+                        "uninitialized writer skipped bootstrap",
+                    ))?;
+                    builder.prepare(
+                        &cut,
+                        &self.views,
+                        command::Session {
+                            signer: self.signer.as_ref(),
+                            key: session_key,
+                            author: method.author(),
+                            repo: request.repo,
+                            now,
+                        },
+                    )
+                })?;
+        Ok(CommandAnswer::Settled(self.finish_command(settlement)?))
+    }
+
     /// Settles a command prepared at the store's writer cut.
     pub fn settle_command<'a, P: FramePlan>(
         &mut self,
@@ -132,6 +192,10 @@ impl Engine {
         let settlement = self
             .store
             .settle_command(key, repo, digest, clock, prepare)?;
+        self.finish_command(settlement)
+    }
+
+    fn finish_command(&mut self, settlement: CommandSettlement) -> Result<CommandSettlement> {
         if let CommandSettlement::Settled { commit, .. } = &settlement {
             self.after_commit(commit.as_ref())?;
         }
@@ -156,6 +220,21 @@ impl Engine {
 
 #[cfg(feature = "testkit")]
 impl Engine {
+    /// Replace the device for subsequent commands.
+    pub fn test_set_signer(&mut self, signer: Box<dyn DeviceSigner + Send>) {
+        self.signer = signer;
+    }
+
+    /// Replace the clock for subsequent commands.
+    pub fn test_set_clock(&mut self, clock: Box<dyn Fn() -> Option<u64> + Send + Sync>) {
+        self.clock = clock;
+    }
+
+    /// Interrupt the next settlement at the named writer boundary.
+    pub fn fail_settlement_at(&mut self, fault: deve_ledger::store::SettlementFault) {
+        self.store.fail_settlement_at(fault);
+    }
+
     /// Test whether this view is resident, and inspect its proof and rope presence.
     pub fn test_cache_state(
         &self,

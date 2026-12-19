@@ -163,7 +163,7 @@ fn views_delivery_eviction_drops_entries() {
         ..Options::default()
     };
     let store = Store::create(directory.path(), &descriptor(), repo("R1"), options, CLOCK).unwrap();
-    let mut e = Engine::new(store, directory.path(), u64::MAX).unwrap();
+    let mut e = view_engine(store, directory.path(), u64::MAX).unwrap();
     let view = Scope::Document(id(&w, "c0"));
     let sub = e.subscribe(MAIN, view).unwrap();
     e.view_get(MAIN, &At::Tip, view, None, ALL).unwrap();
@@ -187,7 +187,7 @@ fn views_abbreviated_commit_updates_resident_views() {
         ..Options::default()
     };
     let store = Store::create(directory.path(), &descriptor(), repo("R1"), options, CLOCK).unwrap();
-    let mut e = Engine::new(store, directory.path(), u64::MAX).unwrap();
+    let mut e = view_engine(store, directory.path(), u64::MAX).unwrap();
     admit_names(&mut e, &w, &["g1", "c0", "t0"]);
     let doc = id(&w, "c0");
     let sub = e.subscribe(MAIN, Scope::Document(doc)).unwrap();
@@ -337,7 +337,7 @@ fn update_failure(point: ViewUpdatePoint, fault: ViewUpdateFault) {
     e.close().unwrap();
 
     let store = Store::open(directory.path(), repo("R1"), Options::default(), CLOCK).unwrap();
-    let mut reopened = Engine::new(store, directory.path(), 0).unwrap();
+    let mut reopened = view_engine(store, directory.path(), 0).unwrap();
     let RequestStatus::Receipt(stored) = reopened.request_status(request(1), [1; 32]).unwrap()
     else {
         panic!("missing committed receipt")

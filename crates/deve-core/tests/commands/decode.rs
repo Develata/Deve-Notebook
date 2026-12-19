@@ -1,0 +1,246 @@
+use super::*;
+use deve_model::{code::InvalidParamsReason::*, request::EditInput};
+
+fn check(cmd: Command<'_>, error: Option<FieldError>) {
+    let db = Db::new(&[fixture("g1")]);
+    let mut e = db.engine();
+    let r = request(cmd);
+    let k = req("D1", 9);
+    if error.is_some() {
+        e.test_set_clock(Box::new(|| panic!("field check must precede clock")));
+    }
+    let result = e.command(k.creating_key, k.request_id, &r);
+    if let Some(reason) = error {
+        assert_eq!(result.unwrap(), CommandAnswer::FieldError(reason));
+    } else {
+        // A well-formed creation reaches row 5. Other builders arrive later.
+        match &r.form {
+            request::RequestForm::Command(c)
+                if matches!(
+                    c.command(),
+                    Command::DocCreate { .. } | Command::DirCreate { .. }
+                ) =>
+            {
+                assert_eq!(
+                    result.unwrap(),
+                    CommandAnswer::Settled(CommandSettlement::Unrecorded(
+                        Code::CommandNeedsHostSession
+                    ))
+                );
+            }
+            _ => assert!(matches!(result, Err(CommandError::NotImplemented))),
+        }
+    }
+    let e = db.reopen(e);
+    absent(&e, k, &r);
+}
+
+fn tree(name: &str, valid: bool) {
+    let error = (!valid).then_some(FieldError::InvalidParams(Some(InvalidName)));
+    for cmd in [
+        Command::DocCreate {
+            parent: NodeId::ROOT,
+            base: base(1),
+            name,
+        },
+        Command::DirCreate {
+            parent: NodeId::ROOT,
+            base: base(1),
+            name,
+        },
+        Command::TreeRename {
+            node: NodeId([1; 32]),
+            base: base(1),
+            name,
+        },
+    ] {
+        check(cmd, error);
+    }
+}
+
+fn anchor<'a>(name: &'a str, message: &'a str) -> Command<'a> {
+    Command::AnchorCreate {
+        base: base(1),
+        name,
+        message,
+    }
+}
+
+#[test]
+fn pending_methods_are_unrecorded() {
+    for name in [
+        "T3", "T4", "T5", "T7", "C6", "AC1", "UN1", "RD1", "AL1", "AL3",
+    ] {
+        let raw = unhex(vectors()["commands"][name]["request"].as_str().unwrap());
+        let r = RequestV1::decode_command(&raw).unwrap();
+        let request::RequestForm::Command(c) = r.form else {
+            unreachable!()
+        };
+        check(c.into_command(), None);
+    }
+}
+
+#[test]
+fn reserved_node() {
+    for node in [NodeId::ROOT, NodeId::TRASH] {
+        for cmd in [
+            Command::TreeRename {
+                node,
+                base: base(1),
+                name: "ok",
+            },
+            Command::TreeMove {
+                node,
+                base: base(1),
+                dst: NodeId::ROOT,
+            },
+            Command::TreeDelete {
+                node,
+                base: base(1),
+            },
+            Command::TreeRestore {
+                node,
+                base: base(1),
+                dst: NodeId::ROOT,
+            },
+        ] {
+            check(cmd, Some(FieldError::InvalidParams(Some(ReservedNode))));
+        }
+    }
+}
+
+#[test]
+fn tree_name_nul() {
+    tree("a\0b", false);
+}
+#[test]
+fn tree_name_slash() {
+    tree("a/b", false);
+    tree("a\\b", true);
+}
+#[test]
+fn tree_name_length() {
+    tree("", false);
+    tree(&"界".repeat(85), true);
+    tree(&"é".repeat(128), false);
+}
+#[test]
+fn tree_name_dot() {
+    for name in [".", ".."] {
+        tree(name, false);
+    }
+    tree(".trash", true);
+}
+
+#[test]
+fn anchor_name_length() {
+    for name in ["", &"é".repeat(128)] {
+        check(
+            anchor(name, ""),
+            Some(FieldError::InvalidParams(Some(InvalidName))),
+        );
+    }
+    check(anchor(&"界".repeat(85), ""), None);
+    check(anchor("\0", ""), None);
+}
+
+#[test]
+fn message_too_long() {
+    let msg = "é".repeat(8192);
+    check(anchor("ok", &msg), None);
+    check(
+        anchor("ok", &(msg + "x")),
+        Some(FieldError::InvalidParams(Some(MessageTooLong))),
+    );
+}
+
+#[test]
+fn alias_reserved() {
+    for name in ["main", "Main"] {
+        for cmd in [
+            Command::BranchAliasPut {
+                name,
+                expected: None,
+                to: MAIN,
+                intent: base(1).intent,
+            },
+            Command::BranchAliasRemove {
+                name,
+                expected: MAIN,
+                intent: base(1).intent,
+            },
+        ] {
+            check(cmd, (name == "main").then_some(FieldError::AliasReserved));
+        }
+    }
+}
+
+#[test]
+fn field_priority() {
+    check(
+        Command::TreeRename {
+            node: NodeId::TRASH,
+            base: base(1),
+            name: "/",
+        },
+        Some(FieldError::InvalidParams(Some(ReservedNode))),
+    );
+    check(
+        anchor("", &"a".repeat(16385)),
+        Some(FieldError::InvalidParams(Some(InvalidName))),
+    );
+}
+
+#[test]
+fn whole_before_v1() {
+    for merge in [false, true] {
+        for draft in ["", "a whole draft"] {
+            let diffs = deve_core::diff::calls_on_this_thread();
+            check(
+                Command::DocEdit {
+                    doc: NodeId([1; 32]),
+                    base: base(1),
+                    merge,
+                    input: EditInput::Whole(draft),
+                },
+                Some(FieldError::InvalidParams(None)),
+            );
+            assert_eq!(deve_core::diff::calls_on_this_thread(), diffs, "a diff ran");
+        }
+    }
+    check(
+        Command::DocEdit {
+            doc: NodeId([1; 32]),
+            base: base(1),
+            merge: false,
+            input: EditInput::Splices(vec![]),
+        },
+        None,
+    );
+}
+
+#[test]
+fn field_error_precedes_request_lookup() {
+    // A recorded entry (a duplicate of an admitted op) holds the key.
+    let db = Db::host();
+    let mut e = db.engine();
+    let k = req("D1", 9);
+    let held = entry(&mut e, k, &[&fixture("c0")]);
+    let Settlement::Receipt(held) = held else {
+        panic!("{held:?}")
+    };
+    let r = request(Command::TreeDelete {
+        node: NodeId::ROOT,
+        base: base(1),
+    });
+    assert_eq!(
+        e.command(k.creating_key, k.request_id, &r).unwrap(),
+        CommandAnswer::FieldError(FieldError::InvalidParams(Some(ReservedNode)))
+    );
+    let e = db.reopen(e);
+    assert_eq!(
+        e.request_status(k, r.digest()).unwrap(),
+        RequestStatus::RequestConflict
+    );
+    persisted(&e, &held);
+}
