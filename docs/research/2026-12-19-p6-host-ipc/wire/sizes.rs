@@ -52,6 +52,35 @@ enum Snap {
     Tree(Vec<Node>),
     Text { text: String, runs: Vec<Run> },
 }
+
+// A possible fixed staging record. Each block starts on an eight-byte boundary.
+// The list links and payload headers inside each part come out of its 128 bytes.
+#[repr(C)]
+struct Stage {
+    cursor: [u8; 219],
+    cursor_padding: [u8; 5],
+    fingerprint: Id,
+    frontier_ref: [u8; 16],
+    count: u32,
+    flags: u32,
+    counters: [u64; 8],
+    paging: [u64; 4],
+    heads: Vec<Id>,
+    first_last: [usize; 2],
+    last_id: Id,
+    hash_workspace: [u64; 16],
+}
+const _: () = {
+    assert!(size_of::<Stage>() == 576);
+    assert!(size_of::<Stage>() <= 1024);
+    assert!(size_of::<Run>() <= 72);
+    assert!(size_of::<Node>() <= 96);
+    assert!(size_of::<TextChange>() <= 104);
+    assert!(size_of::<TreeChange>() <= 152);
+    assert!(size_of::<Snap>() + 32 <= 128);
+    assert!(size_of::<Content>() + 32 <= 128);
+};
+
 fn main() {
     println!(
         "run {} node {} text {} tree {} content {} snap {}",

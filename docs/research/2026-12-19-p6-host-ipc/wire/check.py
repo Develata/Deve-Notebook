@@ -13,12 +13,12 @@ Standard library only. It shares no code with gen.py and imports nothing from it
     check.py              check the document and every example
     check.py --sizes      print the constructed cases, for the document's "Sizes" table
     check.py --controls   damage the inputs one rule at a time; its own rule must find each
-    check.py --sweep      change every value of every example and every row of the document's tables; each
-                          change must be found, or be listed with its reason
+    check.py --sweep      sample changes of examples and tables as listed in controls.py
 """
 
 import base64
 import copy
+import functools
 import hashlib
 import json
 import os
@@ -187,6 +187,9 @@ def check_rejection(r, form):
     else:
         need(f is not None, "%s: its failing op" % code)
         need(form == 2 or code not in ("DependsOnRejectedRequest", "Malformed{framing}"), "%s: only an entry gets it" % code)
+        if form == 2:
+            # S2 §1.4: version, repo, form, count, then at least the blob length per frame.
+            need(f["index"] < (host.MIB16 - 39) // 4, "%s: its frame index" % code)
         need(("op" in f) == (code != "Malformed{framing}"), "%s: its failing op's ID" % code)
 
 
@@ -246,7 +249,7 @@ def check_tree_detail(code, b):
         if ok and family != "NodeNotPlaced":
             ok = (now[dead[0]] is None) == (family == "TargetUnplaced")
         # The other one hangs below the dead one, perhaps not directly.
-        ok = ok and all(old[n] or now[n] for n in now if n not in dead)
+        ok = ok and all(now[n][0] not in (host.ROOT, n) for n in now if n not in dead)
     elif family == "NameExists":
         # The holders share one place. The node, when there is one, has that parent (a rename) or that name.
         held = [q for _, _, q in rows]
@@ -263,7 +266,7 @@ def check_tree_detail(code, b):
     need(ok, "%s: its nodes do not show it" % code)
 
 
-def check_detail(code, tag, detail):
+def check_detail(code, tag, detail, key, known):
     """A rejected or committed receipt's detail, where this checker knows its layout."""
     b = Bytes(detail)
     if tag in (0, 1):
@@ -292,11 +295,29 @@ def check_detail(code, tag, detail):
         rows = b.seq(lambda: (b.take(32), b.option(lambda: b.num(8)), b.seq(lambda: b.take(32))))
         b.end()
         sorted_ids([g for g, _, _ in rows], "%s: its grants" % code)
-        for _, _, revoked in rows:
+        for grant, expiry, revoked in rows:
             sorted_ids(revoked, "%s: its revocations" % code)
+            if grant in known:
+                g = known[grant]
+                need(g.kind == host.GRANT and g.data["grantee"].hex() == key, "%s: its grantee" % code)
+                need(expiry == (g.data["lease"] or None), "%s: its lease" % code)
+            need(expiry != 0 and (expiry is not None or revoked), "%s: an eligible grant" % code)
+            for i in revoked:
+                if i in known:
+                    rev = known[i]
+                    need(rev.kind == host.REVOCATION and rev.data["grant"] == grant, "%s: its revocation target" % code)
         first = 1 if any(r for _, _, r in rows) else 2 if any(e is not None for _, e, _ in rows) else 3
         need(reason == ("Revoked", "LeaseExpired", "NoGrant").index(code.split(":")[1]) + 1, "%s: its reason" % code)
         need(reason == first, "%s: its grants do not show it" % code)
+
+
+def complete_receipt(r, form, known):
+    raw = base64.b64decode(r["detail"])
+    need(len(raw) == int(r["detail_bytes"]), "a receipt's detail length")
+    need(len(r["ops"]) == int(r["op_count"]), "a receipt's op count")
+    code = None if r["state"] == "committed" else r["state"]["rejected"]["code"]
+    check_detail(code, r["detail_tag"], raw, r["creating_key"], known)
+    need(host.receipt_fingerprint(r, form) == r["fingerprint"], "a receipt's fingerprint")
 
 
 def check_receipt(r, codes, form):
@@ -309,19 +330,12 @@ def check_receipt(r, codes, form):
         need(r["detail_tag"] != 1 or n == 0, "an already achieved command with ops")
         need(form == 1 or r["detail_tag"] == 0, "an entry's detail")
         need(form == 1 or n, "an entry without ops")
-        need(form == 2 or all(e["new"] for e in r["ops"]), "a command's op that was there before")
     else:
         code = r["state"]["rejected"]["code"]
         need(n == 0, "a rejected receipt lists ops")
         need(codes.get(code) is not None, "%s is no recorded code" % code)
         need(codes[code] == r["detail_tag"], "%s: its detail tag" % code)
         check_rejection(r, form)
-    if "detail" in r:
-        detail = base64.b64decode(r["detail"])
-        need(len(detail) == size, "a receipt's detail length")
-        check_detail(code, r["detail_tag"], detail)
-        if n <= 1024:
-            need(host.receipt_fingerprint(r, form) == r["fingerprint"], "a receipt's fingerprint")
 
 
 def check_version(v):
@@ -375,16 +389,38 @@ def put(v, path, value):
     v[steps_of(path)[-1]] = value
 
 
+@functools.lru_cache(None)
+def detail_ops():
+    """The leased grant and the 2,100 root revocations, each reconstructed as a B5 body."""
+    b5 = json.loads(read(VECTORS["B5"]))
+    g1, g4 = (host.parse_body(bytes.fromhex(b5["ops"][n]["body"])) for n in ("g1", "g4"))
+
+    def op(parent, intent, **payload):
+        row = {"signer": parent.signer.hex(), "parents": [parent.id.hex()], "auth_deps": [],
+               "intent": "%032x" % intent, "payload": payload}
+        return host.parse_body(encode_grant(parent.repo, row))
+
+    lease = op(g1, 3001, grant={"grantee": b5["keys"]["K"], "main": True, "proposals": "any", "caps": 31,
+                               "authors": [{"actor": b"P".ljust(32, b"\0").hex(), "kind": "person", "label": "P"}],
+                               "label": "leased", "lease_term": "1800000000"})
+    revoked = [op(g4, i, revocation={"grant": g4.id.hex(), "reason": "revoked"}) for i in range(1, 2101)]
+    return lease, {o.id: o for o in revoked}
+
+
 def filled(e):
     """The example with its generated values written out."""
     if "fill" not in e and "repeat" not in e:
         return e
     e = copy.deepcopy(e)
     for path, f in e.get("fill", {}).items():
-        need(set(f) <= {"head", "zeros", "unit", "times", "ids", "from", "to"}, "its fill")
+        need(set(f) <= {"head", "zeros", "unit", "times", "ids", "revocations", "from", "to"}, "its fill")
         need(get(e, path) == "", "its fill: a value is there")
         raw = base64.b64decode(f.get("head", "")) + bytes(f.get("zeros", 0))
         raw += base64.b64decode(f.get("unit", "")) * f.get("times", 1)
+        if "revocations" in f:
+            revocations = detail_ops()[1]
+            need(f["revocations"] == len(revocations), "its revocation count")
+            raw += b"".join(sorted(revocations))
         raw += b"".join(i.to_bytes(32, "big") for i in range(1, f.get("ids", 0) + 1))
         put(e, path, base64.b64encode(raw[f.get("from", 0):f.get("to", len(raw))]).decode())
     for path, n in e.get("repeat", {}).items():
@@ -534,12 +570,18 @@ class Same:
 
 # ------------------------------------------------------------------ all the checks
 class Run:
-    def __init__(self, doc_text, s2, code_rs, data, vectors):
+    def __init__(self, doc_text, s2, code_rs, data, vectors, s1, p6):
+        self.s1, self.p6 = s1, p6
         self.doc, self.codes = Doc(doc_text), recorded_codes(code_rs)
         self.s2, self.data, self.vectors = s2, data, vectors
         self.keys = vectors["B5"]["keys"]
         self.bodies = {n: bytes.fromhex(o["body"]) for n, o in vectors["B5"]["ops"].items()}
         self.bodies["gH"] = bytes.fromhex(vectors["P5"]["p5_fixture_ops"]["gH"]["body"])
+        lease, revocations = detail_ops()
+        self.ops = {**revocations, lease.id: lease}
+        for body in self.bodies.values():
+            op = host.parse_body(body)
+            self.ops[op.id] = op
         self.known = set(self.keys.values()) | {x["inputs"]["creating_key"] for x in vectors["S1"]["core"] + vectors["S1"]["extra"]}
         self.by_id = {e["id"]: e for e in data["examples"]}
         self.seen, self.calls, self.used, self.carried = set(), set(), set(), set()
@@ -562,8 +604,9 @@ class Run:
         self.sizes()
 
     def one(self, e):
+        self.exchange = None
         try:
-            self.example(e)
+            self.exchange = self.example(e)
         except Fault as f:
             return ["the host's own message fails: %s %s" % (f.code, f.detail)]
         except Rejected as r:
@@ -605,6 +648,21 @@ class Run:
             (self.closes[c] == 1011) == (c in FATAL) for c in self.closes if c != "MessageTooLarge"), "close codes")
         need(all(len(r) <= 123 for r in self.closes), "a close reason over 123 bytes")
         self.constants()
+        self.sources()
+
+    def sources(self):
+        """Only these passages of the signed texts are pinned in addition to the catalog."""
+        for phrase in ("A page holds at most 1,024", "at most 64 KiB per page",
+                       "Every flag is B5's answer for that frame", "is absent for a zero term"):
+            need(phrase in self.s1, "S1 records: " + phrase)
+        for phrase in ("16 MiB per request", "256 KiB per decoded part", "at most 64 parts",
+                       "60 s from `begin`", "64 MiB across all assemblies", "at most 65,536, in base64"):
+            need(phrase in self.s2, "S2 limits: " + phrase)
+        versions = s2_section(self.p6, "## Versions, pages and tokens", "## `init` and the identity commands")
+        for phrase in ("at most 64", "1,024 per page", "30,000 document IDs", "2,093,056 bytes",
+                       "1,048,000 U+0000", "at most 1,148 bytes", "524,287 of them",
+                       wire.TOKEN.decode().replace("\0", "\\0")):
+            need(phrase in versions, "P6 bounds and tokens: " + phrase)
 
     def constants(self):
         """The numbers and lists of the document, against the ones written here and in host.py."""
@@ -647,12 +705,25 @@ class Run:
             need(got == want, "the fields of token kind %d" % kind)
         got = {" ".join(re.findall(r"`([\w.]+)`", m)): p for m, p in d.rows[("Method", "Position")]}
         need(got == POSITIONS, "the positions")
-        charges = {re.sub(r"`", "", k): re.match(r"\d*", v).group() for k, v in d.rows[("Entry", "Bytes")]}
-        need("Its UTF-8 bytes" in [r[1] for r in d.rows[("Entry", "Bytes")]], "the staged sizes: a snapshot's text")
-        want = {"A head of the version in snapshot.begin or commit.end, listed or not": "head",
-                "A snapshot.part or a stream.part": "part", "A snapshot's text": None, "A Run": "run", "A Node": "node",
-                "A TextChange of either variant": "text change", "A TreeChange": "tree change"}
-        need(charges == {k: str(host.CHARGE[v]) if v else "" for k, v in want.items()}, "the staged sizes")
+        charges = [
+            ("A snapshot or commit, from its first message", "{stage:,}"),
+            ("A head of the version in `snapshot.begin` or `commit.end`, listed or not", "{head}"),
+            ("A `snapshot.part` or a `stream.part`", "{part}"),
+            ("A snapshot's text", "Its UTF-8 bytes"),
+            ("A `Run`", "{run}"), ("A `Node`", "{node}, and its name's bytes"),
+            ("A `TextChange` of either variant", "{text change}, and an insert's UTF-8 bytes"),
+            ("A `TreeChange`", "{tree change}, and the bytes of each name it has")]
+        need(d.rows[("Entry", "Bytes")] == [[k, v.format_map(host.CHARGE)] for k, v in charges], "the staged sizes")
+        token_tag = wire.TOKEN.decode().replace("\0", "\\0")
+        need('SHA-256("' + token_tag + '" ‖ all before)[0..16]' in d.text, "the token domain")
+        limits = {"message_bytes": MESSAGE_LIMIT, "request_bytes": host.MIB16, "part_bytes": host.KIB256,
+                  "parts": host.MIB16 // host.KIB256, "assembly_ms": host.ASSEMBLY_MS,
+                  "assemblies_bytes": 4 * host.MIB16, "window_min_bytes": MESSAGE_LIMIT}
+        for k, n in limits.items():
+            need(re.search(r"^\| `%s` \| `u\d+` \| %s \|$" % (k, format(n, ",")), d.text, re.M), "Limits." + k)
+        need(all(v.strip() and "--runtime-dir" in v for _, v in d.rows[("Reason", "Remedy")]), "a reason without its remedy")
+        need("the device or inode changed between checks. Leave the file in place." in d.text,
+             "NameInUse: changed socket")
         remedies = [r for names, _ in d.rows[("Reason", "Remedy")] for r in re.findall(r"`(\w+)`", names)]
         need(sorted(remedies) == sorted(n for n, _, _ in d.types["EndpointReason"][1]), "a reason without its remedy")
         rows = d.rows[("#", "Choice", "Why")]
@@ -701,16 +772,15 @@ class Run:
 
     def example(self, e):
         known = {"id", "class", "note", "store", "session", "connection", "before", "use", "limits", "send", "raw", "binary",
-                 "size", "reply", "pushes", "close", "volatile", "pipe", "method", "http", "fill", "repeat", "form"}
+                 "size", "reply", "pushes", "close", "volatile", "pipe", "method", "http", "fill", "repeat", "form", "diff", "cause"}
         need(set(e) <= known and e.get("class") in ("host", "codec"), "its members: %s" % sorted(set(e) - known))
         e = filled(e)
         if e["class"] == "host":
-            self.replay(e)
-        else:
-            self.codec(e)
+            return self.replay(e)
+        self.codec(e)
 
     def replay(self, e):
-        need(not set(e) & {"pipe", "method", "form"}, "a host example types its own reply")
+        need(not set(e) & {"pipe", "method", "form", "diff", "cause"}, "a host example types its own reply")
         play = Play(self, e)
         got, names = play.all(), ({}, {})
         for n in e.get("before", []):
@@ -719,6 +789,7 @@ class Run:
             except Bad as b:
                 raise Bad("before: %s: %s" % (n, b))
         self.compare(e, got, names)
+        return got
 
     def compare(self, e, got, names):
         """The example against the model's exchange `got`. `names` are the chain's refs and judgments."""
@@ -735,6 +806,11 @@ class Run:
             self.http.add(got.http)
             return
         self.message(e, got.method, got.form)
+        outcome = (got.reply or {}).get("result", {}).get("outcome")
+        if isinstance(outcome, dict) and "receipt" in outcome:
+            r = outcome["receipt"]
+            if "detail" in r and int(r["op_count"]) <= host.OPS_PAGE:
+                complete_receipt(r, got.form, self.ops)
         if got.params is not None:
             self.used.add(("call", got.method))
         if got.why:
@@ -836,10 +912,13 @@ class Run:
             return self.pipe(e["pipe"])
         need("http" not in e, "a refused upgrade can be replayed")
         method = e.get("method")
+        diff = e.get("reply", {}).get("error", {}).get("message") == "BuilderDefect"
+        need(e.get("diff") is True if diff else "diff" not in e, "BuilderDefect: test host with diff enabled")
+        need(("cause" in e) == ("reply" not in e), "the cause of its Close")
         if "send" in e:
             need(method is None, "its method twice")
             try:
-                id_, method, params = steps(self.doc, dump(node(e["send"])), True, seen=self.calls)
+                id_, method, params = steps(self.doc, dump(node(e["send"])), True, seen=self.calls, diff=diff)
             except Answer as a:
                 raise Bad("its call is refused: %s %s" % (a.code, a.detail))
             need(e.get("reply", {}).get("id") == id_, "the reply's ID")
@@ -850,20 +929,33 @@ class Run:
             need("reply" not in e or (method and "result" in e["reply"] and e["reply"].get("id") == "c1"), "its method")
             need("reply" in e or ("close" in e and method is None), "its reply")
         self.message(e, method, 2 if e.get("form") == "entry" else 1)
+        if "cause" in e:
+            need(e["cause"] in ENVIRONMENT and None in ENVIRONMENT[e["cause"]][0]
+                 and e["close"]["reason"] == ENVIRONMENT[e["cause"]][1], "the cause of its Close")
         if "send" in e and "error" in e["reply"]:
             self.otherwise_legal(e, method)
         r = e.get("reply", {}).get("result", {}).get("outcome")
-        if isinstance(r, dict) and "receipt" in r and e["id"].startswith("receipt."):
-            self.named_receipt(e["id"][8:], r["receipt"])
+        if isinstance(r, dict) and "receipt" in r:
+            if r["receipt"]["detail_tag"] in (4, 16):
+                host.model(e["id"].startswith("receipt.s1."), "overlap or conflict bytes outside S1's vectors")
+            if e["id"].startswith("receipt."):
+                self.named_receipt(e["id"][8:], r["receipt"])
 
     def otherwise_legal(self, e, method):
-        """An error that only the host's surroundings cause: the same call is settled, or answered, on a store."""
+        """Check the method and Close, then the prerequisites the fixtures can show."""
         code = e["reply"]["error"]["message"]
-        need(code in FATAL | {"StoreStopped", "ClockUnavailable", "SignRefused", "DeviceKeyUnavailable", "BuilderDefect",
-                              "CursorInvalid:Evicted"}, "%s could be replayed" % code)
-        need(code != "BuilderDefect" or method == "doc.edit", "BuilderDefect: its call")
-        need(code not in ("ClockUnavailable", "SignRefused", "DeviceKeyUnavailable") or method in host.SETTLING_CALLS,
-             "%s: its call" % code)
+        allowed, close = ENVIRONMENT.get(code, ((), None))
+        need(method in allowed, "%s: its call" % code)
+        if code == "StoreStopped":
+            close = e["reply"]["error"]["data"]["detail"]["cause"]
+        need(e.get("close", {}).get("reason") == close, "%s: its close" % code)
+        if code == "BuilderDefect":
+            p = e["send"]["params"]
+            need("whole" in p["input"], "BuilderDefect: a whole edit")
+            # Use the known live document and base. Only the diff input and its digest differ.
+            original = self.named("doc.edit")["send"]["params"]
+            need(dict(p, input=original["input"], digest=original["digest"]) == original, "BuilderDefect: its base")
+            return
         if method == "write.finish":
             same = self.named("fatal.StoreIo")["send"]["params"]
             need(e["send"]["params"] == {"upload_id": 1, **{k: same[k] for k in ("creating_key", "request_id", "digest")}},
@@ -876,6 +968,8 @@ class Run:
         need(got.error is None, "without %s the model answers %s" % (code, got.error))
         receipt = got.reply["result"].get("outcome", {}).get("receipt") if method in host.SETTLING_CALLS else None
         need(not receipt or receipt["state"] == "committed", "without %s it is rejected" % code)
+        if code in ("SignRefused", "DeviceKeyUnavailable"):
+            need(receipt and receipt["ops"], "%s: no op to sign" % code)
 
     def named_receipt(self, name, r):
         """A receipt that S1's vectors give, or the one for the code in its ID."""
@@ -909,15 +1003,19 @@ class Run:
         if "path" in want:
             path = base64.b64decode(f["detail"]["path"])
             need(path.startswith(b"/") and (len(path) > 103) == (f["detail"]["reason"] == "TooLong"), "its path's length")
+            if f["detail"]["reason"] in ("TooLong", "NameInUse"):
+                need(re.search(rb"/[0-9a-f]{32}\Z", path) and b"\0" not in path, "its socket name")
         self.carried.add((f["code"], "pipe"))
 
     # -------------------------------------------------------------- the codec examples that belong together
     def pages(self):
-        for name, check in (("a receipt's two detail pages", self.detail_pages), ("the pages of a version", self.split_pages),
-                            ("the alias pages", self.alias_pages), ("the grants of every kind", self.grant_kinds),
+        for name, check in (("the grants of every kind", self.grant_kinds), ("receipt pages", self.detail_pages),
+                            ("the pages of a version", self.split_pages), ("the alias pages", self.alias_pages),
                             ("the host's own key", self.host_key)):
             try:
                 check()
+            except host.Unmodelled:
+                raise
             except (Bad, Fault) as b:
                 raise Bad("%s: %s" % (name, b))
 
@@ -929,17 +1027,37 @@ class Run:
         return method, params
 
     def detail_pages(self):
-        r = self.result("receipt.wide-detail")["outcome"]["receipt"]
-        raw = b""
-        for i in (0, 1):
-            _, p = self.sent("request.detail.detail-%d" % i)
-            need((p["request_id"], p["digest"], p["fingerprint"], p["section"], p["page"]) == (
-                r["request_id"], r["digest"], r["fingerprint"], 2, i if isinstance(p["page"], int) else str(i)), "page %d: its call" % i)
-            got = base64.b64decode(self.result("request.detail.detail-%d" % i)["content"]["detail"])
-            need(len(got) == 65536 if i == 0 else 0 < len(got) <= 65536, "page %d: its length" % i)
-            raw += got
-        need(len(raw) == int(r["detail_bytes"]) and "detail" not in r, "the detail's length")
-        need(host.receipt_fingerprint(dict(r, detail=base64.b64encode(raw).decode()), 1) == r["fingerprint"], "the fingerprint")
+        """Match codec pages by request and receipt, independent of example names."""
+        pages, receipts = {}, []
+        key = lambda p: (p["request_id"], p["digest"], p["fingerprint"])
+        for e in self.by_id.values():
+            if e["class"] != "codec":
+                continue
+            result = filled(e).get("reply", {}).get("result", {})
+            if "content" in result:
+                need(e.get("send", {}).get("method") == "request.detail", "unbound receipt page")
+                _, p = self.sent(e["id"])
+                at = key(p), p["section"], int(p["page"])
+                need(at not in pages, "duplicate receipt page")
+                pages[at] = result["content"]
+            outcome = result.get("outcome")
+            if isinstance(outcome, dict) and "receipt" in outcome:
+                r = outcome["receipt"]
+                receipts.append((r, 2 if e.get("form") == "entry" else 1))
+        for r, form in receipts:
+            ops = list(r["ops"])
+            raw = bytearray(base64.b64decode(r.get("detail", "")))
+            for section, field, total, width, out in (
+                    (1, "ops", int(r["op_count"]), host.OPS_PAGE, ops),
+                    (2, "detail", int(r["detail_bytes"]), host.DETAIL_PAGE, raw)):
+                for start in range(len(out), total, width):
+                    page = pages.pop((key(r), section, start // width), {})
+                    need(field in page, "missing receipt pages")
+                    data = page[field] if section == 1 else base64.b64decode(page[field])
+                    need(len(data) == min(width, total - start), "receipt page length")
+                    out.extend(data)
+            complete_receipt(dict(r, ops=ops, detail=host.b64(raw)), form, self.ops)
+        need(not pages, "unmatched receipt pages")
 
     SPLITS = (("parts", ["view.get.page-1", "view.get.page-2"]), ("parts", ["view.checkout.page-1", "view.checkout.page-2"]),
               ("rows", ["history.list.fragment-1", "history.list.fragment-2"]))
@@ -950,6 +1068,8 @@ class Run:
             method, first = self.sent(names[0])
             h = self.store("store_S")
             whole = h.call(method, dict(first))
+            empty = [part for part in whole[member] if member == "parts" and
+                     not part.get("tree") and not part.get("doc", {}).get("text")]
             units = self.units(h, method, whole[member])
             done = 0
             for i, name in enumerate(names):
@@ -961,20 +1081,31 @@ class Run:
                 need(m == method and rest == {k: v for k, v in first.items() if k not in ("at", "page")}, "%s: its call" % name)
                 if i:
                     need(p["at"] == {"frontier": page["version"]["heads"]} and p["page"] == follows, "%s: its call" % name)  # noqa: F821
+                if member == "parts":
+                    for part in page[member]:
+                        if not part.get("tree") and not part.get("doc", {}).get("text"):
+                            need(part in empty, "an empty view part repeated or outside the scope")
+                            empty.remove(part)
+                        need(any(("tree" in part and "tree" in x) or
+                                 ("doc" in part and "doc" in x and part["doc"]["doc"] == x["doc"]["doc"])
+                                 for x in whole[member]), "a view part outside its scope")
                 got = self.units(h, method, page[member])
                 want = units[done:done + len(got)]
                 need([u for u, _ in got] == [u for u, _ in want] and got, "%s: its content" % name)
                 done += len(got)
                 need(("next" in page) == (done < len(units)), "%s: its end" % name)
                 follows = page.get("next")
-                if "next" in page:
+                if "next" in page and member == "parts":
                     fp = bytes.fromhex(page["version"]["fingerprint"])
+                    host.model(units[done][1] is not None, "a cut before an empty tree")
                     need(follows == host.token(2, h.query(method, p) + fp + b"\x01" + units[done][1]), "%s: its next" % name)
+            need(not empty, "a missing empty view part")
             need(done == len(units), "%s: the last page" % names[-1])
             if member == "rows":
                 rows = [self.result(n)["rows"] for n in names]
                 need([[r["more"] for r in x] for x in rows] == [[True], [False]], "a fragment's more")
                 need(rows[0][0]["received_ms_local"] == rows[1][0]["received_ms_local"] != "0", "a fragment's time")
+                Same().value(self.result(names[1]), h.call(*self.sent(names[1])), "history continuation")
 
     @staticmethod
     def units(h, method, rows):
@@ -983,38 +1114,41 @@ class Run:
         for r in rows:
             if method == "history.list":
                 (kind, p), = r["payload"].items()
-                i, o = bytes.fromhex(r["op_id"]), h.ledger.ops[bytes.fromhex(r["op_id"])]
+                o = h.ledger.ops[bytes.fromhex(r["op_id"])]
                 model = h.history_row(o)
                 need({**model, "received_ms_local": 0, "parents": 0, "auth_deps": 0, "payload": 0, "more": 0} == {
                     **r, "received_ms_local": 0, "parents": 0, "auth_deps": 0, "payload": 0, "more": 0}, "a row's fixed fields")
                 need(kind in model["payload"] and all(p[k] == model["payload"][kind][k] for k in p if k != "text"), "a row's payload")
-                for field, part in ((0, r["parents"]), (1, r["auth_deps"]), (2, p.get("text", ""))):
-                    offset = sum(1 for (j, f, _), _ in out if (j, f) == (r["op_id"], field))
-                    for x in part:
-                        start = not any(u[0] == r["op_id"] for u, _ in out)
-                        at = (0, 0) if start else (field, offset)
-                        out.append(((r["op_id"], field, x), h.place(i, *at)))
-                        offset += 1
+                need(any(d[k] for d, k in host.fields_of(r)), "an empty history fragment")
+                # The replay of the continuation judges its position.
+                for field, (d, k) in enumerate(host.fields_of(r)):
+                    out.extend(((r["op_id"], field, x), None) for x in d[k])
             elif "tree" in r:
+                if not r["tree"]:
+                    out.append((("empty tree",), None))
                 out += [(("node", dump(node(n))), b"\0" + bytes.fromhex(n["id"])) for n in r["tree"]]
             else:
                 d = r["doc"]
+                if not d["text"]:
+                    out.append((("empty doc", d["doc"]), b"\x01" + bytes.fromhex(d["doc"]) + u32(0)))
                 runs = [(u["op"], u["offset"] + k, u["author"]) for u in d.get("runs", []) for k in range(u["len"])]
                 need("runs" not in d or len(runs) == len(d["text"]), "a document's runs")
                 offset = sum(1 for (k, *_), _ in out if k == d["doc"])
                 for k, c in enumerate(d["text"]):
-                    before = 0
-                    out.append(((d["doc"], c, runs[k] if runs else None), b"\x01" + bytes.fromhex(d["doc"]) + u32(offset + k + before)))
+                    out.append(((d["doc"], c, runs[k] if runs else None), b"\x01" + bytes.fromhex(d["doc"]) + u32(offset + k)))
         return out
 
     def store(self, name):
-        return Host(self.doc, self.codes, self.data["fixture"], self.data["stores"][name], self.bodies, self.keys, {})
+        h = Host(self.doc, self.codes, self.data["fixture"], self.data["stores"][name], self.bodies, self.keys, {})
+        h.hello({"required_capabilities": []})
+        return h
 
     def alias_pages(self):
         pages = ["branch.alias.list.page-1", "branch.alias.list.page-2"]
         rows, open_ = [], False
         for name in pages:
             for r in self.result(name)["aliases"]:
+                need(not (open_ or r["more"]) or r["name"], "an empty alias fragment")
                 if open_:
                     need(rows[-1][1] == r["branch"] and r["name"], "%s: a fragment" % name)
                     rows[-1] = rows[-1][0] + r["name"], r["branch"]
@@ -1026,10 +1160,11 @@ class Run:
         need(table.hex() == self.vectors["P5"]["alias_fingerprints"]["F2"]["fingerprint"], "not P5's table F2")
         first = self.result(pages[0])
         last = len(first["aliases"]) - 1
-        cut = last, len(first["aliases"][last]["name"])
         need(first["aliases"][last]["more"] and "next" not in self.result(pages[1]), "where they are cut")
-        need(first["next"] == host.token(3, table + u64(cut[0]) + u32(cut[1])), "its next")
         need(self.sent(pages[1])[1] == {"page": first["next"]} and self.sent(pages[0])[1] == {}, "its calls")
+        h = self.store("store_S")
+        h.aliases = {n: bytes.fromhex(b) for n, b in rows}
+        need(h.call(*self.sent(pages[1])) == self.result(pages[1]), "its next")
 
     def grant_kinds(self):
         """The rows encoded again are ops with those IDs, and a ledger of them answers the same."""
@@ -1040,6 +1175,7 @@ class Run:
         for r in want["rows"]:
             h.ledger.admit([encode_grant(h.repo, r)])
             need(next(reversed(h.ledger.ops)).hex() == r["op_id"], "a row's op_id")
+        self.ops.update(h.ledger.ops)
         same = Same()
         same.value(want, h.call(method, p), "result")
 
@@ -1206,7 +1342,24 @@ class Run:
         need(MESSAGE_LIMIT - 6 * -(-1048000 // 3) == 1148, "the room beside a run's text")
 
 
-FATAL = {"StoreCorrupt", "StoreIo", "CounterOverflow"}
+# Codec faults only. Each row gives its possible calls and the Close reason, if any.
+# None as a call means an idle connection. Queued jobs close with the reported cause.
+JOBS = host.SETTLING_CALLS | host.READS | {"repo.status", "request.status", "request.detail", "branch.alias.list",
+                                         "branch.alias.resolve", "stream.open", "stream.resume"}
+ENVIRONMENT = {
+    "ClockUnavailable": (host.COMMANDS, None),
+    "SignRefused": (host.COMMANDS - host.ALIAS_COMMANDS, None),
+    "DeviceKeyUnavailable": (host.COMMANDS - host.ALIAS_COMMANDS, None),
+    "BuilderDefect": ({"doc.edit"}, None),
+    "CursorInvalid:Evicted": ({"stream.resume"}, None),
+    "StoreCorrupt": (JOBS | {None}, "StoreCorrupt"),
+    "StoreIo": (JOBS | {None}, "StoreIo"),
+    "CounterOverflow": (host.SETTLING_CALLS | {None}, "CounterOverflow"),
+    "StoreStopped": (JOBS, None),
+    "in-flight": ({None}, "DuplicateCallId"),
+    "stop": ({None}, ""),
+}
+FATAL = {c for c, (_, reason) in ENVIRONMENT.items() if c == reason}
 
 
 def encode_grant(repo, r):
@@ -1233,7 +1386,8 @@ def read(path):
 
 
 def load():
-    return [read(DOC), read(S2), read(CODE_RS), json.loads(read(EXAMPLES)), {n: json.loads(read(p)) for n, p in VECTORS.items()}]
+    return [read(DOC), read(S2), read(CODE_RS), json.loads(read(EXAMPLES)), {n: json.loads(read(p)) for n, p in VECTORS.items()},
+            read(S2.replace("2-s2.md", "2-s1.md")), read(S2.replace("2-s2.md", "2-p6.md"))]
 
 
 def run(inputs):

@@ -1,6 +1,6 @@
 # Phase 2 P6, part 0: the wire document (`deve.v1`)
 
-- **Status: draft r2,** after the [first review](../research/2026-12-19-p6-host-ipc/review-wire-r1.md). Part 0 of [2-p6.md](2-p6.md) (D71). `codex-reviewer` reviews it, then the owner answers ["Choices made here"](#choices-made-here), before part 1 starts. After that, a change to this document or its examples is a change to P6's spec.
+- **Status: draft r3, after the second review** ([record](../research/2026-12-19-p6-host-ipc/review-wire-r2.md)). Part 0 of [2-p6.md](2-p6.md) (D71). `codex-reviewer` reviews it, then the owner answers ["Choices made here"](#choices-made-here), before part 1 starts. After that, a change to this document or its examples is a change to P6's spec.
 - **What it fixes:** the JSON of every call, result, error and push between a client and `deve host`, and the state after every refusal. What a call means is S2's ([2-s2.md](2-s2.md)) and P6's, cited here and not restated.
 - **The examples:** [`wire/examples.json`](../research/2026-12-19-p6-host-ipc/wire/examples.json), written by `gen.py`.
 - **The checker:** [`wire/check.py`](../research/2026-12-19-p6-host-ipc/wire/check.py). It reads the tables of this document as the schema, replays the examples on a model of the host, and shares no code with `gen.py` (["Checks"](#checks)).
@@ -48,7 +48,7 @@ The host takes one message through these steps, and the first that applies answe
 
 1. **Size.** Over 2 MiB, by the frame header or the sum of the frames: `MessageTooLarge` with `id` null, then Close.
 2. **A binary message:** `InvalidRequest` (`Binary`), `id` null.
-3. **JSON syntax** (RFC 8259): `ParseError`, `id` null. So is nesting deeper than 127 arrays and objects, counting the message's own. An escaped lone surrogate is legal syntax. It keeps its identity, so two names that differ in one are two names, and step 10 refuses it in a value.
+3. **JSON syntax** (RFC 8259): `ParseError`, `id` null. So is nesting deeper than 127 arrays and objects, counting the message's own. Check this on every path, including raw values and skipped members. An escaped lone surrogate is legal syntax. It keeps its identity, so two names that differ in one are two names, and step 10 refuses it in a value.
 4. **One object.** An array is `InvalidRequest` (`Batch`), another value `NotObject`, a member name that occurs twice at the top level `Duplicate`. `id` is null in all three.
 5. **The call ID.** With no `id` member the message is dropped, with no answer, whatever else it holds. An `id` that is not a string of 1–128 bytes of `[A-Za-z0-9._:-]` closes the connection with the reason `InvalidCallId`. An `id` still in flight closes it with `DuplicateCallId`. An ID is in flight until its response has been handed to the transport. Then it may be used again.
 6. **The rest of the envelope:** a member other than the four is `InvalidRequest` (`Unknown`), then `jsonrpc` not `"2.0"` (`Version`), then a missing `method` or one that is not a string (`Method`).
@@ -151,7 +151,7 @@ Any other failure names `request`. A count or a length that the remaining bytes 
 
 A set the host already holds keeps its `frontier_ref`, and using it makes it recent again. So the pages of one listing carry one set and one `fingerprint`, and one ref for as long as the host holds it. A set that is named again after an eviction or a restart gets a new ref.
 
-**The refs of one response are held together.** A page ends before the row whose ref would not fit beside the others. When even the first row's does not fit, the answer is `ResourceExhausted:Versions`.
+**The refs of one response are held together.** A page ends before the row whose ref would not fit beside the others. If the response's own sets or the first row's ref cannot fit together, the answer is `ResourceExhausted:Versions`. This includes `identity.grants` when `version` and `governance` do not fit together, even with no row.
 
 ### Type `At`
 
@@ -281,7 +281,7 @@ A run names consecutive characters of one op at consecutive positions. Offsets, 
 | Field | Type | Meaning |
 |---|---|---|
 | `op` | `OpId` | The op |
-| `new` | `bool` | `true` when this occurrence stored it |
+| `new` | `bool` | `true` when this occurrence stored it. A command too can give `false` (S1, U13). |
 
 ### The wrapper
 
@@ -501,7 +501,7 @@ One connection has at most one assembly, a write's or a Frontier's (S2 §4.3, §
   1. `write.begin`: `CreatingKeyMismatch`, then `RequestTooLarge`. `frontier.begin`: `total_bytes` is `4 + 32 × k` for a `u32` `k`, else `InvalidParams` (`Value`), then `FrontierTooWide` (P6, "Sessions").
   2. `total_bytes` at least 1, and `part_count` its number of 256 KiB parts: `InvalidParams` (`Value`) on the one that is wrong. So a legal `part_count` is at most 64.
   3. An open assembly with the same description answers its progress. Any other open assembly is `AssemblyLimit` (`Connection`), and goes on.
-  4. The host's budget: `AssemblyLimit` (`Host`).
+  4. No upload number left: `AssemblyLimit` (`Connection`). Then the host's budget: `AssemblyLimit` (`Host`).
 - **`part`, `finish` and `abort`, their own checks:** `UnknownUpload` when the connection has no assembly of that kind under that ID. Then, for a write, `AssemblyBroken:IdentityChanged`.
 - **`part`,** then, in this order:
   1. `Gap`: the index is neither one already held nor the next one, or the assembly has no such part;
@@ -709,9 +709,9 @@ One connection has at most one assembly, a write's or a Frontier's (S2 §4.3, §
 
 ## Reads
 
-- **Every page carries its `version`,** and `next` while the listing goes on. The host chooses the page's size.
+- **Only reads that take `At` carry `version` on every page.** The host chooses the page's size. A token-based listing carries `next` while it goes on.
 - **Every page makes progress.** A listing with no row is one page, with an empty list and no `next`. Any other page holds at least one row or fragment, and `next` is past everything sent before it.
-- **A continuation** repeats the call with `page` set to `next`, and `at` naming the returned version (P6, "Versions, pages and tokens").
+- **A token-based continuation** repeats the call with `page` set to `next`. For reads that take `At`, `at` must name the version returned for that scope. `branch.alias.list` uses the table's fingerprint. `frontier.heads`, `request.detail` and `request.missing` use page numbers and their own bindings (P6, "Versions, pages and tokens").
 - **A read's own checks,** in this order:
   1. `tree.resolve`: `InvalidPath`, over all components.
   2. With a `page`: `at` as `tip` or `anchor` is `InvalidParams` on `at` (`Value`).
@@ -1149,7 +1149,7 @@ A name so long that this call would pass 2 MiB can still be written by multipart
 | `instance` | `Bytes` | The store path's raw bytes |
 | `host_key` | `SignerKey` | |
 | `author?` | `ActorId` | The bound author, when there is one |
-| `challenge` | `Bytes32` | |
+| `challenge` | `Bytes32` | Fresh on each connection (S2 §1.2) |
 | `limits` | `Limits` | |
 
 ### Type `ClientInfo`
@@ -1160,6 +1160,8 @@ A name so long that this call would pass 2 MiB can still be written by multipart
 | `version` | `Text` | |
 
 ### Type `Limits`
+
+`hello` reports the numbers in force. The table gives the normal values where fixed. Tests may lower them.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -1187,7 +1189,7 @@ A name so long that this call would pass 2 MiB can still be written by multipart
 | Field | Type | Meaning |
 |---|---|---|
 | `key` | `SignerKey` | The session's key from now on |
-| `author?` | `ActorId` | Present only for the host's own key, as at `hello` |
+| `author?` | `ActorId` | For the host's own key keep the author read at `hello`, including none, whatever grants came or went. Absent for another key. |
 
 **Its own checks:** `BindNotAllowed` (`AlreadySent`, `AfterWrite`, `RootKey`, in this order), then `BadSessionProof`.
 
@@ -1222,23 +1224,24 @@ A name so long that this call would pass 2 MiB can still be written by multipart
   - `CursorInvalid:Evicted`: the delivery cache no longer covers the subscription's position, so that `F₀` or the next commit cannot be rebuilt; or the next commit is over the delivery row's budget (S2 §5.1) or over `snapshot_bytes`. A new snapshot gives the state after that commit.
 
   A storage failure is the fatal Close instead (["Around the messages"](#around-the-messages)).
-- **`stream.reset`** is a subscription's last push. The examples list it as early as it can come. A host may first push a part of what the reset cuts short, and `message` counts on from there. It needs no credit, so a subscriber that has used up its window still gets it. A later `stream.ack` or `stream.close` of an ended subscription answers `{}` and does nothing. A number this connection never had is `InvalidParams` on `subscription` (`Value`).
-- **Order on the connection.** The answer to `stream.open` or `stream.resume` comes before the subscription's first push. The answer to `stream.close` comes after its last one: what was still queued is dropped. Pushes of different subscriptions, and a write's answer and the pushes of its commit, come in no fixed order.
+- **`stream.reset`** ends the subscription for good. Drop all pending pushes, including later commits. The examples list it as early as it can come. A host may first push a part of what the reset cuts short, and `message` counts on from there. Only `stream.reset` needs no push credit. Even at zero credit the host handles acknowledgements and cancellation, checks for eviction and acts on a known size or version failure. It does not fetch another data page without credit. A later `stream.ack` or `stream.close` of an ended subscription answers `{}` and does nothing. A number this connection never had is `InvalidParams` on `subscription` (`Value`).
+- **Order on the connection.** The answer to `stream.open` or `stream.resume` comes before the subscription's first push. The answer to `stream.close` comes after its last one: what was still queued is dropped. Only one snapshot runs at a time. Answer a second `stream.open` at once. Its `snapshot.begin` waits for the first snapshot's `snapshot.end`, reset or close. Otherwise pushes of different subscriptions, and a write's answer and the pushes of its commit, come in no fixed order.
 - **What a client installs** is a whole snapshot or a whole commit, with its version's heads (S2 §5.3). A version of over 64 heads arrives without them, and the client pages `frontier.heads` before it installs. If that answers `FrontierRefExpired`, the client discards what it has staged, keeps its last installed state, closes the subscription and opens a new one.
 - **The staged size** is what the client's staging is charged for a snapshot or a commit:
 
 | Entry | Bytes |
 |---|---|
+| A snapshot or commit, from its first message | 1,024 |
 | A head of the version in `snapshot.begin` or `commit.end`, listed or not | 32 |
 | A `snapshot.part` or a `stream.part` | 128 |
 | A snapshot's text | Its UTF-8 bytes |
 | A `Run` | 72 |
 | A `Node` | 96, and its name's bytes |
-| A `TextChange` of either variant | 104, and an insert's text |
+| A `TextChange` of either variant | 104, and an insert's UTF-8 bytes |
 | A `TreeChange` | 152, and the bytes of each name it has |
 
 - **It counts what was sent,** so both ends get one number from the same messages. How the host cuts runs and parts changes it, and the host judges the limit on the parts it would send.
-- **It also bounds what the client holds.** An element costs its widest variant's size in memory on a 64-bit system (the Rust types give 72, 96, 104 and 152, and part 1 asserts them at compile time). The client decodes one message at a time, inside that message's own budget, and moves the entries into storage of exactly their size, with no spare capacity. It adds a part's charge before it keeps the part.
+- **It also bounds what the client holds.** An element costs its widest variant's size in memory on a 64-bit system (the Rust types give 72, 96, 104 and 152, and part 1 asserts them at compile time). Count bytes requested from the allocator, including layout padding, without the allocator's own rounding. Decode one message at a time inside the message budget. Before retaining anything, charge the fixed cost for the cursor, version fields, counters, paging state and container headers. Charge each part before keeping it. Keep entries and strings with no spare capacity. Allocate space for exactly `count` IDs once, also for a wide version filled by pages. Keep each charge until the last staged copy is installed or discarded. Each active stream has its own slot for the scope, last installed cursor and credit state (P6, "Limits").
 - **The client checks the host.** A staged size over `snapshot_bytes`, or a `message`, `part`, `parts`, `bytes`, run or fingerprint that does not agree, is the host's fault. The client discards what it has staged and closes the connection.
 
 ### Type `Subscription`
@@ -1294,7 +1297,7 @@ A name so long that this call would pass 2 MiB can still be written by multipart
 
 1. `consumed_message` beyond the last message sent is `InvalidAck`.
 2. `applied_cursor` that is not a live cursor of this instance, repository, generation, branch and scope is `InvalidParams` (`Token`).
-3. `applied_cursor` whose `n` this subscription cannot have installed is `InvalidAck`. It can have installed every `n` from its start (the snapshot's cut, or the cursor it resumed from) to its last `snapshot.end` or `commit.end` up to the highest `consumed_message` so far, this one included. Before the first `snapshot.end` is consumed, there is none.
+3. `applied_cursor` whose `n` this subscription cannot have installed is `InvalidAck`. It can have installed every `n` from its start (the snapshot's cut, or the cursor it resumed from) to its last `snapshot.end` or `commit.end` up to the highest `consumed_message` so far, this one included. For `stream.open` there is none before the first `snapshot.end` is consumed. For `stream.resume` message 0 stands for the cursor it resumed from.
 
 A lower `consumed_message` or an older cursor than before adds nothing. The cursor's fingerprints are not compared here: a client resumes with the cursor it holds, and `stream.resume` judges that one.
 
@@ -1488,7 +1491,7 @@ The host sends `SnapshotTooLarge` as soon as it knows. The client can then still
 | `PathNotFound` | error | -32000 | `PathFailure` | `tree.resolve` | same | same |
 | `PathNotADirectory` | error | -32000 | `PathFailure` | `tree.resolve` | same | same |
 | `AmbiguousPath` | error | -32000 | `AmbiguousDetail` | `tree.resolve` | same | same |
-| `ResourceExhausted:Versions` | error, reset | -32000 | `Empty` | A read whose version, or whose first row, cannot be held; a stream's version that cannot | same | same |
+| `ResourceExhausted:Versions` | error, reset | -32000 | `Empty` | A read whose sets cannot be held together, or whose first row does not fit beside them. A stream's version that cannot be held. | same | same |
 | `ResourceExhausted:Subscriptions` | error | -32000 | `Empty` | `stream.open`, `stream.resume` | same | same |
 | `StoreCorrupt` | error, close | -32000 | `FatalDetail` | P6, "Failures" | closed | gone |
 | `StoreIo` | error, close | -32000 | `FatalDetail` | P6, "Failures" | closed | gone |
@@ -1566,7 +1569,7 @@ The host sends `SnapshotTooLarge` as soon as it knows. The client can then still
 
 | Variant | Content | Meaning |
 |---|---|---|
-| `Connection` | — | Another assembly is open here |
+| `Connection` | — | Another assembly is open here or no upload number is left |
 | `Host` | — | All assemblies together |
 
 ### Type `SessionKey`
@@ -1714,7 +1717,7 @@ One JSON line for each event, in the compact form, on the standard output of `de
 | `Mode` | — | Not 0700, or above it one that others can write, without the sticky bit |
 | `Acl` | — | It carries an ACL entry, or its ACL cannot be read |
 | `TooLong` | — | The socket's path is over 103 bytes |
-| `NameInUse` | — | The name exists and is not a socket of the user's, or a connection to it was not refused with `ECONNREFUSED` |
+| `NameInUse` | — | The name exists and is not a socket of the user's, or a connection to it was not refused with `ECONNREFUSED`, or the device or inode changed between checks. Leave the file in place. |
 | `Io` | — | Another system call on the directory or the name failed, such as opening it, `unlink`, `bind` or `listen` |
 
 The CLI prints the path, the reason and the remedy. For `TooLong` it adds the path's length and the limit.
@@ -1726,7 +1729,7 @@ The CLI prints the path, the reason and the remedy. For `TooLong` it adds the pa
 | `Mode` | `chmod 700` when the path is the directory itself, else `--runtime-dir` |
 | `Acl` | `chmod -N` on macOS, `setfacl -b -k` on Linux, or `--runtime-dir` |
 | `TooLong` | `--runtime-dir` |
-| `NameInUse` | Stop what holds the name or remove the file, or `--runtime-dir` |
+| `NameInUse` | Check what owns the name or use `--runtime-dir` |
 | `Io` | What the system says for `errno`, or `--runtime-dir` |
 
 | Start code | Detail |
@@ -1801,8 +1804,10 @@ Each entry of `examples.json` is one exchange: what the client sends, and what t
   - A `host` example can be replayed, as the next section says.
   - A `codec` example shows a form that needs a state the fixtures do not have. A test decodes and encodes it, and no host sends it. Its own values still agree: a receipt with its fingerprint and pages, a version with its heads, a token with its call and its page. `form` is `entry` where a receipt is a signed entry's.
 - **`send`** is the call, or **`raw`** its exact text where the spelling is the point. `binary` sends that text as a binary message, and `size` stands for a message of so many bytes.
-- **`fill`** puts generated base64 at a path under `send` or `reply`: `head`, then so many `zeros`, or `unit` so many `times`, or the `ids` 1 to n of 32 bytes each, and of all that the bytes `from` to `to`. **`repeat`** says how often the one element of a list under `reply` comes.
+- **`fill`** puts generated base64 at a path under `send` or `reply`. Start with `head`. Append so many `zeros`, or `unit` so many `times`, or the `ids` 1 to n of 32 bytes each. For `revocations`, append the sorted IDs of n root revocations of B5's `g4`. Each has that grant as its only parent, no auth deps, reason `revoked` and B5 intent 1 through n. Take bytes `from` to `to` of the result. **`repeat`** says how often the one element of a list under `reply` comes.
+- **`cause`** explains a Close with no reply. It names a fatal error, a clean `stop` or a call ID still `in-flight`.
 - **`reply`**, **`pushes`** and **`close`** are what comes back. `http` is a refused upgrade, and `pipe` a line of a starting host.
+- **`diff: true`** marks `row.BuilderDefect` alone. A test host has the diff enabled and fails its check on a whole-text edit. The product still answers `Unsupported` (S2's P5 errata).
 - **`method`** types a reply that has no call. **`note`** is for the reader.
 
 ### The test host
@@ -1812,15 +1817,16 @@ Each entry of `examples.json` is one exchange: what the client sends, and what t
 - **The session's key** is the store's `host_key` until `session.bind` succeeds.
 - **A store** is P5's ([the vector set](../research/2026-12-15-p5-vectors/README.md)), with every op signed by its own test seed. It is filled by the ledger's delivery, not by calls: one commit for each op of `admitted`, in that order. So `store_C7` stands at commit 4. `store_0` is empty, and `store_G` holds `g1` alone.
 - **`connection: "new"`** sends the example's call on a new connection to the same host, after its `hello`. The former one is closed, with its assembly and its subscriptions, and its call IDs may occur again. The records, the judgments and the refs are the host's, and stay.
-- **`fixture`** gives the values that the exact bytes depend on: the `instance`, the `generation`, the `challenge`, and the configured limits `snapshot_bytes` and `read_deadline_ms`.
+- **`fixture`** gives the values that the exact bytes depend on: the `instance`, the `generation`, the first `challenge`, and the configured limits `snapshot_bytes` and `read_deadline_ms`.
+- **Each later connection** adds one to the previous challenge as a big-endian 256-bit integer. Only the test host uses this sequence. The product uses fresh OS randomness.
 - **`limits`** sets a host's budgets for an example and for those in its `before`:
   - `page_rows`: the rows of a page;
   - `held_heads`: the heads that all the held sets may have together, the least recently used going first;
   - `connections`, `subscriptions`: their number, for the host and for one connection;
-  - `assemblies_bytes`, `snapshot_bytes`, `window_min_bytes`: as in `hello`'s `Limits`, whose answer they do not change;
+  - `assemblies_bytes`, `snapshot_bytes`, `window_min_bytes`: also reported by `hello` in `Limits`, including the implicit `hello`;
   - `window_max_bytes`, `window_total_bytes`: the cap of one window, and of a connection's together;
   - `clock`: null for none, also while the store is filled.
-- **`volatile`** lists the paths whose values a replay compares by type only: `frontier_ref`, `judgment`, cursors and `received_ms_local`; in the answers of `hello` and `repo.status` the `instance`; and in `hello`'s the `challenge` and the two configured limits. A name that occurs twice in a chain is still one thing: equal refs belong to equal sets.
+- **`volatile`** lists paths that may differ on a real host. These are `frontier_ref`, `judgment`, cursors and `received_ms_local`, the `instance` in `hello` and `repo.status`, and the challenge and two configured limits in `hello`. The test host checks its fixture values and cursors exactly. It matches refs and judgments one to one and checks the form of local times.
 - **`use`** replaces a value of `send` by the one that an earlier example's actual reply had there.
 - **Order.** The pushes of one subscription come as listed, after the answer that opened it. A write's answer may come before, between or after the pushes of its commit.
 
@@ -1847,16 +1853,17 @@ S2 and P6 leave these open, and they are behaviour, not spelling. Each stands on
 | W13 | **An empty document set is legal.** Its answer has no part, and the tree's version. | A client that computes the set needs no special case. |
 | W14 | **A new code `BuilderDefect`,** unrecorded, only for the engine's error of that name: an edit's diff that failed its own check. The host keeps running. | P5-6 step 3 gave the engine this error, and the store is intact. Neither S2 nor P6 says what a client gets. Stopping the host, as for `StoreCorrupt`, would turn one bad command into an outage. |
 | W15 | **`commit.end` carries the new `version`,** not only its fingerprint. | S2 §5.3 has the client install the heads with each commit, and its next write names them as the base. A fingerprint does not give them. |
-| W16 | **The staged size is a fixed sum over what was sent** (["Streams"](#streams)), and the client discards and closes when the host's count differs. | P6 wants one limit that both ends compute alike and that bounds the client's memory. |
+| W16 | **Charge 1,024 bytes per staged snapshot or commit plus the sum over what was sent** (["Streams"](#streams)), and the client discards and closes when the host's count differs. | P6 wants one limit that both ends compute alike and that bounds the client's memory. |
 | W17 | **No new code for a misshapen upload.** A part beyond the last is `Gap`, one over its place is `PartTooLarge`, and a short one is held until `finish` says `Incomplete`. | So the assembly never holds more than `begin` charged. |
 | W18 | **`stream.resume` checks in one order:** generation, scope, ahead of the head, evicted, prefix, state. | The first three need no history. A client's next step is the same for all. |
-| W19 | **JSON nested deeper than 127** is `ParseError`. | It is `serde_json`'s own limit, and it bounds the stack. |
+| W19 | **JSON nested deeper than 127** is `ParseError`. | One protocol limit bounds nesting even on paths that skip values. |
 | W20 | **One `session.bind` for each connection,** also when it was refused. | S2 §1.2 says "at most once". Connecting again is cheap. |
 | W21 | **Alias names get no new limit.** A name too long for `branch.alias.resolve` is found through the list. | P5 left the name open, and a write can already store it. |
 | W22 | **A number that runs out refuses the next call** with the limit's own code. | It takes 2³² calls on one connection. |
 | W23 | **A read's checks have one order:** the path, `at`, the token, the heads, the position. | The examples are exact, and the engine already judges a path first. |
 | W24 | **`EndpointRefused` gains the reason `Io`** with the system's error number, and the CLI takes the remedy from a fixed table. | P6 lists the checks, but not a failed `bind` or `unlink`. |
 | W25 | **Another key's judgment is `WaitingExpired`,** like one that never was. | No session learns what another key has asked. |
+| W26 | **Test connections count up from the fixture's challenge.** | Each proof has reproducible bytes and belongs to one connection. |
 
 **In S2's errata with O5,** since this document needs them: `SnapshotTooLarge`'s row, and `ResourceExhausted:Versions` also as a reset (W5); the two signer codes as errors (W12); `BuilderDefect` (W14); the version in each commit's end (W15).
 
@@ -1873,14 +1880,16 @@ python3 docs/research/2026-12-19-p6-host-ipc/wire/gen.py --check
 
 **`check.py`** shares no code with `gen.py`. It checks:
 
-- **The document:** its tables against S2's catalog and code list, `crates/deve-model/src/code.rs`, and the constants of S1, S2 and P6.
-- **The `host` examples:** [`host.py`](../research/2026-12-19-p6-host-ipc/wire/host.py), a small model of the host, replays each chain on its store. It decodes by the tables in the order of checks above, verifies signatures, builds the ops, and works out texts, trees, versions, receipts, tokens, assemblies and pushes. Every example, also each in a `before`, must be what the model answers, and `volatile` exactly the paths that can differ.
-- **The `codec` examples:** their form and spelling, and what they can be held to. Receipts have their fingerprints, and S1's vectors are S1's. The pages of one version join to what the model answers in one. An error that only the host's surroundings cause stands on a call that the model settles.
-- **The coverage:** every method, result form, code and refusal of S2 §4.2 has an example, and every optional member one with it and one without it.
+- **The document.** Compare the tables with S2's catalog and code list and `crates/deve-model/src/code.rs`. Check selected passages of S1, S2 and P6 (`sources`). The checker states the other bounds and the staged charges itself.
+- **The `host` examples.** [`host.py`](../research/2026-12-19-p6-host-ipc/wire/host.py) replays each chain on its store. It decodes by the tables, verifies proofs and frame signatures and derives the listed replies and pushes. Check each step, including `before`, and the list of volatile paths.
+- **The `codec` examples.** Check spelling and types. Join receipt pages, check fingerprints and compare the details with known ops or S1 vectors where available. Join the listed split views, history and aliases. Check the calls and Close causes of injected errors. The whole edit uses a known live base. The checker does not run the diff or inject the fault.
+- **Coverage.** Count methods, result forms, codes, both cases of optional members and the spellings and refusals listed for S2 §4.2 in `check.py`.
 - **The sizes** of the table above.
 
-What the model cannot decide it refuses, and the check fails. It knows the fixtures' ops, not the whole engine: only a real host shows that the engine agrees (parts 4 to 8).
+**Limits of the model.** A refusal fails the check. Signed trials use the fixture bodies `g1`, `g4`, `c0`, `m1` and `t0`. Their validity is given. A successful trial with more than two new bodies out of dependency order is refused. The model also refuses competing inserts, concurrent tree histories, commands and streams on proposals, and commands outside its grant, edit and control cases. It refuses view continuations in host replay, a page on an unambiguous path and a commit while another snapshot waits to start. The assembly clock advances only in direct tests. The codec checks refuse overlap and conflict details outside S1's vectors and view cuts before an empty tree. Parts 4 to 8 replay the examples on the real host.
 
-**`--controls`** damages the document, its sources and the examples, one rule at a time, the first review's cases among them. Each damage must be found by the rule it breaks.
+**`--controls`** expects a named diagnostic for each damage, no report for legal chains and exact results or faults for direct model tests. Both reviews have controls.
 
-**`--sweep`** makes every single change of a value in an example, and of a row in this document's tables. Each must be found, but for the kinds listed with their reasons in `controls.py`. A changed call that still gets the listed answer is as good an example, and only counted.
+**`--sweep`** samples mutations. It drops members, changes scalars and trims, repeats or reverses arrays under the roots in `EXPECTED` and `GIVEN` of `controls.py`. It descends into the first four and last array items only. It skips example IDs, classes, notes, fixtures and store definitions. A changed host expectation is compared with a saved exchange. Other changes run one example and the page checks, without a new coverage pass. Only a replay that gives the original final reply, pushes, Close and HTTP status counts as the same answer. Other survivors must match `ACCEPTED`.
+
+For tables it drops data rows and changes selected cells as listed in `rewritten`. It skips headers, separators and tables headed by `#` (the choices). These trials include coverage and sizes unless an earlier check stops them. Both counts separate rule reports, model refusals and unexpected exceptions. An exception gives no evidence for a rule.

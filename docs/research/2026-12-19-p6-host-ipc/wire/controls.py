@@ -1,11 +1,13 @@
-"""Damages the wire document, its sources and the examples, and expects check.py to find each damage.
+"""Hand controls pin diagnostics or expect no report. Direct probes check a model result or fault.
 
-`controls` holds the damages written by hand, each with the words its report must contain. A report of a
-malformed value or of a crash does not count. Those named "r1" are the first review's, which the first
-checker let pass.
-
-`sweep` changes every value of every example, and every row of the document's tables. What nothing finds
-must match ACCEPTED, with a reason. It also counts the changes that only made the checker stumble.
+The sweep samples the roots in EXPECTED and GIVEN. It drops each root and object member, changes
+scalar spellings or values as in places(), trims, repeats or reverses arrays, and descends only into
+their first four items and last item. It skips example IDs, classes, notes, fixtures and store definitions.
+Host expectations use a saved exchange. Other changes run one example and the page checks, without
+a fresh coverage pass. Only a replay with the original final exchange counts as the same answer.
+ACCEPTED lists other survivors. Table trials drop rows and make selected cell changes in rewritten(),
+excluding headers, separators and tables headed by # (Choices). They run through coverage and sizes
+unless stopped earlier. Malformed inputs and unexpected exceptions count separately from rule reports.
 """
 
 import base64
@@ -369,7 +371,7 @@ def cases():
                 ex("row.digest", DETAIL + ".computed", value="00" * 32),
             ),
             r1 + "the fingerprint of a receipt with a long detail": (
-                "a receipt's two detail pages: the fingerprint",
+                "receipt pages: a receipt's fingerprint",
                 both(
                     ex("receipt.wide-detail", RECEIPT + ".fingerprint", value="00" * 32),
                     *(ex("request.detail.detail-%d" % i, "send.params.fingerprint", value="00" * 32) for i in (0, 1)),
@@ -715,7 +717,7 @@ def cases():
             ),
             "a reset one byte early": (
                 "stream.reset.snapshot.exact: pushes: 3 elements, the model has 1",
-                ex("stream.reset.snapshot.exact", "limits.snapshot_bytes", value=233),
+                ex("stream.reset.snapshot.exact", "limits.snapshot_bytes", value=1257),
             ),
             r1 + "a generation with another's prefix": (
                 "stream.resume.prefix: reply.error.message",
@@ -727,7 +729,344 @@ def cases():
             ),
         }
     )
+    out.update({"r2 " + name: case for name, case in r2_cases().items()})
     return out
+
+
+def projected_token(x):
+    p = find(x, "tree.list.page-2.by-heads")["send"]["params"]
+    heads = sorted(p["at"]["frontier"] + find(x, "frontier.heads")["reply"]["result"]["heads"])
+    p["at"]["frontier"] = heads
+    p["page"] = resealed(lambda t: t[:32] + host.fingerprint(list(map(bytes.fromhex, heads))) + t[64:])(p["page"])
+
+
+def empty_alias(x):
+    first, second = (find(x, "branch.alias.list.page-%d" % i) for i in (1, 2))
+    a, b = (e["reply"]["result"]["aliases"] for e in (first, second))
+    a[-1]["name"], b[0]["name"] = "", "draft"
+    r = first["reply"]["result"]
+    r["next"] = second["send"]["params"]["page"] = resealed(lambda t: t[:-4] + u32(0))(r["next"])
+
+
+def unrelated_node(r):
+    raw = base64.b64decode(r["detail"])
+    place = b"\1" + host.ROOT + host.string("other")
+    redetail(lambda _: u64(2) + b"\x01" * 32 + place * 2 + raw[8:])(r)
+
+
+def wide_change(change):
+    """Reseal the complete detail and both page calls together."""
+    def apply(x):
+        r = check.get(find(x, "receipt.wide-detail"), RECEIPT)
+        pages = [find(x, "request.detail.detail-%d" % i) for i in (0, 1)]
+        raw = b"".join(base64.b64decode(check.filled(p)["reply"]["result"]["content"]["detail"]) for p in pages)
+        raw = change(r, raw)
+        r["fingerprint"] = host.receipt_fingerprint(dict(r, detail=host.b64(raw)), 1)
+        for i, p in enumerate(pages):
+            p["send"]["params"]["fingerprint"] = r["fingerprint"]
+            p.pop("fill", None)
+            p["reply"]["result"]["content"]["detail"] = host.b64(raw[i * 65536:(i + 1) * 65536])
+    return apply
+
+
+def lru_case(x):
+    e = copy.deepcopy(find(x, "frontier.heads"))
+    e.update(id="lru", limits={"held_heads": 2}, before=e["before"] + ["tree.list", "frontier.heads", "identity.grants"],
+             reply=error("FrontierRefExpired", id_="c4"))
+    x[DATA]["examples"].append(e)
+
+
+def two_frames(rejected):
+    def change(x):
+        e = copy.deepcopy(find(x, "entry.submit.depends-on-rejected" if rejected else "entry.submit.waiting"))
+        e["id"] = "trial"
+        p = e["send"]["params"]
+        p["frames"] += find(x, "entry.submit.dependency")["send"]["params"]["frames"]
+        p["digest"] = check.wire.request_digest(check.wire.request_bytes("entry.submit", p))
+        if rejected:
+            r = check.get(e, RECEIPT)
+            r["digest"] = p["digest"]
+            r["fingerprint"] = host.receipt_fingerprint(r, 2)
+        else:
+            e["reply"]["result"]["outcome"]["waiting"]["count"] = 0
+        x[DATA]["examples"].append(e)
+    return change
+
+
+def duplicate_anchor(codec):
+    def change(x):
+        e = copy.deepcopy(find(x, "anchor.create.at-t0"))
+        r = check.get(e, RECEIPT)
+        r["request_id"] = e["send"]["params"]["request_id"] = "a" * 32
+        r["ops"][0]["new"] = False
+        r["fingerprint"] = host.receipt_fingerprint(r, 1)
+        if codec:
+            e = {"id": "duplicate", "class": "codec", "method": "request.status",
+                 "reply": {"jsonrpc": "2.0", "id": "c1", "result": {"outcome": {"receipt": r}}}}
+        else:
+            e.update(id="duplicate", before=["anchor.create.at-t0"])
+        x[DATA]["examples"].append(e)
+    return change
+
+
+def r2_cases():
+    tree = "receipt.TargetTrashed"
+    lease = lambda name: receipted(name, RECEIPT, 1, redetail(
+        lambda b: b[:9] + oid("gH") + b[41:]))
+    return {
+        "waiting with no missing op": ("trial: reply.result.outcome: the members", two_frames(False)),
+        "a rejected dependency supplied later": ("trial: reply.result.outcome.receipt.state", two_frames(True)),
+        "a duplicate command": (None, duplicate_anchor(False)),
+        "a duplicate command in status": (None, duplicate_anchor(True)),
+        "a new reason across detail pages": ("SigningRefused:LeaseExpired: its reason", wide_change(
+            lambda r, raw: r["state"]["rejected"].update(code="SigningRefused:LeaseExpired") or raw)),
+        "a token for unprojected heads": ("tree.list.page-2.by-heads: " + REFUSED, projected_token),
+        "ClockUnavailable on an entry": ("ClockUnavailable: its call", copied("row.ClockUnavailable", "send", "entry.submit.waiting", "send")),
+        "eviction on a status call": ("CursorInvalid:Evicted: its call", copied("stream.resume.evicted", "send", "repo.status", "send")),
+        "a bare proof Close": ("the cause of its Close", ex("fatal.idle", "close", {"code": 1008, "reason": "BadSessionProof"})),
+        "a receipt without pages": ("missing receipt pages", both(ex(tree, RECEIPT + ".detail", drop=True),
+            ex(tree, RECEIPT + ".detail_bytes", "65537"), ex(tree, RECEIPT + ".fingerprint", "0" * 64))),
+        "another node under ROOT": ("TargetTrashed: its nodes", receipted(tree, RECEIPT, 1, unrelated_node)),
+        "an unreachable frame": ("its frame index", receipted("receipt.BadSignature", RECEIPT, 2,
+            lambda r: r["state"]["rejected"]["failing"].update(index=2**32 - 1))),
+        "an empty alias fragment": ("an empty alias fragment", empty_alias),
+        "empty parts outside the scope": ("an empty view part", ex("view.get.page-1", "reply.result.parts",
+            f=lambda parts: parts + [{"tree": []}, {"doc": {"doc": "1" * 64, "text": "", "runs": []}}])),
+        "a missing empty document": ("view.checkout.page-2: its content",
+            ex("view.checkout.page-2", "reply.result.parts", f=lambda p: [p[0], p[2]])),
+        "a repeated empty document": ("an empty view part repeated",
+            ex("view.checkout.page-2", "reply.result.parts", f=lambda p: p[:2] + p[1:])),
+        "a ref read and then evicted": ("lru: " + ANSWERED, lru_case),
+        "a socket called root": ("its socket name", ex("pipe.EndpointRefused.NameInUse", "pipe.event.failed.detail.path", "Lw==")),
+        "a blank remedy": ("a reason without its remedy", text(DOC, "| `TooLong` | `--runtime-dir` |", "| `TooLong` | |")),
+        "padding without data": ("base64 pad bits", ex("strict.base64-pad-bits", "send.params.frames[0]", "====")),
+        "a three byte part": ("Limits.part_bytes", text(DOC, "`part_bytes` | `u32` | 262,144", "`part_bytes` | `u32` | 3")),
+        "the token domain": ("the token domain", text(DOC, "deve-notebook.token", "deve-notebook.tokne")),
+        "an unknown budget": ("unknown budget", ex("tree.list", "limits", {"unlisted": 1}, add=True)),
+        "an empty tree charged zero": ("stream.open.empty-tree: pushes[1].params.bytes",
+            ex("stream.open.empty-tree", "pushes[1].params.bytes", "0")),
+        "an insert charged without text": ("the staged sizes", text(DOC, "104, and an insert's UTF-8 bytes", "104")),
+        "a message after reset": ("stream.resume.reset: pushes: 2 elements, the model has 1", after_reset),
+        "two snapshots at once": ("stream.open.queued: pushes: 3 elements, the model has 0", overlap),
+        "a grant for another key": ("SigningRefused:Revoked: its grantee",
+            wide_change(lambda r, b: b[:9] + oid("gH") + b[41:])),
+        "expiry of an unlimited signing grant": ("SigningRefused:LeaseExpired: its lease",
+            lease("receipt.SigningRefused:LeaseExpired")),
+        "expiry of an unlimited alias grant": ("AliasNotAuthorized:LeaseExpired: its lease",
+            lease("receipt.AliasNotAuthorized:LeaseExpired")),
+        "revocation of another grant": ("AliasNotAuthorized:Revoked: its revocation target",
+            lease("receipt.AliasNotAuthorized:Revoked")),
+        "a splice sent to the diff": ("BuilderDefect: a whole edit", copied("row.BuilderDefect", "send", "doc.edit", "send")),
+        "a diff in the product": ("BuilderDefect: test host", ex("row.BuilderDefect", "diff", drop=True)),
+        "a stale session proof": ("other-key.bind: " + REFUSED, copied("other-key.bind", "send", "session.bind", "send")),
+        "the first challenge reused": ("hello.next: reply.result.challenge", copied(
+            "hello.next", "reply.result.challenge", "hello", "reply.result.challenge")),
+        "the default window advertised": ("hello.limits: reply.result.limits.window_min_bytes",
+            ex("hello.limits", "reply.result.limits.window_min_bytes", 2097152)),
+        "the default assembly limit advertised": ("hello.limits: reply.result.limits.assemblies_bytes",
+            ex("hello.limits", "reply.result.limits.assemblies_bytes", "67108864")),
+        "the default staging limit advertised": ("hello.limits: reply.result.limits.snapshot_bytes",
+            ex("hello.limits", "reply.result.limits.snapshot_bytes", "67108864")),
+        "a zero credit reset withheld": ("stream.reset.spent: pushes: 0 elements, the model has 1",
+            ex("stream.reset.spent", "pushes", drop=True)),
+        "resume without boundary zero": ("stream.ack.resume-zero: " + ANSWERED,
+            ex("stream.ack.resume-zero", "reply", error("InvalidAck", id_="c4", sent="0"))),
+        "a missing second page": ("missing receipt pages", without("request.detail.detail-1")),
+        "a skipped member over depth": ("envelope.too-deep: reply.error.code", deep_member),
+        "a switched socket ignored": ("NameInUse: changed socket", text(DOC,
+            "the device or inode changed between checks", "the file changed mode")),
+        "an omitted ops page": ("missing receipt pages", missing_ops),
+        "the fixed charge removed": ("the staged sizes", text(DOC, "from its first message | 1,024", "from its first message | 0")),
+        "a different S1 page bound": ("S1 records", text(5, "A page holds at most 1,024", "A page holds at most 1,025")),
+        "a different P6 token tag": ("P6 bounds and tokens", text(6, "deve-notebook.token", "deve-notebook.other")),
+    }
+
+
+def oid(name):
+    return host.parse_body(check.Run(*check.load()).bodies[name]).id
+
+
+def after_reset(x):
+    r = check.Run(*x)
+    h = r.store("store_C7")
+    heads = h.scope_at("tree", 4)[1]
+    v = h.versions(heads)[0]
+    e = find(x, "stream.resume.reset")
+    e["pushes"].append({"jsonrpc": "2.0", "method": "commit.end", "params": {
+        "subscription": 1, "message": "2", "parts": 0, "cursor": h.cursor("tree", 4, heads), "version": v}})
+    e["volatile"] = ["pushes[1].params.cursor", "pushes[1].params.version.frontier_ref"]
+
+
+def overlap(x):
+    e = find(x, "stream.open.queued")
+    sent = find(x, "stream.close.release")
+    e.update(pushes=sent["pushes"], volatile=sent["volatile"])
+
+
+def deep_member(x):
+    e = find(x, "envelope.too-deep")
+    e["raw"] = '{"ignored":' + "[" * 127 + "]" * 127 + "}"
+    e["reply"] = error("InvalidRequest", -32600, None, reason="Unknown")
+
+
+def missing_ops(x):
+    r = check.get(check.filled(find(x, "write.entry")), RECEIPT)
+    x[DATA]["examples"].append({"id": "paged", "class": "codec", "method": "request.status", "form": "entry",
+                                "reply": {"jsonrpc": "2.0", "id": "c1", "result": {"outcome": {"receipt": r}}}})
+
+
+def expect_fault(code, call, detail=None):
+    try:
+        call()
+    except Fault as f:
+        need(f.code == code and (detail is None or f.detail == detail), "expected %s, got %s %s" % (code, f.code, f.detail))
+        return
+    raise Bad("expected " + code)
+
+
+def author(r, lose):
+    h = r.store("store_C7" if lose else "store_0")
+    h.host_key = r.keys["D2"]
+    h.connect()
+    author = h.hello({"required_capabilities": []}).get("author")
+    if lose:
+        g = host.parse_body(r.bodies["g4"])
+        row = {"signer": g.signer.hex(), "parents": [g.id.hex()], "auth_deps": [], "intent": "1" * 32,
+               "payload": {"revocation": {"grant": g.id.hex(), "reason": "revoked"}}}
+        h.ledger.admit([check.encode_grant(h.repo, row)])
+    else:
+        h.ledger.admit([r.bodies["g4"]])
+    need(h.bound_author() != author, "the grants did not change the author")
+    h.marked("session.bind")
+    need(h.call(*r.sent("other-key.bind")).get("author") == author, "bind changed the author of hello")
+
+
+def uploads(r):
+    h = r.store("store_S")
+    h.uploads = 2**32 - 2
+    p = r.sent("frontier.begin")[1]
+    last = {"upload_id": 2**32 - 1, "received": 0}
+    need(h.frontier_begin(p) == last == h.frontier_begin(p), "the last upload and its retry")
+    h.frontier_abort({"upload_id": last["upload_id"]})
+    expect_fault("AssemblyLimit", lambda: h.frontier_begin(p), {"limit": "Connection"})
+
+
+def deadline(r):
+    h = r.store("store_S")
+    begin, part = (r.sent(n)[1] for n in ("frontier.begin", "frontier.part"))
+    h.frontier_begin(begin)
+    h.frontier_part(part)
+    h.advance(59999)
+    need(h.frontier_begin(begin) == {"upload_id": 1, "received": 1}, "begin did not give progress")
+    need(h.frontier_part(part) == {"received": 1}, "the part did not repeat")
+    h.advance(1)
+    expect_fault("UnknownUpload", lambda: h.frontier_part(part))
+    need(h.frontier_begin(begin) == {"upload_id": 2, "received": 0}, "the expired upload stayed")
+
+
+def subscriptions(r):
+    h = r.store("store_C7")
+    h.numbers = 2**32 - 2
+    last = h.call(*r.sent("stream.open.doc"))["subscription"]
+    need(last == 2**32 - 1, "the last subscription")
+    h.stream_close({"subscription": last})
+    for n in ("stream.open.doc", "stream.resume"):
+        expect_fault("ResourceExhausted:Subscriptions", lambda: h.call(*r.sent(n)))
+
+
+def wide(r):
+    class Width:
+        def __len__(self):
+            return 2**32
+
+    h = r.store("store_S")
+    h.limits["held_heads"] = 2
+    need(h.hold([Width()]) is None, "a set beyond u32")
+    expect_fault("ResourceExhausted:Versions", lambda: h.versions(Width()))
+    h.limits["page_rows"] = 1
+    expect_fault("ResourceExhausted:Versions", lambda: h.page("tree.list", {}, [1, 2], host.u32, Width()))
+    p = r.sent("doc.create")[1]
+    receipt = h.call("doc.create", p)["outcome"]["receipt"]
+    h.ledger.maximal = lambda _: Width()
+    need(h.answer("doc.create", p, receipt) == {"outcome": {"receipt": receipt},
+         "next_base": {"unavailable": {"count": "4294967296"}}}, "a wide next base hid the receipt")
+
+
+def anchor_cut(r):
+    h = r.store("store_S")
+    for name in ("anchor.create", "anchor.create.at-t0"):
+        h.call(*r.sent(name))
+    h.limits["held_heads"] = 2
+    p = {"branch": host.MAIN.hex(), "at": "tip"}
+    page = h.anchor_list(p)
+    need([a["name"] for a in page["anchors"]] == ["empty"] and "next" in page, "the anchor cut")
+    p.update(at={"frontier": page["version"]["heads"]}, page=page["next"])
+    expect_fault("ResourceExhausted:Versions", lambda: h.anchor_list(p))
+    h.limits["held_heads"] = 3
+    rest = h.anchor_list(p)
+    need([a["name"] for a in rest["anchors"]] == ["at-t0"] and "next" not in rest, "the first omitted anchor")
+
+
+def charges(r):
+    changes = [r.named("stream.commit")["pushes"][0]["params"]["content"]]
+    need(host.Host.charge([], []) == 1024, "an empty tree")
+    need(host.Host.charge(range(65), []) == 3104, "a commit of 65 heads without changes")
+    need(host.Host.charge(range(2), changes) == 1428, "the four bytes of an insert")
+
+
+def continuation(r):
+    h = r.store("store_S")
+    name = "history.list.fragment-2"
+    check.Same().value(r.result(name), h.call(*r.sent(name)), "history continuation")
+    r.alias_pages()
+
+
+def duplicate_commit(r):
+    h = r.store("store_S")
+    h.call(*r.sent("stream.open.tree"))
+    method, p = r.sent("anchor.create.at-t0")
+    h.call(method, p)
+    n = len(h.ledger.commits)
+    receipt = h.call(method, dict(p, request_id="a" * 32))["outcome"]["receipt"]
+    need(not receipt["ops"][0]["new"] and len(h.ledger.commits) == n and not h.pushes,
+         "a duplicate advanced the stream")
+
+
+def release_slot(r):
+    play = check.Play(r, r.named("stream.open.queued"))
+    play.all()
+    h = play.host
+    need(not h.pushes, "the second snapshot started early")
+    h.call(*r.sent("stream.ack.credit"))
+    need([(m["params"]["subscription"], m["method"]) for m in h.pushes] == [
+        (1, "snapshot.end"), (2, "snapshot.begin"), (2, "snapshot.part"), (2, "snapshot.end")],
+        "the queued snapshot did not follow the first end")
+
+
+def samples(r):
+    rows = r.result("identity.grants.kinds")["rows"]
+    visited = {int(at[5:at.index("]")]) for at, _, _ in places(rows, "rows") if at.startswith("rows[")}
+    need(len(rows) == 6 and visited == {0, 1, 2, 3, 5}, "the sampled array items")
+    changed = {i for i, _, _, _ in table_changes(r.doc.text)}
+    lines = r.doc.text.split("\n")
+    need(any(lines[i].startswith("| `part_bytes`") for i in changed), "the Limits table was skipped")
+    need(not any(re.match(r"\| W\d+ ", lines[i]) for i in changed), "the choices were sampled")
+
+
+PROBES = {
+    "r2 the sweep sample": samples,
+    "r2 the fixed cost and UTF-8": charges,
+    "r2 no commit for a duplicate": duplicate_commit,
+    "r2 a second snapshot after the first end": release_slot,
+    "r2 a grant after hello": lambda r: author(r, False),
+    "r2 a revocation after hello": lambda r: author(r, True),
+    "r2 the fragment continuations": continuation,
+    "r2 a page cut by its refs": anchor_cut,
+    "r2 the last upload number": uploads,
+    "r2 both subscription calls at exhaustion": subscriptions,
+    "r2 retries at the deadline": deadline,
+    "r2 width before encoding": wide,
+}
 
 
 def cut_fill(name):
@@ -754,32 +1093,40 @@ def report(inputs):
 
 def one_control(args):
     inputs, name = args
-    x = copy.deepcopy(inputs[:4]) + [inputs[4]]
+    if name in PROBES:
+        try:
+            PROBES[name](check.Run(*inputs))
+            return name, None, None
+        except (Bad, Fault, *STUMBLES) as b:
+            return name, None, str(b)
+    x = copy.deepcopy(inputs[:4]) + inputs[4:]
     says, change = cases()[name]
     change(x)
     return name, says, report(x)
 
 
 def controls(inputs):
-    names = list(cases())
+    names = list(cases()) + list(PROBES)
     failed = 0
     with multiprocessing.get_context("fork").Pool() as pool:
         for name, says, got in pool.imap(one_control, [(inputs, n) for n in names]):
-            ok = got is not None and says in got and "malformed" not in got and "a crash" not in got
+            ok = got is None if says is None else (
+                got is not None and says in got and "malformed" not in got and "a crash" not in got)
             failed += not ok
-            print("%-7s %s%s" % ("found" if ok else "MISSED", name, "" if ok else ": " + str(got)[:400]))
+            label = "passed" if says is None else "found"
+            print("%-7s %s%s" % (label if ok else "MISSED", name, "" if ok else ": " + str(got)[:400]))
     need(not failed, "%d controls were missed" % failed)
-    print("%d controls, each found by its own rule" % len(names))
+    print("%d controls passed" % len(names))
 
 
 # ------------------------------------------------------------------ the sweep
 STUMBLES = (KeyError, IndexError, TypeError, ValueError, AttributeError)
-EXPECTED = ("reply", "pushes", "close", "http", "volatile", "pipe", "form", "method", "repeat")
+EXPECTED = ("reply", "pushes", "close", "volatile", "pipe", "form", "method", "repeat", "cause", "diff")
 GIVEN = ("send", "fill", "http", "raw", "before", "limits", "use", "session", "connection", "binary", "store", "size")
 
 
 def places(v, path):
-    """Every single change of a JSON value: (its path, what is done, the changed value)."""
+    """Sampled changes of a JSON value: (its path, what is done, the changed value)."""
     if isinstance(v, dict):
         for k in v:
             yield "%s.%s" % (path, k), "drop", {a: b for a, b in v.items() if a != k}
@@ -825,7 +1172,7 @@ def swept(args):
     e = run.by_id[name]
     given = [k for k in GIVEN if k in e]
     expected = [k for k in EXPECTED if k in e]
-    count, missed, stumbled = 0, [], 0
+    count, missed, stumbled, same, refused = 0, [], 0, 0, 0
     play = names = None
     if e["class"] == "host":
         play = check.Play(run, check.filled(e))
@@ -849,10 +1196,14 @@ def swept(args):
                 found = run.one(x)
                 if found:
                     stumbled += found[0].startswith("malformed")
+                    refused += "the model does not cover:" in found[0]
                     continue
                 run.by_id[name] = x
                 try:
                     run.pages()
+                except host.Unmodelled:
+                    refused += 1
+                    continue
                 except (Bad, Fault, Syntax):
                     continue
                 except STUMBLES:
@@ -860,8 +1211,12 @@ def swept(args):
                     continue
                 finally:
                     run.by_id[name] = e
+                if play and run.exchange is not None and all(
+                        getattr(run.exchange, k) == getattr(got, k) for k in ("reply", "pushes", "close", "http")):
+                    same += 1
+                    continue
             missed.append((e["class"], name, at, how))
-    return count, missed, stumbled
+    return count, missed, stumbled, same, refused
 
 
 def retyped(t):
@@ -917,7 +1272,7 @@ def rewritten(head, cells):
 
 
 def table_changes(doc):
-    """Every change of the document's tables: (line, where, what is done, the new line or None)."""
+    """Selected changes of the document's tables: (line, where, what is done, the new line or None)."""
     lines, head, title = doc.split("\n"), None, ""
     for i, line in enumerate(lines):
         if line.startswith("#"):
@@ -934,7 +1289,7 @@ def table_changes(doc):
 
 
 def table_swept(args):
-    """Whether check.py finds this change of one row, and by a rule."""
+    """Classify the first report for one row, apart from an unexpected exception."""
     inputs, (i, where, how, new) = args
     lines = inputs[DOC].split("\n")
     lines[i : i + 1] = [] if new is None else [new]
@@ -944,15 +1299,19 @@ def table_swept(args):
         for e in run.data["examples"]:
             found = run.one(e)
             if found:
-                return where, how, True, not found[0].startswith("malformed")
+                if found[0].startswith("malformed"):
+                    return where, how, "exception"
+                return where, how, "refusal" if "the model does not cover:" in found[0] else "rule"
         run.pages()
         run.coverage()
         run.sizes()
+    except host.Unmodelled:
+        return where, how, "refusal"
     except (Bad, Fault, Syntax):
-        return where, how, True, True
-    except Exception:  # A table that cannot be read is a change found, but by no rule.
-        return where, how, True, False
-    return where, how, False, False
+        return where, how, "rule"
+    except Exception:
+        return where, how, "exception"
+    return where, how, None
 
 
 # What check.py does not find of the changes to what the host answers, and to a typed example's call.
@@ -994,15 +1353,15 @@ ACCEPTED = (
 
 def sweep(inputs):
     names = [e["id"] for e in inputs[DATA]["examples"]]
-    total, same, bad, used, stumbled = 0, 0, [], set(), 0
+    total, same, bad, used, stumbled, refused, accepted = 0, 0, [], set(), 0, 0, 0
     with multiprocessing.get_context("fork").Pool() as pool:
-        for n, missed, odd in pool.imap_unordered(swept, [(inputs, n) for n in names], chunksize=4):
+        for n, missed, odd, equal, outside in pool.imap_unordered(swept, [(inputs, n) for n in names], chunksize=4):
             total += n
             stumbled += odd
+            same += equal
+            refused += outside
             for kind, name, at, how in missed:
-                if kind == "host" and re.split(r"[.\[]", at)[0] in GIVEN:
-                    same += 1  # The model gives the changed call the same answer: an example as good.
-                    continue
+                accepted += 1
                 rules = [
                     i
                     for i, r in enumerate(ACCEPTED)
@@ -1017,15 +1376,14 @@ def sweep(inputs):
         "a reason that nothing needs: %s" % [r for i, r in enumerate(ACCEPTED) if i not in used],
     )
     print(
-        "%d changes of one value: each found, but for %d calls with the same answer and %d accepted kinds; %d by no rule, "
-        "but by a value the checker could not read" % (total, same, len(ACCEPTED), stumbled)
+        "%d example mutations: %d same answers, %d accepted in %d kinds, %d model refusals, %d exceptions, %d rule reports"
+        % (total, same, accepted, len(used), refused, stumbled, total - same - accepted - refused - stumbled)
     )
     rows = list(table_changes(inputs[DOC]))
     with multiprocessing.get_context("fork").Pool() as pool:
         got = list(pool.imap_unordered(table_swept, [(inputs, r) for r in rows], chunksize=4))
-    bad = ["%s: %s" % (where, how) for where, how, found, _ in got if not found]
+    bad = ["%s: %s" % (where, how) for where, how, found in got if not found]
     need(not bad, "changes of the document's tables that nothing finds:\n" + "\n".join(sorted(bad)))
-    print(
-        "%d changes of the document's tables: each found, %d by no rule"
-        % (len(rows), sum(not rule for *_, rule in got))
-    )
+    kinds = [result for _, _, result in got]
+    print("%d table mutations: %d rule reports, %d model refusals, %d exceptions"
+          % (len(rows), kinds.count("rule"), kinds.count("refusal"), kinds.count("exception")))

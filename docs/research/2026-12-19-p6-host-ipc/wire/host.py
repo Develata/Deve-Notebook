@@ -28,8 +28,11 @@ COMMANDS = TREE_COMMANDS | ALIAS_COMMANDS | {"doc.edit", "anchor.create", "undo.
 WRITE_CALLS = COMMANDS | {"entry.submit", "write.begin", "write.finish"}
 SETTLING_CALLS = COMMANDS | {"entry.submit", "write.finish"}
 ACTOR_KINDS = {1: "person", 2: "agent", 3: "external_editor", 4: "plugin", 5: "peer"}
-# What each thing in a stream's staging is charged.
-CHARGE = {"head": 32, "part": 128, "run": 72, "node": 96, "text change": 104, "tree change": 152}
+MAX_U32 = 2**32 - 1
+ASSEMBLY_MS = 60000
+BUDGETS = {"page_rows", "held_heads", "connections", "subscriptions", "assemblies_bytes", "snapshot_bytes",
+           "window_min_bytes", "window_max_bytes", "window_total_bytes", "clock"}
+CHARGE = {"stage": 1024, "head": 32, "part": 128, "run": 72, "node": 96, "text change": 104, "tree change": 152}
 NO_LIMIT = 1 << 62
 
 h = bytes.fromhex
@@ -449,23 +452,43 @@ def path_name(s):
     return 1 <= len(s.encode()) <= 255 and "/" not in s and "\0" not in s and s not in (".", "..")
 
 
+def fields_of(row):
+    """The sliced fields in token order, as (container, key)."""
+    fields = [(row, "parents"), (row, "auth_deps")]
+    (kind, payload), = row["payload"].items()
+    if kind in ("insert", "revert"):
+        fields.append((payload, "text" if kind == "insert" else "targets"))
+    if kind == "grant":
+        fields.append((payload, "authors"))
+        if isinstance(payload["proposals"], dict):
+            fields.append((payload["proposals"], "list"))
+    return fields
+
+
 class Subscription:
     def __init__(self, scope, window, start):
         self.scope, self.window, self.n = scope, window, start
         self.sent, self.consumed, self.ended = 0, 0, False
         self.queue, self.lengths = [], {}
         self.installed = {0: start} if start is not None else {}  # message: the commit it installs
-        self.version = None
+        self.snapshot = start is None
 
 
 # ------------------------------------------------------------------ the host
 class Host:
     def __init__(self, schema, codes, fixture, store, bodies, keys, limits):
-        self.schema, self.codes, self.fixture, self.limits = schema, codes, fixture, limits
+        self.schema, self.codes, self.fixture = schema, codes, fixture
         self.keys, self.host_key = keys, keys[store["host_key"]]
         self.instance = base64.b64decode(fixture["instance"])
         self.generation = base64.b64decode(fixture["generation"])
-        self.challenge = base64.b64decode(fixture["challenge"])
+        wire.need(set(limits) <= BUDGETS, "unknown budget")
+        for k, v in limits.items():
+            wire.need(v is None if k == "clock" else type(v) is int and 0 <= v <= MAX_U32 and (v or k != "page_rows"),
+                      "invalid budget: " + k)
+        self.connection, self.now_ms = -1, 0
+        self.limits = {"assemblies_bytes": 4 * MIB16, "snapshot_bytes": int(fixture["snapshot_bytes"]),
+                       "window_min_bytes": wire.MESSAGE_LIMIT, **limits}
+        self.frames = {bodies[n] for n in ("g1", "g4", "c0", "m1", "t0")}
         self.clock = "clock" not in limits or limits["clock"] is not None
         self.ledger = Ledger()
         for name in store["admitted"]:
@@ -479,13 +502,16 @@ class Host:
 
     def connect(self):
         """A new connection. What belongs to the old one goes with it."""
-        self.key, self.author = self.host_key, self.bound_author()
+        self.connection += 1
+        first = int.from_bytes(base64.b64decode(self.fixture["challenge"]), "big")
+        self.challenge = (first + self.connection).to_bytes(32, "big")
+        self.key, self.author = self.host_key, None
         self.bind_sent = self.wrote = False
         self.upload, self.uploads = None, 0
-        self.subs, self.pushes = [], []
+        self.subs, self.pushes, self.numbers = [], [], 0
 
     def window_min(self):
-        return self.limits.get("window_min_bytes", wire.MESSAGE_LIMIT)
+        return self.limits["window_min_bytes"]
 
     def marked(self, method):
         """Step 9."""
@@ -518,11 +544,12 @@ class Host:
     def hello(self, p):
         if p["required_capabilities"]:
             raise Fault(None, None, "IncompatibleClient", {"reason": {"capability": {"index": 0}}})
+        self.author = self.bound_author()
         out = {"version": 1, "capabilities": [], "repo": self.repo.hex(), "instance": self.fixture["instance"],
-               "host_key": self.host_key, "author": self.author, "challenge": self.fixture["challenge"],
+               "host_key": self.host_key, "author": self.author, "challenge": b64(self.challenge),
                "limits": {"message_bytes": wire.MESSAGE_LIMIT, "request_bytes": MIB16, "part_bytes": KIB256, "parts": 64,
-                          "assemblies_bytes": str(4 * MIB16), "assembly_ms": 60000,
-                          "snapshot_bytes": self.fixture["snapshot_bytes"], "window_min_bytes": wire.MESSAGE_LIMIT,
+                          "assemblies_bytes": str(self.limits["assemblies_bytes"]), "assembly_ms": ASSEMBLY_MS,
+                          "snapshot_bytes": str(self.limits["snapshot_bytes"]), "window_min_bytes": self.window_min(),
                           "read_deadline_ms": self.fixture["read_deadline_ms"]}}
         return {k: v for k, v in out.items() if v is not None}
 
@@ -538,7 +565,8 @@ class Host:
         if not verify(h(p["key"]), message, base64.b64decode(p["signature"])):
             raise Fault(None, None, "BadSessionProof", {})
         self.key = p["key"]
-        self.author = self.bound_author() if self.key == self.host_key else None
+        if self.key != self.host_key:
+            self.author = None
         return dict({"key": self.key}, **({"author": self.author} if self.author else {}))
 
     def repo_status(self, p):
@@ -546,12 +574,20 @@ class Host:
                 "state": "initialized" if self.ledger.ops else "uninitialized", "readable_versions": [1]}
 
     # -------------------------------------------------------------- versions
-    def hold(self, sets):
-        """The refs of these sets, held together. None: they do not fit. The least recently used go first."""
+    def fitting(self, sets):
+        """Check width before the u32 count is encoded. A repeated set costs once."""
         budget = self.limits.get("held_heads", NO_LIMIT)
-        prints = [fingerprint(s) for s in sets]
-        if sum(len(s) for s in dict(zip(prints, sets)).values()) > budget:
+        if any(len(s) > min(MAX_U32, budget) for s in sets):
             return None
+        prints = [fingerprint(s) for s in sets]
+        return prints if sum(len(s) for s in dict(zip(prints, sets)).values()) <= budget else None
+
+    def hold(self, sets):
+        """The refs of these sets, held together. None: they do not fit."""
+        prints = self.fitting(sets)
+        if prints is None:
+            return None
+        budget = self.limits.get("held_heads", NO_LIMIT)
         for f, s in zip(prints, sets):
             if f not in self.held:
                 self.refs += 1
@@ -560,6 +596,13 @@ class Host:
         while sum(len(s) for _, s in self.held.values()) > budget:
             self.held.popitem(last=False)
         return [self.held[f][0] for f in prints]
+
+    def lookup(self, ref):
+        for fp, (name, heads) in self.held.items():
+            if name == ref:
+                self.held.move_to_end(fp)
+                return heads
+        raise Fault(None, None, "FrontierRefExpired", {})
 
     def wire_version(self, heads, ref):
         v = {"count": len(heads), "fingerprint": fingerprint(heads).hex(), "frontier_ref": ref}
@@ -608,11 +651,16 @@ class Host:
             raise refuse("AuthorNotBound")
         try:
             bodies, tag, detail = self.command(method, p)
-            for b in bodies:
-                parse_body(b)
-            if bodies:
-                self.commit(bodies)
-            r = receipt(p, self.codes, 1, [(parse_body(b).id, True) for b in bodies], tag, detail)
+            fresh, ops = {}, []
+            for body in bodies:
+                i = parse_body(body).id
+                new = i not in self.ledger.ops and i not in fresh
+                ops.append((i, new))
+                if new:
+                    fresh[i] = body
+            if fresh:
+                self.commit(list(fresh.values()))
+            r = receipt(p, self.codes, 1, ops, tag, detail)
         except Rejected as x:
             r = receipt(p, self.codes, 1, detail=x.detail, code=x.code)
         self.records[key] = r
@@ -800,11 +848,13 @@ class Host:
         body = self.build(p, grant, target, led.dag_heads(before, target), payload, [] if target == "tree" else [target])
         show = (lambda l, d: l.tree(d)) if target == "tree" else (lambda l, d: l.text(d))
         old = show(led, led.dag(now, target))
-        led.admit([body])
-        changed = show(led, led.dag(frozenset(led.ops), target)) != old
-        led.ops.popitem()
-        led.commits.pop()
-        led.cache = {}
+        changed = False
+        if parse_body(body).id not in led.ops:
+            led.admit([body])
+            changed = show(led, led.dag(frozenset(led.ops), target)) != old
+            led.ops.popitem()
+            led.commits.pop()
+            led.cache = {}
         dag = b"\x01" + bytes(32) if target == "tree" else b"\x02" + target
         return [body], VISIBLE, u64(1) + dag + bytes([changed])
 
@@ -832,53 +882,72 @@ class Host:
         f = self.frame(raw)
         if f is None:
             return False
+        model(f[0] in self.frames, "a signed frame outside the admitted fixture bodies")
         o = parse_body(f[0])
         return o.kind == GRANT and o.signer.hex() == self.keys["R"] and not o.parents and not o.auth_deps
 
     def entry(self, p, key):
         """S2 §1.5, rows 6, 7 and 9. The ops are B5's own, whose authorization is not judged again here."""
-        led, seen, wait, fresh, failing = self.ledger, [], [], [], None
-        there = set(led.ops)
+        led, seen, frames, fresh, ops = self.ledger, set(), [], {}, []
         mine = self.rejected_seen.setdefault(key[0], set())
         listed = {i for (k, _), c in self.claims.items() if k == key[0] for i in c["ops"]}
-        for n, f in enumerate(map(self.frame, map(base64.b64decode, p["frames"]))):
+        for f in map(self.frame, map(base64.b64decode, p["frames"])):
             if f is None:
-                failing = failing or (n, None, "Malformed{framing}")
+                frames.append((None, "Malformed{framing}"))
                 continue
-            o = parse_body(f[0])
-            seen.append(o.id)
-            model(o.repo == self.repo, "a frame of another repository")
-            if not verify(o.signer, wire.OP_SIG + f[0], f[1]):
-                failing = failing or (n, o.id, "BadSignature")
+            body, sig = f
+            o = parse_body(body)
+            seen.add(o.id)
+            if not verify(o.signer, wire.OP_SIG + body, sig):
+                frames.append((o, "BadSignature"))
                 continue
-            lack = [d for d in o.parents + o.auth_deps if d not in there]
-            if any(d in mine and d not in listed for d in lack):
-                failing = failing or (n, o.id, "DependsOnRejectedRequest")
-            elif lack:
-                wait += lack
-            elif o.id not in there:
-                there.add(o.id)
-                fresh.append(f[0])
-        if failing:
-            mine.update(i for i in seen if i not in led.ops)
-            r = receipt(p, self.codes, 2, code=failing[2], failing=failing[:2])
-        elif wait:
-            wait = sorted(set(wait) - set(seen))
-            name = sha(b"a judgment of the model" + u32(len(self.judgments)))[:16].hex()
-            self.judgments[name] = key, p["digest"], wait
-            self.claims[key] = {"digest": p["digest"], "ops": seen}
-            return {"outcome": {"waiting": {"count": len(wait), "judgment": name}}}
+            frames.append((o, None))
+            new = o.id not in led.ops and o.id not in fresh
+            ops.append((o.id, new))
+            if new:
+                fresh[o.id] = body
+
+        # Only external gaps can survive a successful trial of these fixture bodies.
+        wait = set()
+        for n, (o, error) in enumerate(frames):
+            if not error:
+                missing = set(o.parents + o.auth_deps) - seen - led.ops.keys()
+                if not (missing & (mine - listed)):
+                    wait.update(missing)
+                    continue
+                error = "DependsOnRejectedRequest"
+            mine.update(seen - led.ops.keys())
+            r = receipt(p, self.codes, 2, code=error, failing=(n, o.id if o else None))
+            break
         else:
-            new = {parse_body(b).id for b in fresh}
-            ops = [(i, i in new and i not in seen[:n]) for n, i in enumerate(seen)]
+            if wait:
+                name = sha(b"a judgment of the model" + u32(len(self.judgments)))[:16].hex()
+                self.judgments[name] = key, p["digest"], sorted(wait)
+                self.claims[key] = {"digest": p["digest"], "ops": seen}
+                return {"outcome": {"waiting": {"count": len(wait), "judgment": name}}}
             if fresh:
-                self.commit(fresh)
+                # c0 wakes m1. Do not guess the delivery order of competing wakes.
+                rank = {i: n for n, i in enumerate(fresh)}
+                if any(rank.get(d, -1) > rank[o.id] for o in map(parse_body, fresh.values())
+                       for d in o.parents + o.auth_deps):
+                    model(len(fresh) == 2, "a longer out-of-order entry")
+                    bodies = list(reversed(fresh.values()))
+                else:
+                    bodies = list(fresh.values())
+                self.commit(bodies)
             r = receipt(p, self.codes, 2, ops)
         self.claims.pop(key, None)
         self.records[key] = r
         return self.answer("entry.submit", p, r)
 
     # -------------------------------------------------------------- multipart
+    def advance(self, ms):
+        """The test clock for assemblies. Wall time for grants is separate."""
+        model(ms >= 0, "a clock going backwards")
+        self.now_ms += ms
+        if self.upload and self.now_ms >= self.upload["deadline"]:
+            self.upload = None
+
     def write_begin(self, p):
         if p["creating_key"] != self.key:
             raise Fault(None, None, "CreatingKeyMismatch", {"session_key": self.key})
@@ -905,10 +974,13 @@ class Host:
         if up and up["who"] != who:
             raise Fault(None, None, "AssemblyLimit", {"limit": "Connection"})
         if not up:
-            if total > self.limits.get("assemblies_bytes", 4 * MIB16):
+            if self.uploads >= MAX_U32:
+                raise Fault(None, None, "AssemblyLimit", {"limit": "Connection"})
+            if total > self.limits["assemblies_bytes"]:
                 raise Fault(None, None, "AssemblyLimit", {"limit": "Host"})
             self.uploads += 1
-            up = self.upload = {"id": self.uploads, "who": who, "total": total, "count": p["part_count"], "parts": []}
+            up = self.upload = {"id": self.uploads, "who": who, "total": total, "count": p["part_count"],
+                                "parts": [], "deadline": self.now_ms + ASSEMBLY_MS}
         return {"upload_id": up["id"], "received": len(up["parts"])}
 
     def found(self, kind, p):
@@ -1023,10 +1095,8 @@ class Host:
         return {"missing": [x.hex() for x in rows]}
 
     def frontier_heads(self, p):
-        heads = [s for r, s in self.held.values() if r == p["frontier_ref"]]
-        if not heads:
-            raise Fault(None, None, "FrontierRefExpired", {})
-        rows = heads[0][p["page"] * OPS_PAGE:][:OPS_PAGE]
+        heads = self.lookup(p["frontier_ref"])
+        rows = heads[p["page"] * OPS_PAGE:][:OPS_PAGE]
         if not rows:
             raise Fault("page", "NoSuchPage")
         return {"heads": [x.hex() for x in rows]}
@@ -1054,10 +1124,7 @@ class Host:
                 raise Fault(None, None, "AnchorBranchMismatch", {"branch": o.branch.hex()})
             return led.closure(o.data["frontier"]), list(o.data["frontier"])
         if "frontier_ref" in at:
-            heads = [s for r, s in self.held.values() if r == at["frontier_ref"]]
-            if not heads:
-                raise Fault(None, None, "FrontierRefExpired", {})
-            heads = heads[0]
+            heads = self.lookup(at["frontier_ref"])
         else:
             heads = [h(x) for x in at["frontier"]]
         if paged:
@@ -1068,27 +1135,44 @@ class Host:
             raise Fault(None, None, "PageCursorInvalid:FrontierUnknown" if paged else "UnknownBase", {})
         return led.closure(heads), heads
 
-    def page(self, method, p, rows, position, version):
+    def page(self, method, p, rows, position, version, frontier=None, place=None):
         """The rows from the token's place, cut by the knob, and the token of what follows."""
         start = 0
         if "page" in p:
             places = [position(r) for r in rows]
-            place = open_token(p["page"], 2)[65:]
+            if place is None:
+                place = open_token(p["page"], 2)[65:]
             if place not in places:
                 raise Fault("page", "Token")
             start = places.index(place)
         end = min(len(rows), start + self.limits.get("page_rows", NO_LIMIT))
+        if frontier:
+            sets = [version]
+            end = min(end, start + 64)
+            for i in range(start, end):
+                sets.append(frontier(rows[i]))
+                if self.fitting(sets) is None:
+                    if i == start:
+                        raise Fault(None, None, "ResourceExhausted:Versions", {})
+                    end = i
+                    break
         more = {}
         if end < len(rows):
-            more = {"next": token(2, self.query(method, p) + fingerprint(version) + b"\x01" + position(rows[end]))}
+            prints = self.fitting([version])
+            if prints is None:
+                raise Fault(None, None, "ResourceExhausted:Versions", {})
+            more = {"next": token(2, self.query(method, p) + prints[0] + b"\x01" + position(rows[end]))}
         return rows[start:end], more
 
     def branch_read(self, method, p, docs=()):
         """A branch read's ops, and its scope's heads."""
         led, b = self.ledger, h(p["branch"])
-        ops, _ = self.resolve(method, p, lambda v: [])
+        ops, supplied = self.resolve(method, p, lambda v: [])
         pick = led.documents(ops, b) if docs == "all" else docs
-        return ops, led.scope_heads(ops, pick, b)
+        heads = led.scope_heads(ops, pick, b)
+        if "page" in p and supplied != heads:
+            raise Fault("page", "Token")
+        return ops, heads
 
     @staticmethod
     def node_row(n, tree):
@@ -1152,13 +1236,34 @@ class Host:
     def place(self, i, field=0, offset=0):
         return u64(self.ledger.ops[i].height) + i + bytes([field]) + u32(offset)
 
+    def fragments(self, method, p, ids, heads, make):
+        """A token names a row and the first unsent element of its slices."""
+        place = None
+        field = offset = 0
+        if "page" in p:
+            raw = open_token(p["page"], 2)
+            if len(raw) != 65 + 45:
+                raise Fault("page", "Token")
+            field, offset = raw[-5], int.from_bytes(raw[-4:], "big")
+            place = raw[65:-5] + bytes(5)
+        ids, more = self.page(method, p, ids, self.place, heads, place=place)
+        rows = [make(self.ledger.ops[i]) for i in ids]
+        if field or offset:
+            slices = fields_of(rows[0])
+            if (field >= len(slices) or offset >= len(slices[field][0][slices[field][1]])
+                    or not (offset or any(d[k] for d, k in slices[:field]))):
+                raise Fault("page", "Token")
+            for i, (d, k) in enumerate(slices[:field + 1]):
+                d[k] = d[k][offset:] if i == field else d[k][:0]
+        return rows, more
+
     def history_list(self, p):
         led, want = self.ledger, p.get("filter", {})
         ops, heads = self.branch_read("history.list", p, [h(p["doc"])])
         rows = [i for i in led.order(led.dag(ops, h(p["doc"]), h(p["branch"])))
                 if want.get("author") in (None, led.ops[i].author.hex()) and want.get("intent") in (None, led.ops[i].intent.hex())]
-        rows, more = self.page("history.list", p, rows, self.place, heads)
-        return dict({"version": self.versions(heads)[0], "rows": [self.history_row(led.ops[i]) for i in rows]}, **more)
+        rows, more = self.fragments("history.list", p, rows, heads, self.history_row)
+        return dict({"version": self.versions(heads)[0], "rows": rows}, **more)
 
     def history_row(self, o):
         d = o.data
@@ -1178,14 +1283,9 @@ class Host:
         ops, heads = self.resolve("anchor.list", p, tip, branch=False)
         rows = [i for i in led.order(ops) if led.ops[i].kind == ANCHOR and led.ops[i].branch == h(p["branch"])
                 and p.get("name") in (None, led.ops[i].data["name"])]
-        rows, more = self.page("anchor.list", p, rows, lambda i: u64(led.ops[i].height) + i, heads)
-        model(len(rows) <= 64, "a page of over 64 anchors")
-        fronts = [list(led.ops[i].data["frontier"]) for i in rows]
-        keep = len(rows)
-        while keep > 1 and self.hold([heads] + fronts[:keep]) is None:
-            keep -= 1
-        model(keep == len(rows), "a page cut by the versions it names")
-        first, *rest = self.versions(heads, *fronts)
+        front = lambda i: led.ops[i].data["frontier"]
+        rows, more = self.page("anchor.list", p, rows, lambda i: u64(led.ops[i].height) + i, heads, front)
+        first, *rest = self.versions(heads, *map(front, rows))
         return dict({"version": first, "anchors": [
             {"id": i.hex(), "name": led.ops[i].data["name"], "message": led.ops[i].data["message"], "frontier": v}
             for i, v in zip(rows, rest)]}, **more)
@@ -1195,9 +1295,9 @@ class Host:
         ops, heads = self.resolve("identity.grants", p, led.governance, branch=False)
         mine = {i for i in ops if led.ops[i].kind == GRANT and p.get("grantee") in (None, led.ops[i].data["grantee"].hex())}
         rows = led.order(mine | {i for i in ops if led.ops[i].kind == REVOCATION and led.ops[i].data["grant"] in mine})
-        rows, more = self.page("identity.grants", p, rows, self.place, heads)
+        rows, more = self.fragments("identity.grants", p, rows, heads, self.grant_row)
         first, second = self.versions(heads, led.governance(ops))
-        return dict({"version": first, "governance": second, "rows": [self.grant_row(led.ops[i]) for i in rows]}, **more)
+        return dict({"version": first, "governance": second, "rows": rows}, **more)
 
     @staticmethod
     def grant_row(o):
@@ -1205,7 +1305,8 @@ class Host:
         if o.kind == GRANT:
             g = {"grantee": d["grantee"].hex(), "authors": [
                 {"actor": a.hex(), "kind": ACTOR_KINDS[k], "label": s} for a, k, s in d["authors"]], "main": d["main"],
-                "proposals": d["proposals"], "caps": d["caps"], "lease_term": str(d["lease"])}
+                "proposals": dict(d["proposals"]) if isinstance(d["proposals"], dict) else d["proposals"],
+                "caps": d["caps"], "lease_term": str(d["lease"])}
             if d["enrolment"]:
                 g["enrolment"] = d["enrolment"].hex()
             payload = {"grant": dict(g, label=d["label"])}
@@ -1217,7 +1318,7 @@ class Host:
     def branch_alias_list(self, p):
         rows = sorted((n.encode(), b) for n, b in self.aliases.items())
         table = sha(b"".join(lp(n) + b for n, b in rows))
-        start = 0
+        start = offset = 0
         if "page" in p:
             t = open_token(p["page"], 3)
             if t is None or len(t) != 44:
@@ -1225,10 +1326,13 @@ class Host:
             if t[:32] != table:
                 raise Fault(None, None, "PageCursorInvalid:AliasesChanged", {})
             start = int.from_bytes(t[32:40], "big")
-            if start >= len(rows) or t[40:] != u32(0):
+            offset = int.from_bytes(t[40:], "big")
+            if start >= len(rows) or (offset and offset >= len(rows[start][0].decode())):
                 raise Fault("page", "Token")
         end = min(len(rows), start + self.limits.get("page_rows", NO_LIMIT))
         out = {"aliases": [{"branch": b.hex(), "name": n.decode(), "more": False} for n, b in rows[start:end]]}
+        if offset:
+            out["aliases"][0]["name"] = out["aliases"][0]["name"][offset:]
         if end < len(rows):
             out["next"] = token(3, table + u64(end) + u32(0))
         return out
@@ -1273,7 +1377,7 @@ class Host:
     def admit_stream(self, p):
         """The limits both calls share, and the window granted."""
         window = min(p["window_bytes"], self.limits.get("window_max_bytes", NO_LIMIT))
-        if (len(self.live()) >= self.limits.get("subscriptions", NO_LIMIT)
+        if (self.numbers >= MAX_U32 or len(self.live()) >= self.limits.get("subscriptions", NO_LIMIT)
                 or sum(s.window for s in self.live()) + window > self.limits.get("window_total_bytes", NO_LIMIT)):
             raise Fault(None, None, "ResourceExhausted:Subscriptions", {})
         model(h(p["branch"]) == MAIN, "a stream of a proposal branch")
@@ -1285,9 +1389,21 @@ class Host:
 
     def stream_open(self, p):
         window, scope, n = self.admit_stream(p), self.scope_of(p), len(self.ledger.commits)
-        s = Subscription(scope, window, None)
+        s = self.subscribe(scope, window, None)
         s.n = n
+        if not any(t.snapshot for t in self.live() if t is not s):
+            self.snapshot(s)
+        return self.opened(s)
+
+    def subscribe(self, scope, window, start):
+        self.numbers += 1
+        s = Subscription(scope, window, start)
+        s.number = self.numbers
         self.subs.append(s)
+        return s
+
+    def snapshot(self, s):
+        scope, n = s.scope, s.n
         dag, heads = self.scope_at(scope, n)
         led = self.ledger
         if scope == "tree":
@@ -1298,24 +1414,29 @@ class Host:
             content = {"text": {"text": "".join(map(led.scalar, chars)), "runs": led.runs(chars)}}
         parts = [content] if content.get("tree") or content.get("text", {}).get("text") else []
         size = self.charge(heads, parts)
-        limit = self.limits.get("snapshot_bytes", int(self.fixture["snapshot_bytes"]))
-        if size > limit:
-            self.reset(s, "SnapshotTooLarge", {"limit": str(limit)})
-            return self.opened(s)
+        if size > self.limits["snapshot_bytes"]:
+            return self.reset(s, "SnapshotTooLarge", {"limit": str(self.limits["snapshot_bytes"])})
         refs = self.hold([heads])
         if refs is None:
-            self.reset(s, "ResourceExhausted:Versions")
-            return self.opened(s)
+            return self.reset(s, "ResourceExhausted:Versions")
         self.queue(s, "snapshot.begin", version=self.wire_version(heads, refs[0]))
         for i, c in enumerate(parts):
             self.queue(s, "snapshot.part", part=i, content=c)
         self.queue(s, "snapshot.end", installs=n, parts=len(parts), bytes=str(size), cursor=self.cursor(scope, n, heads),
                    fingerprint=fingerprint(heads).hex())
         self.flush(s)
-        return self.opened(s)
+
+    def release(self, s):
+        if s.snapshot:
+            s.snapshot = False
+            for other in self.live():
+                if other.snapshot:
+                    if not other.sent and not other.queue:
+                        self.snapshot(other)
+                    break
 
     def opened(self, s):
-        return {"subscription": self.subs.index(s) + 1, "window_bytes": s.window}
+        return {"subscription": s.number, "window_bytes": s.window}
 
     def stream_resume(self, p):
         bad = lambda code: Fault(None, None, "CursorInvalid:" + code, {})
@@ -1334,14 +1455,16 @@ class Host:
             raise bad("PrefixMismatch")
         if t[169:].hex() != p["frontier_fingerprint"] or t[169:] != fingerprint(self.scope_at(scope, n)[1]):
             raise bad("StateMismatch")
-        s = Subscription(scope, self.admit_stream(p), n)
-        self.subs.append(s)
+        s = self.subscribe(scope, self.admit_stream(p), n)
         for i in range(n, len(self.ledger.commits)):
             self.deliver(s, i + 1)
-        self.flush(s)
+            self.flush(s)
+            if s.ended:
+                break
         return self.opened(s)
 
     def commit(self, bodies):
+        model(sum(s.snapshot for s in self.live()) <= 1, "a commit while another snapshot waits to start")
         self.ledger.admit(bodies)
         for s in self.live():
             self.deliver(s, len(self.ledger.commits))
@@ -1349,6 +1472,8 @@ class Host:
 
     def deliver(self, s, n):
         """Commit n, to a subscription that stands at n - 1."""
+        if s.ended:
+            return
         led = self.ledger
         (before, _), (after, heads) = self.scope_at(s.scope, n - 1), self.scope_at(s.scope, n)
         if s.scope == "tree":
@@ -1370,7 +1495,7 @@ class Host:
                     at.add(i)
             parts = [{"text": rows}] if rows else []
         s.n = n
-        if self.charge(heads, parts) > self.limits.get("snapshot_bytes", int(self.fixture["snapshot_bytes"])):
+        if self.charge(heads, parts) > self.limits["snapshot_bytes"]:
             return self.reset(s, "CursorInvalid:Evicted")
         refs = self.hold([heads])
         if refs is None:
@@ -1383,7 +1508,7 @@ class Host:
     @staticmethod
     def charge(heads, parts):
         """The staged size of a snapshot or a commit."""
-        n = CHARGE["head"] * len(heads) + CHARGE["part"] * len(parts)
+        n = CHARGE["stage"] + CHARGE["head"] * len(heads) + CHARGE["part"] * len(parts)
         for c in parts:
             for row in c.get("tree", []):
                 if "kind" in row and "name" in row:
@@ -1399,7 +1524,7 @@ class Host:
     def message(self, s, method, **fields):
         s.sent += 1
         return {"jsonrpc": "2.0", "method": method, "params": dict(
-            {"subscription": self.subs.index(s) + 1, "message": str(s.sent)}, **fields)}
+            {"subscription": s.number, "message": str(s.sent)}, **fields)}
 
     def queue(self, s, method, installs=None, **fields):
         s.queue.append((method, installs, fields))
@@ -1408,10 +1533,11 @@ class Host:
         """The last push. It needs no credit, and what was queued is dropped."""
         s.ended, s.queue = True, []
         self.pushes.append(self.message(s, "stream.reset", code=code, detail=detail or {}))
+        self.release(s)
 
     def flush(self, s):
         """Sends what the credit allows (S2 §5.4)."""
-        while s.queue:
+        while not s.ended and s.queue:
             method, installs, fields = s.queue[0]
             m = self.message(s, method, **fields)
             size = wire.width(wire.node(m))
@@ -1423,11 +1549,14 @@ class Host:
             if installs is not None:
                 s.installed[s.sent] = installs
             self.pushes.append(m)
+            if method == "snapshot.end":
+                self.release(s)
 
     def subscription(self, p):
-        if not 1 <= p["subscription"] <= len(self.subs):
-            raise Fault("subscription", "Value")
-        return self.subs[p["subscription"] - 1]
+        for s in self.subs:
+            if s.number == p["subscription"]:
+                return s
+        raise Fault("subscription", "Value")
 
     def stream_ack(self, p):
         s = self.subscription(p)
@@ -1451,6 +1580,7 @@ class Host:
     def stream_close(self, p):
         s = self.subscription(p)
         s.ended, s.queue = True, []
+        self.release(s)
         return {}
 
 

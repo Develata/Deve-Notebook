@@ -345,8 +345,11 @@ class Fault(Exception):
         self.detail = detail if detail is not None else {"field": field, "rule": rule}
 
 
+BASE64 = re.compile(r"(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?")
+
+
 def b64(s):
-    if not re.match(r"(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?\Z", s):
+    if not BASE64.fullmatch(s):
         return None
     raw = base64.b64decode(s)
     return raw if base64.b64encode(raw).decode() == s else None
@@ -448,7 +451,7 @@ class Decoder:
             if raw is None:
                 raise Fault(path, "Base64", why="base64 whitespace" if re.search(r"\s", v) else
                             "base64 alphabet" if re.search(r"[^A-Za-z0-9+/=]", v) else
-                            "base64 padding" if len(v) % 4 else "base64 pad bits")
+                            "base64 pad bits" if BASE64.fullmatch(v) else "base64 padding")
             if len(raw) != {"Bytes32": 32, "Signature": 64}.get(one, len(raw)):
                 raise Fault(path, "Base64", why="signature length" if one == "Signature" else None)
         return str(v)
@@ -471,7 +474,7 @@ TREE_NODE = {"tree.rename", "tree.move", "tree.delete", "tree.restore"}
 TREE_NAME = {"doc.create", "dir.create", "tree.rename"}
 
 
-def bounds(where, name, v, path, raw, window=MESSAGE_LIMIT):
+def bounds(where, name, v, path, raw, window=MESSAGE_LIMIT, diff=False):
     """P5-0's field bounds and the others this document puts on one field."""
     if where == "hello" and name == "version" and v != 1:
         raise Fault(None, None, "IncompatibleClient", {"reason": {"version": {"supported": [1]}}})
@@ -490,6 +493,8 @@ def bounds(where, name, v, path, raw, window=MESSAGE_LIMIT):
         raise Fault(None, None, "AliasReserved", {})
     if name == "input" and where == "doc.edit":
         if "whole" in v:
+            if diff:
+                return
             raise Fault(path + ".whole", "Unsupported")
         end = 0
         for i, s in enumerate(v["splices"]):
@@ -516,7 +521,7 @@ class Answer(Exception):
         self.id, self.code, self.detail, self.close, self.why = id_, code, detail, close, why
 
 
-def steps(doc, text, hello_done, binary=False, window=MESSAGE_LIMIT, marked=lambda method: None, seen=None):
+def steps(doc, text, hello_done, binary=False, window=MESSAGE_LIMIT, marked=lambda method: None, seen=None, diff=False):
     """Steps 1 to 10. Returns (id, method, decoded params) or raises Answer. Step 9 calls `marked`."""
     if len(text.encode("utf-8", "surrogatepass")) > MESSAGE_LIMIT:
         raise Answer(None, "MessageTooLarge", {"limit": MESSAGE_LIMIT}, True)
@@ -555,7 +560,7 @@ def steps(doc, text, hello_done, binary=False, window=MESSAGE_LIMIT, marked=lamb
     try:
         if not msg.get("params"):
             raise Fault("params", "Missing")
-        decode = Decoder(doc, lambda *a: bounds(*a, window=window), seen)
+        decode = Decoder(doc, lambda *a: bounds(*a, window=window, diff=diff), seen)
         return id_, method, decode.struct(doc.params[method], msg.get("params")[0], "", method)
     except Fault as f:
         raise Answer(id_, f.code, f.detail, f.code == "IncompatibleClient", f.why)
@@ -598,8 +603,11 @@ def request_bytes(method, p):
     elif method == "tree.delete":
         out += h(p["node"]) + base()
     elif method == "doc.edit":
+        out += h(p["doc"]) + base() + bytes([p["merge"]])
+        if "whole" in p["input"]:
+            return out + b"\x02" + lp(p["input"]["whole"].encode())
         splices = p["input"]["splices"]
-        out += h(p["doc"]) + base() + bytes([p["merge"]]) + b"\x01" + u32(len(splices))
+        out += b"\x01" + u32(len(splices))
         out += b"".join(u32(s["pos"]) + u32(s["len"]) + lp(s["text"].encode()) for s in splices)
     elif method == "anchor.create":
         out += base() + lp(p["name"].encode()) + lp(p["message"].encode())

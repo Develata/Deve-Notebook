@@ -190,7 +190,7 @@ def made(method, n, key="K", branch=MAIN_ID, base=(), intent=None, repo=None, di
     else:
         typed["B"] = p5.Bv(branch, list(base), intent)
     if "input" in typed:
-        typed["input"] = ("splices", typed["input"])
+        typed["input"] = ("whole" if isinstance(own["input"], str) else "splices", own["input"])
     raw = p5.command(repo or REPO, method, P, p5.encode_args(method, typed))
     out = {"creating_key": KEY[key].hex(), "request_id": rid(n), "digest": digest or p5.digest(raw).hex(),
            "repo": (repo or REPO).hex(), "method_version": 1, "author": P.hex()}
@@ -199,7 +199,7 @@ def made(method, n, key="K", branch=MAIN_ID, base=(), intent=None, repo=None, di
         if field == "B":
             out.update(branch=branch.hex(), base=sorted(b.hex() for b in base), intent=intent.hex())
         elif field == "input":
-            out["input"] = {"splices": [{"pos": a, "len": b, "text": c} for a, b, c in own["input"]]}
+            out["input"] = {"whole": v[1]} if v[0] == "whole" else {"splices": [{"pos": a, "len": b, "text": c} for a, b, c in own["input"]]}
         elif field == "targets":
             out["targets"] = sorted(b.hex() for b in v)
         elif v is not None:
@@ -269,7 +269,7 @@ def ex(id_, cls="host", **k):
     e = {"id": id_, "class": cls}
     if cls == "host":
         e["store"] = k.pop("store", "store_S")
-    for name in ("note", "form", "connection", "session", "before", "use", "limits", "method", "send", "fill", "raw",
+    for name in ("note", "form", "cause", "diff", "connection", "session", "before", "use", "limits", "method", "send", "fill", "raw",
                  "binary", "size", "reply", "repeat", "pushes", "close", "volatile", "pipe", "http"):
         if name in k:
             v = k.pop(name)
@@ -293,6 +293,12 @@ def sessions():
                "host_key": KEY["K"].hex(), "author": P.hex(), "challenge": b64(CHALLENGE), "limits": limits}
     vol = ["result.instance", "result.challenge", "result.limits.snapshot_bytes", "result.limits.read_deadline_ms"]
     ex("hello", session="new", send=call("hello", hello), reply=result(answer_), volatile=vol)
+    low = {"assemblies_bytes": 202, "snapshot_bytes": 1257, "window_min_bytes": 619}
+    ex("hello.limits", session="new", limits=low, send=call("hello", hello), volatile=vol,
+       reply=result(dict(answer_, limits=dict(limits, assemblies_bytes="202", snapshot_bytes="1257", window_min_bytes=619))))
+    second = (int.from_bytes(CHALLENGE, "big") + 1).to_bytes(32, "big")
+    ex("hello.next", before=["hello"], connection="new", session="new", send=call("hello", hello), volatile=vol,
+       reply=result(dict(answer_, challenge=b64(second))))
     ex("hello.no-author", store="store_0", session="new", send=call("hello", hello), volatile=vol,
        note="The store is empty, so the host's key has no grant.",
        reply=result({k: v for k, v in answer_.items() if k != "author"}))
@@ -321,6 +327,8 @@ def sessions():
     bind = {"key": proof["key"], "signature": b64(h(proof["signature"]))}
     bound = result({"key": proof["key"]})
     ex("session.bind", send=call("session.bind", bind), reply=bound, note="S2's vector S1: D2 binds.")
+    ex("session.bind.stale-proof", before=["session.bind"], connection="new", send=call("session.bind", bind),
+       reply=error("BadSessionProof"), close=closed(1008, "BadSessionProof"))
     ex("session.bind.host-key", "codec", send=call("session.bind", {"key": KEY["K"].hex(), "signature": b64(bytes(64))}),
        note="The signature is a placeholder. The session keeps the author of hello.",
        reply=result({"key": KEY["K"].hex(), "author": P.hex()}))
@@ -383,7 +391,7 @@ def envelope():
     ex("envelope.call-id.widest", send=call("repo.status", {}, "a.B-9_:" + "c" * 121), volatile=["result.instance"],
        reply=result({"repo": REPO.hex(), "instance": b64(INSTANCE), "state": "initialized", "readable_versions": [1]},
                     "a.B-9_:" + "c" * 121))
-    ex("envelope.call-id.in-flight", "codec", close=closed(1008, "DuplicateCallId"),
+    ex("envelope.call-id.in-flight", "codec", cause="in-flight", close=closed(1008, "DuplicateCallId"),
        note="A second call with the ID of one whose answer has not been sent.")
     ex("envelope.size", size=2097153, reply=error("MessageTooLarge", {"limit": 2097152}, None),
        close=closed(1009, "MessageTooLarge"), note="A text message of 2,097,153 bytes.")
@@ -638,8 +646,9 @@ def commands():
        reply=error("CommandNeedsHostSession", id_="c2"))
     for code in ("ClockUnavailable", "SignRefused", "DeviceKeyUnavailable"):
         ex("row." + code, "codec", send=call(m, p), reply=error(code))
-    ex("row.BuilderDefect", "codec", send=call("doc.edit", params), reply=error("BuilderDefect"),
-       note="W14: only an edit's diff has this error.")
+    whole = made("doc.edit", 1, "D2", base=[OID["t0"]], intent=1000, doc=c0, merge=False, input="a🙂")
+    ex("row.BuilderDefect", "codec", diff=True, send=call("doc.edit", whole), reply=error("BuilderDefect"),
+       note="W14: the test host enables the diff and fails its check.")
     for code in ("StoreCorrupt", "StoreIo", "CounterOverflow"):
         ex("fatal." + code, "codec", send=call(m, p), reply=error(code, {"outcome": "unknown"}), close=closed(1011, code))
     done = {"upload_id": 1, "creating_key": p["creating_key"], "request_id": p["request_id"], "digest": p["digest"]}
@@ -648,8 +657,8 @@ def commands():
     ex("fatal.read", "codec", send=call("repo.status", {}), reply=error("StoreCorrupt"), close=closed(1011, "StoreCorrupt"))
     ex("fatal.queued", "codec", send=call(m, p), reply=error("StoreStopped", {"cause": "StoreCorrupt"}),
        close=closed(1011, "StoreCorrupt"), note="Another call's job failed. This one was not tried.")
-    ex("fatal.idle", "codec", close=closed(1011, "StoreIo"), note="A connection with no call, such as a subscriber's.")
-    ex("clean-stop", "codec", close=closed(1001, ""), note="After a signal, or the idle exit.")
+    ex("fatal.idle", "codec", cause="StoreIo", close=closed(1011, "StoreIo"), note="A connection with no call, such as a subscriber's.")
+    ex("clean-stop", "codec", cause="stop", close=closed(1001, ""), note="After a signal, or the idle exit.")
 
 
 def submit(frames, n, key="K"):
@@ -687,7 +696,10 @@ def entries():
     ex("request.status.waiting", before=W, send=call("request.status", q, "c2"), reply=result({"outcome": "waiting"}, "c2"), **G)
     bind = [e for e in EXAMPLES if e["id"] == "session.bind"][0]
     O = W + ["other-key.bind"]
-    ex(O[1], before=W, connection="new", send=bind["send"], reply=bind["reply"], note="Another key, after K's connection.", **G)
+    # D2's test proof for the next challenge, with the seed of S2's S1 vector.
+    proof = "UjQrEzzW3iKGnpo3x3RPVra5+xB76Wmrpk266X21/XtAF2+y2E0CVhe0ycvQqd+cwG/BSbuGJwYyeGQMrKVHBg=="
+    ex(O[1], before=W, connection="new", send=call("session.bind", {"key": KEY["D2"].hex(), "signature": proof}),
+       reply=bind["reply"], note="D2 proves the second connection's challenge.", **G)
     ex("request.missing.other-key", before=O, use=use, send=call("request.missing", m, "c2"),
        reply=error("PageCursorInvalid:WaitingExpired", id_="c2"), note="W25.", **G)
     ex("request.status.other-key", before=O, send=call("request.status", q, "c2"), reply=result({"outcome": "unknown"}, "c2"),
@@ -718,6 +730,12 @@ def entries():
        note="c0 was seen only in a rejected entry of this key, so m1 does not wait for it.",
        reply=at("c2", answer(receipt(b, code="DependsOnRejectedRequest", failing=(0, OID["m1"]), form=2))), **G)
 
+    for name, order, prior in (("ordered", ["c0", "m1"], []), ("parked", ["m1", "c0"], []),
+                               ("supplied", ["m1", "c0"], ["entry.submit.bad-dependency"])):
+        trial = submit([frame(n) for n in order], 38)
+        ex("entry.submit." + name, before=prior or None, send=call("entry.submit", trial),
+           reply=answer(receipt(trial, [(OID[n], True) for n in order], form=2)), **G)
+
     C = {"store": "store_C7"}
     p = params_of("C7", KEY["D2"], 1)[1]
     q = {"request_id": p["request_id"], "digest": p["digest"]}
@@ -740,11 +758,14 @@ def entries():
        reply=error("PageCursorInvalid:ReceiptChanged"), **C)
     ex("request.detail.section", send=call("request.detail", dict(d, section=3)), reply=invalid("section", "Value"), **C)
 
-    many = [i.to_bytes(32, "big") for i in range(1, 2101)]
-    why = {"reason": 1, "candidates": [{"grant": OID["gH"], "expires_at": None, "revocations": many}]}
+    grant = OID["g4"]
+    payload = bytes([p5.P_REVOCATION]) + grant + b"\1"
+    many = sorted(sha(p5.TAG_OP_ID + p5.op_body(REPO, b"\0", MAIN_ID, KEY["R"], ROOT_ACTOR, None,
+                                               p5.intent(i), [grant], [], payload)) for i in range(1, 2101))
+    why = {"reason": 1, "candidates": [{"grant": grant, "expires_at": None, "revocations": many}]}
     r = receipt(p, tag=s1.TAG_SIGNING, detail=why, code="SigningRefused:Revoked")
     ex("receipt.wide-detail", "codec", method="request.status", reply=result({"outcome": {"receipt": r}}),
-       note="A detail over 65,536 bytes is not inline: the grant has 2,100 revocations, with the IDs 1 to 2,100.")
+       note="A detail over 65,536 bytes is not inline: 2,100 revocations of D2's g4.")
     raw = s1.DETAIL_ENCODERS[s1.TAG_SIGNING](why)
     head = raw[:-32 * len(many)]
     assert raw == head + b"".join(many)
@@ -752,7 +773,7 @@ def entries():
         ex("request.detail.detail-%d" % n, "codec", note="A page of that detail.",
            send=call("request.detail", dict(d, fingerprint=r["fingerprint"], section=2, page=str(n))),
            reply=result({"content": {"detail": ""}}),
-           fill={"reply.result.content.detail": {"head": b64(head), "ids": len(many), "from": a, "to": b}})
+           fill={"reply.result.content.detail": {"head": b64(head), "revocations": len(many), "from": a, "to": b}})
 
 
 def receipts():
@@ -798,6 +819,9 @@ def receipts():
         "NameExists": [(c0, notes, notes), (m1, a, a)],
         "WouldCreateCycle": [(d, (root, "d"), (root, "d")), (e, (d, "e"), (d, "e"))],
     }
+    leased = p5.grant_payload(KEY["K"], [("P", "person", "P")], True, "any", 31, 1800000000, None, "leased")
+    lease_id = sha(p5.TAG_OP_ID + p5.op_body(REPO, b"\0", MAIN_ID, KEY["R"], ROOT_ACTOR, None,
+                                            p5.intent(3001), [OID["g1"]], [], leased))
     by_command = {"UnknownBase", "AliasChanged", "InvalidRevert", "EmptyUndo"}
     tag = None
     for line in rust[rust.index("codes! {"):rust.index("unrecorded {", rust.index("codes! {"))].split("\n"):
@@ -814,7 +838,7 @@ def receipts():
             detail = {"nodes": [{"node": n, "B": b, "C": c} for n, b, c in trees[code]]}
         elif tag == 0x0013:
             reason = ["Revoked", "LeaseExpired", "NoGrant"].index(code.split(":")[1]) + 1
-            cands = [{"grant": OID["gH"], "expires_at": 1800000000 if reason == 2 else None,
+            cands = [{"grant": lease_id if reason == 2 else OID["g2"], "expires_at": 1800000000 if reason == 2 else None,
                       "revocations": [OID["r1"]] if reason == 1 else []}]
             detail = {"reason": reason, "candidates": cands if reason < 3 else []}
         elif code == "Malformed{framing}":
@@ -1169,7 +1193,7 @@ def reads():
     ex("view.checkout.page-1", "codec", send=call("view.checkout", all_), note="A page cut between two nodes of the tree.",
        reply=result({"version": doc, "parts": [{"tree": nodes[:1]}], "next": tok3}))
     ex("view.checkout.page-2", "codec", send=call("view.checkout", dict(all_, at={"frontier": doc["heads"]}, page=tok3)),
-       reply=result({"version": doc, "parts": [{"tree": nodes[1:]}, out]}))
+       reply=result({"version": doc, "parts": [{"tree": nodes[1:]}, {"doc": {"doc": m1, "text": ""}}, out]}))
 
     hist = {"branch": MAIN, "at": "tip", "doc": c0}
     t0 = history_row(OID["t0"], {"insert": {"pos": 0, "text": "ab"}}, [], [OID["c0"]], p5.intent(7), signer="D1", grant="g1")
@@ -1244,6 +1268,9 @@ def reads():
        reply=result({"version": version([OID["c0"]]), "governance": version([OID["g1"]]), "rows": [grants["g1"]]}))
     q = {"at": "tip"}
     tok6 = page("identity.grants", q, gv["fingerprint"], order(1, OID["gH"]))
+    ex("identity.grants.empty-too-wide", limits={"held_heads": 1},
+       send=call("identity.grants", {"at": {"frontier": [c0]}, "grantee": KEY["K"].hex()}),
+       reply=error("ResourceExhausted:Versions"), note="The empty page still needs c0 and g1.")
     ex("identity.grants.page-1", limits=one, send=call("identity.grants", q), volatile=vol,
        reply=result({"version": gv, "governance": gv, "rows": [grants["g1"]], "next": tok6}))
     ex("identity.grants.page-2", limits=one, send=call("identity.grants", {"at": {"frontier": gv["heads"]}, "page": tok6}),
@@ -1348,7 +1375,7 @@ def streams():
     begun = lambda n=1, w=W, id_="c1": result({"subscription": n, "window_bytes": w}, id_)
     svol = ["pushes[0].params.version.frontier_ref", "pushes[2].params.cursor"]
     end = lambda i: ["pushes[%d].params.cursor" % i, "pushes[%d].params.version.frontier_ref" % i]
-    size0 = 32 + 128 + 2 + 72
+    size0 = 1024 + 32 + 128 + 2 + 72
     whole = snapshot(1, v0, [text], size0, cur0)
     ex("stream.open.doc", send=call("stream.open", open_), reply=begun(), volatile=svol, pushes=whole,
        note="The store's four ops were delivered one by one, so the cut is after commit 4.", **C)
@@ -1358,7 +1385,7 @@ def streams():
     cur1 = cursor(before + [ops], v1, c0)
     insert = {"pos": 1, "op": ops[1].hex(), "offset": 0, "len": 1, "author": P.hex(), "text": "\U0001f642"}
     edits = {"text": [{"delete": {"pos": 1, "len": 1}}, {"insert": insert}]}
-    size1 = 2 * 32 + 128 + 104 + 104 + 4
+    size1 = 1024 + 2 * 32 + 128 + 104 + 104 + 4
     O = ["stream.open.doc"]
     ex("stream.commit", before=O, send=call("doc.edit", p, "c2"), reply=at("c2", edit_answer(p)), volatile=[REF2] + end(1),
        pushes=change(1, 4, [edits], cur1, v1), note="Its staged size is %d." % size1, **C)
@@ -1393,6 +1420,9 @@ def streams():
     use = {"params.cursor": open_cursor}
     ex("stream.resume", before=S, use=use, send=call("stream.resume", resume, "c3"), reply=begun(2, W, "c3"),
        note="Nothing was committed after the cursor, so nothing is pushed.", **C)
+    ex("stream.ack.resume-zero", before=S + ["stream.resume"], use={"params.applied_cursor": open_cursor},
+       send=call("stream.ack", {"subscription": 2, "consumed_message": "0", "applied_cursor": cur0}, "c4"),
+       reply=done("c4"), **C)
     ex("stream.resume.next-connection", before=O, connection="new", use=use, send=call("stream.resume", resume), reply=begun(), **C)
     ex("stream.resume.commit", before=O + ["stream.commit"], connection="new", use=use, volatile=end(1),
        send=call("stream.resume", resume), reply=begun(), pushes=change(1, 1, [edits], cur1, v1),
@@ -1440,6 +1470,12 @@ def streams():
        send=call("stream.ack", dict(ack, consumed_message="2"), "c2"), reply=done(), pushes=whole[2:],
        note="The credit lets the end go.", **C)
 
+    ex("stream.open.queued", before=["stream.open.credit"], limits={"window_min_bytes": small},
+       send=call("stream.open", open_, "c2"), reply=begun(2, W, "c2"), note="The first snapshot still owns the slot.", **C)
+    ex("stream.close.release", before=["stream.open.credit", "stream.open.queued"], limits={"window_min_bytes": small},
+       send=call("stream.close", {"subscription": 1}, "c3"), reply=done("c3"), volatile=svol,
+       pushes=snapshot(2, v0, [text], size0, cur0), **C)
+
     # Resets.
     reset = lambda sub, m, code, detail=None: push("stream.reset", subscription=sub, message=str(m), code=code, detail=detail or {})
     ex("stream.reset.snapshot", limits={"snapshot_bytes": size0 - 1}, send=call("stream.open", open_), reply=begun(), **C, note="W5.",
@@ -1451,6 +1487,17 @@ def streams():
     ex("stream.reset.commit", before=["stream.reset.commit.open"], limits={"snapshot_bytes": size1 - 1}, send=call("doc.edit", p, "c2"),
        reply=at("c2", edit_answer(p)), volatile=[REF2], pushes=[reset(1, 4, "CursorInvalid:Evicted")],
        note="W6: the commit's staged size is one over the limit. The edit itself is kept.", **C)
+    spent = sum(lengths)
+    low = {"window_min_bytes": spent, "snapshot_bytes": size1 - 1}
+    ex("stream.open.spent", limits=low, send=call("stream.open", dict(open_, window_bytes=spent)),
+       reply=begun(1, spent), volatile=svol, pushes=whole, note="The snapshot spends the whole window.", **C)
+    ex("stream.reset.spent", before=["stream.open.spent"], limits=low, send=call("doc.edit", p, "c2"),
+       reply=at("c2", edit_answer(p)), volatile=[REF2], pushes=[reset(1, 4, "CursorInvalid:Evicted")],
+       note="The commit is known to be too large. The reset needs no credit.", **C)
+    empty = version([])
+    earlier = dict(resume, scope="tree", cursor=cursor(before[:2], empty), frontier_fingerprint=empty["fingerprint"])
+    ex("stream.resume.reset", limits={"snapshot_bytes": 1056}, send=call("stream.resume", earlier), reply=begun(),
+       pushes=[reset(1, 1, "CursorInvalid:Evicted")], note="Commit 3 ends the subscription. Commit 4 sends nothing.", **C)
     ex("stream.reset.versions", limits={"held_heads": 1}, send=call("stream.open", open_), reply=begun(),
        pushes=[reset(1, 1, "ResourceExhausted:Versions")], note="F₀ has two heads, and the host may hold one.")
 
@@ -1461,7 +1508,7 @@ def streams():
     tree = {"tree": sorted([c0n, m1n], key=lambda n: n["id"])}
     tcur = cursor(s_commits, tv)
     ex("stream.open.tree", send=call("stream.open", dict(open_, scope="tree")), reply=begun(), volatile=svol,
-       pushes=snapshot(1, tv, [tree], 32 + 128 + 96 * 2 + 12, tcur))
+       pushes=snapshot(1, tv, [tree], 1024 + 32 + 128 + 96 * 2 + 12, tcur))
     T = ["stream.open.tree"]
     _, d = params_of("T5", KEY["K"], 5)
     op = tree_op(d, move(node=OID["m1"], parent=b"\xff" * 32, name="a.md"))
@@ -1503,7 +1550,7 @@ def streams():
     empty = version([])
     ex("stream.open.empty-tree", store="store_G", send=call("stream.open", dict(open_, scope="tree")), reply=begun(),
        volatile=["pushes[0].params.version.frontier_ref", "pushes[1].params.cursor"],
-       pushes=snapshot(1, empty, [], 0, cursor(before[:1], empty)), note="Nothing to send, so no part.")
+       pushes=snapshot(1, empty, [], 1024, cursor(before[:1], empty)), note="Nothing to send, so no part.")
 
 
 def pipe():
