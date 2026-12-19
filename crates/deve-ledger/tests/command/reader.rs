@@ -4,14 +4,18 @@ use super::*;
 use deve_crdt::text::{ReferenceText, TextReplica};
 use deve_crdt::tree::{MoveTree, TreeReplica};
 use deve_ledger::store::{
-    Admission, ChangeSink, CrashEvent, DeliveryBudget, DeliverySliceLimits, LiveCutInvalid, Reader,
-    StoreError, ViewUpdateFault, ViewUpdatePoint, with_crash_observer, with_view_update_fault,
+    Admission, ChangeSink, CrashContent, CrashEvent, DeliveryBudget, DeliverySliceLimits,
+    LiveCutInvalid, Reader, StoreError, ViewUpdateFault, ViewUpdatePoint, with_crash_observer,
+    with_view_update_fault,
 };
 use deve_ledger::{Response, State};
 use deve_model::{
     BranchId, Frontier, NodeId, OpId, Payload, Target, TextEvent, TextOp, TreeEvent, TreeOp,
 };
+use std::cell::RefCell;
 use std::collections::HashSet;
+use std::ops::Range;
+use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::Duration;
@@ -58,6 +62,23 @@ fn command_slice_empty_and_indivisible_first_frame() {
     );
 }
 
+/// `deliver_queued`, with the frames of each transaction that wrote. Its 4 ms slice is real time,
+/// so a slow machine cuts where a fast one does not, and the commit numbers differ.
+fn queued_with_cuts(store: &mut Store, frames: &[&[u8]]) -> (Vec<Response>, Vec<Range<usize>>) {
+    let cuts = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&cuts);
+    let responses = with_crash_observer(
+        move |event| {
+            if let CrashEvent::Content(_, CrashContent::Frames { start, end }, _) = event {
+                seen.borrow_mut().push(start..end);
+            }
+        },
+        false,
+        || store.deliver_queued(frames, CLOCK).unwrap(),
+    );
+    (responses, cuts.take())
+}
+
 #[test]
 fn command_slice_bounds_and_legacy_delivery_differential() {
     let world = World::build();
@@ -65,6 +86,7 @@ fn command_slice_bounds_and_legacy_delivery_differential() {
     let pool: &[&[u8]] = &[&t, &[0], &g, &c, &k, &a, &a];
     let (_batch, mut batch) = Database::create();
     let (_queued, mut queued) = Database::create();
+    let (_replay, mut replay) = Database::create();
     let (_product, mut product) = Database::create();
     let mut next = 0;
     for (limits, count) in [
@@ -85,13 +107,14 @@ fn command_slice_bounds_and_legacy_delivery_differential() {
         assert_eq!(slice.consumed, count);
         let prefix = &pool[next..next + count];
         assert_eq!(slice.responses, batch.deliver_batch(prefix, CLOCK).unwrap());
-        assert_eq!(
-            slice.responses,
-            queued.deliver_queued(prefix, CLOCK).unwrap()
-        );
+        let (responses, cuts) = queued_with_cuts(&mut queued, prefix);
+        assert_eq!(slice.responses, responses);
+        for cut in cuts {
+            replay.deliver_batch(&prefix[cut], CLOCK).unwrap();
+        }
         next += count;
         assert_eq!(tables(&product), tables(&batch));
-        assert_eq!(tables(&product), tables(&queued));
+        assert_eq!(tables(&queued), tables(&replay));
     }
     assert_eq!(next, pool.len());
     let defaults = DeliverySliceLimits::default();
