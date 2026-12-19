@@ -155,13 +155,6 @@ impl<'a> Build<'a> {
         let mut cursor = Cursor::start(&plan);
         while cursor.remaining > 0 {
             let op = cursor.next(&plan)?;
-            if cursor.inherited
-                && !graph
-                    .auth_deps(ctx.cut, &op.parents, &witnesses)?
-                    .is_empty()
-            {
-                return Err(StoreError::StoreCorrupt("text witness inheritance"));
-            }
             let id = match graph.build_bounded(ctx.cut, &op, true, plan.limit)? {
                 Ok(id) => id,
                 Err(too_wide) => return Ok(refuse(Code::BaseNotRepresentable, too_wide)),

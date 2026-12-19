@@ -137,6 +137,76 @@ fn diff_defect_aborts_without_stopping() {
     });
 }
 
+/// A stale edit's reads follow what came after its base, not the history
+/// below it, and not the ancestors its base lists besides its maxima.
+#[test]
+fn stale_reads_follow_the_edits_since_the_base() {
+    let letters = |n| {
+        let x = Payload::Insert {
+            pos: 0,
+            text: "X".into(),
+        };
+        vec![x; n]
+    };
+    // Every change is a head of its own above the first insert.
+    let reads = |changes: usize, known: usize, listed: bool| {
+        let mut reads = None;
+        setup(letters(changes), |e, doc, mut base| {
+            let tip = e.test_reader().live_tip(&[(Target::Doc(doc), base.branch)]);
+            let members: Vec<OpId> = tip.unwrap().heads[0].iter().copied().collect();
+            assert_eq!(members.len(), changes);
+            let first = base.base.iter().copied().collect::<Vec<_>>();
+            base.base = members.into_iter().take(known).collect();
+            if listed {
+                base.base = base
+                    .base
+                    .iter()
+                    .copied()
+                    .chain(first)
+                    .chain([OpId(doc.0)])
+                    .collect();
+            }
+            let r = RequestV1::command(
+                repo("R1"),
+                actor("P"),
+                Command::DocEdit {
+                    doc,
+                    base,
+                    input: EditInput::Splices(vec![Splice {
+                        pos: known as u32 + 5,
+                        len: 1,
+                        text: "",
+                    }]),
+                    merge: false,
+                },
+            )
+            .unwrap();
+            let s = e.open_session(key("D2")).unwrap();
+            let before = e.test_command_reads();
+            let answer = e.command(&s, [1; 16], &r).unwrap();
+            assert!(matches!(
+                answer,
+                CommandAnswer::Settled(CommandSettlement::Settled {
+                    commit: Some(_),
+                    ..
+                })
+            ));
+            let after = e.test_command_reads();
+            reads = Some((
+                after.bodies - before.bodies,
+                after.membership - before.membership,
+            ));
+        });
+        reads.unwrap()
+    };
+    // One edit since the base, over 4 and then 16 older ones.
+    assert_eq!(reads(5, 4, false).0, reads(17, 16, false).0);
+    // Sixteen edits since the base: a probe of each per member is 32 more.
+    let (plain, padded) = (reads(17, 1, false), reads(17, 1, true));
+    assert_eq!(plain.0, padded.0);
+    assert!(padded.1 < plain.1 + 8, "{plain:?} {padded:?}");
+}
+
 #[test]
 fn slot_trigger_zero_and_shared_once() {
     let x = Payload::Insert {

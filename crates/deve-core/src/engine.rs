@@ -298,6 +298,11 @@ impl Engine {
         self.skip_commit_info = true;
     }
 
+    /// Index reads made at the writer's cuts so far.
+    pub fn test_command_reads(&self) -> deve_ledger::store::CommandReads {
+        self.store.command_reads()
+    }
+
     /// Exposes the store reader for comparison with trusted cold replay.
     pub fn test_reader(&self) -> Reader {
         self.reader.clone()

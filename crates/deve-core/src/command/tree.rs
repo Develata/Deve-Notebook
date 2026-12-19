@@ -37,9 +37,17 @@ pub(super) fn broken_path(tree: &TreeView, mut node: NodeId) -> Option<NodeId> {
     None
 }
 
+/// The maxima of an admitted base. A caller may list any number of their
+/// ancestors, and every query against a version costs one probe per member.
+pub(super) fn maxima(cut: &CommandCut<'_>, base: &Frontier) -> Result<Frontier> {
+    cut.maximal_l(base)?
+        .ok_or(StoreError::StoreCorrupt("missing base member"))
+}
+
 pub(super) fn in_base(
     cut: &CommandCut<'_>,
-    base: &CommandBase,
+    base: &Frontier,
+    branch: BranchId,
     node: NodeId,
 ) -> Result<Option<NodeKind>> {
     if node.is_reserved() {
@@ -48,11 +56,11 @@ pub(super) fn in_base(
     let id = OpId(node.0);
     let Some(header) = cut
         .header(id)?
-        .filter(|h| h.creates.is_some() && visible_header(h, base.branch))
+        .filter(|h| h.creates.is_some() && visible_header(h, branch))
     else {
         return Ok(None);
     };
-    for &head in base.base.iter() {
+    for &head in base.iter() {
         if cut.covers_l(head, id)? == Some(true) {
             return Ok(header.creates);
         }
@@ -78,6 +86,7 @@ impl<'a> Context<'a, '_, '_> {
                 return Ok(refuse(Code::UnknownBase, Detail::None));
             }
         }
+        let known = maxima(self.cut, &base.base)?;
         let parents = self.cut.heads(Target::Tree, branch)?;
         let cold;
         let current = match self.views.current_tree(branch, &parents) {
@@ -91,10 +100,10 @@ impl<'a> Context<'a, '_, '_> {
         // remains in the closure even if its node has no position.
         let reject = |code, mut nodes: Vec<NodeId>| {
             let stale;
-            let before = if base.base == parents {
+            let before = if known == parents {
                 current
             } else {
-                stale = tree(self.cut, &base.base, branch)?;
+                stale = tree(self.cut, &known, branch)?;
                 &stale
             };
             nodes.sort_unstable();
@@ -109,7 +118,7 @@ impl<'a> Context<'a, '_, '_> {
                 .collect();
             Ok(refuse(code, Detail::TreePositions(rows)))
         };
-        let Some(parent_kind) = in_base(self.cut, base, parent)? else {
+        let Some(parent_kind) = in_base(self.cut, &known, branch, parent)? else {
             return reject(Code::NodeNotInBase, vec![parent]);
         };
         if let Some(broken) = broken_path(current, parent) {

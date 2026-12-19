@@ -17,7 +17,7 @@ use deve_ledger::store::{
     codec::{BaseConflict, Conflict, Detail, TreePositions},
 };
 use deve_model::{
-    Caps, DocId, Frontier, NodeId, NodeKind, Target,
+    Caps, DocId, Frontier, NodeId, NodeKind, OpId, Target,
     code::Code,
     request::{CommandBase, EditInput},
 };
@@ -113,6 +113,8 @@ fn normalize<'a>(
 struct Heads<'a> {
     doc: DocId,
     base: &'a CommandBase,
+    /// The base's maxima: the same version, without redundant members.
+    known: Frontier,
     text: Frontier,
     tree: Frontier,
 }
@@ -133,46 +135,57 @@ impl Heads<'_> {
         })
     }
 
-    // Every visible parent stays on this DAG and branch. Walk *both* kinds
-    // of edges, even across invisible ops, but remove only direct R parents
-    // of visible ops. No commit history or unrelated descendants are read.
+    /// The document's R heads at B. B is contained in C, so each lies at or
+    /// below one of C's. On a path down to it no op is in B, or it would not be
+    /// a head there. So descend from C's heads through the ops outside B, and
+    /// keep the maxima of the ops of B met first: the cost follows the edits
+    /// since the base, not the history. A visible op's parents are visible.
     fn parents(&self, cut: &CommandCut<'_>) -> Result<Frontier> {
         let mut seen = HashSet::new();
-        let mut below = HashSet::new();
-        let mut candidates = Vec::new();
-        let mut stack: Vec<_> = self.base.base.iter().copied().collect();
+        let mut met = Vec::new();
+        let mut stack: Vec<_> = self.text.iter().copied().collect();
         while let Some(id) = stack.pop() {
             if !seen.insert(id) {
+                continue;
+            }
+            if self.in_base(cut, id)? {
+                met.push(id);
                 continue;
             }
             let op = cut
                 .op(id)?
                 .ok_or(StoreError::StoreCorrupt("missing edit dependency"))?;
-            if op.target == Target::Doc(self.doc)
-                && (op.branch == deve_model::BranchId::MAIN || op.branch == self.base.branch)
-            {
-                candidates.push(id);
-                below.extend(op.parents.iter().copied());
-            }
-            stack.extend(op.parents.iter().chain(op.auth_deps.iter()).copied());
+            stack.extend(op.parents.iter().copied());
         }
-        Ok(candidates
-            .into_iter()
-            .filter(|id| !below.contains(id))
-            .collect())
+        let mut heads = Vec::new();
+        'met: for &id in &met {
+            for &head in &met {
+                if head != id && cut.covers_r(head, id)? == Some(true) {
+                    continue 'met;
+                }
+            }
+            heads.push(id);
+        }
+        Ok(heads.into_iter().collect())
+    }
+
+    fn in_base(&self, cut: &CommandCut<'_>, id: OpId) -> Result<bool> {
+        if self.known.contains(&id) {
+            return Ok(true);
+        }
+        for &head in self.known.iter() {
+            if cut.covers_l(head, id)? == Some(true) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn current_in_base(&self, cut: &CommandCut<'_>) -> Result<bool> {
-        'head: for &id in self.text.iter() {
-            if self.base.base.contains(&id) {
-                continue;
+        for &id in self.text.iter() {
+            if !self.in_base(cut, id)? {
+                return Ok(false);
             }
-            for &head in self.base.base.iter() {
-                if cut.covers_l(head, id)? == Some(true) {
-                    continue 'head;
-                }
-            }
-            return Ok(false);
         }
         Ok(true)
     }
@@ -197,6 +210,7 @@ impl<'a> Context<'a, '_, '_> {
         let heads = Heads {
             doc,
             base,
+            known: tree::maxima(cut, &base.base)?,
             text: cut.heads(Target::Doc(doc), branch)?,
             tree: cut.heads(Target::Tree, branch)?,
         };
@@ -208,7 +222,7 @@ impl<'a> Context<'a, '_, '_> {
             &cold_tree
         };
         let tree_error = |reason, broken| {
-            let before = tree::tree(cut, &base.base, branch)?;
+            let before = tree::tree(cut, &heads.known, branch)?;
             if reason == Code::TargetTrashed && tree::broken_path(&before, doc).is_none() {
                 let conflict = heads.conflict(cut, Conflict::MovedToTrash(broken))?;
                 return Ok(refuse(
@@ -233,7 +247,7 @@ impl<'a> Context<'a, '_, '_> {
                 ),
             ))
         };
-        if tree::in_base(cut, base, doc)? != Some(NodeKind::Doc) {
+        if tree::in_base(cut, &heads.known, branch, doc)? != Some(NodeKind::Doc) {
             return tree_error(Code::NodeNotInBase, doc);
         }
         // B is contained in C. Covering all current R heads proves
@@ -248,7 +262,7 @@ impl<'a> Context<'a, '_, '_> {
         let text = if let Some(view) = live.filter(|_| same) {
             view
         } else {
-            cold = load(&base.base)?;
+            cold = load(&heads.known)?;
             &cold
         };
         let before = Base {
