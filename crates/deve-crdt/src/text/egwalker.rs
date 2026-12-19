@@ -352,7 +352,7 @@ use crate::{ControlState, LogCorrupt, ReplayError, ReplayPast, UndoneOp};
 use control::Counts;
 use deve_model::{CharId, Frontier, OpId, TextEvent, TextOp};
 use doc::{Doc, Edit};
-pub use slots::FullOrder;
+pub use slots::{FullOrder, SlotRun};
 use std::collections::{BTreeMap, BTreeSet};
 use store::{Chunked, Critical, Kind, Pending, Store};
 use walker::{Effect, Op, Path, Walker};
