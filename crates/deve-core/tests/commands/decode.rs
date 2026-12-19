@@ -19,7 +19,7 @@ fn check(cmd: Command<'_>, error: Option<FieldError>) {
             request::RequestForm::Command(c)
                 if matches!(
                     c.command(),
-                    Command::DocCreate { .. } | Command::DirCreate { .. }
+                    Command::DocCreate { .. } | Command::DirCreate { .. } | Command::DocEdit { .. }
                 ) =>
             {
                 assert_eq!(
@@ -69,9 +69,7 @@ fn anchor<'a>(name: &'a str, message: &'a str) -> Command<'a> {
 
 #[test]
 fn pending_methods_are_unrecorded() {
-    for name in [
-        "T3", "T4", "T5", "T7", "C6", "AC1", "UN1", "RD1", "AL1", "AL3",
-    ] {
+    for name in ["T3", "T4", "T5", "T7", "AC1", "UN1", "RD1", "AL1", "AL3"] {
         let raw = unhex(vectors()["commands"][name]["request"].as_str().unwrap());
         let r = RequestV1::decode_command(&raw).unwrap();
         let request::RequestForm::Command(c) = r.form else {
@@ -79,6 +77,72 @@ fn pending_methods_are_unrecorded() {
         };
         check(c.into_command(), None);
     }
+}
+
+#[test]
+fn splices_out_of_order() {
+    for name in ["X9", "X15"] {
+        let raw = unhex(vectors()["negative"][name]["request"].as_str().unwrap());
+        let r = RequestV1::decode_command(&raw).unwrap();
+        let request::RequestForm::Command(c) = r.form else {
+            unreachable!()
+        };
+        check(c.into_command(), Some(FieldError::SplicesOutOfOrder));
+    }
+    for (pos, len, next) in [(1, 2, 1), (2, 0, 1), (u32::MAX, 1, u32::MAX)] {
+        check(
+            Command::DocEdit {
+                doc: NodeId(world().id("c0").0),
+                base: base(1),
+                merge: true,
+                input: EditInput::Splices(vec![
+                    request::Splice { pos, len, text: "" },
+                    request::Splice {
+                        pos: next,
+                        len: 0,
+                        text: "Y",
+                    },
+                ]),
+            },
+            Some(FieldError::SplicesOutOfOrder),
+        );
+    }
+}
+
+/// Splices out of order, no-ops included, are refused before the lookup: a key
+/// that holds a receipt answers with the field error, and keeps its receipt.
+#[test]
+fn splices_out_of_order_on_a_used_key() {
+    let db = Db::host();
+    let mut e = db.engine();
+    let k = req("K", 1);
+    let cmd = |list| {
+        request(Command::DocEdit {
+            doc: NodeId(world().id("c0").0),
+            base: base(1),
+            merge: false,
+            input: EditInput::Splices(list),
+        })
+    };
+    let splice = |pos, len| request::Splice { pos, len, text: "" };
+    let used = cmd(vec![splice(0, 0)]);
+    let kept = receipt(run(&mut e, k, &used));
+    e.test_set_clock(Box::new(|| panic!("field check must precede clock")));
+    let session = e.open_session(k.creating_key).unwrap();
+    for list in [
+        vec![splice(2, 0), splice(1, 0)],
+        vec![splice(0, 2), splice(1, 0)],
+    ] {
+        let answer = e.command(&session, k.request_id, &cmd(list)).unwrap();
+        assert_eq!(
+            answer,
+            CommandAnswer::FieldError(FieldError::SplicesOutOfOrder)
+        );
+    }
+    assert_eq!(
+        e.request_status(k, used.digest()).unwrap(),
+        RequestStatus::Receipt(kept)
+    );
 }
 
 #[test]

@@ -5,7 +5,6 @@ mod command;
 #[cfg(feature = "testkit")]
 pub mod diff;
 #[cfg(not(feature = "testkit"))]
-#[expect(dead_code, reason = "wired into doc.edit in P5-6 step 3")]
 mod diff;
 mod engine;
 mod events;
