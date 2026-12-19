@@ -390,15 +390,21 @@ impl World {
         )
     }
 
-    /// Row 5, then containment (S2 §2.1): every head admitted and visible on
-    /// the branch, checked before any filtering. `Ok` is `closure_L(base)`.
-    fn admit(&self, c: &Call<'_>) -> Result<BTreeSet<OpId>, Box<Decision>> {
+    /// Row 5: the host's own session, bound to the author.
+    fn session(c: &Call<'_>) -> Result<(), Box<Decision>> {
         if c.session_key != c.host_key {
             return Err(Box::new(Decision::Unrecorded("CommandNeedsHostSession")));
         }
         if c.session_author != Some(c.author) {
             return Err(Box::new(Decision::Unrecorded("AuthorNotBound")));
         }
+        Ok(())
+    }
+
+    /// The session, then containment (S2 §2.1): every head admitted and visible
+    /// on the branch, checked before any filtering. `Ok` is `closure_L(base)`.
+    fn admit(&self, c: &Call<'_>) -> Result<BTreeSet<OpId>, Box<Decision>> {
+        Self::session(c)?;
         let contained = |h: &OpId| self.ops.get(h).is_some_and(|op| visible(op, c.branch));
         if !c.base.iter().all(contained) {
             return Err(Box::new(Decision::Refused("UnknownBase", Detail::None)));

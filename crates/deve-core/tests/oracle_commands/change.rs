@@ -5,7 +5,7 @@
 //! capability, lease and revocation.
 
 use super::*;
-use deve_core::{At, Scope, SnapshotPage};
+use deve_core::{At, Node, Scope, SnapshotPage};
 use deve_model::IntentKey;
 use oracle::change::{AliasWrite, Change, NewAnchor, TreeChange};
 use std::collections::BTreeSet;
@@ -83,8 +83,8 @@ impl Case {
         let label = self.check(ask.held, ask.now_ms, &request, decision.clone(), &what);
         if let Decision::Plan(ops, _) = &decision {
             self.check_next_base(&command, &ask.base, ops, &what);
-            self.check_tree(ask.on);
         }
+        self.check_tree(ask.on);
         (decision, label)
     }
 
@@ -172,7 +172,8 @@ impl Case {
         assert_eq!(rows, want.into_iter().collect::<Vec<_>>());
     }
 
-    /// The engine's tree at the tip of a branch.
+    /// The engine's tree at the tip of a branch, with its version: the rows as
+    /// given, each node once, in ID order.
     fn check_tree(&mut self, on: BranchId) {
         let page = self.engine.view_get(on, &At::Tip, Scope::Tree, None, PAGE);
         let page = page.unwrap();
@@ -180,14 +181,15 @@ impl Case {
         let SnapshotPage::Tree(nodes) = page.items else {
             panic!("a tree page")
         };
-        let got: oracle::Tree = nodes
-            .into_iter()
-            .map(|n| (n.id, (n.parent, n.name, n.kind)))
-            .collect();
-        assert_eq!(got, self.world.tree(on), "the tree of {on:?}");
+        let row = |n: Node| (n.id, (n.parent, n.name, n.kind));
+        let got: Vec<_> = nodes.into_iter().map(row).collect();
+        let want: Vec<_> = self.world.tree(on).into_iter().collect();
+        assert_eq!(got, want, "the tree of {on:?}");
+        let heads: Frontier = self.world.tree_heads(on).into_iter().collect();
+        assert_eq!(page.version, heads, "the version of {on:?}'s tree");
     }
 
-    /// Owner item 4: `heads_L(B ∪ ops)`, or `B` as given without ops.
+    /// C8: `heads_L(B ∪ ops)`, or `B` as given without ops.
     fn check_next_base(&self, command: &Command<'_>, base: &Frontier, ops: &[Op], what: &str) {
         let ids: Vec<OpId> = ops.iter().map(id_of).collect();
         let want: Frontier = if ids.is_empty() {
@@ -287,6 +289,35 @@ fn at<T>(which: &str, seed_value: u64, step: usize, run: impl FnOnce() -> T) -> 
     })
 }
 
+/// The branches a host grant covers: mostly every one, sometimes one only.
+fn random_scope(rng: &mut SplitMix64) -> (bool, ProposalScope) {
+    match rng.below(6) {
+        0 => (true, ProposalScope::None),
+        1 => (false, ProposalScope::List(vec![branch("B")])),
+        _ => (true, ProposalScope::Any),
+    }
+}
+
+/// The other branch of the random histories.
+fn other(on: BranchId) -> BranchId {
+    if on == BranchId::MAIN {
+        branch("B")
+    } else {
+        BranchId::MAIN
+    }
+}
+
+impl Case {
+    /// Whether the host may sign on the other branch with `caps`, after a
+    /// refusal on this one.
+    fn allowed_elsewhere(&self, ask: &Ask<'_>, caps: u16) -> bool {
+        let (key, on) = (key("K"), other(ask.on));
+        self.world
+            .select_grant(key, ask.author, on, caps, ask.now_ms)
+            .is_ok()
+    }
+}
+
 fn tree_scenario(seed_value: u64, seen: &mut Outcomes, facets: &mut Facets) {
     let mut rng = SplitMix64(0x7ee0_0000 + seed_value);
     let mut case = Case::new();
@@ -294,7 +325,8 @@ fn tree_scenario(seed_value: u64, seen: &mut Outcomes, facets: &mut Facets) {
     for _ in 0..1 + rng.below(2) {
         let caps = *rng.pick(&[Caps::ALL_V1, Caps::TREE, Caps::TREE, Caps::TEXT]);
         let lease = *rng.pick(&[0, 0, 50]);
-        grants.push(case.host_grant(&["P"], caps, lease));
+        let (main, proposals) = random_scope(&mut rng);
+        grants.push(case.scoped_grant("P", main, proposals, caps, lease));
     }
     let host = case.open(key("K"));
     case.limit_bodies(*rng.pick(&[1 << 20, 1 << 20, 1 << 20, 330]));
@@ -379,6 +411,7 @@ fn tree_scenario(seed_value: u64, seen: &mut Outcomes, facets: &mut Facets) {
             0 => ("rename", Change::Rename(rng.pick(&NAMES))),
             1 | 2 if dst == NodeId::TRASH => ("move to TRASH", Change::Move(dst)),
             1 | 2 => ("move", Change::Move(dst)),
+            3 if rng.below(3) == 0 => ("move to TRASH", Change::Move(NodeId::TRASH)),
             3 => ("delete", Change::Delete),
             _ => ("restore", Change::Restore(dst)),
         };
@@ -407,7 +440,8 @@ fn tree_scenario(seed_value: u64, seen: &mut Outcomes, facets: &mut Facets) {
                     reached("committed on the proposal");
                 }
                 let heads: Frontier = ops[0].parents.iter().copied().collect();
-                if ask.base != heads {
+                let past = case.world.closure_all(ask.base.iter().copied());
+                if !heads.iter().all(|h| past.contains(h)) {
                     reached("committed at a stale base");
                 }
                 if name == "delete" && tree[&node].0 != NodeId::ROOT {
@@ -424,6 +458,7 @@ fn tree_scenario(seed_value: u64, seen: &mut Outcomes, facets: &mut Facets) {
                     node
                 };
                 match tree.get(&named) {
+                    None if named == NodeId::TRASH => {}
                     None => reached("a named node without a position"),
                     Some((p, _, _)) if *p == NodeId::TRASH => {}
                     Some(_) => reached("a path broken above the named node"),
@@ -433,6 +468,12 @@ fn tree_scenario(seed_value: u64, seen: &mut Outcomes, facets: &mut Facets) {
                 if name == "delete" && tree[&node].0 != NodeId::TRASH =>
             {
                 reached("deleted with an ancestor");
+            }
+            Decision::Refused(code, _)
+                if code.starts_with("SigningRefused")
+                    && case.allowed_elsewhere(&ask, Caps::TREE) =>
+            {
+                reached("refused on this branch, allowed on the other");
             }
             _ => {}
         }
@@ -485,6 +526,7 @@ fn tree_commands_against_oracle() {
         "a named node without a position",
         "a path broken above the named node",
         "deleted with an ancestor",
+        "refused on this branch, allowed on the other",
     ] {
         assert!(facets.contains_key(f), "{f} never reached");
     }
@@ -499,6 +541,12 @@ fn tree_commands_against_oracle() {
         "SigningRefused:LeaseExpired",
         "SigningRefused:NoGrant",
         "BaseNotRepresentable",
+    ];
+    let delete: &[&str] = &[
+        "NodeNotPlaced:node",
+        "NodeChanged:parent",
+        "NodeChanged:name",
+        "DescendantsChanged",
     ];
     for (method, own) in [
         (
@@ -516,15 +564,8 @@ fn tree_commands_against_oracle() {
                 "NameExists",
             ],
         ),
-        (
-            "delete",
-            &[
-                "NodeChanged:parent",
-                "NodeChanged:name",
-                "NodeNotPlaced:node",
-                "DescendantsChanged",
-            ],
-        ),
+        ("delete", delete),
+        ("move to TRASH", delete),
         (
             "restore",
             &[
@@ -538,7 +579,6 @@ fn tree_commands_against_oracle() {
     ] {
         exactly(&seen, method, &[&common, own].concat());
     }
-    assert!(seen.contains_key(&("move to TRASH", "committed, no witness".into())));
 }
 
 fn anchor_scenario(seed_value: u64, seen: &mut Outcomes, facets: &mut Facets) {
@@ -548,7 +588,8 @@ fn anchor_scenario(seed_value: u64, seen: &mut Outcomes, facets: &mut Facets) {
     for _ in 0..1 + rng.below(2) {
         let caps = *rng.pick(&[Caps::ALL_V1, Caps::ANCHOR, Caps::ANCHOR, Caps::TREE]);
         let lease = *rng.pick(&[0, 0, 50]);
-        grants.push(case.host_grant(&["P"], caps, lease));
+        let (main, proposals) = random_scope(&mut rng);
+        grants.push(case.scoped_grant("P", main, proposals, caps, lease));
     }
     // A tree op on the proposal, by the host if a grant lets it.
     let host = case.open(key("K"));
@@ -627,6 +668,14 @@ fn anchor_scenario(seed_value: u64, seen: &mut Outcomes, facets: &mut Facets) {
                 reached("the grant is below the base");
             }
         }
+        if let Decision::Refused(code, _) = &decision
+            && code.starts_with("SigningRefused")
+            && case.allowed_elsewhere(&ask, Caps::ANCHOR)
+        {
+            *facets
+                .entry("refused on this branch, allowed on the other")
+                .or_default() += 1;
+        }
         *seen.entry(("anchor", label)).or_default() += 1;
     }
 }
@@ -643,6 +692,7 @@ fn anchors_against_oracle() {
         "several heads",
         "on the proposal",
         "the grant is below the base",
+        "refused on this branch, allowed on the other",
     ] {
         assert!(facets.contains_key(f), "{f} never reached");
     }
@@ -677,7 +727,8 @@ fn alias_scenario(seed_value: u64, seen: &mut Outcomes, facets: &mut Facets) {
             2 => ProposalScope::List(vec![branch("B")]),
             _ => ProposalScope::List(vec![branch("C")]),
         };
-        let caps = *rng.pick(&[Caps::TEXT, Caps::ALL_V1]);
+        // No capability is asked for, so each of them alone will do.
+        let caps = *rng.pick(&[Caps::TEXT, Caps::TREE, Caps::ANCHOR, Caps::ALL_V1]);
         let lease = *rng.pick(&[0, 0, 50]);
         grants.push(case.scoped_grant("P", main, proposals, caps, lease));
     }
@@ -723,7 +774,11 @@ fn alias_scenario(seed_value: u64, seen: &mut Outcomes, facets: &mut Facets) {
                 let grant = case
                     .world
                     .select_grant(key("K"), actor("P"), on, 0, ask.now_ms);
-                grant.err()
+                match grant.err().map(|refusal| *refusal) {
+                    Some(Decision::Refused(code, _)) => Some(code),
+                    Some(other) => panic!("{other:?}"),
+                    None => None,
+                }
             };
             let mut reached = |f| *facets.entry(f).or_default() += 1;
             match (of(now), of(to)) {

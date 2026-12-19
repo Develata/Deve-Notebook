@@ -515,7 +515,11 @@ impl Case {
                     Some(op) if op.auth_deps.contains(&op.grant.unwrap()) => {
                         "committed, grant witness"
                     }
-                    Some(_) => "committed, document witness",
+                    Some(op) => {
+                        let content = |d| self.world.ops[d].target != Target::Repository;
+                        assert!(op.auth_deps.iter().any(content), "{what}: its witnesses");
+                        "committed, document witness"
+                    }
                 };
                 for (id, op) in ids.into_iter().zip(ops) {
                     self.world.insert(id, op);

@@ -144,6 +144,15 @@ fn non_antichain_rejected_in_signed_trial() {
     let id = op_id(&encode(&want));
     let r = anchor(heads, MAIN);
     let count = signatures();
+    // The body's size is judged before anything is signed.
+    let size = encode(&want).len();
+    e.test_set_chunk_bound(size - 1);
+    let got = receipt(run(&mut e, req("K", 2), &r));
+    assert!(
+        matches!(got.state, ReceiptState::Rejected { ref code, .. } if code == Code::BaseNotRepresentable.name())
+    );
+    assert_eq!(signatures(), count);
+    e.test_set_chunk_bound(size);
     let got = receipt(run(&mut e, req("K", 1), &r));
     assert_eq!(
         got.state,
@@ -157,9 +166,13 @@ fn non_antichain_rejected_in_signed_trial() {
     );
     check_detail(&got, Detail::None);
     assert_eq!(got.op_count, 0);
-    let mut e = db.reopen(e);
+    // The trial left nothing: not even a rejected op.
+    e.close().unwrap();
+    let store = db.open();
+    assert_eq!(store.state(&id).unwrap(), None);
+    store.close().unwrap();
+    let mut e = db.engine();
     persisted(&e, &got);
-    assert!(e.test_reader().at_cut(|c| c.op(id)).unwrap().is_none());
     assert_eq!(receipt(run(&mut e, req("K", 1), &r)), got);
     assert_eq!(signatures(), count + 1);
 }

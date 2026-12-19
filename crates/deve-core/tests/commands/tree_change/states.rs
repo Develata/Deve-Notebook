@@ -110,6 +110,39 @@ fn descendants_gained_only_including_subtrees() {
 }
 
 #[test]
+fn gained_under_a_directory_without_a_position() {
+    let (mut c, a, _, _, _) = setup();
+    let b = c.undo(a);
+    for cmd in [delete(b, a), mv(b, a, TRASH)] {
+        c.reject(cmd, Code::NodeNotPlacedNode, &[a]);
+    }
+    // A peer may still place a node there (1b-undo V4).
+    let new = c.doc(a, "new");
+    for cmd in [delete(b, a), mv(b, a, TRASH)] {
+        c.reject(cmd, Code::DescendantsChanged, &[a, new]);
+    }
+}
+
+#[test]
+fn source_under_trash_with_a_live_destination() {
+    let (mut c, a, d, n, b) = setup();
+    c.change(a, TRASH, "A");
+    c.reject(mv(b, n, d), Code::NodeNotPlacedNode, &[n, a]);
+}
+
+/// S2 §2.5 as signed asks only for the parent: the node is back in `a`, which
+/// has no position itself, so the node is still hidden.
+#[test]
+fn restored_into_a_directory_without_a_position() {
+    let (mut c, a, _, n, _) = setup();
+    c.change(n, TRASH, "x");
+    let b = c.head;
+    c.change(n, a, "x");
+    c.undo(a);
+    c.achieved(restore(b, n, a));
+}
+
+#[test]
 fn lost_descendant_is_safe() {
     let (mut c, a, d, n, b) = setup();
     c.change(n, d, "x");

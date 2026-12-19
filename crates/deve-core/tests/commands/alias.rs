@@ -160,11 +160,14 @@ fn compare_and_set() {
 
 // No tree or anchor capability. A branch grant alone suffices.
 fn scoped(branch: BranchId, term: u64) -> Vec<u8> {
+    scoped_to(branch, term, Caps::TEXT)
+}
+fn scoped_to(branch: BranchId, term: u64, caps: u16) -> Vec<u8> {
     let mut g = grant(700, term, Frontier::root());
     let Payload::Grant(ref mut fields) = g.payload else {
         unreachable!()
     };
-    fields.caps = Caps(Caps::TEXT);
+    fields.caps = Caps(caps);
     fields.main = branch == MAIN;
     fields.proposals = if fields.main {
         ProposalScope::None
@@ -172,6 +175,20 @@ fn scoped(branch: BranchId, term: u64) -> Vec<u8> {
         ProposalScope::List(vec![branch])
     };
     signed(&g, "R")
+}
+
+#[test]
+fn any_one_capability_suffices() {
+    for caps in [Caps::TEXT, Caps::TREE, Caps::ANCHOR] {
+        let db = Db::new(&[scoped_to(MAIN, 0, caps)]);
+        let mut e = db.engine();
+        let s = e.open_session(key("K")).unwrap();
+        success(&mut e, &s, 1, &put("draft", None, MAIN));
+        success(&mut e, &s, 2, &put("draft", Some(MAIN), MAIN));
+        assert_eq!(e.branch_alias_resolve("draft").unwrap(), Some(MAIN));
+        success(&mut e, &s, 3, &remove("draft", MAIN));
+        assert_eq!(e.branch_alias_resolve("draft").unwrap(), None);
+    }
 }
 
 #[test]

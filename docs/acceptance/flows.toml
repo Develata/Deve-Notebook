@@ -1756,8 +1756,8 @@ surface = "engine"
 audience = "both"
 phase = "2"
 due = "P5-6"
-spec = "docs/work/2-p5.md#Scope"
-quote = "T5 | A2 at engine level | Plan, P5; gate map"
+spec = "docs/work/2-s2.md#2.5 Tree commands"
+quote = "A stale `delete(id1)` is \"already achieved\", and `id2` with its subtree is untouched"
 covers = ["A2", "T5", "tree.delete"]
 state = "required"
 mode = "automated"
@@ -2296,14 +2296,14 @@ tests = [
 
 [[flows]]
 id = "engine_tree_already_achieved"
-outcome = "A rename, move, delete or restore whose effect already holds commits with zero ops while a grant allows it, and is refused when none does."
+outcome = "Given a rename, move, delete or restore whose earlier checks pass and whose effect already holds, the command commits with zero ops while a grant allows it, and is refused when none does."
 surface = "engine"
 audience = "both"
 phase = "2"
 due = "P5-6"
 spec = "docs/work/2-p5.md#For the owner's sign-off"
 quote = "still checks authorization, so a session without a grant gets no success record"
-covers = ["C6", "tree.rename", "tree.move", "tree.delete", "tree.restore"]
+covers = ["C6", "tree.rename", "tree.move", "tree.delete", "tree.restore", "C4"]
 state = "required"
 mode = "automated"
 lane = "pr"
@@ -2316,14 +2316,14 @@ tests = [
 
 [[flows]]
 id = "engine_tree_change_name_exists"
-outcome = "Given a rename, move or restore onto a name that other nodes hold, the engine returns NameExists naming the node and every holder, and a fresh read finds the tree unchanged."
+outcome = "Given a rename, move or restore whose earlier checks pass and that would put the node under a name other nodes there hold, the engine returns NameExists naming the node and every holder, and a fresh read finds the tree unchanged."
 surface = "engine"
 audience = "both"
 phase = "2"
 due = "P5-6"
 spec = "docs/work/2-s2.md#2.5 Tree commands"
 quote = "refuse a new exact duplicate in the destination directory, excluding the node itself"
-covers = ["C6", "T8"]
+covers = ["C6", "T8", "tree.rename", "tree.move", "tree.restore"]
 state = "required"
 mode = "automated"
 lane = "pr"
@@ -2336,7 +2336,7 @@ tests = [
 
 [[flows]]
 id = "engine_anchor_not_antichain"
-outcome = "An anchor at a base that lists one of its own ancestors is refused as InvalidAnchor:NotAntichain with the signed op's ID, and a resend after reopen returns the same receipt."
+outcome = "An anchor whose base is visible and lists an op beside one of its ancestors, with a grant and a size that pass, is refused as InvalidAnchor:NotAntichain with the signed op's ID; after reopen the store holds no state for that op, and a resend returns the same receipt."
 surface = "engine"
 audience = "both"
 phase = "2"
@@ -2356,14 +2356,14 @@ tests = [
 
 [[flows]]
 id = "engine_tree_anchor_alias_differential"
-outcome = "Over seeded random histories, every answer to a tree rename, move, delete or restore, an anchor and an alias write equals Claude's independent oracle: the code, the detail's bytes, the signed body, the receipt, next_base and the resulting tree or alias table, and the reference Ledger judges the frame alike."
+outcome = "Over seeded random histories, every answer to a tree rename, move, delete or restore, an anchor and an alias write equals Claude's independent oracle: the code, the detail's bytes, the signed body, the receipt and next_base, and after each answer the branch's whole tree with its version or the whole alias table; the reference Ledger judges the frame alike."
 surface = "engine"
 audience = "both"
 phase = "2"
 due = "P5-6"
 spec = "docs/work/2-p5.md#The oracle (Claude) and the tests"
 quote = "It returns each command's full decision"
-covers = ["C1", "C5", "C6", "T8", "anchor.create", "branch.alias.put", "branch.alias.remove", "tree.rename", "tree.move", "tree.delete", "tree.restore"]
+covers = ["C1", "C5", "C6", "T8", "anchor.create", "branch.alias.put", "branch.alias.remove", "tree.rename", "tree.move", "tree.delete", "tree.restore", "C4", "C8"]
 state = "required"
 mode = "automated"
 lane = "pr"
@@ -2379,7 +2379,7 @@ tests = [
 
 [[flows]]
 id = "commands_step4_tests"
-outcome = "Running the locked deve-core library, commands and oracle_commands targets executes every test named in P5-6 step 4's part record and exits successfully."
+outcome = "The tests named in P5-6 step 4's part record, in the locked deve-core library, commands and oracle_commands targets, run and pass."
 surface = "external"
 audience = "both"
 phase = "2"
@@ -2393,7 +2393,9 @@ lane = "pr"
 features = ["deve-core/testkit"]
 inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
+  { binary = "deve-core", test = "command::tree::holders_exclude_the_moving_node" },
   { binary = "deve-core::commands", test = "alias::al1_al2_al3" },
+  { binary = "deve-core::commands", test = "alias::any_one_capability_suffices" },
   { binary = "deve-core::commands", test = "alias::clock_unavailable_on_either_branch" },
   { binary = "deve-core::commands", test = "alias::compare_and_set" },
   { binary = "deve-core::commands", test = "alias::empty_name_main_and_same_branch" },
@@ -2410,7 +2412,6 @@ tests = [
   { binary = "deve-core::commands", test = "anchor::non_antichain_rejected_in_signed_trial" },
   { binary = "deve-core::commands", test = "anchor::proposal_and_covered_grant" },
   { binary = "deve-core::commands", test = "anchor::requires_anchor_capability" },
-  { binary = "deve-core", test = "command::tree::holders_exclude_the_moving_node" },
   { binary = "deve-core::commands", test = "decode::negative_tree_anchor_alias_vectors" },
   { binary = "deve-core::commands", test = "decode::tree_anchor_and_alias_reach_session_check" },
   { binary = "deve-core::commands", test = "tree_change::delete_live_node" },
@@ -2447,11 +2448,14 @@ tests = [
   { binary = "deve-core::commands", test = "tree_change::states::creation_undone_in_c_then_both_then_b" },
   { binary = "deve-core::commands", test = "tree_change::states::descendants_gained_only_including_subtrees" },
   { binary = "deve-core::commands", test = "tree_change::states::every_duplicate_holder" },
+  { binary = "deve-core::commands", test = "tree_change::states::gained_under_a_directory_without_a_position" },
   { binary = "deve-core::commands", test = "tree_change::states::lazy_tree_materialization" },
   { binary = "deve-core::commands", test = "tree_change::states::lost_descendant_is_safe" },
   { binary = "deve-core::commands", test = "tree_change::states::node_and_destination_under_trash" },
   { binary = "deve-core::commands", test = "tree_change::states::restore_requires_direct_trash_in_b_and_c" },
   { binary = "deve-core::commands", test = "tree_change::states::restore_to_unplaced_destination" },
+  { binary = "deve-core::commands", test = "tree_change::states::restored_into_a_directory_without_a_position" },
+  { binary = "deve-core::commands", test = "tree_change::states::source_under_trash_with_a_live_destination" },
   { binary = "deve-core::commands", test = "tree_change::states::unplaced_ancestor_still_allows_delete" },
   { binary = "deve-core::commands", test = "tree_change::t3_to_t7" },
   { binary = "deve-core::oracle_commands", test = "change::aliases_against_oracle" },
@@ -2833,7 +2837,7 @@ phase = "2"
 due = "P5-6"
 spec = "docs/work/2-s2.md#6.3 Branch aliases (r2)"
 quote = "the write is refused with `AliasNotAuthorized{Revoked | LeaseExpired | NoGrant}`, which is recorded and terminal"
-covers = ["C5"]
+covers = ["C5", "C4", "branch.alias.remove"]
 state = "required"
 mode = "automated"
 lane = "pr"
@@ -2852,7 +2856,7 @@ phase = "2"
 due = "P5-6"
 spec = "docs/work/2-s2.md#6.3 Branch aliases (r2)"
 quote = "the write is refused with `AliasNotAuthorized{Revoked | LeaseExpired | NoGrant}`, which is recorded and terminal"
-covers = ["C5"]
+covers = ["C5", "C4", "branch.alias.remove"]
 state = "required"
 mode = "automated"
 lane = "pr"
@@ -2871,7 +2875,7 @@ phase = "2"
 due = "P5-6"
 spec = "docs/work/2-s2.md#6.3 Branch aliases (r2)"
 quote = "the write is refused with `AliasNotAuthorized{Revoked | LeaseExpired | NoGrant}`, which is recorded and terminal"
-covers = ["C5"]
+covers = ["C5", "C4", "branch.alias.put"]
 state = "required"
 mode = "automated"
 lane = "pr"
@@ -3189,9 +3193,9 @@ surface = "engine"
 audience = "both"
 phase = "2"
 due = "P5-6"
-spec = "docs/work/2-p5.md#Tree, anchors, aliases (6c)"
-quote = "the CAS first, then authorization on the current branch, then on the target branch."
-covers = ["C5", "branch.alias.put"]
+spec = "docs/work/2-s2.md#6.3 Branch aliases (r2)"
+quote = "The check stops at the first branch without such a grant"
+covers = ["C5", "branch.alias.put", "C4"]
 state = "required"
 mode = "automated"
 lane = "pr"
@@ -3241,14 +3245,14 @@ tests = [
 
 [[flows]]
 id = "engine_tree_node_unplaced"
-outcome = "Given a move of a node under a trashed ancestor, the engine returns NodeNotPlaced:node and a fresh read finds the tree unchanged."
+outcome = "Given a move of a node under a trashed ancestor to a live directory, the engine returns NodeNotPlaced:node and a fresh read finds the tree unchanged."
 surface = "engine"
 audience = "both"
 phase = "2"
 due = "P5-6"
 spec = "docs/work/2-s2.md#2.5 Tree commands"
 quote = "a stale `move(n, D)` is refused with `NodeNotPlaced{node}`"
-covers = ["C6", "T8"]
+covers = ["C6", "T8", "tree.move"]
 state = "required"
 mode = "automated"
 lane = "pr"
@@ -3256,6 +3260,7 @@ features = ["deve-core/testkit"]
 inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "tree_change::states::node_and_destination_under_trash" },
+  { binary = "deve-core::commands", test = "tree_change::states::source_under_trash_with_a_live_destination" },
 ]
 
 [[flows]]
@@ -3394,14 +3399,14 @@ tests = [
 
 [[flows]]
 id = "engine_tree_descendants_changed"
-outcome = "Given deleting a directory that gained descendants since B, the engine returns DescendantsChanged and a fresh read finds the tree unchanged."
+outcome = "Given deleting a directory that is outside TRASH, has kept its parent and name since B and has gained descendants, the engine returns DescendantsChanged and a fresh read finds the tree unchanged."
 surface = "engine"
 audience = "both"
 phase = "2"
 due = "P5-6"
 spec = "docs/work/2-s2.md#2.5 Tree commands"
 quote = "a directory that gained descendants since `B`"
-covers = ["C6", "T8"]
+covers = ["C6", "T8", "tree.delete"]
 state = "required"
 mode = "automated"
 lane = "pr"
@@ -3409,6 +3414,7 @@ features = ["deve-core/testkit"]
 inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "tree_change::states::descendants_gained_only_including_subtrees" },
+  { binary = "deve-core::commands", test = "tree_change::states::gained_under_a_directory_without_a_position" },
 ]
 
 [[flows]]
@@ -3432,14 +3438,14 @@ tests = [
 
 [[flows]]
 id = "engine_tree_cycle"
-outcome = "Given a move under the node itself or a current descendant, the engine returns WouldCreateCycle and a fresh read finds the tree unchanged."
+outcome = "Given a move of a directory, its placement and parent unchanged, under itself or a current descendant, the engine returns WouldCreateCycle and a fresh read finds the tree unchanged."
 surface = "engine"
 audience = "both"
 phase = "2"
 due = "P5-6"
 spec = "docs/work/2-s2.md#2.5 Tree commands"
 quote = "A destination that is the node itself"
-covers = ["C6", "T8"]
+covers = ["C6", "T8", "tree.move"]
 state = "required"
 mode = "automated"
 lane = "pr"

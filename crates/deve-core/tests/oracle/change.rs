@@ -4,6 +4,9 @@
 //! contract (d), (e) and (g)), `docs/work/2-s1.md` §3 (tags `0x0011` to
 //! `0x0013`) and `docs/work/1b-b5.md` §B.3 (anchors), never from the builder.
 //! Where §2.5 is silent it takes the readings that step 4's record lists.
+//!
+//! It judges a decoded command, asked for the first time: field errors, an
+//! earlier record of the request and a `Revert` in the history are not in it.
 
 use super::{Call, Decision, Tree, World};
 use deve_ledger::encode;
@@ -125,15 +128,15 @@ impl World {
                 if name(c) != name(b) {
                     return Err(("NodeChanged:name", vec![n]));
                 }
-                // No position on either side: there is no name to carry.
-                let Some(name) = name(c) else {
-                    return Err(("NodeNotPlaced:node", vec![n]));
-                };
                 let mut gained: Vec<_> = below(c, n).difference(&below(b, n)).copied().collect();
                 if !gained.is_empty() {
                     gained.push(n);
                     return Err(("DescendantsChanged", gained));
                 }
+                // No position on either side: there is no name to carry.
+                let Some(name) = name(c) else {
+                    return Err(("NodeNotPlaced:node", vec![n]));
+                };
                 Ok(Some((NodeId::TRASH, name)))
             }
             Change::Move(dst) => {
@@ -265,7 +268,7 @@ impl World {
     /// points to, then on the new one; no capability is asked for.
     pub fn alias(&self, a: &AliasWrite<'_>) -> Decision {
         let c = &a.call;
-        if let Err(refusal) = self.admit(c) {
+        if let Err(refusal) = Self::session(c) {
             return *refusal;
         }
         let current = self.aliases.get(a.name).copied();

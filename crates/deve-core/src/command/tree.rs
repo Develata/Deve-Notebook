@@ -286,10 +286,7 @@ impl Trees<'_, '_> {
         if old.map(|p| p.parent) != now.map(|p| p.parent) {
             return Ok(Reject(Code::NodeChangedParent, vec![node]));
         }
-        let Some(entry) = now else {
-            return Ok(Reject(Code::NodeNotPlacedNode, vec![node]));
-        };
-        if old.is_none_or(|p| p.name != entry.name) {
+        if old.map(|p| &p.name) != now.map(|p| &p.name) {
             return Ok(Reject(Code::NodeChangedName, vec![node]));
         }
         if kind == NodeKind::Dir
@@ -303,6 +300,10 @@ impl Trees<'_, '_> {
                 return Ok(Reject(Code::DescendantsChanged, gained));
             }
         }
+        // Without a position in either tree there is no name to carry.
+        let Some(entry) = now else {
+            return Ok(Reject(Code::NodeNotPlacedNode, vec![node]));
+        };
         Ok(Apply(TreeMove {
             child: NodeRef::Existing(node),
             new_parent: NodeId::TRASH,

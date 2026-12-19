@@ -231,6 +231,7 @@ fn authorization_before_g9() {
     let db = Db::new(&[fixture("g1"), fixture("c0"), fixture("m1"), g.clone()]);
     let mut c = Case::open(db);
     let n = NodeId(c.head.0);
+    let tip = snapshot(&mut c.e, At::Tip);
     let r = request(rename(c.head, n, "other"));
     c.e.test_set_chunk_bound(1);
     c.e.test_set_clock(Box::new(|| None));
@@ -256,6 +257,7 @@ fn authorization_before_g9() {
     );
     assert_eq!(signatures(), count);
     persisted(&c.e, &got);
+    assert_eq!(snapshot(&mut c.e, At::Tip), tip);
 }
 
 #[test]
@@ -264,6 +266,7 @@ fn g9_before_signing_including_create() {
     let mut peer = world().get("m1").op.clone();
     peer.intent = base(401).intent;
     let sibling = admit(&mut c.e, &signed(&peer, "D1"));
+    let tip = snapshot(&mut c.e, At::Tip);
     let mut want = expected([b, sibling].into(), base(990).intent, n, a, "yz");
     for cmd in [rename(b, n, "yz"), create_under(b, ROOT)] {
         if matches!(cmd, Command::DirCreate { .. }) {
@@ -286,5 +289,10 @@ fn g9_before_signing_including_create() {
                 limit: size as u64 - 1,
             },
         );
+        assert_eq!(snapshot(&mut c.e, At::Tip), tip);
     }
+    // A body of exactly the limit fits.
+    c.e.test_set_chunk_bound(encode(&want).len());
+    let got = c.send(&request(create_under(b, ROOT)));
+    assert_eq!(got.state, ReceiptState::Committed);
 }
