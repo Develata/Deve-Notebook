@@ -44,6 +44,8 @@ pub struct Create<'a> {
     pub repo: RepoId,
     pub host_key: SignerKey,
     pub session_key: SignerKey,
+    /// [`World::session_author`] when the session opened.
+    pub session_author: Option<ActorId>,
     pub author: ActorId,
     pub branch: BranchId,
     pub base: &'a Frontier,
@@ -193,6 +195,12 @@ impl World {
         (authors.len() == 1).then(|| *authors.first().unwrap())
     }
 
+    /// The author a session opened now has for its lifetime (S2 §1.2): the
+    /// default binding's, and none for another key.
+    pub fn session_author(&self, host: SignerKey, session: SignerKey) -> Option<ActorId> {
+        (session == host).then(|| self.bound_author(host)).flatten()
+    }
+
     /// S2 §1.3 and §2.6's grant choice; `Err` is the refusal, with S1 §3's
     /// tag `0x0013` detail.
     pub fn select_grant(
@@ -325,7 +333,7 @@ impl World {
         if c.session_key != c.host_key {
             return Decision::Unrecorded("CommandNeedsHostSession");
         }
-        if self.bound_author(c.host_key) != Some(c.author) {
+        if c.session_author != Some(c.author) {
             return Decision::Unrecorded("AuthorNotBound");
         }
         // Containment (S2 §2.1): every head admitted and visible on the

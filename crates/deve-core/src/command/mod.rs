@@ -23,6 +23,30 @@ pub trait DeviceSigner {
     fn sign_op_body(&self, body: &[u8]) -> std::result::Result<[u8; 64], DeviceSignError>;
 }
 
+/// One connection's binding to a key and, for the host's own key, to its
+/// author. [`crate::Engine::open_session`] is the only way to make one, so a
+/// host cannot name an author. The author is read once, at open, and stays
+/// for the session's lifetime (S2 §1.2); grants are judged at each command's
+/// cut. It borrows nothing from the engine.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Session {
+    pub(crate) key: SignerKey,
+    pub(crate) author: Option<ActorId>,
+}
+
+impl Session {
+    /// The bound key: the creating key of every write in this session.
+    pub fn key(&self) -> SignerKey {
+        self.key
+    }
+
+    /// The bound author. None for another key than the host's, and when the
+    /// host key's unrevoked grants named no author, or several, at open.
+    pub fn author(&self) -> Option<ActorId> {
+        self.author
+    }
+}
+
 /// A caller or writer error outside the settlement protocol.
 #[derive(Debug, thiserror::Error)]
 pub enum CommandError {
@@ -105,8 +129,10 @@ pub(crate) enum Builder<'a> {
     },
 }
 
-pub(crate) struct Session<'a> {
-    pub(crate) key: SignerKey,
+/// One command as the engine received it.
+pub(crate) struct Call<'a> {
+    pub(crate) session: Session,
+    /// The request's author, equal to the session's once row 5 has passed.
     pub(crate) author: ActorId,
     pub(crate) repo: RepoId,
     pub(crate) now: Option<u64>,
@@ -144,19 +170,19 @@ impl<'a> Builder<'a> {
         self,
         cut: &CommandCut<'_>,
         views: &Views,
-        session: Session<'a>,
+        call: Call<'a>,
     ) -> Result<Decision<'a>> {
-        if session.key != session.signer.public_key() {
+        if call.session.key != call.signer.public_key() {
             return Ok(Prepared::Unrecorded(Code::CommandNeedsHostSession));
         }
-        let grants = cut.grants(session.key)?;
-        if !auth::bound(&grants, session.author) {
+        if call.session.author != Some(call.author) {
             return Ok(Prepared::Unrecorded(Code::AuthorNotBound));
         }
+        let grants = cut.grants(call.session.key)?;
         let context = Context {
             cut,
             views,
-            session,
+            call,
             grants,
         };
         match self {
@@ -173,7 +199,7 @@ impl<'a> Builder<'a> {
 struct Context<'a, 'cut, 'txn> {
     cut: &'cut CommandCut<'txn>,
     views: &'cut Views,
-    session: Session<'a>,
+    call: Call<'a>,
     grants: Vec<GrantAtCut>,
 }
 

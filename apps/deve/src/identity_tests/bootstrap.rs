@@ -83,8 +83,10 @@ fn adopted_empty_store_and_device_signer() {
     )
     .unwrap();
     let id = [3; 16];
+    let session = engine.open_session(device).unwrap();
+    assert_eq!(session.author(), None);
     assert!(matches!(
-        engine.command(device, id, &request).unwrap(),
+        engine.command(&session, id, &request).unwrap(),
         CommandAnswer::Settled(CommandSettlement::Settled {
             settlement: Settlement::NotInitialized,
             commit: None
@@ -104,8 +106,10 @@ fn adopted_empty_store_and_device_signer() {
         Box::new(|| Some(100)),
     )
     .unwrap();
+    let session = engine.open_session(device).unwrap();
+    assert_eq!(session.author(), Some(person()));
     let CommandAnswer::Settled(CommandSettlement::Settled { settlement, .. }) =
-        engine.command(device, id, &request).unwrap()
+        engine.command(&session, id, &request).unwrap()
     else {
         panic!("command")
     };

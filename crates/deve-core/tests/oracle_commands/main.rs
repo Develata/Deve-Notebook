@@ -1,7 +1,7 @@
 //! The builder's command path against Claude's independent command oracle
 //! (P5-6 step 1): seeded random stores of grants (leases, revocations,
 //! dominated and sibling grants, grants dominated through `auth_deps`,
-//! unbound authors) and tree histories (trashed directories, documents, a
+//! unbound authors), sessions held open across them, and tree histories (trashed directories, documents, a
 //! proposal branch), then `doc.create`/`dir.create` commands with random
 //! sessions, authors, branches, parents, names, bases and clock readings; and
 //! fixed cases for B5's visibility and 1a's replay order.
@@ -22,7 +22,7 @@ mod oracle;
 #[path = "../../../deve-ledger/tests/support/mod.rs"]
 mod support;
 
-use deve_core::{CommandAnswer, DeviceSigner, Engine};
+use deve_core::{CommandAnswer, DeviceSigner, Engine, Session};
 use deve_ledger::store::codec::{self, Detail, ReceiptOp, RequestKey};
 use deve_ledger::store::{
     Admission, CommandSettlement, DeliverySliceLimits, DeviceSignError, Options, Receipt,
@@ -110,6 +110,13 @@ impl SplitMix64 {
     fn pick<'a, T>(&mut self, xs: &'a [T]) -> &'a T {
         &xs[self.below(xs.len())]
     }
+}
+
+/// An open session, with the author the oracle bound at the same moment.
+#[derive(Clone, Copy)]
+struct Held {
+    session: Session,
+    author: Option<ActorId>,
 }
 
 /// One store under test: the engine, the oracle's copy of its ops, and the
@@ -250,6 +257,7 @@ impl Case {
         // Authors sorted by actor ("E" < "P").
         let authors = match rng.below(8) {
             0 => vec![person("E"), person("P")],
+            1 => vec![person("E")],
             _ => vec![person("P")],
         };
         let caps = *rng.pick(&[Caps::ALL_V1, Caps::ALL_V1, Caps::TREE, Caps::TEXT]);
@@ -344,7 +352,7 @@ impl Case {
     /// oracle's decision; returns the outcome's label.
     fn check(
         &mut self,
-        session: SignerKey,
+        session: &Session,
         now_ms: Option<u64>,
         request: &RequestV1<'_>,
         decision: Decision,
@@ -354,7 +362,7 @@ impl Case {
         let mut request_id = [0; 16];
         request_id[..8].copy_from_slice(&self.next_request.to_be_bytes());
         let key = RequestKey {
-            creating_key: session,
+            creating_key: session.key(),
             request_id,
         };
         self.engine.test_set_clock(Box::new(move || now_ms));
@@ -437,11 +445,36 @@ impl Case {
         }
     }
 
-    /// One creation command, decided by the oracle and checked.
+    /// Opens a session; both sides must bind the same author.
+    fn open(&self, session: SignerKey) -> Held {
+        let author = self.world.session_author(key("K"), session);
+        let session = self.engine.open_session(session).unwrap();
+        assert_eq!(session.author(), author);
+        Held { session, author }
+    }
+
+    /// [`Self::create_in`] a session opened just before the command.
     #[allow(clippy::too_many_arguments)]
     fn create(
         &mut self,
         session: SignerKey,
+        author: ActorId,
+        on: BranchId,
+        base: Frontier,
+        parent: NodeId,
+        name: &str,
+        kind: NodeKind,
+        now_ms: Option<u64>,
+    ) -> (Decision, String) {
+        let held = self.open(session);
+        self.create_in(&held, author, on, base, parent, name, kind, now_ms)
+    }
+
+    /// One creation command, decided by the oracle and checked.
+    #[allow(clippy::too_many_arguments)]
+    fn create_in(
+        &mut self,
+        held: &Held,
         author: ActorId,
         on: BranchId,
         base: Frontier,
@@ -472,7 +505,8 @@ impl Case {
         let decision = self.world.create(&Create {
             repo: repo("R1"),
             host_key: key("K"),
-            session_key: session,
+            session_key: held.session.key(),
+            session_author: held.author,
             author,
             branch: on,
             base: &base,
@@ -484,7 +518,7 @@ impl Case {
         });
         let what =
             format!("{kind:?} {name:?} under {parent:?} on {on:?}, base {base:?}, now {now_ms:?}");
-        let label = self.check(session, now_ms, &request, decision.clone(), &what);
+        let label = self.check(&held.session, now_ms, &request, decision.clone(), &what);
         (decision, label)
     }
 }
@@ -514,11 +548,13 @@ fn check_detail(r: &Receipt, detail: &Detail, what: &str) {
 /// Outcome labels, per method.
 type Seen = BTreeMap<(NodeKind, String), usize>;
 
-/// One seeded scenario: a governance prefix, then commands interleaved with
-/// peer tree moves.
+/// One seeded scenario: a governance prefix, then commands in sessions held
+/// open across grants, revocations and peer tree moves. The first session
+/// opens before any grant to the host.
 fn scenario(seed_value: u64, seen: &mut Seen, facets: &mut BTreeMap<&'static str, usize>) {
     let mut rng = SplitMix64(seed_value);
     let mut case = Case::new();
+    let mut sessions = vec![case.open(key("K"))];
     let mut grants = Vec::new();
     for _ in 0..1 + rng.below(4) {
         grants.push(case.grant(&mut rng));
@@ -528,9 +564,22 @@ fn scenario(seed_value: u64, seen: &mut Seen, facets: &mut BTreeMap<&'static str
             case.revoke(g);
         }
     }
+    sessions.extend([case.open(key("K")); 2]);
     let names = ["a", "b", "c"];
     let proposal = branch("B");
     for step in 0..24 {
+        if rng.below(6) == 0 {
+            if rng.below(2) == 0 {
+                grants.push(case.grant(&mut rng));
+            } else {
+                let g = *rng.pick(&grants);
+                case.revoke(g);
+            }
+        }
+        if rng.below(8) == 0 {
+            let i = rng.below(sessions.len());
+            sessions[i] = case.open(key("K"));
+        }
         let tree = case.world.tree(BranchId::MAIN);
         let main_nodes: Vec<NodeId> = tree.keys().copied().collect();
         // Now and then a peer trashes a node or creates a document on MAIN.
@@ -576,16 +625,29 @@ fn scenario(seed_value: u64, seen: &mut Seen, facets: &mut BTreeMap<&'static str
         };
         let kind = *rng.pick(&[NodeKind::Doc, NodeKind::Dir, NodeKind::Dir]);
         let name = *rng.pick(&names);
-        let session = if rng.below(10) == 0 {
-            key("D1")
+        let held = if rng.below(10) == 0 {
+            case.open(key("D1"))
         } else {
-            key("K")
+            // Mostly a session with an author: the others answer before any
+            // other check.
+            let bound: Vec<Held> = sessions
+                .iter()
+                .copied()
+                .filter(|h| h.author.is_some())
+                .collect();
+            if bound.is_empty() || rng.below(4) == 0 {
+                *rng.pick(&sessions)
+            } else {
+                *rng.pick(&bound)
+            }
         };
-        let author = if rng.below(10) == 0 {
-            actor("E")
-        } else {
-            actor("P")
+        let author = match (rng.below(10), held.author) {
+            (0, _) => actor("E"),
+            (1..9, Some(bound)) => bound,
+            _ => actor("P"),
         };
+        // The author a session opened at this cut would have.
+        let fresh = case.world.session_author(key("K"), held.session.key());
         let now_ms = *rng.pick(&[
             None,
             Some(0),
@@ -599,12 +661,24 @@ fn scenario(seed_value: u64, seen: &mut Seen, facets: &mut BTreeMap<&'static str
                 .iter()
                 .any(|h| case.world.ops.get(h).is_some_and(|o| o.branch == proposal));
         let (decision, label) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            case.create(session, author, on, base, parent, name, kind, now_ms)
+            case.create_in(&held, author, on, base, parent, name, kind, now_ms)
         }))
         .unwrap_or_else(|e| {
             eprintln!("seed {seed_value}, step {step}");
             std::panic::resume_unwind(e)
         });
+        let lifetime = match &decision {
+            Decision::Plan(_) if fresh != Some(author) => {
+                Some("committed for an author a new session would not have")
+            }
+            Decision::Refused("SigningRefused:Revoked", _) if fresh != Some(author) => {
+                Some("SigningRefused:Revoked for an author a new session would not have")
+            }
+            Decision::Unrecorded("AuthorNotBound") if fresh == Some(author) => {
+                Some("AuthorNotBound for the author a new session would have")
+            }
+            _ => None,
+        };
         let facet = match &decision {
             Decision::Refused("NameExists", Detail::TreePositions(v)) if v.len() > 1 => {
                 Some("NameExists, several holders")
@@ -615,7 +689,7 @@ fn scenario(seed_value: u64, seen: &mut Seen, facets: &mut BTreeMap<&'static str
             Decision::Plan(op) if op.branch == proposal => Some("committed on the proposal"),
             _ => None,
         };
-        if let Some(f) = facet {
+        for f in facet.into_iter().chain(lifetime) {
             *facets.entry(f).or_default() += 1;
         }
         *seen.entry((kind, label)).or_default() += 1;
@@ -637,6 +711,9 @@ fn create_against_oracle() {
         "NameExists, several holders",
         "UnknownBase, a head only the proposal sees",
         "committed on the proposal",
+        "committed for an author a new session would not have",
+        "SigningRefused:Revoked for an author a new session would not have",
+        "AuthorNotBound for the author a new session would have",
     ] {
         assert!(facets.contains_key(f), "{f} never reached");
     }

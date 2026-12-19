@@ -4,6 +4,7 @@ mod bootstrap;
 #[path = "../../../deve-ledger/tests/common/mod.rs"]
 mod common;
 mod decode;
+mod session;
 mod settle;
 mod signing;
 #[path = "../../../deve-ledger/tests/support/mod.rs"]
@@ -13,6 +14,7 @@ mod tree_create;
 
 use deve_core::{
     At, CommandAnswer, CommandError, DeviceSignError, DeviceSigner, Engine, FieldError, Scope,
+    Session,
 };
 use deve_ledger::store::{
     CommandSettlement, DeliverySliceLimits, Options, Receipt, ReceiptState, RequestStatus,
@@ -218,8 +220,15 @@ fn req(signer: &str, n: u8) -> RequestKey {
     }
 }
 
+/// One command in a session of its own, opened just before it.
 fn run(e: &mut Engine, k: RequestKey, r: &RequestV1<'_>) -> CommandSettlement {
-    let CommandAnswer::Settled(answer) = e.command(k.creating_key, k.request_id, r).unwrap() else {
+    let session = e.open_session(k.creating_key).unwrap();
+    run_in(e, &session, k.request_id[0], r)
+}
+
+/// Request `[n; 16]` in an open session.
+fn run_in(e: &mut Engine, session: &Session, n: u8, r: &RequestV1<'_>) -> CommandSettlement {
+    let CommandAnswer::Settled(answer) = e.command(session, [n; 16], r).unwrap() else {
         panic!("unexpected field error")
     };
     answer
