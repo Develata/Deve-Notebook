@@ -14,22 +14,16 @@ fn check(cmd: Command<'_>, error: Option<FieldError>) {
     if let Some(reason) = error {
         assert_eq!(result.unwrap(), CommandAnswer::FieldError(reason));
     } else {
-        // A well-formed creation reaches row 5. Other builders arrive later.
-        match &r.form {
-            request::RequestForm::Command(c)
-                if matches!(
-                    c.command(),
-                    Command::DocCreate { .. } | Command::DirCreate { .. } | Command::DocEdit { .. }
-                ) =>
-            {
-                assert_eq!(
-                    result.unwrap(),
-                    CommandAnswer::Settled(CommandSettlement::Unrecorded(
-                        Code::CommandNeedsHostSession
-                    ))
-                );
-            }
-            _ => assert!(matches!(result, Err(CommandError::NotImplemented))),
+        if matches!(&r.form, request::RequestForm::Command(c) if matches!(c.command(), Command::UndoIntent {..} | Command::RedoOps {..}))
+        {
+            assert!(matches!(result, Err(CommandError::NotImplemented)));
+        } else {
+            assert_eq!(
+                result.unwrap(),
+                CommandAnswer::Settled(CommandSettlement::Unrecorded(
+                    Code::CommandNeedsHostSession
+                ))
+            );
         }
     }
     let e = db.reopen(e);
@@ -69,13 +63,60 @@ fn anchor<'a>(name: &'a str, message: &'a str) -> Command<'a> {
 
 #[test]
 fn pending_methods_are_unrecorded() {
-    for name in ["T3", "T4", "T5", "T7", "AC1", "UN1", "RD1", "AL1", "AL3"] {
+    for name in ["UN1", "RD1"] {
         let raw = unhex(vectors()["commands"][name]["request"].as_str().unwrap());
         let r = RequestV1::decode_command(&raw).unwrap();
         let request::RequestForm::Command(c) = r.form else {
             unreachable!()
         };
         check(c.into_command(), None);
+    }
+}
+
+#[test]
+fn tree_anchor_and_alias_reach_session_check() {
+    for name in ["T3", "T4", "T5", "T6", "T7", "AC1", "AL1", "AL3"] {
+        let raw = unhex(vectors()["commands"][name]["request"].as_str().unwrap());
+        let r = RequestV1::decode_command(&raw).unwrap();
+        let request::RequestForm::Command(c) = r.form else {
+            unreachable!()
+        };
+        check(c.into_command(), None);
+    }
+}
+
+#[test]
+fn negative_tree_anchor_alias_vectors() {
+    for name in ["N1", "N2", "N3", "N4"] {
+        let v = &vectors()["negative"][name];
+        let raw = unhex(v["request"].as_str().unwrap());
+        assert!(RequestV1::decode_command(&raw).is_err(), "{name}");
+    }
+    for (names, reason) in [
+        (
+            &["X1", "X2"][..],
+            FieldError::InvalidParams(Some(ReservedNode)),
+        ),
+        (
+            &[
+                "X3", "X4", "X5", "X6", "X10", "X11", "X12", "X13", "X14", "X16",
+            ],
+            FieldError::InvalidParams(Some(InvalidName)),
+        ),
+        (
+            &["X7", "X17"],
+            FieldError::InvalidParams(Some(MessageTooLong)),
+        ),
+        (&["X8"], FieldError::AliasReserved),
+    ] {
+        for &name in names {
+            let raw = unhex(vectors()["negative"][name]["request"].as_str().unwrap());
+            let r = RequestV1::decode_command(&raw).unwrap();
+            let request::RequestForm::Command(c) = r.form else {
+                unreachable!()
+            };
+            check(c.into_command(), Some(reason));
+        }
     }
 }
 

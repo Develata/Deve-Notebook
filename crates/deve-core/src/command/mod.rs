@@ -1,6 +1,9 @@
 //! Command preparation at the writer cut. No signature is requested here.
 
+mod alias;
+mod anchor;
 mod auth;
+mod base;
 mod edit;
 mod graph;
 mod tree;
@@ -8,13 +11,14 @@ mod tree;
 use crate::cache::Views;
 pub use deve_ledger::store::DeviceSignError;
 use deve_ledger::store::codec::Detail;
-use deve_ledger::store::{
-    CommandCut, CommandSettlement, FramePlan, Prepared, Result, StoreError, identity::GrantAtCut,
-};
+use deve_ledger::store::{CommandCut, CommandSettlement, FramePlan, Prepared, Result, StoreError};
 use deve_ledger::{MAX_ANCHOR_MESSAGE_LEN, MAX_ANCHOR_NAME_LEN, MAX_NAME_LEN};
 use deve_model::code::{Code, InvalidParamsReason};
 use deve_model::request::{Command, CommandBase, EditInput};
-use deve_model::{ActorId, DocId, NodeId, NodeKind, Op, RepoId, SignerKey};
+use deve_model::{
+    ActorId, BranchId, DocId, Frontier, NodeId, NodeKind, NodeRef, Op, OpId, Payload, RepoId,
+    SignerKey, Target,
+};
 #[cfg(feature = "testkit")]
 pub(crate) use edit::{NORMALIZED, Normalized};
 
@@ -149,11 +153,12 @@ pub(crate) enum Builder<'a> {
         merge: bool,
         input: &'a EditInput<'a>,
     },
-    Create {
-        base: &'a CommandBase,
-        parent: NodeId,
+    Tree(&'a CommandBase, tree::Action<'a>),
+    Anchor(&'a CommandBase, &'a str, &'a str),
+    Alias {
         name: &'a str,
-        kind: NodeKind,
+        expected: Option<BranchId>,
+        to: Option<BranchId>,
     },
 }
 
@@ -176,40 +181,70 @@ pub(crate) struct Call<'a> {
 
 impl<'a> Builder<'a> {
     pub(crate) fn for_method(method: &'a Command<'_>) -> Option<Self> {
-        match *method {
-            Command::DocEdit {
+        use Command::*;
+        use tree::Action::*;
+        Some(match *method {
+            DocEdit {
                 doc,
                 ref base,
                 merge,
                 ref input,
-            } => Some(Self::Edit {
+            } => Self::Edit {
                 doc,
                 base,
                 merge,
                 input,
-            }),
-            Command::DocCreate {
+            },
+            DocCreate {
                 ref base,
                 parent,
                 name,
-            } => Some(Self::Create {
-                base,
-                parent,
-                name,
-                kind: NodeKind::Doc,
-            }),
-            Command::DirCreate {
+            } => Self::Tree(base, Create(parent, name, NodeKind::Doc)),
+            DirCreate {
                 ref base,
                 parent,
                 name,
-            } => Some(Self::Create {
-                base,
-                parent,
+            } => Self::Tree(base, Create(parent, name, NodeKind::Dir)),
+            TreeRename {
+                ref base,
+                node,
                 name,
-                kind: NodeKind::Dir,
-            }),
-            _ => None,
-        }
+            } => Self::Tree(base, Rename(node, name)),
+            TreeMove {
+                ref base,
+                node,
+                dst: NodeId::TRASH,
+            }
+            | TreeDelete { ref base, node } => Self::Tree(base, Delete(node)),
+            TreeMove {
+                ref base,
+                node,
+                dst,
+            } => Self::Tree(base, Move(node, dst)),
+            TreeRestore {
+                ref base,
+                node,
+                dst,
+            } => Self::Tree(base, Restore(node, dst)),
+            AnchorCreate {
+                ref base,
+                name,
+                message,
+            } => Self::Anchor(base, name, message),
+            BranchAliasPut {
+                name, expected, to, ..
+            } => Self::Alias {
+                name,
+                expected,
+                to: Some(to),
+            },
+            BranchAliasRemove { name, expected, .. } => Self::Alias {
+                name,
+                expected: Some(expected),
+                to: None,
+            },
+            UndoIntent { .. } | RedoOps { .. } => return None,
+        })
     }
 
     pub(crate) fn prepare(
@@ -225,13 +260,12 @@ impl<'a> Builder<'a> {
         if call.session.author != Some(call.author) {
             return Ok(Prepared::Unrecorded(Code::AuthorNotBound));
         }
-        let grants = cut.grants(call.session.key)?;
-        let context = Context {
-            cut,
-            views,
-            call,
-            grants,
-        };
+        let context = Context { cut, views, call };
+        if let Self::Edit { base, .. } | Self::Tree(base, _) | Self::Anchor(base, ..) = self
+            && !base::contained(cut, base)?
+        {
+            return Ok(refuse(Code::UnknownBase, Detail::None));
+        }
         match self {
             Self::Edit {
                 doc,
@@ -239,12 +273,9 @@ impl<'a> Builder<'a> {
                 merge,
                 input,
             } => context.edit(doc, base, merge, input, defect),
-            Self::Create {
-                base,
-                parent,
-                name,
-                kind,
-            } => context.create(base, parent, name, kind),
+            Self::Tree(base, action) => context.tree(base, action),
+            Self::Anchor(base, name, message) => context.anchor(base, name, message),
+            Self::Alias { name, expected, to } => context.alias(name, expected, to),
         }
     }
 }
@@ -253,7 +284,6 @@ struct Context<'a, 'cut, 'txn> {
     cut: &'cut CommandCut<'txn>,
     views: &'cut Views,
     call: Call<'a>,
-    grants: Vec<GrantAtCut>,
 }
 
 type Decision<'a> = Prepared<'a, Plan<'a>>;
@@ -265,11 +295,60 @@ fn refuse(code: Code, detail: Detail) -> Decision<'static> {
     }
 }
 
+impl<'a> Context<'a, '_, '_> {
+    fn op(
+        &self,
+        base: &CommandBase,
+        target: Target,
+        grant: OpId,
+        parents: Frontier,
+        auth_deps: Frontier,
+        payload: Payload,
+    ) -> Op {
+        Op {
+            rules: deve_ledger::RULES_V1,
+            repo: self.call.repo,
+            target,
+            branch: base.branch,
+            signer: self.call.session.key,
+            author: self.call.author,
+            grant: Some(grant),
+            intent: base.intent,
+            parents,
+            auth_deps,
+            payload,
+        }
+    }
+
+    fn single(&self, op: Op) -> Result<Decision<'a>> {
+        let id = match graph::Graph::default().build_bounded(
+            self.cut,
+            &op,
+            false,
+            self.call.limits.body,
+        )? {
+            Ok(id) => id,
+            Err(detail) => return Ok(refuse(Code::BaseNotRepresentable, detail)),
+        };
+        let detail = match &op.payload {
+            Payload::Move(m) if matches!(m.child, NodeRef::New(_)) => Detail::Created(NodeId(id.0)),
+            _ => Detail::None,
+        };
+        Ok(Prepared::Plan {
+            plan: Plan {
+                signer: self.call.signer,
+                recipe: Recipe::Single(Box::new(op)),
+            },
+            detail: detail.into(),
+        })
+    }
+}
+
 // Only the recipe knows how many bodies its method produces. The cut and
 // temporary graph are gone before the store asks for the first signature.
 enum Recipe<'a> {
     Edit(Box<edit::Build<'a>>),
-    Create(Box<Op>),
+    Single(Box<Op>),
 }
 
 pub(crate) struct Plan<'a> {
@@ -280,14 +359,14 @@ pub(crate) struct Plan<'a> {
 impl FramePlan for Plan<'_> {
     fn frame_count(&self) -> usize {
         match self.recipe {
-            Recipe::Create(_) => 1,
+            Recipe::Single(_) => 1,
             Recipe::Edit(ref edit) => edit.count,
         }
     }
 
     fn body(&self, index: usize) -> Result<Op> {
         match (&self.recipe, index) {
-            (Recipe::Create(op), 0) => Ok((**op).clone()),
+            (Recipe::Single(op), 0) => Ok((**op).clone()),
             (Recipe::Edit(edit), _) => edit.body(index),
             _ => Err(StoreError::StoreCorrupt("command recipe index")),
         }

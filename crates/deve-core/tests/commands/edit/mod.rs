@@ -1,6 +1,6 @@
 use super::*;
 use deve_core::{DocumentPage, SnapshotPage, diff::DiffLimits};
-use deve_model::request::{EditInput, RequestForm, Splice};
+use deve_model::request::{EditInput, Splice};
 
 mod detail;
 mod state;
@@ -76,13 +76,6 @@ fn ids(d: &DocumentPage) -> Vec<(OpId, u32)> {
         .flat_map(|r| (r.offset..r.offset + r.len).map(move |i| (r.op, i)))
         .collect()
 }
-fn op(e: &Engine, id: OpId) -> Op {
-    e.test_reader().at_cut(|cut| cut.op(id)).unwrap().unwrap()
-}
-fn admit(e: &mut Engine, frame: &[u8]) -> OpId {
-    assert_eq!(deliver(e, frame), Response::New(State::Admitted));
-    id(frame)
-}
 fn ins(pos: u32, text: &str) -> Payload {
     Payload::Insert {
         pos,
@@ -155,18 +148,6 @@ fn failure(e: &mut Engine, n: u8, r: &RequestV1<'_>, code: Code) -> Receipt {
 fn detail(r: &Receipt) -> Detail {
     codec::decode_detail(r.detail_tag, r.inline_detail.as_ref().unwrap()).unwrap()
 }
-fn method<'a>(r: &'a RequestV1<'a>) -> &'a Command<'a> {
-    let RequestForm::Command(c) = &r.form else {
-        unreachable!()
-    };
-    c.command()
-}
-fn next(e: &Engine, r: &RequestV1<'_>, receipt: &Receipt) -> Frontier {
-    e.next_base(method(r), receipt.inline_ops.iter().map(|o| o.id))
-        .unwrap()
-        .unwrap()
-}
-
 #[test]
 fn c6_c7_c8_bytes_and_e1_witness() {
     for (name, signer) in [("C6", "D4"), ("C7", "D2"), ("C8", "D2")] {

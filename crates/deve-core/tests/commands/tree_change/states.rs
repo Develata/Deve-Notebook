@@ -1,0 +1,214 @@
+use super::*;
+
+#[test]
+fn node_and_destination_under_trash() {
+    let (mut c, a, d, n, b) = setup();
+    c.change(d, TRASH, "D");
+    c.reject(mv(b, n, d), Code::NodeNotPlacedDst, &[d]);
+    c.change(a, TRASH, "A");
+    c.reject(mv(b, n, d), Code::NodeNotPlacedNode, &[n, a]);
+    c.reject(rename(b, n, "y"), Code::NodeNotPlacedNode, &[n, a]);
+    c.achieved(delete(b, n));
+    c.achieved(mv(b, n, TRASH));
+}
+
+#[test]
+fn restore_requires_direct_trash_in_b_and_c() {
+    let (mut c, a, d, n, _) = setup();
+    c.change(a, TRASH, "A");
+    c.reject(restore(c.head, n, d), Code::NotTrashedInBase, &[n]);
+    c.change(n, TRASH, "x");
+    let b = c.head;
+    c.reject(restore(b, n, TRASH), Code::NodeNotPlacedDst, &[TRASH]);
+    c.change(n, a, "x");
+    c.reject(restore(b, n, d), Code::NodeChangedParent, &[n]);
+    c.achieved(restore(b, n, a));
+}
+
+#[test]
+fn concurrently_restored() {
+    let (mut c, a, d, n, _) = setup();
+    c.change(n, TRASH, "x");
+    let b = c.head;
+    c.change(n, a, "x");
+    c.reject(restore(b, n, d), Code::NodeChangedParent, &[n]);
+    c.achieved(restore(b, n, a));
+}
+
+#[test]
+fn creation_undone_in_c_then_both_then_b() {
+    let (mut c, _, d, n, b) = setup();
+    let undone = c.undo(n);
+    for cmd in [
+        rename(b, n, "y"),
+        mv(b, n, d),
+        rename(undone, n, "y"),
+        mv(undone, n, d),
+    ] {
+        c.reject(cmd, Code::NodeNotPlacedNode, &[n]);
+    }
+    for cmd in [delete(b, n), mv(b, n, TRASH)] {
+        c.reject(cmd, Code::NodeChangedParent, &[n]);
+    }
+    for cmd in [delete(undone, n), mv(undone, n, TRASH)] {
+        c.reject(cmd, Code::NodeNotPlacedNode, &[n]);
+    }
+    c.reject(restore(undone, n, d), Code::NotTrashedInBase, &[n]);
+    c.peer(Payload::Revert {
+        targets: vec![undone],
+    });
+    c.reject(rename(undone, n, "y"), Code::NodeChangedName, &[n]);
+    for cmd in [mv(undone, n, d), delete(undone, n), mv(undone, n, TRASH)] {
+        c.reject(cmd, Code::NodeChangedParent, &[n]);
+    }
+    c.achieved(rename(undone, n, "x"));
+}
+
+#[test]
+fn restore_to_unplaced_destination() {
+    let (mut c, _, d, n, _) = setup();
+    c.change(n, TRASH, "x");
+    let b = c.head;
+    c.undo(d);
+    c.reject(restore(b, n, d), Code::NodeNotPlacedDst, &[d]);
+    c.undo(n);
+    // Undoing creation leaves the later, effective move intact.
+    c.reject(restore(b, n, d), Code::NodeNotPlacedDst, &[d]);
+    c.undo(NodeId(b.0));
+    c.reject(restore(b, n, d), Code::NodeChangedParent, &[n]);
+}
+
+#[test]
+fn unplaced_ancestor_still_allows_delete() {
+    for via_move in [false, true] {
+        let (mut c, a, d, n, b) = setup();
+        c.undo(a);
+        c.reject(mv(b, n, d), Code::NodeNotPlacedNode, &[n, a]);
+        c.reject(rename(b, n, "y"), Code::NodeNotPlacedNode, &[n, a]);
+        c.reject(mv(b, d, a), Code::NodeNotPlacedDst, &[a]);
+        let cmd = if via_move {
+            mv(b, n, TRASH)
+        } else {
+            delete(b, n)
+        };
+        c.apply(cmd, n, TRASH, "x");
+    }
+}
+
+#[test]
+fn descendants_gained_only_including_subtrees() {
+    let (mut c, a, d, n, _) = setup();
+    let inside = c.dir(d, "dir");
+    let nested = c.doc(inside, "deep");
+    let b = c.head;
+    c.change(n, ROOT, "left");
+    c.change(d, a, "D");
+    let new = c.doc(a, "new");
+    for cmd in [delete(b, a), mv(b, a, TRASH)] {
+        c.reject(cmd, Code::DescendantsChanged, &[a, d, inside, nested, new]);
+    }
+}
+
+#[test]
+fn lost_descendant_is_safe() {
+    let (mut c, a, d, n, b) = setup();
+    c.change(n, d, "x");
+    let mut reopened = c.apply(delete(b, a), a, TRASH, "A");
+    assert_eq!(resolve(&mut reopened.e, ROOT, &["D", "x"]), n);
+}
+
+#[test]
+fn every_duplicate_holder() {
+    let (mut c, a, d, n, b) = setup();
+    let first = c.doc(a, "z");
+    let second = c.dir(a, "z");
+    c.reject(rename(b, n, "z"), Code::NameExists, &[n, first, second]);
+    let x = c.doc(d, "x");
+    let y = c.dir(d, "x");
+    c.reject(mv(b, n, d), Code::NameExists, &[n, x, y]);
+    c.change(n, TRASH, "x");
+    c.reject(restore(c.head, n, d), Code::NameExists, &[n, x, y]);
+    c.change(n, d, "x");
+    c.achieved(mv(b, n, d));
+    c.achieved(rename(b, n, "x"));
+}
+
+#[test]
+fn achieved_requires_grant_for_each_method() {
+    let (mut c, a, d, n, b) = setup();
+    c.change(n, TRASH, "x");
+    let trash = c.head;
+    c.change(n, d, "z");
+    c.change(a, TRASH, "A");
+    let commands = [
+        rename(b, n, "z"),
+        mv(b, n, d),
+        delete(b, a),
+        mv(b, a, TRASH),
+        restore(trash, n, d),
+    ];
+    for cmd in &commands {
+        c.achieved(cmd.clone());
+    }
+    let g = id(&fixture("gH"));
+    let rv = admit(&mut c.e, &signed(&revoke(g), "R"));
+    for cmd in commands {
+        let got = c.send(&request(cmd));
+        rejected(
+            &got,
+            Code::SigningRefusedRevoked,
+            Detail::SigningRefused {
+                reason: codec::SigningReason::Revoked,
+                candidates: vec![codec::Candidate {
+                    grant: g,
+                    expires_at: None,
+                    revocations: vec![rv],
+                }],
+            },
+        );
+    }
+}
+
+#[test]
+fn lazy_tree_materialization() {
+    let (mut c, _, _, n, b) = setup();
+    let t = world().id("t0");
+    // MAIN stays resident even with zero cache budget. Neither extra text nor a head
+    // reached only through text should cause a tree materialization.
+    let mut text = world().get("t0").op.clone();
+    text.intent = base(900).intent;
+    text.parents = [t].into();
+    text.auth_deps = [b].into();
+    let later = admit(&mut c.e, &signed(&text, "D1"));
+    for heads in [Frontier::from([b, t]), [later].into()] {
+        let reads = c.e.test_command_reads();
+        let got = c.send(&request(Command::TreeRestore {
+            node: n,
+            base: CommandBase {
+                base: heads,
+                ..base(8)
+            },
+            dst: ROOT,
+        }));
+        assert!(
+            matches!(got.state,ReceiptState::Rejected{ref code,..} if code==Code::NotTrashedInBase.name())
+        );
+        assert_eq!(
+            c.e.test_command_reads().materializations - reads.materializations,
+            0
+        );
+    }
+    let reads = c.e.test_command_reads();
+    c.reject(mv(world().id("m1"), n, ROOT), Code::NodeNotInBase, &[n]);
+    assert_eq!(
+        c.e.test_command_reads().materializations,
+        reads.materializations
+    );
+    c.change(n, TRASH, "x");
+    let reads = c.e.test_command_reads();
+    c.achieved(delete(b, n));
+    assert_eq!(
+        c.e.test_command_reads().materializations - reads.materializations,
+        0
+    );
+}

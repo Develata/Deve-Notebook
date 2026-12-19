@@ -1,23 +1,41 @@
-//! Tree references are resolved by ID in B. Creation uses C's placement,
-//! duplicate names and exact R heads (S2 §2.5).
+//! Tree references resolve by ID in B. The field checks run in S2 §2.5
+//! order against C, whose exact R heads parent the resulting Move.
 
-use super::{Context, Decision, Plan, Recipe, auth::Selection, graph::Graph, refuse};
+use super::{Context, Decision, auth::Selection, base, graph::Graph, refuse};
 use crate::version::visible_header;
 use deve_ledger::store::{
-    CommandCut, Prepared, Result, StoreError, TreeView,
+    CommandCut, Prepared, Result, StoreError, TreeEntry, TreeView,
     codec::{Detail, Position, TreePositions},
 };
 use deve_model::{
-    BranchId, Caps, Frontier, NodeId, NodeKind, NodeRef, Op, OpId, Payload, Target, TreeMove,
+    BranchId, Caps, Frontier, NodeId, NodeKind, NodeRef, OpId, Payload, Target, TreeMove,
     code::Code, request::CommandBase,
 };
+use std::collections::{HashMap, HashSet};
+
+#[derive(Clone, Copy)]
+pub(crate) enum Action<'a> {
+    Create(NodeId, &'a str, NodeKind),
+    Rename(NodeId, &'a str),
+    Move(NodeId, NodeId),
+    Delete(NodeId),
+    Restore(NodeId, NodeId),
+}
+
+enum Judgment {
+    Apply(TreeMove),
+    Achieved,
+    Missing(NodeId),
+    Reject(Code, Vec<NodeId>),
+}
+use Judgment::*;
 
 pub(super) fn tree(cut: &CommandCut<'_>, heads: &Frontier, branch: BranchId) -> Result<TreeView> {
     cut.tree_view(heads, branch)?
         .ok_or(StoreError::StoreCorrupt("missing command tree"))
 }
 
-pub(super) fn position(tree: &TreeView, id: NodeId) -> Option<Position> {
+fn position(tree: &TreeView, id: NodeId) -> Option<Position> {
     tree.node(id).map(|entry| Position {
         parent: entry.parent,
         name: entry.name.clone(),
@@ -37,11 +55,19 @@ pub(super) fn broken_path(tree: &TreeView, mut node: NodeId) -> Option<NodeId> {
     None
 }
 
-/// The maxima of an admitted base. A caller may list any number of their
-/// ancestors, and every query against a version costs one probe per member.
-pub(super) fn maxima(cut: &CommandCut<'_>, base: &Frontier) -> Result<Frontier> {
-    cut.maximal_l(base)?
-        .ok_or(StoreError::StoreCorrupt("missing base member"))
+pub(super) fn positions(before: &TreeView, current: &TreeView, mut nodes: Vec<NodeId>) -> Detail {
+    nodes.sort_unstable();
+    nodes.dedup();
+    Detail::TreePositions(
+        nodes
+            .into_iter()
+            .map(|node| TreePositions {
+                node,
+                base: position(before, node),
+                current: position(current, node),
+            })
+            .collect(),
+    )
 }
 
 pub(super) fn in_base(
@@ -60,117 +86,303 @@ pub(super) fn in_base(
     else {
         return Ok(None);
     };
-    for &head in base.iter() {
-        if cut.covers_l(head, id)? == Some(true) {
-            return Ok(header.creates);
+    Ok(if base::contains(cut, base, id)? {
+        header.creates
+    } else {
+        None
+    })
+}
+
+fn trashed(tree: &TreeView, node: NodeId) -> bool {
+    tree.node(node)
+        .is_some_and(|entry| entry.parent == NodeId::TRASH)
+}
+
+fn cycle(tree: &TreeView, node: NodeId, mut dst: NodeId) -> bool {
+    while !dst.is_reserved() {
+        if dst == node {
+            return true;
+        }
+        let Some(entry) = tree.node(dst) else { break };
+        dst = entry.parent;
+    }
+    false
+}
+
+// Index just the downward edges, once per tree. Iterative traversal also
+// handles deep chains and subtrees whose own ancestors have no position.
+fn descendants(tree: &TreeView, node: NodeId) -> Vec<NodeId> {
+    let mut children: HashMap<NodeId, Vec<NodeId>> = HashMap::new();
+    for (id, entry) in tree.iter() {
+        if !entry.parent.is_reserved() {
+            children.entry(entry.parent).or_default().push(id);
         }
     }
-    Ok(None)
+    let mut found = children.remove(&node).unwrap_or_default();
+    let mut i = 0;
+    while i < found.len() {
+        if let Some(mut more) = children.remove(&found[i]) {
+            found.append(&mut more);
+        }
+        i += 1;
+    }
+    found
+}
+
+fn holders<'a>(
+    entries: impl Iterator<Item = (NodeId, &'a TreeEntry)>,
+    change: &TreeMove,
+) -> Vec<NodeId> {
+    entries
+        .filter_map(|(id, entry)| {
+            (change.child != NodeRef::Existing(id)
+                && entry.parent == change.new_parent
+                && entry.name == change.name)
+                .then_some(id)
+        })
+        .collect()
+}
+
+fn destination(tree: &TreeView, change: TreeMove) -> Judgment {
+    if let NodeRef::Existing(node) = change.child
+        && cycle(tree, node, change.new_parent)
+    {
+        return Reject(Code::WouldCreateCycle, vec![node, change.new_parent]);
+    }
+    let mut conflicts = holders(tree.iter(), &change);
+    if conflicts.is_empty() {
+        return Apply(change);
+    }
+    if let NodeRef::Existing(node) = change.child {
+        conflicts.push(node);
+    }
+    Reject(Code::NameExists, conflicts)
+}
+
+struct Trees<'a, 'txn> {
+    cut: &'a CommandCut<'txn>,
+    base: &'a CommandBase,
+    parents: &'a Frontier,
+    current: &'a TreeView,
+    stale: Option<TreeView>,
+}
+
+impl Trees<'_, '_> {
+    // Only field comparisons and refusal details need B's positions.
+    fn before(&mut self) -> Result<&TreeView> {
+        if self.stale.is_none() && !base::covers(self.cut, &self.base.base, self.parents)? {
+            let known = base::maxima(self.cut, &self.base.base)?;
+            self.stale = Some(tree(self.cut, &known, self.base.branch)?);
+        }
+        Ok(self.stale.as_ref().unwrap_or(self.current))
+    }
+
+    fn kind(&self, node: NodeId) -> Result<Option<NodeKind>> {
+        in_base(self.cut, &self.base.base, self.base.branch, node)
+    }
+
+    fn check(&mut self, action: Action<'_>) -> Result<Judgment> {
+        use Action::*;
+        let current = self.current;
+        let first = match action {
+            Create(parent, ..) => parent,
+            Rename(n, _) | Move(n, _) | Delete(n) | Restore(n, _) => n,
+        };
+        let Some(kind) = self.kind(first)? else {
+            return Ok(Missing(first));
+        };
+        let (child, new_parent, name) = match action {
+            Create(parent, name, new_kind) => {
+                if let Some(broken) = broken_path(current, parent) {
+                    return Ok(Reject(Code::NodeNotPlacedParent, vec![parent, broken]));
+                }
+                if kind != NodeKind::Dir {
+                    return Ok(Reject(Code::NotADirectoryTargetParent, vec![parent]));
+                }
+                (NodeRef::New(new_kind), parent, name)
+            }
+            Delete(node) => return self.delete(node, kind),
+            Rename(node, name) => {
+                if let Some(broken) = broken_path(current, node) {
+                    return Ok(Reject(Code::NodeNotPlacedNode, vec![node, broken]));
+                }
+                let entry = current
+                    .node(node)
+                    .ok_or(StoreError::StoreCorrupt("missing placed node"))?;
+                if entry.name == name {
+                    return Ok(Achieved);
+                }
+                if self
+                    .before()?
+                    .node(node)
+                    .is_none_or(|old| old.name != entry.name)
+                {
+                    return Ok(Reject(Code::NodeChangedName, vec![node]));
+                }
+                (NodeRef::Existing(node), entry.parent, name)
+            }
+            Move(node, dst) | Restore(node, dst) => {
+                let Some(dst_kind) = self.kind(dst)? else {
+                    return Ok(Missing(dst));
+                };
+                let parent = current.node(node).map(|p| p.parent);
+                if matches!(action, Restore(..)) {
+                    if !trashed(self.before()?, node) {
+                        return Ok(Reject(Code::NotTrashedInBase, vec![node]));
+                    }
+                    if !trashed(current, node) {
+                        return Ok(if parent == Some(dst) {
+                            Achieved
+                        } else {
+                            Reject(Code::NodeChangedParent, vec![node])
+                        });
+                    }
+                } else if let Some(broken) = broken_path(current, node) {
+                    return Ok(Reject(Code::NodeNotPlacedNode, vec![node, broken]));
+                }
+                if let Some(broken) = broken_path(current, dst) {
+                    return Ok(Reject(Code::NodeNotPlacedDst, vec![dst, broken]));
+                }
+                if dst_kind != NodeKind::Dir {
+                    return Ok(Reject(Code::NotADirectoryTargetDst, vec![dst]));
+                }
+                if matches!(action, Move(..)) {
+                    if parent == Some(dst) {
+                        return Ok(Achieved);
+                    }
+                    if self.before()?.node(node).map(|p| p.parent) != parent {
+                        return Ok(Reject(Code::NodeChangedParent, vec![node]));
+                    }
+                }
+                (
+                    NodeRef::Existing(node),
+                    dst,
+                    current
+                        .node(node)
+                        .ok_or(StoreError::StoreCorrupt("missing placed or trashed node"))?
+                        .name
+                        .as_str(),
+                )
+            }
+        };
+        Ok(destination(
+            current,
+            TreeMove {
+                child,
+                new_parent,
+                name: name.into(),
+            },
+        ))
+    }
+
+    fn delete(&mut self, node: NodeId, kind: NodeKind) -> Result<Judgment> {
+        let current = self.current;
+        if broken_path(current, node).is_some_and(|broken| trashed(current, broken)) {
+            return Ok(Achieved);
+        }
+        let before = self.before()?;
+        let old = before.node(node);
+        let now = current.node(node);
+        if old.map(|p| p.parent) != now.map(|p| p.parent) {
+            return Ok(Reject(Code::NodeChangedParent, vec![node]));
+        }
+        let Some(entry) = now else {
+            return Ok(Reject(Code::NodeNotPlacedNode, vec![node]));
+        };
+        if old.is_none_or(|p| p.name != entry.name) {
+            return Ok(Reject(Code::NodeChangedName, vec![node]));
+        }
+        if kind == NodeKind::Dir
+            && let Some(before) = &self.stale
+        {
+            let prior: HashSet<_> = descendants(before, node).into_iter().collect();
+            let mut gained = descendants(current, node);
+            gained.retain(|id| !prior.contains(id));
+            if !gained.is_empty() {
+                gained.push(node);
+                return Ok(Reject(Code::DescendantsChanged, gained));
+            }
+        }
+        Ok(Apply(TreeMove {
+            child: NodeRef::Existing(node),
+            new_parent: NodeId::TRASH,
+            name: entry.name.clone(),
+        }))
+    }
 }
 
 impl<'a> Context<'a, '_, '_> {
-    pub(super) fn create(
-        self,
-        base: &CommandBase,
-        parent: NodeId,
-        name: &str,
-        kind: NodeKind,
-    ) -> Result<Decision<'a>> {
-        let branch = base.branch;
-        for &id in base.base.iter() {
-            if !self
-                .cut
-                .header(id)?
-                .is_some_and(|h| visible_header(&h, branch))
-            {
-                return Ok(refuse(Code::UnknownBase, Detail::None));
-            }
-        }
-        let parents = self.cut.heads(Target::Tree, branch)?;
+    pub(super) fn tree(self, base: &CommandBase, action: Action<'_>) -> Result<Decision<'a>> {
+        let parents = self.cut.heads(Target::Tree, base.branch)?;
         let cold;
-        let current = match self.views.current_tree(branch, &parents) {
-            Some(view) => view,
-            None => {
-                cold = tree(self.cut, &parents, branch)?;
-                &cold
+        let current = if let Some(view) = self.views.current_tree(base.branch, &parents) {
+            view
+        } else {
+            cold = tree(self.cut, &parents, base.branch)?;
+            &cold
+        };
+        let mut trees = Trees {
+            cut: self.cut,
+            base,
+            parents: &parents,
+            current,
+            stale: None,
+        };
+        let change = match trees.check(action)? {
+            // A missing ID cannot have a position in B. Its detail therefore
+            // needs only C, even when the base is stale.
+            Missing(node) => {
+                return Ok(refuse(
+                    Code::NodeNotInBase,
+                    Detail::TreePositions(vec![TreePositions {
+                        node,
+                        base: None,
+                        current: position(current, node),
+                    }]),
+                ));
             }
-        };
-        // Only a refusal needs positions in B. An undone creating move
-        // remains in the closure even if its node has no position.
-        let reject = |code, mut nodes: Vec<NodeId>| {
-            let stale;
-            let known = maxima(self.cut, &base.base)?;
-            let before = if known == parents {
-                current
-            } else {
-                stale = tree(self.cut, &known, branch)?;
-                &stale
-            };
-            nodes.sort_unstable();
-            nodes.dedup();
-            let rows = nodes
-                .into_iter()
-                .map(|node| TreePositions {
-                    node,
-                    base: position(before, node),
-                    current: position(current, node),
-                })
-                .collect();
-            Ok(refuse(code, Detail::TreePositions(rows)))
-        };
-        let Some(parent_kind) = in_base(self.cut, &base.base, branch, parent)? else {
-            return reject(Code::NodeNotInBase, vec![parent]);
-        };
-        if let Some(broken) = broken_path(current, parent) {
-            return reject(Code::NodeNotPlacedParent, vec![parent, broken]);
-        }
-        if parent_kind != NodeKind::Dir {
-            return reject(Code::NotADirectoryTargetParent, vec![parent]);
-        }
-        let holders: Vec<_> = current
-            .iter()
-            .filter_map(|(id, entry)| (entry.parent == parent && entry.name == name).then_some(id))
-            .collect();
-        if !holders.is_empty() {
-            return reject(Code::NameExists, holders);
-        }
-
-        let grant = match self.select(branch, Caps::TREE)? {
-            Selection::Grant(id) => id,
-            Selection::ClockUnavailable => return Ok(Prepared::Unrecorded(Code::ClockUnavailable)),
-            Selection::Refused(code, reason, candidates) => {
-                return Ok(refuse(code, Detail::SigningRefused { reason, candidates }));
+            Reject(code, nodes) => {
+                return Ok(refuse(code, positions(trees.before()?, current, nodes)));
             }
+            Achieved => None,
+            Apply(change) => Some(change),
         };
-        let mut graph = Graph::default();
-        let auth_deps = graph.auth_deps(self.cut, &parents, &[grant].into())?;
-        let op = Op {
-            rules: deve_ledger::RULES_V1,
-            repo: self.call.repo,
-            target: Target::Tree,
-            branch,
-            signer: self.call.session.key,
-            author: self.call.author,
-            grant: Some(grant),
-            intent: base.intent,
+        let grant = match self.signing(base.branch, Caps::TREE)? {
+            Selection::Continue(id) => id,
+            Selection::Break(answer) => return Ok(answer),
+        };
+        let Some(change) = change else {
+            return Ok(Prepared::AlreadyAchieved);
+        };
+        let auth_deps = Graph::default().auth_deps(self.cut, &parents, &[grant].into())?;
+        self.single(self.op(
+            base,
+            Target::Tree,
+            grant,
             parents,
             auth_deps,
-            payload: Payload::Move(TreeMove {
-                child: NodeRef::New(kind),
-                new_parent: parent,
-                name: name.to_owned(),
-            }),
-        };
-        let detail = match graph.build(self.cut, &op, false)? {
-            Ok(id) => Detail::Created(NodeId(id.0)),
-            Err(too_wide) => return Ok(refuse(Code::BaseNotRepresentable, too_wide)),
-        };
-        Ok(Prepared::Plan {
-            plan: Plan {
-                signer: self.call.signer,
-                recipe: Recipe::Create(Box::new(op)),
-            },
-            detail: detail.into(),
-        })
+            Payload::Move(change),
+        ))
     }
+}
+
+#[test]
+fn holders_exclude_the_moving_node() {
+    // Public commands short-circuit an unchanged destination as achieved.
+    // Exercise the exclusion independently, including a concurrent duplicate.
+    let node = NodeId([1; 32]);
+    let other = NodeId([2; 32]);
+    let entry = TreeEntry {
+        parent: NodeId::ROOT,
+        name: "x".into(),
+    };
+    let change = TreeMove {
+        child: NodeRef::Existing(node),
+        new_parent: entry.parent,
+        name: entry.name.clone(),
+    };
+    assert_eq!(
+        holders([(node, &entry), (other, &entry)].into_iter(), &change),
+        [other]
+    );
 }

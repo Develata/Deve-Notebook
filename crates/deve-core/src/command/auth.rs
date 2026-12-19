@@ -1,12 +1,14 @@
 //! Grant selection at the writer's cut: scope, capability, revocations, lease.
 //! The author it selects for was bound when the session opened.
 
-use super::Context;
+use super::{Context, Decision, refuse};
 use deve_ledger::store::{
-    Result, StoreError,
-    codec::{Candidate, SigningReason},
+    Prepared, Result, StoreError,
+    codec::{Candidate, Detail, SigningReason},
+    identity::GrantAtCut,
 };
 use deve_model::{BranchId, Frontier, Grant, OpId, ProposalScope, code::Code};
+use std::ops::ControlFlow::{self, Break, Continue};
 
 fn covers(grant: &Grant, branch: BranchId) -> bool {
     if branch == BranchId::MAIN {
@@ -20,18 +22,29 @@ fn covers(grant: &Grant, branch: BranchId) -> bool {
     }
 }
 
-pub(super) enum Selection {
-    Grant(OpId),
-    ClockUnavailable,
-    Refused(Code, SigningReason, Vec<Candidate>),
-}
+pub(super) type Selection = ControlFlow<Decision<'static>, OpId>;
 
 impl Context<'_, '_, '_> {
-    pub(super) fn select(&self, branch: BranchId, capability: u16) -> Result<Selection> {
-        let near = self.grants.iter().filter(|g| {
+    pub(super) fn signing(&self, branch: BranchId, capability: u16) -> Result<Selection> {
+        self.select(
+            &self.cut.grants(self.call.session.key)?,
+            branch,
+            Some(capability),
+        )
+    }
+
+    /// An alias requires branch coverage alone. Its two checks share one
+    /// candidate read and the same clock sample.
+    pub(super) fn select(
+        &self,
+        grants: &[GrantAtCut],
+        branch: BranchId,
+        capability: Option<u16>,
+    ) -> Result<Selection> {
+        let near = grants.iter().filter(|g| {
             g.grant.authors.iter().any(|a| a.actor == self.call.author)
                 && covers(&g.grant, branch)
-                && g.grant.caps.contains(capability)
+                && capability.is_none_or(|caps| g.grant.caps.contains(caps))
         });
         let mut missing_clock = false;
         let mut revoked = false;
@@ -56,19 +69,22 @@ impl Context<'_, '_, '_> {
             })
             .collect();
         if !eligible.is_empty() {
-            let maximal = self
-                .cut
-                .maximal_l(&eligible)?
-                .ok_or(StoreError::StoreCorrupt("missing grant"))?;
+            let maximal = if eligible.len() == 1 {
+                eligible
+            } else {
+                self.cut
+                    .maximal_l(&eligible)?
+                    .ok_or(StoreError::StoreCorrupt("missing grant"))?
+            };
             let id = maximal
                 .iter()
                 .next()
                 .copied()
                 .ok_or(StoreError::StoreCorrupt("empty grant maxima"))?;
-            return Ok(Selection::Grant(id));
+            return Ok(Continue(id));
         }
         if missing_clock {
-            return Ok(Selection::ClockUnavailable);
+            return Ok(Break(Prepared::Unrecorded(Code::ClockUnavailable)));
         }
         let mut candidates: Vec<_> = near
             .map(|g| Candidate {
@@ -78,16 +94,24 @@ impl Context<'_, '_, '_> {
             })
             .collect();
         candidates.sort_unstable_by_key(|c| c.grant);
-        let (code, reason) = if revoked {
-            (Code::SigningRefusedRevoked, SigningReason::Revoked)
+        let reason = if revoked {
+            SigningReason::Revoked
         } else if candidates.is_empty() {
-            (Code::SigningRefusedNoGrant, SigningReason::NoGrant)
+            SigningReason::NoGrant
         } else {
-            (
-                Code::SigningRefusedLeaseExpired,
-                SigningReason::LeaseExpired,
-            )
+            SigningReason::LeaseExpired
         };
-        Ok(Selection::Refused(code, reason, candidates))
+        let code = match (capability, reason) {
+            (None, SigningReason::Revoked) => Code::AliasNotAuthorizedRevoked,
+            (None, SigningReason::LeaseExpired) => Code::AliasNotAuthorizedLeaseExpired,
+            (None, SigningReason::NoGrant) => Code::AliasNotAuthorizedNoGrant,
+            (Some(_), SigningReason::Revoked) => Code::SigningRefusedRevoked,
+            (Some(_), SigningReason::LeaseExpired) => Code::SigningRefusedLeaseExpired,
+            (Some(_), SigningReason::NoGrant) => Code::SigningRefusedNoGrant,
+        };
+        Ok(Break(refuse(
+            code,
+            Detail::SigningRefused { reason, candidates },
+        )))
     }
 }

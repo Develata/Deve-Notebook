@@ -1,5 +1,7 @@
 //! End-to-end command tests with the product writer, real signatures and reopen.
 
+mod alias;
+mod anchor;
 mod bootstrap;
 #[path = "../../../deve-ledger/tests/common/mod.rs"]
 mod common;
@@ -11,6 +13,7 @@ mod signing;
 #[path = "../../../deve-ledger/tests/support/mod.rs"]
 mod support;
 mod temp_graph;
+mod tree_change;
 mod tree_create;
 
 use deve_core::{
@@ -296,4 +299,33 @@ fn entry(e: &mut Engine, k: RequestKey, frames: &[&[u8]]) -> Settlement {
     let r = RequestV1::signed_entry(repo("R1"), frames).unwrap();
     e.settle_entry(k, r.repo, r.digest(), frames, CLOCK)
         .unwrap()
+}
+
+fn op(e: &Engine, id: OpId) -> Op {
+    e.test_reader().at_cut(|cut| cut.op(id)).unwrap().unwrap()
+}
+fn admit(e: &mut Engine, frame: &[u8]) -> OpId {
+    assert_eq!(deliver(e, frame), Response::New(State::Admitted));
+    id(frame)
+}
+fn method<'a>(r: &'a RequestV1<'a>) -> &'a Command<'a> {
+    let request::RequestForm::Command(c) = &r.form else {
+        unreachable!()
+    };
+    c.command()
+}
+fn next(e: &Engine, r: &RequestV1<'_>, receipt: &Receipt) -> Frontier {
+    e.next_base(method(r), receipt.inline_ops.iter().map(|o| o.id))
+        .unwrap()
+        .unwrap()
+}
+
+fn vector_request(name: &str) -> Vec<u8> {
+    let v = &vectors()["commands"][name];
+    assert_eq!(v["store"], "store_S");
+    let raw = unhex(v["request"].as_str().unwrap());
+    let r = RequestV1::decode_command(&raw).unwrap();
+    assert_eq!(r.encode(), raw);
+    assert_eq!(r.digest(), unhex_array(v["digest"].as_str().unwrap()));
+    raw
 }

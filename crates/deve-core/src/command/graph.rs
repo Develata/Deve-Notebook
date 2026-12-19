@@ -2,7 +2,7 @@
 //! earlier bodies survive until the end of preparation.
 
 use deve_ledger::store::{CommandCut, Result, StoreError, codec::Detail};
-use deve_ledger::{MAX_BODY_LEN, encode, op_id};
+use deve_ledger::{encode, op_id};
 use deve_model::{Frontier, Op, OpId};
 use std::collections::{HashMap, HashSet};
 
@@ -57,15 +57,6 @@ impl Graph {
 
     /// Check the actual bytes before signing. Retain only dependencies that
     /// a later occurrence could traverse, never payloads or signatures.
-    pub(crate) fn build(
-        &mut self,
-        cut: &CommandCut<'_>,
-        op: &Op,
-        has_next: bool,
-    ) -> Result<std::result::Result<OpId, Detail>> {
-        self.build_bounded(cut, op, has_next, MAX_BODY_LEN)
-    }
-
     pub(crate) fn build_bounded(
         &mut self,
         cut: &CommandCut<'_>,
