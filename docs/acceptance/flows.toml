@@ -3225,17 +3225,23 @@ tests = [
 
 [[flows]]
 id = "engine_chunk_model"
-outcome = "The engine matches the chunk model in all 1,434 comparisons covering hidden old characters, distinct gaps, both same-gap orders and three chunkings."
+outcome = "The engine matches the command oracle on 1,296 inserts and replaces under `--merge`, covering every hidden set and set of new gaps on bases of 1 and 2 characters, both same-gap orders and three chunkings, and the 864 cut into two or four chunks give the single insert's text and kept character IDs."
 surface = "engine"
 audience = "both"
 phase = "2"
 due = "P5-6"
 spec = "docs/work/2-p5.md#The oracle (Claude) and the tests"
-quote = "the chunk model's 1,434 comparisons"
+quote = "the chunk model's 1,296 commands against the oracle, 864 of them chains compared with the single insert"
 covers = ["C1", "T8", "doc.edit"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors_item6.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+control = { spec = "docs/work/2-p5.md#P5-6 step 3, `doc.edit` (2026-12-19)", quote = "A chunk's position counted in bytes (also `chunk_model`)" }
+tests = [
+  { binary = "deve-core::oracle_commands", test = "models::chunk_model" },
+]
 
 [[flows]]
 id = "engine_chunk_parents"
