@@ -28,9 +28,10 @@ struct Ask<'a> {
 }
 
 impl Case {
-    /// A grant to `K` for `P` beside the genesis grant.
+    /// A grant to `K` for one author beside the genesis grant.
     fn scoped_grant(
         &mut self,
+        author: &str,
         main: bool,
         proposals: ProposalScope,
         caps: u16,
@@ -39,9 +40,9 @@ impl Case {
         let payload = Payload::Grant(Grant {
             grantee: key("K"),
             authors: vec![AuthorEntry {
-                actor: actor("P"),
+                actor: actor(author),
                 kind: ActorKind::Person,
-                label: "P".into(),
+                label: author.into(),
             }],
             main,
             proposals,
@@ -454,9 +455,26 @@ fn exactly(seen: &Outcomes, method: &'static str, all: &[&str]) {
 #[test]
 fn tree_commands_against_oracle() {
     let (mut seen, mut facets) = (Outcomes::new(), Facets::new());
-    for seed_value in 0..160 {
-        tree_scenario(seed_value, &mut seen, &mut facets);
-    }
+    // On four threads: a store spends most of its time in `fsync`.
+    std::thread::scope(|scope| {
+        let work = |k| {
+            move || {
+                let (mut seen, mut facets) = (Outcomes::new(), Facets::new());
+                for seed_value in (k..160).step_by(4) {
+                    tree_scenario(seed_value, &mut seen, &mut facets);
+                }
+                (seen, facets)
+            }
+        };
+        let threads: Vec<_> = (0..4).map(|k| scope.spawn(work(k))).collect();
+        for t in threads {
+            let (s, f) = t.join().unwrap();
+            s.into_iter()
+                .for_each(|(k, n)| *seen.entry(k).or_default() += n);
+            f.into_iter()
+                .for_each(|(k, n)| *facets.entry(k).or_default() += n);
+        }
+    });
     eprintln!("{seen:#?}\n{facets:#?}");
     for f in [
         "several tree heads",
@@ -661,7 +679,7 @@ fn alias_scenario(seed_value: u64, seen: &mut Outcomes, facets: &mut Facets) {
         };
         let caps = *rng.pick(&[Caps::TEXT, Caps::ALL_V1]);
         let lease = *rng.pick(&[0, 0, 50]);
-        grants.push(case.scoped_grant(main, proposals, caps, lease));
+        grants.push(case.scoped_grant("P", main, proposals, caps, lease));
     }
     let host = case.open(key("K"));
     for step in 0..24 {
@@ -736,18 +754,50 @@ fn aliases_against_oracle() {
     ] {
         assert!(facets.contains_key(f), "{f} never reached");
     }
-    for method in ["put", "remove"] {
-        exactly(
-            &seen,
-            method,
-            &[
-                "committed, no op",
-                "AliasChanged",
-                "ClockUnavailable",
-                "AliasNotAuthorized:Revoked",
-                "AliasNotAuthorized:LeaseExpired",
-                "AliasNotAuthorized:NoGrant",
-            ],
-        );
+    // A revoked or expired grant stays a near-candidate, so the one author who
+    // put an alias always has one on its branch: only [`an_alias_another_put`]
+    // reaches `NoGrant` there.
+    let remove = [
+        "committed, no op",
+        "AliasChanged",
+        "ClockUnavailable",
+        "AliasNotAuthorized:Revoked",
+        "AliasNotAuthorized:LeaseExpired",
+    ];
+    exactly(&seen, "remove", &remove);
+    let put = [&remove[..], &["AliasNotAuthorized:NoGrant"]].concat();
+    exactly(&seen, "put", &put);
+}
+
+/// `P` points a name at `B`; then the host's author is `E`, whose only grant
+/// covers `C`. `E` may neither remove the name nor re-point it to `C`: the
+/// branch it points to now refuses first, with no near-candidate.
+#[test]
+fn an_alias_another_put() {
+    let mut case = Case::new();
+    let (b, c) = (branch("B"), branch("C"));
+    let grant = case.scoped_grant("P", false, ProposalScope::Any, Caps::TEXT, 0);
+    let host = case.open(key("K"));
+    let ask = |held, name| Ask {
+        held,
+        author: actor(name),
+        on: BranchId::MAIN,
+        base: Frontier::root(),
+        now_ms: Some(0),
+    };
+    case.alias_in(&ask(&host, "P"), "draft", None, Some(b));
+    case.revoke(grant);
+    case.scoped_grant("E", false, ProposalScope::List(vec![c]), Caps::TEXT, 0);
+    let host = case.open(key("K"));
+    for to in [None, Some(c)] {
+        let (d, _) = case.alias_in(&ask(&host, "E"), "draft", Some(b), to);
+        let Decision::Refused(
+            "AliasNotAuthorized:NoGrant",
+            Detail::SigningRefused { candidates, .. },
+        ) = d
+        else {
+            panic!("{d:?}")
+        };
+        assert!(candidates.is_empty());
     }
 }
