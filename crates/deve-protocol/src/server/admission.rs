@@ -1,5 +1,5 @@
 //! Only the I/O thread admits calls. Their last owner may be another thread.
-use crate::limits::HostLimits;
+use crate::limits::{DECODE_PEAK_BYTES, HostLimits};
 use deve_model::wire::Method;
 use std::sync::{
     Arc, Weak,
@@ -34,8 +34,11 @@ impl Admission {
         if !limits.valid() {
             return Err(InvalidLimits);
         }
-        let slots =
-            (limits.connection_bytes / limits.reservation_bytes()).min(limits.connections.into());
+        let per_connection = limits
+            .reservation_bytes()
+            .checked_add(DECODE_PEAK_BYTES)
+            .ok_or(InvalidLimits)?;
+        let slots = (limits.connection_bytes / per_connection).min(limits.connections.into());
         Ok(Self {
             budget: Arc::new(Budget {
                 slots: AtomicU64::new(slots),

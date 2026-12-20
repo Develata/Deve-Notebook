@@ -419,7 +419,15 @@ fn in_flight() {
 }
 #[test]
 fn reservations() {
-    let cost = limits().reservation_bytes();
+    let cost = limits().reservation_bytes() + deve_protocol::limits::DECODE_PEAK_BYTES;
+    for (bytes, succeeds) in [(cost - 1, false), (cost, true)] {
+        let a = Admission::new(HostLimits {
+            connection_bytes: bytes,
+            ..limits()
+        })
+        .unwrap();
+        assert_eq!(a.reserve().is_some(), succeeds);
+    }
     for (connections, connection_bytes) in [(1, 3 * cost), (3, 2 * cost - 1)] {
         let a = Admission::new(HostLimits {
             connections,
@@ -444,5 +452,27 @@ fn reservations() {
         assert!(a.reserve().is_none());
         drop(codec);
         assert!(a.reserve().is_some());
+    }
+}
+
+#[test]
+fn suspended_success_refused() {
+    for binding in [false, true] {
+        let mut s = if binding {
+            fresh()
+        } else {
+            start(&Admission::new(limits()).unwrap())
+        };
+        let input = if binding { bind(OTHER) } else { hello() };
+        send(&mut s, &input);
+        let t = s.host_mut().pending.take().unwrap();
+        let success = Reply::SessionBind(SessionBindResult {
+            key: OTHER,
+            author: None,
+        });
+        let a = t.answer(Ok(&success)).ok().unwrap();
+        assert!(s.reply(a).is_err());
+        assert!(!s.can_read());
+        assert!(s.take_reply().is_none());
     }
 }

@@ -1,0 +1,280 @@
+//! Local WebSocket upgrade, framing and per-message clocks.
+mod tracker;
+use crate::limits::HostLimits;
+use futures_util::{Sink, Stream};
+use std::{
+    pin::Pin,
+    task::{Context, Poll},
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncRead, AsyncWrite, AsyncWriteExt},
+    time::{self, Instant, Sleep},
+};
+use tokio_tungstenite::{
+    WebSocketStream, accept_hdr_async_with_config, client_async_with_config,
+    tungstenite::{
+        Error as WsError, Message, Utf8Bytes,
+        client::IntoClientRequest,
+        error::ProtocolError,
+        handshake::server::{Request, Response},
+        http::{self, header::SEC_WEBSOCKET_PROTOCOL as PROTOCOL},
+        protocol::{CloseFrame, WebSocketConfig},
+    },
+};
+use tracker::Tracked;
+
+const NAME: &str = "deve.v1";
+const BUSY: &[u8] =
+    b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
+/// Shared by both endpoints and the allocation probes.
+pub fn config(limits: &HostLimits) -> WebSocketConfig {
+    let max = Some(limits.wire.message_bytes as usize);
+    WebSocketConfig::default()
+        .read_buffer_size(limits.read_buffer_bytes)
+        .write_buffer_size(0)
+        .max_write_buffer_size(limits.write_buffer_bytes() as usize)
+        .max_frame_size(max)
+        .max_message_size(max)
+}
+
+/// Failure outside the JSON-RPC protocol.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// HTTP 503.
+    #[error("connection limit reached")]
+    Busy,
+    /// Handshake, hello, read or write.
+    #[error("{0} deadline expired")]
+    Timeout(&'static str),
+    /// No more messages.
+    #[error("connection ended")]
+    Closed,
+    /// Upgrade or framing error.
+    #[error("websocket: {0}")]
+    Socket(#[source] Box<dyn std::error::Error + Send + Sync>),
+}
+impl From<WsError> for Error {
+    fn from(e: WsError) -> Self {
+        match e {
+            WsError::Http(r) if r.status() == 503 => Self::Busy,
+            _ => Self::Socket(Box::new(e)),
+        }
+    }
+}
+
+pub(crate) fn ms(n: u32) -> Duration {
+    Duration::from_millis(n.into())
+}
+
+pub(crate) async fn busy(mut io: impl AsyncWrite + Unpin, limit: u32) -> Result<(), Error> {
+    time::timeout(ms(limit), async {
+        io.write_all(BUSY).await?;
+        io.flush().await
+    })
+    .await
+    .map_err(|_| Error::Timeout("handshake"))?
+    .map_err(WsError::Io)?;
+    Ok(())
+}
+
+pub(crate) enum Event {
+    Text(Utf8Bytes),
+    Binary(usize),
+    TooLarge,
+    Invalid(u16),
+    PeerClose,
+    Control,
+}
+
+pub(crate) struct Socket<S> {
+    ws: WebSocketStream<Tracked<S>>,
+    write: Option<Instant>,
+    write_time: Duration,
+    control: bool,
+    alarm: Option<Pin<Box<Sleep>>>,
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
+    pub async fn upgrade(io: S, limits: &HostLimits, server: bool) -> Result<Self, Error> {
+        let io = Tracked::new(io, ms(limits.wire.read_deadline_ms));
+        let cfg = Some(config(limits));
+        let mut ws = time::timeout(ms(limits.handshake_ms), async {
+            if server {
+                accept_hdr_async_with_config(
+                    io,
+                    |req: &Request, mut res: Response| {
+                        if req.headers().get_all(PROTOCOL).iter().any(|h| {
+                            h.to_str()
+                                .is_ok_and(|s| s.split(',').any(|p| p.trim() == NAME))
+                        }) {
+                            res.headers_mut().insert(PROTOCOL, NAME.parse().unwrap());
+                            Ok(res)
+                        } else {
+                            Err(http::Response::builder()
+                                .status(400)
+                                .header("Content-Length", "0")
+                                .header("Connection", "close")
+                                .body(None)
+                                .unwrap())
+                        }
+                    },
+                    cfg,
+                )
+                .await
+            } else {
+                let mut req = "ws://localhost/".into_client_request()?;
+                req.headers_mut().insert(PROTOCOL, NAME.parse().unwrap());
+                let (ws, res) = client_async_with_config(req, io, cfg).await?;
+                // The codec checks the first value against the offered list.
+                if res.headers().get_all(PROTOCOL).iter().count() != 1 {
+                    return Err(WsError::Io(std::io::ErrorKind::InvalidData.into()));
+                }
+                Ok(ws)
+            }
+        })
+        .await
+        .map_err(|_| Error::Timeout("handshake"))??;
+        ws.get_mut().upgraded();
+        Ok(Self {
+            ws,
+            write: None,
+            write_time: ms(limits.write_ms),
+            control: false,
+            alarm: None,
+        })
+    }
+
+    pub fn reading(&mut self, enabled: bool) {
+        self.ws.get_mut().reading(enabled, Instant::now());
+    }
+    pub fn check(&self) -> Result<(), Error> {
+        let now = Instant::now();
+        if self.write.is_some_and(|end| end <= now) {
+            return Err(Error::Timeout("write"));
+        }
+        if self.ws.get_ref().deadline.is_some_and(|end| end <= now) {
+            return Err(Error::Timeout("read"));
+        }
+        Ok(())
+    }
+    // Register the earliest wakeup *after* polling the codec: a Pending
+    // read can have consumed any number of partial frames.
+    pub fn arm(&mut self, cx: &mut Context<'_>, other: Option<Instant>) {
+        if let Some(end) = [other, self.write, self.ws.get_ref().deadline]
+            .into_iter()
+            .flatten()
+            .min()
+        {
+            let alarm = self
+                .alarm
+                .get_or_insert_with(|| Box::pin(time::sleep_until(end)));
+            if alarm.deadline() != end {
+                alarm.as_mut().reset(end);
+            }
+            if alarm.as_mut().poll(cx).is_ready() {
+                cx.waker().wake_by_ref();
+            }
+        }
+    }
+    pub fn read(&mut self, cx: &mut Context<'_>) -> Poll<Result<Event, Error>> {
+        if self.control {
+            return Poll::Pending;
+        }
+        self.ws.get_mut().reads = 8;
+        let item = std::task::ready!(Pin::new(&mut self.ws).poll_next(cx)).ok_or(Error::Closed)?;
+        Poll::Ready(Ok(match item {
+            Ok(Message::Text(s)) => Event::Text(s),
+            Ok(Message::Binary(b)) => Event::Binary(b.len()),
+            Ok(m @ (Message::Ping(_) | Message::Close(_))) => {
+                self.control = true;
+                self.write
+                    .get_or_insert_with(|| Instant::now() + self.write_time);
+                if m.is_close() {
+                    Event::PeerClose
+                } else {
+                    Event::Control
+                }
+            }
+            Ok(_) => Event::Control,
+            Err(WsError::Capacity(_)) => Event::TooLarge,
+            Err(WsError::Utf8(_)) => Event::Invalid(1007),
+            Err(WsError::Protocol(ProtocolError::ResetWithoutClosingHandshake)) => {
+                return Poll::Ready(Err(Error::Closed));
+            }
+            Err(WsError::Protocol(_)) => Event::Invalid(1002),
+            Err(e) => return Poll::Ready(Err(e.into())),
+        }))
+    }
+    // Only after a successful flush. The sink takes ownership synchronously,
+    // even on WouldBlock. No queue between the two session slots and the codec.
+    fn send(&mut self, msg: Message) -> Result<(), Error> {
+        debug_assert!(self.write.is_none());
+        self.write = Some(Instant::now() + self.write_time);
+        Pin::new(&mut self.ws).start_send(msg)?;
+        Ok(())
+    }
+    pub fn text(&mut self, text: String) -> Result<(), Error> {
+        self.send(Message::text(text))
+    }
+    pub fn close(&mut self, code: u16, reason: &'static str) -> Result<(), Error> {
+        self.send(Message::Close(Some(CloseFrame {
+            code: code.into(),
+            reason: reason.into(),
+        })))
+    }
+    pub fn flush(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
+        if self.write.is_some() {
+            std::task::ready!(Pin::new(&mut self.ws).poll_flush(cx))?;
+            self.check()?;
+            self.write = None;
+            self.control = false;
+        }
+        Poll::Ready(Ok(()))
+    }
+}
+
+pub(crate) type Text = Utf8Bytes;
+impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
+    async fn drained(&mut self) -> Result<(), Error> {
+        std::future::poll_fn(|cx| {
+            self.check()?;
+            let r = self.flush(cx);
+            self.arm(cx, None);
+            r
+        })
+        .await
+    }
+    pub async fn exchange(&mut self, request: String) -> Result<Text, Error> {
+        self.text(request)?;
+        self.drained().await?;
+        loop {
+            let event = std::future::poll_fn(|cx| {
+                self.check()?;
+                let r = self.read(cx);
+                self.arm(cx, None);
+                r
+            })
+            .await?;
+            match event {
+                Event::Text(s) => return Ok(s),
+                Event::Control => self.drained().await?,
+                other => {
+                    let code = match other {
+                        Event::Invalid(c) => Some(c),
+                        Event::TooLarge => Some(1009),
+                        Event::Binary(_) => Some(1003),
+                        _ => None,
+                    };
+                    self.reading(false);
+                    if let Some(code) = code {
+                        self.close(code, "")?;
+                    }
+                    self.drained().await?;
+                    return Err(Error::Closed);
+                }
+            }
+        }
+    }
+}

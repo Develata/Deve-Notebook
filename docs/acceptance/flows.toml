@@ -7571,3 +7571,525 @@ control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Per
 tests = [
     { binary = "deve-model::json", test = "part_chunks" },
 ]
+
+[[flows]]
+id = "protocol_decode_charge"
+outcome = "Admission charges one decode peak per connection at the byte threshold."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Limits"
+quote = "it is decoded on arrival, inside its connection's reservation."
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Charge the decode peak twice and `session::reservations` fails." }
+tests = [
+    { binary = "deve-protocol::protocol", test = "session::reservations" },
+]
+
+[[flows]]
+id = "protocol_seeded_inbound"
+outcome = "Fixed-seed near-limit messages, fragments, interleaved pings and small messages stay inside the product inbound term at both read sizes."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Not verified"
+quote = "the bound over a sequence of messages is derived from source"
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Remove one message from the inbound term and `inbound_storage` fails." }
+tests = [
+    { binary = "deve-protocol::codec_memory", test = "inbound_storage" },
+]
+
+[[flows]]
+id = "protocol_write_storage"
+outcome = "Small, near-maximum and repeated maximum server sends fit the write buffer and growth terms, including spare capacity."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Limits"
+quote = "including spare capacity, tree nodes, tokens, indexes, LRU links and queues."
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Halve the write growth term and `write_storage` fails." }
+tests = [
+    { binary = "deve-protocol::write_memory", test = "write_storage" },
+]
+
+[[flows]]
+id = "protocol_driver_memory"
+outcome = "A suspended maximum hello beside the maximum capability decode fits two inbound terms and one decode peak. Consecutive whole frames reuse storage."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Limits"
+quote = "inside its connection's reservation."
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Hold the first text across the next read and `driver_peak` fails." }
+tests = [
+    { binary = "deve-protocol::driver_memory", test = "driver_peak" },
+]
+
+[[flows]]
+id = "protocol_frame_boundaries"
+outcome = "Random masked and unmasked cuts agree with the codec on message delivery and with generated boundaries on idle, including a ping between fragments."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Limits"
+quote = "The read deadline covers a whole message"
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Treat every complete fragment as idle and `transport::tracker::tests::frame_cuts` fails." }
+tests = [
+    { binary = "deve-protocol", test = "transport::tracker::tests::frame_cuts" },
+]
+
+[[flows]]
+id = "protocol_clock_edges"
+outcome = "The tracker preserves the remaining budget on pause and rearms at the next message in a single read."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Limits"
+quote = "The read deadline covers a whole message"
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Restart a full read budget on resume and `transport::tracker::tests::clock_edges` fails." }
+tests = [
+    { binary = "deve-protocol", test = "transport::tracker::tests::clock_edges" },
+]
+
+[[flows]]
+id = "protocol_server_upgrade"
+outcome = "The server echoes deve.v1 from a list or repeated offers and returns empty HTTP 400 for missing or wrong offers."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-wire.md#Around the messages"
+quote = "400 when `deve.v1` is not among the subprotocols offered"
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Refuse missing subprotocols with HTTP 401 and `upgrade_and_limit` fails." }
+tests = [
+    { binary = "deve-protocol::driver", test = "upgrade_and_limit" },
+]
+
+[[flows]]
+id = "protocol_busy"
+outcome = "The write-only refusal emits exactly the fixed empty HTTP 503. The client reports busy."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Limits"
+quote = "A fixed HTTP 503 and a close, before any byte is read."
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Send HTTP 502 at capacity and `upgrade_and_limit` fails." }
+tests = [
+    { binary = "deve-protocol::driver", test = "upgrade_and_limit" },
+    { binary = "deve-protocol::driver", test = "client_upgrade" },
+]
+
+[[flows]]
+id = "protocol_client_upgrade"
+outcome = "The client offers deve.v1 and accepts its echo, rejecting a missing or different subprotocol."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#§3 Connection"
+quote = "The client must offer `Sec-WebSocket-Protocol: deve.v1`, and the host echoes it."
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Offer another client subprotocol and `client_upgrade` fails." }
+tests = [
+    { binary = "deve-protocol::driver", test = "client_upgrade" },
+]
+
+[[flows]]
+id = "protocol_opening_deadlines"
+outcome = "Both handshakes and a missing hello time out. A received hello may wait for the host beyond its deadline."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Limits"
+quote = "Handshake, `hello`, read and write deadlines"
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Disable the hello deadline and `handshake_and_hello` fails." }
+tests = [
+    { binary = "deve-protocol::driver", test = "handshake_and_hello" },
+]
+
+[[flows]]
+id = "protocol_message_clock"
+outcome = "An idle connection has no read timeout. A ping and further fragments do not extend the deadline. A suspended hello pauses a partial next frame."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Limits"
+quote = "a drip of small frames or pings does not extend it."
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Renew the deadline on each fragment and `read_clock` fails." }
+tests = [
+    { binary = "deve-protocol::driver", test = "read_clock" },
+]
+
+[[flows]]
+id = "protocol_assembly_clock"
+outcome = "The driver frees assembly storage without input and refuses a subsequent finish."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-wire.md#Errors"
+quote = "**An assembly also goes** at its deadline and with its connection."
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Expire assemblies only when input arrives and `write_and_assembly_clocks` fails." }
+tests = [
+    { binary = "deve-protocol::driver", test = "write_and_assembly_clocks" },
+]
+
+[[flows]]
+id = "protocol_write_clock"
+outcome = "A blocked hello reply times out and the host sees disconnection."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Failures (part 8)"
+quote = "its connection closes at the write deadline"
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Ignore the write deadline and `write_and_assembly_clocks` fails." }
+tests = [
+    { binary = "deve-protocol::driver", test = "write_and_assembly_clocks" },
+]
+
+[[flows]]
+id = "protocol_driver_close"
+outcome = "The driver emits terminal errors before Close, handles bad IDs, and closes malformed frames and UTF-8 with 1002 and 1007."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-wire.md#Around the messages"
+quote = "or text that is not UTF-8, is closed by the WebSocket layer"
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Use Close 1002 for malformed UTF-8 and `terminal_frames` fails." }
+tests = [
+    { binary = "deve-protocol::driver", test = "terminal_frames" },
+]
+
+[[flows]]
+id = "protocol_suspended_failure"
+outcome = "A suspended hello or bind can receive StoreStopped and waits for the host's fatal Close without dispatching more input."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-wire.md#Around the messages"
+quote = "Each call still queued gets `StoreStopped`"
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Reject a suspended ticket's error and `suspended_error` fails." }
+tests = [
+    { binary = "deve-protocol::driver", test = "suspended_error" },
+]
+
+[[flows]]
+id = "protocol_suspended_success"
+outcome = "The ordinary answer slot refuses a successful completion for suspended hello and bind tickets."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Sessions (parts 2 and 4)"
+quote = "**A session is created at `hello`,** from the engine"
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Accept a suspended ticket's successful Answer and `session::suspended_success_refused` fails." }
+tests = [
+    { binary = "deve-protocol::protocol", test = "session::suspended_success_refused" },
+]
+
+[[flows]]
+id = "protocol_completion_capacity"
+outcome = "A synchronous producer can queue halt, one answer, one bind completion and close without a driver poll. Both replies precede Close."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Failures (part 8)"
+quote = "finish any message in progress and flush the owed answers."
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Reduce the completion channel to three entries and `bounded_channel` fails." }
+tests = [
+    { binary = "deve-protocol::driver", test = "bounded_channel" },
+]
+
+[[flows]]
+id = "protocol_host_stop"
+outcome = "Halt stops reads. Fatal and queued errors pass through successive reply slots before the requested 1011 Close."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-wire.md#Around the messages"
+quote = "Then comes the Close with the cause's code"
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Keep reading after Halt and `halt_and_drain` fails." }
+tests = [
+    { binary = "deve-protocol::driver", test = "halt_and_drain" },
+]
+
+[[flows]]
+id = "protocol_duplex"
+outcome = "The server reads a large call while its large reply is blocked, releases the ID on handoff and drops a late answer after clean Close."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#The pieces"
+quote = "It works over any `AsyncRead + AsyncWrite`."
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Block input during a pending flush and `full_duplex` fails." }
+tests = [
+    { binary = "deve-protocol::driver", test = "full_duplex" },
+]
+
+[[flows]]
+id = "protocol_pong_flush"
+outcome = "A blocked automatic pong prevents dispatch of the next buffered call until the pong drains."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Not verified"
+quote = "The memory one connection can hold."
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Read past a blocked automatic pong and `pong_backpressure` fails." }
+tests = [
+    { binary = "deve-protocol::driver", test = "pong_backpressure" },
+]
+
+[[flows]]
+id = "protocol_correlation"
+outcome = "The client rejects unmatched, malformed or method-incompatible replies and preserves the one-call limit."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Part 1, the typed messages and the codec"
+quote = "The client uses `json::incoming` and `ResultMessage::decode` with the original method."
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Ignore an error's call ID and `correlation` fails." }
+tests = [
+    { binary = "deve-protocol::client", test = "correlation" },
+]
+
+[[flows]]
+id = "protocol_version_checks"
+outcome = "The client checks optional heads and counts on nested versions, page progress, detail sections and unknown inclusion visibility."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-wire.md#Type `Version`"
+quote = "Present exactly when `count` is at most 64."
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Allow 64 heads to be omitted and `versions_and_pages` fails." }
+tests = [
+    { binary = "deve-protocol::client", test = "versions_and_pages" },
+]
+
+[[flows]]
+id = "protocol_inline_detail"
+outcome = "The client checks receipt identity, inline detail presence and length at the 65,536-byte boundary."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-wire.md#Type `Receipt`"
+quote = "Present exactly when `detail_bytes` is at most 65,536"
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Allow missing inline detail and `receipts_and_bases` fails." }
+tests = [
+    { binary = "deve-protocol::client", test = "receipts_and_bases" },
+]
+
+[[flows]]
+id = "protocol_next_base"
+outcome = "The client requires a next base on a committed directory creation and forbids one on a committed alias removal."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-wire.md#Type `WriteAnswer`"
+quote = "Present exactly when a command other than `branch.alias.put` and `branch.alias.remove` is `committed`"
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Ignore next_base presence and `receipts_and_bases` fails." }
+tests = [
+    { binary = "deve-protocol::client", test = "receipts_and_bases" },
+]
+
+[[flows]]
+id = "protocol_fatal_detail"
+outcome = "The client requires outcome on a fatal command error and forbids it on a fatal status error."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-wire.md#Type `FatalDetail`"
+quote = "Present exactly when the call was a settling call"
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Ignore the settling class on fatal errors and `fatal_outcome` fails." }
+tests = [
+    { binary = "deve-protocol::client", test = "fatal_outcome" },
+]
+
+[[flows]]
+id = "protocol_client_identity"
+outcome = "Over a Unix socket pair the client drops an unexpected repository or instance and sends no subsequent call."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#The endpoint (part 3)"
+quote = "`hello.repo` and `hello.instance` are the ones it expects."
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Ignore an instance mismatch at hello and `identity_mismatch` fails." }
+tests = [
+    { binary = "deve-protocol::client", test = "identity_mismatch" },
+]
+
+[[flows]]
+id = "protocol_client_signer"
+outcome = "The injected signer and verifier receive the expected proof message and the verifier receives the supplied signature over a Unix socket pair."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#1.2 Local identity and session binding"
+quote = "It takes the `repo` it expects, the challenge it received and its own key"
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Sign for a different repository and `unix_bind_and_uploads` fails." }
+tests = [
+    { binary = "deve-protocol::client", test = "unix_bind_and_uploads" },
+]
+
+[[flows]]
+id = "protocol_client_parts"
+outcome = "A signed entry and a Frontier arrive with their declared bytes and identities over a Unix socket pair, including recovery after a wrong creating key."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#4.3 Multipart writes (D48)"
+quote = "A Frontier's registration reuses it, with the same bounds"
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Send the first chunk at every index and `unix_bind_and_uploads` fails." }
+tests = [
+    { binary = "deve-protocol::client", test = "unix_bind_and_uploads" },
+]
+
+[[flows]]
+id = "protocol_upload_ack"
+outcome = "The client ends an upload when the peer claims a skipped part and sends nothing more."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-wire.md#Type `Received`"
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Accept a skipped upload acknowledgment and `upload_progress` fails." }
+tests = [
+    { binary = "deve-protocol::client", test = "upload_progress" },
+]

@@ -1,0 +1,208 @@
+//! One future owns the reservation, codec and synchronous session.
+use super::{Answer, Context, Host, Input, Phase, Reservation, Session, SessionError, Ticket};
+use crate::{
+    limits::HostLimits,
+    transport::{self, Event, Socket, ms},
+};
+use deve_model::{ActorId, wire::ErrorCode};
+use std::{future::poll_fn, task::Poll, time::Duration};
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    sync::mpsc,
+    time::Instant,
+};
+
+/// Host-initiated termination after all outstanding answers.
+#[derive(Clone, Copy, Debug)]
+pub enum Stop {
+    /// No fatal cause.
+    Clean,
+    /// Fatal storage corruption.
+    StoreCorrupt,
+    /// Fatal storage I/O failure.
+    StoreIo,
+    /// Fatal counter overflow.
+    CounterOverflow,
+}
+impl Stop {
+    fn close(self) -> (u16, &'static str) {
+        let cause = match self {
+            Self::Clean => return (1001, ""),
+            Self::StoreCorrupt => ErrorCode::StoreCorrupt,
+            Self::StoreIo => ErrorCode::StoreIo,
+            Self::CounterOverflow => ErrorCode::CounterOverflow,
+        };
+        (1011, cause.name())
+    }
+}
+
+/// A single producer sends completions in order and Close last.
+pub enum Completion {
+    /// Session created at hello.
+    Opened(Ticket, Option<ActorId>),
+    /// Session switch completed.
+    Bound(Ticket),
+    /// One outstanding until Host::reply_free, including a suspended call's error.
+    Answer(Answer),
+    /// Stop input but continue accepting answers.
+    Halt,
+    /// Drain both slots, then send Close.
+    Close(Stop),
+}
+
+/// Engine end of the bounded completion channel.
+pub struct Sender(mpsc::Sender<Completion>);
+/// I/O end, consumed by [serve].
+pub struct Inbox(mpsc::Receiver<Completion>);
+
+/// At most one suspended call (reads stop), one answer (until reply_free),
+/// one halt and one close can coexist, even before the first receiver poll.
+/// This includes a bind queued behind an ordinary call.
+pub fn channel() -> (Sender, Inbox) {
+    let (tx, rx) = mpsc::channel(4);
+    (Sender(tx), Inbox(rx))
+}
+
+impl Sender {
+    /// Never waits. A closed connection drops the message and its ticket.
+    /// Full indicates a violation of the producer contract.
+    pub fn send(&self, message: Completion) -> Result<(), SendError> {
+        self.0.try_send(message).map_err(|e| match e {
+            mpsc::error::TrySendError::Closed(_) => SendError::Closed,
+            mpsc::error::TrySendError::Full(_) => SendError::Full,
+        })
+    }
+}
+
+/// Failed host delivery.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum SendError {
+    /// The driver is gone.
+    #[error("disconnected")]
+    Closed,
+    /// Too many simultaneous completions.
+    #[error("host completion contract violated")]
+    Full,
+}
+
+/// Driver failure.
+#[derive(Debug, thiserror::Error)]
+pub enum DriverError {
+    /// WebSocket or deadline.
+    #[error(transparent)]
+    Transport(#[from] transport::Error),
+    /// Broken host contract.
+    #[error(transparent)]
+    Session(#[from] SessionError),
+}
+
+/// Write the fixed HTTP 503 without polling the reader. Use on failed admission.
+pub async fn reject(
+    io: impl AsyncWrite + Unpin,
+    limits: &HostLimits,
+) -> Result<(), transport::Error> {
+    transport::busy(io, limits.handshake_ms).await
+}
+
+/// Upgrade and run until termination. Cancellation drops the inbox, codec,
+/// session (notifying the host) and guard. Outstanding tickets still own admission.
+pub async fn serve<S: AsyncRead + AsyncWrite + Unpin, H: Host>(
+    io: S,
+    reservation: Reservation,
+    context: Context,
+    host: H,
+    inbox: Inbox,
+) -> Result<(), DriverError> {
+    let _guard = reservation.codec_guard();
+    let limits = reservation.limits().clone();
+    let mut session = Session::new(reservation, context, host)?;
+    let mut rx = inbox.0;
+    let mut socket = Socket::upgrade(io, &limits, true).await?;
+    let start = Instant::now();
+    let mut hello = Some(start + ms(limits.hello_ms));
+    let mut close = None;
+    let mut sent_close = false;
+    poll_fn(|cx| {
+        socket.check()?;
+        let now = Instant::now();
+        let elapsed = (now - start).as_millis() as u64;
+        session.expire(elapsed);
+        if hello.is_some_and(|end| now >= end) {
+            return Poll::Ready(Err(transport::Error::Timeout("hello").into()));
+        }
+        // Consume pending control messages before allowing another read.
+        while !sent_close && close.is_none() && session.phase() != Phase::Closed {
+            match rx.poll_recv(cx) {
+                Poll::Pending => break,
+                Poll::Ready(None) => return Poll::Ready(Err(transport::Error::Closed.into())),
+                Poll::Ready(Some(message)) => match message {
+                    Completion::Opened(t, author) => session.opened(t, author)?,
+                    Completion::Bound(t) => session.bound(t)?,
+                    Completion::Answer(a) => {
+                        session.reply(a).map_err(|_| SessionError::Unexpected)?
+                    }
+                    Completion::Halt => {
+                        session.halt();
+                        hello = None;
+                    }
+                    Completion::Close(reason) => {
+                        session.halt();
+                        hello = None;
+                        close = Some(reason.close());
+                    }
+                },
+            }
+        }
+
+        let mut progress = false;
+        if let Poll::Ready(result) = socket.flush(cx) {
+            result?;
+            if sent_close {
+                return Poll::Ready(Ok(()));
+            }
+            if let Some(text) = session.take_reply() {
+                socket.text(text)?;
+                progress = true;
+            } else if let Some((code, reason)) = close.take().or_else(|| {
+                session
+                    .take_close()
+                    .map(|e| (e.disposition().close.expect("terminal refusal"), e.name()))
+            }) {
+                socket.close(code, reason)?;
+                sent_close = true;
+                progress = true;
+            }
+        }
+
+        let readable = session.can_read();
+        socket.reading(readable);
+        if readable && let Poll::Ready(event) = socket.read(cx) {
+            progress = true;
+            match event? {
+                Event::Text(text) => session.receive(elapsed, Input::Text(&text))?,
+                Event::Binary(len) => session.receive(elapsed, Input::Binary(len))?,
+                Event::TooLarge => session.receive(elapsed, Input::TooLarge)?,
+                Event::Invalid(code) => {
+                    session.disconnect();
+                    close = Some((code, ""));
+                }
+                Event::PeerClose => {
+                    session.disconnect();
+                    sent_close = true;
+                }
+                Event::Control => {}
+            }
+            if session.phase() != Phase::AwaitHello {
+                hello = None;
+            }
+            socket.reading(session.can_read());
+        }
+        let assembly = session.deadline().map(|d| start + Duration::from_millis(d));
+        socket.arm(cx, hello.into_iter().chain(assembly).min());
+        if progress {
+            cx.waker().wake_by_ref();
+        }
+        Poll::Pending
+    })
+    .await
+}

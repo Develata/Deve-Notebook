@@ -31,6 +31,7 @@ pub trait Host {
     /// Return the ticket and initial author via Session::opened.
     fn open(&mut self, ticket: Ticket);
     /// Return the ticket via Session::bound after switching the engine session.
+    /// For the host key keep the session opened at hello, opening no new one.
     fn bind(&mut self, ticket: Ticket, key: SignerKey);
     /// Includes stream controls until part 7.
     fn call(&mut self, ticket: Ticket, text: &str, call: Call<'_>);
@@ -84,6 +85,7 @@ pub enum SessionError {
 
 /// Encoded job response. The ticket remains live through transport handoff.
 pub struct Answer {
+    error: bool,
     text: String,
     ticket: Ticket,
 }
@@ -105,7 +107,11 @@ impl Ticket {
             Err(e) => Outgoing::Error(Some(self.id()), e),
         };
         match encode(msg, self.message_limit()) {
-            Some(text) => Ok(Answer { text, ticket: self }),
+            Some(text) => Ok(Answer {
+                text,
+                ticket: self,
+                error: result.is_err(),
+            }),
             None => Err(self),
         }
     }
@@ -123,6 +129,7 @@ pub struct Session<H: Host> {
     key: SignerKey,
     author: Option<ActorId>,
     phase: Phase,
+    halted: bool,
     sent_bind: bool,
     wrote: bool,
     flights: Flights,
@@ -151,6 +158,7 @@ impl<H: Host> Session<H> {
             context,
             author: None,
             phase: Phase::AwaitHello,
+            halted: false,
             sent_bind: false,
             wrote: false,
             flights: Flights::default(),
@@ -194,9 +202,14 @@ impl<H: Host> Session<H> {
     }
     /// A maximum message must fit before starting any read.
     pub fn can_read(&self) -> bool {
-        matches!(self.phase, Phase::AwaitHello | Phase::Ready)
+        !self.halted
+            && matches!(self.phase, Phase::AwaitHello | Phase::Ready)
             && self.local.is_none()
             && self.flights.fits(self.reservation.limits())
+    }
+    /// Permanently stop reading, preserving both slots and accepting completions.
+    pub fn halt(&mut self) {
+        self.halted = true;
     }
     /// Next deadline, also while reads are paused.
     pub fn deadline(&self) -> Option<u64> {
@@ -233,7 +246,7 @@ impl<H: Host> Session<H> {
     /// Hand an answer to the transport and release its ID. Take only
     /// when ready to enqueue this message without another holding queue.
     pub fn take_reply(&mut self) -> Option<String> {
-        if let Some(Answer { text, ticket }) = self.remote.take() {
+        if let Some(Answer { text, ticket, .. }) = self.remote.take() {
             drop(ticket);
             self.host.reply_free();
             return Some(text);
@@ -246,12 +259,19 @@ impl<H: Host> Session<H> {
         if self.phase == Phase::Closed
             || self.remote.is_some()
             || !self.reservation.owns(&answer.ticket)
-            || matches!(
-                answer.ticket.method(),
-                Some(Method::Hello | Method::SessionBind)
-            )
         {
             return Err(answer);
+        }
+        if let Some(method @ (Method::Hello | Method::SessionBind)) = answer.ticket.method() {
+            if !answer.error
+                || !matches!(
+                    (self.phase, method),
+                    (Phase::Opening, Method::Hello) | (Phase::Binding(_), Method::SessionBind)
+                )
+            {
+                return Err(answer);
+            }
+            self.halt();
         }
         self.remote = Some(answer);
         Ok(())
@@ -313,7 +333,7 @@ impl<H: Host> Session<H> {
         Ok(())
     }
 
-    /// Steps 1–5. On pause the driver retains its input.
+    /// Steps 1–5. The driver only reads while can_read() is true.
     pub fn receive(&mut self, now: u64, input: Input<'_>) -> Result<(), SessionError> {
         self.expire(now);
         if !self.can_read() {

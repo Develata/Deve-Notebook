@@ -521,6 +521,7 @@ version = "0.0.0"
 dependencies = [
  "deve-model",
  "futures-util",
+ "proptest",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",

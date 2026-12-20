@@ -1,0 +1,555 @@
+//! Client validation and a real local round trip through both drivers.
+mod io_support;
+use deve_model::{
+    ActorId, BranchId, Frontier, IntentId, NodeId, OpId, RepoId, SignerKey,
+    json::{Encode, Outgoing},
+    request::{Command, CommandBase, CommandV1, RequestV1, record_checksum},
+    wire::*,
+};
+use deve_protocol::{
+    client::{Client, Failure, Response, Session},
+    limits::HostLimits,
+    parts::{Identity, UploadPlan},
+    server::{self, Admission, Completion, Stop},
+};
+use io_support::*;
+
+fn hello() -> Call<'static> {
+    Call::Hello(Hello {
+        client: ClientInfo {
+            name: "test".into(),
+            version: "1".into(),
+        },
+        version: 1,
+        required_capabilities: vec![],
+    })
+}
+fn greeting() -> Reply<'static> {
+    let c = context();
+    Reply::Hello(HelloResult {
+        repo: c.repo,
+        instance: c.instance,
+        host_key: c.host_key,
+        author: Some(ActorId([5; 32])),
+        challenge: c.challenge,
+        version: 1,
+        capabilities: vec![],
+        limits: HostLimits::default().wire,
+    })
+}
+fn ready() -> Session {
+    let mut s = Session::new(context().repo, context().instance);
+    s.start(&hello()).unwrap();
+    s.receive(&Outgoing::Result("1", &greeting()).to_json())
+        .unwrap();
+    s
+}
+fn check(call: Call<'_>, reply: Reply<'_>, ok: bool) {
+    let mut s = ready();
+    s.start(&call).unwrap();
+    let r = Outgoing::Result("2", &reply).to_json();
+    assert_eq!(s.receive(&r).is_ok(), ok, "{r:.400}");
+    assert_eq!(s.closed(), !ok);
+}
+#[test]
+fn correlation() {
+    let status = Reply::RepoStatus(RepoStatusResult {
+        repo: context().repo,
+        instance: context().instance,
+        state: RepoState::Initialized,
+        readable_versions: vec![1],
+    });
+    // Both answers are otherwise valid for this method. An independent
+    // failure in the body must not mask a missing ID check.
+    let fatal = Error::StoreIo(FatalDetail { outcome: None });
+    for bad in [
+        Outgoing::Result("3", &status).to_json(),
+        Outgoing::Error(Some("3"), &fatal).to_json(),
+        Outgoing::Result("2", &greeting()).to_json(),
+        Outgoing::Error(Some("2"), &Error::NotInitialized(Empty {})).to_json(),
+        Outgoing::Error(None, &Error::ParseError(Empty {})).to_json(),
+        "{".into(),
+    ] {
+        let mut s = ready();
+        let call = Call::RepoStatus(Empty {});
+        s.start(&call).unwrap();
+        assert!(s.start(&call).is_err());
+        assert!(matches!(s.receive(&bad), Err(Failure::Protocol)));
+        assert!(s.start(&call).is_err());
+    }
+    let mut s = ready();
+    assert!(
+        s.receive(&Outgoing::Result("1", &greeting()).to_json())
+            .is_err()
+    );
+    let mut s = ready();
+    assert!(matches!(
+        s.bind(context().host_key, |_| None),
+        Err(Failure::Signing)
+    ));
+    s.bind(context().host_key, |_| Some(Signature([1; 64])))
+        .unwrap();
+    let wrong = Reply::SessionBind(SessionBindResult {
+        key: context().host_key,
+        author: None,
+    });
+    assert!(s.receive(&Outgoing::Result("2", &wrong).to_json()).is_err());
+}
+
+fn version() -> Version {
+    Version {
+        count: 0,
+        frontier_ref: [0; 16],
+        fingerprint: record_checksum(&[0; 4]),
+        heads: Some(vec![]),
+    }
+}
+fn status() -> Call<'static> {
+    Call::RequestStatus(RequestStatus {
+        request_id: [0; 16],
+        digest: [0; 32],
+    })
+}
+fn receipt() -> Receipt {
+    Receipt {
+        repo: context().repo,
+        creating_key: context().host_key,
+        request_id: [0; 16],
+        digest: [0; 32],
+        state: ReceiptState::Committed,
+        op_count: 1,
+        detail_tag: 0,
+        detail_bytes: 0,
+        fingerprint: [0; 32],
+        ops: vec![OpEntry {
+            op: OpId([7; 32]),
+            new: true,
+        }],
+        detail: Some(Bytes(vec![])),
+    }
+}
+fn command(alias: bool) -> Call<'static> {
+    let intent = IntentId([5; 16]);
+    let command = if alias {
+        Command::BranchAliasRemove {
+            name: "dev",
+            expected: BranchId::MAIN,
+            intent,
+        }
+    } else {
+        Command::DirCreate {
+            parent: NodeId::ROOT,
+            base: CommandBase {
+                branch: BranchId::MAIN,
+                base: Frontier::root(),
+                intent,
+            },
+            name: "dir",
+        }
+    };
+    Call::Command(CommandCall {
+        creating_key: context().host_key,
+        request_id: [0; 16],
+        digest: [0; 32],
+        repo: context().repo,
+        method_version: 1,
+        command: CommandV1::new(ActorId([5; 32]), command).unwrap(),
+    })
+}
+
+#[test]
+fn versions_and_pages() {
+    for (n, heads, valid) in [
+        (64, Some(64), true),
+        (64, None, false),
+        (65, None, true),
+        (65, Some(64), false),
+        (1, Some(0), false),
+    ] {
+        let v = Version {
+            count: n,
+            fingerprint: record_checksum(
+                &[
+                    &n.to_be_bytes()[..],
+                    &(0..u64::from(n))
+                        .flat_map(|i| OpId::from_u64(i).0)
+                        .collect::<Vec<_>>(),
+                ]
+                .concat(),
+            ),
+            heads: heads.map(|k| (0..k).map(OpId::from_u64).collect()),
+            ..version()
+        };
+        check(
+            Call::IdentityGrants(IdentityGrants {
+                at: At::Tip,
+                grantee: None,
+                page: None,
+            }),
+            Reply::IdentityGrants(IdentityGrantsResult {
+                version: version(),
+                governance: v,
+                rows: vec![],
+                next: None,
+            }),
+            valid,
+        );
+    }
+    check(
+        Call::TreeList(TreeList {
+            branch: BranchId::MAIN,
+            at: At::Tip,
+            parent: NodeId::ROOT,
+            page: None,
+        }),
+        Reply::TreeList(TreeListResult {
+            version: version(),
+            nodes: vec![],
+            next: Some(Bytes(vec![1])),
+        }),
+        false,
+    );
+    check(
+        Call::ViewInclusion(ViewInclusion {
+            at: At::Tip,
+            branch: BranchId::MAIN,
+            ops: vec![OpId([0; 32])],
+        }),
+        Reply::ViewInclusion(ViewInclusionResult {
+            version: version(),
+            answers: vec![Inclusion {
+                visible: true,
+                state: InclusionState::Unknown,
+            }],
+        }),
+        false,
+    );
+    check(
+        Call::RequestDetail(RequestDetail {
+            request_id: [0; 16],
+            digest: [0; 32],
+            fingerprint: [0; 32],
+            section: 1,
+            page: 1,
+        }),
+        Reply::RequestDetail(RequestDetailResult {
+            content: DetailPage::Detail(Bytes(vec![1])),
+        }),
+        false,
+    );
+    let mut s = ready();
+    s.start(&Call::TreeResolve(TreeResolve {
+        branch: BranchId::MAIN,
+        at: At::Tip,
+        root: TreeRoot::Root,
+        components: vec!["missing".into()],
+        page: None,
+    }))
+    .unwrap();
+    let e = Error::PathNotFound(Box::new(PathFailure {
+        version: Version {
+            heads: None,
+            ..version()
+        },
+        parent: NodeId::ROOT,
+        component: 0,
+    }));
+    assert!(
+        s.receive(&Outgoing::Error(Some("2"), &e).to_json())
+            .is_err()
+    );
+}
+
+#[test]
+fn receipts_and_bases() {
+    for (n, len, valid) in [
+        (0, None, false),
+        (0, Some(0), true),
+        (65536, None, false),
+        (65536, Some(65536), true),
+        (1, Some(0), false),
+        (65537, None, true),
+        (65537, Some(65537), false),
+    ] {
+        let r = Receipt {
+            detail_bytes: n,
+            detail: len.map(|k| Bytes(vec![1; k])),
+            ..receipt()
+        };
+        check(
+            status(),
+            Reply::RequestStatus(RequestStatusResult {
+                outcome: StatusOutcome::Receipt(Box::new(r)),
+            }),
+            valid,
+        );
+    }
+    for alias in [false, true] {
+        for has in [false, true] {
+            check(
+                command(alias),
+                Reply::Command(WriteAnswer {
+                    outcome: WriteOutcome::Receipt(Box::new(receipt())),
+                    next_base: has.then(|| NextBase::Version(version())),
+                }),
+                has != alias,
+            );
+        }
+    }
+    let mut r = receipt();
+    r.request_id[0] = 5;
+    check(
+        status(),
+        Reply::RequestStatus(RequestStatusResult {
+            outcome: StatusOutcome::Receipt(Box::new(r)),
+        }),
+        false,
+    );
+}
+
+#[test]
+fn fatal_outcome() {
+    for settling in [false, true] {
+        for has in [false, true] {
+            let mut s = ready();
+            let call = if settling { command(false) } else { status() };
+            s.start(&call).unwrap();
+            let e = Error::StoreIo(FatalDetail {
+                outcome: has.then_some(FatalOutcome::Unknown),
+            });
+            let r = Outgoing::Error(Some("2"), &e).to_json();
+            assert_eq!(
+                matches!(s.receive(&r), Ok(Response::Error(_))),
+                has == settling
+            );
+            assert!(s.closed());
+        }
+    }
+}
+
+#[cfg(unix)]
+fn over_pair(f: impl Future<Output = ()>) {
+    runtime().block_on(async {
+        tokio::time::timeout(std::time::Duration::from_secs(10), f)
+            .await
+            .unwrap()
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn identity_mismatch() {
+    over_pair(async {
+        for (repo, instance) in [
+            (RepoId([0; 32]), context().instance),
+            (context().repo, Bytes(vec![])),
+        ] {
+            let (io, other) = tokio::net::UnixStream::pair().unwrap();
+            let limits = HostLimits::default();
+            let (tx, rx) = server::channel();
+            let (h, mut jobs) = host();
+            let task = tokio::spawn(server::serve(
+                other,
+                Admission::new(limits.clone()).unwrap().reserve().unwrap(),
+                context(),
+                h,
+                rx,
+            ));
+            let mut c = Client::connect(io, &limits, repo, instance).await.unwrap();
+            let host = async {
+                let Some(Job::Open(t)) = jobs.recv().await else {
+                    panic!()
+                };
+                tx.send(Completion::Opened(t, None)).unwrap();
+                assert!(matches!(jobs.recv().await, Some(Job::Closed)));
+            };
+            let peer = async {
+                assert!(matches!(c.call(&hello()).await, Err(Failure::Identity)));
+                assert!(matches!(c.call(&status()).await, Err(Failure::State)));
+            };
+            futures_util::future::join(host, peer).await;
+            let _ = task.await.unwrap();
+        }
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_bind_and_uploads() {
+    over_pair(async {
+        let (io, other) = tokio::net::UnixStream::pair().unwrap();
+        let mut limits = HostLimits::default();
+        limits.wire.part_bytes = 8;
+        limits.wire.request_bytes = 512;
+        let (tx, rx) = server::channel();
+        let (h, mut jobs) = host();
+        let admission = Admission::new(limits.clone()).unwrap();
+        let task = tokio::spawn(server::serve(
+            other,
+            admission.reserve().unwrap(),
+            context(),
+            h,
+            rx,
+        ));
+        let mut c = Client::connect(io, &limits, context().repo, context().instance)
+            .await
+            .unwrap();
+        let key = SignerKey([3; 32]);
+        let proof = deve_model::session::proof_message(context().repo, &context().challenge.0, key);
+        let req = RequestV1::signed_entry(context().repo, &[b"first", b"last"]).unwrap();
+        let plan = UploadPlan::write(key, [2; 16], &req).unwrap();
+        let frontier = Frontier::from([OpId([5; 32])]);
+        let registration = UploadPlan::frontier(&frontier).unwrap();
+        let host = async {
+            let Some(Job::Open(t)) = jobs.recv().await else {
+                panic!()
+            };
+            tx.send(Completion::Opened(t, Some(ActorId([5; 32]))))
+                .unwrap();
+            let Some(Job::Proof(k, msg, sig)) = jobs.recv().await else {
+                panic!()
+            };
+            assert_eq!((k, msg, sig), (key, proof, Signature([1; 64])));
+            let Some(Job::Bind(t, k)) = jobs.recv().await else {
+                panic!()
+            };
+            assert_eq!(k, key);
+            tx.send(Completion::Bound(t)).unwrap();
+            let Some(Job::Finish(t, p)) = jobs.recv().await else {
+                panic!()
+            };
+            assert_eq!(
+                p.identity(),
+                Identity::Write {
+                    creating_key: key,
+                    request_id: [2; 16],
+                    digest: req.digest()
+                }
+            );
+            assert_eq!(p.bytes(), req.encode());
+            drop(p);
+            let reply = Reply::WriteFinish(WriteAnswer {
+                outcome: WriteOutcome::Waiting(Waiting {
+                    count: 1,
+                    judgment: [7; 16],
+                }),
+                next_base: None,
+            });
+            tx.send(Completion::Answer(t.answer(Ok(&reply)).ok().unwrap()))
+                .unwrap();
+            assert!(matches!(jobs.recv().await, Some(Job::Free)));
+            let Some(Job::Finish(t, p)) = jobs.recv().await else {
+                panic!()
+            };
+            let bytes = [&1u32.to_be_bytes()[..], &[5; 32]].concat();
+            let digest = record_checksum(&bytes);
+            assert_eq!(p.identity(), Identity::Frontier(digest));
+            assert_eq!(p.bytes(), bytes);
+            drop(p);
+            let reply = Reply::FrontierFinish(FrontierFinishResult {
+                version: Version {
+                    count: 1,
+                    heads: Some(vec![OpId([5; 32])]),
+                    fingerprint: digest,
+                    ..version()
+                },
+            });
+            tx.send(Completion::Answer(t.answer(Ok(&reply)).ok().unwrap()))
+                .unwrap();
+            tx.send(Completion::Close(Stop::Clean)).unwrap();
+        };
+        let peer = async {
+            assert!(matches!(
+                c.call(&hello()).await.unwrap(),
+                Response::Result(Reply::Hello(_))
+            ));
+            let response = c
+                .bind(key, |m| {
+                    assert_eq!(m, &proof);
+                    Some(Signature([1; 64]))
+                })
+                .await
+                .unwrap();
+            assert!(matches!(
+                response,
+                Response::Result(Reply::SessionBind(SessionBindResult { author: None, .. }))
+            ));
+            let wrong = UploadPlan::write(context().host_key, [2; 16], &req).unwrap();
+            assert!(matches!(
+                c.upload(&wrong).await.unwrap(),
+                Response::Error(Error::CreatingKeyMismatch(_))
+            ));
+            assert!(matches!(
+                c.upload(&plan).await.unwrap(),
+                Response::Result(Reply::WriteFinish(_))
+            ));
+            assert!(matches!(
+                c.upload(&registration).await.unwrap(),
+                Response::Result(Reply::FrontierFinish(_))
+            ));
+        };
+        futures_util::future::join(host, peer).await;
+        task.await.unwrap().unwrap();
+        assert_eq!(admission.available_payload(), limits.wire.assemblies_bytes);
+    });
+}
+
+#[test]
+fn upload_progress() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::{
+        accept_hdr_async,
+        tungstenite::{
+            Message,
+            handshake::server::{Request, Response as HttpResponse},
+        },
+    };
+    runtime().block_on(async {
+        let (io, s) = tokio::io::duplex(4096);
+        let server = async {
+            let mut ws = accept_hdr_async(s, |_: &Request, mut r: HttpResponse| {
+                r.headers_mut()
+                    .insert("Sec-WebSocket-Protocol", "deve.v1".parse().unwrap());
+                Ok(r)
+            })
+            .await
+            .unwrap();
+            let Reply::Hello(mut h) = greeting() else {
+                panic!()
+            };
+            h.limits.part_bytes = 8;
+            h.limits.request_bytes = 512;
+            for (id, reply) in [
+                ("1", Reply::Hello(h)),
+                (
+                    "2",
+                    Reply::FrontierBegin(Upload {
+                        upload_id: 1,
+                        received: 0,
+                    }),
+                ),
+                ("3", Reply::FrontierPart(Received { received: 2 })),
+            ] {
+                assert!(ws.next().await.unwrap().unwrap().is_text());
+                ws.send(Message::text(Outgoing::Result(id, &reply).to_json()))
+                    .await
+                    .unwrap();
+            }
+            assert!(!matches!(ws.next().await, Some(Ok(Message::Text(_)))));
+        };
+        let client = async {
+            let mut c = Client::connect(
+                io,
+                &HostLimits::default(),
+                context().repo,
+                context().instance,
+            )
+            .await
+            .unwrap();
+            c.call(&hello()).await.unwrap();
+            let plan = UploadPlan::frontier(&Frontier::from([OpId([5; 32])])).unwrap();
+            assert!(matches!(c.upload(&plan).await, Err(Failure::Protocol)));
+        };
+        futures_util::future::join(server, client).await;
+    });
+}

@@ -2,12 +2,10 @@ pub use deve_model::wire::MESSAGE_BYTES as MAX;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 pub fn config(read: usize) -> WebSocketConfig {
-    WebSocketConfig::default()
-        .read_buffer_size(read)
-        .write_buffer_size(if read == 4096 { 16384 } else { 0 })
-        .max_write_buffer_size(MAX + 65536)
-        .max_frame_size(Some(MAX))
-        .max_message_size(Some(MAX))
+    deve_protocol::transport::config(&deve_protocol::limits::HostLimits {
+        read_buffer_bytes: read,
+        ..Default::default()
+    })
 }
 
 // A masked client text frame or continuation with a fixed test mask.
