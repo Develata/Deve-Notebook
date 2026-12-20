@@ -275,3 +275,44 @@ fn mixed_flags_and_next_base_resend() {
     assert!(!want.contains(&later));
     assert!(read(&mut e, MAIN, b).1.text.starts_with("later"));
 }
+
+/// The base holds a head of each document, and a refusal reads its tree
+/// without asking every one of them about every row.
+#[test]
+fn a_refusal_reads_the_base_tree_at_its_own_head() {
+    let db = Db::host();
+    let mut e = db.engine();
+    let mut docs = Vec::new();
+    let mut heads = Vec::new();
+    for n in 0..12 {
+        let d = make(&mut e, n, base(90), NodeId::ROOT, &format!("doc{n}"));
+        docs.push(d);
+        heads.push(write(&mut e, 20 + n, d, at(91, [OpId(d.0)]), 0, 0, "x"));
+    }
+    // Rows the base does not cover.
+    for n in 40..60 {
+        directory(&mut e, n, 92, &format!("dir{n}"));
+    }
+    let t = trash(&mut e, 60, docs[0], at(92, [heads[0]]));
+    let reads = e.test_command_reads();
+    let mut sorted_heads = heads.clone();
+    sorted_heads.sort();
+    reject(
+        &mut e,
+        61,
+        &undo(at(93, heads.iter().copied().collect::<Frontier>()), 91),
+        Code::BaseConflictMovedToTrash,
+        Detail::BaseConflict(BaseConflict {
+            doc: docs[0],
+            base: sorted_heads,
+            current: sorted([heads[0], t]),
+            text_heads: vec![heads[0]],
+            tree_heads: vec![t],
+            conflict: Conflict::MovedToTrash(docs[0]),
+        }),
+    );
+    let got = e.test_command_reads();
+    assert_eq!(got.scanned - reads.scanned, 35);
+    let probes = got.membership - reads.membership;
+    assert!(probes < 2 * 35, "{probes}");
+}

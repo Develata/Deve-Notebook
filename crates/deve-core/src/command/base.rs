@@ -2,7 +2,7 @@
 use crate::version::visible_header;
 use deve_ledger::store::{CommandCut, Result, StoreError};
 use deve_model::{Frontier, OpId, request::CommandBase};
-use std::collections::HashSet;
+use std::collections::{BinaryHeap, HashSet};
 
 pub(super) fn contained(cut: &CommandCut<'_>, base: &CommandBase) -> Result<bool> {
     for &id in base.base.iter() {
@@ -75,6 +75,10 @@ pub(super) fn parents(
             .ok_or(StoreError::StoreCorrupt("missing replay dependency"))?;
         stack.extend(op.parents.iter().copied());
     }
+    if met.len() == seen.len() {
+        // No descent: B has every current head.
+        return Ok(current.clone());
+    }
     let mut below = HashSet::new();
     if met.len() > PAIRS {
         let mut stack = met.clone();
@@ -98,42 +102,65 @@ pub(super) fn parents(
     Ok(met.into_iter().collect())
 }
 
-/// A control can ask membership for many DAGs and many targets. Explicit
-/// members cost one lookup. For a wide frontier, walk L at most once across
-/// all remaining queries, retaining IDs only, instead of probing every
-/// head for every candidate. Stop the walk as soon as a hit is known.
+/// Coverage probes one control may spend before it walks B's history.
+const PROBES: usize = 1 << 16;
+
+/// Membership in B for the many IDs one control asks about. Whatever covers an
+/// op lies higher, so only B's higher members are probed, and none for an op
+/// above them all. Past `PROBES` in all, B's ops are walked from the highest
+/// down instead, keeping their IDs: to the lowest height asked for, and no op
+/// is read twice.
 pub(super) fn membership<'a>(
     cut: &'a CommandCut<'_>,
     base: &'a Frontier,
 ) -> impl FnMut(OpId) -> Result<bool> + 'a {
+    let height = |id| {
+        cut.height(id)?
+            .ok_or(StoreError::StoreCorrupt("missing base dependency"))
+    };
+    let mut probes = PROBES;
+    let mut heads = Vec::new();
+    let mut above = BinaryHeap::new();
     let mut seen = HashSet::new();
-    let mut pending = Vec::new();
     move |id| {
-        if base.len() <= PAIRS {
-            return contains(cut, base, id);
-        }
-        if base.contains(&id) || seen.contains(&id) {
+        if base.contains(&id) {
             return Ok(true);
         }
-        if seen.is_empty() {
-            seen.extend(base.iter().copied());
-            pending.extend(base.iter().copied());
+        if heads.is_empty() {
+            for &head in base.iter() {
+                heads.push((height(head)?, head));
+            }
+            heads.sort_unstable_by(|a, b| b.cmp(a));
         }
-        while let Some(next) = pending.pop() {
+        let floor = height(id)?;
+        if seen.is_empty() {
+            let higher = heads.partition_point(|head| head.0 > floor);
+            if higher <= probes {
+                probes -= higher;
+                for &(_, head) in &heads[..higher] {
+                    if cut.covers_l(head, id)? == Some(true) {
+                        return Ok(true);
+                    }
+                }
+                return Ok(false);
+            }
+            seen.extend(base.iter().copied());
+            above.extend(heads.iter().copied());
+        }
+        while !seen.contains(&id)
+            && let Some(&(top, next)) = above.peek()
+            && top > floor
+        {
+            above.pop();
             let op = cut
                 .op(next)?
                 .ok_or(StoreError::StoreCorrupt("missing base dependency"))?;
-            pending.extend(
-                op.parents
-                    .iter()
-                    .chain(op.auth_deps.iter())
-                    .copied()
-                    .filter(|p| seen.insert(*p)),
-            );
-            if seen.contains(&id) {
-                return Ok(true);
+            for &dep in op.parents.iter().chain(op.auth_deps.iter()) {
+                if seen.insert(dep) {
+                    above.push((height(dep)?, dep));
+                }
             }
         }
-        Ok(false)
+        Ok(seen.contains(&id))
     }
 }

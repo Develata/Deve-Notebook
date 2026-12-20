@@ -128,6 +128,13 @@ fn candidate_kinds_and_invalid_reverts() {
     let del = write(&mut e, 10, m, at(61, [z]), 0, 1, "");
     let mut docs = [new, m];
     docs.sort();
+    // An anchor of the intent has a DAG of its own, and is no candidate.
+    let anchor = request(Command::AnchorCreate {
+        base: at(61, [i]),
+        name: "anchor",
+        message: "",
+    });
+    committed(&mut e, 12, &anchor);
     apply(
         &mut e,
         11,
@@ -199,34 +206,53 @@ fn same_scalar_different_identity_is_a_change() {
         &undo(at(91, [retyped]), 90),
         &[(Target::Doc(doc()), true)],
     );
-    // One explicit head, one candidate, one dependency and one duplicate check.
-    assert_eq!(e.test_command_reads().headers - reads.headers, 4);
+    // One explicit head, one candidate, one dependency and one duplicate
+    // check, and the heights of the head and the candidate.
+    assert_eq!(e.test_command_reads().headers - reads.headers, 6);
     let restored = text(&mut e);
     assert_eq!(restored.text, "ab");
     assert!(restored.runs.iter().all(|r| r.op == t));
 }
 
+/// Heads enough that their probes run out before the last target, so some
+/// answers come from probes and some from the walk.
 #[test]
 fn wide_redo_includes_targets_below_auth_edges() {
+    const N: usize = 260;
     let db = Db::host();
     let mut e = db.engine();
     let mut u = world().get("uP").op.clone();
     let mut targets = Vec::new();
-    // The 65 explicit heads cover the other 65 only along L. They
+    // The N explicit heads cover the other N only along L. They
     // are independent in R and must all occur in the signed body.
-    for i in 0..130 {
-        u.intent = IntentId::from_u64(700 + i);
-        if i >= 65 {
-            u.auth_deps = [targets[i as usize - 65]].into();
+    for i in 0..2 * N {
+        u.intent = IntentId::from_u64(700 + i as u64);
+        if i >= N {
+            u.auth_deps = [targets[i - N]].into();
         }
         targets.push(admit(&mut e, &signed(&u, "D1")));
     }
-    let b = at(900, targets[65..].iter().copied().collect::<Frontier>());
-    let r = redo(b, targets.iter().copied());
-    let id = one(&apply(&mut e, 1, &r, &[(Target::Doc(doc()), true)]));
-    targets.sort();
-    let built = op(&e, id);
+    let b = at(900, targets[N..].iter().copied().collect::<Frontier>());
+    let r = redo(b.clone(), targets.iter().copied());
+    let built = one(&apply(&mut e, 1, &r, &[(Target::Doc(doc()), true)]));
+    let built = op(&e, built);
     assert_eq!(built.parents, targets.iter().copied().collect());
-    assert_eq!(built.payload, Payload::Revert { targets });
     assert_eq!(text(&mut e).text, "ab");
+    // Beside B, as high as the covered targets and asked for last.
+    u.auth_deps = world().get("uP").op.auth_deps.clone();
+    let outside = (2000..)
+        .map(|n| {
+            u.intent = IntentId::from_u64(n);
+            signed(&u, "D1")
+        })
+        .find(|f| targets.iter().all(|t| *t < id(f)))
+        .unwrap();
+    let outside = admit(&mut e, &outside);
+    let reads = e.test_command_reads();
+    let r = redo(b, targets.iter().copied().chain([outside]));
+    reject(&mut e, 2, &r, Code::InvalidRevert, Detail::None);
+    // The heads alone lie above it.
+    assert_eq!(e.test_command_reads().bodies - reads.bodies, N as u64);
+    targets.sort();
+    assert_eq!(built.payload, Payload::Revert { targets });
 }

@@ -149,6 +149,41 @@ fn two_subscribers_match_cold_reads() {
 }
 
 #[test]
+fn one_event_for_both_dags() {
+    let db = Db::host();
+    let mut e = warm(&db);
+    let (d, p) = multi::created(&mut e);
+    let scopes = [Scope::Tree, Scope::Document(d)];
+    let streams = scopes.map(|s| e.subscribe(MAIN, s).unwrap());
+    let flags = [(Target::Tree, true), (Target::Doc(d), true)];
+    let mut r = undo(at(110, [p]), 100);
+    for n in [3, 4] {
+        let got = apply(&mut e, n, &r, &flags);
+        let event = streams[0].try_recv().unwrap();
+        assert_eq!(streams[1].try_recv().unwrap(), event);
+        assert!(streams.iter().all(|s| s.try_recv().is_err()));
+        assert_eq!(
+            event.admissions.iter().map(|a| a.id).collect::<Vec<_>>(),
+            ids(&got)
+        );
+        let [placed, written] = &event.views[..] else {
+            panic!()
+        };
+        for (view, scope) in [(placed, scopes[0]), (written, scopes[1])] {
+            assert_eq!((view.branch, view.scope), (MAIN, scope));
+        }
+        assert_eq!(placed.version, tree(&mut e, MAIN).0);
+        assert_eq!(written.version, read(&mut e, MAIN, d).0);
+        assert!(matches!(&placed.delta, ViewDelta::Tree(c) if c.len() == 1 && c[0].id == d));
+        assert!(matches!(&written.delta, ViewDelta::Text(c) if c.len() == 1));
+        r = redo(
+            at(111, ids(&got).into_iter().collect::<Frontier>()),
+            ids(&got),
+        );
+    }
+}
+
+#[test]
 fn woken_neighbor_is_only_in_events() {
     let r = undo(at(61, [world().id("t0")]), 7);
     let prepare = |e: &mut Engine| {

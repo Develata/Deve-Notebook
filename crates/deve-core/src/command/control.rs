@@ -138,14 +138,14 @@ impl<'a> Context<'a, '_, '_> {
             previews.push(Preview { id, current });
             ops.push(op);
         }
-        drop(included);
         let mut flags = Vec::with_capacity(ops.len());
         let start = usize::from(ops[0].target == Target::Tree);
-        match self.tree_preview(base, &ops, &previews, start)? {
+        match self.tree_preview(base, &ops, &previews, start, &mut included)? {
             Ok(changed) if start == 1 => flags.push((Target::Tree, changed)),
             Ok(_) => {}
             Err(answer) => return Ok(answer),
         }
+        drop(included);
         for (op, preview) in ops[start..].iter().zip(&previews[start..]) {
             flags.push((op.target, self.text_preview(op, preview)?));
         }
@@ -164,6 +164,7 @@ impl<'a> Context<'a, '_, '_> {
         ops: &[Op],
         previews: &[Preview],
         start: usize,
+        included: &mut impl FnMut(OpId) -> Result<bool>,
     ) -> Result<std::result::Result<bool, Decision<'static>>> {
         let cut = self.cut;
         let heads = if start == 1 {
@@ -213,7 +214,7 @@ impl<'a> Context<'a, '_, '_> {
                 let state = document::Heads {
                     doc,
                     base,
-                    known: base.base.clone(),
+                    known: base::parents(cut, heads, included)?,
                     text: preview.current.clone(),
                     tree: heads.clone(),
                 };

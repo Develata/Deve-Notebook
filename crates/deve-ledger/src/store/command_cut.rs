@@ -234,6 +234,16 @@ impl<'cut> CommandCut<'cut> {
         admitted_op(self.rows, self.versions, id)
     }
 
+    /// An op's height under both dependency edges, or `None` if it is not
+    /// admitted. Whatever depends on an op, directly or not, is higher.
+    pub fn height(&self, id: OpId) -> Result<Option<u64>> {
+        self.count(|r| r.headers += 1);
+        if !self.rows.is_admitted(&id)? {
+            return Ok(None);
+        }
+        height(self.rows, id).map(Some)
+    }
+
     /// Inclusive membership under both dependency edges, or `None` if either ID is not admitted.
     pub fn covers_l(&self, head: OpId, id: OpId) -> Result<Option<bool>> {
         self.count(|r| r.membership += 1);
@@ -406,6 +416,13 @@ pub(super) fn checked_covers<T: ReadableTable<Key, Value>>(
     Query::new(rows, index).head_covers(head, id).map(Some)
 }
 
+fn height<T: ReadableTable<Key, Value>>(rows: &Rows<T>, id: OpId) -> Result<u64> {
+    let row = rows.required(Tab::Heights, &id.0)?;
+    Ok(u64::from_be_bytes(bytes::fixed(bytes::payload(
+        row.value(),
+    )?)?))
+}
+
 pub(super) fn maximal<T: ReadableTable<Key, Value>>(
     rows: &Rows<T>,
     set: &Frontier,
@@ -418,9 +435,7 @@ pub(super) fn maximal<T: ReadableTable<Key, Value>>(
     }
     let mut by_height = Vec::with_capacity(set.len());
     for &id in set.iter() {
-        let row = rows.required(Tab::Heights, &id.0)?;
-        let height = u64::from_be_bytes(bytes::fixed(bytes::payload(row.value())?)?);
-        by_height.push((height, id));
+        by_height.push((height(rows, id)?, id));
     }
     by_height.sort_unstable_by(|a, b| b.cmp(a));
     let mut maximal = Vec::new();

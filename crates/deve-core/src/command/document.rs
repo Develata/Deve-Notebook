@@ -12,7 +12,7 @@ use deve_model::{DocId, Frontier, NodeId, OpId, code::Code, request::CommandBase
 pub(super) struct Heads<'a> {
     pub(super) doc: DocId,
     pub(super) base: &'a CommandBase,
-    /// A frontier with the same closure as B (edits remove redundant members).
+    /// B's maxima, or only its tree heads: either one reads B's tree.
     pub(super) known: Frontier,
     pub(super) text: Frontier,
     pub(super) tree: Frontier,
