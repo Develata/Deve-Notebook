@@ -685,8 +685,9 @@ fn changed_input_revokes_the_starting_fingerprint_across_heads() {
         "cat response.json; if test -f mutate; then printf changed >>input.txt; fi",
     );
     let record = seed(&f, VALID);
-    // Use another existing commit in the disposable clone, leaving the index
-    // and files alone. The old artifact stays intact at its SHA-specific path.
+    // Move to a new commit of the same tree, leaving the index and files alone;
+    // a shallow checkout has no parent to move to. The old artifact stays
+    // intact at its SHA-specific path.
     let git = |args: &[&str]| {
         let out = std::process::Command::new("git")
             .current_dir(&f.0)
@@ -696,7 +697,19 @@ fn changed_input_revokes_the_starting_fingerprint_across_heads() {
         assert!(out.status.success(), "{out:?}");
         String::from_utf8(out.stdout).unwrap().trim().to_owned()
     };
-    git(&["update-ref", "--no-deref", "HEAD", "HEAD^"]);
+    let next = git(&[
+        "-c",
+        "user.name=fixture",
+        "-c",
+        "user.email=fixture@invalid",
+        "commit-tree",
+        "-p",
+        "HEAD",
+        "-m",
+        "next",
+        "HEAD^{tree}",
+    ]);
+    git(&["update-ref", "--no-deref", "HEAD", &next]);
     let head = git(&["rev-parse", "HEAD"]);
     assert_ne!(record["source"]["commit"], head);
     let original = fs::read(f.0.join("input.txt")).unwrap();
