@@ -2521,6 +2521,7 @@ tests = [
   { binary = "deve-core::commands", test = "tree_change::states::restore_to_a_trashed_parent_or_to_trash" },
   { binary = "deve-core::commands", test = "tree_change::states::restore_to_unplaced_destination" },
   { binary = "deve-core::commands", test = "tree_change::states::restored_into_a_directory_without_a_position" },
+  { binary = "deve-core::commands", test = "tree_change::states::restored_on_the_proposal_only" },
   { binary = "deve-core::commands", test = "tree_change::states::source_under_trash_with_a_live_destination" },
   { binary = "deve-core::commands", test = "tree_change::states::unplaced_ancestor_still_allows_delete" },
   { binary = "deve-core::commands", test = "tree_change::t3_to_t7" },
@@ -3466,7 +3467,7 @@ tests = [
 
 [[flows]]
 id = "engine_tree_restore_still_hidden"
-outcome = "Given a node in TRASH in B that is in the destination in C, while the destination or a directory above it lost its position to an undo, the restore returns NodeNotPlaced:dst naming the destination and the node that breaks its path, and a fresh read finds the tree unchanged; before that undo the same restore is already achieved."
+outcome = "Given a node in TRASH in B and a destination whose creation is in B, an authorized restore is already achieved while the node is in that destination, and the destination is placed, in C. Once an undo has taken the position of the destination or of a directory above it, a new request with the same arguments gets NodeNotPlaced:dst, naming the destination and the node that breaks its path, and a fresh read finds the tree unchanged."
 surface = "engine"
 audience = "both"
 phase = "2"
@@ -3482,6 +3483,7 @@ inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/202
 control = { spec = "docs/work/2-p5.md#P5-6 step 4, tree commands, anchors and aliases (2026-12-20)", quote = "the detail naming only the destination" }
 tests = [
   { binary = "deve-core::commands", test = "tree_change::states::restored_into_a_directory_without_a_position" },
+  { binary = "deve-core::commands", test = "tree_change::states::restored_on_the_proposal_only" },
 ]
 
 [[flows]]

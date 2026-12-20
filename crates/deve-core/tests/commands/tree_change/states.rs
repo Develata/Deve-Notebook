@@ -175,19 +175,57 @@ fn restored_into_a_directory_without_a_position() {
     c.undo(a);
     c.reject(restore(b, n, a), Code::NodeNotPlacedDst, &[a]);
 
-    // The destination has its position; the directory above it has none. The
-    // parent is compared before the destination's path.
+    // The destination and the directory above it have positions; the one above
+    // both has none. The parent is compared before the destination's path.
     let (mut c, a, d, n, _) = setup();
-    let inner = c.dir(a, "inner");
+    let middle = c.dir(a, "middle");
+    let inner = c.dir(middle, "inner");
     c.change(n, TRASH, "x");
     let b = c.head;
     c.change(n, inner, "x");
     c.achieved(restore(b, n, inner));
     c.undo(a);
     c.reject(restore(b, n, inner), Code::NodeNotPlacedDst, &[inner, a]);
-    for dst in [a, d] {
+    for dst in [a, middle, d] {
         c.reject(restore(b, n, dst), Code::NodeChangedParent, &[n]);
     }
+
+    // Without a position only in the base.
+    let (mut c, a, _, n, _) = setup();
+    let undone = c.undo(a);
+    c.change(n, TRASH, "x");
+    let b = c.head;
+    c.peer(Payload::Revert {
+        targets: vec![undone],
+    });
+    c.change(n, a, "x");
+    c.achieved(restore(b, n, a));
+}
+
+/// On the proposal the node is restored into `d`, which then loses its
+/// position there. On `MAIN` both keep theirs, and the node is in `a`.
+#[test]
+fn restored_on_the_proposal_only() {
+    let on = support::branch("B");
+    let (mut c, a, d, n, _) = setup();
+    let main = snapshot(&mut c.e, At::Tip);
+    c.on = on;
+    c.change(n, TRASH, "x");
+    let b = c.head;
+    c.change(n, d, "x");
+    c.reject(
+        on_branch(restore(b, n, a), on),
+        Code::NodeChangedParent,
+        &[n],
+    );
+    c.achieved(on_branch(restore(b, n, d), on));
+    c.undo(d);
+    c.reject(
+        on_branch(restore(b, n, d), on),
+        Code::NodeNotPlacedDst,
+        &[d],
+    );
+    assert_eq!(snapshot(&mut c.e, At::Tip), main);
 }
 
 #[test]

@@ -436,7 +436,7 @@ fn tree_scenario(seed_value: u64, seen: &mut Outcomes, facets: &mut Facets) {
         }
         let mut way_back = None;
         if rng.below(40) == 0 {
-            // Random ops almost never bring a node back to a hidden place.
+            // A case that these seeds do not reach by random ops alone.
             node = *rng.pick(&nodes);
             way_back = Some(case.world.tree(BranchId::MAIN).remove(&node));
             let (before, [outer, inner]) = case.restore_and_hide(&mut rng, on, node);
@@ -529,7 +529,8 @@ fn tree_scenario(seed_value: u64, seen: &mut Outcomes, facets: &mut Facets) {
         }
         *seen.entry((name, label)).or_default() += 1;
         if let Some(was) = way_back {
-            // To where it was, so that the rest of the history is as rich.
+            // Back on `MAIN`, to `ROOT` if it had no position, so that the
+            // rest of the history does not lose the node.
             let (parent, name) = was.map_or((NodeId::ROOT, "a".into()), |(p, name, _)| (p, name));
             case.peer_move(NodeRef::Existing(node), parent, &name);
         }

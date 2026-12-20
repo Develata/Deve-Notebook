@@ -74,8 +74,11 @@ fn base_of(cmd: &Command<'_>) -> CommandBase {
 }
 
 fn snapshot(e: &mut Engine, at: At) -> (Frontier, Vec<Node>) {
+    snapshot_on(e, MAIN, at)
+}
+fn snapshot_on(e: &mut Engine, on: BranchId, at: At) -> (Frontier, Vec<Node>) {
     let page = e
-        .view_get(MAIN, &at, Scope::Tree, None, NonZeroUsize::MAX)
+        .view_get(on, &at, Scope::Tree, None, NonZeroUsize::MAX)
         .unwrap();
     assert!(page.next.is_none());
     let SnapshotPage::Tree(nodes) = page.items else {
@@ -168,11 +171,12 @@ impl Case {
 
     #[track_caller]
     fn reject(&mut self, cmd: Command<'_>, code: Code, nodes: &[NodeId]) {
-        let tip = snapshot(&mut self.e, At::Tip);
+        let on = base_of(&cmd).branch;
+        let tip = snapshot_on(&mut self.e, on, At::Tip);
         let detail = if nodes.is_empty() {
             Detail::None
         } else {
-            let (_, old) = snapshot(&mut self.e, At::Frontier(base_of(&cmd).base));
+            let (_, old) = snapshot_on(&mut self.e, on, At::Frontier(base_of(&cmd).base));
             let mut rows: Vec<_> = nodes
                 .iter()
                 .map(|&node| TreePositions {
@@ -186,19 +190,23 @@ impl Case {
         };
         let r = self.send(&request(cmd));
         rejected(&r, code, detail);
-        assert_eq!(snapshot(&mut self.e, At::Tip), tip);
+        assert_eq!(snapshot_on(&mut self.e, on, At::Tip), tip);
     }
 
     fn achieved(&mut self, cmd: Command<'_>) {
-        let tip = snapshot(&mut self.e, At::Tip);
-        let b = base_of(&cmd).base;
+        let CommandBase {
+            base: b,
+            branch: on,
+            ..
+        } = base_of(&cmd);
+        let tip = snapshot_on(&mut self.e, on, At::Tip);
         let r = request(cmd);
         let got = self.send(&r);
         assert_eq!(got.state, ReceiptState::Committed);
         assert_eq!(got.op_count, 0);
         check_detail(&got, Detail::AlreadyAchieved);
         assert_eq!(next(&self.e, &r, &got), b);
-        assert_eq!(snapshot(&mut self.e, At::Tip), tip);
+        assert_eq!(snapshot_on(&mut self.e, on, At::Tip), tip);
     }
 
     fn apply(self, cmd: Command<'_>, node: NodeId, parent: NodeId, name: &str) -> Self {
