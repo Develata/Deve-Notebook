@@ -160,7 +160,7 @@ impl Engine {
         let RequestForm::Command(method) = &request.form else {
             return Err(CommandError::SignedEntry);
         };
-        if let Err(error) = command::fields(method.command(), self.edit_limits.diff.is_some()) {
+        if let Err(error) = method.command().fields(self.edit_limits.diff.is_some()) {
             return Ok(CommandAnswer::FieldError(error));
         }
         let builder = command::Builder::for_method(method.command());

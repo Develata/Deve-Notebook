@@ -1,8 +1,5 @@
 //! Differential checks against the public engine's P5-0 field gate.
-use deve_core::{
-    CommandAnswer, DeviceSignError, DeviceSigner, Engine, FieldError as EngineError,
-    diff::DiffLimits,
-};
+use deve_core::{CommandAnswer, DeviceSignError, DeviceSigner, Engine, diff::DiffLimits};
 use deve_ledger::{
     Descriptor, public_key, repo_id,
     store::{Options, Store},
@@ -80,13 +77,7 @@ fn field_rules_match_engine() {
                 CommandAnswer::FieldError(err) => Some(err),
                 CommandAnswer::Settled(_) => None,
             };
-            let mapped = model.map(|err| match err {
-                InvalidParams(r) => EngineError::InvalidParams(Some(r)),
-                Unsupported => EngineError::InvalidParams(None),
-                AliasReserved => EngineError::AliasReserved,
-                SplicesOutOfOrder(_) => EngineError::SplicesOutOfOrder,
-            });
-            assert_eq!(actual, mapped, "{request:?}");
+            assert_eq!(actual, model, "{request:?}");
         };
         let id = NodeId::from_u64(42);
         for node in [NodeId::ROOT, NodeId::TRASH, id] {

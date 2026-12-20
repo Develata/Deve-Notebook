@@ -14,8 +14,8 @@ use crate::cache::Views;
 pub use deve_ledger::store::DeviceSignError;
 use deve_ledger::store::codec::Detail;
 use deve_ledger::store::{CommandCut, CommandSettlement, FramePlan, Prepared, Result, StoreError};
-use deve_ledger::{MAX_ANCHOR_MESSAGE_LEN, MAX_ANCHOR_NAME_LEN, MAX_NAME_LEN};
-use deve_model::code::{Code, InvalidParamsReason};
+use deve_model::code::Code;
+pub use deve_model::request::FieldError;
 use deve_model::request::{Command, CommandBase, EditInput};
 use deve_model::{
     ActorId, BranchId, DocId, Frontier, NodeId, NodeKind, NodeRef, Op, OpId, Payload, RepoId,
@@ -72,17 +72,6 @@ pub enum CommandError {
     Store(#[from] StoreError),
 }
 
-/// Row 1 errors, before any lookup or claim.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum FieldError {
-    /// None for whole text until the versioned diff limits exist.
-    InvalidParams(Option<InvalidParamsReason>),
-    /// The main branch cannot be rebound or removed.
-    AliasReserved,
-    /// Splices overlap or go backwards in the base.
-    SplicesOutOfOrder,
-}
-
 /// The typed answer for the protocol adapter.
 #[derive(Debug, Eq, PartialEq)]
 #[allow(
@@ -94,55 +83,6 @@ pub enum CommandAnswer {
     FieldError(FieldError),
     /// The writer's answer, including unrecorded session or clock errors.
     Settled(CommandSettlement),
-}
-
-pub(crate) fn fields(method: &Command<'_>, whole: bool) -> std::result::Result<(), FieldError> {
-    use Command::*;
-    use InvalidParamsReason::*;
-    let invalid = |reason| FieldError::InvalidParams(Some(reason));
-    match method {
-        TreeRename { node, .. }
-        | TreeMove { node, .. }
-        | TreeDelete { node, .. }
-        | TreeRestore { node, .. }
-            if node.is_reserved() =>
-        {
-            Err(invalid(ReservedNode))
-        }
-        DocCreate { name, .. } | DirCreate { name, .. } | TreeRename { name, .. }
-            if !(1..=MAX_NAME_LEN).contains(&name.len())
-                || matches!(*name, "." | "..")
-                || name.contains(['/', '\0']) =>
-        {
-            Err(invalid(InvalidName))
-        }
-        AnchorCreate { name, .. } if !(1..=MAX_ANCHOR_NAME_LEN).contains(&name.len()) => {
-            Err(invalid(InvalidName))
-        }
-        AnchorCreate { message, .. } if message.len() > MAX_ANCHOR_MESSAGE_LEN => {
-            Err(invalid(MessageTooLong))
-        }
-        BranchAliasPut { name: "main", .. } | BranchAliasRemove { name: "main", .. } => {
-            Err(FieldError::AliasReserved)
-        }
-        DocEdit {
-            input: EditInput::Whole(_),
-            ..
-        } if !whole => Err(FieldError::InvalidParams(None)),
-        DocEdit {
-            input: EditInput::Splices(list),
-            ..
-        } if list.windows(2).any(|pair| {
-            pair[0]
-                .pos
-                .checked_add(pair[0].len)
-                .is_none_or(|end| end > pair[1].pos)
-        }) =>
-        {
-            Err(FieldError::SplicesOutOfOrder)
-        }
-        _ => Ok(()),
-    }
 }
 
 pub(crate) enum Builder<'a> {
