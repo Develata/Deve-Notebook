@@ -251,7 +251,7 @@ impl Case {
     }
 
     /// The oracle's `heads_L` of some documents' heads and the tree's.
-    pub(crate) fn base_of(&self, on: BranchId, docs: &[NodeId]) -> Frontier {
+    fn base_of(&self, on: BranchId, docs: &[NodeId]) -> Frontier {
         let mut all: Past = self.world.tree_heads(on);
         for &doc in docs {
             all.extend(oracle::World::heads(&self.world.text_view(None, on, doc)));
@@ -303,6 +303,9 @@ fn control_scenario(seed_value: u64, seen: &mut Outcomes, facets: &mut Facets) {
     }
     let host = case.open(key("K"));
     case.limit_bodies(*rng.pick(&[1 << 20, 1 << 20, 1 << 20, 1 << 20, 320]));
+    // Membership in the base: by probes, by the walk, or by both in turn.
+    case.engine
+        .test_set_probe_bound(*rng.pick(&[usize::MAX, 0, 1, 4]));
 
     // ROOT/{a/{doc x}, b, doc y, doc z}, made in the shared intents.
     let mut nodes: Vec<NodeId> = Vec::new();
@@ -462,15 +465,14 @@ fn control_scenario(seed_value: u64, seen: &mut Outcomes, facets: &mut Facets) {
             op.is_some_and(|op| op.target != Target::Repository && oracle::visible(op, on))
         };
         let rest: Frontier = ask.base.iter().filter(good).copied().collect();
-        let dropped = rest != ask.base && {
-            let call = Case::call(&host, ask.author, on, &rest, intent, now_ms);
-            let change = ControlChange {
-                call,
-                control: asked.control(),
-                body_limit: case.body_limit,
-            };
-            matches!(case.world.control(&change), Decision::Plan(..))
+        let body_limit = case.body_limit;
+        let change = |base| ControlChange {
+            call: Case::call(&host, ask.author, on, base, intent, now_ms),
+            control: asked.control(),
+            body_limit,
         };
+        let dropped =
+            rest != ask.base && matches!(case.world.control(&change(&rest)), Decision::Plan(..));
         let own_level = |case: &Case| {
             let key = key("K");
             case.world
@@ -518,8 +520,8 @@ fn control_scenario(seed_value: u64, seen: &mut Outcomes, facets: &mut Facets) {
                 if ids.iter().all(|id| held.contains(id)) {
                     reached("every op already admitted");
                 } else if ids.iter().any(|id| held.contains(id)) {
-                    let new = ids.iter().zip(flags).find(|(id, _)| !held.contains(id));
-                    if new.unwrap().1.1 {
+                    let mut each = ids.iter().zip(flags);
+                    if each.any(|(id, flag)| !held.contains(id) && flag.1) {
                         reached("an op already admitted beside one with an effect");
                     }
                 }
@@ -549,7 +551,12 @@ fn control_scenario(seed_value: u64, seen: &mut Outcomes, facets: &mut Facets) {
                     });
                     let own = own.count();
                     if own > 0 && own < targets.len() {
-                        reached("a redo of undos at both levels");
+                        reached("a redo over edges of both levels");
+                    }
+                    let authors: BTreeSet<ActorId> =
+                        targets.iter().map(|t| case.world.ops[t].author).collect();
+                    if authors.len() > 1 {
+                        reached("a redo of both authors' undos");
                     }
                 }
             }
@@ -599,28 +606,22 @@ fn control_scenario(seed_value: u64, seen: &mut Outcomes, facets: &mut Facets) {
             Decision::Refused(code, _)
                 if code.starts_with("BaseConflict") || code.starts_with("Target") =>
             {
-                // An undo whose op `C` has, and whose own target made the node
-                // that is missing above a document.
+                // `C` has the undo's tree op, so its tree is both `T₀` and
+                // `T₁`. The node missing above the first dead document is one
+                // that the undone intent made.
                 if let Asked::Undo(target) = &asked
                     && *code == "TargetUnplaced"
                 {
-                    let mut kept = case.world.ops.values();
-                    let kept = kept.any(|op| {
-                        let payload = Payload::Undo { target: *target };
-                        op.intent == intent && op.target == Target::Tree && op.payload == payload
-                    });
-                    let mut missing = docs.iter().map(|d| {
-                        let above = oracle::change::above(&before, *d);
-                        OpId(above.last().unwrap_or(d).0)
-                    });
-                    let made = |id| {
-                        case.world
-                            .ops
-                            .get(&id)
-                            .is_some_and(|op| key_of(op) == *target)
-                    };
-                    if kept && missing.any(made) {
-                        reached("the same undo of a creation again");
+                    let (_, ops) = case.world.control_ops(&change(&ask.base)).unwrap();
+                    let again = ops[0].0.is_none() && held.contains(&op_id(&encode(&ops[0].1)));
+                    let mut dead = ops.iter().filter_map(|(dag, _)| *dag);
+                    let dead = dead.find(|d| !live(&before, *d));
+                    if again && let Some(doc) = dead {
+                        let above = oracle::change::above(&before, doc);
+                        let missing = OpId(above.last().unwrap_or(&doc).0);
+                        if key_of(&case.world.ops[&missing]) == *target {
+                            reached("the same undo of a creation again");
+                        }
                     }
                 }
             }
@@ -649,7 +650,8 @@ fn undo_and_redo_against_oracle() {
         "an op already admitted beside one with an effect",
         "a document live before only",
         "a document live after only",
-        "a redo of undos at both levels",
+        "a redo over edges of both levels",
+        "a redo of both authors' undos",
         "undo of an intent only C has",
         "undo of an intent another branch has, below the base",
         "undo of an intent with control ops only",

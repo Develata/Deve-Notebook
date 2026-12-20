@@ -28,7 +28,10 @@ pub struct ControlChange<'a> {
 
 /// One DAG of a control request, the tree before every document, and the
 /// documents by raw ID.
-type Dag = Option<NodeId>;
+pub type Dag = Option<NodeId>;
+
+/// `B`'s closure and the request's ops by DAG, or the refusal before them.
+pub type ControlOps = Result<(BTreeSet<OpId>, Vec<(Dag, Op)>), Box<Decision>>;
 
 fn target(dag: Dag) -> Target {
     dag.map_or(Target::Tree, Target::Doc)
@@ -99,6 +102,18 @@ impl World {
         }
     }
 
+    fn dag_view(
+        &self,
+        set: Option<&BTreeSet<OpId>>,
+        c: &Call<'_>,
+        dag: Dag,
+    ) -> BTreeMap<OpId, &Op> {
+        match dag {
+            None => self.tree_view(set, c.branch),
+            Some(doc) => self.text_view(set, c.branch, doc),
+        }
+    }
+
     /// The document's visible characters, each with its value and author.
     fn attributed(view: &BTreeMap<OpId, &Op>) -> Vec<(CharId, char, ActorId)> {
         let text = Self::text(view).into_iter();
@@ -107,13 +122,10 @@ impl World {
     }
 
     /// `undo.intent` and `redo.ops`, in owner item 3 (d)'s order for a control
-    /// request.
-    pub fn control(&self, change: &ControlChange<'_>) -> Decision {
+    /// request: `B`'s closure and the request's ops, before the preview.
+    pub fn control_ops(&self, change: &ControlChange<'_>) -> ControlOps {
         let c = &change.call;
-        let past = match self.admit(c) {
-            Ok(past) => past,
-            Err(refusal) => return *refusal,
-        };
+        let past = self.admit(c)?;
 
         // The targets in `B = view(closure_L(base), branch)`.
         let in_b = |id: &OpId| {
@@ -134,7 +146,7 @@ impl World {
                     }
                 }
                 if payloads.is_empty() {
-                    return Decision::Refused("EmptyUndo", Detail::None);
+                    return Err(Box::new(Decision::Refused("EmptyUndo", Detail::None)));
                 }
                 if target.author == c.author {
                     Caps::UNDO_OWN
@@ -143,17 +155,18 @@ impl World {
                 }
             }
             Control::Redo(targets) => {
+                let refused = || Err(Box::new(Decision::Refused("InvalidRevert", Detail::None)));
                 let mut groups: BTreeMap<Dag, BTreeSet<OpId>> = BTreeMap::new();
                 for id in targets {
                     match in_b(id) {
                         Some(op) if matches!(op.payload, Payload::Undo { .. }) => {
                             groups.entry(dag(op)).or_default().insert(*id);
                         }
-                        _ => return Decision::Refused("InvalidRevert", Detail::None),
+                        _ => return refused(),
                     }
                 }
                 let Some(level) = targets.iter().map(|t| self.edge(c.author, *t)).max() else {
-                    return Decision::Refused("InvalidRevert", Detail::None);
+                    return refused();
                 };
                 for (dag, group) in groups {
                     let targets = group.into_iter().collect();
@@ -163,20 +176,15 @@ impl World {
             }
         };
 
-        let grant = match self.select_grant(c.host_key, c.author, c.branch, level, c.now_ms) {
-            Ok(g) => g,
-            Err(refusal) => return *refusal,
-        };
+        let grant = self.select_grant(c.host_key, c.author, c.branch, level, c.now_ms)?;
 
         // One op per DAG on that DAG's exact heads at `B`.
-        let view = |set: Option<&BTreeSet<OpId>>, dag: Dag| match dag {
-            None => self.tree_view(set, c.branch),
-            Some(doc) => self.text_view(set, c.branch, doc),
-        };
         let ops: Vec<(Dag, Op)> = payloads
             .into_iter()
             .map(|(dag, payload)| {
-                let parents = Self::heads(&view(Some(&past), dag)).into_iter().collect();
+                let parents = Self::heads(&self.dag_view(Some(&past), c, dag))
+                    .into_iter()
+                    .collect();
                 let witnesses = dag.map(|doc| OpId(doc.0)).into_iter().chain([grant]);
                 let auth_deps = self.auth_deps(&parents, &witnesses.collect());
                 let op = Self::op(c, target(dag), grant, parents, auth_deps, payload);
@@ -185,10 +193,20 @@ impl World {
             .collect();
         for (_, op) in &ops {
             if let Some(refusal) = Self::fits(op, change.body_limit) {
-                return refusal;
+                return Err(Box::new(refusal));
             }
         }
+        Ok((past, ops))
+    }
 
+    /// The whole decision: the ops, then their preview.
+    pub fn control(&self, change: &ControlChange<'_>) -> Decision {
+        let c = &change.call;
+        let (past, ops) = match self.control_ops(change) {
+            Ok(found) => found,
+            Err(refusal) => return *refusal,
+        };
+        let view = |set: Option<&BTreeSet<OpId>>, dag: Dag| self.dag_view(set, c, dag);
         // The preview: each DAG of `C` with the request's own op. A map by ID
         // holds an op that `C` already has once.
         let after = |dag: Dag| {

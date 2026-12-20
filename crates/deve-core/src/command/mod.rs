@@ -166,6 +166,18 @@ pub(crate) enum Builder<'a> {
 pub(crate) struct EditLimits {
     pub(crate) diff: Option<crate::diff::DiffLimits>,
     pub(crate) body: usize,
+    /// Coverage probes before a control walks its base's history.
+    pub(crate) probes: usize,
+}
+
+impl Default for EditLimits {
+    fn default() -> Self {
+        Self {
+            diff: None,
+            body: deve_ledger::MAX_BODY_LEN,
+            probes: base::PROBES,
+        }
+    }
 }
 
 /// One command as the engine received it.

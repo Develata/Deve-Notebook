@@ -317,6 +317,54 @@ fn a_refusal_reads_the_base_tree_at_its_own_head() {
     assert!(probes < 2 * 35, "{probes}");
 }
 
+/// The other way round: one member of the base stands for many heads of the
+/// tree.
+#[test]
+fn a_refusal_reads_the_base_tree_at_one_member_above_many_heads() {
+    let db = Db::host();
+    let mut e = db.engine();
+    let d = make(&mut e, 1, base(90), NodeId::ROOT, "doc");
+    let p = write(&mut e, 2, d, at(91, [OpId(d.0)]), 0, 0, "p");
+    let mut beside = op(&e, OpId(d.0));
+    beside.parents = [OpId(d.0)].into();
+    beside.auth_deps = Frontier::root();
+    let mut q = op(&e, p);
+    let mut deps = Vec::new();
+    for n in 0..65 {
+        beside.payload = Payload::Move(TreeMove {
+            child: NodeRef::New(NodeKind::Dir),
+            new_parent: NodeId::ROOT,
+            name: format!("dir{n}"),
+        });
+        deps.push(admit(&mut e, &signed(&beside, "K")));
+    }
+    q.parents = [p].into();
+    q.auth_deps = deps.into_iter().collect();
+    let q = admit(&mut e, &signed(&q, "K"));
+    let t = trash(&mut e, 3, d, at(92, [q]));
+    let reads = e.test_command_reads();
+    reject(
+        &mut e,
+        4,
+        &undo(at(93, [q]), 91),
+        Code::BaseConflictMovedToTrash,
+        Detail::BaseConflict(BaseConflict {
+            doc: d,
+            base: vec![q],
+            current: sorted([q, t]),
+            text_heads: vec![q],
+            tree_heads: vec![t],
+            conflict: Conflict::MovedToTrash(d),
+        }),
+    );
+    let got = e.test_command_reads();
+    let (rows, probes) = (
+        got.scanned - reads.scanned,
+        got.membership - reads.membership,
+    );
+    assert!(rows > 65 && probes < 4 * rows, "{rows} {probes}");
+}
+
 /// Two documents below one trashed directory. The undo brings the first back
 /// and takes the second's position: what the first's path showed must refuse
 /// the second.

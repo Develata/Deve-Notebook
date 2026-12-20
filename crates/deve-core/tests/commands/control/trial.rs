@@ -1,5 +1,5 @@
 use super::*;
-use deve_core::{TextChange, ViewChanges, ViewDelta};
+use deve_core::{Node, TextChange, TreeChange, ViewChanges, ViewDelta};
 use std::sync::{Arc, Mutex};
 
 #[test]
@@ -174,8 +174,32 @@ fn one_event_for_both_dags() {
         }
         assert_eq!(placed.version, tree(&mut e, MAIN).0);
         assert_eq!(written.version, read(&mut e, MAIN, d).0);
-        assert!(matches!(&placed.delta, ViewDelta::Tree(c) if c.len() == 1 && c[0].id == d));
-        assert!(matches!(&written.delta, ViewDelta::Text(c) if c.len() == 1));
+        assert!(!event.reset);
+        let node = || Node {
+            id: d,
+            parent: NodeId::ROOT,
+            name: "new".into(),
+            kind: NodeKind::Doc,
+        };
+        let (before, after, change) = if n == 3 {
+            (Some(node()), None, TextChange::Delete { pos: 0, len: 1 })
+        } else {
+            let run = TextRun {
+                op: p,
+                offset: 0,
+                len: 1,
+                author: actor("P"),
+            };
+            let text = "\u{1f980}".into();
+            (None, Some(node()), TextChange::Insert { pos: 0, run, text })
+        };
+        let moved = TreeChange {
+            id: d,
+            before,
+            after,
+        };
+        assert_eq!(placed.delta, ViewDelta::Tree(vec![moved]));
+        assert_eq!(written.delta, ViewDelta::Text(vec![change]));
         r = redo(
             at(111, ids(&got).into_iter().collect::<Frontier>()),
             ids(&got),

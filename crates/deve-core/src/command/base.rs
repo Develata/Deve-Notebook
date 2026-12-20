@@ -103,22 +103,23 @@ pub(super) fn parents(
 }
 
 /// Coverage probes one control may spend before it walks B's history.
-const PROBES: usize = 1 << 16;
+pub(super) const PROBES: usize = 1 << 16;
 
 /// Membership in B for the many IDs one control asks about. Whatever covers an
 /// op lies higher, so only B's higher members are probed, and none for an op
-/// above them all. Past `PROBES` in all, B's ops are walked from the highest
+/// above them all. Past `probes` in all, B's ops are walked from the highest
 /// down instead, keeping their IDs: to the lowest height asked for, and no op
 /// is read twice.
 pub(super) fn membership<'a>(
     cut: &'a CommandCut<'_>,
     base: &'a Frontier,
+    mut probes: usize,
 ) -> impl FnMut(OpId) -> Result<bool> + 'a {
     let height = |id| {
         cut.height(id)?
             .ok_or(StoreError::StoreCorrupt("missing base dependency"))
     };
-    let mut probes = PROBES;
+    // B from the highest down, until the walk takes it over.
     let mut heads = Vec::new();
     let mut above = BinaryHeap::new();
     let mut seen = HashSet::new();
@@ -126,26 +127,29 @@ pub(super) fn membership<'a>(
         if base.contains(&id) {
             return Ok(true);
         }
-        if heads.is_empty() {
-            for &head in base.iter() {
-                heads.push((height(head)?, head));
-            }
-            heads.sort_unstable_by(|a, b| b.cmp(a));
-        }
         let floor = height(id)?;
         if seen.is_empty() {
-            let higher = heads.partition_point(|head| head.0 > floor);
-            if higher <= probes {
-                probes -= higher;
-                for &(_, head) in &heads[..higher] {
-                    if cut.covers_l(head, id)? == Some(true) {
-                        return Ok(true);
-                    }
+            if heads.is_empty() {
+                for &head in base.iter() {
+                    heads.push((height(head)?, head));
                 }
-                return Ok(false);
+                heads.sort_unstable_by(|a, b| b.cmp(a));
+            }
+            let mut higher = heads.iter().take_while(|head| head.0 > floor);
+            loop {
+                let Some(&(_, head)) = higher.next() else {
+                    return Ok(false);
+                };
+                if probes == 0 {
+                    break;
+                }
+                probes -= 1;
+                if cut.covers_l(head, id)? == Some(true) {
+                    return Ok(true);
+                }
             }
             seen.extend(base.iter().copied());
-            above.extend(heads.iter().copied());
+            above = std::mem::take(&mut heads).into();
         }
         while !seen.contains(&id)
             && let Some(&(top, next)) = above.peek()

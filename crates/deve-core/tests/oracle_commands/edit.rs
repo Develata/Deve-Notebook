@@ -173,13 +173,14 @@ impl Case {
             .map(|v| self.world.closure_all(v.iter().copied()));
         let view = self.world.text_view(past.as_ref(), on, doc);
         let want = oracle::World::text(&view);
-        let tip = version.is_none().then(|| self.base_of(on, &[doc]));
+        let tip = version.is_none().then(|| self.world.doc_base(on, doc));
         let scope = Scope::Document(doc);
         let limit = NonZeroUsize::new(1 << 20).unwrap();
         let at = version.map_or(At::Tip, At::Frontier);
         let page = self.engine.view_get(on, &at, scope, None, limit).unwrap();
         assert!(page.next.is_none(), "one page");
         if let Some(tip) = tip {
+            let tip = tip.into_iter().collect();
             assert_eq!(page.version, tip, "the version of {doc:?} on {on:?}");
         }
         let SnapshotPage::Document(page) = page.items else {

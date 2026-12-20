@@ -512,22 +512,22 @@ impl Case {
                     );
                 }
                 // What any op of the command carries.
-                let mut witnesses = ops.iter().filter(|op| !op.auth_deps.is_empty());
-                let label = if ops.is_empty() {
+                let mut label = if ops.is_empty() {
                     "committed, no op"
-                } else if witnesses.clone().next().is_none() {
-                    "committed, no witness"
-                } else if witnesses
-                    .clone()
-                    .any(|op| op.auth_deps.contains(&op.grant.unwrap()))
-                {
-                    "committed, grant witness"
                 } else {
-                    let content = |d: &OpId| self.world.ops[d].target != Target::Repository;
-                    let content = witnesses.all(|op| op.auth_deps.iter().any(content));
-                    assert!(content, "{what}: its witnesses");
-                    "committed, content witness"
+                    "committed, no witness"
                 };
+                for op in ops.iter().filter(|op| !op.auth_deps.is_empty()) {
+                    if op.auth_deps.contains(&op.grant.unwrap()) {
+                        label = "committed, grant witness";
+                        continue;
+                    }
+                    let content = |d: &OpId| self.world.ops[d].target != Target::Repository;
+                    assert!(op.auth_deps.iter().any(content), "{what}: its witnesses");
+                    if label == "committed, no witness" {
+                        label = "committed, content witness";
+                    }
+                }
                 for (id, op) in ids.into_iter().zip(ops) {
                     self.world.insert(id, op);
                 }

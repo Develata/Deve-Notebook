@@ -128,24 +128,32 @@ fn candidate_kinds_and_invalid_reverts() {
     let del = write(&mut e, 10, m, at(61, [z]), 0, 1, "");
     let mut docs = [new, m];
     docs.sort();
-    // An anchor of the intent has a DAG of its own, and is no candidate.
+    // An anchor of the intent has a DAG of its own, and is no candidate. A
+    // peer's insert brings it below the base.
     let anchor = request(Command::AnchorCreate {
         base: at(61, [i]),
         name: "anchor",
         message: "",
     });
-    committed(&mut e, 12, &anchor);
+    let anchor = one(&committed(&mut e, 12, &anchor));
+    let mut k = world().get("tX").op.clone();
+    k.target = Target::Doc(m);
+    k.parents = [del].into();
+    k.auth_deps = [anchor].into();
+    k.intent = IntentId::from_u64(999);
+    let k = admit(&mut e, &signed(&k, "D1"));
+    assert_eq!(read(&mut e, MAIN, m).1.text, "X");
     apply(
         &mut e,
         11,
-        &undo(at(66, [r, i, del]), 61),
+        &undo(at(66, [r, i, k]), 61),
         &[
             (Target::Tree, true),
             (Target::Doc(docs[0]), true),
             (Target::Doc(docs[1]), true),
         ],
     );
-    assert_eq!(read(&mut e, MAIN, m).1.text, "z");
+    assert_eq!(read(&mut e, MAIN, m).1.text.len(), 2);
     assert_eq!(text(&mut e).text, "a");
 }
 
@@ -214,11 +222,10 @@ fn same_scalar_different_identity_is_a_change() {
     assert!(restored.runs.iter().all(|r| r.op == t));
 }
 
-/// Heads enough that their probes run out before the last target, so some
-/// answers come from probes and some from the walk.
+/// With probes to spare, with some and with none: the rest is a walk.
 #[test]
 fn wide_redo_includes_targets_below_auth_edges() {
-    const N: usize = 260;
+    const N: usize = 65;
     let db = Db::host();
     let mut e = db.engine();
     let mut u = world().get("uP").op.clone();
@@ -234,6 +241,7 @@ fn wide_redo_includes_targets_below_auth_edges() {
     }
     let b = at(900, targets[N..].iter().copied().collect::<Frontier>());
     let r = redo(b.clone(), targets.iter().copied());
+    e.test_set_probe_bound(100);
     let built = one(&apply(&mut e, 1, &r, &[(Target::Doc(doc()), true)]));
     let built = op(&e, built);
     assert_eq!(built.parents, targets.iter().copied().collect());
@@ -248,11 +256,21 @@ fn wide_redo_includes_targets_below_auth_edges() {
         .find(|f| targets.iter().all(|t| *t < id(f)))
         .unwrap();
     let outside = admit(&mut e, &outside);
-    let reads = e.test_command_reads();
     let r = redo(b, targets.iter().copied().chain([outside]));
-    reject(&mut e, 2, &r, Code::InvalidRevert, Detail::None);
-    // The heads alone lie above it.
-    assert_eq!(e.test_command_reads().bodies - reads.bodies, N as u64);
+    // The heads alone lie above what is asked for.
+    for (n, probes, bodies) in [(2, usize::MAX, 0), (3, 100, N), (4, 0, N)] {
+        e.test_set_probe_bound(probes);
+        let reads = e.test_command_reads();
+        reject(&mut e, n, &r, Code::InvalidRevert, Detail::None);
+        let got = e.test_command_reads();
+        assert_eq!(got.bodies - reads.bodies, bodies as u64);
+        let probed = (got.membership - reads.membership) as usize;
+        assert!(if bodies == 0 {
+            probed > 100
+        } else {
+            probed == probes
+        });
+    }
     targets.sort();
     assert_eq!(built.payload, Payload::Revert { targets });
 }

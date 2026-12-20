@@ -56,10 +56,7 @@ impl Engine {
         let reader = store.reader();
         let views = Views::new(&reader, view_budget)?;
         Ok(Self {
-            edit_limits: command::EditLimits {
-                diff: None,
-                body: deve_ledger::MAX_BODY_LEN,
-            },
+            edit_limits: command::EditLimits::default(),
             reader,
             store,
             signer,
@@ -260,6 +257,11 @@ impl Engine {
     /// Lower the encoded body limit for D50 and G9 tests.
     pub fn test_set_chunk_bound(&mut self, bytes: usize) {
         self.edit_limits.body = bytes.min(deve_ledger::MAX_BODY_LEN);
+    }
+
+    /// Lower the coverage probes after which a control walks its base.
+    pub fn test_set_probe_bound(&mut self, probes: usize) {
+        self.edit_limits.probes = probes;
     }
 
     /// Replace the clock for subsequent commands.
