@@ -6776,3 +6776,158 @@ state = "planned"
 mode = "agent"
 lane = "external"
 external = { artifact = "target/acceptance/{source_sha}/p8/phase2_gate_evidence_review.json", fields = ["source_sha", "toolchain", "os", "reviewer_1", "verdict_1", "reviewer_2", "verdict_2", "evidence", "verdict"] }
+
+[[flows]]
+id = "model_codec_examples"
+outcome = "Both directions preserve compact member order and return the first documented refusal for every P6 example."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-wire.md#The examples"
+quote = "Each entry of `examples.json` is one exchange"
+covers = ["deve-model"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 1", quote = "Allow nesting to depth 128 and `wire_json_examples` fails." }
+inputs = ["docs/research/2026-12-19-p6-host-ipc/wire/examples.json", "docs/research/2026-11-24-b5-vectors/vectors.json", "docs/work/2-p6-wire.md"]
+tests = [
+    { binary = "deve-model::wire", test = "wire_json_examples" },
+    { binary = "deve-model::wire", test = "wire_method_and_error_tables" },
+    { binary = "deve-model::wire", test = "wire_revocation_pages" },
+]
+
+[[flows]]
+id = "model_strict_json"
+outcome = "The codec rejects invalid syntax, fields, base64 and client messages and borrows escaped splices from one buffer at the message limit."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#4.2 JSON and the canonical encoding (D48)"
+quote = "The CLI, IPC and the wasm build share one decoder"
+covers = ["deve-model"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 1", quote = "Accept concatenated padded base64 blocks and `json_base64_and_frames` fails." }
+tests = [
+    { binary = "deve-model::json", test = "json_order_and_syntax" },
+    { binary = "deve-model::json", test = "json_client_strict" },
+    { binary = "deve-model::json", test = "json_base64_and_frames" },
+    { binary = "deve-model::json", test = "json_field_bounds" },
+    { binary = "deve-model::json", test = "json_components_compact_limit" },
+    { binary = "deve-model::json", test = "json_full_escaped_splices" },
+]
+
+[[flows]]
+id = "model_assembled_bytes"
+outcome = "The assembled request decoder returns the specified error before digest comparison and preserves valid signed entries."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-wire.md#Type `InvalidParamsDetail`"
+quote = "the assembled bytes are called `request`"
+covers = ["deve-model"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 1", quote = "Accept a command trailer and `wire_assembled_bytes` fails." }
+inputs = ["docs/research/2026-12-19-p6-host-ipc/wire/examples.json", "docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [
+    { binary = "deve-model::wire", test = "wire_assembled_bytes" },
+]
+
+[[flows]]
+id = "model_command_digests"
+outcome = "Decoded command examples reproduce their canonical request digests, including the computed digest on mismatch."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-wire.md#The wrapper"
+quote = "The host encodes `repo`, the method, `method_version`, `author` and the own fields as S2 §1.4 states, and compares the digest."
+covers = ["deve-model"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 1", quote = "Invert the decoded merge flag and `wire_command_digests` fails." }
+inputs = ["docs/research/2026-12-19-p6-host-ipc/wire/examples.json", "docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [
+    { binary = "deve-model::wire", test = "wire_command_digests" },
+]
+
+[[flows]]
+id = "model_staged_charge"
+outcome = "Push charges fit the element size bounds and reproduce snapshot totals and commit charges."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-wire.md#Streams"
+quote = "**The staged size** is what the client's staging is charged for a snapshot or a commit"
+covers = ["deve-model"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 1", quote = "Charge 129 bytes per part and `wire_staged_charge` fails." }
+inputs = ["docs/research/2026-12-19-p6-host-ipc/wire/examples.json", "docs/research/2026-11-24-b5-vectors/vectors.json"]
+tests = [
+    { binary = "deve-model::wire", test = "wire_staged_charge" },
+]
+
+[[flows]]
+id = "model_field_bounds"
+outcome = "The shared command bounds agree with the engine at each P5-0 field boundary with and without whole-text support."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-wire.md#The params"
+quote = "A field's own bound"
+covers = ["deve-model"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 1", quote = "Reject an exactly 16,384-byte anchor message and `field_rules_match_engine` fails." }
+tests = [
+    { binary = "deve-core::field_rules", test = "field_rules_match_engine" },
+]
+
+[[flows]]
+id = "model_product_features"
+outcome = "Default, no-default and all-feature product builds contain deve-model without its testkit."
+surface = "external"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Tests and evidence"
+quote = "Cargo unifies features"
+covers = ["deve-model"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 1", quote = "Force `deve-model/testkit` on the first product selection and `model_product_features` fails with exit 4." }
+packages = ["deve"]
+inputs = ["scripts/check-product-features.sh"]
+external = { artifact = "target/acceptance/{source_sha}/p6/model_product_features.json", command = "export CRATE=deve-model\nscripts/check-product-features.sh", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "selections", "dependency_trees"] }
+
+[[flows]]
+id = "model_product_features_forced_testkit"
+outcome = "Forcing deve-model/testkit on deve causes the guard to exit 4."
+surface = "external"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Tests and evidence"
+quote = "Cargo unifies features"
+covers = ["deve-model"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 1", quote = "Omit the forced feature and `model_product_features_forced_testkit` fails because the guard exits 0." }
+packages = ["deve"]
+inputs = ["scripts/check-product-features.sh"]
+external = { artifact = "target/acceptance/{source_sha}/p6/model_product_features_forced_testkit.json", command = "export CRATE=deve-model\nrc=0; scripts/check-product-features.sh -p deve --features deve-model/testkit >&2 || rc=$?; printf \"%s\\n\" \"$rc\" || exit 1; test \"$rc\" -eq 4", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "script_exit_code", "stderr_excerpt"] }

@@ -4,11 +4,15 @@ use crate::RepoId;
 use sha2::{Digest, Sha256};
 use std::fmt;
 
+pub(crate) mod bounds;
 mod command;
-pub use command::{Command, CommandBase, CommandV1, DecodeError, EditInput, Splice};
+pub use bounds::{FieldError, MAX_ANCHOR_MESSAGE_LEN, MAX_ANCHOR_NAME_LEN, MAX_NAME_LEN};
+pub use command::{Command, CommandBase, CommandMethod, CommandV1, DecodeError, EditInput, Splice};
+pub(crate) use command::{METHOD_VERSION, Reader};
 
 const REQUEST_VERSION: u16 = 1;
-const COMMAND_FORM: u8 = 0x01;
+pub(crate) const COMMAND_FORM: u8 = 0x01;
+pub(crate) const SIGNED_ENTRY_FORM: u8 = 0x02;
 
 /// Domain of the SHA-256 request digest, including its terminator.
 pub const TAG_REQUEST_DIGEST: &[u8] = b"deve-notebook.request-digest\0";
@@ -109,7 +113,7 @@ impl<'a> RequestV1<'a> {
                 command.emit(sink);
             }
             RequestForm::SignedEntry(SignedEntry(frames)) => {
-                sink(&[0x02]);
+                sink(&[SIGNED_ENTRY_FORM]);
                 sink(&(frames.len() as u32).to_be_bytes());
                 for frame in *frames {
                     sink(&(frame.len() as u32).to_be_bytes());

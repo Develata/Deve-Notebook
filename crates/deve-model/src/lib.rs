@@ -14,11 +14,15 @@ mod alias;
 pub mod code;
 mod frontier;
 mod id;
+pub mod json;
 mod op;
 pub mod request;
 pub mod session;
+#[cfg(feature = "testkit")]
+pub mod testkit;
 mod text;
 mod tree;
+pub mod wire;
 
 pub use alias::alias_fingerprint;
 pub use frontier::Frontier;

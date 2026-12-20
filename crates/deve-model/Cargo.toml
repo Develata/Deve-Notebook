@@ -10,10 +10,15 @@ publish.workspace = true
 
 [dependencies]
 sha2.workspace = true
+serde = { version = "1", default-features = false, features = ["std"] }
+serde_json = { workspace = true, features = ["raw_value"] }
+data-encoding = "2"
+
+[features]
+testkit = []
 
 [dev-dependencies]
-# Reads the independent B5, S2 and P5 vectors. Test-only and already locked in the workspace.
-serde_json.workspace = true
+deve-model = { path = ".", features = ["testkit"] }
 
 [lints]
 workspace = true
