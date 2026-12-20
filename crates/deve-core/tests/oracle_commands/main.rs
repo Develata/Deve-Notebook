@@ -1,6 +1,7 @@
 //! The builder's command path against Claude's independent command oracle
-//! (P5-6 steps 1, 3 and 4; `doc.edit` is in [`edit`], the other tree commands,
-//! anchors and aliases in [`change`]): seeded random stores of grants (leases, revocations,
+//! (P5-6 steps 1, 3, 4 and 5; `doc.edit` is in [`edit`], the other tree
+//! commands, anchors and aliases in [`change`], undo and redo in [`control`]):
+//! seeded random stores of grants (leases, revocations,
 //! dominated and sibling grants, grants dominated through `auth_deps`,
 //! unbound authors), sessions held open across them, and tree histories (trashed directories, documents, a
 //! proposal branch), then `doc.create`/`dir.create` commands with random
@@ -19,6 +20,7 @@
 mod change;
 #[path = "../../../deve-ledger/tests/common/mod.rs"]
 mod common;
+mod control;
 mod edit;
 mod models;
 #[path = "../oracle/command.rs"]
