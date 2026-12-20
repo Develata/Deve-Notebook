@@ -163,6 +163,42 @@ impl World {
         Self::breaker(tree, doc).map(|n| (n, tree.contains_key(&n)))
     }
 
+    /// Tag `0x0010` at the current cut.
+    fn conflict(&self, c: &Call<'_>, doc: NodeId, conflict: Conflict) -> Detail {
+        let text_heads = Self::heads(&self.text_view(None, c.branch, doc));
+        Detail::BaseConflict(BaseConflict {
+            doc,
+            base: c.base.iter().copied().collect(),
+            current: self.doc_base(c.branch, doc).into_iter().collect(),
+            text_heads: text_heads.into_iter().collect(),
+            tree_heads: self.tree_heads(c.branch).into_iter().collect(),
+            conflict,
+        })
+    }
+
+    /// S2 §2.3's table: why a document that is not live in `C` is refused.
+    pub fn document_state(
+        &self,
+        c: &Call<'_>,
+        doc: NodeId,
+        tree_b: &Tree,
+        tree_c: &Tree,
+    ) -> Option<Decision> {
+        let refuse = |code, n| {
+            let detail = Self::positions(tree_b, tree_c, vec![doc, n]);
+            Some(Decision::Refused(code, detail))
+        };
+        match (Self::state(tree_b, doc), Self::state(tree_c, doc)) {
+            (_, None) => None,
+            (None, Some((n, true))) => {
+                let detail = self.conflict(c, doc, Conflict::MovedToTrash(n));
+                Some(Decision::Refused("BaseConflict:MovedToTrash", detail))
+            }
+            (Some(_), Some((n, true))) => refuse("TargetTrashed", n),
+            (_, Some((n, false))) => refuse("TargetUnplaced", n),
+        }
+    }
+
     /// `doc.edit`, in owner item 3 (d)'s order.
     /// `normalized` takes the splices after the diff and the slide, if it gets
     /// that far.
@@ -195,28 +231,11 @@ impl World {
             }
         }
 
-        // The document's state in C (S2 §2.3).
-        let text_c = self.text_view(None, c.branch, e.doc);
-        let (text_heads, tree_heads) = (Self::heads(&text_c), self.tree_heads(c.branch));
-        let conflict = |conflict| {
-            Detail::BaseConflict(BaseConflict {
-                doc: e.doc,
-                base: c.base.iter().copied().collect(),
-                current: self.doc_base(c.branch, e.doc).into_iter().collect(),
-                text_heads: text_heads.iter().copied().collect(),
-                tree_heads: tree_heads.iter().copied().collect(),
-                conflict,
-            })
-        };
-        match (Self::state(&tree_b, e.doc), Self::state(&tree_c, e.doc)) {
-            (_, None) => {}
-            (None, Some((n, true))) => {
-                let detail = conflict(Conflict::MovedToTrash(n));
-                return Decision::Refused("BaseConflict:MovedToTrash", detail);
-            }
-            (Some(_), Some((n, true))) => return refuse("TargetTrashed", vec![e.doc, n]),
-            (_, Some((n, false))) => return refuse("TargetUnplaced", vec![e.doc, n]),
+        if let Some(refusal) = self.document_state(c, e.doc, &tree_b, &tree_c) {
+            return refusal;
         }
+        let text_c = self.text_view(None, c.branch, e.doc);
+        let conflict = |conflict| self.conflict(c, e.doc, conflict);
 
         // The splices: as given without the no-ops, or the diff's hunks with
         // their slides, taken leftmost.

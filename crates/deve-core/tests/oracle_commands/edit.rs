@@ -161,7 +161,7 @@ impl Case {
     }
 
     /// The engine's document at the tip: the oracle's characters, by ID.
-    fn check_text(&mut self, on: BranchId, doc: NodeId) {
+    pub(crate) fn check_text(&mut self, on: BranchId, doc: NodeId) {
         self.check_text_at(on, doc, None);
     }
 
