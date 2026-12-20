@@ -2,12 +2,23 @@
 
 use std::fmt;
 
+pub(crate) const INVALID_PARAMS: &str = "InvalidParams";
+
+macro_rules! spelling {
+    ($code:ident) => {
+        stringify!($code)
+    };
+    ($code:ident $wire:literal) => {
+        $wire
+    };
+}
+
 macro_rules! codes {
     (
         $( $tag:literal => { $( $recorded:ident => $name:literal, )+ } )+
-        unrecorded { $( $unrecorded:ident, )+ }
+        unrecorded { $( $unrecorded:ident $(=> $wire:literal)?, )+ }
     ) => {
-        /// A P5 outcome code. A recorded code has exactly one S1 detail tag.
+        /// An outcome or protocol code. A recorded code has exactly one S1 detail tag.
         #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
         pub enum Code {
             $( $( #[doc = $name] $recorded, )+ )+
@@ -21,8 +32,8 @@ macro_rules! codes {
             pub const fn name(self) -> &'static str {
                 match self {
                     $( $( Self::$recorded => $name, )+ )+
-                    $( Self::$unrecorded => stringify!($unrecorded), )+
-                    Self::InvalidParams(_) => "InvalidParams",
+                    $( Self::$unrecorded => spelling!($unrecorded $($wire)?), )+
+                    Self::InvalidParams(_) => INVALID_PARAMS,
                 }
             }
 
@@ -31,6 +42,13 @@ macro_rules! codes {
                 match self {
                     $( $( Self::$recorded )|+ => Some($tag), )+
                     $( Self::$unrecorded )|+ | Self::InvalidParams(_) => None,
+                }
+            }
+
+            pub(crate) fn unrecorded(name: &str) -> Option<Self> {
+                match name {
+                    $( spelling!($unrecorded $($wire)?) => Some(Self::$unrecorded), )+
+                    _ => None,
                 }
             }
 
@@ -170,6 +188,63 @@ codes! {
         NotInitialized,
         UnknownAnchor,
         AnchorBranchMismatch,
+        ParseError,
+        InvalidRequest,
+        MethodNotFound,
+        MessageTooLarge,
+        InvalidCallId,
+        DuplicateCallId,
+        HelloRequired,
+        IncompatibleClient,
+        BindNotAllowed,
+        BadSessionProof,
+        RequestTooLarge,
+        AssemblyLimit,
+        UnknownUpload,
+        AssemblyBrokenGap => "AssemblyBroken:Gap",
+        AssemblyBrokenPartChanged => "AssemblyBroken:PartChanged",
+        AssemblyBrokenIdentityChanged => "AssemblyBroken:IdentityChanged",
+        AssemblyBrokenPartTooLarge => "AssemblyBroken:PartTooLarge",
+        AssemblyBrokenInvalidBase64 => "AssemblyBroken:InvalidBase64",
+        AssemblyBrokenIncomplete => "AssemblyBroken:Incomplete",
+        CreatingKeyMismatch,
+        DigestMismatch,
+        RepositoryMismatch,
+        SignRefused,
+        DeviceKeyUnavailable,
+        BuilderDefect,
+        SnapshotTooLarge,
+        CursorInvalidScopeMismatch => "CursorInvalid:ScopeMismatch",
+        CursorInvalidNewGeneration => "CursorInvalid:NewGeneration",
+        CursorInvalidPrefixMismatch => "CursorInvalid:PrefixMismatch",
+        CursorInvalidEvicted => "CursorInvalid:Evicted",
+        CursorInvalidAheadOfHead => "CursorInvalid:AheadOfHead",
+        CursorInvalidStateMismatch => "CursorInvalid:StateMismatch",
+        InvalidAck,
+        PageCursorInvalidFrontierUnknown => "PageCursorInvalid:FrontierUnknown",
+        PageCursorInvalidAliasesChanged => "PageCursorInvalid:AliasesChanged",
+        PageCursorInvalidReceiptChanged => "PageCursorInvalid:ReceiptChanged",
+        PageCursorInvalidWaitingExpired => "PageCursorInvalid:WaitingExpired",
+        FrontierRefExpired,
+        FrontierTooWide,
+        InvalidPath,
+        PathNotFound,
+        PathNotADirectory,
+        AmbiguousPath,
+        ResourceExhaustedVersions => "ResourceExhausted:Versions",
+        ResourceExhaustedSubscriptions => "ResourceExhausted:Subscriptions",
+        StoreCorrupt,
+        StoreIo,
+        CounterOverflow,
+        StoreStopped,
+        StoreMissing,
+        StoreLocked,
+        LocksUnsupported,
+        PinMismatch,
+        LimitsLowered,
+        DerivedMissing,
+        SchemaUnsupported,
+        EndpointRefused,
     }
 }
 
@@ -185,6 +260,12 @@ pub enum InvalidParamsReason {
 }
 
 impl InvalidParamsReason {
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
+        [Self::ReservedNode, Self::InvalidName, Self::MessageTooLong]
+            .into_iter()
+            .find(|r| r.name() == name)
+    }
+
     /// The reason name carried in the detail.
     pub const fn name(self) -> &'static str {
         match self {

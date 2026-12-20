@@ -4,7 +4,7 @@ use super::{COMMAND_FORM, REQUEST_VERSION, RequestError};
 use crate::{ActorId, BranchId, DocId, Frontier, IntentId, NodeId, OpId, RepoId};
 use std::{collections::BTreeSet, fmt, str};
 
-const METHOD_VERSION: u16 = 1;
+pub(crate) const METHOD_VERSION: u16 = 1;
 const SPLICES: u8 = 0x01;
 const WHOLE: u8 = 0x02;
 
@@ -191,12 +191,12 @@ impl<'a> CommandV1<'a> {
 
     pub(super) fn decode(bytes: &'a [u8]) -> Result<(RepoId, Self), DecodeError> {
         let mut r = Reader(bytes);
-        let version = u16::from_be_bytes(r.array()?);
-        if version != REQUEST_VERSION {
-            return Err(DecodeError::RequestVersion(version));
-        }
-        let repo = RepoId(r.array()?);
+        let repo = r.header()?;
         r.tag("request form", COMMAND_FORM)?;
+        Ok((repo, Self::decode_body(r)?))
+    }
+
+    pub(crate) fn decode_body(mut r: Reader<'a>) -> Result<Self, DecodeError> {
         let method = r.str()?;
         let version = u16::from_be_bytes(r.array()?);
         if version != METHOD_VERSION {
@@ -207,29 +207,54 @@ impl<'a> CommandV1<'a> {
         if !r.0.is_empty() {
             return Err(DecodeError::TrailingBytes);
         }
-        Ok((repo, Self { author, command }))
+        Ok(Self { author, command })
     }
 }
 
-impl<'a> Command<'a> {
-    /// The canonical method name.
-    pub const fn method(&self) -> &'static str {
-        match self {
-            Self::DocCreate { .. } => "doc.create",
-            Self::DirCreate { .. } => "dir.create",
-            Self::TreeRename { .. } => "tree.rename",
-            Self::TreeMove { .. } => "tree.move",
-            Self::TreeDelete { .. } => "tree.delete",
-            Self::TreeRestore { .. } => "tree.restore",
-            Self::DocEdit { .. } => "doc.edit",
-            Self::AnchorCreate { .. } => "anchor.create",
-            Self::UndoIntent { .. } => "undo.intent",
-            Self::RedoOps { .. } => "redo.ops",
-            Self::BranchAliasPut { .. } => "branch.alias.put",
-            Self::BranchAliasRemove { .. } => "branch.alias.remove",
+macro_rules! command_methods {
+    ($($method:ident => $name:literal,)+) => {
+        /// A durable v1 method, without its arguments.
+        #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+        pub enum CommandMethod {
+            $(#[doc = $name] $method,)+
         }
-    }
+        impl CommandMethod {
+            /// The canonical name in requests and on the wire.
+            pub const fn name(self) -> &'static str {
+                match self { $(Self::$method => $name,)+ }
+            }
+            /// Look up an exact, case-sensitive method name.
+            pub fn from_name(name: &str) -> Option<Self> {
+                match name { $($name => Some(Self::$method),)+ _ => None }
+            }
+        }
+        impl Command<'_> {
+            /// The method of this command.
+            pub const fn command_method(&self) -> CommandMethod {
+                match self { $(Self::$method { .. } => CommandMethod::$method,)+ }
+            }
+            /// The canonical method name.
+            pub const fn method(&self) -> &'static str { self.command_method().name() }
+        }
+    };
+}
 
+command_methods! {
+    DocCreate => "doc.create",
+    DirCreate => "dir.create",
+    TreeRename => "tree.rename",
+    TreeMove => "tree.move",
+    TreeDelete => "tree.delete",
+    TreeRestore => "tree.restore",
+    DocEdit => "doc.edit",
+    AnchorCreate => "anchor.create",
+    UndoIntent => "undo.intent",
+    RedoOps => "redo.ops",
+    BranchAliasPut => "branch.alias.put",
+    BranchAliasRemove => "branch.alias.remove",
+}
+
+impl<'a> Command<'a> {
     fn check_lengths(&self) -> Result<(), RequestError> {
         fn check(len: usize) -> Result<(), RequestError> {
             u32::try_from(len).map_err(|_| RequestError::Length)?;
@@ -375,73 +400,74 @@ impl<'a> Command<'a> {
     }
 
     fn decode_args(method: &str, r: &mut Reader<'a>) -> Result<Self, DecodeError> {
-        Ok(match method {
-            "doc.create" => Self::DocCreate {
-                parent: NodeId(r.array()?),
-                base: r.base()?,
-                name: r.str()?,
-            },
-            "dir.create" => Self::DirCreate {
-                parent: NodeId(r.array()?),
-                base: r.base()?,
-                name: r.str()?,
-            },
-            "tree.rename" => Self::TreeRename {
-                node: NodeId(r.array()?),
-                base: r.base()?,
-                name: r.str()?,
-            },
-            "tree.move" => Self::TreeMove {
-                node: NodeId(r.array()?),
-                base: r.base()?,
-                dst: NodeId(r.array()?),
-            },
-            "tree.delete" => Self::TreeDelete {
-                node: NodeId(r.array()?),
-                base: r.base()?,
-            },
-            "tree.restore" => Self::TreeRestore {
-                node: NodeId(r.array()?),
-                base: r.base()?,
-                dst: NodeId(r.array()?),
-            },
-            "doc.edit" => Self::DocEdit {
-                doc: NodeId(r.array()?),
-                base: r.base()?,
-                merge: r.flag("merge")?,
-                input: r.edit_input()?,
-            },
-            "anchor.create" => Self::AnchorCreate {
-                base: r.base()?,
-                name: r.str()?,
-                message: r.str()?,
-            },
-            "undo.intent" => Self::UndoIntent {
-                base: r.base()?,
-                target_author: ActorId(r.array()?),
-                target_intent: IntentId(r.array()?),
-            },
-            "redo.ops" => Self::RedoOps {
-                base: r.base()?,
-                targets: r.set32()?.collect(),
-            },
-            "branch.alias.put" => Self::BranchAliasPut {
-                name: r.str()?,
-                expected: if r.flag("option")? {
-                    Some(BranchId(r.array()?))
-                } else {
-                    None
+        Ok(
+            match CommandMethod::from_name(method).ok_or(DecodeError::UnknownMethod)? {
+                CommandMethod::DocCreate => Self::DocCreate {
+                    parent: NodeId(r.array()?),
+                    base: r.base()?,
+                    name: r.str()?,
                 },
-                to: BranchId(r.array()?),
-                intent: IntentId(r.array()?),
+                CommandMethod::DirCreate => Self::DirCreate {
+                    parent: NodeId(r.array()?),
+                    base: r.base()?,
+                    name: r.str()?,
+                },
+                CommandMethod::TreeRename => Self::TreeRename {
+                    node: NodeId(r.array()?),
+                    base: r.base()?,
+                    name: r.str()?,
+                },
+                CommandMethod::TreeMove => Self::TreeMove {
+                    node: NodeId(r.array()?),
+                    base: r.base()?,
+                    dst: NodeId(r.array()?),
+                },
+                CommandMethod::TreeDelete => Self::TreeDelete {
+                    node: NodeId(r.array()?),
+                    base: r.base()?,
+                },
+                CommandMethod::TreeRestore => Self::TreeRestore {
+                    node: NodeId(r.array()?),
+                    base: r.base()?,
+                    dst: NodeId(r.array()?),
+                },
+                CommandMethod::DocEdit => Self::DocEdit {
+                    doc: NodeId(r.array()?),
+                    base: r.base()?,
+                    merge: r.flag("merge")?,
+                    input: r.edit_input()?,
+                },
+                CommandMethod::AnchorCreate => Self::AnchorCreate {
+                    base: r.base()?,
+                    name: r.str()?,
+                    message: r.str()?,
+                },
+                CommandMethod::UndoIntent => Self::UndoIntent {
+                    base: r.base()?,
+                    target_author: ActorId(r.array()?),
+                    target_intent: IntentId(r.array()?),
+                },
+                CommandMethod::RedoOps => Self::RedoOps {
+                    base: r.base()?,
+                    targets: r.set32()?.collect(),
+                },
+                CommandMethod::BranchAliasPut => Self::BranchAliasPut {
+                    name: r.str()?,
+                    expected: if r.flag("option")? {
+                        Some(BranchId(r.array()?))
+                    } else {
+                        None
+                    },
+                    to: BranchId(r.array()?),
+                    intent: IntentId(r.array()?),
+                },
+                CommandMethod::BranchAliasRemove => Self::BranchAliasRemove {
+                    name: r.str()?,
+                    expected: BranchId(r.array()?),
+                    intent: IntentId(r.array()?),
+                },
             },
-            "branch.alias.remove" => Self::BranchAliasRemove {
-                name: r.str()?,
-                expected: BranchId(r.array()?),
-                intent: IntentId(r.array()?),
-            },
-            _ => return Err(DecodeError::UnknownMethod),
-        })
+        )
     }
 }
 
@@ -519,22 +545,30 @@ impl fmt::Display for DecodeError {
 
 impl std::error::Error for DecodeError {}
 
-struct Reader<'a>(&'a [u8]);
+pub(crate) struct Reader<'a>(pub(crate) &'a [u8]);
 
 impl<'a> Reader<'a> {
-    fn take(&mut self, len: usize) -> Result<&'a [u8], DecodeError> {
+    pub(crate) fn header(&mut self) -> Result<RepoId, DecodeError> {
+        let version = u16::from_be_bytes(self.array()?);
+        if version != REQUEST_VERSION {
+            return Err(DecodeError::RequestVersion(version));
+        }
+        Ok(RepoId(self.array()?))
+    }
+
+    pub(crate) fn take(&mut self, len: usize) -> Result<&'a [u8], DecodeError> {
         let (value, rest) = self.0.split_at_checked(len).ok_or(DecodeError::Length)?;
         self.0 = rest;
         Ok(value)
     }
 
-    fn array<const N: usize>(&mut self) -> Result<[u8; N], DecodeError> {
+    pub(crate) fn array<const N: usize>(&mut self) -> Result<[u8; N], DecodeError> {
         let (value, rest) = self.0.split_first_chunk().ok_or(DecodeError::Length)?;
         self.0 = rest;
         Ok(*value)
     }
 
-    fn count(&mut self, min_item_bytes: usize) -> Result<usize, DecodeError> {
+    pub(crate) fn count(&mut self, min_item_bytes: usize) -> Result<usize, DecodeError> {
         let count = u32::from_be_bytes(self.array()?) as usize;
         if count > self.0.len() / min_item_bytes {
             return Err(DecodeError::Length);
