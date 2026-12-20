@@ -7,6 +7,8 @@ obligations = [
   { spec = "docs/work/2-p6-wire.md#Errors", kind = "table", column = "Code" },
   { spec = "docs/work/2-p6-wire.md#Type `EndpointReason`", kind = "table", column = "Start code" },
   { spec = "crates/deve-model/src/code.rs#codes!", kind = "literals" },
+  { spec = "docs/work/2.md#Gate map", kind = "table", column = "Gate" },
+  { spec = "docs/work/2-p6.md#Scope", kind = "table", column = "#" },
 ]
 
 # Existing library and process test bindings
@@ -4383,6 +4385,22 @@ external = { artifact = "target/acceptance/{source_sha}/p5/v1-rerun.json", field
 
 # P6 — Host and local IPC
 
+# P6 — Final resource defaults with live connections
+
+[[flows]]
+id = "ipc_default_connections"
+outcome = "Given a finished host using the signed production defaults, clients observe the published limits in hello, reaching the connection reservation bound yields HTTP 503, and releasing a reservation lets a new client read the same repository without restarting the host."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Limits"
+quote = "The shipped defaults are set in part 9 and signed there."
+covers = ["H14", "O10"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
 # P6 — Exact protocol refusals and recovery
 
 [[flows]]
@@ -5104,7 +5122,7 @@ phase = "2"
 due = "P6"
 spec = "docs/work/2-s2.md#5.4 Credit and acknowledgements"
 quote = "It holds no hot replica and no unbounded queue, and never blocks the cache's eviction."
-covers = ["subscription-backpressure"]
+covers = ["subscription-backpressure", "H4"]
 state = "planned"
 mode = "automated"
 lane = "pr"
@@ -5376,7 +5394,7 @@ phase = "2"
 due = "P6"
 spec = "docs/work/2.md#Decisions needed (owner)"
 quote = "P6 refuses to start on one that supports none."
-covers = ["host-lock", "LocksUnsupported"]
+covers = ["host-lock", "LocksUnsupported", "H13"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
