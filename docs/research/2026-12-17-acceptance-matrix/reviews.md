@@ -93,3 +93,44 @@ CI 接入（含工具自身的 fmt、clippy、测试），从规格条款到矩�
 - 没有照做的：N1，`package::example/name` 和 `package::bench/name` 仍被 lint 拒绝，没有行用到；N4，单元测试失败信息与同名集成测试写法相同，不影响判定。
 - 记在 README 的限制：内联模块里的 `#[path]`、`cfg_attr` 写的路径、被 Git 忽略的包内模块源码，扫描器看不见，改动后仍可能 REUSED PASS。
 - Claude 的接收检查：评审的 51 个场景用修复后的程序全部重跑，只剩上面三种已写明的限制还会误判复用；五个新增或扩充的测试在 `55e164d2e` 的源码上失败，修复后通过。门禁结果见合入提交。
+
+## 第 3c 批：反向检查、阶段与工作项、多余 `inputs`、CI
+
+- 缘由：矩阵没有从规范指向行的检查，少一行没人发现；`phase` 与 `due` 各写各的；`inputs` 里重复声明了扫描器本来就记的文件；CI 不跑矩阵。
+- 设计：主会话批准后实现。
+- 实现：工具与 CI 由 Codex（gpt-6.3-astra，high）写；缺口分析和补行草案由 Codex（gpt-6.3-astra）写；Claude 复核、落行、修下面的 `kill` 缺陷。
+
+### 缺口前后计数
+
+| 义务来源 | 条目 | 改前缺 | 改后缺 |
+| --- | --- | --- | --- |
+| P6 线上规范的 Method、Push 标题（要求有 `ipc` 行） | 48 | 33 | 0 |
+| 错误码族（协议错误表、`EndpointReason`、`code.rs`） | 94 | 91 | 0 |
+| Gate map 的 A1–A4 | 4 | 0 | 0 |
+| P6 Scope 的 H1–H17 | 17 | 3（H4、H13、H14） | 0 |
+
+- 合计 127 项缺口。`planned` 从 187 增到 217，`required` 仍是 204，没有升级任何行。
+- 新增 30 行：方法与推送流程 13 行，协议拒绝 6 行，H14 一行，为已有而未绑定的 ledger、store 测试补 10 行。
+- 91 个错误码族的落点：41 个加在已绑定测试、且测试断言该码的行上；20 个加在行文本点名该码、还没有测试的 `planned` 行上；24 个由新的 ledger、store 行承载（含 `EmptyUndo`、`InvalidRevert`，由 `table_order` 的记录型 fixture 断言）；6 个由新的协议拒绝行承载。
+
+### 覆盖按族计，触发条件不在检查内
+
+- 多个触发条件都已断言：`NodeNotPlaced`（node、parent、dst）、`NodeChanged`（name、parent）、`NotADirectoryTarget`（parent、dst）、`BaseConflict`（RunBroken、GapBroken、AmbiguousSlide、MovedToTrash）、`SigningRefused` 与 `AliasNotAuthorized`（Revoked、LeaseExpired、NoGrant）、`InvalidAnchor`（NotInPast、NotAntichain、NotVisible）、`Unauthorized`（九个子码）。
+- `StoreCorrupt`、`StoreStopped`、`DeviceKeyUnavailable` 在库测试里经辅助函数按 Rust 错误变体断言，不是按线上字符串。
+- `Malformed` 有 41 个子码，矩阵只绑定了 `grantee`；32 个有未绑定的真实拒绝测试；`branch`、`author`、`intent`、`len`、`new_parent`、`target_author`、`target_intent`、`lease_term` 只核对过名字映射。
+- 还没有找到断言的：`AssemblyBroken` 的 Gap、IdentityChanged、PartTooLarge、InvalidBase64；`CursorInvalid` 的 ScopeMismatch、NewGeneration、AheadOfHead；`EndpointRefused` 里 ACL 以外的原因；`BindNotAllowed` 的 AlreadySent；普通 JSON-RPC 调用的 `MethodNotFound`。
+
+### 待定
+
+- 20 个族只靠 `planned` 行的文本认领，这比“测试断言该码才加键”宽。
+- 10 条 ledger、store 行记为 `due = "P6"`，P6 的分工里还没有认领者。
+- P5-6 的 undo、redo 行正在由别处修改，本批没动：`engine_redo_empty` 可以加 `InvalidRevert`，`engine_control_priority_target` 的文本点名了 `EmptyUndo` 和 `InvalidRevert`。
+- 闸门与工作项的配对（Gate map 的第二列）不检查。
+
+### 多余的 `inputs`
+
+删掉 421 处声明（7 个向量文件）。lint 只在扫描器已经记下该文件时报告，所以每行指纹覆盖的文件不变；另对 7 个文件各改一个字节，指纹随之改变。
+
+### `kill` 缺陷（Linux 预演发现，改动前就有）
+
+命令行超时用 `/bin/kill -KILL -<pgid>` 清理进程组。在 Ubuntu 24.04 的 procps-ng 4.0.4 上跟踪系统调用：组号 5163 变成 `kill(-5)`，组号 15163 变成 `kill(-1)`，即杀掉该用户的全部进程；超时的管道本身没有停。加 `--` 后两者都按整组号调用。已有的超时测试在 Linux 上不加 `--` 即失败。macOS 的 `/bin/kill` 接受两种写法。
