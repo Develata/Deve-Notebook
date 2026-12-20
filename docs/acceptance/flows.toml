@@ -1265,7 +1265,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "alias::al1_al2_al3" },
   { binary = "deve-core::commands", test = "anchor::ac1_ac2_ac3_bytes_and_reopen" },
@@ -1863,7 +1862,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "control::vectors::same_intent_two_authors_inside_base" },
   { binary = "deve-core::commands", test = "control::vectors::stale_intent_and_restored_identities" },
@@ -1883,7 +1881,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "control::vectors::concurrent_undos_and_one_revert" },
   { binary = "deve-core::commands", test = "control::vectors::stale_intent_and_restored_identities" },
@@ -1903,7 +1900,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "control::multi::mixed_flags_and_next_base_resend" },
 ]
@@ -2454,7 +2450,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 control = { spec = "docs/work/2-p5.md#P5-6 step 5, undo and redo (2026-12-20)", quote = "a duplicate control op exempt from the liveness check" }
 tests = [
   { binary = "deve-core::oracle_commands", test = "control::an_edit_and_its_trash_there_and_back" },
@@ -2495,7 +2490,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core", test = "command::control::tests::capacity_defers_other_errors_stop" },
   { binary = "deve-core", test = "command::control::tests::document_witnesses_before_minimization" },
@@ -3139,7 +3133,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "control::priority::containment" },
 ]
@@ -3158,7 +3151,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "control::priority::target" },
 ]
@@ -3177,7 +3169,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "control::priority::authorization" },
 ]
@@ -3196,7 +3187,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "control::priority::g9" },
   { binary = "deve-core::commands", test = "control::priority::g9_every_body_before_any_preview" },
@@ -3216,7 +3206,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "control::multi::dead_in_both_reason_from_t0" },
   { binary = "deve-core::commands", test = "control::priority::preview" },
@@ -3236,7 +3225,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "control::priority::clock" },
 ]
@@ -3584,7 +3572,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "control::multi::create_undo_redo_and_duplicate_refusal" },
 ]
@@ -3603,7 +3590,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "control::multi::create_undo_redo_and_duplicate_refusal" },
 ]
@@ -3622,7 +3608,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "control::multi::trash_undo_redo" },
   { binary = "deve-core::oracle_commands", test = "control::an_edit_and_its_trash_there_and_back" },
@@ -3642,7 +3627,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "control::multi::trash_undo_redo" },
   { binary = "deve-core::oracle_commands", test = "control::an_edit_and_its_trash_there_and_back" },
@@ -3662,7 +3646,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "control::multi::unrelated_directory" },
 ]
@@ -3681,7 +3664,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "control::multi::e12_unplaced_in_base_trashed_now" },
   { binary = "deve-core::oracle_commands", test = "control::unplaced_in_the_base_and_trashed_now" },
@@ -3869,7 +3851,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "control::branches::highest_grant_across_dags" },
 ]
@@ -3944,7 +3925,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "control::un1_and_rd1" },
 ]
@@ -3963,7 +3943,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 control = { spec = "docs/work/2-p5.md#The oracle (Claude) and the tests", quote = "a `Revert` taken as an undo candidate" }
 tests = [
   { binary = "deve-core::commands", test = "control::vectors::candidate_kinds_and_invalid_reverts" },
@@ -3983,7 +3962,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "control::multi::create_undo_redo_and_duplicate_refusal" },
   { binary = "deve-core::commands", test = "control::trial::duplicate_and_resend_after_revocation" },
