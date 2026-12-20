@@ -4380,6 +4380,153 @@ external = { artifact = "target/acceptance/{source_sha}/p5/v1-rerun.json", field
 
 # P6 — Host and local IPC
 
+# P6 — Existing ledger and store refusal tests awaiting matrix bindings
+
+[[flows]]
+id = "ledger_fixture_outcomes"
+outcome = "Given the frozen B5 fixtures in table order, delivering each signed frame produces its specified admission, copy refusal or rejection including the exact authorization reason, and the final ledger snapshot agrees with independent replay."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/1b-b5.md#Tests and acceptance (implementation, after sign-off)"
+quote = "**Fixtures:** every row of §F, plus the S5-1 replay assertion."
+covers = [
+  "UnsupportedRules", "ReservedKind", "WrongRepository",
+  "DependsOnRejected", "WrongParentDag", "BranchViolation",
+  "UnknownDocument", "InvalidRevocation", "Unauthorized",
+  "UnknownNode", "NotADirectory", "EmptyUndo", "InvalidRevert",
+]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "ledger_empty_payload"
+outcome = "Given an otherwise valid insert or delete, encoding an empty insert or a zero-length delete and decoding its body returns EmptyOperation in both cases."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/1b-b5.md#Encoding vectors"
+quote = "an empty insert, and a delete with `len = 0` (`EmptyOperation`)"
+covers = ["EmptyOperation"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "ledger_reserved_child"
+outcome = "Given a move whose resolved child is ROOT or TRASH, static validation returns ReservedNode for an existing child and for an injected creating op ID, while a legal child remains valid."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/1b-b5.md#Encoding vectors"
+quote = "an `Existing(ROOT)` child, and a `New` move whose injected `OpId` is `TRASH`"
+covers = ["ReservedNode"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "ledger_upgrade_dependency"
+outcome = "Given a parked rules-1 op with an unsupported rules-2 dependency, enabling the simulated decoder and delivering the dependency leaves the dependent rejected with RulesVersionRegression on a fresh state lookup."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/1b-b5.md#F. Fixtures"
+quote = "`n3`, a rules-1 op depending on the rules-2 `n2`, is then `RulesVersionRegression`"
+covers = ["RulesVersionRegression"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "ledger_hold_chain"
+outcome = "Given a capacity-held op and a dependent with another missing dependency, the dependent and its successor report DependsOnHeld, and fresh state reads after a limit raise show both parked until the missing dependency arrives."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/1b-b5.md#A.7 Outcomes and the pipeline"
+quote = "a recorded rejection, then a hold, then a missing dependency"
+covers = ["DependsOnHeld"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "store_rejected_dependency"
+outcome = "Given a dependency seen only in a rejected entry of one creating key, a dependent request gets DependsOnRejectedRequest for that key even when held, another key can wait, and admission elsewhere permits a fresh request while preserving the old receipt."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#1.11 Tests this section asks of later items"
+quote = "`DependsOnRejectedRequest`, including a dependency rejected at stages 2–4"
+covers = ["DependsOnRejectedRequest"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "store_counter_stop"
+outcome = "Given an exhausted commit counter, settling a signed entry returns CounterOverflow and stops the handle, and reopening finds the original ledger tables and no partial request record."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s1.md#§3 Primary tables"
+quote = "It is a stable error that stops the host (`CounterOverflow`)"
+covers = ["CounterOverflow"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "store_open_refusals"
+outcome = "Following one store from an absent database through creation and successive opens, ordinary open reports StoreMissing before creation, PinMismatch for the wrong repository and SchemaUnsupported with the found version for an unsupported schema."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s1.md#§1 Files, opening and isolation"
+quote = "`meta.repo` must equal the pinned `RepoId` (`PinMismatch`)."
+covers = ["StoreMissing", "PinMismatch", "SchemaUnsupported"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "store_lower_limit"
+outcome = "Given persisted replica limits and a held op, reopening with any lower component returns LimitsLowered even beside a higher component, and a later legal raise admits the held op and persists the raised limits."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s1.md#§6 Persistent B5 state"
+quote = "If any component is lower, the open is refused (`LimitsLowered`), whatever the others are."
+covers = ["LimitsLowered"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "store_derived_open"
+outcome = "Given a store with a missing admission projection or one whose row count differs from dag_log in either direction, ordinary reopen returns DerivedMissing, including a missing table when dag_log is empty."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p5.md#P5-2: the derived tables (`deve-ledger` store)"
+quote = "On a miss it refuses with `StoreError::DerivedMissing`"
+covers = ["DerivedMissing"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
 # P6 — Observable IPC command and stream flows
 
 [[flows]]
