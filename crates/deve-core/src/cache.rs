@@ -80,6 +80,35 @@ pub struct ViewWork {
     pub updates: u64,
 }
 
+/// One resident view. Only the live MAIN tree is exempt from the LRU budget.
+#[cfg(feature = "testkit")]
+#[derive(Debug, Eq, PartialEq)]
+pub struct CacheCharge {
+    /// View branch.
+    pub branch: BranchId,
+    /// Tree or document.
+    pub scope: Scope,
+    /// The immutable key for a fixed view, or None for a live view.
+    pub fixed: Option<Frontier>,
+    /// Estimated bytes, including the viewer and fixed key where present.
+    /// Only the exempt MAIN tree may exceed the charge representation.
+    pub bytes: Option<u64>,
+}
+
+/// Point-in-time accounting, independent of the judging replica cache.
+#[cfg(feature = "testkit")]
+#[derive(Debug, Eq, PartialEq)]
+pub struct CacheCharges {
+    /// Configured LRU limit in bytes.
+    pub budget: u64,
+    /// Actual LRU accounting, excluding the live MAIN tree.
+    pub charged: u128,
+    /// Including the live MAIN tree, unless its charge overflowed.
+    pub resident: Option<u128>,
+    /// All resident views, including fixed versions and the live MAIN tree.
+    pub entries: Vec<CacheCharge>,
+}
+
 pub(crate) struct Views {
     budget: u64,
     bytes: u128,
@@ -492,6 +521,43 @@ impl Views {
                 .collect::<Result<Vec<_>>>()
         })?;
         Ok(CommitEvent::from_commit(commit, views))
+    }
+
+    #[cfg(feature = "testkit")]
+    pub(crate) fn charges(&self) -> CacheCharges {
+        let mut entries = Vec::with_capacity(self.entries.len() + usize::from(self.main.is_some()));
+        let mut resident = Some(self.bytes);
+        if let Some(main) = &self.main {
+            let bytes = main.charge();
+            resident = bytes.map(|n| self.bytes + u128::from(n));
+            entries.push(CacheCharge {
+                branch: BranchId::MAIN,
+                scope: Scope::Tree,
+                fixed: None,
+                bytes,
+            });
+        }
+        for (key, entry) in &self.entries {
+            let (&(target, branch), fixed) = match key {
+                Live(key) => (key, None),
+                Fixed(key, frontier) => (key, Some(frontier.as_ref().clone())),
+            };
+            entries.push(CacheCharge {
+                branch,
+                scope: match target {
+                    ViewTarget::Tree => Scope::Tree,
+                    ViewTarget::Doc(doc) => Scope::Document(doc),
+                },
+                fixed,
+                bytes: entry.charge,
+            });
+        }
+        CacheCharges {
+            budget: self.budget,
+            charged: self.bytes,
+            resident,
+            entries,
+        }
     }
 
     #[cfg(feature = "testkit")]

@@ -1,5 +1,7 @@
 //! Committed read snapshots, with a close barrier and the shared stop.
 
+#[cfg(feature = "testkit")]
+use super::Point;
 use super::disk::{ReadRows, Tab};
 use super::lifecycle::Versions;
 use super::reach::{Index, Query};
@@ -40,7 +42,7 @@ impl DatabaseOwner {
         repo: RepoId,
         stopped: &Arc<Stop>,
         versions: &Versions,
-        _site: &'static str,
+        #[cfg(feature = "testkit")] sites: (Point, Point),
     ) -> Reader {
         Reader {
             db: Arc::downgrade(self.db.as_ref().expect("open database")),
@@ -49,7 +51,7 @@ impl DatabaseOwner {
             versions: versions.clone(),
             repo,
             #[cfg(feature = "testkit")]
-            site: _site,
+            sites,
         }
     }
 
@@ -63,9 +65,9 @@ impl DatabaseOwner {
             state.closed = true;
             #[cfg(feature = "testkit")]
             {
-                super::crash::barrier("reader_close", "closed");
+                super::crash::barrier(Point::ReaderCloseClosed);
                 #[cfg(feature = "store-metrics")]
-                super::crash::barrier("metrics_close", "closed");
+                super::crash::barrier(Point::MetricsCloseClosed);
             }
             drop(
                 self.gate
@@ -106,7 +108,7 @@ pub struct Reader {
     pub(super) versions: Versions,
     pub(super) repo: RepoId,
     #[cfg(feature = "testkit")]
-    site: &'static str,
+    sites: (Point, Point),
 }
 
 struct InFlight<'a> {
@@ -133,7 +135,7 @@ impl Reader {
         }
         self.stopped.active()?;
         #[cfg(feature = "testkit")]
-        super::crash::barrier(self.site, "admission");
+        super::crash::barrier(self.sites.0);
         let db = self.db.upgrade().ok_or(StoreError::StoreStopped)?;
         state.in_flight += 1;
         Ok(InFlight {
@@ -159,7 +161,7 @@ impl Reader {
             let marker = begin();
             let txn = flight.db.as_ref().expect("admitted read").begin_read()?;
             #[cfg(feature = "testkit")]
-            super::crash::barrier(self.site, "snapshot");
+            super::crash::barrier(self.sites.1);
             read(&txn, marker)
         })())
     }
@@ -329,7 +331,12 @@ impl ReadCut<'_> {
 impl Store {
     /// Makes a read handle without keeping the database open after close.
     pub fn reader(&self) -> Reader {
-        self.db
-            .reader(self.repo, &self.stopped, &self.versions, "reader")
+        self.db.reader(
+            self.repo,
+            &self.stopped,
+            &self.versions,
+            #[cfg(feature = "testkit")]
+            (Point::ReaderAdmission, Point::ReaderSnapshot),
+        )
     }
 }

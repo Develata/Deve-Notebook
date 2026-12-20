@@ -1,5 +1,7 @@
 //! Delivery judgments, fixpoint and replica effects, inside one transaction.
 
+#[cfg(feature = "testkit")]
+use super::Point;
 use super::bytes;
 use super::commits::{Commit, CommitInfo};
 use super::disk::{self, Key, OpRecord, Rows, Tab, Value, WriteRows};
@@ -219,6 +221,8 @@ impl<'a, 'db> Engine<'a, 'db> {
 
     fn judge(&mut self, id: OpId, op: &Op) -> Result<(State, Option<Level>)> {
         #[cfg(feature = "testkit")]
+        let _phase = Point::JudgmentBegin.enter();
+        #[cfg(feature = "testkit")]
         if self.trial.is_some() && super::command::forced_parked(id) {
             return Ok((State::Parked, None));
         }
@@ -300,7 +304,7 @@ impl<'a, 'db> Engine<'a, 'db> {
                         let load = || self.settings.observations.load(load);
                         let text = load()?;
                         #[cfg(feature = "testkit")]
-                        super::crash::barrier("judge_text", "install");
+                        super::crash::barrier(Point::JudgeTextInstall);
                         text
                     });
                 }
@@ -352,14 +356,11 @@ impl<'a, 'db> Engine<'a, 'db> {
         };
         #[cfg(feature = "testkit")]
         if applied.is_ok() && op.target != Target::Repository {
-            super::crash::barrier(
-                if self.trial.is_some() {
-                    "trial_apply"
-                } else {
-                    "apply"
-                },
-                "after",
-            );
+            super::crash::barrier(if self.trial.is_some() {
+                Point::TrialApplyAfter
+            } else {
+                Point::ApplyAfter
+            });
         }
         Ok(match applied {
             Ok(()) => (State::Admitted, level),
@@ -465,7 +466,7 @@ impl<'a, 'db> Engine<'a, 'db> {
             self.rows.put(Tab::Ops, &id.0, &record.encode())?;
             self.wake(id, state, &mut queue)?;
             #[cfg(feature = "testkit")]
-            super::crash::barrier("fixpoint", "after");
+            super::crash::barrier(Point::FixpointAfter);
         }
         Ok(())
     }
@@ -519,6 +520,8 @@ impl<'a, 'db> Engine<'a, 'db> {
         clock: Clock<'_>,
         retained_bytes: u64,
     ) -> Result<(u64, ReturnedText, Option<CommitInfo>)> {
+        #[cfg(feature = "testkit")]
+        let _phase = Point::CommitInfoBegin.enter();
         let (retained, info) =
             self.commit
                 .write_with_info(&mut self.rows, clock, retained_bytes)?;
@@ -570,7 +573,11 @@ pub(super) fn project_admission(
     )?;
     rows.put(Tab::Intents, &disk::intent_key(op, id), &[])?;
 
+    #[cfg(feature = "testkit")]
+    let index_admission = Point::IndexAdmissionBegin.enter();
     super::reach::admit(rows, id, op)?;
+    #[cfg(feature = "testkit")]
+    drop(index_admission);
     if crate::views::has_view(op.target) {
         let prefix = disk::heads_prefix(op.target, op.branch);
         for parent in op.parents.iter() {
@@ -686,7 +693,7 @@ impl Text {
             // The engine drops that replica and ignores any reported changes.
             if !room {
                 #[cfg(feature = "testkit")]
-                super::crash::barrier("text_hold", "after");
+                super::crash::barrier(Point::TextHoldAfter);
                 return Ok(Err(ReplayError::CapacityExceeded(event.id)));
             }
             self.totals = next;

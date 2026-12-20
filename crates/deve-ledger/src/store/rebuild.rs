@@ -1,5 +1,7 @@
 //! Atomic rebuild of derived rows, using primary data only.
 
+#[cfg(feature = "testkit")]
+use super::Point;
 use super::bytes;
 use super::commits::{self, GENERATION};
 use super::disk::{self, DocRow, Key, OpRecord, ReadRows, Rows, Tab, Value, WriteRows};
@@ -61,7 +63,7 @@ impl Store {
             let load = || self.observations.load(load);
             let tree = load()?;
             #[cfg(feature = "testkit")]
-            super::crash::barrier("rebuild_tree", "install");
+            super::crash::barrier(Point::RebuildTreeInstall);
             Ok(tree)
         })();
         self.write_exit(tree.is_err());
@@ -94,7 +96,7 @@ pub(super) fn rebuild(
         txn.delete_table(tab.definition())?;
     }
     #[cfg(feature = "testkit")]
-    super::crash::barrier("derived_drop", "after");
+    super::crash::barrier(Point::DerivedDropAfter);
     let held = {
         let mut rows = WriteRows::write(&txn)?;
         super::reach::reset(&mut rows)?;
@@ -106,10 +108,10 @@ pub(super) fn rebuild(
         )?;
         super::requests::rebuild_claims(&mut rows)?;
         #[cfg(feature = "testkit")]
-        super::crash::barrier("rebuild_claims", "after");
+        super::crash::barrier(Point::RebuildClaimsAfter);
         commits::reset(&mut rows, old, entropy)?;
         #[cfg(feature = "testkit")]
-        super::crash::barrier("rebuild_generation", "after");
+        super::crash::barrier(Point::RebuildGenerationAfter);
         super::reads::held_docs(&rows)?
     };
     #[cfg(feature = "testkit")]
@@ -256,7 +258,7 @@ fn reproject(
         };
         project_admission(rows, id, &op, level)?;
         #[cfg(feature = "testkit")]
-        super::crash::barrier("reproject", "after");
+        super::crash::barrier(Point::ReprojectAfter);
         for child in weight.children {
             let pending = &mut dag
                 .get_mut(&child)

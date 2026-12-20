@@ -45,6 +45,7 @@ thread_local! {
 }
 
 pub(in crate::store) fn active() -> bool {
+    crate::store::crash::count_check(|counts| counts.profile_active += 1);
     PROFILE.with_borrow(Option::is_some)
 }
 

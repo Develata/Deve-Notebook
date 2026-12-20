@@ -405,6 +405,7 @@ pub(super) fn replay_past_read(event: OpId, candidate: OpId, query: QueryWork) {
 }
 
 pub(super) fn counting_judgment() -> bool {
+    crate::store::crash::count_check(|counts| counts.counting_judgment += 1);
     JUDGMENT.with_borrow(Option::is_some)
 }
 
@@ -440,6 +441,7 @@ pub(super) fn judgment_error(error: &deve_crdt::LogCorrupt) {
 }
 
 pub(super) fn counting_load() -> bool {
+    crate::store::crash::count_check(|counts| counts.counting_load += 1);
     LOAD.with_borrow(Option::is_some)
 }
 

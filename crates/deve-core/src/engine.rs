@@ -75,6 +75,8 @@ impl Engine {
             self.views.miss(commit);
             return Ok(());
         }
+        #[cfg(feature = "testkit")]
+        let _events = crate::Point::EventsBegin.enter();
         let events = match self.views.update(&self.reader, commit) {
             Ok(events) => events,
             Err(error) => {
@@ -262,6 +264,16 @@ impl Engine {
     /// Lower the coverage probes after which a control walks its base.
     pub fn test_set_probe_bound(&mut self, probes: usize) {
         self.edit_limits.probes = probes;
+    }
+
+    /// Take and reset the store's A3 counters. Enable Options::a3_counting at open.
+    pub fn test_take_a3_counters(&self) -> deve_ledger::store::Counters {
+        self.store.take_a3_counters()
+    }
+
+    /// Snapshot the resident view charges without touching LRU order.
+    pub fn test_cache_charges(&self) -> crate::CacheCharges {
+        self.views.charges()
     }
 
     /// Replace the clock for subsequent commands.
