@@ -98,15 +98,19 @@ missing heading, column or block, or a source with no keys gives
 `obligation_source`.
 
 For both extracted keys and `covers`, the family is the text before the
-first `:` or `{`, or the whole key if neither occurs. One row in any state
-covering that family suffices. When `surface` is set, the same row must
-have that surface. Lint reports `uncovered_obligation` once per missing
-family and surface. Obligation findings fail the run but leave unrelated
-rows runnable.
+first `:` or `{`, or the whole key if neither occurs. Lint does not check
+individual sub-codes. One row in any state covering any sub-code satisfies
+the family.
+An injected fault may stand behind a key only for a code that no input can
+cause, and the row's outcome names the injection; a code that an input can
+cause needs that input.
 
-The matrix declares the error table and the start codes with no surface,
-so a library or engine row covers them. Lint does not list the codes that
-no `ipc` or `cli` row names.
+An obligation accepts one surface name (`surface = "ipc"`) or a non-empty
+array of distinct names (`surface = ["ipc", "cli"]`). The row covering the
+family must use one of the listed surfaces. Omit `surface` to accept any
+surface. Lint reports `uncovered_obligation` once per missing family and
+set of alternatives, naming the allowed surfaces. Obligation findings fail
+the run but leave unrelated rows runnable.
 
 ## Verification ladder (D64)
 

@@ -251,6 +251,15 @@ fn configured_limits_compare_every_component_and_raise_atomically() {
     };
     let store = Store::open(path, repo("R1"), Options { limits, ..options }, NO_TIME).unwrap();
     assert_eq!(store.state(&big.id).unwrap(), Some(State::Admitted));
+    store.close().unwrap();
+
+    // Check the old limits before a second open could apply the raise again.
+    assert!(matches!(
+        Store::open(path, repo("R1"), options, NO_TIME),
+        Err(StoreError::LimitsLowered)
+    ));
+    let store = Store::open(path, repo("R1"), Options { limits, ..options }, NO_TIME).unwrap();
+    assert_eq!(store.state(&big.id).unwrap(), Some(State::Admitted));
     assert_eq!(
         table_value(&store, "meta", b"limits"),
         versioned(&[10u64.to_be_bytes(), 4u64.to_be_bytes(), 10u64.to_be_bytes()].concat())
