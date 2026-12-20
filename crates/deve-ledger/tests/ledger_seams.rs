@@ -275,3 +275,166 @@ fn lock_probe_refuses_open_and_recovery_before_writes() {
         assert!(bytes() == original);
     }
 }
+
+mod author {
+    use super::*;
+    use deve_ledger::store::identity::{AuthorGrants, AuthorRead, Cut, Grants};
+    use deve_model::{ActorId, IntentId, Payload};
+    use proptest::prelude::*;
+    use std::collections::BTreeSet;
+
+    fn check_order(rows: &[(u32, bool, Vec<u8>)]) -> AuthorRead {
+        let mut grants = AuthorGrants::default();
+        let mut live = 0;
+        let mut distinct = BTreeSet::new();
+        for (_, revoked, ids) in rows {
+            let actors = ids.iter().map(|id| ActorId([*id; 32]));
+            if !revoked {
+                live += 1;
+                distinct.extend(actors.clone());
+            }
+            assert_eq!(grants.add(*revoked, actors).is_break(), distinct.len() > 1);
+            assert_eq!(
+                grants.read(),
+                AuthorRead {
+                    has_grant: live > 0,
+                    author: (distinct.len() == 1).then(|| *distinct.first().unwrap()),
+                }
+            );
+        }
+        grants.read()
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::default() })]
+        #[test]
+        fn any_grant_order_matches_set(mut rows in prop::collection::vec(
+            (any::<u32>(), any::<bool>(), prop::collection::vec(1u8..5, 0..5)), 0..20
+        )) {
+            let expected = check_order(&rows);
+            rows.sort_by_key(|row| row.0);
+            prop_assert_eq!(check_order(&rows), expected);
+        }
+    }
+
+    #[test]
+    fn empty_live_grant_counts_without_an_actor() {
+        let mut grants = AuthorGrants::default();
+        assert!(grants.add(true, [support::actor("B")]).is_continue());
+        assert!(!grants.read().has_grant);
+        assert!(grants.add(false, []).is_continue());
+        assert_eq!(
+            grants.read(),
+            AuthorRead {
+                has_grant: true,
+                author: None
+            }
+        );
+        assert!(grants.add(false, [support::actor("A")]).is_continue());
+        assert_eq!(grants.read().author, Some(support::actor("A")));
+    }
+
+    fn grant(w: &World, id: u64, actor: &str) -> Signed {
+        let mut op = w.get("g2").op.clone();
+        op.intent = IntentId::from_u64(id);
+        let Payload::Grant(g) = &mut op.payload else {
+            unreachable!()
+        };
+        g.authors[0].actor = support::actor(actor);
+        g.lease_term = 1;
+        harness::signed(op, "R")
+    }
+
+    fn revoke(w: &World, id: u64, grant: &Signed) -> Signed {
+        let mut op = w.get("r1").op.clone();
+        op.intent = IntentId::from_u64(id);
+        op.parents = [grant.id].into();
+        let Payload::Revocation(r) = &mut op.payload else {
+            unreachable!()
+        };
+        r.grant = grant.id;
+        harness::signed(op, "R")
+    }
+
+    #[test]
+    fn tip_and_accumulator_agree_through_revocations() {
+        let dir = Directory::new();
+        let mut store = create(&dir);
+        let w = World::build();
+        let a = grant(&w, 1001, "A");
+        let again = grant(&w, 1002, "A");
+        let b = grant(&w, 1003, "B");
+        let other = grant(&w, 1004, "B");
+        let check = |store: &Store, live: bool, unique: Option<&str>| {
+            let k = key("K");
+            let rows = store
+                .identity_cut(&Cut::Tip, Grants::Key(k))
+                .unwrap()
+                .grants;
+            let mut grants = AuthorGrants::default();
+            for row in rows {
+                if grants
+                    .add(
+                        !row.revocations.is_empty(),
+                        row.grant.authors.into_iter().map(|a| a.actor),
+                    )
+                    .is_break()
+                {
+                    break;
+                }
+            }
+            assert_eq!(
+                grants.read(),
+                AuthorRead {
+                    has_grant: live,
+                    author: unique.map(support::actor)
+                }
+            );
+            assert_eq!(store.identity_author(k).unwrap(), grants.read());
+        };
+        deliver(&mut store, w.get("g1")); // unrelated key
+        check(&store, false, None);
+        for (op, live, actor) in [
+            (&a, true, Some("A")),
+            (&again, true, Some("A")),
+            (&b, true, None),
+            (&revoke(&w, 1005, &b), true, Some("A")),
+            (&other, true, None),
+            (&revoke(&w, 1006, &a), true, None),
+            (&revoke(&w, 1007, &again), true, Some("B")),
+            (&revoke(&w, 1008, &other), false, None),
+        ] {
+            deliver(&mut store, op);
+            check(&store, live, actor);
+        }
+    }
+
+    #[test]
+    fn skips_revoked_bodies_and_stops_before_later_rows() {
+        let dir = Directory::new();
+        let mut store = create(&dir);
+        let w = World::build();
+        let revoked = w.get("g2");
+        deliver(&mut store, revoked);
+        deliver(&mut store, w.get("r1"));
+        let k = key("K");
+        // A revoked body is never needed, even when it is the only grant.
+        store.test_edit_raw_row("ops", &revoked.id.0, None).unwrap();
+        assert!(!store.identity_author(k).unwrap().has_grant);
+        deliver(&mut store, &grant(&w, 1001, "A"));
+        deliver(&mut store, &grant(&w, 1002, "B"));
+        // An invalid index key sorts after the two decisive grant IDs.
+        let mut invalid = k.0.to_vec();
+        invalid.extend_from_slice(&[0xff; 33]);
+        store
+            .test_edit_raw_row("grants_by_grantee", &invalid, Some(&[]))
+            .unwrap();
+        assert_eq!(
+            store.identity_author(k).unwrap(),
+            AuthorRead {
+                has_grant: true,
+                author: None
+            }
+        );
+    }
+}

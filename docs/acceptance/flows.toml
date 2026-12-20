@@ -6163,6 +6163,28 @@ tests = [
 ]
 
 [[flows]]
+id = "ledger_author_rule"
+outcome = "Grants in any order give the same live-grant flag and unique author as the ledger at tip, ignoring revoked grants."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#What the engine and the ledger must give (**O8**)"
+quote = "Given one key's admitted grants with their revocation status, ignore revoked grants. Return `AuthorRead` with `has_grant` for any remaining grant and an author only for exactly one distinct actor across them."
+covers = ["N9"]
+state = "required"
+mode = "automated"
+lane = "pr"
+features = ["deve-ledger/store", "deve-ledger/testkit"]
+control = { spec = "docs/work/2-p6.md#The ledger seams (N8, N9, N2)", quote = "**N9:** count a revoked grant as a live one." }
+tests = [
+  { binary = "deve-ledger::ledger_seams", test = "author::any_grant_order_matches_set" },
+  { binary = "deve-ledger::ledger_seams", test = "author::empty_live_grant_counts_without_an_actor" },
+  { binary = "deve-ledger::ledger_seams", test = "author::tip_and_accumulator_agree_through_revocations" },
+  { binary = "deve-ledger::ledger_seams", test = "author::skips_revoked_bodies_and_stops_before_later_rows" },
+]
+
+[[flows]]
 id = "ipc_empty_frames"
 outcome = "On an initialized store the widest entry of empty frames gets its recorded rejection through a multipart write, within the memory part 4a allows, and the host goes on."
 surface = "ipc"
