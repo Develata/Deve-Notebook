@@ -111,8 +111,10 @@ impl Drop for Charge {
     }
 }
 
-/// Unique call token. Move it from the job into the reply. Drop cancels
-/// the charge, including after disconnect, without calling into the session.
+/// Unique call token. While the connection is open, the host must return every
+/// admitted ticket in a [Completion](super::Completion). Drop an outstanding
+/// ticket only after [Host::closed](super::Host::closed). Dropping it frees
+/// its charge but wakes nothing and sends no answer.
 pub struct Ticket(Arc<Flight>);
 struct Flight {
     permit: Arc<Permit>,

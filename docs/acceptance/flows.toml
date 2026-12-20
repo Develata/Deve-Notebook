@@ -7214,20 +7214,20 @@ tests = [
 
 [[flows]]
 id = "protocol_oversized"
-outcome = "A raw Unix peer reads the null-ID error and Close 1009 after header, body and fragment refusals with immediate drop and with bounded draining."
+outcome = "A raw Unix peer reads the server driver's MessageTooLarge error with a null ID, then Close 1009 with reason MessageTooLarge, when it sends just the header of an oversized frame, attempts the whole frame or exceeds the limit across fragments."
 surface = "library"
 audience = "both"
 phase = "2"
 due = "P6"
-spec = "docs/work/2-p6.md#Not verified"
-quote = "can still send an error after it refuses an oversized frame"
+spec = "docs/work/2-p6-wire.md#The order of checks"
+quote = "by the frame header or the sum of the frames: `MessageTooLarge` with `id` null, then Close."
 covers = ["deve-protocol"]
 state = "required"
 mode = "automated"
 lane = "pr"
-control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Send Close 1008 instead of 1009 and `error_then_close` fails." }
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Have `server::serve` send Close 1008 instead of 1009 and `driver_error_then_close` fails." }
 tests = [
-    { binary = "deve-protocol::oversized", test = "error_then_close" },
+    { binary = "deve-protocol::oversized", test = "driver_error_then_close" },
 ]
 
 [[flows]]
@@ -7376,7 +7376,7 @@ tests = [
 
 [[flows]]
 id = "protocol_in_flight"
-outcome = "Reads pause at the ticket count or when a maximum message no longer fits and resume on handoff or ticket drop."
+outcome = "Reads pause at the ticket count limit or when a maximum message no longer fits and resume on reply handoff. Only the session without I/O shows that dropping a ticket also makes it readable."
 surface = "library"
 audience = "both"
 phase = "2"
@@ -7592,7 +7592,7 @@ tests = [
 
 [[flows]]
 id = "protocol_decode_once"
-outcome = "A suspended escaped hello and a dispatched maximum escaped edit each retain only codec storage plus small bookkeeping, and a second connection's worst capability list fits one decode peak above both codecs."
+outcome = "Measured in requested bytes, a suspended escaped hello and a dispatched maximum escaped edit each retain only codec storage plus small bookkeeping, and a second connection's maximum list of empty capability strings fits one decode peak above both codecs."
 surface = "library"
 audience = "both"
 phase = "2"

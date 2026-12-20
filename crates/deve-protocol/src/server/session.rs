@@ -23,8 +23,19 @@ pub struct Context {
     pub challenge: Bytes32,
 }
 
-/// Nonblocking callbacks for one connection. Queue owned work before
-/// returning. Keep job data within Ticket::bytes and never pin frame storage.
+/// Nonblocking callbacks for one connection. Queue owned work before returning
+/// and never pin frame storage. A queued job may retain at most [Ticket::bytes]
+/// of the call. A decoded call can be larger, so keep the canonical bytes or
+/// charge any excess to a separate budget.
+///
+/// While the connection is open, return every admitted [Ticket] in a
+/// [Completion](super::Completion). Drop an outstanding ticket only after
+/// [closed](Self::closed). Dropping it frees its charge but wakes nothing
+/// and leaves the client without an answer.
+///
+/// Encode an answer only when the host reply slot is free. An encoded answer
+/// waiting for the slot has no charge. After sending one, wait for
+/// [reply_free](Self::reply_free) before encoding the next.
 pub trait Host {
     /// Verify the bare S2 message. The host adds the local domain once.
     fn verify(&mut self, key: SignerKey, message: &[u8; 99], signature: &Signature) -> bool;
@@ -37,7 +48,7 @@ pub trait Host {
     fn call(&mut self, ticket: Ticket, text: &str, call: Call<'_>);
     /// Check these bytes on the engine thread.
     fn finish(&mut self, ticket: Ticket, payload: Payload);
-    /// The transport took the host's answer. Another may now be sent.
+    /// The transport took the host's answer. Another may now be encoded and sent.
     fn reply_free(&mut self);
     /// No further calls. Already queued writes still settle.
     fn closed(&mut self);
