@@ -316,3 +316,55 @@ fn a_refusal_reads_the_base_tree_at_its_own_head() {
     let probes = got.membership - reads.membership;
     assert!(probes < 2 * 35, "{probes}");
 }
+
+/// Two documents below one trashed directory. The undo brings the first back
+/// and takes the second's position: what the first's path showed must refuse
+/// the second.
+#[test]
+fn a_shared_dead_ancestor_stops_a_later_document() {
+    let db = Db::host();
+    let mut e = db.engine();
+    let x = directory(&mut e, 1, 70, "x");
+    let y = NodeId(
+        one(&committed(
+            &mut e,
+            2,
+            &request(Command::DirCreate {
+                parent: x,
+                base: at(71, [OpId(x.0)]),
+                name: "y",
+            }),
+        ))
+        .0,
+    );
+    let one = make(&mut e, 3, at(72, [OpId(y.0)]), y, "72");
+    let two = make(&mut e, 4, at(73, [OpId(one.0)]), y, "73");
+    // The undo takes the intent that made the later of them by raw ID.
+    let (first, last, n) = if one < two {
+        (one, two, 73)
+    } else {
+        (two, one, 72)
+    };
+    let p = write(&mut e, 5, first, at(n, [OpId(first.0)]), 0, 0, "p");
+    let q = write(&mut e, 6, last, at(n, [OpId(last.0)]), 0, 0, "q");
+    let t = trash(&mut e, 7, x, at(n, [OpId(two.0)]));
+    let before = tree(&mut e, MAIN);
+    reject(
+        &mut e,
+        8,
+        &undo(at(74, [p, q, t]), n),
+        Code::TargetTrashed,
+        Detail::TreePositions({
+            let mut rows = [(x, NodeId::TRASH, "x".into()), (last, y, format!("{n}"))].map(
+                |(node, parent, name): (_, _, String)| TreePositions {
+                    node,
+                    base: pos(parent, &name),
+                    current: pos(parent, &name),
+                },
+            );
+            rows.sort_by_key(|row| row.node);
+            rows.into()
+        }),
+    );
+    assert_eq!(tree(&mut e, MAIN), before);
+}
