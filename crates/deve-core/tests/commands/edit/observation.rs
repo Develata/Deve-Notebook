@@ -1,13 +1,29 @@
 use super::*;
 use deve_core::{Point, Point::*, take_hook_counts, with_hook_counts, with_point_observer};
 use deve_ledger::store::{CrashCut, CrashEvent, with_commit_failure, with_crash_observer};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+#[path = "../../../../deve-ledger/tests/common/allocations.rs"]
+mod allocations;
+
 fn trace(run: impl FnOnce()) -> Vec<(Point, usize)> {
+    trace_checked(|_, _| {}, run)
+}
+
+fn trace_checked(
+    check: impl Fn(Point, usize) + 'static,
+    run: impl FnOnce(),
+) -> Vec<(Point, usize)> {
     let points = Rc::new(RefCell::new(Vec::new()));
     let sink = points.clone();
-    with_point_observer(move |point, n| sink.borrow_mut().push((point, n)), run);
+    with_point_observer(
+        move |point, n| {
+            check(point, n);
+            sink.borrow_mut().push((point, n));
+        },
+        run,
+    );
     Rc::into_inner(points).unwrap().into_inner()
 }
 
@@ -22,18 +38,45 @@ fn selected(points: &[(Point, usize)], kinds: &[Point]) -> Vec<(Point, usize)> {
 #[test]
 fn command_points_bracket_judgments_admissions_and_publication() {
     let (_db, mut e, b) = setup("abc");
-    let points = trace(|| {
-        success(&mut e, 1, &edit(b, false, &[(1, 1, "z")]), 2);
-    });
+    let _subscription = e.subscribe(MAIN, Scope::Document(doc())).unwrap();
+    let before = signatures();
+    let points = trace_checked(
+        move |point, n| match point {
+            SignBegin => assert_eq!(signatures() - before, n - 1),
+            SignEnd => assert_eq!(signatures() - before, n),
+            EventsBegin => {
+                take_hook_counts();
+            }
+            EventsEnd => {
+                let work = take_hook_counts();
+                assert_eq!(
+                    work.check_live_cut_fault, 1,
+                    "missing subscribed view must load"
+                );
+                assert!(
+                    work.check_view_update_fault > 0,
+                    "view must apply the commit"
+                );
+            }
+            _ => {}
+        },
+        || {
+            success(&mut e, 1, &edit(b, false, &[(1, 1, "z")]), 2);
+        },
+    );
     let expected = [
         (CommandPreflightBegin, 1),
         (CommandPreflightEnd, 1),
         (TrialBegin, 1),
+        (SignBegin, 1),
+        (SignEnd, 1),
         (JudgmentBegin, 1),
         (TrialApplyAfter, 1),
         (JudgmentEnd, 1),
         (IndexAdmissionBegin, 1),
         (IndexAdmissionEnd, 1),
+        (SignBegin, 2),
+        (SignEnd, 2),
         (JudgmentBegin, 2),
         (TrialApplyAfter, 2),
         (JudgmentEnd, 2),
@@ -72,9 +115,9 @@ fn diff_points_follow_search_backtrack_and_fallback() {
         DiffMiddlesBegin,
         DiffMiddlesEnd,
         DiffSearchBegin,
-        DiffSearchEnd,
         DiffBacktrackBegin,
         DiffBacktrackEnd,
+        DiffSearchEnd,
         DiffSlideBegin,
         DiffSlideEnd,
         DiffReplayBegin,
@@ -95,9 +138,18 @@ fn hidden_order_points_wrap_the_slot_query() {
     let (_db, mut e, b) = setup("abcde");
     admit(&mut e, &peer(b, 30, del(2, 1)));
     admit(&mut e, &peer(b, 31, ins(2, "X")));
-    let points = trace(|| {
-        success(&mut e, 1, &edit(b, true, &[(1, 3, "")]), 1);
-    });
+    let points = trace_checked(
+        |point, _| match point {
+            OrderInSlotBegin => {
+                take_hook_counts();
+            }
+            OrderInSlotEnd => assert_eq!(take_hook_counts().order_in_slot, 1),
+            _ => {}
+        },
+        || {
+            success(&mut e, 1, &edit(b, true, &[(1, 3, "")]), 1);
+        },
+    );
     assert_eq!(
         selected(
             &points,
@@ -117,6 +169,13 @@ fn cold_view_points_match_unarmed_counts_and_reset_in_callbacks() {
     let (_db, mut e, _) = setup("abc");
     let (_, unarmed) = with_hook_counts(|| assert_eq!(read(&mut e).text, "abc"));
     assert_eq!(unarmed.boundaries, 4);
+    assert_eq!((unarmed.crash_row, unarmed.load_frame), (1, 1));
+    assert_eq!(
+        (unarmed.profile_decode, unarmed.profile_materialize),
+        (1, 1)
+    );
+    assert_eq!(unarmed.profile_active, 2 + unarmed.profile_log_range);
+    assert_eq!((unarmed.profile_run, unarmed.crash_begin), (0, 0));
     assert!(unarmed.barriers > 0 && unarmed.profile_active > 0);
     let (points, armed) = with_hook_counts(|| {
         trace(|| {
@@ -162,48 +221,164 @@ fn cold_view_points_match_unarmed_counts_and_reset_in_callbacks() {
 }
 
 #[test]
-fn timing_keeps_crash_barriers_ordinals_and_cuts() {
-    let run_once = |timed| {
+fn single_entry_skips_command_phases() {
+    let (_db, mut e, b) = setup("abc");
+    let points = trace(|| {
+        let frame = peer(b, 30, ins(3, "x"));
+        let Settlement::Receipt(receipt) = entry(&mut e, req("K", 1), &[&frame]) else {
+            panic!()
+        };
+        assert_eq!(receipt.state, ReceiptState::Committed);
+    });
+    assert_eq!(
+        selected(
+            &points,
+            &[
+                CommandPreflightBegin,
+                TrialBegin,
+                SignBegin,
+                ReceiptBegin,
+                CommitInfoBegin,
+                CommitBegin,
+                CommitEnd,
+                EventsBegin,
+                EventsEnd
+            ]
+        ),
+        [
+            (CommitBegin, 1),
+            (CommitEnd, 1),
+            (EventsBegin, 1),
+            (EventsEnd, 1)
+        ]
+    );
+}
+
+#[test]
+fn cold_undo_counts_membership_queries() {
+    let (_db, mut e, b) = setup("abc");
+    let gone = admit(&mut e, &peer(b, 40, del(1, 1)));
+    // A concurrent operation with the same intent cannot be answered
+    // from the closed prefix. Undo must exclude it via the replay index.
+    admit(&mut e, &peer(b, 40, ins(3, "x")));
+    admit(&mut e, &peer(gone, 41, undo(40)));
+    let (_, counts) = with_hook_counts(|| assert_eq!(read(&mut e).text, "abcx"));
+    assert!(counts.replay_past_read > 0);
+    assert_eq!(counts.profile_query, counts.replay_past_read);
+    assert_eq!(counts.counting_judgment, counts.replay_past_read);
+    assert!(counts.counting_load >= 2 * counts.replay_past_read);
+}
+
+#[test]
+fn unarmed_append_and_profile_counts() {
+    let (db, b) = seed_db("abc");
+    let (store, open) = with_hook_counts(|| db.open());
+    assert_eq!(open.crash_configure, 1);
+    for trusted in [false, true] {
+        let (_, profile) = with_hook_counts(|| {
+            store
+                .test_profile_load(Target::Doc(doc()), trusted)
+                .unwrap()
+        });
+        assert_eq!(profile.profile_run, 1);
+        assert_eq!(profile.kernel_replay, u64::from(!trusted));
+        assert_eq!(profile.trusted_replay, u64::from(trusted));
+        assert_eq!(profile.kernel_load_counters, u64::from(trusted));
+    }
+    store.close().unwrap();
+    let mut e = db.engine();
+    let request = edit(b, false, &[(3, 0, "x")]);
+    let (_, counts) = with_hook_counts(|| success(&mut e, 1, &request, 1));
+    assert!(counts.chunk_access > 0 && counts.stored_row_predicate > 0);
+    assert!(counts.counting_load > 0 && counts.observations_load > 0);
+    assert_eq!(counts.load_frame, 2);
+    assert_eq!((counts.profile_decode, counts.profile_materialize), (2, 2));
+    assert_eq!(
+        (counts.crash_begin, counts.crash_content, counts.crash_ended),
+        (1, 1, 0)
+    );
+    assert_eq!(
+        (
+            counts.crash_commit,
+            counts.crash_armed,
+            counts.crash_committed
+        ),
+        (1, 1, 0)
+    );
+    assert!(
+        counts.crash_primary_written > 0 && counts.crash_synced > 0 && counts.observe_header > 0
+    );
+    assert_eq!((counts.trusted_replay, counts.kernel_load_counters), (1, 1));
+    assert_eq!((counts.forced_parked, counts.judgment_kernel), (1, 1));
+    assert!(counts.fault_check > 0 && counts.dependency_frame > 0);
+    let (_, retry) = with_hook_counts(|| receipt(run(&mut e, req("K", 1), &request)));
+    assert_eq!(
+        (retry.crash_begin, retry.crash_content, retry.crash_ended),
+        (1, 0, 1)
+    );
+}
+
+#[test]
+fn timing_keeps_crash_events_ordinals_and_cuts() {
+    use CrashEvent::*;
+    let run_once = |timing| {
         let (_db, mut e, b) = setup("abc");
         let events = Rc::new(RefCell::new(Vec::new()));
         let sink = events.clone();
-        let mut append = || success(&mut e, 1, &edit(b, false, &[(3, 0, "x")]), 1);
-        let receipt = with_crash_observer(
-            move |event| {
-                if let CrashEvent::Barrier {
-                    site,
-                    phase,
-                    ordinal,
-                    cut,
-                } = event
-                {
-                    sink.borrow_mut().push((site, phase, ordinal, cut));
-                }
-            },
-            false,
-            || {
-                if timed {
-                    with_point_observer(|_, _| {}, append)
-                } else {
-                    append()
-                }
-            },
-        );
+        let request = edit(b, false, &[(3, 0, "x")]);
+        let append = || {
+            let first = success(&mut e, 1, &request, 1);
+            // An idempotent retry ends the second transaction without committing.
+            assert_eq!(receipt(run(&mut e, req("K", 1), &request)), first);
+            first
+        };
+        let record = move |event| sink.borrow_mut().push(event);
+        let calls = Rc::new(Cell::new(0));
+        let seen = calls.clone();
+        let tick = move |point, n| {
+            if point == SavepointAfter {
+                seen.set(seen.get() + 1);
+                assert_eq!(n, seen.get());
+            }
+        };
+        let receipt = match timing {
+            None => with_crash_observer(record, false, append),
+            Some(true) => with_crash_observer(record, false, || with_point_observer(tick, append)),
+            Some(false) => with_point_observer(tick, || with_crash_observer(record, false, append)),
+        };
+        assert_eq!(calls.get(), if timing.is_some() { 2 } else { 0 });
         (receipt, Rc::into_inner(events).unwrap().into_inner())
     };
-    let baseline = run_once(false);
+    let baseline = run_once(None);
+    let events = &baseline.1;
+    assert!(events.contains(&Barrier {
+        site: "commit",
+        phase: "before",
+        ordinal: 1,
+        cut: CrashCut::BeforeCommit
+    }));
+    assert!(events.contains(&Barrier {
+        site: "commit",
+        phase: "after",
+        ordinal: 1,
+        cut: CrashCut::Published
+    }));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Barrier {
+            cut: CrashCut::DuringCommit,
+            ..
+        }
+    )));
+    assert!(events.contains(&Begin(1)) && events.contains(&Committed(1)));
     assert!(
-        baseline
-            .1
-            .contains(&("commit", "before", 1, CrashCut::BeforeCommit))
+        events
+            .iter()
+            .any(|e| matches!(e, Content(1, _, Some(1000))))
     );
-    assert!(
-        baseline
-            .1
-            .contains(&("commit", "after", 1, CrashCut::Published))
-    );
-    assert!(baseline.1.iter().any(|e| e.3 == CrashCut::DuringCommit));
-    assert_eq!(run_once(true), baseline);
+    assert!(events.contains(&Begin(2)) && events.contains(&Ended(2)));
+    assert_eq!(run_once(Some(true)), baseline);
+    assert_eq!(run_once(Some(false)), baseline);
 }
 
 #[test]
@@ -283,4 +458,90 @@ fn warm_append_a3_and_live_fixed_cache_charges() {
     assert!(main > 0 && live > 0 && old > 0);
     assert_eq!(cache.charged, live + old);
     assert_eq!(cache.resident, Some(cache.charged + main));
+}
+
+#[test]
+fn diff_boundaries_enclose_scalar_reads_and_buffer_lifetimes() {
+    use deve_core::diff::{BaseText, StopReason, diff_v1};
+    struct Base(Rc<Cell<usize>>);
+    impl BaseText for Base {
+        fn len(&self) -> u32 {
+            5
+        }
+        fn scalars_from(&self, start: u32) -> impl Iterator<Item = char> + '_ {
+            "abcde"
+                .chars()
+                .skip(start as usize)
+                .inspect(|_| self.0.set(self.0.get() + 1))
+        }
+    }
+
+    for (distance, work, reason) in [
+        (10, 100, StopReason::Myers),
+        (10, 2, StopReason::WMax),
+        (1, 100, StopReason::DMax),
+    ] {
+        let reads = Rc::new(Cell::new(0));
+        let base = Base(reads.clone());
+        // Reserve the entire trace before measuring. Check after returning,
+        // since an assertion in a nested End could panic again during unwind.
+        let samples = Rc::new(RefCell::new(Vec::with_capacity(12)));
+        let sink = samples.clone();
+        let (_, counts) = with_hook_counts(|| {
+            with_point_observer(
+                move |point, _| {
+                    sink.borrow_mut()
+                        .push((point, reads.get(), allocations::snapshot()));
+                },
+                || {
+                    let result =
+                        diff_v1(&base, "abZde", DiffLimits::for_tests(distance, work)).unwrap();
+                    assert_eq!(result.trace.reason, reason);
+                },
+            )
+        });
+        assert_eq!(counts.diff_calls, 1);
+        let samples = samples.borrow();
+        let at = |point| samples.iter().find(|s| s.0 == point).copied().unwrap();
+        let delta = |begin, end| {
+            let (_, i, a) = at(begin);
+            let (_, j, b) = at(end);
+            (j - i, b.allocations - a.allocations, b.frees - a.frees)
+        };
+        assert_eq!(
+            delta(DiffTrimBegin, DiffTrimEnd).0,
+            6,
+            "prefix and aligned tail"
+        );
+        assert_eq!(
+            delta(DiffMiddlesBegin, DiffMiddlesEnd),
+            (1, 2, 0),
+            "both char buffers"
+        );
+        let raw = if reason == StopReason::Myers {
+            assert!(
+                delta(DiffSearchBegin, DiffBacktrackBegin).1 >= 3,
+                "rounds before backtracking"
+            );
+            assert_eq!(
+                delta(DiffBacktrackBegin, DiffBacktrackEnd),
+                (0, 1, 0),
+                "raw hunk buffer"
+            );
+            1
+        } else {
+            0
+        };
+        let (_, allocated, freed) = delta(DiffSearchBegin, DiffSearchEnd);
+        assert!(freed >= 2, "round table and completed values");
+        assert_eq!(allocated, freed + raw, "only backtrack output survives");
+        let (windows, buffers, _) = delta(DiffSlideBegin, DiffSlideEnd);
+        assert!(windows > 0, "slide windows");
+        assert_eq!(buffers, 2, "hunks and ranges");
+        assert_eq!(
+            delta(DiffReplayBegin, DiffReplayEnd).0,
+            5,
+            "gap, deletion and tail"
+        );
+    }
 }

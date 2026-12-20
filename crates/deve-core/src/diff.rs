@@ -172,6 +172,8 @@ pub fn diff_v1<B: BaseText + ?Sized>(
     limits: DiffLimits,
 ) -> Result<DiffResult, DiffDefect> {
     #[cfg(feature = "testkit")]
+    crate::HookCounts::record_diff();
+    #[cfg(feature = "testkit")]
     CALLS.with(|n| n.set(n.get() + 1));
     #[cfg(feature = "testkit")]
     let trim_phase = Point::DiffTrimBegin.enter();
@@ -307,6 +309,8 @@ fn search(
     for d in 0..=u32::MAX {
         if d > limits.d_max {
             trace.d_stop = Some(d);
+            #[cfg(feature = "testkit")]
+            drop(rounds);
             return Ok(StopReason::DMax);
         }
         let radius = i64::from(d);
@@ -321,6 +325,8 @@ fn search(
         let mut values = Vec::with_capacity(capacity);
         for k in (lo..=hi).step_by(2) {
             if !trace.unit(limits.w_max, d, k) {
+                #[cfg(feature = "testkit")]
+                drop(rounds);
                 return Ok(StopReason::WMax);
             }
             let mut x = if let Some(prev) = rounds.last() {
@@ -336,6 +342,8 @@ fn search(
             let mut y = (i64::from(x) - k) as u32;
             while x < n && y < m && a[x as usize] == b[y as usize] {
                 if !trace.unit(limits.w_max, d, k) {
+                    #[cfg(feature = "testkit")]
+                    drop(rounds);
                     return Ok(StopReason::WMax);
                 }
                 x += 1;
@@ -344,9 +352,13 @@ fn search(
             values.push(x);
             if x == n && y == m {
                 trace.d = Some(d);
-                #[cfg(feature = "testkit")]
-                drop(search_phase);
                 trace.raw = backtrack(&rounds, p, n, m)?;
+                #[cfg(feature = "testkit")]
+                {
+                    drop(values);
+                    drop(rounds);
+                    drop(search_phase);
+                }
                 return Ok(StopReason::Myers);
             }
         }

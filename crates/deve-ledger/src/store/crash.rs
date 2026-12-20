@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 /// The inputs of a single store transaction, once its write set is fixed.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[allow(missing_docs)] // Internal test protocol payload.
 pub enum CrashContent {
     Meta,
@@ -30,7 +30,7 @@ pub enum CrashCut {
 }
 
 /// A synchronous observation made on the store's calling thread.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[allow(missing_docs)] // Internal test protocol payload.
 pub enum CrashEvent {
     Begin(u64),
@@ -52,6 +52,11 @@ macro_rules! points {
      phases { $($begin:ident => $end:ident,)* }) => {
         /// Writer, view and edit observations. Begin/End delimit work, and
         /// barriers retain the crash protocol's site and phase.
+        ///
+        /// Receipt, Trial (including judgment), Sign (per frame) and CommitInfo
+        /// are command phases. Of the command and publication phases, single-entry
+        /// delivery emits only Commit and Events. Lower-level Judgment and
+        /// IndexAdmission also cover individual admissions on either path.
         #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
         #[allow(missing_docs)]
         pub enum Point {
@@ -68,6 +73,8 @@ macro_rules! points {
             /// Panics for a point other than a phase start.
             #[must_use = "keep the guard alive for the measured phase"]
             pub fn enter(self) -> impl Drop {
+                #[cfg(test)]
+                let _check = super::tests::observation::check_allocations();
                 let end = match self {
                     $(Self::$begin => Self::$end,)*
                     _ => panic!("expected a phase start"),
@@ -153,6 +160,7 @@ points! {
     phases {
         CommandPreflightBegin => CommandPreflightEnd,
         TrialBegin => TrialEnd,
+        SignBegin => SignEnd,
         JudgmentBegin => JudgmentEnd,
         IndexAdmissionBegin => IndexAdmissionEnd,
         ReceiptBegin => ReceiptEnd,
@@ -180,8 +188,10 @@ impl Drop for Phase {
     }
 }
 
-/// Calls on this thread, with or without observers. Short-circuited
-/// counting checks do not contribute.
+/// Hook invocations on this thread, with or without observers. Nested calls
+/// count independently (e.g. profile::decode also checks profile::active).
+/// Short-circuited checks do not contribute. Metrics-only fields stay zero
+/// without store-metrics.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct HookCounts {
     /// Original crash barrier calls.
@@ -194,6 +204,97 @@ pub struct HookCounts {
     pub counting_judgment: u64,
     /// Calls to profile::active.
     pub profile_active: u64,
+    /// Calls to crash::configure.
+    pub crash_configure: u64,
+    /// Calls to crash::armed.
+    pub crash_armed: u64,
+    /// Calls to crash::begin.
+    pub crash_begin: u64,
+    /// Calls to crash::content.
+    pub crash_content: u64,
+    /// Calls to crash::ended.
+    pub crash_ended: u64,
+    /// Calls to crash::commit, including the FAIL_COMMIT check.
+    pub crash_commit: u64,
+    /// Successful commits reported to the armed crash observer.
+    pub crash_committed: u64,
+    /// Calls to crash::primary_written.
+    pub crash_primary_written: u64,
+    /// Calls to crash::synced.
+    pub crash_synced: u64,
+    /// Calls to crash::row.
+    pub crash_row: u64,
+    /// Calls to testkit::check_live_cut_fault.
+    pub check_live_cut_fault: u64,
+    /// Calls to testkit::check_view_update_fault.
+    pub check_view_update_fault: u64,
+    /// Calls to testkit::dependency_frame.
+    pub dependency_frame: u64,
+    /// Calls to testkit::load_frame.
+    pub load_frame: u64,
+    /// Calls to testkit::kernel_replay.
+    pub kernel_replay: u64,
+    /// Calls to testkit::stored_row_predicate.
+    pub stored_row_predicate: u64,
+    /// Calls to testkit::trusted_replay.
+    pub trusted_replay: u64,
+    /// Calls to testkit::kernel_load_counters.
+    pub kernel_load_counters: u64,
+    /// Calls to testkit::replay_past_read.
+    pub replay_past_read: u64,
+    /// Calls to testkit::judgment_kernel.
+    pub judgment_kernel: u64,
+    /// Calls to testkit::judgment_error.
+    pub judgment_error: u64,
+    /// Calls to testkit::chunk_access.
+    pub chunk_access: u64,
+    /// Calls to observations::update.
+    pub observations_update: u64,
+    /// Calls to observations::without_counts.
+    pub observations_without_counts: u64,
+    /// Calls to observations::begin_judgment.
+    pub observations_begin_judgment: u64,
+    /// Calls to observations::load.
+    pub observations_load: u64,
+    /// Calls to profile::run.
+    pub profile_run: u64,
+    /// Calls to profile::query.
+    pub profile_query: u64,
+    /// Calls to profile::decode.
+    pub profile_decode: u64,
+    /// Calls to profile::materialize.
+    pub profile_materialize: u64,
+    /// Calls to profile::log_range.
+    pub profile_log_range: u64,
+    /// Calls to command::forced_parked.
+    pub forced_parked: u64,
+    /// Calls to backend::observe_header.
+    pub observe_header: u64,
+    /// Calls to metrics_open::timed.
+    pub metrics_open_timed: u64,
+    /// Calls to metrics_open::configure.
+    pub metrics_open_configure: u64,
+    /// Calls to metrics_open::primary_counts.
+    pub metrics_open_primary_counts: u64,
+    /// Calls to metrics_rebuild::count.
+    pub metrics_rebuild_count: u64,
+    /// Calls to metrics_rebuild::counting.
+    pub metrics_rebuild_counting: u64,
+    /// Settlement fault checks, including misses.
+    pub fault_check: u64,
+    /// Diff invocation counter updates.
+    pub diff_calls: u64,
+    /// Queries counted by the kernel across all replicas on this thread.
+    pub order_in_slot: u64,
+    /// Full-order rebuilds counted by the kernel on this thread.
+    pub full_order_rebuilds: u64,
+}
+
+impl HookCounts {
+    /// Record the core diff counter at its call site.
+    pub fn record_diff() {
+        count_hook(|counts| counts.diff_calls += 1);
+    }
 }
 
 struct Points {
@@ -225,6 +326,7 @@ struct Hooks {
     crash: CrashHooks,
     points: Option<Points>,
     counts: HookCounts,
+    kernel_snapshot: (u64, u64),
 }
 
 #[derive(Default)]
@@ -277,22 +379,36 @@ pub fn with_point_observer<T>(
     )
 }
 
+// Sample the kernel's existing monotone TLS counters at each scope switch
+// (including unwind) and take. Inner work never leaks into the restored scope.
+fn counts_slot(hooks: &mut Hooks) -> &mut HookCounts {
+    use deve_crdt::text::EgWalkerText;
+    let now = (
+        EgWalkerText::order_in_slot_calls(),
+        EgWalkerText::full_order_rebuilds(),
+    );
+    let previous = std::mem::replace(&mut hooks.kernel_snapshot, now);
+    hooks.counts.order_in_slot += now.0 - previous.0;
+    hooks.counts.full_order_rebuilds += now.1 - previous.1;
+    &mut hooks.counts
+}
+
 /// Count in isolation, restoring the outer counts on return or unwind.
 pub fn with_hook_counts<T>(run: impl FnOnce() -> T) -> (T, HookCounts) {
-    scoped(
-        |h| &mut h.counts,
-        HookCounts::default(),
-        || (run(), take_hook_counts()),
-    )
+    scoped(counts_slot, HookCounts::default(), || {
+        (run(), take_hook_counts())
+    })
 }
 
 /// Take and zero this scope's counts. Inside a callback the current point
 /// is already counted. Taking counts does not reset ordinals.
 pub fn take_hook_counts() -> HookCounts {
-    HOOKS.with_borrow_mut(|h| std::mem::take(&mut h.counts))
+    HOOKS.with_borrow_mut(|h| std::mem::take(counts_slot(h)))
 }
 
-pub(super) fn count_check(update: impl FnOnce(&mut HookCounts)) {
+pub(super) fn count_hook(update: impl FnOnce(&mut HookCounts)) {
+    #[cfg(test)]
+    let _check = super::tests::observation::check_allocations();
     HOOKS.with_borrow_mut(|h| update(&mut h.counts));
 }
 
@@ -329,13 +445,17 @@ pub fn with_repair_observer<T>(
 }
 
 pub(super) fn configure(builder: &mut redb::Builder) {
+    count_hook(|c| c.crash_configure += 1);
     if let Some(repair) = HOOKS.with_borrow(|hooks| hooks.crash.repair.clone()) {
         builder.set_repair_callback(move |session| repair(session));
     }
 }
 
-fn emit(event: impl FnOnce(&mut CrashHooks) -> CrashEvent) {
+fn emit(count: impl FnOnce(&mut HookCounts), event: impl FnOnce(&mut CrashHooks) -> CrashEvent) {
+    #[cfg(test)]
+    let _check = super::tests::observation::check_allocations();
     let event = HOOKS.with_borrow_mut(|hooks| {
+        count(&mut hooks.counts);
         let hooks = &mut hooks.crash;
         let observer = hooks.observer.clone()?;
         Some((observer, event(hooks)))
@@ -346,25 +466,37 @@ fn emit(event: impl FnOnce(&mut CrashHooks) -> CrashEvent) {
 }
 
 pub(super) fn armed() -> bool {
-    HOOKS.with_borrow(|hooks| hooks.crash.observer.is_some())
+    #[cfg(test)]
+    let _check = super::tests::observation::check_allocations();
+    HOOKS.with_borrow_mut(|hooks| {
+        hooks.counts.crash_armed += 1;
+        hooks.crash.observer.is_some()
+    })
 }
 
 pub(super) fn begin() {
-    emit(|hooks| {
-        hooks.n += 1;
-        CrashEvent::Begin(hooks.n)
-    });
+    emit(
+        |c| c.crash_begin += 1,
+        |hooks| {
+            hooks.n += 1;
+            CrashEvent::Begin(hooks.n)
+        },
+    );
 }
 
 pub(super) fn content(content: CrashContent, clock: Clock<'_>) {
-    emit(|hooks| CrashEvent::Content(hooks.n, content, clock()));
+    emit(
+        |c| c.crash_content += 1,
+        |hooks| CrashEvent::Content(hooks.n, content, clock()),
+    );
 }
 
 pub(super) fn ended() {
-    emit(|hooks| CrashEvent::Ended(hooks.n));
+    emit(|c| c.crash_ended += 1, |hooks| CrashEvent::Ended(hooks.n));
 }
 
 pub(super) fn commit(mut txn: WriteTransaction) -> Result<()> {
+    count_hook(|c| c.crash_commit += 1);
     if FAIL_COMMIT.replace(false) {
         return Err(StoreError::Commit(redb::CommitError::TransactionPoisoned));
     }
@@ -385,13 +517,19 @@ pub(super) fn commit(mut txn: WriteTransaction) -> Result<()> {
             publication.synced,
             "Immediate commit missed the redb publication flush"
         );
-        emit(|hooks| CrashEvent::Committed(hooks.n));
+        emit(
+            |c| c.crash_committed += 1,
+            |hooks| CrashEvent::Committed(hooks.n),
+        );
     }
     result
 }
 
 pub(super) fn primary_written() {
+    #[cfg(test)]
+    let _check = super::tests::observation::check_allocations();
     HOOKS.with_borrow_mut(|hooks| {
+        hooks.counts.crash_primary_written += 1;
         if let Some(commit) = &mut hooks.crash.commit {
             commit.primary_written = true;
         }
@@ -399,7 +537,10 @@ pub(super) fn primary_written() {
 }
 
 pub(super) fn synced() {
+    #[cfg(test)]
+    let _check = super::tests::observation::check_allocations();
     HOOKS.with_borrow_mut(|hooks| {
+        hooks.counts.crash_synced += 1;
         if let Some(commit) = &mut hooks.crash.commit {
             commit.synced |= commit.primary_written;
         }
@@ -431,6 +572,8 @@ impl CrashHooks {
 }
 
 pub(super) fn barrier(point: Point) {
+    #[cfg(test)]
+    let _check = super::tests::observation::check_allocations();
     let (timing, crash) = HOOKS.with_borrow_mut(|hooks| {
         if (point as usize) < Point::BARRIERS.len() {
             hooks.counts.barriers += 1;
@@ -453,6 +596,7 @@ pub(super) fn barrier(point: Point) {
 }
 
 pub(super) fn row(target: Target) {
+    count_hook(|c| c.crash_row += 1);
     barrier(if target == Target::Tree {
         Point::TreeRowBefore
     } else {
@@ -472,6 +616,7 @@ fn point_observer_does_not_arm_crash_or_reset_counts() {
                 assert_eq!(
                     take_hook_counts(),
                     HookCounts {
+                        crash_armed: 3,
                         barriers: 1,
                         boundaries: 1,
                         ..HookCounts::default()
@@ -508,6 +653,64 @@ fn unarmed_counts_follow_evaluated_checks_and_restore_nested_scopes() {
         assert_eq!(take_hook_counts().barriers, 1);
     });
     assert_eq!(outer, HookCounts::default());
+}
+
+#[test]
+fn active_checks_count() {
+    use super::testkit::{Observations, counting_judgment, counting_load, profile};
+    let observations = Observations::new(true);
+    let _judgment = observations
+        .begin_judgment(deve_model::OpId([1; 32]), None, false)
+        .unwrap();
+    observations.load(|| {
+        profile::run(|| {
+            let (_, counts) = with_hook_counts(|| {
+                assert!(counting_load());
+                assert!(counting_judgment());
+                assert!(profile::active());
+            });
+            assert_eq!(
+                (
+                    counts.counting_load,
+                    counts.counting_judgment,
+                    counts.profile_active
+                ),
+                (1, 1, 1)
+            );
+            Ok(())
+        })
+        .unwrap();
+    });
+}
+
+#[test]
+fn taking_counts_does_not_restart_either_observer() {
+    use std::cell::Cell;
+    let timing = Cell::new(0);
+    let crash = Cell::new(0);
+    with_point_observer(
+        move |_, n| {
+            timing.set(timing.get() + 1);
+            assert_eq!(n, timing.get());
+        },
+        || {
+            with_crash_observer(
+                move |event| {
+                    let CrashEvent::Barrier { ordinal, .. } = event else {
+                        panic!()
+                    };
+                    crash.set(crash.get() + 1);
+                    assert_eq!(ordinal, crash.get());
+                },
+                false,
+                || {
+                    barrier(Point::TextRowBefore);
+                    take_hook_counts();
+                    barrier(Point::TextRowBefore);
+                },
+            )
+        },
+    );
 }
 
 /// All user tables and the configured limits, from one read of a repaired copy.

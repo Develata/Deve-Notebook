@@ -520,8 +520,6 @@ impl<'a, 'db> Engine<'a, 'db> {
         clock: Clock<'_>,
         retained_bytes: u64,
     ) -> Result<(u64, ReturnedText, Option<CommitInfo>)> {
-        #[cfg(feature = "testkit")]
-        let _phase = Point::CommitInfoBegin.enter();
         let (retained, info) =
             self.commit
                 .write_with_info(&mut self.rows, clock, retained_bytes)?;

@@ -107,6 +107,7 @@ impl ObservedFile {
 
     #[cfg(feature = "testkit")]
     fn observe_header(&self, offset: u64, bytes: &[u8], write: bool) {
+        crate::store::crash::count_hook(|c| c.observe_header += 1);
         // redb 5.0.0, tree_store/page_store/header.rs:46–61, 489–501.
         // A scoped observer can arm after open or on a different writer
         // thread. Track the primary even before arming so its first commit

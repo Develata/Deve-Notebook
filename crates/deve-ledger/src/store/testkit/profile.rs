@@ -45,11 +45,12 @@ thread_local! {
 }
 
 pub(in crate::store) fn active() -> bool {
-    crate::store::crash::count_check(|counts| counts.profile_active += 1);
+    crate::store::crash::count_hook(|counts| counts.profile_active += 1);
     PROFILE.with_borrow(Option::is_some)
 }
 
 pub(in crate::store) fn run<T>(load: impl FnOnce() -> Result<T>) -> Result<LoadProfile> {
+    crate::store::crash::count_hook(|c| c.profile_run += 1);
     struct Restore(Option<LoadProfile>);
     impl Drop for Restore {
         fn drop(&mut self) {
@@ -68,6 +69,7 @@ pub(in crate::store) fn run<T>(load: impl FnOnce() -> Result<T>) -> Result<LoadP
 }
 
 pub(in crate::store) fn decode<T>(decode: impl FnOnce() -> T) -> T {
+    crate::store::crash::count_hook(|c| c.profile_decode += 1);
     if !active() {
         return decode();
     }
@@ -80,6 +82,7 @@ pub(in crate::store) fn decode<T>(decode: impl FnOnce() -> T) -> T {
 
 #[cfg(feature = "store-metrics")]
 pub(in crate::store) fn log_range<T>(scan: impl FnOnce() -> T) -> T {
+    crate::store::crash::count_hook(|c| c.profile_log_range += 1);
     if !active() {
         return scan();
     }
@@ -90,6 +93,7 @@ pub(in crate::store) fn log_range<T>(scan: impl FnOnce() -> T) -> T {
 }
 
 pub(in crate::store) fn materialize<T>(undo: Option<OpId>, apply: impl FnOnce() -> T) -> T {
+    crate::store::crash::count_hook(|c| c.profile_materialize += 1);
     if !active() {
         return apply();
     }
@@ -117,6 +121,7 @@ pub(in crate::store) fn materialize<T>(undo: Option<OpId>, apply: impl FnOnce() 
 }
 
 pub(in crate::store) fn query<T>(query: impl FnOnce() -> (T, QueryWork)) -> T {
+    crate::store::crash::count_hook(|c| c.profile_query += 1);
     if !active() {
         return query().0;
     }

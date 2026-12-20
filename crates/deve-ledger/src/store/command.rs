@@ -207,6 +207,8 @@ impl Store {
                     #[cfg(feature = "testkit")]
                     &mut self.settlement_fault,
                 )?;
+                #[cfg(feature = "testkit")]
+                let _info = Point::CommitInfoBegin.enter();
                 let (retained, replicas, info) = engine.finish_settlement(clock, retained)?;
                 (answer, retained, replicas, info)
             }
@@ -286,6 +288,7 @@ pub fn with_command_parked<T>(id: OpId, run: impl FnOnce() -> T) -> T {
 
 #[cfg(feature = "testkit")]
 pub(super) fn forced_parked(id: OpId) -> bool {
+    crate::store::crash::count_hook(|c| c.forced_parked += 1);
     FORCE_PARKED.get() == Some(id)
 }
 
@@ -506,10 +509,14 @@ impl Trial {
             if op_id(&body) != *id {
                 return Err(StoreError::StoreCorrupt("command plan changed body"));
             }
+            #[cfg(feature = "testkit")]
+            let sign = Point::SignBegin.enter();
             let signature = match plan.sign(index, &body) {
                 Ok(signature) => signature,
                 Err(error) => return Ok(Some(error)),
             };
+            #[cfg(feature = "testkit")]
+            drop(sign);
             let wire = encode_frame(&body, &signature);
             let parsed =
                 parse_frame(&wire).map_err(|_| StoreError::StoreCorrupt("command frame"))?;
