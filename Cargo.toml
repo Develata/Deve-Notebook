@@ -1,5 +1,5 @@
 [workspace]
-members = ["apps/deve", "crates/deve-model", "crates/deve-crdt", "crates/deve-ledger", "crates/deve-core", "crates/deve-proto-bench"]
+members = ["apps/deve", "crates/deve-model", "crates/deve-crdt", "crates/deve-ledger", "crates/deve-core", "crates/deve-proto-bench", "crates/deve-protocol"]
 # Evidence tools with heavy dependencies stay out of the workspace gates.
 exclude = ["tools/loro-diff"]
 resolver = "3"
@@ -13,6 +13,14 @@ repository = "https://github.com/Develata/Deve-Notebook.git"
 publish = false
 
 [workspace.dependencies]
+# P6 local IPC (Q7, O9). Tokio I/O, timers and channels use task and queue
+# storage per connection. No runtime or network driver in the library.
+tokio = { version = "1", default-features = false }
+# WebSocket handshake and framing without TLS. Charge the read and fragment
+# buffers and write queue per connection (deve-protocol/tests/codec_memory).
+tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
+# WebSocket Stream/Sink adapters. Inline futures, no executor or extra queue.
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 deve-model = { path = "crates/deve-model" }
 # Library error types (AGENTS.md: thiserror in libraries).
 thiserror = "2"

@@ -7193,3 +7193,381 @@ control = { spec = "docs/work/2-p6.md#Negative controls of part 1", quote = "Omi
 packages = ["deve"]
 inputs = ["scripts/check-product-features.sh"]
 external = { artifact = "target/acceptance/{source_sha}/p6/model_product_features_forced_testkit.json", command = "export CRATE=deve-model\nrc=0; scripts/check-product-features.sh -p deve --features deve-model/testkit >&2 || rc=$?; printf \"%s\\n\" \"$rc\" || exit 1; test \"$rc\" -eq 4", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "script_exit_code", "stderr_excerpt"] }
+
+[[flows]]
+id = "protocol_codec_memory"
+outcome = "The measured inbound sequences stay within 11 MiB without held messages and expose the extra allocation pinned by an earlier 32-byte message."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Not verified"
+quote = "The memory one connection can hold."
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Lower the peak allowance to 9 MiB and `inbound_storage` fails." }
+tests = [
+    { binary = "deve-protocol::codec_memory", test = "inbound_storage" },
+]
+
+[[flows]]
+id = "protocol_oversized"
+outcome = "A raw Unix peer reads the null-ID error and Close 1009 after header, body and fragment refusals with immediate drop and with bounded draining."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Not verified"
+quote = "can still send an error after it refuses an oversized frame"
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Send Close 1008 instead of 1009 and `error_then_close` fails." }
+tests = [
+    { binary = "deve-protocol::oversized", test = "error_then_close" },
+]
+
+[[flows]]
+id = "protocol_check_order"
+outcome = "A pre-hello unknown method needs hello and recoverable envelope refusals preserve an open write."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-wire.md#The order of checks"
+quote = "the first that applies answers it"
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Report binary input as a batch and `session::order_and_recovery` fails." }
+tests = [
+    { binary = "deve-protocol::protocol", test = "session::order_and_recovery" },
+]
+
+[[flows]]
+id = "protocol_terminal"
+outcome = "Oversize input yields an error before close while invalid or outstanding IDs close without answering the offending message."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-wire.md#The order of checks"
+quote = "An ID is in flight until its response has been handed to the transport."
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Ignore in-flight ID collisions and `session::size_and_id_closes` fails." }
+tests = [
+    { binary = "deve-protocol::protocol", test = "session::size_and_id_closes" },
+]
+
+[[flows]]
+id = "protocol_suspension"
+outcome = "Hello and bind pause reads through completion and handoff, advertise injected limits and preserve the original author only for the host key."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Sessions (parts 2 and 4)"
+quote = "the session keeps the author read at `hello`"
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Enter Ready before the host answers hello and `session::opening_and_binding` fails." }
+tests = [
+    { binary = "deve-protocol::protocol", test = "session::opening_and_binding" },
+]
+
+[[flows]]
+id = "protocol_incompatible"
+outcome = "Unsupported version and missing capability return the documented detail and close before opening."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-wire.md#Method `hello`"
+quote = "One the host lacks is `IncompatibleClient`"
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Accept two missing capabilities and `session::incompatible` fails." }
+tests = [
+    { binary = "deve-protocol::protocol", test = "session::incompatible" },
+]
+
+[[flows]]
+id = "protocol_proof"
+outcome = "The verifier receives S1’s exact key, bare message and signature and its injected verdict selects the switch or BadSessionProof and close."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#1.2 Local identity and session binding"
+quote = "A failed proof"
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Invert the injected proof verdict and `session::proof_vector` fails." }
+tests = [
+    { binary = "deve-protocol::protocol", test = "session::proof_vector" },
+]
+
+[[flows]]
+id = "protocol_bind_marks"
+outcome = "Malformed bind and write calls count before params, notifications do not count and bind refusals follow AlreadySent, AfterWrite and RootKey precedence."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-wire.md#The order of checks"
+quote = "also when a later step refuses them"
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Leave the bind mark unset and `session::bind_marks` fails." }
+tests = [
+    { binary = "deve-protocol::protocol", test = "session::bind_marks" },
+]
+
+[[flows]]
+id = "protocol_creating_key"
+outcome = "A command, entry and begin with another creating key fail after parameter checks and leave the open Frontier intact."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#1.2 Local identity and session binding"
+quote = "The host answers `CreatingKeyMismatch`"
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Allow every creating key and `session::creating_keys` fails." }
+tests = [
+    { binary = "deve-protocol::protocol", test = "session::creating_keys" },
+]
+
+[[flows]]
+id = "protocol_reply_slots"
+outcome = "A pending host reply permits reads but blocks another host reply, a local refusal pauses reads and handoff permits ID reuse."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-wire.md#The order of checks"
+quote = "Then it may be used again."
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Overwrite an occupied host reply slot and `session::slots_and_ids` fails." }
+tests = [
+    { binary = "deve-protocol::protocol", test = "session::slots_and_ids" },
+]
+
+[[flows]]
+id = "protocol_in_flight"
+outcome = "Reads pause at the ticket count or when a maximum message no longer fits and resume on handoff or ticket drop."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Limits"
+quote = "Calls in flight on a connection, by number and by bytes"
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Resume reads with less than one maximum message free and `session::in_flight` fails." }
+tests = [
+    { binary = "deve-protocol::protocol", test = "session::in_flight" },
+]
+
+[[flows]]
+id = "protocol_reservations"
+outcome = "The host enforces count and byte limits and retains admission through codec lifetime and the last disconnected ticket."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Limits"
+quote = "until its codec and every call it admitted are dropped"
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Ignore the connection byte budget and `session::reservations` fails." }
+tests = [
+    { binary = "deve-protocol::protocol", test = "session::reservations" },
+]
+
+[[flows]]
+id = "protocol_begin"
+outcome = "Size, Frontier shape, width and part count precede connection contention while an unknown upload leaves the open one intact."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-wire.md#Multipart writes"
+quote = "`begin`, its own checks"
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Allow one extra Frontier head and `uploads::begin_checks` fails." }
+tests = [
+    { binary = "deve-protocol::protocol", test = "uploads::begin_checks" },
+]
+
+[[flows]]
+id = "protocol_upload_numbers"
+outcome = "An exhausted connection can repeat its current begin but cannot allocate another upload even when host bytes are scarce."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-wire.md#Multipart writes"
+quote = "No upload number left"
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Allocate past the last upload number and `uploads::upload_numbers` fails." }
+tests = [
+    { binary = "deve-protocol::protocol", test = "uploads::upload_numbers" },
+]
+
+[[flows]]
+id = "protocol_identity"
+outcome = "Changing a write identity at part, abort or finish destroys the matched upload."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-wire.md#Multipart writes"
+quote = "Then, for a write, `AssemblyBroken:IdentityChanged`."
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Ignore changed write identities and `uploads::identity_change` fails." }
+tests = [
+    { binary = "deve-protocol::protocol", test = "uploads::identity_change" },
+]
+
+[[flows]]
+id = "protocol_part_checks"
+outcome = "Gap precedes base64, size and repeat comparison, and part failures destroy the upload while invalid params leave it live."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-wire.md#Multipart writes"
+quote = "`part`,** then, in this order"
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Skip the gap check inside the declared range and `uploads::part_checks` fails." }
+tests = [
+    { binary = "deve-protocol::protocol", test = "uploads::part_checks" },
+]
+
+[[flows]]
+id = "protocol_short_parts"
+outcome = "Empty and short parts can be repeated but missing parts or bytes fail finish and release the upload."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-wire.md#Multipart writes"
+quote = "A part shorter than its place is held as it came"
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Check only the part count at finish and `uploads::short_or_missing` fails." }
+tests = [
+    { binary = "deve-protocol::protocol", test = "uploads::short_or_missing" },
+]
+
+[[flows]]
+id = "protocol_handoff"
+outcome = "Repeated begin and parts preserve progress and finish delivers exact write or Frontier bytes and identity to the host once."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-wire.md#Multipart writes"
+quote = "An open assembly with the same description answers its progress."
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Copy every part at offset zero and `uploads::progress_and_handoff` fails." }
+tests = [
+    { binary = "deve-protocol::protocol", test = "uploads::progress_and_handoff" },
+]
+
+[[flows]]
+id = "protocol_deadline"
+outcome = "Repeated parts and begin leave the first deadline fixed and expiry frees bytes with or without new input."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-wire.md#Multipart writes"
+quote = "A repeated `begin` or part does not move it."
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Expire only strictly after the deadline and `uploads::deadline` fails." }
+tests = [
+    { binary = "deve-protocol::protocol", test = "uploads::deadline" },
+]
+
+[[flows]]
+id = "protocol_payload"
+outcome = "A finished write still consumes shared payload bytes after disconnect until dropped and an open upload releases its bytes on disconnect."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Limits"
+quote = "Finished writes stay charged through settlement."
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Leak the finished payload charge and `uploads::payload_budget` fails." }
+tests = [
+    { binary = "deve-protocol::protocol", test = "uploads::payload_budget" },
+]
+
+[[flows]]
+id = "protocol_part_chunks"
+outcome = "The chunk callback decodes a padded multi-block value and rejects interior padding, malformed lengths and nonzero pad bits."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#4.2 JSON and the canonical encoding (D48)"
+quote = "padded, with zero pad bits, and no whitespace"
+covers = ["deve-model"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Permit padding at an interior chunk boundary and `part_chunks` fails." }
+tests = [
+    { binary = "deve-model::json", test = "part_chunks" },
+]
