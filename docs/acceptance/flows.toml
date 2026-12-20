@@ -4,6 +4,9 @@ closed = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5"]
 obligations = [
   { spec = "docs/work/2-p6-wire.md", kind = "headings", prefix = "Method", surface = "ipc" },
   { spec = "docs/work/2-p6-wire.md", kind = "headings", prefix = "Push", surface = "ipc" },
+  { spec = "docs/work/2-p6-wire.md#Errors", kind = "table", column = "Code" },
+  { spec = "docs/work/2-p6-wire.md#Type `EndpointReason`", kind = "table", column = "Start code" },
+  { spec = "crates/deve-model/src/code.rs#codes!", kind = "literals" },
 ]
 
 # Existing library and process test bindings
@@ -4379,6 +4382,92 @@ lane = "external"
 external = { artifact = "target/acceptance/{source_sha}/p5/v1-rerun.json", fields = ["source_sha", "toolchain", "os", "commands", "limits", "test_results", "oracle_results", "scenario_evidence", "verdict"] }
 
 # P6 — Host and local IPC
+
+# P6 — Exact protocol refusals and recovery
+
+[[flows]]
+id = "ipc_parse_recovery"
+outcome = "Given an open assembly, malformed JSON or nesting deeper than 127 returns ParseError with a null ID, and the next legal call on that connection can finish the original assembly with one effect on an independent read."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-wire.md#The order of checks"
+quote = "`ParseError`, `id` null. So is nesting deeper than 127 arrays and objects"
+covers = ["ParseError"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_envelope_recovery"
+outcome = "Given a negotiated connection with an open assembly, each invalid envelope returns InvalidRequest with the specified Binary, Batch, NotObject, Duplicate, Unknown, Version, Method or HelloRepeated reason, and the original assembly still finishes with exactly its own effect on reread."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-wire.md#The order of checks"
+quote = "a member other than the four is `InvalidRequest` (`Unknown`)"
+covers = ["InvalidRequest"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_header_limit"
+outcome = "Given a writable connection holding an assembly, an oversized frame header alone elicits MessageTooLarge with a null ID and Close 1009 without waiting for the payload, and a new connection finds no claim or effect."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Sessions (parts 2 and 4)"
+quote = "the codec refuses a frame over 2 MiB from its header."
+covers = ["MessageTooLarge"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_assembly_contention"
+outcome = "Given a live upload, competing begins at the connection and host limits return AssemblyLimit with the corresponding limit, preserve the original upload, and succeed after its charge is released, with independent status reads excluding any settlement of the refused begins."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-wire.md#Multipart writes"
+quote = "Any other open assembly is `AssemblyLimit` (`Connection`), and goes on."
+covers = ["AssemblyLimit"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_ack_range"
+outcome = "Given a subscription with a known sent and installed boundary, acknowledging an unsent message or an impossible installed cursor returns InvalidAck without advancing credit or installation, and a valid ack then permits delivery matching an independent read."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-wire.md#Method `stream.ack`"
+quote = "`applied_cursor` whose `n` this subscription cannot have installed is `InvalidAck`."
+covers = ["InvalidAck"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_read_io_stop"
+outcome = "Given a writable caller and a queued write, an injected storage I/O failure on a read returns StoreIo, the queued write gets StoreStopped with that cause, the host closes with 1011 and exits, and the next host finds the queued request unknown."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Failures (part 8)"
+quote = "Any other storage error of a read | `StoreIo` (**O5**)"
+covers = ["StoreIo", "StoreStopped"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
 
 # P6 — Existing ledger and store refusal tests awaiting matrix bindings
 
