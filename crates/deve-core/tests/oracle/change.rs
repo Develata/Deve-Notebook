@@ -161,10 +161,12 @@ impl World {
                     return Err(("NotTrashedInBase", vec![n]));
                 }
                 if !trashed(c) {
-                    if parent(c) == Some(dst) {
-                        return Ok(None);
+                    if parent(c) != Some(dst) {
+                        return Err(("NodeChanged:parent", vec![n]));
                     }
-                    return Err(("NodeChanged:parent", vec![n]));
+                    // D74: achieved needs a placed node, so a placed `dst`.
+                    placed("NodeNotPlaced:dst", dst)?;
+                    return Ok(None);
                 }
                 directory(dst)?;
                 let name = name(c).unwrap();

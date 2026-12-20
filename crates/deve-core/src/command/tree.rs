@@ -248,10 +248,13 @@ impl Trees<'_, '_> {
                         return Ok(Reject(Code::NotTrashedInBase, vec![node]));
                     }
                     if !trashed(current, node) {
-                        return Ok(if parent == Some(dst) {
-                            Achieved
-                        } else {
+                        return Ok(if parent != Some(dst) {
                             Reject(Code::NodeChangedParent, vec![node])
+                        } else if let Some(broken) = broken_path(current, dst) {
+                            // In `dst`, and as hidden as `dst` is.
+                            Reject(Code::NodeNotPlacedDst, vec![dst, broken])
+                        } else {
+                            Achieved
                         });
                     }
                 } else if let Some(broken) = broken_path(current, node) {

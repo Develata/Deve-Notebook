@@ -207,6 +207,32 @@ impl Case {
         assert_eq!(got, Some(want), "{what}: next base");
     }
 
+    /// Moves `node` to `TRASH`, then into a new directory inside another new
+    /// one, and undoes the creation of one of the two. Returns `on`'s heads
+    /// before the way back, and the outer and the inner directory.
+    fn restore_and_hide(
+        &mut self,
+        rng: &mut SplitMix64,
+        on: BranchId,
+        node: NodeId,
+    ) -> (Frontier, [NodeId; 2]) {
+        self.peer_move(NodeRef::Existing(node), NodeId::TRASH, "x");
+        let new = NodeRef::New(NodeKind::Dir);
+        let outer = self.peer_move(new, NodeId::ROOT, "outer");
+        let inner = self.peer_move(new, NodeId(outer.0), "inner");
+        let base = self.world.tree_heads(on).into_iter().collect();
+        self.peer_move(NodeRef::Existing(node), NodeId(inner.0), "x");
+        let made = &self.world.ops[rng.pick(&[outer, inner])];
+        let target = IntentKey {
+            author: made.author,
+            intent: made.intent,
+        };
+        let heads = self.world.tree_heads(BranchId::MAIN).into_iter().collect();
+        let intent = self.intent();
+        self.peer_op(Target::Tree, heads, intent, &[], Payload::Undo { target });
+        (base, [NodeId(outer.0), NodeId(inner.0)])
+    }
+
     /// A peer's move, trashing or rename of a node, at the current heads or at
     /// an older op, or an undo of the intent of one of its moves.
     fn random_tree_op(&mut self, rng: &mut SplitMix64, nodes: &[NodeId], made: &[OpId]) {
@@ -267,8 +293,10 @@ impl Case {
             Payload::Move(m) => Some(m.child == NodeRef::New(NodeKind::Dir)),
             _ => None,
         };
-        // A peer's client moves only into directories.
-        if to == n || dir(&to) == Some(false) {
+        // A peer's client moves only into directories it knows.
+        let past = self.world.closure_all(parents.iter().copied());
+        let unknown = !to.is_reserved() && !past.contains(&OpId(to.0));
+        if to == n || unknown || dir(&to) == Some(false) {
             to = NodeId::ROOT;
         }
         let intent = self.intent();
@@ -387,7 +415,7 @@ fn tree_scenario(seed_value: u64, seen: &mut Outcomes, facets: &mut Facets) {
         }
         let mut node = *rng.pick(&nodes);
         let mut dst = *rng.pick(&[&[NodeId::ROOT, NodeId::ROOT], nodes.as_slice()].concat());
-        let method = rng.below(5);
+        let mut method = rng.below(5);
         if method == 4 && base.iter().all(|h| case.world.ops.contains_key(h)) {
             // Mostly a node that `B` shows in `TRASH`.
             let past = case.world.closure_all(base.iter().copied());
@@ -405,6 +433,15 @@ fn tree_scenario(seed_value: u64, seen: &mut Outcomes, facets: &mut Facets) {
             1 => dst = NodeId([0x5a; 32]),
             2 | 3 => dst = NodeId::TRASH,
             _ => {}
+        }
+        let mut way_back = None;
+        if rng.below(40) == 0 {
+            // Random ops almost never bring a node back to a hidden place.
+            node = *rng.pick(&nodes);
+            way_back = Some(case.world.tree(BranchId::MAIN).remove(&node));
+            let (before, [outer, inner]) = case.restore_and_hide(&mut rng, on, node);
+            (base, method) = (before, 4);
+            dst = *rng.pick(&[outer, inner, inner]);
         }
         let (name, change) = match method {
             0 => ("rename", Change::Rename(rng.pick(&NAMES))),
@@ -459,6 +496,17 @@ fn tree_scenario(seed_value: u64, seen: &mut Outcomes, facets: &mut Facets) {
                 } else {
                     node
                 };
+                if name == "restore" && tree.get(&node).is_some_and(|(p, _, _)| *p == dst) {
+                    // Out of `TRASH` in `C`, in `dst`, and still hidden.
+                    let path = above(&tree, node);
+                    if !path.contains(&NodeId::TRASH) {
+                        reached(if path.last() == Some(&dst) {
+                            "restored into a directory without a position"
+                        } else {
+                            "restored below a directory without a position"
+                        });
+                    }
+                }
                 match tree.get(&named) {
                     None if named == NodeId::TRASH => {}
                     None => reached("a named node without a position"),
@@ -480,6 +528,11 @@ fn tree_scenario(seed_value: u64, seen: &mut Outcomes, facets: &mut Facets) {
             _ => {}
         }
         *seen.entry((name, label)).or_default() += 1;
+        if let Some(was) = way_back {
+            // To where it was, so that the rest of the history is as rich.
+            let (parent, name) = was.map_or((NodeId::ROOT, "a".into()), |(p, name, _)| (p, name));
+            case.peer_move(NodeRef::Existing(node), parent, &name);
+        }
     }
     case.check_tree(BranchId::MAIN);
     case.check_tree(branch("B"));
@@ -525,6 +578,8 @@ fn tree_commands_against_oracle() {
         "committed at a stale base",
         "a nested node deleted",
         "restored out of a trashed directory",
+        "restored into a directory without a position",
+        "restored below a directory without a position",
         "NameExists, several holders",
         "a named node without a position",
         "a path broken above the named node",

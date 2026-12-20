@@ -154,16 +154,18 @@ fn source_under_trash_with_a_live_destination() {
     c.reject(mv(b, n, d), Code::NodeNotPlacedNode, &[n, a]);
 }
 
-/// S2 §2.5 as signed asks only for the parent: the node is back in `a`, which
-/// has no position itself, so the node is still hidden.
+/// D74: the node is back in the directory asked for, but that directory, or
+/// one above it, has no position, so the node is still hidden.
 #[test]
 fn restored_into_a_directory_without_a_position() {
-    let (mut c, a, _, n, _) = setup();
+    let (mut c, a, d, n, _) = setup();
     c.change(n, TRASH, "x");
     let b = c.head;
     c.change(n, a, "x");
-    c.undo(a);
     c.achieved(restore(b, n, a));
+    c.undo(a);
+    c.reject(restore(b, n, a), Code::NodeNotPlacedDst, &[a]);
+    c.reject(restore(b, n, d), Code::NodeChangedParent, &[n]);
 
     // The same, with the node in `TRASH` through its directory.
     let (mut c, a, _, n, _) = setup();
@@ -171,7 +173,21 @@ fn restored_into_a_directory_without_a_position() {
     let b = c.head;
     c.undo(NodeId(b.0));
     c.undo(a);
-    c.achieved(restore(b, n, a));
+    c.reject(restore(b, n, a), Code::NodeNotPlacedDst, &[a]);
+
+    // The destination has its position; the directory above it has none. The
+    // parent is compared before the destination's path.
+    let (mut c, a, d, n, _) = setup();
+    let inner = c.dir(a, "inner");
+    c.change(n, TRASH, "x");
+    let b = c.head;
+    c.change(n, inner, "x");
+    c.achieved(restore(b, n, inner));
+    c.undo(a);
+    c.reject(restore(b, n, inner), Code::NodeNotPlacedDst, &[inner, a]);
+    for dst in [a, d] {
+        c.reject(restore(b, n, dst), Code::NodeChangedParent, &[n]);
+    }
 }
 
 #[test]
