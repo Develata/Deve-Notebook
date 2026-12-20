@@ -6185,6 +6185,26 @@ tests = [
 ]
 
 [[flows]]
+id = "ledger_anchor_check_time"
+outcome = "An opted-in handle reports only the last settlement's anchor checks, including wake-ups and rolled-back trials, with identical answers and stored rows."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#What the engine and the ledger must give (**O8**)"
+quote = "**How long a settlement's anchor checks took,** beside its result and never in it."
+covers = ["H10"]
+state = "required"
+mode = "automated"
+lane = "pr"
+features = ["deve-ledger/store", "deve-ledger/testkit"]
+control = { spec = "docs/work/2-p6.md#The ledger seams (N8, N9, N2)", quote = "**N2:** time every judgment, not only an anchor's." }
+tests = [
+  { binary = "deve-ledger::ledger_seams", test = "timing::only_frontier_checks_are_timed_and_answers_and_rows_match" },
+  { binary = "deve-ledger::ledger_seams", test = "timing::settlement_counts_a_previously_parked_anchor" },
+]
+
+[[flows]]
 id = "ipc_empty_frames"
 outcome = "On an initialized store the widest entry of empty frames gets its recorded rejection through a multipart write, within the memory part 4a allows, and the host goes on."
 surface = "ipc"

@@ -438,3 +438,190 @@ mod author {
         );
     }
 }
+
+mod timing {
+    use super::*;
+    use deve_ledger::store::{CommitInfo, StoreInspection, inspect_store_copy};
+    use deve_model::{IntentId, OpId, Payload};
+    use std::cell::Cell;
+    use std::time::{Duration, Instant};
+
+    const STEP: Duration = Duration::from_millis(7);
+    thread_local! {
+        static START: Instant = Instant::now();
+        static READS: Cell<u32> = const { Cell::new(0) };
+    }
+
+    fn tick() -> Instant {
+        let n = READS.get();
+        READS.set(n + 1);
+        START.with(|start| *start + STEP * n)
+    }
+
+    #[track_caller]
+    fn check(store: &Store, count: u32, reads: u32) {
+        assert_eq!(
+            store.anchor_check_time(),
+            (count > 0).then_some(STEP * count)
+        );
+        assert_eq!(READS.get(), reads);
+    }
+
+    fn anchor(w: &World, n: u64, parent: OpId) -> Signed {
+        let mut op = w.get("AN3").op.clone();
+        op.intent = IntentId::from_u64(n);
+        op.auth_deps = [parent].into();
+        let Payload::Anchor(a) = &mut op.payload else {
+            unreachable!()
+        };
+        a.frontier = [parent].into();
+        harness::signed(op, "D1")
+    }
+
+    fn committed(answer: &Settlement) {
+        assert!(
+            matches!(answer, Settlement::Receipt(r) if r.state == ReceiptState::Committed),
+            "{answer:?}"
+        );
+    }
+
+    #[derive(Debug, Eq, PartialEq)]
+    struct Run {
+        entries: Vec<Settlement>,
+        woken: Option<CommitInfo>,
+        commands: [CommandSettlement; 2],
+        rows: StoreInspection,
+    }
+
+    fn run(enabled: bool) -> Run {
+        let dir = Directory::new();
+        let mut store = create(&dir);
+        let w = World::build();
+        let pin = store.repo();
+        READS.set(0);
+        if enabled {
+            store.time_anchor_checks(tick);
+        }
+        let on = u32::from(enabled);
+        check(&store, 0, 0);
+        deliver(&mut store, w.get("g1"));
+        let mut entries = Vec::new();
+        let second = anchor(&w, 1001, w.id("t0"));
+        let wires = [w.get("c0"), w.get("AN3"), w.get("t0"), &second].map(frame);
+        let frames = wires.each_ref().map(Vec::as_slice);
+        let first = store
+            .settle_entry(request(1), pin, digest(&frames), &frames, CLOCK)
+            .unwrap();
+        committed(&first);
+        check(&store, 2 * on, 4 * on);
+        entries.push(first);
+
+        // Even delivery of new anchors must leave the last settlement alone.
+        deliver(&mut store, &anchor(&w, 1002, w.id("c0")));
+        check(&store, 2 * on, 4 * on);
+        let batch = frame(&anchor(&w, 1003, w.id("g1")));
+        assert_eq!(
+            store.deliver_batch(&[&batch], CLOCK).unwrap(),
+            [Response::New(State::Admitted)]
+        );
+        check(&store, 2 * on, 4 * on);
+
+        let wire = frame(w.get("tX"));
+        let frames = [wire.as_slice()];
+        let no_anchor = store
+            .settle_signed_entry(request(2), pin, digest(&frames), &frames, CLOCK)
+            .unwrap();
+        committed(&no_anchor);
+        check(&store, 0, 4 * on);
+        entries.push(no_anchor);
+
+        // The initial parked judgment runs no check. The later move wakes it.
+        let parked = anchor(&w, 1004, w.id("m1"));
+        let wires = [frame(&parked), frame(w.get("m1"))];
+        let frames = wires.each_ref().map(Vec::as_slice);
+        let (answer, woken) = store
+            .settle_entry_with_commit(request(3), pin, digest(&frames), &frames, CLOCK)
+            .unwrap();
+        committed(&answer);
+        assert_eq!(store.state(&parked.id).unwrap(), Some(State::Admitted));
+        check(&store, on, 6 * on);
+        entries.push(answer);
+        let replay = store
+            .settle_entry(request(3), pin, digest(&frames), &frames, CLOCK)
+            .unwrap();
+        assert_eq!(replay, entries[2]);
+        check(&store, 0, 6 * on);
+        entries.push(replay);
+
+        let cmd = anchor(&w, 1005, w.id("tX"));
+        let first = command(&mut store, &cmd).unwrap();
+        assert_eq!(store.state(&cmd.id).unwrap(), Some(State::Admitted));
+        check(&store, on, 8 * on);
+        let resend = command(&mut store, &cmd).unwrap();
+        assert_eq!(
+            resend,
+            CommandSettlement::Settled {
+                settlement: recorded(&store, 9, [9; 32], &cmd),
+                commit: None
+            }
+        );
+        check(&store, 0, 8 * on);
+
+        let rolled_back = anchor(&w, 1006, w.id("t0"));
+        let wires = [frame(&rolled_back), frame(w.get("AN4"))];
+        let frames = wires.each_ref().map(Vec::as_slice);
+        let rejected = store
+            .settle_signed_entry(request(4), pin, digest(&frames), &frames, CLOCK)
+            .unwrap();
+        assert!(
+            matches!(&rejected, Settlement::Receipt(r) if matches!(r.state, ReceiptState::Rejected { .. }))
+        );
+        assert_eq!(store.state(&rolled_back.id).unwrap(), None);
+        check(&store, 2 * on, 12 * on);
+        entries.push(rejected);
+
+        let mismatch = store
+            .settle_entry_with_commit(request(5), repo("R2"), [0; 32], &[], CLOCK)
+            .unwrap();
+        assert_eq!(mismatch, (Settlement::RepositoryMismatch, None));
+        check(&store, 0, 12 * on);
+        store.close().unwrap();
+        let rows = inspect_store_copy(&dir.0.join("ledger.redb"), pin).unwrap();
+        Run {
+            entries,
+            woken,
+            commands: [first, resend],
+            rows,
+        }
+    }
+
+    #[test]
+    fn only_frontier_checks_are_timed_and_answers_and_rows_match() {
+        assert_eq!(run(true), run(false));
+    }
+
+    #[test]
+    fn settlement_counts_a_previously_parked_anchor() {
+        let dir = Directory::new();
+        let mut store = create(&dir);
+        let w = World::build();
+        READS.set(0);
+        store.time_anchor_checks(tick);
+        deliver(&mut store, w.get("g1"));
+        let parked = anchor(&w, 1001, w.id("c0"));
+        assert_eq!(
+            store.deliver(&frame(&parked), CLOCK).unwrap(),
+            Response::New(State::Parked)
+        );
+        check(&store, 0, 0);
+        let wire = frame(w.get("c0"));
+        let frames = [wire.as_slice()];
+        committed(
+            &store
+                .settle_signed_entry(request(1), store.repo(), digest(&frames), &frames, CLOCK)
+                .unwrap(),
+        );
+        assert_eq!(store.state(&parked.id).unwrap(), Some(State::Admitted));
+        check(&store, 1, 2);
+    }
+}

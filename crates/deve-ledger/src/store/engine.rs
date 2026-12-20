@@ -52,6 +52,7 @@ pub(super) struct Settings<'a> {
     pub(super) limits: Limits,
     pub(super) budget: DeliveryBudget,
     pub(super) stop: &'a super::stop::Stop,
+    pub(super) anchor_timer: Option<&'a std::cell::Cell<super::settlement::AnchorTimer>>,
     #[cfg(feature = "testkit")]
     pub(super) observations: &'a super::testkit::Observations,
     #[cfg(feature = "store-metrics")]
@@ -236,7 +237,8 @@ impl<'a, 'db> Engine<'a, 'db> {
         } else {
             None
         };
-        let cx = Context::new(&self.rows, self.settings.versions, id, op);
+        let mut cx = Context::new(&self.rows, self.settings.versions, id, op);
+        cx.anchor_timer = self.settings.anchor_timer;
         #[cfg(feature = "testkit")]
         let cx = cx.observed(observations);
         let level = match rules::before_apply(&cx, &id, op, &self.settings.root)? {

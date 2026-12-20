@@ -133,6 +133,7 @@ fn delivery_commit_error_latches_the_store() {
         stopped: Default::default(),
         hot: super::hot::Hot::new(options.replica_budget),
         command_reads: Default::default(),
+        anchor_timer: None,
         #[cfg(feature = "testkit")]
         settlement_fault: Default::default(),
         #[cfg(feature = "testkit")]

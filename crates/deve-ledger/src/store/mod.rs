@@ -362,6 +362,7 @@ pub struct Store {
     stopped: Arc<stop::Stop>,
     hot: hot::Hot,
     command_reads: command_cut::ReadCounters,
+    anchor_timer: Option<settlement::AnchorTimer>,
     #[cfg(feature = "testkit")]
     settlement_fault: testkit::Fault,
     #[cfg(feature = "testkit")]
@@ -621,6 +622,7 @@ impl Store {
                 limits: self.limits,
                 budget: self.budget,
                 stop: &self.stopped,
+                anchor_timer: None,
                 #[cfg(feature = "testkit")]
                 observations: &self.observations,
                 #[cfg(feature = "store-metrics")]
