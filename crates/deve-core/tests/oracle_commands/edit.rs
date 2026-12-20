@@ -195,7 +195,7 @@ impl Case {
     }
 
     /// A random text op by the peer, at the document's heads or at one op.
-    fn random_text_op(&mut self, rng: &mut SplitMix64, doc: NodeId) {
+    pub(crate) fn random_text_op(&mut self, rng: &mut SplitMix64, doc: NodeId) {
         let view = self.world.text_view(None, BranchId::MAIN, doc);
         let all: Vec<OpId> = view.keys().copied().collect();
         let parents: Frontier = if all.is_empty() || rng.below(3) == 0 {
@@ -296,7 +296,7 @@ fn edit_scenario(
     }
     let host = case.open(key("K"));
     let body = *rng.pick(&[1 << 20, 1 << 20, 345, 313]);
-    case.engine.test_set_chunk_bound(body);
+    case.limit_bodies(body);
     let limits = Limits { d_max, w_max, body };
     let dir = NodeId(
         case.peer_move(NodeRef::New(NodeKind::Dir), NodeId::ROOT, "dir")

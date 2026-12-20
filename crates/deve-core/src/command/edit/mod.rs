@@ -5,19 +5,16 @@ mod detail;
 #[cfg(test)]
 mod tests;
 
-use super::{Context, Decision, auth::Selection, refuse, tree};
-use crate::{
-    diff::{self, BaseText},
-    version::visible_header,
-};
+use super::{Context, Decision, auth::Selection, base, refuse, tree};
+use crate::diff::{self, BaseText};
 pub(in crate::command) use build::Build;
 use compare::Changes;
 use deve_ledger::store::{
     CommandCut, Prepared, Result, StoreError, TextView,
-    codec::{BaseConflict, Conflict, Detail, TreePositions},
+    codec::{BaseConflict, Conflict, Detail},
 };
 use deve_model::{
-    Caps, DocId, Frontier, NodeId, NodeKind, OpId, Target,
+    Caps, DocId, Frontier, NodeId, NodeKind, Target,
     code::Code,
     request::{CommandBase, EditInput},
 };
@@ -165,7 +162,7 @@ impl Heads<'_> {
             if !seen.insert(id) {
                 continue;
             }
-            if self.in_base(cut, id)? {
+            if base::contains(cut, &self.known, id)? {
                 met.push(id);
                 continue;
             }
@@ -196,27 +193,6 @@ impl Heads<'_> {
         met.retain(|id| !below.contains(id));
         Ok(met.into_iter().collect())
     }
-
-    fn in_base(&self, cut: &CommandCut<'_>, id: OpId) -> Result<bool> {
-        if self.known.contains(&id) {
-            return Ok(true);
-        }
-        for &head in self.known.iter() {
-            if cut.covers_l(head, id)? == Some(true) {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
-    fn current_in_base(&self, cut: &CommandCut<'_>) -> Result<bool> {
-        for &id in self.text.iter() {
-            if !self.in_base(cut, id)? {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    }
 }
 
 impl<'a> Context<'a, '_, '_> {
@@ -230,15 +206,10 @@ impl<'a> Context<'a, '_, '_> {
     ) -> Result<Decision<'a>> {
         let branch = base.branch;
         let cut = self.cut;
-        for &id in base.base.iter() {
-            if !cut.header(id)?.is_some_and(|h| visible_header(&h, branch)) {
-                return Ok(refuse(Code::UnknownBase, Detail::None));
-            }
-        }
         let heads = Heads {
             doc,
             base,
-            known: tree::maxima(cut, &base.base)?,
+            known: base::maxima(cut, &base.base)?,
             text: cut.heads(Target::Doc(doc), branch)?,
             tree: cut.heads(Target::Tree, branch)?,
         };
@@ -250,37 +221,29 @@ impl<'a> Context<'a, '_, '_> {
             &cold_tree
         };
         let tree_error = |reason, broken| {
-            let before = tree::tree(cut, &heads.known, branch)?;
-            if reason == Code::TargetTrashed && tree::broken_path(&before, doc).is_none() {
+            let stale;
+            let before = if base::covers(cut, &heads.known, &heads.tree)? {
+                current
+            } else {
+                stale = tree::tree(cut, &heads.known, branch)?;
+                &stale
+            };
+            if reason == Code::TargetTrashed && tree::broken_path(before, doc).is_none() {
                 let conflict = heads.conflict(cut, Conflict::MovedToTrash(broken))?;
                 return Ok(refuse(
                     Code::BaseConflictMovedToTrash,
                     Detail::BaseConflict(conflict),
                 ));
             }
-            let mut nodes = vec![doc, broken];
-            nodes.sort_unstable();
-            nodes.dedup();
             Ok(refuse(
                 reason,
-                Detail::TreePositions(
-                    nodes
-                        .into_iter()
-                        .map(|node| TreePositions {
-                            node,
-                            base: tree::position(&before, node),
-                            current: tree::position(current, node),
-                        })
-                        .collect(),
-                ),
+                tree::positions(before, current, vec![doc, broken]),
             ))
         };
         if tree::in_base(cut, &heads.known, branch, doc)? != Some(NodeKind::Doc) {
             return tree_error(Code::NodeNotInBase, doc);
         }
-        // B is contained in C. Covering all current R heads proves
-        // equality on this target alone, even for a multi-DAG base.
-        let same = heads.current_in_base(cut)?;
+        let same = base::covers(cut, &heads.known, &heads.text)?;
         let live = self.views.current_text(doc, branch, &heads.text);
         let load = |frontier| {
             cut.text_view(doc, frontier, branch)?
@@ -363,12 +326,9 @@ impl<'a> Context<'a, '_, '_> {
                 detail: changes.conflict(fields),
             });
         }
-        let grant = match self.select(branch, Caps::TEXT)? {
-            Selection::Grant(id) => id,
-            Selection::ClockUnavailable => return Ok(Prepared::Unrecorded(Code::ClockUnavailable)),
-            Selection::Refused(code, reason, candidates) => {
-                return Ok(refuse(code, Detail::SigningRefused { reason, candidates }));
-            }
+        let grant = match self.signing(branch, Caps::TEXT)? {
+            Selection::Continue(id) => id,
+            Selection::Break(answer) => return Ok(answer),
         };
         if changes.edits.is_empty() {
             return Ok(Prepared::AlreadyAchieved);

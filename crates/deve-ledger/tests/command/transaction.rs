@@ -1,4 +1,4 @@
-use super::harness::{forged, frame, insert, node, signed, text_op};
+use super::harness::{Rng, forged, frame, insert, node, signed, text_op};
 use super::support::{Signed, World, branch};
 use super::*;
 use deve_ledger::store::codec::{Detail, Failing};
@@ -11,6 +11,7 @@ use deve_model::{
     BranchId, Frontier, IntentId, IntentKey, Op, OpId, Payload, RepoId, Target, code::Code,
 };
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 struct Plan<'a> {
@@ -419,19 +420,27 @@ fn command_cuts_return_none_for_non_admitted_reach_inputs() {
 #[test]
 fn command_cuts_keep_missing_admitted_rows_as_corruption() {
     let world = World::build();
-    let id = world.id("g1");
-    for (table, command_cut) in [
-        ("reach_L_op", false),
-        ("reach_R_op", false),
-        ("heights", false),
-        ("reach_L_op", true),
-        ("reach_R_op", true),
-        ("heights", true),
-    ] {
+    // For `heights`, one member, then two of which neither covers the other and
+    // two of which one does, with either row missing.
+    let maxima = |of: &[&'static str]| ("heights", of[0], of.to_vec());
+    let cases = [
+        ("reach_L_op", "g1", vec![]),
+        ("reach_R_op", "g1", vec![]),
+        maxima(&["g1"]),
+        maxima(&["t0", "m1"]),
+        maxima(&["m1", "t0"]),
+        maxima(&["c0", "t0"]),
+        maxima(&["t0", "c0"]),
+    ];
+    for ((table, id, members), command_cut) in cases
+        .iter()
+        .flat_map(|case| [(case.clone(), false), (case.clone(), true)])
+    {
+        let id = world.id(id);
         let (_db, mut store) = Database::create();
-        deliver(&mut store, &world, &["g1"]);
+        deliver(&mut store, &world, &["g1", "c0", "t0", "m1"]);
         store.test_edit_raw_row(table, &id.0, None).unwrap();
-        let frontier = [id].into_iter().collect();
+        let frontier = members.iter().map(|name| world.id(name)).collect();
         let result = if command_cut {
             store
                 .settle_command(request("D1", 1), repo("R1"), [1; 32], CLOCK, |cut| {
@@ -1195,4 +1204,86 @@ fn command_publishes_hot_only_after_successful_commit() {
     assert!(committed < published);
     assert!(store.test_hot().iter().any(|(id, _)| *id == doc));
     store.test_check_hot().unwrap();
+}
+
+/// The maxima against closures kept here, over random subsets of a history of
+/// two documents whose ops also name each other's through `auth_deps`.
+#[test]
+fn maxima_of_random_sets_match_explicit_closures() {
+    let world = World::build();
+    let (_db, mut store) = Database::create();
+    deliver(&mut store, &world, &["g1", "c0", "m1"]);
+    let docs = ["c0", "m1"];
+    let mut rng = Rng::new(0x6d61_7869_6d61);
+    // Every op with the indices of its closure; the two creations come first.
+    let mut ids: Vec<OpId> = docs.map(|d| world.id(d)).to_vec();
+    let m1 = &world.get("m1").op;
+    let below = |of: &Op| of.parents.contains(&ids[0]) || of.auth_deps.contains(&ids[0]);
+    let mut past: Vec<BTreeSet<usize>> = vec![[0].into(), [1].into()];
+    if below(m1) {
+        past[1].insert(0);
+    }
+    let mut of_doc: [Vec<usize>; 2] = Default::default();
+    for n in 0..60 {
+        let d = rng.below(2);
+        let parent = (!of_doc[d].is_empty()).then(|| of_doc[d][rng.below(of_doc[d].len())]);
+        let mut deps = BTreeSet::from([d]);
+        if rng.below(2) == 0 && !of_doc[1 - d].is_empty() {
+            deps.insert(of_doc[1 - d][rng.below(of_doc[1 - d].len())]);
+        }
+        let known = |i: usize| parent.is_some_and(|p| past[p].contains(&i));
+        let above = |i: usize| deps.iter().any(|&j| j != i && past[j].contains(&i));
+        let deps: Vec<usize> = deps
+            .iter()
+            .copied()
+            .filter(|&i| !known(i) && !above(i))
+            .collect();
+        let op = text_op(
+            &world,
+            docs[d],
+            insert(0, "x"),
+            &parent.map(|p| ids[p]).into_iter().collect::<Vec<_>>(),
+            &deps.iter().map(|&i| ids[i]).collect::<Vec<_>>(),
+            3000 + n,
+        );
+        let answer = store.deliver(&frame(&op), CLOCK).unwrap();
+        assert_eq!(answer, Response::New(State::Admitted), "op {n}");
+        let mut closure = BTreeSet::from([ids.len()]);
+        for i in deps.into_iter().chain(parent) {
+            closure.extend(&past[i]);
+        }
+        of_doc[d].push(ids.len());
+        ids.push(op.id);
+        past.push(closure);
+    }
+    let sets: Vec<BTreeSet<usize>> = (0..600)
+        .map(|i| {
+            (0..1 + rng.below(if i % 3 == 0 { 60 } else { 9 }))
+                .map(|_| rng.below(ids.len()))
+                .collect()
+        })
+        .collect();
+    let named = |set: &BTreeSet<usize>| set.iter().map(|&i| ids[i]).collect::<Frontier>();
+    let maxima = |set: &BTreeSet<usize>| {
+        let mut top = set.clone();
+        top.retain(|&i| !set.iter().any(|&j| j != i && past[j].contains(&i)));
+        top
+    };
+    store
+        .reader()
+        .at_cut(|cut| {
+            for set in &sets {
+                assert_eq!(cut.maximal_l(&named(set))?, Some(named(&maxima(set))));
+            }
+            Ok(())
+        })
+        .unwrap();
+    store
+        .settle_command(request("D1", 1), repo("R1"), [1; 32], CLOCK, |cut| {
+            for set in &sets {
+                assert_eq!(cut.maximal_l(&named(set))?, Some(named(&maxima(set))));
+            }
+            Ok(Prepared::<Plan<'_>>::Unrecorded(Code::ClockUnavailable))
+        })
+        .unwrap();
 }
