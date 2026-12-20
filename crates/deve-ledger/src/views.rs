@@ -91,7 +91,9 @@ pub(crate) fn check_structure<'op, P: Probes>(
             }
         }
         Payload::Anchor(a) => {
-            if let Err(rejection) = check_anchor(probes, id, op.branch, &a.frontier)? {
+            if let Err(rejection) =
+                probes.with_anchor_check(|| check_anchor(probes, id, op.branch, &a.frontier))?
+            {
                 return Ok(Err(rejection));
             }
         }

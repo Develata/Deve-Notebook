@@ -1,9 +1,10 @@
 //! Claude's direct text interpreter for the command oracle (P5-6, step 3):
-//! FugueMax with `Undo`, from `docs/work/1a-semantics.md` §2 and
+//! FugueMax with `Undo` and `Revert`, from `docs/work/1a-semantics.md` §2 and
 //! `docs/work/1b-undo.md` §3.1, recomputing every version from its definition.
 //! It keeps the whole list order, hidden characters included, which S1 §3's
-//! ranges need and no public replica gives. Its scope: no `Revert`.
+//! ranges need and no public replica gives.
 
+use super::control::undone;
 use deve_model::{CharId, Op, OpId, Payload};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -50,22 +51,7 @@ impl Replay<'_> {
 
     /// The characters visible at `v`, in list order.
     fn visible(&self, v: &BTreeSet<OpId>) -> Vec<CharId> {
-        // The primary ops of `v` that an `Undo` of `v` covers.
-        let mut undone: BTreeSet<OpId> = BTreeSet::new();
-        for u in v {
-            match &self.view[u].payload {
-                Payload::Undo { target } => {
-                    undone.extend(self.pasts[u].iter().filter(|o| {
-                        let op = self.view[*o];
-                        let primary =
-                            matches!(op.payload, Payload::Insert { .. } | Payload::Delete { .. });
-                        primary && op.author == target.author && op.intent == target.intent
-                    }));
-                }
-                Payload::Insert { .. } | Payload::Delete { .. } => {}
-                other => panic!("oracle scope: {other:?}"),
-            }
-        }
+        let undone = undone(self.view, v);
         let active = |d: &OpId| v.contains(d) && !undone.contains(d);
         let deletes = self.targets.iter().filter(|(d, _)| active(d));
         let deleted: BTreeSet<&CharId> = deletes.flat_map(|(_, t)| t).collect();

@@ -56,10 +56,7 @@ impl Engine {
         let reader = store.reader();
         let views = Views::new(&reader, view_budget)?;
         Ok(Self {
-            edit_limits: command::EditLimits {
-                diff: None,
-                body: deve_ledger::MAX_BODY_LEN,
-            },
+            edit_limits: command::EditLimits::default(),
             reader,
             store,
             signer,
@@ -167,11 +164,6 @@ impl Engine {
             return Ok(CommandAnswer::FieldError(error));
         }
         let builder = command::Builder::for_method(method.command());
-        // Pending methods must still pass the writer's bootstrap gate on
-        // fresh stores. This engine owns the only writer.
-        if builder.is_none() && self.reader.initialized()? {
-            return Err(CommandError::NotImplemented);
-        }
         let now = (self.clock)();
         let key = RequestKey {
             creating_key: session.key,
@@ -181,9 +173,6 @@ impl Engine {
         let settlement =
             self.store
                 .settle_command(key, request.repo, request.digest(), &|| now, |cut| {
-                    let builder = builder.ok_or(deve_ledger::store::StoreError::StoreCorrupt(
-                        "uninitialized writer skipped bootstrap",
-                    ))?;
                     builder.prepare(
                         &cut,
                         &self.views,
@@ -268,6 +257,11 @@ impl Engine {
     /// Lower the encoded body limit for D50 and G9 tests.
     pub fn test_set_chunk_bound(&mut self, bytes: usize) {
         self.edit_limits.body = bytes.min(deve_ledger::MAX_BODY_LEN);
+    }
+
+    /// Lower the coverage probes after which a control walks its base.
+    pub fn test_set_probe_bound(&mut self, probes: usize) {
+        self.edit_limits.probes = probes;
     }
 
     /// Replace the clock for subsequent commands.

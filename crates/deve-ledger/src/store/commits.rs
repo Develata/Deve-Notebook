@@ -1,12 +1,15 @@
 //! The delivery log and prefix chain (S1 §4, S2 §5.1).
 
+mod delivery;
+pub use delivery::{DeliveryHeads, DeliveryStep};
+
 use super::bytes::{self, Reader};
 use super::disk::{self, ReadRows, Tab, WriteRows};
 use super::{Clock, DeliveryBudget, Result, StoreError};
 use deve_model::{BranchId, Frontier, Op, OpId, Target};
 use redb::ReadableTable;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::io;
 
 const TAG: &[u8] = b"deve-notebook.delivery\0";
@@ -115,22 +118,11 @@ impl super::Reader {
         self.read(|rows| {
             #[cfg(feature = "testkit")]
             super::testkit::check_live_cut_fault()?;
-            let state = DeliveryState::read(rows)?;
-            let invalid = if position.generation != state.generation {
-                Some(LiveCutInvalid::NewGeneration)
-            } else if position.number > state.tip {
-                Some(LiveCutInvalid::AheadOfHead)
-            } else if position.number < state.through {
-                Some(LiveCutInvalid::Evicted)
-            } else if position.fingerprint != state.fingerprint(rows, position.number)? {
-                Some(LiveCutInvalid::PrefixMismatch)
-            } else {
-                None
+            let tip = match validate(rows, position)? {
+                Ok(tip) => tip,
+                Err(reason) => return Ok(Err(reason)),
             };
-            if let Some(invalid) = invalid {
-                return Ok(Err(invalid));
-            }
-            Ok(Ok(live_heads(rows, groups, position, state.tip)?))
+            Ok(Ok(live_heads(rows, groups, position, tip)?))
         })
     }
 }
@@ -170,12 +162,27 @@ impl DeliveryState {
     }
 }
 
-pub(super) fn position_available(rows: &ReadRows, position: DeliveryPosition) -> Result<bool> {
+/// Return the tip of this snapshot only for a resumable prefix.
+fn validate(
+    rows: &ReadRows,
+    position: DeliveryPosition,
+) -> Result<std::result::Result<u64, LiveCutInvalid>> {
     let state = DeliveryState::read(rows)?;
-    Ok(position.generation == state.generation
-        && position.number >= state.through
-        && position.number <= state.tip
-        && position.fingerprint == state.fingerprint(rows, position.number)?)
+    Ok(if position.generation != state.generation {
+        Err(LiveCutInvalid::NewGeneration)
+    } else if position.number > state.tip {
+        Err(LiveCutInvalid::AheadOfHead)
+    } else if position.number < state.through {
+        Err(LiveCutInvalid::Evicted)
+    } else if position.fingerprint != state.fingerprint(rows, position.number)? {
+        Err(LiveCutInvalid::PrefixMismatch)
+    } else {
+        Ok(state.tip)
+    })
+}
+
+pub(super) fn position_available(rows: &ReadRows, position: DeliveryPosition) -> Result<bool> {
+    Ok(validate(rows, position)?.is_ok())
 }
 
 fn live_heads(
@@ -184,12 +191,26 @@ fn live_heads(
     position: DeliveryPosition,
     high_water: u64,
 ) -> Result<LiveCut> {
-    let mut heads: BTreeMap<_, Option<Frontier>> = groups
+    let keys = groups
         .iter()
-        .map(|&(target, branch)| (disk::heads_prefix(target, branch), None))
-        .collect();
-    let mut remaining = heads.len();
-    if position.number < high_water && remaining != 0 {
+        .map(|&(target, branch)| disk::heads_prefix(target, branch));
+    let heads = raw_heads(rows, keys.clone(), position, high_water)?;
+    Ok(LiveCut {
+        position,
+        high_water,
+        heads: keys.map(|key| heads[&key].clone()).collect(),
+    })
+}
+
+fn raw_heads(
+    rows: &ReadRows,
+    groups: impl Iterator<Item = [u8; 49]>,
+    position: DeliveryPosition,
+    high_water: u64,
+) -> Result<BTreeMap<[u8; 49], Frontier>> {
+    let mut missing: BTreeSet<_> = groups.collect();
+    let mut heads = BTreeMap::new();
+    if position.number < high_water && !missing.is_empty() {
         let mut expected = position.number + 1;
         for entry in rows[Tab::Delivery]
             .range(expected.to_be_bytes().as_slice()..=high_water.to_be_bytes().as_slice())?
@@ -198,58 +219,48 @@ fn live_heads(
             if key.value() != expected.to_be_bytes() {
                 return Err(StoreError::StoreCorrupt("live cut delivery sequence"));
             }
-            visit_before_heads(value.value(), |group, frontier| {
-                if let Some(slot @ None) = heads.get_mut(&group) {
-                    *slot = Some(frontier);
-                    remaining -= 1;
+            visit_delivery(value.value(), |group, ids| {
+                if missing.remove(&group) {
+                    heads.insert(group, ids.iter().copied().map(OpId).collect());
                 }
             })?;
             expected += 1;
-            if remaining == 0 {
+            if missing.is_empty() {
                 break;
             }
         }
-        if remaining != 0 && expected <= high_water {
+        if !missing.is_empty() && expected <= high_water {
             return Err(StoreError::StoreCorrupt("live cut delivery sequence"));
         }
     }
-    for (key, slot) in &mut heads {
-        if slot.is_none() {
-            *slot = Some(
-                rows.suffixes::<32>(Tab::Heads, key)?
-                    .into_iter()
-                    .map(OpId)
-                    .collect(),
-            );
-        }
+    for key in missing {
+        let ids = rows.suffixes::<32>(Tab::Heads, &key)?;
+        heads.insert(key, ids.into_iter().map(OpId).collect());
     }
-    Ok(LiveCut {
-        position,
-        high_water,
-        heads: groups
-            .iter()
-            .map(|&(target, branch)| {
-                heads[&disk::heads_prefix(target, branch)]
-                    .as_ref()
-                    .expect("head group")
-                    .clone()
-            })
-            .collect(),
-    })
+    Ok(heads)
 }
 
-fn visit_before_heads(value: &[u8], mut visit: impl FnMut([u8; 49], Frontier)) -> Result<()> {
+struct DeliveryRow<'a> {
+    fingerprint: [u8; 32],
+    admissions: &'a [[u8; 32]],
+}
+
+/// Borrow both lists so a cut can skip admissions and a step can skip old sets.
+fn visit_delivery(
+    value: &[u8],
+    mut visit: impl FnMut([u8; 49], &[[u8; 32]]),
+) -> Result<DeliveryRow<'_>> {
     let mut reader = Reader::versioned(value)?;
     if reader.u8()? != 1 {
         return Err(StoreError::StoreCorrupt("live cut delivery form"));
     }
-    reader.take(32)?;
+    let fingerprint = reader.array()?;
     reader.option(Reader::u64)?;
-    let ids = reader.u32()? as usize;
-    reader.take(
-        ids.checked_mul(32)
-            .ok_or(StoreError::StoreCorrupt("delivery IDs"))?,
-    )?;
+    let count = reader.u32()? as usize;
+    let width = count
+        .checked_mul(32)
+        .ok_or(StoreError::StoreCorrupt("delivery IDs"))?;
+    let admissions = reader.take(width)?.as_chunks().0;
     let group_count = reader.u32()?;
     reader.count(u64::from(group_count), 53)?;
     let mut previous = None;
@@ -260,18 +271,18 @@ fn visit_before_heads(value: &[u8], mut visit: impl FnMut([u8; 49], Frontier)) -
         }
         previous = Some(group);
         let count = reader.u32()?;
-        reader.count(u64::from(count), 32)?;
-        let mut frontier = Vec::with_capacity(count as usize);
-        for _ in 0..count {
-            let id = OpId(reader.array()?);
-            if frontier.last().is_some_and(|prev| *prev >= id) {
-                return Err(StoreError::StoreCorrupt("delivery before heads"));
-            }
-            frontier.push(id);
+        let len = reader.count(u64::from(count), 32)?;
+        let ids = reader.take(len * 32)?.as_chunks().0;
+        if !ids.is_sorted_by(|a, b| a < b) {
+            return Err(StoreError::StoreCorrupt("delivery before heads"));
         }
-        visit(group, frontier.into_iter().collect());
+        visit(group, ids);
     }
-    reader.finish()
+    reader.finish()?;
+    Ok(DeliveryRow {
+        fingerprint,
+        admissions,
+    })
 }
 
 enum Admissions {

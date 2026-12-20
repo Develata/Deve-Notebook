@@ -190,20 +190,9 @@ fn c6_c7_c8_bytes_and_e1_witness() {
 
 #[test]
 fn cx2_witness_covered_only_by_create() {
-    let mut first = grant(980, 0, Frontier::root());
-    let Payload::Grant(g) = &mut first.payload else {
-        unreachable!()
-    };
-    g.grantee = key("D1");
-    let frame = signed(&first, "R");
-    let db = Db::new(std::slice::from_ref(&frame));
-    let mut e = db.engine();
-    e.test_set_signer(Box::new(Signer("D1")));
-    let session = e.open_session(key("D1")).unwrap();
-    assert_eq!(session.author(), Some(actor("P")));
-    admit(&mut e, &fixture("g1"));
+    let (_db, mut e, session, bound) = device();
     admit(&mut e, &fixture("c0"));
-    admit(&mut e, &signed(&revoke(id(&frame)), "R"));
+    admit(&mut e, &signed(&revoke(bound), "R"));
     assert_eq!(e.open_session(key("D1")).unwrap().author(), None);
     let r = request(Command::DocEdit {
         doc: doc(),

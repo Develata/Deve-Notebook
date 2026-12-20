@@ -4,6 +4,7 @@ use super::bytes;
 use super::disk::{Key, Rows, Tab, Value};
 use super::lifecycle::Versions;
 use super::reach::{Index, Query};
+use super::settlement::AnchorTimer;
 #[cfg(feature = "testkit")]
 use super::testkit::{Observations, QueryKind, QueryObservation};
 use super::{Result, StoreError};
@@ -12,8 +13,9 @@ use crate::{Decoded, Level, State, parse_frame};
 use deve_model::{ActorId, Frontier, Grant, NodeKind, Op, OpId, Payload};
 use redb::ReadableTable;
 use std::borrow::Borrow;
+use std::cell::Cell;
 #[cfg(feature = "testkit")]
-use std::cell::{Cell, OnceCell};
+use std::cell::OnceCell;
 #[cfg(feature = "testkit")]
 use std::collections::HashSet;
 
@@ -36,6 +38,7 @@ pub(super) struct Context<'a, T> {
     versions: &'a Versions,
     id: OpId,
     op: &'a Op,
+    pub(super) anchor_timer: Option<&'a Cell<AnchorTimer>>,
     #[cfg(feature = "testkit")]
     observations: Option<&'a Observations>,
     #[cfg(feature = "testkit")]
@@ -53,6 +56,7 @@ impl<'a, T: ReadableTable<Key, Value>> Context<'a, T> {
             versions,
             id,
             op,
+            anchor_timer: None,
             #[cfg(feature = "testkit")]
             observations: None,
             #[cfg(feature = "testkit")]
@@ -206,6 +210,13 @@ impl<'a, T: ReadableTable<Key, Value>> Context<'a, T> {
 
 impl<T: ReadableTable<Key, Value>> Probes for Context<'_, T> {
     type Error = StoreError;
+
+    fn with_anchor_check<R>(&self, check: impl FnOnce() -> R) -> R {
+        match self.anchor_timer {
+            Some(timer) => AnchorTimer::run(timer, check),
+            None => check(),
+        }
+    }
 
     fn op_state(&self, id: &OpId) -> Result<Option<State>> {
         let record = self.rows.record(id)?;

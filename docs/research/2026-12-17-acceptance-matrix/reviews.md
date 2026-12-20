@@ -122,6 +122,8 @@ CI 接入（含工具自身的 fmt、clippy、测试），从规格条款到矩�
 
 ### 待定
 
+下一批（`docs/work/2-p6-rows.md`）把其中的 10 条行升为 `required`，并要求两张线上码表有 `ipc` 或 `cli` 行。下面是本批结束时的状态。
+
 - 20 个族只靠 `planned` 行的文本认领，这比“测试断言该码才加键”宽。
 - 10 条 ledger、store 行记为 `due = "P6"`，P6 的分工里还没有认领者。
 - P5-6 的 undo、redo 行本批没动：`engine_redo_empty` 可以加 `InvalidRevert`，`engine_control_priority_target` 的文本点名了 `EmptyUndo` 和 `InvalidRevert`。
@@ -139,7 +141,7 @@ CI 接入（含工具自身的 fmt、clippy、测试），从规格条款到矩�
 
 ### Linux 预演
 
-Ubuntu 24.04 aarch64 容器，没有 git 身份，浅克隆，限 4 CPU，按工作流顺序执行 `tool`、`matrix` 两个 job。前三轮各暴露问题（`kill` 缺陷；测试用到 `HEAD^`；`tool` job 缺 `rg`），修复后全过：`check --lane pr` 为 203 行 `RAN PASS`、52 行 `planned`，约 21 分钟。末端代码 `38efe8387` 上又跑了一遍 `tool` job 的 fmt、clippy、测试和 `lint`，全过。x86_64 归档的摘要与固定值一致；x86_64 上的安装步骤、PR 的合并引用和运行器本身只有 GitHub 能验证。`gates` job 没有预演。
+Ubuntu 24.04 aarch64 容器，没有 git 身份，浅克隆，限 4 CPU，按工作流顺序执行 `tool`、`matrix` 两个 job。前三轮各暴露问题（`kill` 缺陷；测试用到 `HEAD^`；`tool` job 缺 `rg`），修复后全过：`check --lane pr` 为 203 行 `RAN PASS`、52 行 `planned`，约 21 分钟。末端代码 `38efe8387` 上又跑了一遍 `tool` job 的 fmt、clippy、测试和 `lint`，全过。x86_64 归档的摘要与固定值一致。合并推送后，三个 job 在 GitHub 上首次运行即通过（run 50659197282，`push`，`33022114d`）：`gates` 约 12 分钟，`tool` 73 秒，`matrix` 约 17 分钟，x86_64 安装步骤和运行器随之覆盖。`pull_request` 事件下的合并引用 checkout 还没有跑过。
 
 ### 审查
 

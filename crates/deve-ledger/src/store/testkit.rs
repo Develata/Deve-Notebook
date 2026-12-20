@@ -451,7 +451,16 @@ fn load_work(update: impl FnOnce(&mut LoadWork)) {
     });
 }
 
-/// One-shot error injection during signed-entry settlement.
+/// Fail the whole-file lock probe before redb opens the file.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LockFault {
+    /// Replace the lock attempt with an error.
+    Lock,
+    /// Report an error after releasing the lock.
+    Unlock,
+}
+
+/// One-shot error injection during settlement.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SettlementFault {
     /// The shared writer's insert into requests.
@@ -462,6 +471,8 @@ pub enum SettlementFault {
     AfterRestore,
     /// After staging all writes and before committing.
     BeforeCommit,
+    /// Report an I/O error after the sync that publishes the transaction.
+    PublishedCommit,
     /// After redb committed, before returning the answer.
     AfterCommit,
 }
@@ -470,6 +481,15 @@ pub enum SettlementFault {
 pub(super) struct Fault(Option<SettlementFault>);
 
 impl Fault {
+    pub(super) fn before_commit(&mut self, io: &super::backend::Counts) -> Result<()> {
+        self.check(SettlementFault::BeforeCommit)?;
+        if self.0 == Some(SettlementFault::PublishedCommit) {
+            self.0 = None;
+            io.fail_publication();
+        }
+        Ok(())
+    }
+
     pub(super) fn check(&mut self, point: SettlementFault) -> Result<()> {
         if self.0 == Some(point) {
             self.0 = None;
