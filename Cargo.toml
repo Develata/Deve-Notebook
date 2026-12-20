@@ -86,7 +86,10 @@ strip = "debuginfo"
 debug = 1
 incremental = false
 
+# With `opt-level = 1` the slowest tests need about a quarter of the CPU time.
+# Debug assertions and overflow checks stay on, as in `dev`.
 [profile.test]
+opt-level = 1
 debug = 1
 incremental = false
 
