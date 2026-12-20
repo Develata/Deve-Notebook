@@ -55,6 +55,11 @@ pub(crate) enum OpKind {
 pub(crate) trait Probes {
     type Error;
 
+    /// Run the three frontier checks as one operation on this backend.
+    fn with_anchor_check<T>(&self, check: impl FnOnce() -> T) -> T {
+        check()
+    }
+
     fn op_state(&self, id: &OpId) -> Result<Option<State>, Self::Error>;
     fn header(&self, id: &OpId) -> Result<Option<OpHeader>, Self::Error>;
     /// An in-memory store can lend the grant; a frame decoder can own it.

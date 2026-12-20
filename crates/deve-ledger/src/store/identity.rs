@@ -7,6 +7,7 @@ use crate::{State, rules::OpKind};
 use deve_model::{ActorId, Frontier, Grant, Op, OpId, Payload, SignerKey};
 use redb::{ReadableDatabase, ReadableTable};
 use std::collections::{BTreeSet, HashSet};
+use std::ops::ControlFlow;
 
 /// Version of the ledger at which to enumerate identity.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -59,6 +60,47 @@ pub struct AuthorRead {
     pub has_grant: bool,
     /// The unique actor across all unrevoked grants, when one exists.
     pub author: Option<ActorId>,
+}
+
+/// Accumulates one key's admitted grants at one version, in any order.
+#[derive(Clone, Debug, Default)]
+pub struct AuthorGrants {
+    has_grant: bool,
+    author: Option<ActorId>,
+    ambiguous: bool,
+}
+
+impl AuthorGrants {
+    /// Supply the resolved revocation status and the grant's actors. Stop
+    /// once two distinct live actors make the answer final.
+    pub fn add(
+        &mut self,
+        revoked: bool,
+        actors: impl IntoIterator<Item = ActorId>,
+    ) -> ControlFlow<()> {
+        if self.ambiguous {
+            return ControlFlow::Break(());
+        }
+        if !revoked {
+            self.has_grant = true;
+            for actor in actors {
+                if *self.author.get_or_insert(actor) != actor {
+                    self.author = None;
+                    self.ambiguous = true;
+                    return ControlFlow::Break(());
+                }
+            }
+        }
+        ControlFlow::Continue(())
+    }
+
+    /// Read the answer for the grants supplied so far.
+    pub fn read(&self) -> AuthorRead {
+        AuthorRead {
+            has_grant: self.has_grant,
+            author: self.author,
+        }
+    }
 }
 
 impl AuthorRead {
@@ -218,38 +260,34 @@ impl Store {
                 store: self,
                 rows: &rows,
             };
-            let mut author = None;
+            let mut grants = AuthorGrants::default();
             for row in rows[Tab::Grants].range(key.0.as_slice()..)? {
                 let (grant_key, _) = row?;
                 if !grant_key.value().starts_with(&key.0) {
                     break;
                 }
                 let id = indexed_id(grant_key.value())?;
-                if let Some((revocation, _)) = rows[Tab::Revocations]
+                let revoked = rows[Tab::Revocations]
                     .range(id.0.as_slice()..)?
                     .next()
                     .transpose()?
-                    && revocation.value().starts_with(&id.0)
-                {
-                    continue;
-                }
-                let Payload::Grant(grant) = reader.admitted(id)?.payload else {
-                    return Err(StoreError::StoreCorrupt("identity grant"));
+                    .is_some_and(|(revocation, _)| revocation.value().starts_with(&id.0));
+                let authors = if revoked {
+                    Vec::new()
+                } else {
+                    let Payload::Grant(grant) = reader.admitted(id)?.payload else {
+                        return Err(StoreError::StoreCorrupt("identity grant"));
+                    };
+                    grant.authors
                 };
-                for a in grant.authors {
-                    if author.is_some_and(|previous| previous != a.actor) {
-                        return Ok(AuthorRead {
-                            has_grant: true,
-                            author: None,
-                        });
-                    }
-                    author = Some(a.actor);
+                if grants
+                    .add(revoked, authors.into_iter().map(|a| a.actor))
+                    .is_break()
+                {
+                    break;
                 }
             }
-            Ok(AuthorRead {
-                has_grant: author.is_some(),
-                author,
-            })
+            Ok(grants.read())
         })
     }
 }

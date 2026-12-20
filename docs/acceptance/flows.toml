@@ -6542,6 +6542,30 @@ mode = "automated"
 lane = "linux+macos"
 
 [[flows]]
+id = "ledger_delivery_read"
+outcome = "A valid delivery position advances one commit in admission order with the visible heads at both cuts, while a failed step preserves the position and heads."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#What the engine and the ledger must give (**O8**)"
+quote = "Otherwise return the next position, its ordered first admissions and the requested heads at both cuts."
+covers = ["N1"]
+state = "required"
+mode = "automated"
+lane = "pr"
+features = ["deve-ledger/store", "deve-ledger/testkit"]
+control = { spec = "docs/work/2-p6.md#N1, the delivery read (part 7a)", quote = "Skip the pair probes at opening." }
+tests = [
+  { binary = "deve-ledger::delivery_read", test = "every_prefix_matches_both_models" },
+  { binary = "deve-ledger::delivery_read", test = "invalidation_between_steps" },
+  { binary = "deve-ledger::delivery_read", test = "prefix_is_rechecked_even_at_tip" },
+  { binary = "deve-ledger::delivery_read", test = "unrelated_commit_needs_no_records_or_later_rows" },
+  { binary = "deve-ledger::delivery_read", test = "mixed_commit_skips_unrelated_bodies_and_replay_rows" },
+  { binary = "deve-ledger::delivery_read", test = "missing_later_admission_preserves_position_and_heads" },
+]
+
+[[flows]]
 id = "ledger_empty_frames"
 outcome = "The widest empty entry gets a recorded framing rejection within the heap bound, and mixed entries preserve the reference judgment, receipts and stored rows across reopen."
 surface = "library"
@@ -6563,6 +6587,91 @@ tests = [
   { binary = "deve-ledger::store_reference", test = "settlement::empty_frames::empty_frames_record_stage_2_to_4_rejections" },
   { binary = "deve-ledger::store_reference", test = "settlement::empty_frames::empty_frames_mixed_entries_match_reference" },
   { binary = "deve-ledger::empty_frames_allocation", test = "empty_frames_widest_entry_bounds_live_heap" },
+]
+
+[[flows]]
+id = "ledger_commit_fault"
+outcome = "With the fault armed, syncs after growth and a header write with the same primary bit succeed and the sync after the bit flips fails once. After such a publication error, reopening and resending preserve the receipt or waiting claim without duplicating effects, also for an entry that grows the file."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#What the engine and the ledger must give (**O8**)"
+quote = "**Two faults in the store's test backend:** a commit that is durable and still returns an error"
+covers = ["N8"]
+state = "required"
+mode = "automated"
+lane = "pr"
+features = ["deve-ledger/store", "deve-ledger/testkit"]
+control = { spec = "docs/work/2-p6.md#The ledger seams (N8, N9, N2)", quote = "**N8, the commit fault:** fire it at an earlier sync of the same commit." }
+tests = [
+  { binary = "deve-ledger", test = "store::backend::armed_fault_skips_growth_and_unchanged_primary_syncs" },
+  { binary = "deve-ledger::ledger_seams", test = "large_entry_grows_file_and_resend_returns_recorded_receipt" },
+  { binary = "deve-ledger::ledger_seams", test = "published_command_survives_preliminary_flush" },
+  { binary = "deve-ledger::ledger_seams", test = "published_waiting_claim_is_live_once" },
+]
+
+[[flows]]
+id = "ledger_lock_fault"
+outcome = "A failed lock probe stops creation, open and recovery before any redb write or resize."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#What the engine and the ledger must give (**O8**)"
+quote = "and a file that refuses locks, injected at the real probe"
+covers = ["H13", "N8"]
+state = "required"
+mode = "automated"
+lane = "pr"
+features = ["deve-ledger/store", "deve-ledger/testkit"]
+control = { spec = "docs/work/2-p6.md#The ledger seams (N8, N9, N2)", quote = "**N8, the lock fault:** let the lock probe ignore its error, or report it after redb has the file." }
+tests = [
+  { binary = "deve-ledger::ledger_seams", test = "lock_probe_refuses_creation_before_writes" },
+  { binary = "deve-ledger::ledger_seams", test = "lock_probe_refuses_open_before_writes" },
+  { binary = "deve-ledger::ledger_seams", test = "lock_probe_refuses_recovery_before_writes" },
+]
+
+[[flows]]
+id = "ledger_author_rule"
+outcome = "Grants in any order give the same live-grant flag and unique author as the ledger at tip, ignoring revoked grants."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#What the engine and the ledger must give (**O8**)"
+quote = "Given one key's admitted grants with their revocation status, ignore revoked grants. Return `AuthorRead` with `has_grant` for any remaining grant and an author only for exactly one distinct actor across them."
+covers = ["N9"]
+state = "required"
+mode = "automated"
+lane = "pr"
+features = ["deve-ledger/store", "deve-ledger/testkit"]
+control = { spec = "docs/work/2-p6.md#The ledger seams (N8, N9, N2)", quote = "**N9:** count a revoked grant as a live one." }
+tests = [
+  { binary = "deve-ledger::ledger_seams", test = "author::any_grant_order_matches_set" },
+  { binary = "deve-ledger::ledger_seams", test = "author::empty_live_grant_counts_without_an_actor" },
+  { binary = "deve-ledger::ledger_seams", test = "author::tip_and_accumulator_agree_through_revocations" },
+  { binary = "deve-ledger::ledger_seams", test = "author::skips_revoked_bodies_and_stops_before_later_rows" },
+]
+
+[[flows]]
+id = "ledger_anchor_check_time"
+outcome = "An opted-in handle reports only the last settlement's anchor checks, including wake-ups and rolled-back trials, with identical answers and stored rows."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#What the engine and the ledger must give (**O8**)"
+quote = "**How long a settlement's anchor checks took,** beside its result and never in it."
+covers = ["H10", "N2"]
+state = "required"
+mode = "automated"
+lane = "pr"
+features = ["deve-ledger/store", "deve-ledger/testkit"]
+control = { spec = "docs/work/2-p6.md#The ledger seams (N8, N9, N2)", quote = "**N2:** time every judgment, not only an anchor's." }
+tests = [
+  { binary = "deve-ledger::ledger_seams", test = "timing::only_frontier_checks_are_timed_and_answers_and_rows_match" },
+  { binary = "deve-ledger::ledger_seams", test = "timing::settlement_counts_a_previously_parked_anchor" },
 ]
 
 [[flows]]

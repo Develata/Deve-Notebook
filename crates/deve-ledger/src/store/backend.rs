@@ -34,6 +34,8 @@ pub(super) struct Counts {
     written_bytes: AtomicU64,
     syncs: AtomicU64,
     resizes: AtomicU64,
+    #[cfg(feature = "testkit")]
+    publication: std::sync::Mutex<PublicationFault>,
     #[cfg(feature = "store-metrics")]
     trace_enabled: AtomicBool,
     #[cfg(feature = "store-metrics")]
@@ -72,7 +74,22 @@ impl super::Store {
     }
 }
 
+// Per backend, independent of the crash observer on the calling thread.
+#[cfg(feature = "testkit")]
+#[derive(Debug, Default, PartialEq)]
+enum PublicationFault {
+    #[default]
+    Off,
+    Armed,
+    PrimaryWritten,
+}
+
 impl Counts {
+    #[cfg(feature = "testkit")]
+    pub(super) fn fail_publication(&self) {
+        *self.publication.lock().unwrap() = PublicationFault::Armed;
+    }
+
     pub(super) fn snapshot(&self) -> StorageIo {
         StorageIo {
             reads: self.reads.load(Relaxed),
@@ -118,6 +135,10 @@ impl ObservedFile {
                 .replace(bit)
                 .is_some_and(|old| write && old != bit)
             {
+                let mut fault = self.counts.publication.lock().unwrap();
+                if *fault == PublicationFault::Armed {
+                    *fault = PublicationFault::PrimaryWritten;
+                }
                 super::crash::primary_written();
             }
         }
@@ -213,6 +234,13 @@ impl StorageBackend for ObservedFile {
                 super::crash::synced();
             }
             super::crash::barrier("sync_data", "after");
+            if result.is_ok() {
+                let mut fault = self.counts.publication.lock().unwrap();
+                if *fault == PublicationFault::PrimaryWritten {
+                    *fault = PublicationFault::Off;
+                    return Err(std::io::Error::other("injected published commit error").into());
+                }
+            }
         }
         result
     }
@@ -248,4 +276,27 @@ impl StorageBackend for ObservedFile {
     fn query_lock_range(&self, start: Bound<u64>, end: Bound<u64>) -> Result<bool, BackendError> {
         self.inner.query_lock_range(start, end)
     }
+}
+
+#[cfg(all(test, feature = "testkit"))]
+#[test]
+fn armed_fault_skips_growth_and_unchanged_primary_syncs() {
+    let dir = super::tests::Directory::new();
+    let file = std::fs::File::create_new(dir.0.join("ledger.redb")).unwrap();
+    let counts = Arc::new(Counts::default());
+    let backend = ObservedFile::new(FileBackend::new(file), counts.clone());
+    // redb magic followed by the byte containing the primary bit.
+    let mut header = *b"redb\x1a\x0a\xa9\x0d\x0a\x00";
+    backend.write(0, &header).unwrap();
+    backend.sync_data().unwrap();
+
+    counts.fail_publication();
+    backend.set_len(1 << 20).unwrap();
+    backend.sync_data().expect("growth sync");
+    backend.write(0, &header).unwrap();
+    backend.sync_data().expect("unchanged primary sync");
+    header[9] ^= 1;
+    backend.write(0, &header).unwrap();
+    backend.sync_data().expect_err("publication sync must fail");
+    backend.sync_data().expect("fault must fire only once");
 }
