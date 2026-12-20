@@ -1,6 +1,10 @@
 # Source of flow-to-verification bindings. See README.md for the schema.
 due = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5", "P5-6", "P5-7", "P6", "P7", "P8"]
 closed = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5"]
+obligations = [
+  { spec = "docs/work/2-p6-wire.md", kind = "headings", prefix = "Method", surface = "ipc" },
+  { spec = "docs/work/2-p6-wire.md", kind = "headings", prefix = "Push", surface = "ipc" },
+]
 
 # Existing library and process test bindings
 
@@ -4375,6 +4379,190 @@ lane = "external"
 external = { artifact = "target/acceptance/{source_sha}/p5/v1-rerun.json", fields = ["source_sha", "toolchain", "os", "commands", "limits", "test_results", "oracle_results", "scenario_evidence", "verdict"] }
 
 # P6 — Host and local IPC
+
+# P6 — Observable IPC command and stream flows
+
+[[flows]]
+id = "ipc_create_children"
+outcome = "Given an empty parent, creating a directory and then a document in it returns their creating op IDs, and a second connection lists both levels with those IDs, names, parents and kinds."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#§6 The command catalog (D48; Q1)"
+quote = "return the creating move's `OpId`, which is the new node's ID."
+covers = ["dir.create", "doc.create", "tree.list"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_move_renamed"
+outcome = "Given two clients at the same tree base, one renames a document and the other moves it from that base, and a fresh tree read finds the original ID under the new parent with the new name."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#2.5 Tree commands"
+quote = "a stale move never undoes a concurrent rename."
+covers = ["tree.rename", "tree.move"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_trash_restore"
+outcome = "Given a live document, deleting it and restoring it by ID into another directory makes a second connection find that same ID first under TRASH and then only under the destination with its original content."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#2.5 Tree commands"
+quote = "A move by ID out of `TRASH` into a placed directory."
+covers = ["tree.delete", "tree.restore"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_edit_round_trip"
+outcome = "Given a document with known character IDs, an edit followed by undo of its intent and redo of the returned Undo ops produces the edited, original and edited text in sequence on a second connection, preserving the restored character IDs and authors."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#§6 The command catalog (D48; Q1)"
+quote = "`redo.ops(B, targets: set<OpId>)` names the `Undo`s it cancels"
+covers = ["doc.edit", "undo.intent", "redo.ops"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_anchor_candidates"
+outcome = "Given two distinct document versions, creating an anchor with the same name at each version lets another connection list both IDs and check out the corresponding original content by each ID."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#§6 The command catalog (D48; Q1)"
+quote = "`anchor.list(branch, at, name?, P?)` returns each anchor's ID, name, message and Frontier."
+covers = ["anchor.create", "anchor.list"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_alias_lifecycle"
+outcome = "Given a free alias and an authorized branch, putting the alias makes it resolve to that branch on another connection, and removing it with the resolved expectation leaves it absent from both resolve and list after reopen."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#§6 The command catalog (D48; Q1)"
+quote = "`branch.alias.put(name, expected?: BranchId, to: BranchId, intent)`"
+covers = ["branch.alias.put", "branch.alias.resolve", "branch.alias.remove"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_first_rejection"
+outcome = "Given an uninitialized store, submitting a rejected genesis leaves repo.status uninitialized on reconnect despite its durable rejection receipt, and a different valid genesis then makes a fresh connection report initialized for the same repository and instance."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-wire.md#Type `RepoState`"
+quote = "No op admitted: only a genesis entry settles"
+covers = ["entry.submit", "repo.status"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_entry_inclusion"
+outcome = "Given a fixed document version where a signed edit is unknown, submitting that edit makes another connection report committed_after at the old version and included at tip, where a separate view read shows the edit."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#Errata after D52"
+quote = "An `unknown` may become `committed_after` after a later commit."
+covers = ["entry.submit", "view.inclusion"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_abort_write"
+outcome = "Given a partially uploaded write, aborting it makes a finish on the old upload return UnknownUpload and an independent status read return unknown, while beginning again, sending all parts and finishing leaves exactly one effect on a fresh read."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#4.3 Multipart writes (D48)"
+quote = "Releases an assembly still open."
+covers = ["write.begin", "write.part", "write.abort", "write.finish", "UnknownUpload"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_abort_frontier"
+outcome = "Given an ordered Frontier spanning several parts, aborting its partial registration invalidates that upload, and a fresh complete registration returns a ref whose paged heads and consuming read reproduce the explicit set and view."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#5.6 Version references (D50)"
+quote = "`frontier.finish(upload_id)` and `frontier.abort(upload_id)`"
+covers = ["frontier.begin", "frontier.part", "frontier.abort", "frontier.finish", "frontier.heads"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_stream_install"
+outcome = "Given a nonempty document, opening its stream and then committing an edit installs the numbered snapshot and change parts only at their respective ends, and each installed version, text, character IDs and authors match another connection's fixed-cut read."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#The live stream (part 7)"
+quote = "The cursor moves at `commit.end` or `snapshot.end`, when the client has installed the whole."
+covers = ["stream.open", "snapshot.begin", "snapshot.part", "snapshot.end", "stream.part", "commit.end"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_close_snapshot"
+outcome = "Given one unfinished snapshot and another waiting on the same connection, closing the first drops its queued pushes before the close reply and lets the second snapshot include an intervening commit verified by an independent read."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-wire.md#Streams"
+quote = "The answer to `stream.close` comes after its last one: what was still queued is dropped."
+covers = ["stream.open", "stream.close"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_stream_version_reset"
+outcome = "Given an accepted subscription whose next version cannot be held, the host pushes stream.reset with ResourceExhausted:Versions, the client retains its previous installed state, and a fresh subscription after releasing the pressure matches an independent read."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-wire.md#Streams"
+quote = "`ResourceExhausted:Versions`: a version it must send cannot be held."
+covers = ["stream.reset", "ResourceExhausted:Versions"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
 
 [[flows]]
 id = "ipc_hello"
