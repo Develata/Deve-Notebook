@@ -411,6 +411,25 @@ fn wire_method_and_error_tables() {
         1
     );
 
+    let mut closes = std::collections::BTreeMap::new();
+    for row in doc
+        .split_once("| Close code | Reason | When |")
+        .unwrap()
+        .1
+        .lines()
+        .skip(2)
+        .take_while(|s| s.starts_with('|'))
+    {
+        let mut cells = row.split('|').skip(1).map(str::trim);
+        let number: u16 = cells.next().unwrap().parse().unwrap();
+        let reasons = cells.next().unwrap();
+        if reasons == "empty" {
+            continue;
+        }
+        for name in reasons.split(", ") {
+            assert!(closes.insert(name.trim_matches('`'), number).is_none());
+        }
+    }
     let rows = doc
         .split_once("| Code | Carried as |")
         .unwrap()
@@ -427,6 +446,7 @@ fn wire_method_and_error_tables() {
         let d = code.disposition();
         assert_eq!(d.number, cells[3].parse().ok(), "{name}");
         assert_eq!(d.reset, cells[2].contains("reset"), "{name}");
+        assert_eq!(d.close, closes.remove(name), "{name}");
         assert_eq!(d.close.is_some(), cells[2].contains("close"), "{name}");
         assert_eq!(
             d.connection == Connection::Closed,
@@ -444,4 +464,5 @@ fn wire_method_and_error_tables() {
         count += 1;
     }
     assert_eq!(count, 61);
+    assert!(closes.is_empty());
 }

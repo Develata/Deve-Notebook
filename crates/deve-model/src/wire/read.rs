@@ -333,9 +333,14 @@ fn nonzero(raw: Raw<'_>, options: Options) -> Result<u32> {
 }
 
 fn components(raw: Raw<'_>, options: Options) -> Result<Vec<Text<'_>>> {
-    let parts = Vec::<Text>::decode(raw, options)?;
-    if parts.encoded_len() > MESSAGE_BYTES - 4096 {
+    let mut width = 2; // Brackets.
+    let items = decode::scan(raw, |index, item| {
+        let s = crate::json::parse::string(item)?;
+        width += 2 + usize::from(index != 0);
+        crate::json::parse::unescape(s, |part| width += part.encoded_len() - 2)
+    })?;
+    if width > MESSAGE_BYTES - 4096 {
         return Err(ParamRule::Length.into());
     }
-    Ok(parts)
+    items.map(|v| Text::decode(v, options))
 }

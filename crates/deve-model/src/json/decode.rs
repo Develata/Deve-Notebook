@@ -111,7 +111,7 @@ impl Decode<'_> for bool {
         }
     }
 }
-macro_rules! unsigned {
+macro_rules! integer {
     ($($ty:ty),*) => { $(
         impl Decode<'_> for $ty {
             fn decode(raw: Raw<'_>, _:Options) -> Result<Self> {
@@ -122,7 +122,7 @@ macro_rules! unsigned {
         }
     )* }
 }
-unsigned!(u8, u16, u32);
+integer!(u8, u16, u32, i32);
 impl Decode<'_> for u64 {
     fn decode(raw: Raw<'_>, _: Options) -> Result<Self> {
         let s = parse::text(raw)?;
@@ -179,6 +179,7 @@ impl Decode<'_> for Bytes {
     fn decode(raw: Raw<'_>, _: Options) -> Result<Self> {
         let mut bytes = vec![];
         append_base64(parse::text(raw)?.as_bytes(), &mut bytes)?;
+        bytes.shrink_to_fit();
         Ok(Self(bytes))
     }
 }
@@ -205,31 +206,56 @@ impl Decode<'_> for Signature {
     }
 }
 
-pub(crate) fn elements(raw: Raw<'_>, lo: usize, hi: usize) -> Result<Vec<Raw<'_>>> {
-    if !raw.get().starts_with('[') {
-        return Err(parse::kind(raw));
-    }
-    let items: Vec<Raw<'_>> = serde_json::from_str(raw.get()).map_err(|_| Type)?;
-    if !(lo..=hi).contains(&items.len()) {
+// Count without storing elements. Bounded arrays check the count alone
+// first. Unbounded lists can validate while counting, so a short spelling
+// of the wrong type cannot dictate the size of the result allocation.
+pub(crate) struct Elements<'a> {
+    values: parse::Values<'a>,
+    len: usize,
+}
+
+pub(crate) fn elements(raw: Raw<'_>, lo: usize, hi: usize) -> Result<Elements<'_>> {
+    let items = scan(raw, |_, _| Ok(()))?;
+    if !(lo..=hi).contains(&items.len) {
         return Err(Length.into());
     }
     Ok(items)
 }
+
+pub(crate) fn scan<'a>(
+    raw: Raw<'a>,
+    mut check: impl FnMut(usize, Raw<'a>) -> Result<()>,
+) -> Result<Elements<'a>> {
+    let values = parse::Values::array(raw)?;
+    let mut len = 0;
+    for item in values {
+        check(len, item).map_err(|e| e.index(len))?;
+        len += 1;
+    }
+    Ok(Elements { values, len })
+}
+
+impl<'a> Elements<'a> {
+    pub(crate) fn map<T>(self, mut read: impl FnMut(Raw<'a>) -> Result<T>) -> Result<Vec<T>> {
+        let mut out = Vec::with_capacity(self.len);
+        for (i, item) in self.values.enumerate() {
+            out.push(read(item).map_err(|e| e.index(i))?);
+        }
+        Ok(out)
+    }
+}
+
 pub(crate) fn list<'a, T: Decode<'a>>(
     raw: Raw<'a>,
     options: Options,
     lo: usize,
     hi: usize,
 ) -> Result<Vec<T>> {
-    elements(raw, lo, hi)?
-        .into_iter()
-        .enumerate()
-        .map(|(i, v)| T::decode(v, options).map_err(|e| e.index(i)))
-        .collect()
+    elements(raw, lo, hi)?.map(|v| T::decode(v, options))
 }
 impl<'a, T: Decode<'a>> Decode<'a> for Vec<T> {
     fn decode(raw: Raw<'a>, options: Options) -> Result<Self> {
-        list(raw, options, 0, usize::MAX)
+        scan(raw, |_, v| T::decode(v, options).map(drop))?.map(|v| T::decode(v, options))
     }
 }
 
@@ -247,13 +273,29 @@ pub(crate) fn set<'a, T: Decode<'a> + Ord>(
 }
 impl<'a, T: Decode<'a> + Ord> Decode<'a> for BTreeSet<T> {
     fn decode(raw: Raw<'a>, options: Options) -> Result<Self> {
-        Ok(set(raw, options, 0, usize::MAX)?.into_iter().collect())
+        let mut previous = None;
+        let mut unordered = None;
+        let items = scan(raw, |index, v| {
+            let value = T::decode(v, options)?;
+            if previous.as_ref().is_some_and(|p| p >= &value) {
+                unordered.get_or_insert(index);
+            }
+            previous = Some(value);
+            Ok(())
+        })?;
+        if let Some(i) = unordered {
+            return Err(Failure::from(Order).index(i));
+        }
+        // FromIterator stages every ID in a Vec before building the tree.
+        let mut set = Self::new();
+        for raw in items.values {
+            set.insert(T::decode(raw, options)?);
+        }
+        Ok(set)
     }
 }
 impl Decode<'_> for Frontier {
     fn decode(raw: Raw<'_>, options: Options) -> Result<Self> {
-        Ok(set::<OpId>(raw, options, 0, usize::MAX)?
-            .into_iter()
-            .collect())
+        Ok(Self::from_set(BTreeSet::decode(raw, options)?))
     }
 }

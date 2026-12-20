@@ -1,6 +1,6 @@
 //! The flat wrapper around the existing S2 command form.
 use super::*;
-use crate::json::parse::kind;
+use crate::json::parse;
 use crate::request::{
     Command, CommandBase, CommandMethod, CommandV1, EditInput, FieldError, METHOD_VERSION, Splice,
     bounds,
@@ -29,52 +29,15 @@ impl<'a> Fragment<'a> {
 }
 
 impl Scratch {
-    // Syntax has already passed step 3. Append directly, without a temporary
-    // allocation per escaped splice. Only surrogate pairing can still fail.
     fn append<'a>(&mut self, raw: Raw<'a>) -> Result<Fragment<'a>> {
-        let json = raw.get();
-        if !json.starts_with('"') {
-            return Err(kind(raw));
-        }
-        let mut rest = &json[1..json.len() - 1];
-        if !rest.contains('\\') {
-            return Ok(Fragment::Borrowed(rest));
+        let s = parse::string(raw)?;
+        if !s.contains('\\') {
+            return Ok(Fragment::Borrowed(s));
         }
         let start = self.0.len();
-        while let Some((plain, escape)) = rest.split_once('\\') {
-            self.0.push_str(plain);
-            rest = &escape[1..];
-            self.0.push(match escape.as_bytes()[0] {
-                b'b' => '\x08',
-                b't' => '\t',
-                b'n' => '\n',
-                b'f' => '\x0c',
-                b'r' => '\r',
-                b'u' => {
-                    let first = unit(&mut rest);
-                    if (0xd800..=0xdbff).contains(&first) {
-                        rest = rest.strip_prefix("\\u").ok_or(ParamRule::Surrogate)?;
-                        let second = unit(&mut rest);
-                        if !(0xdc00..=0xdfff).contains(&second) {
-                            return Err(ParamRule::Surrogate.into());
-                        }
-                        char::from_u32(0x10000 + ((first - 0xd800) << 10) + second - 0xdc00)
-                            .unwrap()
-                    } else {
-                        char::from_u32(first).ok_or(ParamRule::Surrogate)?
-                    }
-                }
-                ascii => char::from(ascii),
-            });
-        }
-        self.0.push_str(rest);
+        parse::unescape(s, |part| self.0.push_str(part))?;
         Ok(Fragment::Escaped(start..self.0.len()))
     }
-}
-fn unit(rest: &mut &str) -> u32 {
-    let (digits, tail) = rest.split_at(4);
-    *rest = tail;
-    u32::from_str_radix(digits, 16).expect("validated Unicode escape")
 }
 
 /// Params shared by the twelve durable methods.
@@ -106,40 +69,56 @@ pub(super) fn bound(e: FieldError) -> Failure {
     }
 }
 
+fn splice<'a, 'b>(
+    raw: Raw<'a>,
+    opt: Options,
+    text: impl FnOnce(Raw<'a>) -> Result<&'b str>,
+) -> Result<Splice<'b>> {
+    let mut f = Object::new(raw)?;
+    let pos = f.field("pos", opt)?;
+    let len = f.field("len", opt)?;
+    let text = f.with("text", text)?;
+    f.finish()?;
+    Ok(Splice { pos, len, text })
+}
+
+fn splices<'a>(raw: Raw<'a>, opt: Options, scratch: &'a mut Scratch) -> Result<Vec<Splice<'a>>> {
+    // Finish the buffer before borrowing it. Replay the validated strings
+    // to split it into slices without keeping an offset table.
+    let items = decode::scan(raw, |_, item| {
+        splice(item, opt, |r| {
+            scratch.append(r)?;
+            Ok("")
+        })?;
+        Ok(())
+    })?;
+    scratch.0.shrink_to_fit();
+    let mut rest = scratch.0.as_str();
+    items.map(|item| {
+        splice(item, opt, |r| {
+            let s = parse::string(r)?;
+            if !s.contains('\\') {
+                return Ok(s);
+            }
+            let mut len = 0;
+            parse::unescape(s, |part| len += part.len())?;
+            let (text, tail) = rest.split_at(len);
+            rest = tail;
+            Ok(text)
+        })
+    })
+}
+
 fn input<'a>(raw: Raw<'a>, opt: Options, scratch: &'a mut Scratch) -> Result<EditInput<'a>> {
     let (key, value) = choice(raw)?;
     let input = match (key.as_ref(), value) {
-        ("whole", Some(v)) => EditInput::Whole(
-            scratch
-                .append(v)
-                .map_err(|e| e.field("whole"))?
-                .get(scratch),
-        ),
+        ("whole", Some(v)) => {
+            let value = scratch.append(v).map_err(|e| e.field("whole"))?;
+            scratch.0.shrink_to_fit();
+            EditInput::Whole(value.get(scratch))
+        }
         ("splices", Some(v)) => {
-            let items = decode::elements(v, 0, usize::MAX).map_err(|e| e.field("splices"))?;
-            let mut splices = Vec::with_capacity(items.len());
-            let mut escaped = Vec::new();
-            for (i, raw) in items.into_iter().enumerate() {
-                let mut read = || -> Result<_> {
-                    let mut f = Object::new(raw)?;
-                    let pos = f.field("pos", opt)?;
-                    let len = f.field("len", opt)?;
-                    let text = match f.with("text", |r| scratch.append(r))? {
-                        Fragment::Borrowed(s) => s,
-                        Fragment::Escaped(range) => {
-                            escaped.push((i, range));
-                            ""
-                        }
-                    };
-                    f.finish()?;
-                    Ok(Splice { pos, len, text })
-                };
-                splices.push(read().map_err(|e| e.index(i).field("splices"))?);
-            }
-            for (i, range) in escaped {
-                splices[i].text = &scratch.0[range];
-            }
-            EditInput::Splices(splices)
+            EditInput::Splices(splices(v, opt, scratch).map_err(|e| e.field("splices"))?)
         }
         _ => return Err(ParamRule::Variant.into()),
     };
@@ -170,6 +149,7 @@ fn checked<'a>(
     f.with(key, |r| {
         let value = scratch.append(r)?;
         check(value.get(scratch)).map_err(bound)?;
+        scratch.0.shrink_to_fit();
         Ok(value)
     })
 }

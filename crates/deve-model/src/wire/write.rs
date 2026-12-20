@@ -156,15 +156,13 @@ impl Frames {
 impl Decode<'_> for Frames {
     fn decode(raw: Raw<'_>, _: Options) -> Result<Self> {
         let items = decode::elements(raw, 1, usize::MAX)?;
-        let mut lengths = Vec::with_capacity(items.len());
         let mut data = Vec::new();
-        for (i, item) in items.into_iter().enumerate() {
+        let lengths = items.map(|item| {
             let start = data.len();
-            crate::json::parse::text(item)
-                .and_then(|s| decode::append_base64(s.as_bytes(), &mut data))
-                .map_err(|e| e.index(i))?;
-            lengths.push((data.len() - start) as u32);
-        }
+            decode::append_base64(crate::json::parse::text(item)?.as_bytes(), &mut data)?;
+            Ok((data.len() - start) as u32)
+        })?;
+        data.shrink_to_fit();
         Ok(Self { data, lengths })
     }
 }

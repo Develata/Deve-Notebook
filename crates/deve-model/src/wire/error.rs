@@ -105,7 +105,7 @@ object! { AmbiguousDetail<'a> {
     version: Version,
     parent: NodeId,
     component: u32,
-    name: Text<'a> => |r, _| decode::bounded_text(r, 1, 255),
+    name: Text<'a> => |r, _| decode::bounded_text(r, 1, crate::request::MAX_NAME_LEN),
     candidates: Vec<Candidate>,
     next: Option<Token>,
 } }
@@ -382,11 +382,7 @@ impl Encode for Error<'_> {
 impl<'a> Decode<'a> for Error<'a> {
     fn decode(raw: Raw<'a>, options: Options) -> Result<Self> {
         let mut envelope = Object::new(raw)?;
-        let number = envelope.with("code", |v| {
-            v.get()
-                .parse::<i32>()
-                .map_err(|_| ParamRule::Integer.into())
-        })?;
+        let number: i32 = envelope.field("code", options)?;
         let message: ErrorCode = envelope.field("message", options)?;
         if message.disposition().number != Some(number) {
             return Err(ParamRule::Value.into());

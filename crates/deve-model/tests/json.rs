@@ -104,6 +104,51 @@ fn json_order_and_syntax() {
 }
 
 #[test]
+fn json_member_order() {
+    use std::fmt::Write;
+    let mut extra = String::new();
+    for i in 0..5000 {
+        write!(extra, r#""x{i}":0,"#).unwrap();
+    }
+    let call = |fields: &str| {
+        format!(r#"{{"jsonrpc":"2.0","id":"a","method":"stream.close","params":{{{fields}}}}}"#)
+    };
+    for fields in [
+        format!(r#"{extra}"subscripti\u006fn":false"#),
+        format!(r#""subscription":false,{extra}"x0":1"#),
+    ] {
+        invalid(&call(&fields), "subscription", ParamRule::Type);
+    }
+    for fields in [
+        format!(r#""subscription":false,{extra}"subscripti\u006fn":1"#),
+        format!(r#"{extra}"subscription":1,"subscription":false"#),
+    ] {
+        invalid(&call(&fields), "subscription", ParamRule::Duplicate);
+    }
+    invalid(
+        &call(&format!(r#"{extra}"\u00780":1,"subscription":1"#)),
+        "params",
+        ParamRule::Unknown,
+    );
+    for (first, last) in [
+        ("other", r#"\u006fther"#),
+        ("id", r#"\u0069d"#),
+        (r#"\ud800"#, r#"\uD800"#),
+        ("🙂", r#"\ud83d\ude42"#),
+    ] {
+        let s = format!(r#"{{"{first}":1,{extra}"{last}":2}}"#);
+        assert!(matches!(
+            json::parse_call(&s),
+            Err(Refusal::Answer(Error::InvalidRequest(
+                InvalidRequestDetail {
+                    reason: InvalidRequestReason::Duplicate
+                }
+            )))
+        ));
+    }
+}
+
+#[test]
 fn json_base64_and_frames() {
     let make = |v: &str| {
         format!(
@@ -171,12 +216,44 @@ fn json_full_escaped_splices() {
             .windows(2)
             .all(|w| w[0].text.as_bytes().as_ptr_range().end == w[1].text.as_ptr())
     );
+    let prefix = message.split_once(item).unwrap().0;
+    let short = format!("{prefix}{item},{item},{item}{end}");
+    let mixed = short.replacen(r#""\n""#, r#""plain""#, 1).replacen(
+        r#""\n""#,
+        r#""é\uD83D\uDE42\u0000""#,
+        1,
+    );
+    let Call::Command(c) = call(&mixed, &mut scratch).unwrap() else {
+        panic!()
+    };
+    let Command::DocEdit {
+        input: EditInput::Splices(v),
+        ..
+    } = c.command.command()
+    else {
+        panic!()
+    };
+    assert_eq!([v[0].text, v[1].text, v[2].text], ["plain", "é🙂\0", "\n"]);
     let bad = message.replacen(r#""\n""#, r#""\ud800""#, 1);
     invalid(&bad, "input.splices[0].text", ParamRule::Surrogate);
 }
 
 #[test]
 fn json_client_strict() {
+    for (code, rule) in [
+        ("null", ParamRule::Null),
+        (r#""-32602""#, ParamRule::Type),
+        ("1e400", ParamRule::Integer),
+    ] {
+        let s = format!(r#"{{"jsonrpc":"2.0","id":"a","error":{{"code":{code}}}}}"#);
+        assert_eq!(
+            json::incoming(&s).unwrap_err(),
+            Error::InvalidParams(InvalidParamsDetail {
+                field: "error.code".into(),
+                rule
+            })
+        );
+    }
     for s in [
         r#"{"jsonrpc":"2.0","id":"a","result":{},"extra":1}"#,
         r#"{"jsonrpc":"2.0","id":null,"result":{}}"#,
@@ -338,7 +415,8 @@ fn json_components_compact_limit() {
         r#"{{"jsonrpc":"2.0","id":"a","method":"tree.resolve","params":{{"branch":"{}","at":"tip","root":"root","components":[  ""#,
         "0".repeat(32)
     );
-    let fits = "a".repeat(MESSAGE_BYTES - 4096 - 4);
+    // The pair becomes four UTF-8 bytes and the control becomes two.
+    let fits = "a".repeat(MESSAGE_BYTES - 4096 - 4 - 6) + r#"\uD83D\uDE42\u000a"#;
     let s = format!(r#"{prefix}{fits}"  ]}}}}"#);
     assert!(call(&s, &mut scratch).is_ok());
     let s = format!(r#"{prefix}{fits}a"  ]}}}}"#);

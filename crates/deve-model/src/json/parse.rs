@@ -2,12 +2,13 @@
 
 use super::{Decode, Failure, Options, Result};
 use crate::wire::ParamRule::{self, *};
-use serde::{
-    Deserialize, Deserializer,
-    de::{MapAccess, Visitor},
-};
+use serde::{Deserialize, Deserializer, de::Visitor};
 use serde_json::value::RawValue;
-use std::{borrow::Cow, collections::HashSet, fmt};
+use std::{
+    borrow::Cow,
+    fmt,
+    hash::{BuildHasher, RandomState},
+};
 
 pub(crate) type Raw<'a> = &'a RawValue;
 
@@ -61,6 +62,52 @@ impl<'a> Deserialize<'a> for Bytes<'a> {
     }
 }
 
+pub(crate) fn string(raw: Raw<'_>) -> Result<&str> {
+    let json = raw.get();
+    if !json.starts_with('"') {
+        return Err(kind(raw));
+    }
+    Ok(&json[1..json.len() - 1])
+}
+
+// Step 3 checked syntax. Emit scalar text in pieces, without buffering
+// even a message-sized escape sequence. Only surrogate pairing can fail.
+pub(crate) fn unescape(mut rest: &str, mut emit: impl FnMut(&str)) -> Result<()> {
+    while let Some((plain, escape)) = rest.split_once('\\') {
+        emit(plain);
+        rest = &escape[1..];
+        let ch = match escape.as_bytes()[0] {
+            b'b' => '\x08',
+            b't' => '\t',
+            b'n' => '\n',
+            b'f' => '\x0c',
+            b'r' => '\r',
+            b'u' => {
+                let first = unit(&mut rest);
+                if (0xd800..=0xdbff).contains(&first) {
+                    rest = rest.strip_prefix("\\u").ok_or(ParamRule::Surrogate)?;
+                    let second = unit(&mut rest);
+                    if !(0xdc00..=0xdfff).contains(&second) {
+                        return Err(ParamRule::Surrogate.into());
+                    }
+                    char::from_u32(0x10000 + ((first - 0xd800) << 10) + second - 0xdc00).unwrap()
+                } else {
+                    char::from_u32(first).ok_or(ParamRule::Surrogate)?
+                }
+            }
+            ascii => char::from(ascii),
+        };
+        emit(ch.encode_utf8(&mut [0; 4]));
+    }
+    emit(rest);
+    Ok(())
+}
+fn unit(rest: &mut &str) -> u32 {
+    let (digits, tail) = rest.split_at(4);
+    *rest = tail;
+    u32::from_str_radix(digits, 16).expect("validated Unicode escape")
+}
+
 pub(crate) fn bytes(raw: Raw<'_>) -> Result<Cow<'_, [u8]>> {
     if !raw.get().starts_with('"') {
         return Err(kind(raw));
@@ -81,31 +128,57 @@ pub(crate) fn text(raw: Raw<'_>) -> Result<Cow<'_, str>> {
     }
 }
 
-type Member<'a> = (Cow<'a, [u8]>, Raw<'a>);
+// Step 3 already validated the delimiters and syntax. Borrow one value at
+// a time, including object keys, without materializing skipped strings.
+#[derive(Clone, Copy)]
+pub(crate) struct Values<'a>(&'a str);
 
-// Keep small objects (notably every splice) on the stack.
-#[derive(Default)]
-pub(crate) struct Object<'a> {
-    first: [Option<Member<'a>>; 3],
-    rest: Vec<Member<'a>>,
+impl<'a> Values<'a> {
+    fn inside(raw: Raw<'a>) -> Self {
+        let s = raw.get();
+        Self(&s[1..s.len() - 1])
+    }
+    pub(crate) fn array(raw: Raw<'a>) -> Result<Self> {
+        if !raw.get().starts_with('[') {
+            return Err(kind(raw));
+        }
+        Ok(Self::inside(raw))
+    }
 }
 
-impl<'a> Visitor<'a> for Object<'a> {
-    type Value = Self;
-    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str("object")
+impl<'a> Iterator for Values<'a> {
+    type Item = Raw<'a>;
+    fn next(&mut self) -> Option<Self::Item> {
+        let mut stream = serde_json::Deserializer::from_str(self.0).into_iter::<Raw>();
+        let raw = stream.next()?.expect("validated JSON");
+        let rest = self.0[stream.byte_offset()..].trim_start();
+        // Skip the comma or colon between adjacent values.
+        self.0 = rest.get(1..).unwrap_or_default();
+        Some(raw)
     }
-    fn visit_map<A: MapAccess<'a>>(mut self, mut map: A) -> std::result::Result<Self, A::Error> {
-        let mut first = self.first.iter_mut();
-        while let Some((Bytes(key), value)) = map.next_entry()? {
-            if let Some(slot) = first.next() {
-                *slot = Some((key, value));
-            } else {
-                self.rest.push((key, value));
-            }
-        }
-        Ok(self)
+}
+
+#[derive(Clone, Copy)]
+struct Members<'a>(Values<'a>);
+impl<'a> Iterator for Members<'a> {
+    type Item = (Raw<'a>, Raw<'a>);
+    fn next(&mut self) -> Option<Self::Item> {
+        Some((self.0.next()?, self.0.next().expect("validated member")))
     }
+}
+
+fn key(raw: Raw<'_>) -> Cow<'_, [u8]> {
+    bytes(raw).unwrap_or_else(|_| unreachable!("validated member name"))
+}
+
+// A legal object fits in the cache (doc.edit has 12 fields).
+// On overflow search the borrowed tail for each requested field. Even a
+// long tail of unknown names costs no slots and cannot hide a later duplicate.
+const SLOTS: usize = 16;
+pub(crate) struct Object<'a> {
+    slots: [Option<(Raw<'a>, Raw<'a>)>; SLOTS],
+    tail: Members<'a>,
+    remaining: usize,
 }
 
 impl<'a> Object<'a> {
@@ -113,22 +186,65 @@ impl<'a> Object<'a> {
         if !raw.get().starts_with('{') {
             return Err(kind(raw));
         }
-        serde_json::Deserializer::from_str(raw.get())
-            .deserialize_map(Self::default())
-            .map_err(|_| Type.into())
+        let mut tail = Members(Values::inside(raw));
+        let mut slots = [None; SLOTS];
+        let mut remaining = 0;
+        for (slot, member) in slots.iter_mut().zip(&mut tail) {
+            *slot = Some(member);
+            remaining += 1;
+        }
+        remaining += tail.count();
+        Ok(Self {
+            slots,
+            tail,
+            remaining,
+        })
     }
-    fn members(&self) -> impl Iterator<Item = &Member<'a>> {
-        self.first.iter().flatten().chain(&self.rest)
+    fn members(&self) -> impl Iterator<Item = (Raw<'a>, Raw<'a>)> {
+        self.slots.iter().flatten().copied().chain(self.tail)
     }
+    // Step 4 alone needs all names. Use offsets into one length-prefixed
+    // buffer and a half-full table. Even an empty key costs 5 bytes on wire.
     pub(super) fn duplicates(&self) -> bool {
-        let mut names = HashSet::new();
-        self.members().any(|(k, _)| !names.insert(k.as_ref()))
+        if self.remaining <= 4 {
+            return self.members().enumerate().any(|(i, (k, _))| {
+                self.members()
+                    .take(i)
+                    .any(|(other, _)| key(k) == key(other))
+            });
+        }
+        let hash = RandomState::new();
+        let mut table = vec![u32::MAX; 2 * self.remaining];
+        let capacity = self.members().map(|(k, _)| k.get().len() + 2).sum();
+        let mut names = Vec::<u8>::with_capacity(capacity);
+        for (k, _) in self.members() {
+            let name = key(k);
+            let mut slot = hash.hash_one(&name) as usize % table.len();
+            while table[slot] != u32::MAX {
+                let saved = &names[table[slot] as usize..];
+                let len = u32::from_ne_bytes(saved[..4].try_into().unwrap()) as usize;
+                if &saved[4..4 + len] == name.as_ref() {
+                    return true;
+                }
+                slot = (slot + 1) % table.len();
+            }
+            table[slot] = names.len() as u32;
+            names.extend_from_slice(&(name.len() as u32).to_ne_bytes());
+            names.extend_from_slice(&name);
+        }
+        false
+    }
+    fn values(&self, name: &str) -> impl Iterator<Item = Raw<'a>> {
+        self.members().filter_map(move |(k, v)| {
+            // Each ASCII character uses at most six bytes after escaping.
+            (k.get().len() <= 6 * name.len() + 2 && key(k).as_ref() == name.as_bytes()).then_some(v)
+        })
     }
     pub(super) fn has(&self, name: &str) -> bool {
-        self.members().any(|(k, _)| k.as_ref() == name.as_bytes())
+        self.values(name).next().is_some()
     }
     pub(crate) fn finish(self) -> Result<()> {
-        if self.members().next().is_some() {
+        if self.remaining != 0 {
             Err(Unknown.into())
         } else {
             Ok(())
@@ -137,31 +253,16 @@ impl<'a> Object<'a> {
     // The order of checks and The params: take slots in schema order,
     // never source order. Only finish judges unknown members.
     fn take(&mut self, name: &str) -> Result<Option<Raw<'a>>> {
-        let mut found = None;
-        for slot in &mut self.first {
-            if slot
-                .as_ref()
-                .is_some_and(|(k, _)| k.as_ref() == name.as_bytes())
-            {
-                if found.is_some() {
-                    return Err(Duplicate.into());
-                }
-                found = slot.take().map(|(_, v)| v);
-            }
-        }
-        if let Some(i) = self
-            .rest
-            .iter()
-            .position(|(k, _)| k.as_ref() == name.as_bytes())
-        {
-            if found.is_some()
-                || self.rest[i + 1..]
-                    .iter()
-                    .any(|(k, _)| k.as_ref() == name.as_bytes())
-            {
+        let found = {
+            let mut values = self.values(name);
+            let first = values.next();
+            if values.next().is_some() {
                 return Err(Duplicate.into());
             }
-            found = Some(self.rest.swap_remove(i).1);
+            first
+        };
+        if found.is_some() {
+            self.remaining -= 1;
         }
         Ok(found)
     }
@@ -197,10 +298,11 @@ pub(crate) fn choice(raw: Raw<'_>) -> Result<(Cow<'_, str>, Option<Raw<'_>>)> {
         return Ok((text(raw)?, None));
     }
     let object = Object::new(raw)?;
-    let [Some((name, value)), None, None] = object.first else {
+    if object.remaining != 1 {
         return Err(Type.into());
-    };
-    let name = match name {
+    }
+    let (name, value) = object.slots[0].unwrap();
+    let name = match key(name) {
         Cow::Borrowed(k) => Cow::Borrowed(std::str::from_utf8(k).map_err(|_| ParamRule::Variant)?),
         Cow::Owned(k) => Cow::Owned(String::from_utf8(k).map_err(|_| ParamRule::Variant)?),
     };

@@ -193,10 +193,10 @@ const TREE_CHANGE: u64 = 152;
 
 #[cfg(target_pointer_width = "64")]
 const _: () = {
-    assert!(size_of::<Run>() <= RUN as usize);
-    assert!(size_of::<Node<'static>>() <= NODE as usize);
-    assert!(size_of::<TextChange<'static>>() <= TEXT_CHANGE as usize);
-    assert!(size_of::<TreeChange<'static>>() <= TREE_CHANGE as usize);
+    assert!(size_of::<Run>() == RUN as usize);
+    assert!(size_of::<Node<'static>>() == NODE as usize);
+    assert!(size_of::<TextChange<'static>>() == TEXT_CHANGE as usize);
+    assert!(size_of::<TreeChange<'static>>() == TREE_CHANGE as usize);
     // Include both end records, counters, paging and all container headers.
     type Fixed = (
         SnapshotBegin,

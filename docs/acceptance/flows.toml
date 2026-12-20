@@ -6800,7 +6800,7 @@ tests = [
 
 [[flows]]
 id = "model_strict_json"
-outcome = "The codec rejects invalid syntax, fields, base64 and client messages and borrows escaped splices from one buffer at the message limit."
+outcome = "The codec rejects invalid syntax, fields, base64 and client messages, borrows escaped splices from one buffer and bounds decode allocations at the message limit."
 surface = "library"
 audience = "both"
 phase = "2"
@@ -6814,6 +6814,8 @@ lane = "pr"
 control = { spec = "docs/work/2-p6.md#Negative controls of part 1", quote = "Accept concatenated padded base64 blocks and `json_base64_and_frames` fails." }
 tests = [
     { binary = "deve-model::json", test = "json_order_and_syntax" },
+    { binary = "deve-model::json", test = "json_member_order" },
+    { binary = "deve-model::memory", test = "json_memory_bounds" },
     { binary = "deve-model::json", test = "json_client_strict" },
     { binary = "deve-model::json", test = "json_base64_and_frames" },
     { binary = "deve-model::json", test = "json_field_bounds" },
