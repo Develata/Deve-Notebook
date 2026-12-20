@@ -13,6 +13,10 @@ use std::collections::BTreeSet;
 pub struct Frontier(BTreeSet<OpId>);
 
 impl Frontier {
+    pub(crate) fn from_set(ids: BTreeSet<OpId>) -> Self {
+        Self(ids)
+    }
+
     /// The empty version.
     pub fn root() -> Self {
         Self::default()

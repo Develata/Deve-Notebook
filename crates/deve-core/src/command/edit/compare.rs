@@ -29,16 +29,9 @@ pub(super) struct Runs {
 impl Runs {
     fn new(text: &TextView) -> Self {
         let mut runs = Self::default();
-        for (op, offset, len) in text.visible_runs() {
-            if let Some((_, last)) = runs.rows.last_mut()
-                && last.op == op
-                && last.offset + last.len == offset
-            {
-                last.len += len;
-            } else {
-                runs.rows.push((runs.len, Run { op, offset, len }));
-            }
-            runs.len += len;
+        for run in crate::command::document::maximal_runs(text.visible_runs()) {
+            runs.rows.push((runs.len, run));
+            runs.len += run.len;
         }
         runs
     }

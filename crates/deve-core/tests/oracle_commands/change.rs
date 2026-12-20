@@ -13,23 +13,23 @@ use std::num::NonZeroUsize;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
 /// How often each method's outcome was reached.
-type Outcomes = BTreeMap<(&'static str, String), usize>;
-type Facets = BTreeMap<&'static str, usize>;
+pub(crate) type Outcomes = BTreeMap<(&'static str, String), usize>;
+pub(crate) type Facets = BTreeMap<&'static str, usize>;
 
 const PAGE: NonZeroUsize = NonZeroUsize::new(1 << 16).unwrap();
 
 /// What a command needs besides its own fields.
-struct Ask<'a> {
-    held: &'a Held,
-    author: ActorId,
-    on: BranchId,
-    base: Frontier,
-    now_ms: Option<u64>,
+pub(crate) struct Ask<'a> {
+    pub(crate) held: &'a Held,
+    pub(crate) author: ActorId,
+    pub(crate) on: BranchId,
+    pub(crate) base: Frontier,
+    pub(crate) now_ms: Option<u64>,
 }
 
 impl Case {
     /// A grant to `K` for one author beside the genesis grant.
-    fn scoped_grant(
+    pub(crate) fn scoped_grant(
         &mut self,
         author: &str,
         main: bool,
@@ -175,7 +175,7 @@ impl Case {
 
     /// The engine's tree at the tip of a branch, with its version: the rows as
     /// given, each node once, in ID order.
-    fn check_tree(&mut self, on: BranchId) {
+    pub(crate) fn check_tree(&mut self, on: BranchId) {
         let page = self.engine.view_get(on, &At::Tip, Scope::Tree, None, PAGE);
         let page = page.unwrap();
         assert!(page.next.is_none(), "one page");
@@ -191,7 +191,13 @@ impl Case {
     }
 
     /// C8: `heads_L(B ∪ ops)`, or `B` as given without ops.
-    fn check_next_base(&self, command: &Command<'_>, base: &Frontier, ops: &[Op], what: &str) {
+    pub(crate) fn check_next_base(
+        &self,
+        command: &Command<'_>,
+        base: &Frontier,
+        ops: &[Op],
+        what: &str,
+    ) {
         let ids: Vec<OpId> = ops.iter().map(id_of).collect();
         let want: Frontier = if ids.is_empty() {
             base.clone()
@@ -311,7 +317,7 @@ fn id_of(op: &Op) -> OpId {
 }
 
 /// Runs one step, naming the seed if it fails.
-fn at<T>(which: &str, seed_value: u64, step: usize, run: impl FnOnce() -> T) -> T {
+pub(crate) fn at<T>(which: &str, seed_value: u64, step: usize, run: impl FnOnce() -> T) -> T {
     catch_unwind(AssertUnwindSafe(run)).unwrap_or_else(|e| {
         eprintln!("{which} seed {seed_value}, step {step}");
         resume_unwind(e)
@@ -319,7 +325,7 @@ fn at<T>(which: &str, seed_value: u64, step: usize, run: impl FnOnce() -> T) -> 
 }
 
 /// The branches a host grant covers: mostly every one, sometimes one only.
-fn random_scope(rng: &mut SplitMix64) -> (bool, ProposalScope) {
+pub(crate) fn random_scope(rng: &mut SplitMix64) -> (bool, ProposalScope) {
     match rng.below(6) {
         0 => (true, ProposalScope::None),
         1 => (false, ProposalScope::List(vec![branch("B")])),
@@ -539,26 +545,18 @@ fn tree_scenario(seed_value: u64, seen: &mut Outcomes, facets: &mut Facets) {
     case.check_tree(branch("B"));
 }
 
-/// Every outcome of each method is among `all`, and each was reached.
-fn exactly(seen: &Outcomes, method: &'static str, all: &[&str]) {
-    let got: BTreeSet<&str> = seen
-        .keys()
-        .filter(|(m, _)| *m == method)
-        .map(|(_, l)| l.as_str())
-        .collect();
-    assert_eq!(got, all.iter().copied().collect(), "{method}");
-}
-
-#[test]
-fn tree_commands_against_oracle() {
+/// Runs the seeds on four threads: a store spends most of its time in `fsync`.
+pub(crate) fn on_threads(
+    seeds: u64,
+    scenario: fn(u64, &mut Outcomes, &mut Facets),
+) -> (Outcomes, Facets) {
     let (mut seen, mut facets) = (Outcomes::new(), Facets::new());
-    // On four threads: a store spends most of its time in `fsync`.
     std::thread::scope(|scope| {
         let work = |k| {
             move || {
                 let (mut seen, mut facets) = (Outcomes::new(), Facets::new());
-                for seed_value in (k..160).step_by(4) {
-                    tree_scenario(seed_value, &mut seen, &mut facets);
+                for seed_value in (k..seeds).step_by(4) {
+                    scenario(seed_value, &mut seen, &mut facets);
                 }
                 (seen, facets)
             }
@@ -572,6 +570,22 @@ fn tree_commands_against_oracle() {
                 .for_each(|(k, n)| *facets.entry(k).or_default() += n);
         }
     });
+    (seen, facets)
+}
+
+/// Every outcome of each method is among `all`, and each was reached.
+pub(crate) fn exactly(seen: &Outcomes, method: &'static str, all: &[&str]) {
+    let got: BTreeSet<&str> = seen
+        .keys()
+        .filter(|(m, _)| *m == method)
+        .map(|(_, l)| l.as_str())
+        .collect();
+    assert_eq!(got, all.iter().copied().collect(), "{method}");
+}
+
+#[test]
+fn tree_commands_against_oracle() {
+    let (seen, facets) = on_threads(160, tree_scenario);
     eprintln!("{seen:#?}\n{facets:#?}");
     for f in [
         "several tree heads",

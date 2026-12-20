@@ -1,6 +1,7 @@
 //! The builder's command path against Claude's independent command oracle
-//! (P5-6 steps 1, 3 and 4; `doc.edit` is in [`edit`], the other tree commands,
-//! anchors and aliases in [`change`]): seeded random stores of grants (leases, revocations,
+//! (P5-6 steps 1, 3, 4 and 5; `doc.edit` is in [`edit`], the other tree
+//! commands, anchors and aliases in [`change`], undo and redo in [`control`]):
+//! seeded random stores of grants (leases, revocations,
 //! dominated and sibling grants, grants dominated through `auth_deps`,
 //! unbound authors), sessions held open across them, and tree histories (trashed directories, documents, a
 //! proposal branch), then `doc.create`/`dir.create` commands with random
@@ -19,6 +20,7 @@
 mod change;
 #[path = "../../../deve-ledger/tests/common/mod.rs"]
 mod common;
+mod control;
 mod edit;
 mod models;
 #[path = "../oracle/command.rs"]
@@ -509,18 +511,23 @@ impl Case {
                         "{what}: the builder's"
                     );
                 }
-                let label = match ops.first() {
-                    None => "committed, no op",
-                    Some(op) if op.auth_deps.is_empty() => "committed, no witness",
-                    Some(op) if op.auth_deps.contains(&op.grant.unwrap()) => {
-                        "committed, grant witness"
-                    }
-                    Some(op) => {
-                        let content = |d| self.world.ops[d].target != Target::Repository;
-                        assert!(op.auth_deps.iter().any(content), "{what}: its witnesses");
-                        "committed, content witness"
-                    }
+                // What any op of the command carries.
+                let mut label = if ops.is_empty() {
+                    "committed, no op"
+                } else {
+                    "committed, no witness"
                 };
+                for op in ops.iter().filter(|op| !op.auth_deps.is_empty()) {
+                    if op.auth_deps.contains(&op.grant.unwrap()) {
+                        label = "committed, grant witness";
+                        continue;
+                    }
+                    let content = |d: &OpId| self.world.ops[d].target != Target::Repository;
+                    assert!(op.auth_deps.iter().any(content), "{what}: its witnesses");
+                    if label == "committed, no witness" {
+                        label = "committed, content witness";
+                    }
+                }
                 for (id, op) in ids.into_iter().zip(ops) {
                     self.world.insert(id, op);
                 }

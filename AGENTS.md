@@ -25,7 +25,16 @@ cargo test --locked --workspace
 cargo run --locked -q --manifest-path tools/acceptance/Cargo.toml -- check
 ```
 
-The matrix check reuses a recorded pass only when every input of a row is unchanged; a phase exit runs it with `--no-reuse` in a fresh `CARGO_TARGET_DIR`.
+The matrix check reuses a recorded pass only when every input of a row is unchanged. How much runs, and when (D77):
+
+| When | What runs |
+|---|---|
+| While developing | fmt, clippy and the tests of the changed crates |
+| A part of a work item is done | The four gates, the part's own commands, and the heavy (`#[ignore]`) suites of the crates whose inputs changed |
+| A work item (a P) is done | The same, with `check --no-reuse`, and the heavy suites of every crate the item changed |
+| A phase is done | Everything from nothing: all heavy suites, and `check --no-reuse` in a fresh `CARGO_TARGET_DIR` |
+
+Heavy suites run in release only, once per input. Older specs that list them in debug as well are amended by this table.
 
 Changes to `deve-crdt`, `deve-ledger`, sync or history also need property or differential tests and a cross-model review before they land.
 

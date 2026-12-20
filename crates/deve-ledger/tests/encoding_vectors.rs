@@ -170,6 +170,33 @@ fn framing_and_truncation() {
     );
 }
 
+/// Cut a valid body one byte short of the end of each fixed-width field.
+/// A.3 puts the signer and author (32 bytes each) between branch and grant.
+/// In g1 the grant is absent, so intent immediately follows its option tag.
+#[test]
+fn truncated_fixed_width_fields() {
+    let g1 = world().get("g1");
+    let grant = grant_option_offset(&g1.op);
+    assert!(g1.op.grant.is_none());
+    let e1 = world().get("e1");
+    let c0 = world().get("c0");
+    let undo = world().get("uP");
+    let target = envelope_len(&undo.op) + 1;
+    for (row, end, field) in [
+        (g1, grant - 64, Malformed::Branch),
+        (g1, grant, Malformed::Author),
+        (g1, grant + 1 + 16, Malformed::Intent),
+        (e1, e1.body.len(), Malformed::Len),
+        (c0, envelope_len(&c0.op) + 3 + 32, Malformed::NewParent),
+        (undo, target + 32, Malformed::TargetAuthor),
+        (undo, target + 32 + 16, Malformed::TargetIntent),
+        (g1, grant_layout(&g1.op).enrolment, Malformed::LeaseTerm),
+    ] {
+        assert!(decode_body(&row.body).is_ok());
+        assert_eq!(decode_body(&row.body[..end - 1]), malformed(field));
+    }
+}
+
 #[test]
 fn framing_edges() {
     let framing = Error::Malformed(Malformed::Framing);

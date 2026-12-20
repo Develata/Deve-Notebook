@@ -177,14 +177,12 @@ fn upgrade_case() {
         "stored records are not re-validated"
     );
 
-    assert_eq!(
-        deliver_rows(&mut l, &world, &["n2", "n5"]),
-        ["new:admitted", "new:admitted"]
-    );
+    assert_eq!(deliver_rows(&mut l, &world, &["n2"]), ["new:admitted"]);
     assert_eq!(
         l.state(&n3),
         Some(State::Rejected(Rejection::RulesVersionRegression))
     );
+    assert_eq!(deliver_rows(&mut l, &world, &["n5"]), ["new:admitted"]);
     assert_eq!(l.op(&n2).map(|o| o.rules), Some(2));
     assert_eq!(
         deliver_rows(&mut l, &world, &["n3", "n2"]),

@@ -14,17 +14,10 @@ fn check(cmd: Command<'_>, error: Option<FieldError>) {
     if let Some(reason) = error {
         assert_eq!(result.unwrap(), CommandAnswer::FieldError(reason));
     } else {
-        if matches!(&r.form, request::RequestForm::Command(c) if matches!(c.command(), Command::UndoIntent {..} | Command::RedoOps {..}))
-        {
-            assert!(matches!(result, Err(CommandError::NotImplemented)));
-        } else {
-            assert_eq!(
-                result.unwrap(),
-                CommandAnswer::Settled(CommandSettlement::Unrecorded(
-                    Code::CommandNeedsHostSession
-                ))
-            );
-        }
+        assert_eq!(
+            result.unwrap(),
+            CommandAnswer::Settled(CommandSettlement::Unrecorded(Code::CommandNeedsHostSession))
+        );
     }
     let e = db.reopen(e);
     absent(&e, k, &r);
@@ -62,7 +55,7 @@ fn anchor<'a>(name: &'a str, message: &'a str) -> Command<'a> {
 }
 
 #[test]
-fn pending_methods_are_unrecorded() {
+fn control_methods_reach_session_check() {
     for name in ["UN1", "RD1"] {
         let raw = unhex(vectors()["commands"][name]["request"].as_str().unwrap());
         let r = RequestV1::decode_command(&raw).unwrap();

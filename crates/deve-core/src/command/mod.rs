@@ -4,6 +4,8 @@ mod alias;
 mod anchor;
 mod auth;
 mod base;
+mod control;
+mod document;
 mod edit;
 mod graph;
 mod tree;
@@ -61,9 +63,6 @@ pub enum CommandError {
     /// A signed entry belongs on the entry path.
     #[error("expected a command, got a signed entry")]
     SignedEntry,
-    /// This build has no builder for the method.
-    #[error("command not implemented in this build")]
-    NotImplemented,
     /// The builder broke an invariant of its own. Nothing was recorded, the
     /// store is intact and the writer keeps running.
     #[error("command builder defect: {0}")]
@@ -154,6 +153,7 @@ pub(crate) enum Builder<'a> {
         input: &'a EditInput<'a>,
     },
     Tree(&'a CommandBase, tree::Action<'a>),
+    Control(&'a CommandBase, control::Action<'a>),
     Anchor(&'a CommandBase, &'a str, &'a str),
     Alias {
         name: &'a str,
@@ -166,6 +166,18 @@ pub(crate) enum Builder<'a> {
 pub(crate) struct EditLimits {
     pub(crate) diff: Option<crate::diff::DiffLimits>,
     pub(crate) body: usize,
+    /// Coverage probes before a control walks its base's history.
+    pub(crate) probes: usize,
+}
+
+impl Default for EditLimits {
+    fn default() -> Self {
+        Self {
+            diff: None,
+            body: deve_ledger::MAX_BODY_LEN,
+            probes: base::PROBES,
+        }
+    }
 }
 
 /// One command as the engine received it.
@@ -180,10 +192,10 @@ pub(crate) struct Call<'a> {
 }
 
 impl<'a> Builder<'a> {
-    pub(crate) fn for_method(method: &'a Command<'_>) -> Option<Self> {
+    pub(crate) fn for_method(method: &'a Command<'_>) -> Self {
         use Command::*;
         use tree::Action::*;
-        Some(match *method {
+        match *method {
             DocEdit {
                 doc,
                 ref base,
@@ -243,8 +255,22 @@ impl<'a> Builder<'a> {
                 expected: Some(expected),
                 to: None,
             },
-            UndoIntent { .. } | RedoOps { .. } => return None,
-        })
+            UndoIntent {
+                ref base,
+                target_author,
+                target_intent,
+            } => Self::Control(
+                base,
+                control::Action::Undo(deve_model::IntentKey {
+                    author: target_author,
+                    intent: target_intent,
+                }),
+            ),
+            RedoOps {
+                ref base,
+                ref targets,
+            } => Self::Control(base, control::Action::Redo(targets)),
+        }
     }
 
     pub(crate) fn prepare(
@@ -261,7 +287,10 @@ impl<'a> Builder<'a> {
             return Ok(Prepared::Unrecorded(Code::AuthorNotBound));
         }
         let context = Context { cut, views, call };
-        if let Self::Edit { base, .. } | Self::Tree(base, _) | Self::Anchor(base, ..) = self
+        if let Self::Edit { base, .. }
+        | Self::Tree(base, _)
+        | Self::Control(base, _)
+        | Self::Anchor(base, ..) = self
             && !base::contained(cut, base)?
         {
             return Ok(refuse(Code::UnknownBase, Detail::None));
@@ -273,6 +302,7 @@ impl<'a> Builder<'a> {
                 merge,
                 input,
             } => context.edit(doc, base, merge, input, defect),
+            Self::Control(base, action) => context.control(base, action),
             Self::Tree(base, action) => context.tree(base, action),
             Self::Anchor(base, name, message) => context.anchor(base, name, message),
             Self::Alias { name, expected, to } => context.alias(name, expected, to),
@@ -337,7 +367,7 @@ impl<'a> Context<'a, '_, '_> {
         Ok(Prepared::Plan {
             plan: Plan {
                 signer: self.call.signer,
-                recipe: Recipe::Single(Box::new(op)),
+                recipe: Recipe::Ops(Box::new([op])),
             },
             detail: detail.into(),
         })
@@ -348,7 +378,7 @@ impl<'a> Context<'a, '_, '_> {
 // temporary graph are gone before the store asks for the first signature.
 enum Recipe<'a> {
     Edit(Box<edit::Build<'a>>),
-    Single(Box<Op>),
+    Ops(Box<[Op]>),
 }
 
 pub(crate) struct Plan<'a> {
@@ -359,16 +389,18 @@ pub(crate) struct Plan<'a> {
 impl FramePlan for Plan<'_> {
     fn frame_count(&self) -> usize {
         match self.recipe {
-            Recipe::Single(_) => 1,
+            Recipe::Ops(ref ops) => ops.len(),
             Recipe::Edit(ref edit) => edit.count,
         }
     }
 
     fn body(&self, index: usize) -> Result<Op> {
-        match (&self.recipe, index) {
-            (Recipe::Single(op), 0) => Ok((**op).clone()),
-            (Recipe::Edit(edit), _) => edit.body(index),
-            _ => Err(StoreError::StoreCorrupt("command recipe index")),
+        match &self.recipe {
+            Recipe::Ops(ops) => ops
+                .get(index)
+                .cloned()
+                .ok_or(StoreError::StoreCorrupt("command recipe index")),
+            Recipe::Edit(edit) => edit.body(index),
         }
     }
 

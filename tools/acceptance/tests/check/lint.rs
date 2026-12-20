@@ -54,7 +54,8 @@ fn coverage_requires_the_declared_surface() {
     let f = Fixture::new("surface");
     f.write("docs/spec.md", "# Sample\n## Method `X`\n");
     let entry = HEADINGS.replace(" }", ", surface = \"ipc\" }");
-    let text = matrix(&format!("{entry}, {entry}"));
+    let singleton = entry.replace("\"ipc\"", "[\"ipc\"]");
+    let text = matrix(&format!("{entry}, {singleton}"));
     f.write("flows.toml", &text);
     let json = f.run(&["lint"], false, false);
     let findings = json["findings"].as_array().unwrap();
@@ -65,6 +66,59 @@ fn coverage_requires_the_declared_surface() {
     }
     f.write("flows.toml", &text.replace("library", "ipc"));
     f.run(&["lint"], true, false);
+}
+
+#[test]
+fn either_surface_must_cover_the_family_on_the_same_row() {
+    let f = Fixture::new("either-surface");
+    f.write(
+        "docs/spec.md",
+        "# Sample\n## Method `X{one}`\n## Method `X:two`\n",
+    );
+    let entry = HEADINGS.replace(" }", r#", surface = ["ipc", "cli"] }"#);
+    let reversed = HEADINGS.replace(" }", r#", surface = ["cli", "ipc"] }"#);
+    let text = matrix(&format!("{entry}, {reversed}")).replacen(
+        r#"covers = ["X"]"#,
+        r#"covers = ["X{three}"]"#,
+        1,
+    );
+    for surface in ["ipc", "cli"] {
+        f.write("flows.toml", &text.replacen("library", surface, 1));
+        f.run(&["lint"], true, false);
+    }
+
+    // Only the library row covers X. The CLI row covers another family.
+    let wrong = text.replacen("library", "cli", 1).replace("X{three}", "Y");
+    f.write("flows.toml", &wrong);
+    let json = f.run(&["lint"], false, false);
+    let findings = json["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 1, "{json}");
+    assert_eq!(findings[0]["code"], "uncovered_obligation");
+    for part in ["X", "docs/spec.md#Sample", "ipc", "cli"] {
+        assert!(findings[0]["message"].as_str().unwrap().contains(part));
+    }
+}
+
+#[test]
+fn invalid_surface_lists_are_findings_without_partial_coverage_checks() {
+    let f = Fixture::new("bad-surfaces");
+    f.write("docs/spec.md", "# Sample\n## Method `X`\n");
+    for (value, code) in [
+        ("[]", "invalid_type"),
+        (r#"["ipc", "ipc"]"#, "duplicate_value"),
+        (r#"["ipc", "ui"]"#, "invalid_choice"),
+        (r#"["ipc", " "]"#, "invalid_type"),
+        (r#"["ipc", 1]"#, "invalid_type"),
+        ("true", "invalid_type"),
+    ] {
+        let entry = HEADINGS.replace(" }", &format!(", surface = {value} }}"));
+        f.write("flows.toml", &matrix(&entry));
+        let json = f.run(&["lint"], false, false);
+        let findings = json["findings"].as_array().unwrap();
+        assert_eq!(findings.len(), 1, "{value}: {json}");
+        assert_eq!(findings[0]["location"], "obligations[1]");
+        assert_eq!(findings[0]["code"], code, "{value}");
+    }
 }
 
 #[test]

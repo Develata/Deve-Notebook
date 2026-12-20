@@ -9,17 +9,17 @@ pub const RULES_V1: u16 = 1;
 pub const MAX_BODY_LEN: usize = 1 << 20;
 
 /// The largest tree name, in bytes (G9).
-pub const MAX_NAME_LEN: usize = 255;
+pub use deve_model::request::MAX_NAME_LEN;
 
 /// The largest label (an author entry's, a grant's or a request's), in
 /// bytes (G9).
 pub const MAX_LABEL_LEN: usize = 128;
 
 /// The largest anchor name, in bytes (G9).
-pub const MAX_ANCHOR_NAME_LEN: usize = 255;
+pub use deve_model::request::MAX_ANCHOR_NAME_LEN;
 
 /// The largest anchor message, in bytes (G9: 16 KiB).
-pub const MAX_ANCHOR_MESSAGE_LEN: usize = 16 * 1024;
+pub use deve_model::request::MAX_ANCHOR_MESSAGE_LEN;
 
 /// The minimum wire width of a grant's author entry: `actor` (32), `kind`
 /// (1), and the label's length (4). A count is pre-checked against it

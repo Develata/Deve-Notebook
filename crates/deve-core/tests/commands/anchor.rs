@@ -73,6 +73,36 @@ fn ac1_ac2_ac3_bytes_and_reopen() {
     }
 }
 
+/// CX1 is B5's AN3. At CX3 the base covers the grant.
+#[test]
+fn cx1_and_cx3() {
+    for (name, heads) in [("CX1", vec![]), ("CX3", vec![world().id("t0")])] {
+        let (db, mut e, session, bound) = device();
+        admit(&mut e, &fixture("c0"));
+        admit(&mut e, &fixture("t0"));
+        admit(&mut e, &signed(&revoke(bound), "R"));
+        let r = request(Command::AnchorCreate {
+            base: CommandBase {
+                base: heads.into_iter().collect(),
+                ..base(48)
+            },
+            name: "empty",
+            message: "",
+        });
+        let got = receipt(run_in(&mut e, &session, [1; 16], &r));
+        assert_eq!(got.state, ReceiptState::Committed);
+        let want = &vectors()["construction_checks"][name]["built_ops"][0];
+        let id = OpId(unhex_array(want["op_id"].as_str().unwrap()));
+        assert_eq!(got.inline_ops, [codec::ReceiptOp { id, new: true }]);
+        let e = db.reopen(e);
+        persisted(&e, &got);
+        assert_eq!(encode(&op(&e, id)), unhex(want["body"].as_str().unwrap()));
+        if name == "CX1" {
+            assert_eq!(id, world().id("AN3"));
+        }
+    }
+}
+
 #[test]
 fn proposal_and_covered_grant() {
     let db = Db::host();

@@ -11,7 +11,7 @@ use deve_ledger::{
     store::{CommandSettlement, Options, RequestStatus, Settlement, Store, codec::RequestKey},
 };
 use deve_model::{
-    BranchId, IntentId, OpId, Payload, SignerKey,
+    BranchId, Frontier, IntentId, NodeId, OpId, Payload, SignerKey,
     request::{Command, RequestV1, Splice},
 };
 use std::cell::Cell;

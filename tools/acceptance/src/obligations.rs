@@ -17,6 +17,30 @@ enum Kind<'a> {
     Literals,
 }
 
+// None in the coverage index means a row on any surface. Sort alternatives
+// so repeated obligations count once even when the order differs.
+fn surfaces<'a>(fields: &mut Fields<'a, '_>) -> Option<Vec<Option<&'a str>>> {
+    let mut names = match fields.value("surface", false) {
+        None => return Some(vec![None]),
+        Some(Value::Array(items)) => {
+            let names = fields.strings("surface", true);
+            if names.is_empty() || names.len() != items.len() {
+                return None;
+            }
+            names
+        }
+        Some(_) => vec![fields.string("surface", true)?],
+    };
+    for name in &names {
+        if !SURFACES.contains(name) {
+            fields.add("invalid_choice", format!("unknown surface {name:?}"));
+            return None;
+        }
+    }
+    names.sort_unstable();
+    Some(names.into_iter().map(Some).collect())
+}
+
 pub fn check(
     entries: &Value,
     covered: &BTreeSet<(&str, Option<&str>)>,
@@ -58,13 +82,8 @@ pub fn check(
                 None
             }
         };
-        let surface = if table.contains_key("surface") {
-            let Some(surface) = fields.choice("surface", SURFACES) else {
-                continue;
-            };
-            Some(surface)
-        } else {
-            None
+        let Some(surfaces) = surfaces(&mut fields) else {
+            continue;
         };
         let (Some(spec), Some(kind)) = (spec, kind) else {
             continue;
@@ -78,13 +97,18 @@ pub fn check(
         };
         for key in keys {
             let family = family(key);
-            if !covered.contains(&(family, surface)) && missing.insert((family.to_owned(), surface))
+            if !surfaces.iter().any(|&s| covered.contains(&(family, s)))
+                && missing.insert((family.to_owned(), surfaces.clone()))
             {
+                let names = surfaces
+                    .iter()
+                    .map(|s| s.unwrap_or("any"))
+                    .collect::<Vec<_>>();
                 fields.add(
                     "uncovered_obligation",
                     format!(
                         "{key} from {spec} has no covering row on {} surface",
-                        surface.unwrap_or("any")
+                        names.join(" or ")
                     ),
                 );
             }

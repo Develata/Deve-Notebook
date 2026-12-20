@@ -5,8 +5,8 @@
 //! `0x0013`) and `docs/work/1b-b5.md` §B.3 (anchors), never from the builder.
 //! Where §2.5 is silent it takes the readings that step 4's record lists.
 //!
-//! It judges a decoded command, asked for the first time: field errors, an
-//! earlier record of the request and a `Revert` in the history are not in it.
+//! It judges a decoded command, asked for the first time: field errors and an
+//! earlier record of the request are not in it.
 
 use super::{Call, Decision, Tree, World};
 use deve_ledger::encode;

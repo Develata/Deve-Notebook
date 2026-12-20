@@ -35,27 +35,76 @@ pub(super) fn tree(cut: &CommandCut<'_>, heads: &Frontier, branch: BranchId) -> 
         .ok_or(StoreError::StoreCorrupt("missing command tree"))
 }
 
-fn position(tree: &TreeView, id: NodeId) -> Option<Position> {
+// A cold control preview consumes its private replica. Only its prior
+// placements need to survive, not a second copy of the tree history.
+pub(super) trait Placements {
+    fn node(&self, id: NodeId) -> Option<&TreeEntry>;
+    fn same_as(&self, tree: &TreeView) -> bool;
+}
+impl Placements for TreeView {
+    fn same_as(&self, tree: &TreeView) -> bool {
+        self.iter().eq(tree.iter())
+    }
+    fn node(&self, id: NodeId) -> Option<&TreeEntry> {
+        self.node(id)
+    }
+}
+impl Placements for std::collections::BTreeMap<NodeId, TreeEntry> {
+    fn same_as(&self, tree: &TreeView) -> bool {
+        self.iter().map(|(&id, e)| (id, e)).eq(tree.iter())
+    }
+    fn node(&self, id: NodeId) -> Option<&TreeEntry> {
+        self.get(&id)
+    }
+}
+
+fn position(tree: &dyn Placements, id: NodeId) -> Option<Position> {
     tree.node(id).map(|entry| Position {
         parent: entry.parent,
         name: entry.name.clone(),
     })
 }
 
-pub(super) fn broken_path(tree: &TreeView, mut node: NodeId) -> Option<NodeId> {
-    while node != NodeId::ROOT {
-        let Some(entry) = tree.node(node) else {
-            return Some(node);
-        };
-        if entry.parent == NodeId::TRASH {
-            return Some(node);
-        }
-        node = entry.parent;
-    }
-    None
+pub(super) fn broken_path(tree: &dyn Placements, node: NodeId) -> Option<NodeId> {
+    path(tree, node, None)
 }
 
-pub(super) fn positions(before: &TreeView, current: &TreeView, mut nodes: Vec<NodeId>) -> Detail {
+// Memoize shared ancestors when judging several documents on one tree.
+pub(super) fn path(
+    tree: &dyn Placements,
+    mut node: NodeId,
+    cache: Option<&mut HashMap<NodeId, Option<NodeId>>>,
+) -> Option<NodeId> {
+    let mut trail = Vec::new();
+    let broken = loop {
+        if node == NodeId::ROOT {
+            break None;
+        }
+        if let Some(&known) = cache.as_ref().and_then(|map| map.get(&node)) {
+            break known;
+        }
+        let Some(entry) = tree.node(node) else {
+            break Some(node);
+        };
+        if entry.parent == NodeId::TRASH {
+            break Some(node);
+        }
+        if cache.is_some() {
+            trail.push(node);
+        }
+        node = entry.parent;
+    };
+    if let Some(map) = cache {
+        map.extend(trail.into_iter().map(|id| (id, broken)));
+    }
+    broken
+}
+
+pub(super) fn positions(
+    before: &dyn Placements,
+    current: &dyn Placements,
+    mut nodes: Vec<NodeId>,
+) -> Detail {
     nodes.sort_unstable();
     nodes.dedup();
     Detail::TreePositions(
