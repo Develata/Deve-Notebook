@@ -26,6 +26,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install the pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
+      - run: sudo apt-get update && sudo apt-get install -y ripgrep
       - run: scripts/install-nextest.sh
       - run: cargo fmt --manifest-path tools/acceptance/Cargo.toml --check
       - run: cargo clippy --locked --manifest-path tools/acceptance/Cargo.toml --all-targets -- -D warnings
