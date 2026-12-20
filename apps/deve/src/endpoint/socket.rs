@@ -11,11 +11,11 @@ use crate::key_file::uid;
 
 /// Publish under the store lock with the caller's private umask. Pass
 /// `|| {}` in production. The hook precedes the final stale-name check.
-pub fn publish(
+pub(crate) fn publish_tracked(
     dir: &CheckedDirectory,
     name: &SocketName,
     before_unlink: impl FnOnce(),
-) -> Result<UnixListener, Refusal> {
+) -> Result<(UnixListener, fs::Metadata), Refusal> {
     let path = dir.socket_path(name)?;
     let in_use = || Refusal::new(&path, EndpointReason::NameInUse);
     clear_stale(&path, uid(), before_unlink)?;
@@ -35,7 +35,7 @@ pub fn publish(
         remove_if_same(&path, bound.dev(), bound.ino())?;
         return Err(Refusal::new(&path, EndpointReason::Mode));
     }
-    Ok(listener)
+    Ok((listener, bound))
 }
 
 fn clear_stale(

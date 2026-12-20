@@ -90,6 +90,7 @@ pub(crate) enum LeftoverTemps {
     Preserve,
 }
 
+#[derive(Debug)]
 pub(crate) struct Directory(File);
 
 impl Directory {
@@ -190,7 +191,7 @@ impl Directory {
         Ok(())
     }
 
-    fn open_at(&self, name: &CStr, flags: libc::c_int) -> io::Result<File> {
+    pub(crate) fn open_at(&self, name: &CStr, flags: libc::c_int) -> io::Result<File> {
         // SAFETY: the directory and NUL-terminated name are valid for the call.
         // On success openat transfers ownership of a fresh descriptor.
         #[allow(unsafe_code)]

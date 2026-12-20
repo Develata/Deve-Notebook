@@ -13,9 +13,24 @@ use crate::{acl, unlock::account_home};
 
 /// A snapshot of the resolved runtime directory. Repeat the check before bind.
 #[derive(Debug)]
-pub struct CheckedDirectory(PathBuf);
+pub struct CheckedDirectory(PathBuf, Directory);
 
 impl CheckedDirectory {
+    pub(crate) fn directory(&self) -> &Directory {
+        &self.1
+    }
+
+    pub(crate) fn same_as(&self, earlier: &Self) -> Result<bool, Refusal> {
+        let metadata = |dir: &Self| {
+            dir.1
+                .file()
+                .metadata()
+                .map_err(|e| Refusal::io(dir.path(), e))
+        };
+        let a = metadata(self)?;
+        let b = metadata(earlier)?;
+        Ok(self.path() == earlier.path() && (a.dev(), a.ino()) == (b.dev(), b.ino()))
+    }
     /// The canonical directory used for both the client and the listener.
     pub fn path(&self) -> &Path {
         &self.0
@@ -101,17 +116,17 @@ pub fn check_with(
 ) -> Result<CheckedDirectory, Refusal> {
     let resolved = resolve(directory).map_err(|e| resolution_error(e, expected_uid))?;
     between();
-    validate(&resolved, expected_uid).map_err(|mut error| {
+    let dir = validate(&resolved, expected_uid).map_err(|mut error| {
         // Keep the caller's spelling for leaf errors and resolved ancestor paths.
         if error.path == resolved {
             error.path = directory.components().collect();
         }
         error
     })?;
-    Ok(CheckedDirectory(resolved))
+    Ok(CheckedDirectory(resolved, dir))
 }
 
-fn validate(path: &Path, expected_uid: u32) -> Result<(), Refusal> {
+fn validate(path: &Path, expected_uid: u32) -> Result<Directory, Refusal> {
     let dir = walk(path, expected_uid)?;
     let meta = dir.file().metadata().map_err(|e| Refusal::io(path, e))?;
     if meta.uid() != expected_uid {
@@ -123,7 +138,7 @@ fn validate(path: &Path, expected_uid: u32) -> Result<(), Refusal> {
     if !matches!(acl::has_entries(dir.file()), Ok(false)) {
         return Err(Refusal::new(path, EndpointReason::Acl));
     }
-    Ok(())
+    Ok(dir)
 }
 
 /// Provisional P6 location from the OS account record.

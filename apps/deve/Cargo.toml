@@ -24,6 +24,10 @@ zeroize.workspace = true
 bip39 = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
+# The protocol already accounts for codec buffers. One current-thread
+# runtime shares the I/O driver and timers across all connections.
+deve-protocol = { path = "../../crates/deve-protocol" }
+tokio = { workspace = true, features = ["rt", "net", "time", "sync"] }
 age = { workspace = true, optional = true }
 ed25519.workspace = true
 ed25519-dalek = { workspace = true, features = ["pkcs8", "pem"] }
@@ -32,6 +36,8 @@ libc.workspace = true
 errno.workspace = true
 
 [dev-dependencies]
+deve-ledger = { workspace = true, features = ["testkit"] }
+tokio = { workspace = true, features = ["test-util", "io-util"] }
 tempfile.workspace = true
 redb.workspace = true
 
