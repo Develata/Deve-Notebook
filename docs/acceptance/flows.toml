@@ -2107,7 +2107,7 @@ tests = [
 
 [[flows]]
 id = "engine_decode_splices_out_of_order"
-outcome = "Splices that overlap, go backwards, or overflow a position with a later splice to follow are refused at decode with SplicesOutOfOrder, before the clock and ahead of a receipt the key already holds, and leave no record on reread."
+outcome = "Splices that overlap, go backwards, or overflow a position with a later splice to follow are refused at decode with SplicesOutOfOrder, naming the first splice that starts before its predecessor ends, before the clock and ahead of a receipt the key already holds, and leave no record on reread."
 surface = "engine"
 audience = "both"
 phase = "2"
@@ -4387,7 +4387,7 @@ tests = [
 # Superseded by engine_diff_constants when P5-7 freezes V1.
 [[flows]]
 id = "engine_whole_before_v1"
-outcome = "Before DiffLimits::V1 exists, Engine::new refuses whole input with unrecorded InvalidParams, never runs a diff and leaves no record on reread."
+outcome = "Before DiffLimits::V1 exists, Engine::new refuses whole input with the unrecorded field error FieldError::Unsupported (InvalidParams, -32602, at the wire), never runs a diff and leaves no record on reread."
 surface = "engine"
 audience = "both"
 phase = "2"

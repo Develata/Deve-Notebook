@@ -4,6 +4,11 @@ use deve_ledger::{
     Descriptor, public_key, repo_id,
     store::{Options, Store},
 };
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering::Relaxed},
+};
+
 use deve_model::{
     ActorId, BranchId, Frontier, IntentId, NodeId, SignerKey,
     code::InvalidParamsReason::*,
@@ -37,6 +42,14 @@ fn base() -> CommandBase {
 #[test]
 fn field_rules_match_engine() {
     for whole in [false, true] {
+        let refused = Arc::new(AtomicBool::new(false));
+        let clock = {
+            let refused = refused.clone();
+            move || {
+                assert!(!refused.load(Relaxed), "a refused command read the clock");
+                Some(1)
+            }
+        };
         let dir = tempfile::tempdir().unwrap();
         let root_key = public_key(&[1; 32]);
         let nonce = [0; 16];
@@ -55,7 +68,7 @@ fn field_rules_match_engine() {
                 dir.path(),
                 0,
                 Box::new(UnusedSigner),
-                Box::new(|| Some(1)),
+                Box::new(clock),
                 DiffLimits::for_tests(100, 100),
             )
         } else {
@@ -64,7 +77,7 @@ fn field_rules_match_engine() {
                 dir.path(),
                 0,
                 Box::new(UnusedSigner),
-                Box::new(|| Some(1)),
+                Box::new(clock),
             )
         }
         .unwrap();
@@ -73,6 +86,7 @@ fn field_rules_match_engine() {
             let model = command.fields(whole).err();
             assert_eq!(model, want, "{command:?}");
             let request = RequestV1::command(repo, ActorId::from_u64(3), command).unwrap();
+            refused.store(want.is_some(), Relaxed);
             let actual = match engine.command(&session, [3; 16], &request).unwrap() {
                 CommandAnswer::FieldError(err) => Some(err),
                 CommandAnswer::Settled(_) => None,
@@ -178,15 +192,17 @@ fn field_rules_match_engine() {
         );
         for name in ["main", "Main", "main\0", "", &over] {
             let want = (name == "main").then_some(AliasReserved);
-            check(
-                BranchAliasPut {
-                    name,
-                    expected: None,
-                    to: BranchId::MAIN,
-                    intent: base().intent,
-                },
-                want,
-            );
+            for expected in [None, Some(BranchId::MAIN)] {
+                check(
+                    BranchAliasPut {
+                        name,
+                        expected,
+                        to: BranchId::MAIN,
+                        intent: base().intent,
+                    },
+                    want,
+                );
+            }
             check(
                 BranchAliasRemove {
                     name,
@@ -196,13 +212,24 @@ fn field_rules_match_engine() {
                 want,
             );
         }
+        for merge in [false, true] {
+            for draft in ["", "a whole draft"] {
+                let input = EditInput::Whole(draft);
+                let command = DocEdit {
+                    doc: id,
+                    base: base(),
+                    merge,
+                    input,
+                };
+                check(command, (!whole).then_some(Unsupported));
+            }
+        }
         let edit = |input| DocEdit {
             doc: id,
             base: base(),
             merge: false,
             input,
         };
-        check(edit(EditInput::Whole("")), (!whole).then_some(Unsupported));
         let list = |values: &[(u32, u32)]| {
             edit(EditInput::Splices(
                 values
