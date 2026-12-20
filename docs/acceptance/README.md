@@ -423,4 +423,10 @@ tracked namespaces, ignored source files, undeclared external data and
 changes to interpreters, tools or wrappers at unchanged paths are outside the fingerprint.
 Avoid such inputs or run fresh.
 
-Batch 3 adds CI and the reverse check from spec clauses to rows.
+## CI
+
+On pushes and pull requests, three Linux jobs run in parallel. `gates`
+runs workspace fmt, Clippy and tests. `tool` runs the standalone tool's
+fmt, Clippy and tests, then lints the real matrix. `matrix` installs
+ripgrep and runs `check --lane pr`. Both acceptance jobs install the same
+checksum-verified nextest release. CI uploads no artifacts.
