@@ -9,6 +9,9 @@ pub(crate) fn allows_others(file: &File) -> io::Result<bool> {
 }
 
 #[cfg(target_os = "macos")]
+pub(crate) use macos::has_entries;
+
+#[cfg(target_os = "macos")]
 mod macos {
     use super::*;
     use std::os::fd::AsRawFd;
@@ -42,6 +45,31 @@ mod macos {
             unsafe {
                 acl_free(self.0.as_ptr());
             }
+        }
+    }
+
+    pub(crate) fn has_entries(file: &File) -> io::Result<bool> {
+        // SAFETY: the descriptor is live and the returned ACL is owned.
+        #[allow(unsafe_code)]
+        let acl = unsafe { acl_get_fd(file.as_raw_fd()) };
+        let Some(acl) = NonNull::new(acl).map(AclObject) else {
+            let error = io::Error::last_os_error();
+            return match error.raw_os_error() {
+                Some(libc::ENOENT) => Ok(false),
+                _ => Err(error),
+            };
+        };
+        let mut entry = ptr::null_mut();
+        // SAFETY: the ACL outlives the borrowed entry and the output pointer
+        // is valid. Darwin reports EINVAL at the end of a valid iterator.
+        #[allow(unsafe_code)]
+        if unsafe { acl_get_entry(acl.0.as_ptr(), FIRST_ENTRY, &mut entry) } == 0 {
+            return Ok(true);
+        }
+        let error = io::Error::last_os_error();
+        match error.raw_os_error() {
+            Some(libc::EINVAL) => Ok(false),
+            _ => Err(error),
         }
     }
 
@@ -108,6 +136,44 @@ mod macos {
             }
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn has_entries(file: &File) -> io::Result<bool> {
+    use std::ffi::CStr;
+    use std::os::fd::AsRawFd;
+
+    // Linux exports a four-byte version followed by eight bytes per entry.
+    // Only the kernel's three mode entries may be present on the access ACL.
+    fn count(file: &File, name: &CStr) -> io::Result<usize> {
+        // SAFETY: the file is live, name is terminated, and size zero only
+        // queries the length, so the kernel writes no bytes.
+        #[allow(unsafe_code)]
+        let size =
+            unsafe { libc::fgetxattr(file.as_raw_fd(), name.as_ptr(), std::ptr::null_mut(), 0) };
+        if size < 0 {
+            let error = io::Error::last_os_error();
+            return match error.raw_os_error() {
+                Some(libc::ENODATA | libc::EOPNOTSUPP) => Ok(0),
+                _ => Err(error),
+            };
+        }
+        if size < 28 || (size - 4) % 8 != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid POSIX ACL size",
+            ));
+        }
+        Ok((size as usize - 4) / 8)
+    }
+
+    Ok(count(file, c"system.posix_acl_access")? > 3
+        || count(file, c"system.posix_acl_default")? > 0)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub(crate) fn has_entries(_: &File) -> io::Result<bool> {
+    Err(io::Error::from(io::ErrorKind::Unsupported))
 }
 
 #[cfg(target_os = "linux")]

@@ -18,6 +18,7 @@ owner = ["dep:age", "dep:bip39"]
 deve-core.workspace = true
 deve-ledger = { workspace = true, features = ["store"] }
 deve-model.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
 zeroize.workspace = true
 bip39 = { workspace = true, optional = true }
@@ -32,7 +33,6 @@ errno.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-sha2.workspace = true
 redb.workspace = true
 
 [[example]]

@@ -95,11 +95,24 @@ pub(crate) struct Directory(File);
 impl Directory {
     pub(crate) fn open(path: &Path) -> io::Result<Self> {
         check_path(path)?;
+        Self::open_nofollow(path)
+    }
+
+    pub(crate) fn open_nofollow(path: &Path) -> io::Result<Self> {
         OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
             .open(path)
             .map(Self)
+    }
+
+    pub(crate) fn child(&self, name: &CStr) -> io::Result<Self> {
+        self.open_at(name, libc::O_RDONLY | libc::O_DIRECTORY)
+            .map(Self)
+    }
+
+    pub(crate) fn file(&self) -> &File {
+        &self.0
     }
 
     pub(crate) fn open_or_create_private(path: &Path) -> io::Result<Self> {

@@ -1,6 +1,7 @@
 //! Cross-process serialization of root key derivations (P4 §A.4).
 
 use std::ffi::{CStr, OsStr};
+#[cfg(feature = "owner")]
 use std::fs::File;
 use std::io;
 use std::mem::MaybeUninit;
@@ -8,13 +9,17 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::ptr;
 
-use crate::key_file::{Directory, uid};
+#[cfg(feature = "owner")]
+use crate::key_file::Directory;
+use crate::key_file::uid;
 
 /// The exclusive lock for a root-key derivation. Dropping it releases the lock.
+#[cfg(feature = "owner")]
 pub(crate) struct UnlockLock {
     _file: File,
 }
 
+#[cfg(feature = "owner")]
 impl UnlockLock {
     pub(crate) fn acquire() -> io::Result<Self> {
         #[cfg(not(test))]
@@ -30,7 +35,7 @@ impl UnlockLock {
 
 // P7 will specify the state root. Use the OS account record for now, so
 // repository paths and changes to HOME or XDG_STATE_HOME cannot split the lock.
-fn account_home() -> io::Result<PathBuf> {
+pub(crate) fn account_home() -> io::Result<PathBuf> {
     let mut buffer = vec![0_u8; 1024];
     loop {
         let mut account = MaybeUninit::<libc::passwd>::uninit();
