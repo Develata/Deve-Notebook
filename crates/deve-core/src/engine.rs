@@ -167,11 +167,6 @@ impl Engine {
             return Ok(CommandAnswer::FieldError(error));
         }
         let builder = command::Builder::for_method(method.command());
-        // Pending methods must still pass the writer's bootstrap gate on
-        // fresh stores. This engine owns the only writer.
-        if builder.is_none() && self.reader.initialized()? {
-            return Err(CommandError::NotImplemented);
-        }
         let now = (self.clock)();
         let key = RequestKey {
             creating_key: session.key,
@@ -181,9 +176,6 @@ impl Engine {
         let settlement =
             self.store
                 .settle_command(key, request.repo, request.digest(), &|| now, |cut| {
-                    let builder = builder.ok_or(deve_ledger::store::StoreError::StoreCorrupt(
-                        "uninitialized writer skipped bootstrap",
-                    ))?;
                     builder.prepare(
                         &cut,
                         &self.views,

@@ -28,6 +28,7 @@ pub struct ViewReplayWork {
 }
 
 /// Private text replica for one document and branch.
+#[derive(Clone)]
 pub struct TextView {
     doc: DocId,
     branch: BranchId,
@@ -94,6 +95,7 @@ impl TextView {
 }
 
 /// Private tree replica for one branch.
+#[derive(Clone)]
 pub struct TreeView {
     branch: BranchId,
     replica: MoveTree,

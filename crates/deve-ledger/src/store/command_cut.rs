@@ -265,20 +265,37 @@ impl<'cut> CommandCut<'cut> {
         })
     }
 
-    /// Admitted operations of this author's intent, ordered by ID.
-    pub fn intents(&self, author: ActorId, intent: IntentId) -> Result<Vec<OpId>> {
+    /// Visit admitted intent members in raw (DAG, OpId) order. Return true
+    /// to skip the remaining members of this DAG, false to keep scanning.
+    pub fn intents(
+        &self,
+        author: ActorId,
+        intent: IntentId,
+        mut visit: impl FnMut(Target, OpId) -> Result<bool>,
+    ) -> Result<()> {
+        use std::ops::Bound::{Excluded, Unbounded};
+
         self.count(|r| r.intents += 1);
         let mut prefix = [0; 48];
         prefix[..32].copy_from_slice(&author.0);
-        prefix[32..48].copy_from_slice(&intent.0);
-        let mut ids: Vec<_> = self
-            .rows
-            .suffixes::<65>(Tab::Intents, &prefix)?
-            .into_iter()
-            .map(|tail| OpId(*tail.last_chunk::<32>().expect("intent key suffix")))
-            .collect();
-        ids.sort_unstable();
-        Ok(ids)
+        prefix[32..].copy_from_slice(&intent.0);
+        let table = &self.rows[Tab::Intents];
+        let mut range = table.range(prefix.as_slice()..)?;
+        while let Some(row) = range.next() {
+            let (key, _) = row?;
+            let Some(tail) = key.value().strip_prefix(&prefix) else {
+                break;
+            };
+            let tail = bytes::fixed::<65>(tail)?;
+            let target = bytes::target(bytes::fixed(&tail[..33])?)?;
+            let id = OpId(bytes::fixed(&tail[33..])?);
+            if visit(target, id)? {
+                let mut last = [0xff; 113];
+                last[..81].copy_from_slice(&key.value()[..81]);
+                range = table.range((Excluded(last.as_slice()), Unbounded))?;
+            }
+        }
+        Ok(())
     }
 
     /// Admitted control level and original author.
