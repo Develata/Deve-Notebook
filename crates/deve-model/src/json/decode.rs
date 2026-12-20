@@ -162,11 +162,39 @@ impl<'a> Decode<'a> for PartData<'a> {
 }
 
 // data-encoding accepts concatenated padded blocks. Only the last block may pad.
-pub(crate) fn append_base64(s: &[u8], out: &mut Vec<u8>) -> Result<()> {
-    if s[..s.len().saturating_sub(2)].contains(&b'=') {
-        return Err(Base64.into());
+fn base64_len(s: &[u8], last: bool) -> std::result::Result<usize, ParamRule> {
+    let unpadded = if last {
+        s.len().saturating_sub(2)
+    } else {
+        s.len()
+    };
+    if s[..unpadded].contains(&b'=') {
+        return Err(Base64);
     }
-    let len = BASE64.decode_len(s.len()).map_err(|_| Base64)?;
+    BASE64.decode_len(s.len()).map_err(|_| Base64)
+}
+
+impl PartData<'_> {
+    /// Decode canonical base64 without allocating. Discard any earlier
+    /// chunks if the method returns an error, including on a bad final pad.
+    pub fn decode_chunks(&self, mut emit: impl FnMut(&[u8])) -> std::result::Result<(), ParamRule> {
+        let mut buf = [0; 3072];
+        let mut rest = self.as_bytes();
+        while !rest.is_empty() {
+            let (block, tail) = rest.split_at(rest.len().min(4096));
+            let len = base64_len(block, tail.is_empty())?;
+            let n = BASE64
+                .decode_mut(block, &mut buf[..len])
+                .map_err(|_| Base64)?;
+            emit(&buf[..n]);
+            rest = tail;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn append_base64(s: &[u8], out: &mut Vec<u8>) -> Result<()> {
+    let len = base64_len(s, true)?;
     let start = out.len();
     out.resize(start + len, 0);
     let written = BASE64

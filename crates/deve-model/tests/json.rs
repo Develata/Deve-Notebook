@@ -428,3 +428,29 @@ fn json_components_compact_limit() {
     let s = format!(r#"{prefix}{fits}a"  ]}}}}"#);
     invalid(&s, "components", ParamRule::Length);
 }
+
+#[test]
+fn part_chunks() {
+    let full = "YWJj".repeat(1024);
+    let mut decoded = Vec::new();
+    PartData::new(&format!("{full}{full}Zg=="))
+        .decode_chunks(|bytes| decoded.extend_from_slice(bytes))
+        .unwrap();
+    assert_eq!(decoded, format!("{}f", "abc".repeat(2048)).as_bytes());
+    PartData::new("").decode_chunks(|_| panic!()).unwrap();
+    for invalid in [
+        "Zh==",
+        "Zg==Zg==",
+        "Zg=",
+        " Zg==",
+        "Zg-_",
+        "YWL=",
+        &format!("{full}Zh=="),
+        &format!("{}Zg==YWJj", &full[..4092]),
+    ] {
+        assert_eq!(
+            PartData::new(invalid).decode_chunks(|_| {}),
+            Err(ParamRule::Base64)
+        );
+    }
+}
