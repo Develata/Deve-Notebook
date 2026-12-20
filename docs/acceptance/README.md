@@ -9,10 +9,17 @@ runnable commands and negative controls.
 
 ## Schema
 
-The top-level `due` array declares the accepted work-item IDs. List completed
-items in `closed`, a required subset of `due` that can be empty. Closing an
-item makes any remaining or reintroduced `planned` row for it a lint error, including observations. Every
-`[[flows]]` entry uses the following fields.
+The top-level `due` array declares the accepted work-item IDs. Each must be
+defined in a Git-tracked `docs/work/<phase>.md` plan, even if no row uses it
+yet (`unknown_work_item`). Take the part before the first hyphen (`P5` for
+`P5-6`). An ATX heading title or the first cell of a table row must equal
+that name or start with the name followed by a space. Each row's `phase`
+must be one of the phases defining its item (`phase_mismatch`).
+
+List completed items in `closed`, a required subset of `due` that can be
+empty. Closing an item makes any remaining or reintroduced `planned` row
+for it a lint error, including observations. Every `[[flows]]` entry uses
+the following fields.
 
 | Field | Meaning |
 | --- | --- |
@@ -71,6 +78,31 @@ acceptance command verifies only part of a clause, keep its own row and
 add a separate row anchored to the clause for the full assertion.
 Other external contracts still require separate evidence. Closing a work item
 requires checking the actual evidence, including every observation.
+
+### Obligations
+
+The optional top-level `obligations` array checks coverage from the
+specification back to the rows. Omit it to turn this check off. Each entry
+is a table with `spec`, `kind`, an optional row `surface` and only the
+additional field required by its kind. Unknown fields are findings.
+
+| Kind | Source and keys |
+| --- | --- |
+| `headings` | Set `prefix`. In the whole document or the named section, each ATX title of the form `` Method `doc.edit` `` gives `doc.edit` for prefix `Method`. |
+| `table` | Set `column` to the exact header text. In `path#Heading`, including subsections, take the first table with that column. Each body cell gives all its backticked spans, or its trimmed text if there are none. |
+| `literals` | Use a Rust file outside `docs/`. For `path.rs#codes!`, take the string literals from the line beginning with `codes! {` through the next line equal to `}`. Comments do not count. |
+
+The same Git spelling and symlink rules apply to every source. Markdown
+sources follow the spec and section rules under Lint. An unreadable source,
+missing heading, column or block, or a source with no keys gives
+`obligation_source`.
+
+For both extracted keys and `covers`, the family is the text before the
+first `:` or `{`, or the whole key if neither occurs. One row in any state
+covering that family suffices. When `surface` is set, the same row must
+have that surface. Lint reports `uncovered_obligation` once per missing
+family and surface. Obligation findings fail the run but leave unrelated
+rows runnable.
 
 ## Verification ladder (D64)
 
@@ -163,6 +195,11 @@ references anywhere in their package closure, including package-local data
 and files Git ignores. Command rows also hash references outside the scanning
 package. For commands, declare ignored, untracked files inside the package
 explicitly, even for literal reads.
+
+Lint reports `redundant_input` for a file in `inputs` that the scanner
+already adds to that row's fingerprint. Omit that declaration. Other
+automatic inputs, such as manifests and `Cargo.lock`, can still be declared
+to satisfy the command input requirement.
 
 Declared inputs and normalized scanned paths must be UTF-8 repository-relative
 paths with forward slashes. They cannot contain `\` or `:`, empty components,

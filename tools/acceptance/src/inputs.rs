@@ -427,7 +427,25 @@ impl<'a> Workspace<'a> {
                     );
                 }
             }
+            let mut redundant = BTreeSet::new();
+            for dir in self.closure(row) {
+                match self.scanned_paths(dir, row) {
+                    Err(error) => report.add("invalid_input", &row.id, error.to_string()),
+                    Ok(paths) if !row.inputs.is_empty() => {
+                        redundant
+                            .extend(paths.filter(|p| row.inputs.iter().any(|input| input == p)));
+                    }
+                    Ok(_) => {}
+                }
+            }
             for input in &row.inputs {
+                if redundant.contains(input.as_str()) {
+                    report.add(
+                        "redundant_input",
+                        &row.id,
+                        format!("scanner already fingerprints {input:?}"),
+                    );
+                }
                 if self.root.join(input).is_dir()
                     && !self.files.iter().any(|p| Path::new(p).starts_with(input))
                 {
@@ -435,12 +453,6 @@ impl<'a> Workspace<'a> {
                         "{}: input directory {input:?} has no tracked or non-ignored files",
                         row.id
                     ));
-                }
-            }
-            // Recorded data already enters the fingerprint through `paths`.
-            for dir in self.closure(row) {
-                if let Err(error) = &self.scanned[dir] {
-                    report.add("invalid_input", &row.id, error.to_string());
                 }
             }
         }
@@ -468,6 +480,22 @@ impl<'a> Workspace<'a> {
         dirs
     }
 
+    fn scanned_paths<'b>(
+        &'b self,
+        dir: &'b Path,
+        row: &Row,
+    ) -> Result<impl Iterator<Item = &'b str>> {
+        let refs = self.scanned[dir].as_ref().map_err(|e| e.to_string())?;
+        // Rust tests include even ignored files they reference. Commands
+        // declare ignored package-local files explicitly.
+        Ok(refs
+            .code
+            .iter()
+            .chain(&refs.data)
+            .filter(move |path| !row.tests.is_empty() || !Path::new(path).starts_with(dir))
+            .map(String::as_str))
+    }
+
     fn paths(&self, row: &Row) -> Result<BTreeSet<String>> {
         self.check_packages(row)?;
         let dirs = self.closure(row);
@@ -481,16 +509,7 @@ impl<'a> Workspace<'a> {
             .map(String::as_str)
             .collect();
         for dir in dirs {
-            let refs = self.scanned[dir].as_ref().map_err(|e| e.to_string())?;
-            // Rust tests include even ignored files they reference. Commands
-            // declare ignored package-local files explicitly.
-            files.extend(
-                refs.code
-                    .iter()
-                    .chain(&refs.data)
-                    .filter(|path| !row.tests.is_empty() || !Path::new(path).starts_with(dir))
-                    .map(String::as_str),
-            );
+            files.extend(self.scanned_paths(dir, row)?);
         }
         files.extend([
             "Cargo.toml",
