@@ -280,8 +280,15 @@ fn after_block_comment(s: &str) -> &str {
 }
 
 // Keep a leading quote on literals to distinguish them from identifiers.
-fn tokens(mut s: &str) -> Vec<&str> {
+fn tokens(s: &str) -> Vec<&str> {
     let mut out = Vec::new();
+    tokenize(s, |_, token| out.push(token));
+    out
+}
+
+// Supply the source suffix too, so a caller can match line boundaries
+// without treating text inside comments or multiline strings as Rust.
+pub fn tokenize<'a>(mut s: &'a str, mut emit: impl FnMut(&'a str, &'a str)) {
     while !s.is_empty() {
         s = s.trim_start();
         if s.is_empty() {
@@ -307,7 +314,7 @@ fn tokens(mut s: &str) -> Vec<&str> {
             if let Some(literal) = body.strip_prefix('"')
                 && let Some((value, rest)) = literal.split_once(&format!("\"{hashes}"))
             {
-                out.push(&body[..value.len() + 1]);
+                emit(s, &body[..value.len() + 1]);
                 s = rest;
                 continue;
             }
@@ -321,7 +328,7 @@ fn tokens(mut s: &str) -> Vec<&str> {
             }) else {
                 break;
             };
-            out.push(&s[..end + 1]);
+            emit(s, &s[..end + 1]);
             s = &literal[end + 1..];
             continue;
         }
@@ -329,10 +336,9 @@ fn tokens(mut s: &str) -> Vec<&str> {
             .find(|c: char| !c.is_alphanumeric() && c != '_')
             .unwrap_or(s.len())
             .max(s.ceil_char_boundary(1));
-        out.push(&s[..n]);
+        emit(s, &s[..n]);
         s = &s[n..];
     }
-    out
 }
 
 // Resolve simple names even when declared after use. Also retain any
