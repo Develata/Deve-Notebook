@@ -12,7 +12,7 @@ runnable commands and negative controls.
 The top-level `due` array declares the accepted work-item IDs. Each must be
 defined in a Git-tracked `docs/work/<phase>.md` plan, even if no row uses it
 yet (`unknown_work_item`). Take the part before the first hyphen (`P5` for
-`P5-6`). An ATX heading title or the first cell of a table row must equal
+`P5-6`). An ATX heading title or the first cell of a table body row must equal
 that name or start with the name followed by a space. Each row's `phase`
 must be one of the phases defining its item (`phase_mismatch`).
 
@@ -103,6 +103,10 @@ covering that family suffices. When `surface` is set, the same row must
 have that surface. Lint reports `uncovered_obligation` once per missing
 family and surface. Obligation findings fail the run but leave unrelated
 rows runnable.
+
+The matrix declares the error table and the start codes with no surface,
+so a library or engine row covers them. Lint does not list the codes that
+no `ipc` or `cli` row names.
 
 ## Verification ladder (D64)
 
@@ -260,7 +264,8 @@ without a valid hit runs from the workspace root with `bash -c`, closed
 stdin and a 600-second timeout. In addition to the test environment policy,
 the runner clears `BASH_ENV`, `ENV`, `SHELLOPTS`, `BASHOPTS` and every
 `BASH_FUNC_*`, and sets `LC_ALL=C`. Unix timeout cleanup uses `/bin/kill`
-on the process group. The command owns pipeline and wrapper exit statuses.
+on the process group; if `/bin/kill` cannot start, only the direct child is
+killed. The command owns pipeline and wrapper exit statuses.
 
 Exit 0 can earn `RAN PASS`. A missing Bash or shell exit 127 gives `BLOCKED`.
 Other failures give `NOT TESTED`, including a wrapper that converts 127 to 1.

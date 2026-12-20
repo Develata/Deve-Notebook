@@ -4491,7 +4491,7 @@ lane = "linux+macos"
 
 [[flows]]
 id = "ledger_fixture_outcomes"
-outcome = "Given the frozen B5 fixtures in table order, delivering each signed frame produces its specified admission, copy refusal or rejection including the exact authorization reason, and the final ledger snapshot agrees with independent replay."
+outcome = "Given the frozen B5 fixtures in table order, delivering each signed frame produces its specified admission, copy refusal or rejection (UnsupportedRules, ReservedKind, WrongRepository, DependsOnRejected, WrongParentDag, BranchViolation, UnknownDocument, InvalidRevocation, Unauthorized with its exact reason, UnknownNode, NotADirectory, EmptyUndo or InvalidRevert among them), and the final ledger snapshot agrees with independent replay."
 surface = "library"
 audience = "both"
 phase = "2"

@@ -111,26 +111,39 @@ CI 接入（含工具自身的 fmt、clippy、测试），从规格条款到矩�
 
 - 合计 127 项缺口。`planned` 从 187 增到 217，`required` 仍是 204，没有升级任何行。
 - 新增 30 行：方法与推送流程 13 行，协议拒绝 6 行，H14 一行，为已有而未绑定的 ledger、store 测试补 10 行。
-- 91 个错误码族的落点：41 个加在已绑定测试、且测试断言该码的行上；20 个加在行文本点名该码、还没有测试的 `planned` 行上；24 个由新的 ledger、store 行承载（含 `EmptyUndo`、`InvalidRevert`，由 `table_order` 的记录型 fixture 断言）；6 个由新的协议拒绝行承载。
+- 91 个错误码族的落点：41 个加在已绑定测试、且测试断言该码的行上；20 个加在行文本点名该码、尚未绑定测试的 `planned` 行上；24 个由新的 ledger、store 行承载（含 `EmptyUndo`、`InvalidRevert`，由 `table_order` 的记录型 fixture 断言）；6 个由新的协议拒绝行承载。
 
 ### 覆盖按族计，触发条件不在检查内
 
 - 多个触发条件都已断言：`NodeNotPlaced`（node、parent、dst）、`NodeChanged`（name、parent）、`NotADirectoryTarget`（parent、dst）、`BaseConflict`（RunBroken、GapBroken、AmbiguousSlide、MovedToTrash）、`SigningRefused` 与 `AliasNotAuthorized`（Revoked、LeaseExpired、NoGrant）、`InvalidAnchor`（NotInPast、NotAntichain、NotVisible）、`Unauthorized`（九个子码）。
 - `StoreCorrupt`、`StoreStopped`、`DeviceKeyUnavailable` 在库测试里经辅助函数按 Rust 错误变体断言，不是按线上字符串。
-- `Malformed` 有 41 个子码，矩阵只绑定了 `grantee`；32 个有未绑定的真实拒绝测试；`branch`、`author`、`intent`、`len`、`new_parent`、`target_author`、`target_intent`、`lease_term` 只核对过名字映射。
-- 还没有找到断言的：`AssemblyBroken` 的 Gap、IdentityChanged、PartTooLarge、InvalidBase64；`CursorInvalid` 的 ScopeMismatch、NewGeneration、AheadOfHead；`EndpointRefused` 里 ACL 以外的原因；`BindNotAllowed` 的 AlreadySent；普通 JSON-RPC 调用的 `MethodNotFound`。
+- `Malformed` 有 41 个子码，矩阵只绑定了 `grantee`；32 个有未绑定的真实拒绝测试；`branch`、`author`、`intent`、`len`、`new_parent`、`target_author`、`target_intent`、`lease_term` 没有逐子码的真实拒绝断言，只有名字映射和线上收据示例。
+- 矩阵绑定的测试里、经真实 IPC 实现还没有断言的（研究目录的 host 模型与 codec 示例、ledger 的 reader 测试已断言其中一部分）：`AssemblyBroken` 的 Gap、IdentityChanged、PartTooLarge、InvalidBase64；`CursorInvalid` 的 ScopeMismatch、NewGeneration、PrefixMismatch、AheadOfHead；`EndpointRefused` 里 ACL 以外的原因；`BindNotAllowed` 的 AlreadySent；普通 JSON-RPC 调用的 `MethodNotFound`。
 
 ### 待定
 
 - 20 个族只靠 `planned` 行的文本认领，这比“测试断言该码才加键”宽。
 - 10 条 ledger、store 行记为 `due = "P6"`，P6 的分工里还没有认领者。
-- P5-6 的 undo、redo 行正在由别处修改，本批没动：`engine_redo_empty` 可以加 `InvalidRevert`，`engine_control_priority_target` 的文本点名了 `EmptyUndo` 和 `InvalidRevert`。
+- P5-6 的 undo、redo 行本批没动：`engine_redo_empty` 可以加 `InvalidRevert`，`engine_control_priority_target` 的文本点名了 `EmptyUndo` 和 `InvalidRevert`。
 - 闸门与工作项的配对（Gate map 的第二列）不检查。
+- 两张线上错误码表的义务不限 `surface`：26 个码没有任何 `ipc` 或 `cli` 行带它的键。要收紧就得加键或加行，改变这项检查的含义，本批不做。
+- 覆盖按族计：删掉某个子码唯一的一行，只要族里还有别的行，lint 发现不了。
 
 ### 多余的 `inputs`
 
-删掉 421 处声明（7 个向量文件）。lint 只在扫描器已经记下该文件时报告，所以每行指纹覆盖的文件不变；另对 7 个文件各改一个字节，指纹随之改变。
+删掉 421 处声明（183 行，7 个向量文件）。lint 只在扫描器已经记下该文件时报告，所以单独删掉这些声明，不会让任何行的指纹丢掉这些文件。实现方另取四个样本行（`model_command_vectors`、`crdt_text_differential`、`store_resend`、`engine_view_cache_equivalence`），在副本上把 7 个文件各改一个字节：指纹随之改变，恢复后复原。
 
 ### `kill` 缺陷（Linux 预演发现，改动前就有）
 
-命令行超时用 `/bin/kill -KILL -<pgid>` 清理进程组。在 Ubuntu 24.04 的 procps-ng 4.0.4 上跟踪系统调用：组号 5163 变成 `kill(-5)`，组号 15163 变成 `kill(-1)`，即杀掉该用户的全部进程；超时的管道本身没有停。加 `--` 后两者都按整组号调用。已有的超时测试在 Linux 上不加 `--` 即失败。macOS 的 `/bin/kill` 接受两种写法。
+命令行超时用 `/bin/kill -KILL -<pgid>` 清理进程组。在 Ubuntu 24.04 的 procps-ng 4.0.4 上用 `strace` 看传给系统调用的参数（注入返回值，不真正发信号）：组号 5163 变成 `kill(-5)`，组号 15163 变成 `kill(-1)`，即向调用者有权发信号的全部进程（PID 1 和自己除外）发 SIGKILL。加 `--` 后两者都按整组号调用。另一项观察：不加 `--` 时，已有的超时测试在该系统上失败，超时的管道没有停下。macOS 的 `/bin/kill` 两种写法都接受。
+
+### Linux 预演
+
+Ubuntu 24.04 aarch64 容器，没有 git 身份，浅克隆，限 4 CPU，按工作流顺序执行 `tool`、`matrix` 两个 job。前三轮各暴露问题（`kill` 缺陷；测试用到 `HEAD^`；`tool` job 缺 `rg`），修复后全过：`check --lane pr` 为 203 行 `RAN PASS`、52 行 `planned`，约 21 分钟。x86_64 归档的摘要与固定值一致；x86_64 上的安装步骤、PR 的合并引用和运行器本身只有 GitHub 能验证。`gates` job 没有预演。
+
+### 审查
+
+| 轮次 | 对象 | 结论 | 主要发现与处置 |
+| --- | --- | --- | --- |
+| Codex（gpt-6.3-astra，max） | `cbb95e7fa` 与本节记录 | BLOCK：3 个阻断，都在超时清理里，改动前就有 | B1 组长被提前回收，进程组号可能已被复用：Codex 修（`28df076fb`，带测试和负对照）。B2 `child.kill()` 杀的是自己起的命令进程，是本意，不改。B3 `/bin/kill` 起不来时只杀直接子进程：改它要新依赖，写入 README。记录里说过头的句子已改 |
+| 新开 Opus | `5f4ef0c31` 的其余部分 | 1 个阻断、2 项应修 | 阻断（`tool` job 在浅克隆、无 `rg` 时必然失败）已由预演先行修复（`c69566815`、`7e08426d2`）。应修一记为上面的待定；应修二：`ledger_fixture_outcomes` 的 outcome 点名各码，`store_open_refusals` 是同一个库的一串操作，保持一行 |
