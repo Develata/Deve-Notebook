@@ -6590,25 +6590,43 @@ tests = [
 ]
 
 [[flows]]
-id = "ledger_test_faults"
-outcome = "With the fault armed, syncs after growth and a header write with the same primary bit succeed. The sync after the bit flips fails once. A large entry grows the file. After a publication error, reopening and resending preserve the receipt or waiting claim without duplicating effects. A failed lock probe stops creation, open and recovery before any redb write or resize."
+id = "ledger_commit_fault"
+outcome = "With the fault armed, syncs after growth and a header write with the same primary bit succeed and the sync after the bit flips fails once. After such a publication error, reopening and resending preserve the receipt or waiting claim without duplicating effects, also for an entry that grows the file."
 surface = "library"
 audience = "both"
 phase = "2"
 due = "P6"
 spec = "docs/work/2-p6.md#What the engine and the ledger must give (**O8**)"
 quote = "**Two faults in the store's test backend:** a commit that is durable and still returns an error"
-covers = ["H13", "N8"]
+covers = ["N8"]
 state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-ledger/store", "deve-ledger/testkit"]
-control = { spec = "docs/work/2-p6.md#The ledger seams (N8, N9, N2)", quote = "**N8:** fire the commit fault at an earlier sync of the same commit; let the lock probe ignore its error." }
+control = { spec = "docs/work/2-p6.md#The ledger seams (N8, N9, N2)", quote = "**N8, the commit fault:** fire it at an earlier sync of the same commit." }
 tests = [
   { binary = "deve-ledger", test = "store::backend::armed_fault_skips_growth_and_unchanged_primary_syncs" },
   { binary = "deve-ledger::ledger_seams", test = "large_entry_grows_file_and_resend_returns_recorded_receipt" },
   { binary = "deve-ledger::ledger_seams", test = "published_command_survives_preliminary_flush" },
   { binary = "deve-ledger::ledger_seams", test = "published_waiting_claim_is_live_once" },
+]
+
+[[flows]]
+id = "ledger_lock_fault"
+outcome = "A failed lock probe stops creation, open and recovery before any redb write or resize."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#What the engine and the ledger must give (**O8**)"
+quote = "and a file that refuses locks, injected at the real probe"
+covers = ["H13", "N8"]
+state = "required"
+mode = "automated"
+lane = "pr"
+features = ["deve-ledger/store", "deve-ledger/testkit"]
+control = { spec = "docs/work/2-p6.md#The ledger seams (N8, N9, N2)", quote = "**N8, the lock fault:** let the lock probe ignore its error, or report it after redb has the file." }
+tests = [
   { binary = "deve-ledger::ledger_seams", test = "lock_probe_refuses_creation_before_writes" },
   { binary = "deve-ledger::ledger_seams", test = "lock_probe_refuses_open_before_writes" },
   { binary = "deve-ledger::ledger_seams", test = "lock_probe_refuses_recovery_before_writes" },
