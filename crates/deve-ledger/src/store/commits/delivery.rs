@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The visible heads of the requested groups at one delivery position.
 /// A cache of what the position determines.
+#[derive(Debug)]
 pub struct DeliveryHeads {
     position: DeliveryPosition,
     heads: Vec<Frontier>,
@@ -32,12 +33,13 @@ impl DeliveryHeads {
 }
 
 /// One commit.
+#[derive(Debug)]
 pub struct DeliveryStep {
     /// Position after this commit.
     pub position: DeliveryPosition,
     /// First admissions in admission order, including those outside the requested groups.
     pub admissions: Vec<OpId>,
-    /// Input index and previous visible heads for each changed group.
+    /// Input index, in ascending order, and previous visible heads for each changed group.
     pub before: Vec<(usize, Frontier)>,
 }
 
