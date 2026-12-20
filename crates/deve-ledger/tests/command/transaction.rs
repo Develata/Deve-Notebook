@@ -319,7 +319,12 @@ fn command_cut_reads_are_counted_apart_from_judgment() {
             );
             assert_eq!(cut.heads(doc, BranchId::MAIN)?, [t].into_iter().collect());
             let op = &world.get("t0").op;
-            assert_eq!(cut.intents(op.author, op.intent)?, [t]);
+            let mut members = Vec::new();
+            cut.intents(op.author, op.intent, |target, id| {
+                members.push((target, id));
+                Ok(false)
+            })?;
+            assert_eq!(members, [(doc, t)]);
             assert_eq!(cut.control_level(t)?, None);
             let grants = cut.grants(key("D1"))?;
             assert_eq!(grants.len(), 1);
@@ -345,6 +350,53 @@ fn command_cut_reads_are_counted_apart_from_judgment() {
     );
     assert_eq!(store.take_a3_counters(), Default::default());
     assert_eq!(tables(&store), original);
+}
+
+#[test]
+fn intent_members_in_key_order_and_skip_to_next_dag() {
+    let world = World::build();
+    let (_db, mut store) = Database::create();
+    deliver(&mut store, &world, &["g1", "c0", "m1"]);
+    let mut tree = world.get("m2").op.clone();
+    tree.intent = IntentId::from_u64(2290);
+    let first = signed(tree, "D1");
+    let mut expected = vec![(Target::Tree, first.id)];
+    assert_eq!(
+        store.deliver(&frame(&first), CLOCK).unwrap(),
+        Response::New(State::Admitted)
+    );
+    let mut docs = ["m1", "c0"];
+    docs.sort_by_key(|name| node(&world, name));
+    for doc in docs {
+        let mut ids = Vec::new();
+        for letter in ["b", "a", "z"] {
+            let text = text_op(&world, doc, insert(0, letter), &[], &[world.id(doc)], 2290);
+            assert_eq!(
+                store.deliver(&frame(&text), CLOCK).unwrap(),
+                Response::New(State::Admitted)
+            );
+            ids.push(text.id);
+        }
+        ids.sort();
+        expected.extend(
+            ids.into_iter()
+                .map(|id| (Target::Doc(node(&world, doc)), id)),
+        );
+    }
+    store
+        .settle_command(request("D1", 1), repo("R1"), [1; 32], CLOCK, |cut| {
+            for skip in [false, true] {
+                let mut seen = Vec::new();
+                cut.intents(first.op.author, first.op.intent, |dag, id| {
+                    seen.push((dag, id));
+                    Ok(skip)
+                })?;
+                assert_eq!(seen, expected);
+                expected.dedup_by_key(|(dag, _)| *dag);
+            }
+            Ok(Prepared::<Plan<'_>>::Unrecorded(Code::ClockUnavailable))
+        })
+        .unwrap();
 }
 
 #[test]

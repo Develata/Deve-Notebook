@@ -160,8 +160,9 @@ impl Case {
         (decision, label)
     }
 
-    /// The engine's document at the tip: the oracle's characters, by ID.
-    fn check_text(&mut self, on: BranchId, doc: NodeId) {
+    /// The engine's document at the tip: the oracle's characters by ID, each
+    /// with its author, and the version.
+    pub(crate) fn check_text(&mut self, on: BranchId, doc: NodeId) {
         self.check_text_at(on, doc, None);
     }
 
@@ -170,15 +171,24 @@ impl Case {
         let past = version
             .as_ref()
             .map(|v| self.world.closure_all(v.iter().copied()));
-        let want = oracle::World::text(&self.world.text_view(past.as_ref(), on, doc));
+        let view = self.world.text_view(past.as_ref(), on, doc);
+        let want = oracle::World::text(&view);
+        let tip = version.is_none().then(|| self.world.doc_base(on, doc));
         let scope = Scope::Document(doc);
         let limit = NonZeroUsize::new(1 << 20).unwrap();
         let at = version.map_or(At::Tip, At::Frontier);
         let page = self.engine.view_get(on, &at, scope, None, limit).unwrap();
         assert!(page.next.is_none(), "one page");
+        if let Some(tip) = tip {
+            let tip = tip.into_iter().collect();
+            assert_eq!(page.version, tip, "the version of {doc:?} on {on:?}");
+        }
         let SnapshotPage::Document(page) = page.items else {
             panic!("a document page")
         };
+        for run in &page.runs {
+            assert_eq!(run.author, view[&run.op].author, "the author of {run:?}");
+        }
         let ids = page.runs.iter().flat_map(|r| {
             let offsets = r.offset..r.offset + r.len;
             offsets.map(|offset| CharId { op: r.op, offset })

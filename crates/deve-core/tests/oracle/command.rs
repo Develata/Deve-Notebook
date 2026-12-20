@@ -1,19 +1,19 @@
 //! Claude's independent command oracle (P5-6, steps 1, 3 and 4): the session
 //! checks, grant selection with leases and the clock, `parents`, minimal
 //! `auth_deps`, `doc.create`/`dir.create` with their recorded details,
-//! `doc.edit` ([`edit`]), and the other tree commands, anchors and aliases
-//! ([`change`]).
+//! `doc.edit` ([`edit`]), the other tree commands, anchors and aliases
+//! ([`change`]), and undo and redo ([`control`]).
 //!
 //! Written from `docs/work/2-s2.md` §1.2, §1.3, §2.1, §2.5 and §2.6,
 //! `docs/work/2-s1.md` §3 (detail tags `0x0002`, `0x0012`, `0x0013`),
 //! `docs/work/1b-b5.md` §B.3 (visibility) and `docs/work/1a-semantics.md` §3
 //! (the tree's sorted replay), never from the builder. It works on an explicit
 //! map of admitted ops: closures by depth-first search, grants and revocations
-//! by a scan, each tree by a sorted replay of its view. Its scope:
-//! - the tree history holds only `Move`s and `Undo`s;
-//! - every op it holds is admitted, so a parked revocation never reaches it.
+//! by a scan, each tree by a sorted replay of its view. Its scope: every op it
+//! holds is admitted, so a parked revocation never reaches it.
 
 pub mod change;
+pub mod control;
 pub mod edit;
 mod fugue;
 pub mod text_rule;
@@ -141,8 +141,8 @@ impl World {
 
     /// 1a §3's sorted replay: the moves in increasing `(lamport, OpId)`,
     /// `lamport(e) = 1 + max lamport(parents)`; a move that would put a node
-    /// under itself or a descendant is skipped, and so is one that an `Undo`
-    /// of the view covers (`1b-undo.md` §1, without `Revert`).
+    /// under itself or a descendant is skipped, and so is one that an effective
+    /// `Undo` of the view covers ([`control::undone`]).
     pub fn replay(view: &BTreeMap<OpId, &Op>) -> Tree {
         fn lamport(id: OpId, view: &BTreeMap<OpId, &Op>, memo: &mut BTreeMap<OpId, u64>) -> u64 {
             if let Some(&l) = memo.get(&id) {
@@ -163,19 +163,7 @@ impl World {
             .map(|&id| (lamport(id, view, &mut memo), id))
             .collect();
         order.sort_unstable();
-        let mut undone = BTreeSet::new();
-        for (id, op) in view {
-            if let Payload::Undo { target } = &op.payload {
-                let mut stack = vec![*id];
-                while let Some(o) = stack.pop() {
-                    let past = view[&o];
-                    stack.extend(past.parents.iter().copied());
-                    if past.author == target.author && past.intent == target.intent {
-                        undone.insert(o);
-                    }
-                }
-            }
-        }
+        let undone = control::undone(view, &view.keys().copied().collect());
         let mut nodes = Tree::new();
         for (_, id) in order {
             let (child, new_parent, name) = match &view[&id].payload {
@@ -184,7 +172,7 @@ impl World {
                     new_parent,
                     name,
                 }) => (child, new_parent, name),
-                Payload::Undo { .. } => continue,
+                Payload::Undo { .. } | Payload::Revert { .. } => continue,
                 other => panic!("oracle scope: {other:?}"),
             };
             if undone.contains(&id) {
