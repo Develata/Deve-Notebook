@@ -6141,25 +6141,27 @@ tests = [
 
 [[flows]]
 id = "ledger_test_faults"
-outcome = "An error after publication leaves one durable settlement on reopen and resend, while a failed lock probe refuses creation, open and recovery before redb writes."
+outcome = "With the fault armed, syncs after growth and a header write with the same primary bit succeed. The sync after the bit flips fails once. A large entry grows the file. After a publication error, reopening and resending preserve the receipt or waiting claim without duplicating effects. A failed lock probe stops creation, open and recovery before any redb write or resize."
 surface = "library"
 audience = "both"
 phase = "2"
 due = "P6"
 spec = "docs/work/2-p6.md#What the engine and the ledger must give (**O8**)"
 quote = "**Two faults in the store's test backend:** a commit that is durable and still returns an error"
-covers = ["H13"]
+covers = ["H13", "N8"]
 state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-ledger/store", "deve-ledger/testkit"]
 control = { spec = "docs/work/2-p6.md#The ledger seams (N8, N9, N2)", quote = "**N8:** fire the commit fault at an earlier sync of the same commit; let the lock probe ignore its error." }
 tests = [
-  { binary = "deve-ledger::ledger_seams", test = "published_entry_survives_file_growth" },
+  { binary = "deve-ledger", test = "store::backend::armed_fault_skips_growth_and_unchanged_primary_syncs" },
+  { binary = "deve-ledger::ledger_seams", test = "large_entry_grows_file_and_resend_returns_recorded_receipt" },
   { binary = "deve-ledger::ledger_seams", test = "published_command_survives_preliminary_flush" },
   { binary = "deve-ledger::ledger_seams", test = "published_waiting_claim_is_live_once" },
-  { binary = "deve-ledger::ledger_seams", test = "lock_probe_refuses_creation_without_publication" },
-  { binary = "deve-ledger::ledger_seams", test = "lock_probe_refuses_open_and_recovery_before_writes" },
+  { binary = "deve-ledger::ledger_seams", test = "lock_probe_refuses_creation_before_writes" },
+  { binary = "deve-ledger::ledger_seams", test = "lock_probe_refuses_open_before_writes" },
+  { binary = "deve-ledger::ledger_seams", test = "lock_probe_refuses_recovery_before_writes" },
 ]
 
 [[flows]]
@@ -6193,7 +6195,7 @@ phase = "2"
 due = "P6"
 spec = "docs/work/2-p6.md#What the engine and the ledger must give (**O8**)"
 quote = "**How long a settlement's anchor checks took,** beside its result and never in it."
-covers = ["H10"]
+covers = ["H10", "N2"]
 state = "required"
 mode = "automated"
 lane = "pr"

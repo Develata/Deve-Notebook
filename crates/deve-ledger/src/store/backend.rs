@@ -277,3 +277,26 @@ impl StorageBackend for ObservedFile {
         self.inner.query_lock_range(start, end)
     }
 }
+
+#[cfg(all(test, feature = "testkit"))]
+#[test]
+fn armed_fault_skips_growth_and_unchanged_primary_syncs() {
+    let dir = super::tests::Directory::new();
+    let file = std::fs::File::create_new(dir.0.join("ledger.redb")).unwrap();
+    let counts = Arc::new(Counts::default());
+    let backend = ObservedFile::new(FileBackend::new(file), counts.clone());
+    // redb magic followed by the byte containing the primary bit.
+    let mut header = *b"redb\x1a\x0a\xa9\x0d\x0a\x00";
+    backend.write(0, &header).unwrap();
+    backend.sync_data().unwrap();
+
+    counts.fail_publication();
+    backend.set_len(1 << 20).unwrap();
+    backend.sync_data().expect("growth sync");
+    backend.write(0, &header).unwrap();
+    backend.sync_data().expect("unchanged primary sync");
+    header[9] ^= 1;
+    backend.write(0, &header).unwrap();
+    backend.sync_data().expect_err("publication sync must fail");
+    backend.sync_data().expect("fault must fire only once");
+}
