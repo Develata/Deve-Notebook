@@ -1339,9 +1339,23 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#The oracle (Claude) and the tests"
 quote = "It returns each command's full decision: refusal or plan, the grant, `parents`, `auth_deps`"
 covers = ["C1", "T8"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "alias::al1_al2_al3" },
+  { binary = "deve-core::commands", test = "anchor::ac1_ac2_ac3_bytes_and_reopen" },
+  { binary = "deve-core::commands", test = "anchor::cx1_and_cx3" },
+  { binary = "deve-core::commands", test = "control::cx4_and_cx5" },
+  { binary = "deve-core::commands", test = "control::un1_and_rd1" },
+  { binary = "deve-core::commands", test = "edit::c6_c7_c8_bytes_and_e1_witness" },
+  { binary = "deve-core::commands", test = "edit::cx2_witness_covered_only_by_create" },
+  { binary = "deve-core::commands", test = "tree_change::t3_to_t7" },
+  { binary = "deve-core::commands", test = "tree_create::create_directory" },
+  { binary = "deve-core::commands", test = "tree_create::create_document" },
+]
 
 [[flows]]
 id = "engine_grant_selection"
@@ -1953,9 +1967,15 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Undo and redo (6d)"
 quote = "of `(target_author, target_intent)` within `closure_L(B)` and visible on the branch"
 covers = ["C6", "T8", "undo.intent"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "control::vectors::same_intent_two_authors_inside_base" },
+  { binary = "deve-core::commands", test = "control::vectors::stale_intent_and_restored_identities" },
+]
 
 [[flows]]
 id = "engine_redo_ops"
@@ -1967,9 +1987,15 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Undo and redo (6d)"
 quote = "`redo.ops` accepts only `Undo`s within `B`"
 covers = ["C6", "T8", "redo.ops"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "control::vectors::concurrent_undos_and_one_revert" },
+  { binary = "deve-core::commands", test = "control::vectors::stale_intent_and_restored_identities" },
+]
 
 [[flows]]
 id = "engine_next_base_resend"
@@ -1981,9 +2007,14 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Scope"
 quote = "on a resend, the request-level `heads_L(B ∪ ops)` rebuilt from the original request's `B`"
 covers = ["C8", "T8", "A1"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "control::multi::mixed_flags_and_next_base_resend" },
+]
 
 [[flows]]
 id = "engine_diff_oracle"
@@ -2151,7 +2182,6 @@ tests = [
   { binary = "deve-core::commands", test = "decode::field_error_precedes_request_lookup" },
   { binary = "deve-core::commands", test = "decode::field_priority" },
   { binary = "deve-core::commands", test = "decode::message_too_long" },
-  { binary = "deve-core::commands", test = "decode::pending_methods_are_unrecorded" },
   { binary = "deve-core::commands", test = "decode::reserved_node" },
   { binary = "deve-core::commands", test = "decode::tree_name_dot" },
   { binary = "deve-core::commands", test = "decode::tree_name_length" },
@@ -2530,6 +2560,110 @@ tests = [
   { binary = "deve-core::oracle_commands", test = "change::an_alias_another_put" },
   { binary = "deve-core::oracle_commands", test = "change::anchors_against_oracle" },
   { binary = "deve-core::oracle_commands", test = "change::tree_commands_against_oracle" },
+]
+
+[[flows]]
+id = "engine_control_differential"
+outcome = "Over seeded random histories, every answer to undo.intent and redo.ops equals Claude's independent oracle: the code, the detail's bytes, the signed bodies, the receipt and next_base, and after each answer an independent read of the branch's tree and documents with their versions; the reference Ledger judges the frames alike."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#The oracle (Claude) and the tests"
+quote = "It returns each command's full decision"
+covers = ["C1", "C4", "C6", "C8", "T8", "undo.intent", "redo.ops"]
+state = "required"
+mode = "automated"
+lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+control = { spec = "docs/work/2-p5.md#P5-6 step 5, undo and redo (2026-12-20)", quote = "a duplicate control op exempt from the liveness check" }
+tests = [
+  { binary = "deve-core::oracle_commands", test = "control::an_edit_and_its_trash_there_and_back" },
+  { binary = "deve-core::oracle_commands", test = "control::control_vectors" },
+  { binary = "deve-core::oracle_commands", test = "control::undo_and_redo_against_oracle" },
+  { binary = "deve-core::oracle_commands", test = "control::unplaced_in_the_base_and_trashed_now" },
+]
+
+[[flows]]
+id = "ledger_intent_members"
+outcome = "The intents index hands its members over by DAG, then by op ID, and a visitor can leave one DAG's remaining members unread."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#P5-6 step 5, undo and redo (2026-12-20)"
+quote = "`CommandCut::intents` hands its members to a visitor"
+covers = ["C6", "undo.intent"]
+state = "required"
+mode = "automated"
+lane = "pr"
+features = ["deve-ledger/store", "deve-ledger/testkit"]
+tests = [
+  { binary = "deve-ledger::command", test = "transaction::intent_members_in_key_order_and_skip_to_next_dag" },
+]
+
+[[flows]]
+id = "commands_step5_tests"
+outcome = "The tests named in P5-6 step 5's part record, in the locked deve-core library, commands and oracle_commands targets, run and pass."
+surface = "external"
+audience = "both"
+phase = "2"
+due = "P5-6"
+spec = "docs/work/2-p5.md#Acceptance commands"
+quote = "each part's record lists its new tests"
+covers = ["deve-core"]
+state = "required"
+mode = "automated"
+lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core", test = "command::control::tests::capacity_defers_other_errors_stop" },
+  { binary = "deve-core", test = "command::control::tests::document_witnesses_before_minimization" },
+  { binary = "deve-core", test = "command::control::tests::fragmentation_alone_is_invisible" },
+  { binary = "deve-core::commands", test = "anchor::cx1_and_cx3" },
+  { binary = "deve-core::commands", test = "control::branches::cold_proposal_tree_and_main_unchanged" },
+  { binary = "deve-core::commands", test = "control::branches::exact_replay_heads_on_both_dags" },
+  { binary = "deve-core::commands", test = "control::branches::highest_grant_across_dags" },
+  { binary = "deve-core::commands", test = "control::branches::other_author_and_inherited_level" },
+  { binary = "deve-core::commands", test = "control::branches::proposal_undo_and_hidden_targets" },
+  { binary = "deve-core::commands", test = "control::cx4_and_cx5" },
+  { binary = "deve-core::commands", test = "control::multi::a_refusal_reads_the_base_tree_at_its_own_head" },
+  { binary = "deve-core::commands", test = "control::multi::a_refusal_reads_the_base_tree_at_one_member_above_many_heads" },
+  { binary = "deve-core::commands", test = "control::multi::a_shared_dead_ancestor_stops_a_later_document" },
+  { binary = "deve-core::commands", test = "control::multi::create_undo_redo_and_duplicate_refusal" },
+  { binary = "deve-core::commands", test = "control::multi::dead_in_both_reason_from_t0" },
+  { binary = "deve-core::commands", test = "control::multi::e12_unplaced_in_base_trashed_now" },
+  { binary = "deve-core::commands", test = "control::multi::mixed_flags_and_next_base_resend" },
+  { binary = "deve-core::commands", test = "control::multi::trash_undo_redo" },
+  { binary = "deve-core::commands", test = "control::multi::tree_only_while_trashed" },
+  { binary = "deve-core::commands", test = "control::multi::unrelated_directory" },
+  { binary = "deve-core::commands", test = "control::priority::authorization" },
+  { binary = "deve-core::commands", test = "control::priority::clock" },
+  { binary = "deve-core::commands", test = "control::priority::containment" },
+  { binary = "deve-core::commands", test = "control::priority::g9" },
+  { binary = "deve-core::commands", test = "control::priority::g9_every_body_before_any_preview" },
+  { binary = "deve-core::commands", test = "control::priority::preview" },
+  { binary = "deve-core::commands", test = "control::priority::target" },
+  { binary = "deve-core::commands", test = "control::trial::capacity_is_a_signed_trial_refusal" },
+  { binary = "deve-core::commands", test = "control::trial::duplicate_and_resend_after_revocation" },
+  { binary = "deve-core::commands", test = "control::trial::one_event_for_both_dags" },
+  { binary = "deve-core::commands", test = "control::trial::second_signature_rolls_back_tree_and_text" },
+  { binary = "deve-core::commands", test = "control::trial::two_subscribers_match_cold_reads" },
+  { binary = "deve-core::commands", test = "control::trial::woken_neighbor_is_only_in_events" },
+  { binary = "deve-core::commands", test = "control::un1_and_rd1" },
+  { binary = "deve-core::commands", test = "control::vectors::candidate_kinds_and_invalid_reverts" },
+  { binary = "deve-core::commands", test = "control::vectors::concurrent_undos_and_one_revert" },
+  { binary = "deve-core::commands", test = "control::vectors::same_intent_two_authors_inside_base" },
+  { binary = "deve-core::commands", test = "control::vectors::same_scalar_different_identity_is_a_change" },
+  { binary = "deve-core::commands", test = "control::vectors::stale_intent_and_restored_identities" },
+  { binary = "deve-core::commands", test = "control::vectors::wide_redo_includes_targets_below_auth_edges" },
+  { binary = "deve-core::commands", test = "decode::control_methods_reach_session_check" },
+  { binary = "deve-core::oracle_commands", test = "control::an_edit_and_its_trash_there_and_back" },
+  { binary = "deve-core::oracle_commands", test = "control::control_vectors" },
+  { binary = "deve-core::oracle_commands", test = "control::undo_and_redo_against_oracle" },
+  { binary = "deve-core::oracle_commands", test = "control::unplaced_in_the_base_and_trashed_now" },
 ]
 
 [[flows]]
@@ -3142,9 +3276,14 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Undo and redo (6d)"
 quote = "So: containment; then `B`'s targets"
 covers = ["C6"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "control::priority::containment" },
+]
 
 [[flows]]
 id = "engine_control_priority_target"
@@ -3155,10 +3294,15 @@ phase = "2"
 due = "P5-6"
 spec = "docs/work/2-p5.md#Undo and redo (6d)"
 quote = "then `B`'s targets (`EmptyUndo`, `InvalidRevert`)"
-covers = ["C6"]
-state = "planned"
+covers = ["C6", "EmptyUndo", "InvalidRevert"]
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "control::priority::target" },
+]
 
 [[flows]]
 id = "engine_control_priority_authorization"
@@ -3170,9 +3314,14 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Undo and redo (6d)"
 quote = "then authorization, `ClockUnavailable` included; then G9"
 covers = ["C6"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "control::priority::authorization" },
+]
 
 [[flows]]
 id = "engine_control_priority_g9"
@@ -3184,9 +3333,15 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Undo and redo (6d)"
 quote = "then G9; then the preview"
 covers = ["C6"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "control::priority::g9" },
+  { binary = "deve-core::commands", test = "control::priority::g9_every_body_before_any_preview" },
+]
 
 [[flows]]
 id = "engine_control_priority_preview"
@@ -3198,9 +3353,15 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Undo and redo (6d)"
 quote = "with `C`'s reason for the first dead document, then `visible_changed`"
 covers = ["C6"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "control::multi::dead_in_both_reason_from_t0" },
+  { binary = "deve-core::commands", test = "control::priority::preview" },
+]
 
 [[flows]]
 id = "engine_control_priority_clock"
@@ -3212,9 +3373,14 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Undo and redo (6d)"
 quote = "`ClockUnavailable` (unrecorded) therefore wins over any preview refusal"
 covers = ["C6"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "control::priority::clock" },
+]
 
 [[flows]]
 id = "engine_alias_priority_cas"
@@ -3573,9 +3739,14 @@ due = "P5-6"
 spec = "docs/work/2-s2.md#2.9 Tests this section asks of P5 and P7"
 quote = "its undo (live to unplaced)"
 covers = ["C6", "T8"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "control::multi::create_undo_redo_and_duplicate_refusal" },
+]
 
 [[flows]]
 id = "engine_multi_dag_create_redo"
@@ -3587,9 +3758,14 @@ due = "P5-6"
 spec = "docs/work/2-s2.md#2.9 Tests this section asks of P5 and P7"
 quote = "then its redo (unplaced to live)"
 covers = ["C6", "T8"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "control::multi::create_undo_redo_and_duplicate_refusal" },
+]
 
 [[flows]]
 id = "engine_multi_dag_trash_undo"
@@ -3601,9 +3777,15 @@ due = "P5-6"
 spec = "docs/work/2-s2.md#2.9 Tests this section asks of P5 and P7"
 quote = "its undo (trashed to live)"
 covers = ["C6", "T8"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "control::multi::trash_undo_redo" },
+  { binary = "deve-core::oracle_commands", test = "control::an_edit_and_its_trash_there_and_back" },
+]
 
 [[flows]]
 id = "engine_multi_dag_trash_redo"
@@ -3615,9 +3797,15 @@ due = "P5-6"
 spec = "docs/work/2-s2.md#2.9 Tests this section asks of P5 and P7"
 quote = "then its redo (live to trashed)"
 covers = ["C6", "T8"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "control::multi::trash_undo_redo" },
+  { binary = "deve-core::oracle_commands", test = "control::an_edit_and_its_trash_there_and_back" },
+]
 
 [[flows]]
 id = "engine_multi_dag_unrelated"
@@ -3629,9 +3817,14 @@ due = "P5-6"
 spec = "docs/work/2-s2.md#2.9 Tests this section asks of P5 and P7"
 quote = "an undo of another directory's move while the document stays in `TRASH`"
 covers = ["C6", "T8"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "control::multi::unrelated_directory" },
+]
 
 [[flows]]
 id = "engine_multi_dag_e12"
@@ -3643,9 +3836,15 @@ due = "P5-6"
 spec = "docs/work/2-s2.md#2.9 Tests this section asks of P5 and P7"
 quote = "An undo of only the document's text has `T₀ = T₁`"
 covers = ["C6", "T8"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "control::multi::e12_unplaced_in_base_trashed_now" },
+  { binary = "deve-core::oracle_commands", test = "control::unplaced_in_the_base_and_trashed_now" },
+]
 
 [[flows]]
 id = "engine_replace_model"
@@ -3834,9 +4033,14 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#For the owner's sign-off"
 quote = "a cross-DAG redo selects one grant covering the highest V3 level among its DAGs"
 covers = ["C4", "C6", "redo.ops"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "control::branches::highest_grant_across_dags" },
+]
 
 [[flows]]
 id = "engine_noop_splice"
@@ -3906,10 +4110,15 @@ phase = "2"
 due = "P5-6"
 spec = "docs/work/2-s2.md#Errata after D52"
 quote = "An empty `redo.ops` set is `InvalidRevert`."
-covers = ["C6", "redo.ops"]
-state = "planned"
+covers = ["C6", "redo.ops", "InvalidRevert"]
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "control::un1_and_rd1" },
+]
 
 [[flows]]
 id = "engine_undo_candidate_kinds"
@@ -3921,10 +4130,15 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Undo and redo (6d)"
 quote = "`undo.intent` takes from `intents` only the ops of kind `Insert`, `Delete` or `Move`"
 covers = ["C6", "undo.intent"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 control = { spec = "docs/work/2-p5.md#The oracle (Claude) and the tests", quote = "a `Revert` taken as an undo candidate" }
+tests = [
+  { binary = "deve-core::commands", test = "control::vectors::candidate_kinds_and_invalid_reverts" },
+]
 
 [[flows]]
 id = "engine_control_preview_duplicate"
@@ -3936,9 +4150,15 @@ due = "P5-6"
 spec = "docs/work/2-p5.md#Undo and redo (6d)"
 quote = "the preview does not apply it again: the op is reported `duplicate` with no new visible effect"
 covers = ["C6", "undo.intent", "redo.ops"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-core/testkit"]
+inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
+tests = [
+  { binary = "deve-core::commands", test = "control::multi::create_undo_redo_and_duplicate_refusal" },
+  { binary = "deve-core::commands", test = "control::trial::duplicate_and_resend_after_revocation" },
+]
 
 [[flows]]
 id = "engine_tree_name_nul"
