@@ -189,9 +189,11 @@ impl Run {
 
 fn terminate(child: &mut Child) {
     // Kill the pipeline too. A surviving child could hold a capture pipe open.
+    // Without `--`, procps 4.0.4 reads a group as its first digit: a group
+    // starting with 1 becomes -1, which kills every process of the user.
     #[cfg(unix)]
     let _ = std::process::Command::new("/bin/kill")
-        .args(["-KILL", &format!("-{}", child.id())])
+        .args(["-KILL", "--", &format!("-{}", child.id())])
         .stderr(Stdio::null())
         .status();
     let _ = child.kill();
