@@ -18,26 +18,36 @@ static ALLOCATOR: Counting = Counting;
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
 
+// Model large blocks in whole 16 KiB pages and smaller blocks in 16-byte units.
+fn block(n: usize) -> usize {
+    if n >= 128 * 1024 {
+        (n + 16 + 16383) & !16383
+    } else {
+        32.max((n + 8 + 15) & !15)
+    }
+}
+
 // SAFETY: Forward pointers and layouts unchanged. The default realloc
 // allocates before freeing, so the peak includes both allocations.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let ptr = unsafe { System.alloc(layout) };
         if !ptr.is_null() {
-            let live = LIVE.fetch_add(layout.size(), Relaxed) + layout.size();
+            let bytes = block(layout.size());
+            let live = LIVE.fetch_add(bytes, Relaxed) + bytes;
             PEAK.fetch_max(live, Relaxed);
         }
         ptr
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        LIVE.fetch_sub(layout.size(), Relaxed);
+        LIVE.fetch_sub(block(layout.size()), Relaxed);
         unsafe { System.dealloc(ptr, layout) }
     }
 }
 
 const SMALL: usize = 64 * 1024 - 1;
-const ENVELOPE: usize = 8 << 20;
-const LIMIT: usize = 20 << 20;
+// Mirrors deve_protocol::limits::DECODE_PEAK_BYTES (checked by decode_charge).
+const LIMIT: usize = 9 << 20;
 
 fn measure<'a>(
     case: &str,
@@ -59,6 +69,7 @@ fn measure<'a>(
     let peak = PEAK.load(Relaxed) - before;
     let retained = LIVE.load(Relaxed) - before;
     eprintln!("{case}: peak {peak} bytes");
+    let bound = bound.min(LIMIT - 64 * 1024);
     assert!(peak <= bound, "{case}: {peak} > {bound}");
     result.map(|call| (call, retained))
 }
@@ -99,6 +110,32 @@ fn array(template: &str, item: &str, last: &str, width: usize) -> (String, usize
 #[test]
 fn json_memory_bounds() {
     use ParamRule::*;
+    // The 3..=40 sweep peaked at 5..=14 with a middle or trailing escape.
+    // Keep the leading escape for comparison and exercise the heap index too.
+    for members in (5..=14).chain([17, 33, 40]) {
+        let tail = r#","":0"#.repeat(members - 1);
+        let name = "a".repeat(MESSAGE_BYTES - tail.len() - r#"{"\n":0}"#.len());
+        for (position, at) in [
+            ("start", 0),
+            ("middle", name.len() / 2),
+            ("end", name.len()),
+        ] {
+            let (left, right) = name.split_at(at);
+            let s = format!(r#"{{"{left}\n{right}":0{tail}}}"#);
+            assert_eq!(
+                measure(
+                    &format!("envelope {members} names {position}"),
+                    &s,
+                    &mut Scratch::default(),
+                    LIMIT
+                )
+                .unwrap_err(),
+                Error::InvalidRequest(InvalidRequestDetail {
+                    reason: InvalidRequestReason::Duplicate
+                })
+            );
+        }
+    }
     let k = "0".repeat(64);
     let r = "0".repeat(32);
     let msg = |method: &str, fields: &str| {
@@ -143,40 +180,72 @@ fn json_memory_bounds() {
         "components",
         Length,
     );
-    let (s, index) = array(&resolve, empty, empty, MESSAGE_BYTES - 4096 - 1);
+    let (s, index) = array(&resolve, escaped, escaped, MESSAGE_BYTES - 4096);
     let mut scratch = Scratch::default();
-    let (Call::TreeResolve(c), _) = measure("components fit", &s, &mut scratch, LIMIT).unwrap()
+    let (Call::TreeResolve(c), retained) =
+        measure("escaped components", &s, &mut scratch, LIMIT).unwrap()
     else {
         panic!()
     };
-    assert_eq!(
-        (c.components.len(), c.components.capacity()),
-        (index + 1, index + 1)
-    );
+    assert_eq!(c.components.len(), index + 1);
+    assert!(c.components.iter().all(|s| s == "\n"));
+    assert_eq!(retained, block(4 * (index + 1)) + block(index + 1));
+
+    let (s, index) = array(&resolve, empty, empty, MESSAGE_BYTES - 4096 - 1);
+    let mut scratch = Scratch::default();
+    let (Call::TreeResolve(c), retained) =
+        measure("components fit", &s, &mut scratch, LIMIT).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(c.components.len(), index + 1);
+    assert_eq!(retained, block(4 * (index + 1)));
 
     let hello = msg(
         "hello",
         r#""version":1,"client":{"name":"","version":""},"required_capabilities":@"#,
     );
-    let (s, index) = array(&hello, empty, empty, MESSAGE_BYTES);
+    let plain = hello.replace('@', "[]");
+    let name = "a".repeat(MESSAGE_BYTES - plain.len() - 2);
+    let s = plain.replace(r#""name":"""#, &format!(r#""name":"{name}\n""#));
     let mut scratch = Scratch::default();
-    let (Call::Hello(h), _) = measure("hello", &s, &mut scratch, LIMIT).unwrap() else {
+    let (Call::Hello(h), _) = measure("escaped client name", &s, &mut scratch, LIMIT).unwrap()
+    else {
         panic!()
     };
-    let caps = h.required_capabilities;
-    assert_eq!((caps.len(), caps.capacity()), (index + 1, index + 1));
+    assert_eq!(h.client.name.len(), name.len() + 1);
+    assert!(h.client.name.ends_with('\n'));
+    assert!(h.required_capabilities.is_empty());
+
+    let (s, index) = array(&hello, escaped, escaped, MESSAGE_BYTES);
+    let mut scratch = Scratch::default();
+    let (Call::Hello(h), retained) = measure("escaped hello", &s, &mut scratch, LIMIT).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(h.required_capabilities.len(), index + 1);
+    assert!(h.required_capabilities.iter().all(|s| s == "\n"));
+    assert_eq!(retained, block(4 * (index + 1)) + block(index + 1));
+
+    let (s, index) = array(&hello, empty, empty, MESSAGE_BYTES);
+    let mut scratch = Scratch::default();
+    let (Call::Hello(h), retained) = measure("hello", &s, &mut scratch, LIMIT).unwrap() else {
+        panic!()
+    };
+    assert_eq!(h.required_capabilities.len(), index + 1);
+    assert_eq!(retained, block(4 * (index + 1)));
     let (s, index) = array(&hello, empty, "0", MESSAGE_BYTES);
     refused(
         "hello late type",
         &s,
-        LIMIT,
+        SMALL,
         &format!("required_capabilities[{index}]"),
         Type,
     );
     refused(
         "hello numbers",
         &array(&hello, "0", "0", MESSAGE_BYTES).0,
-        LIMIT,
+        SMALL,
         "required_capabilities[0]",
         Type,
     );
@@ -225,7 +294,7 @@ fn json_memory_bounds() {
     else {
         panic!()
     };
-    assert_eq!(retained, (index + 1) * size_of::<u32>());
+    assert_eq!(retained, block((index + 1) * size_of::<u32>()));
     assert_eq!(e.frames.iter().len(), index + 1);
 
     let padded = r#""Zg==""#;
@@ -236,7 +305,10 @@ fn json_memory_bounds() {
     else {
         panic!()
     };
-    assert_eq!(retained, (index + 1) * (size_of::<u32>() + 1));
+    assert_eq!(
+        retained,
+        block((index + 1) * size_of::<u32>()) + block(index + 1)
+    );
     assert!(e.frames.iter().all(|f| f == b"f"));
 
     let edit = msg(
@@ -261,7 +333,7 @@ fn json_memory_bounds() {
     };
     assert_eq!(
         retained,
-        (index + 1) * (size_of::<deve_model::request::Splice>() + 1)
+        block((index + 1) * size_of::<deve_model::request::Splice>()) + block(index + 1)
     );
     let Command::DocEdit {
         input: EditInput::Splices(v),
@@ -300,7 +372,7 @@ fn json_memory_bounds() {
                 &format!("envelope {reason:?}"),
                 &s,
                 &mut Scratch::default(),
-                ENVELOPE
+                LIMIT
             )
             .unwrap_err(),
             Error::InvalidRequest(InvalidRequestDetail { reason })

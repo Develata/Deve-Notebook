@@ -21,7 +21,7 @@ fn hello() -> Call<'static> {
             version: "1".into(),
         },
         version: 1,
-        required_capabilities: vec![],
+        required_capabilities: Default::default(),
     })
 }
 fn greeting() -> Reply<'static> {
@@ -33,7 +33,7 @@ fn greeting() -> Reply<'static> {
         author: Some(ActorId([5; 32])),
         challenge: c.challenge,
         version: 1,
-        capabilities: vec![],
+        capabilities: Default::default(),
         limits: HostLimits::default().wire,
     })
 }
@@ -242,7 +242,7 @@ fn versions_and_pages() {
         branch: BranchId::MAIN,
         at: At::Tip,
         root: TreeRoot::Root,
-        components: vec!["missing".into()],
+        components: ["missing"].into_iter().collect(),
         page: None,
     }))
     .unwrap();

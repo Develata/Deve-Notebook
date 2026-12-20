@@ -194,7 +194,7 @@ impl<H: Host> Session<H> {
     fn hello(&self, author: Option<ActorId>, instance: Bytes) -> Reply<'static> {
         Reply::Hello(HelloResult {
             version: 1,
-            capabilities: vec![],
+            capabilities: Default::default(),
             repo: self.context.repo,
             instance,
             host_key: self.context.host_key,

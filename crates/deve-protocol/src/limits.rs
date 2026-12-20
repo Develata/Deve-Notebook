@@ -3,15 +3,16 @@ use deve_model::wire::{Limits, MESSAGE_BYTES};
 
 const KIB: u64 = 1024;
 const MIB: u64 = 1024 * KIB;
-/// Decode peak in requested bytes, reserved once per host for the one I/O
-/// thread (D76, json_memory_bounds). Allocator rounding can exceed this
-/// budget. A legal full-size `hello` with every required capability equal to
-/// `"\n"` allocates one block per element. On macOS this takes about 10.5 MB
-/// in requested bytes and 23.5 MB in actual blocks.
+/// One 9 MiB reservation per host for the I/O thread's decode (D76).
+/// For 2 MiB messages, `json_memory_bounds` counts both blocks during growth.
+/// Below 128 KiB it adds 8 bytes and rounds up to 16 bytes (minimum 32).
+/// At or above 128 KiB it adds 16 bytes and rounds up to 16 KiB pages.
+/// A duplicate envelope with a long escaped key peaks at 8,404,992 bytes.
+/// The test requires at least 64 KiB of headroom.
 ///
 /// Drop the decoded call and scratch before waiting. Any retained job data
 /// belongs to the connection's call budget.
-pub const DECODE_PEAK_BYTES: u64 = 20 * MIB;
+pub const DECODE_PEAK_BYTES: u64 = 9 * MIB;
 pub(crate) const REQUEST_BYTES: u32 = 16 << 20;
 pub(crate) const PARTS: usize = 64;
 

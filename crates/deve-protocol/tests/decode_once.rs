@@ -20,13 +20,10 @@ use deve_model::{
 use deve_protocol::{
     limits::{DECODE_PEAK_BYTES, HostLimits},
     server::*,
-    transport,
 };
-use futures_util::StreamExt;
 use io_support::*;
 use memory::*;
 use std::sync::atomic::Ordering::Relaxed;
-use tokio_tungstenite::{WebSocketStream, tungstenite::protocol::Role};
 
 fn edit(text: &str) -> String {
     let request = RequestV1::command(
@@ -66,24 +63,6 @@ fn edit(text: &str) -> String {
     .to_json()
 }
 
-// Drop each whole frame before measuring exactly the same read allocation
-// the driver should retain. Source bytes are already live in both runs.
-async fn codec<const N: usize>(limits: &HostLimits, data: &[u8]) -> [usize; N] {
-    let base = LIVE.load(Relaxed);
-    let mut ws = WebSocketStream::from_raw_socket(
-        tokio::io::join(data, tokio::io::sink()),
-        Role::Server,
-        Some(transport::config(limits)),
-    )
-    .await;
-    let mut samples = [0; N];
-    for sample in &mut samples {
-        assert_eq!(ws.next().await.unwrap().unwrap().len(), M);
-        *sample = LIVE.load(Relaxed) - base;
-    }
-    samples
-}
-
 fn waiting(label: &str, base: usize, bare: usize) {
     let live = LIVE.load(Relaxed) - base;
     // The spawned task, timer, ticket and (after hello) small reply buffer.
@@ -109,7 +88,7 @@ fn decode_once() {
         let command = edit(&format!("\n{}", "x".repeat(M - edit("\n").len())));
         assert_eq!(command.len(), M);
         a.extend(masked(129, command.as_bytes()));
-        let b = worst_hello();
+        let b = duplicate_names();
         let [opening, ready] = codec(&limits, &a).await;
         let [other] = codec(&limits, &b).await;
         let (h1, mut jobs) = host();
@@ -134,7 +113,7 @@ fn decode_once() {
         waiting("command", base, ready);
 
         // With the only ticket outstanding, A cannot read again. B decodes
-        // the largest list and closes on its missing capability.
+        // a maximum envelope and refuses its duplicate names.
         PEAK.store(LIVE.load(Relaxed), Relaxed);
         serve(stream(&b), admission.reserve().unwrap(), context(), h2, rx2)
             .await
@@ -143,7 +122,7 @@ fn decode_once() {
         assert!(matches!(closed.recv().await, Some(Job::Closed)));
         let codecs = ready + other;
         eprintln!("two_connections={peak} codecs={codecs}");
-        assert!(peak > codecs + 7 * M);
+        assert!(peak >= codecs + DUPLICATE_MIN);
         assert!(peak <= codecs + DECODE_PEAK_BYTES as usize);
         assert!(!driver.is_finished());
         driver.abort();

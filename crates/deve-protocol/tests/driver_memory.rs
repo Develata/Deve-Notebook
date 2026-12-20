@@ -29,7 +29,10 @@ fn driver_peak() {
         let name = r"\n".repeat((M - HELLO.len()) / 2);
         let mut first = full(HELLO.replace(r#""name":"""#, &format!(r#""name":"{name}""#)));
         first.extend(full(STATUS.into()));
-        let second = worst_hello();
+        let second = duplicate_names();
+        let [opening] = codec(&limits, &first).await;
+        let [other_codec] = codec(&limits, &second).await;
+        let codecs = opening + other_codec;
         let (h1, mut jobs) = host();
         let (h2, mut other) = host();
         let (tx, rx) = channel();
@@ -44,16 +47,21 @@ fn driver_peak() {
         };
         assert!(jobs.try_recv().is_err());
         let suspended = LIVE.load(Relaxed) - base;
+        let inbound = limits.inbound_bytes();
+        assert!((PEAK.load(Relaxed) - base) as u64 <= inbound + DECODE_PEAK_BYTES);
+        // Only the second decode may satisfy the lower bound.
+        PEAK.store(base + suspended, Relaxed);
         serve(stream(&second), a.reserve().unwrap(), context(), h2, rx2)
             .await
             .unwrap();
         assert!(matches!(other.recv().await, Some(Job::Closed)));
         let peak = PEAK.load(Relaxed) - base;
-        let codec = limits.inbound_bytes();
-        assert!(peak as u64 <= 2 * codec + DECODE_PEAK_BYTES);
-        // Stronger for these two unfragmented frames: no collector and
-        // no simultaneous decodes. Ensure the heavy list really ran.
-        assert!(peak > 9 * M && (peak as u64) < DECODE_PEAK_BYTES + 3 * M as u64);
+        eprintln!("two_connections={peak} codecs={codecs}");
+        assert!(peak as u64 <= 2 * inbound + DECODE_PEAK_BYTES);
+        // Whole frames need no fragment collector. Bound the baseline too.
+        assert!(codecs < 3 * M);
+        assert!(peak >= codecs + DUPLICATE_MIN);
+        assert!(peak <= codecs + DECODE_PEAK_BYTES as usize);
         assert!(suspended < M + (256 << 10));
         PEAK.store(LIVE.load(Relaxed), Relaxed);
         tx.send(Completion::Opened(t, None)).unwrap();
@@ -62,7 +70,7 @@ fn driver_peak() {
         };
         assert_eq!(t.bytes(), M);
         let next = PEAK.load(Relaxed) - base;
-        eprintln!("suspended={suspended} two_connections={peak} consecutive={next}");
+        eprintln!("suspended={suspended} consecutive={next}");
         // A split text itself is invisible. Pinning it across the next
         // read forces another allocation of at least M.
         assert!(next < M + (512 << 10));

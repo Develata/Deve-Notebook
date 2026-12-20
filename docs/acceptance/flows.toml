@@ -7063,7 +7063,7 @@ tests = [
 
 [[flows]]
 id = "model_strict_json"
-outcome = "The codec rejects invalid syntax, fields, base64 and client messages, borrows escaped splices from one buffer and bounds decode allocations at the message limit."
+outcome = "The codec rejects invalid syntax, fields, base64 and client messages, borrows escaped splices from one buffer, preserves packed text lists and leaves at least 64 KiB of the 9 MiB decode budget free on the 2 MiB cases with page rounding for large blocks."
 surface = "library"
 audience = "both"
 phase = "2"
@@ -7082,6 +7082,7 @@ tests = [
     { binary = "deve-model::json", test = "json_client_strict" },
     { binary = "deve-model::json", test = "json_base64_and_frames" },
     { binary = "deve-model::json", test = "json_field_bounds" },
+    { binary = "deve-model::json", test = "json_text_lists" },
     { binary = "deve-model::json", test = "json_components_compact_limit" },
     { binary = "deve-model::json", test = "json_full_escaped_splices" },
 ]
@@ -7574,7 +7575,7 @@ tests = [
 
 [[flows]]
 id = "protocol_decode_charge"
-outcome = "Admission reserves one decode peak at host startup and admits exactly the connections that fit in the remaining bytes up to the count limit."
+outcome = "Admission reserves 9 MiB once at host startup and admits exactly the connections that fit in the remaining bytes up to the count limit."
 surface = "library"
 audience = "both"
 phase = "2"
@@ -7592,7 +7593,7 @@ tests = [
 
 [[flows]]
 id = "protocol_decode_once"
-outcome = "Measured in requested bytes, a suspended escaped hello and a dispatched maximum escaped edit each retain only codec storage plus small bookkeeping, and a second connection's maximum list of empty capability strings fits one decode peak above both codecs."
+outcome = "An escaped hello and a dispatched escaped edit each retain only codec storage plus small bookkeeping while waiting, and refusing a duplicate envelope with a long escaped key on a second connection takes at least 8,387,584 requested bytes and at most 9 MiB above both codecs."
 surface = "library"
 audience = "both"
 phase = "2"
@@ -7646,7 +7647,7 @@ tests = [
 
 [[flows]]
 id = "protocol_driver_memory"
-outcome = "A suspended maximum hello beside the maximum capability decode fits two inbound terms and one decode peak. Consecutive whole frames reuse storage."
+outcome = "With a maximum hello suspended, a second connection refusing a duplicate envelope with a long escaped key fits both inbound budgets and one 9 MiB decode reservation, and consecutive whole frames reuse storage."
 surface = "library"
 audience = "both"
 phase = "2"

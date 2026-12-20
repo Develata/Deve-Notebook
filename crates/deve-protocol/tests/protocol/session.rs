@@ -420,11 +420,12 @@ fn in_flight() {
 #[test]
 fn decode_charge() {
     use deve_protocol::limits::DECODE_PEAK_BYTES;
-    let cost = limits().reservation_bytes();
+    assert_eq!(DECODE_PEAK_BYTES, 9 << 20); // deve-model's json_memory_bounds
+    let cost = HostLimits::default().reservation_bytes();
     let admission = |connection_bytes| {
         Admission::new(HostLimits {
             connection_bytes,
-            ..limits()
+            ..HostLimits::default()
         })
     };
     assert!(admission(DECODE_PEAK_BYTES - 1).is_err());

@@ -36,6 +36,10 @@ pub enum Failure {
 
 /// A checked response borrowing the received JSON.
 #[derive(Debug)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Only one response is outstanding. Keep the packed hello inline to avoid boxing every success."
+)]
 pub enum Response<'a> {
     /// Success, including a rejected receipt.
     Result(Reply<'a>),
