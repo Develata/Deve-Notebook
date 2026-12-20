@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use deve_model::code::Code;
 use deve_model::wire::{Bytes, EndpointReason, StartDetail, StartFailure};
 
-pub use dir::{CheckedDirectory, check, default_directory, ensure_default};
-pub use name::{MAX_PATH_BYTES, SocketName};
+pub use dir::{CheckedDirectory, check, check_with, default_directory, ensure_default, resolve};
+pub use name::{MAX_PATH_BYTES, SocketName, socket_path};
 pub use socket::{publish, remove_if_same};
 
 /// A refusal with the precise directory or socket path for the CLI.

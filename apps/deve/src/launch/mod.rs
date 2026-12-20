@@ -4,6 +4,10 @@
 mod decision;
 pub use decision::step;
 
+/// Path for the driver's UnixStream::connect call.
+#[cfg(unix)]
+pub use crate::endpoint::socket_path;
+
 use std::process::ExitStatus;
 
 use deve_model::wire::{PipeEvent, StartFailure};

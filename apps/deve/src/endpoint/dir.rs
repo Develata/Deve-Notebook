@@ -30,8 +30,30 @@ fn open_error(path: &Path, error: io::Error) -> Refusal {
     }
 }
 
-// After resolving aliases, walk from root without following any
-// further links. The last descriptor must still be the directory checked.
+/// Resolve aliases above the runtime directory without following a final link.
+/// This does not check permissions or require a normal leaf to exist.
+pub fn resolve(directory: &Path) -> Result<PathBuf, Refusal> {
+    // A trailing slash or "/." must not turn a final link into an ancestor.
+    let path: PathBuf = directory.components().collect();
+    let Some(leaf) = path.file_name() else {
+        return path.canonicalize().map_err(|e| open_error(&path, e));
+    };
+    if leaf.as_bytes().contains(&0) {
+        return Err(Refusal::io(
+            &path,
+            io::Error::from_raw_os_error(libc::EINVAL),
+        ));
+    }
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut resolved = parent.canonicalize().map_err(|e| open_error(&path, e))?;
+    resolved.push(leaf);
+    Ok(resolved)
+}
+
+// Directory::child opens one component at a time with openat and O_NOFOLLOW.
 fn walk(resolved: &Path, expected_uid: u32) -> Result<Directory, Refusal> {
     let mut prefix = PathBuf::from("/");
     let mut dir = Directory::open_nofollow(&prefix).map_err(|e| open_error(&prefix, e))?;
@@ -44,59 +66,64 @@ fn walk(resolved: &Path, expected_uid: u32) -> Result<Directory, Refusal> {
             return Err(Refusal::new(&prefix, EndpointReason::Mode));
         }
         prefix.push(component);
-        // realpath never returns an interior NUL.
+        // realpath and the leaf check in resolve exclude interior NULs.
         let name = CString::new(component.as_bytes()).unwrap();
         dir = dir.child(&name).map_err(|e| open_error(&prefix, e))?;
     }
     Ok(dir)
 }
 
-// A failed open of the leaf may actually be a failure higher up. Walk the
-// deepest resolvable parent to identify a non-directory or unreadable prefix.
-fn leaf_error(path: &Path, uid: u32, error: io::Error) -> Refusal {
-    if matches!(error.raw_os_error(), Some(libc::EACCES | libc::ENOTDIR)) {
-        for parent in path.ancestors().skip(1) {
-            if let Ok(real) = parent.canonicalize() {
-                if let Err(fault) = walk(&real, uid) {
-                    return fault;
-                }
-                break;
-            }
+// A file or inaccessible ancestor can block realpath itself. Walk the longest
+// resolvable prefix only to diagnose the failing open, never to accept a path.
+fn resolution_error(error: Refusal, expected_uid: u32) -> Refusal {
+    if error.reason == EndpointReason::NotADirectory || error.errno == Some(libc::EACCES as u32) {
+        let mut parents = error.path.ancestors().skip(1);
+        if let Some(prefix) = parents.find_map(|p| p.canonicalize().ok())
+            && let Err(fault) = walk(&prefix, expected_uid)
+        {
+            return fault;
         }
     }
-    open_error(path, error)
+    error
 }
 
 /// Validate the directory itself on its descriptor and all resolved ancestors.
 /// Does not create or repair anything.
 pub fn check(directory: &Path, expected_uid: u32) -> Result<CheckedDirectory, Refusal> {
-    // A trailing slash or "/." must not turn a final link into an ancestor.
-    let path: PathBuf = directory.components().collect();
-    let dir = Directory::open_nofollow(&path).map_err(|e| leaf_error(&path, expected_uid, e))?;
-    let meta = dir.file().metadata().map_err(|e| Refusal::io(&path, e))?;
+    check_with(directory, expected_uid, || {})
+}
+
+/// Like [`check`], with a test hook between resolution and the descriptor walk.
+pub fn check_with(
+    directory: &Path,
+    expected_uid: u32,
+    between: impl FnOnce(),
+) -> Result<CheckedDirectory, Refusal> {
+    let resolved = resolve(directory).map_err(|e| resolution_error(e, expected_uid))?;
+    between();
+    validate(&resolved, expected_uid).map_err(|mut error| {
+        // Keep the caller's spelling for leaf errors and resolved ancestor paths.
+        if error.path == resolved {
+            error.path = directory.components().collect();
+        }
+        error
+    })?;
+    Ok(CheckedDirectory(resolved))
+}
+
+fn validate(path: &Path, expected_uid: u32) -> Result<(), Refusal> {
+    let dir = walk(path, expected_uid)?;
+    let meta = dir.file().metadata().map_err(|e| Refusal::io(path, e))?;
     if meta.uid() != expected_uid {
-        return Err(Refusal::new(&path, EndpointReason::Owner));
+        return Err(Refusal::new(path, EndpointReason::Owner));
     }
     if meta.mode() & 0o7777 != 0o700 {
-        return Err(Refusal::new(&path, EndpointReason::Mode));
+        return Err(Refusal::new(path, EndpointReason::Mode));
     }
     if !matches!(acl::has_entries(dir.file()), Ok(false)) {
-        return Err(Refusal::new(&path, EndpointReason::Acl));
+        return Err(Refusal::new(path, EndpointReason::Acl));
     }
-
-    let resolved = path.canonicalize().map_err(|e| open_error(&path, e))?;
-    let end = walk(&resolved, expected_uid)?;
-    let seen = end
-        .file()
-        .metadata()
-        .map_err(|e| Refusal::io(&resolved, e))?;
-    if (meta.dev(), meta.ino()) != (seen.dev(), seen.ino()) {
-        return Err(Refusal::io(
-            &resolved,
-            io::Error::from_raw_os_error(libc::ESTALE),
-        ));
-    }
-    Ok(CheckedDirectory(resolved))
+    Ok(())
 }
 
 /// Provisional P6 location from the OS account record.

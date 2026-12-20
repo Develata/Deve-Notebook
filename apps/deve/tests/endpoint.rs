@@ -8,7 +8,11 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use deve_app::endpoint::{Refusal, SocketName, check, publish, remove_if_same};
+use deve_app::endpoint::{
+    MAX_PATH_BYTES, Refusal, SocketName, check, check_with, publish, remove_if_same, resolve,
+    socket_path,
+};
+use deve_app::launch;
 use deve_model::RepoId;
 use deve_model::code::Code;
 use deve_model::wire::{EndpointReason as Reason, StartFailure};
@@ -44,7 +48,7 @@ fn refused(error: Refusal, path: &Path, reason: Reason) {
 }
 
 #[test]
-fn missing_file_and_final_symlink() {
+fn missing_leaf_and_non_directory_components() {
     let base = scratch();
     let uid = owner(base.path());
     let path = base.path().join("run");
@@ -57,15 +61,88 @@ fn missing_file_and_final_symlink() {
         &path.canonicalize().unwrap(),
         Reason::NotADirectory,
     );
-    let link = base.path().join("link");
-    symlink(base.path(), &link).unwrap();
-    for spelling in [link.clone(), link.join(""), link.join(".")] {
-        refused(
-            check(&spelling, uid).unwrap_err(),
-            &link,
-            Reason::NotADirectory,
-        );
+    refused(
+        check(&path.join("mid/run"), uid).unwrap_err(),
+        &path.canonicalize().unwrap(),
+        Reason::NotADirectory,
+    );
+    let cycle = base.path().join("cycle");
+    symlink("cycle", &cycle).unwrap();
+    let through_cycle = cycle.join("run");
+    refused(
+        check(&through_cycle, uid).unwrap_err(),
+        &through_cycle,
+        Reason::NotADirectory,
+    );
+}
+
+#[test]
+fn final_symlink_is_never_followed() {
+    let base = scratch();
+    let uid = owner(base.path());
+    let real = base.path().canonicalize().unwrap();
+    private(&base.path().join("valid-target"));
+    for target in ["valid-target", "missing"] {
+        let link = base.path().join("link");
+        symlink(target, &link).unwrap();
+        for spelling in [link.clone(), link.join(""), link.join(".")] {
+            refused(
+                check(&spelling, uid).unwrap_err(),
+                &link,
+                Reason::NotADirectory,
+            );
+            assert_eq!(resolve(&spelling).unwrap(), real.join("link"));
+        }
+        fs::remove_file(link).unwrap();
     }
+}
+
+#[test]
+fn resolve_relative_and_non_normal_endings() {
+    let cwd = Path::new(".").canonicalize().unwrap();
+    assert_eq!(resolve(Path::new("run")).unwrap(), cwd.join("run"));
+    for path in [".", "src/..", "/"].map(Path::new) {
+        assert_eq!(resolve(path).unwrap(), path.canonicalize().unwrap());
+    }
+}
+
+#[test]
+fn swap_ancestor_after_resolution() {
+    let base = scratch();
+    let root = base.path().canonicalize().unwrap();
+    let uid = owner(&root);
+    let a = root.join("a");
+    let other = root.join("other");
+    for tree in [&a, &other] {
+        private(tree);
+        private(&tree.join("b"));
+        let run = tree.join("b/run");
+        private(&run);
+        assert_eq!(check(&run, uid).unwrap().path(), run);
+    }
+    let result = check_with(&a.join("b/run"), uid, || {
+        fs::rename(&a, root.join("old")).unwrap();
+        symlink(&other, &a).unwrap();
+    });
+    refused(result.unwrap_err(), &a, Reason::NotADirectory);
+}
+
+#[test]
+fn swap_leaf_after_resolution() {
+    let base = scratch();
+    let root = base.path().canonicalize().unwrap();
+    let uid = owner(&root);
+    let run = root.join("run");
+    let other = root.join("other");
+    private(&run);
+    private(&other);
+    check(&run, uid).unwrap();
+    check(&other, uid).unwrap();
+    let result = check_with(&run, uid, || {
+        fs::rename(&run, root.join("old")).unwrap();
+        symlink(&other, &run).unwrap();
+    });
+    refused(result.unwrap_err(), &run, Reason::NotADirectory);
 }
 
 #[test]
@@ -128,14 +205,55 @@ fn unreadable_ancestor() {
     let parent = base.path().canonicalize().unwrap();
     let path = parent.join("run");
     private(&path);
+    private(&path.join("nested"));
     for bits in [0o100, 0] {
         mode(&parent, bits);
-        let result = check(&path, uid);
+        let results = [check(&path, uid), check(&path.join("nested"), uid)];
         mode(&parent, 0o700);
-        let err = result.unwrap_err();
-        assert_eq!(err.errno, Some(libc::EACCES as u32));
-        refused(err, &parent, Reason::Io);
+        for result in results {
+            let err = result.unwrap_err();
+            assert_eq!(err.errno, Some(libc::EACCES as u32));
+            refused(err, &parent, Reason::Io);
+        }
     }
+}
+
+#[test]
+fn same_socket_path_across_parent_aliases() {
+    let base = scratch();
+    let root = base.path().canonicalize().unwrap();
+    let uid = owner(&root);
+    let name = SocketName::new(RepoId([4; 32]), &root).unwrap();
+    let via_alias = |alias: &str, target: &str| {
+        let target = root.join(target);
+        private(&target);
+        private(&target.join("run"));
+        symlink(&target, root.join(alias)).unwrap();
+        (
+            root.join(alias).join("run"),
+            target.join("run").join(name.as_str()),
+        )
+    };
+
+    let (raw, full) = via_alias(&"a".repeat(90), "short");
+    assert!(raw.join(name.as_str()).as_os_str().len() > MAX_PATH_BYTES);
+    assert!(full.as_os_str().len() < MAX_PATH_BYTES);
+    assert_eq!(socket_path(&raw, &name).unwrap(), full);
+    assert_eq!(check(&raw, uid).unwrap().socket_path(&name).unwrap(), full);
+
+    let (raw, full) = via_alias("s", &"b".repeat(90));
+    assert!(raw.join(name.as_str()).as_os_str().len() < MAX_PATH_BYTES);
+    assert!(full.as_os_str().len() > MAX_PATH_BYTES);
+    refused(
+        socket_path(&raw, &name).unwrap_err(),
+        &full,
+        Reason::TooLong,
+    );
+    refused(
+        check(&raw, uid).unwrap().socket_path(&name).unwrap_err(),
+        &full,
+        Reason::TooLong,
+    );
 }
 
 #[test]
@@ -163,7 +281,7 @@ fn resolved_name_and_path_limit() {
         if size == 103 {
             assert_eq!(dir.socket_path(&name).unwrap(), full);
             let _listener = publish(&dir, &name, || {}).unwrap();
-            UnixStream::connect(&full).unwrap();
+            UnixStream::connect(launch::socket_path(&alias.join(&leaf), &name).unwrap()).unwrap();
         } else {
             refused(dir.socket_path(&name).unwrap_err(), &full, Reason::TooLong);
             refused(
