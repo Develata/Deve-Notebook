@@ -207,7 +207,19 @@ impl Case {
             .map(|(id, _)| *id)
             .collect();
         let seen = (!seen.is_empty() && rng.below(4) == 0).then(|| *rng.pick(&seen));
-        self.shared_op(target, on, parents, author, intent, seen, payload);
+        // Half of the deletes are replacements: undone, the text differs and its
+        // length may not.
+        let again = match payload {
+            Payload::Delete { pos, len } if rng.below(2) == 0 => Some(Payload::Insert {
+                pos,
+                text: "xyz"[..len as usize].into(),
+            }),
+            _ => None,
+        };
+        let id = self.shared_op(target, on, parents, author, intent, seen, payload);
+        if let Some(payload) = again {
+            self.shared_op(target, on, [id].into(), author, intent, None, payload);
+        }
     }
 
     /// An op by `D1` under the genesis grant, which names both authors, with
@@ -525,15 +537,20 @@ fn control_scenario(seed_value: u64, seen: &mut Outcomes, facets: &mut Facets) {
                         reached("an op already admitted beside one with an effect");
                     }
                 }
-                for (op, id) in ops.iter().zip(&ids) {
+                for ((op, id), flag) in ops.iter().zip(&ids).zip(flags) {
                     // Nothing covers a new op, so any other head is beside it.
-                    let heads = oracle::World::heads(&case.dag(on, op.target));
-                    if !held.contains(id) && heads.len() > 1 {
+                    let mut view = case.dag(on, op.target);
+                    if !held.contains(id) && oracle::World::heads(&view).len() > 1 {
                         reached("concurrent with an op of C");
                     }
                     let Target::Doc(doc) = op.target else {
                         continue;
                     };
+                    let len = oracle::World::text(&view).len();
+                    view.remove(id);
+                    if flag.1 && len == oracle::World::text(&view).len() {
+                        reached("a document changed at the same length");
+                    }
                     match (live(&before, doc), live(&after, doc)) {
                         (true, true) => {}
                         (true, false) => reached("a document live before only"),
@@ -643,6 +660,7 @@ fn undo_and_redo_against_oracle() {
         "signed under the undo levels alone",
         "one DAG changed, another not",
         "no visible effect",
+        "a document changed at the same length",
         "committed on the proposal",
         "several heads",
         "concurrent with an op of C",
