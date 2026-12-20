@@ -338,6 +338,102 @@ fn over_pair(f: impl Future<Output = ()>) {
 
 #[cfg(unix)]
 #[test]
+fn reject_before_connect() {
+    use deve_protocol::transport::Error as TransportError;
+    over_pair(async {
+        let limits = HostLimits::default();
+        let (io, other) = tokio::net::UnixStream::pair().unwrap();
+        server::reject(other, &limits).await.unwrap();
+        let result = Client::connect(io, &limits, context().repo, context().instance).await;
+        assert!(
+            matches!(result, Err(Failure::Transport(TransportError::Busy))),
+            "{:?}",
+            result.err()
+        );
+
+        // Neither a broken pipe alone nor another HTTP error means Busy.
+        use tokio::io::AsyncWriteExt;
+        for response in ["", "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n"] {
+            let (io, mut other) = tokio::net::UnixStream::pair().unwrap();
+            other.write_all(response.as_bytes()).await.unwrap();
+            drop(other);
+            let result = Client::connect(io, &limits, context().repo, context().instance).await;
+            assert!(matches!(
+                result,
+                Err(Failure::Transport(TransportError::Socket(_)))
+            ));
+        }
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn local_size() {
+    over_pair(async {
+        let (io, other) = tokio::net::UnixStream::pair().unwrap();
+        let (tx, rx) = server::channel();
+        let (h, mut jobs) = host();
+        let permit = Admission::new(HostLimits::default())
+            .unwrap()
+            .reserve()
+            .unwrap();
+        let task = tokio::spawn(server::serve(other, permit, context(), h, rx));
+        let mut limits = HostLimits::default();
+        limits.wire.message_bytes = 1024;
+        let mut c = Client::connect(io, &limits, context().repo, context().instance)
+            .await
+            .unwrap();
+        let host = async {
+            let Some(Job::Open(t)) = jobs.recv().await else {
+                panic!()
+            };
+            assert_eq!(t.id(), "1");
+            tx.send(Completion::Opened(t, None)).unwrap();
+            assert!(matches!(jobs.recv().await, Some(Job::Proof(..))));
+            let Some(Job::Bind(t, _)) = jobs.recv().await else {
+                panic!()
+            };
+            assert_eq!(t.id(), "2");
+            tx.send(Completion::Bound(t)).unwrap();
+        };
+        let peer = async {
+            let Call::Hello(mut big) = hello() else {
+                unreachable!()
+            };
+            big.client.name = "x".repeat(1024).into();
+            assert!(matches!(
+                c.call(&Call::Hello(big)).await,
+                Err(Failure::Size)
+            ));
+            assert!(matches!(
+                c.call(&hello()).await.unwrap(),
+                Response::Result(Reply::Hello(_))
+            ));
+            // The peer's advertised limit is larger. A local refusal must
+            // still leave the ID and the right to bind untouched.
+            let write = Call::EntrySubmit(EntrySubmit {
+                creating_key: context().host_key,
+                request_id: [0; 16],
+                digest: [0; 32],
+                repo: context().repo,
+                frames: Frames::new([&[0; 1024][..]]).unwrap(),
+            });
+            assert!(matches!(c.call(&write).await, Err(Failure::Size)));
+            assert!(matches!(
+                c.bind(context().host_key, |_| Some(Signature([1; 64])))
+                    .await
+                    .unwrap(),
+                Response::Result(Reply::SessionBind(_))
+            ));
+        };
+        futures_util::future::join(host, peer).await;
+        tx.send(Completion::Close(Stop::Clean)).unwrap();
+        task.await.unwrap().unwrap();
+    });
+}
+
+#[cfg(unix)]
+#[test]
 fn identity_mismatch() {
     over_pair(async {
         for (repo, instance) in [

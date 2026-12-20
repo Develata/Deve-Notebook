@@ -9,6 +9,10 @@ use deve_protocol::{
 };
 use io_support::*;
 use serde_json::{Value, json};
+use std::{
+    pin::Pin,
+    task::{Context, Poll},
+};
 use tokio::{
     io::{self, AsyncReadExt, AsyncWriteExt, DuplexStream},
     sync::mpsc,
@@ -191,7 +195,43 @@ fn client_upgrade() {
             Err(Failure::Transport(transport::Error::Busy))
         ));
         busy.await.unwrap();
+
+        // Even a correct 101 must not hide a failed upgrade flush.
+        let p = pair(HostLimits::default(), 1024);
+        let (read, write) = io::split(p.io);
+        let result = Client::connect(
+            io::join(read, BrokenFlush(write)),
+            &HostLimits::default(),
+            context().repo,
+            context().instance,
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(Failure::Transport(transport::Error::Socket(_)))
+        ));
+        assert!(matches!(
+            p.task.await.unwrap(),
+            Err(DriverError::Transport(_))
+        ));
     });
+}
+
+struct BrokenFlush(io::WriteHalf<DuplexStream>);
+impl io::AsyncWrite for BrokenFlush {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.0).poll_write(cx, bytes)
+    }
+    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()))
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_shutdown(cx)
+    }
 }
 
 #[test]

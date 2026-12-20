@@ -12,7 +12,6 @@ pub struct Client<S> {
     socket: Option<Socket<S>>,
     session: Session,
     text: Option<transport::Text>,
-    max: usize,
 }
 impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     /// Negotiate deve.v1. The first call must be hello.
@@ -28,9 +27,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         let socket = Socket::upgrade(io, limits, false).await?;
         Ok(Self {
             socket: Some(socket),
-            session: Session::new(repo, instance),
+            session: Session {
+                local_max: limits.wire.message_bytes as usize,
+                ..Session::new(repo, instance)
+            },
             text: None,
-            max: limits.wire.message_bytes as usize,
         })
     }
     /// Send one typed request.
@@ -49,9 +50,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     }
     async fn round(&mut self, payload: String) -> Result<Response<'_>, Failure> {
         let mut socket = self.socket.take().ok_or(Failure::State)?;
-        if payload.len() > self.max {
-            return Err(Failure::Size);
-        }
         self.text = None;
         let text = socket.exchange(payload).await?;
         let response = self.session.receive(self.text.insert(text))?;

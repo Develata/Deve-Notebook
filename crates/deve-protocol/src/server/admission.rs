@@ -29,16 +29,17 @@ fn take(counter: &AtomicU64, amount: u64) -> bool {
 }
 
 impl Admission {
-    /// Since every connection costs the same, one atomic counter enforces both bounds.
+    /// Reserve the decode peak at startup. All connections share one I/O
+    /// thread, so the remaining bytes buy equal slots up to the count limit.
     pub fn new(limits: HostLimits) -> Result<Self, InvalidLimits> {
         if !limits.valid() {
             return Err(InvalidLimits);
         }
-        let per_connection = limits
-            .reservation_bytes()
-            .checked_add(DECODE_PEAK_BYTES)
+        let remaining = limits
+            .connection_bytes
+            .checked_sub(DECODE_PEAK_BYTES)
             .ok_or(InvalidLimits)?;
-        let slots = (limits.connection_bytes / per_connection).min(limits.connections.into());
+        let slots = (remaining / limits.reservation_bytes()).min(limits.connections.into());
         Ok(Self {
             budget: Arc::new(Budget {
                 slots: AtomicU64::new(slots),

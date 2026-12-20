@@ -62,6 +62,7 @@ pub struct Session {
     repo: RepoId,
     instance: Bytes,
     peer: Option<Peer>,
+    local_max: usize,
     next: u64,
     pending: Option<Pending>,
     closed: bool,
@@ -75,6 +76,7 @@ impl Session {
             repo,
             instance,
             peer: None,
+            local_max: MESSAGE_BYTES,
             next: 1,
             pending: None,
             closed: false,
@@ -84,6 +86,11 @@ impl Session {
     /// Limits negotiated by hello.
     pub fn limits(&self) -> Option<&Limits> {
         self.peer.as_ref().map(|p| &p.limits)
+    }
+    fn message_limit(&self) -> usize {
+        self.limits().map_or(self.local_max, |w| {
+            self.local_max.min(w.message_bytes as usize)
+        })
     }
     /// Whether further calls are forbidden.
     pub fn closed(&self) -> bool {
@@ -123,11 +130,7 @@ impl Session {
         }
         let id = self.next.to_string();
         let message = Outgoing::Call(&id, call);
-        if message.encoded_len()
-            > self
-                .limits()
-                .map_or(MESSAGE_BYTES, |w| w.message_bytes as usize)
-        {
+        if message.encoded_len() > self.message_limit() {
             return Err(Failure::Size);
         }
         let payload = message.to_json();
@@ -151,11 +154,7 @@ impl Session {
     }
     fn accept<'a>(&mut self, text: &'a str) -> Result<Response<'a>, Failure> {
         let pending = self.pending.take().ok_or(Failure::Protocol)?;
-        if text.len()
-            > self
-                .limits()
-                .map_or(MESSAGE_BYTES, |w| w.message_bytes as usize)
-        {
+        if text.len() > self.message_limit() {
             return Err(Failure::Protocol);
         }
         match json::incoming(text).map_err(|_| Failure::Protocol)? {

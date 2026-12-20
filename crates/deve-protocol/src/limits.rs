@@ -3,7 +3,9 @@ use deve_model::wire::{Limits, MESSAGE_BYTES};
 
 const KIB: u64 = 1024;
 const MIB: u64 = 1024 * KIB;
-/// Maximum transient storage for a single JSON decode (model memory tests).
+/// Reserved once per host for the one I/O thread (D76, json_memory_bounds).
+/// Drop the decoded call and scratch before waiting. Any retained job data
+/// belongs to the connection's call budget.
 pub const DECODE_PEAK_BYTES: u64 = 20 * MIB;
 pub(crate) const REQUEST_BYTES: u32 = 16 << 20;
 pub(crate) const PARTS: usize = 64;
@@ -15,7 +17,7 @@ pub struct HostLimits {
     pub wire: Limits,
     /// Simultaneous reservations, including disconnected jobs.
     pub connections: u32,
-    /// Total bytes available for those reservations.
+    /// Total bytes for the host decode peak and all connection reservations.
     pub connection_bytes: u64,
     /// Maximum outstanding tickets on one connection.
     pub calls: u32,
@@ -81,8 +83,7 @@ impl HostLimits {
     pub fn write_growth_bytes(&self) -> u64 {
         2 * self.write_buffer_bytes()
     }
-    /// Requested storage before admission adds the per-connection decode peak.
-    /// Assembly payload has a separate host budget.
+    /// Storage per connection, excluding shared decode and assembly payload budgets.
     pub fn reservation_bytes(&self) -> u64 {
         let message = u64::from(self.wire.message_bytes);
         let handshake = 64 * KIB;

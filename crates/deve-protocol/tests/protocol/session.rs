@@ -418,20 +418,34 @@ fn in_flight() {
     }
 }
 #[test]
-fn reservations() {
-    let cost = limits().reservation_bytes() + deve_protocol::limits::DECODE_PEAK_BYTES;
-    for (bytes, succeeds) in [(cost - 1, false), (cost, true)] {
-        let a = Admission::new(HostLimits {
-            connection_bytes: bytes,
+fn decode_charge() {
+    use deve_protocol::limits::DECODE_PEAK_BYTES;
+    let cost = limits().reservation_bytes();
+    let admission = |connection_bytes| {
+        Admission::new(HostLimits {
+            connection_bytes,
             ..limits()
         })
-        .unwrap();
-        assert_eq!(a.reserve().is_some(), succeeds);
+    };
+    assert!(admission(DECODE_PEAK_BYTES - 1).is_err());
+    assert!(admission(DECODE_PEAK_BYTES).unwrap().reserve().is_none());
+    for n in [1, 3] {
+        let exact = DECODE_PEAK_BYTES + n * cost;
+        for (bytes, expected) in [(exact, n), (exact - 1, n - 1)] {
+            let a = admission(bytes).unwrap();
+            let held: Vec<_> = std::iter::from_fn(|| a.reserve()).collect();
+            assert_eq!(held.len() as u64, expected, "budget={bytes}");
+        }
     }
-    for (connections, connection_bytes) in [(1, 3 * cost), (3, 2 * cost - 1)] {
+}
+
+#[test]
+fn reservations() {
+    let cost = limits().reservation_bytes();
+    for (connections, bytes) in [(1, 3 * cost), (3, 2 * cost - 1)] {
         let a = Admission::new(HostLimits {
             connections,
-            connection_bytes,
+            connection_bytes: deve_protocol::limits::DECODE_PEAK_BYTES + bytes,
             ..limits()
         })
         .unwrap();

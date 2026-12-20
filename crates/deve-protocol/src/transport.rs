@@ -98,7 +98,7 @@ pub(crate) struct Socket<S> {
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
     pub async fn upgrade(io: S, limits: &HostLimits, server: bool) -> Result<Self, Error> {
-        let io = Tracked::new(io, ms(limits.wire.read_deadline_ms));
+        let mut io = Tracked::new(io, ms(limits.wire.read_deadline_ms));
         let cfg = Some(config(limits));
         let mut ws = time::timeout(ms(limits.handshake_ms), async {
             if server {
@@ -124,6 +124,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
                 )
                 .await
             } else {
+                io.client_upgrade();
                 let mut req = "ws://localhost/".into_client_request()?;
                 req.headers_mut().insert(PROTOCOL, NAME.parse().unwrap());
                 let (ws, res) = client_async_with_config(req, io, cfg).await?;
@@ -136,7 +137,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
         })
         .await
         .map_err(|_| Error::Timeout("handshake"))??;
-        ws.get_mut().upgraded();
+        ws.get_mut().upgraded().map_err(WsError::Io)?;
         Ok(Self {
             ws,
             write: None,

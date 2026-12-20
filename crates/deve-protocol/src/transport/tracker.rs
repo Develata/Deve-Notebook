@@ -65,6 +65,8 @@ pub(super) struct Tracked<S> {
     pub deadline: Option<Instant>,
     paused: Option<Duration>,
     http: usize,
+    client_upgrade: bool,
+    write_error: Option<io::Error>,
     pub reads: usize,
 }
 
@@ -77,11 +79,33 @@ impl<S> Tracked<S> {
             deadline: None,
             paused: None,
             http: 0,
+            client_upgrade: false,
+            write_error: None,
             reads: usize::MAX,
         }
     }
-    pub fn upgraded(&mut self) {
+    pub fn client_upgrade(&mut self) {
+        self.client_upgrade = true;
+    }
+    // A host at capacity can send 503 and close before our first write.
+    // Defer a disconnect just long enough for the handshake parser to
+    // read the response under the original deadline. Never accept a 101
+    // after a failed request, or defer errors on WebSocket frames.
+    fn disconnected(&self, error: &io::Error) -> bool {
+        use io::ErrorKind::*;
+        self.client_upgrade
+            && matches!(
+                error.kind(),
+                BrokenPipe | ConnectionReset | ConnectionAborted | NotConnected
+            )
+    }
+    pub fn upgraded(&mut self) -> io::Result<()> {
+        self.client_upgrade = false;
         self.http = 4;
+        match self.write_error.take() {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
     }
     pub fn reading(&mut self, enabled: bool, now: Instant) {
         if enabled {
@@ -142,10 +166,25 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Tracked<S> {
         cx: &mut Context<'_>,
         bytes: &[u8],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.io).poll_write(cx, bytes)
+        match Pin::new(&mut self.io).poll_write(cx, bytes) {
+            Poll::Ready(Err(e)) if self.disconnected(&e) => {
+                self.write_error = Some(e);
+                Poll::Ready(Ok(bytes.len()))
+            }
+            result => result,
+        }
     }
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.io).poll_flush(cx)
+        if self.write_error.is_some() {
+            return Poll::Ready(Ok(()));
+        }
+        match Pin::new(&mut self.io).poll_flush(cx) {
+            Poll::Ready(Err(e)) if self.disconnected(&e) => {
+                self.write_error = Some(e);
+                Poll::Ready(Ok(()))
+            }
+            result => result,
+        }
     }
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.io).poll_shutdown(cx)

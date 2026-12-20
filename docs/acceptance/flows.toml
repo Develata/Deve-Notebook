@@ -7574,20 +7574,38 @@ tests = [
 
 [[flows]]
 id = "protocol_decode_charge"
-outcome = "Admission charges one decode peak per connection at the byte threshold."
+outcome = "Admission reserves one decode peak at host startup and admits exactly the connections that fit in the remaining bytes up to the count limit."
 surface = "library"
 audience = "both"
 phase = "2"
 due = "P6"
 spec = "docs/work/2-p6.md#Limits"
-quote = "it is decoded on arrival, inside its connection's reservation."
+quote = "Connections by count and bytes. Each reserves its worst case"
 covers = ["deve-protocol"]
 state = "required"
 mode = "automated"
 lane = "pr"
-control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Charge the decode peak twice and `session::reservations` fails." }
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Charge the decode peak per connection and `session::decode_charge` fails." }
 tests = [
-    { binary = "deve-protocol::protocol", test = "session::reservations" },
+    { binary = "deve-protocol::protocol", test = "session::decode_charge" },
+]
+
+[[flows]]
+id = "protocol_decode_once"
+outcome = "A suspended escaped hello and a dispatched maximum escaped edit each retain only codec storage plus small bookkeeping, and a second connection's worst capability list fits one decode peak above both codecs."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Limits"
+quote = "A single write is at most one message; it is decoded on arrival"
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Reuse one scratch across calls or hold the decoded `hello` until the author arrives and `decode_once` fails." }
+tests = [
+    { binary = "deve-protocol::decode_once", test = "decode_once" },
 ]
 
 [[flows]]
@@ -7634,7 +7652,7 @@ audience = "both"
 phase = "2"
 due = "P6"
 spec = "docs/work/2-p6.md#Limits"
-quote = "inside its connection's reservation."
+quote = "Keep charges until the last owner drops them"
 covers = ["deve-protocol"]
 state = "required"
 mode = "automated"
@@ -7700,7 +7718,7 @@ tests = [
 
 [[flows]]
 id = "protocol_busy"
-outcome = "The write-only refusal emits exactly the fixed empty HTTP 503. The client reports busy."
+outcome = "The write-only refusal emits the fixed empty HTTP 503 and the client reports Busy even if the host closed before the upgrade request."
 surface = "library"
 audience = "both"
 phase = "2"
@@ -7711,10 +7729,29 @@ covers = ["deve-protocol"]
 state = "required"
 mode = "automated"
 lane = "pr"
-control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Send HTTP 502 at capacity and `upgrade_and_limit` fails." }
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Return the upgrade write error before reading the 503 and `reject_before_connect` fails." }
 tests = [
     { binary = "deve-protocol::driver", test = "upgrade_and_limit" },
     { binary = "deve-protocol::driver", test = "client_upgrade" },
+    { binary = "deve-protocol::client", test = "reject_before_connect" },
+]
+
+[[flows]]
+id = "protocol_client_size"
+outcome = "The client refuses oversized local messages before and after hello without consuming the connection, a call ID or the right to bind."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#4.1 The JSON-RPC profile (Q7)"
+quote = "2 MiB per message and per frame, inbound and outbound"
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Ignore the local send limit and `local_size` fails." }
+tests = [
+    { binary = "deve-protocol::client", test = "local_size" },
 ]
 
 [[flows]]
@@ -7940,8 +7977,8 @@ surface = "library"
 audience = "both"
 phase = "2"
 due = "P6"
-spec = "docs/work/2-p6.md#Part 1, the typed messages and the codec"
-quote = "The client uses `json::incoming` and `ResultMessage::decode` with the original method."
+spec = "docs/work/2-p6-wire.md#The order of checks"
+quote = "An ID is in flight until its response has been handed to the transport."
 covers = ["deve-protocol"]
 state = "required"
 mode = "automated"

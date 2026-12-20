@@ -68,7 +68,7 @@ proptest! {
             data.push((bytes.len(),sizes.iter().sum::<usize>()));
         }
         let mut stream = Tracked::new(tokio::io::join(Feed(&[]),tokio::io::sink()),Duration::from_secs(1));
-        stream.upgraded();
+        stream.upgraded().unwrap();
         let mut ws = WebSocketStream::from_raw_socket(stream,if masked {Role::Server} else {Role::Client},None).now_or_never().unwrap();
         let mut offset=0;
         let mut seen=0;

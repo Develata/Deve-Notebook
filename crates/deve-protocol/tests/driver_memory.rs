@@ -11,16 +11,10 @@ use deve_protocol::{
 };
 use io_support::*;
 use std::sync::atomic::Ordering::Relaxed;
-use tokio::io::{self, AsyncReadExt};
+#[path = "io_support/memory.rs"]
+mod memory;
+use memory::*;
 
-fn full(mut text: String) -> Vec<u8> {
-    text.extend(std::iter::repeat_n(' ', M - text.len()));
-    masked(129, text.as_bytes())
-}
-fn stream(data: &[u8]) -> impl io::AsyncRead + io::AsyncWrite + Unpin + '_ {
-    // A separate read for HTTP, exactly as after a successful upgrade.
-    io::join(HTTP.as_bytes().chain(data), io::sink())
-}
 #[test]
 fn driver_peak() {
     runtime().block_on(async {
@@ -35,10 +29,7 @@ fn driver_peak() {
         let name = r"\n".repeat((M - HELLO.len()) / 2);
         let mut first = full(HELLO.replace(r#""name":"""#, &format!(r#""name":"{name}""#)));
         first.extend(full(STATUS.into()));
-        // Same maximum empty-string list as deve-model/tests/memory.rs.
-        // This decodes successfully, then fails the capability check.
-        let count = (M - HELLO.len() + 1) / 3;
-        let second = full(HELLO.replace("[]", &format!("[{}\"\"]", "\"\",".repeat(count - 1))));
+        let second = worst_hello();
         let (h1, mut jobs) = host();
         let (h2, mut other) = host();
         let (tx, rx) = channel();
