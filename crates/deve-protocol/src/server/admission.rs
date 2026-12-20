@@ -31,6 +31,7 @@ fn take(counter: &AtomicU64, amount: u64) -> bool {
 impl Admission {
     /// Reserve the decode peak at startup. All connections share one I/O
     /// thread, so the remaining bytes buy equal slots up to the count limit.
+    /// A host that decodes on more than one thread must reserve one peak for each.
     pub fn new(limits: HostLimits) -> Result<Self, InvalidLimits> {
         if !limits.valid() {
             return Err(InvalidLimits);

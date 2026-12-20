@@ -8,7 +8,9 @@ const MIB: u64 = 1024 * KIB;
 /// Below 128 KiB it adds 8 bytes and rounds up to 16 bytes (minimum 32).
 /// At or above 128 KiB it adds 16 bytes and rounds up to 16 KiB pages.
 /// A duplicate envelope with a long escaped key peaks at 8,404,992 bytes.
-/// The test requires at least 64 KiB of headroom.
+/// The test requires at least 64 KiB of headroom. The bound is on live blocks:
+/// what the allocator keeps after a free, and the process's RSS, are measured
+/// at part 9 on the real artifact (D68).
 ///
 /// Drop the decoded call and scratch before waiting. Any retained job data
 /// belongs to the connection's call budget.

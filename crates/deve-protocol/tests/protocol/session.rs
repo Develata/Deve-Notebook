@@ -421,6 +421,8 @@ fn in_flight() {
 fn decode_charge() {
     use deve_protocol::limits::DECODE_PEAK_BYTES;
     assert_eq!(DECODE_PEAK_BYTES, 9 << 20); // deve-model's json_memory_bounds
+    // Its worst modelled peak, 8,404,992, plus the 64 KiB it must keep free.
+    const { assert!(DECODE_PEAK_BYTES >= 8_404_992 + (64 << 10)) };
     let cost = HostLimits::default().reservation_bytes();
     let admission = |connection_bytes| {
         Admission::new(HostLimits {

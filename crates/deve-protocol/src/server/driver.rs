@@ -106,6 +106,9 @@ pub async fn reject(
 
 /// Upgrade and run until termination. Cancellation drops the inbox, codec,
 /// session (notifying the host) and guard. Outstanding tickets still own admission.
+///
+/// Every `serve` that shares one [`Admission`] must run on one thread: the host
+/// reserves a single decode, and two threads could decode at once.
 pub async fn serve<S: AsyncRead + AsyncWrite + Unpin, H: Host>(
     io: S,
     reservation: Reservation,
