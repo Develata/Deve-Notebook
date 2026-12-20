@@ -1,6 +1,15 @@
 # Source of flow-to-verification bindings. See README.md for the schema.
 due = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5", "P5-6", "P5-7", "P6", "P7", "P8"]
 closed = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5"]
+obligations = [
+  { spec = "docs/work/2-p6-wire.md", kind = "headings", prefix = "Method", surface = "ipc" },
+  { spec = "docs/work/2-p6-wire.md", kind = "headings", prefix = "Push", surface = "ipc" },
+  { spec = "docs/work/2-p6-wire.md#Errors", kind = "table", column = "Code" },
+  { spec = "docs/work/2-p6-wire.md#Type `EndpointReason`", kind = "table", column = "Start code" },
+  { spec = "crates/deve-model/src/code.rs#codes!", kind = "literals" },
+  { spec = "docs/work/2.md#Gate map", kind = "table", column = "Gate" },
+  { spec = "docs/work/2-p6.md#Scope", kind = "table", column = "#" },
+]
 
 # Existing library and process test bindings
 
@@ -17,11 +26,6 @@ covers = ["C3"]
 state = "required"
 mode = "automated"
 lane = "pr"
-inputs = [
-  "docs/research/2026-11-24-b5-vectors/vectors.json",
-  "docs/research/2026-12-02-s2-vectors/vectors.json",
-  "docs/research/2026-12-15-p5-vectors/vectors.json",
-]
 tests = [{ binary = "deve-model::command_form", test = "command_form_p5_catalog_vectors" }]
 
 [[flows]]
@@ -38,9 +42,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-crdt/testkit"]
-inputs = [
-  "docs/research/2026-12-15-p5-vectors/vectors_item6.json",
-]
 tests = [{ binary = "deve-crdt::text_differential", test = "reference_and_egwalker_agree" }]
 
 [[flows]]
@@ -57,9 +58,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-crdt/testkit"]
-inputs = [
-  "docs/research/2026-12-15-p5-vectors/vectors_item6.json",
-]
 tests = [
   { binary = "deve-crdt::exhaustive", test = "text_every_history_up_to_3_events_with_every_text" },
   { binary = "deve-crdt::exhaustive", test = "text_every_4_event_history_shard_0" },
@@ -80,9 +78,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-crdt/testkit"]
-inputs = [
-  "docs/research/2026-12-15-p5-vectors/vectors_item6.json",
-]
 tests = [
   { binary = "deve-crdt::exhaustive", test = "tree_every_history_up_to_4_moves_shard_0" },
   { binary = "deve-crdt::exhaustive", test = "tree_every_history_up_to_4_moves_shard_1" },
@@ -103,12 +98,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-ledger/store", "deve-ledger/testkit"]
-inputs = [
-  "docs/research/2026-11-24-b5-vectors/vectors.json",
-  "docs/research/2026-11-24-b5-vectors/vectors_b7.json",
-  "docs/research/2026-12-02-s2-vectors/vectors.json",
-  "docs/research/2026-12-05-s1-record-vectors/vectors.json",
-]
 tests = [{ binary = "deve-ledger::command", test = "transaction::command_rows_commit_refuse_retry_already_achieved_and_alias" }]
 
 [[flows]]
@@ -142,7 +131,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::views", test = "commits::views_random_delivery_commit_condition_v" },
   { binary = "deve-core::views", test = "commits::views_historical_pages_share_budget_and_skip_commits" },
@@ -162,7 +150,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::views", test = "reads::views_closure_crosses_invisible_dependencies" },
   { binary = "deve-core::views", test = "reads::views_closure_first_and_branch_theorem" },
@@ -183,7 +170,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_closure_first_and_branch_theorem" }]
 
 [[flows]]
@@ -200,7 +186,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "commits::views_historical_pages_share_budget_and_skip_commits" }]
 
 [[flows]]
@@ -212,12 +197,11 @@ phase = "2"
 due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "`tree.resolve` (raw components, `AmbiguousPath` with every candidate)"
-covers = ["R4", "tree.resolve"]
+covers = ["R4", "tree.resolve", "AmbiguousPath"]
 state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_tree_resolution_ambiguity_and_checkout" }]
 
 [[flows]]
@@ -229,12 +213,11 @@ phase = "2"
 due = "P5-5"
 spec = "docs/work/2-s2.md#§7 Names and paths (D48)"
 quote = "Each level looks up `(parent_id, name's raw UTF-8 bytes)`."
-covers = ["R4", "tree.resolve"]
+covers = ["R4", "tree.resolve", "InvalidPath", "PathNotFound", "PathNotADirectory"]
 state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::views", test = "pages::views_tree_resolve_and_list_directory_children" },
   { binary = "deve-core::views", test = "pages::views_tree_resolve_errors_and_trash" },
@@ -254,7 +237,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_governance_anchor_versions_and_inclusion" }]
 
 [[flows]]
@@ -271,7 +253,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_governance_anchor_versions_and_inclusion" }]
 
 [[flows]]
@@ -288,7 +269,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_governance_anchor_versions_and_inclusion" }]
 
 [[flows]]
@@ -300,12 +280,11 @@ phase = "2"
 due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "against `view.get` on that branch (`AnchorBranchMismatch`)"
-covers = ["R4", "R9"]
+covers = ["R4", "R9", "UnknownAnchor", "AnchorBranchMismatch"]
 state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_governance_anchor_versions_and_inclusion" }]
 
 [[flows]]
@@ -322,7 +301,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_anchor_list_filters_foreign_cut_and_branch_version" }]
 
 [[flows]]
@@ -334,12 +312,11 @@ phase = "2"
 due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "D36's order `NotInPast → NotAntichain → NotVisible`"
-covers = ["R4", "D36"]
+covers = ["R4", "D36", "InvalidAnchor:NotInPast", "InvalidAnchor:NotAntichain", "InvalidAnchor:NotVisible"]
 state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_d36_anchor_first_error_order" }]
 
 [[flows]]
@@ -356,7 +333,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_governance_anchor_versions_and_inclusion" }]
 
 [[flows]]
@@ -373,7 +349,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::views", test = "reads::views_anchor_tip_ledger_maximality_and_fixed_pages" },
   { binary = "deve-core::views", test = "pages::views_grants_tip_pages_keep_governance_heads" },
@@ -393,7 +368,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::views", test = "pages::views_history_tip_append_and_rebuild_to_end" },
   { binary = "deve-core::views", test = "pages::views_history_intent_undo_delete_and_split_revert" },
@@ -415,7 +389,6 @@ mode = "automated"
 lane = "pr"
 legacy = ["STORE-005"]
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_closure_first_and_branch_theorem" }]
 
 [[flows]]
@@ -432,7 +405,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_history_positions_heights_and_rebuild" }]
 
 [[flows]]
@@ -449,7 +421,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_alias_cursor_and_receipt_pages" }]
 
 [[flows]]
@@ -466,7 +437,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_next_base_after_synthetic_cross_dag_undo_and_resend" }]
 
 [[flows]]
@@ -483,7 +453,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::views", test = "commits::views_three_branches_consume_one_commit_and_rope_edits" },
   { binary = "deve-core::views", test = "commits::views_random_delivery_commit_condition_v" },
@@ -499,12 +468,11 @@ phase = "2"
 due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "nothing for receipts, duplicates, waiting, rejections, aliases, \"already achieved\", a failed trial"
-covers = ["V1", "T3"]
+covers = ["V1", "T3", "SignRefused"]
 state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "commits::views_events_exclude_failed_trial_waiting_receipts_duplicates_and_aliases" }]
 
 [[flows]]
@@ -521,7 +489,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "commits::views_stale_version_proof_is_rejected" }]
 
 [[flows]]
@@ -533,12 +500,11 @@ phase = "2"
 due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "this call answers `StoreCorrupt`, later calls `StoreStopped`"
-covers = ["V1"]
+covers = ["V1", "StoreCorrupt", "StoreStopped"]
 state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "commits::views_second_update_corruption_stops_without_partial_events" }]
 
 [[flows]]
@@ -555,7 +521,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "commits::views_second_update_io_stops_without_partial_events" }]
 
 # The signed host pipeline and the all-target dependency clause have separate verdicts.
@@ -656,7 +621,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_next_base_projections_and_scope_reuse" }]
 
 [[flows]]
@@ -673,7 +637,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_next_base_projections_and_scope_reuse" }]
 
 [[flows]]
@@ -685,12 +648,11 @@ phase = "2"
 due = "P5-5"
 spec = "docs/work/2-p5.md#P5-5: `deve-core`, views and reads"
 quote = "`{g7}` reused as a branch read's `at` is `UnknownBase`"
-covers = ["R9", "identity.grants"]
+covers = ["R9", "identity.grants", "UnknownBase"]
 state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_governance_anchor_versions_and_inclusion" }]
 
 [[flows]]
@@ -707,7 +669,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_anchor_tip_ledger_maximality_and_fixed_pages" }]
 
 [[flows]]
@@ -724,7 +685,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 heavy = true
 tests = [{ binary = "deve-core::views", test = "reads::views_anchor_tip_v2_width" }]
 
@@ -742,7 +702,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_anchor_tip_ledger_maximality_and_fixed_pages" }]
 
 [[flows]]
@@ -759,7 +718,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_anchor_list_filters_foreign_cut_and_branch_version" }]
 
 [[flows]]
@@ -776,7 +734,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_governance_anchor_versions_and_inclusion" }]
 
 [[flows]]
@@ -793,7 +750,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_governance_anchor_versions_and_inclusion" }]
 
 [[flows]]
@@ -810,7 +766,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::views", test = "pages::views_grants_tip_pages_keep_governance_heads" },
   { binary = "deve-core::views", test = "pages::views_grants_rejects_unadmitted_frontier_head" },
@@ -831,7 +786,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "edit::state::all_noop_equal_whole_and_next_base_achieved" },
 ]
@@ -851,7 +805,6 @@ mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
 tests = [{ binary = "deve-core::views", test = "reads::views_next_base_projections_and_scope_reuse" }]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 
 [[flows]]
 id = "engine_no_event_receipt"
@@ -867,7 +820,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "commits::views_events_exclude_failed_trial_waiting_receipts_duplicates_and_aliases" }]
 
 [[flows]]
@@ -884,7 +836,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "commits::views_events_exclude_failed_trial_waiting_receipts_duplicates_and_aliases" }]
 
 [[flows]]
@@ -901,7 +852,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "commits::views_events_exclude_failed_trial_waiting_receipts_duplicates_and_aliases" }]
 
 [[flows]]
@@ -918,7 +868,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "commits::views_events_exclude_failed_trial_waiting_receipts_duplicates_and_aliases" }]
 
 [[flows]]
@@ -935,7 +884,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "commits::views_events_exclude_failed_trial_waiting_receipts_duplicates_and_aliases" }]
 
 [[flows]]
@@ -952,7 +900,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "commits::views_events_exclude_failed_trial_waiting_receipts_duplicates_and_aliases" }]
 
 [[flows]]
@@ -969,7 +916,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "commits::views_no_visible_tree_change_advances_version" }]
 
 [[flows]]
@@ -986,7 +932,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_governance_anchor_versions_and_inclusion" }]
 
 [[flows]]
@@ -1003,7 +948,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::views", test = "pages::views_tree_list_name_bytes_and_id_ties" },
   { binary = "deve-core::views", test = "pages::views_tree_list_pages_match_sorted_children" },
@@ -1025,7 +969,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "pages::views_rope_checkout_partial_runs_and_utf8" }]
 
 [[flows]]
@@ -1042,7 +985,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::views", test = "pages::views_tree_snapshot_and_checkout_by_id" },
   { binary = "deve-core::views", test = "pages::views_random_tree_pages_match_sorted_nodes" },
@@ -1062,7 +1004,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_alias_cursor_and_receipt_pages" }]
 
 [[flows]]
@@ -1079,7 +1020,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_alias_cursor_and_receipt_pages" }]
 
 [[flows]]
@@ -1096,7 +1036,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_request_status_in_creating_key_namespace" }]
 
 [[flows]]
@@ -1113,7 +1052,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_request_status_in_creating_key_namespace" }]
 
 [[flows]]
@@ -1125,12 +1063,11 @@ phase = "2"
 due = "P5-5"
 spec = "docs/work/2-s2.md#1.5 Settlement outcomes"
 quote = "- `RequestConflict`;"
-covers = ["C2", "request.status"]
+covers = ["C2", "request.status", "RequestConflict"]
 state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_request_status_in_creating_key_namespace" }]
 
 [[flows]]
@@ -1147,7 +1084,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_request_status_in_creating_key_namespace" }]
 
 [[flows]]
@@ -1164,7 +1100,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::views", test = "reads::views_request_detail_skips_inline_ops" },
   { binary = "deve-core::views", test = "reads::views_request_detail_inline_boundary" },
@@ -1185,7 +1120,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_next_base_projections_and_scope_reuse" }]
 
 [[flows]]
@@ -1202,7 +1136,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_next_base_projections_and_scope_reuse" }]
 
 [[flows]]
@@ -1219,7 +1152,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_next_base_projections_and_scope_reuse" }]
 
 [[flows]]
@@ -1236,7 +1168,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "commits::views_three_branches_consume_one_commit_and_rope_edits" }]
 
 [[flows]]
@@ -1253,7 +1184,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "pages::views_inclusion_tip_early_concurrent_and_rebuild" }]
 
 [[flows]]
@@ -1270,7 +1200,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "pages::views_inclusion_tip_early_concurrent_and_rebuild" }]
 
 [[flows]]
@@ -1287,7 +1216,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "reads::views_next_base_after_synthetic_cross_dag_undo_and_resend" }]
 
 [[flows]]
@@ -1304,7 +1232,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [{ binary = "deve-core::views", test = "pages::views_history_tip_append_and_rebuild_to_end" }]
 
 [[flows]]
@@ -1320,11 +1247,6 @@ covers = ["branch.alias.list", "alias-fingerprint"]
 state = "required"
 mode = "automated"
 lane = "pr"
-inputs = [
-  "docs/research/2026-11-24-b5-vectors/vectors.json",
-  "docs/research/2026-12-02-s2-vectors/vectors.json",
-  "docs/research/2026-12-15-p5-vectors/vectors.json",
-]
 tests = [{ binary = "deve-model::command_form", test = "alias_fingerprint_p5_vectors" }]
 
 # P5-6 — Engine commands
@@ -1357,7 +1279,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "signing::grant_selection_least_not_dominated" },
 ]
@@ -1371,12 +1292,11 @@ phase = "2"
 due = "P5-6"
 spec = "docs/work/2-p5.md#Authorization and signing (6a)"
 quote = "a host-key session and the bound author, else `CommandNeedsHostSession` or `AuthorNotBound`"
-covers = ["C4"]
+covers = ["C4", "CommandNeedsHostSession", "AuthorNotBound"]
 state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "signing::session_checks" },
 ]
@@ -1390,12 +1310,11 @@ phase = "2"
 due = "P5-6"
 spec = "docs/work/2-p5.md#Authorization and signing (6a)"
 quote = "`valid(g) ⇔ ⌊now_ms / 1000⌋ < g.lease_term`, or `lease_term = 0`"
-covers = ["C4", "T8"]
+covers = ["C4", "T8", "SigningRefused:LeaseExpired"]
 state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "signing::lease_deadline_after_restart" },
 ]
@@ -1414,7 +1333,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "signing::leased_op_delivered_after_deadline" },
 ]
@@ -1428,12 +1346,11 @@ phase = "2"
 due = "P5-6"
 spec = "docs/work/2-p5.md#Authorization and signing (6a)"
 quote = "None left, one excluded only for want of a clock: `ClockUnavailable`"
-covers = ["C4", "T7"]
+covers = ["C4", "T7", "ClockUnavailable"]
 state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "signing::clock_unavailable_unrecorded" },
 ]
@@ -1452,7 +1369,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "settle::resend_after_commit_before_reply" },
 ]
@@ -1466,12 +1382,11 @@ phase = "2"
 due = "P5-6"
 spec = "docs/work/2-p5.md#Scope"
 quote = "the same ID with other content or target"
-covers = ["A1", "C2", "T1"]
+covers = ["A1", "C2", "T1", "RequestConflict"]
 state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "settle::request_id_conflict" },
 ]
@@ -1490,7 +1405,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "settle::refused_resend_after_reopen" },
 ]
@@ -1509,7 +1423,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "tree_change::rename_keeps_doc_id_and_current_parent" },
 ]
@@ -1528,7 +1441,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "edit::stale_disjoint_edit" },
 ]
@@ -1547,7 +1459,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "edit::detail::stale_overlap" },
 ]
@@ -1566,7 +1477,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 control = { spec = "docs/work/2-p5.md#The oracle (Claude) and the tests", quote = "no branch filter (`zabM`)" }
 tests = [
   { binary = "deve-core::commands", test = "edit::stale_k1_delete" },
@@ -1581,12 +1491,11 @@ phase = "2"
 due = "P5-6"
 spec = "docs/work/2-s2.md#2.1 Versions and the base"
 quote = "when the exact `parents` and the required witnesses leave no room for even one scalar, the command is refused before signing, and the draft is kept"
-covers = ["C1", "G9"]
+covers = ["C1", "G9", "BaseNotRepresentable"]
 state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "edit::state::priority_g9_and_late_refusal" },
 ]
@@ -1605,7 +1514,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 control = { spec = "docs/work/2-p5.md#P5-6 step 3, `doc.edit` (2026-12-19)", quote = "The request's L heads as text `parents`" }
 tests = [
   { binary = "deve-core::commands", test = "edit::g9_exact_parents_and_stale_closure" },
@@ -1625,7 +1533,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "edit::detail::conflict_detail_pages" },
 ]
@@ -1644,7 +1551,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "edit::text::chunk_chain_then_earlier_splice" },
   { binary = "deve-core::commands", test = "edit::text::chunked_insert" },
@@ -1659,12 +1565,11 @@ phase = "2"
 due = "P5-6"
 spec = "docs/work/2-p5.md#Scope"
 quote = "after the host's grant is revoked, an old-base command signs nothing, with or without `--merge`"
-covers = ["C4", "T2"]
+covers = ["C4", "T2", "SigningRefused:Revoked"]
 state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "edit::state::revocation_stops_signing_and_achieved_authorization" },
 ]
@@ -1683,7 +1588,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "signing::receipt_after_revocation" },
 ]
@@ -1697,12 +1601,11 @@ phase = "2"
 due = "P5-6"
 spec = "docs/work/2-p5.md#Scope"
 quote = "Trial isolation in one surviving engine: a late `OutOfRange` on a parent the first op created"
-covers = ["T3"]
+covers = ["T3", "BadSignature", "CapacityExceeded"]
 state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "edit::trial::capacity_hold" },
   { binary = "deve-core::commands", test = "edit::trial::late_out_of_range" },
@@ -1724,7 +1627,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "settle::failed_entry_with_revocation_then_command_signs" },
 ]
@@ -1738,12 +1640,11 @@ phase = "2"
 due = "P5-6"
 spec = "docs/work/2-p5.md#Scope"
 quote = "a signer failure at the second and at the last frame"
-covers = ["T3"]
+covers = ["T3", "DeviceKeyUnavailable"]
 state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "edit::trial::signer_failure_last" },
   { binary = "deve-core::commands", test = "edit::trial::signer_failure_second" },
@@ -1763,7 +1664,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "tree_change::stale_delete_spares_replacement" },
 ]
@@ -1782,7 +1682,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "tree_change::priority::authorization_before_g9" },
   { binary = "deve-core::commands", test = "tree_change::priority::create_placement_before_kind_and_name" },
@@ -1822,7 +1721,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "tree_create::create_document" },
 ]
@@ -1841,7 +1739,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "tree_create::create_directory" },
 ]
@@ -1860,7 +1757,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "tree_change::move_follows_moved_destination" },
   { binary = "deve-core::commands", test = "tree_change::move_keeps_current_name" },
@@ -1880,7 +1776,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "tree_change::delete_live_node" },
 ]
@@ -1899,7 +1794,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "tree_change::restore_keeps_current_name" },
 ]
@@ -1918,7 +1812,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "anchor::ac1_ac2_ac3_bytes_and_reopen" },
   { binary = "deve-core::commands", test = "anchor::proposal_and_covered_grant" },
@@ -1933,12 +1826,11 @@ phase = "2"
 due = "P5-6"
 spec = "docs/work/2-p5.md#Tree, anchors, aliases (6c)"
 quote = "the CAS first, then authorization on the current branch, then on the target branch"
-covers = ["C5", "branch.alias.put", "branch.alias.remove"]
+covers = ["C5", "branch.alias.put", "branch.alias.remove", "AliasChanged"]
 state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "alias::compare_and_set" },
 ]
@@ -1999,7 +1891,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors_item6.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::oracle_commands", test = "edit::edit_against_oracle" },
   { binary = "deve-core::oracle_commands", test = "models::slide_model" },
@@ -2135,12 +2026,11 @@ phase = "2"
 due = "P5-6"
 spec = "docs/work/2-p5.md#Acceptance commands"
 quote = "each part's record lists its new tests"
-covers = ["deve-core"]
+covers = ["deve-core", "SigningRefused:NoGrant"]
 state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 control = { spec = "docs/work/2-p5.md#P5-6 step 1, the command path, `doc.create` and `dir.create` (2026-12-19)", quote = "A lease valid at its deadline second" }
 tests = [
   { binary = "deve-core::commands", test = "bootstrap::command_on_uninitialized_store" },
@@ -2198,12 +2088,11 @@ phase = "2"
 due = "P5-6"
 spec = "docs/work/2-s2.md#2.2 Text edits"
 quote = "is refused when the request is decoded, with `SplicesOutOfOrder`"
-covers = ["C6", "doc.edit"]
+covers = ["C6", "doc.edit", "SplicesOutOfOrder"]
 state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "decode::splices_out_of_order" },
   { binary = "deve-core::commands", test = "decode::splices_out_of_order_on_a_used_key" },
@@ -2218,12 +2107,11 @@ phase = "2"
 due = "P5-6"
 spec = "docs/work/2-s2.md#2.3 The document's state"
 quote = "it or an ancestor is unplaced, through undo"
-covers = ["C1", "C6", "doc.edit"]
+covers = ["C1", "C6", "doc.edit", "BaseConflict:MovedToTrash", "TargetTrashed", "TargetUnplaced"]
 state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "edit::state::priority_state" },
   { binary = "deve-core::commands", test = "edit::state::unplaced_self_and_ancestor_then_trashed" },
@@ -2243,7 +2131,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 control = { spec = "docs/work/2-p5.md#P5-6 step 3, `doc.edit` (2026-12-19)", quote = "`--merge` letting an ambiguous slide through" }
 tests = [
   { binary = "deve-core::commands", test = "edit::text::ambiguous_slide_range_boundaries_anchors_and_merge" },
@@ -2259,12 +2146,11 @@ phase = "2"
 due = "P5-6"
 spec = "docs/work/2-p5.md#P5-6 step 3, `doc.edit` (2026-12-19)"
 quote = "A `DiffDefect` is `CommandError::BuilderDefect`"
-covers = ["doc.edit"]
+covers = ["doc.edit", "BuilderDefect"]
 state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core", test = "command::edit::tests::diff_defect_aborts_without_stopping" },
 ]
@@ -2283,7 +2169,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors_item6.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 control = { spec = "docs/work/2-p5.md#P5-6 step 3, `doc.edit` (2026-12-19)", quote = "Intruders repeated in every enclosing hunk" }
 tests = [
   { binary = "deve-core::oracle_commands", test = "edit::edit_against_oracle" },
@@ -2309,7 +2194,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 control = { spec = "docs/work/2-p5.md#P5-6 step 4, tree commands, anchors and aliases (2026-12-20)", quote = "already achieved answered before authorization" }
 tests = [
   { binary = "deve-core::commands", test = "tree_change::states::achieved_needs_a_clock" },
@@ -2325,12 +2209,11 @@ phase = "2"
 due = "P5-6"
 spec = "docs/work/2-s2.md#2.5 Tree commands"
 quote = "refuse a new exact duplicate in the destination directory, excluding the node itself"
-covers = ["C6", "T8", "tree.rename", "tree.move", "tree.restore"]
+covers = ["C6", "T8", "tree.rename", "tree.move", "tree.restore", "NameExists"]
 state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core", test = "command::tree::holders_exclude_the_moving_node" },
   { binary = "deve-core::commands", test = "tree_change::priority::duplicate_in_the_current_parent_under_the_current_name" },
@@ -2351,7 +2234,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 control = { spec = "docs/work/2-p5.md#P5-6 step 4, tree commands, anchors and aliases (2026-12-20)", quote = "the anchor's Frontier reduced to its maxima" }
 tests = [
   { binary = "deve-core::commands", test = "anchor::non_antichain_rejected_in_signed_trial" },
@@ -2371,7 +2253,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 control = { spec = "docs/work/2-p5.md#P5-6 step 4, tree commands, anchors and aliases (2026-12-20)", quote = "a move into the node itself taken for no cycle" }
 tests = [
   { binary = "deve-core::oracle_commands", test = "change::aliases_against_oracle" },
@@ -2394,7 +2275,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "tree_change::states::proposal_commands_read_the_proposals_trees" },
 ]
@@ -2413,7 +2293,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "wide::concurrent_tree_heads_are_compared_once" },
 ]
@@ -2450,7 +2329,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core", test = "command::tree::holders_exclude_the_moving_node" },
   { binary = "deve-core::commands", test = "alias::al1_al2_al3" },
@@ -2546,7 +2424,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors_item6.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 control = { spec = "docs/work/2-p5.md#D70, the hidden-order query in runs (2026-12-20)", quote = "only the run's first interval taken" }
 tests = [
   { binary = "deve-core::oracle_commands", test = "models::partly_hidden_model" },
@@ -2566,7 +2443,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-crdt/testkit"]
-inputs = ["docs/research/2026-12-15-p5-vectors/vectors_item6.json"]
 control = { spec = "docs/work/2-p5.md#D70, the hidden-order query in runs (2026-12-20)", quote = "one run per character" }
 tests = [
   { binary = "deve-crdt", test = "text::reference::slot_tests::order_in_slot_lists_runs_not_characters" },
@@ -2589,7 +2465,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors_item6.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core", test = "command::edit::tests::diff_defect_aborts_without_stopping" },
   { binary = "deve-core", test = "command::edit::tests::slot_trigger_zero_and_shared_once" },
@@ -2670,7 +2545,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 control = { spec = "docs/work/2-p5.md#P5-6 branch A, the session (D69, 2026-12-19)", quote = "The author derived again at the cut" }
 tests = [
   { binary = "deve-core::commands", test = "session::another_key_has_no_author" },
@@ -2795,12 +2669,11 @@ phase = "2"
 due = "P5-6"
 spec = "docs/work/2-p5.md#The bootstrap rule (owner item 4 (b))"
 quote = "any other signed entry, and **every command**, is refused with `NotInitialized`"
-covers = ["C7"]
+covers = ["C7", "NotInitialized"]
 state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "bootstrap::command_on_uninitialized_store" },
 ]
@@ -2814,12 +2687,11 @@ phase = "2"
 due = "P5-6"
 spec = "docs/work/2-p5.md#The bootstrap rule (owner item 4 (b))"
 quote = "any other signed entry, and **every command**, is refused with `NotInitialized`"
-covers = ["C7"]
+covers = ["C7", "NotInitialized"]
 state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "bootstrap::entry_on_uninitialized_store" },
 ]
@@ -2838,7 +2710,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "bootstrap::genesis_only_entry_settles" },
 ]
@@ -2871,7 +2742,7 @@ phase = "2"
 due = "P5-6"
 spec = "docs/work/2-p5.md#The bootstrap rule (owner item 4 (b))"
 quote = "A rejected first genesis leaves the store not initialized"
-covers = ["C7"]
+covers = ["C7", "InitLedgerNotEmpty", "Malformed{grantee}"]
 state = "required"
 mode = "automated"
 lane = "pr"
@@ -2905,12 +2776,11 @@ phase = "2"
 due = "P5-6"
 spec = "docs/work/2-s2.md#6.3 Branch aliases (r2)"
 quote = "the write is refused with `AliasNotAuthorized{Revoked | LeaseExpired | NoGrant}`, which is recorded and terminal"
-covers = ["C5", "C4", "branch.alias.remove"]
+covers = ["C5", "C4", "branch.alias.remove", "AliasNotAuthorized:Revoked"]
 state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "alias::unauthorized_revoked" },
 ]
@@ -2924,12 +2794,11 @@ phase = "2"
 due = "P5-6"
 spec = "docs/work/2-s2.md#6.3 Branch aliases (r2)"
 quote = "the write is refused with `AliasNotAuthorized{Revoked | LeaseExpired | NoGrant}`, which is recorded and terminal"
-covers = ["C5", "C4", "branch.alias.remove"]
+covers = ["C5", "C4", "branch.alias.remove", "AliasNotAuthorized:LeaseExpired"]
 state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "alias::unauthorized_expired" },
 ]
@@ -2943,12 +2812,11 @@ phase = "2"
 due = "P5-6"
 spec = "docs/work/2-s2.md#6.3 Branch aliases (r2)"
 quote = "the write is refused with `AliasNotAuthorized{Revoked | LeaseExpired | NoGrant}`, which is recorded and terminal"
-covers = ["C5", "C4", "branch.alias.put"]
+covers = ["C5", "C4", "branch.alias.put", "AliasNotAuthorized:NoGrant"]
 state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "alias::unauthorized_absent" },
 ]
@@ -2962,12 +2830,11 @@ phase = "2"
 due = "P5-6"
 spec = "docs/work/2-s2.md#6.3 Branch aliases (r2)"
 quote = "a `put` or `remove` of `main` is refused with `AliasReserved`"
-covers = ["C5"]
+covers = ["C5", "AliasReserved"]
 state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "decode::alias_reserved" },
 ]
@@ -2981,12 +2848,11 @@ phase = "2"
 due = "P5-6"
 spec = "docs/work/2-p5.md#Tree, anchors, aliases (6c)"
 quote = "`InvalidParams` with reason `ReservedNode`"
-covers = ["C6"]
+covers = ["C6", "InvalidParams"]
 state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "decode::field_error_precedes_request_lookup" },
   { binary = "deve-core::commands", test = "decode::reserved_node" },
@@ -3006,7 +2872,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "decode::message_too_long" },
 ]
@@ -3020,12 +2885,11 @@ phase = "2"
 due = "P5-6"
 spec = "docs/work/2-p5.md#For the owner's sign-off"
 quote = "containment (`UnknownBase`, `NodeNotInBase`)"
-covers = ["C1", "C6"]
+covers = ["C1", "C6", "UnknownBase", "NodeNotInBase"]
 state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "edit::state::priority_containment" },
   { binary = "deve-core::commands", test = "tree_change::priority::missing_before_base_and_current" },
@@ -3041,12 +2905,11 @@ phase = "2"
 due = "P5-6"
 spec = "docs/work/2-p5.md#For the owner's sign-off"
 quote = "then `B`'s targets and ranges"
-covers = ["C1", "C6"]
+covers = ["C1", "C6", "OutOfRange"]
 state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "edit::state::priority_base" },
   { binary = "deve-core::commands", test = "tree_change::priority::restore_base_before_current" },
@@ -3066,7 +2929,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "edit::state::every_state_precedes_a_text_conflict" },
   { binary = "deve-core::commands", test = "edit::state::priority_state" },
@@ -3081,12 +2943,11 @@ phase = "2"
 due = "P5-6"
 spec = "docs/work/2-p5.md#For the owner's sign-off"
 quote = "before text conflicts (`RunBroken`, `GapBroken`, `AmbiguousSlide`) and tree fields"
-covers = ["C1", "C6"]
+covers = ["C1", "C6", "BaseConflict:RunBroken", "BaseConflict:GapBroken", "BaseConflict:AmbiguousSlide"]
 state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "edit::state::priority_conflict" },
   { binary = "deve-core::commands", test = "tree_change::priority::fields_before_authorization" },
@@ -3106,7 +2967,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "edit::state::priority_authorization" },
   { binary = "deve-core::commands", test = "tree_change::priority::authorization_before_g9" },
@@ -3126,7 +2986,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "edit::state::priority_g9_and_late_refusal" },
   { binary = "deve-core::commands", test = "tree_change::priority::g9_before_signing_including_create" },
@@ -3230,7 +3089,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "alias::priority_cas" },
 ]
@@ -3249,7 +3107,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "alias::priority_current" },
 ]
@@ -3268,7 +3125,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "alias::priority_target" },
 ]
@@ -3287,7 +3143,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "decode::field_priority" },
 ]
@@ -3306,7 +3161,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "tree_change::states::proposal_node_below_a_main_base" },
   { binary = "deve-core::commands", test = "tree_create::containment_before_state" },
@@ -3321,12 +3175,11 @@ phase = "2"
 due = "P5-6"
 spec = "docs/work/2-s2.md#2.5 Tree commands"
 quote = "a stale `move(n, D)` is refused with `NodeNotPlaced{node}`"
-covers = ["C6", "T8", "tree.move"]
+covers = ["C6", "T8", "tree.move", "NodeNotPlaced:node"]
 state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "tree_change::states::node_and_destination_under_trash" },
   { binary = "deve-core::commands", test = "tree_change::states::source_under_trash_with_a_live_destination" },
@@ -3341,12 +3194,11 @@ phase = "2"
 due = "P5-6"
 spec = "docs/work/2-s2.md#2.5 Tree commands"
 quote = "otherwise `NodeNotPlaced{parent}`"
-covers = ["C6", "T8"]
+covers = ["C6", "T8", "NodeNotPlaced:parent"]
 state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "tree_create::parent_unplaced" },
 ]
@@ -3360,12 +3212,11 @@ phase = "2"
 due = "P5-6"
 spec = "docs/work/2-s2.md#2.5 Tree commands"
 quote = "the move is refused with `NodeNotPlaced{dst}`"
-covers = ["C6", "T8"]
+covers = ["C6", "T8", "NodeNotPlaced:dst"]
 state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "tree_change::states::node_and_destination_under_trash" },
 ]
@@ -3379,12 +3230,11 @@ phase = "2"
 due = "P5-6"
 spec = "docs/work/2-s2.md#2.5 Tree commands"
 quote = "`NotADirectoryTarget{parent}` for a placed document"
-covers = ["C6", "T8"]
+covers = ["C6", "T8", "NotADirectoryTarget:parent"]
 state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "tree_create::parent_document" },
 ]
@@ -3398,12 +3248,11 @@ phase = "2"
 due = "P5-6"
 spec = "docs/work/2-s2.md#2.5 Tree commands"
 quote = "`dst` is a placed directory, found by ID"
-covers = ["C6", "T8"]
+covers = ["C6", "T8", "NotADirectoryTarget:dst"]
 state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "tree_change::priority::move_destination_before_changed_parent" },
 ]
@@ -3417,12 +3266,11 @@ phase = "2"
 due = "P5-6"
 spec = "docs/work/2-s2.md#2.5 Tree commands"
 quote = "Otherwise its name must equal its name in `B`"
-covers = ["C6", "T8"]
+covers = ["C6", "T8", "NodeChanged:name"]
 state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "tree_change::priority::rename_changed_before_duplicate" },
 ]
@@ -3436,12 +3284,11 @@ phase = "2"
 due = "P5-6"
 spec = "docs/work/2-s2.md#2.5 Tree commands"
 quote = "Otherwise `n`'s parent must equal its parent in `B`"
-covers = ["C6", "T8"]
+covers = ["C6", "T8", "NodeChanged:parent"]
 state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "tree_change::priority::move_parent_before_cycle" },
 ]
@@ -3460,7 +3307,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "tree_change::states::restore_out_of_a_trashed_directory" },
 ]
@@ -3479,7 +3325,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 control = { spec = "docs/work/2-p5.md#P5-6 step 4, tree commands, anchors and aliases (2026-12-20)", quote = "the detail naming only the destination" }
 tests = [
   { binary = "deve-core::commands", test = "tree_change::states::restored_into_a_directory_without_a_position" },
@@ -3495,12 +3340,11 @@ phase = "2"
 due = "P5-6"
 spec = "docs/work/2-s2.md#2.5 Tree commands"
 quote = "`B` must show `n` in `TRASH`"
-covers = ["C6", "T8", "tree.restore"]
+covers = ["C6", "T8", "tree.restore", "NotTrashedInBase"]
 state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "tree_change::priority::restore_base_before_current" },
 ]
@@ -3514,12 +3358,11 @@ phase = "2"
 due = "P5-6"
 spec = "docs/work/2-s2.md#2.5 Tree commands"
 quote = "a directory that gained descendants since `B`"
-covers = ["C6", "T8", "tree.delete", "tree.move"]
+covers = ["C6", "T8", "tree.delete", "tree.move", "DescendantsChanged"]
 state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "tree_change::states::descendants_gained_only_including_subtrees" },
   { binary = "deve-core::commands", test = "tree_change::states::gained_under_a_directory_without_a_position" },
@@ -3534,12 +3377,11 @@ phase = "2"
 due = "P5-6"
 spec = "docs/work/2-s2.md#2.5 Tree commands"
 quote = "or `NameExists`, naming every node that holds it"
-covers = ["C6", "T8"]
+covers = ["C6", "T8", "NameExists"]
 state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "tree_create::name_exists_lists_holders" },
 ]
@@ -3553,12 +3395,11 @@ phase = "2"
 due = "P5-6"
 spec = "docs/work/2-s2.md#2.5 Tree commands"
 quote = "A destination that is the node itself"
-covers = ["C6", "T8", "tree.move"]
+covers = ["C6", "T8", "tree.move", "WouldCreateCycle"]
 state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "tree_change::priority::move_cycle_before_duplicate" },
 ]
@@ -3661,7 +3502,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors_item6.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 control = { spec = "docs/work/2-p5.md#P5-6 step 3, `doc.edit` (2026-12-19)", quote = "Always the left gap" }
 tests = [
   { binary = "deve-core::oracle_commands", test = "models::replace_model" },
@@ -3681,7 +3521,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors_item6.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 control = { spec = "docs/work/2-p5.md#P5-6 step 3, `doc.edit` (2026-12-19)", quote = "A chunk's position counted in bytes (also `chunk_model`)" }
 tests = [
   { binary = "deve-core::oracle_commands", test = "models::chunk_model" },
@@ -3701,7 +3540,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 control = { spec = "docs/work/2-p5.md#The oracle (Claude) and the tests", quote = "a later chunk parenting on the `Delete` (`LXRY`)" }
 tests = [
   { binary = "deve-core::commands", test = "edit::text::chunk_parents" },
@@ -3721,7 +3559,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "edit::text::diff_fallback_run_broken" },
 ]
@@ -3740,7 +3577,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors_item6.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 control = { spec = "docs/work/2-p5.md#The oracle (Claude) and the tests", quote = "a query that ignores hidden characters (the success pair's receipts become equal)" }
 tests = [
   { binary = "deve-core::commands", test = "edit::detail::merge_hidden_receipts" },
@@ -3760,7 +3596,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors_item6.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "edit::detail::two_hunk_refusal" },
 ]
@@ -3780,7 +3615,6 @@ mode = "automated"
 lane = "pr"
 control = { spec = "docs/work/2-p5.md#The oracle (Claude) and the tests", quote = "events published before the commit, with a commit failure injected" }
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "settle::commit_failure_publishes_no_event" },
 ]
@@ -3799,7 +3633,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "edit::c6_c7_c8_bytes_and_e1_witness" },
 ]
@@ -3818,7 +3651,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 control = { spec = "docs/work/2-p5.md#P5-6 step 3, `doc.edit` (2026-12-19)", quote = "\"Already achieved\" answered before authorization" }
 tests = [
   { binary = "deve-core::commands", test = "edit::state::revocation_stops_signing_and_achieved_authorization" },
@@ -3852,7 +3684,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 control = { spec = "docs/work/2-p5.md#P5-6 step 3, `doc.edit` (2026-12-19)", quote = "no-op splices dropped before the range check" }
 tests = [
   { binary = "deve-core::commands", test = "decode::splices_out_of_order_on_a_used_key" },
@@ -3873,7 +3704,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "edit::state::all_noop_equal_whole_and_next_base_achieved" },
 ]
@@ -3892,7 +3722,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "edit::state::all_noop_equal_whole_and_next_base_achieved" },
 ]
@@ -3954,7 +3783,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "decode::tree_name_nul" },
 ]
@@ -3973,7 +3801,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "decode::tree_name_slash" },
 ]
@@ -3992,7 +3819,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "decode::tree_name_length" },
 ]
@@ -4011,7 +3837,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "decode::tree_name_dot" },
 ]
@@ -4030,7 +3855,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "decode::anchor_name_length" },
 ]
@@ -4049,7 +3873,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 control = { spec = "docs/work/2-p5.md#The oracle (Claude) and the tests", quote = "the comparison reversed to `V[k − 1] > V[k + 1]`" }
 tests = [
   { binary = "deve-core::commands", test = "edit::text::diff_counterexample" },
@@ -4070,7 +3893,6 @@ mode = "automated"
 lane = "pr"
 control = { spec = "docs/work/2-p5.md#The oracle (Claude) and the tests", quote = "ties sent to the insert (`aa → bab`" }
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::diff", test = "diff_v1::tie_aa_bab" },
 ]
@@ -4089,7 +3911,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::diff", test = "diff_v1::revisited_diagonal_abbaab_bba" },
 ]
@@ -4108,7 +3929,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::diff", test = "diff_v1::quadratic_work_a_bm" },
 ]
@@ -4127,7 +3947,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::diff", test = "diff_v1::work_cutoff_azb" },
 ]
@@ -4146,7 +3965,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::diff", test = "diff_v1::distance_cutoff_azb" },
 ]
@@ -4165,7 +3983,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::diff", test = "diff_v1::precheck_xaaaaay_xby" },
 ]
@@ -4184,7 +4001,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::diff", test = "diff_v1::trace_matches_reference_digests" },
   { binary = "deve-core::diff", test = "diff_v1::properties_replay_and_distance" },
@@ -4205,7 +4021,6 @@ mode = "automated"
 lane = "pr"
 control = { spec = "docs/work/2-p5.md#The oracle (Claude) and the tests", quote = "the `W` check made only at a diagonal's start" }
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::diff", test = "diff_v1::snake_cap_w5" },
 ]
@@ -4225,7 +4040,6 @@ mode = "automated"
 lane = "pr"
 control = { spec = "docs/work/2-p5.md#The oracle (Claude) and the tests", quote = "a fallback that skips the slide (its hunk reports no slide range" }
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::diff", test = "diff_v1::fallback_slide_range" },
 ]
@@ -4245,7 +4059,6 @@ mode = "automated"
 lane = "pr"
 control = { spec = "docs/work/2-p5.md#The oracle (Claude) and the tests", quote = "the slide skipped on an ordinary hunk" }
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::diff", test = "diff_v1::slide_aab_aaab" },
 ]
@@ -4264,7 +4077,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 control = { spec = "docs/work/2-p5.md#The oracle (Claude) and the tests", quote = "a final-string-only check (S2 §2.2's LF vector, the surviving LF's ID)" }
 tests = [
   { binary = "deve-core::commands", test = "edit::text::diff_slide_lf" },
@@ -4284,7 +4096,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::diff", test = "diff_v1::one_sided_long" },
 ]
@@ -4303,7 +4114,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors_item6.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "edit::detail::hidden_x2" },
 ]
@@ -4322,7 +4132,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-vectors/vectors_item6.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "edit::detail::hidden_mirror" },
 ]
@@ -4341,7 +4150,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::diff", test = "diff_v1::counterexample_ab_ba" },
   { binary = "deve-core::diff", test = "diff_v1::defect_on_inconsistent_base" },
@@ -4379,7 +4187,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-inputs = ["docs/research/2026-11-24-b5-vectors/vectors.json", "docs/research/2026-12-15-p5-diff/trace_digests.json"]
 tests = [
   { binary = "deve-core::commands", test = "decode::whole_before_v1" },
 ]
@@ -4577,6 +4384,439 @@ lane = "external"
 external = { artifact = "target/acceptance/{source_sha}/p5/v1-rerun.json", fields = ["source_sha", "toolchain", "os", "commands", "limits", "test_results", "oracle_results", "scenario_evidence", "verdict"] }
 
 # P6 — Host and local IPC
+
+# P6 — Final resource defaults with live connections
+
+[[flows]]
+id = "ipc_default_connections"
+outcome = "Given a finished host using the signed production defaults, clients observe the published limits in hello, reaching the connection reservation bound yields HTTP 503, and releasing a reservation lets a new client read the same repository without restarting the host."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Limits"
+quote = "The shipped defaults are set in part 9 and signed there."
+covers = ["H14", "O10"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+# P6 — Exact protocol refusals and recovery
+
+[[flows]]
+id = "ipc_parse_recovery"
+outcome = "Given an open assembly, malformed JSON or nesting deeper than 127 returns ParseError with a null ID, and the next legal call on that connection can finish the original assembly with one effect on an independent read."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-wire.md#The order of checks"
+quote = "`ParseError`, `id` null. So is nesting deeper than 127 arrays and objects"
+covers = ["ParseError"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_envelope_recovery"
+outcome = "Given a negotiated connection with an open assembly, each invalid envelope returns InvalidRequest with the specified Binary, Batch, NotObject, Duplicate, Unknown, Version, Method or HelloRepeated reason, and the original assembly still finishes with exactly its own effect on reread."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-wire.md#The order of checks"
+quote = "a member other than the four is `InvalidRequest` (`Unknown`)"
+covers = ["InvalidRequest"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_header_limit"
+outcome = "Given a writable connection holding an assembly, an oversized frame header alone elicits MessageTooLarge with a null ID and Close 1009 without waiting for the payload, and a new connection finds no claim or effect."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Sessions (parts 2 and 4)"
+quote = "the codec refuses a frame over 2 MiB from its header."
+covers = ["MessageTooLarge"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_assembly_contention"
+outcome = "Given a live upload, competing begins at the connection and host limits return AssemblyLimit with the corresponding limit, preserve the original upload, and succeed after its charge is released, with independent status reads excluding any settlement of the refused begins."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-wire.md#Multipart writes"
+quote = "Any other open assembly is `AssemblyLimit` (`Connection`), and goes on."
+covers = ["AssemblyLimit"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_ack_range"
+outcome = "Given a subscription with a known sent and installed boundary, acknowledging an unsent message or an impossible installed cursor returns InvalidAck without advancing credit or installation, and a valid ack then permits delivery matching an independent read."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-wire.md#Method `stream.ack`"
+quote = "`applied_cursor` whose `n` this subscription cannot have installed is `InvalidAck`."
+covers = ["InvalidAck"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_read_io_stop"
+outcome = "Given a writable caller and a queued write, an injected storage I/O failure on a read returns StoreIo, the queued write gets StoreStopped with that cause, the host closes with 1011 and exits, and the next host finds the queued request unknown."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Failures (part 8)"
+quote = "Any other storage error of a read | `StoreIo` (**O5**)"
+covers = ["StoreIo", "StoreStopped"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+# P6 — Existing ledger and store refusal tests awaiting matrix bindings
+
+[[flows]]
+id = "ledger_fixture_outcomes"
+outcome = "Given the frozen B5 fixtures in table order, delivering each signed frame produces its specified admission, copy refusal or rejection (UnsupportedRules, ReservedKind, WrongRepository, DependsOnRejected, WrongParentDag, BranchViolation, UnknownDocument, InvalidRevocation, Unauthorized with its exact reason, UnknownNode, NotADirectory, EmptyUndo or InvalidRevert among them), and the final ledger snapshot agrees with independent replay."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/1b-b5.md#Tests and acceptance (implementation, after sign-off)"
+quote = "**Fixtures:** every row of §F, plus the S5-1 replay assertion."
+covers = [
+  "UnsupportedRules", "ReservedKind", "WrongRepository",
+  "DependsOnRejected", "WrongParentDag", "BranchViolation",
+  "UnknownDocument", "InvalidRevocation", "Unauthorized",
+  "UnknownNode", "NotADirectory", "EmptyUndo", "InvalidRevert",
+]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "ledger_empty_payload"
+outcome = "Given an otherwise valid insert or delete, encoding an empty insert or a zero-length delete and decoding its body returns EmptyOperation in both cases."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/1b-b5.md#Encoding vectors"
+quote = "an empty insert, and a delete with `len = 0` (`EmptyOperation`)"
+covers = ["EmptyOperation"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "ledger_reserved_child"
+outcome = "Given a move whose resolved child is ROOT or TRASH, static validation returns ReservedNode for an existing child and for an injected creating op ID, while a legal child remains valid."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/1b-b5.md#Encoding vectors"
+quote = "an `Existing(ROOT)` child, and a `New` move whose injected `OpId` is `TRASH`"
+covers = ["ReservedNode"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "ledger_upgrade_dependency"
+outcome = "Given a parked rules-1 op with an unsupported rules-2 dependency, enabling the simulated decoder and delivering the dependency leaves the dependent rejected with RulesVersionRegression on a fresh state lookup."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/1b-b5.md#F. Fixtures"
+quote = "`n3`, a rules-1 op depending on the rules-2 `n2`, is then `RulesVersionRegression`"
+covers = ["RulesVersionRegression"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "ledger_hold_chain"
+outcome = "Given a capacity-held op and a dependent with another missing dependency, the dependent and its successor report DependsOnHeld, and fresh state reads after a limit raise show both parked until the missing dependency arrives."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/1b-b5.md#A.7 Outcomes and the pipeline"
+quote = "a recorded rejection, then a hold, then a missing dependency"
+covers = ["DependsOnHeld"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "store_rejected_dependency"
+outcome = "Given a dependency seen only in a rejected entry of one creating key, a dependent request gets DependsOnRejectedRequest for that key even when held, another key can wait, and admission elsewhere permits a fresh request while preserving the old receipt."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#1.11 Tests this section asks of later items"
+quote = "`DependsOnRejectedRequest`, including a dependency rejected at stages 2–4"
+covers = ["DependsOnRejectedRequest"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "store_counter_stop"
+outcome = "Given an exhausted commit counter, settling a signed entry returns CounterOverflow and stops the handle, and reopening finds the original ledger tables and no partial request record."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s1.md#§3 Primary tables"
+quote = "It is a stable error that stops the host (`CounterOverflow`)"
+covers = ["CounterOverflow"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "store_open_refusals"
+outcome = "Following one store from an absent database through creation and successive opens, ordinary open reports StoreMissing before creation, PinMismatch for the wrong repository and SchemaUnsupported with the found version for an unsupported schema."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s1.md#§1 Files, opening and isolation"
+quote = "`meta.repo` must equal the pinned `RepoId` (`PinMismatch`)."
+covers = ["StoreMissing", "PinMismatch", "SchemaUnsupported"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "store_lower_limit"
+outcome = "Given persisted replica limits and a held op, reopening with any lower component returns LimitsLowered even beside a higher component, and a later legal raise admits the held op and persists the raised limits."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s1.md#§6 Persistent B5 state"
+quote = "If any component is lower, the open is refused (`LimitsLowered`), whatever the others are."
+covers = ["LimitsLowered"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+[[flows]]
+id = "store_derived_open"
+outcome = "Given a store with a missing admission projection or one whose row count differs from dag_log in either direction, ordinary reopen returns DerivedMissing, including a missing table when dag_log is empty."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p5.md#P5-2: the derived tables (`deve-ledger` store)"
+quote = "On a miss it refuses with `StoreError::DerivedMissing`"
+covers = ["DerivedMissing"]
+state = "planned"
+mode = "automated"
+lane = "pr"
+
+# P6 — Observable IPC command and stream flows
+
+[[flows]]
+id = "ipc_create_children"
+outcome = "Given an empty parent, creating a directory and then a document in it returns their creating op IDs, and a second connection lists both levels with those IDs, names, parents and kinds."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#§6 The command catalog (D48; Q1)"
+quote = "return the creating move's `OpId`, which is the new node's ID."
+covers = ["dir.create", "doc.create", "tree.list"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_move_renamed"
+outcome = "Given two clients at the same tree base, one renames a document and the other moves it from that base, and a fresh tree read finds the original ID under the new parent with the new name."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#2.5 Tree commands"
+quote = "a stale move never undoes a concurrent rename."
+covers = ["tree.rename", "tree.move"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_trash_restore"
+outcome = "Given a live document, deleting it and restoring it by ID into another directory makes a second connection find that same ID first under TRASH and then only under the destination with its original content."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#2.5 Tree commands"
+quote = "A move by ID out of `TRASH` into a placed directory."
+covers = ["tree.delete", "tree.restore"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_edit_round_trip"
+outcome = "Given a document with known character IDs, an edit followed by undo of its intent and redo of the returned Undo ops produces the edited, original and edited text in sequence on a second connection, preserving the restored character IDs and authors."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#§6 The command catalog (D48; Q1)"
+quote = "`redo.ops(B, targets: set<OpId>)` names the `Undo`s it cancels"
+covers = ["doc.edit", "undo.intent", "redo.ops"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_anchor_candidates"
+outcome = "Given two distinct document versions, creating an anchor with the same name at each version lets another connection list both IDs and check out the corresponding original content by each ID."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#§6 The command catalog (D48; Q1)"
+quote = "`anchor.list(branch, at, name?, P?)` returns each anchor's ID, name, message and Frontier."
+covers = ["anchor.create", "anchor.list"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_alias_lifecycle"
+outcome = "Given a free alias and an authorized branch, putting the alias makes it resolve to that branch on another connection, and removing it with the resolved expectation leaves it absent from both resolve and list after reopen."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#§6 The command catalog (D48; Q1)"
+quote = "`branch.alias.put(name, expected?: BranchId, to: BranchId, intent)`"
+covers = ["branch.alias.put", "branch.alias.resolve", "branch.alias.remove"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_first_rejection"
+outcome = "Given an uninitialized store, submitting a rejected genesis leaves repo.status uninitialized on reconnect despite its durable rejection receipt, and a different valid genesis then makes a fresh connection report initialized for the same repository and instance."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-wire.md#Type `RepoState`"
+quote = "No op admitted: only a genesis entry settles"
+covers = ["entry.submit", "repo.status"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_entry_inclusion"
+outcome = "Given a fixed document version where a signed edit is unknown, submitting that edit makes another connection report committed_after at the old version and included at tip, where a separate view read shows the edit."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#Errata after D52"
+quote = "An `unknown` may become `committed_after` after a later commit."
+covers = ["entry.submit", "view.inclusion"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_abort_write"
+outcome = "Given a partially uploaded write, aborting it makes a finish on the old upload return UnknownUpload and an independent status read return unknown, while beginning again, sending all parts and finishing leaves exactly one effect on a fresh read."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#4.3 Multipart writes (D48)"
+quote = "Releases an assembly still open."
+covers = ["write.begin", "write.part", "write.abort", "write.finish", "UnknownUpload"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_abort_frontier"
+outcome = "Given an ordered Frontier spanning several parts, aborting its partial registration invalidates that upload, and a fresh complete registration returns a ref whose paged heads and consuming read reproduce the explicit set and view."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#5.6 Version references (D50)"
+quote = "`frontier.finish(upload_id)` and `frontier.abort(upload_id)`"
+covers = ["frontier.begin", "frontier.part", "frontier.abort", "frontier.finish", "frontier.heads"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_stream_install"
+outcome = "Given a nonempty document, opening its stream and then committing an edit installs the numbered snapshot and change parts only at their respective ends, and each installed version, text, character IDs and authors match another connection's fixed-cut read."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#The live stream (part 7)"
+quote = "The cursor moves at `commit.end` or `snapshot.end`, when the client has installed the whole."
+covers = ["stream.open", "snapshot.begin", "snapshot.part", "snapshot.end", "stream.part", "commit.end"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_close_snapshot"
+outcome = "Given one unfinished snapshot and another waiting on the same connection, closing the first drops its queued pushes before the close reply and lets the second snapshot include an intervening commit verified by an independent read."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-wire.md#Streams"
+quote = "The answer to `stream.close` comes after its last one: what was still queued is dropped."
+covers = ["stream.open", "stream.close"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_stream_version_reset"
+outcome = "Given an accepted subscription whose next version cannot be held, the host pushes stream.reset with ResourceExhausted:Versions, the client retains its previous installed state, and a fresh subscription after releasing the pressure matches an independent read."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-wire.md#Streams"
+quote = "`ResourceExhausted:Versions`: a version it must send cannot be held."
+covers = ["stream.reset", "ResourceExhausted:Versions"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
 
 [[flows]]
 id = "ipc_hello"
@@ -4783,7 +5023,7 @@ phase = "2"
 due = "P6"
 spec = "docs/work/2-s2.md#4.3 Multipart writes (D48)"
 quote = "Over 16 MiB is `RequestTooLarge`"
-covers = ["multipart-limits"]
+covers = ["multipart-limits", "RequestTooLarge"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
@@ -4882,7 +5122,7 @@ phase = "2"
 due = "P6"
 spec = "docs/work/2-s2.md#5.4 Credit and acknowledgements"
 quote = "It holds no hot replica and no unbounded queue, and never blocks the cache's eviction."
-covers = ["subscription-backpressure"]
+covers = ["subscription-backpressure", "H4"]
 state = "planned"
 mode = "automated"
 lane = "pr"
@@ -4966,7 +5206,7 @@ phase = "2"
 due = "P6"
 spec = "docs/work/2-s1.md#§1 Files, opening and isolation"
 quote = "A second process gets `DatabaseAlreadyOpen`"
-covers = ["host-lock"]
+covers = ["host-lock", "StoreLocked"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
@@ -5092,7 +5332,7 @@ phase = "2"
 due = "P6"
 spec = "docs/work/2-s2.md#1.5 Settlement outcomes"
 quote = "After it expires, `request.missing` gets `PageCursorInvalid{WaitingExpired}`"
-covers = ["request.missing"]
+covers = ["request.missing", "PageCursorInvalid:WaitingExpired"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
@@ -5154,7 +5394,7 @@ phase = "2"
 due = "P6"
 spec = "docs/work/2.md#Decisions needed (owner)"
 quote = "P6 refuses to start on one that supports none."
-covers = ["host-lock"]
+covers = ["host-lock", "LocksUnsupported", "H13"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
@@ -5168,7 +5408,7 @@ phase = "2"
 due = "P6"
 spec = "docs/work/2-s2.md#§3 Connection"
 quote = "Until it succeeds, any other method is refused with `HelloRequired`"
-covers = ["hello"]
+covers = ["hello", "HelloRequired"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
@@ -5196,7 +5436,7 @@ phase = "2"
 due = "P6"
 spec = "docs/work/2-s2.md#4.3 Multipart writes (D48)"
 quote = "the last part missing"
-covers = ["multipart"]
+covers = ["multipart", "AssemblyBroken:Incomplete"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
@@ -5266,7 +5506,7 @@ phase = "2"
 due = "P6"
 spec = "docs/work/2-s2.md#4.3 Multipart writes (D48)"
 quote = "a gap, a repeat with other bytes, a changed identity"
-covers = ["multipart"]
+covers = ["multipart", "AssemblyBroken:PartChanged", "UnknownUpload"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
@@ -5366,7 +5606,7 @@ phase = "2"
 due = "P6"
 spec = "docs/work/2-s2.md#5.1 The live stream"
 quote = "A cursor before it then gets `CursorInvalid{Evicted}`"
-covers = ["stream.resume"]
+covers = ["stream.resume", "CursorInvalid:Evicted"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
@@ -5394,7 +5634,7 @@ phase = "2"
 due = "P6"
 spec = "docs/work/2-s2.md#5.6 Version references (D50)"
 quote = "and one of 524,288 gets `FrontierTooWide`"
-covers = ["frontier_ref"]
+covers = ["frontier_ref", "FrontierTooWide"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
@@ -5408,7 +5648,7 @@ phase = "2"
 due = "P6"
 spec = "docs/work/2-s2.md#5.6 Version references (D50)"
 quote = "a ref after a host restart gets `FrontierRefExpired`"
-covers = ["frontier_ref"]
+covers = ["frontier_ref", "FrontierRefExpired"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
@@ -5436,7 +5676,7 @@ phase = "2"
 due = "P6"
 spec = "docs/work/2-s2.md#5.6 Version references (D50)"
 quote = "a resume whose fingerprint does not match the cursor gets `CursorInvalid{StateMismatch}`"
-covers = ["stream.resume"]
+covers = ["stream.resume", "CursorInvalid:StateMismatch"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
@@ -5450,7 +5690,7 @@ phase = "2"
 due = "P6"
 spec = "docs/work/2-s2.md#6.3 Branch aliases (r2)"
 quote = "the next page gets `PageCursorInvalid{AliasesChanged}`, and the listing starts again"
-covers = ["page-token", "branch.alias.list"]
+covers = ["page-token", "branch.alias.list", "PageCursorInvalid:AliasesChanged"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
@@ -5478,7 +5718,7 @@ phase = "2"
 due = "P6"
 spec = "docs/work/2-s2.md#5.2 History pages"
 quote = "The cursor then gets `PageCursorInvalid{FrontierUnknown}`"
-covers = ["page-token", "history.list"]
+covers = ["page-token", "history.list", "PageCursorInvalid:FrontierUnknown"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
@@ -5492,7 +5732,7 @@ phase = "2"
 due = "P6"
 spec = "docs/work/2-s2.md#1.11 Tests this section asks of later items"
 quote = "`DigestMismatch` on a tampered digest"
-covers = ["S2-1.5-3", "digest"]
+covers = ["S2-1.5-3", "digest", "DigestMismatch"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
@@ -5562,7 +5802,7 @@ phase = "2"
 due = "P6"
 spec = "docs/work/2-s2.md#1.2 Local identity and session binding"
 quote = "**A failed proof** answers `BadSessionProof` and closes the connection"
-covers = ["session.bind"]
+covers = ["session.bind", "BadSessionProof"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
@@ -5576,7 +5816,7 @@ phase = "2"
 due = "P6"
 spec = "docs/work/2-s2.md#1.2 Local identity and session binding"
 quote = "before any write call. Otherwise the host answers `BindNotAllowed`"
-covers = ["session.bind"]
+covers = ["session.bind", "BindNotAllowed"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
@@ -5590,7 +5830,7 @@ phase = "2"
 due = "P6"
 spec = "docs/work/2-s2.md#1.2 Local identity and session binding"
 quote = "**The root key** gets `BindNotAllowed`"
-covers = ["session.bind"]
+covers = ["session.bind", "BindNotAllowed"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
@@ -5604,7 +5844,7 @@ phase = "2"
 due = "P6"
 spec = "docs/work/2-s2.md#1.5 Settlement outcomes"
 quote = "`CreatingKeyMismatch` | The call's creating key is not the session's"
-covers = ["S2-1.5-2", "session.bind"]
+covers = ["S2-1.5-2", "session.bind", "CreatingKeyMismatch"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
@@ -5618,7 +5858,7 @@ phase = "2"
 due = "P6"
 spec = "docs/work/2-s2.md#1.11 Tests this section asks of later items"
 quote = "an `id` of 129 bytes, or with a character outside the set, closes the connection with `InvalidCallId`"
-covers = ["call-id"]
+covers = ["call-id", "InvalidCallId"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
@@ -5632,7 +5872,7 @@ phase = "2"
 due = "P6"
 spec = "docs/work/2-s2.md#4.1 The JSON-RPC profile (Q7)"
 quote = "Any other `id` closes the connection, with the close reason `InvalidCallId`"
-covers = ["call-id"]
+covers = ["call-id", "InvalidCallId"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
@@ -5660,7 +5900,7 @@ phase = "2"
 due = "P6"
 spec = "docs/work/2-s2.md#§3 Connection"
 quote = "or a missing capability,** is refused with `IncompatibleClient`"
-covers = ["hello"]
+covers = ["hello", "IncompatibleClient"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
@@ -5758,7 +5998,7 @@ phase = "2"
 due = "P6"
 spec = "docs/work/2-s2.md#4.1 The JSON-RPC profile (Q7)"
 quote = "A second call with an `id` already in flight closes the connection.** The close frame's reason is `DuplicateCallId`. No JSON-RPC response is sent, since one wou"
-covers = ["S2-4.1", "call-id"]
+covers = ["S2-4.1", "call-id", "DuplicateCallId"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
@@ -5814,7 +6054,7 @@ phase = "2"
 due = "P6"
 spec = "docs/work/2-p6.md#The endpoint (part 3)"
 quote = "with no ACL entry of any kind"
-covers = ["O2", "endpoint"]
+covers = ["O2", "endpoint", "EndpointRefused"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
@@ -5876,6 +6116,30 @@ mode = "automated"
 lane = "linux+macos"
 
 [[flows]]
+id = "ledger_empty_frames"
+outcome = "The widest empty entry gets a recorded framing rejection within the heap bound, and mixed entries preserve the reference judgment, receipts and stored rows across reopen."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#The empty-frame fix (part 4a, H15)"
+quote = "The trial keeps a result for those, with its index, and for the rest only the first failed index and its reason."
+covers = ["H15"]
+state = "required"
+mode = "automated"
+lane = "pr"
+features = ["deve-ledger/store", "deve-ledger/testkit"]
+control = { spec = "docs/work/2-p6.md#Acceptance commands", quote = "stop the trial at the first bad frame" }
+tests = [
+  { binary = "deve-ledger::store_reference", test = "settlement::empty_frames::empty_frames_later_parent_wakes_earlier_rejection" },
+  { binary = "deve-ledger::store_reference", test = "settlement::empty_frames::empty_frames_framing_precedes_next_bad_signature" },
+  { binary = "deve-ledger::store_reference", test = "settlement::empty_frames::empty_frames_rolled_back_op_blocks_later_dependency" },
+  { binary = "deve-ledger::store_reference", test = "settlement::empty_frames::empty_frames_record_stage_2_to_4_rejections" },
+  { binary = "deve-ledger::store_reference", test = "settlement::empty_frames::empty_frames_mixed_entries_match_reference" },
+  { binary = "deve-ledger::empty_frames_allocation", test = "empty_frames_widest_entry_bounds_live_heap" },
+]
+
+[[flows]]
 id = "ipc_empty_frames"
 outcome = "On an initialized store the widest entry of empty frames gets its recorded rejection through a multipart write, within the memory part 4a allows, and the host goes on."
 surface = "ipc"
@@ -5898,7 +6162,7 @@ phase = "2"
 due = "P6"
 spec = "docs/work/2-p6.md#Parts"
 quote = "45,000 copies of one frame in 44 pages, and a rejected detail over 64 KiB, also after a restore with the same content and with other content"
-covers = ["H2", "request.detail"]
+covers = ["H2", "request.detail", "PageCursorInvalid:ReceiptChanged"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
@@ -5926,7 +6190,7 @@ phase = "2"
 due = "P6"
 spec = "docs/work/2-p6.md#Tests and evidence"
 quote = "After reconnect check `unknown`, no claim, receipt, `rejected_seen` entry or applied op."
-covers = ["H16", "multipart"]
+covers = ["H16", "multipart", "MethodNotFound"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
@@ -6192,7 +6456,7 @@ phase = "2"
 due = "P6"
 spec = "docs/work/2-p6.md#Limits"
 quote = "Refuse `stream.open` or `stream.resume` with `ResourceExhausted:Subscriptions` before adding the stream."
-covers = ["O10", "stream.open"]
+covers = ["O10", "stream.open", "ResourceExhausted:Subscriptions"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
@@ -6791,7 +7055,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 control = { spec = "docs/work/2-p6.md#Negative controls of part 1", quote = "Allow nesting to depth 128 and `wire_json_examples` fails." }
-inputs = ["docs/research/2026-12-19-p6-host-ipc/wire/examples.json", "docs/research/2026-11-24-b5-vectors/vectors.json", "docs/work/2-p6-wire.md"]
 tests = [
     { binary = "deve-model::wire", test = "wire_json_examples" },
     { binary = "deve-model::wire", test = "wire_method_and_error_tables" },
@@ -6837,7 +7100,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 control = { spec = "docs/work/2-p6.md#Negative controls of part 1", quote = "Accept a command trailer and `wire_assembled_bytes` fails." }
-inputs = ["docs/research/2026-12-19-p6-host-ipc/wire/examples.json", "docs/research/2026-11-24-b5-vectors/vectors.json"]
 tests = [
     { binary = "deve-model::wire", test = "wire_assembled_bytes" },
 ]
@@ -6856,7 +7118,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 control = { spec = "docs/work/2-p6.md#Negative controls of part 1", quote = "Invert the decoded merge flag and `wire_command_digests` fails." }
-inputs = ["docs/research/2026-12-19-p6-host-ipc/wire/examples.json", "docs/research/2026-11-24-b5-vectors/vectors.json"]
 tests = [
     { binary = "deve-model::wire", test = "wire_command_digests" },
 ]
@@ -6875,7 +7136,6 @@ state = "required"
 mode = "automated"
 lane = "pr"
 control = { spec = "docs/work/2-p6.md#Negative controls of part 1", quote = "Charge 129 bytes per part and `wire_staged_charge` fails." }
-inputs = ["docs/research/2026-12-19-p6-host-ipc/wire/examples.json", "docs/research/2026-11-24-b5-vectors/vectors.json"]
 tests = [
     { binary = "deve-model::wire", test = "wire_staged_charge" },
 ]

@@ -18,7 +18,14 @@ fn check(input: &str) -> Report {
         let legacy = "docs/registry/acceptance-matrix.tsv";
         fs::copy(tool.join("tests/fixtures").join(legacy), root.join(legacy)).unwrap();
         crate::git(&root, &["init", "-q"]).unwrap();
-        crate::git(&root, &["add", "docs/spec.md"]).unwrap();
+        fs::create_dir_all(root.join("docs/work")).unwrap();
+        fs::write(root.join("docs/work/2.md"), "## P6 fixture\n## P7\n").unwrap();
+        fs::write(
+            root.join("docs/work/5.md"),
+            "| Item | Status |\n|---|---|\n| P7 shared | planned |\n",
+        )
+        .unwrap();
+        crate::git(&root, &["add", "docs/spec.md", "docs/work"]).unwrap();
         root
     });
     lint(input, root, &root.join("flows.toml"))

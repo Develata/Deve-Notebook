@@ -1,6 +1,7 @@
 //! P2e differential and named settlement cases.
 
 mod commits;
+mod empty_frames;
 mod isolation;
 mod model;
 mod random;

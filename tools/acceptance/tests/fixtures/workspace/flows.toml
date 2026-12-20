@@ -13,7 +13,6 @@ covers = ["X"]
 state = "required"
 mode = "automated"
 lane = "pr"
-inputs = ["input.txt"]
 tests = [{ binary = "sample::gate", test = "bound" }]
 
 [[flows]]
@@ -28,5 +27,4 @@ covers = ["X"]
 state = "required"
 mode = "automated"
 lane = "pr"
-inputs = ["input.txt"]
 tests = [{ binary = "sample::gate", test = "second" }]
