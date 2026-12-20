@@ -237,8 +237,7 @@ impl Store {
         };
         drop(savepoint);
         #[cfg(feature = "testkit")]
-        self.settlement_fault
-            .check(super::SettlementFault::BeforeCommit)?;
+        self.settlement_fault.before_commit(&self.io)?;
         #[cfg(feature = "testkit")]
         super::crash::content(super::CrashContent::Request(key), clock);
         super::commit(txn)?;

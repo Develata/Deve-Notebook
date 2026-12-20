@@ -75,8 +75,8 @@ pub use testkit::profile::{LoadProfile, UndoReplay};
 pub(crate) use testkit::stored_row_predicate;
 #[cfg(feature = "testkit")]
 pub use testkit::{
-    Counters, JudgmentWork, KernelQuestion, QueryKind, QueryObservation, SettlementFault,
-    ViewUpdateFault, ViewUpdatePoint, with_view_update_fault,
+    Counters, JudgmentWork, KernelQuestion, LockFault, QueryKind, QueryObservation,
+    SettlementFault, ViewUpdateFault, ViewUpdatePoint, with_view_update_fault,
 };
 pub use view_replica::{TextView, TreeView, ViewReplayWork};
 
@@ -312,6 +312,9 @@ pub struct Options<'a> {
     /// Counts A3 work from the initial load on this handle.
     #[cfg(feature = "testkit")]
     pub a3_counting: bool,
+    /// Simulates a file that fails the lock probe on create, open or recovery.
+    #[cfg(feature = "testkit")]
+    pub lock_fault: Option<LockFault>,
     /// Retention policy for the local delivery history.
     pub delivery: DeliveryBudget,
     /// Estimated byte budget for resident judging replicas. Zero disables caching.
@@ -330,6 +333,8 @@ impl Default for Options<'_> {
             simulated: &[],
             #[cfg(feature = "testkit")]
             a3_counting: false,
+            #[cfg(feature = "testkit")]
+            lock_fault: None,
             delivery: DeliveryBudget::default(),
             replica_budget: 0,
             entropy: lifecycle::os_entropy,

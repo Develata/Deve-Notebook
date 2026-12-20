@@ -34,6 +34,8 @@ pub(super) struct Counts {
     written_bytes: AtomicU64,
     syncs: AtomicU64,
     resizes: AtomicU64,
+    #[cfg(feature = "testkit")]
+    publication: std::sync::Mutex<PublicationFault>,
     #[cfg(feature = "store-metrics")]
     trace_enabled: AtomicBool,
     #[cfg(feature = "store-metrics")]
@@ -72,7 +74,22 @@ impl super::Store {
     }
 }
 
+// Per backend, independent of the crash observer on the calling thread.
+#[cfg(feature = "testkit")]
+#[derive(Debug, Default, PartialEq)]
+enum PublicationFault {
+    #[default]
+    Off,
+    Armed,
+    PrimaryWritten,
+}
+
 impl Counts {
+    #[cfg(feature = "testkit")]
+    pub(super) fn fail_publication(&self) {
+        *self.publication.lock().unwrap() = PublicationFault::Armed;
+    }
+
     pub(super) fn snapshot(&self) -> StorageIo {
         StorageIo {
             reads: self.reads.load(Relaxed),
@@ -118,6 +135,10 @@ impl ObservedFile {
                 .replace(bit)
                 .is_some_and(|old| write && old != bit)
             {
+                let mut fault = self.counts.publication.lock().unwrap();
+                if *fault == PublicationFault::Armed {
+                    *fault = PublicationFault::PrimaryWritten;
+                }
                 super::crash::primary_written();
             }
         }
@@ -213,6 +234,13 @@ impl StorageBackend for ObservedFile {
                 super::crash::synced();
             }
             super::crash::barrier("sync_data", "after");
+            if result.is_ok() {
+                let mut fault = self.counts.publication.lock().unwrap();
+                if *fault == PublicationFault::PrimaryWritten {
+                    *fault = PublicationFault::Off;
+                    return Err(std::io::Error::other("injected published commit error").into());
+                }
+            }
         }
         result
     }

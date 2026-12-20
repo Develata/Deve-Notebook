@@ -6140,6 +6140,29 @@ tests = [
 ]
 
 [[flows]]
+id = "ledger_test_faults"
+outcome = "An error after publication leaves one durable settlement on reopen and resend, while a failed lock probe refuses creation, open and recovery before redb writes."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#What the engine and the ledger must give (**O8**)"
+quote = "**Two faults in the store's test backend:** a commit that is durable and still returns an error"
+covers = ["H13"]
+state = "required"
+mode = "automated"
+lane = "pr"
+features = ["deve-ledger/store", "deve-ledger/testkit"]
+control = { spec = "docs/work/2-p6.md#The ledger seams (N8, N9, N2)", quote = "**N8:** fire the commit fault at an earlier sync of the same commit; let the lock probe ignore its error." }
+tests = [
+  { binary = "deve-ledger::ledger_seams", test = "published_entry_survives_file_growth" },
+  { binary = "deve-ledger::ledger_seams", test = "published_command_survives_preliminary_flush" },
+  { binary = "deve-ledger::ledger_seams", test = "published_waiting_claim_is_live_once" },
+  { binary = "deve-ledger::ledger_seams", test = "lock_probe_refuses_creation_without_publication" },
+  { binary = "deve-ledger::ledger_seams", test = "lock_probe_refuses_open_and_recovery_before_writes" },
+]
+
+[[flows]]
 id = "ipc_empty_frames"
 outcome = "On an initialized store the widest entry of empty frames gets its recorded rejection through a multipart write, within the memory part 4a allows, and the host goes on."
 surface = "ipc"
