@@ -6116,6 +6116,30 @@ mode = "automated"
 lane = "linux+macos"
 
 [[flows]]
+id = "ledger_empty_frames"
+outcome = "The widest empty entry gets a recorded framing rejection within the heap bound, and mixed entries preserve the reference judgment, receipts and stored rows across reopen."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#The empty-frame fix (part 4a, H15)"
+quote = "The trial keeps a result for those, with its index, and for the rest only the first failed index and its reason."
+covers = ["H15"]
+state = "required"
+mode = "automated"
+lane = "pr"
+features = ["deve-ledger/store", "deve-ledger/testkit"]
+control = { spec = "docs/work/2-p6.md#Acceptance commands", quote = "stop the trial at the first bad frame" }
+tests = [
+  { binary = "deve-ledger::store_reference", test = "settlement::empty_frames::empty_frames_later_parent_wakes_earlier_rejection" },
+  { binary = "deve-ledger::store_reference", test = "settlement::empty_frames::empty_frames_framing_precedes_next_bad_signature" },
+  { binary = "deve-ledger::store_reference", test = "settlement::empty_frames::empty_frames_rolled_back_op_blocks_later_dependency" },
+  { binary = "deve-ledger::store_reference", test = "settlement::empty_frames::empty_frames_record_stage_2_to_4_rejections" },
+  { binary = "deve-ledger::store_reference", test = "settlement::empty_frames::empty_frames_mixed_entries_match_reference" },
+  { binary = "deve-ledger::empty_frames_allocation", test = "empty_frames_widest_entry_bounds_live_heap" },
+]
+
+[[flows]]
 id = "ipc_empty_frames"
 outcome = "On an initialized store the widest entry of empty frames gets its recorded rejection through a multipart write, within the memory part 4a allows, and the host goes on."
 surface = "ipc"

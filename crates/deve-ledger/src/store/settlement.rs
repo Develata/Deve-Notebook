@@ -9,7 +9,7 @@ use super::lifecycle::Versions;
 use super::probes::{decode_kept, dependencies};
 use super::requests;
 use super::{Clock, CommitInfo, Receipt, Result, Store, StoreError, WriteOutcome, immediate};
-use crate::{Hold, Response, State, decode_body, op_id, parse_frame, verify_op};
+use crate::{Error, Hold, Response, State, decode_body, op_id, parse_frame, verify_op};
 use deve_model::{OpId, Payload, RepoId, SignerKey, Target};
 use redb::ReadableTable;
 use std::collections::{BTreeMap, BTreeSet};
@@ -386,28 +386,41 @@ pub(super) fn settlement_answer(
 }
 
 struct Trial {
-    occurrences: Vec<(Option<OpId>, Response)>,
+    occurrences: Vec<(usize, OpId, Response)>,
+    first_unframed: Option<(usize, Error)>,
     ids: BTreeSet<OpId>,
 }
 
 impl Trial {
     fn run(engine: &mut Engine<'_, '_>, frames: &[&[u8]], clock: Clock<'_>) -> Result<Self> {
-        let mut occurrences = Vec::with_capacity(frames.len());
+        // A request can contain millions of empty frames. Only frames that
+        // pass framing need per-occurrence storage (at least 70 wire bytes).
+        let count = frames
+            .iter()
+            .filter(|wire| parse_frame(wire).is_ok())
+            .count();
+        let mut occurrences = Vec::with_capacity(count);
+        let mut first_unframed = None;
         let mut ids = BTreeSet::new();
-        for wire in frames {
-            let (id, response) = match parse_frame(wire) {
-                Ok(frame) => {
-                    let (id, response) = engine.deliver_framed(wire, frame, clock)?;
-                    (Some(id.unwrap_or_else(|| op_id(frame.body))), response)
+        for (index, wire) in frames.iter().enumerate() {
+            let frame = match parse_frame(wire) {
+                Ok(frame) => frame,
+                Err(error) => {
+                    first_unframed.get_or_insert((index, error));
+                    // Later ops can wake earlier ones and enter rejected_seen.
+                    continue;
                 }
-                Err(error) => (None, Response::CopyRefused(error)),
             };
-            if let Some(id) = id {
-                ids.insert(id);
-            }
-            occurrences.push((id, response));
+            let (id, response) = engine.deliver_framed(wire, frame, clock)?;
+            let id = id.unwrap_or_else(|| op_id(frame.body));
+            ids.insert(id);
+            occurrences.push((index, id, response));
         }
-        Ok(Self { occurrences, ids })
+        Ok(Self {
+            occurrences,
+            first_unframed,
+            ids,
+        })
     }
 
     fn judge(
@@ -420,14 +433,17 @@ impl Trial {
         let mut waiting = false;
         let mut missing = BTreeSet::new();
         let mut pending = BTreeMap::new();
-        for (index, &(id, response)) in self.occurrences.iter().enumerate() {
+        for &(index, id, response) in &self.occurrences {
+            // Do not read pending rows beyond the first framing failure.
+            if self.first_unframed.is_some_and(|(bad, _)| index >= bad) {
+                break;
+            }
             let state = match response {
                 Response::CopyRefused(error) | Response::Rejected(error) => {
-                    return Ok((rejected(index, id, error.to_string())?, None));
+                    return Ok((rejected(index, Some(id), error.to_string())?, None));
                 }
                 Response::New(state) | Response::Duplicate(state) => state,
             };
-            let id = id.expect("stored frame passed framing");
             // Terminal per-frame states are also final. Re-read pending ops
             // after the full trial, once per distinct ID, including their deps.
             let (state, rejected_dependency) = if state.is_pending() {
@@ -458,6 +474,9 @@ impl Trial {
             }
         }
 
+        if let Some((index, error)) = self.first_unframed {
+            return Ok((rejected(index, None, error.to_string())?, None));
+        }
         if let Some((index, id, reason)) = hold {
             return Ok((rejected(index, Some(id), Hold::name(reason).into())?, None));
         }
@@ -471,8 +490,8 @@ impl Trial {
         let ops = self
             .occurrences
             .iter()
-            .map(|&(id, response)| ReceiptOp {
-                id: id.expect("committed frame passed framing"),
+            .map(|&(_, id, response)| ReceiptOp {
+                id,
                 new: matches!(response, Response::New(_)),
             })
             .collect();
