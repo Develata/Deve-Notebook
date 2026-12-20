@@ -139,7 +139,7 @@ CI 接入（含工具自身的 fmt、clippy、测试），从规格条款到矩�
 
 ### Linux 预演
 
-Ubuntu 24.04 aarch64 容器，没有 git 身份，浅克隆，限 4 CPU，按工作流顺序执行 `tool`、`matrix` 两个 job。前三轮各暴露问题（`kill` 缺陷；测试用到 `HEAD^`；`tool` job 缺 `rg`），修复后全过：`check --lane pr` 为 203 行 `RAN PASS`、52 行 `planned`，约 21 分钟。x86_64 归档的摘要与固定值一致；x86_64 上的安装步骤、PR 的合并引用和运行器本身只有 GitHub 能验证。`gates` job 没有预演。
+Ubuntu 24.04 aarch64 容器，没有 git 身份，浅克隆，限 4 CPU，按工作流顺序执行 `tool`、`matrix` 两个 job。前三轮各暴露问题（`kill` 缺陷；测试用到 `HEAD^`；`tool` job 缺 `rg`），修复后全过：`check --lane pr` 为 203 行 `RAN PASS`、52 行 `planned`，约 21 分钟。末端代码 `38efe8387` 上又跑了一遍 `tool` job 的 fmt、clippy、测试和 `lint`，全过。x86_64 归档的摘要与固定值一致；x86_64 上的安装步骤、PR 的合并引用和运行器本身只有 GitHub 能验证。`gates` job 没有预演。
 
 ### 审查
 
@@ -147,3 +147,4 @@ Ubuntu 24.04 aarch64 容器，没有 git 身份，浅克隆，限 4 CPU，按工
 | --- | --- | --- | --- |
 | Codex（gpt-6.3-astra，max） | `cbb95e7fa` 与本节记录 | BLOCK：3 个阻断，都在超时清理里，改动前就有 | B1 组长被提前回收，进程组号可能已被复用：Codex 修（`28df076fb`，带测试和负对照）。B2 `child.kill()` 杀的是自己起的命令进程，是本意，不改。B3 `/bin/kill` 起不来时只杀直接子进程：改它要新依赖，写入 README。记录里说过头的句子已改 |
 | 新开 Opus | `5f4ef0c31` 的其余部分 | 1 个阻断、2 项应修 | 阻断（`tool` job 在浅克隆、无 `rg` 时必然失败）已由预演先行修复（`c69566815`、`7e08426d2`）。应修一记为上面的待定；应修二：`ledger_fixture_outcomes` 的 outcome 点名各码，`store_open_refusals` 是同一个库的一串操作，保持一行 |
+| 新开 Opus（窄） | `28df076fb` | PASS，无阻断；1 项应修 | 新测试只覆盖 stdout 一侧，漏查 stderr 的变异体能通过：补成两侧（`38efe8387`，该变异体现在失败）。合入前按停止规则签收 |
