@@ -265,7 +265,9 @@ pub(crate) fn set<'a, T: Decode<'a> + Ord>(
     lo: usize,
     hi: usize,
 ) -> Result<Vec<T>> {
-    let values = list(raw, options, lo, hi)?;
+    ordered(list(raw, options, lo, hi)?)
+}
+fn ordered<T: Ord>(values: Vec<T>) -> Result<Vec<T>> {
     if let Some(i) = values.windows(2).position(|w| w[0] >= w[1]) {
         return Err(Failure::from(Order).index(i + 1));
     }
@@ -273,25 +275,7 @@ pub(crate) fn set<'a, T: Decode<'a> + Ord>(
 }
 impl<'a, T: Decode<'a> + Ord> Decode<'a> for BTreeSet<T> {
     fn decode(raw: Raw<'a>, options: Options) -> Result<Self> {
-        let mut previous = None;
-        let mut unordered = None;
-        let items = scan(raw, |index, v| {
-            let value = T::decode(v, options)?;
-            if previous.as_ref().is_some_and(|p| p >= &value) {
-                unordered.get_or_insert(index);
-            }
-            previous = Some(value);
-            Ok(())
-        })?;
-        if let Some(i) = unordered {
-            return Err(Failure::from(Order).index(i));
-        }
-        // FromIterator stages every ID in a Vec before building the tree.
-        let mut set = Self::new();
-        for raw in items.values {
-            set.insert(T::decode(raw, options)?);
-        }
-        Ok(set)
+        ordered(Vec::<T>::decode(raw, options)?).map(Self::from_iter)
     }
 }
 impl Decode<'_> for Frontier {

@@ -106,6 +106,10 @@ fn json_order_and_syntax() {
 #[test]
 fn json_member_order() {
     use std::fmt::Write;
+    let env = json::parse_call(r#"{"\u0069\u0064":"a"}"#)
+        .unwrap()
+        .unwrap();
+    assert_eq!(env.id, "a");
     let mut extra = String::new();
     for i in 0..5000 {
         write!(extra, r#""x{i}":0,"#).unwrap();
@@ -114,6 +118,8 @@ fn json_member_order() {
         format!(r#"{{"jsonrpc":"2.0","id":"a","method":"stream.close","params":{{{fields}}}}}"#)
     };
     for fields in [
+        r#""\u0073\u0075\u0062\u0073\u0063\u0072\u0069\u0070\u0074\u0069\u006f\u006e":false"#
+            .into(),
         format!(r#"{extra}"subscripti\u006fn":false"#),
         format!(r#""subscription":false,{extra}"x0":1"#),
     ] {

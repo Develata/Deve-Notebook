@@ -191,6 +191,32 @@ fn json_memory_bounds() {
     );
 
     let common = format!(r#""creating_key":"{k}","request_id":"{r}","digest":"{k}","repo":"{k}""#);
+    let redo = msg(
+        "redo.ops",
+        &format!(
+            r#"{common},"method_version":1,"author":"{k}","branch":"{r}","base":[],"intent":"{r}","targets":@"#
+        ),
+    );
+    let count = (MESSAGE_BYTES - redo.len()) / (k.len() + 3);
+    let mut ids = String::from("[");
+    for i in 0..count {
+        write!(ids, r#""{i:064x}","#).unwrap();
+    }
+    ids.pop();
+    ids.push(']');
+    let s = pad(redo.replace('@', &ids));
+    let mut scratch = Scratch::default();
+    let (Call::Command(c), retained) = measure("redo targets", &s, &mut scratch, LIMIT).unwrap()
+    else {
+        panic!()
+    };
+    let Command::RedoOps { targets, .. } = c.command.command() else {
+        panic!()
+    };
+    assert_eq!(targets.len(), count);
+    eprintln!("redo targets: {count} ids, {retained} bytes retained");
+    assert!(retained <= 40 * count);
+
     let submit = msg("entry.submit", &format!(r#"{common},"frames":@"#));
     let (s, index) = array(&submit, empty, empty, MESSAGE_BYTES);
     let mut scratch = Scratch::default();
