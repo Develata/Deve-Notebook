@@ -17,6 +17,15 @@ enum Asked {
     Redo(BTreeSet<OpId>),
 }
 
+impl Asked {
+    fn control(&self) -> Control<'_> {
+        match self {
+            Self::Undo(target) => Control::Undo(*target),
+            Self::Redo(targets) => Control::Redo(targets),
+        }
+    }
+}
+
 type Past = BTreeSet<OpId>;
 
 /// The intents that each author's ops share.
@@ -55,22 +64,17 @@ impl Case {
             base: ask.base.clone(),
             intent,
         };
-        let (command, control) = match asked {
-            Asked::Undo(target) => (
-                Command::UndoIntent {
-                    base,
-                    target_author: target.author,
-                    target_intent: target.intent,
-                },
-                Control::Undo(*target),
-            ),
-            Asked::Redo(targets) => (
-                Command::RedoOps {
-                    base,
-                    targets: targets.clone(),
-                },
-                Control::Redo(targets),
-            ),
+        let control = asked.control();
+        let command = match asked {
+            Asked::Undo(target) => Command::UndoIntent {
+                base,
+                target_author: target.author,
+                target_intent: target.intent,
+            },
+            Asked::Redo(targets) => Command::RedoOps {
+                base,
+                targets: targets.clone(),
+            },
         };
         let request = RequestV1::command(repo("R1"), ask.author, command.clone()).unwrap();
         let decision = self.world.control(&ControlChange {
@@ -247,7 +251,7 @@ impl Case {
     }
 
     /// The oracle's `heads_L` of some documents' heads and the tree's.
-    fn base_of(&self, on: BranchId, docs: &[NodeId]) -> Frontier {
+    pub(crate) fn base_of(&self, on: BranchId, docs: &[NodeId]) -> Frontier {
         let mut all: Past = self.world.tree_heads(on);
         for &doc in docs {
             all.extend(oracle::World::heads(&self.world.text_view(None, on, doc)));
@@ -269,10 +273,10 @@ fn bad_target(case: &Case, past: &Past, on: BranchId, id: OpId) -> Option<&'stat
         return Some("redo of a governance op");
     }
     if !oracle::visible(op, on) {
-        return Some(if past.contains(&id) {
-            "redo of an undo another branch has, below the base"
-        } else {
-            "redo of an undo another branch has"
+        return Some(match (is_undo(op), past.contains(&id)) {
+            (true, true) => "redo of an undo another branch has, below the base",
+            (true, false) => "redo of an undo another branch has",
+            (false, _) => "redo of another op of another branch",
         });
     }
     if !past.contains(&id) {
@@ -291,7 +295,8 @@ fn control_scenario(seed_value: u64, seen: &mut Outcomes, facets: &mut Facets) {
     let mut grants = Vec::new();
     let own = Caps::ALL_V1 & !Caps::UNDO_ANY;
     for _ in 0..1 + rng.below(2) {
-        let caps = *rng.pick(&[Caps::ALL_V1, Caps::ALL_V1, own, own, Caps::TEXT]);
+        let any = Caps::UNDO_OWN | Caps::UNDO_ANY;
+        let caps = *rng.pick(&[Caps::ALL_V1, any, own, Caps::UNDO_OWN, Caps::TEXT]);
         let lease = *rng.pick(&[0, 0, 0, 50]);
         let (main, proposals) = random_scope(&mut rng);
         grants.push(case.scoped_grant("P", main, proposals, caps, lease));
@@ -355,6 +360,8 @@ fn control_scenario(seed_value: u64, seen: &mut Outcomes, facets: &mut Facets) {
             0 => base = [OpId([0x5a; 32])].into(),
             1 => base = Frontier::root(),
             2 | 3 => base = [*rng.pick(&any)].into(),
+            4 => base = base.iter().copied().chain([OpId([0x5a; 32])]).collect(),
+            5 => base = base.iter().copied().chain([*rng.pick(&any)]).collect(),
             _ => {}
         }
         let known = base.iter().all(|h| case.world.ops.contains_key(h));
@@ -412,11 +419,29 @@ fn control_scenario(seed_value: u64, seen: &mut Outcomes, facets: &mut Facets) {
             0 => IntentId::from_u64(1 + rng.below(SHARED as usize) as u64),
             _ => case.intent(),
         };
-        // The same command again, as a new request.
-        let again = last.as_ref().filter(|_| rng.below(12) == 0);
-        if let Some(again) = again {
-            (on, base, asked, intent) = again.clone();
+        // The same command again, as a new request, or at a base with one more
+        // op of its targets: then some of its ops are new and the rest not.
+        let again = rng.below(10);
+        if again < 2
+            && let Some(last) = &last
+        {
+            (on, base, asked, intent) = last.clone();
             past = case.world.closure_all(base.iter().copied());
+            if again == 1
+                && let Asked::Undo(target) = &asked
+            {
+                let more = case.world.ops.iter().filter(|(id, op)| {
+                    key_of(op) == *target
+                        && primary(op)
+                        && oracle::visible(op, on)
+                        && !past.contains(id)
+                });
+                let more: Vec<OpId> = more.map(|(id, _)| *id).collect();
+                if !more.is_empty() {
+                    base = base.iter().copied().chain([*rng.pick(&more)]).collect();
+                    past = case.world.closure_all(base.iter().copied());
+                }
+            }
         }
         if rng.below(60) == 0 {
             case.revoke(*rng.pick(&grants));
@@ -431,6 +456,21 @@ fn control_scenario(seed_value: u64, seen: &mut Outcomes, facets: &mut Facets) {
         };
         let held: Past = case.world.ops.keys().copied().collect();
         let before = case.world.tree(on);
+        // What a builder that drops the bad heads of a base would answer.
+        let good = |id: &&OpId| {
+            let op = case.world.ops.get(id);
+            op.is_some_and(|op| op.target != Target::Repository && oracle::visible(op, on))
+        };
+        let rest: Frontier = ask.base.iter().filter(good).copied().collect();
+        let dropped = rest != ask.base && {
+            let call = Case::call(&host, ask.author, on, &rest, intent, now_ms);
+            let change = ControlChange {
+                call,
+                control: asked.control(),
+                body_limit: case.body_limit,
+            };
+            matches!(case.world.control(&change), Decision::Plan(..))
+        };
         let own_level = |case: &Case| {
             let key = key("K");
             case.world
@@ -453,7 +493,14 @@ fn control_scenario(seed_value: u64, seen: &mut Outcomes, facets: &mut Facets) {
                 last = Some((on, ask.base.clone(), asked.clone(), intent));
                 let after = case.world.tree(on);
                 if ops.len() > 2 {
-                    reached("three DAGs");
+                    reached("three DAGs or more");
+                }
+                let grant = ops[0].grant.unwrap();
+                let Payload::Grant(grant) = &case.world.ops[&grant].payload else {
+                    panic!("a grant")
+                };
+                if !grant.caps.contains(Caps::TEXT) && !grant.caps.contains(Caps::TREE) {
+                    reached("signed under the undo levels alone");
                 }
                 if flags.iter().any(|f| f.1) && flags.iter().any(|f| !f.1) {
                     reached("one DAG changed, another not");
@@ -471,11 +518,15 @@ fn control_scenario(seed_value: u64, seen: &mut Outcomes, facets: &mut Facets) {
                 if ids.iter().all(|id| held.contains(id)) {
                     reached("every op already admitted");
                 } else if ids.iter().any(|id| held.contains(id)) {
-                    reached("one op already admitted");
+                    let new = ids.iter().zip(flags).find(|(id, _)| !held.contains(id));
+                    if new.unwrap().1.1 {
+                        reached("an op already admitted beside one with an effect");
+                    }
                 }
-                for op in ops {
+                for (op, id) in ops.iter().zip(&ids) {
+                    // Nothing covers a new op, so any other head is beside it.
                     let heads = oracle::World::heads(&case.dag(on, op.target));
-                    if heads.len() > 1 {
+                    if !held.contains(id) && heads.len() > 1 {
                         reached("concurrent with an op of C");
                     }
                     let Target::Doc(doc) = op.target else {
@@ -489,12 +540,16 @@ fn control_scenario(seed_value: u64, seen: &mut Outcomes, facets: &mut Facets) {
                     }
                 }
                 if let Asked::Redo(targets) = &asked {
-                    let mine = targets
-                        .iter()
-                        .filter(|t| case.world.ops[t].author == ask.author);
-                    let mine = mine.count();
-                    if mine > 0 && mine < targets.len() {
-                        reached("a redo of both authors' undos");
+                    let own = targets.iter().filter(|t| {
+                        let op = &case.world.ops[t];
+                        let Payload::Undo { target } = op.payload else {
+                            panic!("a redo of an undo")
+                        };
+                        op.author == ask.author && target.author == ask.author
+                    });
+                    let own = own.count();
+                    if own > 0 && own < targets.len() {
+                        reached("a redo of undos at both levels");
                     }
                 }
             }
@@ -515,7 +570,10 @@ fn control_scenario(seed_value: u64, seen: &mut Outcomes, facets: &mut Facets) {
                 if prime.any(|(id, op)| !oracle::visible(op, on) && past.contains(id)) {
                     reached("undo of an intent another branch has, below the base");
                 }
-                if ops.iter().any(|(id, op)| !primary(op) && past.contains(id)) {
+                let control = |(id, op): &(OpId, Op)| {
+                    !primary(op) && oracle::visible(op, on) && past.contains(id)
+                };
+                if ops.iter().any(control) {
                     reached("undo of an intent with control ops only");
                 }
             }
@@ -541,10 +599,33 @@ fn control_scenario(seed_value: u64, seen: &mut Outcomes, facets: &mut Facets) {
             Decision::Refused(code, _)
                 if code.starts_with("BaseConflict") || code.starts_with("Target") =>
             {
-                let again = last.as_ref().is_some_and(|l| l.3 == intent);
-                if again && *code == "TargetUnplaced" {
-                    reached("the same undo of a creation again");
+                // An undo whose op `C` has, and whose own target made the node
+                // that is missing above a document.
+                if let Asked::Undo(target) = &asked
+                    && *code == "TargetUnplaced"
+                {
+                    let mut kept = case.world.ops.values();
+                    let kept = kept.any(|op| {
+                        let payload = Payload::Undo { target: *target };
+                        op.intent == intent && op.target == Target::Tree && op.payload == payload
+                    });
+                    let mut missing = docs.iter().map(|d| {
+                        let above = oracle::change::above(&before, *d);
+                        OpId(above.last().unwrap_or(d).0)
+                    });
+                    let made = |id| {
+                        case.world
+                            .ops
+                            .get(&id)
+                            .is_some_and(|op| key_of(op) == *target)
+                    };
+                    if kept && missing.any(made) {
+                        reached("the same undo of a creation again");
+                    }
                 }
+            }
+            Decision::Refused("UnknownBase", _) if dropped => {
+                reached("a base that would do without its bad head");
             }
             _ => {}
         }
@@ -557,16 +638,18 @@ fn undo_and_redo_against_oracle() {
     let (seen, facets) = on_threads(160, control_scenario);
     eprintln!("{seen:#?}\n{facets:#?}");
     for f in [
-        "three DAGs",
+        "three DAGs or more",
+        "signed under the undo levels alone",
         "one DAG changed, another not",
         "no visible effect",
         "committed on the proposal",
         "several heads",
         "concurrent with an op of C",
         "every op already admitted",
+        "an op already admitted beside one with an effect",
         "a document live before only",
         "a document live after only",
-        "a redo of both authors' undos",
+        "a redo of undos at both levels",
         "undo of an intent only C has",
         "undo of an intent another branch has, below the base",
         "undo of an intent with control ops only",
@@ -580,6 +663,7 @@ fn undo_and_redo_against_oracle() {
         "an undo refused for its level",
         "a redo refused for its level",
         "the same undo of a creation again",
+        "a base that would do without its bad head",
     ] {
         assert!(facets.contains_key(f), "{f} never reached");
     }
@@ -710,4 +794,87 @@ fn unplaced_in_the_base_and_trashed_now() {
         panic!("{decision:?}")
     };
     assert_eq!(detail, Detail::VisibleChanged(vec![(Target::Tree, true)]));
+}
+
+/// S2 §2.9: an intent that edited a document, then moved it to `TRASH`. Its
+/// undo, and the redo of exactly that undo, with both flags written out.
+#[test]
+fn an_edit_and_its_trash_there_and_back() {
+    let mut case = Case::new();
+    case.host_grant(&["P"], Caps::ALL_V1, 0);
+    let host = case.open(key("K"));
+    let main = BranchId::MAIN;
+    let intent = IntentId::from_u64;
+    let created = Payload::Move(TreeMove {
+        child: NodeRef::New(NodeKind::Doc),
+        new_parent: NodeId::ROOT,
+        name: "d".into(),
+    });
+    let none = Frontier::root();
+    let create = case.shared_op(
+        Target::Tree,
+        main,
+        none.clone(),
+        "P",
+        intent(1),
+        None,
+        created,
+    );
+    let doc = NodeId(create.0);
+    let insert = |text: &str| Payload::Insert {
+        pos: 0,
+        text: text.into(),
+    };
+    let text = Target::Doc(doc);
+    let first = case.shared_op(text, main, none, "P", intent(1), None, insert("ab"));
+    case.shared_op(
+        text,
+        main,
+        [first].into(),
+        "P",
+        intent(2),
+        None,
+        insert("+"),
+    );
+    let trash = Payload::Move(TreeMove {
+        child: NodeRef::Existing(doc),
+        new_parent: NodeId::TRASH,
+        name: "d".into(),
+    });
+    case.shared_op(
+        Target::Tree,
+        main,
+        [create].into(),
+        "P",
+        intent(2),
+        None,
+        trash,
+    );
+    let target = IntentKey {
+        author: actor("P"),
+        intent: intent(2),
+    };
+    let shown = |case: &Case| -> String {
+        let text = oracle::World::text(&case.world.text_view(None, main, doc));
+        text.into_iter().map(|(_, c)| c).collect()
+    };
+    let mut asked = Asked::Undo(target);
+    for (n, parent, after) in [(3, NodeId::ROOT, "ab"), (4, NodeId::TRASH, "+ab")] {
+        let ask = Ask {
+            held: &host,
+            author: actor("P"),
+            on: main,
+            base: case.base_of(main, &[doc]),
+            now_ms: Some(0),
+        };
+        let (decision, _) = case.control_in(&ask, &asked, intent(n), &[doc]);
+        let Decision::Plan(ops, detail) = decision else {
+            panic!("{decision:?}")
+        };
+        let both = vec![(Target::Tree, true), (text, true)];
+        assert_eq!(detail, Detail::VisibleChanged(both));
+        assert_eq!(case.world.tree(main)[&doc].0, parent);
+        assert_eq!(shown(&case), after);
+        asked = Asked::Redo(ops.iter().map(|op| op_id(&encode(op))).collect());
+    }
 }

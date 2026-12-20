@@ -49,12 +49,8 @@ pub fn undone(view: &BTreeMap<OpId, &Op>, v: &BTreeSet<OpId>) -> BTreeSet<OpId> 
         if let Some(&known) = memo.get(&c) {
             return known;
         }
-        let listing = reverts.iter().filter(|(_, targets)| targets.contains(&c));
-        let cancelled = listing
-            .map(|(r, _)| *r)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .any(|r| effective(r, reverts, memo));
+        let mut listing = reverts.iter().filter(|(_, targets)| targets.contains(&c));
+        let cancelled = listing.any(|(r, _)| effective(*r, reverts, memo));
         memo.insert(c, !cancelled);
         !cancelled
     }
@@ -92,26 +88,14 @@ pub fn undone(view: &BTreeMap<OpId, &Op>, v: &BTreeSet<OpId>) -> BTreeSet<OpId> 
 }
 
 impl World {
-    /// V3: the level of an admitted control op, as a capability.
-    fn level(&self, id: OpId) -> u16 {
-        let op = &self.ops[&id];
-        match &op.payload {
-            Payload::Undo { target } if target.author == op.author => Caps::UNDO_OWN,
-            Payload::Undo { .. } => Caps::UNDO_ANY,
-            Payload::Revert { targets } => {
-                let edges = targets.iter().map(|t| self.edge(op.author, *t));
-                edges.max().unwrap()
-            }
-            other => panic!("no level: {other:?}"),
-        }
-    }
-
-    /// V3's `edge(a, t)`.
+    /// V3's `edge(a, t)` for an undo `t`, as a capability.
     fn edge(&self, author: ActorId, t: OpId) -> u16 {
-        if self.ops[&t].author == author {
-            self.level(t)
-        } else {
-            Caps::UNDO_ANY
+        let op = &self.ops[&t];
+        match op.payload {
+            Payload::Undo { target } if op.author == author && target.author == author => {
+                Caps::UNDO_OWN
+            }
+            _ => Caps::UNDO_ANY,
         }
     }
 
