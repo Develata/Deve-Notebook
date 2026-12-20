@@ -4950,7 +4950,7 @@ lane = "linux+macos"
 
 [[flows]]
 id = "ipc_first_rejection"
-outcome = "Given an uninitialized store, submitting a rejected genesis leaves repo.status uninitialized on reconnect despite its durable rejection receipt, a command then gets NotInitialized, and a different valid genesis then makes a fresh connection report initialized for the same repository and instance."
+outcome = "Given an uninitialized store, submitting a rejected genesis leaves repo.status uninitialized on reconnect despite its durable rejection receipt, a command under a new request ID then gets NotInitialized, and a different valid genesis then makes a fresh connection report initialized for the same repository and instance."
 surface = "ipc"
 audience = "both"
 phase = "2"
@@ -5090,7 +5090,7 @@ lane = "linux+macos"
 
 [[flows]]
 id = "ipc_stale_socket"
-outcome = "When a stale socket file exists, only the process holding the matching database lock can remove it and publish the endpoint, while a file or a live listener at the name gets EndpointRefused:NameInUse and stays."
+outcome = "When a stale socket file exists, only the process holding the matching database lock can remove it and publish the endpoint, while a file, or a listener that holds no database lock, at the name gets EndpointRefused:NameInUse and stays."
 surface = "ipc"
 audience = "both"
 phase = "2"
@@ -5813,7 +5813,7 @@ external = { artifact = "target/acceptance/{source_sha}/p6/{os}/ipc_writer_laten
 
 [[flows]]
 id = "ipc_restore_reused_number"
-outcome = "After an in-place restore reuses a commit number for a different prefix, resume rejects the old cursor (CursorInvalid:AheadOfHead before that number is reached, CursorInvalid:PrefixMismatch after) and a newly opened stream installs the correct new snapshot."
+outcome = "After an in-place restore in the same generation reuses a commit number for a different prefix, resume rejects the old cursor (CursorInvalid:AheadOfHead before that number is reached, CursorInvalid:PrefixMismatch after, while it is still retained) and a newly opened stream installs the correct new snapshot."
 surface = "ipc"
 audience = "both"
 phase = "2"
@@ -5939,7 +5939,7 @@ lane = "linux+macos"
 
 [[flows]]
 id = "ipc_history_frontier_unknown"
-outcome = "After restoring a backup missing a history cursor's Frontier head, the next page gets PageCursorInvalid:FrontierUnknown the same heads without the page token get UnknownBase, and listing restarts at an available version."
+outcome = "After restoring a backup missing a history cursor's Frontier head, the next page gets PageCursorInvalid:FrontierUnknown, the same heads without the page token get UnknownBase, and listing restarts at an available version."
 surface = "ipc"
 audience = "both"
 phase = "2"
@@ -6051,7 +6051,7 @@ lane = "linux+macos"
 
 [[flows]]
 id = "ipc_session_bind_root"
-outcome = "Attempting to bind the root key returns BindNotAllowed:RootKey, and a second session.bind on that connection returns BindNotAllowed:AlreadySent."
+outcome = "A connection's first session.bind, sent before any write call and naming the root key, returns BindNotAllowed:RootKey, and a second session.bind on that connection returns BindNotAllowed:AlreadySent."
 surface = "ipc"
 audience = "both"
 phase = "2"
@@ -6317,7 +6317,7 @@ lane = "linux+macos"
 
 [[flows]]
 id = "ipc_session_author_fixed"
-outcome = "After hello, admitting or revoking grants of the host's key does not change the author of the open session, also after a proof for the host's own key, so a command naming another author gets AuthorNotBound, and the next connection reads the author afresh."
+outcome = "After hello, admitting or revoking grants of the host's key over another connection does not change the author of the open session, also after a proof for the host's own key, so a command there under a new request ID naming another author gets AuthorNotBound, and the next connection reads the author afresh."
 surface = "ipc"
 audience = "both"
 phase = "2"
@@ -6331,7 +6331,7 @@ lane = "linux+macos"
 
 [[flows]]
 id = "ipc_command_field_order"
-outcome = "A command with several illegal fields gets the error of the first in parameter order (InvalidParams with its field and rule, AliasReserved for an alias named main, or SplicesOutOfOrder with the first offending splice index), with nothing recorded, and the same request ID then commits a legal command."
+outcome = "A command with several illegal fields gets the error of the first in parameter order (InvalidParams with its field and rule, AliasReserved with an empty detail for an alias named main, or SplicesOutOfOrder with the first offending splice index), with nothing recorded, and the same request ID then commits a legal command."
 surface = "ipc"
 audience = "both"
 phase = "2"

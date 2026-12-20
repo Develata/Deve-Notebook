@@ -54,6 +54,9 @@ The original bytes were restored after each run.
   In `store/lifecycle.rs`, replace `.any(|(new, old)| new < old)` with `.all(|(new, old)| new < old)`.
   Run `cargo test --locked -p deve-ledger --features store,testkit --test store_reference store_cases::lifecycle::configured_limits_compare_every_component_and_raise_atomically -- --exact`.
   The `matches!` assertion failed on `Err(StoreError::LimitsLowered)`.
+  A lexicographic comparison, `.fields() < old.fields()` in place of the
+  per-component `any`, also fails the test (exit 101), on the samples that
+  lower one limit and raise another.
 
 - **`store_derived_open`** — accept an overlong admission projection.
   In `store/disk.rs`, replace `self[tab].len()? != admitted` with `self[tab].len()? < admitted`.
@@ -127,3 +130,13 @@ product's device key signs or does not start, so the test host must give
 `Engine::new` a `DeviceSigner` that fails on request, for `SignRefused` and for
 `DeviceKeyUnavailable`. It belongs to the test host alone and is in no product
 build.
+
+## Reviews
+
+Each family reviewed what the other wrote.
+
+| Round | Over | Verdict |
+| --- | --- | --- |
+| Opus, fresh | the tool change, the ledger tests, the `required` rows, Codex's row analysis | No blocker. One should-fix, the signer seam, recorded above. Two unneeded `features` lines dropped |
+| Codex (`gpt-6.3-astra`, max) | the row texts, this record | BLOCK, 3: one error class for distinct decoding failures, a narrowed recovery promise, a real input of `EndpointRefused:Io` left to injection. All fixed, with 5 should-fixes |
+| Codex, narrow | those fixes | PASS. 2 should-fixes, both fixed: mixed limit samples, and preconditions of three session rows |

@@ -239,6 +239,17 @@ fn configured_limits_compare_every_component_and_raise_atomically() {
             parent_links: 9,
             ..options.limits
         },
+        // One lower component refuses, whatever the others gain.
+        Limits {
+            events: 11,
+            chars: 2,
+            ..options.limits
+        },
+        Limits {
+            chars: 4,
+            parent_links: 9,
+            ..options.limits
+        },
     ] {
         assert!(matches!(
             Store::open(path, repo("R1"), Options { limits, ..options }, NO_TIME),
