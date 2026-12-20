@@ -101,9 +101,10 @@ For both extracted keys and `covers`, the family is the text before the
 first `:` or `{`, or the whole key if neither occurs. Lint does not check
 individual sub-codes. One row in any state covering any sub-code satisfies
 the family.
-An injected fault may stand behind a key only for a code that no input can
-cause, and the row's outcome names the injection; a code that an input can
-cause needs that input.
+An injected fault may stand behind a key only for a case that no input can
+cause, and the row's outcome names the injection; a case that an input can
+cause needs that input. One code may have both: a missing device key at start
+is an input, and the same code at a later signing is injected.
 
 An obligation accepts one surface name (`surface = "ipc"`) or a non-empty
 array of distinct names (`surface = ["ipc", "cli"]`). The row covering the
