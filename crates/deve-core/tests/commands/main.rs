@@ -322,6 +322,24 @@ fn next(e: &Engine, r: &RequestV1<'_>, receipt: &Receipt) -> Frontier {
         .unwrap()
 }
 
+/// D1's session as P, then `g1`. `g1` names two authors, so a grant of its own
+/// (returned) binds P before it (D69).
+fn device() -> (Db, Engine, Session, OpId) {
+    let mut first = grant(980, 0, Frontier::root());
+    let Payload::Grant(g) = &mut first.payload else {
+        unreachable!()
+    };
+    g.grantee = key("D1");
+    let frame = signed(&first, "R");
+    let db = Db::new(std::slice::from_ref(&frame));
+    let mut e = db.engine();
+    e.test_set_signer(Box::new(Signer("D1")));
+    let session = e.open_session(key("D1")).unwrap();
+    assert_eq!(session.author(), Some(actor("P")));
+    admit(&mut e, &fixture("g1"));
+    (db, e, session, id(&frame))
+}
+
 fn vector_request(name: &str) -> Vec<u8> {
     let v = &vectors()["commands"][name];
     assert_eq!(v["store"], "store_S");
