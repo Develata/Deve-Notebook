@@ -4,8 +4,8 @@ closed = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5"]
 obligations = [
   { spec = "docs/work/2-p6-wire.md", kind = "headings", prefix = "Method", surface = "ipc" },
   { spec = "docs/work/2-p6-wire.md", kind = "headings", prefix = "Push", surface = "ipc" },
-  { spec = "docs/work/2-p6-wire.md#Errors", kind = "table", column = "Code" },
-  { spec = "docs/work/2-p6-wire.md#Type `EndpointReason`", kind = "table", column = "Start code" },
+  { spec = "docs/work/2-p6-wire.md#Errors", kind = "table", column = "Code", surface = ["ipc", "cli"] },
+  { spec = "docs/work/2-p6-wire.md#Type `EndpointReason`", kind = "table", column = "Start code", surface = ["ipc", "cli"] },
   { spec = "crates/deve-model/src/code.rs#codes!", kind = "literals" },
   { spec = "docs/work/2.md#Gate map", kind = "table", column = "Gate" },
   { spec = "docs/work/2-p6.md#Scope", kind = "table", column = "#" },
@@ -2180,6 +2180,20 @@ features = ["deve-core/testkit"]
 tests = [
   { binary = "deve-core", test = "command::edit::tests::diff_defect_aborts_without_stopping" },
 ]
+
+[[flows]]
+id = "ipc_edit_builder_defect"
+outcome = "Given a test host with the diff enabled and an injected fault that fails the check of its first diff, a whole-text doc.edit gets BuilderDefect with an empty detail on a connection that stays open, request.status answers unknown for that request, and a resend of the same request commits it."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6-wire.md#Errors"
+quote = "an edit's diff failed its own check (P5's `DiffDefect`) before anything was stored"
+covers = ["doc.edit", "BuilderDefect"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
 
 [[flows]]
 id = "engine_edit_differential"
@@ -4583,6 +4597,122 @@ external = { artifact = "target/acceptance/{source_sha}/p5/v1-rerun.json", field
 
 # P6 — Host and local IPC
 
+[[flows]]
+id = "ipc_path_refusals"
+outcome = "Given a fixed tree cut, tree.resolve returns InvalidPath with the first bad index for an illegal component, PathNotFound for a missing child and PathNotADirectory when descending through a document, with the latter two reporting the version, parent and component checked against independent tree.list reads."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#§7 Names and paths (D48)"
+quote = "**Resolution** happens at one read cut of one branch and version."
+covers = ["tree.resolve", "InvalidPath", "PathNotFound", "PathNotADirectory"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_request_conflict"
+outcome = "Given a terminal receipt or waiting claim, reusing its key and ID for different content with the correct new digest yields RequestConflict as an error on the write and request.detail and as a result on request.status, while a fresh connection using the original digest finds the original receipt or claim unchanged."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#1.5 Settlement outcomes"
+quote = "A record under `(key, ID)`, terminal or a `waiting` claim, with another digest"
+covers = ["RequestConflict", "request.status", "request.detail"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_command_signing_retry"
+outcome = "Given one qualifying leased grant, retrying the same valid doc.create on a test host yields ClockUnavailable with an injected clock failure, then SignRefused and DeviceKeyUnavailable for the respective injected signer faults with a working clock, and independent reads show no record or effect after each failure and exactly one creation after a healthy retry."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Failures (part 8)"
+quote = "A signer failure (P5 owner item 3 (c)), once the trial is undone"
+covers = ["ClockUnavailable", "SignRefused", "DeviceKeyUnavailable"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_counter_overflow_stop"
+outcome = "Given a writable connection to a host whose store fixture keeps a readable delivery tip and sets the commit counter to its maximum, submitting an otherwise admissible new entry returns CounterOverflow with outcome unknown and no receipt, followed by Close 1011 with that cause and host exit, and reopening shows no record or new op."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Failures (part 8)"
+quote = "the error's own class, `StoreCorrupt`, `CounterOverflow` or `StoreIo`"
+covers = ["CounterOverflow", "entry.submit"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "cli_start_refused"
+outcome = "With no host running, deve repo status reports the spawned host's failed code for a missing device key (DeviceKeyUnavailable), absent ledger (StoreMissing), wrong repository pin (PinMismatch), any lowered replica limit (LimitsLowered) or a schema version the fixture rewrote (SchemaUnsupported with found), and independent checks find no ready endpoint or newly created key or ledger."
+surface = "cli"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#The CLI's side"
+quote = "a `failed` report with a code other than `StoreLocked` | Report the error"
+covers = ["DeviceKeyUnavailable", "StoreMissing", "PinMismatch", "LimitsLowered", "SchemaUnsupported"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_multipart_broken"
+outcome = "Given a fresh write upload per case, skipping an index or exceeding the last returns AssemblyBroken:Gap, changing the key, request ID or digest on part, finish or abort returns AssemblyBroken:IdentityChanged and noncanonical part data returns AssemblyBroken:InvalidBase64, each followed by UnknownUpload on a valid part for that upload and unknown on an independent request.status read."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#4.3 Multipart writes (D48)"
+quote = "a gap, a repeat with other bytes, a changed identity, an oversized part, invalid base64"
+covers = [
+  "write.part", "write.finish", "write.abort",
+  "AssemblyBroken:Gap", "AssemblyBroken:IdentityChanged",
+  "AssemblyBroken:InvalidBase64", "UnknownUpload",
+]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_bound_session_command"
+outcome = "Given an initialized store and a session that bound another device's key, a well-formed command under a new request ID naming that key gets CommandNeedsHostSession, and a fresh status read under that key finds no claim or record."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-s2.md#1.3 Admission"
+quote = "The session must be bound to the host's key,** or the host answers `CommandNeedsHostSession`"
+covers = ["CommandNeedsHostSession", "session.bind"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "cli_runtime_dir"
+outcome = "Starting a host with a --runtime-dir that names nothing, a file or symlink, another user's directory, a directory whose mode is not 0700 or one under a parent its owner cannot search fails with EndpointRefused:Missing, EndpointRefused:NotADirectory, EndpointRefused:Owner, EndpointRefused:Mode or EndpointRefused:Io respectively and the remedy, before a store or a socket is created."
+surface = "cli"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#The endpoint (part 3)"
+quote = "It must be a directory owned by the user with mode exactly 0700, not a symlink"
+covers = ["endpoint", "EndpointRefused"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
 # P6 — Final resource defaults with live connections
 
 [[flows]]
@@ -4617,7 +4747,7 @@ lane = "linux+macos"
 
 [[flows]]
 id = "ipc_envelope_recovery"
-outcome = "Given a negotiated connection with an open assembly, each invalid envelope returns InvalidRequest with the specified Binary, Batch, NotObject, Duplicate, Unknown, Version, Method or HelloRepeated reason, and the original assembly still finishes with exactly its own effect on reread."
+outcome = "Given a negotiated connection with an open assembly, each invalid envelope returns InvalidRequest with the specified Binary, Batch, NotObject, Duplicate, Unknown, Version, Method or HelloRepeated reason, a valid envelope naming an unknown method gets MethodNotFound, and the original assembly still finishes with exactly its own effect on reread."
 surface = "ipc"
 audience = "both"
 phase = "2"
@@ -4685,11 +4815,11 @@ state = "planned"
 mode = "automated"
 lane = "linux+macos"
 
-# P6 — Existing ledger and store refusal tests awaiting matrix bindings
+# P6 — Ledger and store refusals
 
 [[flows]]
 id = "ledger_fixture_outcomes"
-outcome = "Given the frozen B5 fixtures in table order, delivering each signed frame produces its specified admission, copy refusal or rejection (UnsupportedRules, ReservedKind, WrongRepository, DependsOnRejected, WrongParentDag, BranchViolation, UnknownDocument, InvalidRevocation, Unauthorized with its exact reason, UnknownNode, NotADirectory, EmptyUndo or InvalidRevert among them), and the final ledger snapshot agrees with independent replay."
+outcome = "In table order each signed B5 fixture gives its specified admission, parking, copy refusal or rejection (including UnsupportedRules, ReservedKind, WrongRepository, DependsOnRejected, WrongParentDag, BranchViolation, UnknownDocument, InvalidRevocation, Unauthorized with its exact reason, UnknownNode, NotADirectory, EmptyUndo and InvalidRevert), and the final snapshot matches a second ledger replay checked against the fixture states; on S5-1's cut both e1 and e1b delete the old buffer's character, leaving \"Xa\"."
 surface = "library"
 audience = "both"
 phase = "2"
@@ -4702,9 +4832,61 @@ covers = [
   "UnknownDocument", "InvalidRevocation", "Unauthorized",
   "UnknownNode", "NotADirectory", "EmptyUndo", "InvalidRevert",
 ]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+control = { spec = "docs/work/2-p6-rows.md#Ledger and store negative controls", quote = "misclassify a recorded dependency rejection" }
+tests = [
+  { binary = "deve-ledger::ledger_fixtures", test = "table_order" },
+  { binary = "deve-ledger::ledger_scenarios", test = "s5_1_on_its_cut" },
+]
+
+[[flows]]
+id = "ledger_malformed_subcodes"
+outcome = "For malformed B5 frames and bodies the decoder reports the exact sub-code and its recorded name round-trips through the code catalog for Malformed{framing}, Malformed{rules}, Malformed{size}, Malformed{trailing}, Malformed{combination}, Malformed{deps}, Malformed{undo-target}, Malformed{anchor-name}, Malformed{authors}, Malformed{scope}, Malformed{caps}, Malformed{grantee}, Malformed{repo}, Malformed{target}, Malformed{branch}, Malformed{signer}, Malformed{author}, Malformed{grant}, Malformed{intent}, Malformed{parents}, Malformed{auth_deps}, Malformed{payload}, Malformed{pos}, Malformed{text}, Malformed{len}, Malformed{child}, Malformed{node-kind}, Malformed{new_parent}, Malformed{name}, Malformed{target_author}, Malformed{target_intent}, Malformed{targets}, Malformed{message}, Malformed{frontier}, Malformed{actor-kind}, Malformed{label}, Malformed{main}, Malformed{proposals}, Malformed{lease_term}, Malformed{enrolment}, Malformed{reason}."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/1b-b5.md#A.7 Outcomes and the pipeline"
+quote = "Decode errors are `Malformed{field}`."
+covers = [
+  "Malformed{framing}", "Malformed{rules}", "Malformed{size}",
+  "Malformed{trailing}", "Malformed{combination}", "Malformed{deps}",
+  "Malformed{undo-target}", "Malformed{anchor-name}", "Malformed{authors}",
+  "Malformed{scope}", "Malformed{caps}", "Malformed{grantee}",
+  "Malformed{repo}", "Malformed{target}", "Malformed{branch}",
+  "Malformed{signer}", "Malformed{author}", "Malformed{grant}",
+  "Malformed{intent}", "Malformed{parents}", "Malformed{auth_deps}",
+  "Malformed{payload}", "Malformed{pos}", "Malformed{text}",
+  "Malformed{len}", "Malformed{child}", "Malformed{node-kind}",
+  "Malformed{new_parent}", "Malformed{name}", "Malformed{target_author}",
+  "Malformed{target_intent}", "Malformed{targets}", "Malformed{message}",
+  "Malformed{frontier}", "Malformed{actor-kind}", "Malformed{label}",
+  "Malformed{main}", "Malformed{proposals}", "Malformed{lease_term}",
+  "Malformed{enrolment}", "Malformed{reason}",
+]
+state = "required"
+mode = "automated"
+lane = "pr"
+features = ["deve-ledger/store", "deve-ledger/testkit"]
+control = { spec = "docs/work/2-p6-rows.md#Ledger and store negative controls", quote = "blame enrolment for a truncated lease term" }
+tests = [
+  { binary = "deve-ledger::encoding_vectors", test = "framing_and_truncation" },
+  { binary = "deve-ledger::encoding_vectors", test = "truncated_fixed_width_fields" },
+  { binary = "deve-ledger::encoding_vectors", test = "framing_edges" },
+  { binary = "deve-ledger::encoding_vectors", test = "rules_version_zero" },
+  { binary = "deve-ledger::encoding_vectors", test = "dependency_sets_in_raw_order" },
+  { binary = "deve-ledger::encoding_vectors", test = "option_bytes_and_flags" },
+  { binary = "deve-ledger::encoding_vectors", test = "unknown_tags" },
+  { binary = "deve-ledger::encoding_vectors", test = "revert_targets" },
+  { binary = "deve-ledger::encoding_vectors", test = "anchor_and_label_bounds" },
+  { binary = "deve-ledger::encoding_vectors", test = "signer_and_grantee_keys" },
+  { binary = "deve-ledger::encoding_vectors", test = "grant_double_errors_by_field_order" },
+  { binary = "deve-ledger::encoding_vectors", test = "other_stage3_double_errors" },
+  { binary = "deve-ledger::vectors", test = "one_mib_t0_is_the_size_boundary" },
+  { binary = "deve-ledger::command", test = "codes::command_all_b5_receipt_code_names_match_ledger" },
+]
 
 [[flows]]
 id = "ledger_empty_payload"
@@ -4716,9 +4898,13 @@ due = "P6"
 spec = "docs/work/1b-b5.md#Encoding vectors"
 quote = "an empty insert, and a delete with `len = 0` (`EmptyOperation`)"
 covers = ["EmptyOperation"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+control = { spec = "docs/work/2-p6-rows.md#Ledger and store negative controls", quote = "return InvalidName for a zero-length delete" }
+tests = [
+  { binary = "deve-ledger::encoding_vectors", test = "empty_operations" },
+]
 
 [[flows]]
 id = "ledger_reserved_child"
@@ -4730,9 +4916,14 @@ due = "P6"
 spec = "docs/work/1b-b5.md#Encoding vectors"
 quote = "an `Existing(ROOT)` child, and a `New` move whose injected `OpId` is `TRASH`"
 covers = ["ReservedNode"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+control = { spec = "docs/work/2-p6-rows.md#Ledger and store negative controls", quote = "report a reserved child as an invalid name" }
+tests = [
+  { binary = "deve-ledger::encoding_vectors", test = "reserved_nodes" },
+  { binary = "deve-ledger", test = "check::tests::reserved_node_for_a_new_child_uses_the_op_id" },
+]
 
 [[flows]]
 id = "ledger_upgrade_dependency"
@@ -4744,9 +4935,13 @@ due = "P6"
 spec = "docs/work/1b-b5.md#F. Fixtures"
 quote = "`n3`, a rules-1 op depending on the rules-2 `n2`, is then `RulesVersionRegression`"
 covers = ["RulesVersionRegression"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+control = { spec = "docs/work/2-p6-rows.md#Ledger and store negative controls", quote = "misclassify a rules regression as a DAG error" }
+tests = [
+  { binary = "deve-ledger::ledger_scenarios", test = "upgrade_case" },
+]
 
 [[flows]]
 id = "ledger_hold_chain"
@@ -4758,13 +4953,17 @@ due = "P6"
 spec = "docs/work/1b-b5.md#A.7 Outcomes and the pipeline"
 quote = "a recorded rejection, then a hold, then a missing dependency"
 covers = ["DependsOnHeld"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+control = { spec = "docs/work/2-p6-rows.md#Ledger and store negative controls", quote = "attribute a dependent hold to local capacity" }
+tests = [
+  { binary = "deve-ledger::ledger_holds", test = "three_level_case" },
+]
 
 [[flows]]
 id = "store_rejected_dependency"
-outcome = "Given a dependency seen only in a rejected entry of one creating key, a dependent request gets DependsOnRejectedRequest for that key even when held, another key can wait, and admission elsewhere permits a fresh request while preserving the old receipt."
+outcome = "A dependency seen only in a rejected entry yields DependsOnRejectedRequest for the same creating key even when the dependent op is held through another dependency, a different key can wait, and after separate admission a fresh request commits while a resend retains its original rejection."
 surface = "library"
 audience = "both"
 phase = "2"
@@ -4772,9 +4971,15 @@ due = "P6"
 spec = "docs/work/2-s2.md#1.11 Tests this section asks of later items"
 quote = "`DependsOnRejectedRequest`, including a dependency rejected at stages 2–4"
 covers = ["DependsOnRejectedRequest"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-ledger/store", "deve-ledger/testkit"]
+control = { spec = "docs/work/2-p6-rows.md#Ledger and store negative controls", quote = "drop the request distinction from the rejection" }
+tests = [
+  { binary = "deve-ledger::store_reference", test = "settlement::rules::rejected_dependency_is_scoped_and_disappears_for_a_new_id" },
+  { binary = "deve-ledger::store_reference", test = "settlement::rules::held_occurrence_with_a_rejected_external_dependency" },
+]
 
 [[flows]]
 id = "store_counter_stop"
@@ -4786,9 +4991,14 @@ due = "P6"
 spec = "docs/work/2-s1.md#§3 Primary tables"
 quote = "It is a stable error that stops the host (`CounterOverflow`)"
 covers = ["CounterOverflow"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-ledger/store", "deve-ledger/testkit"]
+control = { spec = "docs/work/2-p6-rows.md#Ledger and store negative controls", quote = "report counter exhaustion as store corruption" }
+tests = [
+  { binary = "deve-ledger::store_reference", test = "settlement::storage::counter_overflow_stops_the_handle_without_partial_record" },
+]
 
 [[flows]]
 id = "store_open_refusals"
@@ -4800,9 +5010,14 @@ due = "P6"
 spec = "docs/work/2-s1.md#§1 Files, opening and isolation"
 quote = "`meta.repo` must equal the pinned `RepoId` (`PinMismatch`)."
 covers = ["StoreMissing", "PinMismatch", "SchemaUnsupported"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-ledger/store", "deve-ledger/testkit"]
+control = { spec = "docs/work/2-p6-rows.md#Ledger and store negative controls", quote = "report schema 1 instead of the found schema" }
+tests = [
+  { binary = "deve-ledger::store_reference", test = "store_cases::lifecycle::open_refusals_and_create_cleanup" },
+]
 
 [[flows]]
 id = "store_lower_limit"
@@ -4814,9 +5029,14 @@ due = "P6"
 spec = "docs/work/2-s1.md#§6 Persistent B5 state"
 quote = "If any component is lower, the open is refused (`LimitsLowered`), whatever the others are."
 covers = ["LimitsLowered"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-ledger/store", "deve-ledger/testkit"]
+control = { spec = "docs/work/2-p6-rows.md#Ledger and store negative controls", quote = "require every limit to decrease before refusing" }
+tests = [
+  { binary = "deve-ledger::store_reference", test = "store_cases::lifecycle::configured_limits_compare_every_component_and_raise_atomically" },
+]
 
 [[flows]]
 id = "store_derived_open"
@@ -4828,9 +5048,17 @@ due = "P6"
 spec = "docs/work/2-p5.md#P5-2: the derived tables (`deve-ledger` store)"
 quote = "On a miss it refuses with `StoreError::DerivedMissing`"
 covers = ["DerivedMissing"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+features = ["deve-ledger/store", "deve-ledger/testkit"]
+control = { spec = "docs/work/2-p6-rows.md#Ledger and store negative controls", quote = "accept an overlong admission projection" }
+tests = [
+  { binary = "deve-ledger::derived_tables", test = "derived_recovers_pre_p5_store" },
+  { binary = "deve-ledger::derived_tables", test = "derived_open_refuses_each_short_table" },
+  { binary = "deve-ledger::derived_tables", test = "derived_open_refuses_each_long_table" },
+  { binary = "deve-ledger::derived_tables", test = "derived_open_reports_missing_table_even_at_zero_rows" },
+]
 
 # P6 — Observable IPC command and stream flows
 
@@ -4892,14 +5120,14 @@ lane = "linux+macos"
 
 [[flows]]
 id = "ipc_anchor_candidates"
-outcome = "Given two distinct document versions, creating an anchor with the same name at each version lets another connection list both IDs and check out the corresponding original content by each ID."
+outcome = "Given two distinct document versions, creating an anchor with the same name at each version lets another connection list both IDs and check out the corresponding original content by each ID, while view.checkout of an ID that names no anchor gets UnknownAnchor and of an anchor on another branch gets AnchorBranchMismatch."
 surface = "ipc"
 audience = "both"
 phase = "2"
 due = "P6"
 spec = "docs/work/2-s2.md#§6 The command catalog (D48; Q1)"
 quote = "`anchor.list(branch, at, name?, P?)` returns each anchor's ID, name, message and Frontier."
-covers = ["anchor.create", "anchor.list"]
+covers = ["anchor.create", "anchor.list", "UnknownAnchor", "AnchorBranchMismatch"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
@@ -4920,14 +5148,14 @@ lane = "linux+macos"
 
 [[flows]]
 id = "ipc_first_rejection"
-outcome = "Given an uninitialized store, submitting a rejected genesis leaves repo.status uninitialized on reconnect despite its durable rejection receipt, and a different valid genesis then makes a fresh connection report initialized for the same repository and instance."
+outcome = "Given an uninitialized store, submitting a rejected genesis leaves repo.status uninitialized on reconnect despite its durable rejection receipt, a command under a new request ID then gets NotInitialized, and a different valid genesis then makes a fresh connection report initialized for the same repository and instance."
 surface = "ipc"
 audience = "both"
 phase = "2"
 due = "P6"
 spec = "docs/work/2-p6-wire.md#Type `RepoState`"
 quote = "No op admitted: only a genesis entry settles"
-covers = ["entry.submit", "repo.status"]
+covers = ["entry.submit", "repo.status", "NotInitialized"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
@@ -5060,7 +5288,7 @@ lane = "linux+macos"
 
 [[flows]]
 id = "ipc_stale_socket"
-outcome = "When a stale socket file exists, only the process holding the matching database lock can remove it and publish the endpoint."
+outcome = "When a stale socket file exists, only the process holding the matching database lock can remove it and publish the endpoint, while a file, or a listener that holds no database lock, at the name gets EndpointRefused:NameInUse and stays."
 surface = "ipc"
 audience = "both"
 phase = "2"
@@ -5284,7 +5512,7 @@ lane = "linux+macos"
 
 [[flows]]
 id = "ipc_macos_socket_limit"
-outcome = "Linux and macOS use the same database-instance derivation for socket names, with macOS accepting a 103-byte path and refusing a 104-byte path."
+outcome = "Linux and macOS use the same database-instance derivation for socket names, with macOS accepting a 103-byte path and refusing a 104-byte path with EndpointRefused:TooLong."
 surface = "ipc"
 audience = "both"
 phase = "2"
@@ -5439,7 +5667,7 @@ lane = "linux+macos"
 
 [[flows]]
 id = "ipc_invalid_cursor_snapshot"
-outcome = "After a disconnect, resuming with an invalid cursor produces a new snapshot whose view equals an independent read."
+outcome = "After a disconnect, resuming with a cursor of another generation (CursorInvalid:NewGeneration) or of another branch or scope (CursorInvalid:ScopeMismatch) is refused, and a newly opened stream's snapshot view equals an independent read."
 surface = "ipc"
 audience = "both"
 phase = "2"
@@ -5641,7 +5869,7 @@ lane = "linux+macos"
 
 [[flows]]
 id = "ipc_multipart_total_plus_one"
-outcome = "Supplying one byte more than a multipart write's declared total cannot settle the request and a fresh read finds no claim, receipt or applied op."
+outcome = "Sending the last part of a multipart write with one byte more than the rest of its declared total gets AssemblyBroken:PartTooLarge, cannot settle the request and a fresh read finds no claim, receipt or applied op."
 surface = "ipc"
 audience = "both"
 phase = "2"
@@ -5783,7 +6011,7 @@ external = { artifact = "target/acceptance/{source_sha}/p6/{os}/ipc_writer_laten
 
 [[flows]]
 id = "ipc_restore_reused_number"
-outcome = "After an in-place restore reuses a commit number for a different prefix, resume rejects the old cursor on the fingerprint mismatch and a reset installs the correct new snapshot."
+outcome = "After an in-place restore in the same generation reuses a commit number for a different prefix, resume rejects the old cursor (CursorInvalid:AheadOfHead before that number is reached, CursorInvalid:PrefixMismatch after, while it is still retained) and a newly opened stream installs the correct new snapshot."
 surface = "ipc"
 audience = "both"
 phase = "2"
@@ -5909,14 +6137,14 @@ lane = "linux+macos"
 
 [[flows]]
 id = "ipc_history_frontier_unknown"
-outcome = "After restoring a backup missing a history cursor's Frontier head, the next page gets PageCursorInvalid:FrontierUnknown and listing restarts at an available version."
+outcome = "After restoring a backup missing a history cursor's Frontier head, the next page gets PageCursorInvalid:FrontierUnknown, the same heads without the page token get UnknownBase, and listing restarts at an available version."
 surface = "ipc"
 audience = "both"
 phase = "2"
 due = "P6"
 spec = "docs/work/2-s2.md#5.2 History pages"
 quote = "The cursor then gets `PageCursorInvalid{FrontierUnknown}`"
-covers = ["page-token", "history.list", "PageCursorInvalid:FrontierUnknown"]
+covers = ["page-token", "history.list", "PageCursorInvalid:FrontierUnknown", "UnknownBase"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
@@ -6007,7 +6235,7 @@ lane = "linux+macos"
 
 [[flows]]
 id = "ipc_session_bind_after_write"
-outcome = "Attempting session.bind after a write call yields BindNotAllowed."
+outcome = "Attempting a connection's first session.bind after a write call yields BindNotAllowed:AfterWrite."
 surface = "ipc"
 audience = "both"
 phase = "2"
@@ -6021,7 +6249,7 @@ lane = "linux+macos"
 
 [[flows]]
 id = "ipc_session_bind_root"
-outcome = "Attempting to bind the root key returns BindNotAllowed."
+outcome = "A connection's first session.bind, sent before any write call and naming the root key, returns BindNotAllowed:RootKey, and a second session.bind on that connection returns BindNotAllowed:AlreadySent."
 surface = "ipc"
 audience = "both"
 phase = "2"
@@ -6245,7 +6473,7 @@ lane = "linux+macos"
 
 [[flows]]
 id = "cli_runtime_acl"
-outcome = "Starting a host in a runtime directory that carries any ACL entry fails with EndpointRefused and the remedy, before a store or a socket is created."
+outcome = "Starting a host in a runtime directory that carries any ACL entry fails with EndpointRefused:Acl and the remedy, before a store or a socket is created."
 surface = "cli"
 audience = "both"
 phase = "2"
@@ -6287,28 +6515,28 @@ lane = "linux+macos"
 
 [[flows]]
 id = "ipc_session_author_fixed"
-outcome = "After hello, admitting or revoking grants of the host's key does not change the author of the open session, also after a proof for the host's own key, and the next connection reads the author afresh."
+outcome = "After hello, admitting or revoking grants of the host's key over another connection does not change the author of the open session, also after a proof for the host's own key, so a command there under a new request ID naming another author gets AuthorNotBound, and the next connection reads the author afresh."
 surface = "ipc"
 audience = "both"
 phase = "2"
 due = "P6"
 spec = "docs/work/2-p6.md#Sessions (parts 2 and 4)"
 quote = "It lives until the connection closes, whatever grants come or go (D69)."
-covers = ["D69", "H17", "session.bind"]
+covers = ["D69", "H17", "session.bind", "AuthorNotBound"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
 
 [[flows]]
 id = "ipc_command_field_order"
-outcome = "A command with several illegal fields gets one error that names the first in parameter order, with nothing recorded, and the same request ID then commits a legal command."
+outcome = "A command with several illegal fields gets the error of the first in parameter order (InvalidParams with its field and rule, AliasReserved with an empty detail for an alias named main, or SplicesOutOfOrder with the first offending splice index), with nothing recorded, and the same request ID then commits a legal command."
 surface = "ipc"
 audience = "both"
 phase = "2"
 due = "P6"
 spec = "docs/work/2-p6.md#Sessions (parts 2 and 4)"
 quote = "its params, in parameter order, with the first failing field reported (P5-0)"
-covers = ["P5-0", "H1", "H16"]
+covers = ["P5-0", "H1", "H16", "AliasReserved", "InvalidParams", "SplicesOutOfOrder"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
@@ -6381,7 +6609,7 @@ lane = "linux+macos"
 
 [[flows]]
 id = "ipc_multipart_invalid_command"
-outcome = "Assembled bytes that fail the strict decoding or a command's own bound get InvalidParams or MethodNotFound at write.finish, leave no claim, receipt or op, and the same request ID then commits a legal command."
+outcome = "Assembled bytes that fail the strict decoding or a command's own bound get that check's own error at write.finish (InvalidParams, AliasReserved, SplicesOutOfOrder, or MethodNotFound for an unknown method after a valid version and author), leave no claim, receipt or op, and the same request ID then commits a legal command."
 surface = "ipc"
 audience = "both"
 phase = "2"
@@ -6430,7 +6658,7 @@ phase = "2"
 due = "P6"
 spec = "docs/work/2-p6.md#Parts"
 quote = "Part 6 sends A's frozen entry with a raw client (D62)."
-covers = ["H8", "init"]
+covers = ["H8", "init", "InitLedgerNotEmpty"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
@@ -6493,14 +6721,14 @@ lane = "linux+macos"
 
 [[flows]]
 id = "ipc_ambiguous_path_pages"
-outcome = "Resolving a path whose component has 33,000 candidates lists each of them once, in order, over several pages, also with components at the array's limit, and one byte over that limit is refused."
+outcome = "Resolving a path whose component has 33,000 candidates gets AmbiguousPath and lists each of them once, in order, over several pages, also with components at the array's limit, and one byte over that limit is refused with InvalidParams."
 surface = "ipc"
 audience = "both"
 phase = "2"
 due = "P6"
 spec = "docs/work/2-p6.md#Tests and evidence"
 quote = "In `ipc_ambiguous_path_pages` give the first component 33,000 candidates."
-covers = ["O5", "tree.resolve"]
+covers = ["O5", "tree.resolve", "AmbiguousPath"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
@@ -6766,21 +6994,21 @@ phase = "2"
 due = "P6"
 spec = "docs/work/2-p6.md#Versions, pages and tokens (parts 6 and 7)"
 quote = "A resend that finds a damaged required ops page stops with `StoreCorrupt` and no receipt"
-covers = ["next-base", "fatal"]
+covers = ["next-base", "fatal", "StoreCorrupt"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
 
 [[flows]]
 id = "cli_recover_derived"
-outcome = "Running deve recover on a store with a missing derived table repairs it and the host starts again, while a missing receipt page is not repaired and the command says what its success does not prove."
+outcome = "Running deve recover on a store with a missing derived table repairs it and the host starts again, both for a store from before P5, whose start fails with DerivedMissing, and for one with a removed reachability table, while a missing receipt page is not repaired and the command says what its success does not prove."
 surface = "cli"
 audience = "both"
 phase = "2"
 due = "P6"
 spec = "docs/work/2-p6.md#`deve recover` (H7)"
 quote = "it rebuilds every derived table from the primary rows, and changes no primary row"
-covers = ["H7", "recover"]
+covers = ["H7", "recover", "DerivedMissing"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"

@@ -252,6 +252,13 @@ fn held_occurrence_with_a_rejected_external_dependency() {
         Some(x8.id),
     );
     let q = text_op(&world, "c0", insert(0, "a"), &[big.id], &[x8.id], 1802);
+    // Under another key x8 is merely missing, and q is held.
+    rejected(
+        check.settle(request_key(1, 2), &[&frame(&q)]),
+        "DependsOnHeld",
+        0,
+        Some(q.id),
+    );
     rejected(
         check.settle(request_key(0, 2), &[&frame(&q)]),
         "DependsOnRejectedRequest",

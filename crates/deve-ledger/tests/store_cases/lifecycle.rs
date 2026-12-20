@@ -239,6 +239,17 @@ fn configured_limits_compare_every_component_and_raise_atomically() {
             parent_links: 9,
             ..options.limits
         },
+        // One lower component refuses, whatever the others gain.
+        Limits {
+            events: 11,
+            chars: 2,
+            ..options.limits
+        },
+        Limits {
+            chars: 4,
+            parent_links: 9,
+            ..options.limits
+        },
     ] {
         assert!(matches!(
             Store::open(path, repo("R1"), Options { limits, ..options }, NO_TIME),
@@ -249,6 +260,15 @@ fn configured_limits_compare_every_component_and_raise_atomically() {
         chars: 4,
         ..options.limits
     };
+    let store = Store::open(path, repo("R1"), Options { limits, ..options }, NO_TIME).unwrap();
+    assert_eq!(store.state(&big.id).unwrap(), Some(State::Admitted));
+    store.close().unwrap();
+
+    // Check the old limits before a second open could apply the raise again.
+    assert!(matches!(
+        Store::open(path, repo("R1"), options, NO_TIME),
+        Err(StoreError::LimitsLowered)
+    ));
     let store = Store::open(path, repo("R1"), Options { limits, ..options }, NO_TIME).unwrap();
     assert_eq!(store.state(&big.id).unwrap(), Some(State::Admitted));
     assert_eq!(
