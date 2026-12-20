@@ -189,6 +189,7 @@ impl Run {
 
 fn terminate(child: &mut Child) {
     // Kill the pipeline too. A surviving child could hold a capture pipe open.
+    // The group goes before the wait, while the leader still holds its ID.
     // Without `--`, procps 4.0.4 can read a group starting with 1 as -1.
     // kill(-1, SIGKILL) signals every process the caller may signal
     // except PID 1 and the caller itself.
@@ -447,22 +448,29 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn leader_stays_unreaped_while_stdout_is_open() {
+    fn leader_stays_unreaped_while_a_pipe_is_open() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/workspace");
-        // In a bash subshell, $$ still names the leader. Keep stdout open
+        // In a bash subshell, $$ still names the leader. Keep one pipe open
         // until the leader disappears or the timeout kills the group.
-        let external = serde_json::from_value(serde_json::json!({
-            "command": r#"
-                (echo watching; while kill -0 "$$"; do sleep 0.01; done; echo reaped) 2>/dev/null &
-                exit 0
-            "#,
-            "fields": [], "artifact": "unused"
-        }))
-        .unwrap();
-        let result = run(&root, &external, Duration::from_millis(500)).unwrap();
-        assert_eq!(result.data["stdout_excerpt"], "watching\n");
-        assert_eq!(result.verdict, "NOT TESTED");
-        assert!(result.reason.contains("timeout after"));
+        for (excerpt, command) in [
+            (
+                "stdout_excerpt",
+                r#"(echo watching; while kill -0 "$$"; do sleep 0.01; done; echo reaped) 2>/dev/null &"#,
+            ),
+            (
+                "stderr_excerpt",
+                r#"(echo watching >&2; while kill -0 "$$"; do sleep 0.01; done; echo reaped >&2) >/dev/null &"#,
+            ),
+        ] {
+            let external = serde_json::from_value(serde_json::json!({
+                "command": command, "fields": [], "artifact": "unused"
+            }))
+            .unwrap();
+            let result = run(&root, &external, Duration::from_millis(500)).unwrap();
+            assert_eq!(result.data[excerpt], "watching\n");
+            assert_eq!(result.verdict, "NOT TESTED");
+            assert!(result.reason.contains("timeout after"));
+        }
     }
 
     #[test]
