@@ -1,0 +1,128 @@
+//! Signed wire limits and provisional host sizing (P6 part 9).
+use deve_model::wire::{Limits, MESSAGE_BYTES};
+
+const KIB: u64 = 1024;
+const MIB: u64 = 1024 * KIB;
+/// One 9 MiB reservation per host for the I/O thread's decode (D76).
+/// For 2 MiB messages, `json_memory_bounds` counts both blocks during growth.
+/// Below 128 KiB it adds 8 bytes and rounds up to 16 bytes (minimum 32).
+/// At or above 128 KiB it adds 16 bytes and rounds up to 16 KiB pages.
+/// A duplicate envelope with a long escaped key peaks at 8,404,992 bytes.
+/// The test requires at least 64 KiB of headroom. The bound is on live blocks:
+/// what the allocator keeps after a free, and the process's RSS, are measured
+/// at part 9 on the real artifact (D68).
+///
+/// Drop the decoded call and scratch before waiting. Any retained job data
+/// belongs to the connection's call budget.
+pub const DECODE_PEAK_BYTES: u64 = 9 * MIB;
+pub(crate) const REQUEST_BYTES: u32 = 16 << 20;
+pub(crate) const PARTS: usize = 64;
+
+/// Shared by admission and every session. Tests can lower the wire bounds.
+#[derive(Clone, Debug)]
+pub struct HostLimits {
+    /// Exactly the values returned by hello.
+    pub wire: Limits,
+    /// Simultaneous reservations, including disconnected jobs.
+    pub connections: u32,
+    /// Total bytes for the host decode peak and all connection reservations.
+    pub connection_bytes: u64,
+    /// Maximum outstanding tickets on one connection.
+    pub calls: u32,
+    /// Sum of original message lengths on one connection.
+    pub call_bytes: u64,
+    /// Provisional codec read chunk, at most 16 KiB.
+    pub read_buffer_bytes: usize,
+    /// Provisional upgrade deadline on either end.
+    pub handshake_ms: u32,
+    /// Provisional time from upgrade to hello.
+    pub hello_ms: u32,
+    /// Provisional send and flush deadline per message.
+    pub write_ms: u32,
+    /// Last usable upload number (never wraps).
+    pub last_upload: u32,
+}
+
+impl Default for HostLimits {
+    fn default() -> Self {
+        Self {
+            wire: Limits {
+                message_bytes: MESSAGE_BYTES as u32,
+                request_bytes: REQUEST_BYTES,
+                part_bytes: 256 << 10,
+                parts: PARTS as u32,
+                assemblies_bytes: 64 * MIB,
+                assembly_ms: 60_000,
+                window_min_bytes: MESSAGE_BYTES as u32,
+                // Provisional until part 9, as are the connection and call budgets.
+                snapshot_bytes: 32 * MIB,
+                read_deadline_ms: 30_000,
+            },
+            connections: 4,
+            connection_bytes: 192 * MIB,
+            calls: 8,
+            call_bytes: 4 * MIB,
+            read_buffer_bytes: 16 * 1024,
+            handshake_ms: 5_000,
+            hello_ms: 10_000,
+            write_ms: 30_000,
+            last_upload: u32::MAX,
+        }
+    }
+}
+
+impl HostLimits {
+    /// Peak inbound codec allocation, including growth.
+    pub fn inbound_bytes(&self) -> u64 {
+        // With the pinned codec and bytes 1.12. Drop split messages and flush
+        // automatic pongs before the next read. With R = 16 KiB + 14
+        // header bytes, unread lookahead <= R. Above M+2R the
+        // BytesMut allocation can slide back or already fits. Doubling
+        // therefore costs <= 3(M+2R) old + new. The fragment collector
+        // costs <= 2M, or 3M during its own growth when the read allocation
+        // is stable. Round up for handles and small allocations.
+        5 * u64::from(self.wire.message_bytes) + MIB
+    }
+    /// Maximum buffered frame bytes, excluding spare capacity.
+    pub fn write_buffer_bytes(&self) -> u64 {
+        u64::from(self.wire.message_bytes) + 64 * KIB
+    }
+    /// Vec growth may temporarily retain W beside a new 2W allocation.
+    pub fn write_growth_bytes(&self) -> u64 {
+        2 * self.write_buffer_bytes()
+    }
+    /// Storage per connection, excluding shared decode and assembly payload budgets.
+    pub fn reservation_bytes(&self) -> u64 {
+        let message = u64::from(self.wire.message_bytes);
+        let handshake = 64 * KIB;
+        let encoded_reply = message;
+        // Slot, ticket, ID and queue bookkeeping in addition to job bytes.
+        let calls = self.call_bytes.saturating_add(512 * u64::from(self.calls));
+        let assembly_overhead = size_of::<crate::server::assembly::Assembler>() as u64;
+        // Includes the identity and a simultaneous small session answer.
+        let session = 64 * KIB;
+        calls.saturating_add(
+            handshake
+                + self.inbound_bytes()
+                + self.write_buffer_bytes()
+                + self.write_growth_bytes()
+                + encoded_reply
+                + assembly_overhead
+                + session,
+        )
+    }
+
+    pub(crate) fn valid(&self) -> bool {
+        let w = &self.wire;
+        (1..=MESSAGE_BYTES as u32).contains(&w.message_bytes)
+            && (1..=16384).contains(&self.read_buffer_bytes)
+            && w.part_bytes > 0
+            && w.parts <= PARTS as u32
+            && w.request_bytes >= 4
+            && w.request_bytes <= REQUEST_BYTES
+            && w.request_bytes.div_ceil(w.part_bytes) <= w.parts
+            && self.calls > 0
+            && self.call_bytes >= w.message_bytes.into()
+            && self.reservation_bytes() != u64::MAX
+    }
+}

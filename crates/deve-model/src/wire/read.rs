@@ -61,11 +61,11 @@ variants! { TreeRoot {
     Trash => "trash",
 } }
 
-object! { TreeResolve<'a> {
+object! { TreeResolve {
     branch: BranchId,
     at: At,
     root: TreeRoot,
-    components: Vec<Text<'a>> => components,
+    components: TextList => |r, _| TextList::read(r, Some(MESSAGE_BYTES - 4096)),
     page: Option<Token>,
 } }
 
@@ -330,17 +330,4 @@ fn nonzero(raw: Raw<'_>, options: Options) -> Result<u32> {
         return Err(ParamRule::Value.into());
     }
     Ok(n)
-}
-
-fn components(raw: Raw<'_>, options: Options) -> Result<Vec<Text<'_>>> {
-    let mut width = 2; // Brackets.
-    let items = decode::scan(raw, |index, item| {
-        let s = crate::json::parse::string(item)?;
-        width += 2 + usize::from(index != 0);
-        crate::json::parse::unescape(s, |part| width += part.encoded_len() - 2)
-    })?;
-    if width > MESSAGE_BYTES - 4096 {
-        return Err(ParamRule::Length.into());
-    }
-    items.map(|v| Text::decode(v, options))
 }

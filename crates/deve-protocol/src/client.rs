@@ -1,0 +1,225 @@
+//! One outstanding call, without stream staging. Invalid input is terminal.
+mod check;
+mod driver;
+pub use driver::Client;
+
+use crate::limits::HostLimits;
+use deve_model::{
+    ActorId, RepoId, SignerKey,
+    json::{self, Encode, Incoming, Outgoing},
+    session::proof_message,
+    wire::*,
+};
+
+/// Local errors. Valid wire errors are returned as [Response::Error].
+#[derive(Debug, thiserror::Error)]
+pub enum Failure {
+    /// Invalid transition, including a second outstanding call.
+    #[error("client session is not ready for this operation")]
+    State,
+    /// Unexpected, malformed or inconsistent answer.
+    #[error("invalid server answer")]
+    Protocol,
+    /// The endpoint answered for a different store.
+    #[error("unexpected repository or instance")]
+    Identity,
+    /// Cannot encode inside the negotiated limits.
+    #[error("outgoing request exceeds limits")]
+    Size,
+    /// The injected signer declined.
+    #[error("session signing failed")]
+    Signing,
+    /// Socket, upgrade or timeout.
+    #[error(transparent)]
+    Transport(#[from] crate::transport::Error),
+}
+
+/// A checked response borrowing the received JSON.
+#[derive(Debug)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Only one response is outstanding. Keep the packed hello inline to avoid boxing every success."
+)]
+pub enum Response<'a> {
+    /// Success, including a rejected receipt.
+    Result(Reply<'a>),
+    /// Addressed JSON-RPC error.
+    Error(Error<'a>),
+}
+
+struct Peer {
+    host: SignerKey,
+    key: SignerKey,
+    author: Option<ActorId>,
+    challenge: Bytes32,
+    limits: Limits,
+}
+
+struct Pending {
+    id: String,
+    method: Method,
+    check: check::Expected,
+}
+
+/// Client protocol state independent of a clock or transport.
+pub struct Session {
+    repo: RepoId,
+    instance: Bytes,
+    peer: Option<Peer>,
+    local_max: usize,
+    next: u64,
+    pending: Option<Pending>,
+    closed: bool,
+    bind_allowed: bool,
+}
+
+impl Session {
+    /// Pin both expected values before sending hello.
+    pub fn new(repo: RepoId, instance: Bytes) -> Self {
+        Self {
+            repo,
+            instance,
+            peer: None,
+            local_max: MESSAGE_BYTES,
+            next: 1,
+            pending: None,
+            closed: false,
+            bind_allowed: true,
+        }
+    }
+    /// Limits negotiated by hello.
+    pub fn limits(&self) -> Option<&Limits> {
+        self.peer.as_ref().map(|p| &p.limits)
+    }
+    fn message_limit(&self) -> usize {
+        self.limits().map_or(self.local_max, |w| {
+            self.local_max.min(w.message_bytes as usize)
+        })
+    }
+    /// Whether further calls are forbidden.
+    pub fn closed(&self) -> bool {
+        self.closed
+    }
+
+    /// Encode a single call. Use bind for proofs and the upload helpers
+    /// for write.finish (which also needs the original request method).
+    pub fn start(&mut self, call: &Call<'_>) -> Result<String, Failure> {
+        if matches!(call, Call::SessionBind(_) | Call::WriteFinish(_)) {
+            return Err(Failure::State);
+        }
+        self.begin(call, call.method())
+    }
+    /// Sign the bare S2 message. The signer supplies its local domain once.
+    pub fn bind(
+        &mut self,
+        key: SignerKey,
+        sign: impl FnOnce(&[u8; 99]) -> Option<Signature>,
+    ) -> Result<String, Failure> {
+        let peer = self.peer.as_ref().ok_or(Failure::State)?;
+        if !self.bind_allowed || self.closed || self.pending.is_some() {
+            return Err(Failure::State);
+        }
+        let signature =
+            sign(&proof_message(self.repo, &peer.challenge.0, key)).ok_or(Failure::Signing)?;
+        self.begin(
+            &Call::SessionBind(SessionBind { key, signature }),
+            Method::SessionBind,
+        )
+    }
+    fn begin(&mut self, call: &Call<'_>, original: Method) -> Result<String, Failure> {
+        let method = call.method();
+        if self.closed || self.pending.is_some() || (method == Method::Hello) != self.peer.is_none()
+        {
+            return Err(Failure::State);
+        }
+        let id = self.next.to_string();
+        let message = Outgoing::Call(&id, call);
+        if message.encoded_len() > self.message_limit() {
+            return Err(Failure::Size);
+        }
+        let payload = message.to_json();
+        self.next = self.next.checked_add(1).ok_or(Failure::State)?;
+        self.pending = Some(Pending {
+            id,
+            method,
+            check: check::Expected::from_call(call, original),
+        });
+        self.bind_allowed &= !method.class().is_write() && method != Method::SessionBind;
+        Ok(payload)
+    }
+    /// Consume the only outstanding ID. Any unaddressed or invalid reply
+    /// permanently closes the session, including a push before part 7.
+    pub fn receive<'a>(&mut self, text: &'a str) -> Result<Response<'a>, Failure> {
+        let result = self.accept(text);
+        if result.is_err() {
+            self.closed = true;
+        }
+        result
+    }
+    fn accept<'a>(&mut self, text: &'a str) -> Result<Response<'a>, Failure> {
+        let pending = self.pending.take().ok_or(Failure::Protocol)?;
+        if text.len() > self.message_limit() {
+            return Err(Failure::Protocol);
+        }
+        match json::incoming(text).map_err(|_| Failure::Protocol)? {
+            Incoming::Result(r) if r.id == pending.id => {
+                let reply = r.decode(pending.method).map_err(|_| Failure::Protocol)?;
+                match &reply {
+                    Reply::Hello(h) => {
+                        if h.repo != self.repo || h.instance != self.instance {
+                            return Err(Failure::Identity);
+                        }
+                        let limits = HostLimits {
+                            wire: h.limits.clone(),
+                            ..HostLimits::default()
+                        };
+                        if !limits.valid()
+                            || !h.capabilities.is_empty()
+                            || !pending.check.compatible()
+                        {
+                            return Err(Failure::Protocol);
+                        }
+                        self.peer = Some(Peer {
+                            host: h.host_key,
+                            key: h.host_key,
+                            author: h.author,
+                            challenge: h.challenge.clone(),
+                            limits: limits.wire,
+                        });
+                    }
+                    Reply::SessionBind(b) => {
+                        let peer = self.peer.as_mut().ok_or(Failure::Protocol)?;
+                        let author = if peer.host == b.key {
+                            peer.author
+                        } else {
+                            None
+                        };
+                        if Some(b.key) != pending.check.key || b.author != author {
+                            return Err(Failure::Protocol);
+                        }
+                        peer.key = b.key;
+                    }
+                    Reply::RepoStatus(s) if s.repo != self.repo || s.instance != self.instance => {
+                        return Err(Failure::Identity);
+                    }
+                    _ => {}
+                }
+                if !pending.check.reply(
+                    &reply,
+                    self.repo,
+                    self.peer.as_ref().ok_or(Failure::Protocol)?,
+                ) {
+                    return Err(Failure::Protocol);
+                }
+                Ok(Response::Result(reply))
+            }
+            Incoming::Error(Some(id), e)
+                if id == pending.id && pending.check.error(&e, pending.method) =>
+            {
+                self.closed = e.code().disposition().connection == Connection::Closed;
+                Ok(Response::Error(e))
+            }
+            _ => Err(Failure::Protocol),
+        }
+    }
+}
