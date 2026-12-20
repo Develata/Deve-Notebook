@@ -6116,6 +6116,30 @@ mode = "automated"
 lane = "linux+macos"
 
 [[flows]]
+id = "ledger_delivery_read"
+outcome = "A valid delivery position advances one commit in admission order with the visible heads at both cuts, while a failed step preserves the position and heads."
+surface = "library"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#What the engine and the ledger must give (**O8**)"
+quote = "Otherwise return the next position, its ordered first admissions and the requested heads at both cuts."
+covers = ["N1"]
+state = "required"
+mode = "automated"
+lane = "pr"
+features = ["deve-ledger/store", "deve-ledger/testkit"]
+control = { spec = "docs/work/2-p6.md#N1, the delivery read (part 7a)", quote = "Skip the pair probes at opening." }
+tests = [
+  { binary = "deve-ledger::delivery_read", test = "every_prefix_matches_both_models" },
+  { binary = "deve-ledger::delivery_read", test = "invalidation_between_steps" },
+  { binary = "deve-ledger::delivery_read", test = "prefix_is_rechecked_even_at_tip" },
+  { binary = "deve-ledger::delivery_read", test = "unrelated_commit_needs_no_records_or_later_rows" },
+  { binary = "deve-ledger::delivery_read", test = "mixed_commit_skips_unrelated_bodies_and_replay_rows" },
+  { binary = "deve-ledger::delivery_read", test = "missing_later_admission_preserves_position_and_heads" },
+]
+
+[[flows]]
 id = "ledger_empty_frames"
 outcome = "The widest empty entry gets a recorded framing rejection within the heap bound, and mixed entries preserve the reference judgment, receipts and stored rows across reopen."
 surface = "library"

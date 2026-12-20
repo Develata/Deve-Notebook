@@ -1,0 +1,194 @@
+//! Visible heads at a delivery prefix and the single-row transition (P6 N1).
+
+use super::{DeliveryPosition, LiveCutInvalid, raw_heads, validate, visit_delivery};
+use crate::State;
+use crate::store::disk::{self, ReadRows, Tab};
+use crate::store::lifecycle::Versions;
+use crate::store::probes::decode_kept;
+use crate::store::reach::{Index, Query};
+use crate::store::{Reader, Result, StoreError};
+use deve_model::{BranchId, Frontier, OpId, Target};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+/// The visible heads of the requested groups at one delivery position.
+/// A cache of what the position determines.
+pub struct DeliveryHeads {
+    position: DeliveryPosition,
+    heads: Vec<Frontier>,
+    // Raw group -> affected input slots. MAIN also feeds every proposal of its DAG.
+    affected: HashMap<[u8; 49], Vec<usize>>,
+}
+
+impl DeliveryHeads {
+    /// The applied delivery prefix.
+    pub fn position(&self) -> DeliveryPosition {
+        self.position
+    }
+
+    /// One visible head set per requested (target, branch), in input order.
+    pub fn heads(&self) -> &[Frontier] {
+        &self.heads
+    }
+}
+
+/// One commit.
+pub struct DeliveryStep {
+    /// Position after this commit.
+    pub position: DeliveryPosition,
+    /// First admissions in admission order, including those outside the requested groups.
+    pub admissions: Vec<OpId>,
+    /// Input index and previous visible heads for each changed group.
+    pub before: Vec<(usize, Frontier)>,
+}
+
+impl Reader {
+    /// Open visible heads at a resumable position, using one committed snapshot.
+    pub fn delivery_heads(
+        &self,
+        at: DeliveryPosition,
+        groups: &[(Target, BranchId)],
+    ) -> Result<std::result::Result<DeliveryHeads, LiveCutInvalid>> {
+        self.read(|rows| {
+            let tip = match validate(rows, at)? {
+                Ok(tip) => tip,
+                Err(reason) => return Ok(Err(reason)),
+            };
+            let mut affected = HashMap::<_, Vec<usize>>::new();
+            for (slot, &(target, branch)) in groups.iter().enumerate() {
+                if crate::views::has_view(target) {
+                    affected
+                        .entry(disk::heads_prefix(target, branch))
+                        .or_default()
+                        .push(slot);
+                    if branch != BranchId::MAIN {
+                        affected
+                            .entry(disk::heads_prefix(target, BranchId::MAIN))
+                            .or_default()
+                            .push(slot);
+                    }
+                }
+            }
+            let raw = raw_heads(rows, affected.keys().copied(), at, tip)?;
+            let query = Query::new(rows, Index::R);
+            let mut heads = Vec::<Frontier>::with_capacity(groups.len());
+            for &(target, branch) in groups {
+                let key = disk::heads_prefix(target, branch);
+                let Some(own) = raw.get(&key) else {
+                    heads.push(Frontier::root()); // Governance has no branch view.
+                    continue;
+                };
+                if branch == BranchId::MAIN {
+                    heads.push(own.clone());
+                    continue;
+                }
+                let first = affected[&key][0];
+                if first < heads.len() {
+                    heads.push(heads[first].clone());
+                    continue;
+                }
+                let main = &raw[&disk::heads_prefix(target, BranchId::MAIN)];
+                let mut visible = own.iter().copied().collect::<Vec<_>>();
+                'main: for &id in main.iter() {
+                    for &proposal in own.iter() {
+                        if query.head_covers(proposal, id)? {
+                            continue 'main;
+                        }
+                    }
+                    visible.push(id);
+                }
+                heads.push(visible.into_iter().collect());
+            }
+            Ok(Ok(DeliveryHeads {
+                position: at,
+                heads,
+                affected,
+            }))
+        })
+    }
+
+    /// Advance by one commit, or return `None` at the tip. Errors leave the cache intact.
+    pub fn advance_delivery(
+        &self,
+        heads: &mut DeliveryHeads,
+    ) -> Result<std::result::Result<Option<DeliveryStep>, LiveCutInvalid>> {
+        self.read(|rows| {
+            let at = heads.position;
+            let tip = match validate(rows, at)? {
+                Ok(tip) => tip,
+                Err(reason) => return Ok(Err(reason)),
+            };
+            if at.number == tip {
+                return Ok(Ok(None));
+            }
+            let number = at.number + 1;
+            let value = rows.required(Tab::Delivery, &number.to_be_bytes())?;
+            let mut relevant = false;
+            let row = visit_delivery(value.value(), |group, _| {
+                relevant |= heads.affected.contains_key(&group);
+            })?;
+            let admissions: Vec<_> = row.admissions.iter().copied().map(OpId).collect();
+            let mut changed = BTreeMap::new();
+            if relevant {
+                heads.prepare(rows, &self.versions, &admissions, &mut changed)?;
+            }
+
+            // No fallible work after this point. Move out each old set just once.
+            let before = changed
+                .into_iter()
+                .map(|(slot, set)| {
+                    let next = set.into_iter().collect();
+                    (slot, std::mem::replace(&mut heads.heads[slot], next))
+                })
+                .collect();
+            heads.position = DeliveryPosition {
+                number,
+                fingerprint: row.fingerprint,
+                ..at
+            };
+            Ok(Ok(Some(DeliveryStep {
+                position: heads.position,
+                admissions,
+                before,
+            })))
+        })
+    }
+}
+
+impl DeliveryHeads {
+    fn prepare(
+        &self,
+        rows: &ReadRows,
+        versions: &Versions,
+        admissions: &[OpId],
+        changed: &mut BTreeMap<usize, BTreeSet<OpId>>,
+    ) -> Result<()> {
+        for &id in admissions {
+            let record = rows
+                .record(&id)?
+                .filter(|r| r.state == State::Admitted)
+                .ok_or(StoreError::StoreCorrupt("delivery admission"))?;
+            let header = &record.header;
+            let key = disk::heads_prefix(header.target, header.branch);
+            let Some(slots) = self.affected.get(&key) else {
+                continue;
+            };
+            let frame = rows.frame(&id, &record)?;
+            let decoded = decode_kept(versions, frame.value())?;
+            if decoded.id != id || disk::header(&decoded.op) != *header {
+                return Err(StoreError::StoreCorrupt("delivery frame"));
+            }
+            for &slot in slots {
+                let visible = changed
+                    .entry(slot)
+                    .or_insert_with(|| self.heads[slot].iter().copied().collect());
+                // This relies on BranchViolation keeping the visible prefix closed under parents,
+                // so allowing MAIN to take a proposal parent would require R probes again.
+                for parent in decoded.op.parents.iter() {
+                    visible.remove(parent);
+                }
+                visible.insert(id);
+            }
+        }
+        Ok(())
+    }
+}

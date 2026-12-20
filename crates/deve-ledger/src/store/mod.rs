@@ -45,7 +45,9 @@ pub use codec::ReceiptState;
 pub use command::with_command_parked;
 pub use command::{AliasChange, CommandSettlement, DeviceSignError, FramePlan, Prepared};
 pub use command_cut::{AdmittedHeader, AdmittedKind, CommandCut, CommandReads};
-pub use commits::{Admission, CommitInfo, DeliveryPosition, LiveCut, LiveCutInvalid};
+pub use commits::{
+    Admission, CommitInfo, DeliveryHeads, DeliveryPosition, DeliveryStep, LiveCut, LiveCutInvalid,
+};
 #[cfg(feature = "testkit")]
 pub use crash::{
     CrashContent, CrashCut, CrashEvent, StoreInspection, inspect_store_copy, with_commit_failure,
