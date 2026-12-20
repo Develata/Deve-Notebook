@@ -2,6 +2,8 @@
 mod clauses;
 #[path = "check/commands.rs"]
 mod commands;
+#[path = "check/lint.rs"]
+mod lint;
 
 use serde_json::Value;
 use std::{
@@ -60,7 +62,8 @@ impl Fixture {
                 .success()
         );
         copy(&tool.join("tests/fixtures/workspace"), &root);
-        fs::create_dir_all(root.join("docs")).unwrap();
+        fs::create_dir_all(root.join("docs/work")).unwrap();
+        fs::write(root.join("docs/work/2.md"), "## X fixture\n").unwrap();
         fs::copy(root.join("spec.md"), root.join("docs/spec.md")).unwrap();
         let dest = root.join("tools/acceptance");
         copy(&tool.join("src"), &dest.join("src"));
@@ -78,6 +81,7 @@ impl Fixture {
                 .args([
                     "add",
                     "docs/spec.md",
+                    "docs/work/2.md",
                     "sample",
                     "helper",
                     "other",
@@ -292,8 +296,8 @@ fn discovery_rejects_renamed_ignored_compiled_out_orphan_and_ambiguous() {
     f.write(
         "flows.toml",
         &MATRIX.replace("\"bound\"", "\"gated\"").replacen(
-            "inputs =",
-            "features = [\"sample/enabled\"]\ninputs =",
+            "tests =",
+            "features = [\"sample/enabled\"]\ntests =",
             1,
         ),
     );
@@ -733,10 +737,6 @@ fn scanned_data_obeys_repository_path_rules() {
 fn lexical_data_reads_need_no_declaration() {
     let f = Fixture::new("data");
     f.write(
-        "flows.toml",
-        &MATRIX.replace("inputs = [\"input.txt\"]", ""),
-    );
-    f.write(
         "shared.rs",
         r#"pub const DATA: &str = include_str!("input.txt");"#,
     );
@@ -1173,7 +1173,7 @@ fn features_are_local_and_single_selection_has_same_identity() {
     }
     f.write(
         "flows.toml",
-        &MATRIX.replacen("inputs =", "features = [\"sample/enabeld\"]\ninputs =", 1),
+        &MATRIX.replacen("tests =", "features = [\"sample/enabeld\"]\ntests =", 1),
     );
     let result = f.run(&["check"], false, false);
     assert_eq!(result["findings"][0]["code"], "discovery");
@@ -1227,11 +1227,9 @@ fn heavy_ignored_test_requires_release_and_can_be_skipped() {
     let f = Fixture::new("heavy");
     f.write(
         "flows.toml",
-        &MATRIX.replace("\"bound\"", "\"ignored\"").replacen(
-            "inputs =",
-            "heavy = true\ninputs =",
-            1,
-        ),
+        &MATRIX
+            .replace("\"bound\"", "\"ignored\"")
+            .replacen("tests =", "heavy = true\ntests =", 1),
     );
     f.write("sample/tests/gate.rs",&GATE.replace("fn ignored() {}", "fn ignored() { assert!(!cfg!(debug_assertions)); std::fs::write(\"../ran\",\"yes\").unwrap(); }"));
     let skip = f.run(&["check", "--skip-heavy"], true, false);
@@ -1250,7 +1248,7 @@ fn heavy_ignored_test_requires_release_and_can_be_skipped() {
     f.write(
         "flows.toml",
         &MATRIX
-            .replace("inputs =", "heavy = true\ninputs =")
+            .replace("tests =", "heavy = true\ntests =")
             .replace("\"bound\"", "\"ignored\""),
     );
     let mixed = f.run(&["check"], true, false);

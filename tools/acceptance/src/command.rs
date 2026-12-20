@@ -189,9 +189,13 @@ impl Run {
 
 fn terminate(child: &mut Child) {
     // Kill the pipeline too. A surviving child could hold a capture pipe open.
+    // The group goes before the wait, while the leader still holds its ID.
+    // Without `--`, procps 4.0.4 can read a group starting with 1 as -1.
+    // kill(-1, SIGKILL) signals every process the caller may signal
+    // except PID 1 and the caller itself.
     #[cfg(unix)]
     let _ = std::process::Command::new("/bin/kill")
-        .args(["-KILL", &format!("-{}", child.id())])
+        .args(["-KILL", "--", &format!("-{}", child.id())])
         .stderr(Stdio::null())
         .status();
     let _ = child.kill();
@@ -234,8 +238,15 @@ pub fn run(root: &Path, external: &External, timeout: Duration) -> io::Result<Ru
     let stdout = thread::spawn(move || capture(out, LIMIT, selections));
     let stderr = thread::spawn(move || capture(err, LIMIT / 8, false));
     let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) if stdout.is_finished() && stderr.is_finished() => break Some(status),
+        // try_wait reaps an exited leader. Keep its PID reserved while
+        // a pipe is open and a timeout could still signal the group.
+        let poll = if stdout.is_finished() && stderr.is_finished() {
+            child.try_wait()
+        } else {
+            Ok(None)
+        };
+        match poll {
+            Ok(Some(status)) => break Some(status),
             Err(e) => {
                 terminate(&mut child);
                 return Err(e);
@@ -434,6 +445,33 @@ impl Run {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn leader_stays_unreaped_while_a_pipe_is_open() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/workspace");
+        // In a bash subshell, $$ still names the leader. Keep one pipe open
+        // until the leader disappears or the timeout kills the group.
+        for (excerpt, command) in [
+            (
+                "stdout_excerpt",
+                r#"(echo watching; while kill -0 "$$"; do sleep 0.01; done; echo reaped) 2>/dev/null &"#,
+            ),
+            (
+                "stderr_excerpt",
+                r#"(echo watching >&2; while kill -0 "$$"; do sleep 0.01; done; echo reaped >&2) >/dev/null &"#,
+            ),
+        ] {
+            let external = serde_json::from_value(serde_json::json!({
+                "command": command, "fields": [], "artifact": "unused"
+            }))
+            .unwrap();
+            let result = run(&root, &external, Duration::from_millis(500)).unwrap();
+            assert_eq!(result.data[excerpt], "watching\n");
+            assert_eq!(result.verdict, "NOT TESTED");
+            assert!(result.reason.contains("timeout after"));
+        }
+    }
 
     #[test]
     fn command_timeout_catches_a_pipeline() {

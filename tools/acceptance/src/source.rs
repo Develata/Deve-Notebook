@@ -25,61 +25,68 @@ impl<'a> Sources<'a> {
         }
     }
 
-    pub fn check_spec(
-        &mut self,
-        spec: &str,
-        quote: Option<&str>,
-    ) -> Result<(), (&'static str, String)> {
-        let (path, anchor) = match spec.split_once('#') {
-            Some((path, heading)) => (path, Some(heading)),
-            None => (spec, None),
-        };
+    fn read(&mut self, path: &str) -> Result<&str, String> {
         if self
             .matrix
             .as_ref()
             .is_some_and(|matrix| *matrix == self.root.join(path))
         {
-            return Err(("spec_path", "a matrix cannot serve as its own spec".into()));
+            return Err("a matrix cannot serve as its own spec".into());
         }
-        let contents = self.specs.entry(path.into()).or_insert_with(|| {
-            read_spec(
-                self.root,
-                path,
-                self.tracked.as_ref().map_err(Clone::clone)?,
-            )
-        });
-        let contents = contents
-            .as_ref()
-            .map_err(|error| ("spec_path", error.clone()))?;
+        self.specs
+            .entry(path.into())
+            .or_insert_with(|| {
+                read_tracked(
+                    self.root,
+                    path,
+                    self.tracked.as_ref().map_err(Clone::clone)?,
+                )
+            })
+            .as_deref()
+            .map_err(Clone::clone)
+    }
+
+    pub fn rust(&mut self, path: &str) -> Result<&str, String> {
+        check_path(path)?;
+        if path.starts_with("docs/") || !path.ends_with(".rs") {
+            return Err("expected a Rust source outside docs/".into());
+        }
+        self.read(path)
+    }
+
+    pub fn document(&mut self, path: &str) -> Result<&str, String> {
+        check_path(path)?;
+        if !path.starts_with("docs/")
+            || [
+                "acceptance",
+                "plan",
+                "features",
+                "acceptance-cases",
+                "registry",
+            ]
+            .iter()
+            .any(|dir| path.starts_with(&format!("docs/{dir}/")))
+        {
+            return Err(format!(
+                "cannot read spec path {path:?}: expected governing document under docs/"
+            ));
+        }
+        self.read(path)
+    }
+
+    pub fn check_spec(
+        &mut self,
+        spec: &str,
+        quote: Option<&str>,
+    ) -> Result<(), (&'static str, String)> {
+        let (path, anchor) = split_spec(spec);
+        let contents = self.document(path).map_err(|error| ("spec_path", error))?;
         let section = match anchor {
-            Some(heading) => {
-                if let Some(n) = heading.strip_prefix('L')
-                    && !n.is_empty()
-                    && n.bytes().all(|b| b.is_ascii_digit())
-                {
-                    return Err((
-                        "spec_line_anchor",
-                        format!("line anchor #{heading} is not allowed in {path}"),
-                    ));
-                }
-                heading_section(contents, heading)
-                    .map_err(|_| {
-                        (
-                            "spec_ambiguous",
-                            format!("heading #{heading} occurs more than once in {path}"),
-                        )
-                    })?
-                    .ok_or_else(|| {
-                        (
-                            "spec_anchor",
-                            format!("heading #{heading} does not exist in {path}"),
-                        )
-                    })?
-            }
+            Some(heading) => section(contents, path, heading)?,
             None if quote.is_none() => {
                 return Err(("spec_anchor", "spec needs a #Heading or a quote".into()));
             }
-            None => contents.as_str(),
+            None => contents,
         };
         if let Some(quote) = quote {
             let Some(start) = contents.find(quote) else {
@@ -110,25 +117,14 @@ pub fn valid_repository_path(path: &str) -> bool {
             .any(|part| matches!(part, "" | "." | "..") || part.eq_ignore_ascii_case(".git"))
 }
 
-fn read_spec(root: &Path, path: &str, tracked: &BTreeSet<String>) -> Result<String, String> {
+fn check_path(path: &str) -> Result<(), String> {
     if !valid_repository_path(path) {
         return Err(format!("spec path {path:?} must be repository-relative"));
     }
-    if !path.starts_with("docs/")
-        || [
-            "acceptance",
-            "plan",
-            "features",
-            "acceptance-cases",
-            "registry",
-        ]
-        .iter()
-        .any(|dir| path.starts_with(&format!("docs/{dir}/")))
-    {
-        return Err(format!(
-            "cannot read spec path {path:?}: expected governing document under docs/"
-        ));
-    }
+    Ok(())
+}
+
+fn read_tracked(root: &Path, path: &str, tracked: &BTreeSet<String>) -> Result<String, String> {
     if !tracked.contains(path) {
         return Err(format!(
             "cannot read spec path {path:?}: expected an exact Git-tracked path"
@@ -136,7 +132,7 @@ fn read_spec(root: &Path, path: &str, tracked: &BTreeSet<String>) -> Result<Stri
     }
     let detail = |error| format!("cannot read spec path {path:?}: {error}");
     let resolved = root.join(path).canonicalize().map_err(detail)?;
-    if resolved != root.join(path) {
+    if resolved != root.join(path) || !resolved.is_file() {
         return Err(format!(
             "spec path {path:?} must name a regular repository file without symlinks"
         ));
@@ -144,16 +140,94 @@ fn read_spec(root: &Path, path: &str, tracked: &BTreeSet<String>) -> Result<Stri
     fs::read_to_string(resolved).map_err(detail)
 }
 
+pub fn split_spec(spec: &str) -> (&str, Option<&str>) {
+    match spec.split_once('#') {
+        Some((path, heading)) => (path, Some(heading)),
+        None => (spec, None),
+    }
+}
+
+pub fn section<'a>(
+    contents: &'a str,
+    path: &str,
+    heading: &str,
+) -> Result<&'a str, (&'static str, String)> {
+    if let Some(n) = heading.strip_prefix('L')
+        && !n.is_empty()
+        && n.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err((
+            "spec_line_anchor",
+            format!("line anchor #{heading} is not allowed in {path}"),
+        ));
+    }
+    heading_section(contents, heading)
+        .map_err(|_| {
+            (
+                "spec_ambiguous",
+                format!("heading #{heading} occurs more than once in {path}"),
+            )
+        })?
+        .ok_or_else(|| {
+            (
+                "spec_anchor",
+                format!("heading #{heading} does not exist in {path}"),
+            )
+        })
+}
+
 // A section includes its subsections up to the next peer or higher heading.
 fn heading_section<'a>(contents: &'a str, anchor: &str) -> Result<Option<&'a str>, ()> {
     let mut section = None;
     let mut end = None;
+    let mut matched = false;
+    for block in markdown(contents) {
+        let Block::Heading {
+            level,
+            start,
+            after,
+            title,
+            atx,
+        } = block
+        else {
+            continue;
+        };
+        if let Some((depth, _)) = section
+            && level <= depth
+        {
+            end.get_or_insert(start);
+        }
+        if !anchor.is_empty() && title == anchor {
+            if matched {
+                return Err(());
+            }
+            matched = true;
+            if atx {
+                section = Some((level, after));
+            }
+        }
+    }
+    Ok(section.map(|(_, start)| &contents[start..end.unwrap_or(contents.len())]))
+}
+
+enum Block<'a> {
+    Heading {
+        level: usize,
+        start: usize,
+        after: usize,
+        title: &'a str,
+        atx: bool,
+    },
+    Text(&'a str),
+    Other,
+}
+
+fn markdown(contents: &str) -> impl Iterator<Item = Block<'_>> {
     let mut fence = None;
     let mut html_end: Option<&str> = None;
-    let mut matches = 0;
     let mut paragraph = None;
     let mut offset = 0;
-    for raw in contents.split_inclusive('\n') {
+    contents.split_inclusive('\n').map(move |raw| {
         let line_start = offset;
         offset += raw.len();
         let line = raw.trim_end_matches(['\r', '\n']);
@@ -163,10 +237,10 @@ fn heading_section<'a>(contents: &'a str, anchor: &str) -> Result<Option<&'a str
             if line.to_ascii_lowercase().contains(end_tag) {
                 html_end = None;
             }
-            continue;
+            return Block::Other;
         }
         if line.len() - trimmed.len() > 3 || trimmed.is_empty() {
-            continue;
+            return Block::Other;
         }
         let line = trimmed;
         let marker = line.as_bytes()[0];
@@ -180,11 +254,11 @@ fn heading_section<'a>(contents: &'a str, anchor: &str) -> Result<Option<&'a str
             if marker == start && width >= min && rest.trim().is_empty() {
                 fence = None;
             }
-            continue;
+            return Block::Other;
         }
         if width >= 3 && (marker == b'~' || marker == b'`' && !rest.contains('`')) {
             fence = Some((marker, width));
-            continue;
+            return Block::Other;
         }
         let lower = line.to_ascii_lowercase();
         if let Some((_, close)) = [
@@ -201,7 +275,7 @@ fn heading_section<'a>(contents: &'a str, anchor: &str) -> Result<Option<&'a str
             if !lower.contains(close) {
                 html_end = Some(close);
             }
-            continue;
+            return Block::Other;
         }
         let (level, start, title) =
             if marker == b'#' && width <= 6 && (rest.is_empty() || rest.starts_with([' ', '\t'])) {
@@ -214,11 +288,9 @@ fn heading_section<'a>(contents: &'a str, anchor: &str) -> Result<Option<&'a str
                 };
                 (width, line_start, Some(heading))
             } else if matches!(marker, b'=' | b'-') && rest.trim().is_empty() {
-                let Some(start) = previous else { continue };
-                let text = contents[start..line_start].trim();
-                if text == anchor {
-                    matches += 1;
-                }
+                let Some(start) = previous else {
+                    return Block::Other;
+                };
                 (if marker == b'=' { 1 } else { 2 }, start, None)
             } else {
                 let list = line.strip_prefix(['-', '*', '+']).or_else(|| {
@@ -230,22 +302,86 @@ fn heading_section<'a>(contents: &'a str, anchor: &str) -> Result<Option<&'a str
                 if !list.is_some_and(|tail| tail.starts_with([' ', '\t'])) {
                     paragraph = Some(previous.unwrap_or(line_start));
                 }
+                return Block::Text(line);
+            };
+        Block::Heading {
+            level,
+            start,
+            after: offset,
+            atx: title.is_some(),
+            title: title.unwrap_or_else(|| contents[start..line_start].trim()),
+        }
+    })
+}
+
+pub fn headings(contents: &str) -> impl Iterator<Item = &str> {
+    markdown(contents).filter_map(|block| match block {
+        Block::Heading {
+            title, atx: true, ..
+        } => Some(title),
+        _ => None,
+    })
+}
+
+pub struct Table<'a> {
+    pub header: Vec<&'a str>,
+    rows: Vec<&'a str>,
+}
+
+impl<'a> Table<'a> {
+    pub fn column(self, index: usize) -> impl Iterator<Item = &'a str> {
+        self.rows
+            .into_iter()
+            .filter_map(move |line| cells(line).nth(index))
+    }
+}
+
+fn cells(line: &str) -> impl Iterator<Item = &str> {
+    let line = line.strip_prefix('|').unwrap_or(line).trim_end();
+    let line = line.strip_suffix('|').unwrap_or(line);
+    let mut escaped = false;
+    line.split(move |ch| {
+        let boundary = ch == '|' && !escaped;
+        escaped = ch == '\\' && !escaped;
+        boundary
+    })
+    .map(str::trim)
+}
+
+pub fn tables(contents: &str) -> impl Iterator<Item = Table<'_>> {
+    let mut lines = markdown(contents).peekable();
+    std::iter::from_fn(move || {
+        loop {
+            let Block::Text(header) = lines.next()? else {
                 continue;
             };
-        if let Some((depth, _)) = section
-            && level <= depth
-        {
-            end.get_or_insert(start);
+            let Some(Block::Text(separator)) = lines.peek() else {
+                continue;
+            };
+            if !header.contains('|') || !separator.contains('|') {
+                continue;
+            }
+            let separator: Vec<_> = cells(separator).collect();
+            if !separator.iter().all(|cell| {
+                let dashes = cell.trim_matches(':');
+                !dashes.is_empty() && dashes.bytes().all(|b| b == b'-')
+            }) {
+                continue;
+            }
+            let header: Vec<_> = cells(header).collect();
+            if header.len() != separator.len() {
+                continue;
+            }
+            lines.next();
+            let mut rows = Vec::new();
+            while let Some(Block::Text(line)) =
+                lines.next_if(|b| matches!(b, Block::Text(s) if s.contains('|')))
+            {
+                rows.push(line);
+            }
+            return Some(Table { header, rows });
         }
-        if !anchor.is_empty() && title == Some(anchor) {
-            matches += 1;
-            section = Some((level, offset));
-        }
-        if matches > 1 {
-            return Err(());
-        }
-    }
-    Ok(section.map(|(_, start)| &contents[start..end.unwrap_or(contents.len())]))
+    })
 }
 
 pub fn legacy_ids(repo: &Path) -> Result<Option<BTreeSet<String>>, String> {

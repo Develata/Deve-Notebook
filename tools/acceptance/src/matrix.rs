@@ -1,8 +1,14 @@
-use std::{collections::BTreeSet, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 use toml::{Table, Value};
 
-use crate::source::{Sources, legacy_ids, valid_repository_path};
+use crate::source::{self, Sources, legacy_ids, valid_repository_path};
+
+#[path = "obligations.rs"]
+mod obligations;
 
 const SURFACES: &[&str] = &[
     "library", "engine", "ipc", "cli", "mcp", "ws", "desktop", "browser", "android", "ios",
@@ -96,7 +102,7 @@ pub fn lint(input: &str, repo: &Path, matrix: &Path) -> Report {
     };
     let mut report = Report::default();
     let mut top = Fields::new(&document, "matrix", &mut report);
-    top.reject_unknown(&["due", "closed", "flows"]);
+    top.reject_unknown(&["due", "closed", "flows", "obligations"]);
     let due = top.strings("due", true);
     let closed = top.strings("closed", true);
     for item in &closed {
@@ -107,9 +113,7 @@ pub fn lint(input: &str, repo: &Path, matrix: &Path) -> Report {
             );
         }
     }
-    let Some(rows) = top.array("flows", true) else {
-        return report;
-    };
+    let rows = top.array("flows", true).unwrap_or_default();
 
     let root = match repo.canonicalize() {
         Ok(root) => root,
@@ -119,6 +123,17 @@ pub fn lint(input: &str, repo: &Path, matrix: &Path) -> Report {
         }
     };
     let mut sources = Sources::new(&root, matrix);
+    let plans = work_items(&mut sources);
+    for item in &due {
+        if !plans.contains_key(base(item)) {
+            report.add(
+                "unknown_work_item",
+                "due",
+                format!("no phase plan defines {item:?}"),
+            );
+        }
+    }
+    let mut covered = BTreeSet::new();
     let legacy = match legacy_ids(&root) {
         Ok(legacy) => legacy,
         Err(error) => {
@@ -148,10 +163,22 @@ pub fn lint(input: &str, repo: &Path, matrix: &Path) -> Report {
             }
         }
         flow.string("outcome", true);
-        flow.choice("surface", SURFACES);
+        let surface = flow.choice("surface", SURFACES);
         flow.choice("audience", AUDIENCES);
-        flow.choice("phase", PHASES);
+        let phase = flow.choice("phase", PHASES);
         let item = flow.choice("due", &due);
+        if let (Some(phase), Some(item)) = (phase, item)
+            && let Some(phases) = plans.get(base(item))
+            && !phases.contains(&phase)
+        {
+            flow.add(
+                "phase_mismatch",
+                format!(
+                    "{item} is defined in phase {}, not {phase}",
+                    phases.join(" or ")
+                ),
+            );
+        }
         let executable = table.get("lane").and_then(Value::as_str) != Some("external")
             && table.get("mode").and_then(Value::as_str) == Some("automated")
             && table
@@ -189,7 +216,11 @@ pub fn lint(input: &str, repo: &Path, matrix: &Path) -> Report {
             }
         }
         flow.choice("lane", LANES);
-        flow.strings("covers", true);
+        for key in flow.strings("covers", true) {
+            let family = obligations::family(key);
+            covered.insert((family, None));
+            covered.insert((family, surface));
+        }
         if let Some(value) = flow.value("control", false) {
             if let Some(table) = value.as_table() {
                 let name = format!("{location}.control");
@@ -240,7 +271,35 @@ pub fn lint(input: &str, repo: &Path, matrix: &Path) -> Report {
             executable,
         );
     }
+    if let Some(entries) = document.get("obligations") {
+        obligations::check(entries, &covered, &mut sources, &mut report);
+    }
     report
+}
+
+fn base(item: &str) -> &str {
+    item.split('-').next().unwrap()
+}
+
+fn work_items(sources: &mut Sources<'_>) -> BTreeMap<String, Vec<&'static str>> {
+    let mut items = BTreeMap::<String, Vec<_>>::new();
+    for &phase in PHASES {
+        let Ok(plan) = sources.document(&format!("docs/work/{phase}.md")) else {
+            continue;
+        };
+        let first_cells = source::tables(plan).flat_map(|table| table.column(0));
+        for title in source::headings(plan).chain(first_cells) {
+            let name = title.split(' ').next().unwrap();
+            if name.is_empty() {
+                continue;
+            }
+            let phases = items.entry(name.to_owned()).or_default();
+            if !phases.contains(&phase) {
+                phases.push(phase);
+            }
+        }
+    }
+    items
 }
 
 fn valid_id(id: &str) -> bool {
