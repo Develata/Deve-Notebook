@@ -63,7 +63,7 @@ pub struct AuthorRead {
 }
 
 /// Accumulates one key's admitted grants at one version, in any order.
-#[derive(Default)]
+#[derive(Clone, Debug, Default)]
 pub struct AuthorGrants {
     has_grant: bool,
     author: Option<ActorId>,

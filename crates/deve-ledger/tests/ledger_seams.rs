@@ -125,7 +125,7 @@ fn digest(frames: &[&[u8]]) -> [u8; 32] {
 }
 
 #[test]
-fn published_entry_survives_file_growth() {
+fn large_entry_grows_file_and_resend_returns_recorded_receipt() {
     let dir = Directory::new();
     let mut store = create(&dir);
     let w = World::build();
@@ -234,18 +234,46 @@ fn published_waiting_claim_is_live_once() {
     assert_counts(&store, 3);
 }
 
+#[track_caller]
+fn assert_probe_refusal<T>(fault: LockFault, run: impl FnOnce(Options<'_>) -> Result<T>) {
+    let barriers = Rc::new(RefCell::new(Vec::new()));
+    let seen = barriers.clone();
+    let options = Options {
+        lock_fault: Some(fault),
+        ..Options::default()
+    };
+    let result = with_crash_observer(
+        move |event| {
+            if let CrashEvent::Barrier { site, phase, .. } = event
+                && matches!(
+                    site,
+                    "lock_probe"
+                        | "write"
+                        | "header_with_magic"
+                        | "header_without_magic"
+                        | "set_len"
+                )
+            {
+                seen.borrow_mut().push((site, phase));
+            }
+        },
+        false,
+        || run(options),
+    );
+    assert!(
+        matches!(result, Err(StoreError::LocksUnsupported(_))),
+        "{fault:?}"
+    );
+    assert_eq!(*barriers.borrow(), [("lock_probe", "before")], "{fault:?}");
+}
+
 #[test]
-fn lock_probe_refuses_creation_without_publication() {
+fn lock_probe_refuses_creation_before_writes() {
     for fault in [LockFault::Lock, LockFault::Unlock] {
         let dir = Directory::new();
-        let options = Options {
-            lock_fault: Some(fault),
-            ..Options::default()
-        };
-        assert!(matches!(
-            Store::create(&dir.0, &descriptor(), repo("R1"), options, CLOCK),
-            Err(StoreError::LocksUnsupported(_))
-        ));
+        assert_probe_refusal(fault, |options| {
+            Store::create(&dir.0, &descriptor(), repo("R1"), options, CLOCK)
+        });
         for file in fs::read_dir(&dir.0).unwrap() {
             assert_eq!(file.unwrap().file_name(), ".ledger.redb.lock");
         }
@@ -253,25 +281,29 @@ fn lock_probe_refuses_creation_without_publication() {
 }
 
 #[test]
-fn lock_probe_refuses_open_and_recovery_before_writes() {
+fn lock_probe_refuses_open_before_writes() {
     let dir = Directory::new();
     create(&dir).close().unwrap();
     let bytes = || fs::read(dir.0.join("ledger.redb")).unwrap();
     let original = bytes();
     for fault in [LockFault::Lock, LockFault::Unlock] {
-        let options = Options {
-            lock_fault: Some(fault),
-            ..Options::default()
-        };
-        assert!(matches!(
-            Store::open(&dir.0, repo("R1"), options, CLOCK),
-            Err(StoreError::LocksUnsupported(_))
-        ));
+        assert_probe_refusal(fault, |options| {
+            Store::open(&dir.0, repo("R1"), options, CLOCK)
+        });
         assert!(bytes() == original);
-        assert!(matches!(
-            Store::recover_derived(&dir.0, repo("R1"), options),
-            Err(StoreError::LocksUnsupported(_))
-        ));
+    }
+}
+
+#[test]
+fn lock_probe_refuses_recovery_before_writes() {
+    let dir = Directory::new();
+    create(&dir).close().unwrap();
+    let bytes = || fs::read(dir.0.join("ledger.redb")).unwrap();
+    let original = bytes();
+    for fault in [LockFault::Lock, LockFault::Unlock] {
+        assert_probe_refusal(fault, |options| {
+            Store::recover_derived(&dir.0, repo("R1"), options)
+        });
         assert!(bytes() == original);
     }
 }
