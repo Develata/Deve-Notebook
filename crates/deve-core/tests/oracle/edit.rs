@@ -315,6 +315,7 @@ impl World {
         let target = Target::Doc(e.doc);
         let mut world = World {
             ops: self.ops.clone(),
+            ..World::default()
         };
         let mut built = Vec::new();
         let witnesses: BTreeSet<OpId> = [grant, OpId(e.doc.0)].into();
@@ -322,16 +323,8 @@ impl World {
             let auth_deps = world.auth_deps(parents, &witnesses);
             World::op(&e.call, target, grant, parents.clone(), auth_deps, payload)
         };
-        let fits = |op: &Op| encode(op).len() <= e.body_limit;
-        let too_wide = |op: &Op| {
-            let detail = Detail::BaseNotRepresentable {
-                dag: target,
-                exact_parent_count: op.parents.len() as u64,
-                required_bytes: encode(op).len() as u64,
-                limit: e.body_limit as u64,
-            };
-            Box::new(Decision::Refused("BaseNotRepresentable", detail))
-        };
+        let fits = |op: &Op| World::fits(op, e.body_limit).is_none();
+        let too_wide = |op: &Op| Box::new(World::fits(op, e.body_limit).unwrap());
         let mut add = |world: &mut World, op: Op| {
             let id = op_id(&encode(&op));
             world.insert(id, op.clone());

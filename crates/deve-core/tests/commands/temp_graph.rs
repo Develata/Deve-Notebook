@@ -35,11 +35,15 @@ fn covers_through_built_ops() {
             let witnesses = [g1, c, g].into();
             op.auth_deps = graph.auth_deps(&cut, &op.parents, &witnesses)?;
             assert_eq!(op.auth_deps, [c, g].into());
-            let first = graph.build(&cut, &op, true)?.unwrap();
+            let first = graph
+                .build_bounded(&cut, &op, true, deve_ledger::MAX_BODY_LEN)?
+                .unwrap();
             op.parents = [first].into();
             op.auth_deps = graph.auth_deps(&cut, &op.parents, &witnesses)?;
             assert!(op.auth_deps.is_empty());
-            let second = graph.build(&cut, &op, true)?.unwrap();
+            let second = graph
+                .build_bounded(&cut, &op, true, deve_ledger::MAX_BODY_LEN)?
+                .unwrap();
             assert_eq!(cut.header(second)?, None);
             for id in [second, first, g, g1, c] {
                 assert!(graph.covers_l(&cut, second, id)?);
@@ -72,7 +76,7 @@ fn g9_precedes_missing_dependency() {
             };
             // Returning the dependency error here would stop this writer.
             let detail = graph::Graph::default()
-                .build(&cut, &op, false)?
+                .build_bounded(&cut, &op, false, deve_ledger::MAX_BODY_LEN)?
                 .unwrap_err();
             Ok(Prepared::Refused {
                 code: Code::BaseNotRepresentable,
@@ -103,7 +107,9 @@ fn g9_and_missing_dependency_precede_signing() {
         let mut op = world().get("m1").op.clone();
         op.parents = (1..=32768).map(OpId::from_u64).collect();
         assert_eq!(
-            graph.build(&cut, &op, false)?.unwrap_err(),
+            graph
+                .build_bounded(&cut, &op, false, deve_ledger::MAX_BODY_LEN)?
+                .unwrap_err(),
             Detail::BaseNotRepresentable {
                 dag: Target::Tree,
                 exact_parent_count: 32768,
@@ -112,7 +118,9 @@ fn g9_and_missing_dependency_precede_signing() {
             }
         );
         op.parents = [OpId::from_u64(123)].into();
-        graph.build(&cut, &op, false)?.unwrap();
+        graph
+            .build_bounded(&cut, &op, false, deve_ledger::MAX_BODY_LEN)?
+            .unwrap();
         panic!("missing dependency accepted")
     });
     assert!(matches!(answer, Err(StoreError::StoreCorrupt(_))));

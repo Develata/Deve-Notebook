@@ -1,0 +1,36 @@
+//! S2 owner item 3(g). Only the witnesses are reduced. B5 judges the
+//! original frontier, including any redundant members, in the signed trial.
+use super::{Context, Decision, auth::Selection, base};
+use deve_ledger::store::Result;
+use deve_model::{Anchor, Caps, Frontier, Payload, Target, request::CommandBase};
+
+impl<'a> Context<'a, '_, '_> {
+    pub(super) fn anchor(
+        self,
+        base: &CommandBase,
+        name: &str,
+        message: &str,
+    ) -> Result<Decision<'a>> {
+        let grant = match self.signing(base.branch, Caps::ANCHOR)? {
+            Selection::Continue(id) => id,
+            Selection::Break(answer) => return Ok(answer),
+        };
+        let auth_deps = base::maxima(
+            self.cut,
+            &base.base.iter().copied().chain([grant]).collect(),
+        )?;
+        let payload = Payload::Anchor(Anchor {
+            name: name.into(),
+            message: message.into(),
+            frontier: base.base.clone(),
+        });
+        self.single(self.op(
+            base,
+            Target::Repository,
+            grant,
+            Frontier::root(),
+            auth_deps,
+            payload,
+        ))
+    }
+}

@@ -4,7 +4,7 @@
 use super::{Change, compare::Changes};
 use crate::command::{Context, Decision, Plan, Recipe, graph::Graph, refuse};
 use deve_ledger::{
-    RULES_V1, encode, op_id,
+    encode, op_id,
     store::{Prepared, Result, StoreError},
 };
 use deve_model::{DocId, Frontier, Op, OpId, Payload, Target, code::Code, request::CommandBase};
@@ -122,22 +122,17 @@ impl<'a> Build<'a> {
         let mut graph = Graph::default();
         let witnesses = [grant, OpId(doc.0)].into();
         let auth_deps = graph.auth_deps(ctx.cut, &parents, &witnesses)?;
-        let initial = Op {
-            rules: RULES_V1,
-            repo: ctx.call.repo,
-            target: Target::Doc(doc),
-            branch: base.branch,
-            signer: ctx.call.session.key,
-            author: ctx.call.author,
-            grant: Some(grant),
-            intent: base.intent,
+        let initial = ctx.op(
+            base,
+            Target::Doc(doc),
+            grant,
             parents,
             auth_deps,
-            payload: Payload::Insert {
+            Payload::Insert {
                 pos: 0,
                 text: String::new(),
             },
-        };
+        );
         let right = changes
             .edits
             .iter()

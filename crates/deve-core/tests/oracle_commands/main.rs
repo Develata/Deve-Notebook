@@ -1,5 +1,6 @@
 //! The builder's command path against Claude's independent command oracle
-//! (P5-6 steps 1 and 3; `doc.edit` is in [`edit`]): seeded random stores of grants (leases, revocations,
+//! (P5-6 steps 1, 3 and 4; `doc.edit` is in [`edit`], the other tree commands,
+//! anchors and aliases in [`change`]): seeded random stores of grants (leases, revocations,
 //! dominated and sibling grants, grants dominated through `auth_deps`,
 //! unbound authors), sessions held open across them, and tree histories (trashed directories, documents, a
 //! proposal branch), then `doc.create`/`dir.create` commands with random
@@ -15,6 +16,7 @@
 //!   oracle's, each given to its own copy of the reference `Ledger` holding
 //!   the same history, are all admitted.
 
+mod change;
 #[path = "../../../deve-ledger/tests/common/mod.rs"]
 mod common;
 mod edit;
@@ -137,6 +139,8 @@ struct Case {
     governance_head: OpId,
     next_intent: u64,
     next_request: u64,
+    /// The engine's body limit, as [`Self::limit_bodies`] set it.
+    body_limit: usize,
 }
 
 impl Case {
@@ -201,6 +205,7 @@ impl Case {
             governance_head: genesis,
             next_intent: 1,
             next_request: 1,
+            body_limit: 1 << 20,
         };
         for frame in &frames[1..] {
             case.admit(frame);
@@ -210,6 +215,11 @@ impl Case {
 
     fn new() -> Self {
         Self::with_frames(&[fixture("g1")])
+    }
+
+    fn limit_bodies(&mut self, bytes: usize) {
+        self.engine.test_set_chunk_bound(bytes);
+        self.body_limit = bytes;
     }
 
     fn intent(&mut self) -> IntentId {
@@ -426,10 +436,30 @@ impl Case {
             Decision::Refused(code, detail) => {
                 let (r, admissions) = receipt(answer, what);
                 assert_eq!(admissions, None, "{what}: a refusal admits nothing");
-                let want = expected(key, request.digest(), Some(code), &[], &detail);
+                let want = expected(key, request.digest(), Some((code, None)), &[], &detail);
                 assert_eq!(r, want, "{what}: {detail:?}");
                 assert!(signed.is_empty(), "{what}: signed");
                 assert_eq!(status, RequestStatus::Receipt(r), "{what}");
+                code.into()
+            }
+            Decision::Rejected(code, op) => {
+                let (r, admissions) = receipt(answer, what);
+                assert_eq!(admissions, None, "{what}: a refusal admits nothing");
+                let body = encode(&op);
+                let failing = Some((code, Some(op_id(&body))));
+                let want = expected(key, request.digest(), failing, &[], &Detail::None);
+                assert_eq!(r, want, "{what}");
+                assert_eq!(status, RequestStatus::Receipt(r), "{what}");
+                let [(got, signature)] = signed.as_slice() else {
+                    panic!("{what}: one signature")
+                };
+                assert_eq!(*got, body, "{what}");
+                let frame = encode_frame(got, signature);
+                let judged = self.ledger.clone().deliver(&frame);
+                let Response::New(State::Rejected(why)) = judged else {
+                    panic!("{what}: {judged:?}")
+                };
+                assert_eq!(why.name(), code, "{what}");
                 code.into()
             }
             Decision::Plan(ops, detail) => {
@@ -485,7 +515,11 @@ impl Case {
                     Some(op) if op.auth_deps.contains(&op.grant.unwrap()) => {
                         "committed, grant witness"
                     }
-                    Some(_) => "committed, document witness",
+                    Some(op) => {
+                        let content = |d| self.world.ops[d].target != Target::Repository;
+                        assert!(op.auth_deps.iter().any(content), "{what}: its witnesses");
+                        "committed, content witness"
+                    }
                 };
                 for (id, op) in ids.into_iter().zip(ops) {
                     self.world.insert(id, op);
@@ -583,6 +617,7 @@ impl Case {
             parent,
             name,
             kind,
+            body_limit: self.body_limit,
         });
         let what =
             format!("{kind:?} {name:?} under {parent:?} on {on:?}, base {base:?}, now {now_ms:?}");
@@ -609,29 +644,36 @@ fn receipt(answer: CommandSettlement, what: &str) -> (Receipt, Option<Vec<Admiss
 
 /// The receipt of a decision, its fingerprint hashed here from S1 §3 and its
 /// errata after D52 (U1 to U3) over the record's bytes. Every section here fits
-/// in one page.
+/// in one page. A rejection has its code, and the first built op's ID if B5
+/// refused it.
 fn expected(
     key: RequestKey,
     digest: [u8; 32],
-    code: Option<&str>,
+    rejected: Option<(&str, Option<OpId>)>,
     ops: &[ReceiptOp],
     detail: &Detail,
 ) -> Receipt {
     let (detail_tag, bytes) = codec::encode_detail(detail).unwrap();
     assert!(ops.len() <= 1024 && bytes.len() <= 65536, "one page each");
     // `requests`' value (S1 §3): version, digest, form (a command), state;
-    // a rejection's code and absent `failing`, or the op count; the detail's
-    // tag and length.
+    // a rejection's code and `failing` (index, op), or the op count; the
+    // detail's tag and length.
     let mut hash = Sha256::new();
     hash.update(b"deve-notebook.receipt\0");
     hash.update([1]);
     hash.update(digest);
     hash.update([1]);
-    if let Some(code) = code {
+    if let Some((code, failing)) = rejected {
         hash.update([2]);
         hash.update((code.len() as u32).to_be_bytes());
         hash.update(code);
-        hash.update([0]);
+        match failing {
+            None => hash.update([0]),
+            Some(op) => {
+                hash.update([1, 0, 0, 0, 0, 1]);
+                hash.update(op.0);
+            }
+        }
     } else {
         hash.update([1]);
         hash.update((ops.len() as u64).to_be_bytes());
@@ -647,11 +689,14 @@ fn expected(
         repo: repo("R1"),
         key,
         digest,
-        state: match code {
+        state: match rejected {
             None => ReceiptState::Committed,
-            Some(code) => ReceiptState::Rejected {
+            Some((code, failing)) => ReceiptState::Rejected {
                 code: code.into(),
-                failing: None,
+                failing: failing.map(|op| codec::Failing {
+                    index: 0,
+                    op: Some(op),
+                }),
             },
         },
         op_count: ops.len() as u64,
