@@ -215,7 +215,23 @@ fn entry() {
                 fs::rename(base.join("hidden"), base.join("run")).unwrap();
             }
         }
+        "verbose" => {
+            use std::io::Write;
+            let mut stderr = io::stderr().lock();
+            stderr.write_all(&vec![b'x'; 2 * 1024 * 1024]).unwrap();
+            stderr.write_all(b"last").unwrap();
+            report(PipeEvent::Failed(failure(Code::StoreIo)));
+            // Do not close stderr until the parent has already decided.
+            let start = Instant::now();
+            while !base.join("release").exists() && start.elapsed() < WAIT {
+                thread::sleep(ms(5));
+            }
+        }
+        "diagnostic_exit" => {
+            eprintln!("exit {index}");
+        }
         "alive" => {
+            eprintln!("still alive");
             report(PipeEvent::Ready);
             // SAFETY: this process will not write to stdout again.
             #[allow(unsafe_code)]
@@ -290,7 +306,8 @@ fn cli_start_after_exit() {
         let (env, count) = script(dir.path(), roles);
         let started = Instant::now();
         let delay = cfg.backoff;
-        let Err(StartError::HostDied(status)) = runtime.block_on(launch::start(cfg, env)) else {
+        let Err(StartError::HostDied { status, .. }) = runtime.block_on(launch::start(cfg, env))
+        else {
             panic!("expected HostDied for {roles:?}");
         };
         assert_eq!(count.get(), 2);
@@ -385,7 +402,10 @@ fn cli_start_host_full() {
                 assert!(
                     matches!(
                         error,
-                        StartError::HostStartTimeout(TimeoutReason::ConnectionLimit)
+                        StartError::HostStartTimeout {
+                            reason: TimeoutReason::ConnectionLimit,
+                            ..
+                        }
                     ),
                     "locked={locked}, {rejected} rejections, {error:?}"
                 );
@@ -487,7 +507,9 @@ fn drain_last_report_before_exit() {
             (env.child)()
         }),
     };
-    let Err(StartError::Failed(error)) = runtime().block_on(launch::start(cfg, child)) else {
+    let Err(StartError::Failed { failure: error, .. }) =
+        runtime().block_on(launch::start(cfg, child))
+    else {
         panic!("missing child failure")
     };
     assert_eq!(error, failure(Code::SchemaUnsupported));
@@ -522,7 +544,10 @@ fn alive_after_pipe_eof_and_timeout() {
     let result = runtime().block_on(launch::start(cfg, env));
     assert!(matches!(
         result,
-        Err(StartError::HostStartTimeout(TimeoutReason::Ready))
+        Err(StartError::HostStartTimeout {
+            reason: TimeoutReason::Ready,
+            diagnostic: Some(ref d)
+        }) if d == "still alive\n"
     ));
     assert_eq!(count.get(), 1);
     assert!(wait(dir.path(), 0, libc::WNOHANG).unwrap().is_none());
@@ -537,8 +562,10 @@ fn first_exit_needs_a_poll_before_replacement() {
     cfg.backoff = ms(2000);
     cfg.max_backoff = cfg.backoff;
     let (env, count) = script(dir.path(), &["early"]);
-    let Err(StartError::HostStartTimeout(TimeoutReason::Exit(status))) =
-        runtime().block_on(launch::start(cfg, env))
+    let Err(StartError::HostStartTimeout {
+        reason: TimeoutReason::Exit(status),
+        ..
+    }) = runtime().block_on(launch::start(cfg, env))
     else {
         panic!("expected first exit")
     };
@@ -560,7 +587,10 @@ fn stalled_hello_after_upgrade() {
         assert!(!trace.stall_hello.load(Ordering::Relaxed));
         assert!(matches!(
             result,
-            Err(StartError::HostStartTimeout(TimeoutReason::NoProgress))
+            Err(StartError::HostStartTimeout {
+                reason: TimeoutReason::NoProgress,
+                ..
+            })
         ));
     });
 }
@@ -584,7 +614,10 @@ fn stalled_peer_is_not_a_disconnect() {
         let start = Instant::now();
         assert!(matches!(
             launch::start(cfg, no_spawn()).await,
-            Err(StartError::HostStartTimeout(TimeoutReason::NoProgress))
+            Err(StartError::HostStartTimeout {
+                reason: TimeoutReason::NoProgress,
+                ..
+            })
         ));
         assert!((ms(240)..ms(650)).contains(&start.elapsed()));
         assert!(accepted.load(Ordering::Relaxed) >= 2);
@@ -607,7 +640,9 @@ fn failure_during_a_stalled_upgrade() {
         }),
     };
     let start = Instant::now();
-    let Err(StartError::Failed(error)) = runtime().block_on(launch::start(cfg, child)) else {
+    let Err(StartError::Failed { failure: error, .. }) =
+        runtime().block_on(launch::start(cfg, child))
+    else {
         panic!("missing child failure")
     };
     // A live child can still be exiting after its terminal report.
@@ -636,7 +671,7 @@ fn refused_and_disconnected_allow_spawn() {
             }
             assert!(matches!(
                 launch::start(cfg, env).await,
-                Err(StartError::HostDied(_))
+                Err(StartError::HostDied { .. })
             ));
         });
         assert_eq!(count.get(), 2);
@@ -653,4 +688,29 @@ fn other_connect_errors_are_terminal() {
         panic!("expected ELOOP");
     };
     assert_eq!(e.raw_os_error(), Some(libc::ELOOP));
+}
+
+#[test]
+fn stderr_tail_never_requires_eof() {
+    let (dir, cfg) = fixture();
+    let (env, _) = script(dir.path(), &["verbose"]);
+    let result = runtime().block_on(launch::start(cfg, env));
+    let alive = wait(dir.path(), 0, libc::WNOHANG).unwrap().is_none();
+    fs::write(dir.path().join("release"), []).unwrap();
+    assert!(alive, "waited for the diagnostic pipe to close");
+    wait(dir.path(), 0, 0).unwrap();
+    let Err(StartError::Failed {
+        failure: report,
+        diagnostic: Some(tail),
+    }) = result
+    else {
+        panic!("missing failure or diagnostic");
+    };
+    assert_eq!(report, failure(Code::StoreIo));
+    assert_eq!(tail, "x".repeat(4092) + "last");
+
+    let (dir, cfg) = fixture();
+    let (env, _) = script(dir.path(), &["diagnostic_exit", "diagnostic_exit"]);
+    assert!(matches!(runtime().block_on(launch::start(cfg, env)),
+        Err(StartError::HostDied { diagnostic: Some(d), .. }) if d == "exit 1\n"));
 }

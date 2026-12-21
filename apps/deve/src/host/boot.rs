@@ -41,6 +41,21 @@ fn failure(code: Code) -> StartFailure {
     }
 }
 
+// No arbitrary error payloads (in particular no file or wire contents).
+fn local_failure(step: &str, cause: impl std::fmt::Display) -> RunError {
+    RunError::Start {
+        failure: failure(Code::StoreIo),
+        cause: Some(format!("{step}: {cause}")),
+    }
+}
+
+fn io_failure(step: &str, e: io::Error) -> RunError {
+    match e.raw_os_error() {
+        Some(errno) => local_failure(step, format_args!("{:?} (errno {errno})", e.kind())),
+        None => local_failure(step, format_args!("{:?}", e.kind())),
+    }
+}
+
 fn store_failure(e: StoreError) -> StartFailure {
     use StoreError::*;
     failure(match e {
@@ -74,15 +89,17 @@ pub(super) fn run(config: Config, env: Env, pipe: &mut Pipe) -> Result<(), RunEr
         None => endpoint::ensure_default().map_err(StartFailure::from)?,
     };
     let dir = endpoint::check(&runtime_dir, uid()).map_err(StartFailure::from)?;
-    let admission = Admission::new(config.limits.clone()).map_err(|_| failure(Code::StoreIo))?;
+    let admission =
+        Admission::new(config.limits.clone()).map_err(|e| local_failure("Admission::new", e))?;
     let store_dir = config.store.canonicalize().map_err(|e| {
-        failure(if e.kind() == io::ErrorKind::NotFound {
-            Code::StoreMissing
+        if e.kind() == io::ErrorKind::NotFound {
+            failure(Code::StoreMissing).into()
         } else {
-            Code::StoreIo
-        })
+            io_failure("store canonicalize", e)
+        }
     })?;
-    let name = SocketName::new(config.repo, &store_dir).map_err(|_| failure(Code::StoreIo))?;
+    let name =
+        SocketName::new(config.repo, &store_dir).map_err(|e| io_failure("SocketName::new", e))?;
     let path = endpoint::socket_path(dir.path(), &name).map_err(StartFailure::from)?;
     hooks.reached(Point::Device);
     let device =
@@ -101,7 +118,7 @@ pub(super) fn run(config: Config, env: Env, pipe: &mut Pipe) -> Result<(), RunEr
         instance: Bytes(store_dir.as_os_str().as_bytes().to_vec()),
         challenge: Bytes32([0; 32]),
     };
-    let (stop, _waiter) = signals::start(env.stop).map_err(|_| failure(Code::StoreIo))?;
+    let (stop, _waiter) = signals::start(env.stop).map_err(|e| io_failure("signals::start", e))?;
     // No optional resident views until a method needs them.
     let engine =
         Engine::new(store, &store_dir, 0, Box::new(device), env.clock).map_err(store_failure)?;
@@ -113,8 +130,8 @@ pub(super) fn run(config: Config, env: Env, pipe: &mut Pipe) -> Result<(), RunEr
             return Err(StartFailure::from(Refusal::io(&path.with_extension("log"), e)).into());
         }
     };
-    let mut worker =
-        Worker::start(engine, host_key, hooks.clone()).map_err(|_| failure(Code::StoreIo))?;
+    let mut worker = Worker::start(engine, host_key, hooks.clone())
+        .map_err(|e| io_failure("Worker::start", e))?;
     let publish = || -> Result<_, Refusal> {
         hooks.reached(Point::BeforePublish);
         let checked = endpoint::check(&runtime_dir, uid())?;
@@ -149,6 +166,14 @@ pub(super) fn run(config: Config, env: Env, pipe: &mut Pipe) -> Result<(), RunEr
     };
     drop(dir);
     hooks.reached(Point::Published);
+    if let Err(error) = hooks.before_ready() {
+        drop(listener);
+        let _ = endpoint::remove_if_same(&path, meta.dev(), meta.ino());
+        if worker.shutdown().is_err() {
+            log.event(Event::CloseFailed);
+        }
+        return Err(io_failure("before ready", error));
+    }
     let server = serve::Server {
         context,
         config,
@@ -179,4 +204,28 @@ pub(super) fn run(config: Config, env: Env, pipe: &mut Pipe) -> Result<(), RunEr
     closed?;
     removed?;
     Ok(served?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_io_causes_are_not_wire_details() {
+        for step in ["SocketName::new", "signals::start", "Worker::start"] {
+            let error = io_failure(step, io::Error::from_raw_os_error(libc::EAGAIN));
+            let RunError::Start {
+                failure: report,
+                cause: Some(cause),
+            } = error
+            else {
+                panic!("missing local diagnostic")
+            };
+            assert_eq!(report, failure(Code::StoreIo));
+            assert_eq!(
+                cause,
+                format!("{step}: WouldBlock (errno {})", libc::EAGAIN)
+            );
+        }
+    }
 }

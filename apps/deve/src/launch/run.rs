@@ -33,7 +33,8 @@ use tokio::{
 pub struct Config {
     /// Repository pin.
     pub repo: RepoId,
-    /// Raw bytes of the resolved store path, exactly as in hello.
+    /// Raw bytes of the resolved store path, exactly as in hello. Empty
+    /// means resolution failed and only the child's diagnosis is available.
     pub instance: Bytes,
     /// None uses the OS account's default. Only the host creates it.
     pub runtime_dir: Option<PathBuf>,
@@ -97,17 +98,32 @@ pub enum StartError {
     #[error("host rejected: {0:?}")]
     Final(FinalError),
     /// Full structured startup refusal.
-    #[error("host start failed: {0:?}")]
-    Failed(StartFailure),
+    #[error("host start failed: {failure:?}")]
+    Failed {
+        /// Complete pipe report.
+        failure: StartFailure,
+        /// Last 4 KiB of this attempt's standard error, if any.
+        diagnostic: Option<String>,
+    },
     /// A child reported contention and no host answered by the deadline.
-    #[error("store locked")]
+    #[error("StoreLocked")]
     StoreLocked,
     /// No successful hello in time.
-    #[error("host start timed out: {0:?}")]
-    HostStartTimeout(TimeoutReason),
+    #[error("HostStartTimeout: {reason:?}")]
+    HostStartTimeout {
+        /// Last progress under the shared deadline.
+        reason: TimeoutReason,
+        /// Last 4 KiB of this attempt's standard error, if any.
+        diagnostic: Option<String>,
+    },
     /// Two consecutive unexpected exits.
-    #[error("host died: {0}")]
-    HostDied(ExitStatus),
+    #[error("HostDied: {status}")]
+    HostDied {
+        /// Last unexpected exit.
+        status: ExitStatus,
+        /// Last 4 KiB of this attempt's standard error, if any.
+        diagnostic: Option<String>,
+    },
     /// Local I/O or an unusable protocol response.
     #[error(transparent)]
     Io(#[from] io::Error),
@@ -143,6 +159,11 @@ async fn probe(
     name: &SocketName,
     connected: &mut Option<Connection>,
 ) -> Result<Option<Poll>, StartError> {
+    if config.instance.0.is_empty() {
+        // Resolution failed. Only the child can diagnose startup, never
+        // connect to a guessed name.
+        return Ok(Some(Poll::Missing));
+    }
     let path = match endpoint::socket_path(dir, name) {
         Ok(path) => path,
         // The default directory's parent may not exist until spawn.
@@ -155,10 +176,10 @@ async fn probe(
             return Ok(Some(Poll::Missing));
         }
         Err(e) => {
-            return match e.errno {
-                Some(errno) => Err(io::Error::from_raw_os_error(errno as i32).into()),
-                None => Err(StartError::Failed(e.into())),
-            };
+            return Err(StartError::Failed {
+                failure: e.into(),
+                diagnostic: None,
+            });
         }
     };
     let stream = match UnixStream::connect(path).await {
@@ -168,6 +189,10 @@ async fn probe(
                 Some(libc::ENOENT | libc::ENOTDIR) => Ok(Some(Poll::Missing)),
                 Some(libc::ECONNREFUSED) => Ok(Some(Poll::Refused)),
                 Some(libc::ECONNRESET | libc::ECONNABORTED) => Ok(Some(Poll::Disconnected)),
+                Some(libc::EACCES) => Err(StartError::Failed {
+                    failure: endpoint::Refusal::io(dir, e).into(),
+                    diagnostic: None,
+                }),
                 _ => Err(e.into()),
             };
         }
@@ -229,6 +254,82 @@ impl Reports {
     }
 }
 
+const TAIL: usize = 4096;
+
+// Keep the last attempt's tail through the mandatory post-exit poll. Stderr
+// activity never completes a wake, even on EOF or a read error.
+#[derive(Default)]
+struct Diagnostics {
+    pipe: Option<Receiver>,
+    bytes: std::collections::VecDeque<u8>,
+}
+
+impl Diagnostics {
+    fn append(&mut self, chunk: &[u8]) {
+        self.bytes
+            .drain(..(self.bytes.len() + chunk.len()).saturating_sub(TAIL));
+        self.bytes.extend(chunk);
+    }
+
+    async fn watch(&mut self, activity: impl Future<Output = io::Result<()>>) -> io::Result<()> {
+        let mut activity = pin!(activity);
+        poll_fn(|cx| {
+            if let std::task::Poll::Ready(result) = activity.as_mut().poll(cx) {
+                return std::task::Poll::Ready(result);
+            }
+            if let Some(pipe) = &self.pipe
+                && pipe.poll_read_ready(cx).is_ready()
+            {
+                // One chunk per poll so even a continuous writer cannot starve
+                // the deadline, exit check, hello or readiness report.
+                let mut buf = [0; TAIL];
+                match pipe.try_read(&mut buf) {
+                    Ok(0) => self.pipe = None,
+                    Ok(n) => self.append(&buf[..n]),
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                        ) => {}
+                    Err(_) => self.pipe = None,
+                }
+                cx.waker().wake_by_ref();
+            }
+            std::task::Poll::Pending
+        })
+        .await
+    }
+
+    fn finish(&mut self) -> Option<String> {
+        // A report can beat the reactor notification for an earlier write on
+        // fd 2. Snapshot bytes already queued, never wait for a writer or EOF.
+        if let Some(pipe) = self.pipe.take()
+            && let Ok(fd) = pipe.into_nonblocking_fd()
+        {
+            use std::os::fd::AsRawFd;
+            let mut available: libc::c_int = 0;
+            // SAFETY: fd owns a live pipe and FIONREAD writes one int.
+            #[allow(unsafe_code)]
+            unsafe {
+                libc::ioctl(fd.as_raw_fd(), libc::FIONREAD, &mut available);
+            }
+            let mut file = File::from(fd).take(available.max(0) as u64);
+            let mut buf = [0; TAIL];
+            while let Ok(n @ 1..) = file.read(&mut buf) {
+                self.append(&buf[..n]);
+            }
+        }
+        if self.bytes.is_empty() {
+            return None;
+        }
+        let mut text = String::from_utf8_lossy(self.bytes.make_contiguous()).into_owned();
+        if text.len() > TAIL {
+            text.drain(..text.ceil_char_boundary(text.len() - TAIL));
+        }
+        Some(text)
+    }
+}
+
 struct Attempt {
     process: process::Child,
     exit: Option<ExitStatus>,
@@ -253,10 +354,10 @@ impl Attempt {
         Ok(())
     }
 
-    fn spawn(mut command: Command) -> io::Result<Self> {
+    fn spawn(mut command: Command, diagnostics: &mut Diagnostics) -> io::Result<Self> {
         command
             .stdin(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .stdout(Stdio::piped());
         // SAFETY: after fork, only call async-signal-safe setsid and read errno.
         #[allow(unsafe_code)]
@@ -269,6 +370,9 @@ impl Attempt {
             });
         }
         let mut process = command.spawn()?;
+        let stderr = process.stderr.take().expect("piped stderr");
+        diagnostics.bytes.clear();
+        diagnostics.pipe = Some(Receiver::from_owned_fd(stderr.into())?);
         let stdout = process.stdout.take().expect("piped stdout");
         Ok(Self {
             process,
@@ -325,7 +429,7 @@ async fn poll_endpoint(
 }
 
 /// Connect or start a detached host on the caller's current-thread runtime.
-/// Dropping a live attempt only closes the readiness pipe.
+/// Dropping a live attempt closes both read ends without stopping the host.
 pub async fn start(config: Config, mut env: Env) -> Result<Connection, StartError> {
     let deadline = Instant::now() + config.deadline;
     let dir = match &config.runtime_dir {
@@ -338,6 +442,7 @@ pub async fn start(config: Config, mut env: Env) -> Result<Connection, StartErro
     );
     let mut state = State::default();
     let mut child = None;
+    let mut diagnostics = Diagnostics::default();
     let mut backoff_until = Instant::now();
     let mut delay = config.backoff.min(config.max_backoff);
     let mut request = pin!(poll_endpoint(&config, &dir, &name, deadline));
@@ -345,7 +450,7 @@ pub async fn start(config: Config, mut env: Env) -> Result<Connection, StartErro
         // Check the endpoint first on a simultaneous wake. Keep an in-flight
         // hello across progress lines instead of dropping a live connection.
         let response = {
-            let mut activity = pin!(Attempt::wake(child.as_mut()));
+            let mut activity = pin!(diagnostics.watch(Attempt::wake(child.as_mut())));
             poll_fn(|cx| {
                 if let std::task::Poll::Ready(result) = request.as_mut().poll(cx) {
                     return std::task::Poll::Ready(result.map(Some));
@@ -374,12 +479,27 @@ pub async fn start(config: Config, mut env: Env) -> Result<Connection, StartErro
         match decision {
             Decision::Done => return Ok(connected.expect("checked hello")),
             Decision::Final(error) => return Err(StartError::Final(error)),
-            Decision::Failed(error) => return Err(StartError::Failed(error)),
+            Decision::Failed(failure) => {
+                return Err(StartError::Failed {
+                    failure,
+                    diagnostic: diagnostics.finish(),
+                });
+            }
             Decision::StoreLocked => return Err(StartError::StoreLocked),
-            Decision::HostStartTimeout(reason) => return Err(StartError::HostStartTimeout(reason)),
-            Decision::HostDied(status) => return Err(StartError::HostDied(status)),
+            Decision::HostStartTimeout(reason) => {
+                return Err(StartError::HostStartTimeout {
+                    reason,
+                    diagnostic: diagnostics.finish(),
+                });
+            }
+            Decision::HostDied(status) => {
+                return Err(StartError::HostDied {
+                    status,
+                    diagnostic: diagnostics.finish(),
+                });
+            }
             Decision::Spawn => {
-                child = Some(Attempt::spawn((env.child)())?);
+                child = Some(Attempt::spawn((env.child)(), &mut diagnostics)?);
             }
             Decision::StartBackoff => {
                 backoff_until = now + delay;
@@ -394,7 +514,9 @@ pub async fn start(config: Config, mut env: Env) -> Result<Connection, StartErro
             if now < backoff_until {
                 wake = wake.min(backoff_until);
             }
-            if let Ok(ready) = timeout_at(wake, Attempt::wake(child.as_mut())).await {
+            if let Ok(ready) =
+                timeout_at(wake, diagnostics.watch(Attempt::wake(child.as_mut()))).await
+            {
                 ready?;
             }
         }

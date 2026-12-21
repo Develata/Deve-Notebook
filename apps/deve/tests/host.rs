@@ -681,7 +681,7 @@ fn failure(cfg: &Config, mut env: Env, code: Code, opening: bool) -> StartDetail
     let (tx, rx) = oneshot::channel();
     drop(tx);
     env.stop = Stop::Channel(rx);
-    let Err(RunError::Start(error)) = host::run(cfg.clone(), env) else {
+    let Err(RunError::Start { failure: error, .. }) = host::run(cfg.clone(), env) else {
         panic!("expected startup failure")
     };
     assert_eq!(error.code, code);
@@ -935,5 +935,93 @@ fn log_refuses_links_without_truncating() {
     let detail = failure(&cfg, Env::product().unwrap(), Code::EndpointRefused, true);
     assert_eq!(detail.reason, Some(EndpointReason::Io));
     assert_eq!(fs::read(&target).unwrap(), b"keep");
+    reopen(&cfg, false);
+}
+
+#[test]
+fn diagnostics_precede_failure_and_stay_off_wire() {
+    let (dir, cfg) = fixture();
+    for admission in [true, false] {
+        let mut bad = cfg.clone();
+        let blocked = dir.path().join("blocked");
+        if admission {
+            bad.limits.calls = 0;
+        } else {
+            fs::create_dir(&blocked).unwrap();
+            bad.store = blocked.join("store");
+            fs::create_dir(&bad.store).unwrap();
+            fs::set_permissions(&blocked, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let trace = Pipe::default();
+        let mut env = Env::product().unwrap();
+        env.stop = Stop::Channel(oneshot::channel().1);
+        env.pipe = Some(Box::new(trace.clone()));
+        env.diagnostics = Box::new(trace.clone());
+        let result = host::run(bad.clone(), env);
+        if !admission {
+            fs::set_permissions(&blocked, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let Err(RunError::Start {
+            failure,
+            cause: Some(cause),
+        }) = result
+        else {
+            panic!("missing diagnostic: {result:?}");
+        };
+        if admission {
+            assert!(cause.starts_with("Admission::new: limits"));
+        } else {
+            assert_eq!(
+                cause,
+                format!(
+                    "store canonicalize: PermissionDenied (errno {})",
+                    libc::EACCES
+                )
+            );
+        }
+        assert_eq!(failure.code, Code::StoreIo);
+        assert_eq!(failure.detail.to_json(), "{}");
+        let line = PipeLine {
+            event: PipeEvent::Failed(failure),
+        }
+        .to_json();
+        assert_eq!(
+            *trace.0.lock().unwrap(),
+            format!("deve host: {cause}\n{line}\n").as_bytes()
+        );
+    }
+    let mut env = Env::product().unwrap();
+    env.diagnostics = Box::new(BrokenPipe);
+    let mut bad = cfg;
+    bad.limits.calls = 0;
+    failure(&bad, env, Code::StoreIo, false);
+}
+
+#[test]
+fn failed_before_ready_removes_socket_and_closes_store() {
+    if !private() {
+        return;
+    }
+    struct RedirectFailure;
+    impl Hooks for RedirectFailure {
+        fn reached(&self, _: Point) {}
+        fn before_ready(&self) -> io::Result<()> {
+            Err(io::Error::from_raw_os_error(libc::EMFILE))
+        }
+    }
+    let (_dir, cfg) = fixture();
+    let mut env = Env::product().unwrap();
+    env.hooks = Arc::new(RedirectFailure);
+    let diagnostics = Pipe::default();
+    env.diagnostics = Box::new(diagnostics.clone());
+    let detail = failure(&cfg, env, Code::StoreIo, true);
+    assert_eq!(detail.to_json(), "{}");
+    assert!(
+        diagnostics
+            .0
+            .lock()
+            .unwrap()
+            .starts_with(b"deve host: before ready: ")
+    );
     reopen(&cfg, false);
 }

@@ -103,6 +103,10 @@ pub enum Point {
 pub trait Hooks: Send + Sync {
     /// A test can block here until its observer has inspected the state.
     fn reached(&self, point: Point);
+    /// Final entry-specific preparation after publication, before announcing ready.
+    fn before_ready(&self) -> io::Result<()> {
+        Ok(())
+    }
 }
 impl Hooks for () {
     fn reached(&self, _: Point) {}
@@ -116,6 +120,8 @@ pub struct Env {
     pub clock: Box<dyn Fn() -> Option<u64> + Send + Sync>,
     /// Optional JSON-lines startup reports.
     pub pipe: Option<Box<dyn Write + Send>>,
+    /// Best-effort local startup diagnostics, never sent over the wire.
+    pub diagnostics: Box<dyn Write + Send>,
     /// Shutdown source.
     pub stop: Stop,
     /// Current-thread runtime with I/O and time enabled.
@@ -141,6 +147,7 @@ impl Env {
                     .ok()
             }),
             pipe: None,
+            diagnostics: Box::new(io::stderr()),
             stop: Stop::Signals,
             runtime: Builder::new_current_thread()
                 .enable_io()
@@ -157,8 +164,13 @@ impl Env {
 #[derive(Debug, thiserror::Error)]
 pub enum RunError {
     /// Also reported on the readiness pipe.
-    #[error("host start failed: {0:?}")]
-    Start(StartFailure),
+    #[error("host start failed: {failure:?}")]
+    Start {
+        /// Public failure, unchanged on the pipe.
+        failure: StartFailure,
+        /// Local context for steps without a distinct wire code.
+        cause: Option<String>,
+    },
     /// Listener failure.
     #[error(transparent)]
     Io(#[from] io::Error),
@@ -172,7 +184,10 @@ pub enum RunError {
 
 impl From<StartFailure> for RunError {
     fn from(failure: StartFailure) -> Self {
-        Self::Start(failure)
+        Self::Start {
+            failure,
+            cause: None,
+        }
     }
 }
 
@@ -180,8 +195,12 @@ impl From<StartFailure> for RunError {
 /// The entry must have a private umask (0077) before starting the host.
 pub fn run(config: Config, mut env: Env) -> Result<(), RunError> {
     let mut pipe = boot::Pipe(env.pipe.take());
+    let mut diagnostics = std::mem::replace(&mut env.diagnostics, Box::new(io::sink()));
     let result = boot::run(config, env, &mut pipe);
-    if let Err(RunError::Start(failure)) = &result {
+    if let Err(RunError::Start { failure, cause }) = &result {
+        if let Some(cause) = cause {
+            let _ = writeln!(diagnostics, "deve host: {cause}").and_then(|()| diagnostics.flush());
+        }
         pipe.send(deve_model::wire::PipeEvent::Failed(failure.clone()));
     }
     result
