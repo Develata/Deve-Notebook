@@ -7022,9 +7022,11 @@ due = "P6"
 spec = "docs/work/2-p6.md#Tests and evidence"
 quote = "In `ipc_ambiguous_path_pages` give the first component 33,000 candidates."
 covers = ["O5", "tree.resolve", "AmbiguousPath"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_reads", test = "a_path_of_33_000_candidates_is_listed_once_each_over_pages" }]
+heavy = true
 
 [[flows]]
 id = "ipc_alias_name_pages"

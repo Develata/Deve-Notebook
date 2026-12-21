@@ -8,7 +8,7 @@ use common::{
     host::{
         command, entry,
         grant::{AUTHOR, grant_op, signed},
-        result, run,
+        result, run, run_within,
     },
     pages::{MOST_PAGES, Pages},
     reads::{Peer, committed, forged, invalid, make, node, refused, splice},
@@ -22,6 +22,7 @@ use deve_model::{
 };
 use deve_protocol::{client::Response, parts::UploadPlan};
 use sha2::{Digest as _, Sha256};
+use std::time::Duration;
 
 fn inclusion_call(branch: BranchId, at: At, ops: &[OpId]) -> Call<'static> {
     Call::ViewInclusion(ViewInclusion {
@@ -1924,5 +1925,117 @@ fn a_token_that_names_a_tree_node_is_for_its_scope_alone() {
         }
         let page = view(&mut c, Form::Get, at, &Scope::Repository, Some(token)).await;
         assert!(matches!(&page.parts[..], [Part::Tree(nodes)] if nodes.len() == 1));
+    });
+}
+/// `count` more nodes of the template's name, admitted in one transaction
+/// while no host runs: a resend of this size through the host would be a
+/// test of the writes, not of the listing.
+fn seed_namesakes(f: &Fixture, template: OpId, count: u32) {
+    let mut store = f.open();
+    let read = store.test_read().unwrap();
+    let op = read.op(&template).unwrap().unwrap();
+    drop(read);
+    let key = DeviceKey::open(&f.device).unwrap();
+    let frames: Vec<Vec<u8>> = (0..count)
+        .map(|n| {
+            let op = deve_model::Op {
+                intent: IntentId((u128::from(n) + (1 << 64)).to_be_bytes()),
+                ..op.clone()
+            };
+            let body = deve_ledger::encode(&op);
+            let signature = key.sign(Domain::OpSig, &body).unwrap();
+            deve_ledger::encode_frame(&body, &signature)
+        })
+        .collect();
+    let refs: Vec<&[u8]> = frames.iter().map(Vec::as_slice).collect();
+    for answer in store.test_ingest_history(&refs).unwrap() {
+        let admitted = matches!(
+            answer,
+            deve_ledger::Response::New(deve_ledger::State::Admitted)
+        );
+        assert!(admitted, "{answer:?}");
+    }
+    store.close().unwrap();
+}
+
+/// Components of exactly `width` bytes as a JSON array, the first being `x`.
+fn filled_components(width: usize) -> Vec<String> {
+    // Brackets and `"x"`; then `,"…"` adds its name and three bytes.
+    let mut out = vec!["x".to_string()];
+    let mut left = width - 2 - 3;
+    while left > 3 {
+        // Never leave a rest too small to be a component of its own.
+        let name = if left - 3 > 255 + 4 {
+            255
+        } else {
+            (left - 3).min(255)
+        };
+        out.push("a".repeat(name));
+        left -= name + 3;
+    }
+    assert_eq!(left, 0, "the array fills the width");
+    out
+}
+
+/// Opening a store with this many heads takes over a minute in release.
+#[test]
+#[ignore = "release only: 33,000 candidates, about three minutes"]
+fn a_path_of_33_000_candidates_is_listed_once_each_over_pages() {
+    run_within(Duration::from_secs(900), async {
+        const CANDIDATES: u32 = 33_000;
+        const LIMIT: usize = MESSAGE_BYTES - 4096;
+        let f = Fixture::initialized();
+        let template;
+        {
+            let host = f.start();
+            let (mut c, _) = host.client().await;
+            template = make(&f, &mut c, 2, NodeKind::Doc, NodeId::ROOT, "x", &[]).await;
+        }
+        seed_namesakes(&f, template, CANDIDATES - 1);
+
+        let wait = Duration::from_secs(600);
+        let host = f.start_within(wait, |config, _| config.reads.units.nodes = 4096);
+        let (mut c, _) = host.client().await;
+        let components = filled_components(LIMIT);
+        let names: Vec<&str> = components.iter().map(String::as_str).collect();
+        let first = ambiguity(
+            c.call(&resolve_call(TreeRoot::Root, &names, At::Tip, None))
+                .await
+                .unwrap(),
+        );
+        assert_eq!((first.component, first.name.as_str()), (0, "x"));
+        assert_eq!(first.version.count, CANDIDATES);
+        let at = At::FrontierRef(first.version.frontier_ref);
+        let mut candidates = first.candidates;
+        let mut next = first.next;
+        let mut pages = Pages::new(MOST_PAGES);
+        let mut count = 1;
+        pages.follow(next.as_ref());
+        while let Some(token) = next.take() {
+            let call = resolve_call(TreeRoot::Root, &names, at.clone(), Some(token));
+            let page = ambiguity(c.call(&call).await.unwrap());
+            assert_eq!(page.version, first.version);
+            candidates.extend(page.candidates);
+            next = page.next;
+            count += 1;
+            pages.follow(next.as_ref());
+        }
+        assert!(count > 1, "more candidates than a page");
+        assert_eq!(candidates.len(), CANDIDATES as usize);
+        assert!(
+            candidates.windows(2).all(|w| w[0].0 < w[1].0),
+            "each once, in order"
+        );
+        assert!(candidates.iter().all(|&(_, kind)| kind == NodeKind::Doc));
+
+        // One byte more, and the call still fits a message.
+        let over = filled_components(LIMIT + 1);
+        let names: Vec<&str> = over.iter().map(String::as_str).collect();
+        refused(
+            &mut c,
+            &resolve_call(TreeRoot::Root, &names, At::Tip, None),
+            invalid("components", ParamRule::Length),
+        )
+        .await;
     });
 }
