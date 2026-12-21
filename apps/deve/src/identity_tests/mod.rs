@@ -1,4 +1,5 @@
 //! P4b public L0 seeds only. Store setup and every submission use real redb.
+mod author;
 mod bootstrap;
 mod cuts;
 mod entries;

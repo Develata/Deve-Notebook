@@ -5,13 +5,13 @@ use deve_ledger::Descriptor;
 use deve_ledger::store::{
     Clock, Options, Receipt, RequestStatus, Settlement, Store, StoreError,
     codec::RequestKey,
-    identity::{AuthorRead, Cut, Grants, IdentityCut, IdentityError},
+    identity::{AuthorGrants, AuthorRead, Cut, Grants, IdentityCut, IdentityError},
 };
 use deve_model::{
-    RepoId, SignerKey,
+    ActorId, OpId, RepoId, SignerKey,
     request::{RequestError, RequestV1},
 };
-use std::path::Path;
+use std::{collections::HashSet, path::Path};
 
 /// Frozen submission under its original namespace. The digest is always
 /// computed from the frames at construction.
@@ -160,5 +160,61 @@ impl IdentityStore for Store {
             Settlement::InitLedgerNotEmpty => Err(SubmitError::InitLedgerNotEmpty),
             answer => Ok(answer),
         }
+    }
+}
+
+/// One row of `identity.grants` for one key, as the author read needs it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum AuthorRow {
+    /// A grant to the key, with the actors of its author entries.
+    Grant {
+        /// The grant's operation ID.
+        id: OpId,
+        /// The actors of its author entries.
+        actors: Vec<ActorId>,
+    },
+    /// A revocation of a grant of the key.
+    Revocation {
+        /// The grant it revokes.
+        grant: OpId,
+    },
+}
+
+/// The IPC feeder of N9's one accumulator, [`AuthorGrants`]. It takes the rows
+/// of every page of `identity.grants` at one returned version, in any order
+/// and split anywhere, and matches revocations to grants by grant ID across
+/// pages. The rule is the ledger's alone: a revoked grant is ignored, any
+/// other grant counts for `has_grant`, and the author is the one distinct actor
+/// of the rest, if there is exactly one. No lease, branch or capability filter.
+#[derive(Debug, Default)]
+pub struct AuthorRows {
+    grants: Vec<(OpId, Vec<ActorId>)>,
+    revoked: HashSet<OpId>,
+}
+
+impl AuthorRows {
+    /// Takes one row. A revocation of a grant that no row names is kept
+    /// harmlessly: it can only revoke what it names.
+    pub fn push(&mut self, row: AuthorRow) {
+        match row {
+            AuthorRow::Grant { id, actors } => self.grants.push((id, actors)),
+            AuthorRow::Revocation { grant } => {
+                self.revoked.insert(grant);
+            }
+        }
+    }
+
+    /// The author read over every row taken so far.
+    pub fn read(&self) -> AuthorRead {
+        let mut author = AuthorGrants::default();
+        for (id, actors) in &self.grants {
+            if author
+                .add(self.revoked.contains(id), actors.iter().copied())
+                .is_break()
+            {
+                break;
+            }
+        }
+        author.read()
     }
 }
