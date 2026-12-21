@@ -3,12 +3,17 @@ mod answer;
 mod boot;
 mod engine;
 pub mod log;
+mod missing;
+mod receipt;
 mod serve;
+mod settle;
 mod signals;
+mod write;
 
 use deve_ledger::store::{Options, StoreError};
 use deve_model::{RepoId, wire::StartFailure};
 use deve_protocol::limits::HostLimits;
+pub use missing::MissingLimits;
 use std::{
     io::{self, Write},
     path::PathBuf,
@@ -34,6 +39,8 @@ pub struct Config {
     pub runtime_dir: Option<PathBuf>,
     /// Admission and transport bounds.
     pub limits: HostLimits,
+    /// Host-wide waiting judgments.
+    pub missing: MissingLimits,
     /// Enable idle shutdown.
     pub spawned: bool,
     /// Continuous time without connections or work.
@@ -51,6 +58,7 @@ impl Config {
             device_dir,
             runtime_dir: None,
             limits: HostLimits::default(),
+            missing: MissingLimits::default(),
             spawned: false,
             idle: Duration::from_secs(600),
             drain: Duration::from_secs(5),
@@ -116,8 +124,22 @@ impl Hooks for () {
     fn reached(&self, _: Point) {}
 }
 
+type SignerWrapper =
+    Box<dyn FnOnce(crate::device::DeviceKey) -> Box<dyn deve_core::DeviceSigner + Send> + Send>;
+type EngineTuner = Box<dyn FnOnce(&mut deve_core::Engine) + Send>;
+
 /// Runtime services, explicitly supplied even in tests.
 pub struct Env {
+    /// Override for tests only. A fixed product challenge would allow replay
+    /// of a session proof on a later connection to the same repository.
+    #[doc(hidden)]
+    pub challenge: fn(&mut [u8; 32]) -> io::Result<()>,
+    /// For tests only, to inject signing failures after opening the real key.
+    #[doc(hidden)]
+    pub wrap_signer: Option<SignerWrapper>,
+    /// For tests only, to configure the engine before its worker starts.
+    #[doc(hidden)]
+    pub tune_engine: Option<EngineTuner>,
     /// Ledger startup policy.
     pub options: Options<'static>,
     /// Unix milliseconds, or None if unavailable.
@@ -144,6 +166,9 @@ impl Env {
     /// Construct the dedicated host's services. The entry supplies its pipe.
     pub fn product() -> io::Result<Self> {
         Ok(Self {
+            challenge: |out| getrandom::getrandom(out).map_err(io::Error::other),
+            wrap_signer: None,
+            tune_engine: None,
             options: Options::default(),
             clock: Box::new(|| {
                 SystemTime::now()
@@ -166,6 +191,18 @@ impl Env {
             hooks: Arc::new(()),
         })
     }
+}
+
+#[test]
+fn product_uses_fresh_challenges_and_the_device_itself() {
+    let env = Env::product().unwrap();
+    let mut first = [0; 32];
+    let mut second = [0; 32];
+    (env.challenge)(&mut first).unwrap();
+    (env.challenge)(&mut second).unwrap();
+    assert_ne!(first, second);
+    assert!(env.wrap_signer.is_none());
+    assert!(env.tune_engine.is_none());
 }
 
 /// The first startup refusal or a failure after publication.

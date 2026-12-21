@@ -2191,9 +2191,10 @@ due = "P6"
 spec = "docs/work/2-p6-wire.md#Errors"
 quote = "an edit's diff failed its own check (P5's `DiffDefect`) before anything was stored"
 covers = ["doc.edit", "BuilderDefect"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_writes", test = "ipc_edit_builder_defect" }]
 
 [[flows]]
 id = "engine_edit_differential"
@@ -4621,9 +4622,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#1.5 Settlement outcomes"
 quote = "A record under `(key, ID)`, terminal or a `waiting` claim, with another digest"
 covers = ["RequestConflict", "request.status", "request.detail"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_writes", test = "ipc_request_conflict" }]
 
 [[flows]]
 id = "ipc_command_signing_retry"
@@ -4635,9 +4637,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#Failures (part 8)"
 quote = "A signer failure (P5 owner item 3 (c)), once the trial is undone"
 covers = ["ClockUnavailable", "SignRefused", "DeviceKeyUnavailable"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_writes", test = "ipc_command_signing_retry" }]
 
 [[flows]]
 id = "ipc_counter_overflow_stop"
@@ -4696,9 +4699,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#1.3 Admission"
 quote = "The session must be bound to the host's key,** or the host answers `CommandNeedsHostSession`"
 covers = ["CommandNeedsHostSession", "session.bind"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_writes", test = "ipc_bound_session_command" }]
 
 [[flows]]
 id = "cli_runtime_dir"
@@ -5158,9 +5162,10 @@ due = "P6"
 spec = "docs/work/2-p6-wire.md#Type `RepoState`"
 quote = "No op admitted: only a genesis entry settles"
 covers = ["entry.submit", "repo.status", "NotInitialized"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_writes", test = "ipc_first_rejection" }]
 
 [[flows]]
 id = "ipc_entry_inclusion"
@@ -5256,9 +5261,10 @@ due = "P6"
 spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
 quote = "WebSocket over the Unix socket, with `deve.v1`, the `hello` exchange and Q7's profile"
 covers = ["hello"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_session", test = "ipc_hello" }]
 
 [[flows]]
 id = "ipc_idle_exit"
@@ -5427,9 +5433,10 @@ due = "P6"
 spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
 quote = "the largest legal op passes"
 covers = ["message-limits"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_writes", test = "ipc_largest_legal_op" }]
 
 [[flows]]
 id = "ipc_message_limit"
@@ -5441,9 +5448,10 @@ due = "P6"
 spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
 quote = "a message over the limit, a fragmented message over it"
 covers = ["message-limits"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_writes", test = "ipc_message_limit" }]
 
 [[flows]]
 id = "ipc_multipart_limit"
@@ -5483,9 +5491,10 @@ due = "P6"
 spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
 quote = "several simultaneous large reads stay within the host's memory budget"
 covers = ["read-admission"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_writes", test = "ipc_read_admission_budget" }]
 
 [[flows]]
 id = "ipc_subprotocol_refusal"
@@ -5497,9 +5506,10 @@ due = "P6"
 spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
 quote = "a missing or wrong subprotocol is refused before the upgrade"
 covers = ["deve.v1"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_session", test = "ipc_subprotocol_refusal" }]
 
 [[flows]]
 id = "ipc_batch_refusal"
@@ -5511,9 +5521,10 @@ due = "P6"
 spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
 quote = "refused before the upgrade; a batch has no side effect"
 covers = ["batch-refusal"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_session", test = "ipc_batch_refusal" }]
 
 [[flows]]
 id = "ipc_macos_socket_limit"
@@ -5583,9 +5594,10 @@ due = "P6"
 spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
 quote = "a version mismatch is refused before any write"
 covers = ["hello"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_session", test = "ipc_version_refusal" }]
 
 [[flows]]
 id = "ipc_peer_uid_refusal"
@@ -5787,9 +5799,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#1.5 Settlement outcomes"
 quote = "After it expires, `request.missing` gets `PageCursorInvalid{WaitingExpired}`"
 covers = ["request.missing", "PageCursorInvalid:WaitingExpired"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_writes", test = "ipc_request_missing_expiry" }]
 
 [[flows]]
 id = "ipc_buffer_idle_measurement"
@@ -5864,9 +5877,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#§3 Connection"
 quote = "Until it succeeds, any other method is refused with `HelloRequired`"
 covers = ["hello", "HelloRequired"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_session", test = "ipc_hello_required" }]
 
 [[flows]]
 id = "ipc_history_page_cursor"
@@ -6188,9 +6202,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#1.11 Tests this section asks of later items"
 quote = "`DigestMismatch` on a tampered digest"
 covers = ["S2-1.5-3", "digest", "DigestMismatch"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_writes", test = "ipc_digest_mismatch" }]
 
 [[flows]]
 id = "ipc_request_vectors"
@@ -6202,9 +6217,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#1.11 Tests this section asks of later items"
 quote = "**the vectors,** reproduced by the Rust encoder, and `DigestMismatch` on a tampered digest"
 covers = ["S2", "digest"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_session", test = "ipc_request_vectors" }]
 
 [[flows]]
 id = "ipc_repository_mismatch_single"
@@ -6216,9 +6232,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#1.11 Tests this section asks of later items"
 quote = "**`RepositoryMismatch`,** on a single write and on a multipart write, whose frames belong to the host's repository"
 covers = ["RepositoryMismatch", "single"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_writes", test = "ipc_repository_mismatch_single" }]
 
 [[flows]]
 id = "ipc_repository_mismatch_multipart"
@@ -6244,9 +6261,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#1.10 Vectors"
 quote = "**Session proof S1:** `D2` binds a session of `R1` with the challenge `0x11 × 32`"
 covers = ["session.bind"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_session", test = "ipc_session_proof_vector" }]
 
 [[flows]]
 id = "ipc_session_bad_proof"
@@ -6258,9 +6276,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#1.2 Local identity and session binding"
 quote = "**A failed proof** answers `BadSessionProof` and closes the connection"
 covers = ["session.bind", "BadSessionProof"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_session", test = "ipc_session_bad_proof" }]
 
 [[flows]]
 id = "ipc_session_bind_after_write"
@@ -6272,9 +6291,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#1.2 Local identity and session binding"
 quote = "before any write call. Otherwise the host answers `BindNotAllowed`"
 covers = ["session.bind", "BindNotAllowed"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_session", test = "ipc_session_bind_after_write" }]
 
 [[flows]]
 id = "ipc_session_bind_root"
@@ -6286,9 +6306,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#1.2 Local identity and session binding"
 quote = "**The root key** gets `BindNotAllowed`"
 covers = ["session.bind", "BindNotAllowed"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_session", test = "ipc_session_bind_root" }]
 
 [[flows]]
 id = "ipc_creating_key_mismatch"
@@ -6300,9 +6321,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#1.5 Settlement outcomes"
 quote = "`CreatingKeyMismatch` | The call's creating key is not the session's"
 covers = ["S2-1.5-2", "session.bind", "CreatingKeyMismatch"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_writes", test = "ipc_creating_key_mismatch" }]
 
 [[flows]]
 id = "ipc_call_id_length"
@@ -6314,9 +6336,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#1.11 Tests this section asks of later items"
 quote = "an `id` of 129 bytes, or with a character outside the set, closes the connection with `InvalidCallId`"
 covers = ["call-id", "InvalidCallId"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_session", test = "ipc_call_id_length" }]
 
 [[flows]]
 id = "ipc_call_id_alphabet"
@@ -6328,9 +6351,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#4.1 The JSON-RPC profile (Q7)"
 quote = "Any other `id` closes the connection, with the close reason `InvalidCallId`"
 covers = ["call-id", "InvalidCallId"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_session", test = "ipc_call_id_alphabet" }]
 
 [[flows]]
 id = "ipc_call_id_receipt_size"
@@ -6342,9 +6366,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#1.11 Tests this section asks of later items"
 quote = "the largest inline receipt with a 128-byte ID stays under 256 KiB"
 covers = ["call-id", "message-limits"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_writes", test = "ipc_call_id_receipt_size" }]
 
 [[flows]]
 id = "ipc_capability_missing"
@@ -6356,9 +6381,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#§3 Connection"
 quote = "or a missing capability,** is refused with `IncompatibleClient`"
 covers = ["hello", "IncompatibleClient"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_session", test = "ipc_capability_missing" }]
 
 [[flows]]
 id = "ipc_snapshot_before_cut"
@@ -6440,9 +6466,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#4.2 JSON and the canonical encoding (D48)"
 quote = "a duplicate member name, checked after unescaping, before any map is built; an unknown field, enum value or type; and `null`."
 covers = ["S2-4.2", "strict-json"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_session", test = "ipc_strict_json" }]
 
 [[flows]]
 id = "ipc_duplicate_call_id"
@@ -6454,9 +6481,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#4.1 The JSON-RPC profile (Q7)"
 quote = "A second call with an `id` already in flight closes the connection.** The close frame's reason is `DuplicateCallId`. No JSON-RPC response is sent, since one wou"
 covers = ["S2-4.1", "call-id", "DuplicateCallId"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_session", test = "ipc_duplicate_call_id" }]
 
 [[flows]]
 id = "ipc_notification_no_effect"
@@ -6468,9 +6496,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#Sessions (parts 2 and 4)"
 quote = "A side-effecting message without an ID is not a call: it runs nothing and closes nothing."
 covers = ["S2-4.1", "session.bind"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_session", test = "ipc_notification_no_effect" }]
 
 [[flows]]
 id = "ipc_server_build_host"
@@ -6482,9 +6511,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#Parts"
 quote = "`ipc_server_build_host` (the `--no-default-features` host serves with no root key present)"
 covers = ["Q5", "H9"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_writes", test = "ipc_server_build_host" }]
 
 [[flows]]
 id = "ipc_server_build_host_status"
@@ -6571,9 +6601,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#Sessions (parts 2 and 4)"
 quote = "It lives until the connection closes, whatever grants come or go (D69)."
 covers = ["D69", "H17", "session.bind", "AuthorNotBound"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_writes", test = "ipc_session_author_fixed" }]
 
 [[flows]]
 id = "ipc_command_field_order"
@@ -6585,9 +6616,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#Sessions (parts 2 and 4)"
 quote = "its params, in parameter order, with the first failing field reported (P5-0)"
 covers = ["P5-0", "H1", "H16", "AliasReserved", "InvalidParams", "SplicesOutOfOrder"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_writes", test = "ipc_command_field_order" }]
 
 [[flows]]
 id = "ledger_delivery_read"
@@ -6850,7 +6882,7 @@ lane = "linux+macos"
 
 [[flows]]
 id = "ipc_next_base_reply"
-outcome = "Every committed command except an alias write answers with the next base, on the first send and on a resend, and a following command on that base commits."
+outcome = "Every committed command except an alias write answers with the next base as a version, on the first send and on a resend, and a following command on that base commits. Until part 6 a committed command answers unavailable with its count (part 4, D2); this row is the proof that part 6 has replaced it."
 surface = "ipc"
 audience = "both"
 phase = "2"

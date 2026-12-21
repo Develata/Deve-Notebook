@@ -26,7 +26,9 @@ pub struct Context {
 /// Nonblocking callbacks for one connection. Queue owned work before returning
 /// and never pin frame storage. A queued job may retain at most [Ticket::bytes]
 /// of the call. A decoded call can be larger, so keep the canonical bytes or
-/// charge any excess to a separate budget.
+/// charge any excess to a separate budget. The canonical bytes are at most 4/3
+/// of the message; `HostLimits::reservation_bytes` reserves that third as
+/// `call_bytes / 3`.
 ///
 /// While the connection is open, return every admitted [Ticket] in a
 /// [Completion](super::Completion). Drop an outstanding ticket only after
@@ -395,7 +397,7 @@ impl<H: Host> Session<H> {
         self.wrote |= p.method.class().is_write();
         let options = json::Options {
             window_min_bytes: self.reservation.limits().wire.window_min_bytes,
-            whole_text: false,
+            whole_text: self.reservation.limits().whole_text,
         };
         let mut scratch = json::Scratch::default();
         let call = match p.decode(options, &mut scratch) {

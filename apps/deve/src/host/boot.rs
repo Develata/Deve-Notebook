@@ -1,6 +1,6 @@
 use super::{
     Config, Env, Point, RunError,
-    engine::Worker,
+    engine::{HostClock, Worker},
     log::{Event, Log},
     serve, signals,
 };
@@ -12,7 +12,10 @@ use crate::{
 use deve_core::Engine;
 use deve_ledger::store::{Store, StoreError};
 use deve_model::{code::Code, json::Encode, wire::*};
-use deve_protocol::server::{Admission, Context};
+use deve_protocol::{
+    limits::HostLimits,
+    server::{Admission, Context},
+};
 use std::{
     io::{self, Write},
     os::unix::{ffi::OsStrExt, fs::MetadataExt},
@@ -49,6 +52,25 @@ fn local_failure(step: &str, cause: impl std::fmt::Display) -> RunError {
     }
 }
 
+/// The smallest `message_bytes` a host accepts. The widest reply the engine
+/// thread sends is a receipt with 1,024 inline ops and a 64 KiB detail, 176,094
+/// bytes under a 128-byte call ID (`ipc_call_id_receipt_size`); a reply that
+/// does not fit would end the engine thread, so no legal configuration may allow it.
+const MIN_MESSAGE_BYTES: u32 = 256 * 1024;
+
+fn check_limits(limits: &HostLimits) -> Result<(), RunError> {
+    if limits.wire.message_bytes < MIN_MESSAGE_BYTES {
+        return Err(local_failure(
+            "limits",
+            format_args!(
+                "message_bytes {} is below the {MIN_MESSAGE_BYTES} a receipt needs",
+                limits.wire.message_bytes
+            ),
+        ));
+    }
+    Ok(())
+}
+
 fn io_failure(step: &str, e: io::Error) -> RunError {
     match e.raw_os_error() {
         Some(errno) => local_failure(step, format_args!("{:?} (errno {errno})", e.kind())),
@@ -80,7 +102,7 @@ fn store_failure(e: StoreError) -> StartFailure {
     })
 }
 
-pub(super) fn run(config: Config, env: Env, pipe: &mut Pipe) -> Result<(), RunError> {
+pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), RunError> {
     let start = Instant::now();
     let hooks = &env.hooks;
     hooks.reached(Point::Arguments);
@@ -89,8 +111,13 @@ pub(super) fn run(config: Config, env: Env, pipe: &mut Pipe) -> Result<(), RunEr
         None => endpoint::ensure_default().map_err(StartFailure::from)?,
     };
     let dir = endpoint::check(&runtime_dir, uid()).map_err(StartFailure::from)?;
-    let admission =
-        Admission::new(config.limits.clone()).map_err(|e| local_failure("Admission::new", e))?;
+    check_limits(&config.limits)?;
+    let admit = |config: &Config| {
+        Admission::new(config.limits.clone()).map_err(|e| local_failure("Admission::new", e))
+    };
+    // Reject invalid budgets before Opening. Only the engine can supply the
+    // whole-text setting for the admission shared by sessions.
+    admit(&config)?;
     let store_dir = config.store.canonicalize().map_err(|e| {
         if e.kind() == io::ErrorKind::NotFound {
             failure(Code::StoreMissing).into()
@@ -125,8 +152,24 @@ pub(super) fn run(config: Config, env: Env, pipe: &mut Pipe) -> Result<(), RunEr
     };
     let (stop, _waiter) = signals::start(env.stop).map_err(|e| io_failure("signals::start", e))?;
     // No optional resident views until a method needs them.
-    let engine =
-        Engine::new(store, &store_dir, 0, Box::new(device), env.clock).map_err(store_failure)?;
+    let clock: HostClock = env.clock.into();
+    let command_clock = clock.clone();
+    let mut engine = Engine::new(
+        store,
+        &store_dir,
+        0,
+        match env.wrap_signer {
+            Some(wrap) => wrap(device),
+            None => Box::new(device),
+        },
+        Box::new(move || command_clock()),
+    )
+    .map_err(store_failure)?;
+    if let Some(tune) = env.tune_engine {
+        tune(&mut engine);
+    }
+    config.limits.whole_text = engine.accepts_whole_text();
+    let admission = admit(&config)?;
     hooks.reached(Point::EngineBuilt);
     let log = match Log::open(&dir, &name) {
         Ok(log) => log,
@@ -135,7 +178,7 @@ pub(super) fn run(config: Config, env: Env, pipe: &mut Pipe) -> Result<(), RunEr
             return Err(StartFailure::from(Refusal::io(&path.with_extension("log"), e)).into());
         }
     };
-    let mut worker = Worker::start(engine, host_key, hooks.clone())
+    let mut worker = Worker::start(engine, host_key, &config, clock, hooks.clone())
         .map_err(|e| io_failure("Worker::start", e))?;
     let remove = |meta: Option<&std::fs::Metadata>| match meta {
         Some(meta) => endpoint::remove_if_same(&path, meta.dev(), meta.ino()),
@@ -195,6 +238,7 @@ pub(super) fn run(config: Config, env: Env, pipe: &mut Pipe) -> Result<(), RunEr
         config,
         admission,
         peer_uid: env.peer_uid,
+        challenge: env.challenge,
         worker: &mut worker,
         log: &log,
         stop,
@@ -225,6 +269,26 @@ pub(super) fn run(config: Config, env: Env, pipe: &mut Pipe) -> Result<(), RunEr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn message_limit_must_hold_the_widest_receipt() {
+        let with = |message_bytes| {
+            let mut limits = HostLimits::default();
+            limits.wire.message_bytes = message_bytes;
+            check_limits(&limits)
+        };
+        assert!(with(HostLimits::default().wire.message_bytes).is_ok());
+        assert!(with(MIN_MESSAGE_BYTES).is_ok());
+        let Err(RunError::Start {
+            failure: report,
+            cause: Some(cause),
+        }) = with(MIN_MESSAGE_BYTES - 1)
+        else {
+            panic!("a message limit below the widest receipt was accepted")
+        };
+        assert_eq!(report, failure(Code::StoreIo));
+        assert!(cause.starts_with("limits: message_bytes"), "{cause}");
+    }
 
     #[test]
     fn local_io_causes_are_not_wire_details() {

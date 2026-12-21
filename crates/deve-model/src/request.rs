@@ -58,16 +58,32 @@ pub struct RequestV1<'a> {
     pub form: RequestForm<'a>,
 }
 
-fn check_lengths(
-    count: usize,
-    lengths: impl IntoIterator<Item = usize>,
+fn emit_header(repo: RepoId, form: u8, mut sink: impl FnMut(&[u8])) {
+    sink(&REQUEST_VERSION.to_be_bytes());
+    sink(&repo.0);
+    sink(&[form]);
+}
+
+fn length_prefix(len: usize) -> Result<[u8; 4], RequestError> {
+    u32::try_from(len)
+        .map(u32::to_be_bytes)
+        .map_err(|_| RequestError::Length)
+}
+
+fn emit_signed_entry<'a>(
+    repo: RepoId,
+    frames: impl ExactSizeIterator<Item = &'a [u8]>,
+    mut sink: impl FnMut(&[u8]),
 ) -> Result<(), RequestError> {
+    let count = frames.len();
     if count == 0 {
         return Err(RequestError::Empty);
     }
-    u32::try_from(count).map_err(|_| RequestError::Length)?;
-    for len in lengths {
-        u32::try_from(len).map_err(|_| RequestError::Length)?;
+    emit_header(repo, SIGNED_ENTRY_FORM, &mut sink);
+    sink(&length_prefix(count)?);
+    for frame in frames {
+        sink(&length_prefix(frame.len())?);
+        sink(frame);
     }
     Ok(())
 }
@@ -96,36 +112,50 @@ impl<'a> RequestV1<'a> {
 
     /// Borrow the occurrences without interpreting or deduplicating their frames.
     pub fn signed_entry(repo: RepoId, frames: &'a [&'a [u8]]) -> Result<Self, RequestError> {
-        check_lengths(frames.len(), frames.iter().map(|frame| frame.len()))?;
+        emit_signed_entry(repo, frames.iter().copied(), |_| {})?;
         Ok(Self {
             repo,
             form: RequestForm::SignedEntry(SignedEntry(frames)),
         })
     }
 
+    /// Encode ordered occurrences without collecting frame references. A clone
+    /// must replay the same frames for the validation and sizing pass.
+    pub fn encode_signed_entry(
+        repo: RepoId,
+        frames: impl ExactSizeIterator<Item = &'a [u8]> + Clone,
+    ) -> Result<Vec<u8>, RequestError> {
+        let mut len = 0usize;
+        emit_signed_entry(repo, frames.clone(), |part| {
+            len = len.saturating_add(part.len())
+        })?;
+        // Repeated slices can exceed the platform's Vec limit even with u32 fields.
+        if len > isize::MAX as usize {
+            return Err(RequestError::Length);
+        }
+        let mut bytes = Vec::with_capacity(len);
+        emit_signed_entry(repo, frames, |part| bytes.extend_from_slice(part))?;
+        Ok(bytes)
+    }
+
     /// Stream canonical bytes, without a domain tag.
     pub fn emit(&self, mut sink: impl FnMut(&[u8])) {
-        sink(&REQUEST_VERSION.to_be_bytes());
-        sink(&self.repo.0);
         match &self.form {
             RequestForm::Command(command) => {
-                sink(&[COMMAND_FORM]);
+                emit_header(self.repo, COMMAND_FORM, &mut sink);
                 command.emit(sink);
             }
             RequestForm::SignedEntry(SignedEntry(frames)) => {
-                sink(&[SIGNED_ENTRY_FORM]);
-                sink(&(frames.len() as u32).to_be_bytes());
-                for frame in *frames {
-                    sink(&(frame.len() as u32).to_be_bytes());
-                    sink(frame);
-                }
+                emit_signed_entry(self.repo, frames.iter().copied(), sink)
+                    .expect("validated signed entry");
             }
         }
     }
 
     /// Collect exactly the untagged request.
     pub fn encode(&self) -> Vec<u8> {
-        let mut bytes = Vec::new();
+        let mut bytes =
+            Vec::with_capacity(self.encoded_len().try_into().expect("request fits usize"));
         self.emit(|part| bytes.extend_from_slice(part));
         bytes
     }
@@ -154,6 +184,9 @@ pub fn record_checksum(bytes: &[u8]) -> [u8; 32] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use data_encoding::HEXLOWER;
+    use serde_json::Value;
+    use std::collections::HashSet;
 
     #[test]
     fn lengths_and_duplicate_occurrences() {
@@ -161,9 +194,20 @@ mod tests {
             RequestV1::signed_entry(RepoId([0; 32]), &[]),
             Err(RequestError::Empty)
         ));
+        assert_eq!(
+            RequestV1::encode_signed_entry(RepoId([0; 32]), std::iter::empty()),
+            Err(RequestError::Empty)
+        );
         if let Ok(too_large) = usize::try_from(u64::from(u32::MAX) + 1) {
-            assert_eq!(check_lengths(1, [too_large]), Err(RequestError::Length));
-            assert_eq!(check_lengths(too_large, []), Err(RequestError::Length));
+            // Exercise the frame length check without allocating a 4 GiB slice.
+            assert_eq!(length_prefix(too_large), Err(RequestError::Length));
+            assert_eq!(
+                RequestV1::encode_signed_entry(
+                    RepoId([0; 32]),
+                    std::iter::repeat_n(&[][..], too_large)
+                ),
+                Err(RequestError::Length)
+            );
         }
         let request = RequestV1::signed_entry(RepoId([7; 32]), &[b"bad", b"", b"bad"]).unwrap();
         let bytes = request.encode();
@@ -176,5 +220,75 @@ mod tests {
             request.digest(),
             record_checksum(&[TAG_REQUEST_DIGEST, &bytes].concat())
         );
+    }
+
+    fn check_entry(repo: RepoId, frames: &[&[u8]]) -> Vec<u8> {
+        let request = RequestV1::signed_entry(repo, frames).unwrap();
+        let original = request.encode();
+        let bytes = RequestV1::encode_signed_entry(repo, frames.iter().copied()).unwrap();
+        assert_eq!(original.len(), original.capacity());
+        assert_eq!(bytes.len(), bytes.capacity());
+        assert_eq!(bytes, original);
+        let digest = Sha256::new()
+            .chain_update(TAG_REQUEST_DIGEST)
+            .chain_update(&bytes)
+            .finalize();
+        assert_eq!(digest.as_slice(), request.digest());
+        bytes
+    }
+
+    #[test]
+    fn iterator_preserves_occurrences() {
+        let repo = RepoId([7; 32]);
+        let frames: [&[u8]; 4] = [b"abc", b"", b"abc", b"\x00\xff"];
+        check_entry(repo, &frames[..1]);
+        check_entry(repo, &frames[..3]);
+        check_entry(repo, &frames.repeat(250));
+        check_entry(repo, &vec![&[][..]; 699_050]);
+    }
+
+    fn request_bytes(vector: &Value) -> Vec<u8> {
+        HEXLOWER
+            .decode(vector["request"].as_str().unwrap().as_bytes())
+            .unwrap()
+    }
+
+    #[test]
+    fn s2_signed_entries() {
+        let s2: Value = serde_json::from_str(include_str!(
+            "../../../docs/research/2026-12-02-s2-vectors/vectors.json"
+        ))
+        .unwrap();
+        let entries = s2["signed_entries"].as_object().unwrap();
+        assert_eq!(entries.len(), 4);
+        for vector in entries.values() {
+            let raw = request_bytes(vector);
+            let mut frames = Vec::new();
+            let repo = crate::wire::decode_assembled(&raw, false, &mut frames)
+                .unwrap()
+                .repo;
+            assert_eq!(check_entry(repo, &frames), raw);
+        }
+    }
+
+    #[test]
+    fn p5_command_capacity() {
+        let p5: Value = serde_json::from_str(include_str!(
+            "../../../docs/research/2026-12-15-p5-vectors/vectors.json"
+        ))
+        .unwrap();
+        let mut methods = HashSet::new();
+        for vector in p5["commands"].as_object().unwrap().values() {
+            let raw = request_bytes(vector);
+            let request = RequestV1::decode_command(&raw).unwrap();
+            let RequestForm::Command(command) = &request.form else {
+                unreachable!()
+            };
+            methods.insert(command.command().command_method());
+            let bytes = request.encode();
+            assert_eq!(bytes.len(), bytes.capacity());
+            assert_eq!(bytes, raw);
+        }
+        assert_eq!(methods.len(), 12);
     }
 }

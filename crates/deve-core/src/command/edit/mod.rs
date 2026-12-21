@@ -162,11 +162,6 @@ impl<'a> Context<'a, '_, '_> {
             text,
             len: text.visible_runs().map(|(_, _, len)| len).sum(),
         };
-        #[cfg(test)]
-        let before = Base {
-            len: before.len + u32::from(tests::BAD_LENGTH.get()),
-            ..before
-        };
         if let EditInput::Splices(list) = input
             && list
                 .iter()
@@ -177,6 +172,15 @@ impl<'a> Context<'a, '_, '_> {
         if let Some(node) = tree::broken_path(current, doc) {
             return heads.dead(cut, current, node);
         }
+        #[cfg(feature = "testkit")]
+        let before = Base {
+            len: before.len
+                + u32::from(
+                    matches!(input, EditInput::Whole(_))
+                        && std::mem::take(self.call.fail_next_diff_check),
+                ),
+            ..before
+        };
         let edits = match normalize(&before, input, self.call.limits.diff) {
             Ok(edits) => edits,
             Err(error) => {
