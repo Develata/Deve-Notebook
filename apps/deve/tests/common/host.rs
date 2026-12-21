@@ -448,7 +448,13 @@ impl Raw {
         let bytes = self.receive(8).await;
         assert_eq!(bytes[..2], code.to_be_bytes());
         assert_eq!(std::str::from_utf8(&bytes[2..]).unwrap(), reason);
-        assert_eq!(self.io.read(&mut [0]).await.unwrap(), 0);
+        // A host that refuses a message from its header closes with the body unread.
+        // The peer sees that as end of file on macOS and as a reset on Linux.
+        match self.io.read(&mut [0]).await {
+            Ok(0) => {}
+            Err(e) if e.kind() == io::ErrorKind::ConnectionReset => {}
+            other => panic!("expected the connection to be closed, got {other:?}"),
+        }
     }
 
     pub async fn error(&mut self, id: Option<&str>, expected: Error<'_>) {
