@@ -1,8 +1,11 @@
 //! A single producer of completions per connection. Control messages bypass
 //! the reply slot, so a slow reader cannot block its own ReplyFree or Closed.
-use super::{Config, Hooks, Point, missing::Missing, settle, write::Kind};
+use super::{Config, Hooks, Point, missing::Missing, receipt, settle, write::Kind};
 use deve_core::{Engine, Session};
-use deve_ledger::store::{StoreError, codec::RequestKey};
+use deve_ledger::store::{
+    StoreError,
+    codec::{RequestKey, Section},
+};
 use deve_model::{RepoId, SignerKey, wire::*};
 use deve_protocol::server::{CodecGuard, Completion, SendError, Sender, Stop, Ticket};
 use std::{
@@ -31,6 +34,8 @@ pub(super) enum Job {
     Open(u64, Ticket),
     Bind(u64, Ticket, SignerKey),
     Status(u64, Ticket),
+    RequestStatus(u64, Ticket, RequestStatus),
+    RequestDetail(u64, Ticket, RequestDetail),
     Refuse(u64, Ticket, Error<'static>),
     Missing(u64, Ticket, RequestMissing),
     Write {
@@ -153,6 +158,13 @@ struct Client {
 }
 
 impl Client {
+    fn request_key(&self, request_id: RequestId) -> RequestKey {
+        RequestKey {
+            creating_key: self.session.as_ref().expect("hello before request").key(),
+            request_id,
+        }
+    }
+
     fn send(&mut self, completion: Completion, hooks: &dyn Hooks) {
         let point = match &completion {
             Completion::Answer(_) => {
@@ -264,6 +276,8 @@ impl Writer {
             Job::Shutdown => return false,
             Job::Open(id, _)
             | Job::Status(id, _)
+            | Job::RequestStatus(id, ..)
+            | Job::RequestDetail(id, ..)
             | Job::Bind(id, ..)
             | Job::Refuse(id, ..)
             | Job::Missing(id, ..)
@@ -310,6 +324,8 @@ impl Writer {
         let write = matches!(job, Job::Write { .. });
         let (ticket, error) = match job {
             Job::Refuse(_, t, _)
+            | Job::RequestStatus(_, t, _)
+            | Job::RequestDetail(_, t, _)
             | Job::Missing(_, t, _)
             | Job::Write { ticket: t, .. }
             | Job::Open(_, t)
@@ -320,6 +336,37 @@ impl Writer {
                 return answer(t, Err(&self.stopped()));
             }
             Job::Refuse(_, t, e) => return answer(t, Err(&e)),
+            Job::RequestStatus(_, t, s) => {
+                let key = c.request_key(s.request_id);
+                match self
+                    .engine
+                    .request_status(key, s.digest)
+                    .and_then(receipt::status)
+                {
+                    Ok(result) => return answer(t, Ok(&Reply::RequestStatus(result))),
+                    Err(e) => (t, e),
+                }
+            }
+            Job::RequestDetail(_, t, d) => {
+                let key = c.request_key(d.request_id);
+                let section = match d.section {
+                    1 => Section::Ops,
+                    2 => Section::Detail,
+                    _ => unreachable!("validated request.detail section"),
+                };
+                match self
+                    .engine
+                    .request_detail(key, d.digest, d.fingerprint, section, d.page)
+                {
+                    Err(e) => (t, e),
+                    Ok(page) => match receipt::detail(page, section) {
+                        Err(Error::StoreCorrupt(_)) => {
+                            (t, StoreError::StoreCorrupt("receipt page"))
+                        }
+                        result => return answer(t, result.map(Reply::RequestDetail).as_ref()),
+                    },
+                }
+            }
             Job::Missing(_, t, page) => {
                 let key = c
                     .session

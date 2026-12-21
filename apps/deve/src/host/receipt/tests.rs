@@ -275,3 +275,105 @@ fn command_errors_stay_open() {
         check(false, Err(e));
     }
 }
+
+#[test]
+fn status_outcomes_reuse_the_receipt_summary() {
+    use store::RequestStatus as Status;
+    let r = sample(1025, 65537);
+    for (source, outcome) in [
+        (Status::Unknown, StatusOutcome::Unknown),
+        (Status::Waiting, StatusOutcome::Waiting),
+        (Status::RequestConflict, StatusOutcome::RequestConflict),
+        (
+            Status::Receipt(r.clone()),
+            StatusOutcome::Receipt(Box::new(receipt(r).unwrap())),
+        ),
+    ] {
+        assert_eq!(status(source).unwrap(), RequestStatusResult { outcome });
+    }
+
+    let mut bad = sample(0, 0);
+    bad.state = codec::ReceiptState::Rejected {
+        code: "not a recorded code".into(),
+        failing: None,
+    };
+    assert!(matches!(
+        status(Status::Receipt(bad)),
+        Err(StoreError::StoreCorrupt(_))
+    ));
+}
+
+#[test]
+fn detail_page_answers() {
+    use codec::Section;
+    for (source, expected) in [
+        (
+            PageAnswer::RequestConflict,
+            Error::RequestConflict(Empty {}),
+        ),
+        (
+            PageAnswer::Unknown,
+            Error::PageCursorInvalidReceiptChanged(Empty {}),
+        ),
+        (
+            PageAnswer::Waiting,
+            Error::PageCursorInvalidReceiptChanged(Empty {}),
+        ),
+        (
+            PageAnswer::ReceiptChanged,
+            Error::PageCursorInvalidReceiptChanged(Empty {}),
+        ),
+        (
+            PageAnswer::NoSuchPage,
+            invalid("page", ParamRule::NoSuchPage),
+        ),
+    ] {
+        for section in [Section::Ops, Section::Detail] {
+            assert_eq!(detail(source.clone(), section), Err(expected.clone()));
+        }
+    }
+    let mut bytes = vec![7; 32];
+    bytes.push(1);
+    bytes.extend([8; 32]);
+    bytes.push(0);
+    assert_eq!(
+        detail(PageAnswer::Page(bytes.clone()), Section::Ops)
+            .unwrap()
+            .content,
+        DetailPage::Ops(vec![
+            OpEntry {
+                op: OpId([7; 32]),
+                new: true
+            },
+            OpEntry {
+                op: OpId([8; 32]),
+                new: false
+            },
+        ])
+    );
+    assert_eq!(
+        detail(PageAnswer::Page(bytes.clone()), Section::Detail)
+            .unwrap()
+            .content,
+        DetailPage::Detail(Bytes(bytes))
+    );
+}
+
+#[test]
+fn malformed_pages_are_fatal_reads() {
+    use codec::Section;
+    for (section, bytes) in [
+        (Section::Ops, vec![]),
+        (Section::Ops, vec![0; 32]),
+        (Section::Ops, vec![0; 34]),
+        (Section::Ops, vec![2; 33]),
+        (Section::Ops, vec![0; 1025 * 33]),
+        (Section::Detail, vec![]),
+        (Section::Detail, vec![0; 65537]),
+    ] {
+        assert_eq!(
+            detail(PageAnswer::Page(bytes), section),
+            Err(Error::StoreCorrupt(FatalDetail { outcome: None }))
+        );
+    }
+}

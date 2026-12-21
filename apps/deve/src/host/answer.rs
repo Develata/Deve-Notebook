@@ -65,10 +65,10 @@ impl Host for Connection {
             | Call::FrontierAbort(_) => unreachable!("uploads belong to the session assembler"),
             Call::Command(c) => write::command(self.conn, ticket, self.queue.repo, c),
             Call::EntrySubmit(e) => write::entry(self.conn, ticket, self.queue.repo, e),
+            Call::RequestStatus(s) => Job::RequestStatus(self.conn, ticket, s),
+            Call::RequestDetail(d) => Job::RequestDetail(self.conn, ticket, d),
             Call::RequestMissing(m) => Job::Missing(self.conn, ticket, m),
             Call::RepoStatus(_) => Job::Status(self.conn, ticket),
-            // Part 4, slice B.
-            Call::RequestStatus(_) | Call::RequestDetail(_) => self.unimplemented(ticket),
             // Part 6.
             Call::TreeList(_)
             | Call::TreeResolve(_)

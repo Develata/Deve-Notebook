@@ -1,4 +1,6 @@
 //! Real worker and protocol driver over in-memory byte streams.
+mod requests;
+
 use super::*;
 use crate::{
     device::{DeviceKey, Domain, KeyStore},
@@ -687,12 +689,9 @@ fn fatal_write_has_unknown_outcome_and_stops_the_queue() {
     });
 }
 
-#[test]
-fn next_base_includes_every_op_page() {
+fn paged_entry(db: &Db, engine: &mut Engine) -> (deve_ledger::store::Receipt, [OpId; 3]) {
     // Use repeated signed occurrences to cheaply produce three real section-1
     // pages. Each page contributes one independent head to the control base.
-    let db = Db::new();
-    let mut engine = db.engine(db.store());
     let genesis = db.grant(1, Frontier::root());
     let key = |n| RequestKey {
         creating_key: db.context.host_key,
@@ -709,23 +708,27 @@ fn next_base_includes_every_op_page() {
         };
         r
     };
-    submit(&mut engine, 1, &[&genesis]);
+    submit(engine, 1, &[&genesis]);
     let [a, b, c] = [2, 3, 4].map(|n| db.grant(n, [op_id(&genesis)].into()));
     let mut frames = vec![a.as_slice(); 2049];
     frames[1024] = &b;
     frames[2048] = &c;
-    let r = submit(&mut engine, 2, &frames);
+    let r = submit(engine, 2, &frames);
     assert_eq!(r.op_count, 2049);
+    (r, [op_id(&a), op_id(&b), op_id(&c)])
+}
+
+#[test]
+fn next_base_includes_every_op_page() {
+    let db = Db::new();
+    let mut engine = db.engine(db.store());
+    let (r, heads) = paged_entry(&db, &mut engine);
     let cmd = Command::DocCreate {
         parent: NodeId::ROOT,
         name: "doc",
         base: base(5),
     };
-    let count = engine
-        .next_base(&cmd, [op_id(&a), op_id(&b), op_id(&c)])
-        .unwrap()
-        .unwrap()
-        .len() as u64;
+    let count = engine.next_base(&cmd, heads).unwrap().unwrap().len() as u64;
     assert_eq!(count, 3);
     assert_eq!(
         settle::next_base(&engine, &cmd, &r).unwrap(),

@@ -2,9 +2,9 @@
 #[cfg(test)]
 mod tests;
 use deve_core::{CommandAnswer, CommandError, DeviceSignError, FieldError};
-use deve_ledger::store::{self, CommandSettlement, Settlement, StoreError, codec};
+use deve_ledger::store::{self, CommandSettlement, PageAnswer, Settlement, StoreError, codec};
 use deve_model::{
-    RepoId,
+    OpId, RepoId,
     code::{Code, InvalidParamsReason},
     request::{self, Command},
     wire::*,
@@ -100,6 +100,56 @@ pub(super) fn receipt(r: store::Receipt) -> store::Result<Receipt> {
             .collect(),
         detail: r.inline_detail.map(Bytes),
     })
+}
+
+pub(super) fn status(status: store::RequestStatus) -> store::Result<RequestStatusResult> {
+    use store::RequestStatus::*;
+    let outcome = match status {
+        Unknown => StatusOutcome::Unknown,
+        Waiting => StatusOutcome::Waiting,
+        RequestConflict => StatusOutcome::RequestConflict,
+        Receipt(r) => StatusOutcome::Receipt(Box::new(receipt(r)?)),
+    };
+    Ok(RequestStatusResult { outcome })
+}
+
+pub(super) fn detail(
+    page: PageAnswer,
+    section: codec::Section,
+) -> Result<RequestDetailResult, Error<'static>> {
+    use codec::Section;
+    let bytes = match page {
+        PageAnswer::RequestConflict => return Err(Error::RequestConflict(Empty {})),
+        PageAnswer::Unknown | PageAnswer::Waiting | PageAnswer::ReceiptChanged => {
+            return Err(Error::PageCursorInvalidReceiptChanged(Empty {}));
+        }
+        PageAnswer::NoSuchPage => return Err(invalid("page", ParamRule::NoSuchPage)),
+        PageAnswer::Page(bytes) => bytes,
+    };
+    let corrupt = Error::StoreCorrupt(FatalDetail { outcome: None });
+    let content = match section {
+        Section::Ops => {
+            let (entries, tail) = bytes.as_chunks::<33>();
+            if !tail.is_empty() || !(1..=codec::OPS_PER_PAGE).contains(&entries.len()) {
+                return Err(corrupt);
+            }
+            let mut ops = Vec::with_capacity(entries.len());
+            for &[id @ .., flag] in entries {
+                let new = match flag {
+                    0 => false,
+                    1 => true,
+                    _ => return Err(corrupt),
+                };
+                ops.push(OpEntry { op: OpId(id), new });
+            }
+            DetailPage::Ops(ops)
+        }
+        Section::Detail if (1..=codec::DETAIL_PAGE_BYTES).contains(&bytes.len()) => {
+            DetailPage::Detail(Bytes(bytes))
+        }
+        Section::Detail | Section::Claim => return Err(corrupt),
+    };
+    Ok(RequestDetailResult { content })
 }
 
 pub(super) fn terminal(
