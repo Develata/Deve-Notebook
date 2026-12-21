@@ -124,20 +124,34 @@ impl Hooks for () {
     fn reached(&self, _: Point) {}
 }
 
+#[cfg(feature = "testkit")]
 type SignerWrapper =
     Box<dyn FnOnce(crate::device::DeviceKey) -> Box<dyn deve_core::DeviceSigner + Send> + Send>;
+#[cfg(feature = "testkit")]
 type EngineTuner = Box<dyn FnOnce(&mut deve_core::Engine) + Send>;
+
+/// The challenge of each connection: fresh bytes from the OS. A fixed one
+/// would allow replay of a session proof on a later connection to the same
+/// repository. The product has nothing that replaces it.
+fn os_challenge(out: &mut [u8; 32]) -> io::Result<()> {
+    getrandom::getrandom(out).map_err(io::Error::other)
+}
 
 /// Runtime services, explicitly supplied even in tests.
 pub struct Env {
-    /// Override for tests only. A fixed product challenge would allow replay
-    /// of a session proof on a later connection to the same repository.
+    /// Override for tests only, behind `testkit`: without it the host draws
+    /// every challenge from the OS (`os_challenge`).
+    #[cfg(feature = "testkit")]
     #[doc(hidden)]
     pub challenge: fn(&mut [u8; 32]) -> io::Result<()>,
-    /// For tests only, to inject signing failures after opening the real key.
+    /// For tests only, behind `testkit`, to inject signing failures after
+    /// opening the real key.
+    #[cfg(feature = "testkit")]
     #[doc(hidden)]
     pub wrap_signer: Option<SignerWrapper>,
-    /// For tests only, to configure the engine before its worker starts.
+    /// For tests only, behind `testkit`, to configure the engine before its
+    /// worker starts.
+    #[cfg(feature = "testkit")]
     #[doc(hidden)]
     pub tune_engine: Option<EngineTuner>,
     /// Ledger startup policy.
@@ -166,8 +180,11 @@ impl Env {
     /// Construct the dedicated host's services. The entry supplies its pipe.
     pub fn product() -> io::Result<Self> {
         Ok(Self {
-            challenge: |out| getrandom::getrandom(out).map_err(io::Error::other),
+            #[cfg(feature = "testkit")]
+            challenge: os_challenge,
+            #[cfg(feature = "testkit")]
             wrap_signer: None,
+            #[cfg(feature = "testkit")]
             tune_engine: None,
             options: Options::default(),
             clock: Box::new(|| {
@@ -193,6 +210,7 @@ impl Env {
     }
 }
 
+#[cfg(feature = "testkit")]
 #[test]
 fn product_uses_fresh_challenges_and_the_device_itself() {
     let env = Env::product().unwrap();

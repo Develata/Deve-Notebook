@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Fails closed unless the product build of `deve` has `deve-core`, `deve-model` and
-# `deve-protocol` without `testkit`.
-# Set CRATE to check just that crate.
+# `deve-protocol` without `testkit`, and `deve` itself without its own `testkit`
+# (the test seams of `host::Env`). `deve`'s `--all-features` selection is not
+# checked for `deve`: that selection enables it by definition.
+# Set CRATE to check just that crate; an empty CRATE is the same as none.
 # With arguments, checks that one `cargo tree` selection instead (the negative controls).
 #
 # Exit codes, so that each negative control can assert its own failure:
@@ -100,7 +102,7 @@ check() {  # check SELECTION...
   # selection enables, whichever package's feature turned it on.
   feats=$(run -e "$edges,features" -i "$crate" --format '{p}|{f}|END' "$@") || exit $?
   root=${feats%%"$nl"*}
-  [[ "$root" =~ ^"$crate"\ $version\|[a-z0-9_,-]*\|END$ ]] || { echo "FAIL(6): no inverted tree for $*" >&2; exit 6; }
+  [[ "$root" =~ ^"$crate"\ $version\|([a-z0-9_-]+(,[a-z0-9_-]+)*)?\|END$ ]] || { echo "FAIL(6): no inverted tree for $*" >&2; exit 6; }
   enabled=${root%|END}
   enabled=${enabled##*|}
   if [[ ",$enabled," == *,testkit,* ]] || line "$feats" "$crate feature \"testkit\""; then
@@ -116,11 +118,12 @@ if [ "$#" -gt 0 ]; then
 else
   mode=product
   crates=("$crate")
-  if [ -z "${CRATE+x}" ]; then crates+=(deve-model deve-protocol); fi
+  if [ -z "${CRATE:-}" ]; then crates+=(deve-model deve-protocol deve); fi
   for crate in "${crates[@]}"; do
     check -p deve
     check -p deve --no-default-features
-    check -p deve --all-features
+    # `--all-features` turns `deve`'s own `testkit` on.
+    [ "$crate" = deve ] || check -p deve --all-features
   done
 fi
 
