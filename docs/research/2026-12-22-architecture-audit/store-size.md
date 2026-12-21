@@ -4,9 +4,9 @@ Evidence for finding 6. It describes the store's shape. It is not an acceptance 
 
 - **Stores.** Written on 2026-12-22 by P5-7's bench on the Mac, from the branch `p5-7-charge`:
   - *S1* and *C2*: the pinned traces of `docs/work/1b.md`, imported by delivery. They hold no request rows.
-  - *Commands*: a trial run on eight hot documents, with a person and agents mixed. The figure is the difference between the store after and before the run.
+  - *Commands*: a 30-minute diagnostic run with 4 people and 8 agents on 8 hot and 24 cold documents, built at `e0a671b94`. It added one op per request. The figure is the difference between the store after and before the run.
 - **Method.** redb 5.0.0's `TableStats` for every table, on a copy of each store: stored, metadata and fragmented bytes, divided by the op rows. The program is below.
-- **Limits.** One run each. The bench's exact commit was not recorded with the stores. Files are larger than these sums, because redb grows a file by whole regions.
+- **Limits.** One run each. The exact commit of the two imports was not checked. Files are larger than these sums, because redb grows a file by whole regions.
 
 Stored bytes per op, for each table with at least 1 byte:
 

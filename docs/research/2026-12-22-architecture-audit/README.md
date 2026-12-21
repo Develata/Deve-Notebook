@@ -2,7 +2,7 @@
 
 - **Asked for by** the owner: audit the whole architecture, then give advice and changes.
 - **By** Claude (Opus 5.6), at `80b57afdb`. It read the architecture, roadmap, ADRs, decision log, Phase 2 plans and crate code. Nothing here is decided. Proposals wait for the owner.
-- **Reviewed** by two fresh Opus subagents, the same model family as the author (D92): [the claims](review-claims.md) and [the adoption candidate](review-adoption.md). Together they found five blockers in the first draft, and one wrong figure in the second. This text corrects all of them; the author checked the last correction, with no further round.
+- **Reviewed** by two fresh Opus subagents, the same model family as the author (D92): [the claims](review-claims.md) and [the adoption candidate](review-adoption.md). The first round found five blockers. In the second, the adoption candidate passed, and the claims were blocked once more, by the anchor figures the first report had supplied. The author corrected those and checked them against `encode.rs`. No third round has run, since the owner decides on one after a second blocker (stop rule).
 - **Labels.** *Observed*: read in the repository or measured. *Inferred*: reasoning from it. *Unverified*: needs a model, a study or a measurement.
 
 ## Verdict
@@ -13,7 +13,7 @@ The risk lies ahead. Several product promises need something Op v1 cannot say. E
 
 | # | Finding | Severity | Decide by |
 |---|---|---|---|
-| 1 | Format needs have no plan for which version carries which | High | Before Phase 3's spec |
+| 1 | Format needs have no plan for which version carries which; anchors that grow with the repository are one of them | High | Before Phase 3's spec |
 | 2 | Partial adoption, the core of the product, has no working design | High | Start the model now |
 | 3 | Images and other files have no place in the model | High | Before Phase 3's spec |
 | 4 | After a sync, history shows arrival times | Medium | Before Phase 5's spec |
@@ -35,7 +35,7 @@ The risk lies ahead. Several product promises need something Op v1 cannot say. E
 | Epochs, seals, archive receipts, undo horizon, bound on a stolen key | Phase 5b | yes (D31) |
 | Verifiable snapshots for remote reads | After release | no; ADR 0024 decision 5 |
 | Root-key rotation | Before release | yes (G6); no phase in the roadmap or `epochs-v2.md` |
-| Delegated grants: today every agent credential needs the root key | Phase 4 | yes |
+| Delegated grants: only the root issues grants, so each agent credential would need the root key (inferred) | Phase 4 | yes |
 | Per-document grant scope | Phase 4 or 5 | yes |
 | Branch names and a proposal's review state | Phase 4 or 5 | yes (G4) |
 | Anchors that do not list every document | Phase 5b | no (below) |
@@ -43,7 +43,7 @@ The risk lies ahead. Several product promises need something Op v1 cannot say. E
 | Time of writing | Phase 5 | no; only "wall-clock validity" is excluded (finding 4) |
 | Review marks on external edits; comments that move with text | Phase 3; Phase 6 | no; ledger or device-local is open |
 
-**Anchors grow with the repository.** `anchor.create` signs the whole base as the anchor's frontier, and names the same heads again in `auth_deps`, because the frontier must lie in the anchor's past. That is 64 bytes per document head, unless one head's past covers another. No base may contain an anchor (S2 §2.7), so the next anchor lists every head again. At 10,000 documents that is about 640 KB each, and past about 16,000 documents a repository-wide anchor cannot be signed. S2 §5.6's "about 32,000 heads" for an anchor counts each head once and needs an erratum. Anchors are the boundaries for reclaiming history (D6), so Phase 5b inherits this. P1's small later anchors came from a grant its input placed after each anchor; the product does not do that.
+**Anchors grow with the repository.** `anchor.create` signs the whole base as the anchor's frontier, and names the same heads again in `auth_deps`, because the frontier must lie in the anchor's past. That is 64 bytes per document head, unless one head's past covers another. No base may contain an anchor (S2 §2.7), so the next anchor lists every head again. At 10,000 documents that is about 640 KB each, and past about 16,000 documents a repository-wide anchor cannot be signed. S2 §5.6 gives about 32,000 heads. That is B5's bound, which lets `auth_deps` reach the frontier through other ops; the product's command names every head and stops at half of it. Anchors are the boundaries for reclaiming history (D6), so Phase 5b inherits this. P1's small later anchors came from a grant its input placed after each anchor; the product does not do that.
 
 **Inferred.** Every version costs a decoder, a validator, vectors, a review and an upgrade path. Items decided one at a time risk a third and a fourth version before release.
 
@@ -141,8 +141,8 @@ This protects approvals. It does not stop a hostile process from writing to `MAI
 
 **Observed.**
 
-- S1 assumes one request per keystroke. The undo spec calls "a typing burst" one intent. No text fixes the unit. `Insert` already carries a run of text, so no format change is needed.
-- [Store size](store-size.md), all bytes in tables: 1,184 per op for the imported S1 trace, 1,898 for C2, and 2,431 per op added through commands, which also write request records.
+- The store spec (`2-s1.md`) assumes one request per keystroke. The undo spec calls "a typing burst" one intent. No text fixes the unit. `Insert` already carries a run of text, so no format change is needed.
+- [Store size](store-size.md), all bytes in tables: 1,184 per op for the imported trace S1, 1,898 for the trace C2, and 2,431 per op added through commands, which also write request records.
 - The public automerge-paper trace has 259,778 edits ([script](typing_groups.py)). Joining up to 10 adjacent inserts, or up to 10 adjacent deletes, into one op gives 32,763 ops, 7.9 times fewer. Every typed character is still recorded.
 
 **Inferred.** At one op per keystroke, that document of 105 KB would take 0.3 to 0.6 GB. Expect more than the low end, which has no request records. Nothing is reclaimed before Phase 5b. Grouping also divides the number of fsyncs.

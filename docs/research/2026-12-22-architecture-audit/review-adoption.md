@@ -98,3 +98,30 @@ In a second, narrow round it passed the corrected text with no blocker. It also 
 - Epoch interaction beyond S6.
 - Byte encoding of the new form, and performance.
 - Tree cases beyond the two run; E6-style cycles were not run.
+
+# Second round
+
+Verbatim.
+
+**PASS / no blocker.** Both blockers, S3 and S5 are represented correctly. The copied scripts differ from mine only in the `sys.path` line, and they gave the same output when I reran them.
+
+## SHOULD_FIX
+
+1. **B1's repair is understated.** The list offers a character range as an alternative to host splitting. That works for a pure insert. For a replace, a range alone still gives `PqqP`, because S2 puts the new text inside the deleted run. Say so.
+2. **Not everything in the table was modelled.**
+   - Receipt size, the undo horizon and permission to adopt a control op are derived. So is the item 4 row: I never ran a proposal with no declines.
+   - Item 9 used a small tree replay, which the coverage sentence omits.
+   - Mark the derived rows.
+3. **Three items are missing from the "must also say" list:**
+   - who is shown as approver of a restored part (S2), which spike 4 needs;
+   - the source-branch filter, and showing the reviewer adopted control ops that act on `MAIN` text (S4);
+   - when the proposal stops holding its elements against reclaim (S6, NEEDS_VERIFICATION).
+4. **"Any adoption design breaks it" is too broad, and the error is mine.** It holds for designs that reuse proposal ops, this candidate included. A design that only writes new `MAIN` ops would not break it. My report needs the same correction.
+
+## NICE_TO_HAVE
+
+- **Spike 4 row:** say that step 4 was run as a `Revert` of the decline, not the gate's "merge in full".
+- **Minimum suite:** add the one-`Insert`, one-`Delete` and one-replace histories.
+- **Receipt size:** write "at least one head per touched document".
+- **Finding 1's adoption row:** add the new decline form, which also needs the new version. The adoption-related rows are otherwise correct.
+- **Independence:** correct as written. `adoption.md` still says the model is built on `ReferenceText`, which cannot express the new decline without editing `deve-crdt` and `deve-model`.

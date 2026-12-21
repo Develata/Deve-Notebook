@@ -108,3 +108,47 @@ In a second, narrow round it corrected its own B1: each head is signed twice, in
 - CRDT 与 settlement 证明。
 - 任何构建、测试或性能测量。
 - Finding 8 中两份副本等价的证明。
+
+# Second round
+
+Verbatim.
+
+## 窄复审结论：BLOCK（1 个 blocker，源头是我上轮的数字）
+
+**BLOCKER：anchor 段的数字错了一半。这是我上轮 B1 的错误，审计照抄了。**
+- 每个 head 被签两次：一次在 `frontier`，一次在 `auth_deps`（`command/anchor.rs:19-32`；B5 要求 frontier 在 anchor 的因果过去里）。所以每个 head 是 64 字节，不是 32。
+- 我按编码算出 body 约为 185 + 64N 字节，并用已发布向量 AC1–AC3（222、286、353 字节）核对过。
+- 1 万篇文档约 **640 KB**；上限约 **1.6 万**个 head，不是 3.2 万。这离 spike 2 的 1 万篇规模已经不远。
+- `2-s2.md:1127` 的 "about 32,000 heads" 同样偏大，应列为 S2 勘误。
+- **修复**：改这三个数字，并在 `review-claims.md` 的 B1 旁加更正。S2 §2.7 的引用正确，拒绝规则本身在 §2.1。
+
+## 上轮各项
+
+- **B1**：机制已修，数字见上。
+- **B2、B3**：已修。引擎的产品代码里没有进程全局量；O10 引用正确。
+- **S2–S6**：已修。
+- **S1**：基本修好，剩下一处见下。
+
+## SHOULD_FIX
+
+- **表里丢了 verifiable snapshots。** 初稿有这一行。ADR 0024 决策 5 把它推给以后的规则版本，但它不在 ADR 0025 §4 和 "Not in Op v1" 两份清单里。提案正是要补全清单，漏掉它就会丢失。应补一行，"In those lists" 填 no。
+
+## NICE_TO_HAVE
+
+- "Files that are not documents" 写 Phase 3，但 finding 3 说 Phase 3 只需一条不改格式的规则，跟踪文件才需要新格式。两处应一致。
+- "The high end is likelier" 作为推断可以成立，但理由不完整。请求相关的行只占差额 1,247 字节中的约 384 字节，其余主要是碎片（604）和并发索引。更稳妥的说法是 "above the low end"。
+
+## 核对属实
+
+- "In those lists" 列的其余各行。
+- **7.9 倍**：我用仓库内的 trace 运行脚本，得到 32,763 个 op。插入与删除从不合并，所以每个输入的字符都有记录。
+- `store-size.md` 各列之和与总计相符，只有舍入差。
+- D59/D20 一句。
+- `architecture.md` §11 新增的五行：只列未决问题，不与已签决定冲突。
+
+## 未核对
+
+- 三个 store 的原始数据，文件自己也注明没有记录确切 commit。
+- Finding 2 的内容。
+
+仓库未改动。
