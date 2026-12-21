@@ -6223,7 +6223,10 @@ covers = ["S2-1.5-3", "digest", "DigestMismatch"]
 state = "required"
 mode = "automated"
 lane = "linux+macos"
-tests = [{ binary = "deve::ipc_writes", test = "ipc_digest_mismatch" }]
+tests = [
+  { binary = "deve::ipc_writes", test = "ipc_digest_mismatch" },
+  { binary = "deve::ipc_multipart_settle", test = "ipc_multipart_digest_mismatch" },
+]
 
 [[flows]]
 id = "ipc_request_vectors"

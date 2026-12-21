@@ -244,6 +244,9 @@ thread_local! {
 
 // SAFETY: pass pointers and layouts unchanged to System. The default realloc
 // counts both blocks during growth. The counters use allocation-free TLS.
+// A block that another thread allocated and this one frees lowers the count
+// (saturating), so the peak can be undercounted by that much; the measured
+// overhead is tens of kilobytes against a bound with megabytes of margin.
 #[allow(unsafe_code)]
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {

@@ -170,7 +170,8 @@ async fn check_pages(host: &Host<'_>, ops: &Receipt, op: OpId, rejected: &Receip
     );
 }
 
-/// Both receipts page identically after a matching restore and lose their cursors after rollback.
+/// Both receipts page identically after a matching restore and lose their cursors after rollback;
+/// a re-judged entry keeps its fingerprint with the same content and changes it with other content.
 #[test]
 fn ipc_receipt_pages() {
     run(async {
@@ -221,6 +222,48 @@ fn ipc_receipt_pages() {
         fs::copy(&after, &ledger).unwrap();
         let host = f.start();
         check_pages(&host, &ops, op, &rejected, &bytes).await;
+        drop(host);
+
+        // A restore to the earlier image, then a resend that judges the entry
+        // again (S2 section 1.5). The same content gives the same fingerprint.
+        fs::copy(&before, &ledger).unwrap();
+        let host = f.start();
+        let (mut raw, _) = host.connected().await;
+        assert_eq!(committed(&wire, raw.upload(&wire, width).await), ops);
+        drop(raw);
+        let (mut peer, _) = host.client().await;
+        for page in [1, 43] {
+            let content = detail(&mut peer, cursor(&ops, 1, page)).await;
+            assert!(matches!(content, Ok(DetailPage::Ops(_))), "page {page}");
+        }
+        drop(peer);
+        drop(host);
+
+        // Other content: the grant is admitted first by another request, so
+        // every occurrence of the resend is a duplicate and the fingerprint
+        // moves. The old cursors never join the new receipt.
+        fs::copy(&before, &ledger).unwrap();
+        let host = f.start();
+        let (mut raw, _) = host.connected().await;
+        let other = Wire::new(
+            f.key(),
+            [4; 16],
+            &RequestV1::signed_entry(f.repo, &[frame.as_slice()]).unwrap(),
+        );
+        committed(&other, raw.upload(&other, width).await);
+        let changed = committed(&wire, raw.upload(&wire, width).await);
+        drop(raw);
+        assert_ne!(changed.fingerprint, ops.fingerprint);
+        assert!(changed.ops.iter().all(|entry| !entry.new));
+        let (mut peer, _) = host.client().await;
+        for page in [1, 43] {
+            assert_eq!(
+                detail(&mut peer, cursor(&ops, 1, page)).await,
+                Err(Error::PageCursorInvalidReceiptChanged(Empty {}))
+            );
+            let content = detail(&mut peer, cursor(&changed, 1, page)).await;
+            assert!(matches!(content, Ok(DetailPage::Ops(_))), "page {page}");
+        }
     });
 }
 

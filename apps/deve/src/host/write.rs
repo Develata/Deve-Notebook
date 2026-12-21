@@ -83,7 +83,7 @@ fn prepare(
         creating_key,
         request_id,
         digest,
-        repo: pin,
+        pin,
         source: Source::Bytes(bytes),
     }
 }
@@ -103,7 +103,7 @@ pub(super) fn finish(conn: u64, ticket: Ticket, pin: RepoId, payload: Payload) -
         creating_key,
         request_id,
         digest,
-        repo: pin,
+        pin,
         source: Source::Assembled(payload),
     }
 }

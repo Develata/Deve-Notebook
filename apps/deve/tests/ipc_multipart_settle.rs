@@ -464,3 +464,34 @@ fn ipc_assembly_contention() {
         recorded(&f, &r);
     });
 }
+
+#[test]
+// A digest that does not recompute from the assembled bytes is refused at finish.
+// The assembly is spent and nothing is recorded under either digest.
+fn ipc_multipart_digest_mismatch() {
+    run(async {
+        let f = Fixture::initialized();
+        let honest = upload(&f, 2);
+        let mut wire = honest.clone();
+        wire.digest[0] ^= 1;
+        let host = f.start_with(|config, _| small_parts(&mut config.limits.wire));
+        let (mut peer, hello) = host.connected().await;
+        let width = hello.limits.part_bytes as usize;
+        let id = assemble(&mut peer, &wire, width).await;
+        peer.call("finish", &wire.finish(id)).await;
+        peer.error(
+            Some("finish"),
+            Error::DigestMismatch(ComputedDigest {
+                computed: honest.digest,
+            }),
+        )
+        .await;
+        peer.call("again", &wire.finish(id)).await;
+        peer.error(Some("again"), Error::UnknownUpload(Empty {}))
+            .await;
+        for digest in [wire.digest, honest.digest] {
+            assert_eq!(status(&host, wire.id, digest).await, StatusOutcome::Unknown);
+        }
+        untouched(&f, host, wire.id, wire.digest).await;
+    });
+}

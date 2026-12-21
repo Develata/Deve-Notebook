@@ -62,7 +62,8 @@ pub(super) enum Job {
         creating_key: SignerKey,
         request_id: RequestId,
         digest: Digest,
-        repo: RepoId,
+        // The repository the host serves. Settlement checks the request's own against it.
+        pin: RepoId,
         source: Source,
     },
     ReplyFree(u64),
@@ -398,7 +399,7 @@ impl Writer {
                 creating_key,
                 request_id,
                 digest,
-                repo,
+                pin,
                 source,
                 ..
             } => {
@@ -419,7 +420,7 @@ impl Writer {
                     creating_key,
                     request_id,
                 };
-                match writer.write(key, repo, digest, method, source.bytes()) {
+                match writer.write(key, pin, digest, method, source.bytes()) {
                     Ok(result) => return answer(ticket, result.map(reply).as_ref()),
                     Err(e) => (ticket, e),
                 }
