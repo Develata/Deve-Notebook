@@ -132,6 +132,12 @@ fn tree(case: Case, n: usize) -> Result<Value> {
     ensure!(maps.0.len() == n);
     let map_bytes = freed(maps);
     let size = calibrate(view, u64::try_from(charge)?)?;
+    // Loaded once the view is freed, so the run's peak does not rise.
+    let store = h.e.test_store();
+    let judging = store.metrics_reader().load_judging_tree()?;
+    ensure!(judging == *store.test_tree(), "not the judging tree");
+    let judging_bytes = freed(judging);
+    ensure!(judging_bytes > 0);
     let limit = NonZeroUsize::new(case.size(4096, 4)).unwrap();
     let mut pages = Report::default();
     let mut cursor = None;
@@ -180,7 +186,7 @@ fn tree(case: Case, n: usize) -> Result<Value> {
     ensure!(matches!(&sub.try_recv()?.views[0].delta,ViewDelta::Tree(v) if v.is_empty()));
     let rollback = rollback(&mut h, same.id)?;
     Ok(
-        json!({"nodes":n,"main":size,"two_map_control":copies.value(),"two_map_bytes":map_bytes,
+        json!({"nodes":n,"main":size,"judging":{"freed_bytes":judging_bytes},"two_map_control":copies.value(),"two_map_bytes":map_bytes,
         "export":total,"exported":exported,"page_limit":limit.get(),"tree_list":pages.value(),
         "move":visible.value(),"invisible_move":invisible.value(),"undo":undo_time.value(),"rollback":rollback}),
     )

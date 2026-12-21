@@ -532,7 +532,12 @@ into `cases` to avoid duplicating detailed reports.
   last stale entry before the tip read) must fail.
 - `charge` compares replica charges with heap freed on dropping a separately
   loaded replica. It measures one MAIN commit with 1, 3 or 10 live branch
-  views. The tree test measures the actual Events phase and a separate
+  views. The tree cases report the MAIN view (`main`) and the judging tree
+  (`judging`) apart. The judging tree has no charge, so it has freed bytes
+  only. Every op of these fixtures is on MAIN, so the judging copy and the
+  MAIN view hold the same ops. An op private to another branch would be in
+  the judging copy only.
+  The tree test measures the actual Events phase and a separate
   two-map copy control. The failed two-op trial uses the testkit writer cut
   to keep a real tree preview alive across restore.
 - `peaks` consumes inline receipt data and fetches all omitted pages.

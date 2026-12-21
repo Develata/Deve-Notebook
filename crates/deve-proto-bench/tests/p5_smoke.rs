@@ -425,7 +425,16 @@ fn p5_charge_smoke() {
         );
     }
     let tree = case(&v, "tree-15");
-    assert_eq!(v["tree_sizes"]["tree-15"]["main"], tree["main"]);
+    for name in ["tree-6", "tree-15"] {
+        for copy in ["judging", "main"] {
+            let size = &v["tree_sizes"][name][copy];
+            assert!(
+                size["freed_bytes"].as_u64().is_some_and(|n| n > 0),
+                "{name}: no {copy} tree size"
+            );
+            assert_eq!(*size, case(&v, name)[copy]);
+        }
+    }
     assert_eq!(
         v["joint_peak"]["tree-15"],
         tree["rollback"]["trial"]["whole"]["peak_bytes"]

@@ -192,8 +192,7 @@ fn charge(out: &mut Value, cases: &[Value]) {
     for c in cases {
         let name = c["case"].as_str().unwrap();
         if c.get("nodes").is_some() {
-            trees[name] =
-                json!({"nodes":c["nodes"], "main":c["main"], "two_map_bytes":c["two_map_bytes"]});
+            trees[name] = json!({"nodes":c["nodes"], "main":c["main"], "judging":c["judging"], "two_map_bytes":c["two_map_bytes"]});
             joint[name] = c["rollback"]["trial"]["whole"]["peak_bytes"].clone();
         } else {
             charges[name] = json!({"judging":c["judging"], "views":c["views"], "split":c["split"]});
