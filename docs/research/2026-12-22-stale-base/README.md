@@ -1,6 +1,6 @@
 # An edit on an older version: where its view comes from
 
-Status: **proposal, waits for the owner.** Written by Claude on 2026-12-22 after a study with Codex (`codex-report.md`) and P5's counts (`counts.md`). Base commit `8cc457279`.
+Status: **approved by the owner on 2026-12-22 (D93).** Written by Claude on 2026-12-22 after a study with Codex (`codex-report.md`) and P5's counts (`counts.md`). Base commit `8cc457279`.
 
 ## The problem
 
