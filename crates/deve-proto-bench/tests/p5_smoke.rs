@@ -85,12 +85,15 @@ print(json.dumps({"sha256": digest, "contracts": {
     })
 }
 
-fn check_contract(scenario: &str, v: &Value) {
-    let id = match scenario {
+/// `stem` names the evidence file and its row: the scenario, or `diff-grid`
+/// for `diff --grid`, whose per-pair results have their own row.
+fn check_contract(scenario: &str, stem: &str, v: &Value) {
+    let id = match stem {
         "a3" => "engine_a3_at_scale",
         "charge" => "engine_cache_charge_measurement",
         "peaks" => "engine_command_peak_measurement",
         "diff" => "engine_diff_measurement",
+        "diff-grid" => "engine_diff_limit_grid",
         "hidden_order" => "engine_hidden_order_measurement",
         "tables" => "engine_derived_tables_measurement",
         _ => panic!("no acceptance row for {scenario}"),
@@ -120,10 +123,10 @@ fn check_contract(scenario: &str, v: &Value) {
     let pattern = contract["artifact"].as_str().unwrap();
     assert_eq!(
         pattern,
-        format!("target/acceptance/{{source_sha}}/p5/{scenario}.json")
+        format!("target/acceptance/{{source_sha}}/p5/{stem}.json")
     );
     assert_eq!(
-        artifact_path(sha, scenario),
+        artifact_path(sha, stem),
         root.join(pattern.replace("{source_sha}", sha))
     );
     assert_eq!(v["os"], v["machine"]["os"]);
@@ -238,7 +241,12 @@ fn smoke(scenario: &str, extra: &[&str], cwd: Option<&Path>) -> Value {
     );
     let v: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     std::fs::remove_file(path).unwrap();
-    check_contract(scenario, &v);
+    let stem = if extra.contains(&"--grid") {
+        "diff-grid"
+    } else {
+        scenario
+    };
+    check_contract(scenario, stem, &v);
     let argv: Vec<_> = std::iter::once(cmd.get_program())
         .chain(cmd.get_args())
         .map(|s| s.to_str().unwrap())

@@ -4486,6 +4486,22 @@ lane = "external"
 external = { artifact = "target/acceptance/{source_sha}/p5/diff.json", fields = ["source_sha", "toolchain", "binary_identity", "inputs_sha256", "command", "os", "hardware", "profile", "seed", "workload", "cache_config", "budget_config", "samples", "exit_code", "cases", "correctness", "diff_trace", "phase_timings", "allocator_peak", "vmhwm"] }
 
 [[flows]]
+id = "engine_diff_limit_grid"
+outcome = "Running the pinned diff limit grid records, for each candidate pair of D_max and W_max, a search that reaches W_max with its stop reason, probe and snake units, worst search time, time per unit, peaks and the working bound, so the owner can set the v1 limits together."
+surface = "engine"
+audience = "both"
+phase = "2"
+due = "P5-7"
+spec = "docs/work/2-p5.md#P5-7: acceptance evidence"
+quote = "the owner sets `D_max` and `W_max` together"
+covers = ["doc.edit"]
+kind = "observation"
+state = "planned"
+mode = "automated"
+lane = "external"
+external = { artifact = "target/acceptance/{source_sha}/p5/diff-grid.json", fields = ["source_sha", "toolchain", "binary_identity", "inputs_sha256", "command", "os", "hardware", "profile", "seed", "workload", "cache_config", "budget_config", "samples", "exit_code", "cases", "correctness", "candidates", "allocator_peak", "vmhwm"] }
+
+[[flows]]
 id = "engine_hidden_order_measurement"
 outcome = "Running hidden-order queries with the pinned slot and history sizes records time and peak memory for queries, refusals and merged commits."
 surface = "engine"
