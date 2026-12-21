@@ -214,7 +214,16 @@ impl<'a> Object<'a> {
             });
         }
         let hash = RandomState::new();
-        let mut table = vec![u32::MAX; 2 * self.remaining];
+        // Keep the index inline for small objects. Even a single long
+        // escaped name can use almost 8 MiB with the name buffer live.
+        let mut small = [u32::MAX; 2 * SLOTS];
+        let mut large;
+        let table = if self.remaining <= SLOTS {
+            &mut small[..2 * self.remaining]
+        } else {
+            large = vec![u32::MAX; 2 * self.remaining];
+            &mut large[..]
+        };
         let capacity = self.members().map(|(k, _)| k.get().len() + 2).sum();
         let mut names = Vec::<u8>::with_capacity(capacity);
         for (k, _) in self.members() {

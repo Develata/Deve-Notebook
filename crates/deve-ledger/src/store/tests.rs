@@ -60,10 +60,10 @@ impl StorageBackend for FailSync {
     }
 }
 
-struct Directory(PathBuf);
+pub(super) struct Directory(pub(super) PathBuf);
 
 impl Directory {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         static COUNT: AtomicU64 = AtomicU64::new(0);
         loop {
             let path = std::env::temp_dir().join(format!(
@@ -133,6 +133,7 @@ fn delivery_commit_error_latches_the_store() {
         stopped: Default::default(),
         hot: super::hot::Hot::new(options.replica_budget),
         command_reads: Default::default(),
+        anchor_timer: None,
         #[cfg(feature = "testkit")]
         settlement_fault: Default::default(),
         #[cfg(feature = "testkit")]

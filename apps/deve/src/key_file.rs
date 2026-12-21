@@ -90,16 +90,30 @@ pub(crate) enum LeftoverTemps {
     Preserve,
 }
 
+#[derive(Debug)]
 pub(crate) struct Directory(File);
 
 impl Directory {
     pub(crate) fn open(path: &Path) -> io::Result<Self> {
         check_path(path)?;
+        Self::open_nofollow(path)
+    }
+
+    pub(crate) fn open_nofollow(path: &Path) -> io::Result<Self> {
         OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
             .open(path)
             .map(Self)
+    }
+
+    pub(crate) fn child(&self, name: &CStr) -> io::Result<Self> {
+        self.open_at(name, libc::O_RDONLY | libc::O_DIRECTORY)
+            .map(Self)
+    }
+
+    pub(crate) fn file(&self) -> &File {
+        &self.0
     }
 
     pub(crate) fn open_or_create_private(path: &Path) -> io::Result<Self> {
@@ -177,7 +191,7 @@ impl Directory {
         Ok(())
     }
 
-    fn open_at(&self, name: &CStr, flags: libc::c_int) -> io::Result<File> {
+    pub(crate) fn open_at(&self, name: &CStr, flags: libc::c_int) -> io::Result<File> {
         // SAFETY: the directory and NUL-terminated name are valid for the call.
         // On success openat transfers ownership of a fresh descriptor.
         #[allow(unsafe_code)]

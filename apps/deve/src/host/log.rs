@@ -1,0 +1,156 @@
+//! A bounded, single-write event log. No user-supplied strings.
+use crate::{
+    endpoint::{CheckedDirectory, SocketName},
+    key_file::uid,
+};
+use std::{
+    ffi::CString,
+    fs::{File, Permissions},
+    io::{self, Seek, Write},
+    os::unix::fs::{MetadataExt, PermissionsExt},
+    sync::{Arc, Mutex, OnceLock, Weak},
+};
+
+const BOUND: usize = 256 * 1024;
+struct Sink {
+    file: File,
+    bytes: usize,
+}
+pub(super) struct Log(Arc<Mutex<Sink>>);
+
+// Only the entry installs a hook, for one host per process. Independent
+// library invocations without a hook never publish a log globally.
+static PANIC_LOG: OnceLock<OnceLock<Weak<Mutex<Sink>>>> = OnceLock::new();
+
+/// Install once in the host process before opening the store.
+pub fn install_panic_hook() {
+    let target = PANIC_LOG.get_or_init(OnceLock::new);
+    std::panic::set_hook(Box::new(move |info| {
+        if let Some(log) = target.get().and_then(Weak::upgrade)
+            && let Some(location) = info.location()
+        {
+            panic_line(&log, location.file(), location.line());
+        }
+        std::process::abort();
+    }));
+}
+
+fn panic_line(log: &Mutex<Sink>, file: &str, line: u32) {
+    if let Ok(mut sink) = log.try_lock() {
+        let file = file.rsplit('/').next().unwrap_or("?");
+        let _ = sink.line(format_args!("panic {file}:{line}"));
+    }
+}
+
+pub(super) enum Event {
+    Ready,
+    Peer(u32),
+    Credentials,
+    Accept(i32),
+    Connected(u64),
+    Draining,
+    Closed(u128),
+    CloseFailed,
+    StoreFailed,
+    PublishFailed,
+}
+
+impl Log {
+    pub(super) fn open(dir: &CheckedDirectory, name: &SocketName) -> io::Result<Self> {
+        let name = CString::new(format!("{}.log", name.as_str())).unwrap();
+        // Directory::open_at adds O_NOFOLLOW and O_CLOEXEC and uses 0600.
+        // Never truncate an existing hard link before validating its descriptor.
+        let flags = libc::O_WRONLY | libc::O_NONBLOCK;
+        let file = match dir
+            .directory()
+            .open_at(&name, flags | libc::O_CREAT | libc::O_TRUNC | libc::O_EXCL)
+        {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                dir.directory().open_at(&name, flags)?
+            }
+            result => result?,
+        };
+        let meta = file.metadata()?;
+        if !meta.is_file() || meta.uid() != uid() || meta.nlink() != 1 {
+            return Err(io::Error::from_raw_os_error(libc::EPERM));
+        }
+        if meta.len() != 0 {
+            file.set_len(0)?;
+        }
+        file.set_permissions(Permissions::from_mode(0o600))?;
+        let log = Self(Arc::new(Mutex::new(Sink { file, bytes: 0 })));
+        if let Some(target) = PANIC_LOG.get() {
+            let _ = target.set(Arc::downgrade(&log.0));
+        }
+        Ok(log)
+    }
+    pub(super) fn event(&self, event: Event) {
+        use Event::*;
+        let mut sink = self.0.lock().expect("host log");
+        let _ = match event {
+            Ready => sink.line(format_args!("ready")),
+            Peer(id) => sink.line(format_args!("peer_refused uid={id}")),
+            Credentials => sink.line(format_args!("credentials_failed")),
+            Accept(errno) => sink.line(format_args!("accept_failed errno={errno}")),
+            Connected(id) => sink.line(format_args!("connected id={id}")),
+            Draining => sink.line(format_args!("draining")),
+            Closed(ms) => sink.line(format_args!("closed ms={ms}")),
+            CloseFailed => sink.line(format_args!("close_failed")),
+            StoreFailed => sink.line(format_args!("store_failed")),
+            PublishFailed => sink.line(format_args!("publish_failed")),
+        };
+    }
+}
+
+impl Sink {
+    fn line(&mut self, args: std::fmt::Arguments<'_>) -> io::Result<()> {
+        let mut buf = [0; 256];
+        let mut dst = &mut buf[..];
+        writeln!(dst, "{args}")?;
+        let len = 256 - dst.len();
+        if self.bytes + len > BOUND {
+            self.file.set_len(0)?;
+            self.file.rewind()?;
+            self.bytes = 0;
+            self.write(b"restarted\n")?;
+        }
+        self.write(&buf[..len])
+    }
+    fn write(&mut self, line: &[u8]) -> io::Result<()> {
+        let n = self.file.write(line)?;
+        self.bytes += n;
+        if n != line.len() {
+            return Err(io::ErrorKind::WriteZero.into());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+
+    #[test]
+    fn bounded_lines_and_nonblocking_panic() {
+        let log = Mutex::new(Sink {
+            file: tempfile::tempfile().unwrap(),
+            bytes: 0,
+        });
+        let mut sink = log.lock().unwrap();
+        panic_line(&log, "private.rs", 123);
+        assert_eq!(sink.bytes, 0);
+        sink.file.write_all(&vec![b'x'; BOUND - 8]).unwrap();
+        sink.bytes = BOUND - 8;
+        sink.line(format_args!("1234567")).unwrap();
+        assert_eq!(sink.file.metadata().unwrap().len(), BOUND as u64);
+        drop(sink);
+        panic_line(&log, "src/engine.rs", 42);
+        let mut file = log.into_inner().unwrap().file;
+        file.rewind().unwrap();
+        assert!(file.metadata().unwrap().len() < 256);
+        let mut text = String::new();
+        file.read_to_string(&mut text).unwrap();
+        assert_eq!(text, "restarted\npanic engine.rs:42\n");
+    }
+}

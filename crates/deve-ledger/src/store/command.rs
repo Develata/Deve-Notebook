@@ -133,7 +133,7 @@ impl Store {
         clock: Clock<'_>,
         prepare: impl for<'cut> FnOnce(CommandCut<'cut>) -> Result<Prepared<'a, P>>,
     ) -> Result<CommandSettlement> {
-        self.active_write()?;
+        self.begin_settlement()?;
         if repo != self.repo {
             return Ok(CommandSettlement::answer(Settlement::RepositoryMismatch));
         }
@@ -161,6 +161,7 @@ impl Store {
             limits: self.limits,
             budget: self.budget,
             stop: &self.stopped,
+            anchor_timer: self.anchor_timer.as_mut().map(std::cell::Cell::from_mut),
             #[cfg(feature = "testkit")]
             observations: &self.observations,
             #[cfg(feature = "store-metrics")]
@@ -247,8 +248,7 @@ impl Store {
         };
         drop(savepoint);
         #[cfg(feature = "testkit")]
-        self.settlement_fault
-            .check(super::SettlementFault::BeforeCommit)?;
+        self.settlement_fault.before_commit(&self.io)?;
         #[cfg(feature = "testkit")]
         super::crash::content(super::CrashContent::Request(key), clock);
         super::commit(txn)?;
