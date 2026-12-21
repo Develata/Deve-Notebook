@@ -478,6 +478,15 @@ fn kept_two_views_fit_together_or_the_first_alone() {
         let mut e = engine_at(&db, budget);
         let r = edit_in(BRANCH, &[b].into(), 612, list(&[(0, 0, "x")]));
         assert_eq!(held_at_trial(&mut e, 1, &r), [held], "budget {budget}");
+        // At the sum, the commit grows the text and the trim then evicts the
+        // older tree, as for a read.
+        if !text_kept {
+            assert_eq!(
+                kept_heads(&e, BRANCH, Scope::Tree),
+                Some(heads_in(&e, Target::Tree, BRANCH)),
+                "budget {budget}"
+            );
+        }
         assert_eq!(Engine::test_command_views_held(), 0);
         assert_eq!(cold_text_of(&e, doc(), BRANCH), "xab");
     }
@@ -512,7 +521,10 @@ fn kept_control_tree() {
         2,
         "the tree and the previewed text"
     );
-    assert!(kept_heads(&e, BRANCH, Scope::Tree).is_some());
+    assert_eq!(
+        kept_heads(&e, BRANCH, Scope::Tree),
+        Some(heads_in(&e, Target::Tree, BRANCH))
+    );
     assert_eq!(kept_heads(&e, BRANCH, Scope::Document(doc())), None);
     let before = materializations(&e);
     let r = request(Command::DirCreate {
@@ -592,6 +604,10 @@ fn kept_branch_text_refused_and_err() {
     assert_eq!(materializations(&e) - before, 2);
     let text = heads_in(&e, Target::Doc(doc()), BRANCH);
     assert_eq!(kept_heads(&e, BRANCH, Scope::Document(doc())), Some(text));
+    assert_eq!(
+        kept_heads(&e, BRANCH, Scope::Tree),
+        Some(heads_in(&e, Target::Tree, BRANCH))
+    );
     let before = materializations(&e);
     let r = edit_in(BRANCH, &[b].into(), 631, list(&[(0, 0, "y")]));
     success(&mut e, 2, &r, 1);
@@ -603,10 +619,12 @@ fn kept_branch_text_refused_and_err() {
     let session = e.open_session(key("K")).unwrap();
     e.test_fail_next_diff_check();
     let r = edit_in(BRANCH, &[b].into(), 632, EditInput::Whole("abc"));
+    let before = materializations(&e);
     assert!(matches!(
         e.command(&session, [1; 16], &r),
         Err(CommandError::BuilderDefect(_))
     ));
+    assert_eq!(materializations(&e) - before, 2, "both views loaded");
     assert_eq!(kept_heads(&e, BRANCH, Scope::Document(doc())), None);
     assert_eq!(kept_heads(&e, BRANCH, Scope::Tree), None);
     assert_eq!(Engine::test_command_views_held(), 0);
