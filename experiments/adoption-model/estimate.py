@@ -4,7 +4,8 @@
 An abstract count, not the model: the text length is `ab` plus the known
 inserts minus the known deletes, a seed is a proposal of two parts, and every
 command the replica could issue is taken to be enabled. It is therefore close
-to an upper bound. Per seed and per candidate.
+to an upper bound. Per seed, for a design whose review commands write no insert
+(C1, C4's main path); the others also take ID ranks there and have more.
 
   reduced    one fixed order for independent commands; an insert takes one ID
              rank per concurrent insert, plus one
