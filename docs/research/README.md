@@ -83,6 +83,7 @@ Dated research behind the re-architecture (ADR 0016–0020). Evidence, not live 
 | `2026-11-19-competitor-bench/` | Standalone crate (not a workspace member) behind the survey's comrak timings and plain-CommonMark degradation cases |
 | `2026-12-21-matrix-trim/` | Joint record on trimming the acceptance matrix (D86): two Codex rounds, Claude's position, and the three items the owner signed (D89) |
 | `2026-12-22-stale-base/` | Proposal for the view of an older version, which a command on a stale base needs: derived in the kernel from the current replica instead of a full replay. P5's counts, Codex's study, an independent review with a prototype; approved (D93) |
+| `2026-12-22-architecture-audit/` | Architecture audit by Claude: 11 findings, led by the format needs with no version, partial adoption, attachments and local agent identity; two reviews, a scratch model of adoption, and store sizes. Proposals, nothing decided |
 | `2026-12-22-p6-part6-study/` | Design study before P6 part 6 (reads, versions, tokens, the identity seam): Codex on five questions, the positions written before it, what was withdrawn, and the two items the owner decided (D91) |
 | `2026-12-21-math-coverage/` | Math coverage check: RaTeX 0.1.16 on 115 formulas against pdfLaTeX and KaTeX, the gaps, and how each could be closed |
 | `2026-11-crdt/` | CRDT / replicated-history survey: brief, synthesized report (`report.md`), GPT-6.2 independent report, five research notes, and a reproducible benchmark harness (`notes/crdtbench/`, standalone crate) |

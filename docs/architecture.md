@@ -173,4 +173,9 @@ deve-render          Markdown（comrak）+ 数学（RaTeX）→ 显示列表；c
 | O5 | Markdown 解析器 | comrak；实时渲染依赖精确的源码位置，优先 1.0 稳定版（0.59 有段首引用定义导致的行号偏移） |
 | O8 | 浏览器用户的签名方式 | 见 §7 |
 | Phase 3 | 外部编辑的 diff 算法：行级 Histogram 加小块内细化，还是复用 `deve-core` 已有的有预算字符级 Myers | 在 Phase 3 的规格里定 |
+| 规则版本 | Op v1 表达不了的需求各进哪个版本，包括随文档数变宽的锚点 | [审计](research/2026-12-22-architecture-audit/README.md) §1；Phase 3 的规格之前定 |
+| Phase 3 | 图片等非 Markdown 文件是否入账本；账本移动或删除目录时，其中未跟踪的文件怎么办 | [审计](research/2026-12-22-architecture-audit/README.md) §3 |
+| Phase 4 | 部分采纳的设计；本机 agent 绕过自己的凭据时，批准由谁把关 | [审计](research/2026-12-22-architecture-audit/README.md) §2、§5；`docs/work/adoption.md` |
+| Phase 5 | 同步来的历史显示什么时间；一台服务器上的多个仓库 | [审计](research/2026-12-22-architecture-audit/README.md) §4、§7 |
+| Phase 6a | 连续输入多少文字合成一个 op | [审计](research/2026-12-22-architecture-audit/README.md) §6 |
 | L2、L3、L5 | 见决策日志 | 待所有者确认（L1 由 D43 以收窄形式接受，L4 由 D18 取代，L6 由 D19 批准） |
