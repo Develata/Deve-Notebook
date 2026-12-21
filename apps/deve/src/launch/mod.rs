@@ -1,5 +1,10 @@
-//! Pure CLI start policy. The driver supplies time, polls and drained child
-//! reports, reaps once and calls `step` immediately before every spawn.
+//! CLI host startup. The Unix driver supplies time, endpoint polls and drained
+//! child reports to the pure decision table.
+
+#[cfg(unix)]
+mod run;
+#[cfg(unix)]
+pub use run::{Config, Env, StartError, start};
 
 mod decision;
 pub use decision::step;

@@ -21,7 +21,7 @@ impl SocketName {
         Ok(Self::from_instance(repo, &store.canonicalize()?))
     }
 
-    fn from_instance(repo: RepoId, resolved: &Path) -> Self {
+    pub(crate) fn from_instance(repo: RepoId, resolved: &Path) -> Self {
         let digest = Sha256::new()
             .chain_update(b"deve-notebook.endpoint\0")
             .chain_update(repo.0)
