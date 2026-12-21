@@ -154,17 +154,24 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
     // No optional resident views until a method needs them.
     let clock: HostClock = env.clock.into();
     let command_clock = clock.clone();
+    #[cfg(feature = "testkit")]
+    let signer: Box<dyn deve_core::DeviceSigner + Send> = match env.wrap_signer {
+        Some(wrap) => wrap(device),
+        None => Box::new(device),
+    };
+    #[cfg(not(feature = "testkit"))]
+    let signer: Box<dyn deve_core::DeviceSigner + Send> = Box::new(device);
+    // Only `Env::tune_engine`, behind `testkit`, needs it mutable here.
+    #[cfg_attr(not(feature = "testkit"), allow(unused_mut))]
     let mut engine = Engine::new(
         store,
         &store_dir,
         0,
-        match env.wrap_signer {
-            Some(wrap) => wrap(device),
-            None => Box::new(device),
-        },
+        signer,
         Box::new(move || command_clock()),
     )
     .map_err(store_failure)?;
+    #[cfg(feature = "testkit")]
     if let Some(tune) = env.tune_engine {
         tune(&mut engine);
     }
@@ -238,7 +245,13 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
         config,
         admission,
         peer_uid: env.peer_uid,
-        challenge: env.challenge,
+        challenge: {
+            #[cfg(feature = "testkit")]
+            let challenge = env.challenge;
+            #[cfg(not(feature = "testkit"))]
+            let challenge = super::os_challenge;
+            challenge
+        },
         worker: &mut worker,
         log: &log,
         stop,

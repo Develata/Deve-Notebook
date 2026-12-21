@@ -2009,6 +2009,24 @@ control = { spec = "docs/work/2-p5.md#P5-6 step 2, the diff v1 (2026-12-17)", qu
 external = { artifact = "target/acceptance/{source_sha}/p5-6/deve_core_product_lint.json", command = "cargo clippy --locked -p deve-core --lib -- -D warnings", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
 
 [[flows]]
+id = "deve_product_lint"
+outcome = "deve's library and binary type-check and lint warning-free in their product configuration, without testkit, which its self dev-dependency enables in every build that includes test targets."
+surface = "external"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Part 5a, the test seams of Env behind testkit (2026-12-21)"
+quote = "type-checks and lints warning-free without `testkit`"
+covers = ["deve"]
+state = "required"
+mode = "automated"
+lane = "pr"
+packages = ["deve"]
+inputs = ["Cargo.lock"]
+control = { spec = "docs/work/2-p6.md#Part 5a, the test seams of Env behind testkit (2026-12-21)", quote = "the row fails while the workspace gate passes" }
+external = { artifact = "target/acceptance/{source_sha}/p6/deve_product_lint.json", command = "cargo clippy --locked -p deve --lib --bins -- -D warnings", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
+
+[[flows]]
 id = "apps_without_test_limits"
 outcome = "Scanning apps/ for with_diff_limits or DiffLimits::for_tests exits 1 with no matches."
 surface = "external"
@@ -2802,6 +2820,24 @@ lane = "pr"
 packages = ["deve"]
 inputs = ["scripts/check-product-features.sh", "scripts/fake-cargo-empty-inverted.sh"]
 external = { artifact = "target/acceptance/{source_sha}/p5-6/product_features_empty_inverted.json", command = "export CRATE=deve-core\nrc=0; CARGO=scripts/fake-cargo-empty-inverted.sh scripts/check-product-features.sh >&2 || rc=$?; printf \"%s\\n\" \"$rc\" || exit 1; test \"$rc\" -eq 6", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "script_exit_code", "stderr_excerpt"] }
+
+[[flows]]
+id = "product_features_deve"
+outcome = "For default and no-default deve features the product check exits 0 with deve's own testkit, the test seams of host::Env, absent on normal and build edges."
+surface = "external"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Part 5a, the test seams of Env behind testkit (2026-12-21)"
+quote = "fails closed unless `deve`'s own `testkit` is absent"
+covers = ["deve"]
+state = "required"
+mode = "automated"
+lane = "pr"
+packages = ["deve"]
+inputs = ["scripts/check-product-features.sh"]
+control = { spec = "docs/work/2-p6.md#Part 5a, the test seams of Env behind testkit (2026-12-21)", quote = "forced on `deve`, the check exits 4" }
+external = { artifact = "target/acceptance/{source_sha}/p6/product_features_deve.json", command = "export CRATE=deve\nscripts/check-product-features.sh", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "selections", "dependency_trees"] }
 
 [[flows]]
 id = "engine_not_initialized_command"
