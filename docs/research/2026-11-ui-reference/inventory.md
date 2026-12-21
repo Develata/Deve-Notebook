@@ -130,6 +130,27 @@ Penpot 参考稿的文字版：每块界面有哪些控件、触发什么动作�
 
 先支持简体中文与英文：每种语言一份词条文件，构建时生成带类型的调用并检查缺失；命令名、错误码、CLI / MCP 字段、文档内容不翻译。英文按比中文宽 1.5–2 倍排版：按钮、胶囊随文字定宽，侧栏、标签、菜单超长时省略并悬停显示全文。语言在“设置 · 通用”里选：跟随系统 / 简体中文 / English。
 
+## I. 借鉴 winc 的交互（D80，2026-12-21）
+
+来源：[winc](https://github.com/DEEIX-AI/winc)，Rust 桌面编辑器。所有者在本机用过后决定借鉴下表各项。都是 Phase 6 的候选【议】，不是契约，画板未画。
+
+**标记显示规则不变**：光标或选区所在的整行或整块显示源码（ADR 0021）。winc 只露出光标碰到的那一个元素的标记，不采用【定 D80】。
+
+| 候选 | 行为 | 可移植的源码（winc `v0.1.970`） | 移植前要定的 |
+|---|---|---|---|
+| 拖选时版面不变 | 按住鼠标期间，仍按按下之前的光标决定哪一块显示源码；松开后才切换，指针下的文字不跳动 | `crates/winc-app/src/app/preview/markdown/live_caret.rs`（`live_drag`） | — |
+| 迷你大纲 | 正文左侧几条短线标出标题与当前位置，停留时展开成标题列表，可钉住 | `crates/winc-app/src/view/preview/markdown.rs`、`crates/winc-app/src/app/preview/markdown/scroll.rs` | 与右栏大纲怎样分工；不能和作者栏抢同一条边 |
+| 表格按单元格编辑 | 只有光标所在的单元格显示源码；Tab、Shift+Tab、回车在单元格间移动，末行继续向下时新增一行；增删行列、改对齐 | `crates/winc-preview/src/markdown/cells.rs` | 与 ADR 0021 现行规则不同（光标在表格内时整表显示源码、下方伴随预览），采用前须修订该 ADR |
+| 格式工具栏 | 选中文字后出现粗体、斜体、链接等按钮 | `crates/winc-app/src/app/preview/markdown/toolbar.rs` | 按钮走命令目录 |
+| 斜杠菜单 | 输入 `/` 插入标题、列表、表格、公式块等，写入的是普通 Markdown | `crates/winc-app/src/app/preview/markdown/slash.rs` | 组字期间不触发；条目走命令目录 |
+| 专注模式、打字机模式 | 淡化当前段落以外的文字；当前行停在编辑区中间 | `crates/winc-app/src/view/preview/markdown.rs`（专注）、`crates/winc-app/src/app/scroll/editor.rs`（打字机） | 默认关闭 |
+| 块拖动 | 块左侧的手柄，拖动调整顺序 | 无：该版本没有，只在后来的 GPL 版本里，须自行设计 | Op v1 的正文只有插入和删除，没有移动，所以拖动等于删除再插入，会丢掉原作者归属 |
+| 设置搜索、功能模块开关 | 设置页可搜索；终端等模块可整体关闭 | `crates/winc-app/src/app/settings/`、`crates/winc-app/src/layout/settings.rs` | 哪些功能算模块 |
+
+**许可证**：winc 自 0.2.0 起为 GPL-3.0-or-later，本仓库是 MIT。只从 `v0.1.970`（提交 `b16b8282d8cbdbe6b7a2ec3e5e1d893231bf9fdf`，Apache-2.0）移植，不打开后来版本的对应源码照写。第一次移植时，在同一提交里随仓库附上 Apache-2.0 全文与 winc 的 NOTICE，改动过的文件注明已修改，并在模块头写明来源提交与路径。其余按 roadmap“旧代码复用”的规则：逐项移植、带测试，不整体搬运。winc 用 pulldown-cmark 和自己的渲染层，本仓库用 comrak 与 cosmic-text，所以能搬的主要是交互逻辑与测试用例，绘制和解析要重写。
+
+桌面栈仍按 ADR 0020；winc 的 UI 框架 CPUI 不在借鉴范围内。
+
 ## 需要逐个画出的状态
 
 输入法预编辑与候选窗；已入账 vs 文件待写盘；追赶中；离线；外部修改重叠；基线过期、agent 重做中；host 被占用；回收暂停；能力已过期。
