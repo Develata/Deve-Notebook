@@ -713,6 +713,36 @@ fn revocation_never_regrants_with_or_without_a_record() {
         assert_eq!(s.identity_author(who(2)).unwrap().has_grant, !revoke);
     }
 }
+/// The record's full check runs before any store is reached, in both modes, so
+/// a damaged record outranks a lost ledger (P6, "init and the identity commands").
+#[test]
+fn damaged_record_outranks_lost_ledger_in_both_modes() {
+    fixtures(2, 1);
+    let tmp = TempDir::new().unwrap();
+    let p = Paths::new(tmp.path());
+    created(p.create().unwrap());
+    let record_path = p.config.join("init.request");
+    let entry = super::recovery::record_entry(&p.record());
+    let mut op = deve_ledger::decode_frame(&entry.frames()[0]).unwrap().0.op;
+    let Payload::Grant(grant) = &mut op.payload else {
+        unreachable!()
+    };
+    grant.lease_term = 123;
+    let damaged = Entry::new(p.pin(), entry.key(), vec![frame(&op, 1)]).unwrap();
+    let bytes = record_bytes(&p.store, &damaged, None);
+    fs::write(&record_path, &bytes).unwrap();
+    // With the ledger present the damaged record is the answer already.
+    assert!(matches!(p.create(), Err(InitError::InitRecordCorrupt)));
+    fs::rename(p.store.join("ledger.redb"), tmp.path().join("ledger-away")).unwrap();
+    assert!(matches!(p.create(), Err(InitError::InitRecordCorrupt)));
+    assert!(matches!(
+        p.run(Mode::Adopt(p.pin())),
+        Err(InitError::InitRecordCorrupt)
+    ));
+    assert_eq!(p.record(), bytes);
+    assert!(!p.store.join("ledger.redb").exists());
+}
+
 #[test]
 fn record_requires_original_ledger_and_verified_device() {
     fixtures(2, 1);

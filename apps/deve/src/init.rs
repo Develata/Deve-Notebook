@@ -381,6 +381,14 @@ pub(crate) fn run<S: IdentityStore>(
         c"repo.descriptor",
         &[descriptor.root_key.0.as_slice(), &descriptor.nonce].concat(),
     )?;
+    // The record's full check needs only the pin and the descriptor, so it
+    // runs before any store is reached, in both modes: with the device key
+    // missing no host can open the store, and the verified identifiers could
+    // otherwise never be reported (P6, "init and the identity commands").
+    let existing_verified = record
+        .as_ref()
+        .map(|r| r.verified(repo, descriptor))
+        .transpose()?;
     let (mut store, instance) = open_store::<S>(
         places,
         record.as_ref(),
@@ -421,7 +429,10 @@ pub(crate) fn run<S: IdentityStore>(
                 record
             };
             checkpoint("record-published");
-            let (actor, grant) = record.verified(repo, descriptor)?;
+            let (actor, grant) = match existing_verified {
+                Some(verified) => verified,
+                None => record.verified(repo, descriptor)?,
+            };
             let entry = &record.entry;
             let status = store.status(entry.key(), entry.digest())?;
             if let RequestStatus::Receipt(r) = &status
