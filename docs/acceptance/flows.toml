@@ -4493,13 +4493,13 @@ audience = "both"
 phase = "2"
 due = "P5-7"
 spec = "docs/work/2-p5.md#P5-7: acceptance evidence"
-quote = "the owner sets `D_max` and `W_max` together"
+quote = "The grid runs `D_max` ∈ {10³, 3·10³, 10⁴} × `W_max` ∈ {10⁶, 10⁷, 10⁸}. At every pair, at least one shape uses up `W_max`, or the run fails. Each pair reports `W` reached, the stop reason, the worst search time and time per unit, the peaks, and the working bound."
 covers = ["doc.edit"]
 kind = "observation"
 state = "planned"
 mode = "automated"
 lane = "external"
-external = { artifact = "target/acceptance/{source_sha}/p5/diff-grid.json", fields = ["source_sha", "toolchain", "binary_identity", "inputs_sha256", "command", "os", "hardware", "profile", "seed", "workload", "cache_config", "budget_config", "samples", "exit_code", "cases", "correctness", "candidates", "allocator_peak", "vmhwm"] }
+external = { artifact = "target/acceptance/{source_sha}/p5/diff-grid.json", fields = ["source_sha", "toolchain", "binary_identity", "inputs_sha256", "command", "os", "hardware", "profile", "seed", "workload", "cache_config", "budget_config", "samples", "exit_code", "cases", "correctness", "diff_trace", "phase_timings", "candidates", "allocator_peak", "vmhwm"] }
 
 [[flows]]
 id = "engine_hidden_order_measurement"

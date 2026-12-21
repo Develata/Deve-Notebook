@@ -85,9 +85,19 @@ print(json.dumps({"sha256": digest, "contracts": {
     })
 }
 
+fn check_fields<'a>(fields: &'a [Value], v: &Value) -> Result<(), &'a str> {
+    for field in fields {
+        let field = field.as_str().unwrap();
+        if v.get(field).is_none_or(Value::is_null) {
+            return Err(field);
+        }
+    }
+    Ok(())
+}
+
 /// `stem` names the evidence file and its row: the scenario, or `diff-grid`
 /// for `diff --grid`, whose per-pair results have their own row.
-fn check_contract(scenario: &str, stem: &str, v: &Value) {
+fn check_contract(scenario: &str, stem: &str, v: &mut Value) {
     let id = match stem {
         "a3" => "engine_a3_at_scale",
         "charge" => "engine_cache_charge_measurement",
@@ -108,12 +118,17 @@ fn check_contract(scenario: &str, stem: &str, v: &Value) {
         .as_array()
         .unwrap_or_else(|| panic!("missing {id} contract"));
     assert!(!fields.is_empty());
-    for field in fields {
-        let field = field.as_str().unwrap();
-        assert!(
-            v.get(field).is_some_and(|x| !x.is_null()),
-            "{id}: absent or null {field}"
-        );
+    check_fields(fields, v).unwrap_or_else(|field| panic!("{id}: absent or null {field}"));
+    if stem == "diff-grid" {
+        for field in ["diff_trace", "phase_timings"] {
+            let saved = v.as_object_mut().unwrap().remove(field).unwrap();
+            assert_eq!(
+                check_fields(fields, v),
+                Err(field),
+                "{id} must require {field}"
+            );
+            v[field] = saved;
+        }
     }
     let sha = v["source_sha"].as_str().unwrap();
     assert_eq!(v["source_sha"], v["source"]["commit"]);
@@ -239,14 +254,14 @@ fn smoke(scenario: &str, extra: &[&str], cwd: Option<&Path>) -> Value {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let v: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let mut v: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     std::fs::remove_file(path).unwrap();
     let stem = if extra.contains(&"--grid") {
         "diff-grid"
     } else {
         scenario
     };
-    check_contract(scenario, stem, &v);
+    check_contract(scenario, stem, &mut v);
     let argv: Vec<_> = std::iter::once(cmd.get_program())
         .chain(cmd.get_args())
         .map(|s| s.to_str().unwrap())
@@ -465,9 +480,8 @@ fn p5_peaks_smoke() {
     );
     assert_eq!(case(&v, "delete")["undo"]["visible_changed"], true);
 }
-#[test]
-fn p5_diff_smoke() {
-    let v = smoke("diff", &[], None);
+
+fn check_diff_evidence(v: &Value) {
     for c in v["cases"].as_array().unwrap() {
         let name = c["case"].as_str().unwrap();
         let phases = v
@@ -484,6 +498,12 @@ fn p5_diff_smoke() {
             assert_eq!(v["diff_trace"][name], c["trace"]);
         }
     }
+}
+
+#[test]
+fn p5_diff_smoke() {
+    let v = smoke("diff", &[], None);
+    check_diff_evidence(&v);
     let c = case(&v, "sparse-3000-10000000");
     for name in [
         "DiffTrim",
@@ -525,6 +545,7 @@ fn p5_diff_grid_and_trace_hash() {
     std::fs::remove_file(path).unwrap();
     std::fs::remove_dir(dir.join("traces")).unwrap();
     std::fs::remove_dir(dir).unwrap();
+    check_diff_evidence(&v);
     assert_eq!(v["candidates"].as_array().unwrap().len(), 9);
     assert_eq!(v["samples"], 27 + 9 * 3);
     let mut pairs = BTreeSet::new();
