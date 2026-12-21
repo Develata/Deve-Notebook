@@ -2,7 +2,7 @@ use super::*;
 use deve_model::{
     ActorId, BranchId, Frontier, IntentId, NodeId, OpId, SignerKey,
     json::{Encode, Outgoing},
-    request::{CommandBase, CommandV1, EditInput, Splice},
+    request::{Command, CommandBase, CommandV1, EditInput, Splice},
 };
 use deve_protocol::{
     client::{Response, Session},
@@ -246,23 +246,23 @@ fn command_errors_stay_open() {
             Error::AliasReserved(Empty {}),
         ),
         (
-            field(FieldError::SplicesOutOfOrder),
+            field(FieldError::SplicesOutOfOrder(2)),
             Error::SplicesOutOfOrder(SpliceIndex { index: 2 }),
         ),
         (
-            field(FieldError::InvalidParams(None)),
+            field(FieldError::Unsupported),
             invalid("input.whole", ParamRule::Unsupported),
         ),
         (
-            field(FieldError::InvalidParams(Some(ReservedNode))),
+            field(FieldError::InvalidParams(ReservedNode)),
             invalid("node", ParamRule::Field(ReservedNode)),
         ),
         (
-            field(FieldError::InvalidParams(Some(InvalidName))),
+            field(FieldError::InvalidParams(InvalidName)),
             invalid("name", ParamRule::Field(InvalidName)),
         ),
         (
-            field(FieldError::InvalidParams(Some(MessageTooLong))),
+            field(FieldError::InvalidParams(MessageTooLong)),
             invalid("message", ParamRule::Field(MessageTooLong)),
         ),
         (
@@ -270,7 +270,7 @@ fn command_errors_stay_open() {
             Error::BuilderDefect(Empty {}),
         ),
     ] {
-        let e = command(source, &edit()).unwrap().unwrap_err();
+        let e = command(source).unwrap().unwrap_err();
         assert_eq!(e, expected);
         check(false, Err(e));
     }

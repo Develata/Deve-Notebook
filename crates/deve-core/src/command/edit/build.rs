@@ -3,10 +3,7 @@
 //! envelope. Neither intermediate bodies nor chunk IDs accumulate.
 use super::{Change, compare::Changes};
 use crate::command::{Context, Decision, Plan, Recipe, graph::Graph, refuse};
-use deve_ledger::{
-    encode, op_id,
-    store::{Prepared, Result, StoreError},
-};
+use deve_ledger::store::{Prepared, Result, StoreError};
 use deve_model::{DocId, Frontier, Op, OpId, Payload, Target, code::Code, request::CommandBase};
 use std::{cell::RefCell, rc::Rc};
 
@@ -177,8 +174,10 @@ impl<'a> Build<'a> {
         if cursor.index != index {
             return Err(StoreError::StoreCorrupt("edit plan index"));
         }
-        let op = cursor.next(self)?;
-        cursor.advance(self, op_id(&encode(&op)));
-        Ok(op)
+        cursor.next(self)
+    }
+
+    pub(in crate::command) fn advance(&self, id: OpId) {
+        self.cursor.borrow_mut().advance(self, id);
     }
 }

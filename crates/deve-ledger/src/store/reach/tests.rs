@@ -1,6 +1,9 @@
 use super::*;
 use trie::Node;
 
+#[path = "frontier_tests.rs"]
+mod frontier_tests;
+
 #[path = "p1_oracle.rs"]
 mod prototype;
 #[cfg(feature = "testkit")]

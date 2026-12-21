@@ -121,7 +121,7 @@ pub(super) fn positions(
 
 pub(super) fn in_base(
     cut: &CommandCut<'_>,
-    base: &Frontier,
+    query: &mut deve_ledger::store::CommandFrontier<'_>,
     branch: BranchId,
     node: NodeId,
 ) -> Result<Option<NodeKind>> {
@@ -135,7 +135,7 @@ pub(super) fn in_base(
     else {
         return Ok(None);
     };
-    Ok(if base::contains(cut, base, id)? {
+    Ok(if query.contains(id)? == Some(true) {
         header.creates
     } else {
         None
@@ -224,13 +224,14 @@ struct Trees<'a, 'txn> {
     parents: &'a Frontier,
     current: &'a TreeView,
     before: Before,
+    query: deve_ledger::store::CommandFrontier<'a>,
 }
 
 impl Trees<'_, '_> {
     // Only field comparisons and refusal details need B's positions.
     fn before(&mut self) -> Result<&TreeView> {
         if matches!(self.before, Before::Unasked) {
-            self.before = if base::covers(self.cut, &self.base.base, self.parents)? {
+            self.before = if base::covers(&mut self.query, self.parents)? {
                 Before::Current
             } else {
                 let known = base::maxima(self.cut, &self.base.base)?;
@@ -243,8 +244,8 @@ impl Trees<'_, '_> {
         })
     }
 
-    fn kind(&self, node: NodeId) -> Result<Option<NodeKind>> {
-        in_base(self.cut, &self.base.base, self.base.branch, node)
+    fn kind(&mut self, node: NodeId) -> Result<Option<NodeKind>> {
+        in_base(self.cut, &mut self.query, self.base.branch, node)
     }
 
     fn check(&mut self, action: Action<'_>) -> Result<Judgment> {
@@ -397,6 +398,7 @@ impl<'a> Context<'a, '_, '_> {
             parents: &parents,
             current,
             before: Before::Unasked,
+            query: self.cut.frontier_l(&base.base),
         };
         let change = match trees.check(action)? {
             // A missing ID cannot have a position in B. Its detail therefore
@@ -417,6 +419,7 @@ impl<'a> Context<'a, '_, '_> {
             Achieved => None,
             Apply(change) => Some(change),
         };
+        drop(trees);
         let grant = match self.signing(base.branch, Caps::TREE)? {
             Selection::Continue(id) => id,
             Selection::Break(answer) => return Ok(answer),

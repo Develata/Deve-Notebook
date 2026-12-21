@@ -1,5 +1,7 @@
 //! Publication, locking and opening checks (S1 §1).
 
+#[cfg(feature = "testkit")]
+use super::Point;
 use super::bytes::{self, Reader};
 use super::disk::{ReadRows, Tab, WriteRows};
 use super::{
@@ -76,7 +78,7 @@ fn missing(error: io::Error) -> StoreError {
 fn publication_lock(directory: &Path) -> Result<File> {
     let file = writable().create(true).open(directory.join(LOCK))?;
     #[cfg(feature = "testkit")]
-    super::crash::barrier("publication_lock", "before");
+    super::crash::barrier(Point::PublicationLockBefore);
     file.lock().map_err(StoreError::LocksUnsupported)?;
     Ok(file)
 }
@@ -144,7 +146,7 @@ fn open_locked(
         let load = || super::metrics_open::timed(|p| &mut p.tree, load);
         let tree = load()?;
         #[cfg(feature = "testkit")]
-        super::crash::barrier("open_tree", "install");
+        super::crash::barrier(Point::OpenTreeInstall);
         let scans = || {
             Ok::<_, StoreError>((
                 super::reads::held_docs(&rows)?,
@@ -214,17 +216,17 @@ fn connect_existing(
     let final_path = directory.join(FINAL);
     fs::metadata(&final_path).map_err(missing)?;
     #[cfg(feature = "testkit")]
-    super::crash::barrier("open_directory_sync", "before");
+    super::crash::barrier(Point::OpenDirectorySyncBefore);
     sync_directory(directory)?;
     #[cfg(feature = "testkit")]
-    super::crash::barrier("open_directory_sync", "after");
+    super::crash::barrier(Point::OpenDirectorySyncAfter);
 
     let file = writable().open(final_path).map_err(missing)?;
     if !file.metadata()?.is_file() || file.metadata()?.len() == 0 {
         return Err(StoreError::StoreCorrupt("invalid ledger.redb file"));
     }
     #[cfg(feature = "testkit")]
-    super::crash::barrier("redb_open", "before");
+    super::crash::barrier(Point::RedbOpenBefore);
     let db = connect(
         file,
         #[cfg(feature = "testkit")]
@@ -233,7 +235,7 @@ fn connect_existing(
         io,
     )?;
     #[cfg(feature = "testkit")]
-    super::crash::barrier("redb_open", "after");
+    super::crash::barrier(Point::RedbOpenAfter);
 
     drop(lock);
     Ok(db)
@@ -311,7 +313,7 @@ fn connect(
 ) -> Result<Database> {
     let backend = FileBackend::new(file);
     #[cfg(feature = "testkit")]
-    super::crash::barrier("lock_probe", "before");
+    super::crash::barrier(Point::LockProbeBefore);
     let lock = || {
         let try_lock = || backend.try_lock_range(Unbounded, Unbounded);
         #[cfg(feature = "testkit")]
@@ -330,7 +332,7 @@ fn connect(
         };
         unlock.map_err(|e| StoreError::LocksUnsupported(e.into()))?;
         #[cfg(feature = "testkit")]
-        super::crash::barrier("lock_probe", "after");
+        super::crash::barrier(Point::LockProbeAfter);
         Ok(())
     };
     #[cfg(feature = "store-metrics")]
@@ -374,10 +376,10 @@ fn initialize(
         u64::from_be_bytes(suffix)
     ));
     #[cfg(feature = "testkit")]
-    super::crash::barrier("temp_create", "before");
+    super::crash::barrier(Point::TempCreateBefore);
     let file = writable().create_new(true).open(&path)?;
     #[cfg(feature = "testkit")]
-    super::crash::barrier("temp_create", "after");
+    super::crash::barrier(Point::TempCreateAfter);
     let temp = Temp(path);
     let db = connect(
         file,
@@ -405,21 +407,21 @@ fn initialize(
     super::crash::content(super::CrashContent::Meta, &|| None);
     super::commit(txn)?;
     #[cfg(feature = "testkit")]
-    super::crash::barrier("temp_close", "before");
+    super::crash::barrier(Point::TempCloseBefore);
     db.close()?;
     #[cfg(feature = "testkit")]
-    super::crash::barrier("temp_close", "after");
+    super::crash::barrier(Point::TempCloseAfter);
     #[cfg(feature = "testkit")]
-    super::crash::barrier("link", "before");
+    super::crash::barrier(Point::LinkBefore);
     fs::hard_link(&temp.0, directory.join(FINAL))?;
     #[cfg(feature = "testkit")]
-    super::crash::barrier("link", "after");
+    super::crash::barrier(Point::LinkAfter);
     fs::remove_file(&temp.0)?;
     #[cfg(feature = "testkit")]
-    super::crash::barrier("unlink", "after");
+    super::crash::barrier(Point::UnlinkAfter);
     sync_directory(directory)?;
     #[cfg(feature = "testkit")]
-    super::crash::barrier("create_directory_sync", "after");
+    super::crash::barrier(Point::CreateDirectorySyncAfter);
     Ok(())
 }
 
@@ -538,7 +540,12 @@ impl Versions {
     }
 
     pub(super) fn stored(&self, body: &[u8]) -> Result<Decoded> {
-        self.stored_with(body, Decoder::checked)
+        let decoded = self.stored_with(body, Decoder::checked)?;
+        #[cfg(feature = "testkit")]
+        if matches!(decoded.op.payload, deve_model::Payload::Grant(_)) {
+            super::crash::count_hook(|c| c.stored_grants += 1);
+        }
+        Ok(decoded)
     }
 
     pub(super) fn stored_admitted(&self, body: &[u8]) -> Result<AdmittedRow> {

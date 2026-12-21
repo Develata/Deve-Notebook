@@ -1,5 +1,7 @@
 //! Request records, their bounded reads, and the derived claim index.
 
+#[cfg(feature = "testkit")]
+use super::Point;
 use super::bytes;
 use super::codec::ReceiptState;
 use super::codec::{
@@ -314,7 +316,7 @@ pub(super) fn write_record(
             Ok(())
         })?;
         #[cfg(feature = "testkit")]
-        super::crash::barrier("old_claim_ops", "after");
+        super::crash::barrier(Point::OldClaimOpsAfter);
     }
     let prefix = key.bytes();
     #[cfg(feature = "testkit")]
@@ -331,7 +333,7 @@ pub(super) fn write_record(
     }
     #[cfg(feature = "testkit")]
     if removed_page {
-        super::crash::barrier("old_pages", "after");
+        super::crash::barrier(Point::OldPagesAfter);
     }
 
     #[cfg(feature = "testkit")]
@@ -339,20 +341,20 @@ pub(super) fn write_record(
     rows.put(Tab::Requests, &prefix, &encoded.value)?;
     for page in &encoded.pages {
         #[cfg(feature = "testkit")]
-        let site = match page.section {
-            Section::Ops => "ops_page",
-            Section::Detail => "detail_page",
-            Section::Claim => "claim_page",
+        let (before, after) = match page.section {
+            Section::Ops => (Point::OpsPageBefore, Point::OpsPageAfter),
+            Section::Detail => (Point::DetailPageBefore, Point::DetailPageAfter),
+            Section::Claim => (Point::ClaimPageBefore, Point::ClaimPageAfter),
         };
         #[cfg(feature = "testkit")]
-        super::crash::barrier(site, "before");
+        super::crash::barrier(before);
         rows.put(
             Tab::Chunks,
             &key.chunk_key(page.section, page.number),
             &page.value,
         )?;
         #[cfg(feature = "testkit")]
-        super::crash::barrier(site, "after");
+        super::crash::barrier(after);
     }
     let header = codec::read_header(&encoded.value)?;
     if let HeaderOutcome::Waiting { op_count } = header.outcome {
@@ -362,10 +364,10 @@ pub(super) fn write_record(
             Ok(())
         })?;
         #[cfg(feature = "testkit")]
-        super::crash::barrier("claim_ops", "after");
+        super::crash::barrier(Point::ClaimOpsAfter);
     }
     #[cfg(feature = "testkit")]
-    super::crash::barrier("record", "after");
+    super::crash::barrier(Point::RecordAfter);
     Ok(header)
 }
 
@@ -439,7 +441,7 @@ pub(super) fn write_streamed_command(
     fault.check(super::SettlementFault::RequestsInsert)?;
     rows.put(Tab::Requests, &key.bytes(), header.as_slice())?;
     #[cfg(feature = "testkit")]
-    super::crash::barrier("record", "after");
+    super::crash::barrier(Point::RecordAfter);
     codec::read_header(header.as_slice())
 }
 
@@ -499,13 +501,13 @@ impl<'a, 'txn> PageWriter<'a, 'txn> {
             return Ok(());
         }
         #[cfg(feature = "testkit")]
-        let site = if self.section == Section::Ops {
-            "ops_page"
+        let (before, after) = if self.section == Section::Ops {
+            (Point::OpsPageBefore, Point::OpsPageAfter)
         } else {
-            "detail_page"
+            (Point::DetailPageBefore, Point::DetailPageAfter)
         };
         #[cfg(feature = "testkit")]
-        super::crash::barrier(site, "before");
+        super::crash::barrier(before);
         self.rows.put(
             Tab::Chunks,
             &self.key.chunk_key(self.section, self.number),
@@ -513,7 +515,7 @@ impl<'a, 'txn> PageWriter<'a, 'txn> {
         )?;
         self.hash.update(&self.buffer[1..]);
         #[cfg(feature = "testkit")]
-        super::crash::barrier(site, "after");
+        super::crash::barrier(after);
         self.number += 1;
         self.buffer.clear();
         Ok(())

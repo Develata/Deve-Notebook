@@ -24,10 +24,43 @@ pub(crate) type Normalized = Vec<(u32, u32, u32, u32, String)>;
 
 #[cfg(feature = "testkit")]
 thread_local! {
-    /// The last edit's splices after the diff and the slide. A refusal's
-    /// detail does not show them all.
+    /// The last edit's splices after the diff and the slide, recorded only
+    /// while armed. A refusal's detail does not show them all.
     pub(crate) static NORMALIZED: std::cell::RefCell<Option<Normalized>> =
         const { std::cell::RefCell::new(None) };
+    static SPLICES_ARMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Record the splices of every later edit on this thread, and clear the last.
+#[cfg(feature = "testkit")]
+pub(crate) fn arm_splices() {
+    SPLICES_ARMED.set(true);
+    NORMALIZED.set(None);
+}
+
+/// Field errors and replays can return before the edit reaches preparation.
+#[cfg(feature = "testkit")]
+pub(crate) fn clear_splices() {
+    if SPLICES_ARMED.get() {
+        NORMALIZED.set(None);
+    }
+}
+
+/// Count the hook; copy the splices only when armed. Unarmed, as in a timed
+/// run, it must not allocate: a copy would add up to a request's size to the
+/// peak and allocation time to every edit.
+#[cfg(feature = "testkit")]
+fn record_splices(edits: &[Change<'_>]) {
+    deve_ledger::store::HookCounts::record_splices();
+    if !SPLICES_ARMED.get() {
+        return;
+    }
+    NORMALIZED.set(Some(
+        edits
+            .iter()
+            .map(|e| (e.index, e.pos, e.width(), e.last, e.text.into()))
+            .collect(),
+    ));
 }
 
 struct Base<'a> {
@@ -142,10 +175,14 @@ impl<'a> Context<'a, '_, '_> {
             cold_tree = tree::tree(cut, &heads.tree, branch)?;
             &cold_tree
         };
-        if tree::in_base(cut, &heads.known, branch, doc)? != Some(NodeKind::Doc) {
+        let mut query = cut.frontier_l(&heads.known);
+        if tree::in_base(cut, &mut query, branch, doc)? != Some(NodeKind::Doc) {
+            drop(query);
             return heads.refusal(cut, current, Code::NodeNotInBase, doc);
         }
-        let same = base::covers(cut, &heads.known, &heads.text)?;
+        let same = base::covers(&mut query, &heads.text)?;
+        // Only a stale edit needs this query again for parent descent.
+        let descent = (!same).then_some(query);
         let live = self.views.current_text(doc, branch, &heads.text);
         let load = |frontier| {
             cut.text_view(doc, frontier, branch)?
@@ -191,12 +228,11 @@ impl<'a> Context<'a, '_, '_> {
             }
         };
         #[cfg(feature = "testkit")]
-        NORMALIZED.set(Some(
-            edits
-                .iter()
-                .map(|e| (e.index, e.pos, e.width(), e.last, e.text.into()))
-                .collect(),
-        ));
+        {
+            #[cfg(test)]
+            let _check = (!SPLICES_ARMED.get()).then(tests::unarmed_allocates_nothing);
+            record_splices(&edits);
+        }
         let changes = if same || edits.is_empty() {
             Changes::clean(edits)
         } else {
@@ -229,10 +265,10 @@ impl<'a> Context<'a, '_, '_> {
         if changes.edits.is_empty() {
             return Ok(Prepared::AlreadyAchieved);
         }
-        let parents = if same {
-            heads.text
+        let parents = if let Some(mut query) = descent {
+            base::parents(cut, &heads.text, |id| Ok(query.contains(id)? == Some(true)))?
         } else {
-            base::parents(cut, &heads.text, |id| base::contains(cut, &heads.known, id))?
+            heads.text
         };
         Build::prepare(&self, doc, base, grant, parents, changes)
     }

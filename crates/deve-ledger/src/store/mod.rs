@@ -21,6 +21,8 @@ mod metrics;
 mod metrics_open;
 #[cfg(feature = "store-metrics")]
 mod metrics_rebuild;
+#[cfg(feature = "testkit")]
+mod pre_d78;
 mod probes;
 mod reach;
 mod reader;
@@ -44,14 +46,16 @@ pub use codec::ReceiptState;
 #[cfg(feature = "testkit")]
 pub use command::with_command_parked;
 pub use command::{AliasChange, CommandSettlement, DeviceSignError, FramePlan, Prepared};
+pub use command_cut::CommandFrontier;
 pub use command_cut::{AdmittedHeader, AdmittedKind, CommandCut, CommandReads};
 pub use commits::{
     Admission, CommitInfo, DeliveryHeads, DeliveryPosition, DeliveryStep, LiveCut, LiveCutInvalid,
 };
 #[cfg(feature = "testkit")]
 pub use crash::{
-    CrashContent, CrashCut, CrashEvent, StoreInspection, inspect_store_copy, with_commit_failure,
-    with_crash_observer, with_repair_observer,
+    CrashContent, CrashCut, CrashEvent, HookCounts, Point, StoreInspection, inspect_store_copy,
+    take_hook_counts, with_commit_failure, with_crash_observer, with_hook_counts,
+    with_point_observer, with_repair_observer,
 };
 pub use deve_crdt::ReplayError;
 pub use deve_crdt::text::{ChangeSink, FullOrder, SlotRun};
@@ -64,8 +68,10 @@ pub use metrics::{
 pub use metrics_open::OpenProfile;
 #[cfg(feature = "store-metrics")]
 pub use metrics_rebuild::{AnswerDigest, MembershipSample, ReachAllocation};
+
 #[cfg(feature = "store-metrics")]
 pub use reach::measurement::MemoryIndex;
+pub use reader::ReadFrontier;
 pub use reader::{ReadCut, Reader};
 #[cfg(feature = "testkit")]
 pub use reads::ReadView;
@@ -86,12 +92,21 @@ pub use view_replica::{TextView, TreeView, ViewReplayWork};
 /// Logical reads and work for one index query.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct QueryWork {
-    /// Target state reads from the primary table.
+    /// Target and probed member state reads from the primary table.
     pub primary_states: u64,
     /// Reachability op rows fetched.
     pub op_rows: u64,
     /// Trie nodes fetched.
     pub node_rows: u64,
+    /// Member reach rows fetched for a frontier build (included in op_rows).
+    #[cfg(feature = "testkit")]
+    pub map_op_rows: u64,
+    /// Distinct trie nodes fetched for a frontier build (included in node_rows).
+    #[cfg(feature = "testkit")]
+    pub map_node_rows: u64,
+    /// Root fetches for the lazy threshold (included in node_rows).
+    #[cfg(feature = "testkit")]
+    pub size_rows: u64,
     /// Revocation range rows fetched.
     pub revocation_rows: u64,
     /// Dependency lookups (direct-ID shortcuts do not count).
@@ -493,7 +508,7 @@ impl Store {
             responses.extend(slice);
             #[cfg(feature = "testkit")]
             if responses.len() < frames.len() {
-                crash::barrier("queued_slice", "between");
+                crash::barrier(Point::QueuedSliceBetween);
             }
         }
         Ok(responses)
@@ -682,9 +697,10 @@ impl Store {
 fn commit(txn: WriteTransaction) -> Result<()> {
     #[cfg(feature = "testkit")]
     {
-        crash::barrier("commit", "before");
+        let _commit = Point::CommitBegin.enter();
+        crash::barrier(Point::CommitBefore);
         crash::commit(txn)?;
-        crash::barrier("commit", "after");
+        crash::barrier(Point::CommitAfter);
         Ok(())
     }
     #[cfg(not(feature = "testkit"))]

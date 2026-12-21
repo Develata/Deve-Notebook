@@ -90,7 +90,7 @@ impl Writer<'_> {
         };
         let cmd = c.command();
         let result = self.engine.command(self.session, key.request_id, request);
-        let settlement = match receipt::command(result, cmd)? {
+        let settlement = match receipt::command(result)? {
             Ok(s) => s,
             Err(e) => return Ok(Err(e)),
         };

@@ -27,8 +27,18 @@ const ENVELOPE_MIN_LEN: usize = 2 + 32 + 1 + 16 + 32 + 32 + 1 + 16 + 4 + 4 + 1;
 /// If a string or list is longer than `u32::MAX`, which no op within the
 /// 1 MiB body bound can be.
 pub fn encode(op: &Op) -> Vec<u8> {
-    let mut w =
-        Writer::with_capacity(ENVELOPE_MIN_LEN + 32 * (op.parents.len() + op.auth_deps.len()) + 64);
+    #[cfg(all(feature = "testkit", feature = "store"))]
+    crate::store::HookCounts::record_encoding();
+    let ids = op.parents.len()
+        + op.auth_deps.len()
+        + usize::from(matches!(op.target, Target::Doc(_)))
+        + usize::from(op.grant.is_some());
+    let payload_len = match &op.payload {
+        Payload::Insert { text, .. } => 4 + 4 + text.len(),
+        Payload::Delete { .. } => 4 + 4,
+        _ => 64,
+    };
+    let mut w = Writer::with_capacity(ENVELOPE_MIN_LEN + 32 * ids + payload_len);
     w.u16(op.rules);
     w.bytes(&op.repo.0);
     match op.target {

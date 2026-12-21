@@ -122,7 +122,7 @@ impl Case {
             "edit {:?} on {:?}, base {:?}, merge {}, {:?}, now {now_ms:?}",
             draft.doc, draft.on, draft.base, draft.merge, draft.input
         );
-        self.engine.test_take_splices();
+        self.engine.test_arm_splices();
         let label = self.check(held, now_ms, &request, decision.clone(), &what);
         let splices = splices.map(|list| {
             let seen = |s: oracle::text_rule::Splice| {

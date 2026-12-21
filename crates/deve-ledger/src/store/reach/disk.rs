@@ -193,6 +193,8 @@ impl WriteNodes for Writer<'_, '_> {
         }
         self.rows
             .put(self.index.tables().1, &id.to_be_bytes(), &w.finish())?;
+        #[cfg(feature = "testkit")]
+        crate::store::crash::count_hook(|c| c.trie_nodes += 1);
         Ok(id)
     }
 
@@ -344,7 +346,7 @@ pub(in crate::store) fn measure_index_op(
 /// A single probe uses this adapter. Only its own row and node fetches
 /// contribute to the index-read counters.
 pub(in crate::store) struct Query<'a, T> {
-    rows: &'a Rows<T>,
+    pub(super) rows: &'a Rows<T>,
     index: Index,
     #[cfg(any(feature = "testkit", feature = "store-metrics"))]
     work: Option<Cell<QueryWork>>,
@@ -354,6 +356,8 @@ impl<T: ReadableTable<Key, Value>> Nodes for Query<'_, T> {
     fn node(&self, id: Id) -> Result<Node> {
         #[cfg(any(feature = "testkit", feature = "store-metrics"))]
         self.count(|w| w.node_rows += 1);
+        #[cfg(feature = "testkit")]
+        crate::store::crash::count_hook(|c| c.reach_nodes += 1);
         read_node(self.rows, self.index.tables().1, id)
     }
 }
@@ -382,7 +386,7 @@ impl<'a, T: ReadableTable<Key, Value>> Query<'a, T> {
     }
 
     #[cfg(any(feature = "testkit", feature = "store-metrics"))]
-    fn count(&self, f: impl FnOnce(&mut QueryWork)) {
+    pub(super) fn count(&self, f: impl FnOnce(&mut QueryWork)) {
         if let Some(work) = &self.work {
             let mut w = work.get();
             f(&mut w);
@@ -390,14 +394,24 @@ impl<'a, T: ReadableTable<Key, Value>> Query<'a, T> {
         }
     }
 
-    fn row(&self, id: OpId) -> Result<Row> {
+    pub(super) fn row(&self, id: OpId) -> Result<Row> {
         #[cfg(any(feature = "testkit", feature = "store-metrics"))]
         self.count(|w| w.op_rows += 1);
+        #[cfg(feature = "testkit")]
+        crate::store::crash::count_hook(|c| c.reach_rows += 1);
         read_op(self.rows, self.index.tables().0, id)
     }
 
     pub(in crate::store) fn member(&self, op: &Op, target: OpId) -> Result<bool> {
-        self.membership(op, target, false)
+        let Some(row) = self.target(target)? else {
+            return Ok(false);
+        };
+        if op.parents.contains(&target)
+            || (self.index == Index::L && op.auth_deps.contains(&target))
+        {
+            return Ok(true);
+        }
+        self.below_dependencies(op, row.chain, row.pos)
     }
 
     /// For a known positive non-direct query, does its proof require a trie hit?
@@ -417,11 +431,29 @@ impl<'a, T: ReadableTable<Key, Value>> Query<'a, T> {
         Ok(true)
     }
 
-    pub(in crate::store) fn replay_member(&self, op: &Op, target: OpId) -> Result<bool> {
-        self.membership(op, target, true)
+    pub(super) fn target(&self, target: OpId) -> Result<Option<Row>> {
+        #[cfg(any(feature = "testkit", feature = "store-metrics"))]
+        self.count(|w| w.primary_states += 1);
+        if self
+            .rows
+            .record(&target)?
+            .is_some_and(|r| r.state == State::Admitted)
+        {
+            return self.row(target).map(Some);
+        }
+        Ok(None)
     }
 
-    fn membership(&self, op: &Op, target: OpId, strict: bool) -> Result<bool> {
+    #[cfg(feature = "testkit")]
+    pub(super) fn take_work(&self) -> QueryWork {
+        self.work
+            .as_ref()
+            .map_or_else(QueryWork::default, Cell::take)
+    }
+
+    // Strict replay membership from 7a45b8a46.
+    #[cfg(feature = "testkit")]
+    pub(in crate::store) fn pre_d78_replay(&self, op: &Op, target: OpId) -> Result<bool> {
         #[cfg(any(feature = "testkit", feature = "store-metrics"))]
         self.count(|w| w.primary_states += 1);
         if !self
@@ -429,11 +461,7 @@ impl<'a, T: ReadableTable<Key, Value>> Query<'a, T> {
             .record(&target)?
             .is_some_and(|r| r.state == State::Admitted)
         {
-            return if strict {
-                Err(StoreError::StoreCorrupt("replay candidate"))
-            } else {
-                Ok(false)
-            };
+            return Err(StoreError::StoreCorrupt("replay candidate"));
         }
         let row = self.row(target)?;
         if op.parents.contains(&target)

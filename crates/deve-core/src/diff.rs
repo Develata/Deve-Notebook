@@ -1,5 +1,7 @@
 //! Frozen whole-draft diff for doc.edit v1 (P5-6, Text 6b).
 
+#[cfg(feature = "testkit")]
+use crate::Point;
 use std::ops::Range;
 
 /// Search limits. The product values are reserved for P5-7.
@@ -170,10 +172,16 @@ pub fn diff_v1<B: BaseText + ?Sized>(
     limits: DiffLimits,
 ) -> Result<DiffResult, DiffDefect> {
     #[cfg(feature = "testkit")]
+    crate::HookCounts::record_diff();
+    #[cfg(feature = "testkit")]
     CALLS.with(|n| n.set(n.get() + 1));
+    #[cfg(feature = "testkit")]
+    let trim_phase = Point::DiffTrimBegin.enter();
     let n = base.len();
     let m = u32::try_from(draft.chars().count()).map_err(|_| DiffDefect("draft exceeds u32"))?;
     let (p, s) = trim(base, draft, n, m)?;
+    #[cfg(feature = "testkit")]
+    drop(trim_phase);
     let (na, nb) = (n - p - s, m - p - s);
     let mut trace = Trace {
         reason: StopReason::Equal,
@@ -195,6 +203,8 @@ pub fn diff_v1<B: BaseText + ?Sized>(
     } else if na.abs_diff(nb) > limits.d_max {
         StopReason::Precheck
     } else {
+        #[cfg(feature = "testkit")]
+        let middles = Point::DiffMiddlesBegin.enter();
         let mut a = Vec::with_capacity(na as usize);
         let mut b = Vec::with_capacity(nb as usize);
         a.extend(base.scalars_from(p).take(na as usize));
@@ -202,6 +212,8 @@ pub fn diff_v1<B: BaseText + ?Sized>(
             return Err(DiffDefect("short base middle"));
         }
         b.extend(draft.scalars_from(p).take(nb as usize));
+        #[cfg(feature = "testkit")]
+        drop(middles);
         search(&a, &b, p, limits, &mut trace)?
     };
     if trace.reason != StopReason::Myers {
@@ -290,11 +302,15 @@ fn search(
 ) -> Result<StopReason, DiffDefect> {
     // Slice lengths came from the u32 middle lengths. All k and k +/- 1
     // are within +/- (u32::MAX + 1), so signed differences fit i64.
+    #[cfg(feature = "testkit")]
+    let search_phase = Point::DiffSearchBegin.enter();
     let (n, m) = (a.len() as u32, b.len() as u32);
     let mut rounds: Vec<Round> = Vec::new();
     for d in 0..=u32::MAX {
         if d > limits.d_max {
             trace.d_stop = Some(d);
+            #[cfg(feature = "testkit")]
+            drop(rounds);
             return Ok(StopReason::DMax);
         }
         let radius = i64::from(d);
@@ -309,6 +325,8 @@ fn search(
         let mut values = Vec::with_capacity(capacity);
         for k in (lo..=hi).step_by(2) {
             if !trace.unit(limits.w_max, d, k) {
+                #[cfg(feature = "testkit")]
+                drop(rounds);
                 return Ok(StopReason::WMax);
             }
             let mut x = if let Some(prev) = rounds.last() {
@@ -324,6 +342,8 @@ fn search(
             let mut y = (i64::from(x) - k) as u32;
             while x < n && y < m && a[x as usize] == b[y as usize] {
                 if !trace.unit(limits.w_max, d, k) {
+                    #[cfg(feature = "testkit")]
+                    drop(rounds);
                     return Ok(StopReason::WMax);
                 }
                 x += 1;
@@ -333,6 +353,12 @@ fn search(
             if x == n && y == m {
                 trace.d = Some(d);
                 trace.raw = backtrack(&rounds, p, n, m)?;
+                #[cfg(feature = "testkit")]
+                {
+                    drop(values);
+                    drop(rounds);
+                    drop(search_phase);
+                }
                 return Ok(StopReason::Myers);
             }
         }
@@ -347,6 +373,8 @@ fn search(
 /// Walk backwards over edits, skipping each whole snake at once. A nonempty
 /// snake separates runs. Otherwise extend the current hunk toward the origin.
 fn backtrack(rounds: &[Round], p: u32, n: u32, m: u32) -> Result<Vec<Hunk>, DiffDefect> {
+    #[cfg(feature = "testkit")]
+    let _phase = Point::DiffBacktrackBegin.enter();
     let mut raw: Vec<Hunk> = Vec::new();
     let (mut x, mut k) = (n, i64::from(n) - i64::from(m));
     for prev in rounds.iter().rev() {
@@ -425,6 +453,8 @@ fn slide<B: BaseText + ?Sized>(
     n: u32,
     raw: &[Hunk],
 ) -> Result<(Vec<Hunk>, SlideRanges), DiffDefect> {
+    #[cfg(feature = "testkit")]
+    let _phase = Point::DiffSlideBegin.enter();
     let mut hunks = Vec::with_capacity(raw.len());
     let mut ranges = Vec::with_capacity(raw.len());
     let mut prefix_base = Cursor::new(base.scalars_from(0));
@@ -464,6 +494,8 @@ fn check_replay<B: BaseText + ?Sized>(
     draft: &str,
     hunks: &[Hunk],
 ) -> Result<(), DiffDefect> {
+    #[cfg(feature = "testkit")]
+    let _phase = Point::DiffReplayBegin.enter();
     let mut a = base.scalars_from(0);
     let mut b = draft.chars();
     let (mut x, mut y) = (0, 0);

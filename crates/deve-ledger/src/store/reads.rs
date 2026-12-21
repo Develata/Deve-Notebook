@@ -1,5 +1,7 @@
 //! Queries of committed data, plus whole-replica test diagnostics.
 
+#[cfg(feature = "testkit")]
+use super::Point;
 use super::bytes;
 use super::disk::{Key, ReadRows, Rows, Tab, Value, heads_prefix};
 use super::probes::decode_kept;
@@ -41,7 +43,7 @@ impl Store {
         self.run_read(|| {
             let view = self.open_view(false)?;
             #[cfg(feature = "testkit")]
-            super::crash::barrier("store_read", "snapshot");
+            super::crash::barrier(Point::StoreReadSnapshot);
             run(view)
         })
     }
@@ -378,7 +380,7 @@ impl ReadView<'_> {
                 .observations
                 .load(|| super::engine::load_text(rows, &self.store.versions, *doc))?;
             #[cfg(feature = "testkit")]
-            super::crash::barrier("read_text", "install");
+            super::crash::barrier(Point::ReadTextInstall);
             Ok(Some(deve_crdt::text::to_string(&text.replica.visible())))
         })
     }
