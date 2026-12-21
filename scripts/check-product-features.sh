@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Fails closed unless the product build of `deve` has `deve-core`, `deve-model` and
-# `deve-protocol` without `testkit`.
+# `deve-protocol` without `testkit`, and `deve` itself without its own `testkit`
+# (the test seams of `host::Env`). `deve`'s `--all-features` selection is not
+# checked for `deve`: that selection enables it by definition.
 # Set CRATE to check just that crate.
 # With arguments, checks that one `cargo tree` selection instead (the negative controls).
 #
@@ -116,11 +118,12 @@ if [ "$#" -gt 0 ]; then
 else
   mode=product
   crates=("$crate")
-  if [ -z "${CRATE+x}" ]; then crates+=(deve-model deve-protocol); fi
+  if [ -z "${CRATE+x}" ]; then crates+=(deve-model deve-protocol deve); fi
   for crate in "${crates[@]}"; do
     check -p deve
     check -p deve --no-default-features
-    check -p deve --all-features
+    # `--all-features` turns `deve`'s own `testkit` on.
+    [ "$crate" = deve ] || check -p deve --all-features
   done
 fi
 

@@ -13,6 +13,11 @@ name = "deve_app"
 [features]
 default = ["owner"]
 owner = ["dep:age", "dep:bip39"]
+# The seams of `host::Env` that only tests use: the challenge source, the signer
+# wrapper and the engine tuner. Off in every product build
+# (`scripts/check-product-features.sh`); the dev-dependency below turns it on
+# for this crate's own tests.
+testkit = []
 
 [dependencies]
 deve-core.workspace = true
@@ -37,6 +42,10 @@ libc.workspace = true
 errno.workspace = true
 
 [dev-dependencies]
+# Enables this crate's own `testkit` for its tests and unit tests, as deve-core does.
+# Without `default-features = false` it would also turn `owner` on under
+# `--no-default-features`.
+deve = { path = ".", default-features = false, features = ["testkit"] }
 deve-core = { workspace = true, features = ["testkit"] }
 deve-ledger = { workspace = true, features = ["testkit"] }
 tokio = { workspace = true, features = ["test-util", "io-util"] }
