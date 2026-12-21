@@ -1,14 +1,17 @@
 //! Ledger calls shared by init and ordinary signed entries. The writer
 //! checks the request identity and bootstrap rule in one transaction.
+//!
+//! The seam is synchronous. [`Opener`] says how a repository is reached, and
+//! [`IdentityStore`] is the handle that answers.
 
 use deve_ledger::Descriptor;
 use deve_ledger::store::{
     Clock, Options, Receipt, RequestStatus, Settlement, Store, StoreError,
     codec::RequestKey,
-    identity::{AuthorGrants, AuthorRead, Cut, Grants, IdentityCut, IdentityError},
+    identity::{AuthorGrants, AuthorRead, Cut, Grants, IdentityError},
 };
 use deve_model::{
-    ActorId, OpId, RepoId, SignerKey,
+    ActorId, Frontier, OpId, RepoId, SignerKey,
     request::{RequestError, RequestV1},
 };
 use std::{collections::HashSet, path::Path};
@@ -71,6 +74,53 @@ impl Entry {
     }
 }
 
+/// A seam call that got no answer.
+#[derive(Debug, thiserror::Error)]
+pub enum SeamError {
+    /// The store failed the operation.
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
+/// A cut that could not be read.
+#[derive(Debug, thiserror::Error)]
+pub enum CutError {
+    /// A supplied frontier member was absent or not admitted. The wire does
+    /// not say which.
+    #[error("UnknownBase")]
+    UnknownBase(Option<OpId>),
+    /// The read got no answer.
+    #[error(transparent)]
+    Seam(#[from] SeamError),
+}
+
+impl From<IdentityError> for CutError {
+    fn from(error: IdentityError) -> Self {
+        match error {
+            IdentityError::UnknownBase(op) => CutError::UnknownBase(Some(op)),
+            IdentityError::Store(error) => CutError::Seam(error.into()),
+        }
+    }
+}
+
+/// Governance heads and selected grants at one version.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SeamCut {
+    /// Maximal root-signed operations under both dependency edges.
+    pub heads: Frontier,
+    /// Selected grants, in ID order.
+    pub grants: Vec<SeamGrant>,
+}
+
+/// What a caller needs of one grant at a cut.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SeamGrant {
+    /// The grant's operation ID.
+    pub id: OpId,
+    /// Sorted revocations admitted at the same cut.
+    pub revocations: Vec<OpId>,
+}
+
 /// Refusal of the entry point, distinct from a recorded B5 rejection.
 #[derive(Debug, thiserror::Error)]
 pub enum SubmitError {
@@ -85,74 +135,93 @@ pub enum SubmitError {
     Store(#[from] StoreError),
 }
 
-/// Exclusive repository handle. Submission applies the genesis rule to every caller.
-pub trait IdentityStore: Sized {
-    /// Open or publish the store using its trusted descriptor and pin.
+/// How a repository is reached. `init` opens it only after the files beside it
+/// are checked, and at most once.
+pub trait Opener {
+    /// The handle it gives.
+    type Store: IdentityStore;
+    /// Publish a new store from its trusted descriptor, or open the one there.
     fn create(
+        self,
         path: &Path,
         descriptor: &Descriptor,
         pin: RepoId,
-        options: Options<'_>,
-        clock: Clock<'_>,
-    ) -> Result<Self, StoreError>;
+    ) -> Result<Self::Store, SeamError>;
     /// Open only an existing store.
-    fn open(
-        path: &Path,
-        pin: RepoId,
-        options: Options<'_>,
-        clock: Clock<'_>,
-    ) -> Result<Self, StoreError>;
+    fn open(self, path: &Path, pin: RepoId) -> Result<Self::Store, SeamError>;
+}
+
+/// Opens the store in this process.
+pub struct Direct<'a> {
+    /// The store's injected resources.
+    pub options: Options<'a>,
+    /// The clock the open reads.
+    pub clock: Clock<'a>,
+}
+
+impl Opener for Direct<'_> {
+    type Store = Store;
+    fn create(self, path: &Path, descriptor: &Descriptor, pin: RepoId) -> Result<Store, SeamError> {
+        Ok(Store::create(
+            path,
+            descriptor,
+            pin,
+            self.options,
+            self.clock,
+        )?)
+    }
+    fn open(self, path: &Path, pin: RepoId) -> Result<Store, SeamError> {
+        Ok(Store::open(path, pin, self.options, self.clock)?)
+    }
+}
+
+/// Exclusive repository handle. Submission applies the genesis rule to every caller.
+pub trait IdentityStore: Sized {
     /// Pin of this handle.
     fn repo(&self) -> RepoId;
     /// Whether the ledger contains no admitted operation.
-    fn empty(&self) -> Result<bool, StoreError>;
+    fn empty(&self) -> Result<bool, SeamError>;
     /// The recorded status of the given identity.
-    fn status(&self, key: RequestKey, digest: [u8; 32]) -> Result<RequestStatus, StoreError>;
+    fn status(&self, key: RequestKey, digest: [u8; 32]) -> Result<RequestStatus, SeamError>;
     /// One cut of governance heads and selected grants.
-    fn cut(&self, at: &Cut, grants: Grants) -> Result<IdentityCut, IdentityError>;
+    fn cut(&self, at: &Cut, grants: Grants) -> Result<SeamCut, CutError>;
     /// Default author binding at tip.
-    fn author(&self, key: SignerKey) -> Result<AuthorRead, StoreError>;
+    fn author(&self, key: SignerKey) -> Result<AuthorRead, SeamError>;
     /// Conditional settlement of any entry, including a raw resend.
     fn settle(&mut self, entry: &Entry, clock: Clock<'_>) -> Result<Settlement, SubmitError>;
     /// Release the exclusive writer.
-    fn close(self) -> Result<(), StoreError>;
+    fn close(self) -> Result<(), SeamError>;
 }
 
 impl IdentityStore for Store {
-    fn create(
-        path: &Path,
-        descriptor: &Descriptor,
-        pin: RepoId,
-        options: Options<'_>,
-        clock: Clock<'_>,
-    ) -> Result<Self, StoreError> {
-        Store::create(path, descriptor, pin, options, clock)
-    }
-    fn open(
-        path: &Path,
-        pin: RepoId,
-        options: Options<'_>,
-        clock: Clock<'_>,
-    ) -> Result<Self, StoreError> {
-        Store::open(path, pin, options, clock)
-    }
     fn repo(&self) -> RepoId {
         Store::repo(self)
     }
-    fn empty(&self) -> Result<bool, StoreError> {
+    fn empty(&self) -> Result<bool, SeamError> {
         Ok(!self.initialized()?)
     }
-    fn status(&self, key: RequestKey, digest: [u8; 32]) -> Result<RequestStatus, StoreError> {
-        self.request_status(key, digest)
+    fn status(&self, key: RequestKey, digest: [u8; 32]) -> Result<RequestStatus, SeamError> {
+        Ok(self.request_status(key, digest)?)
     }
-    fn cut(&self, at: &Cut, grants: Grants) -> Result<IdentityCut, IdentityError> {
-        self.identity_cut(at, grants)
+    fn cut(&self, at: &Cut, grants: Grants) -> Result<SeamCut, CutError> {
+        let cut = self.identity_cut(at, grants)?;
+        Ok(SeamCut {
+            heads: cut.heads,
+            grants: cut
+                .grants
+                .into_iter()
+                .map(|g| SeamGrant {
+                    id: g.id,
+                    revocations: g.revocations,
+                })
+                .collect(),
+        })
     }
-    fn author(&self, key: SignerKey) -> Result<AuthorRead, StoreError> {
-        self.identity_author(key)
+    fn author(&self, key: SignerKey) -> Result<AuthorRead, SeamError> {
+        Ok(self.identity_author(key)?)
     }
-    fn close(self) -> Result<(), StoreError> {
-        Store::close(self)
+    fn close(self) -> Result<(), SeamError> {
+        Ok(Store::close(self)?)
     }
     fn settle(&mut self, entry: &Entry, clock: Clock<'_>) -> Result<Settlement, SubmitError> {
         let refs: Vec<_> = entry.frames.iter().map(Vec::as_slice).collect();

@@ -5,7 +5,7 @@ mod record;
 use crate::{
     device::{DeviceKey, DeviceKeyError, KeyStore},
     drill::Verified,
-    identity_store::{Entry, IdentityStore, SubmitError},
+    identity_store::{Direct, Entry, IdentityStore, Opener, SeamError, SubmitError},
     key_file::{Directory, LeftoverTemps, parent_directory},
     paper_card::PaperCard,
     root_file::{self, InitRootError, Passphrase, UnlockOptions},
@@ -14,7 +14,7 @@ use crate::{
 use deve_ledger::{
     Descriptor, key_is_valid,
     store::{
-        Clock, Options, Receipt, ReceiptState, RequestStatus, Settlement, Store, StoreError,
+        Clock, Options, Receipt, ReceiptState, RequestStatus, Settlement, StoreError,
         codec::RequestKey, identity::AuthorRead,
     },
 };
@@ -181,6 +181,14 @@ pub enum InitError {
     Store(#[from] StoreError),
 }
 
+impl From<SeamError> for InitError {
+    fn from(error: SeamError) -> Self {
+        match error {
+            SeamError::Store(error) => InitError::Store(error),
+        }
+    }
+}
+
 fn checkpoint(_stage: &str) {
     #[cfg(test)]
     crate::test_support::checkpoint(_stage);
@@ -256,15 +264,12 @@ fn read_descriptor(bytes: &[u8]) -> Result<Descriptor, InitError> {
     })
 }
 
-fn open_existing<S: IdentityStore>(
-    path: &Path,
-    pin: RepoId,
-    opts: Options<'_>,
-    clock: Clock<'_>,
-) -> Result<S, InitError> {
-    S::open(path, pin, opts, clock).map_err(|e| match e {
-        StoreError::StoreMissing => InitError::LedgerLost,
-        StoreError::Io(io) if io.kind() == io::ErrorKind::NotFound => InitError::LedgerLost,
+fn open_existing<O: Opener>(opener: O, path: &Path, pin: RepoId) -> Result<O::Store, InitError> {
+    opener.open(path, pin).map_err(|e| match e {
+        SeamError::Store(StoreError::StoreMissing) => InitError::LedgerLost,
+        SeamError::Store(StoreError::Io(io)) if io.kind() == io::ErrorKind::NotFound => {
+            InitError::LedgerLost
+        }
         other => other.into(),
     })
 }
@@ -279,18 +284,17 @@ fn realpath(path: &Path) -> Result<PathBuf, InitError> {
     })
 }
 
-fn open_store<S: IdentityStore>(
+fn open_store<O: Opener>(
+    opener: O,
     places: &Locations<'_>,
     record: Option<&Record>,
     adopt: bool,
     desc: Descriptor,
     pin: RepoId,
-    opts: Options<'_>,
-    clock: Clock<'_>,
-) -> Result<(S, PathBuf), InitError> {
+) -> Result<(O::Store, PathBuf), InitError> {
     if adopt {
         let instance = realpath(places.store)?;
-        return Ok((open_existing(places.store, pin, opts, clock)?, instance));
+        return Ok((open_existing(opener, places.store, pin)?, instance));
     }
     if let Some(record) = record {
         let instance = realpath(places.store)?;
@@ -298,7 +302,7 @@ fn open_store<S: IdentityStore>(
             return Err(InitError::InitInstanceMismatch);
         }
         checkpoint("instance-checked");
-        let store: S = open_existing(places.store, pin, opts, clock)?;
+        let store = open_existing(opener, places.store, pin)?;
         if fs::canonicalize(places.store).ok().as_deref() != Some(instance.as_path()) {
             store.close()?;
             return Err(InitError::InitInstanceMismatch);
@@ -312,7 +316,7 @@ fn open_store<S: IdentityStore>(
     checkpoint("store-directory");
     File::open(parent_directory(places.store))?.sync_all()?;
     let instance = realpath(places.store)?;
-    let store = S::create(&instance, &desc, pin, opts, clock)?;
+    let store = opener.create(&instance, &desc, pin)?;
     checkpoint("store-open");
     Ok((store, instance))
 }
@@ -326,15 +330,16 @@ pub fn init(
     options: Options<'_>,
     clock: Clock<'_>,
 ) -> Result<Initialized, InitError> {
-    run::<Store>(places, mode, passphrase, unlock, options, clock)
+    let store = Direct { options, clock };
+    run(store, places, mode, passphrase, unlock, clock)
 }
 
-pub(crate) fn run<S: IdentityStore>(
+pub(crate) fn run<O: Opener>(
+    opener: O,
     places: &Locations<'_>,
     mode: Mode<'_>,
     passphrase: Passphrase,
     unlock: UnlockOptions,
-    options: Options<'_>,
     clock: Clock<'_>,
 ) -> Result<Initialized, InitError> {
     let dir = Directory::open_or_create_private(places.config)?;
@@ -414,15 +419,8 @@ pub(crate) fn run<S: IdentityStore>(
         Some(Ok((actor, grant))) => OldRecord::Verified { actor, grant },
         None => OldRecord::Absent,
     };
-    let (mut store, instance) = open_store::<S>(
-        places,
-        record.as_ref(),
-        adopt,
-        descriptor,
-        repo,
-        options,
-        clock,
-    )?;
+    let (mut store, instance) =
+        open_store(opener, places, record.as_ref(), adopt, descriptor, repo)?;
     let result = (|| match mode {
         Mode::Adopt(_) => {
             let device = key.expect("adopt opened a device key");

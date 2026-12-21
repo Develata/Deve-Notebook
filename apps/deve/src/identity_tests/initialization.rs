@@ -1,11 +1,8 @@
 use super::*;
-use crate::identity_store::SubmitError;
+use crate::identity_store::{CutError, Direct, Opener, SeamCut, SeamError, SubmitError};
 use crate::init::{CardRefused, OldRecord};
 use crate::test_support::{self, Process};
-use deve_ledger::store::{
-    StoreError,
-    identity::{AuthorRead, IdentityCut, IdentityError},
-};
+use deve_ledger::store::{StoreError, identity::AuthorRead};
 use redb::{
     Database, ReadableDatabase, ReadableTable, TableDefinition, TableHandle, TypeName, Value,
 };
@@ -69,36 +66,37 @@ impl Recording {
 }
 
 thread_local! {pub(super) static BATCH_HANDOFF:RefCell<Option<Entry>>=const{RefCell::new(None)};}
+/// Opens as the product's direct opener does, and records what is sent.
+struct RecordingOpener<'a>(Direct<'a>);
+
+impl Opener for RecordingOpener<'_> {
+    type Store = Recording;
+    fn create(self, p: &Path, d: &Descriptor, r: RepoId) -> Result<Recording, SeamError> {
+        self.0.create(p, d, r).map(Recording::new)
+    }
+    fn open(self, p: &Path, r: RepoId) -> Result<Recording, SeamError> {
+        self.0.open(p, r).map(Recording::new)
+    }
+}
+
 impl IdentityStore for Recording {
-    fn open(p: &Path, r: RepoId, o: Options<'_>, c: Clock<'_>) -> Result<Self, StoreError> {
-        Store::open(p, r, o, c).map(Self::new)
-    }
-    fn create(
-        p: &Path,
-        d: &Descriptor,
-        r: RepoId,
-        o: Options<'_>,
-        c: Clock<'_>,
-    ) -> Result<Self, StoreError> {
-        Store::create(p, d, r, o, c).map(Self::new)
-    }
-    fn close(self) -> Result<(), StoreError> {
-        self.store.close()
+    fn close(self) -> Result<(), SeamError> {
+        IdentityStore::close(self.store)
     }
     fn repo(&self) -> RepoId {
         self.store.repo()
     }
-    fn empty(&self) -> Result<bool, StoreError> {
-        self.store.empty()
+    fn empty(&self) -> Result<bool, SeamError> {
+        IdentityStore::empty(&self.store)
     }
-    fn author(&self, k: SignerKey) -> Result<AuthorRead, StoreError> {
-        self.store.identity_author(k)
+    fn author(&self, k: SignerKey) -> Result<AuthorRead, SeamError> {
+        self.store.author(k)
     }
-    fn cut(&self, c: &Cut, g: Grants) -> Result<IdentityCut, IdentityError> {
-        self.store.identity_cut(c, g)
+    fn cut(&self, c: &Cut, g: Grants) -> Result<SeamCut, CutError> {
+        self.store.cut(c, g)
     }
-    fn status(&self, k: RequestKey, d: [u8; 32]) -> Result<RequestStatus, StoreError> {
-        self.store.request_status(k, d)
+    fn status(&self, k: RequestKey, d: [u8; 32]) -> Result<RequestStatus, SeamError> {
+        self.store.status(k, d)
     }
     fn settle(&mut self, entry: &Entry, clock: Clock<'_>) -> Result<Settlement, SubmitError> {
         self.sends += 1;
@@ -166,7 +164,11 @@ fn trace_create(
         },
         ..Options::default()
     };
-    let out = crate::init::run::<Recording>(
+    let out = crate::init::run(
+        RecordingOpener(Direct {
+            options,
+            clock: NOW,
+        }),
         &p.places(),
         Mode::Create {
             person: None,
@@ -175,7 +177,6 @@ fn trace_create(
         },
         pass(),
         UnlockOptions::Standard,
-        options,
         NOW,
     );
     (out, TRACE.take().unwrap(), signatures() - before)
@@ -378,12 +379,15 @@ fn pre_p2b_store_is_refused_and_left_logically_untouched() {
     let before = snapshot();
     let signed = signatures();
     TRACE.set(Some(Trace::default()));
-    let out = crate::init::run::<Recording>(
+    let out = crate::init::run(
+        RecordingOpener(Direct {
+            options: Options::default(),
+            clock: NOW,
+        }),
         &p.places(),
         Mode::Adopt(p.pin()),
         pass(),
         UnlockOptions::Standard,
-        Options::default(),
         NOW,
     );
     let trace = TRACE.take().unwrap();
