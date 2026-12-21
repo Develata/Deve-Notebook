@@ -8,6 +8,8 @@ mod receipt;
 mod serve;
 mod settle;
 mod signals;
+mod token;
+mod versions;
 mod write;
 
 use deve_ledger::{
@@ -23,10 +25,17 @@ use std::{
     sync::Arc,
     time::{Duration, SystemTime},
 };
+pub use token::{
+    ALIAS_PAGE_BYTES, AliasPage, LIVE_CURSOR_BYTES, LiveCursor, MAX_READ_PAGE_BYTES, PagePosition,
+    PageShape, ReadPage, TokenError,
+};
 use tokio::{
     net::UnixStream,
     runtime::{Builder, Runtime},
     sync::oneshot,
+};
+pub use versions::{
+    HEADS_PER_PAGE, Held, NoSuchPage, VersionError, VersionLimits, Versions, fingerprint,
 };
 
 /// Inputs fixed for one host lifetime.
