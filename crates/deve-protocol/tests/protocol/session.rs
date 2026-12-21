@@ -347,7 +347,7 @@ fn whole_text_follows_host_limits() {
 #[test]
 fn creating_keys() {
     let mut s = fresh();
-    local(&mut s, "frontier.begin", frontier(4, 1));
+    let open = local(&mut s, "frontier.begin", frontier(4, 1))["result"]["upload_id"].clone();
     let mut cmd = wrapper();
     cmd["creating_key"] = key(OTHER);
     for (name, value) in [
@@ -393,6 +393,24 @@ fn creating_keys() {
         s.host_mut().jobs.pop().unwrap().method(),
         Some(Method::Command(_))
     ));
+    // The refusals left the open Frontier whole: it still takes its part and
+    // reaches the host with the bytes sent before them.
+    let args = json!({"upload_id":open,"index":0,"data":"YWJjZA=="});
+    assert_eq!(
+        local(&mut s, "frontier.part", args)["result"]["received"],
+        1
+    );
+    send(
+        &mut s,
+        &msg("f", "frontier.finish", json!({"upload_id":open})),
+    );
+    let payload = s.host_mut().payloads.pop().unwrap();
+    assert_eq!(payload.identity(), Identity::Frontier([0; 32]));
+    assert_eq!(payload.bytes(), b"abcd");
+    assert_eq!(
+        s.host_mut().jobs.pop().unwrap().method(),
+        Some(Method::FrontierFinish)
+    );
 }
 
 fn answer(t: Ticket) -> Answer {
