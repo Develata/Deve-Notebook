@@ -128,6 +128,9 @@ pub struct Env {
     pub runtime: Runtime,
     /// Credentials of the connected peer.
     pub peer_uid: fn(&UnixStream) -> io::Result<u32>,
+    /// Already bound listener for library callers. They own its pathname and
+    /// cleanup. The product always publishes its own checked endpoint.
+    pub listener: Option<std::os::unix::net::UnixListener>,
     /// Stale-socket replacement barrier.
     pub before_unlink: Box<dyn FnOnce() + Send>,
     /// Host barriers.
@@ -154,6 +157,7 @@ impl Env {
                 .enable_time()
                 .build()?,
             peer_uid: |stream| Ok(stream.peer_cred()?.uid()),
+            listener: None,
             before_unlink: Box::new(|| {}),
             hooks: Arc::new(()),
         })

@@ -132,6 +132,10 @@ pub(super) fn run(config: Config, env: Env, pipe: &mut Pipe) -> Result<(), RunEr
     };
     let mut worker = Worker::start(engine, host_key, hooks.clone())
         .map_err(|e| io_failure("Worker::start", e))?;
+    let remove = |meta: Option<&std::fs::Metadata>| match meta {
+        Some(meta) => endpoint::remove_if_same(&path, meta.dev(), meta.ino()),
+        None => Ok(false),
+    };
     let publish = || -> Result<_, Refusal> {
         hooks.reached(Point::BeforePublish);
         let checked = endpoint::check(&runtime_dir, uid())?;
@@ -141,7 +145,14 @@ pub(super) fn run(config: Config, env: Env, pipe: &mut Pipe) -> Result<(), RunEr
                 io::Error::from_raw_os_error(libc::ESTALE),
             ));
         }
-        let (listener, meta) = endpoint::publish_tracked(&checked, &name, env.before_unlink)?;
+        let (listener, meta) = match env.listener {
+            Some(listener) => (listener, None),
+            None => {
+                let (listener, meta) =
+                    endpoint::publish_tracked(&checked, &name, env.before_unlink)?;
+                (listener, Some(meta))
+            }
+        };
         let _entered = env.runtime.enter();
         match listener
             .set_nonblocking(true)
@@ -149,7 +160,7 @@ pub(super) fn run(config: Config, env: Env, pipe: &mut Pipe) -> Result<(), RunEr
         {
             Ok(listener) => Ok((listener, meta)),
             Err(e) => {
-                endpoint::remove_if_same(&path, meta.dev(), meta.ino())?;
+                remove(meta.as_ref())?;
                 Err(Refusal::io(&path, e))
             }
         }
@@ -168,7 +179,7 @@ pub(super) fn run(config: Config, env: Env, pipe: &mut Pipe) -> Result<(), RunEr
     hooks.reached(Point::Published);
     if let Err(error) = hooks.before_ready() {
         drop(listener);
-        let _ = endpoint::remove_if_same(&path, meta.dev(), meta.ino());
+        let _ = remove(meta.as_ref());
         if worker.shutdown().is_err() {
             log.event(Event::CloseFailed);
         }
@@ -190,7 +201,7 @@ pub(super) fn run(config: Config, env: Env, pipe: &mut Pipe) -> Result<(), RunEr
         hooks.reached(Point::Ready);
         server.run(listener).await
     });
-    let removed = endpoint::remove_if_same(&path, meta.dev(), meta.ino());
+    let removed = remove(meta.as_ref());
     if matches!(removed, Ok(true)) {
         hooks.reached(Point::SocketRemoved);
     }

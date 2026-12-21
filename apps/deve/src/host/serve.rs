@@ -41,6 +41,18 @@ enum Wake {
     Accepted(io::Result<UnixStream>),
 }
 
+fn same_user(peer: u32) -> bool {
+    peer == uid()
+}
+
+#[test]
+fn ipc_peer_uid_refusal_decision() {
+    let local = uid();
+    assert!(same_user(local));
+    assert!(!same_user(local.wrapping_add(1)));
+    assert!(!same_user(local.wrapping_sub(1)));
+}
+
 async fn reject(stream: UnixStream, mut limits: HostLimits, hooks: &dyn super::Hooks) {
     limits.handshake_ms = 1000;
     let _ = server::reject(stream, &limits).await;
@@ -121,7 +133,7 @@ impl Server<'_> {
                 }
                 Wake::Accepted(Ok(stream)) => {
                     match (self.peer_uid)(&stream) {
-                        Ok(peer) if peer == uid() => (),
+                        Ok(peer) if same_user(peer) => (),
                         Ok(peer) => {
                             self.log.event(Event::Peer(peer));
                             continue;
