@@ -44,8 +44,10 @@ errno.workspace = true
 [dev-dependencies]
 # Enables this crate's own `testkit` for its tests and unit tests, as deve-core does.
 # Without `default-features = false` it would also turn `owner` on under
-# `--no-default-features`.
-deve = { path = ".", default-features = false, features = ["testkit"] }
+# `--no-default-features`. Under its own name, `--features deve/owner` would
+# select a feature of this dependency, which the build edges leave out, and
+# `owner` would silently stay off; `deve_app` is also the library's name.
+deve_app = { package = "deve", path = ".", default-features = false, features = ["testkit"] }
 deve-core = { workspace = true, features = ["testkit"] }
 deve-ledger = { workspace = true, features = ["testkit"] }
 tokio = { workspace = true, features = ["test-util", "io-util"] }

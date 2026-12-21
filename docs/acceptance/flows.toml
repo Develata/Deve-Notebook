@@ -2010,13 +2010,13 @@ external = { artifact = "target/acceptance/{source_sha}/p5-6/deve_core_product_l
 
 [[flows]]
 id = "deve_product_lint"
-outcome = "deve's library and binary build and lint warning-free in their product configuration, without testkit, which its self dev-dependency enables in every build that includes test targets."
+outcome = "deve's library and binary type-check and lint warning-free in their product configuration, without testkit, which its self dev-dependency enables in every build that includes test targets."
 surface = "external"
 audience = "both"
 phase = "2"
 due = "P6"
 spec = "docs/work/2-p6.md#Part 5a, the test seams of Env behind testkit (2026-12-21)"
-quote = "builds and lints warning-free without `testkit`"
+quote = "type-checks and lints warning-free without `testkit`"
 covers = ["deve"]
 state = "required"
 mode = "automated"

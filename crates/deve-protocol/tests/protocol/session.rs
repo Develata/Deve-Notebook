@@ -347,7 +347,15 @@ fn whole_text_follows_host_limits() {
 #[test]
 fn creating_keys() {
     let mut s = fresh();
-    let open = local(&mut s, "frontier.begin", frontier(4, 1))["result"]["upload_id"].clone();
+    let mut f = frontier(36, 9);
+    f["digest"] = json!("11".repeat(32));
+    let open = local(&mut s, "frontier.begin", f)["result"]["upload_id"].clone();
+    // One head: the count 1, then four bytes of it.
+    let first = json!({"upload_id":open,"index":0,"data":"AAAAAQ=="});
+    assert_eq!(
+        local(&mut s, "frontier.part", first)["result"]["received"],
+        1
+    );
     let mut cmd = wrapper();
     cmd["creating_key"] = key(OTHER);
     for (name, value) in [
@@ -393,20 +401,25 @@ fn creating_keys() {
         s.host_mut().jobs.pop().unwrap().method(),
         Some(Method::Command(_))
     ));
-    // The refusals left the open Frontier whole: it still takes its part and
-    // reaches the host with the bytes sent before them.
-    let args = json!({"upload_id":open,"index":0,"data":"YWJjZA=="});
-    assert_eq!(
-        local(&mut s, "frontier.part", args)["result"]["received"],
-        1
-    );
+    // The refusals left the open Frontier whole: the part sent before them is
+    // still held, the rest follow in order, and the host gets the bytes and the
+    // digest that were sent.
+    for index in 1..9 {
+        let args = json!({"upload_id":open,"index":index,"data":"YWJjZA=="});
+        assert_eq!(
+            local(&mut s, "frontier.part", args)["result"]["received"],
+            index + 1
+        );
+    }
     send(
         &mut s,
         &msg("f", "frontier.finish", json!({"upload_id":open})),
     );
     let payload = s.host_mut().payloads.pop().unwrap();
-    assert_eq!(payload.identity(), Identity::Frontier([0; 32]));
-    assert_eq!(payload.bytes(), b"abcd");
+    assert_eq!(payload.identity(), Identity::Frontier([0x11; 32]));
+    let mut bytes = vec![0, 0, 0, 1];
+    bytes.extend(b"abcd".repeat(8));
+    assert_eq!(payload.bytes(), bytes);
     assert_eq!(
         s.host_mut().jobs.pop().unwrap().method(),
         Some(Method::FrontierFinish)
