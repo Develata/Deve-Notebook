@@ -6,6 +6,7 @@ use super::disk::{ReadRows, Tab, heads_prefix};
 use super::{Clock, Result, Settlement, Store, StoreError, engine};
 use crate::Response;
 use deve_crdt::text::{EgWalkerText, TextReplica, VisibleChange, to_string};
+use deve_crdt::tree::MoveTree;
 use deve_model::{BranchId, DocId, OpId, RepoId, Target};
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 use std::cell::Cell;
@@ -356,6 +357,13 @@ impl MetricsReader {
             std::hint::black_box(&visible);
             (JudgingReplica(text), loaded, materialized)
         })
+    }
+
+    /// Loads a separate cold copy of the judging tree from one committed
+    /// snapshot. Dropping the result frees its own heap.
+    pub fn load_judging_tree(&self) -> Result<MoveTree> {
+        self.0
+            .read(|rows| engine::load_tree(rows, &self.0.versions, Target::Tree))
     }
 
     fn read_text<T>(

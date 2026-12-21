@@ -462,3 +462,185 @@ with `NAME IMAGE VOLUME WORKER_RECEIPT REPORT NEW_EVIDENCE_DIR [ROW]`.
 Pass a row name to retry one measurement. Each retry needs a new NAME and
 evidence directory. The old NAME reuses the on-volume work paths, where
 `create_dir` fails closed.
+
+## P5-7 engine measurements
+
+The optional `engine` feature brings in `deve-core` to exercise real commands
+and views. Its testkit provides candidate diff limits, phase observations and
+counters. The feature also enables P2d's store metrics. Build this package by
+itself. Never combine it with a product build. The ordinary bench remains
+the default binary.
+
+```sh
+DEVE_BUILD_COMMIT=$(git rev-parse HEAD) cargo run --locked --release \
+  -p deve-proto-bench --features engine --bin p5 -- \
+  tables --seed 182 --smoke --out /tmp/p5-tables-smoke.json
+```
+
+Use `a3`, `charge`, `peaks`, `diff`, `hidden_order` or `tables`. The launcher
+checks the embedded build SHA, runs one child at a time, and writes the
+combined JSON only after all cases succeed. Each store is generated in a
+fresh temporary directory. A process peak includes setup and observation
+overhead. The allocator reports bytes, Linux reports `VmHWM` in bytes and
+Darwin reports `ru_maxrss` in bytes. Each child uses the production redb
+cache. The per-child budget fields are bytes. The calibration uses 96 MiB
+per cache, with the resident MAIN tree charged separately. These are
+experimental settings. Reserve full runs (omit `--smoke`) for a quiet window.
+
+Default paths use the workspace root and the embedded `DEVE_BUILD_COMMIT`.
+
+| Run | Default JSON |
+| --- | --- |
+| Full scenario, including plain `diff` | `target/acceptance/{source_sha}/p5/<scenario>.json` |
+| Full `diff --grid` | `target/acceptance/{source_sha}/p5/diff-grid.json` |
+| Smoke scenario | `target/p5-smoke/{source_sha}/<scenario>.json` |
+| `diff --grid --smoke` | `target/p5-smoke/{source_sha}/diff-grid.json` |
+
+`--out` overrides the default. Smoke runs reject destinations under
+`target/acceptance`. A smoke verdict covers only the small workload.
+The engine smoke tests use Python 3.11+ (`tomllib`
+and `hashlib`) to check the matrix contracts and executable digest without
+adding a Cargo dependency or writing to the acceptance path.
+
+`command` records the launcher's argv, including argv[0]. `exit_code` is
+the success code returned after the write. `child_exit_codes` records
+observed statuses by case. Each scenario reports its sample unit in
+`workload`. Top-level times are nanoseconds and peaks are bytes.
+`allocator_peak` takes the maximum live heap across command windows,
+including page reads and the post-redo cold load in `peaks`. The per-case
+`allocation_peaks` in `charge` cover the commit or the maximum over Move,
+invisible Move, Undo and rollback. Tree export and the separate two-map
+control retain their own reports. Resident data counts in each window.
+`allocator_run_peak_including_setup` takes the maximum of the children's
+`allocator_run_peak_bytes`. It and `vmhwm.bytes` include setup and validation.
+`joint_peak` measures the failed trial with the preview live, by tree case.
+`phase_timings` and the replay entry in `diff_trace` use JSON Pointers
+into `cases` to avoid duplicating detailed reports.
+
+- `a3 --pin` includes candidate six-element rows in judging, command and
+  view order, each with scan then feed totals. Only cold and stale rows
+  are candidates. The pin table is empty pending the merged-source run.
+  The stale path retains one saved B and deliberately misses a publication
+  before checking the live proof and reloading the tip. Only the tip read
+  is timed in `reads`. The saved B read still counts toward view hits and
+  the live proof is checked before starting the timer. Each measured append
+  must produce one load with an old proof. Command scans on that path include
+  the single tree row. Violation checks and the warm replay/log-read gate
+  include warm-up. Hit minima, timing samples and pins cover measured appends.
+  With `--smoke --seed 182`, each of `--mutant forced-cold`, `--mutant warmup-read`
+  (one cold fixed read during warm-up) and `--mutant drop-stale` (evict the
+  last stale entry before the tip read) must fail.
+- `charge` compares replica charges with heap freed on dropping a separately
+  loaded replica. It measures one MAIN commit with 1, 3 or 10 live branch
+  views. The tree cases report the MAIN view (`main`) and the judging tree
+  (`judging`) apart. The judging tree has no charge, so it has freed bytes
+  only. Every op of these fixtures is on MAIN, so the judging copy and the
+  MAIN view hold the same ops. An op private to another branch would be in
+  the judging copy only.
+  The tree test measures the actual Events phase and a separate
+  two-map copy control. The failed two-op trial uses the testkit writer cut
+  to keep a real tree preview alive across restore.
+- `peaks` consumes inline receipt data and fetches all omitted pages.
+  After timing, `repeated_missing` validates inline bytes or re-reads one
+  64 KiB page at a time, dropping it before fetching the next. Page cuts
+  may split any field. The fixture has four singleton frontiers, empty
+  surviving segments and fixed 233-byte hunks. The reader checks both
+  counts and each splice, then frames each hunk with the original header
+  for the ledger's complete-value decoder. Every index, deleted ID and
+  anchor must match, including across page cuts. Truncation and trailing
+  bytes fail. Validation retains one page and one hunk at a time.
+  The smoke case uses 1,025 hunks to exercise paging.
+  The preflight transient peak includes the temporary ID set and other
+  scratch space. The extra admission-record reads on public reach queries
+  are inferred from the checks for distinct IDs. The public API supplies
+  no direct counter for those record reads.
+- `diff` defaults to the middle candidate (3,000 and 10,000,000) plus two
+  forced fallbacks. `--grid` sweeps all nine pairs of D in {1000, 3000, 10000}
+  and W in {10⁶, 10⁷, 10⁸}. Smoke grid uses D in {16, 48, 160} and W in
+  {100, 1000, 10000}, running `joint`, `shifted` and `probes` for each pair.
+  The engine discards the search trace. Its trace fields come from a
+  separate call to the same diff on identical strings before store setup.
+  Command phases come from the real stale whole-draft edit with C extended
+  by one trailing character. The trace case reads JSON from `traces/` in the
+  working directory or, if absent, this crate. It hashes the original bytes,
+  replays converted events and compares consecutive changed transaction
+  snapshots (first three transactions per file in smoke). Without traces
+  the share is null.
+
+  The grid-only `shifted` case transforms `a^n` into `b^k a^n c^k` with
+  k = 128 (smoke 4) and n = ⌈W_max/k⌉ + k. Neither end trims. The length
+  gap 2k fits every D_max and rules out success before round 2k.
+  For t = 0,…,k−1 in round k+t, diagonal t−k can enter the run at (t,k).
+  Its down predecessor spent t deletions and k−1 insertions with no matches.
+  Its right predecessor either does not exist or already reached the end
+  of the base on the preceding long snake. This charges n−t matches per
+  diagonal until stopped. Their sum alone exceeds W_max by round 2k−1.
+
+  The second grid-only case, `probes`, transforms `b^k a^n c^(D-k)` into
+  `a^n`. Write D and W for the two limits and T(d) = (d+1)(d+2)/2.
+  Neither end trims. The length gap D passes precheck and delays success
+  until at least round D, diagonal D. Since n > D, all rounds have full
+  width. The search charges a probe even for a diagonal with no point.
+
+  With fewer than k right moves, the base still points into the b prefix.
+  At d = k+j the diagonal k−j has k right and j down moves. Its right
+  predecessor reaches (k−1,j) without matches. Its down predecessor is
+  absent for j = 0 and otherwise has already exhausted the draft. The
+  probe therefore reaches (k,j) and matches n−j scalars. With more than k
+  right moves a reachable point has already exhausted the draft, so no
+  other probe adds matches. The diagonal is j places before the end of
+  round d, hence its one-based probe number is T(d)−j.
+
+  Use r = 1 for W ≤ T(D), otherwise r = max(2, ⌈W/16,000,000⌉).
+  Put t = r−1 and take the largest 1 ≤ k < D with k+t ≤ D and T(k) < W.
+  Set P = T(k+t)−t and n = max(D+1, ⌈(W+1−P+r·t/2)/r⌉).
+  Including probe P, work before its snake is A = P + t·n − t(t−1)/2.
+  For every grid pair the parameter test checks A ≤ W < A+n−t,
+  10P ≥ 9 min(T(D),W) and n+187 ≤ 16 MiB. Thus v1 refuses a snake
+  unit on that diagonal before success or the next round. When r > 1
+  the earlier snakes interleave with the last r rounds of probes.
+
+  The trace combines both units. `probe_units` and `snake_units` are
+  derived from the construction and checked against the stopping round,
+  diagonal and W. For `shifted` the corresponding probe is T(k+t)−k.
+  For both shapes a refused probe would fall short of A, and a completed
+  snake would cost at least A+n−t. Snake units equal actual W less probes.
+  Any shortfall or stop other than `WMax` for either shape aborts publication,
+  as exercised by `diff --grid --smoke --seed 182 --mutant cap-w`.
+
+  Grid `worst_search_ns` selects the slowest command search that exhausted
+  the pair's W. A slower unsaturated run appears under `slowest_observed`.
+  Plain `diff` reports its slowest observed search. Each time carries its
+  case, trace W and stop reason, ns per actual W, and absolute search and
+  command heap peaks. `working_peak_bytes` subtracts live bytes at middle
+  entry from the larger of the middle and search peaks.
+
+  `spec_rounds_bound_bytes` (also `rounds_bytes`) is 4 min(T(D),W).
+  `middle_bytes` counts four bytes per middle scalar. `excess_over_spec_bytes`
+  is the positive part of the working peak minus those two terms.
+  `working_bound_bytes` adds `round_metadata_bytes` to their sum. Capacity
+  is recomputed from the trace. v1 pushes only completed rounds, so the
+  count is d_stop for either fallback or d for success. On the pinned
+  64-bit build the vector starts empty, allocates four slots on first
+  push and doubles thereafter, at 24 bytes per slot. Precheck has no
+  working window. Every grid search at both scales must have a measured
+  peak within the corrected bound. `--mutant inflate-peak` raises the
+  measured `joint` peak above it and must prevent publication.
+- `hidden_order` counts visible intruders in the slot, with one additional
+  hidden target. Compare a resident full walker (two heads) with a linear
+  history that forces a whole-history rebuild before the slot call.
+  Each command must make one observed slot call.
+- `tables` measures a synthetic signed history, validates answer digests
+  across the rebuild, and reports redb table statistics, a single signed
+  append’s writes and rebuild writes.
+  M7 assigns final writes to durable owners. Rewritten pages and unreachable
+  last writes remain separate from the per-table figures.
+
+Times are monotonic nanoseconds. `ns` and hook counts include nested phases.
+`exclusive_ns` subtracts child intervals. `peak_bytes` includes nested high
+water marks, `peak_growth_bytes` subtracts live bytes at entry and
+`peak_over_end_bytes` subtracts live bytes at exit. Repeated phases sum
+durations and counts and take maxima of peaks. The writer interval runs
+from the first observed point through Commit End. `BuildAndLookup` starts
+at SavepointAfter and stops at preflight, refusal restore or receipt.
+`TreeRebuild` spans RestoreAfter to RestoreTreeInstall.

@@ -1,5 +1,7 @@
 //! Standalone P2d-3 measurements.
 
+#[cfg(any(feature = "engine", feature = "measurement-fixtures"))]
+pub(crate) mod a3;
 mod anchor;
 mod fixture;
 mod records;
@@ -33,7 +35,7 @@ fn machine_command(command: &str, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&result.stdout).trim().into())
 }
 
-fn machine() -> Result<Value> {
+pub(crate) fn machine() -> Result<Value> {
     Ok(json!({
         "os": machine_command("uname", &["-a"]),
         "hardware": machine_command("sysctl", &["-n", "machdep.cpu.brand_string"])
@@ -72,11 +74,29 @@ fn mark_invalid(value: &mut Value) {
     }
 }
 
-fn ns(value: Duration) -> u64 {
+pub(crate) fn ns(value: Duration) -> u64 {
     value.as_nanos() as u64
 }
 
-fn distribution(samples: &[u64]) -> Value {
+/// M7 attribution of each page's final write in one disposable store.
+#[cfg(feature = "engine")]
+pub(crate) fn page_report(path: &Path, trace: &deve_ledger::store::WriteTrace) -> Result<Value> {
+    let db = path.join(store_cut::DB);
+    let size = redb_header::read(&db)?.page_size;
+    let (totals, distinct) = writes::pages(trace, size);
+    let owners = redb_pages::Reader::open(&db, size)?.owners(distinct)?;
+    let counts = owners
+        .into_iter()
+        .map(|(name, pages)| (name, pages.len()))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let [calls, bytes, pages, distinct, rewritten, syncs] = totals;
+    Ok(
+        json!({"page_bytes":size,"writes":calls,"bytes":bytes,"pages_written":pages,
+        "distinct":distinct,"rewritten":rewritten,"syncs":syncs,"last_writes":counts}),
+    )
+}
+
+pub(crate) fn distribution(samples: &[u64]) -> Value {
     let Some(s) = crate::stats::percentiles(samples) else {
         return Value::Null;
     };

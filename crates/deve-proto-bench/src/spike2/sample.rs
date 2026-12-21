@@ -47,12 +47,17 @@ pub fn proc_memory(pid: u32) -> (Option<u64>, Option<u64>) {
     let Ok(text) = std::fs::read_to_string(format!("/proc/{pid}/status")) else {
         return (None, None);
     };
+    parse_proc_memory(&text)
+}
+
+/// Parse Linux resident peak and current bytes from a proc status snapshot.
+pub fn parse_proc_memory(text: &str) -> (Option<u64>, Option<u64>) {
     let field = |name: &str| {
         text.lines()
             .find_map(|l| l.strip_prefix(name))
             .and_then(|r| r.trim().strip_suffix("kB"))
             .and_then(|v| v.trim().parse::<u64>().ok())
-            .map(|k| k * 1024)
+            .and_then(|k| k.checked_mul(1024))
     };
     (field("VmHWM:"), field("VmRSS:"))
 }
