@@ -108,6 +108,8 @@ fn open_locked(
     let db = connect_existing(
         directory,
         lock,
+        #[cfg(feature = "testkit")]
+        options.lock_fault,
         #[cfg(any(feature = "testkit", feature = "store-metrics"))]
         &io,
     )?;
@@ -172,6 +174,7 @@ fn open_locked(
         stopped: Default::default(),
         hot: super::hot::Hot::new(options.replica_budget),
         command_reads: Default::default(),
+        anchor_timer: None,
         #[cfg(feature = "testkit")]
         settlement_fault: Default::default(),
         #[cfg(feature = "testkit")]
@@ -205,6 +208,7 @@ fn open_locked(
 fn connect_existing(
     directory: &Path,
     lock: File,
+    #[cfg(feature = "testkit")] lock_fault: Option<super::LockFault>,
     #[cfg(any(feature = "testkit", feature = "store-metrics"))] io: &std::sync::Arc<
         super::backend::Counts,
     >,
@@ -225,6 +229,8 @@ fn connect_existing(
     super::crash::barrier(Point::RedbOpenBefore);
     let db = connect(
         file,
+        #[cfg(feature = "testkit")]
+        lock_fault,
         #[cfg(any(feature = "testkit", feature = "store-metrics"))]
         io,
     )?;
@@ -273,6 +279,8 @@ pub(super) fn recover(directory: &Path, pin: RepoId, options: Options<'_>) -> Re
     let db = connect_existing(
         &directory,
         publication_lock(&directory)?,
+        #[cfg(feature = "testkit")]
+        options.lock_fault,
         #[cfg(any(feature = "testkit", feature = "store-metrics"))]
         &Default::default(),
     )?;
@@ -298,6 +306,7 @@ pub(super) fn recover(directory: &Path, pin: RepoId, options: Options<'_>) -> Re
 
 fn connect(
     file: File,
+    #[cfg(feature = "testkit")] lock_fault: Option<super::LockFault>,
     #[cfg(any(feature = "testkit", feature = "store-metrics"))] io: &std::sync::Arc<
         super::backend::Counts,
     >,
@@ -306,15 +315,22 @@ fn connect(
     #[cfg(feature = "testkit")]
     super::crash::barrier(Point::LockProbeBefore);
     let lock = || {
-        if !backend
-            .try_lock_range(Unbounded, Unbounded)
-            .map_err(|e| StoreError::LocksUnsupported(e.into()))?
-        {
+        let try_lock = || backend.try_lock_range(Unbounded, Unbounded);
+        #[cfg(feature = "testkit")]
+        let try_lock = || match lock_fault {
+            Some(super::LockFault::Lock) => Err(io::Error::other("injected lock error").into()),
+            _ => try_lock(),
+        };
+        if !try_lock().map_err(|e| StoreError::LocksUnsupported(e.into()))? {
             return Err(StoreError::StoreLocked);
         }
-        backend
-            .unlock_range(Unbounded, Unbounded)
-            .map_err(|e| StoreError::LocksUnsupported(e.into()))?;
+        let unlock = backend.unlock_range(Unbounded, Unbounded);
+        #[cfg(feature = "testkit")]
+        let unlock = match lock_fault {
+            Some(super::LockFault::Unlock) => Err(io::Error::other("injected unlock error").into()),
+            _ => unlock,
+        };
+        unlock.map_err(|e| StoreError::LocksUnsupported(e.into()))?;
         #[cfg(feature = "testkit")]
         super::crash::barrier(Point::LockProbeAfter);
         Ok(())
@@ -367,6 +383,8 @@ fn initialize(
     let temp = Temp(path);
     let db = connect(
         file,
+        #[cfg(feature = "testkit")]
+        options.lock_fault,
         #[cfg(any(feature = "testkit", feature = "store-metrics"))]
         &Default::default(),
     )?;

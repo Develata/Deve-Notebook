@@ -1,0 +1,215 @@
+//! Single-store Unix host. The process entry owns the umask and panic hook.
+mod answer;
+mod boot;
+mod engine;
+pub mod log;
+mod serve;
+mod signals;
+
+use deve_ledger::store::{Options, StoreError};
+use deve_model::{RepoId, wire::StartFailure};
+use deve_protocol::limits::HostLimits;
+use std::{
+    io::{self, Write},
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
+use tokio::{
+    net::UnixStream,
+    runtime::{Builder, Runtime},
+    sync::oneshot,
+};
+
+/// Inputs fixed for one host lifetime.
+#[derive(Clone)]
+pub struct Config {
+    /// Existing store directory.
+    pub store: PathBuf,
+    /// External repository pin.
+    pub repo: RepoId,
+    /// Directory containing device.key.
+    pub device_dir: PathBuf,
+    /// Only the account default may be created.
+    pub runtime_dir: Option<PathBuf>,
+    /// Admission and transport bounds.
+    pub limits: HostLimits,
+    /// Enable idle shutdown.
+    pub spawned: bool,
+    /// Continuous time without connections or work.
+    pub idle: Duration,
+    /// Shared deadline for flushing replies and closing transports.
+    pub drain: Duration,
+}
+
+impl Config {
+    /// A manually started host with provisional transport and drain limits.
+    pub fn new(store: PathBuf, repo: RepoId, device_dir: PathBuf) -> Self {
+        Self {
+            store,
+            repo,
+            device_dir,
+            runtime_dir: None,
+            limits: HostLimits::default(),
+            spawned: false,
+            idle: Duration::from_secs(600),
+            drain: Duration::from_secs(5),
+        }
+    }
+}
+
+/// One stop request.
+pub enum Stop {
+    /// Use in a dedicated process, before starting other threads. It owns
+    /// SIGTERM, SIGINT and SIGHUP for the whole process: it resets their
+    /// dispositions to the default, so that an inherited SIG_IGN can neither
+    /// discard a stop nor the waiter's own wake, and it leaves them blocked on
+    /// the calling thread until the process exits.
+    Signals,
+    /// Sending or dropping the sender stops the host.
+    Channel(oneshot::Receiver<()>),
+}
+
+/// Synchronous barriers for observing lifecycle and dispatch ordering.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
+#[non_exhaustive]
+pub enum Point {
+    Arguments,
+    Device,
+    Opening,
+    StoreOpened,
+    EngineBuilt,
+    BeforePublish,
+    Published,
+    Ready,
+    Draining,
+    SocketRemoved,
+    Closed,
+    IdleArmed,
+    IdleExpired,
+    Reserved,
+    Rejected,
+    Queued,
+    Status,
+    BindQueued,
+    SessionOpened,
+    SessionSwitched(u64),
+    Disconnected,
+    Dropped,
+    Halt(u64),
+    Answer(u64),
+    Bound(u64),
+    Close(u64),
+}
+
+/// Called on the thread reaching each point.
+pub trait Hooks: Send + Sync {
+    /// A test can block here until its observer has inspected the state.
+    fn reached(&self, point: Point);
+    /// Final entry-specific preparation after publication, before announcing ready.
+    fn before_ready(&self) -> io::Result<()> {
+        Ok(())
+    }
+}
+impl Hooks for () {
+    fn reached(&self, _: Point) {}
+}
+
+/// Runtime services, explicitly supplied even in tests.
+pub struct Env {
+    /// Ledger startup policy.
+    pub options: Options<'static>,
+    /// Unix milliseconds, or None if unavailable.
+    pub clock: Box<dyn Fn() -> Option<u64> + Send + Sync>,
+    /// Optional JSON-lines startup reports.
+    pub pipe: Option<Box<dyn Write + Send>>,
+    /// Best-effort local startup diagnostics, never sent over the wire.
+    pub diagnostics: Box<dyn Write + Send>,
+    /// Shutdown source.
+    pub stop: Stop,
+    /// Current-thread runtime with I/O and time enabled.
+    pub runtime: Runtime,
+    /// Credentials of the connected peer.
+    pub peer_uid: fn(&UnixStream) -> io::Result<u32>,
+    /// Already bound listener for library callers. They own its pathname and
+    /// cleanup. The product always publishes its own checked endpoint.
+    pub listener: Option<std::os::unix::net::UnixListener>,
+    /// Stale-socket replacement barrier.
+    pub before_unlink: Box<dyn FnOnce() + Send>,
+    /// Host barriers.
+    pub hooks: Arc<dyn Hooks>,
+}
+impl Env {
+    /// Construct the dedicated host's services. The entry supplies its pipe.
+    pub fn product() -> io::Result<Self> {
+        Ok(Self {
+            options: Options::default(),
+            clock: Box::new(|| {
+                SystemTime::now()
+                    .duration_since(SystemTime::UNIX_EPOCH)
+                    .ok()?
+                    .as_millis()
+                    .try_into()
+                    .ok()
+            }),
+            pipe: None,
+            diagnostics: Box::new(io::stderr()),
+            stop: Stop::Signals,
+            runtime: Builder::new_current_thread()
+                .enable_io()
+                .enable_time()
+                .build()?,
+            peer_uid: |stream| Ok(stream.peer_cred()?.uid()),
+            listener: None,
+            before_unlink: Box::new(|| {}),
+            hooks: Arc::new(()),
+        })
+    }
+}
+
+/// The first startup refusal or a failure after publication.
+#[derive(Debug, thiserror::Error)]
+pub enum RunError {
+    /// Also reported on the readiness pipe.
+    #[error("host start failed: {failure:?}")]
+    Start {
+        /// Public failure, unchanged on the pipe.
+        failure: StartFailure,
+        /// Local context for steps without a distinct wire code.
+        cause: Option<String>,
+    },
+    /// Listener failure.
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    /// Socket removal failed.
+    #[error(transparent)]
+    Remove(#[from] crate::endpoint::Refusal),
+    /// Store failure while serving or closing.
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
+impl From<StartFailure> for RunError {
+    fn from(failure: StartFailure) -> Self {
+        Self::Start {
+            failure,
+            cause: None,
+        }
+    }
+}
+
+/// Run to completion on the calling thread, outside any async runtime.
+/// The entry must have a private umask (0077) before starting the host.
+pub fn run(config: Config, mut env: Env) -> Result<(), RunError> {
+    let mut pipe = boot::Pipe(env.pipe.take());
+    let mut diagnostics = std::mem::replace(&mut env.diagnostics, Box::new(io::sink()));
+    let result = boot::run(config, env, &mut pipe);
+    if let Err(RunError::Start { failure, cause }) = &result {
+        if let Some(cause) = cause {
+            let _ = writeln!(diagnostics, "deve host: {cause}").and_then(|()| diagnostics.flush());
+        }
+        pipe.send(deve_model::wire::PipeEvent::Failed(failure.clone()));
+    }
+    result
+}

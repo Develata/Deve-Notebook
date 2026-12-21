@@ -45,7 +45,9 @@ pub use codec::ReceiptState;
 pub use command::with_command_parked;
 pub use command::{AliasChange, CommandSettlement, DeviceSignError, FramePlan, Prepared};
 pub use command_cut::{AdmittedHeader, AdmittedKind, CommandCut, CommandReads};
-pub use commits::{Admission, CommitInfo, DeliveryPosition, LiveCut, LiveCutInvalid};
+pub use commits::{
+    Admission, CommitInfo, DeliveryHeads, DeliveryPosition, DeliveryStep, LiveCut, LiveCutInvalid,
+};
 #[cfg(feature = "testkit")]
 pub use crash::{
     CrashContent, CrashCut, CrashEvent, HookCounts, Point, StoreInspection, inspect_store_copy,
@@ -76,8 +78,8 @@ pub use testkit::profile::{LoadProfile, UndoReplay};
 pub(crate) use testkit::stored_row_predicate;
 #[cfg(feature = "testkit")]
 pub use testkit::{
-    Counters, JudgmentWork, KernelQuestion, QueryKind, QueryObservation, SettlementFault,
-    ViewUpdateFault, ViewUpdatePoint, with_view_update_fault,
+    Counters, JudgmentWork, KernelQuestion, LockFault, QueryKind, QueryObservation,
+    SettlementFault, ViewUpdateFault, ViewUpdatePoint, with_view_update_fault,
 };
 pub use view_replica::{TextView, TreeView, ViewReplayWork};
 
@@ -313,6 +315,9 @@ pub struct Options<'a> {
     /// Counts A3 work from the initial load on this handle.
     #[cfg(feature = "testkit")]
     pub a3_counting: bool,
+    /// Simulates a file that fails the lock probe on create, open or recovery.
+    #[cfg(feature = "testkit")]
+    pub lock_fault: Option<LockFault>,
     /// Retention policy for the local delivery history.
     pub delivery: DeliveryBudget,
     /// Estimated byte budget for resident judging replicas. Zero disables caching.
@@ -331,6 +336,8 @@ impl Default for Options<'_> {
             simulated: &[],
             #[cfg(feature = "testkit")]
             a3_counting: false,
+            #[cfg(feature = "testkit")]
+            lock_fault: None,
             delivery: DeliveryBudget::default(),
             replica_budget: 0,
             entropy: lifecycle::os_entropy,
@@ -358,6 +365,7 @@ pub struct Store {
     stopped: Arc<stop::Stop>,
     hot: hot::Hot,
     command_reads: command_cut::ReadCounters,
+    anchor_timer: Option<settlement::AnchorTimer>,
     #[cfg(feature = "testkit")]
     settlement_fault: testkit::Fault,
     #[cfg(feature = "testkit")]
@@ -617,6 +625,7 @@ impl Store {
                 limits: self.limits,
                 budget: self.budget,
                 stop: &self.stopped,
+                anchor_timer: None,
                 #[cfg(feature = "testkit")]
                 observations: &self.observations,
                 #[cfg(feature = "store-metrics")]

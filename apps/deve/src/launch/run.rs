@@ -1,0 +1,524 @@
+use super::{Child, Decision, FinalError, Observation, Poll, State, TimeoutReason, step};
+use crate::endpoint::{self, SocketName};
+use deve_model::{
+    RepoId, json,
+    wire::{
+        Bytes, Call, ClientInfo, EndpointReason, Error, Hello, IncompatibleReason, MESSAGE_BYTES,
+        PipeEvent, StartFailure,
+    },
+};
+use deve_protocol::{
+    client::{Client, Failure, Response},
+    limits::HostLimits,
+    transport,
+};
+use std::{
+    ffi::OsStr,
+    fs::File,
+    future::{pending, poll_fn},
+    io::{self, Read},
+    os::unix::{ffi::OsStrExt, process::CommandExt},
+    path::{Path, PathBuf},
+    pin::pin,
+    process::{self, Command, ExitStatus, Stdio},
+    time::Duration,
+};
+use tokio::{
+    net::{UnixStream, unix::pipe::Receiver},
+    time::{Instant, sleep, timeout_at},
+};
+
+/// One launch, including all attempts to contact or start a host.
+#[derive(Clone)]
+pub struct Config {
+    /// Repository pin.
+    pub repo: RepoId,
+    /// Raw bytes of the resolved store path, exactly as in hello. Empty
+    /// means resolution failed and only the child's diagnosis is available.
+    pub instance: Bytes,
+    /// None uses the OS account's default. Only the host creates it.
+    pub runtime_dir: Option<PathBuf>,
+    /// Total time budget.
+    pub deadline: Duration,
+    /// Delay between endpoint probes.
+    pub poll_interval: Duration,
+    /// Delay before the first replacement.
+    pub backoff: Duration,
+    /// Multiplier applied after each backoff.
+    pub growth: u32,
+    /// Maximum backoff delay.
+    pub max_backoff: Duration,
+    /// Maximum time for one connect, upgrade and hello together.
+    pub attempt_timeout: Duration,
+    /// Client transport limits.
+    pub limits: HostLimits,
+    /// Expected peer UID.
+    pub uid: u32,
+    /// Protocol version and capabilities to negotiate.
+    pub hello: Hello<'static>,
+}
+
+impl Config {
+    /// A v1 client with provisional polling and transport limits.
+    pub fn new(repo: RepoId, instance: Bytes, uid: u32, deadline: Duration) -> Self {
+        Self {
+            repo,
+            instance,
+            uid,
+            deadline,
+            runtime_dir: None,
+            poll_interval: Duration::from_millis(50),
+            backoff: Duration::from_millis(100),
+            growth: 2,
+            max_backoff: Duration::from_secs(2),
+            attempt_timeout: Duration::from_secs(5),
+            limits: HostLimits::default(),
+            hello: Hello {
+                version: 1,
+                client: ClientInfo {
+                    name: "deve".into(),
+                    version: env!("CARGO_PKG_VERSION").into(),
+                },
+                required_capabilities: Default::default(),
+            },
+        }
+    }
+}
+
+/// Process entry supplied by the caller.
+pub struct Env {
+    /// Build the detached host command, including its arguments.
+    pub child: Box<dyn FnMut() -> Command>,
+}
+
+/// Terminal result of a failed start.
+#[derive(Debug, thiserror::Error)]
+pub enum StartError {
+    /// The endpoint answered but cannot be used.
+    #[error("host rejected: {0:?}")]
+    Final(FinalError),
+    /// Full structured startup refusal.
+    #[error("host start failed: {failure:?}")]
+    Failed {
+        /// Complete pipe report.
+        failure: StartFailure,
+        /// Last 4 KiB of this attempt's standard error, if any.
+        diagnostic: Option<String>,
+    },
+    /// A child reported contention and no host answered by the deadline.
+    #[error("StoreLocked")]
+    StoreLocked,
+    /// No successful hello in time.
+    #[error("HostStartTimeout: {reason:?}")]
+    HostStartTimeout {
+        /// Last progress under the shared deadline.
+        reason: TimeoutReason,
+        /// Last 4 KiB of this attempt's standard error, if any.
+        diagnostic: Option<String>,
+    },
+    /// Two consecutive unexpected exits.
+    #[error("HostDied: {status}")]
+    HostDied {
+        /// Last unexpected exit.
+        status: ExitStatus,
+        /// Last 4 KiB of this attempt's standard error, if any.
+        diagnostic: Option<String>,
+    },
+    /// Local I/O or an unusable protocol response.
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
+
+type Connection = Client<UnixStream>;
+
+async fn hello(
+    stream: UnixStream,
+    config: &Config,
+    connected: &mut Option<Connection>,
+) -> Result<Poll, Failure> {
+    let mut client =
+        Client::connect(stream, &config.limits, config.repo, config.instance.clone()).await?;
+    match client.call(&Call::Hello(config.hello.clone())).await? {
+        Response::Result(_) => {
+            *connected = Some(client);
+            Ok(Poll::HelloByDeadline)
+        }
+        Response::Error(Error::IncompatibleClient(detail)) => {
+            Ok(Poll::Final(match detail.reason {
+                IncompatibleReason::Version(_) => FinalError::Version,
+                IncompatibleReason::Capability(_) => FinalError::Capability,
+            }))
+        }
+        Response::Error(_) => Err(Failure::Protocol),
+    }
+}
+
+async fn probe(
+    config: &Config,
+    dir: &Path,
+    name: &SocketName,
+    connected: &mut Option<Connection>,
+) -> Result<Option<Poll>, StartError> {
+    if config.instance.0.is_empty() {
+        // Resolution failed. Only the child can diagnose startup, never
+        // connect to a guessed name.
+        return Ok(Some(Poll::Missing));
+    }
+    let path = match endpoint::socket_path(dir, name) {
+        Ok(path) => path,
+        // The default directory's parent may not exist until spawn.
+        Err(e)
+            if matches!(
+                e.reason,
+                EndpointReason::Missing | EndpointReason::NotADirectory
+            ) =>
+        {
+            return Ok(Some(Poll::Missing));
+        }
+        Err(e) => {
+            return Err(StartError::Failed {
+                failure: e.into(),
+                diagnostic: None,
+            });
+        }
+    };
+    let stream = match UnixStream::connect(path).await {
+        Ok(stream) => stream,
+        Err(e) => {
+            return match e.raw_os_error() {
+                Some(libc::ENOENT | libc::ENOTDIR) => Ok(Some(Poll::Missing)),
+                Some(libc::ECONNREFUSED) => Ok(Some(Poll::Refused)),
+                Some(libc::ECONNRESET | libc::ECONNABORTED) => Ok(Some(Poll::Disconnected)),
+                Some(libc::EACCES) => Err(StartError::Failed {
+                    failure: endpoint::Refusal::io(dir, e).into(),
+                    diagnostic: None,
+                }),
+                _ => Err(e.into()),
+            };
+        }
+    };
+    let peer = match stream.peer_cred() {
+        Ok(peer) => peer,
+        // On macOS the inline 503 can close the socket before LOCAL_PEERPID.
+        // Don't send, trust a reply or infer that the host needs replacing.
+        Err(e) if e.kind() == io::ErrorKind::NotConnected => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    if peer.uid() != config.uid {
+        return Ok(Some(Poll::Final(FinalError::Peer)));
+    }
+    use transport::Error as Transport;
+    Ok(Some(match hello(stream, config, connected).await {
+        Ok(result) => result,
+        Err(Failure::Identity) => Poll::Final(FinalError::Repository),
+        Err(Failure::Transport(Transport::Busy)) => Poll::ConnectionLimit,
+        Err(Failure::Transport(Transport::Timeout(_))) => return Ok(None),
+        Err(Failure::Transport(Transport::Closed | Transport::Socket(_))) => Poll::Disconnected,
+        Err(e) => return Err(io::Error::new(io::ErrorKind::InvalidData, e).into()),
+    }))
+}
+
+#[derive(Default)]
+struct Reports {
+    latest: Option<PipeEvent>,
+    line: Vec<u8>,
+}
+
+impl Reports {
+    // A partial line survives WouldBlock. Discard an oversized line through
+    // its newline, without retaining an unbounded buffer.
+    fn drain(&mut self, mut read: impl FnMut(&mut [u8]) -> io::Result<usize>) -> io::Result<bool> {
+        let mut buffer = [0; 4096];
+        loop {
+            let n = match read(&mut buffer) {
+                Ok(0) => return Ok(true),
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(false),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            };
+            for &byte in &buffer[..n] {
+                if byte == b'\n' {
+                    if self.line.len() <= MESSAGE_BYTES
+                        && let Ok(text) = str::from_utf8(&self.line)
+                        && let Ok(line) = json::pipe(text)
+                    {
+                        self.latest = Some(line.event);
+                    }
+                    self.line.clear();
+                } else if self.line.len() <= MESSAGE_BYTES {
+                    self.line.push(byte);
+                }
+            }
+        }
+    }
+}
+
+const TAIL: usize = 4096;
+
+// Keep the last attempt's tail through the mandatory post-exit poll. Stderr
+// activity never completes a wake, even on EOF or a read error.
+#[derive(Default)]
+struct Diagnostics {
+    pipe: Option<Receiver>,
+    bytes: std::collections::VecDeque<u8>,
+}
+
+impl Diagnostics {
+    fn append(&mut self, chunk: &[u8]) {
+        self.bytes
+            .drain(..(self.bytes.len() + chunk.len()).saturating_sub(TAIL));
+        self.bytes.extend(chunk);
+    }
+
+    async fn watch(&mut self, activity: impl Future<Output = io::Result<()>>) -> io::Result<()> {
+        let mut activity = pin!(activity);
+        poll_fn(|cx| {
+            if let std::task::Poll::Ready(result) = activity.as_mut().poll(cx) {
+                return std::task::Poll::Ready(result);
+            }
+            if let Some(pipe) = &self.pipe
+                && pipe.poll_read_ready(cx).is_ready()
+            {
+                // One chunk per poll so even a continuous writer cannot starve
+                // the deadline, exit check, hello or readiness report.
+                let mut buf = [0; TAIL];
+                match pipe.try_read(&mut buf) {
+                    Ok(0) => self.pipe = None,
+                    Ok(n) => self.append(&buf[..n]),
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                        ) => {}
+                    Err(_) => self.pipe = None,
+                }
+                cx.waker().wake_by_ref();
+            }
+            std::task::Poll::Pending
+        })
+        .await
+    }
+
+    fn finish(&mut self) -> Option<String> {
+        // A report can beat the reactor notification for an earlier write on
+        // fd 2. Snapshot bytes already queued, never wait for a writer or EOF.
+        if let Some(pipe) = self.pipe.take()
+            && let Ok(fd) = pipe.into_nonblocking_fd()
+        {
+            use std::os::fd::AsRawFd;
+            let mut available: libc::c_int = 0;
+            // SAFETY: fd owns a live pipe and FIONREAD writes one int.
+            #[allow(unsafe_code)]
+            unsafe {
+                libc::ioctl(fd.as_raw_fd(), libc::FIONREAD, &mut available);
+            }
+            let mut file = File::from(fd).take(available.max(0) as u64);
+            let mut buf = [0; TAIL];
+            while let Ok(n @ 1..) = file.read(&mut buf) {
+                self.append(&buf[..n]);
+            }
+        }
+        if self.bytes.is_empty() {
+            return None;
+        }
+        let mut text = String::from_utf8_lossy(self.bytes.make_contiguous()).into_owned();
+        if text.len() > TAIL {
+            text.drain(..text.ceil_char_boundary(text.len() - TAIL));
+        }
+        Some(text)
+    }
+}
+
+struct Attempt {
+    process: process::Child,
+    exit: Option<ExitStatus>,
+    pipe: Option<Receiver>,
+    reports: Reports,
+}
+
+impl Attempt {
+    // An exit normally wakes the pipe. After EOF there is no descriptor to
+    // wait on, so bound the time to the next try_wait even during a slow hello.
+    async fn wake(slot: Option<&mut Self>) -> io::Result<()> {
+        let Some(child) = slot else {
+            return pending().await;
+        };
+        if let Some(pipe) = &child.pipe {
+            return pipe.readable().await;
+        }
+        while child.exit.is_none() {
+            sleep(Duration::from_millis(10)).await;
+            child.exit = child.process.try_wait()?;
+        }
+        Ok(())
+    }
+
+    fn spawn(mut command: Command, diagnostics: &mut Diagnostics) -> io::Result<Self> {
+        command
+            .stdin(Stdio::null())
+            .stderr(Stdio::piped())
+            .stdout(Stdio::piped());
+        // SAFETY: after fork, only call async-signal-safe setsid and read errno.
+        #[allow(unsafe_code)]
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut process = command.spawn()?;
+        let stderr = process.stderr.take().expect("piped stderr");
+        diagnostics.bytes.clear();
+        diagnostics.pipe = Some(Receiver::from_owned_fd(stderr.into())?);
+        let stdout = process.stdout.take().expect("piped stdout");
+        Ok(Self {
+            process,
+            exit: None,
+            pipe: Some(Receiver::from_owned_fd(stdout.into())?),
+            reports: Reports::default(),
+        })
+    }
+
+    fn observe(slot: &mut Option<Self>) -> io::Result<Child> {
+        let Some(child) = slot else {
+            return Ok(Child::None);
+        };
+        let status = match child.exit {
+            Some(status) => Some(status),
+            None => child.process.try_wait()?,
+        };
+        if let Some(status) = status {
+            let mut exited = slot.take().unwrap();
+            // try_wait can beat the reactor's first readiness notification.
+            // Read the actual nonblocking fd before delivering this exit once.
+            if let Some(pipe) = exited.pipe.take() {
+                let mut file = File::from(pipe.into_nonblocking_fd()?);
+                exited.reports.drain(|buf| file.read(buf))?;
+            }
+            return Ok(Child::Reaped(status, exited.reports.latest));
+        }
+        if let Some(pipe) = &child.pipe
+            && child.reports.drain(|buf| pipe.try_read(buf))?
+        {
+            child.pipe = None;
+        }
+        Ok(Child::Alive(child.reports.latest.clone()))
+    }
+}
+
+async fn poll_endpoint(
+    config: &Config,
+    dir: &Path,
+    name: &SocketName,
+    deadline: Instant,
+) -> Result<(Option<Poll>, Option<Connection>), StartError> {
+    let now = Instant::now();
+    if now < deadline {
+        let end = deadline.min(now + config.attempt_timeout);
+        let mut client = None;
+        if let Ok(result) = timeout_at(end, probe(config, dir, name, &mut client)).await
+            && Instant::now() <= end
+        {
+            return Ok((result?, client));
+        }
+    }
+    Ok((None, None))
+}
+
+/// Connect or start a detached host on the caller's current-thread runtime.
+/// Dropping a live attempt closes both read ends without stopping the host.
+pub async fn start(config: Config, mut env: Env) -> Result<Connection, StartError> {
+    let deadline = Instant::now() + config.deadline;
+    let dir = match &config.runtime_dir {
+        Some(dir) => dir.clone(),
+        None => endpoint::default_directory()?,
+    };
+    let name = SocketName::from_instance(
+        config.repo,
+        Path::new(OsStr::from_bytes(&config.instance.0)),
+    );
+    let mut state = State::default();
+    let mut child = None;
+    let mut diagnostics = Diagnostics::default();
+    let mut backoff_until = Instant::now();
+    let mut delay = config.backoff.min(config.max_backoff);
+    let mut request = pin!(poll_endpoint(&config, &dir, &name, deadline));
+    loop {
+        // Check the endpoint first on a simultaneous wake. Keep an in-flight
+        // hello across progress lines instead of dropping a live connection.
+        let response = {
+            let mut activity = pin!(diagnostics.watch(Attempt::wake(child.as_mut())));
+            poll_fn(|cx| {
+                if let std::task::Poll::Ready(result) = request.as_mut().poll(cx) {
+                    return std::task::Poll::Ready(result.map(Some));
+                }
+                activity
+                    .as_mut()
+                    .poll(cx)
+                    .map(|r| r.map(|()| None).map_err(StartError::Io))
+            })
+            .await?
+        };
+        let in_flight = response.is_none();
+        let (poll, connected) = response.unwrap_or_default();
+        let observed = Attempt::observe(&mut child)?;
+        let now = Instant::now();
+        let (next, decision) = step(
+            state,
+            Observation {
+                poll,
+                child: observed,
+                deadline: now >= deadline,
+                backoff_running: now < backoff_until,
+            },
+        );
+        state = next;
+        match decision {
+            Decision::Done => return Ok(connected.expect("checked hello")),
+            Decision::Final(error) => return Err(StartError::Final(error)),
+            Decision::Failed(failure) => {
+                return Err(StartError::Failed {
+                    failure,
+                    diagnostic: diagnostics.finish(),
+                });
+            }
+            Decision::StoreLocked => return Err(StartError::StoreLocked),
+            Decision::HostStartTimeout(reason) => {
+                return Err(StartError::HostStartTimeout {
+                    reason,
+                    diagnostic: diagnostics.finish(),
+                });
+            }
+            Decision::HostDied(status) => {
+                return Err(StartError::HostDied {
+                    status,
+                    diagnostic: diagnostics.finish(),
+                });
+            }
+            Decision::Spawn => {
+                child = Some(Attempt::spawn((env.child)(), &mut diagnostics)?);
+            }
+            Decision::StartBackoff => {
+                backoff_until = now + delay;
+                delay = delay.saturating_mul(config.growth).min(config.max_backoff);
+            }
+            Decision::Poll if in_flight && child.is_some() => continue,
+            Decision::Poll => {}
+        }
+        request.set(poll_endpoint(&config, &dir, &name, deadline));
+        if decision != Decision::Spawn {
+            let mut wake = deadline.min(now + config.poll_interval);
+            if now < backoff_until {
+                wake = wake.min(backoff_until);
+            }
+            if let Ok(ready) =
+                timeout_at(wake, diagnostics.watch(Attempt::wake(child.as_mut()))).await
+            {
+                ready?;
+            }
+        }
+    }
+}

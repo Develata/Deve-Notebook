@@ -415,6 +415,43 @@ fn json_field_bounds() {
 }
 
 #[test]
+fn json_text_lists() {
+    let items = ["", "é🙂", "\n", "", "\"\\", "é🙂", ""];
+    let packed: TextList = items.into_iter().collect();
+    assert!(!packed.is_empty());
+    assert_eq!(packed.len(), items.len());
+    assert!(packed.iter().eq(items));
+    let compact = r#"["","é🙂","\n","","\"\\","é🙂",""]"#;
+    assert_eq!(packed.to_json(), compact);
+    assert_eq!(packed.encoded_len(), compact.len());
+
+    let examples = deve_model::testkit::examples();
+    let hello = examples.examples.iter().find(|e| e.id == "hello").unwrap();
+    let result = hello.reply.as_ref().unwrap().replace(
+        r#""capabilities":[]"#,
+        r#""capabilities":["","\u00e9\ud83d\ude42","\u000a","","\"\\","é🙂",""]"#,
+    );
+    let Incoming::Result(r) = json::incoming(&result).unwrap() else {
+        panic!()
+    };
+    let Reply::Hello(h) = r.decode(Method::Hello).unwrap() else {
+        panic!()
+    };
+    assert_eq!(h.capabilities, packed);
+    let bad = result.replace(r#"\u000a"#, r#"\udc00"#);
+    let Incoming::Result(r) = json::incoming(&bad).unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        r.decode(Method::Hello).unwrap_err(),
+        Error::InvalidParams(InvalidParamsDetail {
+            field: "capabilities[2]".into(),
+            rule: ParamRule::Surrogate,
+        })
+    );
+}
+
+#[test]
 fn json_components_compact_limit() {
     let mut scratch = Scratch::default();
     let prefix = format!(
@@ -427,4 +464,30 @@ fn json_components_compact_limit() {
     assert!(call(&s, &mut scratch).is_ok());
     let s = format!(r#"{prefix}{fits}a"  ]}}}}"#);
     invalid(&s, "components", ParamRule::Length);
+}
+
+#[test]
+fn part_chunks() {
+    let full = "YWJj".repeat(1024);
+    let mut decoded = Vec::new();
+    PartData::new(&format!("{full}{full}Zg=="))
+        .decode_chunks(|bytes| decoded.extend_from_slice(bytes))
+        .unwrap();
+    assert_eq!(decoded, format!("{}f", "abc".repeat(2048)).as_bytes());
+    PartData::new("").decode_chunks(|_| panic!()).unwrap();
+    for invalid in [
+        "Zh==",
+        "Zg==Zg==",
+        "Zg=",
+        " Zg==",
+        "Zg-_",
+        "YWL=",
+        &format!("{full}Zh=="),
+        &format!("{}Zg==YWJj", &full[..4092]),
+    ] {
+        assert_eq!(
+            PartData::new(invalid).decode_chunks(|_| {}),
+            Err(ParamRule::Base64)
+        );
+    }
 }

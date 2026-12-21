@@ -1,0 +1,564 @@
+//! P6 part 3: real process entry, launcher and host on the local filesystem.
+#![cfg(unix)]
+
+mod common;
+use common::*;
+use deve_ledger::store::Options;
+use deve_model::{code::Code, wire::*};
+use std::{
+    fs, io,
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{MetadataExt, symlink},
+        process::CommandExt,
+    },
+    path::Path,
+    process::Command,
+    time::Instant,
+};
+use tokio::{io::AsyncReadExt, net::UnixStream};
+
+fn refused(f: &Fixture, reason: EndpointReason) {
+    let store = hashes(&f.store);
+    let keys = hashes(&f.device);
+    let (line, events) = failed(f.command(&["host"]));
+    assert!(events.is_empty());
+    assert_eq!(line.lines().count(), 1);
+    assert!(
+        line.contains(&format!("EndpointRefused:{reason:?}")),
+        "{line}"
+    );
+    assert!(line.contains(f.run.to_str().unwrap()), "{line}");
+    assert!(line.contains("--runtime-dir"));
+    #[cfg(target_os = "macos")]
+    assert!(line.contains("chmod -N"));
+    #[cfg(target_os = "linux")]
+    assert!(line.contains("setfacl -b -k"));
+    let (stderr, events) = failed(f.command(&["host", "--spawned"]));
+    assert!(stderr.is_empty());
+    let [PipeEvent::Failed(error)] = &events[..] else {
+        panic!("must refuse before opening: {events:?}")
+    };
+    assert_eq!(error.code, Code::EndpointRefused);
+    assert_eq!(error.detail.reason, Some(reason.clone()));
+    let path = &error.detail.path.as_ref().unwrap().0;
+    if reason == EndpointReason::Io {
+        assert_eq!(error.detail.errno, Some(libc::EACCES as u32));
+        assert!(line.contains(&format!("errno={}", libc::EACCES)));
+    }
+    if reason == EndpointReason::TooLong {
+        assert!(line.contains(&format!("{} bytes, limit 103", path.len())));
+    } else {
+        assert_eq!(path, f.run.as_os_str().as_bytes());
+    }
+    assert_eq!(hashes(&f.store), store);
+    assert_eq!(hashes(&f.device), keys);
+    if reason != EndpointReason::Io {
+        assert!(!f.socket().try_exists().unwrap_or_else(|e| {
+            assert_eq!(e.kind(), io::ErrorKind::NotADirectory);
+            false
+        }));
+        assert!(!f.socket().with_extension("log").exists());
+    }
+    if f.run.is_dir() && f.run.starts_with(f.base.path()) {
+        assert_eq!(fs::read_dir(&f.run).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn cli_runtime_dir() {
+    let mut f = Fixture::new();
+    let run = f.run.clone();
+    f.run = f.base.path().join("missing");
+    refused(&f, EndpointReason::Missing);
+    assert!(!f.run.exists());
+    fs::write(&f.run, b"untouched").unwrap();
+    refused(&f, EndpointReason::NotADirectory);
+    assert_eq!(fs::read(&f.run).unwrap(), b"untouched");
+    f.run = f.base.path().join("link");
+    symlink(&run, &f.run).unwrap();
+    refused(&f, EndpointReason::NotADirectory);
+    f.run = "/usr".into();
+    refused(&f, EndpointReason::Owner);
+    f.run = run;
+    mode(&f.run, 0o755);
+    refused(&f, EndpointReason::Mode);
+    let parent = f.base.path().join("parent");
+    private(&parent);
+    f.run = parent.join("run");
+    private(&f.run);
+    mode(&parent, 0o600);
+    refused(&f, EndpointReason::Io);
+    mode(&parent, 0o700);
+    assert_eq!(fs::read_dir(&f.run).unwrap().count(), 0);
+
+    f.run = f.base.path().join("x".repeat(72));
+    private(&f.run);
+    refused(&f, EndpointReason::TooLong);
+    let (line, _) = failed(f.command(&["repo", "status"]));
+    assert!(
+        line.contains("EndpointRefused:TooLong")
+            && line.contains("limit 103")
+            && line.contains("--runtime-dir"),
+        "{line}"
+    );
+}
+
+fn acl(path: &Path, rule: &str) {
+    #[cfg(target_os = "linux")]
+    let mut cmd = Command::new("setfacl");
+    #[cfg(target_os = "linux")]
+    cmd.args(["-m", rule]);
+    #[cfg(target_os = "macos")]
+    let mut cmd = Command::new("chmod");
+    #[cfg(target_os = "macos")]
+    cmd.args(["+a", &format!("everyone {rule}")]);
+    let output = cmd
+        .arg(path)
+        .output()
+        .expect("ACL tool required (chmod +a on macOS or setfacl on Linux)");
+    assert!(output.status.success(), "{cmd:?} {output:?}");
+}
+
+#[test]
+fn cli_runtime_acl() {
+    #[cfg(target_os = "macos")]
+    let rules = ["deny delete_child", "deny write,file_inherit,only_inherit"];
+    #[cfg(target_os = "linux")]
+    let rules = ["u:0:---,m::---", "d:u::r-x,d:g::---,d:o::---"];
+    for rule in rules {
+        let f = Fixture::new();
+        acl(&f.run, rule);
+        assert_eq!(f.run.metadata().unwrap().mode() & 0o777, 0o700);
+        refused(&f, EndpointReason::Acl);
+    }
+    let mut f = Fixture::new();
+    #[cfg(target_os = "macos")]
+    acl(
+        &f.run,
+        "deny write,file_inherit,directory_inherit,only_inherit",
+    );
+    #[cfg(target_os = "linux")]
+    acl(&f.run, "d:u::rwx,d:g::---,d:o::---");
+    f.run.push("inherited");
+    private(&f.run);
+    refused(&f, EndpointReason::Acl);
+}
+
+#[test]
+fn cli_start_refused() {
+    for (file_mode, dir_mode, cause) in [
+        (
+            None,
+            0o700,
+            "device key I/O failed: No such file or directory (os error 2)",
+        ),
+        (
+            Some(0o644),
+            0o700,
+            "the device key must be a regular file with mode 0600 owned by the current UID",
+        ),
+        (
+            Some(0o600),
+            0o755,
+            "the device key directory must be a private directory owned by the current UID",
+        ),
+    ] {
+        let mut f = Fixture::new();
+        let key = f.device.join("device.key");
+        let pem = fs::read_to_string(&key).unwrap();
+        if let Some(bits) = file_mode {
+            mode(&key, bits);
+        } else {
+            f.device = f.base.path().join("empty");
+            private(&f.device);
+        }
+        mode(&f.device, dir_mode);
+        let line = check_start_refusal(&f);
+        for part in pem.lines() {
+            assert!(!line.contains(part), "device key in diagnostics");
+        }
+        let mut lines = line.lines();
+        assert_eq!(lines.next(), Some(Code::DeviceKeyUnavailable.name()));
+        assert!(
+            lines
+                .next()
+                .unwrap()
+                .starts_with(&format!("  deve host: DeviceKey::open: {cause}"))
+        );
+        assert!(lines.next().is_none());
+    }
+    for code in [
+        Code::StoreMissing,
+        Code::PinMismatch,
+        Code::LimitsLowered,
+        Code::SchemaUnsupported,
+    ] {
+        let mut f = Fixture::empty();
+        let mut options = Options::default();
+        if code == Code::LimitsLowered {
+            options.limits.events += 1;
+        }
+        if code != Code::StoreMissing {
+            f.create(options);
+        }
+        let ledger = f.store.join("ledger.redb");
+        match code {
+            Code::PinMismatch => f.repo.0[0] ^= 1,
+            Code::SchemaUnsupported => {
+                let db = redb::Database::open(&ledger).unwrap();
+                let txn = db.begin_write().unwrap();
+                let meta = redb::TableDefinition::<&[u8], &[u8]>::new("meta");
+                txn.open_table(meta)
+                    .unwrap()
+                    .insert(b"schema".as_slice(), [1, 0, 0, 0, 42].as_slice())
+                    .unwrap();
+                txn.commit().unwrap();
+                db.close().unwrap();
+            }
+            _ => (),
+        }
+        let line = check_start_refusal(&f);
+        assert_eq!(line.lines().count(), 1, "{line}");
+        assert!(line.starts_with(code.name()), "{code:?} {line}");
+        if code == Code::SchemaUnsupported {
+            assert!(line.contains("found=42"));
+        }
+    }
+}
+
+fn check_start_refusal(f: &Fixture) -> String {
+    let keys = hashes(&f.device);
+    let ledger = f.store.join("ledger.redb");
+    let inode = || ledger.metadata().ok().map(|m| m.ino());
+    let before = inode();
+    let (line, events) = failed(f.command(&["repo", "status"]));
+    assert!(events.is_empty());
+    assert!(!f.socket().try_exists().unwrap());
+    assert_eq!(fs::read_dir(&f.run).unwrap().count(), 0);
+    assert_eq!(hashes(&f.device), keys);
+    assert_eq!(inode(), before);
+    line
+}
+
+#[test]
+fn cli_child_cause() {
+    let mut f = Fixture::empty();
+    let parent = f.store.clone();
+    f.store.push("denied");
+    private(&f.store);
+    mode(&parent, 0o600);
+    let (line, events) = failed(f.command(&["repo", "status"]));
+    let (manual, _) = failed(f.command(&["host"]));
+    let (child, reports) = failed(f.command(&["host", "--spawned"]));
+    mode(&parent, 0o700);
+    let cause = format!(
+        "deve host: store canonicalize: PermissionDenied (errno {})\n",
+        libc::EACCES
+    );
+    assert_eq!(child, cause);
+    assert_eq!(manual, cause);
+    assert_eq!(line, format!("StoreIo\n  {cause}"));
+    assert!(events.is_empty());
+    let [PipeEvent::Failed(failure)] = &reports[..] else {
+        panic!("{reports:?}")
+    };
+    assert_eq!(failure.code, Code::StoreIo);
+    use deve_model::json::Encode;
+    assert_eq!(failure.detail.to_json(), "{}");
+}
+
+fn signal(pid: i32, sig: i32) {
+    assert!(pid > 1);
+    // SAFETY: only target the child, or the verified peer on our private socket.
+    #[allow(unsafe_code)]
+    let rc = unsafe { libc::kill(pid, sig) };
+    assert_eq!(rc, 0, "{}", io::Error::last_os_error());
+}
+
+fn stop(f: &Fixture, mut host: Running, sig: i32, connected: bool) {
+    async_test(async {
+        let (client, mut tap) = status(f).await;
+        let pid = host.child().id() as i32;
+        if connected {
+            signal(pid, sig);
+            let mut close = Vec::new();
+            tap.read_to_end(&mut close).await.unwrap();
+            assert_eq!(close, [0x88, 2, 0x03, 0xe9], "Close 1001");
+            drop(client);
+        } else {
+            drop((client, tap));
+            signal(pid, sig);
+        }
+    });
+    let output = host.output(Instant::now() + WAIT);
+    assert!(output.status.success(), "{output:?}");
+    f.closed();
+}
+
+#[test]
+fn ipc_signal_shutdown() {
+    for (sig, connected) in [
+        (libc::SIGTERM, false),
+        (libc::SIGINT, false),
+        (libc::SIGHUP, false),
+        (libc::SIGTERM, true),
+    ] {
+        let f = Fixture::new();
+        stop(&f, ready(&f, deve()), sig, connected);
+    }
+    // A silent peer holds the connection task in the HTTP upgrade, so the
+    // drain must wait for us (or its deadline) before closing the host.
+    let f = Fixture::new();
+    let mut host = ready(&f, deve());
+    let pid = host.child().id() as i32;
+    let held = std::os::unix::net::UnixStream::connect(f.socket()).unwrap();
+    let end = Instant::now() + WAIT;
+    until(end, || {
+        f.log().lines().any(|l| l.starts_with("connected id="))
+    });
+    signal(pid, libc::SIGHUP);
+    until(end, || f.log().lines().any(|l| l == "draining"));
+    assert!(host.child().try_wait().unwrap().is_none());
+    signal(pid, libc::SIGTERM);
+    drop(held);
+    let output = host.output(Instant::now() + WAIT);
+    assert!(output.status.success(), "{output:?}");
+    f.closed();
+}
+
+fn ignoring_signals(f: &Fixture) -> Command {
+    let mut cmd = f.command(&["host", "--spawned"]);
+    // SAFETY: signal is async-signal-safe and affects only the child.
+    #[allow(unsafe_code)]
+    unsafe {
+        cmd.pre_exec(|| {
+            for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+                if libc::signal(sig, libc::SIG_IGN) == libc::SIG_ERR {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        });
+    }
+    cmd
+}
+
+#[test]
+fn ipc_signal_shutdown_inherited_ignore() {
+    for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+        let f = Fixture::new();
+        stop(&f, ready_command(&f, ignoring_signals(&f)), sig, false);
+    }
+}
+
+#[test]
+fn failed_publication_inherited_ignore() {
+    let f = Fixture::new();
+    check_occupied(&f, ignoring_signals(&f));
+}
+
+#[test]
+fn ready_requires_publication() {
+    let f = Fixture::new();
+    check_occupied(&f, f.command(&["host", "--spawned"]));
+}
+
+fn check_occupied(f: &Fixture, cmd: Command) {
+    fs::write(f.socket(), b"occupied").unwrap();
+    let (_, events) = failed(cmd);
+    assert!(
+        matches!(&events[..], [PipeEvent::Opening, PipeEvent::Failed(e)]
+        if e.detail.reason == Some(EndpointReason::NameInUse)),
+        "{events:?}"
+    );
+    assert_eq!(fs::read(f.socket()).unwrap(), b"occupied");
+}
+
+fn hung_up(pipe: &impl std::os::fd::AsRawFd) -> bool {
+    let mut poll = libc::pollfd {
+        fd: pipe.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one live pollfd, no timeout.
+    #[allow(unsafe_code)]
+    unsafe {
+        libc::poll(&mut poll, 1, 0) == 1 && poll.revents & libc::POLLHUP != 0
+    }
+}
+
+#[test]
+fn spawned_survives_closed_stderr() {
+    let f = Fixture::new();
+    let mut host = ready(&f, deve());
+    let stderr = host.child().stderr.take().unwrap();
+    // A nonblocking read at ready must see EOF, even with the host alive.
+    let detached = hung_up(&stderr);
+    drop(stderr);
+    // The first connection emits a log diagnostic after the read end closes.
+    // A second complete session proves the listener and engine both survived.
+    async_test(async {
+        drop(status(&f).await);
+    });
+    assert!(host.child().try_wait().unwrap().is_none());
+    assert!(f.log().contains("connected id=1"));
+    stop(&f, host, libc::SIGTERM, true);
+    assert!(detached, "fd 2 still points at the launcher's pipe");
+}
+
+#[test]
+fn ipc_server_build_host() {
+    let target = tempfile::tempdir().unwrap();
+    let cargo = |action: &str| {
+        let mut cmd = Command::new(env!("CARGO"));
+        cmd.args([action, "--locked", "-p", "deve", "--no-default-features"])
+            .env("CARGO_TARGET_DIR", target.path());
+        cmd
+    };
+    let out = cargo("tree")
+        .args(["-e", "normal", "--prefix", "none"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let tree = std::str::from_utf8(&out.stdout).unwrap();
+    assert!(tree.lines().any(|line| line.starts_with("deve v")));
+    assert!(
+        !tree
+            .lines()
+            .any(|line| line.starts_with("age v") || line.starts_with("bip39 v")),
+        "{tree}"
+    );
+    let binary = build_binary(cargo("build"));
+    let f = Fixture::new();
+    stop(&f, ready(&f, &binary), libc::SIGTERM, false);
+    // Part 4 must dispatch a command, signed entry and read to close this row.
+}
+
+#[test]
+fn cli_spawn_race() {
+    let binary = deve();
+    for _ in 0..3 {
+        let f = Fixture::new();
+        let end = Instant::now() + WAIT;
+        let (read, release) = io::pipe().unwrap();
+        let mut clients = Vec::new();
+        let mut families = Vec::new();
+        for i in 0..8 {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args([
+                "-ec",
+                r#": > "$1"; shift; read -r go || :; exec "$@""#,
+                "sh",
+            ])
+            .arg(f.base.path().join(i.to_string()))
+            .arg(binary)
+            .args(["repo", "status"])
+            .stdin(read.try_clone().unwrap());
+            f.args(&mut cmd);
+            // A CLI can get hello from the winner before its own child
+            // reaches the store. Keep an independent lifetime pipe open in
+            // that CLI and any descendant, including after setsid.
+            use std::os::fd::AsRawFd;
+            let (family, writer) = io::pipe().unwrap();
+            families.push(family);
+            // SAFETY: fcntl is async-signal-safe. Only clear CLOEXEC on
+            // this child's copy of the owned writer, before the first exec.
+            #[allow(unsafe_code)]
+            unsafe {
+                cmd.pre_exec(move || {
+                    if libc::fcntl(writer.as_raw_fd(), libc::F_SETFD, 0) < 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+            clients.push(Running::spawn(cmd));
+        }
+        until(end, || {
+            (0..8).all(|i| f.base.path().join(i.to_string()).exists())
+        });
+        drop(release); // EOF releases all eight blocked processes.
+        let outputs: Vec<_> = clients.into_iter().map(|child| child.output(end)).collect();
+        // Stopping the winner earlier would let a late loser take over.
+        until(end, || {
+            families.iter().filter(|p| !hung_up(*p)).count() <= 1
+        });
+        assert_eq!(families.iter().filter(|p| !hung_up(*p)).count(), 1);
+        async_test(async {
+            let stream = UnixStream::connect(f.socket()).await.unwrap();
+            let peer = stream.peer_cred().unwrap();
+            assert_eq!(peer.uid(), f.run.metadata().unwrap().uid());
+            let pid = peer.pid().unwrap();
+            let log = f.log();
+            let logs: Vec<_> = fs::read_dir(&f.run)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .filter(|p| p.extension().is_some_and(|s| s == "log"))
+                .collect();
+            signal(pid, libc::SIGTERM);
+            assert_eq!(logs, [f.socket().with_extension("log")]);
+            assert_eq!(log.lines().filter(|l| *l == "ready").count(), 1);
+        });
+        until(end, || families.iter().all(hung_up));
+        f.closed();
+        let expected = format!(
+            "repo: {}\ninstance: {}\nstate: uninitialized\nreadable_versions: [1]\n",
+            f.pin(),
+            f.store.canonicalize().unwrap().display()
+        );
+        for out in outputs {
+            assert!(out.status.success(), "{out:?}");
+            assert!(out.stderr.is_empty(), "{out:?}");
+            assert_eq!(out.stdout, expected.as_bytes());
+        }
+    }
+}
+
+#[test]
+fn entry_arguments() {
+    let out = Command::new(deve()).arg("recover").output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8(out.stderr).unwrap().contains("part 8"));
+    let f = Fixture::new();
+    let out = f
+        .command(&["repo", "status"])
+        .arg("--spawned")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let mut cmd = f.command(&["repo", "status"]);
+    cmd.args(["--deadline-ms", "0"]);
+    assert_eq!(failed(cmd).0, "HostStartTimeout: NoProgress\n");
+}
+
+#[test]
+fn manual_host_and_locked_start() {
+    let mut f = Fixture::new();
+    let mut host = Running::spawn(f.command(&["host"]));
+    let log = f.socket().with_extension("log");
+    until(Instant::now() + WAIT, || {
+        fs::read_to_string(&log).is_ok_and(|s| s.lines().next() == Some("ready"))
+    });
+    // Contact the existing host, then try the same store via a second
+    // runtime directory. There the only possible child report is StoreLocked.
+    let out = Running::spawn(f.command(&["repo", "status"])).output(Instant::now() + WAIT);
+    assert!(out.status.success(), "{out:?}");
+    let original = f.run.clone();
+    f.run = f.base.path().join("other");
+    private(&f.run);
+    let mut cmd = f.command(&["repo", "status"]);
+    cmd.args(["--deadline-ms", "1500"]);
+    let (line, events) = failed(cmd);
+    assert_eq!(line, "StoreLocked\n");
+    assert!(events.is_empty());
+    assert_eq!(fs::read_dir(&f.run).unwrap().count(), 0);
+    f.run = original;
+    signal(host.child().id() as i32, libc::SIGTERM);
+    let out = host.output(Instant::now() + WAIT);
+    assert!(
+        out.status.success() && out.stdout.is_empty() && out.stderr.is_empty(),
+        "{out:?}"
+    );
+    f.closed();
+}
