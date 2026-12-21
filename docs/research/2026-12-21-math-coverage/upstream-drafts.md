@@ -2,6 +2,10 @@
 
 Target: <https://github.com/erweixin/RaTeX>. Each draft was reproduced on `main` at `e907689a9` (2026-12-21) and on 0.1.16. Searches of the tracker on that day found no duplicate. Posting needs the owner's approval.
 
+RaTeX has no written rule on AI-assisted posts. Its repository carries an `AGENTS.md`, and disclosed AI-assisted pull requests (#180, #181) were merged. Each issue therefore ends with this line, which is true only once the owner has read the draft:
+
+> AI disclosure: this report was prepared with an AI coding assistant (Claude). I have read it and am responsible for its accuracy.
+
 Not drafted, because upstream already has them: placement of `\tag` ([#175](https://github.com/erweixin/RaTeX/issues/175)) and recovery from parse errors ([#199](https://github.com/erweixin/RaTeX/issues/199), open pull request [#200](https://github.com/erweixin/RaTeX/pull/200)).
 
 ## 1. `\newcommand` with an optional argument is accepted but parsed wrongly
