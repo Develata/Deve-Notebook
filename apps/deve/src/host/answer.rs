@@ -76,11 +76,23 @@ impl Host for Connection {
             Call::TreeResolve(r) => Job::Read(self.conn, ticket, read::Call::TreeResolve(r)),
             Call::ViewGet(g) => Job::Read(self.conn, ticket, read::Call::ViewGet(g)),
             Call::ViewCheckout(c) => Job::Read(self.conn, ticket, read::Call::ViewCheckout(c)),
-            // Part 6, not served yet.
-            Call::HistoryList(_)
-            | Call::AnchorList(_)
-            | Call::BranchAliasList(_)
-            | Call::BranchAliasResolve(_) => self.unimplemented(ticket),
+            Call::HistoryList(h) => Job::Read(self.conn, ticket, read::Call::HistoryList(h)),
+            Call::AnchorList(a) => {
+                let call = read::Call::AnchorList {
+                    branch: a.branch,
+                    at: a.at,
+                    name: a.name.map(Into::into),
+                    page: a.page,
+                };
+                Job::Read(self.conn, ticket, call)
+            }
+            Call::BranchAliasList(l) => {
+                Job::Read(self.conn, ticket, read::Call::BranchAliasList(l))
+            }
+            Call::BranchAliasResolve(r) => {
+                let call = read::Call::BranchAliasResolve(r.name.into());
+                Job::Read(self.conn, ticket, call)
+            }
             // Part 7.
             Call::StreamOpen(_)
             | Call::StreamResume(_)

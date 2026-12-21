@@ -3,6 +3,9 @@
 pub mod host;
 #[allow(dead_code)]
 pub mod pages;
+/// Helpers of the read suites.
+#[allow(dead_code)]
+pub mod reads;
 #[allow(dead_code)]
 pub mod upload;
 

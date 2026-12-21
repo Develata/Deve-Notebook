@@ -2,6 +2,7 @@
 //! has encoded, and the mapping of core's refusals to the wire. Core owns
 //! every judgment of a position (N7); this module only turns a token into a
 //! typed position and the page's next position back into a token.
+mod list;
 mod tree;
 mod view;
 
@@ -39,6 +40,12 @@ pub struct PageUnits {
     /// Units of a `view.get` or `view.checkout` page: a node, a scalar or an
     /// empty part costs one.
     pub view: usize,
+    /// Units of a `history.list` page: a row's element or scalar.
+    pub history: usize,
+    /// Rows of `anchor.list`, at most 64.
+    pub anchors: usize,
+    /// Units of a `branch.alias.list` page: a name's scalar.
+    pub aliases: usize,
 }
 
 impl Default for PageUnits {
@@ -47,6 +54,9 @@ impl Default for PageUnits {
             grants: 256,
             nodes: 128,
             view: 16 << 10,
+            history: 256,
+            anchors: 64,
+            aliases: 1024,
         }
     }
 }
@@ -69,6 +79,15 @@ pub(super) enum Call {
     TreeResolve(wire::TreeResolve),
     ViewGet(wire::ViewGet),
     ViewCheckout(wire::ViewCheckout),
+    HistoryList(wire::HistoryList),
+    AnchorList {
+        branch: m::BranchId,
+        at: wire::At,
+        name: Option<String>,
+        page: Option<Token>,
+    },
+    BranchAliasList(wire::BranchAliasList),
+    BranchAliasResolve(String),
 }
 
 /// Why a read has no answer.
@@ -178,6 +197,15 @@ impl Reads {
                 let call = (c.branch, &c.at, &c.scope, c.page.as_ref());
                 self.view(engine, Snapshot::Checkout, call, shrink)
             }
+            Call::HistoryList(c) => self.history_list(engine, c, shrink),
+            Call::AnchorList {
+                branch,
+                at,
+                name,
+                page,
+            } => self.anchor_list(engine, *branch, at, name.as_deref(), page.as_ref(), shrink),
+            Call::BranchAliasList(c) => self.alias_list(engine, c, shrink),
+            Call::BranchAliasResolve(name) => self.alias_resolve(engine, name),
         }
     }
 
@@ -188,6 +216,10 @@ impl Reads {
             Call::IdentityGrants(_) => (self.units.grants >> shrink) > 1,
             Call::TreeList(_) | Call::TreeResolve(_) => (self.units.nodes >> shrink) > 1,
             Call::ViewGet(_) | Call::ViewCheckout(_) => (self.units.view >> shrink) > 1,
+            Call::HistoryList(_) => (self.units.history >> shrink) > 1,
+            Call::AnchorList { .. } => (self.units.anchors.min(64) >> shrink) > 1,
+            Call::BranchAliasList(_) => (self.units.aliases >> shrink) > 1,
+            Call::BranchAliasResolve(_) => false,
             Call::ViewInclusion(_) | Call::FrontierHeads(_) => false,
         }
     }
@@ -280,29 +312,14 @@ impl Reads {
             .optional(call.grantee.as_ref().map(|key| &key.0[..]))
             .finish();
         let begin = self.begin(&call.at, call.page.as_ref(), PageShape::History, query)?;
-        let start = self.start(engine, None, &begin, |p| match p {
-            PagePosition::History(height, op, field, offset) => Some(OpPosition {
-                key: (*height, *op),
-                field: *field,
-                offset: *offset as usize,
-            }),
-            _ => None,
-        })?;
+        let start = self.start(engine, None, &begin, op_position)?;
         let (page, governance) = engine
             .identity_grants_page(start, call.grantee, limit)
             .map_err(|e| self.refusal(e))?;
         let held = self.issue_held(begin.held(), page.version, &[])?;
         let next = match page.next {
             None => None,
-            Some(OpPosition {
-                key: (height, op),
-                field,
-                offset,
-            }) => Some(self.next_token(
-                held,
-                query,
-                PagePosition::History(height, op, field, to_u32(offset)?),
-            )?),
+            Some(position) => Some(self.op_token(held, query, position)?),
         };
         let rows = page.items.into_iter().map(grant_row).collect();
         let version = self.wire_version(held);
@@ -390,6 +407,13 @@ impl Reads {
             .encode()
             .map_err(|_| StoreError::StoreCorrupt("an unencodable position"))?;
         Ok(wire::Bytes(bytes))
+    }
+
+    /// The token of a `history.list` or `identity.grants` position.
+    fn op_token(&self, held: Held, query: Digest, at: OpPosition) -> Result<Token, Failure> {
+        let (height, op) = at.key;
+        let position = PagePosition::History(height, op, at.field, to_u32(at.offset)?);
+        self.next_token(held, query, position)
     }
 
     /// Steps 2 and 3: the version a call names, which a held ref resolves.
@@ -525,6 +549,18 @@ impl Reads {
 
 fn to_u32(n: usize) -> Result<u32, Failure> {
     u32::try_from(n).map_err(|_| StoreError::StoreCorrupt("an offset past u32").into())
+}
+
+/// A position of a `history.list` or `identity.grants` token.
+fn op_position(position: &PagePosition) -> Option<OpPosition> {
+    match position {
+        PagePosition::History(height, op, field, offset) => Some(OpPosition {
+            key: (*height, *op),
+            field: *field,
+            offset: *offset as usize,
+        }),
+        _ => None,
+    }
 }
 
 fn node_row(node: deve_core::Node) -> wire::Node<'static> {

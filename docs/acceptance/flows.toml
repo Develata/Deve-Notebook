@@ -5193,9 +5193,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#§6 The command catalog (D48; Q1)"
 quote = "`anchor.list(branch, at, name?, P?)` returns each anchor's ID, name, message and Frontier."
 covers = ["anchor.create", "anchor.list", "UnknownAnchor", "AnchorBranchMismatch"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_listings", test = "anchors_of_two_versions_are_listed_and_check_out_their_text" }]
 
 [[flows]]
 id = "ipc_alias_lifecycle"
@@ -5207,9 +5208,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#§6 The command catalog (D48; Q1)"
 quote = "`branch.alias.put(name, expected?: BranchId, to: BranchId, intent)`"
 covers = ["branch.alias.put", "branch.alias.resolve", "branch.alias.remove"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_listings", test = "an_alias_is_put_resolved_and_removed_across_connections_and_restarts" }]
 
 [[flows]]
 id = "ipc_first_rejection"
@@ -5833,9 +5835,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#5.6 Version references (D50)"
 quote = "**The host issues a `frontier_ref`** with every response at a fixed cut"
 covers = ["frontier_ref", "fixed-cut"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_listings", test = "every_read_at_a_fixed_cut_gives_a_reference_that_keeps_naming_it" }]
 
 [[flows]]
 id = "ipc_frontier_reference"
@@ -5847,9 +5850,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#5.6 Version references (D50)"
 quote = "It resolves to its set, which the read then checks as it checks `frontier(F)`"
 covers = ["frontier_ref"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_listings", test = "a_reference_is_a_set_that_each_read_checks_for_its_own_branch" }]
 
 [[flows]]
 id = "ipc_request_missing_expiry"
@@ -5968,9 +5972,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#5.2 History pages"
 quote = "**A history cursor** binds the query, the branch"
 covers = ["page-token", "history.list"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_listings", test = "history_pages_resume_inside_a_row_and_every_token_is_checked" }, { binary = "deve::ipc_listings", test = "a_redo_is_listed_as_a_revert_whose_targets_are_cut_between_them" }]
 
 [[flows]]
 id = "ipc_multipart_last_missing"
@@ -6248,9 +6253,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#6.3 Branch aliases (r2)"
 quote = "the next page gets `PageCursorInvalid{AliasesChanged}`, and the listing starts again"
 covers = ["page-token", "branch.alias.list", "PageCursorInvalid:AliasesChanged"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_listings", test = "an_alias_listing_restarts_when_the_table_changes_and_goes_on_when_it_does_not" }]
 
 [[flows]]
 id = "ipc_alias_page_restored"
@@ -6262,9 +6268,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#6.3 Branch aliases (r2)"
 quote = "A change undone between two pages leaves the content equal"
 covers = ["page-token", "branch.alias.list"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_listings", test = "an_alias_listing_restarts_when_the_table_changes_and_goes_on_when_it_does_not" }]
 
 [[flows]]
 id = "ipc_history_frontier_unknown"
@@ -6276,9 +6283,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#5.2 History pages"
 quote = "The cursor then gets `PageCursorInvalid{FrontierUnknown}`"
 covers = ["page-token", "history.list", "PageCursorInvalid:FrontierUnknown", "UnknownBase"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_listings", test = "a_history_cursor_over_a_store_put_back_is_refused_and_the_listing_starts_again" }]
 
 [[flows]]
 id = "ipc_digest_mismatch"
@@ -7028,9 +7036,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#Tests and evidence"
 quote = "Also page the largest document set and split an alias longer than a message."
 covers = ["H3", "branch.alias.list"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_listings", test = "an_alias_name_longer_than_a_message_is_listed_in_fragments" }]
 
 [[flows]]
 id = "ipc_wide_scope_read"
@@ -7099,9 +7108,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#Sessions (parts 2 and 4)"
 quote = "First require `total_bytes = 4 + 32 × k` for some `u32` count `k`, else `InvalidParams`."
 covers = ["S2-5.6", "frontier.begin"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_reads", test = "a_frontier_whose_length_is_no_count_of_heads_is_refused_at_begin" }, { binary = "deve::ipc_reads", test = "an_upload_that_is_not_a_frontier_is_refused_by_its_own_content" }]
 
 [[flows]]
 id = "ipc_frontier_cache_bound"
@@ -7113,9 +7123,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#Limits"
 quote = "Evict least recently used entries until the new one fits."
 covers = ["O10", "frontier_ref"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_reads", test = "the_least_recently_used_versions_are_evicted_the_empty_one_included" }, { binary = "deve::ipc_reads", test = "the_heads_the_host_holds_stay_within_its_budget" }, { binary = "deve", test = "host::versions::tests::fixed_slots_even_for_empty_sets" }, { binary = "deve", test = "host::versions::tests::byte_eviction_skips_response_pins_and_failure_is_atomic" }]
 
 [[flows]]
 id = "ipc_resume_across_raise"

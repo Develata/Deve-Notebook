@@ -11,36 +11,17 @@ use common::{
         result, run,
     },
     pages::{MOST_PAGES, Pages},
+    reads::{Peer, committed, forged, invalid, make, node, refused, splice},
 };
 use deve_app::device::{DeviceKey, Domain, KeyStore};
 use deve_model::{
     ActorId, ActorKind, AuthorEntry, BranchId, Frontier, IntentId, NodeId, NodeKind, NodeRef, OpId,
     Payload, SignerKey, TreeMove,
-    request::{Command, CommandBase, EditInput, Splice},
+    request::{Command, CommandBase},
     wire::*,
 };
-use deve_protocol::{
-    client::{Client, Response},
-    parts::UploadPlan,
-};
+use deve_protocol::{client::Response, parts::UploadPlan};
 use sha2::{Digest as _, Sha256};
-use tokio::net::UnixStream;
-
-type Peer = Client<UnixStream>;
-
-async fn refused(peer: &mut Peer, call: &Call<'_>, expected: Error<'_>) {
-    match peer.call(call).await.unwrap() {
-        Response::Error(e) => assert_eq!(e, expected),
-        other => panic!("expected {expected:?}, got {other:?}"),
-    }
-}
-
-fn invalid(field: &'static str, rule: ParamRule) -> Error<'static> {
-    Error::InvalidParams(InvalidParamsDetail {
-        field: field.into(),
-        rule,
-    })
-}
 
 fn inclusion_call(branch: BranchId, at: At, ops: &[OpId]) -> Call<'static> {
     Call::ViewInclusion(ViewInclusion {
@@ -75,24 +56,6 @@ async fn heads_page(peer: &mut Peer, fref: FrontierRef, page: u32) -> Vec<OpId> 
     match peer.call(&call).await.unwrap() {
         Response::Result(Reply::FrontierHeads(r)) => r.heads,
         other => panic!("expected heads, got {other:?}"),
-    }
-}
-
-/// The id of the one op a committed write made.
-fn committed(response: Response<'_>) -> OpId {
-    match response {
-        Response::Result(Reply::Command(WriteAnswer {
-            outcome: WriteOutcome::Receipt(r),
-            ..
-        }))
-        | Response::Result(Reply::EntrySubmit(WriteAnswer {
-            outcome: WriteOutcome::Receipt(r),
-            ..
-        })) => {
-            assert_eq!(r.state, ReceiptState::Committed);
-            r.ops[0].op
-        }
-        other => panic!("expected a receipt, got {other:?}"),
     }
 }
 
@@ -438,6 +401,112 @@ fn an_upload_that_is_not_a_frontier_is_refused_by_its_own_content() {
     });
 }
 
+#[test]
+fn a_frontier_whose_length_is_no_count_of_heads_is_refused_at_begin() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut raw, _) = host.connected().await;
+        let begin = |total_bytes, part_count| {
+            Call::FrontierBegin(FrontierBegin {
+                digest: [9; 32],
+                total_bytes,
+                part_count,
+            })
+        };
+        // Not `4 + 32 × k`.
+        for (n, total) in [0, 3, 5, 35, 37, 101].into_iter().enumerate() {
+            let id = format!("b{n}");
+            raw.call(&id, &begin(total, 1)).await;
+            raw.error(Some(&id), invalid("total_bytes", ParamRule::Value))
+                .await;
+        }
+        // One head more than a registration holds: 524,288.
+        raw.call("w", &begin(4 + 32 * 524_288, 65)).await;
+        let limit = HeadLimit { limit: 524_287 };
+        raw.error(Some("w"), Error::FrontierTooWide(limit)).await;
+        let (mut c, _) = host.client().await;
+        assert_eq!(register(&mut c, &[OpId([1; 32])]).await.count, 1);
+    });
+}
+
+fn gone(fref: FrontierRef) -> Call<'static> {
+    Call::FrontierHeads(FrontierHeads {
+        frontier_ref: fref,
+        page: 0,
+    })
+}
+
+#[test]
+fn the_least_recently_used_versions_are_evicted_the_empty_one_included() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start_with(|config, _| config.reads.versions.entries = 3);
+        let (mut c, _) = host.client().await;
+        let set = |n: u8| [OpId([n; 32])];
+        // Three slots: the empty set takes one like any other.
+        let empty = register(&mut c, &[]).await;
+        assert_eq!(empty.count, 0);
+        let one = register(&mut c, &set(1)).await;
+        let two = register(&mut c, &set(2)).await;
+        // The fourth takes the oldest's slot.
+        let three = register(&mut c, &set(3)).await;
+        let expired = || Error::FrontierRefExpired(Empty {});
+        refused(&mut c, &gone(empty.frontier_ref), expired()).await;
+        // A use makes a ref recent: the next one evicts another.
+        assert_eq!(heads_page(&mut c, one.frontier_ref, 0).await, set(1));
+        let again = register(&mut c, &[]).await;
+        assert_ne!(again.frontier_ref, empty.frontier_ref, "a new ref");
+        refused(&mut c, &gone(two.frontier_ref), expired()).await;
+        for (held, heads) in [(&one, set(1)), (&three, set(3))] {
+            assert_eq!(heads_page(&mut c, held.frontier_ref, 0).await, heads);
+        }
+        // The same set again is the same ref, and evicts nothing.
+        let same = register(&mut c, &set(1)).await;
+        assert_eq!(same.frontier_ref, one.frontier_ref);
+        assert_eq!(heads_page(&mut c, three.frontier_ref, 0).await, set(3));
+    });
+}
+
+#[test]
+fn the_heads_the_host_holds_stay_within_its_budget() {
+    run(async {
+        let f = Fixture::initialized();
+        // Four slots, and the bytes of three heads beside them. The default
+        // budget is its slots' charge and 32 MiB of heads.
+        let host = f.start_with(|config, _| {
+            let v = &mut config.reads.versions;
+            let slot = (v.bytes - (32 << 20)) / v.entries;
+            v.entries = 4;
+            v.bytes = 4 * slot + 3 * 32;
+        });
+        let (mut c, _) = host.client().await;
+        let id = |n: u8| OpId([n; 32]);
+        let two = register(&mut c, &[id(1), id(2)]).await;
+        let one = register(&mut c, &[id(3)]).await;
+        // A slot is free but the bytes are full: the oldest set goes.
+        let new = register(&mut c, &[id(4)]).await;
+        refused(
+            &mut c,
+            &gone(two.frontier_ref),
+            Error::FrontierRefExpired(Empty {}),
+        )
+        .await;
+        assert_eq!(heads_page(&mut c, one.frontier_ref, 0).await, [id(3)]);
+        assert_eq!(heads_page(&mut c, new.frontier_ref, 0).await, [id(4)]);
+        // A set larger than the budget is held for nobody, and costs none
+        // of the live ones.
+        let wide: Frontier = [id(5), id(6), id(7), id(8)].into();
+        let plan = UploadPlan::frontier(&wide).unwrap();
+        let Response::Error(error) = c.upload(&plan).await.unwrap() else {
+            panic!("four heads do not fit")
+        };
+        assert_eq!(error, Error::ResourceExhaustedVersions(Empty {}));
+        assert_eq!(heads_page(&mut c, one.frontier_ref, 0).await, [id(3)]);
+        assert_eq!(heads_page(&mut c, new.frontier_ref, 0).await, [id(4)]);
+    });
+}
+
 fn grants_call(at: At, grantee: Option<SignerKey>, page: Option<Token>) -> Call<'static> {
     Call::IdentityGrants(IdentityGrants { at, grantee, page })
 }
@@ -709,21 +778,6 @@ fn an_answer_with_two_versions_keeps_both_references_alive_or_is_refused() {
         assert_eq!(grants(&mut c, At::Tip, None, None).await.rows.len(), 1);
     });
 }
-/// A token that passes its checksum with a position nobody could have been
-/// given: the checksum has no key, so any bytes can be sealed. `real` supplies
-/// the query; `version` is the fingerprint of the heads the token names.
-fn forged(real: &Token, version: Digest, position: &[u8]) -> Token {
-    let mut body = real.0[..2 + 32].to_vec();
-    body.extend_from_slice(&version);
-    body.push(1);
-    body.extend_from_slice(position);
-    let mut sealed = Sha256::new();
-    sealed.update(b"deve-notebook.token\0");
-    sealed.update(&body);
-    body.extend_from_slice(&sealed.finalize()[..16]);
-    Bytes(body)
-}
-
 #[test]
 fn a_position_that_does_not_parse_is_judged_after_the_heads_it_names() {
     run(async {
@@ -769,38 +823,6 @@ fn a_position_that_does_not_parse_is_judged_after_the_heads_it_names() {
         assert_eq!(grants(&mut c, At::Tip, None, None).await.rows.len(), 1);
     });
 }
-/// A directory or a document made by a command; request `n` is its own.
-/// Its node is the creating op's ID.
-async fn make(
-    f: &Fixture,
-    peer: &mut Peer,
-    n: u16,
-    kind: NodeKind,
-    parent: NodeId,
-    name: &'static str,
-    base: &[OpId],
-) -> OpId {
-    // Request and intent are the same 16 bytes, from the number.
-    let mut id = [0; 16];
-    id[..2].copy_from_slice(&n.to_be_bytes());
-    let base = CommandBase {
-        branch: BranchId::MAIN,
-        base: base.iter().copied().collect(),
-        intent: IntentId(id),
-    };
-    let cmd = match kind {
-        NodeKind::Dir => Command::DirCreate { parent, base, name },
-        NodeKind::Doc => Command::DocCreate { parent, base, name },
-    };
-    let mut call = command(f, 0, cmd);
-    call.request_id = id;
-    committed(peer.call(&Call::Command(call)).await.unwrap())
-}
-
-fn node(op: OpId) -> NodeId {
-    NodeId(op.0)
-}
-
 fn tree_list_call(at: At, parent: NodeId, page: Option<Token>) -> Call<'static> {
     Call::TreeList(TreeList {
         branch: BranchId::MAIN,
@@ -1445,34 +1467,6 @@ fn a_listing_of_more_than_a_message_is_asked_again_with_fewer_nodes() {
         assert_eq!(ids, made);
     });
 }
-/// Replace `len` scalars at `pos` of `doc`, based on the op `base`.
-async fn splice(
-    f: &Fixture,
-    peer: &mut Peer,
-    n: u16,
-    doc: NodeId,
-    base: OpId,
-    (pos, len): (u32, u32),
-    text: &'static str,
-) -> OpId {
-    let mut id = [0; 16];
-    id[..2].copy_from_slice(&n.to_be_bytes());
-    let base = CommandBase {
-        branch: BranchId::MAIN,
-        base: [base].into(),
-        intent: IntentId(id),
-    };
-    let edit = Command::DocEdit {
-        doc,
-        base,
-        merge: false,
-        input: EditInput::Splices(vec![Splice { pos, len, text }]),
-    };
-    let mut call = command(f, 0, edit);
-    call.request_id = id;
-    committed(peer.call(&Call::Command(call)).await.unwrap())
-}
-
 /// One part of a snapshot, owned: the tree as `(id, parent, name)`, or one
 /// document's slice with the runs that cover it.
 #[derive(Debug, Clone, PartialEq)]
