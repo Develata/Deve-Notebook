@@ -337,9 +337,20 @@ fn ancestor_acl_that_grants_write() {
     assert!(id.status.success());
     let name = String::from_utf8(id.stdout).unwrap();
     let own = format!("user:{} allow list,add_file,search", name.trim());
+    // The second account of the cases below must exist and differ from ours.
+    let other = Command::new("/usr/bin/id")
+        .args(["-u", "nobody"])
+        .output()
+        .unwrap();
+    assert!(other.status.success(), "the account `nobody` must exist");
+    assert_ne!(
+        String::from_utf8(other.stdout).unwrap().trim(),
+        uid.to_string()
+    );
     let write = "group:everyone allow list,add_file,search,delete_child";
     // Each write-like right alone, then the cases that must stay accepted.
-    // A sticky parent tolerates add_file and add_subdirectory only.
+    // A sticky parent tolerates what the sticky bit already allows others to
+    // do: add_file, add_subdirectory, and changes to its times and attributes.
     let cases = [
         (write, 0o700, true),
         ("group:everyone allow add_subdirectory", 0o700, true),
@@ -357,6 +368,7 @@ fn ancestor_acl_that_grants_write() {
         (own.as_str(), 0o700, false),
         ("group:everyone allow list,add_file,search", 0o1700, false),
         ("group:everyone allow add_subdirectory", 0o1700, false),
+        ("group:everyone allow writeattr,writeextattr", 0o1700, false),
         (write, 0o1700, true),
         ("group:everyone allow delete", 0o1700, true),
         ("group:everyone allow writesecurity", 0o1700, true),

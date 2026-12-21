@@ -31,6 +31,10 @@ mod macos {
     const NEXT_ENTRY: c_int = -1;
     const ID_TYPE_UID: c_int = 0;
 
+    // An ancestor is judged by its ALLOW entries alone, read in no order and
+    // without their inheritance flags, so this is conservative: an entry that
+    // only applies to children (only_inherit) and grants one of these rights
+    // is refused too, and the remedy is to remove that entry.
     const WRITE_PERMISSIONS: u64 = (1 << 2) // ACL_WRITE_DATA (add_file)
         | (1 << 4) // ACL_DELETE
         | (1 << 5) // ACL_APPEND_DATA (add_subdirectory)
@@ -40,9 +44,10 @@ mod macos {
         | (1 << 12) // ACL_WRITE_SECURITY
         | (1 << 13); // ACL_CHANGE_OWNER
 
-    // On a sticky directory others may add entries, but the sticky bit does not
-    // hold against an ACL: an allowed delete or delete_child overrides it, and
-    // writesecurity or chown can remove the bit itself.
+    // On a sticky directory others may add entries, and may change its times
+    // or attributes, but the sticky bit does not hold against an ACL: an allowed
+    // delete or delete_child on the directory or on an entry overrides it, and
+    // writesecurity or chown lets another user change its mode, ACL or owner.
     const STICKY_PERMISSIONS: u64 = (1 << 4) // ACL_DELETE
         | (1 << 6) // ACL_DELETE_CHILD
         | (1 << 12) // ACL_WRITE_SECURITY
