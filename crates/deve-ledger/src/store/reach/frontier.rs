@@ -257,7 +257,8 @@ impl<'a, T: ReadableTable<Key, Value>> FrontierQuery<'a, T> {
     pub(in crate::store) fn counted(&mut self, id: OpId, probes: &mut u64) -> Result<Option<bool>> {
         #[cfg(feature = "testkit")]
         if self.query.rows.pre_d78 {
-            return crate::store::pre_d78::contains(self.query.rows, self.members, id).map(Some);
+            return crate::store::pre_d78::contains(self.query.rows, &self.query, self.members, id)
+                .map(Some);
         }
         let Some(target) = self.query.target(id)? else {
             if self.members.contains(&id) {

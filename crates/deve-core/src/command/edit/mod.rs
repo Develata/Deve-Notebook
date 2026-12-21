@@ -177,9 +177,12 @@ impl<'a> Context<'a, '_, '_> {
         };
         let mut query = cut.frontier_l(&heads.known);
         if tree::in_base(cut, &mut query, branch, doc)? != Some(NodeKind::Doc) {
+            drop(query);
             return heads.refusal(cut, current, Code::NodeNotInBase, doc);
         }
         let same = base::covers(&mut query, &heads.text)?;
+        // Only a stale edit needs this query again for parent descent.
+        let descent = (!same).then_some(query);
         let live = self.views.current_text(doc, branch, &heads.text);
         let load = |frontier| {
             cut.text_view(doc, frontier, branch)?
@@ -258,10 +261,10 @@ impl<'a> Context<'a, '_, '_> {
         if changes.edits.is_empty() {
             return Ok(Prepared::AlreadyAchieved);
         }
-        let parents = if same {
-            heads.text
-        } else {
+        let parents = if let Some(mut query) = descent {
             base::parents(cut, &heads.text, |id| Ok(query.contains(id)? == Some(true)))?
+        } else {
+            heads.text
         };
         Build::prepare(&self, doc, base, grant, parents, changes)
     }

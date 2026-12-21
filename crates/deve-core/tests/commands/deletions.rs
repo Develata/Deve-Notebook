@@ -76,7 +76,11 @@ impl Fixture {
         }
     }
 
-    fn check<T: Debug + Eq>(&self, site: &str, call: impl Fn(&mut Engine) -> Option<T>) {
+    fn check<T: Debug + Eq>(
+        &self,
+        site: &str,
+        call: impl Fn(&mut Engine) -> Option<T>,
+    ) -> [usize; BUDGETS.len()] {
         let run = |deletion: Option<&(&str, Vec<u8>)>, budget: Option<usize>| {
             let copy = Db(tempfile::tempdir().unwrap());
             for entry in std::fs::read_dir(self.db.0.path()).unwrap() {
@@ -104,10 +108,13 @@ impl Fixture {
                 "{site} intact {budget}"
             );
         }
+        let mut changed = [0; BUDGETS.len()];
         for deletion in &self.deletions {
             let old = run(Some(deletion), None);
-            for budget in BUDGETS {
-                if let Some(value) = run(Some(deletion), Some(budget)) {
+            for (count, budget) in changed.iter_mut().zip(BUDGETS) {
+                let damaged = run(Some(deletion), Some(budget));
+                *count += usize::from(damaged.as_ref() != Some(&intact));
+                if let Some(value) = damaged {
                     assert!(
                         value == intact || old.as_ref() == Some(&value),
                         "{site} {deletion:?} budget {budget}: {value:?}, intact {intact:?}, old {old:?}"
@@ -115,6 +122,7 @@ impl Fixture {
                 }
             }
         }
+        changed
     }
 }
 
@@ -170,17 +178,26 @@ fn deletion_differential_reads() {
 
 #[test]
 fn deletion_differential_commands() {
-    let f = Fixture::new();
+    let mut f = Fixture::new();
+    // Header and height checks still pass. Probing either creation against
+    // the stale base now has to read the deleted member's reach row.
+    f.deletions
+        .push(("reach_L_op", world().id("tX").0.to_vec()));
     let doc = NodeId(world().id("c0").0);
     let stale = CommandBase {
         base: [world().id("tX")].into(),
         ..base(9010)
     };
-    let edit = |base| Command::DocEdit {
+    // Engine::new has no whole-draft diff limits. A splice passes field validation.
+    let edit = |doc, base| Command::DocEdit {
         doc,
         base,
         merge: true,
-        input: request::EditInput::Whole("abc"),
+        input: request::EditInput::Splices(vec![request::Splice {
+            pos: 0,
+            len: 0,
+            text: "abc",
+        }]),
     };
     for (site, cmd) in [
         (
@@ -193,14 +210,9 @@ fn deletion_differential_commands() {
         ),
         (
             "document refusal",
-            Command::DocEdit {
-                doc: NodeId(world().id("m1").0),
-                base: stale.clone(),
-                merge: true,
-                input: request::EditInput::Whole("abc"),
-            },
+            edit(NodeId(world().id("m1").0), stale.clone()),
         ),
-        ("edit descent", edit(stale)),
+        ("edit descent", edit(doc, stale)),
         (
             "control",
             Command::UndoIntent {
@@ -214,17 +226,78 @@ fn deletion_differential_commands() {
         ),
     ] {
         let req = request(cmd);
-        f.check(site, |e| {
+        let changed = f.check(site, |e| {
             let session = match e.open_session(key("K")) {
                 Ok(s) => s,
                 Err(StoreError::StoreCorrupt(_)) => return None,
                 Err(other) => panic!("{other:?}"),
             };
             match e.command(&session, [42; 16], &req) {
-                Ok(answer) => Some(answer),
+                Ok(CommandAnswer::Settled(answer)) => Some(answer),
+                Ok(CommandAnswer::FieldError(error)) => panic!("{site}: {error:?}"),
                 Err(CommandError::Store(StoreError::StoreCorrupt(_))) => None,
                 Err(other) => panic!("{other:?}"),
             }
         });
+        println!("{site} changed={changed:?}");
+        for (count, budget) in changed.into_iter().zip(BUDGETS) {
+            assert!(
+                count > 0,
+                "{site}: no effective deletion at budget {budget}"
+            );
+        }
+    }
+}
+
+#[test]
+fn deletion_differential_inclusion_missing_build_leaf() {
+    use deve_core::InclusionState;
+    let w = world();
+    let frames = ["g1", "c0", "t0", "tX"].map(fixture);
+    // The tip reduces to tX. Repeated same-chain probes build its map
+    // before asking for g1, which is reached only through the trie.
+    let ids = [w.id("t0"), w.id("t0"), w.id("t0"), w.id("g1")];
+    for budget in std::iter::once(None).chain(BUDGETS.map(Some)) {
+        let db = Db::new(&frames);
+        let mut e = db.engine();
+        if let Some(bytes) = budget {
+            e.test_set_frontier_budget(bytes);
+        } else {
+            e.test_store().test_pre_d78(true);
+        }
+        let (answer, counts) =
+            deve_ledger::store::with_hook_counts(|| e.view_inclusion(MAIN, &At::Tip, &ids));
+        let intact = answer.unwrap();
+        assert_eq!(
+            counts.frontier_builds,
+            u64::from(budget == Some(usize::MAX))
+        );
+        assert_eq!(intact.0, [w.id("tX")].into());
+        assert!(intact.1.iter().all(|i| i.state == InclusionState::Included));
+        let store = e.test_store();
+        let (_, grant) = store
+            .table_rows("reach_L_op")
+            .unwrap()
+            .into_iter()
+            .find(|(key, _)| key == &w.id("g1").0)
+            .unwrap();
+        // Leaf tag, then the grant's chain and position (after the row version).
+        let (leaf, _) = store
+            .table_rows("reach_L_node")
+            .unwrap()
+            .into_iter()
+            .find(|(_, v)| v[1] == 1 && v[2..18] == grant[1..17])
+            .unwrap();
+        store
+            .test_edit_raw_row("reach_L_node", &leaf, None)
+            .unwrap();
+        let result = e.view_inclusion(MAIN, &At::Tip, &ids);
+        assert!(
+            matches!(
+                result,
+                Err(ReadError::Store(StoreError::StoreCorrupt("reach_L_node")))
+            ),
+            "{budget:?}: {result:?}"
+        );
     }
 }

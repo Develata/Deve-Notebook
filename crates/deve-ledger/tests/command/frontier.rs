@@ -419,6 +419,52 @@ fn missing_member_state_is_required_for_probes_and_builds() {
 }
 
 #[test]
+fn view_requires_scanned_candidate_state() {
+    let (_db, mut store) = Database::create();
+    let w = World::build();
+    deliver(&mut store, &w, &["g1", "c0", "t0", "tX"]);
+    // tX is scanned but outside t0's past. No replayed event depends on it.
+    let f = [w.id("t0")].into();
+    store.test_edit_raw_row("ops", &w.id("tX").0, None).unwrap();
+    store
+        .reader()
+        .at_cut(|cut| {
+            for budget in [0, 160, usize::MAX] {
+                cut.test_set_frontier_budget(budget);
+                assert!(
+                    matches!(
+                        cut.text_view(node(&w, "c0"), &f, BranchId::MAIN),
+                        Err(StoreError::StoreCorrupt("view candidate"))
+                    ),
+                    "budget {budget}"
+                );
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn pre_d78_membership_uses_the_query_index() {
+    let (_db, mut store) = Database::create();
+    let w = World::build();
+    deliver(&mut store, &w, &["g1", "c0", "t0"]);
+    store.test_pre_d78(true);
+    store
+        .reader()
+        .at_cut(|cut| {
+            let f = [w.id("t0")].into();
+            // c0 is an authorization dependency, never a text parent.
+            for replay in [false, true] {
+                let mut query = cut.test_frontier(&f, replay)?;
+                assert_eq!(query.contains(w.id("c0"))?, Some(!replay));
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
 fn cut_probe_order() {
     let (_db, mut store) = Database::create();
     let w = World::build();
@@ -538,8 +584,28 @@ fn lazy_build_only_node_fault() {
         .unwrap();
 }
 
+#[path = "../common/allocations.rs"]
+mod allocations;
+
 #[test]
 fn nested_view_uses_command_pool() {
+    use std::alloc::Layout;
+    use std::collections::HashMap;
+
+    // One root, three trie nodes and three chains. Both hash tables fit
+    // four buckets. Sample their actual layout to exclude replay allocations.
+    fn table_layout<V>() -> Layout {
+        let sample = HashMap::<u64, V>::with_capacity(3);
+        let layout = allocations::snapshot().last.unwrap();
+        drop(sample);
+        layout
+    }
+    let table = table_layout::<u64>();
+    assert_eq!(table, table_layout::<u8>());
+    let root = Layout::new::<u64>();
+    let layouts = [root, table];
+    // One root ID and two tables, including up to 16 trailing control bytes each.
+    let limit = root.size() + 2 * (4 * 17 + 16);
     let (_db, mut store) = Database::create();
     let w = World::build();
     deliver(&mut store, &w, &["g1", "c0", "t0", "tX"]);
@@ -556,26 +622,42 @@ fn nested_view_uses_command_pool() {
                 cut.text_view(node(&w, "c0"), &f, BranchId::MAIN)
                     .map(|v| v.unwrap().text().to_owned())
             };
-            let (answer, alone) = with_hook_counts(load);
+            let ((answer, alone), single) =
+                allocations::with_layouts(layouts, || with_hook_counts(load));
             let want = answer?;
             assert_eq!(alone.frontier_builds, 1);
-            let (live, limit, denied) = cut.test_frontier_pool();
+            let (live, _, denied) = cut.test_frontier_pool();
+            assert_eq!(single.allocations, 3);
+            assert_eq!(single.peak, root.size() + 2 * table.size());
             assert_eq!((live, denied), (0, 0));
             cut.test_set_frontier_budget(limit);
-            let mut outer = cut.frontier_l(&f);
-            for _ in 0..4 {
-                assert_eq!(outer.contains(w.id("t0"))?, Some(true));
-            }
-            let (held, peak, denied) = cut.test_frontier_pool();
-            assert!(held > 0 && peak <= limit && denied == 0);
-            let (inner, work) = with_hook_counts(load);
-            assert_eq!(inner?, want);
-            let (live, peak, denied) = cut.test_frontier_pool();
-            println!("limit={limit} held={held} peak={peak} denied={denied}");
+            let (result, nested) = allocations::with_layouts(layouts, || -> Result<_> {
+                let mut outer = cut.frontier_l(&f);
+                for _ in 0..4 {
+                    assert_eq!(outer.contains(w.id("t0"))?, Some(true));
+                }
+                let (held, _, denied) = cut.test_frontier_pool();
+                assert!(held > 0 && denied == 0);
+                assert_eq!(allocations::snapshot().live, table.size());
+                allocations::start_peak();
+                let (inner, work) = with_hook_counts(load);
+                assert_eq!(inner?, want);
+                let (live, _, denied) = cut.test_frontier_pool();
+                assert_eq!(live, held);
+                assert_eq!(outer.contains(w.id("c0"))?, Some(true));
+                drop(outer);
+                Ok((work, denied))
+            });
+            let (work, denied) = result?;
+            println!("limit={limit} nested_peak={} denied={denied}", nested.peak);
+            assert!(nested.peak <= limit, "{} > {limit}", nested.peak);
+            // The outer build allocates all three. Only the root vector and
+            // aggregate of the inner query fit alongside the live aggregate.
+            assert_eq!(nested.allocations, 5);
+            assert_eq!(nested.peak, single.peak);
+            assert_eq!(nested.live, 0);
             assert_eq!(work.frontier_builds, 0);
-            assert!(denied > 0 && peak <= limit && live == held);
-            assert_eq!(outer.contains(w.id("c0"))?, Some(true));
-            drop(outer);
+            assert!(denied > 0);
             assert_eq!(cut.test_frontier_pool().0, 0);
             assert_eq!(load()?, want);
             Ok(Prepared::<Plan<'_>>::Unrecorded(Code::ClockUnavailable))

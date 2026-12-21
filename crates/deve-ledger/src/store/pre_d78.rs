@@ -1,9 +1,9 @@
 //! Deletion oracle from 7a45b8a46. The read and command contains loops
-//! were identical. Use their common checked_covers adapter on either cut.
+//! were identical. Mirror checked_covers with the cut's own indexed query.
 //! This module is compiled only for testkit.
-use super::command_cut::{CommandCut, checked_covers, height};
+use super::command_cut::{CommandCut, height};
 use super::disk::{Key, Rows, Value};
-use super::reach::{Index, Query};
+use super::reach::Query;
 use super::{Result, StoreError};
 use deve_model::{Frontier, OpId};
 use redb::ReadableTable;
@@ -11,6 +11,7 @@ use std::collections::{BinaryHeap, HashSet};
 
 pub(super) fn contains<T: ReadableTable<Key, Value>>(
     rows: &Rows<T>,
+    query: &Query<'_, T>,
     base: &Frontier,
     id: OpId,
 ) -> Result<bool> {
@@ -18,7 +19,7 @@ pub(super) fn contains<T: ReadableTable<Key, Value>>(
         return Ok(true);
     }
     for &head in base.iter() {
-        if checked_covers(rows, Index::L, head, id)? == Some(true) {
+        if rows.is_admitted(&head)? && rows.is_admitted(&id)? && query.head_covers(head, id)? {
             return Ok(true);
         }
     }
