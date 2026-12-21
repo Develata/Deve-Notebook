@@ -147,8 +147,44 @@ fn cli_runtime_acl() {
 
 #[test]
 fn cli_start_refused() {
+    for (file_mode, dir_mode, cause) in [
+        (None, 0o700, "device key I/O failed: "),
+        (
+            Some(0o644),
+            0o700,
+            "the device key must be a regular file with mode 0600 owned by the current UID",
+        ),
+        (
+            Some(0o600),
+            0o755,
+            "the device key directory must be a private directory owned by the current UID",
+        ),
+    ] {
+        let mut f = Fixture::new();
+        let key = f.device.join("device.key");
+        let pem = fs::read_to_string(&key).unwrap();
+        if let Some(bits) = file_mode {
+            mode(&key, bits);
+        } else {
+            f.device = f.base.path().join("empty");
+            private(&f.device);
+        }
+        mode(&f.device, dir_mode);
+        let line = check_start_refusal(&f);
+        for part in pem.lines() {
+            assert!(!line.contains(part), "device key in diagnostics");
+        }
+        let mut lines = line.lines();
+        assert_eq!(lines.next(), Some(Code::DeviceKeyUnavailable.name()));
+        assert!(
+            lines
+                .next()
+                .unwrap()
+                .starts_with(&format!("  deve host: DeviceKey::open: {cause}"))
+        );
+        assert!(lines.next().is_none());
+    }
     for code in [
-        Code::DeviceKeyUnavailable,
         Code::StoreMissing,
         Code::PinMismatch,
         Code::LimitsLowered,
@@ -164,10 +200,6 @@ fn cli_start_refused() {
         }
         let ledger = f.store.join("ledger.redb");
         match code {
-            Code::DeviceKeyUnavailable => {
-                f.device = f.base.path().join("empty");
-                private(&f.device);
-            }
             Code::PinMismatch => f.repo.0[0] ^= 1,
             Code::SchemaUnsupported => {
                 let db = redb::Database::open(&ledger).unwrap();
@@ -182,34 +214,27 @@ fn cli_start_refused() {
             }
             _ => (),
         }
-        let keys = hashes(&f.device);
-        let inode = || ledger.metadata().ok().map(|m| m.ino());
-        let before = inode();
-        let (line, events) = failed(f.command(&["repo", "status"]));
-        assert!(events.is_empty());
-        // The device key's cause is local context, like a StoreIo step: the
-        // second line tells a missing key from a loose mode or a broken file.
-        let lines = if code == Code::DeviceKeyUnavailable {
-            2
-        } else {
-            1
-        };
-        assert_eq!(line.lines().count(), lines, "{line}");
+        let line = check_start_refusal(&f);
+        assert_eq!(line.lines().count(), 1, "{line}");
         assert!(line.starts_with(code.name()), "{code:?} {line}");
-        if code == Code::DeviceKeyUnavailable {
-            assert!(
-                line.ends_with("\n  deve host: DeviceKey::open: device key I/O failed: No such file or directory (os error 2)\n"),
-                "{line}"
-            );
-        }
         if code == Code::SchemaUnsupported {
             assert!(line.contains("found=42"));
         }
-        assert!(!f.socket().try_exists().unwrap());
-        assert_eq!(fs::read_dir(&f.run).unwrap().count(), 0);
-        assert_eq!(hashes(&f.device), keys);
-        assert_eq!(inode(), before);
     }
+}
+
+fn check_start_refusal(f: &Fixture) -> String {
+    let keys = hashes(&f.device);
+    let ledger = f.store.join("ledger.redb");
+    let inode = || ledger.metadata().ok().map(|m| m.ino());
+    let before = inode();
+    let (line, events) = failed(f.command(&["repo", "status"]));
+    assert!(events.is_empty());
+    assert!(!f.socket().try_exists().unwrap());
+    assert_eq!(fs::read_dir(&f.run).unwrap().count(), 0);
+    assert_eq!(hashes(&f.device), keys);
+    assert_eq!(inode(), before);
+    line
 }
 
 #[test]
@@ -278,31 +303,66 @@ fn ipc_signal_shutdown() {
         let f = Fixture::new();
         stop(&f, ready(&f, deve()), sig, connected);
     }
-    // A second stop signal during the drain stays pending, since every thread
-    // blocks it and the waiter has gone. Restoring the mask must not deliver
-    // it, or the host exits by signal after a clean close. An open connection
-    // that does not read keeps the drain inside its deadline, so the window
-    // does not depend on timing.
+    // A silent peer holds the connection task in the HTTP upgrade, so the
+    // drain must wait for us (or its deadline) before closing the host.
     let f = Fixture::new();
     let mut host = ready(&f, deve());
     let pid = host.child().id() as i32;
-    async_test(async {
-        let held = status(&f).await;
-        signal(pid, libc::SIGHUP);
-        until(Instant::now() + WAIT, || f.log().contains("\ndraining"));
-        signal(pid, libc::SIGTERM);
-        drop(held);
+    let held = std::os::unix::net::UnixStream::connect(f.socket()).unwrap();
+    let end = Instant::now() + WAIT;
+    until(end, || {
+        f.log().lines().any(|l| l.starts_with("connected id="))
     });
+    signal(pid, libc::SIGHUP);
+    until(end, || f.log().lines().any(|l| l == "draining"));
+    assert!(host.child().try_wait().unwrap().is_none());
+    signal(pid, libc::SIGTERM);
+    drop(held);
     let output = host.output(Instant::now() + WAIT);
     assert!(output.status.success(), "{output:?}");
     f.closed();
 }
 
+fn ignoring_signals(f: &Fixture) -> Command {
+    let mut cmd = f.command(&["host", "--spawned"]);
+    // SAFETY: signal is async-signal-safe and affects only the child.
+    #[allow(unsafe_code)]
+    unsafe {
+        cmd.pre_exec(|| {
+            for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+                if libc::signal(sig, libc::SIG_IGN) == libc::SIG_ERR {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        });
+    }
+    cmd
+}
+
+#[test]
+fn ipc_signal_shutdown_inherited_ignore() {
+    for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+        let f = Fixture::new();
+        stop(&f, ready_command(&f, ignoring_signals(&f)), sig, false);
+    }
+}
+
+#[test]
+fn failed_publication_inherited_ignore() {
+    let f = Fixture::new();
+    check_occupied(&f, ignoring_signals(&f));
+}
+
 #[test]
 fn ready_requires_publication() {
     let f = Fixture::new();
+    check_occupied(&f, f.command(&["host", "--spawned"]));
+}
+
+fn check_occupied(f: &Fixture, cmd: Command) {
     fs::write(f.socket(), b"occupied").unwrap();
-    let (_, events) = failed(f.command(&["host", "--spawned"]));
+    let (_, events) = failed(cmd);
     assert!(
         matches!(&events[..], [PipeEvent::Opening, PipeEvent::Failed(e)]
         if e.detail.reason == Some(EndpointReason::NameInUse)),
@@ -365,15 +425,15 @@ fn ipc_server_build_host() {
             .any(|line| line.starts_with("age v") || line.starts_with("bip39 v")),
         "{tree}"
     );
-    assert!(cargo("build").status().unwrap().success());
+    let binary = build_binary(cargo("build"));
     let f = Fixture::new();
-    let binary = target.path().join("debug/deve");
     stop(&f, ready(&f, &binary), libc::SIGTERM, false);
     // Part 4 must dispatch a command, signed entry and read to close this row.
 }
 
 #[test]
 fn cli_spawn_race() {
+    let binary = deve();
     for _ in 0..3 {
         let f = Fixture::new();
         let end = Instant::now() + WAIT;
@@ -388,7 +448,7 @@ fn cli_spawn_race() {
                 "sh",
             ])
             .arg(f.base.path().join(i.to_string()))
-            .arg(deve())
+            .arg(binary)
             .args(["repo", "status"])
             .stdin(read.try_clone().unwrap());
             f.args(&mut cmd);

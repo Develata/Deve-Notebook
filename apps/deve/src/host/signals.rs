@@ -1,11 +1,10 @@
-//! Only the dedicated host process uses this waiter.
+//! Only the dedicated host process uses this waiter. Keep stop signals blocked
+//! through process exit: even after a clean close a late signal could kill it.
 use super::Stop;
-use std::{io, mem::MaybeUninit, os::unix::thread::JoinHandleExt, ptr, thread};
+use std::{io, mem, os::unix::thread::JoinHandleExt, ptr, thread};
 use tokio::sync::oneshot;
 
 pub(super) struct Waiter {
-    set: libc::sigset_t,
-    previous: libc::sigset_t,
     thread: Option<thread::JoinHandle<()>>,
 }
 
@@ -21,49 +20,62 @@ pub(super) fn start(stop: Stop) -> io::Result<(oneshot::Receiver<()>, Option<Wai
     if let Stop::Channel(rx) = stop {
         return Ok((rx, None));
     }
-    let mut set = MaybeUninit::uninit();
-    let mut previous = MaybeUninit::uninit();
-    // SAFETY: sigemptyset and pthread_sigmask initialize their out parameters
-    // on success. The signal numbers are valid and both sets live through the calls.
+
+    // The dedicated host owns these signals. SIG_IGN survives exec and can
+    // discard even the SIGTERM used to wake our own sigwait on shutdown.
+    const SIGNALS: [i32; 3] = [libc::SIGTERM, libc::SIGINT, libc::SIGHUP];
+    // SAFETY: zero is valid storage for sigaction and sigset_t. Initialize
+    // both masks before use. The sets and action live through each call.
     #[allow(unsafe_code)]
-    let (set, previous) = unsafe {
-        if libc::sigemptyset(set.as_mut_ptr()) != 0 {
+    let set = unsafe {
+        let mut set: libc::sigset_t = mem::zeroed();
+        let mut action: libc::sigaction = mem::zeroed();
+        action.sa_sigaction = libc::SIG_DFL;
+        if libc::sigemptyset(&mut set) != 0 || libc::sigemptyset(&mut action.sa_mask) != 0 {
             return Err(io::Error::last_os_error());
         }
-        let mut set = set.assume_init();
-        for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+        for signal in SIGNALS {
             if libc::sigaddset(&mut set, signal) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        check(libc::pthread_sigmask(
+            libc::SIG_UNBLOCK,
+            &set,
+            ptr::null_mut(),
+        ))?;
+        for signal in SIGNALS {
+            if libc::sigaction(signal, &action, ptr::null_mut()) != 0 {
                 return Err(io::Error::last_os_error());
             }
         }
         check(libc::pthread_sigmask(
             libc::SIG_BLOCK,
             &set,
-            previous.as_mut_ptr(),
+            ptr::null_mut(),
         ))?;
-        (set, previous.assume_init())
+        set
     };
-    let mut waiter = Waiter {
-        set,
-        previous,
-        thread: None,
-    };
+
     let (tx, rx) = oneshot::channel();
-    waiter.thread = Some(
-        thread::Builder::new()
-            .name("deve-sigwait".into())
-            .stack_size(64 * 1024)
-            .spawn(move || {
-                let mut signal = 0;
-                // SAFETY: this thread inherited the blocked set. Either result requests a stop.
-                #[allow(unsafe_code)]
-                unsafe {
-                    libc::sigwait(&set, &mut signal);
-                }
-                let _ = tx.send(());
-            })?,
-    );
-    Ok((rx, Some(waiter)))
+    let thread = thread::Builder::new()
+        .name("deve-sigwait".into())
+        .stack_size(64 * 1024)
+        .spawn(move || {
+            let mut signal = 0;
+            // SAFETY: this thread inherited the blocked set. Either result requests a stop.
+            #[allow(unsafe_code)]
+            unsafe {
+                libc::sigwait(&set, &mut signal);
+            }
+            let _ = tx.send(());
+        })?;
+    Ok((
+        rx,
+        Some(Waiter {
+            thread: Some(thread),
+        }),
+    ))
 }
 
 impl Drop for Waiter {
@@ -72,36 +84,12 @@ impl Drop for Waiter {
             // SAFETY: the joinable thread ID remains owned until join. Wake
             // a pending sigwait on idle exit or failed publication.
             #[allow(unsafe_code)]
-            unsafe {
-                libc::pthread_kill(thread.as_pthread_t(), libc::SIGTERM);
+            let wake = unsafe { libc::pthread_kill(thread.as_pthread_t(), libc::SIGTERM) };
+            // ESRCH means the waiter has already exited. On any other error
+            // detach: joining a waiter we couldn't wake could hang the host.
+            if matches!(wake, 0 | libc::ESRCH) {
+                thread.join().expect("signal thread");
             }
-            thread.join().expect("signal thread");
-        }
-        // A second stop signal that came while the host was draining is still
-        // pending, since every thread blocks it. Restoring the mask would
-        // deliver it with its default action and end a clean exit with a
-        // death by signal. Consume what is pending first.
-        // SAFETY: the sets are valid and live through the calls. sigwait on a
-        // set with a pending member returns at once, and previous was saved on
-        // this same calling thread.
-        #[allow(unsafe_code)]
-        unsafe {
-            loop {
-                let mut pending = MaybeUninit::uninit();
-                if libc::sigpending(pending.as_mut_ptr()) != 0 {
-                    break;
-                }
-                let pending = pending.assume_init();
-                if ![libc::SIGTERM, libc::SIGINT, libc::SIGHUP]
-                    .into_iter()
-                    .any(|signal| libc::sigismember(&pending, signal) == 1)
-                {
-                    break;
-                }
-                let mut signal = 0;
-                libc::sigwait(&self.set, &mut signal);
-            }
-            libc::pthread_sigmask(libc::SIG_SETMASK, &self.previous, ptr::null_mut());
         }
     }
 }

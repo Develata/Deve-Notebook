@@ -14,6 +14,7 @@ use std::{
     collections::BTreeMap,
     fs,
     io::{self, BufRead},
+    os::fd::AsRawFd,
     os::unix::{
         ffi::OsStrExt,
         fs::{FileTypeExt, MetadataExt, PermissionsExt},
@@ -29,25 +30,85 @@ use tokio::{net::UnixStream, runtime::Builder, time::timeout};
 
 const TEST_BUILD: &str = env!("CARGO_BIN_EXE_deve");
 
-/// The product's binary, built by its own invocation. Cargo unifies features
-/// across a test build, so the binary it makes for the tests may carry the
-/// ledger's `testkit`. Built once per test process, into a directory of its
-/// own under the target directory, where a later run finds it fresh.
+/// Cargo unifies test features, so build the product separately without
+/// the ledger's testkit. Share the cache, but never execute a path that a
+/// later Cargo invocation in another test process can replace.
 pub fn deve() -> &'static Path {
-    static BUILT: OnceLock<PathBuf> = OnceLock::new();
-    BUILT.get_or_init(|| {
-        // <target>/<profile>/deve
+    static BUILT: OnceLock<(tempfile::TempDir, PathBuf)> = OnceLock::new();
+
+    extern "C" fn cleanup() {
+        if let Some((dir, _)) = BUILT.get() {
+            let _ = fs::remove_dir_all(dir.path());
+        }
+    }
+
+    let (_, binary) = BUILT.get_or_init(|| {
         let target = Path::new(TEST_BUILD).ancestors().nth(2).unwrap();
         let product = target.join("product");
-        let status = Command::new(env!("CARGO"))
-            .args(["build", "--locked", "-p", "deve"])
-            .env("CARGO_TARGET_DIR", &product)
-            .status()
+        fs::create_dir_all(&product).unwrap();
+        let lock = fs::File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(product.join("build.lock"))
             .unwrap();
-        assert!(status.success(), "{status:?}");
-        product.join("debug/deve")
-    })
+        // SAFETY: lock owns the descriptor through the build and copy.
+        #[allow(unsafe_code)]
+        while unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
+            let error = io::Error::last_os_error();
+            assert_eq!(error.kind(), io::ErrorKind::Interrupted, "{error}");
+        }
+        let mut cargo = Command::new(env!("CARGO"));
+        cargo
+            .args(["build", "--locked", "-p", "deve"])
+            .env("CARGO_TARGET_DIR", &product);
+        let source = build_binary(cargo);
+        let dir = tempfile::tempdir_in(&product).unwrap();
+        mode(dir.path(), 0o700);
+        let binary = dir.path().join("deve");
+        fs::copy(source, &binary).unwrap();
+        drop(lock);
+        // SAFETY: statics outlive the exit callback. TempDir still owns
+        // cleanup on any panic before publication in BUILT.
+        #[allow(unsafe_code)]
+        let registered = unsafe { libc::atexit(cleanup) };
+        assert_eq!(registered, 0);
+        (dir, binary)
+    });
+    binary
 }
+
+/// Run `cargo build` and return the one `deve` executable it reports. The path
+/// comes from Cargo's own message, so a `build.target` setting cannot move it.
+pub fn build_binary(mut cargo: Command) -> PathBuf {
+    if !cfg!(debug_assertions) {
+        cargo.arg("--release");
+    }
+    // Diagnostics stay text on stderr; stdout is one JSON line per artifact.
+    let mut build = cargo
+        .arg("--message-format=json-render-diagnostics")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut paths = Vec::new();
+    for line in io::BufReader::new(build.stdout.take().unwrap()).lines() {
+        let line = line.unwrap();
+        if line.contains(r#""reason":"compiler-artifact""#)
+            && line.contains(r#""kind":["bin"]"#)
+            && line.contains(r#""name":"deve""#)
+            && let Some((_, rest)) = line.split_once(r#""executable":""#)
+        {
+            let path = rest.split('"').next().unwrap();
+            assert!(!path.contains('\\'), "unsupported path {path}");
+            paths.push(PathBuf::from(path));
+        }
+    }
+    let status = build.wait().unwrap();
+    assert!(status.success(), "{status:?}");
+    assert_eq!(paths.len(), 1, "expected one deve executable: {paths:?}");
+    paths.pop().unwrap()
+}
+
 pub const WAIT: Duration = Duration::from_secs(12);
 
 pub fn mode(path: &Path, bits: u32) {
@@ -235,6 +296,10 @@ pub fn ready(f: &Fixture, binary: &Path) -> Running {
             Ok(())
         });
     }
+    ready_command(f, cmd)
+}
+
+pub fn ready_command(f: &Fixture, cmd: Command) -> Running {
     let mut host = Running::spawn(cmd);
     let stdout = host.child().stdout.take().unwrap();
     let rx = lines(stdout);
