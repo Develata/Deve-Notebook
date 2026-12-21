@@ -10,8 +10,8 @@ runnable commands and negative controls.
 **No new `library` or `engine` rows (D86).** `cargo test --workspace` already
 runs those tests. A new row states a promise at `ipc`, `cli` or a later
 outward surface, or guards an invariant, crash recovery, a build boundary or
-external evidence. Rows planned before D86 stay. Which existing rows go is
-under study, and the owner signs the result.
+external evidence. Rows planned before D86 stay, and no existing row is
+deleted or merged (D89).
 
 ## Schema
 
