@@ -1655,10 +1655,13 @@ fn a_snapshot_shows_the_tree_and_each_document_of_its_scope_at_one_version() {
             );
             assert_eq!(out.version.fingerprint, got.version.fingerprint);
         }
-        // The tree at the tip is the version the listing reads.
+        // The tree at the tip is the version the listing reads, and the one
+        // an empty set of documents answers with.
         let listed = tree_list(&mut other, At::Tip, NodeId::ROOT, None).await;
         let shot = view(&mut other, Form::Get, At::Tip, &Scope::Tree, None).await;
         assert_eq!(listed.version, shot.version);
+        let none = view(&mut other, Form::Get, At::Tip, &docs_of(Vec::new()), None).await;
+        assert_eq!(none.version, shot.version);
     });
 }
 

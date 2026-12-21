@@ -127,7 +127,11 @@ mod tests {
                 continue;
             };
             let reply: serde_json::Value = serde_json::from_str(&reply).unwrap();
-            let Some(next) = reply["result"]["next"].as_str() else {
+            // An ambiguous path pages inside its error.
+            let next = [&reply["result"], &reply["error"]["data"]["detail"]]
+                .into_iter()
+                .find_map(|page| page["next"].as_str());
+            let Some(next) = next else {
                 continue;
             };
             let Some(query) = query(&send) else {
@@ -136,7 +140,64 @@ mod tests {
             assert_eq!(base64_slice(next, BEFORE, 32), query, "{id}");
             seen.push(id);
         }
-        assert_eq!(seen.len(), 8, "{seen:?}");
+        assert_eq!(seen.len(), 9, "{seen:?}");
+    }
+
+    /// The shapes that no reference token has, against the compact form
+    /// written out by hand.
+    #[test]
+    fn a_query_leaves_out_what_the_document_leaves_out() {
+        let b = "0".repeat(32);
+        let [one, two] = ["1".repeat(64), "2".repeat(64)];
+        let intent = "3".repeat(32);
+        let view = |scope: &str| {
+            (
+                "view.get",
+                format!(r#""branch":"{b}","at":"tip","scope":{scope}"#),
+                format!(r#""branch":"{b}","scope":{scope}"#),
+            )
+        };
+        let history = |sent: String, kept: String| {
+            (
+                "history.list",
+                format!(r#""branch":"{b}","at":"tip","doc":"{one}"{sent}"#),
+                format!(r#""branch":"{b}","doc":"{one}"{kept}"#),
+            )
+        };
+        let both = format!(r#","filter":{{"author":"{two}","intent":"{intent}"}}"#);
+        let by_intent = format!(r#","filter":{{"intent":"{intent}"}}"#);
+        let anchors = |name: &str| {
+            (
+                "anchor.list",
+                format!(r#""branch":"{b}","at":"tip"{name}"#),
+                format!(r#""branch":"{b}"{name}"#),
+            )
+        };
+        let cases = [
+            view(r#""tree""#),
+            view(r#"{"docs":[]}"#),
+            history(r#","filter":{}"#.into(), String::new()),
+            history(both.clone(), both),
+            history(by_intent.clone(), by_intent),
+            anchors(""),
+            anchors(r#","name":"""#),
+            anchors(r#","name":"a \"b\"\n树""#),
+            (
+                "identity.grants",
+                format!(r#""at":"tip","grantee":"{two}""#),
+                format!(r#""grantee":"{two}""#),
+            ),
+        ];
+        for (method, sent, kept) in cases {
+            let send =
+                format!(r#"{{"jsonrpc":"2.0","id":"c1","method":"{method}","params":{{{sent}}}}}"#);
+            let compact = format!(r#"{{"method":"{method}","params":{{{kept}}}}}"#);
+            assert_eq!(
+                query(&send),
+                Some(Sha256::digest(&compact).into()),
+                "{compact}"
+            );
+        }
     }
 
     /// `len` bytes from byte `from` of canonical base64.
