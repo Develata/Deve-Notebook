@@ -1,0 +1,568 @@
+use super::{a3, charge, diff, evidence, hidden_order, peaks, tables};
+use crate::{
+    alloc_count as heap,
+    args::Args,
+    p2d::{distribution, ns},
+};
+use anyhow::{Context, Result, bail, ensure};
+use deve_core::{HookCounts, Point, take_hook_counts, with_hook_counts, with_point_observer};
+use serde_json::{Value, json};
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    rc::Rc,
+    time::Instant,
+};
+
+// Exhaustive field list: adding a testkit counter must also update the receipt.
+// Use numeric accumulators only in callbacks, including the million-frame case.
+macro_rules! counters {
+    ($($field:ident),* $(,)?) => {
+        fn add(total: &mut HookCounts, delta: HookCounts) {
+            $(total.$field += delta.$field;)*
+        }
+        fn hooks(counts: &HookCounts) -> Value {
+            let HookCounts { $($field),* } = counts;
+            let mut values = serde_json::Map::new();
+            $(values.insert(stringify!($field).into(), Value::from(*$field));)*
+            Value::Object(values)
+        }
+    }
+}
+counters! {
+    op_encodings,
+    op_id_hashes,
+    stored_grants,
+    signatures,
+    verifications,
+    trie_nodes,
+    barriers,
+    boundaries,
+    counting_load,
+    counting_judgment,
+    profile_active,
+    crash_configure,
+    crash_armed,
+    crash_begin,
+    crash_content,
+    crash_ended,
+    crash_commit,
+    crash_committed,
+    crash_primary_written,
+    crash_synced,
+    crash_row,
+    check_live_cut_fault,
+    check_view_update_fault,
+    dependency_frame,
+    load_frame,
+    kernel_replay,
+    stored_row_predicate,
+    trusted_replay,
+    kernel_load_counters,
+    replay_past_read,
+    judgment_kernel,
+    judgment_error,
+    chunk_access,
+    observations_update,
+    observations_without_counts,
+    observations_begin_judgment,
+    observations_load,
+    profile_run,
+    profile_query,
+    profile_decode,
+    profile_materialize,
+    profile_log_range,
+    forced_parked,
+    observe_header,
+    metrics_open_timed,
+    metrics_open_configure,
+    metrics_open_primary_counts,
+    metrics_rebuild_count,
+    metrics_rebuild_counting,
+    fault_check,
+    diff_calls,
+    splices,
+    admission_copies,
+    order_in_slot,
+    full_order_rebuilds,
+}
+fn boundary(p: Point) -> Option<(Point, bool)> {
+    use Point::*;
+    Some(match p {
+        CommandPreflightBegin | CommandPreflightEnd => {
+            (CommandPreflightBegin, p == CommandPreflightBegin)
+        }
+        TrialBegin | TrialEnd => (TrialBegin, p == TrialBegin),
+        SignBegin | SignEnd => (SignBegin, p == SignBegin),
+        JudgmentBegin | JudgmentEnd => (JudgmentBegin, p == JudgmentBegin),
+        IndexAdmissionBegin | IndexAdmissionEnd => (IndexAdmissionBegin, p == IndexAdmissionBegin),
+        ReceiptBegin | ReceiptEnd => (ReceiptBegin, p == ReceiptBegin),
+        CommitInfoBegin | CommitInfoEnd => (CommitInfoBegin, p == CommitInfoBegin),
+        CommitBegin | CommitEnd => (CommitBegin, p == CommitBegin),
+        EventsBegin | EventsEnd => (EventsBegin, p == EventsBegin),
+        ViewLoadBegin | ViewLoadEnd => (ViewLoadBegin, p == ViewLoadBegin),
+        ViewReplayBegin | ViewReplayEnd => (ViewReplayBegin, p == ViewReplayBegin),
+        DiffTrimBegin | DiffTrimEnd => (DiffTrimBegin, p == DiffTrimBegin),
+        DiffMiddlesBegin | DiffMiddlesEnd => (DiffMiddlesBegin, p == DiffMiddlesBegin),
+        DiffSearchBegin | DiffSearchEnd => (DiffSearchBegin, p == DiffSearchBegin),
+        DiffBacktrackBegin | DiffBacktrackEnd => (DiffBacktrackBegin, p == DiffBacktrackBegin),
+        DiffSlideBegin | DiffSlideEnd => (DiffSlideBegin, p == DiffSlideBegin),
+        DiffReplayBegin | DiffReplayEnd => (DiffReplayBegin, p == DiffReplayBegin),
+        OrderInSlotBegin | OrderInSlotEnd => (OrderInSlotBegin, p == OrderInSlotBegin),
+        _ => return None,
+    })
+}
+#[derive(Default)]
+struct Phase {
+    calls: u64,
+    elapsed: u64,
+    nested: u64,
+    peak: usize,
+    growth: usize,
+    transient: usize,
+    counts: HookCounts,
+}
+impl Phase {
+    fn value(&self) -> Value {
+        json!({"calls":self.calls,"ns":self.elapsed,"exclusive_ns":self.elapsed-self.nested,
+            "peak_bytes":self.peak,"peak_over_end_bytes":self.transient,"peak_growth_bytes":self.growth,"hooks":hooks(&self.counts)})
+    }
+    fn merge(&mut self, other: &Self) {
+        self.calls += other.calls;
+        self.elapsed += other.elapsed;
+        self.nested += other.nested;
+        self.peak = self.peak.max(other.peak);
+        self.growth = self.growth.max(other.growth);
+        self.transient = self.transient.max(other.transient);
+        add(&mut self.counts, other.counts);
+    }
+}
+struct Open {
+    id: Point,
+    start: Instant,
+    live: usize,
+    phase: Phase,
+}
+#[derive(Default)]
+pub(super) struct Report {
+    whole: Phase,
+    phases: BTreeMap<Point, Phase>,
+    command_samples: BTreeMap<Point, Vec<u64>>,
+    first: Option<Instant>,
+    holds: Vec<u64>,
+    samples: Vec<u64>,
+    pub restores: usize,
+    command: bool,
+    stack: Vec<Open>,
+}
+impl Report {
+    fn segment(&mut self, counts: HookCounts) {
+        let peak = heap::peak_bytes();
+        self.whole.peak = self.whole.peak.max(peak);
+        add(&mut self.whole.counts, counts);
+        for frame in &mut self.stack {
+            frame.phase.peak = frame.phase.peak.max(peak);
+            add(&mut frame.phase.counts, counts);
+        }
+    }
+    fn finish(&mut self, id: Point, now: Instant) {
+        let Open {
+            id: start_id,
+            start,
+            live,
+            mut phase,
+        } = self.stack.pop().expect("phase Begin");
+        assert_eq!(start_id, id);
+        phase.elapsed = ns(now.duration_since(start));
+        phase.calls = 1;
+        phase.growth = phase.peak.saturating_sub(live);
+        phase.transient = phase.peak.saturating_sub(heap::live_bytes());
+        if let Some(parent) = self.stack.last_mut() {
+            parent.phase.nested += phase.elapsed;
+        } else {
+            self.whole.nested += phase.elapsed;
+        }
+        self.phases.entry(id).or_default().merge(&phase);
+    }
+    fn observe(&mut self, p: Point) {
+        use Point::*;
+        if self.first.is_none() {
+            self.first = Some(Instant::now());
+        }
+        if p == RestoreTreeInstall {
+            self.restores += 1;
+        }
+        // No narrower points exist for preparation or tree replay. Use
+        // existing barriers, keeping the endpoints explicit in the report.
+        let (id, begin) = match p {
+            SavepointAfter if self.command => (p, true),
+            RestoreAfter if self.command => (p, true),
+            RestoreTreeInstall if self.command => (RestoreAfter, false),
+            RestoreBefore if self.command => (p, false),
+            _ => match boundary(p) {
+                Some(pair) => pair,
+                None => return,
+            },
+        };
+        let now = Instant::now();
+        let mut counts = take_hook_counts();
+        let mut start_counts = HookCounts::default();
+        if begin {
+            if boundary(p).is_some() {
+                counts.boundaries -= 1;
+                start_counts.boundaries = 1;
+            } else {
+                counts.barriers -= 1;
+                start_counts.barriers = 1;
+            }
+        }
+        self.segment(counts);
+        if matches!(p, CommandPreflightBegin | RestoreBefore | ReceiptBegin)
+            && self.stack.last().is_some_and(|f| f.id == SavepointAfter)
+        {
+            self.finish(SavepointAfter, now);
+        }
+        if p == ReceiptBegin && self.stack.last().is_some_and(|f| f.id == RestoreAfter) {
+            // Restore without a tree install. This is not a tree rebuild.
+            self.stack.pop();
+        }
+        if begin {
+            self.stack.push(Open {
+                id,
+                start: now,
+                live: heap::live_bytes(),
+                phase: Phase::default(),
+            });
+            // Only the ancestors own the segment preceding this Begin.
+            heap::reset_peak();
+            self.segment(start_counts);
+        } else if p != RestoreBefore {
+            self.finish(id, now);
+            if p == CommitEnd {
+                self.holds.push(ns(now.duration_since(self.first.unwrap())));
+            }
+        }
+        if !begin {
+            heap::reset_peak();
+        }
+    }
+    pub fn merge(&mut self, other: &Self) {
+        self.whole.merge(&other.whole);
+        for (&id, phase) in &other.phases {
+            self.phases.entry(id).or_default().merge(phase);
+            if other.command {
+                self.command_samples
+                    .entry(id)
+                    .or_default()
+                    .push(phase.elapsed);
+            }
+        }
+        self.holds.extend(&other.holds);
+        self.samples.extend(&other.samples);
+        self.restores += other.restores;
+    }
+    pub fn value(&self) -> Value {
+        let phases: BTreeMap<_, _> = self
+            .phases
+            .iter()
+            .map(|(id, p)| {
+                let name = match id {
+                    Point::SavepointAfter => "BuildAndLookup".to_owned(),
+                    Point::RestoreAfter => "TreeRebuild".to_owned(),
+                    _ => format!("{id:?}"),
+                };
+                let mut value = p.value();
+                if let Some(samples) = self.command_samples.get(id) {
+                    value["per_command_ns"] = distribution(samples);
+                }
+                (name.trim_end_matches("Begin").to_owned(), value)
+            })
+            .collect();
+        json!({"whole":self.whole.value(),"elapsed_ns":distribution(&self.samples),
+            "writer_hold_ns":distribution(&self.holds),"phases":phases,"tree_restores":self.restores})
+    }
+    pub fn counts(&self) -> HookCounts {
+        self.whole.counts
+    }
+    pub fn check_command(&self) -> Result<()> {
+        ensure!(self.holds.len() == 1, "command did not reach CommitEnd");
+        Ok(())
+    }
+}
+
+pub(super) fn measure<T>(f: impl FnOnce() -> T) -> (T, Report) {
+    observe(false, f)
+}
+pub(super) fn command<T>(f: impl FnOnce() -> T) -> (T, Report) {
+    observe(true, f)
+}
+fn observe<T>(command: bool, f: impl FnOnce() -> T) -> (T, Report) {
+    let report = Rc::new(RefCell::new(Report {
+        command,
+        stack: Vec::with_capacity(8),
+        ..Default::default()
+    }));
+    let sink = report.clone();
+    let live = heap::live_bytes();
+    heap::reset_peak();
+    let start = Instant::now();
+    let (result, tail) =
+        with_hook_counts(|| with_point_observer(move |p, _| sink.borrow_mut().observe(p), f));
+    let elapsed = ns(start.elapsed());
+    let mut report = Rc::into_inner(report).unwrap().into_inner();
+    assert!(report.stack.is_empty());
+    report.segment(tail);
+    report.whole.calls = 1;
+    report.whole.elapsed = elapsed;
+    report.whole.transient = report.whole.peak.saturating_sub(heap::live_bytes());
+    report.whole.growth = report.whole.peak.saturating_sub(live);
+    report.samples.push(elapsed);
+    (result, report)
+}
+
+/// Bytes reported by Darwin time(1) -l. Unlike Linux proc, no KiB conversion.
+pub fn parse_maxrss(stderr: &str) -> Option<u64> {
+    stderr.lines().find_map(|line| {
+        line.trim()
+            .strip_suffix("maximum resident set size")?
+            .trim()
+            .parse()
+            .ok()
+    })
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Case<'a> {
+    pub name: &'a str,
+    pub smoke: bool,
+    pub judge: u64,
+    pub view: u64,
+    pub mutant: bool,
+    pub pin: bool,
+    pub grid: bool,
+}
+impl Case<'_> {
+    pub fn size(self, full: usize, small: usize) -> usize {
+        if self.smoke { small } else { full }
+    }
+}
+fn cases(name: &str, smoke: bool, grid: bool) -> Result<Vec<String>> {
+    Ok(match name {
+        "a3" => a3::cases(smoke),
+        "charge" => charge::cases(smoke),
+        "peaks" => peaks::CASES.iter().map(|s| s.to_string()).collect(),
+        "diff" => diff::cases(grid, smoke),
+        "hidden_order" => hidden_order::cases(smoke),
+        "tables" => vec!["rebuild".into()],
+        "nv1" | "keystroke" => bail!("{name}: not built yet"),
+        _ => bail!("unknown scenario {name}"),
+    })
+}
+
+fn child(scenario: &str, name: &str, args: &Args) -> Result<Value> {
+    let mutant = args.get("mutant").is_some();
+    let budget = if scenario == "a3" {
+        if name.starts_with("cold") || mutant {
+            0
+        } else {
+            u64::MAX
+        }
+    } else {
+        96 << 20
+    };
+    let case = Case {
+        name,
+        smoke: args.switch("smoke"),
+        // The tables job builds a million-event document before the
+        // rebuild. Keep that one judging replica resident across batches.
+        judge: if scenario == "tables" {
+            192 << 20
+        } else {
+            budget
+        },
+        view: if scenario == "tables" { 0 } else { budget },
+        mutant,
+        pin: args.switch("pin"),
+        grid: args.switch("grid"),
+    };
+    let mut data = match scenario {
+        "a3" => a3::run(case),
+        "charge" => charge::run(case),
+        "peaks" => peaks::run(case),
+        "diff" => diff::run(case),
+        "hidden_order" => hidden_order::run(case),
+        "tables" => tables::run(case),
+        _ => unreachable!(),
+    }
+    .with_context(|| format!("{scenario}/{name}"))?;
+    data["case"] = json!(name);
+    data["pid"] = json!(std::process::id());
+    data["cache"] = json!({"replica_budget":case.judge,"view_budget":case.view,"main_tree_exempt":true,
+        "redb_bytes":deve_ledger::store::Store::METRICS_REDB_CACHE_BYTES,"os_page_cache":"not dropped","shadow_oracle":false,
+        "a3_counting":scenario=="a3"});
+    data["allocator_run_peak_bytes"] = json!(heap::run_peak_bytes());
+    if cfg!(target_os = "linux") {
+        data["VmHWM"] = json!(
+            crate::spike2::sample::parse_proc_memory(&std::fs::read_to_string(
+                "/proc/self/status"
+            )?)
+            .0
+            .context("VmHWM unavailable")?
+        );
+    }
+    Ok(data)
+}
+
+fn launch(exe: &Path, scenario: &str, name: &str, raw: &[String]) -> Result<(Value, i32)> {
+    let mut cmd = if cfg!(target_os = "macos") {
+        let mut cmd = std::process::Command::new("/usr/bin/time");
+        cmd.arg("-l").arg(exe);
+        cmd
+    } else {
+        std::process::Command::new(exe)
+    };
+    let output = cmd
+        .args([scenario, "--case", name, "--child"])
+        .args(raw)
+        .output()?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    ensure!(
+        output.status.success(),
+        "{scenario}/{name} {}: {stderr}",
+        output.status
+    );
+    let mut result: Value = serde_json::from_slice(&output.stdout)?;
+    if cfg!(target_os = "macos") {
+        result["ru_maxrss"] = json!(parse_maxrss(&stderr).context("missing Darwin peak")?);
+    }
+    Ok((
+        result,
+        output.status.code().context("missing child exit code")?,
+    ))
+}
+
+/// Default evidence location for a validated build SHA and scenario.
+pub fn artifact_path(sha: &str, scenario: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("workspace/crates/deve-proto-bench")
+        .join("target/acceptance")
+        .join(sha)
+        .join("p5")
+        .join(format!("{scenario}.json"))
+}
+
+/// Run one launcher or private child invocation.
+pub fn run() -> Result<()> {
+    let mut cli = std::env::args().skip(1);
+    let scenario = cli
+        .next()
+        .context("p5 <scenario> --seed 182 [--out FILE] [--smoke]")?;
+    let raw = cli.collect::<Vec<_>>();
+    for arg in raw.iter().filter(|arg| arg.starts_with("--")) {
+        ensure!(
+            matches!(
+                arg.as_str(),
+                "--smoke"
+                    | "--grid"
+                    | "--child"
+                    | "--pin"
+                    | "--case"
+                    | "--seed"
+                    | "--mutant"
+                    | "--out"
+            ),
+            "unknown flag {arg}"
+        );
+    }
+    let args = Args::parse(&raw, &["smoke", "grid", "child", "pin"])?;
+    let smoke = args.switch("smoke");
+    let grid = args.switch("grid");
+    let names = cases(&scenario, smoke, grid)?;
+    ensure!(args.get("seed") == Some("182"), "expected --seed 182");
+    ensure!(!grid || scenario == "diff", "--grid is for diff");
+    ensure!(!args.switch("pin") || scenario == "a3", "--pin is for a3");
+    ensure!(
+        args.get("mutant").is_none()
+            || (scenario == "a3" && args.get("mutant") == Some("forced-cold")),
+        "invalid mutant"
+    );
+    ensure!(
+        cfg!(any(target_os = "macos", target_os = "linux")),
+        "unsupported peak source"
+    );
+    let source = crate::p2d::source_identity()?;
+    let sha = source["commit"].as_str().context("missing source commit")?;
+    ensure!(
+        sha.len() == 40 && sha.bytes().all(|c| c.is_ascii_hexdigit()),
+        "expected full SHA in DEVE_BUILD_COMMIT"
+    );
+    if args.switch("child") {
+        let name = args.get("case").context("missing --case")?;
+        ensure!(names.iter().any(|n| n == name), "invalid case {name}");
+        println!("{}", child(&scenario, name, &args)?);
+        return Ok(());
+    }
+    ensure!(args.get("case").is_none(), "--case needs --child");
+    let path = match args.get("out") {
+        Some(path) => {
+            ensure!(
+                !path.is_empty() && !path.starts_with("--"),
+                "invalid output path"
+            );
+            PathBuf::from(path)
+        }
+        None => {
+            let path = artifact_path(sha, &scenario);
+            std::fs::create_dir_all(path.parent().unwrap())?;
+            path
+        }
+    };
+    let machine = crate::p2d::machine()?;
+    let os = machine["os"].as_str().context("missing operating system")?;
+    let hardware = machine["hardware"].as_str().context("missing hardware")?;
+    let exe = std::env::current_exe()?;
+    let binary_identity = crate::spike2::store::hex(&crate::b3::sha256::digest_reader(
+        std::fs::File::open(&exe)?,
+    )?);
+    let mut results = Vec::new();
+    let mut inputs = BTreeMap::new();
+    let mut statuses = BTreeMap::new();
+    for name in names {
+        let (case, status) = launch(&exe, &scenario, &name, &raw)?;
+        statuses.insert(name, status);
+        if let Some(files) = case["inputs_sha256"].as_object() {
+            for (file, hash) in files {
+                if let Some(old) = inputs.insert(file.clone(), hash.clone()) {
+                    ensure!(old == *hash, "input changed: {file}");
+                }
+            }
+        }
+        results.push(case);
+    }
+    let mut features = vec![
+        "engine",
+        "metrics",
+        "deve-core/testkit",
+        "deve-ledger/store-metrics",
+        "deve-ledger/testkit",
+    ];
+    if cfg!(feature = "measurement-fixtures") {
+        features.push("measurement-fixtures");
+    }
+    let scale = if smoke { "smoke" } else { "full" };
+    let build = json!({"rustc":env!("DEVE_P2D_RUSTC"),"profile":env!("DEVE_P2D_PROFILE"),"features":features});
+    // Successful publication is the launcher's last fallible step. Ok(()) exits 0.
+    let mut output = json!({
+        "scenario":scenario, "source":source, "machine":machine, "seed":182, "scale":scale,
+        "build":build, "inputs_sha256":inputs, "source_sha":sha, "binary_identity":binary_identity,
+        "os":os, "hardware":hardware, "toolchain":build["rustc"], "profile":build["profile"],
+        "command":std::env::args().collect::<Vec<_>>(), "exit_code":0, "child_exit_codes":statuses,
+    });
+    evidence::summarize(&mut output, &scenario, &results)?;
+    output["cases"] = Value::Array(results);
+    std::fs::write(path, serde_json::to_vec_pretty(&output)?)?;
+    Ok(())
+}

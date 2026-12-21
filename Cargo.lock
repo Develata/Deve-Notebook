@@ -506,6 +506,7 @@ name = "deve-proto-bench"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "deve-core",
  "deve-crdt",
  "deve-ledger",
  "deve-model",

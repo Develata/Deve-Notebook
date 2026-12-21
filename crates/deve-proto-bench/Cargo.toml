@@ -8,11 +8,20 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+default-run = "deve-proto-bench"
+
+[[bin]]
+name = "p5"
+path = "src/bin/p5.rs"
+required-features = ["engine"]
+
 [features]
+engine = ["dep:deve-core", "deve-core/testkit", "metrics"]
 metrics = ["deve-ledger/store-metrics"]
 measurement-fixtures = ["metrics", "deve-ledger/testkit"]
 
 [dependencies]
+deve-core = { workspace = true, optional = true }
 deve-model.workspace = true
 deve-crdt.workspace = true
 # B6: the codec, signing and stages 1-6 (docs/work/1b-b6.md, scope (a)).

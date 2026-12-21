@@ -1,0 +1,519 @@
+//! Only the small scale. Every success passes through the actual launcher.
+#![cfg(feature = "engine")]
+use deve_proto_bench::{
+    p5::{artifact_path, parse_maxrss},
+    spike2::sample::parse_proc_memory,
+};
+use serde_json::Value;
+use std::{collections::BTreeSet, path::Path, process::Command, sync::OnceLock};
+
+fn binary() -> Command {
+    static READY: OnceLock<()> = OnceLock::new();
+    let exe = env!("CARGO_BIN_EXE_p5");
+    READY.get_or_init(|| {
+        // cargo test without DEVE_BUILD_COMMIT builds a deliberately unusable
+        // launcher. Check that refusal and build just the binary with its SHA.
+        if option_env!("DEVE_BUILD_COMMIT").is_none_or(str::is_empty) {
+            let denied = Command::new(exe)
+                .args(["tables", "--seed", "182", "--smoke", "--out", "unused"])
+                .output()
+                .unwrap();
+            assert!(!denied.status.success());
+            assert!(String::from_utf8_lossy(&denied.stderr).contains("DEVE_BUILD_COMMIT"));
+            let git = Command::new("git")
+                .args(["rev-parse", "HEAD"])
+                .output()
+                .unwrap();
+            assert!(git.status.success());
+            let sha = String::from_utf8(git.stdout).unwrap();
+            let mut build = Command::new(env!("CARGO"));
+            build.args([
+                "build",
+                "--locked",
+                "--bin",
+                "p5",
+                "--features",
+                "engine",
+                "--profile",
+                if cfg!(debug_assertions) {
+                    "test"
+                } else {
+                    "release"
+                },
+            ]);
+            assert!(
+                build
+                    .env("DEVE_BUILD_COMMIT", sha.trim())
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+    });
+    Command::new(exe)
+}
+
+fn expectations(root: &Path) -> &'static Value {
+    // No direct TOML dependency in the locked bench package. Use the Python
+    // standard library for TOML and an independent digest of the rebuilt p5.
+    static EXPECTED: OnceLock<Value> = OnceLock::new();
+    EXPECTED.get_or_init(|| {
+        let result = Command::new("python3")
+            .arg("-c")
+            .arg(
+                r#"
+import hashlib, json, sys, tomllib
+with open(sys.argv[1], "rb") as matrix:
+    rows = tomllib.load(matrix)["flows"]
+with open(sys.argv[2], "rb") as binary:
+    digest = hashlib.file_digest(binary, "sha256").hexdigest()
+print(json.dumps({"sha256": digest, "contracts": {
+    row["id"]: row["external"] for row in rows if row.get("due") == "P5-7" and "external" in row
+}}))
+"#,
+            )
+            .arg(root.join("docs/acceptance/flows.toml"))
+            .arg(env!("CARGO_BIN_EXE_p5"))
+            .output()
+            .expect("p5 contract tests need Python 3.11+");
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        serde_json::from_slice(&result.stdout).unwrap()
+    })
+}
+
+fn check_contract(scenario: &str, v: &Value) {
+    let id = match scenario {
+        "a3" => "engine_a3_at_scale",
+        "charge" => "engine_cache_charge_measurement",
+        "peaks" => "engine_command_peak_measurement",
+        "diff" => "engine_diff_measurement",
+        "hidden_order" => "engine_hidden_order_measurement",
+        "tables" => "engine_derived_tables_measurement",
+        _ => panic!("no acceptance row for {scenario}"),
+    };
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .unwrap();
+    let expected = expectations(root);
+    let contract = &expected["contracts"][id];
+    let fields = contract["fields"]
+        .as_array()
+        .unwrap_or_else(|| panic!("missing {id} contract"));
+    assert!(!fields.is_empty());
+    for field in fields {
+        let field = field.as_str().unwrap();
+        assert!(
+            v.get(field).is_some_and(|x| !x.is_null()),
+            "{id}: absent or null {field}"
+        );
+    }
+    let sha = v["source_sha"].as_str().unwrap();
+    assert_eq!(v["source_sha"], v["source"]["commit"]);
+    assert_eq!(v["binary_identity"], expected["sha256"]);
+    // Exercise the launcher's path builder without overwriting acceptance
+    // evidence with a test run. The smoke invocation below uses --out.
+    let pattern = contract["artifact"].as_str().unwrap();
+    assert_eq!(
+        pattern,
+        format!("target/acceptance/{{source_sha}}/p5/{scenario}.json")
+    );
+    assert_eq!(
+        artifact_path(sha, scenario),
+        root.join(pattern.replace("{source_sha}", sha))
+    );
+    assert_eq!(v["os"], v["machine"]["os"]);
+    assert_eq!(v["hardware"], v["machine"]["hardware"]);
+    assert_eq!(v["profile"], v["build"]["profile"]);
+    assert_eq!(v["toolchain"], v["build"]["rustc"]);
+    assert_eq!(v["workload"]["scale"], "smoke");
+    assert!(v["samples"].as_u64().unwrap() > 0);
+    let cases = v["cases"].as_array().unwrap();
+    if matches!(scenario, "a3" | "peaks" | "diff") {
+        assert_eq!(v["correctness"]["checks_passed"], true);
+        assert_eq!(v["correctness"]["cases_checked"], cases.len());
+    }
+    for c in cases {
+        let name = c["case"].as_str().unwrap();
+        assert_eq!(v["child_exit_codes"][name], 0);
+        for key in ["replica_budget", "view_budget", "main_tree_exempt"] {
+            assert_eq!(v["budget_config"][name][key], c["cache"][key]);
+        }
+        for key in [
+            "redb_bytes",
+            "os_page_cache",
+            "shadow_oracle",
+            "a3_counting",
+        ] {
+            assert_eq!(v["cache_config"][key], c["cache"][key]);
+        }
+    }
+    let max = |key: &str| {
+        cases
+            .iter()
+            .map(|c| c[key].as_u64().unwrap())
+            .max()
+            .unwrap()
+    };
+    if matches!(scenario, "diff" | "peaks" | "hidden_order") {
+        assert_eq!(v["allocator_peak"], max("allocator_run_peak_bytes"));
+    }
+    if matches!(scenario, "diff" | "peaks") {
+        let source = if cfg!(target_os = "macos") {
+            "ru_maxrss"
+        } else {
+            "VmHWM"
+        };
+        assert_eq!(
+            v["vmhwm"],
+            serde_json::json!({"source":source, "bytes":max(source)})
+        );
+    }
+}
+
+fn smoke(scenario: &str, extra: &[&str], cwd: Option<&Path>) -> Value {
+    let mut cmd = binary();
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
+    let path = std::env::temp_dir().join(format!(
+        "p5-smoke-{}-{scenario}-{}.json",
+        std::process::id(),
+        extra.len()
+    ));
+    let output = cmd
+        .args([scenario, "--smoke", "--seed", "182", "--out"])
+        .arg(&path)
+        .args(extra)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let v: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    std::fs::remove_file(path).unwrap();
+    check_contract(scenario, &v);
+    let argv: Vec<_> = std::iter::once(cmd.get_program())
+        .chain(cmd.get_args())
+        .map(|s| s.to_str().unwrap())
+        .collect();
+    assert_eq!(v["command"], serde_json::json!(argv));
+    assert_eq!(v["exit_code"], output.status.code().unwrap());
+    assert_eq!(v["scale"], "smoke");
+    assert_eq!(v["seed"], 182);
+    assert_eq!(v["scenario"], scenario);
+    assert_eq!(v["source"]["commit"].as_str().unwrap().len(), 40);
+    assert_eq!(v["machine"]["source"], v["source"]);
+    assert!(v["machine"]["os"].is_string());
+    assert!(v["build"]["rustc"].is_string());
+    assert!(v["build"]["profile"].is_string());
+    assert_eq!(v["build"]["features"][0], "engine");
+    assert!(v["inputs_sha256"].is_object());
+    let mut pids = BTreeSet::new();
+    for c in v["cases"].as_array().unwrap() {
+        assert!(pids.insert(c["pid"].as_u64().unwrap()));
+        assert!(c["allocator_run_peak_bytes"].as_u64().unwrap() > 0);
+        let (peak, other) = if cfg!(target_os = "macos") {
+            ("ru_maxrss", "VmHWM")
+        } else {
+            ("VmHWM", "ru_maxrss")
+        };
+        assert!(c[peak].as_u64().unwrap() > 0 && c.get(other).is_none());
+        assert!(c["cache"]["replica_budget"].is_u64() && c["cache"]["view_budget"].is_u64());
+    }
+    v
+}
+fn case<'a>(v: &'a Value, name: &str) -> &'a Value {
+    v["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["case"] == name)
+        .unwrap()
+}
+
+#[test]
+fn p5_a3_smoke_and_pins() {
+    let v = smoke("a3", &["--pin"], None);
+    assert_eq!(v["verdict"], "PASS");
+    assert_eq!(v["history_sizes"], serde_json::json!([3, 5, 8]));
+    assert_eq!(v["samples"], 27);
+    assert_eq!(v["cases"].as_array().unwrap().len(), 9);
+    for c in v["cases"].as_array().unwrap() {
+        let n = c["appends"].as_u64().unwrap();
+        let name = c["case"].as_str().unwrap();
+        assert_eq!(v["append_times"][name]["count"], n);
+        assert_eq!(v["counters"][name]["violations"], c["violations"]);
+        let violations = c["violations"].as_object().unwrap();
+        assert_eq!(violations.len(), 8);
+        assert!(violations.values().all(|v| v == 0));
+        assert_eq!(c["commands"]["writer_hold_ns"]["count"], n);
+        match c["mode"].as_str().unwrap() {
+            "warm" => {
+                assert_eq!(c["hot_hits"], n);
+                assert_eq!(c["view_hits"], n);
+                assert_eq!(c["trusted_replay"], 0);
+            }
+            "cold" => {
+                assert_eq!(c["judge_rows"], c["trusted_replay"]);
+                assert!(c["pin"][0].as_u64().unwrap() > 0);
+            }
+            "stale" => {
+                assert_eq!(c["stale_loads"], n);
+                assert_eq!(c["pin"][5], c["view_fed"]);
+            }
+            _ => panic!(),
+        }
+    }
+}
+#[test]
+fn p5_a3_forced_cold_fails() {
+    let out = binary()
+        .args([
+            "a3",
+            "--case",
+            "warm-3",
+            "--child",
+            "--seed",
+            "182",
+            "--smoke",
+            "--mutant",
+            "forced-cold",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("warm replay/log read"));
+}
+#[test]
+fn p5_charge_smoke() {
+    let v = smoke("charge", &[], None);
+    assert_eq!(
+        v["cache_charges"]["branches-3"]["views"],
+        case(&v, "branches-3")["views"]
+    );
+    assert_eq!(
+        v["update_timings"]["branches-3"]["commit"],
+        case(&v, "branches-3")["commit"]["whole"]["ns"]
+    );
+    for n in [1, 3, 10] {
+        let c = case(&v, &format!("branches-{n}"));
+        assert_eq!(c["updated"], n);
+        assert_eq!(c["views"].as_array().unwrap().len(), n);
+    }
+    for kind in ["controls", "hot"] {
+        assert!(
+            case(&v, &format!("{kind}-16"))["judging"]["freed_bytes"]
+                .as_u64()
+                .unwrap()
+                > 0
+        );
+    }
+    let tree = case(&v, "tree-15");
+    assert_eq!(v["tree_sizes"]["tree-15"]["main"], tree["main"]);
+    assert_eq!(
+        v["joint_peak"]["tree-15"],
+        tree["rollback"]["trial"]["whole"]["peak_bytes"]
+    );
+    assert_eq!(
+        v["allocation_peaks"]["tree-15"],
+        tree["allocator_run_peak_bytes"]
+    );
+    assert_eq!(tree["exported"], 15);
+    assert_eq!(tree["tree_list"]["elapsed_ns"]["count"], 4);
+    assert_eq!(tree["rollback"]["trial"]["tree_restores"], 1);
+    assert!(tree["two_map_bytes"].as_u64().unwrap() > 0);
+}
+#[test]
+fn p5_peaks_smoke() {
+    let v = smoke("peaks", &[], None);
+    assert_eq!(
+        v["tree_rebuild_time"],
+        case(&v, "tree_restore")["trial"]["phases"]["TreeRebuild"]["ns"]
+    );
+    assert_eq!(v["cases"].as_array().unwrap().len(), 8);
+    let c = case(&v, "committed_inserts");
+    assert_eq!(c["event_admissions"], c["splices"]);
+    assert!(c["receipt"]["pages"].as_u64().unwrap() > 1);
+    assert!(
+        case(&v, "refused_splices")["receipt"]["pages"]
+            .as_u64()
+            .unwrap()
+            > 1
+    );
+    let phases = &c["command"]["phases"];
+    for name in [
+        "BuildAndLookup",
+        "CommandPreflight",
+        "Sign",
+        "Trial",
+        "Judgment",
+        "IndexAdmission",
+        "CommitInfo",
+        "Commit",
+        "Events",
+        "Receipt",
+    ] {
+        assert!(phases[name]["peak_bytes"].as_u64().unwrap() > 0 && phases[name]["ns"].is_u64());
+        assert!(phases[name]["hooks"]["op_id_hashes"].is_u64());
+    }
+    assert_eq!(phases["Sign"]["hooks"]["signatures"], c["splices"]);
+    assert_eq!(phases["Trial"]["hooks"]["signatures"], c["splices"]);
+    assert_eq!(
+        case(&v, "tree_restore")["trial"]["phases"]["TreeRebuild"]["calls"],
+        1
+    );
+    assert_eq!(case(&v, "delete")["undo"]["visible_changed"], true);
+}
+#[test]
+fn p5_diff_smoke() {
+    let v = smoke("diff", &[], None);
+    for c in v["cases"].as_array().unwrap() {
+        let name = c["case"].as_str().unwrap();
+        let phases = v
+            .pointer(v["phase_timings"][name].as_str().unwrap())
+            .unwrap();
+        if name == "traces" {
+            assert_eq!(phases, &c["pairs"]);
+            assert_eq!(
+                v.pointer(v["diff_trace"][name].as_str().unwrap()),
+                Some(phases)
+            );
+        } else {
+            assert_eq!(phases, &c["command"]["phases"]);
+            assert_eq!(v["diff_trace"][name], c["trace"]);
+        }
+    }
+    let c = case(&v, "sparse-3000-10000000");
+    for name in [
+        "DiffTrim",
+        "DiffMiddles",
+        "DiffSearch",
+        "DiffBacktrack",
+        "DiffSlide",
+        "DiffReplay",
+    ] {
+        assert_eq!(c["command"]["phases"][name]["calls"], 1);
+    }
+    assert_eq!(c["trace"]["d"], 4);
+    assert_eq!(
+        case(&v, "forced_d-3000-10000000")["trace"]["reason"],
+        "DMax"
+    );
+    assert_eq!(
+        case(&v, "forced_w-3000-10000000")["trace"]["reason"],
+        "WMax"
+    );
+    if v["inputs_sha256"].as_object().unwrap().is_empty() {
+        assert_eq!(case(&v, "traces")["status"], "no traces");
+    }
+}
+#[test]
+fn p5_diff_grid_and_trace_hash() {
+    let dir = std::env::temp_dir().join(format!("p5-test-traces-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::create_dir(dir.join("traces")).unwrap();
+    let bytes = include_bytes!("fixtures/sequential.json");
+    let path = dir.join("traces/s.json");
+    std::fs::write(&path, bytes).unwrap();
+    let v = smoke("diff", &["--grid"], Some(&dir));
+    assert_eq!(
+        v["inputs_sha256"]["s.json"],
+        deve_proto_bench::b3::sha256::hex(bytes)
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(dir.join("traces")).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+    assert_eq!(v["candidates"].as_array().unwrap().len(), 9);
+    assert_eq!(v["samples"], 9 + 9 * 3);
+    for row in v["candidates"].as_array().unwrap() {
+        assert_eq!(row["edits"], 3);
+        assert_eq!(row["fallback_share"], 0.0);
+        assert!(row["joint_writer_hold_ns"].is_u64());
+        let d = row["D_max"].as_u64().unwrap();
+        let w = row["W_max"].as_u64().unwrap();
+        assert_eq!(row["rounds_bytes"], 4 * w.min((d + 1) * (d + 2) / 2));
+    }
+}
+#[test]
+fn p5_hidden_order_smoke() {
+    let v = smoke("hidden_order", &[], None);
+    assert_eq!(v["samples"], 16);
+    assert_eq!(v["cases"].as_array().unwrap().len(), 8);
+    assert_eq!(case(&v, "resident-8-1")["walker"], "resident");
+    assert_eq!(case(&v, "rebuild-8-1")["walker"], "rebuild");
+    for c in v["cases"].as_array().unwrap() {
+        for mode in ["merge", "refusal"] {
+            assert_eq!(
+                v["timings"][c["case"].as_str().unwrap()][mode]["slot_ns"],
+                c[mode]["phases"]["OrderInSlot"]["ns"]
+            );
+            assert_eq!(
+                c[mode]["phases"]["OrderInSlot"]["hooks"]["order_in_slot"],
+                1
+            );
+            assert_eq!(
+                c[mode]["whole"]["hooks"]["full_order_rebuilds"],
+                u64::from(c["walker"] == "rebuild")
+            );
+        }
+    }
+}
+#[test]
+fn p5_tables_smoke() {
+    let v = smoke("tables", &[], None);
+    let c = case(&v, "rebuild");
+    assert_eq!(v["table_bytes"], c["derived_bytes"]);
+    assert_eq!(
+        v["pages_written"]["append"],
+        c["append_writes"]["pages_written"]
+    );
+    assert_eq!(v["pages_written"]["rebuild"], c["writes"]["pages_written"]);
+    assert_eq!(v["rebuild_time"], c["rebuild"]["whole"]["ns"]);
+    assert_eq!(v["samples"], 1);
+    assert_eq!(c["answers_equal"], true);
+    assert!(c["append_writes"]["pages_written"].as_u64().unwrap() > 0);
+    assert!(c["tables"].get("ops").is_none());
+    assert!(
+        c["derived_bytes"].as_u64().unwrap() > 0
+            && c["writes"]["pages_written"].as_u64().unwrap() > 0
+    );
+    assert!(c["tables"]["history_order"]["rows"].as_u64().unwrap() > 0);
+}
+#[test]
+fn p5_linux_peak_parser() {
+    assert_eq!(
+        parse_proc_memory("VmRSS: 10 kB\nVmHWM:\t128 kB\n"),
+        (Some(131072), Some(10240))
+    );
+    assert_eq!(parse_proc_memory("VmHWM: 20 MB").0, None);
+}
+#[test]
+fn p5_darwin_peak_parser() {
+    assert_eq!(
+        parse_maxrss(
+            "  0.01 real\n    8257536  maximum resident set size\n  345 peak memory footprint"
+        ),
+        Some(8257536)
+    );
+    assert_eq!(parse_maxrss("10 peak memory footprint"), None);
+}
+#[test]
+fn p5_later_scenarios_refuse() {
+    for scenario in ["nv1", "keystroke"] {
+        let out = binary()
+            .args([scenario, "--smoke", "--seed", "182"])
+            .output()
+            .unwrap();
+        assert!(
+            !out.status.success() && String::from_utf8_lossy(&out.stderr).contains("not built yet")
+        );
+    }
+}

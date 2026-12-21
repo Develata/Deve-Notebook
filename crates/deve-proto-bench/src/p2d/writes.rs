@@ -51,7 +51,7 @@ struct Request {
     ops: Vec<[u8; 32]>,
 }
 
-fn pages(trace: &WriteTrace, size: u64) -> ([u64; 6], BTreeSet<u64>) {
+pub(super) fn pages(trace: &WriteTrace, size: u64) -> ([u64; 6], BTreeSet<u64>) {
     let mut distinct = BTreeSet::new();
     let (mut bytes, mut visits) = (0, 0);
     for &(offset, len) in &trace.writes {

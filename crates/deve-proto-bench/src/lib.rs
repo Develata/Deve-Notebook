@@ -17,6 +17,8 @@ pub mod p0;
 pub mod p1;
 #[cfg(feature = "metrics")]
 pub mod p2d;
+#[cfg(feature = "engine")]
+pub mod p5;
 pub mod run;
 pub mod spike2;
 pub mod stats;

@@ -462,3 +462,92 @@ with `NAME IMAGE VOLUME WORKER_RECEIPT REPORT NEW_EVIDENCE_DIR [ROW]`.
 Pass a row name to retry one measurement. Each retry needs a new NAME and
 evidence directory. The old NAME reuses the on-volume work paths, where
 `create_dir` fails closed.
+
+## P5-7 engine measurements
+
+The optional `engine` feature brings in `deve-core` to exercise real commands
+and views. Its testkit provides candidate diff limits, phase observations and
+counters. The feature also enables P2d's store metrics. Build this package by
+itself. Never combine it with a product build. The ordinary bench remains
+the default binary.
+
+```sh
+DEVE_BUILD_COMMIT=$(git rev-parse HEAD) cargo run --locked --release \
+  -p deve-proto-bench --features engine --bin p5 -- \
+  tables --seed 182 --smoke --out /tmp/p5-tables-smoke.json
+```
+
+Use `a3`, `charge`, `peaks`, `diff`, `hidden_order` or `tables`. The launcher
+checks the embedded build SHA, runs one child at a time, and writes the
+combined JSON only after all cases succeed. Each store is generated in a
+fresh temporary directory. A process peak includes setup and observation
+overhead. The allocator reports bytes, Linux reports `VmHWM` in bytes and
+Darwin reports `ru_maxrss` in bytes. Each child uses the production redb
+cache. The per-child budget fields are bytes. The calibration uses 96 MiB
+per cache, with the resident MAIN tree charged separately. These are
+experimental settings. Reserve full runs (omit `--smoke`) for a quiet window.
+
+Without `--out` the launcher writes to the workspace's
+`target/acceptance/{source_sha}/p5/<scenario>.json` using the embedded
+`DEVE_BUILD_COMMIT`. Smoke and full runs share this path. Use `--out` for
+diagnostics when preserving an earlier run. A smoke verdict covers only
+the small workload. The engine smoke tests use Python 3.11+ (`tomllib`
+and `hashlib`) to check the matrix contracts and executable digest without
+adding a Cargo dependency or writing to the acceptance path.
+
+`command` records the launcher's argv, including argv[0]. `exit_code` is
+the success code returned after the write. `child_exit_codes` records
+observed statuses by case. Each scenario reports its sample unit in
+`workload`. Top-level times are nanoseconds and peaks are bytes.
+`allocator_peak` and `vmhwm.bytes` take maxima across child processes.
+`joint_peak` measures the failed trial with the preview live, by tree case.
+`phase_timings` and the replay entry in `diff_trace` use JSON Pointers
+into `cases` to avoid duplicating detailed reports.
+
+- `a3 --pin` includes candidate six-element rows in judging, command and
+  view order, each with scan then feed totals. Only cold and stale rows
+  are candidates. The pin table is empty pending the merged-source run.
+  The stale path retains one saved B and deliberately misses a publication
+  before checking the live proof and reloading the tip. Command scans on
+  that path include the single tree row. The child control
+  `a3 --child --case warm-3 --mutant forced-cold --smoke --seed 182`
+  must exit nonzero on the warm gate.
+- `charge` compares replica charges with heap freed on dropping a separately
+  loaded replica. It measures one MAIN commit with 1, 3 or 10 live branch
+  views. The tree test measures the actual Events phase and a separate
+  two-map copy control. The failed two-op trial uses the testkit writer cut
+  to keep a real tree preview alive across restore.
+- `peaks` consumes inline receipt data and fetches all omitted pages.
+  The preflight transient peak includes the temporary ID set and other
+  scratch space. The extra admission-record reads on public reach queries
+  are inferred from the checks for distinct IDs. The public API supplies
+  no direct counter for those record reads.
+- `diff` defaults to the middle candidate (3,000 and 10,000,000) plus two
+  forced fallbacks. `--grid` sweeps all nine pairs. In smoke mode the grid
+  runs the joint shape for each pair and plain `diff` covers all shapes.
+  The engine discards the search trace. Its trace fields come from a
+  separate call to the same diff on identical strings before store setup.
+  Command phases come from the real stale whole-draft edit with C extended
+  by one trailing character. The trace case reads JSON from `traces/` in the
+  working directory or, if absent, this crate. It hashes the original bytes,
+  replays converted events and compares consecutive changed transaction
+  snapshots (first three transactions per file in smoke). Without traces
+  the share is null.
+- `hidden_order` counts visible intruders in the slot, with one additional
+  hidden target. Compare a resident full walker (two heads) with a linear
+  history that forces a whole-history rebuild before the slot call.
+  Each command must make one observed slot call.
+- `tables` measures a synthetic signed history, validates answer digests
+  across the rebuild, and reports redb table statistics, a single signed
+  append’s writes and rebuild writes.
+  M7 assigns final writes to durable owners. Rewritten pages and unreachable
+  last writes remain separate from the per-table figures.
+
+Times are monotonic nanoseconds. `ns` and hook counts include nested phases.
+`exclusive_ns` subtracts child intervals. `peak_bytes` includes nested high
+water marks, `peak_growth_bytes` subtracts live bytes at entry and
+`peak_over_end_bytes` subtracts live bytes at exit. Repeated phases sum
+durations and counts and take maxima of peaks. The writer interval runs
+from the first observed point through Commit End. `BuildAndLookup` starts
+at SavepointAfter and stops at preflight, refusal restore or receipt.
+`TreeRebuild` spans RestoreAfter to RestoreTreeInstall.
