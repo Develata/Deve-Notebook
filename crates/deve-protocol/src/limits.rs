@@ -97,7 +97,12 @@ impl HostLimits {
         let handshake = 64 * KIB;
         let encoded_reply = message;
         // Slot, ticket, ID and queue bookkeeping in addition to job bytes.
-        let calls = self.call_bytes.saturating_add(512 * u64::from(self.calls));
+        // Queued entries keep canonical bytes. Empty frames cost 3 JSON
+        // bytes each and 4 canonical, up to one third more per connection.
+        let calls = self
+            .call_bytes
+            .saturating_add(self.call_bytes / 3)
+            .saturating_add(512 * u64::from(self.calls));
         let assembly_overhead = size_of::<crate::server::assembly::Assembler>() as u64;
         // Includes the identity and a simultaneous small session answer.
         let session = 64 * KIB;
