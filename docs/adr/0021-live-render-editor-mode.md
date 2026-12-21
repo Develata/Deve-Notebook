@@ -10,7 +10,9 @@ The native clients inherit StickyMD's three editor modes: source, split, and pre
 ## Decision
 
 - Live rendering is the first-priority and default editor mode. Headings, emphasis, lists, links, code and math (RaTeX) render in place; the raw syntax of the line or block under the caret or selection is revealed so it can be edited. Source, split and preview remain as secondary modes.
-- Carry over the legacy Hybrid Decoration rules as the starting behaviour: inactive regions hide syntax markers; block math, Mermaid and tables show a derived companion preview below their source while the caret is inside; headings keep their level's line height whether their syntax is revealed or hidden.
+- Carry over the legacy Hybrid Decoration rules as the starting behaviour: inactive regions hide syntax markers; block math, Mermaid and tables shown as whole source show a derived companion preview below their source while the caret is inside; headings keep their level's line height whether their syntax is revealed or hidden.
+- **Tables** (added 2026-12-21, D82). A user setting chooses what a table reveals while the caret is inside it. The default is the cell under the caret: that cell shows its source and the rest of the table stays rendered. The alternative is the whole table's source with the companion preview below. The setting belongs to the view: it is never written into Markdown or the signed history.
+- **Companion preview timing** (added 2026-12-21, D82). The source always shows an edit at once. The companion preview follows it live but coalesced: the first change after a quiet period renders at once, further changes render at most once per short interval, and the last change is always rendered. It is not a trailing debounce, which would hold the preview still while the user types without a pause. The interval is one constant, short enough not to be felt, and is set in Phase 6a. This replaces the legacy timings (math and tables on every edit, Mermaid after 200 ms of quiet).
 - Live rendering is a view over the same text model and the same operations as source mode. It introduces no rich-text document model and no second persisted representation.
 - **Paged view** (added 2026-12-17, D60). A multi-row, multi-column paged view is a derived view over the same text, orthogonal to the live, source, split and preview modes, and editable in place. It offers fixed paper, a column count, jump to page, pan, zoom and export. Changing the column count, zoom or pan only rearranges the pages; it never breaks them again. Page numbers are never written into Markdown or the signed history. The default paper, column count and zoom steps are set after trial use.
 
@@ -32,6 +34,6 @@ The native clients inherit StickyMD's three editor modes: source, split, and pre
 - docs/roadmap.md (Phase 6)
 - docs/plan/10_rendering.md (legacy Hybrid Decoration, behaviour inventory)
 - docs/research/2026-11-ui-reference/inventory.md
-- docs/research/2026-11-18-decision-log.md (D20, D59, D60)
+- docs/research/2026-11-18-decision-log.md (D20, D59, D60, D80, D82)
 - docs/research/2026-12-17-embeddable-libraries/joint-record.md (the paged view, item 5)
 - docs/research/2026-11-19-competitor-survey.md (§2.1–2.2; its R9 ordering — live preview after the three-mode gates — is superseded by D20, its technique is adopted)

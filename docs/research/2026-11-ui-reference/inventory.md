@@ -132,15 +132,23 @@ Penpot 参考稿的文字版：每块界面有哪些控件、触发什么动作�
 
 ## I. 借鉴 winc 的交互（D80，2026-12-21）
 
-来源：[winc](https://github.com/DEEIX-AI/winc)，Rust 桌面编辑器。所有者在本机用过后决定借鉴下表各项。都是 Phase 6 的候选【议】，不是契约，画板未画。
+来源：[winc](https://github.com/DEEIX-AI/winc)，Rust 桌面编辑器。所有者在本机用过后决定借鉴下表各项。除标明【定】的以外，都是 Phase 6 的候选【议】，不是契约；画板都未画。
 
-**标记显示规则不变**：光标或选区所在的整行或整块显示源码（ADR 0021）。winc 只露出光标碰到的那一个元素的标记，不采用【定 D80】。
+**标记显示规则**：光标或选区所在的整行或整块显示源码（ADR 0021）。winc 只露出光标碰到的那一个元素的标记，不采用【定 D80】。表格例外，默认只有光标所在的单元格显示源码，可在设置里改为整表显示源码【定 D82】。
+
+**伴随预览**【定 D82，ADR 0021】：块级公式、Mermaid、整表源码的下方显示渲染结果，随输入更新。源码立即显示每次输入；预览合并更新：停顿后的第一次改动立即渲染，连续输入时每个很短的间隔最多渲染一次，最后一次改动必定渲染。间隔取体感不到的值，6a 试用后定。
+
+6a 开工前还要定的【议】：
+
+- 源码写到一半、暂时渲染不出时：保留上一次成功的预览并给出小的错误标记，还是只显示错误；
+- 选区跨出一个单元格时显示什么；
+- 行内公式要不要预览。普通段落、标题的源码与渲染结果几乎相同，不加预览。
 
 | 候选 | 行为 | 可移植的源码（winc `v0.1.970`） | 移植前要定的 |
 |---|---|---|---|
 | 拖选时版面不变 | 按住鼠标期间，仍按按下之前的光标决定哪一块显示源码；松开后才切换，指针下的文字不跳动 | `crates/winc-app/src/app/preview/markdown/live_caret.rs`（`live_drag`） | — |
 | 迷你大纲 | 正文左侧几条短线标出标题与当前位置，停留时展开成标题列表，可钉住 | `crates/winc-app/src/view/preview/markdown.rs`、`crates/winc-app/src/app/preview/markdown/scroll.rs` | 与右栏大纲怎样分工；不能和作者栏抢同一条边 |
-| 表格按单元格编辑 | 只有光标所在的单元格显示源码；Tab、Shift+Tab、回车在单元格间移动，末行继续向下时新增一行；增删行列、改对齐 | `crates/winc-preview/src/markdown/cells.rs` | 与 ADR 0021 现行规则不同（光标在表格内时整表显示源码、下方伴随预览），采用前须修订该 ADR |
+| 表格按单元格编辑【定 D82，默认】 | 只有光标所在的单元格显示源码；Tab、Shift+Tab、回车在单元格间移动，末行继续向下时新增一行；增删行列、改对齐 | `crates/winc-preview/src/markdown/cells.rs` | 整表显示源码时，Tab 与回车是否同样在单元格间移动 |
 | 格式工具栏 | 选中文字后出现粗体、斜体、链接等按钮 | `crates/winc-app/src/app/preview/markdown/toolbar.rs` | 按钮走命令目录 |
 | 斜杠菜单 | 输入 `/` 插入标题、列表、表格、公式块等，写入的是普通 Markdown | `crates/winc-app/src/app/preview/markdown/slash.rs` | 组字期间不触发；条目走命令目录 |
 | 专注模式、打字机模式 | 淡化当前段落以外的文字；当前行停在编辑区中间 | `crates/winc-app/src/view/preview/markdown.rs`（专注）、`crates/winc-app/src/app/scroll/editor.rs`（打字机） | 默认关闭 |
