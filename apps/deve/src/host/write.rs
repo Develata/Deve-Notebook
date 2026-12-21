@@ -13,10 +13,16 @@ pub(super) enum Kind {
     Entry,
 }
 
+struct Encoded {
+    repo: RepoId,
+    kind: Kind,
+    bytes: Vec<u8>,
+}
+
 pub(super) fn entry(conn: u64, ticket: Ticket, pin: RepoId, e: EntrySubmit) -> Job {
-    let frames: Vec<_> = e.frames.iter().collect();
-    let request =
-        RequestV1::signed_entry(e.repo, &frames).expect("nonempty, message-bounded Frames");
+    // Decode requires at least one frame, and the message bounds both count and lengths below u32::MAX.
+    let bytes = RequestV1::encode_signed_entry(e.repo, e.frames.iter())
+        .expect("nonempty, message-bounded Frames");
     prepare(
         conn,
         ticket,
@@ -24,7 +30,11 @@ pub(super) fn entry(conn: u64, ticket: Ticket, pin: RepoId, e: EntrySubmit) -> J
         e.creating_key,
         e.request_id,
         e.digest,
-        request,
+        Encoded {
+            repo: e.repo,
+            kind: Kind::Entry,
+            bytes,
+        },
     )
 }
 
@@ -40,7 +50,11 @@ pub(super) fn command(conn: u64, ticket: Ticket, pin: RepoId, c: CommandCall<'_>
         c.creating_key,
         c.request_id,
         c.digest,
-        request,
+        Encoded {
+            repo: c.repo,
+            kind: Kind::Command,
+            bytes: request.encode(),
+        },
     )
 }
 
@@ -51,9 +65,9 @@ fn prepare(
     creating_key: SignerKey,
     request_id: RequestId,
     digest: Digest,
-    request: RequestV1<'_>,
+    request: Encoded,
 ) -> Job {
-    let mut bytes = request.encode();
+    let Encoded { repo, kind, bytes } = request;
     let computed: Digest = Sha256::new()
         .chain_update(TAG_REQUEST_DIGEST)
         .chain_update(&bytes)
@@ -66,30 +80,26 @@ fn prepare(
             Error::DigestMismatch(ComputedDigest { computed }),
         );
     }
-    if request.repo != pin {
+    if repo != pin {
         return Job::Refuse(
             conn,
             ticket,
             Error::RepositoryMismatch(HostRepo { repo: pin }),
         );
     }
-    let kind = match request.form {
-        RequestForm::Command(_) => Kind::Command,
-        RequestForm::SignedEntry(_) => Kind::Entry,
-    };
-    // The reservation covers length, not the encoder's geometric growth.
-    bytes.shrink_to_fit();
     Job::Write {
         conn,
         ticket,
         creating_key,
         request_id,
         digest,
-        repo: request.repo,
+        repo,
         bytes,
         kind,
     }
 }
 
+#[cfg(test)]
+mod peak;
 #[cfg(test)]
 mod retained;
