@@ -1,6 +1,6 @@
 use super::{
     Config, Env, Point, RunError,
-    engine::Worker,
+    engine::{HostClock, Worker},
     log::{Event, Log},
     serve, signals,
 };
@@ -125,8 +125,16 @@ pub(super) fn run(config: Config, env: Env, pipe: &mut Pipe) -> Result<(), RunEr
     };
     let (stop, _waiter) = signals::start(env.stop).map_err(|e| io_failure("signals::start", e))?;
     // No optional resident views until a method needs them.
-    let engine =
-        Engine::new(store, &store_dir, 0, Box::new(device), env.clock).map_err(store_failure)?;
+    let clock: HostClock = env.clock.into();
+    let command_clock = clock.clone();
+    let engine = Engine::new(
+        store,
+        &store_dir,
+        0,
+        Box::new(device),
+        Box::new(move || command_clock()),
+    )
+    .map_err(store_failure)?;
     hooks.reached(Point::EngineBuilt);
     let log = match Log::open(&dir, &name) {
         Ok(log) => log,
@@ -135,7 +143,7 @@ pub(super) fn run(config: Config, env: Env, pipe: &mut Pipe) -> Result<(), RunEr
             return Err(StartFailure::from(Refusal::io(&path.with_extension("log"), e)).into());
         }
     };
-    let mut worker = Worker::start(engine, host_key, hooks.clone())
+    let mut worker = Worker::start(engine, host_key, &config, clock, hooks.clone())
         .map_err(|e| io_failure("Worker::start", e))?;
     let remove = |meta: Option<&std::fs::Metadata>| match meta {
         Some(meta) => endpoint::remove_if_same(&path, meta.dev(), meta.ino()),

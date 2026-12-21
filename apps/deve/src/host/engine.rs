@@ -1,9 +1,9 @@
 //! A single producer of completions per connection. Control messages bypass
 //! the reply slot, so a slow reader cannot block its own ReplyFree or Closed.
-use super::{Hooks, Point};
+use super::{Config, Hooks, Point, missing::Missing, settle, write::Kind};
 use deve_core::{Engine, Session};
-use deve_ledger::store::StoreError;
-use deve_model::{SignerKey, wire::*};
+use deve_ledger::store::{StoreError, codec::RequestKey};
+use deve_model::{RepoId, SignerKey, wire::*};
 use deve_protocol::server::{CodecGuard, Completion, SendError, Sender, Stop, Ticket};
 use std::{
     cell::Cell,
@@ -20,6 +20,8 @@ use std::{
 };
 use tokio::sync::{Notify, oneshot};
 
+pub(super) type HostClock = Arc<dyn Fn() -> Option<u64> + Send + Sync>;
+
 pub(super) enum Job {
     Register {
         conn: u64,
@@ -29,14 +31,22 @@ pub(super) enum Job {
     Open(u64, Ticket),
     Bind(u64, Ticket, SignerKey),
     Status(u64, Ticket),
-    Refuse(u64, Ticket),
+    Refuse(u64, Ticket, Error<'static>),
+    Missing(u64, Ticket, RequestMissing),
+    Write {
+        conn: u64,
+        ticket: Ticket,
+        creating_key: SignerKey,
+        request_id: RequestId,
+        digest: Digest,
+        repo: RepoId,
+        bytes: Vec<u8>,
+        kind: Kind,
+    },
     ReplyFree(u64),
     Closed(u64),
     Drain(oneshot::Sender<()>),
     Shutdown,
-    // Exercise real settlement and disconnect before part 4 adds wire writes.
-    #[cfg(test)]
-    Write(u64, Box<dyn FnOnce(&mut Engine) + Send>),
 }
 
 #[derive(Default)]
@@ -47,6 +57,7 @@ struct Activity {
 
 #[derive(Clone)]
 pub(super) struct Queue {
+    pub repo: RepoId,
     tx: mpsc::Sender<Job>,
     activity: Arc<Activity>,
     pub draining: Rc<Cell<bool>>,
@@ -78,10 +89,18 @@ pub(super) struct Worker {
 }
 
 impl Worker {
-    pub fn start(engine: Engine, host: SignerKey, hooks: Arc<dyn Hooks>) -> io::Result<Self> {
+    pub fn start(
+        engine: Engine,
+        host: SignerKey,
+        config: &Config,
+        clock: HostClock,
+        hooks: Arc<dyn Hooks>,
+    ) -> io::Result<Self> {
         let (tx, rx) = mpsc::channel();
         let (stop, stopped) = oneshot::channel();
+        let limits = config.missing;
         let queue = Queue {
+            repo: config.repo,
             tx,
             activity: Arc::default(),
             draining: Rc::default(),
@@ -93,6 +112,8 @@ impl Worker {
             .spawn(move || {
                 let mut writer = Writer {
                     engine,
+                    missing: Missing::new(limits),
+                    clock,
                     host,
                     rx,
                     ring: VecDeque::new(),
@@ -155,6 +176,8 @@ impl Client {
 }
 
 struct Writer {
+    clock: HostClock,
+    missing: Missing,
     engine: Engine,
     host: SignerKey,
     rx: mpsc::Receiver<Job>,
@@ -190,10 +213,7 @@ impl Writer {
                         return;
                     }
                 }
-                let client = self.client(id);
-                if let Some(reply) = reply
-                    && !client.closed
-                {
+                if !self.client(id).closed {
                     let hooks = self.hooks.clone();
                     self.client(id).send(reply, &*hooks);
                 }
@@ -230,11 +250,7 @@ impl Writer {
                 let c = self.client(id);
                 c.closed = true;
                 c.busy = false;
-                c.jobs.retain(|job| match job {
-                    #[cfg(test)]
-                    Job::Write(..) => true,
-                    _ => false,
-                });
+                c.jobs.retain(|job| matches!(job, Job::Write { .. }));
             }
             Job::Drain(done) => {
                 self.closing = true;
@@ -246,11 +262,14 @@ impl Writer {
                 }
             }
             Job::Shutdown => return false,
-            Job::Open(id, _) | Job::Status(id, _) | Job::Bind(id, ..) | Job::Refuse(id, _) => {
+            Job::Open(id, _)
+            | Job::Status(id, _)
+            | Job::Bind(id, ..)
+            | Job::Refuse(id, ..)
+            | Job::Missing(id, ..)
+            | Job::Write { conn: id, .. } => {
                 self.client(id).jobs.push_back(job);
             }
-            #[cfg(test)]
-            Job::Write(id, _) => self.client(id).jobs.push_back(job),
         }
         true
     }
@@ -287,30 +306,74 @@ impl Writer {
         }
     }
 
-    fn perform(&mut self, c: &mut Client, job: Job) -> Option<Completion> {
+    fn perform(&mut self, c: &mut Client, job: Job) -> Completion {
+        let write = matches!(job, Job::Write { .. });
         let (ticket, error) = match job {
-            Job::Refuse(_, t) | Job::Open(_, t) | Job::Bind(_, t, _) | Job::Status(_, t)
+            Job::Refuse(_, t, _)
+            | Job::Missing(_, t, _)
+            | Job::Write { ticket: t, .. }
+            | Job::Open(_, t)
+            | Job::Bind(_, t, _)
+            | Job::Status(_, t)
                 if self.failure.is_some() =>
             {
-                return Some(answer(t, Err(&self.stopped())));
+                return answer(t, Err(&self.stopped()));
             }
-            Job::Refuse(_, t) => return Some(answer(t, Err(&Error::MethodNotFound(Empty {})))),
+            Job::Refuse(_, t, e) => return answer(t, Err(&e)),
+            Job::Missing(_, t, page) => {
+                let key = c
+                    .session
+                    .as_ref()
+                    .expect("hello before request.missing")
+                    .key();
+                let result = self.missing.page(key, page).map(Reply::RequestMissing);
+                return answer(t, result.as_ref());
+            }
+            Job::Write {
+                ticket,
+                creating_key,
+                request_id,
+                digest,
+                repo,
+                bytes,
+                kind,
+                ..
+            } => {
+                let reply = match kind {
+                    Kind::Command => Reply::Command,
+                    Kind::Entry => Reply::EntrySubmit,
+                };
+                let mut writer = settle::Writer {
+                    engine: &mut self.engine,
+                    missing: &mut self.missing,
+                    clock: &*self.clock,
+                    session: c.session.as_ref().expect("hello before write"),
+                };
+                let key = RequestKey {
+                    creating_key,
+                    request_id,
+                };
+                match writer.write(key, repo, digest, kind, &bytes) {
+                    Ok(result) => return answer(ticket, result.map(reply).as_ref()),
+                    Err(e) => (ticket, e),
+                }
+            }
             Job::Open(_, t) => match self.engine.open_session(self.host) {
                 Ok(session) => {
                     c.session = Some(session);
-                    return Some(Completion::Opened(t, session.author()));
+                    return Completion::Opened(t, session.author());
                 }
                 Err(e) => (t, e),
             },
             Job::Bind(_, t, key) => {
                 if key == self.host {
-                    return Some(Completion::Bound(t));
+                    return Completion::Bound(t);
                 }
                 match self.engine.open_session(key) {
                     Ok(session) => {
                         c.session = Some(session);
                         self.hooks.reached(Point::SessionSwitched(c.conn));
-                        return Some(Completion::Bound(t));
+                        return Completion::Bound(t);
                     }
                     Err(e) => (t, e),
                 }
@@ -319,7 +382,7 @@ impl Writer {
                 self.hooks.reached(Point::Status);
                 match self.engine.repo_status() {
                     Ok(s) => {
-                        return Some(answer(
+                        return answer(
                             t,
                             Ok(&Reply::RepoStatus(RepoStatusResult {
                                 repo: s.repo,
@@ -331,27 +394,24 @@ impl Writer {
                                 },
                                 readable_versions: s.readable_versions,
                             })),
-                        ));
+                        );
                     }
                     Err(e) => (t, e),
                 }
-            }
-            #[cfg(test)]
-            Job::Write(_, write) => {
-                write(&mut self.engine);
-                return None;
             }
             _ => unreachable!("control in work queue"),
         };
         self.failure = Some(error);
         let _ = self.stop.take().unwrap().send(());
-        let detail = FatalDetail { outcome: None };
+        let detail = FatalDetail {
+            outcome: write.then_some(FatalOutcome::Unknown),
+        };
         let error = match self.reason() {
             Stop::StoreCorrupt => Error::StoreCorrupt(detail),
             Stop::CounterOverflow => Error::CounterOverflow(detail),
             _ => Error::StoreIo(detail),
         };
-        Some(answer(ticket, Err(&error)))
+        answer(ticket, Err(&error))
     }
 
     fn stopped(&self) -> Error<'static> {
@@ -369,109 +429,4 @@ fn answer(ticket: Ticket, reply: Result<&Reply<'_>, &Error<'_>>) -> Completion {
     Completion::Answer(ticket.answer(reply).ok().expect("bounded reply"))
 }
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::device::{DeviceKey, KeyStore};
-    use deve_ledger::{
-        Descriptor,
-        store::{Options, RequestStatus, Store, codec::RequestKey},
-    };
-    use deve_model::request::RequestV1;
-    use deve_protocol::server::{self, Admission};
-
-    #[test]
-    fn queued_write_survives_disconnect_and_drain() {
-        let dir = tempfile::tempdir().unwrap();
-        let key = DeviceKey::open_or_create(&dir.path().join("keys")).unwrap();
-        let host = key.public_key();
-        let descriptor = Descriptor {
-            root_key: deve_ledger::public_key(&[9; 32]),
-            nonce: [2; 16],
-        };
-        let repo = deve_ledger::repo_id(&descriptor.root_key, &descriptor.nonce);
-        let store = Store::create(dir.path(), &descriptor, repo, Options::default(), &|| {
-            Some(1)
-        })
-        .unwrap();
-        let engine =
-            Engine::new(store, dir.path(), 0, Box::new(key), Box::new(|| Some(1))).unwrap();
-        let worker = Worker::start(engine, host, Arc::new(())).unwrap();
-        let q = &worker.queue;
-        let (tx, _inbox) = server::channel();
-        let admission = Admission::new(Default::default()).unwrap();
-        q.send(Job::Register {
-            conn: 1,
-            tx,
-            guard: admission.reserve().unwrap().codec_guard(),
-        });
-        let (started, running) = mpsc::channel();
-        let (release, gate) = mpsc::channel();
-        q.send(Job::Write(
-            1,
-            Box::new(move |_| {
-                started.send(()).unwrap();
-                gate.recv().unwrap();
-            }),
-        ));
-        running.recv().unwrap();
-        let request = RequestKey {
-            creating_key: host,
-            request_id: [1; 16],
-        };
-        use deve_model::{
-            ActorId, ActorKind, AuthorEntry, BranchId, Caps, Frontier, Grant, IntentId, Op,
-            Payload, ProposalScope, Target,
-        };
-        let body = deve_ledger::encode(&Op {
-            rules: deve_ledger::RULES_V1,
-            repo,
-            target: Target::Repository,
-            branch: BranchId::MAIN,
-            signer: descriptor.root_key,
-            author: ActorId::ROOT,
-            grant: None,
-            intent: IntentId([1; 16]),
-            parents: Frontier::root(),
-            auth_deps: Frontier::root(),
-            payload: Payload::Grant(Grant {
-                grantee: host,
-                authors: vec![AuthorEntry {
-                    actor: ActorId([3; 32]),
-                    kind: ActorKind::Person,
-                    label: "Alice".into(),
-                }],
-                main: true,
-                proposals: ProposalScope::Any,
-                caps: Caps(Caps::ALL_V1),
-                lease_term: 0,
-                enrolment: None,
-                label: "device".into(),
-            }),
-        });
-        let frame = deve_ledger::encode_frame(&body, &deve_ledger::sign_op(&[9; 32], &body));
-        let digest = RequestV1::signed_entry(repo, &[&frame]).unwrap().digest();
-        q.send(Job::Write(
-            1,
-            Box::new(move |engine| {
-                engine
-                    .settle_entry(request, repo, digest, &[&frame], &|| Some(2))
-                    .unwrap();
-            }),
-        ));
-        let (done, drained) = oneshot::channel();
-        q.send(Job::Drain(done));
-        q.send(Job::Closed(1));
-        assert!(!q.idle());
-        release.send(()).unwrap();
-        drained.blocking_recv().unwrap();
-        assert!(q.idle());
-        worker.shutdown().unwrap();
-        let store = Store::open(dir.path(), repo, Options::default(), &|| None).unwrap();
-        assert!(store.reader().initialized().unwrap());
-        assert!(matches!(
-            store.request_status(request, digest).unwrap(),
-            RequestStatus::Receipt(_)
-        ));
-        store.close().unwrap();
-    }
-}
+mod tests;

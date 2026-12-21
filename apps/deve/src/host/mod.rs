@@ -3,12 +3,17 @@ mod answer;
 mod boot;
 mod engine;
 pub mod log;
+mod missing;
+mod receipt;
 mod serve;
+mod settle;
 mod signals;
+mod write;
 
 use deve_ledger::store::{Options, StoreError};
 use deve_model::{RepoId, wire::StartFailure};
 use deve_protocol::limits::HostLimits;
+pub use missing::MissingLimits;
 use std::{
     io::{self, Write},
     path::PathBuf,
@@ -34,6 +39,8 @@ pub struct Config {
     pub runtime_dir: Option<PathBuf>,
     /// Admission and transport bounds.
     pub limits: HostLimits,
+    /// Host-wide waiting judgments.
+    pub missing: MissingLimits,
     /// Enable idle shutdown.
     pub spawned: bool,
     /// Continuous time without connections or work.
@@ -51,6 +58,7 @@ impl Config {
             device_dir,
             runtime_dir: None,
             limits: HostLimits::default(),
+            missing: MissingLimits::default(),
             spawned: false,
             idle: Duration::from_secs(600),
             drain: Duration::from_secs(5),
