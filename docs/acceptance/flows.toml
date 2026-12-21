@@ -7042,9 +7042,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#Versions, pages and tokens (parts 6 and 7)"
 quote = "Their pages go through the tree first, then the documents in ID order, all at N6's version."
 covers = ["O3", "view.get", "view.checkout"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_reads", test = "a_repository_snapshot_keeps_its_version_over_pages_while_commits_land" }, { binary = "deve::ipc_reads", test = "a_set_of_30_000_documents_is_read_over_pages_at_one_version" }]
 
 [[flows]]
 id = "ipc_wide_scope_stream_refused"

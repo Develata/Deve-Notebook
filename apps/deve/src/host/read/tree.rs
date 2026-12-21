@@ -34,16 +34,7 @@ impl Reads {
                 Some(self.next_token(held, query, PagePosition::TreeList(name, id))?)
             }
         };
-        let nodes = page
-            .items
-            .into_iter()
-            .map(|node| wire::Node {
-                id: node.id,
-                parent: node.parent,
-                name: node.name.into(),
-                kind: node.kind,
-            })
-            .collect();
+        let nodes = page.items.into_iter().map(node_row).collect();
         Ok(Reply::TreeList(wire::TreeListResult {
             version: self.wire_version(held),
             nodes,

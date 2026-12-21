@@ -16,7 +16,7 @@ use deve_app::device::{DeviceKey, Domain, KeyStore};
 use deve_model::{
     ActorId, ActorKind, AuthorEntry, BranchId, Frontier, IntentId, NodeId, NodeKind, NodeRef, OpId,
     Payload, SignerKey, TreeMove,
-    request::{Command, CommandBase},
+    request::{Command, CommandBase, EditInput, Splice},
     wire::*,
 };
 use deve_protocol::{
@@ -1443,5 +1443,492 @@ fn a_listing_of_more_than_a_message_is_asked_again_with_fewer_nodes() {
         // once.
         ids.sort();
         assert_eq!(ids, made);
+    });
+}
+/// Replace `len` scalars at `pos` of `doc`, based on the op `base`.
+async fn splice(
+    f: &Fixture,
+    peer: &mut Peer,
+    n: u16,
+    doc: NodeId,
+    base: OpId,
+    (pos, len): (u32, u32),
+    text: &'static str,
+) -> OpId {
+    let mut id = [0; 16];
+    id[..2].copy_from_slice(&n.to_be_bytes());
+    let base = CommandBase {
+        branch: BranchId::MAIN,
+        base: [base].into(),
+        intent: IntentId(id),
+    };
+    let edit = Command::DocEdit {
+        doc,
+        base,
+        merge: false,
+        input: EditInput::Splices(vec![Splice { pos, len, text }]),
+    };
+    let mut call = command(f, 0, edit);
+    call.request_id = id;
+    committed(peer.call(&Call::Command(call)).await.unwrap())
+}
+
+/// One part of a snapshot, owned: the tree as `(id, parent, name)`, or one
+/// document's slice with the runs that cover it.
+#[derive(Debug, Clone, PartialEq)]
+enum Part {
+    Tree(Vec<(NodeId, NodeId, String)>),
+    Doc(NodeId, String, Vec<(OpId, u32, u32, ActorId)>),
+}
+
+/// A snapshot page, owned.
+struct Shot {
+    version: Version,
+    parts: Vec<Part>,
+    next: Option<Token>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Form {
+    Get,
+    Checkout,
+}
+
+fn view_call(method: Form, at: At, scope: Scope, page: Option<Token>) -> Call<'static> {
+    match method {
+        Form::Get => Call::ViewGet(ViewGet {
+            branch: BranchId::MAIN,
+            at,
+            scope,
+            page,
+        }),
+        Form::Checkout => Call::ViewCheckout(ViewCheckout {
+            branch: BranchId::MAIN,
+            at,
+            scope,
+            page,
+        }),
+    }
+}
+
+fn tree_part(nodes: &[Node<'_>]) -> Part {
+    Part::Tree(
+        nodes
+            .iter()
+            .map(|n| (n.id, n.parent, n.name.to_string()))
+            .collect(),
+    )
+}
+
+async fn view(peer: &mut Peer, method: Form, at: At, scope: &Scope, page: Option<Token>) -> Shot {
+    match peer
+        .call(&view_call(method, at, scope.clone(), page))
+        .await
+        .unwrap()
+    {
+        Response::Result(Reply::ViewGet(r)) => Shot {
+            version: r.version,
+            parts: r
+                .parts
+                .iter()
+                .map(|p| match p {
+                    ViewPart::Tree(nodes) => tree_part(nodes),
+                    ViewPart::Doc(d) => Part::Doc(
+                        d.doc,
+                        d.text.to_string(),
+                        d.runs
+                            .iter()
+                            .map(|r| (r.op, r.offset, r.len, r.author))
+                            .collect(),
+                    ),
+                })
+                .collect(),
+            next: r.next,
+        },
+        Response::Result(Reply::ViewCheckout(r)) => Shot {
+            version: r.version,
+            parts: r
+                .parts
+                .iter()
+                .map(|p| match p {
+                    ExportPart::Tree(nodes) => tree_part(nodes),
+                    ExportPart::Doc(d) => Part::Doc(d.doc, d.text.to_string(), Vec::new()),
+                })
+                .collect(),
+            next: r.next,
+        },
+        other => panic!("expected a snapshot, got {other:?}"),
+    }
+}
+/// Two documents with text, one of them in a directory: `(dir, a, b)`, with
+/// the op of each edit.
+struct Texts {
+    dir: NodeId,
+    a: NodeId,
+    b: NodeId,
+    hello: OpId,
+    world: OpId,
+}
+
+async fn two_texts(f: &Fixture, c: &mut Peer) -> Texts {
+    let dir = make(f, c, 2, NodeKind::Dir, NodeId::ROOT, "d", &[]).await;
+    let a = make(f, c, 3, NodeKind::Doc, node(dir), "a", &[dir]).await;
+    let b = make(f, c, 4, NodeKind::Doc, NodeId::ROOT, "b", &[a]).await;
+    let hello = splice(f, c, 5, node(a), a, (0, 0), "héllo").await;
+    let world = splice(f, c, 6, node(b), b, (0, 0), "world").await;
+    Texts {
+        dir: node(dir),
+        a: node(a),
+        b: node(b),
+        hello,
+        world,
+    }
+}
+
+/// The documents' parts of a whole snapshot, in ID order.
+fn docs_of(mut ids: Vec<NodeId>) -> Scope {
+    ids.sort();
+    Scope::Docs(ids)
+}
+
+fn by_id(mut parts: Vec<(NodeId, Part)>) -> Vec<Part> {
+    parts.sort_by_key(|(id, _)| *id);
+    parts.into_iter().map(|(_, part)| part).collect()
+}
+
+#[test]
+fn a_snapshot_shows_the_tree_and_each_document_of_its_scope_at_one_version() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut c, _) = host.client().await;
+        // A document that has no text yet is one empty part.
+        let t = two_texts(&f, &mut c).await;
+        let (mut other, _) = host.client().await;
+
+        let mut tree = vec![
+            (t.dir, NodeId::ROOT, "d".to_string()),
+            (t.a, t.dir, "a".to_string()),
+            (t.b, NodeId::ROOT, "b".to_string()),
+        ];
+        tree.sort_by_key(|n| n.0);
+        let a_part = Part::Doc(t.a, "héllo".into(), vec![(t.hello, 0, 5, AUTHOR)]);
+        let b_part = Part::Doc(t.b, "world".into(), vec![(t.world, 0, 5, AUTHOR)]);
+        let ghost = NodeId([0x09; 32]);
+        let ghost_part = Part::Doc(ghost, String::new(), Vec::new());
+        let bare = |part: &Part| match part {
+            Part::Doc(id, text, _) => Part::Doc(*id, text.clone(), Vec::new()),
+            tree => tree.clone(),
+        };
+
+        let docs = by_id(vec![(t.a, a_part.clone()), (t.b, b_part.clone())]);
+        let mut whole = vec![Part::Tree(tree.clone())];
+        whole.extend(docs);
+        let picked = by_id(vec![(t.a, a_part.clone()), (ghost, ghost_part.clone())]);
+        let mut chosen = vec![Part::Tree(tree.clone())];
+        chosen.extend(picked);
+        let cases = [
+            (Scope::Repository, whole),
+            (docs_of(vec![t.a, ghost]), chosen),
+            (Scope::Tree, vec![Part::Tree(tree.clone())]),
+            (Scope::Doc(t.a), vec![a_part]),
+            (Scope::Doc(t.b), vec![b_part]),
+            (Scope::Doc(ghost), vec![ghost_part]),
+        ];
+        for (scope, want) in cases {
+            let got = view(&mut other, Form::Get, At::Tip, &scope, None).await;
+            assert_eq!(got.parts, want, "{scope:?}");
+            assert!(got.next.is_none());
+            let out = view(&mut other, Form::Checkout, At::Tip, &scope, None).await;
+            assert_eq!(
+                out.parts,
+                want.iter().map(bare).collect::<Vec<_>>(),
+                "{scope:?}"
+            );
+            assert_eq!(out.version.fingerprint, got.version.fingerprint);
+        }
+        // The tree at the tip is the version the listing reads.
+        let listed = tree_list(&mut other, At::Tip, NodeId::ROOT, None).await;
+        let shot = view(&mut other, Form::Get, At::Tip, &Scope::Tree, None).await;
+        assert_eq!(listed.version, shot.version);
+    });
+}
+
+#[test]
+fn a_repository_snapshot_keeps_its_version_over_pages_while_commits_land() {
+    run(async {
+        let f = Fixture::initialized();
+        // Three units a page: the tree fills the first, and text is cut.
+        let host = f.start_with(|config, _| config.reads.units.view = 3);
+        let (mut c, _) = host.client().await;
+        let t = two_texts(&f, &mut c).await;
+        let scope = Scope::Repository;
+
+        let first = view(&mut c, Form::Get, At::Tip, &scope, None).await;
+        assert!(matches!(&first.parts[..], [Part::Tree(nodes)] if nodes.len() == 3));
+        let at = At::FrontierRef(first.version.frontier_ref);
+        let version = first.version.clone();
+        let mut tokens = vec![first.next.clone().expect("text is left")];
+        let mut pages = Pages::new(MOST_PAGES);
+        pages.follow(first.next.as_ref());
+        let mut texts: std::collections::BTreeMap<NodeId, String> = Default::default();
+        let mut next = first.next;
+        let mut n = 7;
+        let (mut a, mut b) = (t.hello, t.world);
+        while let Some(token) = next.take() {
+            // A commit between the pages: more text in both documents.
+            a = splice(&f, &mut c, n, t.a, a, (0, 0), "+").await;
+            b = splice(&f, &mut c, n + 1, t.b, b, (0, 0), "+").await;
+            n += 2;
+            assert!(n < 20, "the listing has a handful of pages");
+            let page = view(&mut c, Form::Get, at.clone(), &scope, Some(token)).await;
+            assert_eq!(page.version, version, "a continuation keeps its version");
+            for part in &page.parts {
+                let Part::Doc(id, text, runs) = part else {
+                    panic!("the tree was the first page")
+                };
+                assert!(text.chars().count() <= 3);
+                assert_eq!(
+                    text.chars().count(),
+                    runs.iter().map(|r| r.2 as usize).sum::<usize>(),
+                    "the runs cover the text"
+                );
+                texts.entry(*id).or_default().push_str(text);
+            }
+            next = page.next;
+            pages.follow(next.as_ref());
+            tokens.extend(next.clone());
+        }
+        let want: std::collections::BTreeMap<_, _> =
+            [(t.a, "héllo".to_string()), (t.b, "world".to_string())].into();
+        assert_eq!(texts, want, "the text as it was at the first page");
+
+        // A token is for its method, its scope and its heads, and for a place
+        // that the version holds.
+        let token = tokens[0].clone();
+        let ours = deve_app::host::fingerprint(&version.heads.clone().unwrap());
+        let place = |tag: u8, id: NodeId, offset: Option<u32>| {
+            let mut p = vec![tag];
+            p.extend_from_slice(&id.0);
+            p.extend(offset.into_iter().flat_map(u32::to_be_bytes));
+            p
+        };
+        let ghost = NodeId([0x09; 32]);
+        let first_doc = t.a.min(t.b);
+        let cases: [(Form, At, Scope, Token, Error<'_>); 8] = [
+            (
+                Form::Get,
+                At::Tip,
+                scope.clone(),
+                token.clone(),
+                invalid("at", ParamRule::Value),
+            ),
+            (
+                Form::Checkout,
+                at.clone(),
+                scope.clone(),
+                token.clone(),
+                invalid("page", ParamRule::Token),
+            ),
+            (
+                Form::Get,
+                at.clone(),
+                Scope::Tree,
+                token.clone(),
+                invalid("page", ParamRule::Token),
+            ),
+            (
+                Form::Get,
+                at.clone(),
+                docs_of(vec![t.a, t.b]),
+                token.clone(),
+                invalid("page", ParamRule::Token),
+            ),
+            // No such node, no such scalar, no such document, and a place
+            // of the tree in a scope that has none.
+            (
+                Form::Get,
+                at.clone(),
+                scope.clone(),
+                forged(&token, ours, &place(0, ghost, None)),
+                invalid("page", ParamRule::Token),
+            ),
+            (
+                Form::Get,
+                at.clone(),
+                scope.clone(),
+                forged(&token, ours, &place(1, first_doc, Some(99))),
+                invalid("page", ParamRule::Token),
+            ),
+            (
+                Form::Get,
+                at.clone(),
+                scope.clone(),
+                forged(&token, ours, &place(1, ghost, Some(0))),
+                invalid("page", ParamRule::Token),
+            ),
+            (
+                Form::Get,
+                at.clone(),
+                scope.clone(),
+                forged(&token, ours, &place(2, ghost, None)),
+                invalid("page", ParamRule::Token),
+            ),
+        ];
+        for (method, at, scope, token, error) in cases {
+            refused(&mut c, &view_call(method, at, scope, Some(token)), error).await;
+        }
+        let other_branch = Call::ViewGet(ViewGet {
+            branch: BranchId([0x42; 16]),
+            at: at.clone(),
+            scope: scope.clone(),
+            page: Some(token.clone()),
+        });
+        refused(&mut c, &other_branch, invalid("page", ParamRule::Token)).await;
+        // The same token serves once more.
+        let again = view(&mut c, Form::Get, at, &scope, Some(token)).await;
+        assert_eq!(again.version, version);
+    });
+}
+
+#[test]
+fn a_set_of_30_000_documents_is_read_over_pages_at_one_version() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut c, _) = host.client().await;
+        let t = two_texts(&f, &mut c).await;
+        // The documents that exist, and as many that do not as fill the bound.
+        let mut ids = vec![t.a, t.b];
+        for n in 0..30_000u32 - 2 {
+            let mut id = [0x01; 32];
+            id[..4].copy_from_slice(&n.to_be_bytes());
+            ids.push(NodeId(id));
+        }
+        ids.sort();
+        let scope = Scope::Docs(ids.clone());
+
+        let first = view(&mut c, Form::Get, At::Tip, &scope, None).await;
+        let at = At::FrontierRef(first.version.frontier_ref);
+        let version = first.version.clone();
+        assert!(first.next.is_some(), "the scope is more than a page");
+        // A token is for its own set: one document swapped is another set.
+        let mut other = ids.clone();
+        other[5] = NodeId([0x02; 32]);
+        let other = docs_of(other);
+        refused(
+            &mut c,
+            &view_call(Form::Get, at.clone(), other, first.next.clone()),
+            invalid("page", ParamRule::Token),
+        )
+        .await;
+        let mut seen = Vec::new();
+        let mut texts = Vec::new();
+        let mut pages = Pages::new(MOST_PAGES);
+        let mut count = 0;
+        let mut page = first;
+        loop {
+            count += 1;
+            for part in &page.parts {
+                match part {
+                    Part::Tree(nodes) => {
+                        assert_eq!((count, nodes.len()), (1, 3), "the tree comes first");
+                    }
+                    Part::Doc(id, text, _) => {
+                        seen.push(*id);
+                        if !text.is_empty() {
+                            texts.push((*id, text.clone()));
+                        }
+                    }
+                }
+            }
+            pages.follow(page.next.as_ref());
+            let Some(token) = page.next.take() else { break };
+            if count == 1 {
+                splice(&f, &mut c, 7, t.a, t.hello, (0, 0), "+").await;
+            }
+            page = view(&mut c, Form::Get, at.clone(), &scope, Some(token)).await;
+            assert_eq!(page.version, version, "a continuation keeps its version");
+        }
+        assert!(count > 1, "{count} pages");
+        assert_eq!(seen, ids, "every document once, in order");
+        let mut want = vec![(t.a, "héllo".to_string()), (t.b, "world".to_string())];
+        want.sort_by_key(|(id, _)| *id);
+        assert_eq!(texts, want, "the text as it was at the first page");
+    });
+}
+
+/// `n` scalars that no two tests share a literal of.
+fn text_of(n: usize, c: char) -> &'static str {
+    Box::leak(
+        std::iter::repeat_n(c, n)
+            .collect::<String>()
+            .into_boxed_str(),
+    )
+}
+
+#[test]
+fn a_snapshot_of_more_than_a_message_is_asked_again_with_fewer_units() {
+    run(async {
+        let f = Fixture::initialized();
+        // A page that asks for everything: only the message can cut it.
+        let host = f.start_with(|config, _| {
+            config.reads.units.view = 1 << 20;
+            config.limits.wire.message_bytes = 256 << 10;
+        });
+        let (mut c, _) = host.client().await;
+        let doc = make(&f, &mut c, 2, NodeKind::Doc, NodeId::ROOT, "big", &[]).await;
+        let mut last = doc;
+        let mut want = String::new();
+        for (n, letter) in (3..).zip(['a', 'b', 'c', 'd', 'e']) {
+            let add = text_of(60_000, letter);
+            last = splice(&f, &mut c, n, node(doc), last, (want.len() as u32, 0), add).await;
+            want.push_str(add);
+        }
+        for form in [Form::Get, Form::Checkout] {
+            let scope = Scope::Doc(node(doc));
+            let first = view(&mut c, form, At::Tip, &scope, None).await;
+            let at = At::FrontierRef(first.version.frontier_ref);
+            assert!(first.next.is_some(), "the text is more than a message");
+            let mut pages = Pages::new(MOST_PAGES);
+            let mut got = String::new();
+            let mut page = first;
+            loop {
+                let [Part::Doc(id, text, _)] = &page.parts[..] else {
+                    panic!("one part of one document")
+                };
+                assert_eq!(*id, node(doc));
+                got.push_str(text);
+                pages.follow(page.next.as_ref());
+                let Some(token) = page.next.take() else { break };
+                page = view(&mut c, form, at.clone(), &scope, Some(token)).await;
+            }
+            assert_eq!(got, want);
+        }
+    });
+}
+
+#[test]
+fn a_token_that_names_a_tree_node_is_for_its_scope_alone() {
+    run(async {
+        let f = Fixture::initialized();
+        // One unit a page: the tree is cut too.
+        let host = f.start_with(|config, _| config.reads.units.view = 1);
+        let (mut c, _) = host.client().await;
+        let t = two_texts(&f, &mut c).await;
+        let first = view(&mut c, Form::Get, At::Tip, &Scope::Repository, None).await;
+        let token = first.next.clone().expect("the tree is three nodes");
+        let at = At::FrontierRef(first.version.frontier_ref);
+        // Every scope that lists the tree takes the same position.
+        for scope in [Scope::Tree, docs_of(vec![t.a, t.b]), Scope::Doc(t.a)] {
+            refused(
+                &mut c,
+                &view_call(Form::Get, at.clone(), scope, Some(token.clone())),
+                invalid("page", ParamRule::Token),
+            )
+            .await;
+        }
+        let page = view(&mut c, Form::Get, at, &Scope::Repository, Some(token)).await;
+        assert!(matches!(&page.parts[..], [Part::Tree(nodes)] if nodes.len() == 1));
     });
 }

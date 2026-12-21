@@ -3,6 +3,9 @@
 //! every judgment of a position (N7); this module only turns a token into a
 //! typed position and the page's next position back into a token.
 mod tree;
+mod view;
+
+use view::Snapshot;
 
 use super::{
     receipt::invalid,
@@ -33,6 +36,9 @@ pub struct PageUnits {
     pub grants: usize,
     /// Nodes of `tree.list`, and candidates of an ambiguous `tree.resolve`.
     pub nodes: usize,
+    /// Units of a `view.get` or `view.checkout` page: a node, a scalar or an
+    /// empty part costs one.
+    pub view: usize,
 }
 
 impl Default for PageUnits {
@@ -40,6 +46,7 @@ impl Default for PageUnits {
         Self {
             grants: 256,
             nodes: 128,
+            view: 16 << 10,
         }
     }
 }
@@ -60,6 +67,8 @@ pub(super) enum Call {
     FrontierHeads(wire::FrontierHeads),
     TreeList(wire::TreeList),
     TreeResolve(wire::TreeResolve),
+    ViewGet(wire::ViewGet),
+    ViewCheckout(wire::ViewCheckout),
 }
 
 /// Why a read has no answer.
@@ -161,6 +170,14 @@ impl Reads {
             Call::FrontierHeads(c) => self.heads(c),
             Call::TreeList(c) => self.tree_list(engine, c, shrink),
             Call::TreeResolve(c) => self.tree_resolve(engine, c, shrink),
+            Call::ViewGet(c) => {
+                let call = (c.branch, &c.at, &c.scope, c.page.as_ref());
+                self.view(engine, Snapshot::Get, call, shrink)
+            }
+            Call::ViewCheckout(c) => {
+                let call = (c.branch, &c.at, &c.scope, c.page.as_ref());
+                self.view(engine, Snapshot::Checkout, call, shrink)
+            }
         }
     }
 
@@ -170,6 +187,7 @@ impl Reads {
         match call {
             Call::IdentityGrants(_) => (self.units.grants >> shrink) > 1,
             Call::TreeList(_) | Call::TreeResolve(_) => (self.units.nodes >> shrink) > 1,
+            Call::ViewGet(_) | Call::ViewCheckout(_) => (self.units.view >> shrink) > 1,
             Call::ViewInclusion(_) | Call::FrontierHeads(_) => false,
         }
     }
@@ -507,6 +525,15 @@ impl Reads {
 
 fn to_u32(n: usize) -> Result<u32, Failure> {
     u32::try_from(n).map_err(|_| StoreError::StoreCorrupt("an offset past u32").into())
+}
+
+fn node_row(node: deve_core::Node) -> wire::Node<'static> {
+    wire::Node {
+        id: node.id,
+        parent: node.parent,
+        name: node.name.into(),
+        kind: node.kind,
+    }
 }
 
 /// A fixed-layout digest of a call's arguments, without `at` and `page`: the

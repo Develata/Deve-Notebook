@@ -74,10 +74,10 @@ impl Host for Connection {
             Call::ViewInclusion(i) => Job::Read(self.conn, ticket, read::Call::ViewInclusion(i)),
             Call::TreeList(l) => Job::Read(self.conn, ticket, read::Call::TreeList(l)),
             Call::TreeResolve(r) => Job::Read(self.conn, ticket, read::Call::TreeResolve(r)),
+            Call::ViewGet(g) => Job::Read(self.conn, ticket, read::Call::ViewGet(g)),
+            Call::ViewCheckout(c) => Job::Read(self.conn, ticket, read::Call::ViewCheckout(c)),
             // Part 6, not served yet.
-            Call::ViewGet(_)
-            | Call::ViewCheckout(_)
-            | Call::HistoryList(_)
+            Call::HistoryList(_)
             | Call::AnchorList(_)
             | Call::BranchAliasList(_)
             | Call::BranchAliasResolve(_) => self.unimplemented(ticket),
