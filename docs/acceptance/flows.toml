@@ -4663,9 +4663,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#The CLI's side"
 quote = "a `failed` report with a code other than `StoreLocked` | Report the error"
 covers = ["DeviceKeyUnavailable", "StoreMissing", "PinMismatch", "LimitsLowered", "SchemaUnsupported"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::entry", test = "cli_start_refused" }]
 
 [[flows]]
 id = "ipc_multipart_broken"
@@ -4709,9 +4710,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#The endpoint (part 3)"
 quote = "It must be a directory owned by the user with mode exactly 0700, not a symlink"
 covers = ["endpoint", "EndpointRefused"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::entry", test = "cli_runtime_dir" }]
 
 # P6 — Final resource defaults with live connections
 
@@ -5268,9 +5270,11 @@ due = "P6"
 spec = "docs/work/2.md#Decisions needed (owner)"
 quote = "a host the CLI spawned exits after 10 minutes with no client and no work."
 covers = ["host-idle"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+heavy = true
+tests = [{ binary = "deve::host_rows", test = "ipc_idle_exit" }, { binary = "deve::host_rows", test = "ipc_idle_exit_real" }, { binary = "deve::host", test = "idle_deadline_and_listener" }, { binary = "deve::host", test = "client_and_engine_reset_idle" }]
 
 [[flows]]
 id = "ipc_corruption_stop"
@@ -5296,9 +5300,10 @@ due = "P6"
 spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
 quote = "a socket file is removed only by the process that holds the redb lock"
 covers = ["host-lock"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::host_rows", test = "ipc_stale_socket" }]
 
 [[flows]]
 id = "ipc_resend"
@@ -5520,9 +5525,10 @@ due = "P6"
 spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
 quote = "the socket path at macOS's limit, 103 and 104 bytes"
 covers = ["socket-path-limit"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::host_rows", test = "ipc_macos_socket_limit" }]
 
 [[flows]]
 id = "ipc_subscription_credit"
@@ -5594,6 +5600,24 @@ covers = ["peer-credentials"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
+external = { artifact = "target/acceptance/{source_sha}/p6-3/ipc_peer_uid_refusal-{os}.json", command = "scripts/peer-uid-refusal.sh", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
+packages = ["deve"]
+inputs = ["scripts/peer-uid-refusal.sh"]
+
+[[flows]]
+id = "ipc_peer_uid_refusal_injected"
+outcome = "With the peer-credential read replaced by one that reports another UID, a client of that host is closed before the host reads a byte or reserves a connection, and the log names the UID."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#The endpoint (part 3)"
+quote = "runs on the accepted socket before any byte is read"
+covers = ["peer-credentials"]
+state = "required"
+mode = "automated"
+lane = "linux+macos"
+tests = [{ binary = "deve::host_rows", test = "ipc_peer_uid_refusal" }, { binary = "deve::host", test = "peer_before_reservation" }]
 
 [[flows]]
 id = "ipc_one_database_two_paths"
@@ -5605,9 +5629,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#1.1 Terms"
 quote = "redb's exclusive lock still admits only one host. The second CLI gets the lock refusal"
 covers = ["instance-binding"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::host_rows", test = "ipc_one_database_two_paths" }]
 
 [[flows]]
 id = "ipc_two_databases_one_repo_id"
@@ -5619,9 +5644,10 @@ due = "P6"
 spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
 quote = "two databases with one `RepoId`"
 covers = ["instance-binding"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::host_rows", test = "ipc_two_databases_one_repo_id" }]
 
 [[flows]]
 id = "ipc_host_lock_before_endpoint"
@@ -5633,9 +5659,10 @@ due = "P6"
 spec = "docs/work/2-s1.md#§1 Files, opening and isolation"
 quote = "A second process gets `DatabaseAlreadyOpen`"
 covers = ["host-lock", "StoreLocked"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::host_rows", test = "ipc_host_lock_before_endpoint" }, { binary = "deve::host_rows", test = "ipc_host_lock_takeover" }]
 
 [[flows]]
 id = "ipc_snapshot_handover"
@@ -5703,9 +5730,10 @@ due = "P6"
 spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
 quote = "**CLI auto-spawn:**\n  - **Spawn race:** N CLIs start at once and exactly one host results."
 covers = ["host-lock", "auto-spawn"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::entry", test = "cli_spawn_race" }]
 
 [[flows]]
 id = "ipc_wire_examples"
@@ -5821,9 +5849,10 @@ due = "P6"
 spec = "docs/work/2.md#Decisions needed (owner)"
 quote = "P6 refuses to start on one that supports none."
 covers = ["host-lock", "LocksUnsupported", "H13"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::host_rows", test = "ipc_locks_unsupported" }]
 
 [[flows]]
 id = "ipc_hello_required"
@@ -6458,6 +6487,21 @@ mode = "automated"
 lane = "linux+macos"
 
 [[flows]]
+id = "ipc_server_build_host_status"
+outcome = "A host built with --no-default-features starts with no root key present, the file for it absent and the environment empty, and answers hello and repo.status. The command, signed entry and read of ipc_server_build_host wait for part 4."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Parts"
+quote = "`ipc_server_build_host` (the `--no-default-features` host serves with no root key present)"
+covers = ["Q5", "H9"]
+state = "required"
+mode = "automated"
+lane = "linux+macos"
+tests = [{ binary = "deve::entry", test = "ipc_server_build_host" }]
+
+[[flows]]
 id = "ipc_signal_shutdown"
 outcome = "After a running host gets SIGTERM its socket is gone, it exits with success, and the next open of the store needs no repair."
 surface = "ipc"
@@ -6467,9 +6511,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#The host's side"
 quote = "so that stopping a host does not cost the next start a repair"
 covers = ["auto-spawn", "shutdown"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::entry", test = "ipc_signal_shutdown" }]
 
 [[flows]]
 id = "cli_runtime_acl"
@@ -6481,9 +6526,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#The endpoint (part 3)"
 quote = "with no ACL entry of any kind"
 covers = ["O2", "endpoint", "EndpointRefused"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::entry", test = "cli_runtime_acl" }]
 
 [[flows]]
 id = "cli_start_after_exit"
@@ -6495,9 +6541,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#The CLI's side"
 quote = "report `HostDied` with the exit status on the second in a row"
 covers = ["auto-spawn", "H6"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::launch", test = "cli_start_after_exit" }]
 
 [[flows]]
 id = "cli_start_host_full"
@@ -6509,9 +6556,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#The CLI's side"
 quote = "If the last poll got HTTP 503, report `HostStartTimeout` with the connection limit as its reason."
 covers = ["auto-spawn", "limits"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::launch", test = "cli_start_host_full" }]
 
 [[flows]]
 id = "ipc_session_author_fixed"
@@ -7729,6 +7777,23 @@ control = { spec = "docs/work/2-p6.md#Negative controls of part 1", quote = "Omi
 packages = ["deve"]
 inputs = ["scripts/check-product-features.sh"]
 external = { artifact = "target/acceptance/{source_sha}/p6/model_product_features_forced_testkit.json", command = "export CRATE=deve-model\nrc=0; scripts/check-product-features.sh -p deve --features deve-model/testkit >&2 || rc=$?; printf \"%s\\n\" \"$rc\" || exit 1; test \"$rc\" -eq 4", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "script_exit_code", "stderr_excerpt"] }
+
+[[flows]]
+id = "protocol_product_features"
+outcome = "No feature of deve-protocol named testkit is enabled in any product selection of deve."
+surface = "external"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2-p6.md#Tests and evidence"
+quote = "`scripts/check-product-features.sh` grows to check `deve-protocol`"
+covers = ["deve-protocol"]
+state = "required"
+mode = "automated"
+lane = "pr"
+packages = ["deve"]
+inputs = ["scripts/check-product-features.sh"]
+external = { artifact = "target/acceptance/{source_sha}/p6/protocol_product_features.json", command = "export CRATE=deve-protocol\nscripts/check-product-features.sh", fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "selections", "dependency_trees"] }
 
 [[flows]]
 id = "protocol_codec_memory"

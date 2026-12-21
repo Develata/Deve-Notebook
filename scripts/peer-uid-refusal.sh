@@ -1,10 +1,14 @@
 #!/bin/sh
-# O7. Only the test listener and its disposable client are public.
+# O7: a host refuses a peer whose UID is not its own, before it reads a byte.
+# The command of the matrix row ipc_peer_uid_refusal (run with
+# `check --row ipc_peer_uid_refusal`, which records the artifact). It needs a
+# second user: as Linux root with setpriv, or on macOS with a cached sudo
+# ticket (run sudo -v in the same terminal first). Without one it exits 2,
+# which the matrix reports as NOT TESTED, never as a pass.
+# Only the test listener and its disposable client are public.
 set -eu
 cd "$(dirname "$0")/.."
 umask 077
-sha=$(git rev-parse HEAD)
-toolchain=$(rustc --version)
 case $(uname -s) in
     Linux) os=linux ;;
     Darwin) os=macos ;;
@@ -13,7 +17,7 @@ esac
 
 not_tested() {
     echo 'NOT TESTED: needs a second user' >&2
-    echo 'Run scripts/peer-uid-refusal.sh in a macOS terminal with sudo, or as Linux root with setpriv and nobody.' >&2
+    echo 'On macOS run sudo -v in this terminal, then check --row ipc_peer_uid_refusal; on Linux run it as root with setpriv and nobody.' >&2
     exit 2
 }
 
@@ -31,16 +35,12 @@ trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
 cargo test --locked -p deve --test host_rows --no-run --message-format=json >"$work/build"
-binary=$(python3 - "$work/build" <<'PY'
-import json, sys
-with open(sys.argv[1]) as stream:
-    paths = [m["executable"] for m in map(json.loads, stream)
-             if m["reason"] == "compiler-artifact" and m["target"]["name"] == "host_rows"
-             and m.get("executable")]
-[path] = paths
-print(path)
-PY
-)
+# The one compiler-artifact line of the test target carries its executable.
+binary=$(sed -n 's/.*"name":"host_rows".*"executable":"\([^"]*\)".*/\1/p' "$work/build")
+[ -n "$binary" ] && [ "$(printf '%s\n' "$binary" | wc -l)" -eq 1 ] || {
+    echo 'cannot find the host_rows test executable' >&2
+    exit 1
+}
 cp "$binary" "$work/test"
 chmod 755 "$work/test"
 chmod 711 "$work"
@@ -48,9 +48,6 @@ chmod 711 "$work"
 as_peer() {
     if [ "$os" = linux ] && [ "$server_uid" = 0 ]; then
         setpriv --reuid="$client_uid" --regid="$client_gid" --clear-groups "$@"
-    elif [ "$os" = macos ]; then
-        [ -t 0 ] || not_tested
-        sudo -u nobody "$@"
     else
         sudo -n -u nobody "$@"
     fi
@@ -98,14 +95,4 @@ client_gid=$(id -g nobody) || not_tested
 # Darwin may present nobody as -2. Peer credentials contain an unsigned uid_t.
 client_uid=$((client_uid & 4294967295))
 run_case foreign "$client_uid"
-
-out=target/acceptance/$sha/p6-3
-mkdir -p "$out"
-python3 - "$sha" "$toolchain" "$os" "$client_uid" "$server_uid" <<'PY' >"$out/ipc_peer_uid_refusal-$os.json"
-import json, sys
-sha, toolchain, os, client, server = sys.argv[1:]
-print(json.dumps(dict(source_sha=sha, toolchain=toolchain, os=os,
-    command="scripts/peer-uid-refusal.sh", exit_code=0, verdict="RAN PASS",
-    client_uid=int(client), server_uid=int(server))))
-PY
-cat "$out/ipc_peer_uid_refusal-$os.json"
+echo "ipc_peer_uid_refusal $os: server uid $server_uid refused client uid $client_uid and served itself"
