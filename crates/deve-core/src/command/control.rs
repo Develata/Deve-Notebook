@@ -193,7 +193,8 @@ impl<'a> Context<'a, '_, '_> {
                 after = Some(&private);
             }
         } else {
-            before = match warm {
+            // Read only, so the cache may keep it.
+            before = match self.current_tree(base.branch, heads)? {
                 Some(t) => t,
                 None => {
                     private = tree::tree(cut, heads, base.branch)?;

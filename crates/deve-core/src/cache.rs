@@ -9,6 +9,7 @@ use deve_ledger::store::{
     ViewReplayWork,
 };
 use deve_model::{BranchId, DocId, Frontier, NodeKind, OpId};
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -62,6 +63,86 @@ impl Entry {
         true
     }
 }
+
+#[cfg(feature = "testkit")]
+thread_local! {
+    static HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Command views alive outside the cache on this thread.
+#[cfg(feature = "testkit")]
+pub(crate) fn held() -> usize {
+    HELD.get()
+}
+
+/// Marks a view a command loaded, until the cache takes it or it is dropped.
+struct Held(());
+
+impl Held {
+    fn new() -> Self {
+        #[cfg(feature = "testkit")]
+        HELD.set(HELD.get() + 1);
+        Self(())
+    }
+}
+
+#[cfg(feature = "testkit")]
+impl Drop for Held {
+    fn drop(&mut self) {
+        HELD.set(HELD.get() - 1);
+    }
+}
+
+struct Loaded<V> {
+    key: Key,
+    heads: Frontier,
+    view: V,
+    held: Held,
+}
+
+/// One current view a command loads at its cut, lent to the rest of the
+/// command and offered to the cache once it has settled.
+pub(crate) struct Slot<V>(OnceCell<Loaded<V>>);
+
+impl<V> Default for Slot<V> {
+    fn default() -> Self {
+        Self(OnceCell::new())
+    }
+}
+
+impl<V> Slot<V> {
+    /// The view loaded for `key` at `heads`, loading it into an empty slot.
+    /// None if the slot holds another view.
+    fn get_or_load(
+        &self,
+        key: Key,
+        heads: &Frontier,
+        load: impl FnOnce() -> Result<V>,
+    ) -> Result<Option<&V>> {
+        if let Some(loaded) = self.0.get() {
+            return Ok((loaded.key == key && loaded.heads == *heads).then_some(&loaded.view));
+        }
+        let view = load()?;
+        let loaded = self.0.get_or_init(|| Loaded {
+            key,
+            heads: heads.clone(),
+            view,
+            held: Held::new(),
+        });
+        Ok(Some(&loaded.view))
+    }
+}
+
+/// The current views one command loads: one tree and one document at most.
+#[derive(Default)]
+pub(crate) struct Loads {
+    tree: Slot<TreeView>,
+    text: Slot<TextView>,
+}
+
+/// The loaded views the cache will keep after the command settles. Its
+/// size was decided before the trial: every other loaded view is gone.
+pub(crate) struct Kept(Vec<(Key, Entry, Held)>);
 
 /// View-cache work counted independently of the ledger's judging cache.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -143,6 +224,94 @@ impl Views {
             Ok(())
         })?;
         Ok(views)
+    }
+
+    /// Whether the cache can keep the current view of `key` that a command
+    /// loads. Without it the command loads a view of its own, as before.
+    fn keeps(&self, key: Key) -> bool {
+        self.applied == self.tip && (self.budget != 0 || key == MAIN_TREE)
+    }
+
+    /// The current tree at `heads`: the cache's, or one loaded into `loads`
+    /// for the cache. None when the cache could not keep it.
+    pub(crate) fn command_tree<'v>(
+        &'v self,
+        loads: &'v Loads,
+        branch: BranchId,
+        heads: &Frontier,
+        load: impl FnOnce() -> Result<TreeView>,
+    ) -> Result<Option<&'v TreeView>> {
+        let key = (ViewTarget::Tree, branch);
+        if let Some(view) = self.current_tree(branch, heads) {
+            return Ok(Some(view));
+        }
+        if !self.keeps(key) {
+            return Ok(None);
+        }
+        loads.tree.get_or_load(key, heads, load)
+    }
+
+    /// The current text of `doc` at `heads`, as [`Self::command_tree`].
+    pub(crate) fn command_text<'v>(
+        &'v self,
+        loads: &'v Loads,
+        doc: DocId,
+        branch: BranchId,
+        heads: &Frontier,
+        load: impl FnOnce() -> Result<TextView>,
+    ) -> Result<Option<&'v TextView>> {
+        let key = (ViewTarget::Doc(doc), branch);
+        if let Some(view) = self.current_text(doc, branch, heads) {
+            return Ok(Some(view));
+        }
+        if !self.keeps(key) {
+            return Ok(None);
+        }
+        loads.text.get_or_load(key, heads, load)
+    }
+
+    /// Decides, before the trial, which loaded views the cache will keep:
+    /// those a read would keep. The others are dropped here.
+    pub(crate) fn kept(&self, loads: Loads) -> Kept {
+        let Loads { tree, text } = loads;
+        let tree = tree.0.into_inner().map(|l| {
+            let replica = Replica::Tree(Box::new(l.view));
+            (l.key, l.heads, replica, l.held)
+        });
+        let text = text.0.into_inner().map(|l| {
+            let replica = Replica::Text(Box::new(l.view), None);
+            (l.key, l.heads, replica, l.held)
+        });
+        Kept(
+            tree.into_iter()
+                .chain(text)
+                .filter_map(|(key, heads, replica, held)| {
+                    let mut entry = Entry {
+                        replica,
+                        heads,
+                        used: 0,
+                        charge: None,
+                    };
+                    (entry.set_interest(self.interest.has(key), self.budget)
+                        && (key == MAIN_TREE || self.charge(&Live(key), &entry).is_some()))
+                    .then_some((key, entry, held))
+                })
+                .collect(),
+        )
+    }
+
+    /// Stores the views a settled command kept, as a read stores a load.
+    pub(crate) fn keep(&mut self, kept: Kept) {
+        if self.applied != self.tip {
+            return;
+        }
+        for (key, mut entry, _held) in kept.0 {
+            self.use_id += 1;
+            entry.used = self.use_id;
+            self.remove(&Live(key));
+            self.insert(Live(key), entry);
+        }
+        self.trim();
     }
 
     pub(crate) fn take_work(&mut self) -> ViewWork {
@@ -231,17 +400,24 @@ impl Views {
         Some(entry)
     }
 
-    fn insert(&mut self, key: CacheKey, mut entry: Entry) {
-        if key == Live(MAIN_TREE) {
-            self.main = Some(entry);
-        } else if self.budget != 0
-            && let Some(charge) = entry.charge()
-            && let Some(charge) = charge.checked_add(match &key {
+    /// What `insert` charges for `entry` under `key`, if it keeps it.
+    fn charge(&self, key: &CacheKey, entry: &Entry) -> Option<u64> {
+        if self.budget == 0 {
+            return None;
+        }
+        entry
+            .charge()?
+            .checked_add(match key {
                 Live(_) => 0,
                 Fixed(_, f) => (f.len() * size_of::<OpId>()) as u64,
             })
-            && charge <= self.budget
-        {
+            .filter(|&charge| charge <= self.budget)
+    }
+
+    fn insert(&mut self, key: CacheKey, mut entry: Entry) {
+        if key == Live(MAIN_TREE) {
+            self.main = Some(entry);
+        } else if let Some(charge) = self.charge(&key, &entry) {
             entry.charge = Some(charge);
             self.bytes += u128::from(charge);
             self.by_use.insert((entry.used, key.clone()));

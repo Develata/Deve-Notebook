@@ -169,7 +169,7 @@ impl<'a> Context<'a, '_, '_> {
             tree: cut.heads(Target::Tree, branch)?,
         };
         let cold_tree;
-        let current = if let Some(t) = self.views.current_tree(branch, &heads.tree) {
+        let current = if let Some(t) = self.current_tree(branch, &heads.tree)? {
             t
         } else {
             cold_tree = tree::tree(cut, &heads.tree, branch)?;
@@ -183,13 +183,18 @@ impl<'a> Context<'a, '_, '_> {
         let same = base::covers(&mut query, &heads.text)?;
         // Only a stale edit needs this query again for parent descent.
         let descent = (!same).then_some(query);
-        let live = self.views.current_text(doc, branch, &heads.text);
         let load = |frontier| {
             cut.text_view(doc, frontier, branch)?
                 .ok_or(StoreError::StoreCorrupt("missing edit view"))
         };
+        // A base that covers the current heads reads the current text. The
+        // base's view of a stale edit is never kept.
         let cold;
-        let text = if let Some(view) = live.filter(|_| same) {
+        let text = if let Some(view) = same
+            .then(|| self.current_text(doc, branch, &heads.text))
+            .transpose()?
+            .flatten()
+        {
             view
         } else {
             cold = load(&heads.known)?;
@@ -237,7 +242,7 @@ impl<'a> Context<'a, '_, '_> {
             Changes::clean(edits)
         } else {
             let tip;
-            let now = if let Some(view) = live {
+            let now = if let Some(view) = self.current_text(doc, branch, &heads.text)? {
                 view
             } else {
                 tip = load(&heads.text)?;

@@ -386,7 +386,7 @@ impl<'a> Context<'a, '_, '_> {
     pub(super) fn tree(self, base: &CommandBase, action: Action<'_>) -> Result<Decision<'a>> {
         let parents = self.cut.heads(Target::Tree, base.branch)?;
         let cold;
-        let current = if let Some(view) = self.views.current_tree(base.branch, &parents) {
+        let current = if let Some(view) = self.current_tree(base.branch, &parents)? {
             view
         } else {
             cold = tree(self.cut, &parents, base.branch)?;
