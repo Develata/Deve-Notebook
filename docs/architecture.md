@@ -1,8 +1,8 @@
 # Deve-Notebook 目标架构
 
-- 状态：草案 r4，待所有者审阅（2026-11-19；经 GPT-6.2 三轮对抗审查后修订）
+- 状态：现行目标架构。r4 起草于 2026-11-19，经 GPT-6.2 三轮对抗审查；此后按决策日志逐条更新，最近一次是 D86（2026-12-21）。标【定】的条目已由所有者决定，标【议】的仍待确认
 - 范围：正在建设的新系统。`docs/plan/`、`docs/features/`、`docs/acceptance-cases/`、`docs/registry/`、`docs/overview/`、`docs/reference/` 仍描述旧实现，按 [roadmap](roadmap.md) 的文档轨道逐项重写或退役。
-- 依据标记：**【定】** 所有者已决定（ADR 0016–0020，编号见 [决策日志](research/2026-11-18-decision-log.md)）；**【议】** 提议、未确认；**【开】** 未决，见 §11。
+- 依据标记：**【定】** 所有者已决定（ADR 0016 起，编号见 [决策日志](research/2026-11-18-decision-log.md)）；**【议】** 提议、未确认；**【开】** 未决，见 §11。
 
 ## 1. 产品
 
@@ -62,7 +62,7 @@ Op v1 已于 Phase 1b 结束时冻结（ADR 0025，D42）：规则版本 1 以 `
 
 ## 5. 分层、进程与 crate
 
-依赖只能自下而上（硬约束）；具体 crate 划分可随实现调整。【议】
+依赖只能自下而上（硬约束）。Phase 2 的 crate 与依赖方向已定【定 D43 Q3】；其余 crate 的划分可随实现调整。【议】
 
 ```text
 apps/deve            CLI、host、serve、mcp 子命令
@@ -72,6 +72,8 @@ iOS/iPadOS 壳        远程模式（Phase 8）；目录与形态由 iPad 探针
 web client           形态未定【开 O2】
 plugins/*            进程外插件，作为 Actor 接入
         │
+deve-protocol        `deve.v1` 会话：握手、限额、分段上传、客户端会话代码；
+                     跑在任意字节流上，仓库内只依赖 deve-model
 deve-sync            peer 协议：握手认证、heads + Bloom 对账、分页续传、传输
 deve-core            仓库引擎：物化、分支/锚点/提案/审阅/撤销、epoch 与回收、
                      能力检查、命令执行、事件；投影与外部编辑摄取
@@ -83,7 +85,7 @@ deve-editor          平台无关的编辑器模型：文本视图、选区、�
 deve-render          Markdown（comrak）+ 数学（RaTeX）→ 显示列表；cosmic-text 排版，tiny-skia 光栅
 ```
 
-**进程模型**：一个仓库同一时刻只由一个 **host 进程**打开（redb 5.0.0 默认的 `ExclusiveWriter` 模式在文件上分几段加字节范围锁：Linux 与 macOS 用 `fcntl(F_OFD_SETLK)` 的 OFD 锁，Windows 用 `LockFileEx`；锁冲突映射为 `DatabaseAlreadyOpen`。Linux 上另有一次短暂的 `File::try_lock` 探测，用来识别旧版 redb。若文件系统两种锁都不支持，源码允许无锁打开，所以“同一时刻只有一个 host”只在支持锁的文件系统上成立。OFD 锁归打开的文件描述所有，所以同一进程里再打开、再关闭同一文件，不会像 POSIX 记录锁那样连带释放锁。字节范围锁返回不支持时，才退回 `File::try_lock` 锁整个文件（见其 CHANGELOG 的“File locking changes”，以及源码 `file_backend/range_lock.rs`、`optimized.rs`；2026-12-02 更正，此前写的是 `flock`）。第二个进程打开时返回 `DatabaseAlreadyOpen`，macOS 上由两进程测试 `crates/deve-proto-bench/tests/redb_lock.rs` 验证，Linux 在 B6 主机上复测；D39 起从 2.6.3 改为 5.0.0）。host 负责 watcher、投影任务和同步；CLI、stdio MCP、桌面 UI 都通过本机 IPC（Unix socket / Windows named pipe）连接 host，必要时自动拉起它。启动规则：先探测现有 host 的 IPC 端点；没有则自己担任 host；已有时，桌面作为客户端连接，`deve serve` 请求现有 host 显式移交，不能移交就报出占用者和解决办法。【议】原生客户端另有**远程模式**：不启动本地 host，经 WebSocket 用同一套客户端协议（命令、事件、错误码）连接服务器上的 host；远程窗口不打开本地账本，只在应用私有目录（不进系统备份）保留已签名、待确认的写入，确认后删除；断线后只读，只有断线瞬间已在进行的组字仍可提交。远程模式信任服务器给出的读取结果与确认，但服务器不能代设备签名或改动已签操作。【定 ADR 0024，D38】
+**进程模型**：一个仓库同一时刻只由一个 **host 进程**打开（redb 5.0.0 默认的 `ExclusiveWriter` 模式在文件上分几段加字节范围锁：Linux 与 macOS 用 `fcntl(F_OFD_SETLK)` 的 OFD 锁，Windows 用 `LockFileEx`；锁冲突映射为 `DatabaseAlreadyOpen`。Linux 上另有一次短暂的 `File::try_lock` 探测，用来识别旧版 redb。若文件系统两种锁都不支持，源码允许无锁打开，所以“同一时刻只有一个 host”只在支持锁的文件系统上成立。OFD 锁归打开的文件描述所有，所以同一进程里再打开、再关闭同一文件，不会像 POSIX 记录锁那样连带释放锁。字节范围锁返回不支持时，才退回 `File::try_lock` 锁整个文件（见其 CHANGELOG 的“File locking changes”，以及源码 `file_backend/range_lock.rs`、`optimized.rs`；2026-12-02 更正，此前写的是 `flock`）。第二个进程打开时返回 `DatabaseAlreadyOpen`，macOS 上由两进程测试 `crates/deve-proto-bench/tests/redb_lock.rs` 验证，Linux 在 B6 主机上复测；D39 起从 2.6.3 改为 5.0.0）。host 负责 watcher、投影任务和同步；CLI、stdio MCP、桌面 UI 都通过本机 IPC（Unix socket / Windows named pipe）连接 host，必要时自动拉起它【定 D43 Q6、Q10，D71】。启动规则：先探测现有 host 的 IPC 端点；没有则自己担任 host；已有时，桌面作为客户端连接，`deve serve` 请求现有 host 显式移交，不能移交就报出占用者和解决办法。【议】原生客户端另有**远程模式**：不启动本地 host，经 WebSocket 用同一套客户端协议（命令、事件、错误码）连接服务器上的 host；远程窗口不打开本地账本，只在应用私有目录（不进系统备份）保留已签名、待确认的写入，确认后删除；断线后只读，只有断线瞬间已在进行的组字仍可提交。远程模式信任服务器给出的读取结果与确认，但服务器不能代设备签名或改动已签操作。【定 ADR 0024，D38】
 
 - `deve-crdt` 是形式化目标：参考解释器与优化实现并存，两者在相同事件上输出的 `(字符 ID, 值, 作者)` 序列必须一致。【定 ADR 0017】
 - `deve-core` 是仓库引擎：只依赖 `deve-ledger`（`store` 特性）与 `deve-model`，`deve-crdt` 的类型经 `deve-ledger` 转出，不直接依赖。它在单一写线程上持有 store。
@@ -95,7 +97,7 @@ deve-render          Markdown（comrak）+ 数学（RaTeX）→ 显示列表；c
 - `deve-editor`、`deve-render` 可以被外部宿主直接链接：它们只依赖 `deve-model` 和一套由宿主实现的编辑接口，不依赖 `deve-core`、`deve-ledger` 或 `redb`。文档读写、权限、回执、历史和平台能力都由宿主经这套接口提供；Deve 自己的界面实现同一接口，经 `deve-protocol` 访问 host。外部渲染宿主的依赖树里没有 `deve-core`、`deve-ledger`、`redb`。【定 D57，ADR 0026】不与 StickyMD 共享仓库，需要的逻辑带出处与测试逐项移植【定 D22】。
 - 分页视图是派生视图，和实时、源码、分屏、预览四种模式正交，可以直接编辑；页码不写进文件，也不进账本；断页与页面几何归 `deve-render`。【定 D60，ADR 0021】
 - 数学渲染识别 `$`、`$$`、`` $`…`$ ``、```` ```math ````，以及 `\(…\)`、`\[…\]`；生成只用 `$` 形式，另有一键命令把后两种转为 `$` 形式【定 D21】。
-- 依赖沿用已有选择：`redb`、`ed25519-dalek`、`sha2`、`ropey`、`similar`；每个新依赖都要说明内存代价（768 MB 目标）。
+- 依赖沿用已有选择：`redb`、`ed25519-dalek`、`sha2`、`ropey`；每个新依赖都要说明内存代价（768 MB 目标）。整篇替换的 diff 由 `deve-core` 自己实现，有工作量预算，不用 `similar`【定 D56】。
 
 ## 6. 数据流
 
@@ -103,7 +105,7 @@ deve-render          Markdown（comrak）+ 数学（RaTeX）→ 显示列表；c
 
 **投影与磁盘保全**：每个文件记录最近一次成功写盘的 `(DocId, Frontier F_B, 内容哈希)`，待发布版本另有持久记录。原位发布用原子交换（Linux `renameat2(RENAME_EXCHANGE)`、macOS `renamex_np(RENAME_SWAP)`、Windows `ReplaceFileW` 带备份文件名；各平台可用性待验证）：交换出来的旧文件哈希与记录不同，就是尚未摄取的外部修改，先作为外部编辑入账再合并发布。平台不支持原子交换时不覆盖原文件，另写新的投影文件。写盘成功后才推进记录。待发布记录在交换前写明本次的备份路径和预期旧哈希；只有换出的文件验明等于预期，或已作为外部编辑入账，这次发布才算完成。重启恢复先处理记录中的备份文件，再核对正式路径：正式路径已是待发布版本时只推进记录，不把 host 自己的输出当作外部编辑。备份文件保留到下一次核对通过，因为编辑器可能仍通过已打开的文件描述符写入被换出的文件。同一目录下同名的不同节点、以及大小写不敏感文件系统上的碰撞，按稳定 ID 生成确定的消歧文件名，并记录反向绑定。
 
-**外部编辑**：watcher 通知或周期性重扫发现变化 → 读文件 → 相对 F_B 时的正文做 diff（行级 Histogram，小块内细化）→ 生成作者为外部编辑器、以 F_B 为 `parents`（编辑基线）的 Op → 走写入路径；与他人并发编辑重叠的区域打审阅标记；diff 有歧义时把它存为待审阅的候选分支。【定 D15 6.6】
+**外部编辑**：watcher 通知或周期性重扫发现变化 → 读文件 → 相对 F_B 时的正文做 diff（算法未定，见 §11）→ 生成作者为外部编辑器、以 F_B 为 `parents`（编辑基线）的 Op → 走写入路径；与他人并发编辑重叠的区域打审阅标记；diff 有歧义时把它存为待审阅的候选分支。【定 D15 6.6】
 
 **换行与编码**【定 ADR 0022】：
 
@@ -118,7 +120,7 @@ deve-render          Markdown（comrak）+ 数学（RaTeX）→ 显示列表；c
   - 恢复本身不推进发布记录；host 自己写出的内容从不当作外部编辑。
 - **待 Phase 3 设计。** 恢复状态怎样与上面的发布规则衔接，见 ADR 0022 §3 的清单。
 
-**Agent**：MCP 或 CLI → 命令。读返回 Frontier 作为版本令牌，写携带编辑基线；基线过期时，非重叠部分自动合并，重叠部分让 agent 在新基线上重做。agent 写入默认进提案分支【议 L2】→ 人审阅，可部分采纳：依赖闭合的部分复用原操作，否则生成带来源链接的新操作，两种都记 adoption receipt → 合并。【定 D4、D15】
+**Agent**：MCP 或 CLI → 命令。读返回 Frontier 作为版本令牌，写携带编辑基线；基线过期时，一条请求整条判定：没有重叠就自动合并并提交；有任何重叠就整条拒绝，什么都不提交，返回当前 Frontier 和重叠范围，由 agent 在新基线上重做，也可以把不重叠的改动另发一条请求【定 ADR 0024 决策 6，D43 Q4、Q9】。agent 写入默认进提案分支【议 L2】→ 人审阅，可部分采纳：依赖闭合的部分复用原操作，否则生成带来源链接的新操作，两种都记 adoption receipt → 合并。【定 D4、D15】
 
 **同步**：peer 交换 heads 与 Bloom 摘要 → 按缺失哈希分页拉取，可中断续传 → 校验后入账。服务器默认是归档 peer。
 
@@ -170,4 +172,5 @@ deve-render          Markdown（comrak）+ 数学（RaTeX）→ 显示列表；c
 | O4 | 进程内插件运行时 | 暂不做 |
 | O5 | Markdown 解析器 | comrak；实时渲染依赖精确的源码位置，优先 1.0 稳定版（0.59 有段首引用定义导致的行号偏移） |
 | O8 | 浏览器用户的签名方式 | 见 §7 |
-| L1–L3、L5 | 见决策日志 | 待所有者确认（L4 由 D18 取代，L6 由 D19 批准） |
+| Phase 3 | 外部编辑的 diff 算法：行级 Histogram 加小块内细化，还是复用 `deve-core` 已有的有预算字符级 Myers | 在 Phase 3 的规格里定 |
+| L2、L3、L5 | 见决策日志 | 待所有者确认（L1 由 D43 以收窄形式接受，L4 由 D18 取代，L6 由 D19 批准） |

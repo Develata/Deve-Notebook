@@ -1,6 +1,6 @@
 # 0001. Leptos over Yew for the frontend
 
-- Status: Accepted
+- Status: Superseded by 0016
 - Date: 2026-05-27
 
 ## Context

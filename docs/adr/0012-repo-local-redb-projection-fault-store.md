@@ -1,6 +1,6 @@
 # 0012. Repo-local Redb Projection Fault store
 
-- Status: Accepted
+- Status: Superseded by 0016
 - Date: 2026-07-18
 
 ## Context

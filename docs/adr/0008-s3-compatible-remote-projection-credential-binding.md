@@ -1,6 +1,6 @@
 # 0008. S3-compatible Remote Projection credential binding
 
-- Status: Accepted
+- Status: Superseded by 0016
 - Date: 2026-07-09
 
 ## Context

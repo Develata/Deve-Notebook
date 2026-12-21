@@ -7,6 +7,12 @@ reading independently. Keep one row per independently observable obligation and
 tag it with every applicable gate. The work item owns the specification,
 runnable commands and negative controls.
 
+**No new `library` or `engine` rows (D86).** `cargo test --workspace` already
+runs those tests. A new row states a promise at `ipc`, `cli` or a later
+outward surface, or guards an invariant, crash recovery, a build boundary or
+external evidence. Rows planned before D86 stay. Which existing rows go is
+under study, and the owner signs the result.
+
 ## Schema
 
 The top-level `due` array declares the accepted work-item IDs. Each must be

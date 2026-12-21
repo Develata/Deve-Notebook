@@ -1,6 +1,6 @@
 # 0011. Immutable ledger-first Remote Import
 
-- Status: Accepted
+- Status: Superseded by 0016
 - Date: 2026-07-17
 
 > The post-commit Projection Fault store and atomic receipt-settlement boundary
