@@ -57,7 +57,7 @@ RaTeX 上游活跃，当天仍有合并；MIT 许可，已支持几项 KaTeX 没
 - 容错解析已有 issue [#199](https://github.com/erweixin/RaTeX/issues/199) 和未合并的 PR [#200](https://github.com/erweixin/RaTeX/pull/200)：一遍解析，未知或写坏的部分标色，并返回带字节范围的诊断。它若合并，D84 的“能渲染多少就渲染多少”可以直接用它，不必自己反复解析。只读了说明与接口，没有运行。
 - `\tag` 的位置已有 issue [#175](https://github.com/erweixin/RaTeX/issues/175)。
 - `main` 新增 `layout_with_fallback_provider`，宿主可以自己提供缺失的字形，空心 1 或许能走这条路，未试。
-- 其余几条没有查到重复，草稿在 [`upstream-drafts.md`](upstream-drafts.md)，未发布。
+- 其余几条没有查到重复，经所有者同意，当天已发布为 [#207](https://github.com/erweixin/RaTeX/issues/207)（`\newcommand` 可选参数）、[#208](https://github.com/erweixin/RaTeX/issues/208)（`\boldsymbol`）、[#209](https://github.com/erweixin/RaTeX/issues/209)（缺字形留白）、[#210](https://github.com/erweixin/RaTeX/issues/210)（功能请求）。原文在 [`upstream-drafts.md`](upstream-drafts.md)。
 
 ## 未决
 

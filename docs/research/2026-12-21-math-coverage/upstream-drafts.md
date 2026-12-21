@@ -1,6 +1,8 @@
-# Drafts for RaTeX upstream (not posted)
+# Issues for RaTeX upstream
 
-Target: <https://github.com/erweixin/RaTeX>. Each draft was reproduced on `main` at `e907689a9` (2026-12-21) and on 0.1.16. Searches of the tracker on that day found no duplicate. Posting needs the owner's approval.
+Posted on 2026-12-21 with the owner's approval: 1 is [#207](https://github.com/erweixin/RaTeX/issues/207), 2 is [#208](https://github.com/erweixin/RaTeX/issues/208), 3 is [#209](https://github.com/erweixin/RaTeX/issues/209), 4 is [#210](https://github.com/erweixin/RaTeX/issues/210). Each also carries the versions it was checked on.
+
+Target: <https://github.com/erweixin/RaTeX>. Each draft was reproduced on `main` at `e907689a9` (2026-12-21) and on 0.1.16. Searches of the tracker on that day found no duplicate.
 
 RaTeX has no written rule on AI-assisted posts. Its repository carries an `AGENTS.md`, and disclosed AI-assisted pull requests (#180, #181) were merged. Each issue therefore ends with this line, which is true only once the owner has read the draft:
 
