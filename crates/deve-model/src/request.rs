@@ -17,6 +17,15 @@ pub(crate) const SIGNED_ENTRY_FORM: u8 = 0x02;
 /// Domain of the SHA-256 request digest, including its terminator.
 pub const TAG_REQUEST_DIGEST: &[u8] = b"deve-notebook.request-digest\0";
 
+fn request_hasher() -> Sha256 {
+    Sha256::new().chain_update(TAG_REQUEST_DIGEST)
+}
+
+/// The request digest of already canonical (untagged) request bytes.
+pub fn request_digest(encoded: &[u8]) -> [u8; 32] {
+    request_hasher().chain_update(encoded).finalize().into()
+}
+
 /// Structural errors constructing a request.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum RequestError {
@@ -169,8 +178,7 @@ impl<'a> RequestV1<'a> {
 
     /// Hash the domain followed by the same slices as encode.
     pub fn digest(&self) -> [u8; 32] {
-        let mut hash = Sha256::new();
-        hash.update(TAG_REQUEST_DIGEST);
+        let mut hash = request_hasher();
         self.emit(|part| hash.update(part));
         hash.finalize().into()
     }
@@ -229,11 +237,7 @@ mod tests {
         assert_eq!(original.len(), original.capacity());
         assert_eq!(bytes.len(), bytes.capacity());
         assert_eq!(bytes, original);
-        let digest = Sha256::new()
-            .chain_update(TAG_REQUEST_DIGEST)
-            .chain_update(&bytes)
-            .finalize();
-        assert_eq!(digest.as_slice(), request.digest());
+        assert_eq!(request_digest(&bytes), request.digest());
         bytes
     }
 
@@ -253,6 +257,12 @@ mod tests {
             .unwrap()
     }
 
+    fn assert_digest(vector: &Value, request: &RequestV1<'_>) {
+        let digest = request.digest();
+        assert_eq!(request_digest(&request.encode()), digest);
+        assert_eq!(HEXLOWER.encode(&digest), vector["digest"]);
+    }
+
     #[test]
     fn s2_signed_entries() {
         let s2: Value = serde_json::from_str(include_str!(
@@ -264,9 +274,9 @@ mod tests {
         for vector in entries.values() {
             let raw = request_bytes(vector);
             let mut frames = Vec::new();
-            let repo = crate::wire::decode_assembled(&raw, false, &mut frames)
-                .unwrap()
-                .repo;
+            let request = crate::wire::decode_assembled(&raw, false, &mut frames).unwrap();
+            assert_digest(vector, &request);
+            let repo = request.repo;
             assert_eq!(check_entry(repo, &frames), raw);
         }
     }
@@ -281,6 +291,7 @@ mod tests {
         for vector in p5["commands"].as_object().unwrap().values() {
             let raw = request_bytes(vector);
             let request = RequestV1::decode_command(&raw).unwrap();
+            assert_digest(vector, &request);
             let RequestForm::Command(command) = &request.form else {
                 unreachable!()
             };
