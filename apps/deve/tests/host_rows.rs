@@ -592,7 +592,11 @@ impl Hooks for Opening {
 fn locked_launch(f: &Fixture, retry: bool) {
     use std::{cell::RefCell, rc::Rc};
     let gate = f.base.path().join("gate");
-    let deadline = Duration::from_millis(1500);
+    // The first host must report StoreLocked within deadline - backoff for the
+    // retry to be due. A debug test binary re-executed under a loaded machine
+    // can take over a second, so the whole scale is generous: the row asserts
+    // the order of the three durations, not their size.
+    let deadline = Duration::from_millis(4500);
     let mut cfg = launch::Config::new(
         f.repo,
         Bytes(
@@ -608,10 +612,12 @@ fn locked_launch(f: &Fixture, retry: bool) {
     );
     cfg.runtime_dir = Some(f.run.clone());
     cfg.backoff = if retry {
-        Duration::from_millis(350)
+        Duration::from_millis(1050)
     } else {
-        Duration::from_secs(2)
+        Duration::from_secs(6)
     };
+    // The launcher caps the delay at max_backoff, which is 2 s by default.
+    cfg.max_backoff = cfg.backoff;
     let backoff = cfg.backoff;
     let mut commands = vec![command(f, "plain")];
     let listener = retry.then(|| UnixListener::bind(&gate).unwrap());
