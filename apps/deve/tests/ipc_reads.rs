@@ -1147,6 +1147,18 @@ fn two_nodes_of_one_name_make_an_ambiguous_path_that_pages_by_its_candidates() {
         );
         let version = top.version.clone();
         let at = At::FrontierRef(version.frontier_ref);
+        // The ambiguity's own reference names the set its fingerprint is of.
+        let named = Call::FrontierHeads(FrontierHeads {
+            frontier_ref: version.frontier_ref,
+            page: 0,
+        });
+        match c.call(&named).await.unwrap() {
+            Response::Result(Reply::FrontierHeads(r)) => {
+                assert_eq!(r.heads.len() as u32, version.count);
+                assert_eq!(deve_app::host::fingerprint(&r.heads), version.fingerprint);
+            }
+            other => panic!("expected heads, got {other:?}"),
+        }
         let mut seen: Vec<(NodeId, NodeKind)> = Vec::new();
         let mut tokens = Vec::new();
         let mut pages = Pages::new(MOST_PAGES);
@@ -1620,11 +1632,12 @@ fn a_snapshot_shows_the_tree_and_each_document_of_its_scope_at_one_version() {
         let mut whole = vec![Part::Tree(tree.clone())];
         whole.extend(docs);
         let picked = by_id(vec![(t.a, a_part.clone()), (ghost, ghost_part.clone())]);
-        let mut chosen = vec![Part::Tree(tree.clone())];
-        chosen.extend(picked);
+        // A chosen set has no tree part, and an empty one no part at all.
+        let chosen = picked;
         let cases = [
             (Scope::Repository, whole),
             (docs_of(vec![t.a, ghost]), chosen),
+            (docs_of(Vec::new()), Vec::new()),
             (Scope::Tree, vec![Part::Tree(tree.clone())]),
             (Scope::Doc(t.a), vec![a_part]),
             (Scope::Doc(t.b), vec![b_part]),
@@ -1826,9 +1839,7 @@ fn a_set_of_30_000_documents_is_read_over_pages_at_one_version() {
             count += 1;
             for part in &page.parts {
                 match part {
-                    Part::Tree(nodes) => {
-                        assert_eq!((count, nodes.len()), (1, 3), "the tree comes first");
-                    }
+                    Part::Tree(_) => panic!("a chosen set has no tree part"),
                     Part::Doc(id, text, _) => {
                         seen.push(*id);
                         if !text.is_empty() {

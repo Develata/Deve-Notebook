@@ -8,6 +8,7 @@ impl Reads {
         &mut self,
         engine: &mut Engine,
         call: &wire::HistoryList,
+        query: Digest,
         shrink: u32,
     ) -> Result<Reply<'static>, Failure> {
         let filter = call.filter.as_ref();
@@ -15,12 +16,6 @@ impl Reads {
             author: filter.and_then(|f| f.author),
             intent: filter.and_then(|f| f.intent),
         };
-        let query = Query::new("history.list")
-            .fixed(&call.branch.0)
-            .fixed(&call.doc.0)
-            .optional(filter.author.as_ref().map(|a| &a.0[..]))
-            .optional(filter.intent.as_ref().map(|i| &i.0[..]))
-            .finish();
         let begin = self.begin(&call.at, call.page.as_ref(), PageShape::History, query)?;
         let start = self.start(engine, Some(call.branch), &begin, op_position)?;
         let page = engine
@@ -52,21 +47,10 @@ impl Reads {
     pub(super) fn anchor_list(
         &mut self,
         engine: &mut Engine,
-        branch: m::BranchId,
-        at: &wire::At,
-        name: Option<&str>,
-        page: Option<&Token>,
+        (branch, at, name, page): (m::BranchId, &wire::At, Option<&str>, Option<&Token>),
+        query: Digest,
         shrink: u32,
     ) -> Result<Reply<'static>, Failure> {
-        let mut query = Query::new("anchor.list").fixed(&branch.0);
-        query = match name {
-            None => query.fixed(&[0]),
-            Some(name) => query
-                .fixed(&[1])
-                .fixed(&(name.len() as u64).to_be_bytes())
-                .fixed(name.as_bytes()),
-        };
-        let query = query.finish();
         let begin = self.begin(at, page, PageShape::Anchor, query)?;
         let start = self.start(engine, None, &begin, |p| match p {
             PagePosition::Anchor(height, op) => Some((*height, *op)),

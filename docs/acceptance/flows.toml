@@ -5838,7 +5838,7 @@ covers = ["frontier_ref", "fixed-cut"]
 state = "required"
 mode = "automated"
 lane = "linux+macos"
-tests = [{ binary = "deve::ipc_listings", test = "every_read_at_a_fixed_cut_gives_a_reference_that_keeps_naming_it" }]
+tests = [{ binary = "deve::ipc_listings", test = "every_read_at_a_fixed_cut_gives_a_reference_that_keeps_naming_it" }, { binary = "deve::ipc_reads", test = "two_nodes_of_one_name_make_an_ambiguous_path_that_pages_by_its_candidates" }]
 
 [[flows]]
 id = "ipc_frontier_reference"

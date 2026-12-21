@@ -3,6 +3,7 @@
 //! every judgment of a position (N7); this module only turns a token into a
 //! typed position and the page's next position back into a token.
 mod list;
+mod query;
 mod tree;
 mod view;
 
@@ -88,6 +89,32 @@ pub(super) enum Call {
     },
     BranchAliasList(wire::BranchAliasList),
     BranchAliasResolve(String),
+}
+
+impl Call {
+    /// The read a decoded call asks for, or `None` when it is no read.
+    pub fn owned(call: wire::Call<'_>) -> Option<Self> {
+        use wire::Call as C;
+        Some(match call {
+            C::ViewInclusion(c) => Self::ViewInclusion(c),
+            C::IdentityGrants(c) => Self::IdentityGrants(c),
+            C::FrontierHeads(c) => Self::FrontierHeads(c),
+            C::TreeList(c) => Self::TreeList(c),
+            C::TreeResolve(c) => Self::TreeResolve(c),
+            C::ViewGet(c) => Self::ViewGet(c),
+            C::ViewCheckout(c) => Self::ViewCheckout(c),
+            C::HistoryList(c) => Self::HistoryList(c),
+            C::AnchorList(c) => Self::AnchorList {
+                branch: c.branch,
+                at: c.at,
+                name: c.name.map(Into::into),
+                page: c.page,
+            },
+            C::BranchAliasList(c) => Self::BranchAliasList(c),
+            C::BranchAliasResolve(c) => Self::BranchAliasResolve(c.name.into()),
+            _ => return None,
+        })
+    }
 }
 
 /// Why a read has no answer.
@@ -183,27 +210,33 @@ impl Reads {
         call: &Call,
         shrink: u32,
     ) -> Result<Reply<'static>, Failure> {
+        // What a page token of this call would bind; asked for by the paged
+        // reads alone.
+        let query = || query::of(call).expect("a paged read");
         match call {
             Call::ViewInclusion(c) => self.inclusion(engine, c),
-            Call::IdentityGrants(c) => self.grants(engine, c, shrink),
+            Call::IdentityGrants(c) => self.grants(engine, c, query(), shrink),
             Call::FrontierHeads(c) => self.heads(c),
-            Call::TreeList(c) => self.tree_list(engine, c, shrink),
-            Call::TreeResolve(c) => self.tree_resolve(engine, c, shrink),
+            Call::TreeList(c) => self.tree_list(engine, c, query(), shrink),
+            Call::TreeResolve(c) => self.tree_resolve(engine, c, query(), shrink),
             Call::ViewGet(c) => {
                 let call = (c.branch, &c.at, &c.scope, c.page.as_ref());
-                self.view(engine, Snapshot::Get, call, shrink)
+                self.view(engine, Snapshot::Get, call, query(), shrink)
             }
             Call::ViewCheckout(c) => {
                 let call = (c.branch, &c.at, &c.scope, c.page.as_ref());
-                self.view(engine, Snapshot::Checkout, call, shrink)
+                self.view(engine, Snapshot::Checkout, call, query(), shrink)
             }
-            Call::HistoryList(c) => self.history_list(engine, c, shrink),
+            Call::HistoryList(c) => self.history_list(engine, c, query(), shrink),
             Call::AnchorList {
                 branch,
                 at,
                 name,
                 page,
-            } => self.anchor_list(engine, *branch, at, name.as_deref(), page.as_ref(), shrink),
+            } => {
+                let call = (*branch, at, name.as_deref(), page.as_ref());
+                self.anchor_list(engine, call, query(), shrink)
+            }
             Call::BranchAliasList(c) => self.alias_list(engine, c, shrink),
             Call::BranchAliasResolve(name) => self.alias_resolve(engine, name),
         }
@@ -305,12 +338,10 @@ impl Reads {
         &mut self,
         engine: &Engine,
         call: &wire::IdentityGrants,
+        query: Digest,
         shrink: u32,
     ) -> Result<Reply<'static>, Failure> {
         let limit = limit(self.units.grants, shrink);
-        let query = Query::new("identity.grants")
-            .optional(call.grantee.as_ref().map(|key| &key.0[..]))
-            .finish();
         let begin = self.begin(&call.at, call.page.as_ref(), PageShape::History, query)?;
         let start = self.start(engine, None, &begin, op_position)?;
         let (page, governance) = engine
@@ -569,43 +600,6 @@ fn node_row(node: deve_core::Node) -> wire::Node<'static> {
         parent: node.parent,
         name: node.name.into(),
         kind: node.kind,
-    }
-}
-
-/// A fixed-layout digest of a call's arguments, without `at` and `page`: the
-/// method and each field, so that two methods never share a query even where
-/// their positions have the same shape. The tag is the token domain's.
-struct Query(Sha256);
-
-impl Query {
-    fn new(method: &str) -> Self {
-        let mut hash = Sha256::new();
-        hash.update(b"deve-notebook.token\0query\0");
-        hash.update([u8::try_from(method.len()).expect("a short method name")]);
-        hash.update(method.as_bytes());
-        Self(hash)
-    }
-
-    /// A field of fixed width.
-    fn fixed(mut self, bytes: &[u8]) -> Self {
-        self.0.update(bytes);
-        self
-    }
-
-    /// A field that may be absent: a flag, then its fixed-width bytes.
-    fn optional(mut self, field: Option<&[u8]>) -> Self {
-        match field {
-            None => self.0.update([0]),
-            Some(bytes) => {
-                self.0.update([1]);
-                self.0.update(bytes);
-            }
-        }
-        self
-    }
-
-    fn finish(self) -> Digest {
-        self.0.finalize().into()
     }
 }
 

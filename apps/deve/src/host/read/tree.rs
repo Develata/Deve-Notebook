@@ -8,12 +8,9 @@ impl Reads {
         &mut self,
         engine: &mut Engine,
         call: &wire::TreeList,
+        query: Digest,
         shrink: u32,
     ) -> Result<Reply<'static>, Failure> {
-        let query = Query::new("tree.list")
-            .fixed(&call.branch.0)
-            .fixed(&call.parent.0)
-            .finish();
         let begin = self.begin(&call.at, call.page.as_ref(), PageShape::TreeList, query)?;
         let start = self.start(engine, Some(call.branch), &begin, |p| match p {
             PagePosition::TreeList(name, id) => Some((name.clone(), *id)),
@@ -46,24 +43,15 @@ impl Reads {
         &mut self,
         engine: &mut Engine,
         call: &wire::TreeResolve,
+        query: Digest,
         shrink: u32,
     ) -> Result<Reply<'static>, Failure> {
         // Step 1: the path is judged before any version is named.
         check_components(call.components.iter()).map_err(|e| self.refusal(e))?;
-        let (root, tag) = match call.root {
-            wire::TreeRoot::Root => (NodeId::ROOT, 0),
-            wire::TreeRoot::Trash => (NodeId::TRASH, 1),
+        let root = match call.root {
+            wire::TreeRoot::Root => NodeId::ROOT,
+            wire::TreeRoot::Trash => NodeId::TRASH,
         };
-        let mut query = Query::new("tree.resolve")
-            .fixed(&call.branch.0)
-            .fixed(&[tag])
-            .fixed(&(call.components.len() as u64).to_be_bytes());
-        for name in call.components.iter() {
-            query = query
-                .fixed(&(name.len() as u32).to_be_bytes())
-                .fixed(name.as_bytes());
-        }
-        let query = query.finish();
         let begin = self.begin(&call.at, call.page.as_ref(), PageShape::TreeResolve, query)?;
         let start = self.start(engine, Some(call.branch), &begin, |p| match p {
             PagePosition::TreeResolve(component, id) => Some((*component as usize, *id)),

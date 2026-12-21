@@ -310,7 +310,7 @@ fn history_pages_resume_inside_a_row_and_every_token_is_checked() {
         });
         let listing =
             |doc, filter, token: &Token| history_call(at.clone(), doc, filter, Some(token.clone()));
-        let cases: [(Call<'_>, Error<'_>); 10] = [
+        let cases: [(Call<'_>, Error<'_>); 11] = [
             (
                 history_call(At::Tip, doc, None, Some(token.clone())),
                 invalid("at", ParamRule::Value),
@@ -324,6 +324,16 @@ fn history_pages_resume_inside_a_row_and_every_token_is_checked() {
                 invalid("page", ParamRule::Token),
             ),
             (branch, invalid("page", ParamRule::Token)),
+            // The same query at another version that it could have read.
+            (
+                history_call(
+                    At::Frontier([ops[0]].into()),
+                    doc,
+                    None,
+                    Some(token.clone()),
+                ),
+                invalid("page", ParamRule::Token),
+            ),
             // The same token to the other listing of its shape.
             (
                 Call::IdentityGrants(IdentityGrants {

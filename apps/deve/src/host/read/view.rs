@@ -17,37 +17,19 @@ impl Reads {
         engine: &mut Engine,
         method: Snapshot,
         (branch, at, scope, page): (m::BranchId, &wire::At, &wire::Scope, Option<&Token>),
+        query: Digest,
         shrink: u32,
     ) -> Result<Reply<'static>, Failure> {
-        let mut query = Query::new(match method {
-            Snapshot::Get => "view.get",
-            Snapshot::Checkout => "view.checkout",
-        })
-        .fixed(&branch.0);
         let docs: BTreeSet<NodeId>;
         let scope: ViewScope<'_> = match scope {
-            wire::Scope::Tree => {
-                query = query.fixed(&[0]);
-                CoreScope::Tree.into()
-            }
-            wire::Scope::Doc(doc) => {
-                query = query.fixed(&[1]).fixed(&doc.0);
-                CoreScope::Document(*doc).into()
-            }
+            wire::Scope::Tree => CoreScope::Tree.into(),
+            wire::Scope::Doc(doc) => CoreScope::Document(*doc).into(),
             wire::Scope::Docs(ids) => {
-                query = query.fixed(&[2]).fixed(&(ids.len() as u64).to_be_bytes());
-                for id in ids {
-                    query = query.fixed(&id.0);
-                }
                 docs = ids.iter().copied().collect();
                 WideScope::Docs(&docs).into()
             }
-            wire::Scope::Repository => {
-                query = query.fixed(&[3]);
-                WideScope::Repository.into()
-            }
+            wire::Scope::Repository => WideScope::Repository.into(),
         };
-        let query = query.finish();
         let begin = self.begin(at, page, PageShape::View, query)?;
         let start = self.start(engine, Some(branch), &begin, |p| match p {
             PagePosition::ViewTree(next) => Some(WidePosition::Tree { next: *next }),

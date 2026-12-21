@@ -491,7 +491,10 @@ fn views(e: &mut Engine, nodes: &[Node], doc: NodeId, limit: NonZeroUsize) {
         ViewScope::Wide(WideScope::Repository),
     ] {
         let mut expected = Vec::new();
-        if !matches!(scope, ViewScope::Single(Scope::Document(_))) {
+        if matches!(
+            scope,
+            ViewScope::Single(Scope::Tree) | ViewScope::Wide(WideScope::Repository)
+        ) {
             expected.extend(
                 nodes
                     .iter()

@@ -125,7 +125,10 @@ fn check_pages(
             .collect(),
         WideScope::Docs(set) => set.iter().copied().collect(),
     };
-    let mut expected = vec![WidePart::Tree(nodes)];
+    let mut expected = match scope {
+        WideScope::Repository => vec![WidePart::Tree(nodes)],
+        WideScope::Docs(_) => Vec::new(),
+    };
     expected.extend(docs.into_iter().map(|doc| WidePart::Doc {
         doc,
         content: document(e, b, &at, doc).1,
@@ -144,7 +147,9 @@ fn check_pages(
             pages.follow(page.next.as_ref());
             assert_eq!(page.version, version);
             let got = units(&page.parts);
-            assert!(!got.is_empty() && got.len() <= size.get());
+            assert!(got.len() <= size.get());
+            // Only an empty set of documents answers with no part at all.
+            assert!(!got.is_empty() || expected.is_empty());
             assert_eq!(got, expected[consumed..consumed + got.len()]);
             consumed += got.len();
             assert_eq!(page.next.is_some(), consumed < expected.len());
@@ -281,12 +286,21 @@ fn wide_empty_parts_and_position_boundaries() {
         (&root, scope, pos(doc, 1)),
         (&root, scope, Some(WidePosition::Tree { next: doc })),
         (&v, scope, Some(WidePosition::Tree { next: NodeId::ROOT })),
+        // A chosen set has no tree part, so no position in one.
+        (&v, scope, Some(WidePosition::Tree { next: doc })),
     ] {
         assert!(matches!(
             e.view_wide_page(MAIN, version, scope, position, ONE),
             Err(ReadError::PageCursorInvalid)
         ));
     }
+    // The set starts at its document; only the repository starts at the tree.
+    let chosen = e.view_wide_page(MAIN, &v, scope, None, ALL).unwrap();
+    let content = document(&mut e, MAIN, &At::Tip, doc).1;
+    assert_eq!(chosen.parts, [WidePart::Doc { doc, content }]);
+    assert_eq!(chosen.next, None);
+    let scope = WideScope::Repository;
+    let v = e.scope_version(MAIN, &At::Tip, scope).unwrap();
     let last = Some(WidePosition::Tree {
         next: doc.max(other),
     });
@@ -294,15 +308,13 @@ fn wide_empty_parts_and_position_boundaries() {
     assert!(
         matches!(&tree.parts[..], [WidePart::Tree(nodes)] if nodes.len() == 1 && nodes[0].id == doc.max(other))
     );
-    assert_eq!(tree.next, pos(doc, 0));
+    assert_eq!(tree.next, pos(doc.min(other), 0));
     let page = e.view_wide_page(MAIN, &v, scope, tree.next, ALL).unwrap();
-    assert_eq!(
-        page.parts,
-        [WidePart::Doc {
-            doc,
-            content: document(&mut e, MAIN, &At::Tip, doc).1
-        }]
-    );
+    let want = [doc.min(other), doc.max(other)].map(|doc| WidePart::Doc {
+        doc,
+        content: document(&mut e, MAIN, &At::Tip, doc).1,
+    });
+    assert_eq!(page.parts, want);
 }
 
 #[test]

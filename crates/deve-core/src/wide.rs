@@ -14,7 +14,9 @@ use std::ops::{
     RangeBounds,
 };
 
-/// A tree followed by documents in strictly increasing raw ID order.
+/// Documents in strictly increasing raw ID order. The repository's tree comes
+/// before them; a chosen set has no tree part, and the tree's version all the
+/// same.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WideScope<'a> {
     /// Explicit document IDs, including any absent at the selected version.
@@ -116,7 +118,7 @@ impl WidePart {
 pub enum ViewScope<'a> {
     /// A single tree or document.
     Single(Scope),
-    /// The tree followed by selected documents.
+    /// Selected documents, or the whole repository.
     Wide(WideScope<'a>),
 }
 
@@ -252,7 +254,10 @@ fn parts<'v>(
         Included(WidePosition::Doc { doc, offset }) => (Unbounded, Some((doc, offset))),
         _ => return Err(ReadError::PageCursorInvalid),
     };
-    if matches!(scope, ViewScope::Single(Scope::Document(_))) {
+    if matches!(
+        scope,
+        ViewScope::Single(Scope::Document(_)) | ViewScope::Wide(WideScope::Docs(_))
+    ) {
         if tree_start != Unbounded {
             return Err(ReadError::PageCursorInvalid);
         }

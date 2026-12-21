@@ -69,28 +69,18 @@ impl Host for Connection {
             Call::RequestDetail(d) => Job::RequestDetail(self.conn, ticket, d),
             Call::RequestMissing(m) => Job::Missing(self.conn, ticket, m),
             Call::RepoStatus(_) => Job::Status(self.conn, ticket),
-            Call::IdentityGrants(g) => Job::Read(self.conn, ticket, read::Call::IdentityGrants(g)),
-            Call::FrontierHeads(h) => Job::Read(self.conn, ticket, read::Call::FrontierHeads(h)),
-            Call::ViewInclusion(i) => Job::Read(self.conn, ticket, read::Call::ViewInclusion(i)),
-            Call::TreeList(l) => Job::Read(self.conn, ticket, read::Call::TreeList(l)),
-            Call::TreeResolve(r) => Job::Read(self.conn, ticket, read::Call::TreeResolve(r)),
-            Call::ViewGet(g) => Job::Read(self.conn, ticket, read::Call::ViewGet(g)),
-            Call::ViewCheckout(c) => Job::Read(self.conn, ticket, read::Call::ViewCheckout(c)),
-            Call::HistoryList(h) => Job::Read(self.conn, ticket, read::Call::HistoryList(h)),
-            Call::AnchorList(a) => {
-                let call = read::Call::AnchorList {
-                    branch: a.branch,
-                    at: a.at,
-                    name: a.name.map(Into::into),
-                    page: a.page,
-                };
-                Job::Read(self.conn, ticket, call)
-            }
-            Call::BranchAliasList(l) => {
-                Job::Read(self.conn, ticket, read::Call::BranchAliasList(l))
-            }
-            Call::BranchAliasResolve(r) => {
-                let call = read::Call::BranchAliasResolve(r.name.into());
+            call @ (Call::IdentityGrants(_)
+            | Call::FrontierHeads(_)
+            | Call::ViewInclusion(_)
+            | Call::TreeList(_)
+            | Call::TreeResolve(_)
+            | Call::ViewGet(_)
+            | Call::ViewCheckout(_)
+            | Call::HistoryList(_)
+            | Call::AnchorList(_)
+            | Call::BranchAliasList(_)
+            | Call::BranchAliasResolve(_)) => {
+                let call = read::Call::owned(call).expect("a read method");
                 Job::Read(self.conn, ticket, call)
             }
             // Part 7.
