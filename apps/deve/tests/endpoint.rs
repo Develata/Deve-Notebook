@@ -338,14 +338,32 @@ fn ancestor_acl_that_grants_write() {
     let name = String::from_utf8(id.stdout).unwrap();
     let own = format!("user:{} allow list,add_file,search", name.trim());
     let write = "group:everyone allow list,add_file,search,delete_child";
-    for (entry, bits, refuse) in [
+    // Each write-like right alone, then the cases that must stay accepted.
+    // A sticky parent tolerates add_file and add_subdirectory only.
+    let cases = [
         (write, 0o700, true),
         ("group:everyone allow add_subdirectory", 0o700, true),
+        ("group:everyone allow add_file", 0o700, true),
+        ("group:everyone allow delete_child", 0o700, true),
+        ("group:everyone allow delete", 0o700, true),
+        ("group:everyone allow writeattr", 0o700, true),
+        ("group:everyone allow writeextattr", 0o700, true),
+        ("group:everyone allow writesecurity", 0o700, true),
+        ("group:everyone allow chown", 0o700, true),
+        ("user:nobody allow add_file", 0o700, true),
         ("group:everyone allow list,search,readattr", 0o700, false),
         ("group:everyone deny delete", 0o700, false),
+        ("group:everyone deny add_file,delete_child", 0o700, false),
         (own.as_str(), 0o700, false),
-        (write, 0o1700, false),
-    ] {
+        ("group:everyone allow list,add_file,search", 0o1700, false),
+        ("group:everyone allow add_subdirectory", 0o1700, false),
+        (write, 0o1700, true),
+        ("group:everyone allow delete", 0o1700, true),
+        ("group:everyone allow writesecurity", 0o1700, true),
+        ("group:everyone allow chown", 0o1700, true),
+        ("group:everyone allow readsecurity", 0o1700, false),
+    ];
+    for (entry, bits, refuse) in cases {
         mode(&parent, bits);
         add_acl(&parent, entry);
         let actual = parent.metadata().unwrap().mode() & 0o7777;

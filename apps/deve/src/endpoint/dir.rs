@@ -77,16 +77,16 @@ fn walk(resolved: &Path, expected_uid: u32) -> Result<Directory, Refusal> {
         if meta.uid() != 0 && meta.uid() != expected_uid {
             return Err(Refusal::new(&prefix, EndpointReason::Owner));
         }
-        if meta.mode() & 0o1000 == 0 {
-            if meta.mode() & 0o022 != 0 {
-                return Err(Refusal::new(&prefix, EndpointReason::Mode));
-            }
-            if !matches!(
-                acl::allows_writes_by_others(dir.file(), expected_uid),
-                Ok(false)
-            ) {
-                return Err(Refusal::new(&prefix, EndpointReason::Acl));
-            }
+        let sticky = meta.mode() & 0o1000 != 0;
+        if !sticky && meta.mode() & 0o022 != 0 {
+            return Err(Refusal::new(&prefix, EndpointReason::Mode));
+        }
+        // The sticky bit excuses the mode, not an ACL that overrides it.
+        if !matches!(
+            acl::allows_writes_by_others(dir.file(), expected_uid, sticky),
+            Ok(false)
+        ) {
+            return Err(Refusal::new(&prefix, EndpointReason::Acl));
         }
         prefix.push(component);
         // realpath and the leaf check in resolve exclude interior NULs.

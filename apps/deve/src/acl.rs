@@ -12,7 +12,7 @@ pub(crate) fn allows_others(file: &File) -> io::Result<bool> {
 pub(crate) use macos::{allows_writes_by_others, has_entries};
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn allows_writes_by_others(_: &File, _: u32) -> io::Result<bool> {
+pub(crate) fn allows_writes_by_others(_: &File, _: u32, _: bool) -> io::Result<bool> {
     // On Linux the mode already reflects effective write grants through the ACL mask.
     Ok(false)
 }
@@ -37,6 +37,14 @@ mod macos {
         | (1 << 6) // ACL_DELETE_CHILD
         | (1 << 8) // ACL_WRITE_ATTRIBUTES
         | (1 << 10) // ACL_WRITE_EXTATTRIBUTES
+        | (1 << 12) // ACL_WRITE_SECURITY
+        | (1 << 13); // ACL_CHANGE_OWNER
+
+    // On a sticky directory others may add entries, but the sticky bit does not
+    // hold against an ACL: an allowed delete or delete_child overrides it, and
+    // writesecurity or chown can remove the bit itself.
+    const STICKY_PERMISSIONS: u64 = (1 << 4) // ACL_DELETE
+        | (1 << 6) // ACL_DELETE_CHILD
         | (1 << 12) // ACL_WRITE_SECURITY
         | (1 << 13); // ACL_CHANGE_OWNER
 
@@ -97,8 +105,13 @@ mod macos {
         }
     }
 
-    pub(crate) fn allows_writes_by_others(file: &File, uid: u32) -> io::Result<bool> {
-        any_grant(file, WRITE_PERMISSIONS, |uuid| {
+    pub(crate) fn allows_writes_by_others(file: &File, uid: u32, sticky: bool) -> io::Result<bool> {
+        let permissions = if sticky {
+            STICKY_PERMISSIONS
+        } else {
+            WRITE_PERMISSIONS
+        };
+        any_grant(file, permissions, |uuid| {
             let mut id = 0;
             let mut id_type = 0;
             // SAFETY: uuid holds 16 bytes and both output pointers are valid.
