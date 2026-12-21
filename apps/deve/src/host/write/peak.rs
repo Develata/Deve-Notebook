@@ -10,7 +10,6 @@ use deve_model::{
 };
 use deve_protocol::{
     limits::DECODE_PEAK_BYTES,
-    parts::Payload,
     server::{Admission, Context, Host, Input, Session},
 };
 use std::{
@@ -47,8 +46,8 @@ unsafe impl GlobalAlloc for Counting {
     }
 }
 
-const REPO: RepoId = RepoId([1; 32]);
-const KEY: SignerKey = SignerKey([2; 32]);
+pub(super) const REPO: RepoId = RepoId([1; 32]);
+pub(super) const KEY: SignerKey = SignerKey([2; 32]);
 
 // Let Session parse, decode and issue a real Ticket. Keep the job on this
 // thread so its canonical bytes remain charged when we read the counters.
@@ -102,6 +101,13 @@ fn ready() -> Session<Capture> {
     session
 }
 
+pub(super) fn capture(call: &Call<'_>) -> Job {
+    let mut session = ready();
+    let text = Outgoing::Call("1", call).to_json();
+    session.receive(1, Input::Text(&text)).unwrap();
+    session.host_mut().0.take().unwrap()
+}
+
 fn message() -> (String, usize) {
     let call = |count| {
         let frames = Frames::new(std::iter::repeat_n(&[][..], count)).unwrap();
@@ -110,11 +116,7 @@ fn message() -> (String, usize) {
             repo: REPO,
             creating_key: KEY,
             request_id: [3; 16],
-            digest: Sha256::new()
-                .chain_update(TAG_REQUEST_DIGEST)
-                .chain_update(bytes)
-                .finalize()
-                .into(),
+            digest: request_digest(&bytes),
             frames,
         })
     };
@@ -138,8 +140,7 @@ fn empty_frames_decode_peak() {
     let peak = PEAK.replace(0) - base;
     let live = LIVE.get() - base;
     let Some(Job::Write {
-        bytes,
-        kind: Kind::Entry,
+        source: Source::Bytes(bytes),
         ..
     }) = &session.host_mut().0
     else {
@@ -220,8 +221,7 @@ fn command_decode_peak() {
         session.receive(1, Input::Text(text)).unwrap();
         let peak = PEAK.replace(0) - base;
         let Some(Job::Write {
-            bytes,
-            kind: Kind::Command,
+            source: Source::Bytes(bytes),
             ..
         }) = &session.host_mut().0
         else {

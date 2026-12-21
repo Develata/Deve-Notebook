@@ -1,13 +1,16 @@
 //! A single producer of completions per connection. Control messages bypass
 //! the reply slot, so a slow reader cannot block its own ReplyFree or Closed.
-use super::{Config, Hooks, Point, missing::Missing, receipt, settle, write::Kind};
+use super::{Config, Hooks, Point, missing::Missing, receipt, settle};
 use deve_core::{Engine, Session};
 use deve_ledger::store::{
     StoreError,
     codec::{RequestKey, Section},
 };
 use deve_model::{RepoId, SignerKey, wire::*};
-use deve_protocol::server::{CodecGuard, Completion, SendError, Sender, Stop, Ticket};
+use deve_protocol::{
+    parts::Payload,
+    server::{CodecGuard, Completion, SendError, Sender, Stop, Ticket},
+};
 use std::{
     cell::Cell,
     collections::VecDeque,
@@ -24,6 +27,21 @@ use std::{
 use tokio::sync::{Notify, oneshot};
 
 pub(super) type HostClock = Arc<dyn Fn() -> Option<u64> + Send + Sync>;
+
+pub(super) enum Source {
+    Bytes(Vec<u8>),
+    // Keep the assembly charged through settlement.
+    Assembled(Payload),
+}
+
+impl Source {
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Bytes(bytes) => bytes,
+            Self::Assembled(payload) => payload.bytes(),
+        }
+    }
+}
 
 pub(super) enum Job {
     Register {
@@ -44,9 +62,9 @@ pub(super) enum Job {
         creating_key: SignerKey,
         request_id: RequestId,
         digest: Digest,
-        repo: RepoId,
-        bytes: Vec<u8>,
-        kind: Kind,
+        // The repository the host serves. Settlement checks the request's own against it.
+        pin: RepoId,
+        source: Source,
     },
     ReplyFree(u64),
     Closed(u64),
@@ -381,14 +399,16 @@ impl Writer {
                 creating_key,
                 request_id,
                 digest,
-                repo,
-                bytes,
-                kind,
+                pin,
+                source,
                 ..
             } => {
-                let reply = match kind {
-                    Kind::Command => Reply::Command,
-                    Kind::Entry => Reply::EntrySubmit,
+                let method = ticket.method().expect("a write has a method");
+                let reply = match method {
+                    Method::Command(_) => Reply::Command,
+                    Method::EntrySubmit => Reply::EntrySubmit,
+                    Method::WriteFinish => Reply::WriteFinish,
+                    _ => unreachable!("a write has a settling method"),
                 };
                 let mut writer = settle::Writer {
                     engine: &mut self.engine,
@@ -400,7 +420,7 @@ impl Writer {
                     creating_key,
                     request_id,
                 };
-                match writer.write(key, repo, digest, kind, &bytes) {
+                match writer.write(key, pin, digest, method, source.bytes()) {
                     Ok(result) => return answer(ticket, result.map(reply).as_ref()),
                     Err(e) => (ticket, e),
                 }
@@ -473,6 +493,11 @@ impl Writer {
 }
 
 fn answer(ticket: Ticket, reply: Result<&Reply<'_>, &Error<'_>>) -> Completion {
+    // All three write replies encode identically. Check the variant before JSON erases it.
+    #[cfg(test)]
+    if let (Some(Method::WriteFinish), Ok(result)) = (ticket.method(), reply) {
+        assert!(matches!(result, Reply::WriteFinish(_)));
+    }
     Completion::Answer(ticket.answer(reply).ok().expect("bounded reply"))
 }
 #[cfg(test)]

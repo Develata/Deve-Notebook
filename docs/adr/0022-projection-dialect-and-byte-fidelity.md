@@ -182,7 +182,7 @@ The dialect is defined by specifications, not by parser flags; comrak is the cur
   - A remote `http(s)` image shows its alt text and URL with an explicit load action.
   - Mermaid diagrams load nothing remote.
   - This rule changes legacy behaviour: the legacy image widget loaded `src` on render.
-- **Failing widgets.** A recognized construct that fails to render, such as malformed math or a broken diagram, shows its source with an error mark. It creates no text Op, and other blocks render normally.
+- **Failing widgets.** A recognized construct that fails to render, such as a broken diagram, shows its source with an error mark. Math renders what it can, and shows unknown commands and unreadable parts as red source, with an error mark (amended 2026-12-21, D84, ADR 0021); math of which nothing renders shows its source. It creates no text Op, and other blocks render normally.
 
 ### 6. App edits are minimal, target-state intents
 
@@ -262,7 +262,7 @@ Ops store text. The dialect governs rendering and generation only. Op v1 carries
     - An overflow table cell is visible in diff, including on the deleted side.
     - The keyboard reveal works in a read-only view.
     - NUL is distinguishable from a real U+FFFD at the same source offset.
-  - **Failing widgets.** A failing diagram and malformed math show their source.
+  - **Failing widgets.** A failing diagram shows its source. Malformed math renders what it can and shows the rest as red source with an error mark; if nothing renders, it shows its source (amended 2026-12-21, D84).
   - **Activation.**
     - `javascript:` links are not activatable, including through `\href`.
     - A `#t` fragment stays in the current document.

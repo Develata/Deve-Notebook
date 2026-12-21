@@ -3,7 +3,9 @@
 This directory is the project's **decision history slice**: a time-ordered log of
 significant architecture decisions. ADR 0001–0015 shaped the legacy implementation
 (branch `legacy/v0`); ADR 0016 onward govern the rebuild described in
-`docs/architecture.md` and `docs/roadmap.md`.
+`docs/architecture.md` and `docs/roadmap.md`. An `Accepted` status below 0016 does not make the
+legacy mechanism part of the rebuild: what carries over is what those two
+documents say.
 
 ## Numbering & naming
 
@@ -44,18 +46,18 @@ significant architecture decisions. ADR 0001–0015 shaped the legacy implementa
 
 | ADR | Title | Status |
 |---|---|---|
-| [0001](./0001-leptos-over-yew.md) | Leptos over Yew for the frontend | Accepted |
+| [0001](./0001-leptos-over-yew.md) | Leptos over Yew for the frontend | Superseded by 0016 |
 | [0002](./0002-redb-over-sled.md) | redb over sled for embedded storage | Accepted |
 | [0003](./0003-self-i18n-over-fluent.md) | Self-built i18n facade over Fluent | Accepted |
 | [0004](./0004-tauri-v2-as-native-target.md) | Tauri v2 as the native packaging target | Superseded by 0020 |
 | [0005](./0005-uuid-first-not-path-first.md) | UUID-first identity, not path-first | Accepted |
 | [0006](./0006-native-linux-gtk3-first-tag-route.md) | Native Linux GTK3 first-tag route | Superseded by 0020 |
 | [0007](./0007-projection-backup-first-tag-route.md) | Projection Backup first-tag route | Superseded by 0011 |
-| [0008](./0008-s3-compatible-remote-projection-credential-binding.md) | S3-compatible Remote Projection credential binding | Accepted |
+| [0008](./0008-s3-compatible-remote-projection-credential-binding.md) | S3-compatible Remote Projection credential binding | Superseded by 0016 |
 | [0009](./0009-first-public-websocket-protocol-epoch.md) | First public WebSocket protocol epoch | Superseded by 0014 |
 | [0010](./0010-sealed-pre-tag-release-candidate.md) | Sealed pre-tag release candidate promotion | Accepted |
-| [0011](./0011-immutable-ledger-first-remote-import.md) | Immutable ledger-first Remote Import | Accepted |
-| [0012](./0012-repo-local-redb-projection-fault-store.md) | Repo-local Redb Projection Fault store | Accepted |
+| [0011](./0011-immutable-ledger-first-remote-import.md) | Immutable ledger-first Remote Import | Superseded by 0016 |
+| [0012](./0012-repo-local-redb-projection-fault-store.md) | Repo-local Redb Projection Fault store | Superseded by 0016 |
 | [0013](./0013-immutable-repo-id-host-local-alias.md) | Immutable RepoId and host-local repo alias | Accepted |
 | [0014](./0014-ownership-aware-local-repo-removal.md) | Ownership-aware local repository removal | Accepted; wire-epoch portion amended by 0015 |
 | [0015](./0015-typed-idempotent-document-create.md) | Typed idempotent Document Create | Accepted |

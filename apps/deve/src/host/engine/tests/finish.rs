@@ -1,0 +1,152 @@
+use super::*;
+use deve_protocol::parts::UploadPlan;
+
+impl Peer {
+    async fn upload(&mut self, plan: &UploadPlan) -> WriteAnswer {
+        match self.client.upload(plan).await.unwrap() {
+            Response::Result(Reply::WriteFinish(w)) => w,
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[test]
+fn finish_settles_an_entry_like_a_single_write() {
+    run(async {
+        let db = Db::new();
+        let worker = db.worker();
+        let mut peer = db.connect(&worker, 1).await;
+        let grant = db.grant(1, Frontier::root());
+        let entry = db.entry(1, &grant);
+        let frames = [grant.as_slice()];
+        let request = RequestV1::signed_entry(entry.repo, &frames).unwrap();
+        let plan = UploadPlan::write(entry.creating_key, entry.request_id, &request).unwrap();
+        let write = peer.upload(&plan).await;
+        let receipt = committed(&write);
+        assert_eq!(receipt.op_count, 1);
+        assert_eq!(write.next_base, None);
+        let status = Call::RequestStatus(RequestStatus {
+            request_id: entry.request_id,
+            digest: entry.digest,
+        });
+        let Response::Result(Reply::RequestStatus(s)) = peer.call(&status).await else {
+            panic!("expected request.status")
+        };
+        assert_eq!(s.outcome, StatusOutcome::Receipt(Box::new(receipt.clone())));
+        assert_eq!(peer.upload(&plan).await, write);
+        assert_eq!(peer.write(&Call::EntrySubmit(entry)).await, write);
+        peer.disconnect().await;
+        worker.queue.wait_idle().await;
+        worker.shutdown().unwrap();
+    });
+}
+
+fn create() -> Command<'static> {
+    Command::DocCreate {
+        parent: NodeId::ROOT,
+        name: "doc",
+        base: base(2),
+    }
+}
+
+#[test]
+fn finish_settles_a_command_with_next_base() {
+    run(async {
+        let db = Db::new();
+        let worker = db.worker();
+        let mut first = db.connect(&worker, 1).await;
+        let grant = db.entry(1, &db.grant(1, Frontier::root()));
+        committed(&first.write(&Call::EntrySubmit(grant)).await);
+        first.disconnect().await;
+
+        let mut peer = db.connect(&worker, 2).await;
+        let plan = |id, cmd| {
+            let Call::Command(c) = db.command(id, cmd) else {
+                unreachable!()
+            };
+            let request = RequestV1 {
+                repo: c.repo,
+                form: RequestForm::Command(c.command),
+            };
+            UploadPlan::write(c.creating_key, c.request_id, &request).unwrap()
+        };
+        let write = peer.upload(&plan(2, create())).await;
+        committed(&write);
+        assert!(write.next_base.is_some());
+        let delete = Command::TreeDelete {
+            node: NodeId([9; 32]),
+            base: base(3),
+        };
+        let rejected = peer.upload(&plan(3, delete)).await;
+        assert!(
+            matches!(rejected.outcome, WriteOutcome::Receipt(r) if matches!(r.state, ReceiptState::Rejected(_)))
+        );
+        assert_eq!(rejected.next_base, None);
+        peer.disconnect().await;
+        worker.queue.wait_idle().await;
+        worker.shutdown().unwrap();
+    });
+}
+
+#[test]
+fn finish_a_frontier_is_not_implemented_yet() {
+    run(async {
+        let db = Db::new();
+        let worker = db.worker();
+        let mut peer = db.connect(&worker, 1).await;
+        let plan = UploadPlan::frontier(&Frontier::root()).unwrap();
+        assert!(matches!(
+            peer.client.upload(&plan).await.unwrap(),
+            Response::Error(Error::MethodNotFound(_))
+        ));
+        assert!(matches!(
+            peer.call(&Call::RepoStatus(Empty {})).await,
+            Response::Result(Reply::RepoStatus(s)) if s.repo == db.context.repo
+        ));
+        peer.disconnect().await;
+        worker.queue.wait_idle().await;
+        worker.shutdown().unwrap();
+    });
+}
+
+#[test]
+fn finish_checks_decode_then_digest_then_repository() {
+    let db = Db::new();
+    let mut engine = db.engine(db.store());
+    let pin = db.context.repo;
+    let key = RequestKey {
+        creating_key: db.context.host_key,
+        request_id: [2; 16],
+    };
+    let session = engine.open_session(key.creating_key).unwrap();
+    let mut writer = settle::Writer {
+        engine: &mut engine,
+        missing: &mut Missing::new(db.config.missing),
+        clock: &|| Some(1),
+        session: &session,
+    };
+    let mut refuse = |bytes: &[u8], digest, expected| {
+        let result = writer
+            .write(key, pin, digest, Method::WriteFinish, bytes)
+            .unwrap();
+        assert_eq!(result, Err(expected));
+        assert_eq!(
+            writer.engine.request_status(key, digest).unwrap(),
+            Status::Unknown
+        );
+    };
+    let wrong = [0; 32];
+    refuse(&[], wrong, receipt::invalid("request", ParamRule::Length));
+    let mut request = RequestV1::command(pin, grant::AUTHOR, create()).unwrap();
+    let mismatch = |computed| Error::DigestMismatch(ComputedDigest { computed });
+    refuse(&request.encode(), wrong, mismatch(request.digest()));
+    request.repo = RepoId([0; 32]);
+    let foreign = request.encode();
+    refuse(
+        &foreign,
+        request.digest(),
+        Error::RepositoryMismatch(HostRepo { repo: pin }),
+    );
+    refuse(&foreign, wrong, mismatch(request.digest()));
+    engine.close().unwrap();
+}

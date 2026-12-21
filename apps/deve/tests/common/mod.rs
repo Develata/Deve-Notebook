@@ -1,6 +1,8 @@
 //! Shared store, product process and pipe fixtures.
 #[allow(dead_code)]
 pub mod host;
+#[allow(dead_code)]
+pub mod upload;
 
 use deve_app::{device::DeviceKey, endpoint::SocketName};
 use deve_ledger::{
@@ -133,6 +135,9 @@ pub fn build_binary(mut cargo: Command) -> PathBuf {
 }
 
 pub const WAIT: Duration = Duration::from_secs(12);
+/// A hang guard for a whole async test, not a speed check. It counts blocking
+/// store work, which stalls under file system load, so it is far above `WAIT`.
+const DEADLINE: Duration = Duration::from_secs(60);
 
 pub fn mode(path: &Path, bits: u32) {
     fs::set_permissions(path, fs::Permissions::from_mode(bits)).unwrap();
@@ -361,7 +366,7 @@ pub fn async_test(task: impl Future<Output = ()>) {
         .build()
         .unwrap()
         .block_on(async {
-            timeout(WAIT, task).await.expect("IPC deadline");
+            timeout(DEADLINE, task).await.expect("IPC deadline");
         });
 }
 

@@ -140,11 +140,24 @@ Penpot 参考稿的文字版：每块界面有哪些控件、触发什么动作�
 
 **行内公式**【定 D83，ADR 0021】：光标在行内公式里时（正文或单元格），渲染结果浮在公式下方，不占版面，下面的文字不移动；更新节奏同伴随预览。普通段落、标题的源码与渲染结果几乎相同，不加预览。
 
-6a 开工前还要定的【议】：
+**公式能渲染多少就渲染多少**【定 D84，ADR 0021、0022】：不认识的命令标红，其余照常渲染；没写完的括号只在渲染时补上；仍读不懂的部分按红色源码显示。只要有不认识、补过或略去的内容，公式上就有错误标记，正文不改。
 
-- 源码写到一半、暂时渲染不出时：保留上一次成功的预览并给出小的错误标记，还是只显示错误；
-- 选区跨出一个单元格时显示什么；
-- 行内公式的浮窗与输入法候选窗都在光标下方，怎样避让；靠近窗口底边时放在哪里。
+- RaTeX 0.1.14 遇到第一个错误就停，但不用改它：把报错里的未知命令名定义成“红字”宏（`set_text_macro`）后重新解析；括号、`\left`、`\begin` 未闭合时补上闭合；还不行就退到出错位置之前，余下的显示源码。
+- 原型（2026-12-21，Mac，release，只含解析与布局，不含光栅化，未入库）：有 4 个未知命令的公式 p50 0.23 ms、p99 0.33 ms，同样长度的正确公式 p50 0.04 ms；20 个未知命令 p50 2.2 ms，因为每个未知命令多解析一次，所以次数要设上限。14 个样例里 13 个能部分渲染，剩下的 `\begin{alig` 前面没有可渲染的内容。
+- 光标在内且完全渲染不出时，保留上一次成功的预览并变淡，带错误标记；没有上一次就显示简短错误。Mermaid 同此。光标离开后显示源码。
+
+**选区跨出一个单元格**【定 D84】：整表显示源码，不带预览；拖选中版面不变，松开后切换。电子表格式的矩形选区暂不做。
+
+**行内公式浮窗**【定 D84】：放在公式源码最后一行下方，放不下时移到上方，选定后不来回跳；组字期间隐藏，上屏后再显示；不接收鼠标。
+
+**公式支持必须足够好**【定 D87】：实测的缺口与补法见 `docs/research/2026-12-21-math-coverage/`，`physics` 的常用命令也在其中。那里列出的未决项 6a 开工前定。
+
+6a 的计划要登记的验收流程（矩阵要求先有工作计划，所以现在只列在这里）：
+
+- 表格：两种显示方式及切换；单元格间移动；选区跨格后整表显示源码，拖选中版面不变；
+- 预览：连续输入时仍会更新，最后一次改动必定渲染；完全渲染不出时保留上次结果，光标离开后显示源码；
+- 公式：未知命令标红且其余照常渲染；未闭合的括号；未知命令超过上限；正文字节不变；
+- 行内浮窗：不改变正文版面；靠近底边时在上方；组字时隐藏、上屏后出现；点击落到正文。
 
 | 候选 | 行为 | 可移植的源码（winc `v0.1.970`） | 移植前要定的 |
 |---|---|---|---|
@@ -159,7 +172,28 @@ Penpot 参考稿的文字版：每块界面有哪些控件、触发什么动作�
 
 **许可证**：winc 自 0.2.0 起为 GPL-3.0-or-later，本仓库是 MIT。只从 `v0.1.970`（提交 `b16b8282d8cbdbe6b7a2ec3e5e1d893231bf9fdf`，Apache-2.0）移植，不打开后来版本的对应源码照写。第一次移植时，在同一提交里随仓库附上 Apache-2.0 全文与 winc 的 NOTICE，改动过的文件注明已修改，并在模块头写明来源提交与路径。其余按 roadmap“旧代码复用”的规则：逐项移植、带测试，不整体搬运。winc 用 pulldown-cmark 和自己的渲染层，本仓库用 comrak 与 cosmic-text，所以能搬的主要是交互逻辑与测试用例，绘制和解析要重写。
 
-桌面栈仍按 ADR 0020；winc 的 UI 框架 CPUI 不在借鉴范围内。
+### 自绘外壳的设计参考【定 D88】
+
+桌面栈仍按 ADR 0020，组件由我们自己设计、自己绘制，这样更贴合本产品，也更好看。CPUI 和其他界面框架都不作依赖；只学设计与架构，做到对应部分时可以读它们的实现。它们的组件和各自的布局、状态、动画绑在一起，所以不单拆组件来搬。
+
+| 什么时候看 | 看什么 | 位置 |
+|---|---|---|
+| 6a 组字接口与输入探针 | Windows、X11、Android、iOS 怎样把系统输入法接成同一套组字事件，以及它的测试情形 | CPUI `v0.4.3`：`crates/cpui/src/platform/windows/ime.rs`、`linux/xim.rs`、`android.rs`（配 `crates/cpui/android/java/`）、`apple/text_field.rs`；`crates/cpui/tests/integration/ime.rs` |
+| 6a，以及浏览器形态（O2） | iOS 的文本输入；canvas 界面在浏览器里怎样组字 | GPUI：`crates/gpui_platform_ios/src/ios/text_input.rs`、`crates/gpui_platform_web/src/ime_mirror.rs` |
+| 6b 外壳 | 弹出层、菜单、目录树、虚拟列表、提示的交互细节；焦点去向与读屏的测试 | CPUI `v0.4.3`：`crates/cpui/src/ui/`、`crates/cpui/tests/integration/`；组件目录 https://cpui.io/zh-cn/components/ |
+| 6b 外壳 | 可停靠面板、分栏的布局与拖动 | GPUI Kit：`crates/base/src/dock/` |
+| 6a 渲染、6b 外壳 | 只重画变化的区域 | cairn-ui：`crates/cairn-ui-render/src/skia.rs`、`crates/cairn-ui/src/tree.rs`；Iced：`graphics/src/damage.rs` |
+| 6a 编辑区 | 组字事件、文本选区、读屏能读到的文本 | egui：`crates/egui/src/data/input/ime_event.rs`、`crates/egui/src/text_selection/`；Iced：`core/src/input_method.rs`、`widget/src/text_editor.rs` |
+| 6b 外壳 | 保留式组件树怎样分阶段处理事件、布局、绘制与无障碍；虚拟滚动 | Masonry（在 Xilem 仓库）：`masonry_core/src/passes/`、`masonry/src/widgets/virtual_scroll.rs` |
+| 6b 外壳 | 编辑器类应用的响应式更新与虚拟列表 | Floem：`crates/reactive/src/`、`examples/virtual_list/`、`examples/editor/` |
+| 6b、7、8 | 同一套界面覆盖桌面、网页与移动端；自有文字管线 | Makepad：`platform/src/os/`、`draw/src/text/` |
+
+- 版本（2026-12-21 查）：CPUI `v0.4.3`（`1ae45c625a4f63c00e7c4814a406711393dda7bc`）、GPUI `a923622dad256b17ee2b95f64d7d847f510754cd`、GPUI Kit `583d0e22bb34e6f215dc55a0c04407766da0ef38`，三者的源码都是 Apache-2.0。cairn-ui `8dc6ccc3b2802d9369ec5abe947df12213cdc951`、egui `74e4dac7ac472446af76e8e6ec85581bb777fdfb`，都是 MIT 或 Apache-2.0 任选；Xilem `1d3c28180377af3482bfabdd34382b91c20b40da`，Apache-2.0；Iced `1778a675d3183f40c2e7cc2ab3234fe03cdba734`、Floem `81577cd491ba28b22dadd6b3b86c08b558f69adb`、Makepad `15cf31c3a0f67f762acf7c382b8322554b6415d3`，MIT。这里只核对了许可证与文件位置，还没有运行，也没有评估代码质量。
+- cairn-ui 用的底层库和 ADR 0020 相同（winit、softbuffer、tiny-skia、cosmic-text），代码也少，最容易对照。但它很不成熟：只支持 Windows，2026-10-28 建库，11-01 之后没有更新；默认经 OpenGL 上屏，软件上屏是后备。
+- Slint 有软件渲染器和局部重画的测试，但框架代码只有 GPL-3.0、免版税和商业三种许可，所以按 GPL 对待：看它的文档和示例（MIT），不对着框架源码照写。
+- 与本仓库的差别：CPUI 是即时模式，用自己的文字引擎；Android 输入法靠 Java 源码，而 ADR 0020 的目标是不写 Java；浏览器不在它的支持范围内。
+- 其他好的自绘外壳同样可以参考，用到时先查许可证，再加进这张表。GPL 的不对着源码照写，包括 Zed 编辑器本体、Slint 框架和 0.2.0 起的 winc。
+- 确实要移植某一段代码时，写进当时的工作项，并按上面 winc 那条附上许可证与 NOTICE、写明来源。
 
 ## 需要逐个画出的状态
 

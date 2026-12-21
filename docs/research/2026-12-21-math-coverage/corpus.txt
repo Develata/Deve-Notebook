@@ -1,0 +1,115 @@
+prob|\mathbb{P}\left(\max_{1\le i\le n}|X_i|\ge t\right)\le \sum_{i=1}^n \mathbb{P}(|X_i|\ge t)
+prob|\mathbb{E}\bigl[X \,\big|\, \mathcal{F}_{n-1}\bigr] = X_{n-1}\quad\text{a.s.}
+prob|-\inf_{x\in\mathring{A}} I(x)\le\liminf_{n\to\infty}\frac{1}{n}\log\mu_n(A)\le\limsup_{n\to\infty}\frac{1}{n}\log\mu_n(A)\le-\inf_{x\in\overline{A}}I(x)
+prob|\Lambda^*(x)=\sup_{\lambda\in\mathbb{R}}\{\lambda x-\Lambda(\lambda)\}
+prob|X_n \xrightarrow{d} X,\quad X_n\xrightarrow[n\to\infty]{\mathbb{P}} X,\quad X_n\xrightarrow{\text{a.s.}}X
+prob|X \overset{d}{=} Y,\qquad X\stackrel{\mathrm{def}}{=}Y,\qquad X\sim\mathcal{N}(0,\sigma^2)
+prob|X \perp\!\!\!\perp Y \mid Z
+prob|\mathbbm{1}_{\{X>0\}}
+prob|\mathds{1}_A
+prob|\mathbf{1}_{\{X>0\}},\ \mathbb{1}_A
+prob|\operatorname{Var}(X)=\mathbb{E}X^2-(\mathbb{E}X)^2,\quad \operatorname*{arg\,max}_{x\in K}f(x)
+prob|\binom{n}{k}p^k(1-p)^{n-k},\ \dbinom{n}{2},\ \tbinom{n}{2}
+prob|\left\|\frac{\mathrm{d}\mu}{\mathrm{d}\nu}\right\|_{L^2(\nu)}
+graph|G\!\left(n,\frac{1+\lambda n^{-1/3}}{n}\right),\ \mathcal{C}_{\max},\ |\mathscr{C}_1|\asymp n^{2/3}
+graph|0\longleftrightarrow\infty,\quad x\overset{p}{\longleftrightarrow}y,\quad 0\nleftrightarrow \partial B_n
+graph|\{0\xleftrightarrow{\ \Lambda\ }x\}\circ\{0\xleftrightarrow{}y\}
+graph|\theta(p)=\mathbb{P}_p(|\mathcal{C}(0)|=\infty),\quad p_c=\sup\{p\colon\theta(p)=0\}
+graph|\sum_{\substack{\gamma\colon 0\to x\\ |\gamma|=n}}\mu^{|\gamma|}
+graph|\sum_{\begin{subarray}{l}i<j\\ i\in A\end{subarray}}a_{ij}
+align|\begin{aligned}a&=b+c\\&\le d\end{aligned}
+align|\begin{align}a&=b\\c&=d\end{align}
+align|\begin{align*}a&=b\tag{1}\\c&=d\end{align*}
+align|\begin{equation}\label{eq:1}a=b\end{equation}
+align|\begin{equation}\begin{split}a&=b\\&=c\end{split}\end{equation}
+align|\begin{gather}a=b\\c=d\end{gather}
+align|\begin{multline}a+b+c\\+d+e+f\\+g\end{multline}
+align|\begin{alignat}{2}a&=b&\quad c&=d\\e&=f&g&=h\end{alignat}
+align|\begin{flalign}a&=b\\c&=d\end{flalign}
+align|\begin{cases}1&x>0\\0&\text{otherwise}\end{cases}
+align|\begin{dcases}\frac12&x>0\\\int_0^1 f&x\le0\end{dcases}
+align|\left.\begin{aligned}a\\b\end{aligned}\right\}\implies c
+align|\begin{align*}a&=b\\\intertext{and}c&=d\end{align*}
+align|a=b\tag{$*$}
+align|\begin{align}a&=b\nonumber\\c&=d\notag\end{align}
+align|\eqref{eq:1}
+align|\begin{gathered}a\\b\end{gathered}\quad\begin{rcases}a\\b\end{rcases}
+matrix|\begin{pmatrix}a&b\\c&d\end{pmatrix}\begin{bmatrix}1&0\\0&1\end{bmatrix}\begin{vmatrix}a&b\\c&d\end{vmatrix}\begin{Vmatrix}a\\b\end{Vmatrix}\begin{Bmatrix}a\end{Bmatrix}
+matrix|\left(\begin{array}{cc|c}1&2&3\\\hline4&5&6\end{array}\right)
+matrix|\begin{pmatrix}a_{11}&\cdots&a_{1n}\\\vdots&\ddots&\vdots\\a_{n1}&\cdots&a_{nn}\end{pmatrix}
+matrix|\bigl(\begin{smallmatrix}a&b\\c&d\end{smallmatrix}\bigr)
+matrix|\begin{bmatrix*}[r]-1&3\\2&-4\end{bmatrix*}
+matrix|\begin{array}{r@{\,}l}a&b\\c&d\end{array}
+matrix|\begin{array}{|c|c|}\hline a&b\\\cline{1-2}c&\multicolumn{1}{c|}{d}\\\hline\end{array}
+delim|\left\langle\frac{a}{b}\,\middle|\,\frac{c}{d}\right\rangle
+delim|\left\lfloor\frac{n}{2}\right\rfloor\left\lceil\frac{n}{2}\right\rceil\left\lbrace x\right\rbrace
+delim|\Biggl(\biggl(\Bigl(\bigl((x)\bigr)\Bigr)\biggr)\Biggr)
+delim|\left(\sum_{i=1}^{n}\left(\int_0^1\left|\frac{\displaystyle\sum_k a_k}{\sqrt{1+x^2}}\right|^p\mathrm{d}x\right)^{1/p}\right)^{2}
+delim|\ulcorner x\urcorner\ \lgroup x\rgroup\ \lmoustache x\rmoustache
+delim|\left\|\begin{pmatrix}a\\b\\c\\d\\e\\f\\g\\h\end{pmatrix}\right\|
+delim|\overbrace{a+\cdots+a}^{n\text{ times}}+\underbrace{b+\cdots+b}_{m}
+delim|\overbracket{c+d}^{1}+\underbracket{d+e}_{2}
+root|\sqrt[n]{\frac{a}{\sqrt{b+\sqrt{c+\sqrt{d}}}}}
+root|\cfrac{1}{1+\cfrac{1}{1+\cfrac{1}{x}}}
+root|\genfrac{[}{]}{0pt}{}{n}{k}_q,\ {n\brace k},\ {n\choose k}
+root|\sfrac{1}{2}
+op|\int_0^\infty\!\!\iint_D\iiint_V\oint_{\partial D} f\,\mathrm{d}x
+op|\oiint_S f
+op|\fint_B f
+op|\int\limits_{\Omega}f,\ \sum\nolimits_{i}a_i,\ \prod_{i=1}^n\coprod_i\bigcup_i\bigcap_i\bigsqcup_i\bigvee_i\bigwedge_i\bigoplus_i\bigotimes_i\bigodot_i\biguplus_i
+op|\varlimsup_{n}\varliminf_{n}\varinjlim\varprojlim\injlim\projlim
+op|\sideset{}{'}\sum_{n}a_n
+op|\sideset{_a^b}{_c^d}\prod
+op|\mathop{\mathrm{ess\,sup}}_{x\in\Omega}|f(x)|
+op|\overset{*}{\underset{n\to\infty}{\Longrightarrow}}
+op|a\bmod b,\ a\equiv b\pmod n,\ a\pod n,\ \mod n
+accent|\hat{x}\widehat{xyz}\tilde{x}\widetilde{xyz}\bar{x}\overline{xyz}\vec{x}\overrightarrow{AB}\dot{x}\ddot{x}\dddot{x}\ddddot{x}
+accent|\check{x}\breve{x}\acute{x}\grave{x}\mathring{x}\underline{x}\underleftarrow{AB}\overleftrightarrow{AB}
+accent|\widecheck{xyz}
+accent|\hat{\hat{x}},\ \widehat{\widetilde{X}}_{n}^{(k)},\ \bar{\bar{x}}
+accent|\boldsymbol{\alpha}\bm{\beta}\pmb{x}\mathbf{A}\boldsymbol{\nabla}\boldsymbol{\mathcal{A}}
+accent|\cancel{x}\bcancel{x}\xcancel{x}\boxed{a=b}\fbox{ab}
+font|\mathbb{ABCNQRZ}\mathcal{ABC}\mathscr{ABC}\mathfrak{ABCabc}\mathsf{ABC}\mathtt{ABC}\mathrm{ABC}\mathit{ABC}\mathbf{ABC}
+font|\Bbbk
+font|\text{若 }x>0\text{，则 }f(x)\text{ 收敛}
+font|\text{for $x\in A$ and } y,\ \textbf{bold}\ \textit{it}\ \texttt{tt}
+font|\textsc{Sc}
+font|\alpha\beta\gamma\delta\epsilon\varepsilon\zeta\eta\theta\vartheta\iota\kappa\varkappa\lambda\mu\nu\xi\pi\varpi\rho\varrho\sigma\varsigma\tau\upsilon\phi\varphi\chi\psi\omega\digamma
+font|\Gamma\Delta\Theta\Lambda\Xi\Pi\Sigma\Upsilon\Phi\Psi\Omega\varGamma\varDelta\varOmega
+font|\ell\hbar\imath\jmath\Re\Im\wp\aleph\beth\gimel\partial\nabla\infty\emptyset\varnothing\complement\eth\mho
+sym|\le\ge\leqslant\geqslant\lesssim\gtrsim\ll\gg\lll\ggg\prec\succ\preceq\succeq\preccurlyeq\succcurlyeq\precsim\succsim
+sym|\ne\nleq\ngeq\nsubseteq\subsetneq\subsetneqq\nmid\nparallel\nexists\notin\not\equiv\not\subset\nvdash\nVdash
+sym|\sim\simeq\approx\cong\asymp\doteq\doteqdot\triangleq\coloneqq\eqqcolon\propto\varpropto\Vdash\vDash\models\dashv
+sym|\subset\subseteq\subseteqq\sqsubseteq\Subset\in\ni\cup\cap\setminus\smallsetminus\sqcup\uplus\wedge\vee\curlywedge\veebar
+sym|\oplus\otimes\ominus\odot\oslash\boxplus\boxtimes\circ\bullet\star\ast\ltimes\rtimes\bowtie\amalg\dagger\ddagger\wr
+sym|\to\gets\mapsto\longmapsto\hookrightarrow\twoheadrightarrow\rightarrowtail\rightsquigarrow\leadsto\rightharpoonup\rightleftharpoons\upharpoonright\restriction\curvearrowright\circlearrowleft
+sym|\iff\implies\impliedby\Rightarrow\Leftrightarrow\Longleftrightarrow\nRightarrow\nrightarrow\uparrow\updownarrow\nearrow\searrow\multimap\looparrowright
+sym|\forall\exists\neg\lnot\land\lor\top\bot\angle\measuredangle\triangle\square\blacksquare\Box\Diamond\lozenge\blacklozenge\bigstar\checkmark\therefore\because
+sym|\dots\cdots\ldots\ddots\vdots\dotsc\dotsb\dotsm\dotsi
+sym|\iddots
+arrow|\xrightarrow[abc]{defg}\xleftarrow{x}\xRightarrow{x}\xhookrightarrow{x}\xmapsto{x}\xrightleftharpoons[a]{b}
+cd|\begin{CD}A@>f>>B\\@VgVV@VVhV\\C@>>k>D\end{CD}
+cd|\begin{tikzcd}A\arrow[r,"f"]\arrow[d]&B\arrow[d]\\C\arrow[r]&D\end{tikzcd}
+macro|\newcommand{\E}{\mathbb{E}}\newcommand{\nrm}[1]{\left\lVert#1\right\rVert}\E\nrm{X}^2
+macro|\DeclareMathOperator{\Cov}{Cov}\Cov(X,Y)
+macro|\def\R{\mathbb{R}}\R^d,\ \renewcommand{\epsilon}{\varepsilon}\epsilon
+macro|\DeclarePairedDelimiter{\abs}{\lvert}{\rvert}\abs*{\frac{x}{2}}
+macro|\newcommand{\PP}[2][p]{\mathbb{P}_{#1}\left(#2\right)}\PP{A}\PP[q]{B}
+macro|\let\eps\varepsilon\eps
+macro|\ensuremath{x}
+space|a\,b\:c\;d\!e\quad f\qquad g~h\ i\hspace{1em}j\mspace{6mu}k\hphantom{xx}l\phantom{x}\vphantom{\frac12}m
+space|\smash{\frac{a}{b}}\ \raisebox{2pt}{x}\ \rule{1em}{1pt}\ \mathllap{a}b\mathrlap{c}\ \mathclap{x}
+space|{\displaystyle\sum_{i}}{\textstyle\sum_{i}}{\scriptstyle x}{\color{red}x}\textcolor{blue}{y}\colorbox{yellow}{z}
+script|{}_{a}^{b}X_{c}^{d},\ x_{i_{j_k}}^{y^{z^w}},\ f''',\ f'^2,\ x^{\prime},\ T^{\mu\nu}{}_{\rho},\ e^{-\frac{x^2}{2\sigma^2}},\ 2^{2^{2^x}}
+script|\prescript{a}{b}{X}
+script|\tensor{T}{^\mu_\nu}
+misc|\left.\frac{\partial^2 f}{\partial x\partial y}\right|_{x=0}
+misc|A\coloneqq\{x\in\mathbb{R}:x>0\},\ A:=B,\ f\colon X\to Y
+misc|\ce{H2O + CO2 -> H2CO3}
+misc|x ≤ y,\ α∈ℝ,\ ∞,\ →
+physics|\dv{f}{x}\ \pdv{f}{x}\ \dd{x}
+physics|\qty(\frac12)
+physics|\norm{x}\ \abs{x}\ \order{n}
+physics|\ev{X}\ \comm{A}{B}\ \grad f
+physics|\bra{\psi}\ket{\phi}\braket{a}{b}
+physics|\Set{x\mid x>0}\ \set{x|x>0}

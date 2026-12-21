@@ -55,7 +55,7 @@ The compaction spec went through four cross-model rounds (r1, r2, design tables,
 
 The deferral assessment found that v1 ops need no epoch fields, provided the following hold. Phase 2–4 work items cite this list.
 
-1. **Every signed original is kept**, addressable by `OpId`, with its exact body bytes and the kept signature (D34; `1b-b5.md` §A.4). Under rules v1 nothing is reclaimed (D31). Storage keeps originals in segments, so that a closure can later be reclaimed as a unit (ADR 0019's hot layer and cold archive).
+1. **Every signed original is kept**, addressable by `OpId`, with its exact body bytes and the kept signature (D34; `1b-b5.md` §A.4). Under rules v1 nothing is reclaimed (D31). Reclaiming a closure as a unit needs the originals grouped in segments (ADR 0019's hot layer and cold archive). **Amended by D86 (owner, 2026-12-21):** store schema 1 keeps them flat, in `dag_log` (`2-s1.md`), and Phases 2–4 add nothing for this. Phase 5b brings store schema 2 and an offline migration to it. The migration reads the kept frames, which are primary data, so it changes no signed byte.
 2. **Per-DAG structure.**
    - Indexes keep each document's text DAG, the tree DAG and the authorization chain apart.
    - Validity uses `ledger_past` (all dependencies), and replay uses `replay_past` (own-DAG parents).

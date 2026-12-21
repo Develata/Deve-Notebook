@@ -1,5 +1,5 @@
 //! Decode one owned request at the writer's turn and resolve its answer.
-use super::{missing::Missing, receipt, write::Kind};
+use super::{missing::Missing, receipt};
 use deve_core::{Engine, ReadError, Session};
 use deve_ledger::store::{
     self, Clock, PageAnswer, Settlement, StoreError,
@@ -7,7 +7,7 @@ use deve_ledger::store::{
 };
 use deve_model::{
     OpId, RepoId,
-    request::{Command, RequestForm, RequestV1},
+    request::{Command, RequestForm, RequestV1, request_digest},
     wire::{self, *},
 };
 
@@ -24,25 +24,34 @@ impl Writer<'_> {
     pub fn write(
         &mut self,
         key: RequestKey,
-        repo: RepoId,
+        pin: RepoId,
         digest: Digest,
-        kind: Kind,
+        method: Method,
         bytes: &[u8],
     ) -> Answer {
         debug_assert_eq!(key.creating_key, self.session.key());
-        match kind {
-            Kind::Command => {
+        match method {
+            Method::Command(_) => {
                 let Ok(request) = RequestV1::decode_command(bytes) else {
                     return Ok(Err(receipt::invalid("request", ParamRule::Value)));
                 };
                 self.command(key, &request)
             }
-            Kind::Entry => self.assembled(key, repo, digest, bytes),
+            Method::EntrySubmit => self.assembled(key, pin, digest, bytes, false),
+            Method::WriteFinish => self.assembled(key, pin, digest, bytes, true),
+            _ => unreachable!("a write has a settling method"),
         }
     }
 
-    // The same borrowed payload can come from write.finish in part 5.
-    fn assembled(&mut self, key: RequestKey, repo: RepoId, digest: Digest, bytes: &[u8]) -> Answer {
+    // Single entries passed step 3 on arrival. At finish, strict decoding comes first.
+    fn assembled(
+        &mut self,
+        key: RequestKey,
+        pin: RepoId,
+        digest: Digest,
+        bytes: &[u8],
+        verify_digest: bool,
+    ) -> Answer {
         let mut frames = Vec::new();
         // The session decoder takes the same answer from the engine at start (G10).
         let request =
@@ -50,15 +59,21 @@ impl Writer<'_> {
                 Ok(request) => request,
                 Err(e) => return Ok(Err(e)),
             };
-        if request.repo != repo {
-            return Ok(Err(Error::RepositoryMismatch(HostRepo { repo })));
+        if verify_digest {
+            let computed = request_digest(bytes);
+            if digest != computed {
+                return Ok(Err(Error::DigestMismatch(ComputedDigest { computed })));
+            }
+        }
+        if request.repo != pin {
+            return Ok(Err(Error::RepositoryMismatch(HostRepo { repo: pin })));
         }
         if let RequestForm::Command(_) = request.form {
             return self.command(key, &request);
         }
         let settlement = self
             .engine
-            .settle_entry(key, repo, digest, &frames, self.clock)?;
+            .settle_entry(key, pin, digest, &frames, self.clock)?;
         if let Settlement::Waiting { missing } = settlement {
             let waiting = self.missing.remember(key, digest, missing)?;
             return Ok(Ok(WriteAnswer {
@@ -66,7 +81,7 @@ impl Writer<'_> {
                 next_base: None,
             }));
         }
-        self.terminal(key, repo, settlement, None)
+        self.terminal(key, pin, settlement, None)
     }
 
     fn command(&mut self, key: RequestKey, request: &RequestV1<'_>) -> Answer {

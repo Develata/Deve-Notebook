@@ -6,7 +6,9 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Output};
+#[cfg(target_os = "macos")]
+use std::process::Output;
+use std::process::{Command, ExitStatus};
 use std::sync::{PoisonError, RwLock, RwLockReadGuard};
 
 use deve_app::endpoint::{
@@ -32,6 +34,7 @@ fn no_spawn() -> RwLockReadGuard<'static, ()> {
 
 trait Spawn {
     fn spawned_status(&mut self) -> std::io::Result<ExitStatus>;
+    #[cfg(target_os = "macos")]
     fn spawned_output(&mut self) -> std::io::Result<Output>;
 }
 
@@ -40,6 +43,7 @@ impl Spawn for Command {
         let _alone = SPAWN.write().unwrap_or_else(PoisonError::into_inner);
         Command::status(self)
     }
+    #[cfg(target_os = "macos")]
     fn spawned_output(&mut self) -> std::io::Result<Output> {
         let _alone = SPAWN.write().unwrap_or_else(PoisonError::into_inner);
         Command::output(self)

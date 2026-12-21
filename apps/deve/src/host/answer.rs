@@ -11,7 +11,7 @@ use deve_model::{
     wire::{Call, Empty, Error, Signature},
 };
 use deve_protocol::{
-    parts::Payload,
+    parts::{Identity, Payload},
     server::{Host, Ticket},
 };
 
@@ -88,8 +88,12 @@ impl Host for Connection {
             | Call::StreamClose(_) => self.unimplemented(ticket),
         });
     }
-    fn finish(&mut self, ticket: Ticket, _: Payload) {
-        self.submit(self.unimplemented(ticket));
+    fn finish(&mut self, ticket: Ticket, payload: Payload) {
+        self.submit(match payload.identity() {
+            Identity::Write { .. } => write::finish(self.conn, ticket, self.queue.repo, payload),
+            // Part 6.
+            Identity::Frontier(_) => self.unimplemented(ticket),
+        });
     }
     fn reply_free(&mut self) {
         self.queue.send(Job::ReplyFree(self.conn));
