@@ -393,6 +393,7 @@ impl Engine {
             let version = page_version(&cut, cursor, &query, || {
                 version::branch_version(&cut, at, branch, None, false)
             })?;
+            let cut = cut.for_frontier_l(&version);
             let after = cursor.map(|c| (c.position.0.as_str(), c.position.1));
             let (nodes, more) = self.views.tree(&cut, &version, branch, |tree| {
                 // ID order differs from listing order. Keep just the smallest
@@ -449,6 +450,7 @@ impl Engine {
         }
         with_cut(&self.reader, |cut| {
             let version = version::branch_version(&cut, at, branch, None, false)?;
+            let cut = cut.for_frontier_l(&version);
             let (parent, node_kind) = self.views.tree(&cut, &version, branch, |tree| {
                 let (mut parent, mut node_kind) = (root, NodeKind::Dir);
                 for (component, &name) in components.iter().enumerate() {
@@ -499,6 +501,7 @@ impl Engine {
             let version = page_version(&cut, cursor, &query, || {
                 version::branch_version(&cut, at, branch, doc, false)
             })?;
+            let cut = cut.for_frontier_l(&version);
             let (items, next) = match scope {
                 Scope::Document(doc) => {
                     let start = match cursor.map(|c| c.position) {
@@ -573,9 +576,10 @@ impl Engine {
             let mut next = None;
             let mut left = limit.get();
             let position = cursor.map(|c| c.position);
+            let mut membership = cut.frontier_l(&version);
             let mut visit = |key: (u64, OpId), offset| {
                 let id = key.1;
-                if !version::contains(&cut, &version, id)? {
+                if membership.contains(id)? != Some(true) {
                     return Ok(true);
                 }
                 let mut op = version::op(&cut, id)?;
@@ -795,12 +799,13 @@ impl Engine {
     ) -> Result<(Frontier, Vec<Inclusion>), ReadError> {
         with_cut(&self.reader, |cut| {
             let version = version::branch_version(&cut, at, branch, None, true)?;
+            let mut membership = cut.frontier_l(&version);
             let mut items = Vec::with_capacity(ids.len());
             for &id in ids {
                 let (state, visible) = match cut.header(id)? {
                     None => (InclusionState::Unknown, false),
                     Some(h) => {
-                        let state = if version::contains(&cut, &version, id)? {
+                        let state = if membership.contains(id)? == Some(true) {
                             InclusionState::Included
                         } else {
                             InclusionState::CommittedAfter
@@ -912,11 +917,12 @@ fn repository_page<T>(
     let mut items = Vec::new();
     let mut last = None;
     let mut next = None;
+    let mut membership = cut.frontier_l(version);
     cut.visit_history(
         Target::Repository,
         cursor.map(|cursor| cursor.position),
         |h, id| {
-            if version::contains(cut, version, id)?
+            if membership.contains(id)? == Some(true)
                 && let Some(item) = select(id, version::op(cut, id)?)?
             {
                 if items.len() == limit.get() {

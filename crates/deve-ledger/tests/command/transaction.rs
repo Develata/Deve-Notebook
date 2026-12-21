@@ -1,3 +1,6 @@
+#[path = "frontier.rs"]
+mod frontier;
+
 use super::harness::{Rng, forged, frame, insert, node, signed, text_op};
 use super::support::{Signed, World, branch};
 use super::*;

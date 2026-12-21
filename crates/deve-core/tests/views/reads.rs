@@ -1128,3 +1128,15 @@ fn views_anchor_list_filters_foreign_cut_and_branch_version() {
         assert!(page.next.is_none());
     }
 }
+
+#[test]
+fn read_frontier_budgets() {
+    for bytes in [0, 256, usize::MAX] {
+        deve_ledger::store::test_set_frontier_budget(bytes);
+        views_closure_crosses_invisible_dependencies();
+        views_governance_anchor_versions_and_inclusion();
+        views_next_base_projections_and_scope_reuse();
+        views_history_positions_heights_and_rebuild();
+        views_anchor_tip_ledger_maximality_and_fixed_pages();
+    }
+}

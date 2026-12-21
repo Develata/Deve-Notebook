@@ -195,6 +195,7 @@ impl Reader {
         self.read(|rows| {
             read(ReadCut {
                 rows,
+                selection: None,
                 versions: &self.versions,
             })
         })
@@ -206,6 +207,8 @@ impl Reader {
 /// Closing or dropping the [`Store`] inside this cut's reader closure on the
 /// same thread deadlocks because close waits for the closure to return.
 pub struct ReadCut<'a> {
+    // Only a scoped view selection binds a frontier. Keep ReadCut Sync.
+    selection: Option<Mutex<super::ReadFrontier<'a>>>,
     rows: &'a ReadRows,
     versions: &'a Versions,
 }
@@ -229,6 +232,8 @@ impl ReadCut<'_> {
 
     /// An admitted op's body, if present.
     pub fn op(&self, id: OpId) -> Result<Option<Op>> {
+        #[cfg(feature = "testkit")]
+        super::crash::count_hook(|c| c.read_bodies += 1);
         super::command_cut::admitted_op(self.rows, self.versions, id)
     }
 
@@ -242,10 +247,81 @@ impl ReadCut<'_> {
         super::command_cut::checked_covers(self.rows, Index::R, head, id)
     }
 
+    /// Reuse one admitted frontier on this snapshot.
+    pub fn frontier_l<'a>(&'a self, members: &'a Frontier) -> super::ReadFrontier<'a> {
+        super::FrontierQuery::new(self.rows, Index::L, members)
+    }
+
+    /// Borrow this snapshot for a view selection whose callback takes
+    /// only a shared cut. The selection ends when the returned cut drops.
+    pub fn for_frontier_l<'a>(&'a self, members: &'a Frontier) -> ReadCut<'a> {
+        ReadCut {
+            rows: self.rows,
+            versions: self.versions,
+            selection: Some(Mutex::new(self.frontier_l(members))),
+        }
+    }
+
+    /// Probe a view's frontier, sharing work only for the bound input.
+    pub fn contains_l(&self, members: &Frontier, id: OpId) -> Result<Option<bool>> {
+        if let Some(selection) = &self.selection {
+            let mut query = selection.lock().expect("frontier selection poisoned");
+            if query.bound_to(members) {
+                return query.contains(id);
+            }
+        }
+        self.frontier_l(members).contains(id)
+    }
+
+    /// Force the eager path on a fixture for either index.
+    #[cfg(feature = "testkit")]
+    pub fn test_frontier<'a>(
+        &'a self,
+        members: &'a Frontier,
+        replay: bool,
+    ) -> Result<super::ReadFrontier<'a>> {
+        let index = if replay { Index::R } else { Index::L };
+        let mut q = super::FrontierQuery::new(self.rows, index, members);
+        q.eager()?;
+        Ok(q)
+    }
+
+    /// Exercise the actual strict replay adapter, including its error settlement.
+    #[cfg(feature = "testkit")]
+    pub fn test_replay(&self, id: OpId, op: &Op, ids: &[OpId]) -> Result<Vec<bool>> {
+        use deve_crdt::ReplayPast;
+        let mut past = super::replay::IndexedReplayPast::new(self.rows, op);
+        let result = ids
+            .iter()
+            .map(|&candidate| past.contains(id, candidate))
+            .collect();
+        past.judgment(result, "test replay")
+    }
+
+    /// Check the history key of an expected replay parent.
+    pub fn require_history(&self, target: Target, id: OpId) -> Result<()> {
+        #[cfg(feature = "testkit")]
+        super::crash::count_hook(|c| c.parent_heights += 1);
+        let height = super::command_cut::height(self.rows, id)?;
+        #[cfg(feature = "testkit")]
+        super::crash::count_hook(|c| c.parent_keys += 1);
+        self.rows.required(
+            Tab::HistoryOrder,
+            &super::disk::history_key(target, height, id),
+        )?;
+        Ok(())
+    }
+
     /// L-maximal elements, or `None` if any member is not admitted.
     pub fn maximal_l(&self, set: &Frontier) -> Result<Option<Frontier>> {
         let query = Query::new(self.rows, Index::L);
-        super::command_cut::maximal(self.rows, set, |head, id| query.head_covers(head, id))
+        super::command_cut::maximal(
+            self.rows,
+            set,
+            Index::L,
+            |head, id| query.head_covers(head, id),
+            None,
+        )
     }
 
     /// Visible R heads of a text or tree target at this snapshot's tip.

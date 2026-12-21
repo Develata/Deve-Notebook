@@ -356,6 +356,8 @@ impl<T: ReadableTable<Key, Value>> Nodes for Query<'_, T> {
     fn node(&self, id: Id) -> Result<Node> {
         #[cfg(any(feature = "testkit", feature = "store-metrics"))]
         self.count(|w| w.node_rows += 1);
+        #[cfg(feature = "testkit")]
+        crate::store::crash::count_hook(|c| c.reach_nodes += 1);
         read_node(self.rows, self.index.tables().1, id)
     }
 }
@@ -384,7 +386,7 @@ impl<'a, T: ReadableTable<Key, Value>> Query<'a, T> {
     }
 
     #[cfg(any(feature = "testkit", feature = "store-metrics"))]
-    fn count(&self, f: impl FnOnce(&mut QueryWork)) {
+    pub(super) fn count(&self, f: impl FnOnce(&mut QueryWork)) {
         if let Some(work) = &self.work {
             let mut w = work.get();
             f(&mut w);
@@ -392,14 +394,24 @@ impl<'a, T: ReadableTable<Key, Value>> Query<'a, T> {
         }
     }
 
-    fn row(&self, id: OpId) -> Result<Row> {
+    pub(super) fn row(&self, id: OpId) -> Result<Row> {
         #[cfg(any(feature = "testkit", feature = "store-metrics"))]
         self.count(|w| w.op_rows += 1);
+        #[cfg(feature = "testkit")]
+        crate::store::crash::count_hook(|c| c.reach_rows += 1);
         read_op(self.rows, self.index.tables().0, id)
     }
 
     pub(in crate::store) fn member(&self, op: &Op, target: OpId) -> Result<bool> {
-        self.membership(op, target, false)
+        let Some(row) = self.target(target)? else {
+            return Ok(false);
+        };
+        if op.parents.contains(&target)
+            || (self.index == Index::L && op.auth_deps.contains(&target))
+        {
+            return Ok(true);
+        }
+        self.below_dependencies(op, row.chain, row.pos)
     }
 
     /// For a known positive non-direct query, does its proof require a trie hit?
@@ -419,31 +431,24 @@ impl<'a, T: ReadableTable<Key, Value>> Query<'a, T> {
         Ok(true)
     }
 
-    pub(in crate::store) fn replay_member(&self, op: &Op, target: OpId) -> Result<bool> {
-        self.membership(op, target, true)
-    }
-
-    fn membership(&self, op: &Op, target: OpId, strict: bool) -> Result<bool> {
+    pub(super) fn target(&self, target: OpId) -> Result<Option<Row>> {
         #[cfg(any(feature = "testkit", feature = "store-metrics"))]
         self.count(|w| w.primary_states += 1);
-        if !self
+        if self
             .rows
             .record(&target)?
             .is_some_and(|r| r.state == State::Admitted)
         {
-            return if strict {
-                Err(StoreError::StoreCorrupt("replay candidate"))
-            } else {
-                Ok(false)
-            };
+            return self.row(target).map(Some);
         }
-        let row = self.row(target)?;
-        if op.parents.contains(&target)
-            || (self.index == Index::L && op.auth_deps.contains(&target))
-        {
-            return Ok(true);
-        }
-        self.below_dependencies(op, row.chain, row.pos)
+        Ok(None)
+    }
+
+    #[cfg(feature = "testkit")]
+    pub(super) fn take_work(&self) -> QueryWork {
+        self.work
+            .as_ref()
+            .map_or_else(QueryWork::default, Cell::take)
     }
 
     fn below_dependencies(&self, op: &Op, chain: u64, pos: u64) -> Result<bool> {

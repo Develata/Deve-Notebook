@@ -44,6 +44,7 @@ pub use codec::ReceiptState;
 #[cfg(feature = "testkit")]
 pub use command::with_command_parked;
 pub use command::{AliasChange, CommandSettlement, DeviceSignError, FramePlan, Prepared};
+pub use command_cut::CommandFrontier;
 pub use command_cut::{AdmittedHeader, AdmittedKind, CommandCut, CommandReads};
 pub use commits::{Admission, CommitInfo, DeliveryPosition, LiveCut, LiveCutInvalid};
 #[cfg(feature = "testkit")]
@@ -63,8 +64,13 @@ pub use metrics::{
 pub use metrics_open::OpenProfile;
 #[cfg(feature = "store-metrics")]
 pub use metrics_rebuild::{AnswerDigest, MembershipSample, ReachAllocation};
+pub use reach::FrontierQuery;
 #[cfg(feature = "store-metrics")]
 pub use reach::measurement::MemoryIndex;
+/// L query on a committed cut.
+pub type ReadFrontier<'a> = FrontierQuery<'a, disk::ReadTable>;
+#[cfg(feature = "testkit")]
+pub use reach::test_set_frontier_budget;
 pub use reader::{ReadCut, Reader};
 #[cfg(feature = "testkit")]
 pub use reads::ReadView;
@@ -91,6 +97,12 @@ pub struct QueryWork {
     pub op_rows: u64,
     /// Trie nodes fetched.
     pub node_rows: u64,
+    /// Member reach rows fetched for a frontier build (included in op_rows).
+    pub map_op_rows: u64,
+    /// Distinct trie nodes fetched for a frontier build (included in node_rows).
+    pub map_node_rows: u64,
+    /// Root fetches for the lazy threshold (included in node_rows).
+    pub size_rows: u64,
     /// Revocation range rows fetched.
     pub revocation_rows: u64,
     /// Dependency lookups (direct-ID shortcuts do not count).

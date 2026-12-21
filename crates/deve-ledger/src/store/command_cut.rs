@@ -4,7 +4,7 @@ use super::disk::{self, Key, Rows, Tab, Value, WriteRows};
 use super::identity::GrantAtCut;
 use super::lifecycle::Versions;
 use super::probes::decode_kept;
-use super::reach::{Index, Query};
+use super::reach::{FrontierQuery, Index, Query};
 use super::{
     ReplayError, Result, StoreError, TextView, TreeView, ViewReplayWork, bytes, view_replica,
 };
@@ -14,7 +14,7 @@ use deve_model::{
 };
 use redb::ReadableTable;
 use std::cell::Cell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, BinaryHeap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Public payload discriminant of an admitted operation.
@@ -126,6 +126,22 @@ reads! {
     scanned,
     /// Log rows fed into view materialization.
     fed,
+}
+
+/// An L query that includes its work in the command's logical counters.
+pub struct CommandFrontier<'a> {
+    cut: &'a CommandCut<'a>,
+    query: FrontierQuery<'a, disk::WriteTable<'a>>,
+}
+
+impl CommandFrontier<'_> {
+    /// Inclusive membership or None for a non-admitted target.
+    pub fn contains(&mut self, id: OpId) -> Result<Option<bool>> {
+        let mut probes = 0;
+        let answer = self.query.counted(id, &mut probes);
+        self.cut.count(|c| c.membership += probes);
+        answer
+    }
 }
 
 /// A read-only borrow of the writer's transaction before the trial.
@@ -261,10 +277,91 @@ impl<'cut> CommandCut<'cut> {
         Query::new(self.rows, index).head_covers(head, id)
     }
 
+    /// Reuse an admitted L base during command preparation.
+    pub fn frontier_l<'a>(&'a self, members: &'a Frontier) -> super::CommandFrontier<'a> {
+        CommandFrontier {
+            cut: self,
+            query: FrontierQuery::new(self.rows, Index::L, members),
+        }
+    }
+
     /// Inclusion-maximal members under L, or `None` if any member is not admitted.
     pub fn maximal_l(&self, set: &Frontier) -> Result<Option<Frontier>> {
         self.count(|r| r.maxima += 1);
-        maximal(self.rows, set, |head, id| self.covers(Index::L, head, id))
+        maximal(
+            self.rows,
+            set,
+            Index::L,
+            |head, id| self.covers(Index::L, head, id),
+            None,
+        )
+    }
+
+    /// Replay maxima among admitted members met during a descent.
+    pub fn maximal_r(&self, set: &Frontier) -> Result<Option<Frontier>> {
+        maximal(
+            self.rows,
+            set,
+            Index::R,
+            |head, id| self.covers(Index::R, head, id),
+            Some(self),
+        )
+    }
+
+    /// Probe higher heads first. On exhaustion try the map before walking the L past.
+    pub fn control_membership_l<'a>(
+        &'a self,
+        base: &'a Frontier,
+        mut probes: usize,
+    ) -> impl FnMut(OpId) -> Result<bool> + 'a {
+        let cut = self;
+        let mut query = FrontierQuery::new(self.rows, Index::L, base);
+        let height = |id| {
+            cut.height(id)?
+                .ok_or(StoreError::StoreCorrupt("missing base dependency"))
+        };
+        // B from the highest down, until the walk takes it over.
+        let mut heads = Vec::new();
+        let mut above = BinaryHeap::new();
+        let mut seen = HashSet::new();
+        move |id| {
+            if base.contains(&id) {
+                return Ok(true);
+            }
+            let floor = height(id)?;
+            if seen.is_empty() {
+                if heads.is_empty() {
+                    for &head in base.iter() {
+                        heads.push((height(head)?, head));
+                    }
+                    heads.sort_unstable_by(|a, b| b.cmp(a));
+                }
+                let higher = heads.iter().take_while(|head| head.0 > floor).map(|x| x.1);
+                let before = probes;
+                let answer = query.control(id, higher, &mut probes);
+                cut.count(|c| c.membership += (before - probes) as u64);
+                if let Some(answer) = answer? {
+                    return Ok(answer);
+                }
+                seen.extend(base.iter().copied());
+                above = std::mem::take(&mut heads).into();
+            }
+            while !seen.contains(&id)
+                && let Some(&(top, next)) = above.peek()
+                && top > floor
+            {
+                above.pop();
+                let op = cut
+                    .op(next)?
+                    .ok_or(StoreError::StoreCorrupt("missing base dependency"))?;
+                for &dep in op.parents.iter().chain(op.auth_deps.iter()) {
+                    if seen.insert(dep) {
+                        above.push((height(dep)?, dep));
+                    }
+                }
+            }
+            Ok(seen.contains(&id))
+        }
     }
 
     /// Per-target visible R heads at the cut.
@@ -416,7 +513,7 @@ pub(super) fn checked_covers<T: ReadableTable<Key, Value>>(
     Query::new(rows, index).head_covers(head, id).map(Some)
 }
 
-fn height<T: ReadableTable<Key, Value>>(rows: &Rows<T>, id: OpId) -> Result<u64> {
+pub(super) fn height<T: ReadableTable<Key, Value>>(rows: &Rows<T>, id: OpId) -> Result<u64> {
     let row = rows.required(Tab::Heights, &id.0)?;
     Ok(u64::from_be_bytes(bytes::fixed(bytes::payload(
         row.value(),
@@ -426,7 +523,9 @@ fn height<T: ReadableTable<Key, Value>>(rows: &Rows<T>, id: OpId) -> Result<u64>
 pub(super) fn maximal<T: ReadableTable<Key, Value>>(
     rows: &Rows<T>,
     set: &Frontier,
+    index: Index,
     mut covers: impl FnMut(OpId, OpId) -> Result<bool>,
+    replay: Option<&CommandCut<'_>>,
 ) -> Result<Option<Frontier>> {
     for id in set.iter() {
         if !rows.is_admitted(id)? {
@@ -436,6 +535,30 @@ pub(super) fn maximal<T: ReadableTable<Key, Value>>(
     let mut by_height = Vec::with_capacity(set.len());
     for &id in set.iter() {
         by_height.push((height(rows, id)?, id));
+    }
+    if by_height.iter().all(|x| x.0 == by_height[0].0) {
+        return Ok(Some(set.clone()));
+    }
+    if set.len() > 64 {
+        if let Some(found) = FrontierQuery::new(rows, index, set).maxima()? {
+            return Ok(Some(found));
+        }
+        if let Some(cut) = replay {
+            let mut below = HashSet::new();
+            let mut stack: Vec<_> = set.iter().copied().collect();
+            while let Some(id) = stack.pop() {
+                let op = cut
+                    .op(id)?
+                    .ok_or(StoreError::StoreCorrupt("missing replay dependency"))?;
+                stack.extend(op.parents.iter().filter(|p| below.insert(**p)));
+            }
+            return Ok(Some(
+                set.iter()
+                    .copied()
+                    .filter(|id| !below.contains(id))
+                    .collect(),
+            ));
+        }
     }
     by_height.sort_unstable_by(|a, b| b.cmp(a));
     let mut maximal = Vec::new();

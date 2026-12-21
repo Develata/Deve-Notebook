@@ -5,7 +5,7 @@ use super::disk::{Key, Rows, Value};
 use super::engine::{self, text_event, tree_event};
 use super::lifecycle::Versions;
 use super::probes::kept_body;
-use super::reach::{Index, Query};
+use super::reach::{FrontierQuery, Index};
 use super::replay::IndexedReplayPast;
 use super::{Admission, CommitInfo, Limits, Reader, Result, StoreError};
 use crate::State;
@@ -355,22 +355,17 @@ fn load<T: ReadableTable<Key, Value>>(
     if frontier.is_empty() {
         return Ok(Some(work));
     }
-    let query = Query::new(rows, Index::L);
+    let mut query = FrontierQuery::new(rows, Index::L, frontier);
+    query.eager()?;
     #[cfg(feature = "testkit")]
     let _replay = super::Point::ViewReplayBegin.enter();
     engine::log(rows, versions, target, |decoded| {
         work.scanned += 1;
-        for &head in frontier.iter() {
-            work.membership += 1;
-            if query.head_covers(head, decoded.id)? {
-                if crate::visible(&decoded.op, branch) {
-                    work.fed += 1;
-                    let mut past = IndexedReplayPast::new(rows, &decoded.op);
-                    let applied = feed(decoded.id, &decoded.op, &mut past)?;
-                    past.finish(applied, "view replay")?;
-                }
-                break;
-            }
+        if query.view(decoded.id, &mut work.membership)? && crate::visible(&decoded.op, branch) {
+            work.fed += 1;
+            let mut past = IndexedReplayPast::new(rows, &decoded.op);
+            let applied = feed(decoded.id, &decoded.op, &mut past)?;
+            past.finish(applied, "view replay")?;
         }
         Ok(())
     })?;

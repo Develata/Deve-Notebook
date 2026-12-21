@@ -316,3 +316,11 @@ fn group_c_heads_branch_overlay_and_rejected_child() {
         assert_eq!(cut.heads(t, b).unwrap(), expected_heads(&cut, t, b));
     }
 }
+
+#[test]
+fn signed_order_across_frontier_budgets() {
+    for bytes in [0, 256, usize::MAX] {
+        deve_ledger::store::test_set_frontier_budget(bytes);
+        group_c_unknown_and_damaged_rows_follow_probe_order();
+    }
+}

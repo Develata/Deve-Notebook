@@ -3,7 +3,7 @@
 #[cfg(feature = "testkit")]
 use super::Point;
 use super::disk::{Key, Rows, Value};
-use super::reach::{Index, Query};
+use super::reach::{FrontierQuery, Index};
 #[cfg(feature = "testkit")]
 use super::testkit::{self, profile};
 use super::{Result, StoreError};
@@ -12,16 +12,14 @@ use deve_model::{Op, OpId};
 use redb::ReadableTable;
 
 pub(super) struct IndexedReplayPast<'a, T> {
-    rows: &'a Rows<T>,
-    op: &'a Op,
+    query: FrontierQuery<'a, T>,
     error: Option<StoreError>,
 }
 
-impl<'a, T> IndexedReplayPast<'a, T> {
+impl<'a, T: ReadableTable<Key, Value>> IndexedReplayPast<'a, T> {
     pub(super) fn new(rows: &'a Rows<T>, op: &'a Op) -> Self {
         Self {
-            rows,
-            op,
+            query: FrontierQuery::new(rows, Index::R, &op.parents),
             error: None,
         }
     }
@@ -65,27 +63,25 @@ impl<T: ReadableTable<Key, Value>> ReplayPast for IndexedReplayPast<'_, T> {
     fn contains(&mut self, event: OpId, candidate: OpId) -> std::result::Result<bool, LogCorrupt> {
         #[cfg(feature = "testkit")]
         super::crash::barrier(Point::ReplayIndexBefore);
-        let query = Query::new(self.rows, Index::R);
-        #[cfg(feature = "testkit")]
-        let query = if testkit::counting_load() || testkit::counting_judgment() || profile::active()
-        {
-            query.measured()
-        } else {
-            query
-        };
         #[cfg(feature = "testkit")]
         let answer = profile::query(|| {
-            let answer = query.replay_member(self.op, candidate);
-            let work = query.work();
+            let answer = self.query.replay(candidate);
+            let counts = self.query.take_work();
+            let work =
+                if testkit::counting_load() || testkit::counting_judgment() || profile::active() {
+                    counts
+                } else {
+                    Default::default()
+                };
             testkit::replay_past_read(event, candidate, work);
             (answer, work)
         });
         #[cfg(not(feature = "testkit"))]
-        let answer = query.replay_member(self.op, candidate);
+        let answer = self.query.replay(candidate);
         answer.map_err(|error| {
             // The kernel propagates the failed lookup. Preserve its store
             // error, including redb failures and P2b's missing-row reason.
-            self.error = Some(error);
+            self.error.get_or_insert(error);
             LogCorrupt {
                 event,
                 reason: "replay past index",

@@ -98,7 +98,14 @@ fn check_tree_revert_chain(n: usize) {
     let (c, undo, revert) = tree_revert_chain(n, false);
     gate(&c, 0);
     assert_eq!(c.judgment_kernel_questions, 1);
-    assert_eq!(c.judgment_kernel_index_reads, 2);
+    // One empty-root parent. D78 spends the original two probe reads,
+    // then one member row to complete the map.
+    assert_eq!(c.judgment_kernel_index_reads, 3);
+    let work = c.kernel_questions[0].work;
+    assert_eq!(
+        (work.map_op_rows, work.map_node_rows, work.size_rows),
+        (1, 0, 0)
+    );
     assert_eq!(c.kernel_questions[0].candidate, undo);
     assert_eq!(c.kernel_questions[0].event, revert);
 }

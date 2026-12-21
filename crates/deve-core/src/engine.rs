@@ -265,6 +265,11 @@ impl Engine {
         self.edit_limits.body = bytes.min(deve_ledger::MAX_BODY_LEN);
     }
 
+    /// Set this test thread's frontier scratch limit and return the old value.
+    pub fn test_set_frontier_budget(&mut self, bytes: usize) -> usize {
+        deve_ledger::store::test_set_frontier_budget(bytes)
+    }
+
     /// Lower the coverage probes after which a control walks its base.
     pub fn test_set_probe_bound(&mut self, probes: usize) {
         self.edit_limits.probes = probes;
@@ -324,6 +329,17 @@ impl Engine {
     /// Index reads made at the writer's cuts so far.
     pub fn test_command_reads(&self) -> deve_ledger::store::CommandReads {
         self.store.command_reads()
+    }
+
+    /// Remove one admitted history key for a corruption fixture.
+    pub fn test_delete_history(&mut self, id: deve_model::OpId) -> Result<()> {
+        let (key, _) = self
+            .store
+            .table_rows("history_order")?
+            .into_iter()
+            .find(|(key, _)| key[41..] == id.0)
+            .expect("history fixture");
+        self.store.test_edit_raw_row("history_order", &key, None)
     }
 
     /// Exposes the store reader for comparison with trusted cold replay.

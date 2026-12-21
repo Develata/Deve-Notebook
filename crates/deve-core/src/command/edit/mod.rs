@@ -175,10 +175,11 @@ impl<'a> Context<'a, '_, '_> {
             cold_tree = tree::tree(cut, &heads.tree, branch)?;
             &cold_tree
         };
-        if tree::in_base(cut, &heads.known, branch, doc)? != Some(NodeKind::Doc) {
+        let mut query = cut.frontier_l(&heads.known);
+        if tree::in_base(cut, &mut query, branch, doc)? != Some(NodeKind::Doc) {
             return heads.refusal(cut, current, Code::NodeNotInBase, doc);
         }
-        let same = base::covers(cut, &heads.known, &heads.text)?;
+        let same = base::covers(&mut query, &heads.text)?;
         let live = self.views.current_text(doc, branch, &heads.text);
         let load = |frontier| {
             cut.text_view(doc, frontier, branch)?
@@ -260,7 +261,7 @@ impl<'a> Context<'a, '_, '_> {
         let parents = if same {
             heads.text
         } else {
-            base::parents(cut, &heads.text, |id| base::contains(cut, &heads.known, id))?
+            base::parents(cut, &heads.text, |id| Ok(query.contains(id)? == Some(true)))?
         };
         Build::prepare(&self, doc, base, grant, parents, changes)
     }

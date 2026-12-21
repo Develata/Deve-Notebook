@@ -119,23 +119,14 @@ pub(crate) fn contains(
     frontier: &Frontier,
     id: OpId,
 ) -> deve_ledger::store::Result<bool> {
-    if frontier.contains(&id) {
-        return Ok(true);
-    }
-    for &head in frontier.iter() {
-        if cut.covers_l(head, id)? == Some(true) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    Ok(cut.contains_l(frontier, id)? == Some(true))
 }
 
 /// Stage 9 (WrongParentDag, BranchViolation) keeps each visible op's R
 /// parents on the same target and visible on the read branch. R edges are
 /// also L edges, so closure_L(F) contains those parents. Thus removing
-/// direct parents leaves exactly the R-maximal visible ops. In height order
-/// we can instead remove the running heads each op covers, using headers
-/// and reachability alone. L paths may cross invisible dependencies.
+/// direct parents leaves exactly the R-maximal visible ops. L paths may
+/// cross invisible dependencies.
 pub(crate) fn replay_heads(
     cut: &ReadCut<'_>,
     frontier: &Frontier,
@@ -145,30 +136,30 @@ pub(crate) fn replay_heads(
     if target == Target::Repository || frontier.is_empty() {
         return Ok(Frontier::root());
     }
-    let mut heads = Vec::new();
-    let mut peers = Vec::new();
-    let mut level = 0;
-    cut.visit_history(target, None, |height, id| {
-        if !visible_header(&header(cut, id)?, branch) || !contains(cut, frontier, id)? {
-            return Ok(true);
-        }
-        // Equal-height ops cannot cover one another. Keep them out of the scan.
-        if height != level {
-            heads.append(&mut peers);
-            level = height;
-        }
-        let mut i = 0;
-        while i < heads.len() {
-            if cut.covers_r(id, heads[i])? == Some(true) {
-                heads.swap_remove(i);
-            } else {
-                i += 1;
+    replay(cut, &mut cut.frontier_l(frontier), branch, target)
+}
+
+fn replay(
+    cut: &ReadCut<'_>,
+    query: &mut deve_ledger::store::ReadFrontier<'_>,
+    branch: BranchId,
+    target: Target,
+) -> deve_ledger::store::Result<Frontier> {
+    let mut heads = std::collections::BTreeSet::new();
+    cut.visit_history(target, None, |_, id| {
+        if visible_header(&header(cut, id)?, branch) && query.contains(id)? == Some(true) {
+            for &parent in op(cut, id)?.parents.iter() {
+                // Another child may already have removed this parent. Check
+                // its key on a miss rather than retaining the whole history.
+                if !heads.remove(&parent) {
+                    cut.require_history(target, parent)?;
+                }
             }
+            heads.insert(id);
         }
-        peers.push(id);
         Ok(true)
     })?;
-    Ok(heads.into_iter().chain(peers).collect())
+    Ok(heads.into_iter().collect())
 }
 
 pub(crate) fn branch_tip(
@@ -187,29 +178,36 @@ fn scope_heads(
     all: bool,
     frontier: Option<&Frontier>,
 ) -> deve_ledger::store::Result<Frontier> {
-    let target_heads = |target| match frontier {
-        Some(f) => replay_heads(cut, f, branch, target),
-        None => cut.heads(target, branch),
-    };
-    let tree = target_heads(Target::Tree)?;
+    let mut query = frontier.map(|f| cut.frontier_l(f));
+    let target_heads =
+        |target, query: &mut Option<deve_ledger::store::ReadFrontier<'_>>| match query {
+            Some(_) if frontier.is_some_and(Frontier::is_empty) => Ok(Frontier::root()),
+            Some(q) => replay(cut, q, branch, target),
+            None => cut.heads(target, branch),
+        };
+    let tree = target_heads(Target::Tree, &mut query)?;
     if !all && doc.is_none() {
         return Ok(tree);
     }
     let mut heads: Vec<_> = tree.iter().copied().collect();
     if let Some(doc) = doc {
-        heads.extend(target_heads(Target::Doc(doc))?.iter().copied());
+        heads.extend(target_heads(Target::Doc(doc), &mut query)?.iter().copied());
     }
     if all {
         cut.visit_history(Target::Tree, None, |_, id| {
             let header = header(cut, id)?;
             if header.creates == Some(NodeKind::Doc)
                 && visible_header(&header, branch)
-                && match frontier {
-                    Some(f) => contains(cut, f, id)?,
+                && match &mut query {
+                    Some(q) => q.contains(id)? == Some(true),
                     None => true,
                 }
             {
-                heads.extend(target_heads(Target::Doc(NodeId(id.0)))?.iter().copied());
+                heads.extend(
+                    target_heads(Target::Doc(NodeId(id.0)), &mut query)?
+                        .iter()
+                        .copied(),
+                );
             }
             Ok(true)
         })?;
@@ -242,6 +240,7 @@ pub(crate) fn repository_heads(
     frontier: Option<&Frontier>,
     governance_only: bool,
 ) -> deve_ledger::store::Result<Frontier> {
+    let mut query = frontier.map(|f| cut.frontier_l(f));
     let mut candidates = Vec::new();
     cut.visit_history(Target::Repository, None, |_, id| {
         if (!governance_only
@@ -249,8 +248,8 @@ pub(crate) fn repository_heads(
                 header(cut, id)?.kind,
                 AdmittedKind::Grant | AdmittedKind::Revocation
             ))
-            && match frontier {
-                Some(f) => contains(cut, f, id)?,
+            && match &mut query {
+                Some(q) => q.contains(id)? == Some(true),
                 None => true,
             }
         {

@@ -8,14 +8,24 @@ use std::cell::Cell;
 pub struct Counts {
     pub allocations: usize,
     pub frees: usize,
+    pub live: usize,
+    pub peak: usize,
 }
 
 thread_local! {
-    static COUNTS: Cell<Counts> = const { Cell::new(Counts { allocations: 0, frees: 0 }) };
+    static COUNTS: Cell<Counts> = const { Cell::new(Counts { allocations: 0, frees: 0,live:0,peak:0 }) };
 }
 
 pub fn snapshot() -> Counts {
     COUNTS.get()
+}
+
+#[allow(dead_code)] // Shared with binaries that only count calls.
+pub fn start_peak() -> usize {
+    let mut counts = COUNTS.get();
+    counts.peak = counts.live;
+    COUNTS.set(counts);
+    counts.live
 }
 
 struct Counting;
@@ -28,6 +38,8 @@ static ALLOCATOR: Counting = Counting;
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let mut counts = COUNTS.get();
+        counts.live = counts.live.wrapping_add(layout.size());
+        counts.peak = counts.peak.max(counts.live);
         counts.allocations = counts.allocations.wrapping_add(1);
         COUNTS.set(counts);
         unsafe { System.alloc(layout) }
@@ -35,6 +47,7 @@ unsafe impl GlobalAlloc for Counting {
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         let mut counts = COUNTS.get();
+        counts.live = counts.live.wrapping_sub(layout.size());
         counts.frees = counts.frees.wrapping_add(1);
         COUNTS.set(counts);
         unsafe { System.dealloc(ptr, layout) }

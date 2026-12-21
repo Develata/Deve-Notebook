@@ -52,7 +52,7 @@ tables! {
 
 pub(super) type Key = &'static [u8];
 pub(super) type Value = &'static [u8];
-type ReadTable = ReadOnlyTable<Key, Value>;
+pub(super) type ReadTable = ReadOnlyTable<Key, Value>;
 pub(super) type WriteTable<'a> = Table<'a, Key, Value>;
 pub(super) type ReadRows = Rows<ReadTable>;
 pub(super) type WriteRows<'a> = Rows<WriteTable<'a>>;

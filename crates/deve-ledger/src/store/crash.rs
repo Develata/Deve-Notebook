@@ -206,6 +206,16 @@ pub struct HookCounts {
     pub verifications: u64,
     /// New nodes written across both reach indexes.
     pub trie_nodes: u64,
+    /// Body queries on committed read cuts.
+    pub read_bodies: u64,
+    /// Replay parent height reads after a running-head miss.
+    pub parent_heights: u64,
+    /// Replay parent history key reads.
+    pub parent_keys: u64,
+    /// Reach op row reads by index queries.
+    pub reach_rows: u64,
+    /// Reach node reads by index queries.
+    pub reach_nodes: u64,
     /// Original crash barrier calls.
     pub barriers: u64,
     /// Begin and End calls, counted separately.
