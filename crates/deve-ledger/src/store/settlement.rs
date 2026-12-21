@@ -14,7 +14,27 @@ use super::{Clock, CommitInfo, Receipt, Result, Store, StoreError, WriteOutcome,
 use crate::{Error, Hold, Response, State, decode_body, op_id, parse_frame, verify_op};
 use deve_model::{OpId, Payload, RepoId, SignerKey, Target};
 use redb::ReadableTable;
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy)]
+pub(super) struct AnchorTimer {
+    now: fn() -> Instant,
+    total: Option<Duration>,
+}
+
+impl AnchorTimer {
+    pub(super) fn run<T>(timer: &Cell<Self>, check: impl FnOnce() -> T) -> T {
+        let mut state = timer.get();
+        let start = (state.now)();
+        let result = check();
+        let elapsed = (state.now)().duration_since(start);
+        state.total = Some(state.total.unwrap_or_default().saturating_add(elapsed));
+        timer.set(state);
+        result
+    }
+}
 
 /// Answer from the request writer.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -43,6 +63,24 @@ pub enum Settlement {
 }
 
 impl Store {
+    /// Enable timing of anchor frontier checks on this handle. Off by default.
+    pub fn time_anchor_checks(&mut self, now: fn() -> Instant) {
+        self.anchor_timer = Some(AnchorTimer { now, total: None });
+    }
+
+    /// Total for the last settlement, including rolled-back checks. None
+    /// when timing is disabled or the settlement ran no anchor check.
+    pub fn anchor_check_time(&self) -> Option<Duration> {
+        self.anchor_timer.and_then(|timer| timer.total)
+    }
+
+    pub(super) fn begin_settlement(&mut self) -> Result<()> {
+        if let Some(timer) = &mut self.anchor_timer {
+            timer.total = None;
+        }
+        self.active_write()
+    }
+
     /// Settle a product signed entry, applying the bootstrap rule after the
     /// request lookup and before the trial.
     pub fn settle_entry(
@@ -66,7 +104,7 @@ impl Store {
         frames: &[&[u8]],
         clock: Clock<'_>,
     ) -> Result<(Settlement, Option<CommitInfo>)> {
-        self.active_write()?;
+        self.begin_settlement()?;
         if repo != self.repo {
             return Ok((Settlement::RepositoryMismatch, None));
         }
@@ -114,7 +152,7 @@ impl Store {
         clock: Clock<'_>,
         #[cfg(feature = "store-metrics")] visible: Option<&mut super::metrics::Observation>,
     ) -> Result<Settlement> {
-        self.active_write()?;
+        self.begin_settlement()?;
         if repo != self.repo {
             return Ok(Settlement::RepositoryMismatch);
         }
@@ -156,6 +194,7 @@ impl Store {
             limits: self.limits,
             budget: self.budget,
             stop: &self.stopped,
+            anchor_timer: self.anchor_timer.as_mut().map(Cell::from_mut),
             #[cfg(feature = "testkit")]
             observations: &self.observations,
             #[cfg(feature = "store-metrics")]
@@ -242,8 +281,7 @@ impl Store {
 
         drop(savepoint);
         #[cfg(feature = "testkit")]
-        self.settlement_fault
-            .check(super::SettlementFault::BeforeCommit)?;
+        self.settlement_fault.before_commit(&self.io)?;
         #[cfg(feature = "testkit")]
         super::crash::content(super::CrashContent::Request(key), clock);
         super::commit(txn)?;

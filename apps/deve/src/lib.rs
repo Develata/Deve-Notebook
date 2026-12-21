@@ -1,4 +1,4 @@
-//! Key material for the Deve CLI and host (Phase 2 P4 §A).
+//! Key material, local endpoints and startup decisions for the Deve CLI and host.
 
 // In the unit-test binary, route this crate's RNG calls through a scoped
 // fixture. Only the two draws immediately following §A.5's "generating"
@@ -16,8 +16,12 @@ mod acl;
 pub mod device;
 #[cfg(feature = "owner")]
 pub mod drill;
+#[cfg(unix)]
+pub mod endpoint;
 #[cfg(all(feature = "owner", unix))]
 pub mod entries;
+#[cfg(unix)]
+pub mod host;
 #[cfg(unix)]
 pub mod identity_store;
 #[cfg(all(test, feature = "owner", unix))]
@@ -26,6 +30,7 @@ mod identity_tests;
 pub mod init;
 #[cfg(unix)]
 mod key_file;
+pub mod launch;
 #[cfg(feature = "owner")]
 pub mod paper_card;
 #[cfg(all(feature = "owner", unix))]
@@ -36,5 +41,5 @@ pub mod root_payload;
 pub mod root_signer;
 #[cfg(all(test, unix))]
 mod test_support;
-#[cfg(all(feature = "owner", unix))]
+#[cfg(unix)]
 mod unlock;

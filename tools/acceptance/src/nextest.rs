@@ -186,6 +186,21 @@ fn exact(value: &str) -> String {
         .collect()
 }
 
+/// A test is stopped after `period * terminate_after` seconds: ten minutes, or
+/// thirty for a heavy run, whose rows may include one that waits the host's
+/// ten-minute idle exit for real (P6 part 3).
+fn slow_timeout(heavy: bool) -> (u32, u32) {
+    (60, if heavy { 30 } else { 10 })
+}
+
+fn config_text(report: &Path, name: &str, heavy: bool) -> Result<String> {
+    let (period, terminate_after) = slow_timeout(heavy);
+    Ok(format!(
+        "[profile.default]\nslow-timeout = {{ period = \"{period}s\", terminate-after = {terminate_after} }}\n[profile.default.junit]\npath = {}\nreport-name = \"{name}\"\n",
+        serde_json::to_string(report)?
+    ))
+}
+
 pub fn run(root: &Path, target: &Path, build: &Build, keys: &BTreeSet<Key>) -> Result<Run> {
     let filter = keys
         .iter()
@@ -212,13 +227,7 @@ pub fn run(root: &Path, target: &Path, build: &Build, keys: &BTreeSet<Key>) -> R
     owner.lock()?;
     let config = dir.join("nextest.toml");
     let path = dir.join("report.xml");
-    fs::write(
-        &config,
-        format!(
-            "[profile.default]\nslow-timeout = {{ period = \"60s\", terminate-after = 10 }}\n[profile.default.junit]\npath = {}\nreport-name = \"{name}\"\n",
-            serde_json::to_string(&path)?
-        ),
-    )?;
+    fs::write(&config, config_text(&path, &name, build.heavy)?)?;
     let start = fs::metadata(&config)?.modified()?;
     let result = command(root, "run", build)
         .arg("--tool-config-file")
@@ -356,6 +365,25 @@ fn report(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn heavy_runs_get_thirty_minutes_and_ordinary_runs_ten() {
+        let report = Path::new("/tmp/report.xml");
+        let seconds = |heavy| {
+            let text = config_text(report, "n", heavy).unwrap();
+            let value: toml::Table = text.parse().unwrap();
+            let timeout = &value["profile"]["default"]["slow-timeout"];
+            let period: u64 = timeout["period"]
+                .as_str()
+                .unwrap()
+                .trim_end_matches('s')
+                .parse()
+                .unwrap();
+            period * timeout["terminate-after"].as_integer().unwrap() as u64
+        };
+        assert_eq!(seconds(false), 600);
+        assert_eq!(seconds(true), 1800);
+    }
 
     #[test]
     fn junit_requires_fresh_complete_exact_evidence() {

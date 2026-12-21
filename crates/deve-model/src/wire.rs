@@ -133,6 +133,7 @@ mod read;
 mod request;
 mod session;
 mod stream;
+mod text;
 mod write;
 pub use command::CommandCall;
 pub use error::*;
@@ -141,6 +142,7 @@ pub use read::*;
 pub use request::*;
 pub use session::*;
 pub use stream::*;
+pub use text::TextList;
 pub use write::*;
 
 object!(Empty {});

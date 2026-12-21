@@ -5,12 +5,12 @@ use super::*;
 object! { Hello<'a> {
     version: u32 => protocol_version,
     client: ClientInfo<'a>,
-    required_capabilities: Vec<Text<'a>>,
+    required_capabilities: TextList,
 } }
 
-object! { HelloResult<'a> {
+object! { HelloResult {
     version: u32 => result_version,
-    capabilities: Vec<Text<'a>>,
+    capabilities: TextList,
     repo: RepoId,
     instance: Bytes,
     host_key: SignerKey,
