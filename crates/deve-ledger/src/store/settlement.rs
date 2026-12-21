@@ -1,5 +1,7 @@
 //! One signed entry, its delivery trial, and its durable judgment.
 
+#[cfg(feature = "testkit")]
+use super::Point;
 use super::codec::{
     self, Detail, Failing, Form, HeaderOutcome, Outcome, ReceiptOp, RequestKey, RequestRecord,
 };
@@ -146,7 +148,7 @@ impl Store {
         let mut txn = immediate(&self.db)?;
         let savepoint = txn.ephemeral_savepoint()?;
         #[cfg(feature = "testkit")]
-        super::crash::barrier("savepoint", "after");
+        super::crash::barrier(Point::SavepointAfter);
         let settings = Settings {
             versions: &self.versions,
             repo: self.repo,
@@ -232,7 +234,7 @@ impl Store {
             if matches!(record.outcome, Outcome::Rejected { .. }) {
                 trial.write_rejected_seen(&mut rows, key)?;
                 #[cfg(feature = "testkit")]
-                super::crash::barrier("rejected_seen", "after");
+                super::crash::barrier(Point::RejectedSeenAfter);
             }
             let answer = settlement_answer(self.repo, key, header, missing, &rows)?;
             (answer, retained, replicas, None)
@@ -265,10 +267,10 @@ impl Store {
         self.settlement_fault
             .check(super::SettlementFault::BeforeRestore)?;
         #[cfg(feature = "testkit")]
-        super::crash::barrier("restore", "before");
+        super::crash::barrier(Point::RestoreBefore);
         txn.restore_savepoint(savepoint)?;
         #[cfg(feature = "testkit")]
-        super::crash::barrier("restore", "after");
+        super::crash::barrier(Point::RestoreAfter);
         #[cfg(feature = "testkit")]
         self.settlement_fault
             .check(super::SettlementFault::AfterRestore)?;
@@ -281,7 +283,7 @@ impl Store {
             let load = || self.observations.load(load);
             let tree = load()?;
             #[cfg(feature = "testkit")]
-            super::crash::barrier("restore_tree", "install");
+            super::crash::barrier(Point::RestoreTreeInstall);
             self.tree = tree;
         }
         for doc in effects.new_holds {
@@ -300,7 +302,7 @@ pub(super) fn request_lookup(
 ) -> Result<Option<Settlement>> {
     let header = requests::lookup(&rows[Tab::Requests], key)?;
     #[cfg(feature = "testkit")]
-    super::crash::barrier("terminal_lookup", "after");
+    super::crash::barrier(Point::TerminalLookupAfter);
     let Some(header) = header else {
         return Ok(None);
     };

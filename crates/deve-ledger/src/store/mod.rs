@@ -48,8 +48,9 @@ pub use command_cut::{AdmittedHeader, AdmittedKind, CommandCut, CommandReads};
 pub use commits::{Admission, CommitInfo, DeliveryPosition, LiveCut, LiveCutInvalid};
 #[cfg(feature = "testkit")]
 pub use crash::{
-    CrashContent, CrashCut, CrashEvent, StoreInspection, inspect_store_copy, with_commit_failure,
-    with_crash_observer, with_repair_observer,
+    CrashContent, CrashCut, CrashEvent, HookCounts, Point, StoreInspection, inspect_store_copy,
+    take_hook_counts, with_commit_failure, with_crash_observer, with_hook_counts,
+    with_point_observer, with_repair_observer,
 };
 pub use deve_crdt::ReplayError;
 pub use deve_crdt::text::{ChangeSink, FullOrder, SlotRun};
@@ -485,7 +486,7 @@ impl Store {
             responses.extend(slice);
             #[cfg(feature = "testkit")]
             if responses.len() < frames.len() {
-                crash::barrier("queued_slice", "between");
+                crash::barrier(Point::QueuedSliceBetween);
             }
         }
         Ok(responses)
@@ -673,9 +674,10 @@ impl Store {
 fn commit(txn: WriteTransaction) -> Result<()> {
     #[cfg(feature = "testkit")]
     {
-        crash::barrier("commit", "before");
+        let _commit = Point::CommitBegin.enter();
+        crash::barrier(Point::CommitBefore);
         crash::commit(txn)?;
-        crash::barrier("commit", "after");
+        crash::barrier(Point::CommitAfter);
         Ok(())
     }
     #[cfg(not(feature = "testkit"))]

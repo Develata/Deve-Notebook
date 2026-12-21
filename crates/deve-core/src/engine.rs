@@ -75,6 +75,8 @@ impl Engine {
             self.views.miss(commit);
             return Ok(());
         }
+        #[cfg(feature = "testkit")]
+        let _events = crate::Point::EventsBegin.enter();
         let events = match self.views.update(&self.reader, commit) {
             Ok(events) => events,
             Err(error) => {
@@ -160,6 +162,10 @@ impl Engine {
         let RequestForm::Command(method) = &request.form else {
             return Err(CommandError::SignedEntry);
         };
+        #[cfg(feature = "testkit")]
+        if let deve_model::request::Command::DocEdit { .. } = method.command() {
+            command::clear_splices();
+        }
         if let Err(error) = method.command().fields(self.edit_limits.diff.is_some()) {
             return Ok(CommandAnswer::FieldError(error));
         }
@@ -264,6 +270,16 @@ impl Engine {
         self.edit_limits.probes = probes;
     }
 
+    /// Take and reset the store's A3 counters. Enable Options::a3_counting at open.
+    pub fn test_take_a3_counters(&self) -> deve_ledger::store::Counters {
+        self.store.take_a3_counters()
+    }
+
+    /// Snapshot the resident view charges without touching LRU order.
+    pub fn test_cache_charges(&self) -> crate::CacheCharges {
+        self.views.charges()
+    }
+
     /// Replace the clock for subsequent commands.
     pub fn test_set_clock(&mut self, clock: Box<dyn Fn() -> Option<u64> + Send + Sync>) {
         self.clock = clock;
@@ -292,9 +308,15 @@ impl Engine {
         self.skip_commit_info = true;
     }
 
+    /// Record the splices of later `doc.edit`s on this thread, for
+    /// [`Self::test_take_splices`]. Unarmed, edits only count the hook.
+    pub fn test_arm_splices(&mut self) {
+        crate::command::arm_splices();
+    }
+
     /// Take the splices the last `doc.edit` on this thread reached after the
     /// diff and the slide: index, position, length, last start, text. `None` if
-    /// it was refused before them.
+    /// it was refused before them, or if recording is not armed.
     pub fn test_take_splices(&mut self) -> Option<crate::command::Normalized> {
         crate::command::NORMALIZED.take()
     }

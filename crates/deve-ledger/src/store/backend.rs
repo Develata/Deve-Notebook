@@ -1,5 +1,7 @@
 //! Count I/O and observe physical barriers without changing the probed file.
 
+#[cfg(feature = "testkit")]
+use super::Point;
 #[cfg(feature = "store-metrics")]
 use redb::ReadableDatabase;
 use redb::{BackendError, StorageBackend, backends::FileBackend};
@@ -105,6 +107,7 @@ impl ObservedFile {
 
     #[cfg(feature = "testkit")]
     fn observe_header(&self, offset: u64, bytes: &[u8], write: bool) {
+        crate::store::crash::count_hook(|c| c.observe_header += 1);
         // redb 5.0.0, tree_store/page_store/header.rs:46–61, 489–501.
         // A scoped observer can arm after open or on a different writer
         // thread. Track the primary even before arming so its first commit
@@ -142,25 +145,28 @@ impl StorageBackend for ObservedFile {
 
     fn set_len(&self, len: u64) -> Result<(), BackendError> {
         #[cfg(feature = "testkit")]
-        super::crash::barrier("set_len", "before");
+        super::crash::barrier(Point::SetLenBefore);
         self.counts.resizes.fetch_add(1, Relaxed);
         let result = self.inner.set_len(len);
         #[cfg(feature = "testkit")]
-        super::crash::barrier("set_len", "after");
+        super::crash::barrier(Point::SetLenAfter);
         result
     }
 
     fn write(&self, offset: u64, data: &[u8]) -> Result<(), BackendError> {
         #[cfg(feature = "testkit")]
-        let site = if offset != 0 {
-            "write"
+        let (before, after) = if offset != 0 {
+            (Point::WriteBefore, Point::WriteAfter)
         } else if data.starts_with(&[0; 9]) {
-            "header_without_magic"
+            (
+                Point::HeaderWithoutMagicBefore,
+                Point::HeaderWithoutMagicAfter,
+            )
         } else {
-            "header_with_magic"
+            (Point::HeaderWithMagicBefore, Point::HeaderWithMagicAfter)
         };
         #[cfg(feature = "testkit")]
-        super::crash::barrier(site, "before");
+        super::crash::barrier(before);
         self.counts.writes.fetch_add(1, Relaxed);
         self.counts
             .written_bytes
@@ -185,14 +191,14 @@ impl StorageBackend for ObservedFile {
             if result.is_ok() {
                 self.observe_header(offset, data, true);
             }
-            super::crash::barrier(site, "after");
+            super::crash::barrier(after);
         }
         result
     }
 
     fn sync_data(&self) -> Result<(), BackendError> {
         #[cfg(feature = "testkit")]
-        super::crash::barrier("sync_data", "before");
+        super::crash::barrier(Point::SyncDataBefore);
         self.counts.syncs.fetch_add(1, Relaxed);
         let result = self.inner.sync_data();
         #[cfg(feature = "store-metrics")]
@@ -212,7 +218,7 @@ impl StorageBackend for ObservedFile {
             if result.is_ok() {
                 super::crash::synced();
             }
-            super::crash::barrier("sync_data", "after");
+            super::crash::barrier(Point::SyncDataAfter);
         }
         result
     }

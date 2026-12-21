@@ -1,5 +1,7 @@
 //! The delivery log and prefix chain (S1 §4, S2 §5.1).
 
+#[cfg(feature = "testkit")]
+use super::Point;
 use super::bytes::{self, Reader};
 use super::disk::{self, ReadRows, Tab, WriteRows};
 use super::{Clock, DeliveryBudget, Result, StoreError};
@@ -417,7 +419,7 @@ impl Commit {
         let value = writer.finish();
         rows.put(Tab::Delivery, &n.to_be_bytes(), &value)?;
         #[cfg(feature = "testkit")]
-        super::crash::barrier("delivery_row", "after");
+        super::crash::barrier(Point::DeliveryRowAfter);
         rows.put(Tab::Counters, NEXT, &bytes::value(&next.to_be_bytes()))?;
         total = total
             .checked_add(value.len() as u64)

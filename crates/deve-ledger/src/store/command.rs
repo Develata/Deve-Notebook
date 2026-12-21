@@ -1,6 +1,8 @@
 //! The command writer. The caller prepares a deterministic plan at the
 //! writer's cut. Only this module signs through that plan and runs the trial.
 
+#[cfg(feature = "testkit")]
+use super::Point;
 use super::codec::{CommandDetail, Detail, Failing, Form, ReceiptOp, RequestKey};
 use super::command_cut::{CommandCut, CommandReads};
 use super::commits::CommitInfo;
@@ -147,7 +149,7 @@ impl Store {
         let mut txn = immediate(&self.db)?;
         let savepoint = txn.ephemeral_savepoint()?;
         #[cfg(feature = "testkit")]
-        super::crash::barrier("savepoint", "after");
+        super::crash::barrier(Point::SavepointAfter);
         let settings = Settings {
             versions: &self.versions,
             repo: self.repo,
@@ -205,6 +207,8 @@ impl Store {
                     #[cfg(feature = "testkit")]
                     &mut self.settlement_fault,
                 )?;
+                #[cfg(feature = "testkit")]
+                let _info = Point::CommitInfoBegin.enter();
                 let (retained, replicas, info) = engine.finish_settlement(clock, retained)?;
                 (answer, retained, replicas, info)
             }
@@ -256,7 +260,7 @@ impl Store {
 
     fn publish_command_replicas(&mut self, replicas: super::hot::ReturnedText) {
         #[cfg(feature = "testkit")]
-        super::crash::barrier("command_hot", "publish");
+        super::crash::barrier(Point::CommandHotPublish);
         self.hot.publish(replicas);
     }
 }
@@ -284,6 +288,7 @@ pub fn with_command_parked<T>(id: OpId, run: impl FnOnce() -> T) -> T {
 
 #[cfg(feature = "testkit")]
 pub(super) fn forced_parked(id: OpId) -> bool {
+    crate::store::crash::count_hook(|c| c.forced_parked += 1);
     FORCE_PARKED.get() == Some(id)
 }
 
@@ -305,6 +310,8 @@ fn write_command(
     #[cfg(feature = "testkit")] fault: &mut super::testkit::Fault,
 ) -> Result<Settlement> {
     use requests::{StreamedCommand, StreamedState};
+    #[cfg(feature = "testkit")]
+    let _phase = Point::ReceiptBegin.enter();
     let header = match outcome {
         Terminal::Committed {
             occurrences,
@@ -428,6 +435,8 @@ fn run_prepared<'a, P: FramePlan>(
         }
         Prepared::Plan { mut plan, detail } => {
             let mut trial = Trial::preflight(&engine.rows, &plan)?;
+            #[cfg(feature = "testkit")]
+            let _phase = Point::TrialBegin.enter();
             if let Some(error) = trial.run(engine, &mut plan, clock)? {
                 return Ok(Judgment::SignerFailed(error));
             }
@@ -460,6 +469,8 @@ struct Trial {
 
 impl Trial {
     fn preflight(rows: &WriteRows<'_>, plan: &impl FramePlan) -> Result<Self> {
+        #[cfg(feature = "testkit")]
+        let _phase = Point::CommandPreflightBegin.enter();
         let count = plan.frame_count();
         if count == 0 || u32::try_from(count).is_err() {
             return Err(StoreError::StoreCorrupt("command plan frame count"));
@@ -498,10 +509,14 @@ impl Trial {
             if op_id(&body) != *id {
                 return Err(StoreError::StoreCorrupt("command plan changed body"));
             }
+            #[cfg(feature = "testkit")]
+            let sign = Point::SignBegin.enter();
             let signature = match plan.sign(index, &body) {
                 Ok(signature) => signature,
                 Err(error) => return Ok(Some(error)),
             };
+            #[cfg(feature = "testkit")]
+            drop(sign);
             let wire = encode_frame(&body, &signature);
             let parsed =
                 parse_frame(&wire).map_err(|_| StoreError::StoreCorrupt("command frame"))?;

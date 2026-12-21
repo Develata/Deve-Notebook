@@ -1,5 +1,7 @@
 //! Replay membership for one stored event, in the loader's transaction.
 
+#[cfg(feature = "testkit")]
+use super::Point;
 use super::disk::{Key, Rows, Value};
 use super::reach::{Index, Query};
 #[cfg(feature = "testkit")]
@@ -62,7 +64,7 @@ fn settle<T>(
 impl<T: ReadableTable<Key, Value>> ReplayPast for IndexedReplayPast<'_, T> {
     fn contains(&mut self, event: OpId, candidate: OpId) -> std::result::Result<bool, LogCorrupt> {
         #[cfg(feature = "testkit")]
-        super::crash::barrier("replay_index", "before");
+        super::crash::barrier(Point::ReplayIndexBefore);
         let query = Query::new(self.rows, Index::R);
         #[cfg(feature = "testkit")]
         let query = if testkit::counting_load() || testkit::counting_judgment() || profile::active()

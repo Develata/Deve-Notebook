@@ -115,6 +115,8 @@ impl<'a> WriteRows<'a> {
 
     pub(super) fn put(&mut self, tab: Tab, key: &[u8], value: &[u8]) -> Result<()> {
         self.0[tab as usize].insert(key, value)?;
+        #[cfg(all(test, feature = "testkit"))]
+        super::tests::observation::put(tab);
         #[cfg(feature = "store-metrics")]
         if super::metrics_rebuild::counting() && tab.name().starts_with("reach_") {
             super::metrics_rebuild::count(2);
@@ -176,6 +178,8 @@ impl<T: ReadableTable<Key, Value>> Rows<T> {
     }
 
     pub(super) fn is_admitted(&self, id: &OpId) -> Result<bool> {
+        #[cfg(all(test, feature = "testkit"))]
+        super::tests::observation::admission_read();
         Ok(self
             .record(id)?
             .is_some_and(|row| row.state == State::Admitted))

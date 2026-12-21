@@ -15,6 +15,8 @@ thread_local! {
 }
 
 pub(super) fn count(slot: usize) {
+    #[cfg(feature = "testkit")]
+    crate::store::crash::count_hook(|c| c.metrics_rebuild_count += 1);
     if let Some(mut work) = WORK.get() {
         work[slot] += 1;
         WORK.set(Some(work));
@@ -22,6 +24,8 @@ pub(super) fn count(slot: usize) {
 }
 
 pub(super) fn counting() -> bool {
+    #[cfg(feature = "testkit")]
+    crate::store::crash::count_hook(|c| c.metrics_rebuild_counting += 1);
     WORK.get().is_some()
 }
 

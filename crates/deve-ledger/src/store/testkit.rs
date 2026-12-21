@@ -69,6 +69,7 @@ fn fire_view_fault(fault: ViewUpdateFault) -> Result<()> {
 }
 
 pub(super) fn check_live_cut_fault() -> Result<()> {
+    crate::store::crash::count_hook(|c| c.check_live_cut_fault += 1);
     if let Some((ViewUpdatePoint::LiveCut, fault)) = VIEW_UPDATE_FAULT.get() {
         return fire_view_fault(fault);
     }
@@ -76,6 +77,7 @@ pub(super) fn check_live_cut_fault() -> Result<()> {
 }
 
 pub(super) fn check_view_update_fault() -> Result<()> {
+    crate::store::crash::count_hook(|c| c.check_view_update_fault += 1);
     if let Some((ViewUpdatePoint::Entry(n), fault)) = VIEW_UPDATE_FAULT.get() {
         if n == 1 {
             return fire_view_fault(fault);
@@ -230,12 +232,14 @@ impl Observations {
     }
 
     pub(super) fn update(&self, update: impl FnOnce(&mut Counters)) {
+        crate::store::crash::count_hook(|c| c.observations_update += 1);
         if self.enabled && !SUSPENDED.get() {
             update(&mut self.counters.lock().expect("A3 counters"));
         }
     }
 
     pub(super) fn without_counts<T>(&self, f: impl FnOnce() -> T) -> T {
+        crate::store::crash::count_hook(|c| c.observations_without_counts += 1);
         struct Restore<'a>(&'a Cell<bool>, bool);
         impl Drop for Restore<'_> {
             fn drop(&mut self) {
@@ -254,6 +258,7 @@ impl Observations {
         grant: Option<OpId>,
         admitted: bool,
     ) -> Option<JudgmentScope<'_>> {
+        crate::store::crash::count_hook(|c| c.observations_begin_judgment += 1);
         if !self.enabled || SUSPENDED.get() {
             return None;
         }
@@ -266,6 +271,7 @@ impl Observations {
     }
 
     pub(super) fn load<T>(&self, f: impl FnOnce() -> T) -> T {
+        crate::store::crash::count_hook(|c| c.observations_load += 1);
         if !self.enabled || SUSPENDED.get() {
             return f();
         }
@@ -352,6 +358,7 @@ impl Drop for JudgmentScope<'_> {
 }
 
 pub(super) fn dependency_frame(id: OpId) {
+    crate::store::crash::count_hook(|c| c.dependency_frame += 1);
     if SUSPENDED.get() || counting_load() {
         return;
     }
@@ -365,26 +372,32 @@ pub(super) fn dependency_frame(id: OpId) {
 }
 
 pub(super) fn load_frame() {
+    crate::store::crash::count_hook(|c| c.load_frame += 1);
     load_work(|work| work.frames += 1);
 }
 
 pub(super) fn kernel_replay() {
+    crate::store::crash::count_hook(|c| c.kernel_replay += 1);
     load_work(|work| work.ordinary += 1);
 }
 
 pub(crate) fn stored_row_predicate() {
+    crate::store::crash::count_hook(|c| c.stored_row_predicate += 1);
     load_work(|work| work.predicates += 1);
 }
 
 pub(super) fn trusted_replay() {
+    crate::store::crash::count_hook(|c| c.trusted_replay += 1);
     load_work(|work| work.trusted += 1);
 }
 
 pub(super) fn kernel_load_counters(counters: ReplayCounters) {
+    crate::store::crash::count_hook(|c| c.kernel_load_counters += 1);
     load_work(|work| work.kernel = counters);
 }
 
 pub(super) fn replay_past_read(event: OpId, candidate: OpId, query: QueryWork) {
+    crate::store::crash::count_hook(|c| c.replay_past_read += 1);
     let reads = query.op_rows + query.node_rows;
     let question = KernelQuestion {
         event,
@@ -405,6 +418,7 @@ pub(super) fn replay_past_read(event: OpId, candidate: OpId, query: QueryWork) {
 }
 
 pub(super) fn counting_judgment() -> bool {
+    crate::store::crash::count_hook(|counts| counts.counting_judgment += 1);
     JUDGMENT.with_borrow(Option::is_some)
 }
 
@@ -417,6 +431,7 @@ fn dispatch_work(update: impl FnOnce(&mut DispatchWork)) {
 }
 
 pub(super) fn judgment_kernel(before: ReplayCounters, after: ReplayCounters) {
+    crate::store::crash::count_hook(|c| c.judgment_kernel += 1);
     // Difference each source before summing, so a saturated aggregate does
     // not hide walks in a different source.
     use deve_crdt::testkit::PastWalkSteps;
@@ -436,10 +451,12 @@ pub(super) fn judgment_kernel(before: ReplayCounters, after: ReplayCounters) {
 }
 
 pub(super) fn judgment_error(error: &deve_crdt::LogCorrupt) {
+    crate::store::crash::count_hook(|c| c.judgment_error += 1);
     dispatch_work(|work| work.errors.push(*error));
 }
 
 pub(super) fn counting_load() -> bool {
+    crate::store::crash::count_hook(|counts| counts.counting_load += 1);
     LOAD.with_borrow(Option::is_some)
 }
 
@@ -471,6 +488,7 @@ pub(super) struct Fault(Option<SettlementFault>);
 
 impl Fault {
     pub(super) fn check(&mut self, point: SettlementFault) -> Result<()> {
+        crate::store::crash::count_hook(|c| c.fault_check += 1);
         if self.0 == Some(point) {
             self.0 = None;
             return Err(StoreError::InjectedSettlementFault(point));
@@ -484,6 +502,7 @@ thread_local! {
 }
 
 pub(super) fn chunk_access() {
+    crate::store::crash::count_hook(|c| c.chunk_access += 1);
     CHUNK_ACCESSES.with(|n| n.set(n.get() + 1));
 }
 

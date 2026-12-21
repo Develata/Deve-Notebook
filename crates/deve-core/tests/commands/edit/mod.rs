@@ -3,6 +3,7 @@ use deve_core::{DocumentPage, SnapshotPage, diff::DiffLimits};
 use deve_model::request::{EditInput, Splice};
 
 mod detail;
+mod observation;
 mod state;
 mod text;
 mod trial;

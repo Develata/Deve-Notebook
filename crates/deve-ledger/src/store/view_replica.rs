@@ -267,6 +267,8 @@ pub(super) fn load_text<T: ReadableTable<Key, Value>>(
     frontier: &Frontier,
     branch: BranchId,
 ) -> Result<Option<(TextView, ViewReplayWork)>> {
+    #[cfg(feature = "testkit")]
+    let _load = super::Point::ViewLoadBegin.enter();
     let mut replica = EgWalkerText::new();
     let mut totals = Some(Limits::uniform(0));
     let work = load(
@@ -300,6 +302,8 @@ pub(super) fn load_tree<T: ReadableTable<Key, Value>>(
     frontier: &Frontier,
     branch: BranchId,
 ) -> Result<Option<(TreeView, ViewReplayWork)>> {
+    #[cfg(feature = "testkit")]
+    let _load = super::Point::ViewLoadBegin.enter();
     let mut replica = MoveTree::default();
     let mut totals = Some(Limits::uniform(0));
     let work = load(
@@ -352,6 +356,8 @@ fn load<T: ReadableTable<Key, Value>>(
         return Ok(Some(work));
     }
     let query = Query::new(rows, Index::L);
+    #[cfg(feature = "testkit")]
+    let _replay = super::Point::ViewReplayBegin.enter();
     engine::log(rows, versions, target, |decoded| {
         work.scanned += 1;
         for &head in frontier.iter() {
