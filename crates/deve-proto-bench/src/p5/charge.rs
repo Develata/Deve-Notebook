@@ -121,6 +121,13 @@ fn calibrate<T>(value: T, estimate: u64) -> Result<Value> {
 fn tree(case: Case, n: usize) -> Result<Value> {
     let mut s = Setup::new(case, false)?;
     s.nodes(n, false)?;
+    s.flush()?;
+    // Before the engine opens: fewer trees are live than at the calibration
+    // below, and two more scans of the tree log follow before any window.
+    let judging = s.store.metrics_reader().load_judging_tree()?;
+    ensure!(judging == *s.store.test_tree(), "not the judging tree");
+    let judging_bytes = freed(judging);
+    ensure!(judging_bytes > 0);
     let head = s.tree;
     let mut h = s.open(case, None)?;
     let reader = h.e.test_reader();
@@ -132,12 +139,6 @@ fn tree(case: Case, n: usize) -> Result<Value> {
     ensure!(maps.0.len() == n);
     let map_bytes = freed(maps);
     let size = calibrate(view, u64::try_from(charge)?)?;
-    // Loaded once the view is freed, so the run's peak does not rise.
-    let store = h.e.test_store();
-    let judging = store.metrics_reader().load_judging_tree()?;
-    ensure!(judging == *store.test_tree(), "not the judging tree");
-    let judging_bytes = freed(judging);
-    ensure!(judging_bytes > 0);
     let limit = NonZeroUsize::new(case.size(4096, 4)).unwrap();
     let mut pages = Report::default();
     let mut cursor = None;

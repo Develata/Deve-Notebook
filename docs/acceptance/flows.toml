@@ -4440,7 +4440,7 @@ external = { artifact = "target/acceptance/{source_sha}/p5/nv1.json", fields = [
 
 [[flows]]
 id = "engine_cache_charge_measurement"
-outcome = "Running the pinned charge workload records calibrated charges and joint peaks for growing documents, the resident tree and multi-branch updates."
+outcome = "Running the pinned charge workload records calibrated charges and joint peaks for growing documents, the judging tree and the resident `MAIN` tree apart, and multi-branch updates."
 surface = "engine"
 audience = "both"
 phase = "2"

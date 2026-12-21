@@ -433,6 +433,8 @@ fn p5_charge_smoke() {
                 "{name}: no {copy} tree size"
             );
             assert_eq!(*size, case(&v, name)[copy]);
+            // Only the MAIN view has a charge, so one copy cannot stand for both.
+            assert_eq!(size["charge_bytes"].is_u64(), copy == "main");
         }
     }
     assert_eq!(

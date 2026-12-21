@@ -362,10 +362,8 @@ impl MetricsReader {
     /// Loads a separate cold copy of the judging tree from one committed
     /// snapshot. Dropping the result frees its own heap.
     pub fn load_judging_tree(&self) -> Result<MoveTree> {
-        self.0.read_txn_with(
-            || (),
-            |txn, ()| engine::load_tree(&ReadRows::read(txn)?, &self.0.versions, Target::Tree),
-        )
+        self.0
+            .read(|rows| engine::load_tree(rows, &self.0.versions, Target::Tree))
     }
 
     fn read_text<T>(
