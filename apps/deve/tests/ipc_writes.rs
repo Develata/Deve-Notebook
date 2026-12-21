@@ -1012,7 +1012,7 @@ fn ipc_edit_builder_defect() {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let host = f.start_with(|_, env| {
             env.tune_engine = Some(Box::new(move |engine| {
-                engine.test_set_diff_limits(deve_core::diff::DiffLimits::for_tests(10, 100));
+                engine.test_enable_whole_text();
                 engine.test_fail_next_diff_check();
                 assert!(tx.send(engine.test_reader()).is_ok());
             }));

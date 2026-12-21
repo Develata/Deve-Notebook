@@ -265,13 +265,14 @@ impl Engine {
         limits: crate::diff::DiffLimits,
     ) -> Result<Self> {
         let mut engine = Self::new(store, directory, view_budget, signer, clock)?;
-        engine.test_set_diff_limits(limits);
+        engine.edit_limits.diff = Some(limits);
         Ok(engine)
     }
 
-    /// Enable whole-text edits with the supplied diff limits for tests.
-    pub fn test_set_diff_limits(&mut self, limits: crate::diff::DiffLimits) {
-        self.edit_limits.diff = Some(limits);
+    /// Enable whole-text edits with small fixed limits. A caller outside this
+    /// crate cannot choose limits here, since no file under `apps/` may.
+    pub fn test_enable_whole_text(&mut self) {
+        self.edit_limits.diff = Some(crate::diff::DiffLimits::for_tests(10, 100));
     }
 
     /// Test seam: make the next whole-text edit to reach the builder's
@@ -339,7 +340,7 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{DeviceSignError, diff::DiffLimits};
+    use crate::DeviceSignError;
     use deve_ledger::{Descriptor, public_key, repo_id};
 
     struct UnusedSigner;
@@ -372,7 +373,7 @@ mod tests {
         )
         .unwrap();
         assert!(!engine.accepts_whole_text());
-        engine.test_set_diff_limits(DiffLimits::for_tests(10, 100));
+        engine.test_enable_whole_text();
         assert!(engine.accepts_whole_text());
     }
 }
