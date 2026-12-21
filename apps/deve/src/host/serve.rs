@@ -29,6 +29,7 @@ pub(super) struct Server<'a> {
     pub context: Context,
     pub admission: Admission,
     pub peer_uid: fn(&UnixStream) -> io::Result<u32>,
+    pub challenge: fn(&mut [u8; 32]) -> io::Result<()>,
     pub worker: &'a mut Worker,
     pub log: &'a Log,
     pub stop: oneshot::Receiver<()>,
@@ -149,9 +150,9 @@ impl Server<'_> {
                     };
                     queue.hooks.reached(Point::Reserved);
                     let mut context = self.context.clone();
-                    if let Err(e) = getrandom::getrandom(&mut context.challenge.0) {
+                    if let Err(e) = (self.challenge)(&mut context.challenge.0) {
                         drop(listener);
-                        break Err(io::Error::other(e));
+                        break Err(e);
                     }
                     next += 1;
                     let conn = next;

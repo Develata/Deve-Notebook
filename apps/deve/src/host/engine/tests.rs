@@ -1,4 +1,6 @@
 //! Real worker and protocol driver over in-memory byte streams.
+#[path = "../../../tests/common/grant.rs"]
+mod grant;
 mod requests;
 
 use super::*;
@@ -11,8 +13,7 @@ use deve_ledger::{
     store::{Options, RequestStatus as Status, SettlementFault, Store},
 };
 use deve_model::{
-    ActorId, ActorKind, AuthorEntry, BranchId, Caps, Frontier, Grant, IntentId, NodeId, Op, OpId,
-    Payload, ProposalScope, Target,
+    BranchId, Frontier, IntentId, NodeId, OpId,
     json::{Encode, Outgoing},
     request::{Command, CommandBase, CommandV1, RequestForm, RequestV1},
 };
@@ -114,33 +115,7 @@ impl Db {
     }
 
     fn grant(&self, id: u8, parents: Frontier) -> Vec<u8> {
-        let body = deve_ledger::encode(&Op {
-            rules: deve_ledger::RULES_V1,
-            repo: self.context.repo,
-            target: Target::Repository,
-            branch: BranchId::MAIN,
-            signer: self.context.root_key,
-            author: ActorId::ROOT,
-            grant: None,
-            intent: IntentId([id; 16]),
-            parents,
-            auth_deps: Frontier::root(),
-            payload: Payload::Grant(Grant {
-                grantee: self.context.host_key,
-                authors: vec![AuthorEntry {
-                    actor: ActorId([3; 32]),
-                    kind: ActorKind::Person,
-                    label: "Alice".into(),
-                }],
-                main: true,
-                proposals: ProposalScope::Any,
-                caps: Caps(Caps::ALL_V1),
-                lease_term: 0,
-                enrolment: None,
-                label: "device".into(),
-            }),
-        });
-        deve_ledger::encode_frame(&body, &deve_ledger::sign_op(&[9; 32], &body))
+        grant::grant(self.context.repo, self.context.host_key, id, parents)
     }
 
     fn entry(&self, id: u8, frame: &[u8]) -> EntrySubmit {
@@ -156,7 +131,7 @@ impl Db {
 
     fn command(&self, id: u8, cmd: Command<'static>) -> Call<'static> {
         let repo = self.context.repo;
-        let command = CommandV1::new(ActorId([3; 32]), cmd).unwrap();
+        let command = CommandV1::new(grant::AUTHOR, cmd).unwrap();
         let digest = RequestV1 {
             repo,
             form: RequestForm::Command(command.clone()),

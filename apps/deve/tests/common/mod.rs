@@ -1,4 +1,7 @@
 //! Shared store, product process and pipe fixtures.
+#[allow(dead_code)]
+pub mod host;
+
 use deve_app::{device::DeviceKey, endpoint::SocketName};
 use deve_ledger::{
     Descriptor,
@@ -159,6 +162,10 @@ impl Fixture {
     }
 
     pub fn empty() -> Self {
+        Self::empty_for(&descriptor())
+    }
+
+    fn empty_for(desc: &Descriptor) -> Self {
         let base = tempfile::tempdir_in("/tmp").unwrap();
         mode(base.path(), 0o700);
         let store = base.path().join("store");
@@ -167,7 +174,6 @@ impl Fixture {
         private(&store);
         private(&run);
         DeviceKey::open_or_create(&device).unwrap();
-        let desc = descriptor();
         let repo = deve_ledger::repo_id(&desc.root_key, &desc.nonce);
         Self {
             base,
@@ -179,7 +185,11 @@ impl Fixture {
     }
 
     pub fn create(&self, options: Options<'_>) {
-        Store::create(&self.store, &descriptor(), self.repo, options, &|| Some(1))
+        self.create_with(&descriptor(), options);
+    }
+
+    fn create_with(&self, desc: &Descriptor, options: Options<'_>) {
+        Store::create(&self.store, desc, self.repo, options, &|| Some(1))
             .unwrap()
             .close()
             .unwrap();

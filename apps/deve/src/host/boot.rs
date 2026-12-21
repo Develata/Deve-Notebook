@@ -131,7 +131,10 @@ pub(super) fn run(config: Config, env: Env, pipe: &mut Pipe) -> Result<(), RunEr
         store,
         &store_dir,
         0,
-        Box::new(device),
+        match env.wrap_signer {
+            Some(wrap) => wrap(device),
+            None => Box::new(device),
+        },
         Box::new(move || command_clock()),
     )
     .map_err(store_failure)?;
@@ -203,6 +206,7 @@ pub(super) fn run(config: Config, env: Env, pipe: &mut Pipe) -> Result<(), RunEr
         config,
         admission,
         peer_uid: env.peer_uid,
+        challenge: env.challenge,
         worker: &mut worker,
         log: &log,
         stop,
