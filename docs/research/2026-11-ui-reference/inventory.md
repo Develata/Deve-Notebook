@@ -174,7 +174,7 @@ Penpot 参考稿的文字版：每块界面有哪些控件、触发什么动作�
 
 ### 自绘外壳的设计参考【定 D88】
 
-桌面栈仍按 ADR 0020。CPUI 和其他自绘界面框架都不作依赖；只学设计，做到对应部分时可以读它们的实现。它们的组件和各自的布局、状态、动画绑在一起，所以不单拆组件来搬。
+桌面栈仍按 ADR 0020，组件由我们自己设计、自己绘制，这样更贴合本产品，也更好看。CPUI 和其他界面框架都不作依赖；只学设计与架构，做到对应部分时可以读它们的实现。它们的组件和各自的布局、状态、动画绑在一起，所以不单拆组件来搬。
 
 | 什么时候看 | 看什么 | 位置 |
 |---|---|---|
@@ -182,10 +182,17 @@ Penpot 参考稿的文字版：每块界面有哪些控件、触发什么动作�
 | 6a，以及浏览器形态（O2） | iOS 的文本输入；canvas 界面在浏览器里怎样组字 | GPUI：`crates/gpui_platform_ios/src/ios/text_input.rs`、`crates/gpui_platform_web/src/ime_mirror.rs` |
 | 6b 外壳 | 弹出层、菜单、目录树、虚拟列表、提示的交互细节；焦点去向与读屏的测试 | CPUI `v0.4.3`：`crates/cpui/src/ui/`、`crates/cpui/tests/integration/`；组件目录 https://cpui.io/zh-cn/components/ |
 | 6b 外壳 | 可停靠面板、分栏的布局与拖动 | GPUI Kit：`crates/base/src/dock/` |
+| 6a 渲染、6b 外壳 | 只重画变化的区域 | cairn-ui：`crates/cairn-ui-render/src/skia.rs`、`crates/cairn-ui/src/tree.rs`；Iced：`graphics/src/damage.rs` |
+| 6a 编辑区 | 组字事件、文本选区、读屏能读到的文本 | egui：`crates/egui/src/data/input/ime_event.rs`、`crates/egui/src/text_selection/`；Iced：`core/src/input_method.rs`、`widget/src/text_editor.rs` |
+| 6b 外壳 | 保留式组件树怎样分阶段处理事件、布局、绘制与无障碍；虚拟滚动 | Masonry（在 Xilem 仓库）：`masonry_core/src/passes/`、`masonry/src/widgets/virtual_scroll.rs` |
+| 6b 外壳 | 编辑器类应用的响应式更新与虚拟列表 | Floem：`crates/reactive/src/`、`examples/virtual_list/`、`examples/editor/` |
+| 6b、7、8 | 同一套界面覆盖桌面、网页与移动端；自有文字管线 | Makepad：`platform/src/os/`、`draw/src/text/` |
 
-- 版本（2026-12-21 查）：CPUI `v0.4.3`（`1ae45c625a4f63c00e7c4814a406711393dda7bc`）、GPUI `a923622dad256b17ee2b95f64d7d847f510754cd`、GPUI Kit `583d0e22bb34e6f215dc55a0c04407766da0ef38`，三者的源码都是 Apache-2.0。这里只核对了许可证与文件位置，还没有运行，也没有评估代码质量。
+- 版本（2026-12-21 查）：CPUI `v0.4.3`（`1ae45c625a4f63c00e7c4814a406711393dda7bc`）、GPUI `a923622dad256b17ee2b95f64d7d847f510754cd`、GPUI Kit `583d0e22bb34e6f215dc55a0c04407766da0ef38`，三者的源码都是 Apache-2.0。cairn-ui `8dc6ccc3b2802d9369ec5abe947df12213cdc951`、egui `74e4dac7ac472446af76e8e6ec85581bb777fdfb`，都是 MIT 或 Apache-2.0 任选；Xilem `1d3c28180377af3482bfabdd34382b91c20b40da`，Apache-2.0；Iced `1778a675d3183f40c2e7cc2ab3234fe03cdba734`、Floem `81577cd491ba28b22dadd6b3b86c08b558f69adb`、Makepad `15cf31c3a0f67f762acf7c382b8322554b6415d3`，MIT。这里只核对了许可证与文件位置，还没有运行，也没有评估代码质量。
+- cairn-ui 用的底层库和 ADR 0020 相同（winit、softbuffer、tiny-skia、cosmic-text），代码也少，最容易对照。但它很不成熟：只支持 Windows，2026-10-28 建库，11-01 之后没有更新；默认经 OpenGL 上屏，软件上屏是后备。
+- Slint 有软件渲染器和局部重画的测试，但框架代码只有 GPL-3.0、免版税和商业三种许可，所以按 GPL 对待：看它的文档和示例（MIT），不对着框架源码照写。
 - 与本仓库的差别：CPUI 是即时模式，用自己的文字引擎；Android 输入法靠 Java 源码，而 ADR 0020 的目标是不写 Java；浏览器不在它的支持范围内。
-- 其他好的自绘外壳同样可以参考，用到时先查许可证，再加进这张表。GPL 的不对着源码照写，包括 Zed 编辑器本体和 0.2.0 起的 winc。
+- 其他好的自绘外壳同样可以参考，用到时先查许可证，再加进这张表。GPL 的不对着源码照写，包括 Zed 编辑器本体、Slint 框架和 0.2.0 起的 winc。
 - 确实要移植某一段代码时，写进当时的工作项，并按上面 winc 那条附上许可证与 NOTICE、写明来源。
 
 ## 需要逐个画出的状态
