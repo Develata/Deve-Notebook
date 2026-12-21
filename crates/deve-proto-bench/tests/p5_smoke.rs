@@ -159,8 +159,48 @@ fn check_contract(scenario: &str, v: &Value) {
             .max()
             .unwrap()
     };
-    if matches!(scenario, "diff" | "peaks" | "hidden_order") {
-        assert_eq!(v["allocator_peak"], max("allocator_run_peak_bytes"));
+    assert_eq!(
+        v["allocator_run_peak_including_setup"],
+        max("allocator_run_peak_bytes")
+    );
+    if matches!(scenario, "diff" | "peaks" | "hidden_order" | "charge") {
+        let mut maximum = 0;
+        for c in cases.iter().filter(|c| c["case"] != "traces") {
+            let mut windows = Vec::new();
+            match scenario {
+                "diff" => windows.push(&c["command"]),
+                "hidden_order" => windows.extend([&c["refusal"], &c["merge"]]),
+                "charge" if c.get("nodes").is_some() => windows.extend([
+                    &c["move"],
+                    &c["undo"],
+                    &c["invisible_move"],
+                    &c["rollback"]["trial"],
+                ]),
+                "charge" => windows.push(&c["commit"]),
+                "peaks" if c["case"] == "tree_restore" => windows.push(&c["trial"]),
+                "peaks" if c["case"] == "delete" => {
+                    for step in ["delete", "undo", "redo"] {
+                        windows.extend([&c[step]["command"], &c[step]["receipt"]["reads"]]);
+                    }
+                    windows.push(&c["cold"]["load"]);
+                }
+                "peaks" => windows.extend([&c["command"], &c["receipt"]["reads"]]),
+                _ => unreachable!(),
+            }
+            let peak = windows
+                .iter()
+                .map(|r| r["whole"]["peak_bytes"].as_u64().unwrap())
+                .max()
+                .unwrap();
+            assert!(peak > 0 && peak <= c["allocator_run_peak_bytes"].as_u64().unwrap());
+            maximum = maximum.max(peak);
+            if scenario == "charge" {
+                assert_eq!(v["allocation_peaks"][c["case"].as_str().unwrap()], peak);
+            }
+        }
+        if scenario != "charge" {
+            assert_eq!(v["allocator_peak"], maximum);
+        }
     }
     if matches!(scenario, "diff" | "peaks") {
         let source = if cfg!(target_os = "macos") {
@@ -291,6 +331,45 @@ fn p5_a3_forced_cold_fails() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("warm replay/log read"));
 }
+
+fn reject_mutant(scenario: &str, mutant: &str, message: &str) {
+    let path = std::env::temp_dir().join(format!("p5-{}-{mutant}.json", std::process::id()));
+    assert!(!path.exists());
+    let mut cmd = binary();
+    cmd.args([scenario, "--smoke", "--seed", "182", "--mutant", mutant]);
+    if scenario == "diff" {
+        cmd.arg("--grid");
+    }
+    let out = cmd.arg("--out").arg(&path).output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(err.contains(message), "{err}");
+    assert!(!path.exists());
+}
+
+#[test]
+fn p5_a3_warmup_read_fails() {
+    reject_mutant(
+        "a3",
+        "warmup-read",
+        "warm replay/log read at append 0 (warmup=1)",
+    );
+}
+
+#[test]
+fn p5_a3_one_cold_load_fails_stale_count() {
+    reject_mutant("a3", "drop-stale", "stale loads 2 != measured appends 3");
+}
+
+#[test]
+fn p5_diff_grid_rejects_short_search() {
+    reject_mutant(
+        "diff",
+        "cap-w",
+        "D_max=16 W_max=100: shifted reached W=99 (WMax)",
+    );
+}
+
 #[test]
 fn p5_charge_smoke() {
     let v = smoke("charge", &[], None);
@@ -321,10 +400,6 @@ fn p5_charge_smoke() {
         v["joint_peak"]["tree-15"],
         tree["rollback"]["trial"]["whole"]["peak_bytes"]
     );
-    assert_eq!(
-        v["allocation_peaks"]["tree-15"],
-        tree["allocator_run_peak_bytes"]
-    );
     assert_eq!(tree["exported"], 15);
     assert_eq!(tree["tree_list"]["elapsed_ns"]["count"], 4);
     assert_eq!(tree["rollback"]["trial"]["tree_restores"], 1);
@@ -333,6 +408,10 @@ fn p5_charge_smoke() {
 #[test]
 fn p5_peaks_smoke() {
     let v = smoke("peaks", &[], None);
+    let repeated = case(&v, "repeated_missing");
+    assert_eq!(repeated["missing_source"], "paged");
+    assert!(repeated["receipt"]["pages"].as_u64().unwrap() > 1);
+    assert_eq!(repeated["missing_repetitions"], repeated["splices"]);
     assert_eq!(
         v["tree_rebuild_time"],
         case(&v, "tree_restore")["trial"]["phases"]["TreeRebuild"]["ns"]
@@ -432,14 +511,68 @@ fn p5_diff_grid_and_trace_hash() {
     std::fs::remove_dir(dir.join("traces")).unwrap();
     std::fs::remove_dir(dir).unwrap();
     assert_eq!(v["candidates"].as_array().unwrap().len(), 9);
-    assert_eq!(v["samples"], 9 + 9 * 3);
+    assert_eq!(v["samples"], 18 + 9 * 3);
+    let mut pairs = BTreeSet::new();
     for row in v["candidates"].as_array().unwrap() {
         assert_eq!(row["edits"], 3);
         assert_eq!(row["fallback_share"], 0.0);
         assert!(row["joint_writer_hold_ns"].is_u64());
         let d = row["D_max"].as_u64().unwrap();
         let w = row["W_max"].as_u64().unwrap();
+        assert!(pairs.insert((d, w)));
+        assert!([16, 48, 160].contains(&d) && [100, 1000, 10000].contains(&w));
         assert_eq!(row["rounds_bytes"], 4 * w.min((d + 1) * (d + 2) / 2));
+        let shifted = case(&v, &format!("shifted-{d}-{w}"));
+        assert_eq!(shifted["trace"]["W"], w);
+        assert_eq!(shifted["trace"]["reason"], "WMax");
+        assert!(shifted["trace"]["d_stop"].as_u64().unwrap() < 8);
+        assert_eq!(shifted["working_bound_exceeded"], false);
+        assert_eq!(row["W_reached"], w);
+        assert_eq!(row["stop_reason"], "WMax");
+        let joint = case(&v, &format!("joint-{d}-{w}"));
+        for c in [shifted, joint] {
+            let phases = &c["command"]["phases"];
+            let middles = &phases["DiffMiddles"];
+            let peak = middles["peak_bytes"].as_u64().unwrap();
+            let entry = peak - middles["peak_growth_bytes"].as_u64().unwrap();
+            assert_eq!(
+                c["working_peak_bytes"],
+                peak.max(phases["DiffSearch"]["peak_bytes"].as_u64().unwrap()) - entry
+            );
+        }
+        let slowest = [shifted, joint]
+            .into_iter()
+            .filter(|c| c["trace"]["reason"] == "WMax" && c["trace"]["W"] == w)
+            .map(|c| {
+                c["command"]["phases"]["DiffSearch"]["exclusive_ns"]
+                    .as_u64()
+                    .unwrap()
+            })
+            .max()
+            .unwrap();
+        assert_eq!(row["worst_search_ns"], slowest);
+        for stat in std::iter::once(row).chain(row.get("slowest_observed")) {
+            let c = case(&v, stat["case"].as_str().unwrap());
+            let search = &c["command"]["phases"]["DiffSearch"];
+            assert_eq!(stat["worst_search_ns"], search["exclusive_ns"]);
+            assert_eq!(stat["search_allocator_peak_bytes"], search["peak_bytes"]);
+            assert_eq!(
+                stat["command_allocator_peak_bytes"],
+                c["command"]["whole"]["peak_bytes"]
+            );
+            assert_eq!(stat["W_reached"], c["trace"]["W"]);
+            assert_eq!(stat["stop_reason"], c["trace"]["reason"]);
+            let unit = search["exclusive_ns"].as_f64().unwrap() / c["trace"]["W"].as_f64().unwrap();
+            assert!((stat["ns_per_W"].as_f64().unwrap() - unit).abs() < 1e-8);
+            let bound = row["rounds_bytes"].as_u64().unwrap()
+                + 4 * (c["base_bytes"].as_u64().unwrap() + c["draft_bytes"].as_u64().unwrap());
+            assert_eq!(stat["working_bound_bytes"], bound);
+            assert_eq!(stat["working_peak_bytes"], c["working_peak_bytes"]);
+            assert_eq!(
+                stat["working_bound_exceeded"],
+                c["working_peak_bytes"].as_u64().unwrap() > bound
+            );
+        }
     }
 }
 #[test]

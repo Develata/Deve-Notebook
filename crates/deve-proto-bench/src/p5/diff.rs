@@ -17,20 +17,25 @@ const SHAPES: [&str; 10] = [
     "precheck", "sparse", "blocks", "snake", "one", "forced_d", "forced_w", "joint", "largest",
     "control",
 ];
-fn pairs(grid: bool) -> Vec<(u32, u64)> {
+fn pairs(grid: bool, smoke: bool) -> Vec<(u32, u64)> {
     if !grid {
         return vec![(3000, 10_000_000)];
     }
-    [1000, 3000, 10000]
-        .into_iter()
-        .flat_map(|d| [1_000_000, 10_000_000, 100_000_000].map(|w| (d, w)))
-        .collect()
+    let (ds, ws) = if smoke {
+        ([16, 48, 160], [100, 1_000, 10_000])
+    } else {
+        ([1000, 3000, 10000], [1_000_000, 10_000_000, 100_000_000])
+    };
+    ds.into_iter().flat_map(|d| ws.map(|w| (d, w))).collect()
 }
 pub(super) fn cases(grid: bool, smoke: bool) -> Vec<String> {
     let mut names = Vec::new();
-    for (d, w) in pairs(grid) {
+    for (d, w) in pairs(grid, smoke) {
+        if grid {
+            names.push(format!("shifted-{d}-{w}"));
+        }
         for shape in SHAPES {
-            // The separate smoke invocation without --grid covers all shapes.
+            // The plain smoke invocation covers the fixed shapes.
             if smoke && grid && shape != "joint" {
                 continue;
             }
@@ -47,6 +52,18 @@ pub(super) fn cases(grid: bool, smoke: bool) -> Vec<String> {
 fn evidence(t: &Trace) -> Value {
     json!({"reason":format!("{:?}",t.reason),"d":t.d,"d_stop":t.d_stop,"k_stop":t.k_stop,"W":t.w})
 }
+
+// a^n -> b^k a^n c^k. Neither end trims. At d=k+t, diagonal t-k,
+// t=0..k-1, down reaches (t,k). The competing right predecessor
+// already exhausted a (or is absent at t=0). Thus n-t matches are
+// charged afresh. Length difference 2k prevents success in these rounds.
+fn shifted(k: usize, w: u64) -> (String, String) {
+    let n = (w as usize).div_ceil(k) + k;
+    let base = "a".repeat(n);
+    let draft = format!("{}{base}{}", "b".repeat(k), "c".repeat(k));
+    (base, draft)
+}
+
 pub(super) fn run(case: Case) -> Result<Value> {
     if case.name == "traces" {
         return traces(case);
@@ -61,11 +78,13 @@ pub(super) fn run(case: Case) -> Result<Value> {
     if shape == "forced_w" {
         w = 2;
     }
-    let limits = DiffLimits::for_tests(d, w);
+    let cap = shape == "shifted" && case.mutant == Some("cap-w");
+    let limits = DiffLimits::for_tests(d, w - u64::from(cap));
     let legal = case.size(16_777_216 - 187, 128);
     let large = case.size(16_000_000, 96);
     let replace = |n| ("a".repeat(n), "b".repeat(n));
     let (base, draft) = match shape {
+        "shifted" => shifted(case.size(128, 4), w),
         "precheck" => ("a".repeat(case.size(32 << 20, d as usize + 10)), "b".into()),
         "sparse" | "snake" => {
             let mid = "z".repeat(if shape == "sparse" { legal - 2 } else { large });
@@ -87,6 +106,12 @@ pub(super) fn run(case: Case) -> Result<Value> {
     // Unicode input and limits, before creating the store or timing the command.
     let trace = diff_v1(base.as_str(), &draft, limits)?.trace;
     match shape {
+        "shifted" => ensure!(
+            trace.w == w && trace.reason == StopReason::WMax,
+            "D_max={d} W_max={w}: shifted reached W={} ({:?})",
+            trace.w,
+            trace.reason
+        ),
         "forced_d" => ensure!(trace.reason == StopReason::DMax),
         "forced_w" => ensure!(trace.reason == StopReason::WMax),
         "precheck" => ensure!(trace.reason == StopReason::Precheck),
@@ -109,9 +134,26 @@ pub(super) fn run(case: Case) -> Result<Value> {
     );
     ensure!(h.e.test_command_reads().fed > 0, "base not replayed");
     let rounds = (u64::from(d) + 1) * (u64::from(d) + 2) / 2;
+    // All synthetic cases are ASCII. Both ends differ whenever the
+    // middles are materialized, so each byte becomes one four-byte scalar.
+    let working = report.diff_working_peak();
+    ensure!(
+        working.is_some() == (trace.reason != StopReason::Precheck),
+        "diff phase coverage disagrees with trace for {shape}"
+    );
+    let bound = 4 * (w.min(rounds) + (len + draft.len()) as u64);
+    let exceeded = working.map(|bytes| bytes as u64 > bound);
+    if shape == "shifted" && w == 100_000_000 {
+        ensure!(
+            exceeded == Some(false),
+            "shifted working peak {working:?} missing or exceeds {bound} bytes"
+        );
+    }
     Ok(
         json!({"shape":shape,"base_bytes":len,"draft_bytes":draft.len(),"D_max":d,"W_max":w,
         "rounds_bytes":4*w.min(rounds),"trace":evidence(&trace),"trace_source":"separate diff_v1",
+        "working_peak_bytes":working,"working_bound_bytes":working.map(|_|bound),
+        "working_bound_exceeded":exceeded,
         "command":report.value(),"op_count":r.op_count}),
     )
 }
@@ -132,7 +174,7 @@ fn traces(case: Case) -> Result<Value> {
     }
     files.sort();
     let mut inputs = json!({});
-    let grid = pairs(case.grid);
+    let grid = pairs(case.grid, case.smoke);
     let mut stats: Vec<_> = grid
         .iter()
         .map(|_| (0usize, Vec::new(), super::run::Report::default()))
@@ -198,7 +240,28 @@ fn traces(case: Case) -> Result<Value> {
         "pairs":rows}),
     )
 }
-pub(super) fn summary(results: &[Value]) -> Value {
+fn search_stats(case: &Value) -> Result<Value> {
+    let search = &case["command"]["phases"]["DiffSearch"];
+    let ns = search["exclusive_ns"]
+        .as_u64()
+        .context("missing search time")?;
+    let w = case["trace"]["W"].as_u64().context("missing search work")?;
+    ensure!(
+        w > 0 && search["calls"] == 1 && case["working_peak_bytes"].is_u64(),
+        "expected one measured search for {}",
+        case["case"]
+    );
+    Ok(json!({
+        "case":case["case"], "W_reached":w, "stop_reason":case["trace"]["reason"],
+        "worst_search_ns":ns, "ns_per_W":ns as f64/w as f64,
+        "search_allocator_peak_bytes":search["peak_bytes"],
+        "command_allocator_peak_bytes":case["command"]["whole"]["peak_bytes"],
+        "working_peak_bytes":case["working_peak_bytes"], "working_bound_bytes":case["working_bound_bytes"],
+        "working_bound_exceeded":case["working_bound_exceeded"]
+    }))
+}
+
+pub(super) fn summary(results: &[Value], grid: bool) -> Result<Value> {
     let traces = results.last().unwrap();
     let mut rows = Vec::new();
     for pair in traces["pairs"].as_array().unwrap() {
@@ -214,15 +277,35 @@ pub(super) fn summary(results: &[Value]) -> Value {
         } else {
             "ru_maxrss"
         };
-        let mut row = pair.clone();
-        row.as_object_mut().unwrap().remove("timing");
-        row["rounds_bytes"] = cases[0]["rounds_bytes"].clone();
-        row["worst_search_ns"] = json!(
-            cases
-                .iter()
-                .filter_map(|r| r["command"]["phases"]["DiffSearch"]["exclusive_ns"].as_u64())
-                .max()
+        let at_limit =
+            |c: &Value| c["trace"]["W"] == pair["W_max"] && c["trace"]["reason"] == "WMax";
+        ensure!(
+            !grid || cases.iter().any(|c| c["shape"] == "shifted" && at_limit(c)),
+            "missing WMax search for D={} W={}",
+            pair["D_max"],
+            pair["W_max"]
         );
+        let timed = cases
+            .iter()
+            .copied()
+            .filter(|c| c["command"]["phases"]["DiffSearch"].is_object());
+        let time = |c: &&Value| c["command"]["phases"]["DiffSearch"]["exclusive_ns"].as_u64();
+        let observed = timed.clone().max_by_key(time).context("no search")?;
+        let worst = timed
+            .filter(|c| !grid || at_limit(c))
+            .max_by_key(time)
+            .context("no timed search at W_max")?;
+        let mut row = search_stats(worst)?;
+        for (key, value) in pair.as_object().unwrap() {
+            if key != "timing" {
+                row[key] = value.clone();
+            }
+        }
+        row["rounds_bytes"] = worst["rounds_bytes"].clone();
+        // A slower D-limited run is still relevant when choosing both limits.
+        if observed["case"] != worst["case"] {
+            row["slowest_observed"] = search_stats(observed)?;
+        }
         row["joint_process_peak"] =
             json!({(peak):joint.clone().filter_map(|r|r[peak].as_u64()).max()});
         row["joint_writer_hold_ns"] = json!(
@@ -232,5 +315,5 @@ pub(super) fn summary(results: &[Value]) -> Value {
         );
         rows.push(row);
     }
-    json!(rows)
+    Ok(json!(rows))
 }

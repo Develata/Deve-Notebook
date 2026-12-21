@@ -23,6 +23,41 @@ fn maximum(cases: &[Value], field: &str) -> Result<u64> {
     Ok(max)
 }
 
+// Select only the workload windows. In particular the isolated trace replay,
+// tree copy control and calibration replicas are outside the command contract.
+fn command_peak(scenario: &str, c: &Value) -> Result<u64> {
+    let windows: &[&str] = match (scenario, c["case"].as_str()) {
+        ("charge", _) if c.get("nodes").is_some() => {
+            &["/move", "/invisible_move", "/undo", "/rollback/trial"]
+        }
+        ("charge", _) => &["/commit"],
+        ("hidden_order", _) => &["/refusal", "/merge"],
+        ("diff", _) => &["/command"],
+        ("peaks", Some("tree_restore")) => &["/trial"],
+        ("peaks", Some("delete")) => &[
+            "/delete/command",
+            "/delete/receipt/reads",
+            "/undo/command",
+            "/undo/receipt/reads",
+            "/redo/command",
+            "/redo/receipt/reads",
+            "/cold/load",
+        ],
+        ("peaks", _) => &["/command", "/receipt/reads"],
+        _ => unreachable!(),
+    };
+    let mut max = 0;
+    for path in windows {
+        let peak = c
+            .pointer(path)
+            .and_then(|r| r["whole"]["peak_bytes"].as_u64())
+            .with_context(|| format!("missing {} window {path}", c["case"]))?;
+        max = max.max(peak);
+    }
+    ensure!(max > 0, "no command peak for {}", c["case"]);
+    Ok(max)
+}
+
 pub(super) fn summarize(out: &mut Value, scenario: &str, cases: &[Value]) -> Result<()> {
     ensure!(!cases.is_empty(), "empty workload");
     let cache = &cases[0]["cache"];
@@ -35,8 +70,19 @@ pub(super) fn summarize(out: &mut Value, scenario: &str, cases: &[Value]) -> Res
         json!({"replica_budget":cache["replica_budget"], "view_budget":cache["view_budget"],
                "main_tree_exempt":cache["main_tree_exempt"]})
     });
-    if matches!(scenario, "peaks" | "diff" | "hidden_order") {
-        out["allocator_peak"] = json!(maximum(cases, "allocator_run_peak_bytes")?);
+    out["allocator_run_peak_including_setup"] = json!(maximum(cases, "allocator_run_peak_bytes")?);
+    if matches!(scenario, "peaks" | "diff" | "hidden_order" | "charge") {
+        let mut max = 0;
+        for c in cases.iter().filter(|c| c["case"] != "traces") {
+            let peak = command_peak(scenario, c)?;
+            if scenario == "charge" {
+                out["allocation_peaks"][c["case"].as_str().unwrap()] = json!(peak);
+            }
+            max = max.max(peak);
+        }
+        if scenario != "charge" {
+            out["allocator_peak"] = json!(max);
+        }
     }
     if matches!(scenario, "peaks" | "diff") {
         let source = if cfg!(target_os = "macos") {
@@ -82,7 +128,7 @@ pub(super) fn summarize(out: &mut Value, scenario: &str, cases: &[Value]) -> Res
             )
         }
         "diff" => {
-            let samples = diff(out, cases);
+            let samples = diff(out, cases)?;
             (
                 "Whole-draft diff v1, joint pressure, forced limits and available trace edits",
                 "command or replayed edit per limit pair",
@@ -164,11 +210,11 @@ fn charge(out: &mut Value, cases: &[Value]) {
             json!({"commit":c["commit"]["whole"]["ns"]})
         }
     });
-    out["allocation_peaks"] = by_case(cases, |c| c["allocator_run_peak_bytes"].clone());
 }
 
-fn diff(out: &mut Value, cases: &[Value]) -> u64 {
-    out["candidates"] = super::diff::summary(cases);
+fn diff(out: &mut Value, cases: &[Value]) -> Result<u64> {
+    let grid = out["grid"].as_bool().context("missing diff grid flag")?;
+    out["candidates"] = super::diff::summary(cases, grid)?;
     let mut traces = json!({});
     let mut phases = json!({});
     let mut samples = 0;
@@ -189,5 +235,5 @@ fn diff(out: &mut Value, cases: &[Value]) -> u64 {
     }
     out["diff_trace"] = traces;
     out["phase_timings"] = phases;
-    samples
+    Ok(samples)
 }

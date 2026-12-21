@@ -57,30 +57,53 @@ pub(super) fn run(case: Case) -> Result<Value> {
         head = id;
         let after = h.e.test_command_reads();
 
-        let (answer, read) = measure(|| -> Result<()> {
+        let (answer, read) = measure(|| -> Result<bool> {
+            let mut old_proof = false;
+            if mode == "warm" && i == 0 && case.mutant == Some("warmup-read") {
+                // First fixed snapshot is cold. The measured appends stay warm.
+                h.read(MAIN, &saved)?;
+            }
             if mode == "stale" {
                 h.read(MAIN, &saved)?;
-                let (_, proof, _) =
-                    h.e.test_cache_state(MAIN, scope)
-                        .context("no stale live entry")?;
-                ensure!(proof == [old].into(), "entry already advanced");
+                if case.mutant == Some("drop-stale") && i + 1 == warmup + count {
+                    // Drop the live entry before the final tip read. A cold
+                    // load does the same scan but has no stale proof.
+                    h.e.rebuild_derived()?;
+                }
+                if let Some((_, proof, _)) = h.e.test_cache_state(MAIN, scope) {
+                    ensure!(proof == [old].into(), "entry already advanced");
+                    old_proof = true;
+                }
             }
-            h.read(MAIN, &At::Tip)
+            h.read(MAIN, &At::Tip)?;
+            Ok(old_proof)
         });
-        answer?;
+        let old_proof = answer?;
         let c = h.e.test_take_a3_counters();
         let v = h.e.take_view_work();
+        if mode == "stale" && i < warmup {
+            ensure!(old_proof, "no stale live entry during warmup");
+        }
+        if mode == "stale" && i >= warmup {
+            // ViewWork counts cold and stale materializations together.
+            // Only a tip load with a witnessed old proof is a stale load.
+            if old_proof {
+                stale += v.loads;
+            }
+            let measured = i + 1 - warmup;
+            ensure!(
+                stale == measured as u64,
+                "stale loads {stale} != measured appends {measured}"
+            );
+        }
         let scan = after.scanned - before.scanned;
         let fed = after.fed - before.fed;
-        if i < warmup {
-            continue;
-        }
         let rows = len as u64;
         let cold = mode == "cold";
         let expected = if cold { rows } else { 0 };
         if mode == "warm" {
             ensure!(
-                !case.mutant || c.trusted_replay > 0,
+                case.mutant != Some("forced-cold") || c.trusted_replay > 0,
                 "mutant failed to exercise replay"
             );
             ensure!(
@@ -89,16 +112,20 @@ pub(super) fn run(case: Case) -> Result<Value> {
                     && v.scanned == 0
                     && scan == 0
                     && report.counts().load_frame == 0,
-                "warm replay/log read"
+                "warm replay/log read at append {i} (warmup={warmup})"
             );
-            ensure!(c.hot_hits >= 1 && v.hits >= 1, "missing warm cache hit");
         }
         for (total, value) in checks.iter_mut().zip(crate::p2d::a3::violations(&c)) {
             *total += value;
         }
         a3(&c, expected, c.hot_hits).context("A3 judging gate")?;
         ensure!(c.judgments.len() == 1, "expected one judgment");
-        if cold {
+        if i < warmup {
+            continue;
+        }
+        if mode == "warm" {
+            ensure!(c.hot_hits >= 1 && v.hits >= 1, "missing warm cache hit");
+        } else if cold {
             ensure!(
                 (scan, fed) == (rows, rows)
                     && v.loads == 1
@@ -114,7 +141,6 @@ pub(super) fn run(case: Case) -> Result<Value> {
                 (scan, fed) == (rows + 1, rows + 1),
                 "stale command scan/feed {scan}/{fed}"
             );
-            stale += 1;
         }
         hot += c.hot_hits;
         hits += v.hits;
@@ -131,7 +157,6 @@ pub(super) fn run(case: Case) -> Result<Value> {
         timings.merge(&report);
         reads.merge(&read);
     }
-    ensure!(mode != "stale" || stale > 0);
     if let Some((_, expected)) = PINS.iter().find(|(name, _)| *name == case.name) {
         ensure!(*expected == totals, "A3 pin mismatch");
     }

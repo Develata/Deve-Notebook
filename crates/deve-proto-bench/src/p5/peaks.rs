@@ -62,6 +62,46 @@ fn pages(h: &Host, r: &Receipt) -> Result<Value> {
     )
 }
 
+// Reassemble only after the timed page reads so retaining a validation
+// buffer cannot inflate their window peaks.
+fn check_missing(h: &Host, r: &Receipt, count: usize, base: OpId) -> Result<()> {
+    let mut pages = Vec::new();
+    let bytes = if let Some(inline) = &r.inline_detail {
+        inline.as_slice()
+    } else {
+        pages.reserve_exact(usize::try_from(r.detail_bytes)?);
+        for number in 0..r.detail_bytes.div_ceil(codec::DETAIL_PAGE_BYTES as u64) {
+            let PageAnswer::Page(bytes) =
+                h.e.request_detail(r.key, r.digest, r.fingerprint, Section::Detail, number)?
+            else {
+                bail!("missing detail page {number}")
+            };
+            pages.extend_from_slice(&bytes);
+        }
+        &pages
+    };
+    ensure!(bytes.len() as u64 == r.detail_bytes, "incomplete detail");
+    let Detail::BaseConflict(c) = codec::decode_detail(r.detail_tag, bytes)? else {
+        bail!("expected BaseConflict")
+    };
+    let codec::Conflict::Ranges { hunks, .. } = c.conflict else {
+        bail!("expected range hunks")
+    };
+    let deleted = codec::Run {
+        op: base,
+        offset: 1,
+        len: 1,
+    };
+    ensure!(
+        hunks.len() == count
+            && hunks.iter().all(|item| item.missing.len() == 1
+                && item.missing[0].run == deleted
+                && item.missing == hunks[0].missing),
+        "expected {count} hunks sharing the deleted ID"
+    );
+    Ok(())
+}
+
 pub(super) fn run(case: Case) -> Result<Value> {
     let mut s = Setup::new(case, false)?;
     let n = case.size(1_000_000, 1025);
@@ -113,7 +153,7 @@ pub(super) fn run(case: Case) -> Result<Value> {
             let count = match case.name {
                 "repeated_missing" => {
                     s.text(Payload::Delete { pos: 1, len: 1 })?;
-                    size
+                    case.size(100_000, 1025)
                 }
                 "base_conflict" => {
                     for i in 0..size {
@@ -174,21 +214,13 @@ pub(super) fn run(case: Case) -> Result<Value> {
             } else {
                 ensure!(matches!(r.state, ReceiptState::Rejected { .. }) && r.detail_tag == 0x10);
                 if case.name == "repeated_missing" {
+                    check_missing(&h, &r, count, b)?;
                     result["missing_repetitions"] = json!(count);
-                    if let Some(bytes) = r.inline_detail.as_deref() {
-                        let Detail::BaseConflict(c) = codec::decode_detail(r.detail_tag, bytes)?
-                        else {
-                            unreachable!()
-                        };
-                        let codec::Conflict::Ranges { hunks, .. } = c.conflict else {
-                            unreachable!()
-                        };
-                        ensure!(
-                            hunks.len() == count
-                                && hunks.iter().all(|item| item.missing.len() == 1
-                                    && item.missing == hunks[0].missing)
-                        );
-                    }
+                    result["missing_source"] = json!(if r.inline_detail.is_some() {
+                        "inline"
+                    } else {
+                        "paged"
+                    });
                 }
             }
             Ok(result)

@@ -285,6 +285,16 @@ impl Report {
     pub fn counts(&self) -> HookCounts {
         self.whole.counts
     }
+    // Keep both middles in the working set. Search alone starts after they
+    // are allocated. The command also owns unrelated resident replicas.
+    pub fn diff_working_peak(&self) -> Option<usize> {
+        let middles = self.phases.get(&Point::DiffMiddlesBegin)?;
+        let search = self.phases.get(&Point::DiffSearchBegin)?;
+        // The single diff call has one window per phase. Its peak includes
+        // live bytes at Begin, so peak - growth recovers the entry level.
+        let entry = middles.peak - middles.growth;
+        Some(middles.peak.max(search.peak).saturating_sub(entry))
+    }
     pub fn check_command(&self) -> Result<()> {
         ensure!(self.holds.len() == 1, "command did not reach CommitEnd");
         Ok(())
@@ -338,7 +348,7 @@ pub(super) struct Case<'a> {
     pub smoke: bool,
     pub judge: u64,
     pub view: u64,
-    pub mutant: bool,
+    pub mutant: Option<&'a str>,
     pub pin: bool,
     pub grid: bool,
 }
@@ -361,9 +371,9 @@ fn cases(name: &str, smoke: bool, grid: bool) -> Result<Vec<String>> {
 }
 
 fn child(scenario: &str, name: &str, args: &Args) -> Result<Value> {
-    let mutant = args.get("mutant").is_some();
+    let mutant = args.get("mutant");
     let budget = if scenario == "a3" {
-        if name.starts_with("cold") || mutant {
+        if name.starts_with("cold") || mutant == Some("forced-cold") {
             0
         } else {
             u64::MAX
@@ -442,16 +452,60 @@ fn launch(exe: &Path, scenario: &str, name: &str, raw: &[String]) -> Result<(Val
     ))
 }
 
-/// Default evidence location for a validated build SHA and scenario.
-pub fn artifact_path(sha: &str, scenario: &str) -> PathBuf {
+fn workspace() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(2)
         .expect("workspace/crates/deve-proto-bench")
+}
+
+/// Default evidence location for a validated build SHA and scenario.
+pub fn artifact_path(sha: &str, scenario: &str) -> PathBuf {
+    workspace()
         .join("target/acceptance")
         .join(sha)
         .join("p5")
         .join(format!("{scenario}.json"))
+}
+
+fn default_path(sha: &str, scenario: &str, smoke: bool, grid: bool) -> PathBuf {
+    let stem = if grid { "diff-grid" } else { scenario };
+    if smoke {
+        workspace()
+            .join("target/p5-smoke")
+            .join(sha)
+            .join(format!("{stem}.json"))
+    } else {
+        artifact_path(sha, stem)
+    }
+}
+
+// Check explicit destinations too, including ../ and symlinked parents.
+fn check_smoke_path(path: &Path, acceptance: &Path) -> Result<()> {
+    let parent = path.parent().context("missing output directory")?;
+    let dir = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
+    if acceptance.try_exists()? {
+        ensure!(
+            !dir.canonicalize()?.starts_with(acceptance.canonicalize()?),
+            "smoke cannot write acceptance evidence"
+        );
+    }
+    let meta = match path.symlink_metadata() {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    ensure!(meta.is_file(), "expected regular smoke output file");
+    #[cfg(unix)]
+    ensure!(
+        std::os::unix::fs::MetadataExt::nlink(&meta) == 1,
+        "linked smoke output file"
+    );
+    Ok(())
 }
 
 /// Run one launcher or private child invocation.
@@ -485,8 +539,16 @@ pub fn run() -> Result<()> {
     ensure!(!grid || scenario == "diff", "--grid is for diff");
     ensure!(!args.switch("pin") || scenario == "a3", "--pin is for a3");
     ensure!(
-        args.get("mutant").is_none()
-            || (scenario == "a3" && args.get("mutant") == Some("forced-cold")),
+        matches!(
+            (scenario.as_str(), grid, args.get("mutant")),
+            (_, _, None)
+                | (
+                    "a3",
+                    false,
+                    Some("forced-cold" | "warmup-read" | "drop-stale")
+                )
+                | ("diff", true, Some("cap-w"))
+        ),
         "invalid mutant"
     );
     ensure!(
@@ -515,11 +577,14 @@ pub fn run() -> Result<()> {
             PathBuf::from(path)
         }
         None => {
-            let path = artifact_path(sha, &scenario);
+            let path = default_path(sha, &scenario, smoke, grid);
             std::fs::create_dir_all(path.parent().unwrap())?;
             path
         }
     };
+    if smoke {
+        check_smoke_path(&path, &workspace().join("target/acceptance"))?;
+    }
     let machine = crate::p2d::machine()?;
     let os = machine["os"].as_str().context("missing operating system")?;
     let hardware = machine["hardware"].as_str().context("missing hardware")?;
@@ -561,8 +626,42 @@ pub fn run() -> Result<()> {
         "os":os, "hardware":hardware, "toolchain":build["rustc"], "profile":build["profile"],
         "command":std::env::args().collect::<Vec<_>>(), "exit_code":0, "child_exit_codes":statuses,
     });
+    if scenario == "diff" {
+        output["grid"] = json!(grid);
+    }
     evidence::summarize(&mut output, &scenario, &results)?;
     output["cases"] = Value::Array(results);
     std::fs::write(path, serde_json::to_vec_pretty(&output)?)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn smoke_rejects_explicit_evidence_destination() {
+        // Use existing directories as stand-ins, without creating an artifact.
+        let output = workspace().join("crates/../docs/acceptance/a3.json");
+        assert!(check_smoke_path(&output, &workspace().join("docs")).is_err());
+    }
+
+    #[test]
+    fn distinct_default_paths() {
+        for (smoke, grid, relative) in [
+            (false, false, "target/acceptance/sha/p5/diff.json"),
+            (false, true, "target/acceptance/sha/p5/diff-grid.json"),
+            (true, false, "target/p5-smoke/sha/diff.json"),
+            (true, true, "target/p5-smoke/sha/diff-grid.json"),
+        ] {
+            assert_eq!(
+                default_path("sha", "diff", smoke, grid),
+                workspace().join(relative)
+            );
+        }
+        assert_eq!(
+            default_path("sha", "a3", true, false),
+            workspace().join("target/p5-smoke/sha/a3.json")
+        );
+    }
 }
