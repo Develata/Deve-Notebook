@@ -5870,6 +5870,20 @@ due = "P6"
 spec = "docs/work/2.md#Decisions needed (owner)"
 quote = "P6 refuses to start on one that supports none."
 covers = ["host-lock", "LocksUnsupported", "H13"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "ipc_locks_unsupported_injected"
+outcome = "With the lock call, and then the unlock call, replaced by one that fails as an unsupported lock does, starting a host fails with LocksUnsupported, leaves every file of the store as it was and leaves no endpoint. The failure is injected: no file system without locks is tried."
+surface = "ipc"
+audience = "both"
+phase = "2"
+due = "P6"
+spec = "docs/work/2.md#Decisions needed (owner)"
+quote = "P6 refuses to start on one that supports none."
+covers = ["host-lock", "LocksUnsupported"]
 state = "required"
 mode = "automated"
 lane = "linux+macos"
