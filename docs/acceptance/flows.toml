@@ -4685,9 +4685,10 @@ covers = [
   "AssemblyBroken:Gap", "AssemblyBroken:IdentityChanged",
   "AssemblyBroken:InvalidBase64", "UnknownUpload",
 ]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_multipart_shape", test = "ipc_multipart_broken" }]
 
 [[flows]]
 id = "ipc_bound_session_command"
@@ -4747,9 +4748,10 @@ due = "P6"
 spec = "docs/work/2-p6-wire.md#The order of checks"
 quote = "`ParseError`, `id` null. So is nesting deeper than 127 arrays and objects"
 covers = ["ParseError"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_recovery", test = "ipc_parse_recovery" }]
 
 [[flows]]
 id = "ipc_envelope_recovery"
@@ -4761,9 +4763,10 @@ due = "P6"
 spec = "docs/work/2-p6-wire.md#The order of checks"
 quote = "a member other than the four is `InvalidRequest` (`Unknown`)"
 covers = ["InvalidRequest"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_recovery", test = "ipc_envelope_recovery" }]
 
 [[flows]]
 id = "ipc_header_limit"
@@ -4775,9 +4778,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#Sessions (parts 2 and 4)"
 quote = "the codec refuses a frame over 2 MiB from its header."
 covers = ["MessageTooLarge"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_recovery", test = "ipc_header_limit" }]
 
 [[flows]]
 id = "ipc_assembly_contention"
@@ -4789,9 +4793,10 @@ due = "P6"
 spec = "docs/work/2-p6-wire.md#Multipart writes"
 quote = "Any other open assembly is `AssemblyLimit` (`Connection`), and goes on."
 covers = ["AssemblyLimit"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_multipart_settle", test = "ipc_assembly_contention" }]
 
 [[flows]]
 id = "ipc_ack_range"
@@ -5191,9 +5196,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#4.3 Multipart writes (D48)"
 quote = "Releases an assembly still open."
 covers = ["write.begin", "write.part", "write.abort", "write.finish", "UnknownUpload"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_multipart_shape", test = "ipc_abort_write" }]
 
 [[flows]]
 id = "ipc_abort_frontier"
@@ -5463,9 +5469,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#4.3 Multipart writes (D48)"
 quote = "Over 16 MiB is `RequestTooLarge`"
 covers = ["multipart-limits", "RequestTooLarge"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_multipart_shape", test = "ipc_multipart_limit" }]
 
 [[flows]]
 id = "ipc_multipart_retry"
@@ -5477,9 +5484,10 @@ due = "P6"
 spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
 quote = "an interrupted multipart write is discarded, and its retry settles once"
 covers = ["A1", "multipart"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_multipart_settle", test = "ipc_multipart_retry" }]
 
 [[flows]]
 id = "ipc_read_admission_budget"
@@ -5906,9 +5914,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#4.3 Multipart writes (D48)"
 quote = "the last part missing"
 covers = ["multipart", "AssemblyBroken:Incomplete"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_multipart_shape", test = "ipc_multipart_last_missing" }]
 
 [[flows]]
 id = "ipc_multipart_total_plus_one"
@@ -5920,9 +5929,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#4.3 Multipart writes (D48)"
 quote = "the total plus one byte"
 covers = ["multipart"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_multipart_shape", test = "ipc_multipart_total_plus_one" }]
 
 [[flows]]
 id = "ipc_multipart_max_size"
@@ -5934,9 +5944,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#4.3 Multipart writes (D48)"
 quote = "64 and 65 parts"
 covers = ["multipart"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_multipart_shape", test = "ipc_multipart_max_size" }]
 
 [[flows]]
 id = "ipc_multipart_too_many"
@@ -5948,9 +5959,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#4.3 Multipart writes (D48)"
 quote = "64 and 65 parts"
 covers = ["multipart"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_multipart_shape", test = "ipc_multipart_too_many" }]
 
 [[flows]]
 id = "ipc_multipart_repeat"
@@ -5962,9 +5974,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#4.3 Multipart writes (D48)"
 quote = "A repeat of a part with the same bytes is acknowledged."
 covers = ["multipart"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_multipart_shape", test = "ipc_multipart_repeat" }]
 
 [[flows]]
 id = "ipc_multipart_changed_repeat"
@@ -5976,9 +5989,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#4.3 Multipart writes (D48)"
 quote = "a gap, a repeat with other bytes, a changed identity"
 covers = ["multipart", "AssemblyBroken:PartChanged", "UnknownUpload"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_multipart_shape", test = "ipc_multipart_changed_repeat" }]
 
 [[flows]]
 id = "ipc_multipart_deadline"
@@ -5990,9 +6004,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#4.3 Multipart writes (D48)"
 quote = "the first part resent until the deadline"
 covers = ["multipart"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_multipart_settle", test = "ipc_multipart_deadline" }]
 
 [[flows]]
 id = "ipc_multipart_race"
@@ -6004,9 +6019,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#4.3 Multipart writes (D48)"
 quote = "Two connections finishing the same request give one effect."
 covers = ["multipart"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_multipart_settle", test = "ipc_multipart_race" }]
 
 [[flows]]
 id = "ipc_multipart_lost_reply"
@@ -6018,9 +6034,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#4.3 Multipart writes (D48)"
 quote = "a reply lost after `finish`"
 covers = ["multipart"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_multipart_settle", test = "ipc_multipart_lost_reply" }]
 
 [[flows]]
 id = "ipc_multipart_damaged_frame"
@@ -6032,9 +6049,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#4.3 Multipart writes (D48)"
 quote = "B5 then rejects it as a recorded signed-entry rejection."
 covers = ["multipart"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_multipart_settle", test = "ipc_multipart_damaged_frame" }]
 
 [[flows]]
 id = "ipc_writer_latency"
@@ -6247,9 +6265,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#1.11 Tests this section asks of later items"
 quote = "**`RepositoryMismatch`,** on a single write and on a multipart write, whose frames belong to the host's repository"
 covers = ["RepositoryMismatch", "multipart"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_multipart_settle", test = "ipc_repository_mismatch_multipart" }]
 
 [[flows]]
 id = "ipc_session_proof_vector"
@@ -6764,9 +6783,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#Parts"
 quote = "on an initialized store, the widest empty entry gets its recorded rejection and only a multipart write can carry its JSON of over 12 MiB"
 covers = ["H15", "multipart"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_multipart_commands", test = "ipc_empty_frames" }]
 
 [[flows]]
 id = "ipc_receipt_pages"
@@ -6778,9 +6798,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#Parts"
 quote = "45,000 copies of one frame in 44 pages, and a rejected detail over 64 KiB, also after a restore with the same content and with other content"
 covers = ["H2", "request.detail", "PageCursorInvalid:ReceiptChanged"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_recovery", test = "ipc_receipt_pages" }]
 
 [[flows]]
 id = "ipc_missing_pages"
@@ -6792,9 +6813,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#Parts"
 quote = "`ipc_missing_pages` (over 1,024 missing dependencies)"
 covers = ["H2", "request.missing"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_recovery", test = "ipc_missing_pages" }]
 
 [[flows]]
 id = "ipc_multipart_invalid_command"
@@ -6806,9 +6828,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#Tests and evidence"
 quote = "After reconnect check `unknown`, no claim, receipt, `rejected_seen` entry or applied op."
 covers = ["H16", "multipart", "MethodNotFound"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_multipart_commands", test = "ipc_multipart_invalid_command" }]
 
 [[flows]]
 id = "ipc_init_running_host"
