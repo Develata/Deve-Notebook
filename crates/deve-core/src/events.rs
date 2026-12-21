@@ -165,6 +165,8 @@ impl Interest {
             return;
         }
         // The command answer retains its Vec. All listeners share one copy.
+        #[cfg(feature = "testkit")]
+        crate::HookCounts::record_admission_copy();
         event.admissions = commit.admissions.clone();
         let event = Arc::new(event);
         self.0

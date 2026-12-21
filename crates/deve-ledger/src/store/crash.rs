@@ -296,6 +296,8 @@ pub struct HookCounts {
     pub fault_check: u64,
     /// Diff invocation counter updates.
     pub diff_calls: u64,
+    /// Admission vectors copied into a published commit event.
+    pub admission_copies: u64,
     /// Queries counted by the kernel across all replicas on this thread.
     pub order_in_slot: u64,
     /// Full-order rebuilds counted by the kernel on this thread.
@@ -333,6 +335,11 @@ impl HookCounts {
     /// Record the core diff counter at its call site.
     pub fn record_diff() {
         count_hook(|counts| counts.diff_calls += 1);
+    }
+
+    /// Record a copy of a commit's admissions into its event.
+    pub fn record_admission_copy() {
+        count_hook(|counts| counts.admission_copies += 1);
     }
 }
 

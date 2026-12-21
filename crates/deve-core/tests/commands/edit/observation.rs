@@ -602,6 +602,8 @@ fn command_write_work() {
         assert_eq!(got.op_count, q);
         let hashes = |id| hashed.iter().filter(|&&h| h == id).count() as u64;
         assert_eq!(c.op_encodings, 3 * q);
+        // No listener, so the event's admissions are never copied.
+        assert_eq!(c.admission_copies, 0);
         assert_eq!((c.signatures, c.verifications, c.trie_nodes), (q, q, nodes));
         // The cut selects one grant independently of the writer trial.
         assert_eq!((c.stored_grants, hashes(grant)), (2, 2));
@@ -616,6 +618,23 @@ fn command_write_work() {
         assert_eq!((hashes(b), hashes(head)), (replay, replay));
         assert_eq!(c.op_id_hashes, q * per_op + 2 + 2 * replay);
     }
+}
+
+/// Listeners share one copy of a commit's admissions; without one, none.
+#[test]
+fn listeners_share_one_admissions_copy() {
+    let (_db, mut e, b) = setup("abc");
+    let (r, alone) = with_hook_counts(|| success(&mut e, 1, &edit(b, false, &[(3, 0, "x")]), 1));
+    assert_eq!(alone.admission_copies, 0);
+    let first = e.subscribe(MAIN, Scope::Document(doc())).unwrap();
+    let second = e.subscribe(MAIN, Scope::Tree).unwrap();
+    let head = r.inline_ops[0].id;
+    let (_, shared) =
+        with_hook_counts(|| success(&mut e, 2, &edit(head, false, &[(0, 0, "y")]), 1));
+    assert_eq!(shared.admission_copies, 1);
+    let (one, two) = (first.try_recv().unwrap(), second.try_recv().unwrap());
+    assert!(std::sync::Arc::ptr_eq(&one, &two));
+    assert_eq!(one.admissions.len(), 1);
 }
 
 #[test]
