@@ -295,6 +295,16 @@ fn resolved_name_and_path_limit() {
 }
 
 #[cfg(target_os = "macos")]
+fn add_acl(path: &Path, entry: &str) {
+    let result = Command::new("/bin/chmod")
+        .args(["+a", entry])
+        .arg(path)
+        .output()
+        .expect("need macOS chmod +a for ACL fixtures");
+    assert!(result.status.success(), "could not set {entry}: {result:?}");
+}
+
+#[cfg(target_os = "macos")]
 #[test]
 fn acl_including_deny_and_inheritance() {
     for rule in [
@@ -304,15 +314,57 @@ fn acl_including_deny_and_inheritance() {
     ] {
         let base = scratch();
         let path = base.path();
-        let entry = format!("everyone {rule}");
-        let result = Command::new("/bin/chmod")
-            .args(["+a", &entry])
-            .arg(path)
-            .output()
-            .expect("need macOS chmod +a for ACL fixtures");
-        assert!(result.status.success(), "could not set {entry}: {result:?}");
+        add_acl(path, &format!("everyone {rule}"));
         assert_eq!(path.metadata().unwrap().mode() & 0o7777, 0o700);
         refused(check(path, owner(path)).unwrap_err(), path, Reason::Acl);
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn ancestor_acl_that_grants_write() {
+    let base = scratch();
+    let root = base.path().canonicalize().unwrap();
+    let uid = owner(&root);
+    assert_eq!(check(base.path(), uid).unwrap().path(), root);
+    let parent = root.join("parent");
+    let run = parent.join("run");
+    private(&parent);
+    private(&run);
+    check(&run, uid).unwrap();
+
+    let id = Command::new("/usr/bin/id").arg("-un").output().unwrap();
+    assert!(id.status.success());
+    let name = String::from_utf8(id.stdout).unwrap();
+    let own = format!("user:{} allow list,add_file,search", name.trim());
+    let write = "group:everyone allow list,add_file,search,delete_child";
+    for (entry, bits, refuse) in [
+        (write, 0o700, true),
+        ("group:everyone allow add_subdirectory", 0o700, true),
+        ("group:everyone allow list,search,readattr", 0o700, false),
+        ("group:everyone deny delete", 0o700, false),
+        (own.as_str(), 0o700, false),
+        (write, 0o1700, false),
+    ] {
+        mode(&parent, bits);
+        add_acl(&parent, entry);
+        let actual = parent.metadata().unwrap().mode() & 0o7777;
+        let result = check(&run, uid);
+        // Clear deny-delete before any assertion can unwind into TempDir cleanup.
+        assert!(
+            Command::new("/bin/chmod")
+                .arg("-N")
+                .arg(&parent)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert_eq!(actual, bits, "{entry}");
+        if refuse {
+            refused(result.expect_err(entry), &parent, Reason::Acl);
+        } else {
+            assert_eq!(result.expect(entry).path(), run);
+        }
     }
 }
 

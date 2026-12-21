@@ -1,4 +1,4 @@
-//! ACL checks on the same file descriptors used for key access.
+//! ACL checks on open file and directory descriptors.
 
 use std::fs::File;
 use std::io;
@@ -9,7 +9,13 @@ pub(crate) fn allows_others(file: &File) -> io::Result<bool> {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) use macos::has_entries;
+pub(crate) use macos::{allows_writes_by_others, has_entries};
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn allows_writes_by_others(_: &File, _: u32) -> io::Result<bool> {
+    // On Linux the mode already reflects effective write grants through the ACL mask.
+    Ok(false)
+}
 
 #[cfg(target_os = "macos")]
 mod macos {
@@ -23,6 +29,16 @@ mod macos {
     const DENY: c_int = 2;
     const FIRST_ENTRY: c_int = 0;
     const NEXT_ENTRY: c_int = -1;
+    const ID_TYPE_UID: c_int = 0;
+
+    const WRITE_PERMISSIONS: u64 = (1 << 2) // ACL_WRITE_DATA (add_file)
+        | (1 << 4) // ACL_DELETE
+        | (1 << 5) // ACL_APPEND_DATA (add_subdirectory)
+        | (1 << 6) // ACL_DELETE_CHILD
+        | (1 << 8) // ACL_WRITE_ATTRIBUTES
+        | (1 << 10) // ACL_WRITE_EXTATTRIBUTES
+        | (1 << 12) // ACL_WRITE_SECURITY
+        | (1 << 13); // ACL_CHANGE_OWNER
 
     // Darwin sys/acl.h and membership.h. The ACL and its entries are opaque.
     #[allow(unsafe_code)]
@@ -34,6 +50,7 @@ mod macos {
         fn acl_get_permset_mask_np(entry: *mut c_void, mask: *mut u64) -> c_int;
         fn acl_get_qualifier(entry: *mut c_void) -> *mut c_void;
         fn mbr_uid_to_uuid(uid: libc::uid_t, uuid: *mut u8) -> c_int;
+        fn mbr_uuid_to_id(uuid: *const u8, id: *mut libc::id_t, id_type: *mut c_int) -> c_int;
     }
 
     struct AclObject(NonNull<c_void>);
@@ -48,16 +65,23 @@ mod macos {
         }
     }
 
-    pub(crate) fn has_entries(file: &File) -> io::Result<bool> {
+    fn extended_acl(file: &File) -> io::Result<Option<AclObject>> {
         // SAFETY: the descriptor is live and the returned ACL is owned.
         #[allow(unsafe_code)]
         let acl = unsafe { acl_get_fd(file.as_raw_fd()) };
-        let Some(acl) = NonNull::new(acl).map(AclObject) else {
-            let error = io::Error::last_os_error();
-            return match error.raw_os_error() {
-                Some(libc::ENOENT) => Ok(false),
-                _ => Err(error),
-            };
+        if let Some(acl) = NonNull::new(acl) {
+            return Ok(Some(AclObject(acl)));
+        }
+        let error = io::Error::last_os_error();
+        match error.raw_os_error() {
+            Some(libc::ENOENT) => Ok(None),
+            _ => Err(error),
+        }
+    }
+
+    pub(crate) fn has_entries(file: &File) -> io::Result<bool> {
+        let Some(acl) = extended_acl(file)? else {
+            return Ok(false);
         };
         let mut entry = ptr::null_mut();
         // SAFETY: the ACL outlives the borrowed entry and the output pointer
@@ -73,20 +97,52 @@ mod macos {
         }
     }
 
+    pub(crate) fn allows_writes_by_others(file: &File, uid: u32) -> io::Result<bool> {
+        any_grant(file, WRITE_PERMISSIONS, |uuid| {
+            let mut id = 0;
+            let mut id_type = 0;
+            // SAFETY: uuid holds 16 bytes and both output pointers are valid.
+            #[allow(unsafe_code)]
+            let status = unsafe { mbr_uuid_to_id(uuid.as_ptr(), &mut id, &mut id_type) };
+            // Groups and unresolved UUIDs count as other principals.
+            Ok(status != 0 || id_type != ID_TYPE_UID || id != uid)
+        })
+    }
+
     pub(super) fn allows_others(file: &File) -> io::Result<bool> {
-        // SAFETY: the descriptor is live. acl_get_fd returns an owned extended
-        // ACL, and acl_get_entry borrows entries from it until the ACL is freed.
+        let mut owner = None;
+        any_grant(file, u64::MAX, |principal| {
+            let owner = match &mut owner {
+                Some(uuid) => uuid,
+                slot @ None => {
+                    let mut uuid = [0_u8; 16];
+                    // SAFETY: uuid has room for the 16-byte result.
+                    #[allow(unsafe_code)]
+                    let status =
+                        unsafe { mbr_uid_to_uuid(crate::key_file::uid(), uuid.as_mut_ptr()) };
+                    if status != 0 {
+                        return Err(io::Error::from_raw_os_error(status));
+                    }
+                    slot.insert(uuid)
+                }
+            };
+            Ok(principal != owner)
+        })
+    }
+
+    fn any_grant(
+        file: &File,
+        permissions: u64,
+        mut matches_principal: impl FnMut(&[u8; 16]) -> io::Result<bool>,
+    ) -> io::Result<bool> {
+        let Some(acl) = extended_acl(file)? else {
+            return Ok(false);
+        };
+        // SAFETY: entries borrow the live ACL. Each owned qualifier holds a
+        // 16-byte UUID and outlives the borrow passed to matches_principal.
         #[allow(unsafe_code)]
         unsafe {
-            let Some(acl) = NonNull::new(acl_get_fd(file.as_raw_fd())).map(AclObject) else {
-                let error = io::Error::last_os_error();
-                return match error.raw_os_error() {
-                    Some(libc::ENOENT) => Ok(false),
-                    _ => Err(error),
-                };
-            };
             let mut index = FIRST_ENTRY;
-            let mut owner = None;
             loop {
                 let mut entry = ptr::null_mut();
                 if acl_get_entry(acl.0.as_ptr(), index, &mut entry) == -1 {
@@ -112,25 +168,14 @@ mod macos {
                 }
                 let mut mask = 0;
                 crate::key_file::status_ok(acl_get_permset_mask_np(entry, &mut mask))?;
-                if mask == 0 {
+                if mask & permissions == 0 {
                     continue;
                 }
-                let owner = match &mut owner {
-                    Some(uuid) => uuid,
-                    slot @ None => {
-                        let mut uuid = [0_u8; 16];
-                        let status = mbr_uid_to_uuid(crate::key_file::uid(), uuid.as_mut_ptr());
-                        if status != 0 {
-                            return Err(io::Error::from_raw_os_error(status));
-                        }
-                        slot.insert(uuid)
-                    }
-                };
                 let qualifier = NonNull::new(acl_get_qualifier(entry))
                     .map(AclObject)
                     .ok_or_else(io::Error::last_os_error)?;
                 let principal = &*qualifier.0.cast::<[u8; 16]>().as_ptr();
-                if principal != owner {
+                if matches_principal(principal)? {
                     return Ok(true);
                 }
             }
