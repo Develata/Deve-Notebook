@@ -7,7 +7,11 @@ use deve_model::{
 pub const AUTHOR: ActorId = ActorId([3; 32]);
 
 pub fn grant(repo: RepoId, host_key: SignerKey, id: u8, parents: Frontier) -> Vec<u8> {
-    let body = deve_ledger::encode(&Op {
+    signed(&grant_op(repo, host_key, id, parents))
+}
+
+pub fn grant_op(repo: RepoId, host_key: SignerKey, id: u8, parents: Frontier) -> Op {
+    Op {
         rules: deve_ledger::RULES_V1,
         repo,
         target: Target::Repository,
@@ -32,6 +36,10 @@ pub fn grant(repo: RepoId, host_key: SignerKey, id: u8, parents: Frontier) -> Ve
             enrolment: None,
             label: "device".into(),
         }),
-    });
+    }
+}
+
+pub fn signed(op: &Op) -> Vec<u8> {
+    let body = deve_ledger::encode(op);
     deve_ledger::encode_frame(&body, &deve_ledger::sign_op(&[9; 32], &body))
 }

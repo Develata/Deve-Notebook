@@ -5,21 +5,14 @@
 mod common;
 use common::{
     Fixture, WAIT, descriptor,
-    host::{
-        Host, Raw,
-        grant::{AUTHOR, grant},
-        hello, result, run,
-    },
+    host::{Raw, command, create, entry, grant::AUTHOR, hello, result, run, status, untouched},
 };
 use deve_app::device::{DeviceKey, Domain, KeyStore};
-use deve_ledger::{
-    Descriptor,
-    store::{self, codec::RequestKey},
-};
+use deve_ledger::Descriptor;
 use deve_model::{
     BranchId, Frontier, IntentId, NodeId,
     json::{Encode, Outgoing},
-    request::{Command, CommandBase, CommandV1, RequestForm, RequestV1},
+    request::{Command, CommandBase},
     session::proof_message,
     wire::*,
 };
@@ -29,76 +22,6 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     sync::oneshot,
 };
-
-fn entry(f: &Fixture, n: u8) -> EntrySubmit {
-    f.entry(n, &grant(f.repo, f.key(), n, [f.genesis()].into()))
-}
-
-fn command(f: &Fixture, n: u8, cmd: Command<'static>) -> CommandCall<'static> {
-    let command = CommandV1::new(AUTHOR, cmd).unwrap();
-    let digest = RequestV1 {
-        repo: f.repo,
-        form: RequestForm::Command(command.clone()),
-    }
-    .digest();
-    CommandCall {
-        creating_key: f.key(),
-        request_id: [n; 16],
-        digest,
-        repo: f.repo,
-        method_version: 1,
-        command,
-    }
-}
-
-fn create(f: &Fixture) -> CommandCall<'static> {
-    command(
-        f,
-        2,
-        Command::DocCreate {
-            parent: NodeId::ROOT,
-            base: CommandBase {
-                branch: BranchId::MAIN,
-                base: Frontier::root(),
-                intent: IntentId([2; 16]),
-            },
-            name: "one",
-        },
-    )
-}
-
-async fn status(host: &Host<'_>, id: RequestId, digest: Digest) -> StatusOutcome {
-    let (mut client, _) = host.client().await;
-    let call = Call::RequestStatus(RequestStatus {
-        request_id: id,
-        digest,
-    });
-    match client.call(&call).await.unwrap() {
-        Response::Result(Reply::RequestStatus(r)) => r.outcome,
-        other => panic!("{other:?}"),
-    }
-}
-
-// A fresh default session observes no receipt or live claim. After shutdown
-// check the store independently, including an op orphaned from its request.
-async fn untouched(f: &Fixture, host: Host<'_>, id: RequestId, digest: Digest) {
-    assert_eq!(status(&host, id, digest).await, StatusOutcome::Unknown);
-    drop(host);
-    let store = f.open();
-    let key = RequestKey {
-        creating_key: f.key(),
-        request_id: id,
-    };
-    assert_eq!(
-        store.request_status(key, digest).unwrap(),
-        store::RequestStatus::Unknown
-    );
-    assert_eq!(store.table_rows("requests").unwrap().len(), 1);
-    let ops = store.test_read().unwrap().ops().unwrap();
-    assert_eq!(ops.len(), 1);
-    assert_eq!(ops[0].0, f.genesis());
-    store.close().unwrap();
-}
 
 async fn next(raw: &mut Raw, id: &str) {
     raw.call(id, &Call::RepoStatus(Empty {})).await;

@@ -1,7 +1,7 @@
-//! In-process host with a real store, engine thread and Unix endpoint.
+//! Socket host fixtures, product process and in-process test host.
 #[path = "grant.rs"]
 pub mod grant;
-use grant::grant;
+use grant::{AUTHOR, grant};
 
 use super::{Fixture, WAIT, async_test};
 use deve_app::{
@@ -10,12 +10,15 @@ use deve_app::{
 };
 use deve_ledger::{
     Descriptor,
-    store::{Options, Settlement, Store, codec},
+    store::{
+        self, Options, Settlement, Store,
+        codec::{self, RequestKey},
+    },
 };
 use deve_model::{
-    Frontier, OpId, SignerKey,
+    BranchId, Frontier, IntentId, NodeId, OpId, SignerKey,
     json::{self, Encode, Incoming, Outgoing},
-    request::RequestV1,
+    request::{Command, CommandBase, CommandV1, RequestForm, RequestV1},
     wire::*,
 };
 use deve_protocol::{
@@ -25,7 +28,7 @@ use deve_protocol::{
 use std::{
     env, io,
     os::unix::{ffi::OsStrExt, process::CommandExt},
-    process::Command,
+    process::Command as Process,
     sync::{Arc, mpsc},
     thread,
 };
@@ -43,7 +46,7 @@ pub fn run(test: impl Future<Output = ()>) {
         return async_test(test);
     }
     let current = thread::current();
-    let mut command = Command::new(env::current_exe().unwrap());
+    let mut command = Process::new(env::current_exe().unwrap());
     command
         .arg0(CHILD)
         .args(["--exact", current.name().unwrap(), "--nocapture"]);
@@ -187,6 +190,125 @@ impl Drop for Host<'_> {
     }
 }
 
+pub fn signal(pid: i32, sig: i32) {
+    assert!(pid > 1);
+    // SAFETY: only target the child, or the verified peer on our private socket.
+    #[allow(unsafe_code)]
+    let rc = unsafe { libc::kill(pid, sig) };
+    assert_eq!(rc, 0, "{}", io::Error::last_os_error());
+}
+
+/// Keep the server product separate from the owner build and test features.
+pub fn server_binary(target: &std::path::Path) -> std::path::PathBuf {
+    let cargo = |action: &str| {
+        let mut cmd = Process::new(env!("CARGO"));
+        cmd.args([action, "--locked", "-p", "deve", "--no-default-features"])
+            .env("CARGO_TARGET_DIR", target);
+        cmd
+    };
+    let binary = super::build_binary(cargo("build"));
+    let out = cargo("tree")
+        .args(["-e", "normal", "--prefix", "none"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let tree = std::str::from_utf8(&out.stdout).unwrap();
+    assert!(tree.lines().any(|line| line.starts_with("deve v")));
+    assert!(
+        !tree
+            .lines()
+            .any(|line| line.starts_with("age v") || line.starts_with("bip39 v")),
+        "{tree}"
+    );
+    binary
+}
+
+pub fn entry(f: &Fixture, n: u8) -> EntrySubmit {
+    f.entry(n, &grant(f.repo, f.key(), n, [f.genesis()].into()))
+}
+
+pub fn command(f: &Fixture, n: u8, cmd: Command<'static>) -> CommandCall<'static> {
+    command_as(f, n, AUTHOR, cmd)
+}
+
+pub fn command_as(
+    f: &Fixture,
+    n: u8,
+    author: deve_model::ActorId,
+    cmd: Command<'static>,
+) -> CommandCall<'static> {
+    let command = CommandV1::new(author, cmd).unwrap();
+    let digest = RequestV1 {
+        repo: f.repo,
+        form: RequestForm::Command(command.clone()),
+    }
+    .digest();
+    CommandCall {
+        creating_key: f.key(),
+        request_id: [n; 16],
+        digest,
+        repo: f.repo,
+        method_version: 1,
+        command,
+    }
+}
+
+pub fn create(f: &Fixture) -> CommandCall<'static> {
+    command(
+        f,
+        2,
+        Command::DocCreate {
+            parent: NodeId::ROOT,
+            base: CommandBase {
+                branch: BranchId::MAIN,
+                base: Frontier::root(),
+                intent: IntentId([2; 16]),
+            },
+            name: "one",
+        },
+    )
+}
+
+pub async fn status(host: &Host<'_>, id: RequestId, digest: Digest) -> StatusOutcome {
+    lookup(&mut host.client().await.0, id, digest).await
+}
+
+pub async fn lookup(
+    client: &mut Client<UnixStream>,
+    id: RequestId,
+    digest: Digest,
+) -> StatusOutcome {
+    let call = Call::RequestStatus(RequestStatus {
+        request_id: id,
+        digest,
+    });
+    match client.call(&call).await.unwrap() {
+        Response::Result(Reply::RequestStatus(r)) => r.outcome,
+        other => panic!("{other:?}"),
+    }
+}
+
+// A fresh default session observes no receipt or live claim. After shutdown
+// check the store independently, including an op orphaned from its request.
+pub async fn untouched(f: &Fixture, host: Host<'_>, id: RequestId, digest: Digest) {
+    assert_eq!(status(&host, id, digest).await, StatusOutcome::Unknown);
+    drop(host);
+    let store = f.open();
+    let key = RequestKey {
+        creating_key: f.key(),
+        request_id: id,
+    };
+    assert_eq!(
+        store.request_status(key, digest).unwrap(),
+        store::RequestStatus::Unknown
+    );
+    assert_eq!(store.table_rows("requests").unwrap().len(), 1);
+    let ops = store.test_read().unwrap().ops().unwrap();
+    assert_eq!(ops.len(), 1);
+    assert_eq!(ops[0].0, f.genesis());
+    store.close().unwrap();
+}
+
 pub fn hello() -> Call<'static> {
     Call::Hello(Hello {
         version: 1,
@@ -247,26 +369,39 @@ impl Raw {
         self.pipeline(&[text]).await;
     }
 
+    fn frame(bytes: &mut Vec<u8>, opcode: u8, len: usize, payload: &[u8]) {
+        bytes.reserve(payload.len() + 14);
+        bytes.push(opcode);
+        match len {
+            n @ 0..=125 => bytes.push(0x80 | n as u8),
+            n @ 126..=65535 => {
+                bytes.push(0xfe);
+                bytes.extend((n as u16).to_be_bytes());
+            }
+            n => {
+                bytes.push(0xff);
+                bytes.extend((n as u64).to_be_bytes());
+            }
+        }
+        let mut mask = [0; 4];
+        getrandom::getrandom(&mut mask).unwrap();
+        bytes.extend(mask);
+        bytes.extend(payload.iter().enumerate().map(|(i, b)| *b ^ mask[i % 4]));
+    }
+
+    // A prefix can deliberately leave a frame incomplete, e.g. to prove
+    // refusal from the header alone or hold a live read across an accept.
+    pub async fn frame_prefix(&mut self, opcode: u8, len: usize, payload: &[u8]) {
+        assert!(payload.len() <= len);
+        let mut bytes = Vec::new();
+        Self::frame(&mut bytes, opcode, len, payload);
+        self.io.write_all(&bytes).await.unwrap();
+    }
+
     pub async fn pipeline(&mut self, messages: &[&str]) {
         let mut bytes = Vec::new();
         for text in messages {
-            bytes.reserve(text.len() + 14);
-            bytes.push(0x81);
-            match text.len() {
-                n @ 0..=125 => bytes.push(0x80 | n as u8),
-                n @ 126..=65535 => {
-                    bytes.push(0xfe);
-                    bytes.extend((n as u16).to_be_bytes());
-                }
-                n => {
-                    bytes.push(0xff);
-                    bytes.extend((n as u64).to_be_bytes());
-                }
-            }
-            let mut mask = [0; 4];
-            getrandom::getrandom(&mut mask).unwrap();
-            bytes.extend(mask);
-            bytes.extend(text.bytes().enumerate().map(|(i, b)| b ^ mask[i % 4]));
+            Self::frame(&mut bytes, 0x81, text.len(), text.as_bytes());
         }
         // An oversized frame is refused from its header. The peer can close
         // while the body is still being written. Keep its reply and Close

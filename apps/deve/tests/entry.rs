@@ -2,7 +2,10 @@
 #![cfg(unix)]
 
 mod common;
-use common::*;
+use common::{
+    host::{server_binary, signal},
+    *,
+};
 use deve_ledger::store::Options;
 use deve_model::{code::Code, wire::*};
 use std::{
@@ -268,14 +271,6 @@ fn cli_child_cause() {
     assert_eq!(failure.detail.to_json(), "{}");
 }
 
-fn signal(pid: i32, sig: i32) {
-    assert!(pid > 1);
-    // SAFETY: only target the child, or the verified peer on our private socket.
-    #[allow(unsafe_code)]
-    let rc = unsafe { libc::kill(pid, sig) };
-    assert_eq!(rc, 0, "{}", io::Error::last_os_error());
-}
-
 fn stop(f: &Fixture, mut host: Running, sig: i32, connected: bool) {
     async_test(async {
         let (client, mut tap) = status(f).await;
@@ -410,29 +405,9 @@ fn spawned_survives_closed_stderr() {
 #[test]
 fn ipc_server_build_host() {
     let target = tempfile::tempdir().unwrap();
-    let cargo = |action: &str| {
-        let mut cmd = Command::new(env!("CARGO"));
-        cmd.args([action, "--locked", "-p", "deve", "--no-default-features"])
-            .env("CARGO_TARGET_DIR", target.path());
-        cmd
-    };
-    let out = cargo("tree")
-        .args(["-e", "normal", "--prefix", "none"])
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{out:?}");
-    let tree = std::str::from_utf8(&out.stdout).unwrap();
-    assert!(tree.lines().any(|line| line.starts_with("deve v")));
-    assert!(
-        !tree
-            .lines()
-            .any(|line| line.starts_with("age v") || line.starts_with("bip39 v")),
-        "{tree}"
-    );
-    let binary = build_binary(cargo("build"));
+    let binary = server_binary(target.path());
     let f = Fixture::new();
     stop(&f, ready(&f, &binary), libc::SIGTERM, false);
-    // Part 4 must dispatch a command, signed entry and read to close this row.
 }
 
 #[test]
