@@ -13,6 +13,8 @@ repository = "https://github.com/Develata/Deve-Notebook.git"
 publish = false
 
 [workspace.dependencies]
+# P6 Q8: transient CLI parser, without derive, color or suggestions.
+clap = { version = "4", default-features = false, features = ["std", "help", "usage", "error-context"] }
 # P6 local IPC (Q7, O9). Tokio I/O, timers and channels use task and queue
 # storage per connection. No runtime or network driver in the library.
 tokio = { version = "1", default-features = false }
