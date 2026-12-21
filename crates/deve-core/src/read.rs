@@ -1,9 +1,10 @@
 //! Product reads using short, fixed-cut ledger snapshots.
 
+use crate::cache::ViewVersion;
 use crate::version;
 use crate::{At, Engine, Projection};
 use deve_ledger::store::codec::{RequestKey, Section};
-use deve_ledger::store::{PageAnswer, ReadCut, RequestStatus, StoreError, TextView};
+use deve_ledger::store::{PageAnswer, ReadCut, RequestStatus, StoreError, TextView, TreeView};
 use deve_model::request::Command;
 use deve_model::{
     ActorId, Anchor, BranchId, DocId, Frontier, IntentId, NodeId, NodeKind, Op, OpId, Payload,
@@ -29,13 +30,30 @@ pub enum ReadError {
     AnchorBranchMismatch,
     /// The supplied raw path component or root is invalid.
     #[error("InvalidPath")]
-    InvalidPath,
+    InvalidPath {
+        /// First invalid component, starting at zero. Zero for an invalid root.
+        component: usize,
+    },
     /// No node has the requested name under the parent.
     #[error("PathNotFound")]
-    PathNotFound,
+    PathNotFound {
+        /// Tree version used for the lookup.
+        version: Frontier,
+        /// Directory reached before the failed lookup.
+        parent: NodeId,
+        /// Zero-based index of the missing name.
+        component: usize,
+    },
     /// The path descends into a document.
     #[error("PathNotADirectory")]
-    PathNotADirectory,
+    PathNotADirectory {
+        /// Tree version used for the lookup.
+        version: Frontier,
+        /// Document reached before the failed descent.
+        parent: NodeId,
+        /// Zero-based index of the name looked up under the document.
+        component: usize,
+    },
     /// Several nodes match the same component.
     #[error("AmbiguousPath")]
     AmbiguousPath(Box<AmbiguousPath>),
@@ -336,7 +354,7 @@ pub(crate) fn document_page(
     view: &TextView,
     start: usize,
     limit: usize,
-) -> (DocumentPage, Option<usize>) {
+) -> Option<(DocumentPage, Option<usize>)> {
     let mut skip = start;
     let mut left = limit;
     let mut content = DocumentPage {
@@ -349,7 +367,7 @@ pub(crate) fn document_page(
             continue;
         }
         if left == 0 {
-            return (content, Some(start + limit));
+            return Some((content, Some(start + limit)));
         }
         let end = offset + len;
         let count = (len - skip as u32).min(left.try_into().unwrap_or(u32::MAX));
@@ -372,10 +390,33 @@ pub(crate) fn document_page(
         skip = 0;
         left -= count as usize;
         if offset + count < end {
-            return (content, Some(start + limit));
+            return Some((content, Some(start + limit)));
         }
     }
-    (content, None)
+    (skip == 0).then_some((content, None))
+}
+
+pub(crate) fn tree_page(
+    cut: &ReadCut<'_>,
+    tree: &TreeView,
+    after: Option<NodeId>,
+    limit: NonZeroUsize,
+) -> Result<(Vec<Node>, Option<NodeId>), ReadError> {
+    if after.is_some_and(|id| tree.node(id).is_none()) {
+        return Err(ReadError::PageCursorInvalid);
+    }
+    let mut entries = tree
+        .iter()
+        .skip_while(|(id, _)| after.is_some_and(|pos| *id <= pos));
+    let nodes = entries
+        .by_ref()
+        .take(limit.get())
+        .map(|(id, entry)| tree_node(cut, id, entry.parent, &entry.name))
+        .collect::<deve_ledger::store::Result<Vec<_>>>()?;
+    let next = entries
+        .next()
+        .map(|_| nodes.last().expect("nonzero page size").id);
+    Ok((nodes, next))
 }
 
 impl Engine {
@@ -394,8 +435,9 @@ impl Engine {
                 version::branch_version(&cut, at, branch, None, false)
             })?;
             let cut = cut.for_frontier_l(&version);
+            let view = ViewVersion::new(&version);
             let after = cursor.map(|c| (c.position.0.as_str(), c.position.1));
-            let (nodes, more) = self.views.tree(&cut, &version, branch, |tree| {
+            let (nodes, more) = self.views.tree(&cut, &view, branch, |tree| {
                 // ID order differs from listing order. Keep just the smallest
                 // page of (name, ID) keys after the cursor, largest key on top.
                 let mut keys = BinaryHeap::new();
@@ -439,24 +481,30 @@ impl Engine {
         root: NodeId,
         components: &[&str],
     ) -> Result<(Frontier, NodeId, NodeKind), ReadError> {
-        if !root.is_reserved()
-            || components.iter().any(|name| {
-                name.is_empty()
-                    || name.len() > deve_ledger::MAX_NAME_LEN
-                    || matches!(*name, "." | "..")
-                    || name.contains(['/', '\0'])
-            })
-        {
-            return Err(ReadError::InvalidPath);
+        if !root.is_reserved() {
+            return Err(ReadError::InvalidPath { component: 0 });
+        }
+        if let Some(component) = components.iter().position(|name| {
+            name.is_empty()
+                || name.len() > deve_ledger::MAX_NAME_LEN
+                || matches!(*name, "." | "..")
+                || name.contains(['/', '\0'])
+        }) {
+            return Err(ReadError::InvalidPath { component });
         }
         with_cut(&self.reader, |cut| {
             let version = version::branch_version(&cut, at, branch, None, false)?;
             let cut = cut.for_frontier_l(&version);
-            let (parent, node_kind) = self.views.tree(&cut, &version, branch, |tree| {
+            let view = ViewVersion::new(&version);
+            let (parent, node_kind) = self.views.tree(&cut, &view, branch, |tree| {
                 let (mut parent, mut node_kind) = (root, NodeKind::Dir);
                 for (component, &name) in components.iter().enumerate() {
                     if node_kind != NodeKind::Dir {
-                        return Err(ReadError::PathNotADirectory);
+                        return Err(ReadError::PathNotADirectory {
+                            version: version.clone(),
+                            parent,
+                            component,
+                        });
                     }
                     let candidates = tree
                         .iter()
@@ -464,7 +512,13 @@ impl Engine {
                         .map(|(id, _)| Ok((id, kind(&cut, id)?)))
                         .collect::<deve_ledger::store::Result<Vec<_>>>()?;
                     match candidates.as_slice() {
-                        [] => return Err(ReadError::PathNotFound),
+                        [] => {
+                            return Err(ReadError::PathNotFound {
+                                version: version.clone(),
+                                parent,
+                                component,
+                            });
+                        }
                         &[(id, kind)] => (parent, node_kind) = (id, kind),
                         _ => {
                             return Err(ReadError::AmbiguousPath(Box::new(AmbiguousPath {
@@ -504,6 +558,7 @@ impl Engine {
                 version::branch_version(&cut, at, branch, doc, false)
             })?;
             let cut = cut.for_frontier_l(&version);
+            let view = ViewVersion::new(&version);
             let (items, next) = match scope {
                 Scope::Document(doc) => {
                     let start = match cursor.map(|c| c.position) {
@@ -513,7 +568,7 @@ impl Engine {
                     };
                     let (content, next) =
                         self.views
-                            .document(&cut, &version, branch, doc, start, limit.get())?;
+                            .document(&cut, &view, branch, doc, start, limit.get())?;
                     (
                         SnapshotPage::Document(content),
                         next.map(SnapshotPosition::Scalar),
@@ -525,21 +580,10 @@ impl Engine {
                         None => None,
                         _ => return Err(ReadError::PageCursorInvalid),
                     };
-                    let (nodes, more) = self.views.tree(&cut, &version, branch, |tree| {
-                        let mut entries = tree
-                            .iter()
-                            .skip_while(|(id, _)| after.is_some_and(|pos| *id <= pos));
-                        let nodes = entries
-                            .by_ref()
-                            .take(limit.get())
-                            .map(|(id, entry)| tree_node(&cut, id, entry.parent, &entry.name))
-                            .collect::<deve_ledger::store::Result<Vec<_>>>()?;
-                        Ok::<_, ReadError>((nodes, entries.next().is_some()))
+                    let (nodes, next) = self.views.tree(&cut, &view, branch, |tree| {
+                        tree_page(&cut, tree, after, limit)
                     })??;
-                    let next = more.then(|| {
-                        SnapshotPosition::Node(nodes.last().expect("nonzero page size").id)
-                    });
-                    (SnapshotPage::Tree(nodes), next)
+                    (SnapshotPage::Tree(nodes), next.map(SnapshotPosition::Node))
                 }
             };
             drop(cut);

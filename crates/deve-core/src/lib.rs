@@ -11,6 +11,7 @@ mod events;
 mod read;
 mod rope;
 mod version;
+mod wide;
 
 pub use cache::ViewWork;
 #[cfg(feature = "testkit")]
@@ -30,3 +31,4 @@ pub use read::{
     SnapshotPage, SnapshotPosition, TextRun,
 };
 pub use version::{At, Projection};
+pub use wide::{WidePage, WidePart, WidePosition, WideScope};

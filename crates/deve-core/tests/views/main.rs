@@ -8,6 +8,7 @@ mod reads;
 mod replay;
 #[path = "../../../deve-ledger/tests/support/mod.rs"]
 mod support;
+mod wide;
 
 use deve_core::{At, DocumentPage, Engine, Scope, SnapshotPage};
 use deve_ledger::store::codec::{Detail, RequestKey};
