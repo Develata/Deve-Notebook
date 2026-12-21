@@ -1,12 +1,18 @@
 //! Tree and document snapshots at one branch version.
 
 use crate::cache::ViewVersion;
-use crate::read::{tree_page, with_cut};
+use crate::read::{Input, tree_node, with_cut};
 use crate::{At, DocumentPage, Engine, Node, ReadError, version};
+use crate::{Scope, Start, WirePage};
 use deve_ledger::store::ReadCut;
 use deve_model::{BranchId, Frontier, NodeId, OpId};
 use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
+use std::ops::{
+    Bound,
+    Bound::{Excluded, Included, Unbounded},
+    RangeBounds,
+};
 
 /// A tree followed by documents in strictly increasing raw ID order.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -20,10 +26,10 @@ pub enum WideScope<'a> {
 /// Continuation within a wide snapshot, independent of how its version is named.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WidePosition {
-    /// Resume after a placed tree node.
+    /// Resume at a placed tree node.
     Tree {
-        /// Last emitted ID.
-        after: NodeId,
+        /// First unsent ID.
+        next: NodeId,
     },
     /// Resume in one of the scope's documents.
     Doc {
@@ -60,7 +66,7 @@ pub struct WidePage<'v> {
 }
 
 // Creation order is unrelated to ID order. Keep only the smallest remaining
-// IDs that could fit, plus one for next and one for a possible start at EOF.
+// IDs that could fit, plus one for the next page.
 fn repository_docs(
     cut: &ReadCut<'_>,
     branch: BranchId,
@@ -68,7 +74,7 @@ fn repository_docs(
     start: Option<NodeId>,
     left: usize,
 ) -> Result<BTreeSet<NodeId>, ReadError> {
-    let keep = left.saturating_add(2);
+    let keep = left.saturating_add(1);
     let mut docs = BTreeSet::new();
     version::visit_documents(cut, branch, |doc| {
         if start.is_some_and(|first| doc < first)
@@ -87,6 +93,61 @@ fn repository_docs(
     Ok(docs)
 }
 
+impl WidePart {
+    /// Start for a byte-budget cut. Pass the incoming position (None on the
+    /// first page). Only the initial document can have a nonzero offset.
+    /// An empty tree is first-page only. Each tree node also starts at its ID.
+    pub fn position(&self, incoming: Option<WidePosition>) -> Option<WidePosition> {
+        match self {
+            Self::Tree(nodes) => nodes.first().map(|n| WidePosition::Tree { next: n.id }),
+            Self::Doc { doc, .. } => Some(WidePosition::Doc {
+                doc: *doc,
+                offset: match incoming {
+                    Some(WidePosition::Doc { doc: first, offset }) if *doc == first => offset,
+                    _ => 0,
+                },
+            }),
+        }
+    }
+}
+
+/// Both snapshot methods accept either Scope or WideScope.
+#[derive(Clone, Copy, Debug)]
+pub enum ViewScope<'a> {
+    /// A single tree or document.
+    Single(Scope),
+    /// The tree followed by selected documents.
+    Wide(WideScope<'a>),
+}
+
+impl From<Scope> for ViewScope<'_> {
+    fn from(scope: Scope) -> Self {
+        Self::Single(scope)
+    }
+}
+impl<'a> From<WideScope<'a>> for ViewScope<'a> {
+    fn from(scope: WideScope<'a>) -> Self {
+        Self::Wide(scope)
+    }
+}
+
+impl ViewScope<'_> {
+    fn version(self, cut: &ReadCut<'_>, branch: BranchId, at: &At) -> Result<Frontier, ReadError> {
+        match self {
+            Self::Single(Scope::Tree) => version::branch_version(cut, at, branch, None, false),
+            Self::Single(Scope::Document(doc)) => {
+                version::branch_version(cut, at, branch, Some(doc), false)
+            }
+            Self::Wide(WideScope::Docs(docs)) => {
+                version::branch_version(cut, at, branch, docs.iter().copied(), false)
+            }
+            Self::Wide(WideScope::Repository) => {
+                version::branch_version(cut, at, branch, None, true)
+            }
+        }
+    }
+}
+
 impl Engine {
     /// Resolves one branch version for the tree and all selected documents.
     pub fn scope_version(
@@ -95,19 +156,55 @@ impl Engine {
         at: &At,
         scope: WideScope<'_>,
     ) -> Result<Frontier, ReadError> {
-        with_cut(&self.reader, |cut| match scope {
-            WideScope::Docs(docs) => {
-                version::branch_version(&cut, at, branch, docs.iter().copied(), false)
-            }
-            WideScope::Repository => version::branch_version(&cut, at, branch, None, true),
+        with_cut(&self.reader, |cut| {
+            ViewScope::Wide(scope).version(&cut, branch, at)
         })
     }
 
-    /// Reads a snapshot or checkout at an explicit version. Each node, text
-    /// scalar or empty part costs one unit. A checkout can omit the runs.
-    /// Positions must name a placed tree node or a selected document at
-    /// this version. An offset equal to a nonempty document's length skips
-    /// directly to the next document, if any.
+    /// Reads one or multiple targets. Each node, scalar or empty part costs one unit.
+    pub fn view_get_page<'v, 's>(
+        &mut self,
+        branch: BranchId,
+        start: Start<'v, WidePosition>,
+        scope: impl Into<ViewScope<'s>>,
+        limit: NonZeroUsize,
+    ) -> Result<WirePage<'v, Vec<WidePart>, WidePosition>, ReadError> {
+        self.snapshot(branch, start.into(), scope.into(), limit)
+    }
+
+    /// Reads the same parts as view_get_page. Exports omit the runs on the wire.
+    pub fn view_checkout_page<'v, 's>(
+        &mut self,
+        branch: BranchId,
+        start: Start<'v, WidePosition>,
+        scope: impl Into<ViewScope<'s>>,
+        limit: NonZeroUsize,
+    ) -> Result<WirePage<'v, Vec<WidePart>, WidePosition>, ReadError> {
+        self.view_get_page(branch, start, scope, limit)
+    }
+
+    pub(crate) fn snapshot<'v>(
+        &mut self,
+        branch: BranchId,
+        input: Input<'v, WidePosition>,
+        scope: ViewScope<'_>,
+        limit: NonZeroUsize,
+    ) -> Result<WirePage<'v, Vec<WidePart>, WidePosition>, ReadError> {
+        with_cut(&self.reader, |cut| {
+            let (version, lower) = input.resolve(&cut, Some(branch), |at| {
+                scope.version(&cut, branch, at).map(std::borrow::Cow::Owned)
+            })?;
+            let page = parts(&mut self.views, &cut, branch, &version, scope, lower, limit)?;
+            Ok(WirePage {
+                items: page.parts,
+                next: page.next,
+                version,
+            })
+        })
+    }
+
+    /// Reads at an explicit version. A position names the next node or scalar.
+    /// Use view_get_page for token continuations with FrontierUnknown semantics.
     pub fn view_wide_page<'v>(
         &mut self,
         branch: BranchId,
@@ -118,73 +215,119 @@ impl Engine {
     ) -> Result<WidePage<'v>, ReadError> {
         with_cut(&self.reader, |cut| {
             version::check_frontier(&cut, version, Some(branch))?;
-            let cut = cut.for_frontier_l(version);
-            let view = ViewVersion::new(version);
-            let mut page = WidePage {
+            parts(
+                &mut self.views,
+                &cut,
+                branch,
                 version,
-                parts: Vec::new(),
-                next: None,
-            };
-            let mut left = limit.get();
-            let (after, start) = match position {
-                None => (None, None),
-                Some(WidePosition::Tree { after }) => (Some(after), None),
-                Some(WidePosition::Doc { doc, offset }) => (None, Some((doc, offset))),
-            };
-            if start.is_none() {
-                let (nodes, next) = self.views.tree(&cut, &view, branch, |tree| {
-                    tree_page(&cut, tree, after, limit)
-                })??;
-                if after.is_none() || !nodes.is_empty() {
-                    left -= nodes.len().max(1);
-                    page.parts.push(WidePart::Tree(nodes));
-                }
-                if let Some(after) = next {
-                    page.next = Some(WidePosition::Tree { after });
-                    return Ok(page);
-                }
-            }
-
-            let repository;
-            let docs = match scope {
-                WideScope::Docs(docs) => docs,
-                WideScope::Repository => {
-                    repository =
-                        repository_docs(&cut, branch, version, start.map(|(doc, _)| doc), left)?;
-                    &repository
-                }
-            };
-            let (docs, mut offset) = match start {
-                Some((doc, offset)) => {
-                    if !docs.contains(&doc) {
-                        return Err(ReadError::PageCursorInvalid);
-                    }
-                    (docs.range(doc..), offset)
-                }
-                None => (docs.range(..), 0),
-            };
-            for &doc in docs {
-                if left == 0 {
-                    page.next = Some(WidePosition::Doc { doc, offset: 0 });
-                    break;
-                }
-                let (content, next) = self
-                    .views
-                    .document(&cut, &view, branch, doc, offset, left)?;
-                // An accepted position at the end of nonempty text has no
-                // trailing fragment. An empty document at zero has one.
-                if offset == 0 || !content.text.is_empty() {
-                    let scalars: usize = content.runs.iter().map(|r| r.len as usize).sum();
-                    left -= scalars.max(1);
-                    page.parts.push(WidePart::Doc { doc, content });
-                }
-                if let Some(offset) = next {
-                    page.next = Some(WidePosition::Doc { doc, offset });
-                    break;
-                }
-                offset = 0;
-            }
-            Ok(page)
+                scope.into(),
+                position.map_or(Unbounded, Included),
+                limit,
+            )
         })
     }
+}
+
+fn parts<'v>(
+    views: &mut crate::cache::Views,
+    cut: &ReadCut<'_>,
+    branch: BranchId,
+    version: &'v Frontier,
+    scope: ViewScope<'_>,
+    lower: Bound<WidePosition>,
+    limit: NonZeroUsize,
+) -> Result<WidePage<'v>, ReadError> {
+    let cut = cut.for_frontier_l(version);
+    let view = ViewVersion::new(version);
+    let mut page = WidePage {
+        version,
+        parts: Vec::new(),
+        next: None,
+    };
+    let mut left = limit.get();
+    let (tree_start, start) = match lower {
+        Unbounded => (Unbounded, None),
+        Included(WidePosition::Tree { next }) => (Included(next), None),
+        Excluded(WidePosition::Tree { next }) => (Excluded(next), None),
+        Included(WidePosition::Doc { doc, offset }) => (Unbounded, Some((doc, offset))),
+        _ => return Err(ReadError::PageCursorInvalid),
+    };
+    if matches!(scope, ViewScope::Single(Scope::Document(_))) {
+        if tree_start != Unbounded {
+            return Err(ReadError::PageCursorInvalid);
+        }
+    } else if start.is_none() {
+        let (nodes, next) = views.tree(&cut, &view, branch, |tree| {
+            if let Included(id) | Excluded(id) = tree_start
+                && tree.node(id).is_none()
+            {
+                return Err(ReadError::PageCursorInvalid);
+            }
+            let mut entries = tree
+                .iter()
+                .filter(|(id, _)| (tree_start, Unbounded).contains(id));
+            let nodes = entries
+                .by_ref()
+                .take(left)
+                .map(|(id, entry)| tree_node(&cut, id, entry.parent, &entry.name))
+                .collect::<deve_ledger::store::Result<Vec<_>>>()?;
+            Ok((
+                nodes,
+                entries.next().map(|(next, _)| WidePosition::Tree { next }),
+            ))
+        })??;
+        left -= nodes.len().max(1);
+        page.parts.push(WidePart::Tree(nodes));
+        if next.is_some() {
+            page.next = next;
+            return Ok(page);
+        }
+    }
+
+    let selected;
+    let docs = match scope {
+        ViewScope::Single(Scope::Tree) => {
+            if start.is_some() {
+                return Err(ReadError::PageCursorInvalid);
+            }
+            return Ok(page);
+        }
+        ViewScope::Single(Scope::Document(doc)) => {
+            selected = BTreeSet::from([doc]);
+            &selected
+        }
+        ViewScope::Wide(WideScope::Docs(docs)) => docs,
+        ViewScope::Wide(WideScope::Repository) => {
+            selected = repository_docs(&cut, branch, version, start.map(|(doc, _)| doc), left)?;
+            &selected
+        }
+    };
+    let (docs, mut offset) = match start {
+        Some((doc, offset)) => {
+            if !docs.contains(&doc) {
+                return Err(ReadError::PageCursorInvalid);
+            }
+            (docs.range(doc..), offset)
+        }
+        None => (docs.range(..), 0),
+    };
+    for &doc in docs {
+        if left == 0 {
+            page.next = Some(WidePosition::Doc { doc, offset: 0 });
+            break;
+        }
+        let (content, next) = views.document(&cut, &view, branch, doc, offset, left)?;
+        if offset != 0 && content.text.is_empty() {
+            return Err(ReadError::PageCursorInvalid);
+        }
+        let scalars: usize = content.runs.iter().map(|r| r.len as usize).sum();
+        left -= scalars.max(1);
+        page.parts.push(WidePart::Doc { doc, content });
+        if let Some(offset) = next {
+            page.next = Some(WidePosition::Doc { doc, offset });
+            break;
+        }
+        offset = 0;
+    }
+    Ok(page)
 }

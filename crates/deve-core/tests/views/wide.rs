@@ -138,8 +138,10 @@ fn check_pages(
     for size in [ONE, limit] {
         let mut position = None;
         let mut consumed = 0;
+        let mut pages = Pages::new(MOST_PAGES);
         loop {
             let page = e.view_wide_page(b, version, scope, position, size).unwrap();
+            pages.follow(page.next.as_ref());
             assert_eq!(page.version, version);
             let got = units(&page.parts);
             assert!(!got.is_empty() && got.len() <= size.get());
@@ -224,7 +226,7 @@ proptest! {
                     Err(ReadError::PageCursorInvalid)
                 ));
                 for bad in [
-                    WidePosition::Tree { after: MISSING },
+                    WidePosition::Tree { next: MISSING },
                     WidePosition::Doc { doc: MISSING, offset: 1 },
                     WidePosition::Doc { doc: id(&w, "t0"), offset: 0 },
                 ] {
@@ -265,8 +267,10 @@ fn wide_empty_parts_and_position_boundaries() {
     }
     let v = e.scope_version(MAIN, &At::Tip, scope).unwrap();
     let pos = |doc, offset| Some(WidePosition::Doc { doc, offset });
-    let tail = e.view_wide_page(MAIN, &v, scope, pos(doc, 2), ALL).unwrap();
-    assert!(tail.parts.is_empty() && tail.next.is_none());
+    assert!(matches!(
+        e.view_wide_page(MAIN, &v, scope, pos(doc, 2), ALL),
+        Err(ReadError::PageCursorInvalid)
+    ));
     assert!(e.test_cache_state(MAIN, Scope::Document(doc)).unwrap().2);
     for (version, scope, position) in [
         (&v, scope, pos(doc, 3)),
@@ -275,24 +279,23 @@ fn wide_empty_parts_and_position_boundaries() {
         (&v, WideScope::Repository, pos(MISSING, 0)),
         (&root, WideScope::Repository, pos(doc, 0)),
         (&root, scope, pos(doc, 1)),
-        (&root, scope, Some(WidePosition::Tree { after: doc })),
-        (
-            &v,
-            scope,
-            Some(WidePosition::Tree {
-                after: NodeId::ROOT,
-            }),
-        ),
+        (&root, scope, Some(WidePosition::Tree { next: doc })),
+        (&v, scope, Some(WidePosition::Tree { next: NodeId::ROOT })),
     ] {
         assert!(matches!(
             e.view_wide_page(MAIN, version, scope, position, ONE),
             Err(ReadError::PageCursorInvalid)
         ));
     }
-    let after = Some(WidePosition::Tree {
-        after: doc.max(other),
+    let last = Some(WidePosition::Tree {
+        next: doc.max(other),
     });
-    let page = e.view_wide_page(MAIN, &v, scope, after, ALL).unwrap();
+    let tree = e.view_wide_page(MAIN, &v, scope, last, ONE).unwrap();
+    assert!(
+        matches!(&tree.parts[..], [WidePart::Tree(nodes)] if nodes.len() == 1 && nodes[0].id == doc.max(other))
+    );
+    assert_eq!(tree.next, pos(doc, 0));
+    let page = e.view_wide_page(MAIN, &v, scope, tree.next, ALL).unwrap();
     assert_eq!(
         page.parts,
         [WidePart::Doc {
@@ -341,7 +344,7 @@ fn wide_checks_heads_before_positions_and_filters() {
                 e.scope_version(MAIN, &At::Frontier(v.clone()), scope),
                 Err(ReadError::UnknownBase)
             ));
-            let bad = Some(WidePosition::Tree { after: MISSING });
+            let bad = Some(WidePosition::Tree { next: MISSING });
             assert!(matches!(
                 e.view_wide_page(MAIN, &v, scope, bad, ONE),
                 Err(ReadError::UnknownBase)

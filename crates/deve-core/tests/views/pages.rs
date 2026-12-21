@@ -465,10 +465,12 @@ fn views_history_tip_append_and_rebuild_to_end() {
     let baseline = sizes.map(|size| {
         let mut cursor = None;
         let mut pages = Vec::new();
+        let mut guard = Pages::new(MOST_PAGES);
         loop {
             let page = e
                 .history_list(MAIN, &At::Tip, doc, filter, cursor.as_ref(), size)
                 .unwrap();
+            guard.follow(page.next.as_ref());
             assert_eq!(page.version, version);
             cursor = page.next.clone();
             pages.push(page);

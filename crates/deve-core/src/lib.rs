@@ -26,9 +26,10 @@ pub use deve_ledger::store::{
 pub use engine::{Engine, RepoStatus};
 pub use events::{CommitEvent, Subscription, TextChange, TreeChange, ViewChanges, ViewDelta};
 pub use read::{
-    AliasCursor, AmbiguousPath, AnchorRow, DocumentPage, GrantRow, HistoryFilter, HistoryFragment,
-    HistoryPosition, Inclusion, InclusionState, Node, Page, PageCursor, ReadError, Scope,
-    SnapshotPage, SnapshotPosition, TextRun,
+    AliasCursor, AliasFragment, AliasPosition, AliasStart, AliasWirePage, AmbiguousPath, AnchorRow,
+    DocumentPage, GrantFragment, GrantRow, HistoryFilter, HistoryFragment, HistoryPosition,
+    Inclusion, InclusionState, Node, OpPosition, Page, PageCursor, ReadError, Resolution,
+    ResolvePosition, Scope, SnapshotPage, SnapshotPosition, Start, TextRun, TreePosition, WirePage,
 };
 pub use version::{At, Projection};
-pub use wide::{WidePage, WidePart, WidePosition, WideScope};
+pub use wide::{ViewScope, WidePage, WidePart, WidePosition, WideScope};

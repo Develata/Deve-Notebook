@@ -3,6 +3,7 @@
 use crate::ReadError;
 use deve_ledger::store::{AdmittedHeader, AdmittedKind, ReadCut, StoreError};
 use deve_model::{BranchId, Frontier, NodeId, NodeKind, Op, OpId, Payload, Target};
+use std::borrow::Cow;
 
 /// A version selector. The connection resolves frontier references before calling core.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -99,18 +100,18 @@ fn anchor_frontier(
     Ok(anchor.frontier)
 }
 
-pub(crate) fn repository_version(
+pub(crate) fn repository_version<'v>(
     cut: &ReadCut<'_>,
-    at: &At,
+    at: &'v At,
     governance_only: bool,
-) -> Result<Frontier, ReadError> {
+) -> Result<Cow<'v, Frontier>, ReadError> {
     match at {
-        At::Tip => Ok(repository_heads(cut, None, governance_only)?),
+        At::Tip => Ok(Cow::Owned(repository_heads(cut, None, governance_only)?)),
         At::Frontier(f) => {
             check_frontier(cut, f, None)?;
-            Ok(f.clone())
+            Ok(Cow::Borrowed(f))
         }
-        At::Anchor(id) => anchor_frontier(cut, *id, None),
+        At::Anchor(id) => anchor_frontier(cut, *id, None).map(Cow::Owned),
     }
 }
 
