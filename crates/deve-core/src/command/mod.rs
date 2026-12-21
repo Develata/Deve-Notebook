@@ -183,6 +183,8 @@ impl Default for EditLimits {
 /// One command as the engine received it.
 pub(crate) struct Call<'a> {
     pub(crate) limits: EditLimits,
+    #[cfg(feature = "testkit")]
+    pub(crate) fail_next_diff_check: &'a mut bool,
     pub(crate) session: Session,
     /// The request's author, equal to the session's once row 5 has passed.
     pub(crate) author: ActorId,
