@@ -32,13 +32,16 @@ const TEST_BUILD: &str = env!("CARGO_BIN_EXE_deve");
 
 /// Cargo unifies test features, so build the product separately without
 /// the ledger's testkit. Share the cache, but never execute a path that a
-/// later Cargo invocation in another test process can replace.
+/// later Cargo invocation in another test process can replace. The copy lives
+/// in `run-<pid>` and an exit handler removes it. A process that is killed
+/// leaves its directory, and the next build under the lock removes the
+/// directories of processes that are gone.
 pub fn deve() -> &'static Path {
-    static BUILT: OnceLock<(tempfile::TempDir, PathBuf)> = OnceLock::new();
+    static BUILT: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
 
     extern "C" fn cleanup() {
         if let Some((dir, _)) = BUILT.get() {
-            let _ = fs::remove_dir_all(dir.path());
+            let _ = fs::remove_dir_all(dir);
         }
     }
 
@@ -63,13 +66,30 @@ pub fn deve() -> &'static Path {
             .args(["build", "--locked", "-p", "deve"])
             .env("CARGO_TARGET_DIR", &product);
         let source = build_binary(cargo);
-        let dir = tempfile::tempdir_in(&product).unwrap();
-        mode(dir.path(), 0o700);
-        let binary = dir.path().join("deve");
+        for entry in fs::read_dir(&product).unwrap().flatten() {
+            let pid = entry
+                .file_name()
+                .to_str()
+                .and_then(|name| name.strip_prefix("run-"))
+                .and_then(|pid| pid.parse::<i32>().ok());
+            // SAFETY: signal 0 only probes whether the process exists.
+            #[allow(unsafe_code)]
+            if let Some(pid) = pid
+                && unsafe { libc::kill(pid, 0) } != 0
+                && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+            {
+                let _ = fs::remove_dir_all(entry.path());
+            }
+        }
+        let dir = product.join(format!("run-{}", std::process::id()));
+        // A directory of this PID is left by a dead process that had it before.
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir(&dir).unwrap();
+        mode(&dir, 0o700);
+        let binary = dir.join("deve");
         fs::copy(source, &binary).unwrap();
         drop(lock);
-        // SAFETY: statics outlive the exit callback. TempDir still owns
-        // cleanup on any panic before publication in BUILT.
+        // SAFETY: statics outlive the exit callback.
         #[allow(unsafe_code)]
         let registered = unsafe { libc::atexit(cleanup) };
         assert_eq!(registered, 0);

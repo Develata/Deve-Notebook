@@ -58,9 +58,13 @@ impl Config {
     }
 }
 
-/// One stop request. Only Signals changes the caller's signal mask.
+/// One stop request.
 pub enum Stop {
-    /// Use in a dedicated process, before starting other threads.
+    /// Use in a dedicated process, before starting other threads. It owns
+    /// SIGTERM, SIGINT and SIGHUP for the whole process: it resets their
+    /// dispositions to the default, so that an inherited SIG_IGN can neither
+    /// discard a stop nor the waiter's own wake, and it leaves them blocked on
+    /// the calling thread until the process exits.
     Signals,
     /// Sending or dropping the sender stops the host.
     Channel(oneshot::Receiver<()>),

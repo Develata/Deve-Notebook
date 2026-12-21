@@ -6514,7 +6514,7 @@ covers = ["auto-spawn", "shutdown"]
 state = "required"
 mode = "automated"
 lane = "linux+macos"
-tests = [{ binary = "deve::entry", test = "ipc_signal_shutdown" }]
+tests = [{ binary = "deve::entry", test = "ipc_signal_shutdown" }, { binary = "deve::entry", test = "ipc_signal_shutdown_inherited_ignore" }, { binary = "deve::entry", test = "failed_publication_inherited_ignore" }]
 
 [[flows]]
 id = "cli_runtime_acl"

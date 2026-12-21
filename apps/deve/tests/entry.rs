@@ -148,7 +148,11 @@ fn cli_runtime_acl() {
 #[test]
 fn cli_start_refused() {
     for (file_mode, dir_mode, cause) in [
-        (None, 0o700, "device key I/O failed: "),
+        (
+            None,
+            0o700,
+            "device key I/O failed: No such file or directory (os error 2)",
+        ),
         (
             Some(0o644),
             0o700,
