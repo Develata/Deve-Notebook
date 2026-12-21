@@ -132,7 +132,7 @@ D68：探针记录各平台输入法实际发来的调用，作为组字接口�
 - 6a `deve-editor` + `deve-render`：组字协议、选区、撤销接线、Markdown 与 RaTeX 渲染（含 `\(…\)`、`\[…\]`，以及移植自 StickyMD 的一键转 `$` 命令【定 D21】；数学引擎与转换逻辑按 `docs/research/2026-11-19-stickymd-sharing.md` 移植）；编辑模式以实时渲染为默认和首要模式，源码、分屏、预览为次要模式；起点行为继承旧版 Hybrid Decoration（`docs/plan/10_rendering.md`）；表格默认只有光标所在单元格显示源码，可设为整表；伴随预览按极短间隔合并更新，间隔在 6a 定【定 D82，ADR 0021】。`deve-editor`、`deve-render` 可被外部宿主直接链接，依赖树里没有 `deve-core`、`deve-ledger`、`redb`【定 D57，ADR 0026】。多行多列分页视图：断页与页面几何在 `deve-render`【定 D60，ADR 0021】。
 - 6b 桌面壳：macOS → Windows（TSF 缺口）→ Linux（先 Wayland，X11 XIM 较脆弱）；目录树、审阅界面。
 - 投影方言以 ADR 0022 为准：生成集 G、识别集 R、可见性与激活规则。等号行合并的规则在移植时定义（该 ADR §6）。
-- 验收门：先由 CLI 拉起 host 再开桌面应用，桌面作为客户端连接；每个已支持平台上真实拼音组字通过（实时渲染模式下也要通过）；10 万字文档在实时渲染与源码两种模式下打字与滚动 p99 ≤ 16.7 ms；应用内 RaTeX 正确渲染测试公式集；ADR 0022 Consequences 中标为 Phase 6a 的门：
+- 验收门：先由 CLI 拉起 host 再开桌面应用，桌面作为客户端连接；每个已支持平台上真实拼音组字通过（实时渲染模式下也要通过）；10 万字文档在实时渲染与源码两种模式下打字与滚动 p99 ≤ 16.7 ms；应用内 RaTeX 正确渲染测试公式集（以 LaTeX 为参考，起点是 `docs/research/2026-12-21-math-coverage/`【定 D87】）；ADR 0022 Consequences 中标为 Phase 6a 的门：
   - 规范符合性：基础配置 652 例，产品配置 646 例官方结果加 6 例固定结果；
   - 视图用例与远程请求；
   - Enter 规则；
