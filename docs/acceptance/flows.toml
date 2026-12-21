@@ -7072,13 +7072,13 @@ lane = "linux+macos"
 
 [[flows]]
 id = "ipc_anchor_check_report"
-outcome = "An anchor check that takes over 2 seconds is logged with its request ID and its duration, and the request still settles."
+outcome = "When a settlement's anchor checks take over 2 seconds in all, the request ID and that total are logged, and the request still settles."
 surface = "ipc"
 audience = "both"
 phase = "2"
 due = "P6"
 spec = "docs/work/2-p6.md#The host's side"
-quote = "An anchor check that takes over 2 seconds is logged with its request ID and duration, and the request goes on (S1 §11)."
+quote = "When a settlement's anchor checks take over 2 seconds in all, the host logs the request ID and that total, and the request goes on (S1 §11, D91)."
 covers = ["H10", "N2", "Q-S1-4"]
 state = "planned"
 mode = "automated"
