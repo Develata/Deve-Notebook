@@ -21,16 +21,19 @@ Update the acceptance row in `docs/acceptance/flows.toml` in the same change as 
 ```bash
 cargo fmt --all --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo clippy --locked --workspace --all-targets --target x86_64-unknown-linux-gnu -- -D warnings
 cargo test --locked --workspace
 cargo run --locked -q --manifest-path tools/acceptance/Cargo.toml -- check
 ```
+
+The second clippy lints the code that only Linux compiles (D85). It runs on a Mac without a container; install its target once with `rustup target add x86_64-unknown-linux-gnu`. On Linux the first one covers it.
 
 The matrix check reuses a recorded pass only when every input of a row is unchanged. How much runs, and when (D77):
 
 | When | What runs |
 |---|---|
-| While developing | fmt, clippy and the tests of the changed crates |
-| A part of a work item is done | The four gates, the part's own commands, and the heavy (`#[ignore]`) suites of the crates whose inputs changed |
+| While developing | fmt, the host's clippy and the tests of the changed crates |
+| A part of a work item is done | Every gate above, the part's own commands, and the heavy (`#[ignore]`) suites of the crates whose inputs changed |
 | A work item (a P) is done | The same, with `check --no-reuse`, and the heavy suites of every crate the item changed |
 | A phase is done | Everything from nothing: all heavy suites, and `check --no-reuse` in a fresh `CARGO_TARGET_DIR` |
 
