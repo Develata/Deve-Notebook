@@ -43,10 +43,21 @@ pub(super) fn right_side(key: u64, bit: u8) -> bool {
     key & (1 << bit) != 0
 }
 
-pub(super) fn get(nodes: &impl Nodes, mut root: Option<Id>, key: u64) -> Result<Option<u64>> {
+pub(super) fn get(nodes: &impl Nodes, root: Option<Id>, key: u64) -> Result<Option<u64>> {
+    get_with(root, key, |id| nodes.node(id).map(Some))
+}
+
+/// The caller can end a path when it has completed a frontier map.
+/// A storage failure must always propagate through the outer Result.
+pub(super) fn get_with(
+    mut root: Option<Id>,
+    key: u64,
+    mut fetch: impl FnMut(Id) -> Result<Option<Node>>,
+) -> Result<Option<u64>> {
     let mut above = 64;
     while let Some(id) = root {
-        match nodes.node(id)? {
+        let Some(node) = fetch(id)? else { break };
+        match node {
             Node::Leaf { key: found, pos } => return Ok((key == found).then_some(pos)),
             Node::Branch {
                 prefix: p,

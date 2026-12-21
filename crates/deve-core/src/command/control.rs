@@ -113,7 +113,7 @@ struct Preview {
 impl<'a> Context<'a, '_, '_> {
     pub(super) fn control(self, base: &CommandBase, action: Action<'_>) -> Result<Decision<'a>> {
         let cut = self.cut;
-        let mut included = base::membership(cut, &base.base, self.call.limits.probes);
+        let mut included = cut.control_membership_l(&base.base, self.call.limits.probes);
         let (targets, level) = match action.targets(cut, base, self.call.author, &mut included)? {
             Ok(found) => found,
             Err(code) => return Ok(refuse(code, Detail::None)),
@@ -211,8 +211,8 @@ impl<'a> Context<'a, '_, '_> {
             if let Some(broken) = tree::path(before, doc, Some(&mut old_paths))
                 && after.is_none_or(|t| tree::path(t, doc, Some(&mut new_paths)).is_some())
             {
-                // Either frontier reads B's tree. A load probes each row for
-                // each member, so take the narrower.
+                // Either frontier reads B's tree. Prefer the narrower input
+                // for both the member pass and the fallback.
                 let mut known = match start {
                     1 => ops[0].parents.clone(),
                     _ => base::parents(cut, heads, included)?,

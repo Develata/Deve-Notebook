@@ -254,6 +254,6 @@ fn retained_delivery_bytes_match_a_scan_after_writes_and_reopen() {
 
 #[cfg(feature = "testkit")]
 #[path = "../../tests/common/allocations.rs"]
-mod allocations;
+pub(super) mod allocations;
 #[cfg(feature = "testkit")]
 pub(super) mod observation;

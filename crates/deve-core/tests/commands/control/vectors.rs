@@ -257,6 +257,7 @@ fn wide_redo_includes_targets_below_auth_edges() {
         .unwrap();
     let outside = admit(&mut e, &outside);
     let r = redo(b, targets.iter().copied().chain([outside]));
+    let normal = e.test_set_frontier_budget(0);
     // The heads alone lie above what is asked for.
     for (n, probes, bodies) in [(2, usize::MAX, 0), (3, 100, N), (4, 0, N)] {
         e.test_set_probe_bound(probes);
@@ -271,6 +272,43 @@ fn wide_redo_includes_targets_below_auth_edges() {
             probed == probes
         });
     }
+    for (n, budget) in [(5, normal), (6, usize::MAX)] {
+        e.test_set_frontier_budget(budget);
+        e.test_set_probe_bound(0);
+        let before = e.test_command_reads();
+        reject(&mut e, n, &r, Code::InvalidRevert, Detail::None);
+        assert_eq!(e.test_command_reads().bodies, before.bodies);
+    }
+    e.test_set_frontier_budget(normal);
     targets.sort();
     assert_eq!(built.payload, Payload::Revert { targets });
+}
+
+#[test]
+fn undo_redo_budget_matrix() {
+    let mut expected = None;
+    for budget in [0, 160, usize::MAX] {
+        for bound in [0, 1, 1 << 16, usize::MAX] {
+            let db = Db::host();
+            let mut e = db.engine();
+            e.test_set_frontier_budget(budget);
+            e.test_set_probe_bound(bound);
+            let a = write(&mut e, 1, doc(), at(50, [world().id("t0")]), 2, 0, "p");
+            let b = write(&mut e, 2, doc(), at(51, [a]), 3, 0, "q");
+            let flags = [(Target::Doc(doc()), true)];
+            let u = apply(&mut e, 3, &undo(at(52, [b]), 50), &flags);
+            let after = text(&mut e);
+            let last = write(&mut e, 4, doc(), at(53, [one(&u)]), 3, 0, "r");
+            let r = apply(&mut e, 5, &redo(at(54, [last]), ids(&u)), &flags);
+            let got = (
+                encode(&op(&e, one(&u))),
+                encode(&op(&e, one(&r))),
+                u,
+                r,
+                after,
+                text(&mut e),
+            );
+            assert_eq!(&got, expected.get_or_insert_with(|| got.clone()));
+        }
+    }
 }

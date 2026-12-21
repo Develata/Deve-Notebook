@@ -5,7 +5,7 @@ use super::disk::{Key, Rows, Value};
 use super::engine::{self, text_event, tree_event};
 use super::lifecycle::Versions;
 use super::probes::kept_body;
-use super::reach::{Index, Query};
+use super::reach::{FrontierQuery, Index};
 use super::replay::IndexedReplayPast;
 use super::{Admission, CommitInfo, Limits, Reader, Result, StoreError};
 use crate::State;
@@ -155,7 +155,15 @@ impl Reader {
         frontier: &Frontier,
         branch: BranchId,
     ) -> Result<Option<(TextView, ViewReplayWork)>> {
-        self.read(|rows| load_text(rows, &self.versions, doc, frontier, branch))
+        self.read(|rows| {
+            load_text(
+                rows,
+                &self.versions,
+                doc,
+                &mut FrontierQuery::new(rows, Index::L, frontier),
+                branch,
+            )
+        })
     }
 
     /// A tree view at an explicit Frontier. An unknown or pending Frontier
@@ -165,7 +173,14 @@ impl Reader {
         frontier: &Frontier,
         branch: BranchId,
     ) -> Result<Option<(TreeView, ViewReplayWork)>> {
-        self.read(|rows| load_tree(rows, &self.versions, frontier, branch))
+        self.read(|rows| {
+            load_tree(
+                rows,
+                &self.versions,
+                &mut FrontierQuery::new(rows, Index::L, frontier),
+                branch,
+            )
+        })
     }
 
     /// Apply the first admissions visible in a current text view. The caller
@@ -264,7 +279,7 @@ pub(super) fn load_text<T: ReadableTable<Key, Value>>(
     rows: &Rows<T>,
     versions: &Versions,
     doc: DocId,
-    frontier: &Frontier,
+    query: &mut FrontierQuery<'_, T>,
     branch: BranchId,
 ) -> Result<Option<(TextView, ViewReplayWork)>> {
     #[cfg(feature = "testkit")]
@@ -275,7 +290,7 @@ pub(super) fn load_text<T: ReadableTable<Key, Value>>(
         rows,
         versions,
         Target::Doc(doc),
-        frontier,
+        query,
         branch,
         |id, op, past| {
             let event = text_event(id, op)?;
@@ -299,7 +314,7 @@ pub(super) fn load_text<T: ReadableTable<Key, Value>>(
 pub(super) fn load_tree<T: ReadableTable<Key, Value>>(
     rows: &Rows<T>,
     versions: &Versions,
-    frontier: &Frontier,
+    query: &mut FrontierQuery<'_, T>,
     branch: BranchId,
 ) -> Result<Option<(TreeView, ViewReplayWork)>> {
     #[cfg(feature = "testkit")]
@@ -310,7 +325,7 @@ pub(super) fn load_tree<T: ReadableTable<Key, Value>>(
         rows,
         versions,
         Target::Tree,
-        frontier,
+        query,
         branch,
         |id, op, past| {
             let event = tree_event(id, op)?;
@@ -335,7 +350,7 @@ fn load<T: ReadableTable<Key, Value>>(
     rows: &Rows<T>,
     versions: &Versions,
     target: Target,
-    frontier: &Frontier,
+    query: &mut FrontierQuery<'_, T>,
     branch: BranchId,
     mut feed: impl FnMut(
         OpId,
@@ -343,34 +358,22 @@ fn load<T: ReadableTable<Key, Value>>(
         &mut IndexedReplayPast<'_, T>,
     ) -> Result<std::result::Result<(), deve_crdt::LogCorrupt>>,
 ) -> Result<Option<ViewReplayWork>> {
-    for id in frontier.iter() {
-        if !rows
-            .record(id)?
-            .is_some_and(|row| row.state == State::Admitted)
-        {
-            return Ok(None);
-        }
-    }
+    let Some(frontier) = query.validate_view()? else {
+        return Ok(None);
+    };
     let mut work = ViewReplayWork::default();
     if frontier.is_empty() {
         return Ok(Some(work));
     }
-    let query = Query::new(rows, Index::L);
     #[cfg(feature = "testkit")]
     let _replay = super::Point::ViewReplayBegin.enter();
     engine::log(rows, versions, target, |decoded| {
         work.scanned += 1;
-        for &head in frontier.iter() {
-            work.membership += 1;
-            if query.head_covers(head, decoded.id)? {
-                if crate::visible(&decoded.op, branch) {
-                    work.fed += 1;
-                    let mut past = IndexedReplayPast::new(rows, &decoded.op);
-                    let applied = feed(decoded.id, &decoded.op, &mut past)?;
-                    past.finish(applied, "view replay")?;
-                }
-                break;
-            }
+        if query.view(decoded.id, &mut work.membership)? && crate::visible(&decoded.op, branch) {
+            work.fed += 1;
+            let mut past = IndexedReplayPast::new(rows, &decoded.op);
+            let applied = feed(decoded.id, &decoded.op, &mut past)?;
+            past.finish(applied, "view replay")?;
         }
         Ok(())
     })?;

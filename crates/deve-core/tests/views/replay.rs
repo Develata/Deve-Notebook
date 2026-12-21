@@ -57,7 +57,7 @@ proptest! {
         // Equal-height siblings fan out from t0. Keep at least four concurrent
         // heads, with a unique tallest head and at least two shorter heights.
         let mut tips = Vec::new();
-        for depth in [1, 2].into_iter().chain(extra).chain([4]) {
+        for depth in [1, 2].into_iter().chain(extra.iter().copied()).chain([4]) {
             let mut tip = w.id("t0");
             for _ in 0..depth {
                 tip = insert(MAIN, [tip].into(), Frontier::root());
@@ -80,10 +80,102 @@ proptest! {
                     .test_reader()
                     .at_cut(|cut| decoded_heads(&cut, &frontier, branch, target))
                     .unwrap();
-                let actual = e.project_base(&frontier, branch, target).unwrap();
-                prop_assert_eq!(
-                    actual.parents, expected, "branch {:?}, frontier {:?}", branch, frontier
-                );
+                for bytes in [0, 320, usize::MAX] {
+                    e.test_set_frontier_budget(bytes);
+                    let actual = e.project_base(&frontier, branch, target).unwrap();
+                    prop_assert_eq!(
+                        &actual.parents, &expected, "branch {:?}, frontier {:?}", branch, frontier
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn parent_history_key_and_decode_counts() {
+    use deve_ledger::store::{StoreError, with_hook_counts};
+    let w = World::build();
+    for budget in [0, 160, usize::MAX] {
+        let (_dir, mut e) = engine(0);
+        e.test_set_frontier_budget(budget);
+        admit_names(&mut e, &w, &["g1", "c0", "t0", "tX"]);
+        let a = w.id("t0");
+        let b = w.id("tX");
+        let target = w.get("tX").op.target;
+        let child = |parent, serial| {
+            let mut op = w.get("tX").op.clone();
+            op.parents = [parent].into();
+            op.intent = IntentId::from_u64(serial);
+            signed(op, "D1")
+        };
+        let c = child(b, 601);
+        let sibling = child(a, 602);
+        admit(&mut e, &[&c, &sibling]);
+        for (heads, bodies, misses) in [(vec![c.id], 3, 0), (vec![c.id, sibling.id], 4, 1)] {
+            let f = heads.into_iter().collect();
+            let (result, work) = with_hook_counts(|| e.project_base(&f, MAIN, target));
+            assert_eq!(result.unwrap().parents, f);
+            assert_eq!(
+                (work.read_bodies, work.parent_heights, work.parent_keys),
+                (bodies, misses, misses)
+            );
+        }
+        e.test_delete_history(b).unwrap();
+        e.test_store().test_pre_d78(true);
+        assert_eq!(
+            e.project_base(&[c.id].into(), MAIN, target)
+                .unwrap()
+                .parents,
+            [c.id].into()
+        );
+        e.test_store().test_pre_d78(false);
+        let (result, work) = with_hook_counts(|| e.project_base(&[c.id].into(), MAIN, target));
+        assert!(
+            matches!(
+                result,
+                Err(deve_core::ReadError::Store(StoreError::StoreCorrupt(
+                    "history_order"
+                )))
+            ),
+            "{result:?}"
+        );
+        assert_eq!((work.parent_heights, work.parent_keys), (1, 1));
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(6))]
+    #[test]
+    fn deleted_history_matches_old_or_fails_closed(choices in prop::collection::vec(any::<usize>(),4..9), missing in any::<usize>()) {
+        let w=World::build();
+        for bytes in [0,320,usize::MAX] {
+            let (_dir,mut e)=engine(0);
+            e.test_set_frontier_budget(bytes);
+            admit_names(&mut e,&w,&["g1","c0","t0"]);
+            let target=w.get("t0").op.target;
+            let mut ids=vec![w.id("t0")];
+            let mut events=Vec::new();
+            for &choice in &choices {
+                let mut op=w.get("tX").op.clone();
+                op.parents=[ids[choice%ids.len()]].into();
+                op.intent=IntentId::from_u64(800+ids.len() as u64);
+                let child=signed(op,"D1");
+                ids.push(child.id);
+                events.push(child);
+            }
+            admit(&mut e,&events.iter().collect::<Vec<_>>());
+            let f=ids.iter().copied().collect();
+            let reader=e.test_reader();
+            let intact=reader.at_cut(|cut|decoded_heads(&cut,&f,MAIN,target)).unwrap();
+            e.test_delete_history(ids[missing%ids.len()]).unwrap();
+            e.test_store().test_pre_d78(true);
+            let old=e.project_base(&f,MAIN,target).unwrap().parents;
+            e.test_store().test_pre_d78(false);
+            match e.project_base(&f,MAIN,target) {
+                Ok(a)=>prop_assert!(a.parents==intact || a.parents==old),
+                Err(deve_core::ReadError::Store(deve_ledger::store::StoreError::StoreCorrupt(_)))=>{},
+                Err(error)=>panic!("{error:?}"),
             }
         }
     }

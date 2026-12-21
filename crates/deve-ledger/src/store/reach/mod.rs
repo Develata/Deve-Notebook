@@ -2,6 +2,12 @@
 //! possibly stale entry for its chain in the trie.
 
 mod disk;
+mod frontier;
+mod map;
+pub(super) use frontier::FrontierQuery;
+#[cfg(feature = "testkit")]
+pub(super) use map::BUDGET;
+pub(super) use map::Pool;
 #[cfg(feature = "store-metrics")]
 pub(super) mod measurement;
 #[cfg(test)]

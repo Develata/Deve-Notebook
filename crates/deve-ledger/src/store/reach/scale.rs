@@ -204,9 +204,7 @@ fn group_f_100k() {
     group_f(100_000);
 }
 
-#[test]
-#[ignore = "repository-wide anchor with 100 million literal pairs"]
-fn group_c_repository_wide_anchor_from_disk() {
+fn ordinary_anchor(n: usize) -> (Directory, Stream, Store, Frontier, Frame) {
     let dir = Directory::new();
     let mut stream = Stream::new();
     let first = stream.grant(None);
@@ -214,7 +212,7 @@ fn group_c_repository_wide_anchor_from_disk() {
     let mut frames = vec![first];
     let mut heads = Vec::new();
     let mut tree = None;
-    for _ in 0..10_000 {
+    for _ in 0..n {
         let create = stream.create_doc(grant, tree);
         let doc = create.id;
         tree = Some(doc);
@@ -244,6 +242,31 @@ fn group_c_repository_wide_anchor_from_disk() {
     .unwrap();
     store.set_shadow_oracle(false);
     ingest(&mut store, &frames);
+    (dir, stream, store, frontier, anchor)
+}
+
+#[test]
+fn ordinary_anchor_store_reads() {
+    let n = 16;
+    let (_dir, _, store, frontier, _) = ordinary_anchor(n);
+    store
+        .reader()
+        .at_cut(|cut| {
+            let work = cut.test_frontier(&frontier, false)?.work();
+            assert_eq!(
+                (work.map_op_rows, work.map_node_rows),
+                (n as u64, 2 * n as u64 + 1)
+            );
+            assert_eq!(work.op_rows + work.node_rows, 3 * n as u64 + 1);
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+#[ignore = "repository-wide anchor with 100 million literal pairs"]
+fn group_c_repository_wide_anchor_from_disk() {
+    let (dir, stream, store, frontier, anchor) = ordinary_anchor(10_000);
     store.close().unwrap();
     for (name, mode) in [
         ("NotInPast", None),
