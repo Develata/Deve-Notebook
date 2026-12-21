@@ -802,7 +802,7 @@ pub fn setup(
     setup_with(params, db_path, frames_path, trace_dir, sha_file, false)
 }
 
-pub(super) fn setup_with(
+pub(crate) fn setup_with(
     params: &SetupParams,
     db_path: &Path,
     frames_path: &Path,

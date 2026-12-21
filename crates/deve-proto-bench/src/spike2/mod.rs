@@ -28,7 +28,7 @@ pub mod harness;
 pub mod ids;
 pub mod load;
 #[cfg(feature = "metrics")]
-mod production;
+pub(crate) mod production;
 pub mod receipt;
 pub mod rng;
 pub mod sample;

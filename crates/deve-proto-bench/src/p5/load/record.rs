@@ -1,0 +1,233 @@
+//! One slot per planned request, filled by a commit or a recorded conflict.
+use super::{Completion, Outcomes, Recorder};
+use crate::p5::{keystroke, nv1};
+use crate::{
+    p2d::ns,
+    spike2::{
+        corpus::SetupMeta,
+        harness::RunParams,
+        production::plan,
+        shared::{Class, Clock},
+    },
+};
+use anyhow::{Context, Result, ensure};
+use deve_core::Point::{self, *};
+use serde_json::{Value, json};
+
+pub(in crate::p5) const PHASES: [Point; 14] = [
+    SavepointAfter,
+    ViewLoadBegin,
+    ViewReplayBegin,
+    AuthorizationBegin,
+    CommandPreflightBegin,
+    TrialBegin,
+    SignBegin,
+    JudgmentBegin,
+    IndexAdmissionBegin,
+    ReceiptBegin,
+    CommitInfoBegin,
+    CommitBegin,
+    EventsBegin,
+    OrderInSlotBegin,
+];
+
+pub(in crate::p5) struct Row {
+    pub class: Class,
+    pub scheduled: u64,
+    pub hot: usize,
+    pub latency: u64,
+    pub queue: u64,
+    pub command: u64,
+    pub returned: u64,
+    pub viewer: u64,
+    pub stale: bool,
+    pub phases: [u64; PHASES.len()],
+    pub reached: u16,
+    pub whole: bool,
+    pub guessed: bool,
+    pub rebased: bool,
+    pub build_ns: u64,
+    pub replay_ns: u64,
+    pub diff_ns: u64,
+    pub refusal: Option<Box<str>>,
+}
+
+pub(super) struct Records {
+    nv1: bool,
+    extra: bool,
+    answers: Vec<(usize, usize)>,
+    rows: Vec<Vec<Row>>,
+    imports: Vec<u64>,
+}
+
+impl Records {
+    pub fn new(meta: &SetupMeta, p: &RunParams, nv1: bool, extra: bool) -> Result<Self> {
+        Self::from_plan(
+            plan::planned(meta, p),
+            p.people + p.agents,
+            meta.imports.iter().map(|s| s.frames as usize).sum(),
+            nv1,
+            extra,
+        )
+    }
+    fn from_plan(
+        plan: Vec<plan::Planned>,
+        clients: usize,
+        frames: usize,
+        nv1: bool,
+        extra: bool,
+    ) -> Result<Self> {
+        let mut rows: Vec<Vec<Row>> = (0..clients).map(|_| vec![]).collect();
+        for (i, client) in rows.iter_mut().enumerate() {
+            client.reserve_exact(plan.iter().filter(|s| s.client as usize == i).count());
+        }
+        for step in plan {
+            let client = &mut rows[step.client as usize];
+            ensure!(client.len() + 1 == step.seq as usize, "non-sequential plan");
+            client.push(Row {
+                class: step.class,
+                scheduled: step.scheduled_ns,
+                hot: usize::MAX,
+                latency: 0,
+                queue: 0,
+                command: 0,
+                returned: 0,
+                viewer: 0,
+                stale: false,
+                whole: false,
+                guessed: false,
+                rebased: false,
+                build_ns: 0,
+                replay_ns: 0,
+                diff_ns: 0,
+                refusal: None,
+                phases: [0; PHASES.len()],
+                reached: 0,
+            });
+        }
+
+        Ok(Self {
+            rows,
+            answers: vec![(0, 0); clients],
+            nv1,
+            extra,
+            imports: Vec::with_capacity(frames),
+        })
+    }
+}
+
+impl Recorder for Records {
+    fn command(&mut self, c: Completion) -> Result<()> {
+        let m = c.meta;
+        let r = self
+            .rows
+            .get_mut(m.client as usize)
+            .and_then(|rows| rows.get_mut((m.seq - 1) as usize))
+            .context("extra command")?;
+        ensure!(
+            r.hot == usize::MAX && r.class == m.class && r.scheduled == c.scheduled_ns,
+            "duplicate or misattributed command"
+        );
+        r.hot = c.hot;
+        r.stale = c.stale;
+        ensure!(
+            c.finish.is_some() == c.refusal.is_none(),
+            "viewer and answer disagree"
+        );
+        r.latency = c.finish.map_or(0, |end| ns(end - m.scheduled));
+        r.refusal = c.refusal.map(String::into_boxed_str);
+        r.whole = c.whole;
+        r.guessed = c.guessed;
+        r.rebased = c.rebased;
+        r.build_ns = c.build_ns;
+        if r.stale && !matches!(m.class, Class::Undo | Class::Redo) {
+            r.replay_ns = c.report.first_build_load.context("missing B replay")?;
+        }
+        r.diff_ns = [DiffTrimBegin, DiffSlideBegin, DiffReplayBegin]
+            .into_iter()
+            .filter_map(|p| c.report.phase_ns(p))
+            .sum();
+        r.queue = ns(c.start - m.sent);
+        r.returned = ns(c.returned - m.scheduled);
+        r.command = ns(c.returned - c.called);
+        r.viewer = c.finish.map_or(0, |end| ns(end - c.returned));
+        for (index, id) in PHASES.into_iter().enumerate() {
+            if let Some(time) = c.report.phase_ns(id) {
+                r.reached |= 1 << index;
+                r.phases[index] = time;
+            }
+        }
+        let (committed, refused) = &mut self.answers[m.client as usize];
+        if std::mem::take(&mut self.extra) {
+            *refused += 1;
+        }
+        if r.refusal.is_some() {
+            *refused += 1;
+            return Ok(());
+        }
+        *committed += 1;
+        for id in [
+            AuthorizationBegin,
+            SignBegin,
+            TrialBegin,
+            CommitBegin,
+            EventsBegin,
+        ] {
+            ensure!(c.report.phase_ns(id).is_some(), "missing {id:?}");
+        }
+        Ok(())
+    }
+
+    fn import(&mut self, latency: u64) {
+        self.imports.push(latency);
+    }
+
+    fn finish(mut self, meta: &SetupMeta, clock: Clock, out: &Outcomes) -> Result<Value> {
+        let warm = clock.rel_ns(clock.warm_end);
+        let rows = || self.rows.iter().flatten();
+        ensure!(
+            rows().all(|r| r.hot < meta.hot.len()),
+            "missing scheduled completion"
+        );
+        ensure!(
+            self.imports.len()
+                == meta
+                    .imports
+                    .iter()
+                    .map(|i| i.frames as usize)
+                    .sum::<usize>(),
+            "missing peer frame"
+        );
+        let bytes = self
+            .rows
+            .iter()
+            .map(|v| v.capacity() * size_of::<Row>())
+            .sum::<usize>()
+            + self.imports.capacity() * 8;
+        let mut clients = json!({});
+        ensure!(self.rows.len() == out.generators.len(), "missing client");
+        for (i, (entries, g)) in self.rows.iter().zip(&out.generators).enumerate() {
+            let (committed, refused) = self.answers[i];
+            ensure!(
+                g.client as usize == i
+                    && g.sent as usize == committed + refused
+                    && entries.len() == committed + refused,
+                "client {i}: offered != committed + refused"
+            );
+            clients[&g.label] = json!({"offered":g.sent,"committed":committed,"refused":refused});
+        }
+        let mut scratch = Vec::with_capacity(rows().count());
+        let mut value =
+            keystroke::summarize(&self.rows, warm, meta, out, &mut self.imports, &mut scratch)?;
+        nv1::summarize(&self.rows, warm, &mut scratch, &mut value, self.nv1)?;
+        value["requests"] = json!(rows().count());
+        value["clients"] = clients;
+        value["recorder"] = json!({"row_bytes":size_of::<Row>(),"sample_bytes":bytes,"scratch_bytes":scratch.capacity()*8,
+            "reason_bytes":rows().filter_map(|r|r.refusal.as_ref()).map(|s|s.len()).sum::<usize>()});
+        Ok(value)
+    }
+}
+
+#[cfg(test)]
+#[path = "conflict.rs"]
+mod conflict;
