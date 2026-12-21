@@ -182,7 +182,10 @@ mod tests {
 
     #[test]
     fn create_missing_levels_only_and_recheck() {
+        use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir_in("/tmp").unwrap();
+        // tempfile follows the umask, and a group-writable ancestor is refused.
+        fs::set_permissions(home.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let path = default_under(home.path().to_owned());
         assert_eq!(path, home.path().join(".deve/run"));
         create_default(&path).unwrap();
@@ -191,7 +194,6 @@ mod tests {
             0o700
         );
         check(&path, uid()).unwrap();
-        use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
         create_default(&path).unwrap();
         assert_eq!(
