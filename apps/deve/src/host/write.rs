@@ -1,21 +1,17 @@
-//! Steps 3 and 3a on arrival. Neither refusal consults the ledger.
-use super::engine::Job;
+//! Check single writes on arrival. Pass assembled writes intact to the engine.
+use super::engine::{Job, Source};
 use deve_model::{
     RepoId, SignerKey,
-    request::{RequestForm, RequestV1, TAG_REQUEST_DIGEST},
+    request::{RequestForm, RequestV1, request_digest},
     wire::{CommandCall, ComputedDigest, Digest, EntrySubmit, Error, HostRepo, RequestId},
 };
-use deve_protocol::server::Ticket;
-use sha2::{Digest as _, Sha256};
-
-pub(super) enum Kind {
-    Command,
-    Entry,
-}
+use deve_protocol::{
+    parts::{Identity, Payload},
+    server::Ticket,
+};
 
 struct Encoded {
     repo: RepoId,
-    kind: Kind,
     bytes: Vec<u8>,
 }
 
@@ -32,7 +28,6 @@ pub(super) fn entry(conn: u64, ticket: Ticket, pin: RepoId, e: EntrySubmit) -> J
         e.digest,
         Encoded {
             repo: e.repo,
-            kind: Kind::Entry,
             bytes,
         },
     )
@@ -52,7 +47,6 @@ pub(super) fn command(conn: u64, ticket: Ticket, pin: RepoId, c: CommandCall<'_>
         c.digest,
         Encoded {
             repo: c.repo,
-            kind: Kind::Command,
             bytes: request.encode(),
         },
     )
@@ -67,12 +61,8 @@ fn prepare(
     digest: Digest,
     request: Encoded,
 ) -> Job {
-    let Encoded { repo, kind, bytes } = request;
-    let computed: Digest = Sha256::new()
-        .chain_update(TAG_REQUEST_DIGEST)
-        .chain_update(&bytes)
-        .finalize()
-        .into();
+    let Encoded { repo, bytes } = request;
+    let computed = request_digest(&bytes);
     if digest != computed {
         return Job::Refuse(
             conn,
@@ -93,9 +83,28 @@ fn prepare(
         creating_key,
         request_id,
         digest,
-        repo,
-        bytes,
-        kind,
+        pin,
+        source: Source::Bytes(bytes),
+    }
+}
+
+pub(super) fn finish(conn: u64, ticket: Ticket, pin: RepoId, payload: Payload) -> Job {
+    let Identity::Write {
+        creating_key,
+        request_id,
+        digest,
+    } = payload.identity()
+    else {
+        unreachable!("frontier uploads are dispatched separately")
+    };
+    Job::Write {
+        conn,
+        ticket,
+        creating_key,
+        request_id,
+        digest,
+        pin,
+        source: Source::Assembled(payload),
     }
 }
 
@@ -103,3 +112,21 @@ fn prepare(
 mod peak;
 #[cfg(test)]
 mod retained;
+
+#[test]
+fn request_digest_is_the_formula_of_the_host() {
+    use deve_model::wire::{Call, Frames};
+    let frames: [&[u8]; 2] = [b"first", b"second"];
+    let request = RequestV1::signed_entry(peak::REPO, &frames).unwrap();
+    let call = Call::EntrySubmit(EntrySubmit {
+        creating_key: peak::KEY,
+        request_id: [3; 16],
+        digest: request.digest(),
+        repo: request.repo,
+        frames: Frames::new(frames).unwrap(),
+    });
+    let Job::Write { digest, .. } = peak::capture(&call) else {
+        panic!("host refused a single entry with the model digest")
+    };
+    assert_eq!(digest, request.digest());
+}

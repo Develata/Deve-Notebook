@@ -1,4 +1,5 @@
 //! Real worker and protocol driver over in-memory byte streams.
+mod finish;
 #[path = "../../../tests/common/grant.rs"]
 mod grant;
 mod requests;
@@ -29,8 +30,10 @@ fn run(f: impl Future<Output = ()>) {
         .enable_time()
         .build()
         .unwrap();
+    // A hang guard, not a speed check. It cannot interrupt blocking calls, so it
+    // also counts store opens and commits, which stall under file system load.
     LocalSet::new().block_on(&rt, async {
-        tokio::time::timeout(Duration::from_secs(15), f)
+        tokio::time::timeout(Duration::from_secs(60), f)
             .await
             .unwrap()
     });
@@ -214,7 +217,9 @@ impl Peer {
 
     async fn write(&mut self, call: &Call<'_>) -> WriteAnswer {
         match self.call(call).await {
-            Response::Result(Reply::Command(w) | Reply::EntrySubmit(w)) => w,
+            Response::Result(Reply::Command(w) | Reply::EntrySubmit(w) | Reply::WriteFinish(w)) => {
+                w
+            }
             other => panic!("{other:?}"),
         }
     }
