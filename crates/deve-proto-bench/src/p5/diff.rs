@@ -17,6 +17,7 @@ const SHAPES: [&str; 10] = [
     "precheck", "sparse", "blocks", "snake", "one", "forced_d", "forced_w", "joint", "largest",
     "control",
 ];
+const EXHAUST: [&str; 2] = ["shifted", "probes"];
 fn pairs(grid: bool, smoke: bool) -> Vec<(u32, u64)> {
     if !grid {
         return vec![(3000, 10_000_000)];
@@ -32,7 +33,7 @@ pub(super) fn cases(grid: bool, smoke: bool) -> Vec<String> {
     let mut names = Vec::new();
     for (d, w) in pairs(grid, smoke) {
         if grid {
-            names.push(format!("shifted-{d}-{w}"));
+            names.extend(EXHAUST.map(|shape| format!("{shape}-{d}-{w}")));
         }
         for shape in SHAPES {
             // The plain smoke invocation covers the fixed shapes.
@@ -64,6 +65,103 @@ fn shifted(k: usize, w: u64) -> (String, String) {
     (base, draft)
 }
 
+fn rounds(d: u64) -> u64 {
+    (d + 1) * (d + 2) / 2
+}
+
+// Matches in the first t snakes of lengths n, n-1, ...
+fn matches_before(t: u64, n: u64) -> u64 {
+    t * (2 * n + 1 - t) / 2
+}
+
+// b^k a^n c^(D-k) -> a^n. At d=k+t, diagonal k-t reaches (k,t)
+// from the right move. Down is absent or already exhausted the draft.
+// This is probe rounds(d)-t, followed by n-t matches. Size n to
+// refuse a snake unit on the last of r such diagonals (see README).
+fn probe_plan(d: u64, w: u64) -> Result<(usize, usize)> {
+    let r = if w <= rounds(d) {
+        1
+    } else {
+        w.div_ceil(16_000_000).max(2)
+    };
+    let k = (1..d)
+        .rev()
+        .find(|&k| k + r - 1 <= d && rounds(k) < w)
+        .context("no probe prefix")?;
+    let t = r - 1;
+    let probes = rounds(k + t) - t;
+    let n = (w + 1 - probes + r * t / 2).div_ceil(r).max(d + 1);
+    let before = probes + matches_before(t, n);
+    ensure!(before <= w && w < before + n - t && n <= 16_777_216 - 187);
+    ensure!(10 * probes >= 9 * w.min(rounds(d)));
+    Ok((k as usize, n as usize))
+}
+
+fn probe_strings(d: usize, k: usize, n: usize) -> (String, String) {
+    let draft = "a".repeat(n);
+    (
+        format!("{}{draft}{}", "b".repeat(k), "c".repeat(d - k)),
+        draft,
+    )
+}
+
+// Trace::w combines probes and matches. At a stop *inside* a snake
+// the current probe has been paid. Check that premise against the
+// preceding snakes, since a refused probe has the same stop coordinates.
+fn probe_units(shape: &str, trace: &Trace, base: &str, b: usize) -> Result<u64> {
+    let a = base.len();
+    match (shape, trace.reason) {
+        ("shifted" | "probes", StopReason::WMax) => {
+            let (k, n) = if shape == "shifted" {
+                ((b - a) / 2, a)
+            } else {
+                (base.find('a').context("missing run")?, b)
+            };
+            let d = u64::from(trace.d_stop.context("missing stop round")?);
+            let t = d
+                .checked_sub(k as u64)
+                .context("stopped before first snake")?;
+            let diag = k as i64 - t as i64;
+            ensure!(trace.k_stop == Some(if shape == "shifted" { -diag } else { diag }));
+            let probes = if shape == "shifted" {
+                rounds(d) - d + t
+            } else {
+                rounds(d) - t
+            };
+            let before = probes + matches_before(t, n as u64);
+            ensure!(
+                before <= trace.w && trace.w < before + n as u64 - t,
+                "{shape}: expected stop inside snake {t}"
+            );
+            Ok(probes)
+        }
+        ("sparse" | "snake", StopReason::WMax) => {
+            // Both grid caps below the middle length stop in the first snake.
+            ensure!(trace.d_stop == Some(2) && trace.k_stop == Some(0) && trace.w < a as u64);
+            Ok(5)
+        }
+        ("sparse" | "snake" | "blocks", StopReason::Myers) => {
+            // These completed searches have equal, unclipped middles.
+            let d = u64::from(trace.d.context("missing distance")?);
+            ensure!(a == b && d <= a as u64);
+            Ok(rounds(d) - d / 2)
+        }
+        // No matches before the limits in the other synthetic searches.
+        _ => Ok(trace.w),
+    }
+}
+
+// The stopping round's values are allocated, but it is never pushed.
+// Vec<Round> starts at four slots and doubles on the pinned 64-bit build.
+fn round_metadata(trace: &Trace) -> u64 {
+    let pushed = trace.d_stop.or(trace.d).unwrap_or(0);
+    if pushed == 0 {
+        0
+    } else {
+        24 * u64::from(pushed.max(4).next_power_of_two())
+    }
+}
+
 pub(super) fn run(case: Case) -> Result<Value> {
     if case.name == "traces" {
         return traces(case);
@@ -85,6 +183,10 @@ pub(super) fn run(case: Case) -> Result<Value> {
     let replace = |n| ("a".repeat(n), "b".repeat(n));
     let (base, draft) = match shape {
         "shifted" => shifted(case.size(128, 4), w),
+        "probes" => {
+            let (k, n) = probe_plan(d.into(), w)?;
+            probe_strings(d as usize, k, n)
+        }
         "precheck" => ("a".repeat(case.size(32 << 20, d as usize + 10)), "b".into()),
         "sparse" | "snake" => {
             let mid = "z".repeat(if shape == "sparse" { legal - 2 } else { large });
@@ -106,9 +208,9 @@ pub(super) fn run(case: Case) -> Result<Value> {
     // Unicode input and limits, before creating the store or timing the command.
     let trace = diff_v1(base.as_str(), &draft, limits)?.trace;
     match shape {
-        "shifted" => ensure!(
+        "shifted" | "probes" => ensure!(
             trace.w == w && trace.reason == StopReason::WMax,
-            "D_max={d} W_max={w}: shifted reached W={} ({:?})",
+            "D_max={d} W_max={w}: {shape} reached W={} ({:?})",
             trace.w,
             trace.reason
         ),
@@ -117,6 +219,13 @@ pub(super) fn run(case: Case) -> Result<Value> {
         "precheck" => ensure!(trace.reason == StopReason::Precheck),
         _ => {}
     }
+    let slots = w.min(rounds(d.into()));
+    let probes = probe_units(shape, &trace, &base, draft.len())?;
+    ensure!(
+        probes <= trace.w && (shape != "probes" || 10 * probes >= 9 * slots),
+        "{shape}: {probes} probes, W={}, limit={slots}",
+        trace.w
+    );
     let mut s = Setup::new(case, false)?;
     let b = s.string(&base)?;
     let len = base.len();
@@ -133,25 +242,34 @@ pub(super) fn run(case: Case) -> Result<Value> {
         r.state
     );
     ensure!(h.e.test_command_reads().fed > 0, "base not replayed");
-    let rounds = (u64::from(d) + 1) * (u64::from(d) + 2) / 2;
     // All synthetic cases are ASCII. Both ends differ whenever the
     // middles are materialized, so each byte becomes one four-byte scalar.
-    let working = report.diff_working_peak();
+    let mut working = report.diff_working_peak().map(|bytes| bytes as u64);
     ensure!(
         working.is_some() == (trace.reason != StopReason::Precheck),
         "diff phase coverage disagrees with trace for {shape}"
     );
-    let bound = 4 * (w.min(rounds) + (len + draft.len()) as u64);
-    let exceeded = working.map(|bytes| bytes as u64 > bound);
-    if shape == "shifted" && w == 100_000_000 {
+    let spec = 4 * slots;
+    let middles = 4 * (len + draft.len()) as u64;
+    let metadata = round_metadata(&trace);
+    let bound = spec + middles + metadata;
+    if case.mutant == Some("inflate-peak") && shape == "joint" {
+        working = working.map(|bytes| bytes + bound + 1);
+    }
+    let exceeded = working.map(|bytes| bytes > bound);
+    if case.grid && trace.reason != StopReason::Precheck {
         ensure!(
             exceeded == Some(false),
-            "shifted working peak {working:?} missing or exceeds {bound} bytes"
+            "{shape} working peak {working:?} missing or exceeds {bound} bytes"
         );
     }
     Ok(
         json!({"shape":shape,"base_bytes":len,"draft_bytes":draft.len(),"D_max":d,"W_max":w,
-        "rounds_bytes":4*w.min(rounds),"trace":evidence(&trace),"trace_source":"separate diff_v1",
+        "rounds_bytes":spec,"trace":evidence(&trace),"trace_source":"separate diff_v1",
+        "probe_units":probes,"snake_units":trace.w-probes,
+        "spec_rounds_bound_bytes":spec,"middle_bytes":working.map(|_|middles),
+        "round_metadata_bytes":metadata,
+        "excess_over_spec_bytes":working.map(|peak|peak.saturating_sub(spec+middles)),
         "working_peak_bytes":working,"working_bound_bytes":working.map(|_|bound),
         "working_bound_exceeded":exceeded,
         "command":report.value(),"op_count":r.op_count}),
@@ -253,7 +371,10 @@ fn search_stats(case: &Value) -> Result<Value> {
     );
     Ok(json!({
         "case":case["case"], "W_reached":w, "stop_reason":case["trace"]["reason"],
+        "probe_units":case["probe_units"], "snake_units":case["snake_units"],
         "worst_search_ns":ns, "ns_per_W":ns as f64/w as f64,
+        "spec_rounds_bound_bytes":case["spec_rounds_bound_bytes"], "middle_bytes":case["middle_bytes"],
+        "round_metadata_bytes":case["round_metadata_bytes"], "excess_over_spec_bytes":case["excess_over_spec_bytes"],
         "search_allocator_peak_bytes":search["peak_bytes"],
         "command_allocator_peak_bytes":case["command"]["whole"]["peak_bytes"],
         "working_peak_bytes":case["working_peak_bytes"], "working_bound_bytes":case["working_bound_bytes"],
@@ -279,12 +400,16 @@ pub(super) fn summary(results: &[Value], grid: bool) -> Result<Value> {
         };
         let at_limit =
             |c: &Value| c["trace"]["W"] == pair["W_max"] && c["trace"]["reason"] == "WMax";
-        ensure!(
-            !grid || cases.iter().any(|c| c["shape"] == "shifted" && at_limit(c)),
-            "missing WMax search for D={} W={}",
-            pair["D_max"],
-            pair["W_max"]
-        );
+        if grid {
+            for shape in EXHAUST {
+                ensure!(
+                    cases.iter().any(|c| c["shape"] == shape && at_limit(c)),
+                    "missing {shape} WMax search for D={} W={}",
+                    pair["D_max"],
+                    pair["W_max"]
+                );
+            }
+        }
         let timed = cases
             .iter()
             .copied()
@@ -316,4 +441,37 @@ pub(super) fn summary(results: &[Value], grid: bool) -> Result<Value> {
         rows.push(row);
     }
     Ok(json!(rows))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn probe_parameters_fit_both_grids_without_building_inputs() {
+        for smoke in [true, false] {
+            for (d, w) in pairs(true, smoke) {
+                let (k, n) = probe_plan(d.into(), w).unwrap();
+                assert!(0 < k && k < d as usize && d < n as u32);
+                assert!(n + 187 <= 1 << 24);
+            }
+        }
+    }
+
+    #[test]
+    fn seventh_snake_precedes_success() {
+        let (base, draft) = probe_strings(26, 20, 64);
+        // Final probe at (d,k) = (26,14), after six complete snakes.
+        let probes = 378 - 6;
+        let w = probes + (64 + 63 + 62 + 61 + 60 + 59) + 57;
+        let trace = diff_v1(base.as_str(), &draft, DiffLimits::for_tests(26, w))
+            .unwrap()
+            .trace;
+        assert_eq!((trace.reason, trace.w), (StopReason::WMax, w));
+        assert_eq!((trace.d_stop, trace.k_stop), (Some(26), Some(14)));
+        assert_eq!(
+            probe_units("probes", &trace, &base, draft.len()).unwrap(),
+            probes
+        );
+    }
 }

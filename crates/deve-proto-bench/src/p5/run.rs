@@ -547,7 +547,7 @@ pub fn run() -> Result<()> {
                     false,
                     Some("forced-cold" | "warmup-read" | "drop-stale")
                 )
-                | ("diff", true, Some("cap-w"))
+                | ("diff", true, Some("cap-w" | "inflate-peak"))
         ),
         "invalid mutant"
     );

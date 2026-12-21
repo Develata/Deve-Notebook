@@ -62,43 +62,122 @@ fn pages(h: &Host, r: &Receipt) -> Result<Value> {
     )
 }
 
-// Reassemble only after the timed page reads so retaining a validation
-// buffer cannot inflate their window peaks.
-fn check_missing(h: &Host, r: &Receipt, count: usize, base: OpId) -> Result<()> {
-    let mut pages = Vec::new();
-    let bytes = if let Some(inline) = &r.inline_detail {
-        inline.as_slice()
-    } else {
-        pages.reserve_exact(usize::try_from(r.detail_bytes)?);
-        for number in 0..r.detail_bytes.div_ceil(codec::DETAIL_PAGE_BYTES as u64) {
-            let PageAnswer::Page(bytes) =
-                h.e.request_detail(r.key, r.digest, r.fingerprint, Section::Detail, number)?
-            else {
-                bail!("missing detail page {number}")
+// Pages split arbitrary fields. Keep only the current page and the small
+// record being decoded. Drop the exhausted page before requesting another.
+fn check_missing(h: &Host, r: &Receipt, count: usize, base: OpId, tip: OpId) -> Result<()> {
+    let size = codec::DETAIL_PAGE_BYTES as u64;
+    let pages = (0..r.detail_bytes.div_ceil(size)).map(|number| {
+        let PageAnswer::Page(bytes) =
+            h.e.request_detail(r.key, r.digest, r.fingerprint, Section::Detail, number)?
+        else {
+            bail!("missing detail page {number}")
+        };
+        ensure!(bytes.len() as u64 == (r.detail_bytes - number * size).min(size));
+        Ok(bytes)
+    });
+    if let Some(inline) = &r.inline_detail {
+        ensure!(inline.len() as u64 == r.detail_bytes);
+        return check_ranges(inline.as_slice(), count, h.doc, base, tip);
+    }
+    let stream = DetailPages {
+        pages,
+        page: Default::default(),
+    };
+    check_ranges(stream, count, h.doc, base, tip)
+}
+
+struct DetailPages<I> {
+    pages: I,
+    page: std::io::Cursor<Vec<u8>>,
+}
+
+impl<I: Iterator<Item = Result<Vec<u8>>>> std::io::Read for DetailPages<I> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.page.position() == self.page.get_ref().len() as u64 {
+            drop(std::mem::take(&mut self.page));
+            let Some(bytes) = self.pages.next() else {
+                return Ok(0);
             };
-            pages.extend_from_slice(&bytes);
+            self.page = std::io::Cursor::new(bytes.map_err(std::io::Error::other)?);
         }
-        &pages
+        self.page.read(buf)
+    }
+}
+
+// S1's decode_detail expects a complete value. Frame each fixed-size hunk
+// as a one-hunk Ranges value so the ledger still checks canonical encoding.
+fn check_ranges(
+    mut input: impl std::io::Read,
+    count: usize,
+    doc: DocId,
+    base: OpId,
+    tip: OpId,
+) -> Result<()> {
+    // Document, four singleton frontiers and Ranges tag. No surviving
+    // segments. Each gap hunk has four Char anchors and one missing run.
+    const HEADER: usize = 32 + 4 * (8 + 32) + 1;
+    const HUNK: usize = 21 + 4 * 37 + 3 * 8 + 40;
+    let mut record = [0u8; HEADER + 16 + HUNK];
+    input.read_exact(&mut record[..HEADER])?;
+    let mut n = [0; 8];
+    input.read_exact(&mut n)?;
+    ensure!(u64::from_be_bytes(n) == count as u64, "wrong splice count");
+    for i in 0..count {
+        let mut index = [0; 4];
+        input.read_exact(&mut index)?;
+        input.read_exact(&mut n)?;
+        ensure!(
+            u32::from_be_bytes(index) as usize == i && n == [0; 8],
+            "unexpected splice {i}"
+        );
+    }
+    input.read_exact(&mut n)?;
+    ensure!(u64::from_be_bytes(n) == count as u64, "wrong hunk count");
+
+    // Zero splices, one hunk. The original header and hunk bytes are unchanged.
+    record[HEADER + 8..HEADER + 16].copy_from_slice(&1u64.to_be_bytes());
+    let anchor = |offset| codec::Anchor::Char(CharId { op: base, offset });
+    let deleted = codec::Missing {
+        run: codec::Run {
+            op: base,
+            offset: 1,
+            len: 1,
+        },
+        left: anchor(0),
+        right: anchor(2),
     };
-    ensure!(bytes.len() as u64 == r.detail_bytes, "incomplete detail");
-    let Detail::BaseConflict(c) = codec::decode_detail(r.detail_tag, bytes)? else {
-        bail!("expected BaseConflict")
-    };
-    let codec::Conflict::Ranges { hunks, .. } = c.conflict else {
-        bail!("expected range hunks")
-    };
-    let deleted = codec::Run {
-        op: base,
-        offset: 1,
-        len: 1,
-    };
-    ensure!(
-        hunks.len() == count
-            && hunks.iter().all(|item| item.missing.len() == 1
-                && item.missing[0].run == deleted
-                && item.missing == hunks[0].missing),
-        "expected {count} hunks sharing the deleted ID"
-    );
+    for i in 0..count {
+        input.read_exact(&mut record[HEADER + 16..])?;
+        let Detail::BaseConflict(c) = codec::decode_detail(0x10, &record)? else {
+            bail!("expected BaseConflict")
+        };
+        ensure!(
+            c.doc == doc
+                && c.base == [base]
+                && c.current == [tip]
+                && c.text_heads == [tip]
+                && c.tree_heads == [OpId(doc.0)],
+            "wrong conflict IDs"
+        );
+        let codec::Conflict::Ranges { hunks, .. } = c.conflict else {
+            bail!("expected range hunks")
+        };
+        let [item] = hunks.as_slice() else {
+            bail!("expected one hunk")
+        };
+        ensure!(
+            item.range.splice_index as usize == i
+                && item.missing == [deleted]
+                && item.left == deleted.left
+                && item.right == deleted.right
+                && item.range.reason == codec::RangeReason::GapBroken
+                && (item.range.lo, item.range.hi, item.splice_lo, item.splice_hi) == (1, 1, 1, 1)
+                && item.intruding.is_empty()
+                && item.candidate_starts.is_empty(),
+            "repeated_missing hunk {i}: wrong index or missing ID"
+        );
+    }
+    ensure!(input.read(&mut [0])? == 0, "trailing detail");
     Ok(())
 }
 
@@ -214,7 +293,7 @@ pub(super) fn run(case: Case) -> Result<Value> {
             } else {
                 ensure!(matches!(r.state, ReceiptState::Rejected { .. }) && r.detail_tag == 0x10);
                 if case.name == "repeated_missing" {
-                    check_missing(&h, &r, count, b)?;
+                    check_missing(&h, &r, count, b, tip)?;
                     result["missing_repetitions"] = json!(count);
                     result["missing_source"] = json!(if r.inline_detail.is_some() {
                         "inline"
@@ -294,4 +373,78 @@ fn delete(case: Case, mut s: Setup) -> Result<Value> {
     ensure!(view.visible_runs().next().is_none() && work.fed > 0);
     data["cold"] = json!({"rows":work.fed,"load":report.value()});
     Ok(data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_id_across_pages_is_checked_even_in_the_last_hunk() {
+        let (doc, base, tip) = (NodeId([1; 32]), OpId([2; 32]), OpId([3; 32]));
+        let anchor = |offset| codec::Anchor::Char(CharId { op: base, offset });
+        let detail = |last_id| {
+            Detail::BaseConflict(codec::BaseConflict {
+                doc,
+                base: vec![base],
+                current: vec![tip],
+                text_heads: vec![tip],
+                tree_heads: vec![OpId(doc.0)],
+                conflict: codec::Conflict::Ranges {
+                    splices: (0..3)
+                        .map(|index| codec::Splice {
+                            index,
+                            surviving: vec![],
+                        })
+                        .collect(),
+                    hunks: (0..3)
+                        .map(|i| codec::Hunk {
+                            range: codec::Overlap {
+                                splice_index: i,
+                                lo: 1,
+                                hi: 1,
+                                reason: codec::RangeReason::GapBroken,
+                            },
+                            splice_lo: 1,
+                            splice_hi: 1,
+                            left: anchor(0),
+                            right: anchor(2),
+                            intruding: vec![],
+                            candidate_starts: vec![],
+                            missing: vec![codec::Missing {
+                                run: codec::Run {
+                                    op: if i == 2 { last_id } else { base },
+                                    offset: 1,
+                                    len: 1,
+                                },
+                                left: anchor(0),
+                                right: anchor(2),
+                            }],
+                        })
+                        .collect(),
+                },
+            })
+        };
+        let check = |bytes: &[u8]| {
+            let pages = bytes.chunks(17).map(|chunk| Ok(chunk.to_vec()));
+            check_ranges(
+                DetailPages {
+                    pages,
+                    page: Default::default(),
+                },
+                3,
+                doc,
+                base,
+                tip,
+            )
+        };
+        let (_, mut bytes) = codec::encode_detail(&detail(base)).unwrap();
+        check(&bytes).unwrap();
+        check_ranges(bytes.as_slice(), 3, doc, base, tip).unwrap();
+        assert!(check(&bytes[..bytes.len() - 1]).is_err());
+        bytes.push(0);
+        assert!(check(&bytes).is_err());
+        let (_, wrong) = codec::encode_detail(&detail(tip)).unwrap();
+        assert!(check(&wrong).unwrap_err().to_string().contains("hunk 2"));
+    }
 }

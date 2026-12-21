@@ -57,28 +57,25 @@ pub(super) fn run(case: Case) -> Result<Value> {
         head = id;
         let after = h.e.test_command_reads();
 
-        let (answer, read) = measure(|| -> Result<bool> {
-            let mut old_proof = false;
-            if mode == "warm" && i == 0 && case.mutant == Some("warmup-read") {
-                // First fixed snapshot is cold. The measured appends stay warm.
-                h.read(MAIN, &saved)?;
+        // The saved snapshot contributes to the counters, but only the
+        // tip read belongs in the read latency and allocation window.
+        let mut old_proof = false;
+        if mode == "warm" && i == 0 && case.mutant == Some("warmup-read") {
+            h.read(MAIN, &saved)?;
+        }
+        if mode == "stale" {
+            h.read(MAIN, &saved)?;
+            if case.mutant == Some("drop-stale") && i + 1 == warmup + count {
+                // A cold load does the same scan but has no stale proof.
+                h.e.rebuild_derived()?;
             }
-            if mode == "stale" {
-                h.read(MAIN, &saved)?;
-                if case.mutant == Some("drop-stale") && i + 1 == warmup + count {
-                    // Drop the live entry before the final tip read. A cold
-                    // load does the same scan but has no stale proof.
-                    h.e.rebuild_derived()?;
-                }
-                if let Some((_, proof, _)) = h.e.test_cache_state(MAIN, scope) {
-                    ensure!(proof == [old].into(), "entry already advanced");
-                    old_proof = true;
-                }
+            if let Some((_, proof, _)) = h.e.test_cache_state(MAIN, scope) {
+                ensure!(proof == [old].into(), "entry already advanced");
+                old_proof = true;
             }
-            h.read(MAIN, &At::Tip)?;
-            Ok(old_proof)
-        });
-        let old_proof = answer?;
+        }
+        let (answer, read) = measure(|| h.read(MAIN, &At::Tip));
+        answer?;
         let c = h.e.test_take_a3_counters();
         let v = h.e.take_view_work();
         if mode == "stale" && i < warmup {

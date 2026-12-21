@@ -306,6 +306,8 @@ fn p5_a3_smoke_and_pins() {
             }
             "stale" => {
                 assert_eq!(c["stale_loads"], n);
+                assert_eq!(c["reads"]["elapsed_ns"]["count"], n);
+                assert_eq!(c["view_hits"], n);
                 assert_eq!(c["pin"][5], c["view_fed"]);
             }
             _ => panic!(),
@@ -368,6 +370,11 @@ fn p5_diff_grid_rejects_short_search() {
         "cap-w",
         "D_max=16 W_max=100: shifted reached W=99 (WMax)",
     );
+}
+
+#[test]
+fn p5_diff_grid_rejects_inflated_peak() {
+    reject_mutant("diff", "inflate-peak", "joint working peak");
 }
 
 #[test]
@@ -511,7 +518,7 @@ fn p5_diff_grid_and_trace_hash() {
     std::fs::remove_dir(dir.join("traces")).unwrap();
     std::fs::remove_dir(dir).unwrap();
     assert_eq!(v["candidates"].as_array().unwrap().len(), 9);
-    assert_eq!(v["samples"], 18 + 9 * 3);
+    assert_eq!(v["samples"], 27 + 9 * 3);
     let mut pairs = BTreeSet::new();
     for row in v["candidates"].as_array().unwrap() {
         assert_eq!(row["edits"], 3);
@@ -523,6 +530,23 @@ fn p5_diff_grid_and_trace_hash() {
         assert!([16, 48, 160].contains(&d) && [100, 1000, 10000].contains(&w));
         assert_eq!(row["rounds_bytes"], 4 * w.min((d + 1) * (d + 2) / 2));
         let shifted = case(&v, &format!("shifted-{d}-{w}"));
+        let probes = case(&v, &format!("probes-{d}-{w}"));
+        assert_eq!(probes["trace"]["W"], w);
+        assert_eq!(probes["trace"]["reason"], "WMax");
+        let charged = probes["probe_units"].as_u64().unwrap();
+        assert!(10 * charged >= 9 * w.min((d + 1) * (d + 2) / 2));
+        assert!(charged < w);
+        assert_eq!(
+            charged,
+            match (d, w) {
+                (_, 100) => 91,
+                (16, _) => 152,
+                (_, 1000) => 990,
+                (48, 10000) => 1224,
+                (160, 10000) => 9870,
+                _ => unreachable!(),
+            }
+        );
         assert_eq!(shifted["trace"]["W"], w);
         assert_eq!(shifted["trace"]["reason"], "WMax");
         assert!(shifted["trace"]["d_stop"].as_u64().unwrap() < 8);
@@ -530,7 +554,29 @@ fn p5_diff_grid_and_trace_hash() {
         assert_eq!(row["W_reached"], w);
         assert_eq!(row["stop_reason"], "WMax");
         let joint = case(&v, &format!("joint-{d}-{w}"));
-        for c in [shifted, joint] {
+        assert_eq!(joint["snake_units"], 0);
+        assert_eq!(joint["probe_units"], joint["trace"]["W"]);
+        for c in [shifted, probes, joint] {
+            let units = c["probe_units"].as_u64().unwrap() + c["snake_units"].as_u64().unwrap();
+            assert_eq!(units, c["trace"]["W"]);
+            let pushed = c["trace"]["d_stop"].as_u64().unwrap();
+            let metadata = 24 * pushed.max(4).next_power_of_two();
+            let spec = 4 * w.min((d + 1) * (d + 2) / 2);
+            let middles =
+                4 * (c["base_bytes"].as_u64().unwrap() + c["draft_bytes"].as_u64().unwrap());
+            assert_eq!(c["spec_rounds_bound_bytes"], spec);
+            assert_eq!(c["middle_bytes"], middles);
+            assert_eq!(c["round_metadata_bytes"], metadata);
+            assert_eq!(c["working_bound_bytes"], spec + middles + metadata);
+            assert_eq!(c["working_bound_exceeded"], false);
+            let excess = c["working_peak_bytes"]
+                .as_u64()
+                .unwrap()
+                .saturating_sub(spec + middles);
+            assert_eq!(c["excess_over_spec_bytes"], excess);
+            if c["shape"] == "joint" {
+                assert_eq!(excess, metadata);
+            }
             let phases = &c["command"]["phases"];
             let middles = &phases["DiffMiddles"];
             let peak = middles["peak_bytes"].as_u64().unwrap();
@@ -540,7 +586,7 @@ fn p5_diff_grid_and_trace_hash() {
                 peak.max(phases["DiffSearch"]["peak_bytes"].as_u64().unwrap()) - entry
             );
         }
-        let slowest = [shifted, joint]
+        let slowest = [shifted, probes, joint]
             .into_iter()
             .filter(|c| c["trace"]["reason"] == "WMax" && c["trace"]["W"] == w)
             .map(|c| {
@@ -564,14 +610,19 @@ fn p5_diff_grid_and_trace_hash() {
             assert_eq!(stat["stop_reason"], c["trace"]["reason"]);
             let unit = search["exclusive_ns"].as_f64().unwrap() / c["trace"]["W"].as_f64().unwrap();
             assert!((stat["ns_per_W"].as_f64().unwrap() - unit).abs() < 1e-8);
-            let bound = row["rounds_bytes"].as_u64().unwrap()
-                + 4 * (c["base_bytes"].as_u64().unwrap() + c["draft_bytes"].as_u64().unwrap());
-            assert_eq!(stat["working_bound_bytes"], bound);
-            assert_eq!(stat["working_peak_bytes"], c["working_peak_bytes"]);
-            assert_eq!(
-                stat["working_bound_exceeded"],
-                c["working_peak_bytes"].as_u64().unwrap() > bound
-            );
+            for field in [
+                "probe_units",
+                "snake_units",
+                "spec_rounds_bound_bytes",
+                "middle_bytes",
+                "round_metadata_bytes",
+                "excess_over_spec_bytes",
+                "working_bound_bytes",
+                "working_peak_bytes",
+                "working_bound_exceeded",
+            ] {
+                assert_eq!(stat[field], c[field], "{field}");
+            }
         }
     }
 }
