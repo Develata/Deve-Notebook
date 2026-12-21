@@ -140,8 +140,20 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
 
     pipe.send(PipeEvent::Opening);
     hooks.reached(Point::Opening);
-    let store =
-        Store::open(&store_dir, config.repo, env.options, &*env.clock).map_err(store_failure)?;
+    // Only `init` hands the host a descriptor, and only then may it publish a
+    // store. `create` checks the descriptor against the pin and opens an
+    // existing store exactly as `open` does.
+    let store = match &config.descriptor {
+        Some(descriptor) => Store::create(
+            &store_dir,
+            descriptor,
+            config.repo,
+            env.options,
+            &*env.clock,
+        ),
+        None => Store::open(&store_dir, config.repo, env.options, &*env.clock),
+    }
+    .map_err(store_failure)?;
     hooks.reached(Point::StoreOpened);
     let context = Context {
         repo: config.repo,

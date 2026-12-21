@@ -10,7 +10,10 @@ mod settle;
 mod signals;
 mod write;
 
-use deve_ledger::store::{Options, StoreError};
+use deve_ledger::{
+    Descriptor,
+    store::{Options, StoreError},
+};
 use deve_model::{RepoId, wire::StartFailure};
 use deve_protocol::limits::HostLimits;
 pub use missing::MissingLimits;
@@ -37,6 +40,11 @@ pub struct Config {
     pub device_dir: PathBuf,
     /// Only the account default may be created.
     pub runtime_dir: Option<PathBuf>,
+    /// The repository's public descriptor (B2): the root's *public* key and the
+    /// nonce, never a secret. Only `init` supplies it. With it the host creates
+    /// the store when none exists (S1 §1), with the same pin check as an open;
+    /// without it the host only opens one.
+    pub descriptor: Option<Descriptor>,
     /// Admission and transport bounds.
     pub limits: HostLimits,
     /// Host-wide waiting judgments.
@@ -57,6 +65,7 @@ impl Config {
             repo,
             device_dir,
             runtime_dir: None,
+            descriptor: None,
             limits: HostLimits::default(),
             missing: MissingLimits::default(),
             spawned: false,

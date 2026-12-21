@@ -80,12 +80,24 @@ fn parse() -> Action {
         .subcommand_required(true)
         .disable_help_subcommand(true)
         .subcommand(
-            target("host").about("Serve a local store").arg(
-                Arg::new("spawned")
-                    .long("spawned")
-                    .action(ArgAction::SetTrue)
-                    .help("Report startup on stdout and exit when idle"),
-            ),
+            target("host")
+                .about("Serve a local store")
+                .arg(
+                    Arg::new("spawned")
+                        .long("spawned")
+                        .action(ArgAction::SetTrue)
+                        .help("Report startup on stdout and exit when idle"),
+                )
+                .arg(
+                    Arg::new("descriptor")
+                        .long("descriptor")
+                        .value_name("HEX")
+                        .value_parser(launch::descriptor_from_hex)
+                        .help(
+                            "Create the store if none exists: the repository's public \
+                             descriptor (root public key and nonce), 96 hex digits",
+                        ),
+                ),
         )
         .subcommand(
             Command::new("repo").subcommand_required(true).subcommand(
@@ -106,6 +118,9 @@ fn parse() -> Action {
         ("host", args) => {
             let mut cfg = config(args);
             cfg.spawned = args.get_flag("spawned");
+            cfg.descriptor = args
+                .get_one::<deve_ledger::Descriptor>("descriptor")
+                .copied();
             Action::Host(cfg)
         }
         ("repo", args) => {
