@@ -86,6 +86,25 @@ pub struct ChangedDevice {
     pub status: RequestStatus,
 }
 
+/// What an adopt found of the owner's old first-grant record (P6, O4). Whether
+/// a verified grant is admitted is read through the store seam and joins this
+/// answer with the IPC seam.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OldRecord {
+    /// This configuration has no `init.request`.
+    Absent,
+    /// It has one that passes structure but fails the full check; the adoption
+    /// goes on without it.
+    Unreadable,
+    /// It passes the full check.
+    Verified {
+        /// The owner's person.
+        actor: ActorId,
+        /// The first grant's operation ID.
+        grant: OpId,
+    },
+}
+
 /// Completion of the selected mode.
 #[derive(Debug)]
 pub enum Initialized {
@@ -110,6 +129,8 @@ pub enum Initialized {
         device: SignerKey,
         /// Current author read for this device.
         author: AuthorRead,
+        /// The old record's state, from the check made before the store.
+        old_record: OldRecord,
     },
 }
 
@@ -386,11 +407,12 @@ pub(crate) fn run<S: IdentityStore>(
     // missing no host can open the store, and the verified identifiers could
     // otherwise never be reported (P6, "init and the identity commands").
     // Create stops on a record that fails it. Adopt never does (P4b step 6,
-    // P6 O4): the old record is then simply not read.
-    let existing_verified = match record.as_ref().map(|r| r.verified(repo, descriptor)) {
+    // P6 O4): the answer then says that the old record could not be read.
+    let old_record = match record.as_ref().map(|r| r.verified(repo, descriptor)) {
         Some(Err(error)) if !adopt => return Err(error),
-        Some(verified) => verified.ok(),
-        None => None,
+        Some(Err(_)) => OldRecord::Unreadable,
+        Some(Ok((actor, grant))) => OldRecord::Verified { actor, grant },
+        None => OldRecord::Absent,
     };
     let (mut store, instance) = open_store::<S>(
         places,
@@ -408,6 +430,7 @@ pub(crate) fn run<S: IdentityStore>(
                 repo,
                 device,
                 author: store.author(device)?,
+                old_record,
             })
         }
         Mode::Create {
@@ -432,9 +455,9 @@ pub(crate) fn run<S: IdentityStore>(
                 record
             };
             checkpoint("record-published");
-            let (actor, grant) = match existing_verified {
-                Some(verified) => verified,
-                None => record.verified(repo, descriptor)?,
+            let (actor, grant) = match old_record {
+                OldRecord::Verified { actor, grant } => (actor, grant),
+                _ => record.verified(repo, descriptor)?,
             };
             let entry = &record.entry;
             let status = store.status(entry.key(), entry.digest())?;

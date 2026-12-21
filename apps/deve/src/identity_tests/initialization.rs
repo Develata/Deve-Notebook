@@ -1,6 +1,6 @@
 use super::*;
 use crate::identity_store::SubmitError;
-use crate::init::CardRefused;
+use crate::init::{CardRefused, OldRecord};
 use crate::test_support::{self, Process};
 use deve_ledger::store::{
     StoreError,
@@ -721,7 +721,7 @@ fn revocation_never_regrants_with_or_without_a_record() {
 fn failed_record_check_stops_create_and_never_adopt() {
     fixtures(2, 1);
     let tmp = TempDir::new().unwrap();
-    let p = Paths::new(tmp.path());
+    let mut p = Paths::new(tmp.path());
     created(p.create().unwrap());
     let record_path = p.config.join("init.request");
     let entry = super::recovery::record_entry(&p.record());
@@ -735,6 +735,13 @@ fn failed_record_check_stops_create_and_never_adopt() {
     fs::write(&record_path, &bytes).unwrap();
     // With the ledger present the damaged record is the answer already.
     assert!(matches!(p.create(), Err(InitError::InitRecordCorrupt)));
+    // It also outranks a wrong instance, and nothing is made there.
+    let stay = p.store.clone();
+    p.store = tmp.path().join("alternative");
+    fs::create_dir(&p.store).unwrap();
+    assert!(matches!(p.create(), Err(InitError::InitRecordCorrupt)));
+    assert_eq!(fs::read_dir(&p.store).unwrap().count(), 0);
+    p.store = stay;
     fs::rename(p.store.join("ledger.redb"), tmp.path().join("ledger-away")).unwrap();
     assert!(matches!(p.create(), Err(InitError::InitRecordCorrupt)));
     // Adopt reads the store by the pin alone: a lost ledger is the old
@@ -748,9 +755,13 @@ fn failed_record_check_stops_create_and_never_adopt() {
     // With the ledger back, adopt goes on although the record fails its full
     // check, and returns the device's author read as it always did.
     fs::rename(tmp.path().join("ledger-away"), p.store.join("ledger.redb")).unwrap();
-    let Initialized::Adopted { author, .. } = p.run(Mode::Adopt(p.pin())).unwrap() else {
+    let Initialized::Adopted {
+        author, old_record, ..
+    } = p.run(Mode::Adopt(p.pin())).unwrap()
+    else {
         panic!("adopt")
     };
+    assert_eq!(old_record, OldRecord::Unreadable);
     assert!(author.has_grant);
     assert!(author.author.is_some());
     assert_eq!(p.record(), bytes);
@@ -985,13 +996,28 @@ fn adopt_checks_the_independent_pin_and_never_creates_a_ledger_or_root() {
     fixtures(2, 1);
     let tmp = TempDir::new().unwrap();
     let p = Paths::new(tmp.path());
-    created(p.create().unwrap());
+    let (person, grant, _) = created(p.create().unwrap());
+    // With its own record, which passes the full check, adopt reports it.
+    let Initialized::Adopted { old_record, .. } = p.run(Mode::Adopt(p.pin())).unwrap() else {
+        panic!("adopt")
+    };
+    assert_eq!(
+        old_record,
+        OldRecord::Verified {
+            actor: person,
+            grant
+        }
+    );
     let mut another = Paths::new(tmp.path());
     another.config = tmp.path().join("recovered-config");
     let before = signatures();
-    let Initialized::Adopted { author, .. } = another.run(Mode::Adopt(p.pin())).unwrap() else {
+    let Initialized::Adopted {
+        author, old_record, ..
+    } = another.run(Mode::Adopt(p.pin())).unwrap()
+    else {
         panic!("adopt")
     };
+    assert_eq!(old_record, OldRecord::Absent);
     assert!(author.has_grant);
     assert!(author.author.is_some());
     assert_eq!(before, signatures());

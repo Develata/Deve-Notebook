@@ -332,29 +332,36 @@ mod tests {
             PathBuf::from("/device"),
         );
         cfg.runtime_dir = Some(PathBuf::from("/runtime"));
-        cfg.descriptor = Some(descriptor);
-        let command = host_command(Path::new("/bin/deve"), &cfg);
-        let args: Vec<OsString> = command.get_args().map(OsString::from).collect();
+        let argv = |cfg: &host::Config| -> (OsString, Vec<OsString>) {
+            let command = host_command(Path::new("/bin/deve"), cfg);
+            (
+                command.get_program().to_owned(),
+                command.get_args().map(OsString::from).collect(),
+            )
+        };
         let text = |s: &str| OsString::from(s);
-        assert_eq!(
-            args,
-            [
-                text("host"),
-                text("--spawned"),
-                text("--store"),
-                text("/store"),
-                text("--repo"),
-                text(&"11".repeat(32)),
-                text("--device-dir"),
-                text("/device"),
-                text("--runtime-dir"),
-                text("/runtime"),
-                text("--descriptor"),
-                text(&format!("{}{}", "ab".repeat(32), "cd".repeat(16))),
-            ]
-        );
-        cfg.descriptor = None;
-        let plain = host_command(Path::new("/bin/deve"), &cfg);
-        assert!(plain.get_args().all(|a| a != "--descriptor"));
+        let mut expected = vec![
+            text("host"),
+            text("--spawned"),
+            text("--store"),
+            text("/store"),
+            text("--repo"),
+            text(&"11".repeat(32)),
+            text("--device-dir"),
+            text("/device"),
+            text("--runtime-dir"),
+            text("/runtime"),
+        ];
+        // The branch `status` takes: no descriptor, so no such argument.
+        let (program, args) = argv(&cfg);
+        assert_eq!(program, "/bin/deve");
+        assert_eq!(args, expected);
+        // The branch `init` takes: the two public values and nothing more.
+        cfg.descriptor = Some(descriptor);
+        expected.extend([
+            text("--descriptor"),
+            text(&format!("{}{}", "ab".repeat(32), "cd".repeat(16))),
+        ]);
+        assert_eq!(argv(&cfg).1, expected);
     }
 }
