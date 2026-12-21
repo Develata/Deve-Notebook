@@ -95,7 +95,7 @@ fn anchor_frontier(
         return Err(ReadError::UnknownAnchor);
     };
     if branch.is_some_and(|b| b != op.branch) {
-        return Err(ReadError::AnchorBranchMismatch);
+        return Err(ReadError::AnchorBranchMismatch(op.branch));
     }
     Ok(anchor.frontier)
 }

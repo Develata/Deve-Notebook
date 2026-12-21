@@ -17,7 +17,7 @@ pub use listings::{
 };
 use std::borrow::Cow;
 use std::ops::Bound;
-pub use tree::{Resolution, ResolvePosition, TreePosition};
+pub use tree::{Resolution, ResolvePosition, TreePosition, check_components};
 
 use std::num::NonZeroUsize;
 
@@ -33,9 +33,9 @@ pub enum ReadError {
     /// The ID does not name an admitted anchor.
     #[error("UnknownAnchor")]
     UnknownAnchor,
-    /// The anchor belongs to another branch.
+    /// The anchor belongs to another branch, the one it carries.
     #[error("AnchorBranchMismatch")]
-    AnchorBranchMismatch,
+    AnchorBranchMismatch(BranchId),
     /// The supplied raw path component or root is invalid.
     #[error("InvalidPath")]
     InvalidPath {

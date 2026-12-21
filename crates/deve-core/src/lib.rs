@@ -30,6 +30,7 @@ pub use read::{
     DocumentPage, GrantFragment, GrantRow, HistoryFilter, HistoryFragment, HistoryPosition,
     Inclusion, InclusionState, Node, OpPosition, Page, PageCursor, ReadError, Resolution,
     ResolvePosition, Scope, SnapshotPage, SnapshotPosition, Start, TextRun, TreePosition, WirePage,
+    check_components,
 };
 pub use version::{At, Projection};
 pub use wide::{ViewScope, WidePage, WidePart, WidePosition, WideScope};

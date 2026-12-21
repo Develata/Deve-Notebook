@@ -445,7 +445,7 @@ fn check_governance_anchor_versions_and_inclusion(bytes: usize) {
     assert!(anchors.items.is_empty());
     assert!(matches!(
         e.view_get(MAIN, &other, Scope::Tree, None, ALL),
-        Err(ReadError::AnchorBranchMismatch)
+        Err(ReadError::AnchorBranchMismatch(branch)) if branch != MAIN
     ));
     assert!(matches!(
         e.view_get(MAIN, &At::Anchor(w.id("t0")), Scope::Tree, None, ALL),

@@ -31,6 +31,22 @@ pub enum Resolution {
     },
 }
 
+/// The first check of a path read, before any version is named: every
+/// component is a legal raw name. The error holds the first that is not.
+pub fn check_components<'a>(
+    components: impl IntoIterator<Item = &'a str>,
+) -> Result<(), ReadError> {
+    match components.into_iter().position(|name| {
+        name.is_empty()
+            || name.len() > deve_ledger::MAX_NAME_LEN
+            || matches!(name, "." | "..")
+            || name.contains(['/', '\0'])
+    }) {
+        Some(component) => Err(ReadError::InvalidPath { component }),
+        None => Ok(()),
+    }
+}
+
 impl Engine {
     /// Lists direct children in raw name and ID order.
     pub fn tree_list(
@@ -157,14 +173,7 @@ impl Engine {
         if !root.is_reserved() {
             return Err(ReadError::InvalidPath { component: 0 });
         }
-        if let Some(component) = components.iter().position(|name| {
-            name.is_empty()
-                || name.len() > deve_ledger::MAX_NAME_LEN
-                || matches!(*name, "." | "..")
-                || name.contains(['/', '\0'])
-        }) {
-            return Err(ReadError::InvalidPath { component });
-        }
+        check_components(components.iter().copied())?;
         with_cut(&self.reader, |cut| {
             let (version, lower) = Input::from(start).resolve(&cut, Some(branch), |at| {
                 version::branch_version(&cut, at, branch, None, false).map(Cow::Owned)

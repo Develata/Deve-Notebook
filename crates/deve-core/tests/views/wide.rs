@@ -356,7 +356,7 @@ fn wide_checks_heads_before_positions_and_filters() {
         ));
         assert!(matches!(
             e.scope_version(branch("B"), &At::Anchor(w.id("AN3")), scope),
-            Err(ReadError::AnchorBranchMismatch)
+            Err(ReadError::AnchorBranchMismatch(anchored)) if anchored == MAIN
         ));
     }
 }

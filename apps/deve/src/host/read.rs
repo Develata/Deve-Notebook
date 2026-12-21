@@ -2,6 +2,8 @@
 //! has encoded, and the mapping of core's refusals to the wire. Core owns
 //! every judgment of a position (N7); this module only turns a token into a
 //! typed position and the page's next position back into a token.
+mod tree;
+
 use super::{
     receipt::invalid,
     token::{PagePosition, PageShape, ReadPage, TokenError},
@@ -29,11 +31,16 @@ const HEADS_IN_ANSWER: u32 = 64;
 pub struct PageUnits {
     /// `identity.grants`.
     pub grants: usize,
+    /// Nodes of `tree.list`, and candidates of an ambiguous `tree.resolve`.
+    pub nodes: usize,
 }
 
 impl Default for PageUnits {
     fn default() -> Self {
-        Self { grants: 256 }
+        Self {
+            grants: 256,
+            nodes: 128,
+        }
     }
 }
 
@@ -51,6 +58,8 @@ pub(super) enum Call {
     ViewInclusion(wire::ViewInclusion),
     IdentityGrants(wire::IdentityGrants),
     FrontierHeads(wire::FrontierHeads),
+    TreeList(wire::TreeList),
+    TreeResolve(wire::TreeResolve),
 }
 
 /// Why a read has no answer.
@@ -111,6 +120,20 @@ enum Begin {
     },
 }
 
+impl Begin {
+    /// The held ref the call named its version by, if it did.
+    fn held(&self) -> Option<Held> {
+        match self {
+            Begin::First(_, held) | Begin::Next { held, .. } => *held,
+        }
+    }
+}
+
+/// Units of one page, after `shrink` halvings.
+fn limit(units: usize, shrink: u32) -> NonZeroUsize {
+    NonZeroUsize::new((units >> shrink).max(1)).expect("at least one unit")
+}
+
 /// Engine-thread state of the read side.
 pub(super) struct Reads {
     versions: Versions,
@@ -128,14 +151,16 @@ impl Reads {
     /// Answer one read asking for at most `1 / 2^shrink` of a page's units.
     pub fn run(
         &mut self,
-        engine: &Engine,
+        engine: &mut Engine,
         call: &Call,
         shrink: u32,
     ) -> Result<Reply<'static>, Failure> {
         match call {
             Call::ViewInclusion(c) => self.inclusion(engine, c),
-            Call::IdentityGrants(c) => self.grants(engine, c, self.units.grants, shrink),
+            Call::IdentityGrants(c) => self.grants(engine, c, shrink),
             Call::FrontierHeads(c) => self.heads(c),
+            Call::TreeList(c) => self.tree_list(engine, c, shrink),
+            Call::TreeResolve(c) => self.tree_resolve(engine, c, shrink),
         }
     }
 
@@ -144,6 +169,7 @@ impl Reads {
     pub fn can_shrink(&self, call: &Call, shrink: u32) -> bool {
         match call {
             Call::IdentityGrants(_) => (self.units.grants >> shrink) > 1,
+            Call::TreeList(_) | Call::TreeResolve(_) => (self.units.nodes >> shrink) > 1,
             Call::ViewInclusion(_) | Call::FrontierHeads(_) => false,
         }
     }
@@ -229,56 +255,36 @@ impl Reads {
         &mut self,
         engine: &Engine,
         call: &wire::IdentityGrants,
-        units: usize,
         shrink: u32,
     ) -> Result<Reply<'static>, Failure> {
-        let limit = NonZeroUsize::new((units >> shrink).max(1)).expect("at least one unit");
-        let mut query = Query::new("identity.grants");
-        query.optional(call.grantee.as_ref().map(|key| &key.0[..]));
-        let query = query.finish();
+        let limit = limit(self.units.grants, shrink);
+        let query = Query::new("identity.grants")
+            .optional(call.grantee.as_ref().map(|key| &key.0[..]))
+            .finish();
         let begin = self.begin(&call.at, call.page.as_ref(), PageShape::History, query)?;
-        let (page, governance, held) = match &begin {
-            Begin::First(at, held) => {
-                let (page, governance) = engine
-                    .identity_grants_page(Start::At(at), call.grantee, limit)
-                    .map_err(|e| self.refusal(e))?;
-                (page, governance, *held)
-            }
-            Begin::Next {
-                frontier,
-                held,
-                position,
-            } => {
-                let position = match position {
-                    Ok(PagePosition::History(height, op, field, offset)) => OpPosition {
-                        key: (*height, *op),
-                        field: *field,
-                        offset: *offset as usize,
-                    },
-                    _ => return Err(self.malformed(engine, None, frontier)),
-                };
-                let (page, governance) = engine
-                    .identity_grants_page(Start::Continue(frontier, position), call.grantee, limit)
-                    .map_err(|e| self.refusal(e))?;
-                (page, governance, *held)
-            }
-        };
-        let held = self.issue_held(held, page.version, &[])?;
+        let start = self.start(engine, None, &begin, |p| match p {
+            PagePosition::History(height, op, field, offset) => Some(OpPosition {
+                key: (*height, *op),
+                field: *field,
+                offset: *offset as usize,
+            }),
+            _ => None,
+        })?;
+        let (page, governance) = engine
+            .identity_grants_page(start, call.grantee, limit)
+            .map_err(|e| self.refusal(e))?;
+        let held = self.issue_held(begin.held(), page.version, &[])?;
         let next = match page.next {
             None => None,
             Some(OpPosition {
                 key: (height, op),
                 field,
                 offset,
-            }) => Some(wire::Bytes(
-                ReadPage {
-                    query,
-                    version: held.fingerprint,
-                    position: PagePosition::History(height, op, field, to_u32(offset)?),
-                }
-                .encode()
-                .map_err(|_| StoreError::StoreCorrupt("an unencodable position"))?,
-            )),
+            }) => Some(self.next_token(
+                held,
+                query,
+                PagePosition::History(height, op, field, to_u32(offset)?),
+            )?),
         };
         let rows = page.items.into_iter().map(grant_row).collect();
         let version = self.wire_version(held);
@@ -327,6 +333,45 @@ impl Reads {
             held,
             position,
         })
+    }
+
+    /// Where core starts: the call's own version, or the token's position
+    /// at the heads it names. A position that did not parse is judged after
+    /// the heads (step 5), then as a damaged token (step 6).
+    fn start<'b, P>(
+        &mut self,
+        engine: &Engine,
+        branch: Option<m::BranchId>,
+        begin: &'b Begin,
+        parse: impl FnOnce(&PagePosition) -> Option<P>,
+    ) -> Result<Start<'b, P>, Failure> {
+        match begin {
+            Begin::First(at, _) => Ok(Start::At(at)),
+            Begin::Next {
+                frontier, position, ..
+            } => match position.as_ref().ok().and_then(parse) {
+                Some(position) => Ok(Start::Continue(frontier, position)),
+                None => Err(self.malformed(engine, branch, frontier)),
+            },
+        }
+    }
+
+    /// The token for the position a page ends before.
+    fn next_token(
+        &self,
+        held: Held,
+        query: Digest,
+        position: PagePosition,
+    ) -> Result<Token, Failure> {
+        let page = ReadPage {
+            query,
+            version: held.fingerprint,
+            position,
+        };
+        let bytes = page
+            .encode()
+            .map_err(|_| StoreError::StoreCorrupt("an unencodable position"))?;
+        Ok(wire::Bytes(bytes))
     }
 
     /// Steps 2 and 3: the version a call names, which a held ref resolves.
@@ -411,22 +456,52 @@ impl Reads {
 
     /// Core's refusals, mapped. Only a storage failure stops the host.
     fn refusal(&mut self, error: ReadError) -> Failure {
-        match error {
-            ReadError::Store(e) => Failure::Store(e),
-            ReadError::UnknownBase => Error::UnknownBase(Empty {}).into(),
-            ReadError::UnknownAnchor => Error::UnknownAnchor(Empty {}).into(),
-            ReadError::PageCursorInvalid => token_error().into(),
-            ReadError::FrontierUnknown => Error::PageCursorInvalidFrontierUnknown(Empty {}).into(),
-            ReadError::AliasesChanged => Error::PageCursorInvalidAliasesChanged(Empty {}).into(),
-            // Wired with the methods that raise them.
-            ReadError::AnchorBranchMismatch
-            | ReadError::InvalidPath { .. }
-            | ReadError::PathNotFound { .. }
-            | ReadError::PathNotADirectory { .. }
-            | ReadError::AmbiguousPath(_) => {
-                unreachable!("raised only by methods not yet served")
-            }
+        match self.refuse(error) {
+            Ok(error) => Failure::Refused(error),
+            Err(failure) => failure,
         }
+    }
+
+    fn refuse(&mut self, error: ReadError) -> Result<Error<'static>, Failure> {
+        Ok(match error {
+            ReadError::Store(e) => return Err(Failure::Store(e)),
+            ReadError::UnknownBase => Error::UnknownBase(Empty {}),
+            ReadError::UnknownAnchor => Error::UnknownAnchor(Empty {}),
+            ReadError::AnchorBranchMismatch(branch) => {
+                Error::AnchorBranchMismatch(wire::AnchorBranch { branch })
+            }
+            ReadError::PageCursorInvalid => token_error(),
+            ReadError::FrontierUnknown => Error::PageCursorInvalidFrontierUnknown(Empty {}),
+            ReadError::AliasesChanged => Error::PageCursorInvalidAliasesChanged(Empty {}),
+            ReadError::InvalidPath { component } => Error::InvalidPath(wire::PathPosition {
+                component: to_u32(component)?,
+            }),
+            ReadError::PathNotFound {
+                version,
+                parent,
+                component,
+            } => Error::PathNotFound(Box::new(self.path_failure(version, parent, component)?)),
+            ReadError::PathNotADirectory {
+                version,
+                parent,
+                component,
+            } => Error::PathNotADirectory(Box::new(self.path_failure(version, parent, component)?)),
+            // The wire doors return an ambiguity as a page, never as an error.
+            ReadError::AmbiguousPath(_) => unreachable!("raised by the unpaged door only"),
+        })
+    }
+
+    fn path_failure(
+        &mut self,
+        version: Frontier,
+        parent: m::NodeId,
+        component: usize,
+    ) -> Result<wire::PathFailure, Failure> {
+        Ok(wire::PathFailure {
+            version: self.issue(None, Cow::Owned(version), &[])?,
+            parent,
+            component: to_u32(component)?,
+        })
     }
 }
 
@@ -448,8 +523,14 @@ impl Query {
         Self(hash)
     }
 
+    /// A field of fixed width.
+    fn fixed(mut self, bytes: &[u8]) -> Self {
+        self.0.update(bytes);
+        self
+    }
+
     /// A field that may be absent: a flag, then its fixed-width bytes.
-    fn optional(&mut self, field: Option<&[u8]>) {
+    fn optional(mut self, field: Option<&[u8]>) -> Self {
         match field {
             None => self.0.update([0]),
             Some(bytes) => {
@@ -457,6 +538,7 @@ impl Query {
                 self.0.update(bytes);
             }
         }
+        self
     }
 
     fn finish(self) -> Digest {

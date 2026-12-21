@@ -4660,9 +4660,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#§7 Names and paths (D48)"
 quote = "**Resolution** happens at one read cut of one branch and version."
 covers = ["tree.resolve", "InvalidPath", "PathNotFound", "PathNotADirectory"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_reads", test = "a_path_is_judged_before_anything_else_and_its_failures_name_the_cut" }]
 
 [[flows]]
 id = "ipc_request_conflict"
@@ -5135,9 +5136,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#§6 The command catalog (D48; Q1)"
 quote = "return the creating move's `OpId`, which is the new node's ID."
 covers = ["dir.create", "doc.create", "tree.list"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_reads", test = "a_directory_and_a_document_made_in_it_are_listed_by_another_connection" }]
 
 [[flows]]
 id = "ipc_move_renamed"

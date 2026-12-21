@@ -411,26 +411,25 @@ impl Writer {
             Job::Read(_, mut t, call) => {
                 let mut shrink = 0;
                 loop {
-                    match self.reads.run(&self.engine, &call, shrink) {
-                        Ok(reply) => match t.answer(Ok(&reply)) {
-                            Ok(answer) => return Completion::Answer(answer),
-                            Err(back) if self.reads.can_shrink(&call, shrink) => {
-                                t = back;
-                                shrink += 1;
-                            }
-                            // A one-unit page holds one row, and the wire document
-                            // bounds the widest row. Tests pin each method's widest.
-                            Err(back) => {
-                                break (
-                                    back,
-                                    StoreError::StoreCorrupt(
-                                        "a one-unit read page exceeds a message",
-                                    ),
-                                );
-                            }
-                        },
-                        Err(read::Failure::Refused(e)) => return answer(t, Err(&e)),
+                    let outcome = self.reads.run(&mut self.engine, &call, shrink);
+                    let sent = match outcome {
+                        Ok(reply) => t.answer(Ok(&reply)),
+                        Err(read::Failure::Refused(e)) => t.answer(Err(&e)),
                         Err(read::Failure::Store(e)) => break (t, e),
+                    };
+                    match sent {
+                        Ok(answer) => return Completion::Answer(answer),
+                        // Asked again for half as much: a refusal can be too large
+                        // as well, with the candidates of an ambiguous path.
+                        Err(back) if self.reads.can_shrink(&call, shrink) => {
+                            t = back;
+                            shrink += 1;
+                        }
+                        // One unit, and the answer still does not fit beside its
+                        // versions: the wire document's last word on a read.
+                        Err(back) => {
+                            return answer(back, Err(&Error::ResourceExhaustedVersions(Empty {})));
+                        }
                     }
                 }
             }

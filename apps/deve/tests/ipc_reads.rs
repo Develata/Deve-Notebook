@@ -12,9 +12,10 @@ use common::{
     },
     pages::{MOST_PAGES, Pages},
 };
+use deve_app::device::{DeviceKey, Domain, KeyStore};
 use deve_model::{
-    ActorId, ActorKind, AuthorEntry, BranchId, Frontier, IntentId, NodeId, OpId, Payload,
-    SignerKey,
+    ActorId, ActorKind, AuthorEntry, BranchId, Frontier, IntentId, NodeId, NodeKind, NodeRef, OpId,
+    Payload, SignerKey, TreeMove,
     request::{Command, CommandBase},
     wire::*,
 };
@@ -766,5 +767,681 @@ fn a_position_that_does_not_parse_is_judged_after_the_heads_it_names() {
         .await;
         // And a refusal leaves the host serving.
         assert_eq!(grants(&mut c, At::Tip, None, None).await.rows.len(), 1);
+    });
+}
+/// A directory or a document made by a command; request `n` is its own.
+/// Its node is the creating op's ID.
+async fn make(
+    f: &Fixture,
+    peer: &mut Peer,
+    n: u16,
+    kind: NodeKind,
+    parent: NodeId,
+    name: &'static str,
+    base: &[OpId],
+) -> OpId {
+    // Request and intent are the same 16 bytes, from the number.
+    let mut id = [0; 16];
+    id[..2].copy_from_slice(&n.to_be_bytes());
+    let base = CommandBase {
+        branch: BranchId::MAIN,
+        base: base.iter().copied().collect(),
+        intent: IntentId(id),
+    };
+    let cmd = match kind {
+        NodeKind::Dir => Command::DirCreate { parent, base, name },
+        NodeKind::Doc => Command::DocCreate { parent, base, name },
+    };
+    let mut call = command(f, 0, cmd);
+    call.request_id = id;
+    committed(peer.call(&Call::Command(call)).await.unwrap())
+}
+
+fn node(op: OpId) -> NodeId {
+    NodeId(op.0)
+}
+
+fn tree_list_call(at: At, parent: NodeId, page: Option<Token>) -> Call<'static> {
+    Call::TreeList(TreeList {
+        branch: BranchId::MAIN,
+        at,
+        parent,
+        page,
+    })
+}
+
+/// A listing as a test compares it: `(id, parent, name, kind)` per node.
+struct Listing {
+    version: Version,
+    nodes: Vec<(NodeId, NodeId, String, NodeKind)>,
+    next: Option<Token>,
+}
+
+async fn tree_list(peer: &mut Peer, at: At, parent: NodeId, page: Option<Token>) -> Listing {
+    match peer.call(&tree_list_call(at, parent, page)).await.unwrap() {
+        Response::Result(Reply::TreeList(r)) => Listing {
+            version: r.version,
+            nodes: r
+                .nodes
+                .iter()
+                .map(|n| (n.id, n.parent, n.name.to_string(), n.kind))
+                .collect(),
+            next: r.next,
+        },
+        other => panic!("expected a listing, got {other:?}"),
+    }
+}
+
+fn resolve_call(root: TreeRoot, components: &[&str], at: At, page: Option<Token>) -> Call<'static> {
+    Call::TreeResolve(TreeResolve {
+        branch: BranchId::MAIN,
+        at,
+        root,
+        components: components.iter().copied().collect(),
+        page,
+    })
+}
+
+#[test]
+fn a_directory_and_a_document_made_in_it_are_listed_by_another_connection() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut c, _) = host.client().await;
+        let dir = make(&f, &mut c, 2, NodeKind::Dir, NodeId::ROOT, "d", &[]).await;
+        let doc = make(&f, &mut c, 3, NodeKind::Doc, node(dir), "n", &[dir]).await;
+
+        let (mut other, _) = host.client().await;
+        let top = tree_list(&mut other, At::Tip, NodeId::ROOT, None).await;
+        assert_eq!(
+            top.nodes,
+            [(node(dir), NodeId::ROOT, "d".to_string(), NodeKind::Dir)]
+        );
+        assert_eq!(top.version.heads, Some(vec![doc]));
+        assert!(top.next.is_none());
+        let inner = tree_list(&mut other, At::Tip, node(dir), None).await;
+        assert_eq!(
+            inner.nodes,
+            [(node(doc), node(dir), "n".to_string(), NodeKind::Doc)]
+        );
+        assert_eq!(inner.version, top.version);
+
+        // A node that is not there has no children: an empty listing, at the
+        // version it was asked at, and so has a document.
+        for parent in [NodeId([0x77; 32]), node(doc), NodeId::TRASH] {
+            let none = tree_list(&mut other, At::Tip, parent, None).await;
+            assert!(none.nodes.is_empty() && none.next.is_none());
+            assert_eq!(none.version, top.version);
+        }
+
+        // The path of the document, and the root itself.
+        let resolved = |r: Response<'_>| match r {
+            Response::Result(Reply::TreeResolve(r)) => (r.id, r.kind, r.version),
+            other => panic!("expected a node, got {other:?}"),
+        };
+        let found = resolved(
+            other
+                .call(&resolve_call(TreeRoot::Root, &["d", "n"], At::Tip, None))
+                .await
+                .unwrap(),
+        );
+        assert_eq!((found.0, found.1), (node(doc), NodeKind::Doc));
+        assert_eq!(found.2, top.version);
+        let root = resolved(
+            other
+                .call(&resolve_call(TreeRoot::Root, &[], At::Tip, None))
+                .await
+                .unwrap(),
+        );
+        assert_eq!((root.0, root.1), (NodeId::ROOT, NodeKind::Dir));
+    });
+}
+fn path_failure(version: &Version, parent: NodeId, component: u32) -> PathFailure {
+    PathFailure {
+        version: version.clone(),
+        parent,
+        component,
+    }
+}
+
+#[test]
+fn a_path_is_judged_before_anything_else_and_its_failures_name_the_cut() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut c, _) = host.client().await;
+        let dir = make(&f, &mut c, 2, NodeKind::Dir, NodeId::ROOT, "d", &[]).await;
+        let inner = make(&f, &mut c, 3, NodeKind::Doc, node(dir), "n", &[dir]).await;
+        let file = make(&f, &mut c, 4, NodeKind::Doc, NodeId::ROOT, "f", &[inner]).await;
+
+        // An illegal component is the first answer, whatever else is wrong
+        // with the call: a version that is gone, a token that is damaged.
+        let long = "x".repeat(256);
+        let illegal: [(&[&str], u32); 7] = [
+            (&["d", "", "n"], 1),
+            (&[".", "x"], 0),
+            (&["d", "..", ""], 1),
+            (&["a/b"], 0),
+            (&["ok", "a\0b"], 1),
+            (&["ok", "ok", &long], 2),
+            (&["", "."], 0),
+        ];
+        for trash in [false, true] {
+            for (components, index) in illegal {
+                for (at, page) in [
+                    (At::Tip, None),
+                    (At::FrontierRef([0xAA; 16]), None),
+                    (At::Tip, Some(Bytes(vec![1, 2, 3]))),
+                ] {
+                    refused(
+                        &mut c,
+                        &resolve_call(
+                            if trash {
+                                TreeRoot::Trash
+                            } else {
+                                TreeRoot::Root
+                            },
+                            components,
+                            at,
+                            page,
+                        ),
+                        Error::InvalidPath(PathPosition { component: index }),
+                    )
+                    .await;
+                }
+            }
+        }
+
+        // The cut the failures are judged on: what an independent listing says.
+        let top = tree_list(&mut c, At::Tip, NodeId::ROOT, None).await;
+        let names: Vec<_> = top.nodes.iter().map(|n| (n.2.as_str(), n.3)).collect();
+        assert_eq!(names, [("d", NodeKind::Dir), ("f", NodeKind::Doc)]);
+        let inside = tree_list(&mut c, At::Tip, node(dir), None).await;
+        assert_eq!(inside.version, top.version);
+        assert_eq!(inside.nodes.len(), 1);
+
+        let cases: [(TreeRoot, &[&str], Error<'_>); 6] = [
+            // A missing name: the directory that was searched, and the index.
+            (
+                TreeRoot::Root,
+                &["nope"],
+                Error::PathNotFound(Box::new(path_failure(&top.version, NodeId::ROOT, 0))),
+            ),
+            (
+                TreeRoot::Root,
+                &["d", "missing", "deeper"],
+                Error::PathNotFound(Box::new(path_failure(&top.version, node(dir), 1))),
+            ),
+            // A path through a document: the document, and the index that
+            // cannot be entered.
+            (
+                TreeRoot::Root,
+                &["f", "x"],
+                Error::PathNotADirectory(Box::new(path_failure(&top.version, node(file), 1))),
+            ),
+            (
+                TreeRoot::Root,
+                &["d", "n", "x", "y"],
+                Error::PathNotADirectory(Box::new(path_failure(&top.version, node(inner), 2))),
+            ),
+            // Nothing is in the trash, and the name is searched there.
+            (
+                TreeRoot::Trash,
+                &["d"],
+                Error::PathNotFound(Box::new(path_failure(&top.version, NodeId::TRASH, 0))),
+            ),
+            // The cut is the one the call was made at: a set of heads.
+            (
+                TreeRoot::Root,
+                &["nope"],
+                Error::PathNotFound(Box::new(path_failure(&top.version, NodeId::ROOT, 0))),
+            ),
+        ];
+        for (n, (root, components, error)) in cases.into_iter().enumerate() {
+            let at = if n == 5 {
+                At::FrontierRef(top.version.frontier_ref)
+            } else {
+                At::Tip
+            };
+            refused(&mut c, &resolve_call(root, components, at, None), error).await;
+        }
+        // The listings agree with what the failures named: the directory it
+        // searched holds no such name, and the document holds nothing.
+        let found = tree_list(&mut c, At::Tip, node(dir), None).await;
+        assert!(found.nodes.iter().all(|n| n.2 != "missing"));
+        assert!(
+            tree_list(&mut c, At::Tip, node(file), None)
+                .await
+                .nodes
+                .is_empty()
+        );
+        assert!(
+            tree_list(&mut c, At::Tip, NodeId::TRASH, None)
+                .await
+                .nodes
+                .is_empty()
+        );
+        // And the host serves a path that is there.
+        match c
+            .call(&resolve_call(TreeRoot::Root, &["d", "n"], At::Tip, None))
+            .await
+            .unwrap()
+        {
+            Response::Result(Reply::TreeResolve(r)) => assert_eq!(r.id, node(inner)),
+            other => panic!("expected a node, got {other:?}"),
+        }
+    });
+}
+/// `count` more nodes of the name and kind of the node `template` made, each
+/// concurrent with it: the same parents and grant, signed by the host's own
+/// key. A command refuses a second node of a name, and an entry does not.
+/// Request and intent numbers start at `first`.
+fn namesakes(f: &Fixture, template: OpId, kinds: &[NodeKind], first: u8) -> Vec<EntrySubmit> {
+    let store = f.open();
+    let read = store.test_read().unwrap();
+    let op = read.op(&template).unwrap().unwrap();
+    drop(read);
+    store.close().unwrap();
+    let Payload::Move(base) = op.payload.clone() else {
+        panic!("the template is a creation");
+    };
+    let key = DeviceKey::open(&f.device).unwrap();
+    kinds
+        .iter()
+        .zip(first..)
+        .map(|(kind, n)| {
+            let op = deve_model::Op {
+                intent: IntentId([n; 16]),
+                payload: Payload::Move(TreeMove {
+                    child: NodeRef::New(*kind),
+                    ..base.clone()
+                }),
+                ..op.clone()
+            };
+            let body = deve_ledger::encode(&op);
+            let signature = key.sign(Domain::OpSig, &body).unwrap();
+            f.entry(n, &deve_ledger::encode_frame(&body, &signature))
+        })
+        .collect()
+}
+
+/// An `AmbiguousPath` answer, owned.
+struct Ambiguity {
+    branch: BranchId,
+    version: Version,
+    parent: NodeId,
+    component: u32,
+    name: String,
+    candidates: Vec<(NodeId, NodeKind)>,
+    next: Option<Token>,
+}
+
+fn ambiguity(r: Response<'_>) -> Ambiguity {
+    match r {
+        Response::Error(Error::AmbiguousPath(d)) => Ambiguity {
+            branch: d.branch,
+            version: d.version,
+            parent: d.parent,
+            component: d.component,
+            name: d.name.to_string(),
+            candidates: d.candidates.iter().map(|c| (c.id, c.kind)).collect(),
+            next: d.next,
+        },
+        other => panic!("expected an ambiguity, got {other:?}"),
+    }
+}
+
+#[test]
+fn two_nodes_of_one_name_make_an_ambiguous_path_that_pages_by_its_candidates() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut c, _) = host.client().await;
+        let first = make(&f, &mut c, 2, NodeKind::Doc, NodeId::ROOT, "same", &[]).await;
+        drop(c);
+        drop(host);
+        let kinds = [NodeKind::Dir, NodeKind::Doc, NodeKind::Doc, NodeKind::Dir];
+        let entries = namesakes(&f, first, &kinds, 20);
+        // Two candidates a page.
+        let host = f.start_with(|config, _| config.reads.units.nodes = 2);
+        let (mut c, _) = host.client().await;
+        let mut expected = vec![(node(first), NodeKind::Doc)];
+        for (entry, kind) in entries.into_iter().zip(kinds) {
+            let op = committed(c.call(&Call::EntrySubmit(entry)).await.unwrap());
+            expected.push((node(op), kind));
+        }
+        expected.sort_by_key(|(id, _)| *id);
+
+        let components = ["same", "x"];
+        let top = ambiguity(
+            c.call(&resolve_call(TreeRoot::Root, &components, At::Tip, None))
+                .await
+                .unwrap(),
+        );
+        assert_eq!(
+            (top.branch, top.parent, top.component, top.name.as_str()),
+            (BranchId::MAIN, NodeId::ROOT, 0, "same")
+        );
+        let version = top.version.clone();
+        let at = At::FrontierRef(version.frontier_ref);
+        let mut seen: Vec<(NodeId, NodeKind)> = Vec::new();
+        let mut tokens = Vec::new();
+        let mut pages = Pages::new(MOST_PAGES);
+        let mut page = top;
+        loop {
+            assert!(page.candidates.len() <= 2);
+            seen.extend(page.candidates.iter().copied());
+            pages.follow(page.next.as_ref());
+            let Some(token) = page.next.take() else { break };
+            tokens.push(token.clone());
+            page = ambiguity(
+                c.call(&resolve_call(
+                    TreeRoot::Root,
+                    &components,
+                    at.clone(),
+                    Some(token),
+                ))
+                .await
+                .unwrap(),
+            );
+            assert_eq!(page.version, version, "a continuation keeps its version");
+            assert_eq!((page.parent, page.component), (NodeId::ROOT, 0));
+        }
+        assert_eq!(seen, expected, "every candidate once, in order");
+        assert_eq!(tokens.len(), 2);
+
+        // A token is for its own path and its own heads, and for a place
+        // that is one of the candidates.
+        let token = tokens[0].clone();
+        let other = ["same", "y"];
+        let ours = deve_app::host::fingerprint(&version.heads.clone().unwrap());
+        let (last, _) = expected[4];
+        let mut elsewhere = 1u32.to_be_bytes().to_vec();
+        elsewhere.extend_from_slice(&last.0);
+        let mut ghost = 0u32.to_be_bytes().to_vec();
+        ghost.extend_from_slice(&[0x55; 32]);
+        let cases: [(Call<'_>, Error<'_>); 6] = [
+            (
+                resolve_call(TreeRoot::Root, &components, At::Tip, Some(token.clone())),
+                invalid("at", ParamRule::Value),
+            ),
+            (
+                resolve_call(TreeRoot::Root, &other, at.clone(), Some(token.clone())),
+                invalid("page", ParamRule::Token),
+            ),
+            (
+                resolve_call(
+                    TreeRoot::Trash,
+                    &components,
+                    at.clone(),
+                    Some(token.clone()),
+                ),
+                invalid("page", ParamRule::Token),
+            ),
+            // The query holds the branch, too.
+            (
+                Call::TreeResolve(TreeResolve {
+                    branch: BranchId([0x42; 16]),
+                    at: at.clone(),
+                    root: TreeRoot::Root,
+                    components: components.iter().copied().collect(),
+                    page: Some(token.clone()),
+                }),
+                invalid("page", ParamRule::Token),
+            ),
+            // A place in the wrong component, and a node that is no candidate.
+            (
+                resolve_call(
+                    TreeRoot::Root,
+                    &components,
+                    at.clone(),
+                    Some(forged(&token, ours, &elsewhere)),
+                ),
+                invalid("page", ParamRule::Token),
+            ),
+            (
+                resolve_call(
+                    TreeRoot::Root,
+                    &components,
+                    at.clone(),
+                    Some(forged(&token, ours, &ghost)),
+                ),
+                invalid("page", ParamRule::Token),
+            ),
+        ];
+        for (call, error) in cases {
+            refused(&mut c, &call, error).await;
+        }
+        // The token serves again at the same heads written out.
+        let again = ambiguity(
+            c.call(&resolve_call(
+                TreeRoot::Root,
+                &components,
+                At::Frontier(version.heads.clone().unwrap().into_iter().collect()),
+                Some(token),
+            ))
+            .await
+            .unwrap(),
+        );
+        assert_eq!(again.version.fingerprint, version.fingerprint);
+    });
+}
+/// A name that outlives the test and fills its bound.
+fn long_name(n: usize) -> &'static str {
+    let mut name = format!("{n:06}");
+    name.extend(std::iter::repeat_n('n', 255 - name.len()));
+    Box::leak(name.into_boxed_str())
+}
+
+#[test]
+fn tree_list_pages_resume_in_order_and_every_token_is_checked() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start_with(|config, _| config.reads.units.nodes = 1);
+        let (mut c, _) = host.client().await;
+        let mut ops: Vec<OpId> = Vec::new();
+        for (n, name) in ["e", "b", "d", "a", "c"].into_iter().enumerate() {
+            let op = make(
+                &f,
+                &mut c,
+                2 + n as u16,
+                NodeKind::Doc,
+                NodeId::ROOT,
+                name,
+                &ops.last().copied().into_iter().collect::<Vec<_>>(),
+            )
+            .await;
+            ops.push(op);
+        }
+        let id_of = |name: &str| {
+            node(
+                ops[["e", "b", "d", "a", "c"]
+                    .iter()
+                    .position(|x| *x == name)
+                    .unwrap()],
+            )
+        };
+
+        // One node a page, in the order of names.
+        let first = tree_list(&mut c, At::Tip, NodeId::ROOT, None).await;
+        let at = At::FrontierRef(first.version.frontier_ref);
+        let mut pages = Pages::new(MOST_PAGES);
+        let mut names = Vec::new();
+        let mut tokens = Vec::new();
+        let mut page = first;
+        let version = page.version.clone();
+        loop {
+            assert_eq!(page.nodes.len(), 1);
+            names.extend(page.nodes.iter().map(|n| (n.2.clone(), n.0)));
+            pages.follow(page.next.as_ref());
+            let Some(token) = page.next.take() else { break };
+            tokens.push(token.clone());
+            page = tree_list(&mut c, at.clone(), NodeId::ROOT, Some(token)).await;
+            assert_eq!(page.version, version, "a continuation keeps its version");
+        }
+        let want: Vec<_> = ["a", "b", "c", "d", "e"]
+            .into_iter()
+            .map(|n| (n.to_string(), id_of(n)))
+            .collect();
+        assert_eq!(names, want);
+        assert_eq!(tokens.len(), 4);
+
+        // A token at "b": the place of the next node, with its own query.
+        let token = tokens[0].clone();
+        let ours = deve_app::host::fingerprint(&version.heads.clone().unwrap());
+        let place = |name: &str, id: NodeId| {
+            let mut p = vec![name.len() as u8];
+            p.extend_from_slice(name.as_bytes());
+            p.extend_from_slice(&id.0);
+            p
+        };
+        let ghost = OpId([0xEE; 32]);
+        let theirs = deve_app::host::fingerprint(&[ghost]);
+        let list = |at: At, parent: NodeId, page: Token| tree_list_call(at, parent, Some(page));
+        let cases: [(Call<'_>, Error<'_>); 10] = [
+            // Bound to its heads: Tip and an anchor are not.
+            (
+                list(At::Tip, NodeId::ROOT, token.clone()),
+                invalid("at", ParamRule::Value),
+            ),
+            (
+                list(At::Anchor(ops[0]), NodeId::ROOT, token.clone()),
+                invalid("at", ParamRule::Value),
+            ),
+            (
+                list(At::FrontierRef([0xAA; 16]), NodeId::ROOT, token.clone()),
+                Error::FrontierRefExpired(Empty {}),
+            ),
+            // Another directory, another branch, another method.
+            (
+                list(at.clone(), id_of("a"), token.clone()),
+                invalid("page", ParamRule::Token),
+            ),
+            (
+                Call::TreeList(TreeList {
+                    branch: BranchId([0x42; 16]),
+                    at: at.clone(),
+                    parent: NodeId::ROOT,
+                    page: Some(token.clone()),
+                }),
+                invalid("page", ParamRule::Token),
+            ),
+            (
+                resolve_call(TreeRoot::Root, &[], at.clone(), Some(token.clone())),
+                invalid("page", ParamRule::Token),
+            ),
+            // A place that is no child of the directory, or has another name.
+            (
+                list(
+                    at.clone(),
+                    NodeId::ROOT,
+                    forged(&token, ours, &place("b", NodeId([0x55; 32]))),
+                ),
+                invalid("page", ParamRule::Token),
+            ),
+            (
+                list(
+                    at.clone(),
+                    NodeId::ROOT,
+                    forged(&token, ours, &place("z", id_of("c"))),
+                ),
+                invalid("page", ParamRule::Token),
+            ),
+            // A position that is no position, after the heads that it names.
+            (
+                list(at.clone(), NodeId::ROOT, forged(&token, ours, &[0])),
+                invalid("page", ParamRule::Token),
+            ),
+            (
+                list(
+                    At::Frontier([ghost].into()),
+                    NodeId::ROOT,
+                    forged(&token, theirs, &place("b", id_of("b"))),
+                ),
+                Error::PageCursorInvalidFrontierUnknown(Empty {}),
+            ),
+        ];
+        for (call, error) in cases {
+            refused(&mut c, &call, error).await;
+        }
+
+        // The ID a client names that the repository does not hold.
+        refused(
+            &mut c,
+            &tree_list_call(At::Frontier([ghost].into()), NodeId::ROOT, None),
+            Error::UnknownBase(Empty {}),
+        )
+        .await;
+        for at in [At::Anchor(ghost), At::Anchor(ops[0])] {
+            refused(
+                &mut c,
+                &tree_list_call(at, NodeId::ROOT, None),
+                Error::UnknownAnchor(Empty {}),
+            )
+            .await;
+        }
+        // The same token serves at the heads written out.
+        let again = tree_list(
+            &mut c,
+            At::Frontier(version.heads.clone().unwrap().into_iter().collect()),
+            NodeId::ROOT,
+            Some(token),
+        )
+        .await;
+        assert_eq!(again.version.fingerprint, version.fingerprint);
+        assert_eq!(again.nodes[0].2, "b");
+    });
+}
+
+#[test]
+fn a_listing_of_more_than_a_message_is_asked_again_with_fewer_nodes() {
+    run(async {
+        let f = Fixture::initialized();
+        // A page that asks for everything: only the message can cut it.
+        let host = f.start_with(|config, _| {
+            config.reads.units.nodes = 1 << 20;
+            // The least a host accepts: 700 names at their longest are more.
+            config.limits.wire.message_bytes = 256 << 10;
+        });
+        let (mut c, _) = host.client().await;
+        let mut last: Option<OpId> = None;
+        let mut made = Vec::new();
+        for n in 0..720 {
+            let base: Vec<OpId> = last.into_iter().collect();
+            let op = make(
+                &f,
+                &mut c,
+                2 + n as u16,
+                NodeKind::Doc,
+                NodeId::ROOT,
+                long_name(n),
+                &base,
+            )
+            .await;
+            made.push(node(op));
+            last = Some(op);
+        }
+        made.sort();
+
+        let first = tree_list(&mut c, At::Tip, NodeId::ROOT, None).await;
+        let at = At::FrontierRef(first.version.frontier_ref);
+        assert!(first.next.is_some(), "the directory is more than a message");
+        let mut pages = Pages::new(MOST_PAGES);
+        let mut count = 1;
+        let mut ids: Vec<NodeId> = first.nodes.iter().map(|n| n.0).collect();
+        let mut next = first.next;
+        pages.follow(next.as_ref());
+        while let Some(token) = next.take() {
+            let page = tree_list(&mut c, at.clone(), NodeId::ROOT, Some(token)).await;
+            ids.extend(page.nodes.iter().map(|n| n.0));
+            next = page.next;
+            pages.follow(next.as_ref());
+            count += 1;
+        }
+        assert!(count > 1 && count < 720, "{count} pages");
+        // The names are in order, so ids come out by their names: every node
+        // once.
+        ids.sort();
+        assert_eq!(ids, made);
     });
 }

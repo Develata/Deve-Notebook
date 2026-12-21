@@ -72,10 +72,10 @@ impl Host for Connection {
             Call::IdentityGrants(g) => Job::Read(self.conn, ticket, read::Call::IdentityGrants(g)),
             Call::FrontierHeads(h) => Job::Read(self.conn, ticket, read::Call::FrontierHeads(h)),
             Call::ViewInclusion(i) => Job::Read(self.conn, ticket, read::Call::ViewInclusion(i)),
+            Call::TreeList(l) => Job::Read(self.conn, ticket, read::Call::TreeList(l)),
+            Call::TreeResolve(r) => Job::Read(self.conn, ticket, read::Call::TreeResolve(r)),
             // Part 6, not served yet.
-            Call::TreeList(_)
-            | Call::TreeResolve(_)
-            | Call::ViewGet(_)
+            Call::ViewGet(_)
             | Call::ViewCheckout(_)
             | Call::HistoryList(_)
             | Call::AnchorList(_)
