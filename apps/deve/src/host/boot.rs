@@ -12,7 +12,10 @@ use crate::{
 use deve_core::Engine;
 use deve_ledger::store::{Store, StoreError};
 use deve_model::{code::Code, json::Encode, wire::*};
-use deve_protocol::server::{Admission, Context};
+use deve_protocol::{
+    limits::HostLimits,
+    server::{Admission, Context},
+};
 use std::{
     io::{self, Write},
     os::unix::{ffi::OsStrExt, fs::MetadataExt},
@@ -47,6 +50,25 @@ fn local_failure(step: &str, cause: impl std::fmt::Display) -> RunError {
         failure: failure(Code::StoreIo),
         cause: Some(format!("{step}: {cause}")),
     }
+}
+
+/// The smallest `message_bytes` a host accepts. The widest reply the engine
+/// thread sends is a receipt with 1,024 inline ops and a 64 KiB detail, 176,094
+/// bytes under a 128-byte call ID (`ipc_call_id_receipt_size`); a reply that
+/// does not fit would end the engine thread, so no legal configuration may allow it.
+const MIN_MESSAGE_BYTES: u32 = 256 * 1024;
+
+fn check_limits(limits: &HostLimits) -> Result<(), RunError> {
+    if limits.wire.message_bytes < MIN_MESSAGE_BYTES {
+        return Err(local_failure(
+            "limits",
+            format_args!(
+                "message_bytes {} is below the {MIN_MESSAGE_BYTES} a receipt needs",
+                limits.wire.message_bytes
+            ),
+        ));
+    }
+    Ok(())
 }
 
 fn io_failure(step: &str, e: io::Error) -> RunError {
@@ -89,6 +111,7 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
         None => endpoint::ensure_default().map_err(StartFailure::from)?,
     };
     let dir = endpoint::check(&runtime_dir, uid()).map_err(StartFailure::from)?;
+    check_limits(&config.limits)?;
     let admit = |config: &Config| {
         Admission::new(config.limits.clone()).map_err(|e| local_failure("Admission::new", e))
     };
@@ -246,6 +269,26 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn message_limit_must_hold_the_widest_receipt() {
+        let with = |message_bytes| {
+            let mut limits = HostLimits::default();
+            limits.wire.message_bytes = message_bytes;
+            check_limits(&limits)
+        };
+        assert!(with(HostLimits::default().wire.message_bytes).is_ok());
+        assert!(with(MIN_MESSAGE_BYTES).is_ok());
+        let Err(RunError::Start {
+            failure: report,
+            cause: Some(cause),
+        }) = with(MIN_MESSAGE_BYTES - 1)
+        else {
+            panic!("a message limit below the widest receipt was accepted")
+        };
+        assert_eq!(report, failure(Code::StoreIo));
+        assert!(cause.starts_with("limits: message_bytes"), "{cause}");
+    }
 
     #[test]
     fn local_io_causes_are_not_wire_details() {
