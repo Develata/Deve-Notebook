@@ -141,9 +141,18 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
     pipe.send(PipeEvent::Opening);
     hooks.reached(Point::Opening);
     // Only `init` hands the host a descriptor, and only then may it publish a
-    // store. `create` checks the descriptor against the pin and opens an
-    // existing store exactly as `open` does.
+    // store. `create` checks the descriptor against the pin only when it
+    // publishes, and opens an existing store exactly as `open` does, so the
+    // binding is checked here first: a descriptor of another repository is
+    // refused whether or not a store exists.
     let store = match &config.descriptor {
+        Some(descriptor)
+            if deve_ledger::repo_id(&descriptor.root_key, &descriptor.nonce) != config.repo =>
+        {
+            Err(StoreError::Descriptor(
+                deve_ledger::LedgerError::DescriptorMismatch,
+            ))
+        }
         Some(descriptor) => Store::create(
             &store_dir,
             descriptor,

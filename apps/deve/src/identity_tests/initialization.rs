@@ -713,10 +713,12 @@ fn revocation_never_regrants_with_or_without_a_record() {
         assert_eq!(s.identity_author(who(2)).unwrap().has_grant, !revoke);
     }
 }
-/// The record's full check runs before any store is reached, in both modes, so
-/// a damaged record outranks a lost ledger (P6, "init and the identity commands").
+/// The record's full check runs before any store is reached, in both modes.
+/// Create stops on a record that fails it, so that failure outranks a lost
+/// ledger; adopt never does, with the ledger healthy or lost (P6, "init and
+/// the identity commands"; P4b step 6).
 #[test]
-fn damaged_record_outranks_lost_ledger_in_both_modes() {
+fn failed_record_check_stops_create_and_never_adopt() {
     fixtures(2, 1);
     let tmp = TempDir::new().unwrap();
     let p = Paths::new(tmp.path());
@@ -735,12 +737,33 @@ fn damaged_record_outranks_lost_ledger_in_both_modes() {
     assert!(matches!(p.create(), Err(InitError::InitRecordCorrupt)));
     fs::rename(p.store.join("ledger.redb"), tmp.path().join("ledger-away")).unwrap();
     assert!(matches!(p.create(), Err(InitError::InitRecordCorrupt)));
+    // Adopt reads the store by the pin alone: a lost ledger is the old
+    // `LedgerLost`, and no ledger is made.
+    assert!(matches!(
+        p.run(Mode::Adopt(p.pin())),
+        Err(InitError::LedgerLost)
+    ));
+    assert_eq!(p.record(), bytes);
+    assert!(!p.store.join("ledger.redb").exists());
+    // With the ledger back, adopt goes on although the record fails its full
+    // check, and returns the device's author read as it always did.
+    fs::rename(tmp.path().join("ledger-away"), p.store.join("ledger.redb")).unwrap();
+    let Initialized::Adopted { author, .. } = p.run(Mode::Adopt(p.pin())).unwrap() else {
+        panic!("adopt")
+    };
+    assert!(author.has_grant);
+    assert!(author.author.is_some());
+    assert_eq!(p.record(), bytes);
+    // A record that is not even structurally sound still stops both modes.
+    let mut broken = bytes.clone();
+    let last = broken.len() - 1;
+    broken[last] ^= 1;
+    fs::write(&record_path, &broken).unwrap();
+    assert!(matches!(p.create(), Err(InitError::InitRecordCorrupt)));
     assert!(matches!(
         p.run(Mode::Adopt(p.pin())),
         Err(InitError::InitRecordCorrupt)
     ));
-    assert_eq!(p.record(), bytes);
-    assert!(!p.store.join("ledger.redb").exists());
 }
 
 #[test]

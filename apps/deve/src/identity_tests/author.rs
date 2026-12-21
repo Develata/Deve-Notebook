@@ -44,6 +44,30 @@ fn rows_of(s: &Store, key: SignerKey) -> Vec<AuthorRow> {
     rows
 }
 
+/// The wire may slice a grant's authors over several fragments of one row, each
+/// repeating the grant's ID, a slice possibly empty. Cut every grant into one
+/// fragment per actor and an empty one, and put the fragments in any order.
+fn sliced(rows: &[AuthorRow], rng: &mut Lcg) -> Vec<AuthorRow> {
+    let mut out = Vec::new();
+    for row in rows {
+        match row {
+            AuthorRow::Grant { id, actors } => {
+                out.push(AuthorRow::Grant {
+                    id: *id,
+                    actors: Vec::new(),
+                });
+                out.extend(actors.iter().map(|&actor| AuthorRow::Grant {
+                    id: *id,
+                    actors: vec![actor],
+                }));
+            }
+            revocation => out.push(revocation.clone()),
+        }
+    }
+    rng.shuffle(&mut out);
+    out
+}
+
 fn feed(rows: &[AuthorRow]) -> AuthorRead {
     let mut feeder = AuthorRows::default();
     for row in rows {
@@ -149,10 +173,80 @@ fn author_rows_agree_with_the_ledger_on_random_histories() {
                     feeder.push(row.clone());
                 }
                 assert_eq!(feeder.read(), expected);
+                let cut = sliced(&order, &mut rng);
+                assert_eq!(feed(&cut), expected, "seed {seed} sliced {cut:?}");
             }
         }
         s.close().unwrap();
     }
     assert!(none > 0 && one > 0 && many > 0, "{none} {one} {many}");
     assert!(revocation_mattered > 0, "revocations never changed a read");
+}
+
+/// The corners a random history may miss: several single-author grants of
+/// one actor and then of another, one revoked, all revoked.
+#[test]
+fn author_rows_agree_with_the_ledger_step_by_step() {
+    let root = root(1);
+    let signer = RootSigner::new(&root);
+    let dir = TempDir::new().unwrap();
+    let mut s = db(dir.path(), &root);
+    submit(&mut s, 2, 1, vec![first(&root, 2, 1)]);
+    let (a, b) = (ActorId::from_u64(10), ActorId::from_u64(11));
+    let target = who(3);
+    let mut rng = Lcg(7);
+    let mut n = 2;
+    let mut grants = Vec::new();
+    let check = |s: &Store, step: &str, rng: &mut Lcg| -> AuthorRead {
+        let expected = s.identity_author(target).unwrap();
+        let rows = rows_of(s, target);
+        let mut back = rows.clone();
+        back.reverse();
+        assert_eq!(feed(&rows), expected, "{step}");
+        assert_eq!(feed(&back), expected, "{step} reversed");
+        assert_eq!(feed(&sliced(&rows, rng)), expected, "{step} sliced");
+        expected
+    };
+    for (actor, step) in [(a, "A"), (a, "A+A"), (b, "A+A+B")] {
+        let entry = entries::grant(
+            &s,
+            &signer,
+            key(2, n),
+            &Cut::Tip,
+            IntentId::from_u64(n),
+            rights(3, actor),
+        )
+        .unwrap();
+        committed(s.settle(&entry, NOW).unwrap());
+        grants.push(id(&entry.frames()[0]));
+        n += 1;
+        let read = check(&s, step, &mut rng);
+        assert!(read.has_grant);
+        // The second actor makes the author ambiguous; one actor does not.
+        assert_eq!(read.author.is_some(), step != "A+A+B", "{step}");
+    }
+    for (which, step, author) in [
+        (2, "B revoked", Some(a)),
+        (0, "one A revoked", Some(a)),
+        (1, "all revoked", None),
+    ] {
+        let entry = entries::revoke_grant(
+            &s,
+            &signer,
+            key(2, n),
+            &Cut::Tip,
+            IntentId::from_u64(n),
+            Revocation {
+                grant: grants[which],
+                reason: RevocationReason::Revoked,
+            },
+        )
+        .unwrap();
+        committed(s.settle(&entry, NOW).unwrap());
+        n += 1;
+        let read = check(&s, step, &mut rng);
+        assert_eq!(read.has_grant, author.is_some(), "{step}");
+        assert_eq!(read.author, author, "{step}");
+    }
+    s.close().unwrap();
 }

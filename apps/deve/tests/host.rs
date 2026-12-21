@@ -845,6 +845,17 @@ fn descriptor_creates_the_store_only_when_it_matches_the_pin() {
     let run = Running::start(&good, Env::product().unwrap(), &[]);
     run.until(Point::Ready);
     run.finish();
+    // A descriptor of another repository is refused whether or not a store
+    // exists, and the existing store is left as it is.
+    let before = fs::read(&ledger).unwrap();
+    let mut stranger = fresh.clone();
+    stranger.descriptor = Some(Descriptor {
+        nonce: [3; 16],
+        ..right
+    });
+    failure(&stranger, Env::product().unwrap(), Code::StoreCorrupt, true);
+    assert_eq!(fs::read(&ledger).unwrap(), before);
+    open(&fresh).unwrap().close().unwrap();
 }
 
 #[test]

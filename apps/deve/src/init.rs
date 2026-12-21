@@ -385,10 +385,13 @@ pub(crate) fn run<S: IdentityStore>(
     // runs before any store is reached, in both modes: with the device key
     // missing no host can open the store, and the verified identifiers could
     // otherwise never be reported (P6, "init and the identity commands").
-    let existing_verified = record
-        .as_ref()
-        .map(|r| r.verified(repo, descriptor))
-        .transpose()?;
+    // Create stops on a record that fails it. Adopt never does (P4b step 6,
+    // P6 O4): the old record is then simply not read.
+    let existing_verified = match record.as_ref().map(|r| r.verified(repo, descriptor)) {
+        Some(Err(error)) if !adopt => return Err(error),
+        Some(verified) => verified.ok(),
+        None => None,
+    };
     let (mut store, instance) = open_store::<S>(
         places,
         record.as_ref(),

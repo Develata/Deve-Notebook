@@ -13,7 +13,7 @@ use std::{
         fd::AsRawFd,
         unix::ffi::{OsStrExt, OsStringExt},
     },
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{self, ExitCode},
     sync::Arc,
     time::Duration,
@@ -241,6 +241,28 @@ fn start_error(error: launch::StartError) -> String {
     line
 }
 
+/// The one place that builds the argv of a host this process starts. It reads
+/// only the host's own `Config`, which holds paths, the repository pin and, for
+/// `init` alone, the public descriptor (root *public* key and nonce): no seed,
+/// passphrase, card or token ever reaches an argument (D5).
+fn host_command(exe: &Path, cfg: &host::Config) -> process::Command {
+    let mut cmd = process::Command::new(exe);
+    cmd.args(["host", "--spawned", "--store"])
+        .arg(&cfg.store)
+        .arg("--repo")
+        .arg(hex(cfg.repo))
+        .arg("--device-dir")
+        .arg(&cfg.device_dir);
+    if let Some(dir) = &cfg.runtime_dir {
+        cmd.arg("--runtime-dir").arg(dir);
+    }
+    if let Some(descriptor) = &cfg.descriptor {
+        cmd.arg("--descriptor")
+            .arg(launch::descriptor_to_hex(descriptor));
+    }
+    cmd
+}
+
 fn status(cfg: host::Config, deadline: Duration) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let instance = cfg
@@ -254,19 +276,7 @@ fn status(cfg: host::Config, deadline: Duration) -> Result<(), String> {
     let mut config = launch::Config::new(cfg.repo, Bytes(instance), uid, deadline);
     config.runtime_dir = cfg.runtime_dir.clone();
     let env = launch::Env {
-        child: Box::new(move || {
-            let mut cmd = process::Command::new(&exe);
-            cmd.args(["host", "--spawned", "--store"])
-                .arg(&cfg.store)
-                .arg("--repo")
-                .arg(hex(cfg.repo))
-                .arg("--device-dir")
-                .arg(&cfg.device_dir);
-            if let Some(dir) = &cfg.runtime_dir {
-                cmd.arg("--runtime-dir").arg(dir);
-            }
-            cmd
-        }),
+        child: Box::new(move || host_command(&exe, &cfg)),
     };
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -297,4 +307,54 @@ fn status(cfg: host::Config, deadline: Duration) -> Result<(), String> {
             )
             .map_err(|e| e.to_string())
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use deve_ledger::Descriptor;
+    use deve_model::SignerKey;
+    use std::ffi::OsString;
+
+    /// The whole argv of a host that `init` starts is pinned: paths, the pin,
+    /// and a descriptor that is the root's public key then the nonce, nothing
+    /// else. `Config` has no field for a seed, a passphrase or a card, so a
+    /// secret cannot reach the builder; a new argument fails this equality.
+    #[test]
+    fn host_argv_holds_only_public_values() {
+        let descriptor = Descriptor {
+            root_key: SignerKey([0xab; 32]),
+            nonce: [0xcd; 16],
+        };
+        let mut cfg = host::Config::new(
+            PathBuf::from("/store"),
+            RepoId([0x11; 32]),
+            PathBuf::from("/device"),
+        );
+        cfg.runtime_dir = Some(PathBuf::from("/runtime"));
+        cfg.descriptor = Some(descriptor);
+        let command = host_command(Path::new("/bin/deve"), &cfg);
+        let args: Vec<OsString> = command.get_args().map(OsString::from).collect();
+        let text = |s: &str| OsString::from(s);
+        assert_eq!(
+            args,
+            [
+                text("host"),
+                text("--spawned"),
+                text("--store"),
+                text("/store"),
+                text("--repo"),
+                text(&"11".repeat(32)),
+                text("--device-dir"),
+                text("/device"),
+                text("--runtime-dir"),
+                text("/runtime"),
+                text("--descriptor"),
+                text(&format!("{}{}", "ab".repeat(32), "cd".repeat(16))),
+            ]
+        );
+        cfg.descriptor = None;
+        let plain = host_command(Path::new("/bin/deve"), &cfg);
+        assert!(plain.get_args().all(|a| a != "--descriptor"));
+    }
 }
