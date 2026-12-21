@@ -6,7 +6,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, ExitStatus, Output};
+use std::sync::{PoisonError, RwLock, RwLockReadGuard};
 
 use deve_app::endpoint::{
     MAX_PATH_BYTES, Refusal, SocketName, check, check_with, publish, remove_if_same, resolve,
@@ -16,6 +17,34 @@ use deve_app::launch;
 use deve_model::RepoId;
 use deve_model::code::Code;
 use deve_model::wire::{EndpointReason as Reason, StartFailure};
+
+/// While a thread of this process spawns a child, the child holds a copy of every
+/// descriptor the process has open until it has exec'd, and `CLOEXEC` does not
+/// shorten that. A listener that another test thread has just dropped therefore
+/// stays connectable for the length of the spawn, and `publish` takes it for a live
+/// one. Every spawn holds the lock exclusively and waits for its child; a test that
+/// needs a dropped listener to refuse holds it shared.
+static SPAWN: RwLock<()> = RwLock::new(());
+
+fn no_spawn() -> RwLockReadGuard<'static, ()> {
+    SPAWN.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+trait Spawn {
+    fn spawned_status(&mut self) -> std::io::Result<ExitStatus>;
+    fn spawned_output(&mut self) -> std::io::Result<Output>;
+}
+
+impl Spawn for Command {
+    fn spawned_status(&mut self) -> std::io::Result<ExitStatus> {
+        let _alone = SPAWN.write().unwrap_or_else(PoisonError::into_inner);
+        Command::status(self)
+    }
+    fn spawned_output(&mut self) -> std::io::Result<Output> {
+        let _alone = SPAWN.write().unwrap_or_else(PoisonError::into_inner);
+        Command::output(self)
+    }
+}
 
 fn mode(path: &Path, bits: u32) {
     fs::set_permissions(path, Permissions::from_mode(bits)).unwrap();
@@ -196,7 +225,7 @@ fn unreadable_ancestor() {
             Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "unreadable_ancestor"])
                 .uid(65534)
-                .status()
+                .spawned_status()
                 .unwrap()
                 .success()
         );
@@ -299,7 +328,7 @@ fn add_acl(path: &Path, entry: &str) {
     let result = Command::new("/bin/chmod")
         .args(["+a", entry])
         .arg(path)
-        .output()
+        .spawned_output()
         .expect("need macOS chmod +a for ACL fixtures");
     assert!(result.status.success(), "could not set {entry}: {result:?}");
 }
@@ -333,14 +362,17 @@ fn ancestor_acl_that_grants_write() {
     private(&run);
     check(&run, uid).unwrap();
 
-    let id = Command::new("/usr/bin/id").arg("-un").output().unwrap();
+    let id = Command::new("/usr/bin/id")
+        .arg("-un")
+        .spawned_output()
+        .unwrap();
     assert!(id.status.success());
     let name = String::from_utf8(id.stdout).unwrap();
     let own = format!("user:{} allow list,add_file,search", name.trim());
     // The second account of the cases below must exist and differ from ours.
     let other = Command::new("/usr/bin/id")
         .args(["-u", "nobody"])
-        .output()
+        .spawned_output()
         .unwrap();
     assert!(other.status.success(), "the account `nobody` must exist");
     assert_ne!(
@@ -385,7 +417,7 @@ fn ancestor_acl_that_grants_write() {
             Command::new("/bin/chmod")
                 .arg("-N")
                 .arg(&parent)
-                .status()
+                .spawned_status()
                 .unwrap()
                 .success()
         );
@@ -471,7 +503,7 @@ fn child(mask: &str, test: &str) -> bool {
         .arg(std::env::current_exe().unwrap())
         .arg(test)
         .env("DEVE_ENDPOINT_TEST_CHILD", test)
-        .status()
+        .spawned_status()
         .unwrap();
     assert!(status.success(), "{test} in child: {status}");
     false
@@ -489,6 +521,7 @@ fn publish_dead_and_remove_only_same() {
     if !child("077", "publish_dead_and_remove_only_same") {
         return;
     }
+    let _quiet = no_spawn();
     let base = scratch();
     let (dir, name, path) = socket(base.path());
     drop(UnixListener::bind(&path).unwrap());
@@ -536,6 +569,7 @@ fn publish_keeps_regular_symlink_and_live_socket() {
 
 #[test]
 fn publish_keeps_swapped_inode() {
+    let _quiet = no_spawn();
     let base = scratch();
     let (dir, name, path) = socket(base.path());
     drop(UnixListener::bind(&path).unwrap());

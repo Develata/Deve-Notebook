@@ -23,6 +23,9 @@ pub(crate) const PARTS: usize = 64;
 pub struct HostLimits {
     /// Exactly the values returned by hello.
     pub wire: Limits,
+    /// Whether the host's engine accepts whole-text edits. Defaults to false and
+    /// is not advertised in the hello limits.
+    pub whole_text: bool,
     /// Simultaneous reservations, including disconnected jobs.
     pub connections: u32,
     /// Total bytes for the host decode peak and all connection reservations.
@@ -58,6 +61,7 @@ impl Default for HostLimits {
                 snapshot_bytes: 32 * MIB,
                 read_deadline_ms: 30_000,
             },
+            whole_text: false,
             connections: 4,
             connection_bytes: 192 * MIB,
             calls: 8,
@@ -97,7 +101,12 @@ impl HostLimits {
         let handshake = 64 * KIB;
         let encoded_reply = message;
         // Slot, ticket, ID and queue bookkeeping in addition to job bytes.
-        let calls = self.call_bytes.saturating_add(512 * u64::from(self.calls));
+        // Queued entries keep canonical bytes. Empty frames cost 3 JSON
+        // bytes each and 4 canonical, up to one third more per connection.
+        let calls = self
+            .call_bytes
+            .saturating_add(self.call_bytes / 3)
+            .saturating_add(512 * u64::from(self.calls));
         let assembly_overhead = size_of::<crate::server::assembly::Assembler>() as u64;
         // Includes the identity and a simultaneous small session answer.
         let session = 64 * KIB;

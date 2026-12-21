@@ -142,8 +142,8 @@ impl Frames {
         u32::try_from(lengths.len()).map_err(|_| RequestError::Length)?;
         Ok(Self { data, lengths })
     }
-    /// The frame slices in request order, for RequestV1::signed_entry.
-    pub fn iter(&self) -> impl ExactSizeIterator<Item = &[u8]> {
+    /// The frame slices in request order, for RequestV1::encode_signed_entry.
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &[u8]> + Clone {
         let mut rest = self.data.as_slice();
         self.lengths.iter().map(move |&n| {
             let (frame, tail) = rest.split_at(n as usize);

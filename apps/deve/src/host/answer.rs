@@ -1,13 +1,14 @@
-//! The protocol borrows input for one callback. Only tickets and fixed-size
-//! values cross to the writer. Flights retains the byte charge until handoff.
+//! The protocol borrows input for one callback. Only owned jobs cross to
+//! the writer. Flights retains the byte charge until handoff.
 use super::{
     Point,
     engine::{Job, Queue},
+    write,
 };
 use deve_model::{
     SignerKey,
     session::TAG_LOCAL_SESSION,
-    wire::{Call, Signature},
+    wire::{Call, Empty, Error, Signature},
 };
 use deve_protocol::{
     parts::Payload,
@@ -20,6 +21,9 @@ pub(super) struct Connection {
     pub closed: bool,
 }
 impl Connection {
+    fn unimplemented(&self, ticket: Ticket) -> Job {
+        Job::Refuse(self.conn, ticket, Error::MethodNotFound(Empty {}))
+    }
     fn submit(&self, job: Job) {
         if self.queue.draining.get() {
             self.queue.hooks.reached(Point::Dropped);
@@ -48,13 +52,44 @@ impl Host for Connection {
     }
     fn call(&mut self, ticket: Ticket, _: &str, call: Call<'_>) {
         self.submit(match call {
-            Call::Hello(_) => unreachable!("hello belongs to the session"),
+            Call::Hello(_) | Call::SessionBind(_) => {
+                unreachable!("handshake belongs to the session")
+            }
+            Call::WriteBegin(_)
+            | Call::WritePart(_)
+            | Call::WriteFinish(_)
+            | Call::WriteAbort(_)
+            | Call::FrontierBegin(_)
+            | Call::FrontierPart(_)
+            | Call::FrontierFinish(_)
+            | Call::FrontierAbort(_) => unreachable!("uploads belong to the session assembler"),
+            Call::Command(c) => write::command(self.conn, ticket, self.queue.repo, c),
+            Call::EntrySubmit(e) => write::entry(self.conn, ticket, self.queue.repo, e),
+            Call::RequestStatus(s) => Job::RequestStatus(self.conn, ticket, s),
+            Call::RequestDetail(d) => Job::RequestDetail(self.conn, ticket, d),
+            Call::RequestMissing(m) => Job::Missing(self.conn, ticket, m),
             Call::RepoStatus(_) => Job::Status(self.conn, ticket),
-            _ => Job::Refuse(self.conn, ticket),
+            // Part 6.
+            Call::TreeList(_)
+            | Call::TreeResolve(_)
+            | Call::ViewGet(_)
+            | Call::ViewCheckout(_)
+            | Call::HistoryList(_)
+            | Call::AnchorList(_)
+            | Call::IdentityGrants(_)
+            | Call::BranchAliasList(_)
+            | Call::BranchAliasResolve(_)
+            | Call::FrontierHeads(_)
+            | Call::ViewInclusion(_) => self.unimplemented(ticket),
+            // Part 7.
+            Call::StreamOpen(_)
+            | Call::StreamResume(_)
+            | Call::StreamAck(_)
+            | Call::StreamClose(_) => self.unimplemented(ticket),
         });
     }
     fn finish(&mut self, ticket: Ticket, _: Payload) {
-        self.submit(Job::Refuse(self.conn, ticket));
+        self.submit(self.unimplemented(ticket));
     }
     fn reply_free(&mut self) {
         self.queue.send(Job::ReplyFree(self.conn));

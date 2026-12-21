@@ -21,7 +21,6 @@ use std::cell::Cell;
 use support::{World, actor, key, repo, seed};
 
 thread_local! {
-    pub(super) static BAD_LENGTH: Cell<bool> = const { Cell::new(false) };
     pub(super) static QUERIES: Cell<usize> = const { Cell::new(0) };
     static SIGNED: Cell<usize> = const { Cell::new(0) };
     #[cfg(feature = "testkit")]
@@ -340,9 +339,8 @@ fn diff_defect_aborts_without_stopping() {
             request_id: [1; 16],
         };
         let tip = e.test_reader().live_tip(&[]).unwrap();
-        BAD_LENGTH.set(true);
+        e.test_fail_next_diff_check();
         let got = e.command(&s, k.request_id, &r);
-        BAD_LENGTH.set(false);
         assert!(matches!(got, Err(CommandError::BuilderDefect(_))));
         assert_eq!(SIGNED.get(), 0);
         assert_eq!(

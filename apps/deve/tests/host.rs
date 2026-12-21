@@ -186,6 +186,26 @@ impl Running {
             }
         }
     }
+    // Waits until every point was reached as often as listed, in any order,
+    // and keeps those hits (a kept gated hit holds its gate). The host reports
+    // from two threads: `Queued` follows a job into the queue, so the engine
+    // can reach `Status` for it before the connection reports `Queued`. Waiting
+    // for one point and then the other would count the wrong events.
+    fn until_counts(&self, counts: &[(Point, usize)]) -> Vec<Hit> {
+        let mut left = counts.to_vec();
+        let mut kept = Vec::new();
+        while left.iter().any(|(_, n)| *n > 0) {
+            let hit = self
+                .events
+                .recv_timeout(WAIT)
+                .unwrap_or_else(|e| panic!("waiting for {left:?}: {e}"));
+            if let Some((_, n)) = left.iter_mut().find(|(p, n)| *p == hit.point && *n > 0) {
+                *n -= 1;
+                kept.push(hit);
+            }
+        }
+        kept
+    }
     fn request(&mut self) {
         self.stop.take().unwrap().send(()).unwrap();
     }
@@ -394,11 +414,16 @@ fn drain_orders_answers_and_unlock() {
     let (mut b, _) = frames(&cfg);
     let call = Call::RepoStatus(Empty {});
     send(&mut a, "2", &call);
-    let held = run.until(Point::Status);
+    // The two handshakes queued two session opens: this call is the third job.
+    let held = run
+        .until_counts(&[(Point::Status, 1), (Point::Queued, 3)])
+        .into_iter()
+        .find(|hit| hit.point == Point::Status)
+        .unwrap();
     send(&mut a, "3", &call);
     send(&mut b, "2", &call);
-    run.until(Point::Queued);
-    run.until(Point::Queued);
+    // Both are queued before the stop, so the stop can drop neither.
+    run.until_counts(&[(Point::Queued, 2)]);
     run.request();
     run.until(Point::Draining);
     assert!(UnixStream::connect(path(&cfg)).is_err());

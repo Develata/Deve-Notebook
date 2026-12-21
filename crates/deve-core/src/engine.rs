@@ -40,6 +40,8 @@ pub struct Engine {
     directory: PathBuf,
     #[cfg(feature = "testkit")]
     skip_commit_info: bool,
+    #[cfg(feature = "testkit")]
+    fail_next_diff_check: bool,
 }
 
 impl Engine {
@@ -65,6 +67,8 @@ impl Engine {
             directory,
             #[cfg(feature = "testkit")]
             skip_commit_info: false,
+            #[cfg(feature = "testkit")]
+            fail_next_diff_check: false,
         })
     }
 
@@ -151,6 +155,15 @@ impl Engine {
         Ok(Session { key, author })
     }
 
+    /// Whether `doc.edit` accepts a whole text. It follows the diff limits:
+    /// true exactly when the engine has them, which no product engine has
+    /// until P5-7 fixes the diff's constants. The host copies this answer into
+    /// the wire layer at start, and [`Engine::command`] refuses a whole text
+    /// when it is false whatever the wire layer let through.
+    pub fn accepts_whole_text(&self) -> bool {
+        self.edit_limits.diff.is_some()
+    }
+
     /// Checks fields before consulting the writer. The injected clock returns
     /// Unix milliseconds, or None if this host has no usable wall clock.
     pub fn command(
@@ -184,6 +197,8 @@ impl Engine {
                         &self.views,
                         command::Call {
                             limits: self.edit_limits,
+                            #[cfg(feature = "testkit")]
+                            fail_next_diff_check: &mut self.fail_next_diff_check,
                             signer: self.signer.as_ref(),
                             session: *session,
                             author: method.author(),
@@ -258,6 +273,18 @@ impl Engine {
         let mut engine = Self::new(store, directory, view_budget, signer, clock)?;
         engine.edit_limits.diff = Some(limits);
         Ok(engine)
+    }
+
+    /// Enable whole-text edits with small fixed limits. A caller outside this
+    /// crate cannot choose limits here, since no file under `apps/` may.
+    pub fn test_enable_whole_text(&mut self) {
+        self.edit_limits.diff = Some(crate::diff::DiffLimits::for_tests(10, 100));
+    }
+
+    /// Test seam: make the next whole-text edit to reach the builder's
+    /// diff check fail with [`CommandError::BuilderDefect`].
+    pub fn test_fail_next_diff_check(&mut self) {
+        self.fail_next_diff_check = true;
     }
 
     /// Lower the encoded body limit for D50 and G9 tests.
@@ -350,5 +377,46 @@ impl Engine {
     /// Exposes the store reader for comparison with trusted cold replay.
     pub fn test_reader(&self) -> Reader {
         self.reader.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::DeviceSignError;
+    use deve_ledger::{Descriptor, public_key, repo_id};
+
+    struct UnusedSigner;
+    impl DeviceSigner for UnusedSigner {
+        fn public_key(&self) -> SignerKey {
+            unreachable!()
+        }
+        fn sign_op_body(&self, _: &[u8]) -> std::result::Result<[u8; 64], DeviceSignError> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn whole_text_requires_diff_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let descriptor = Descriptor {
+            root_key: public_key(&[1; 32]),
+            nonce: [0; 16],
+        };
+        let repo = repo_id(&descriptor.root_key, &descriptor.nonce);
+        let clock = || Some(0);
+        let store =
+            Store::create(dir.path(), &descriptor, repo, Default::default(), &clock).unwrap();
+        let mut engine = Engine::new(
+            store,
+            dir.path(),
+            0,
+            Box::new(UnusedSigner),
+            Box::new(clock),
+        )
+        .unwrap();
+        assert!(!engine.accepts_whole_text());
+        engine.test_enable_whole_text();
+        assert!(engine.accepts_whole_text());
     }
 }

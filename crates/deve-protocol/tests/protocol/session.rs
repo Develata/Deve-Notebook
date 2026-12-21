@@ -309,6 +309,42 @@ fn bind_marks() {
 }
 
 #[test]
+fn whole_text_follows_host_limits() {
+    let mut edit = wrapper();
+    edit["repo"] = json!("09".repeat(32));
+    edit["author"] = json!("04".repeat(32));
+    edit["method_version"] = json!(1);
+    edit["doc"] = key(OTHER);
+    edit["branch"] = json!("00".repeat(16));
+    edit["base"] = json!([]);
+    edit["intent"] = json!("01".repeat(16));
+    edit["merge"] = json!(false);
+    edit["input"] = json!({"whole":"hello"});
+    let text = msg("w", "doc.edit", edit);
+    for whole_text in [false, true] {
+        let admission = Admission::new(HostLimits {
+            whole_text,
+            ..limits()
+        })
+        .unwrap();
+        let mut s = ready(&admission);
+        send(&mut s, &text);
+        if whole_text {
+            assert!(s.take_reply().is_none(), "expected doc.edit dispatch");
+            let ticket = s.host_mut().jobs.pop().unwrap();
+            assert_eq!(ticket.id(), "w");
+            assert_eq!(ticket.method().unwrap().name(), "doc.edit");
+        } else {
+            assert!(s.host_mut().jobs.is_empty());
+            assert_eq!(
+                error(reply(&mut s), "InvalidParams"),
+                json!({"field":"input.whole","rule":"Unsupported"})
+            );
+        }
+    }
+}
+
+#[test]
 fn creating_keys() {
     let mut s = fresh();
     local(&mut s, "frontier.begin", frontier(4, 1));
