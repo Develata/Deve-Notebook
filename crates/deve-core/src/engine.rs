@@ -210,9 +210,8 @@ impl Engine {
                         },
                         &mut defect,
                     );
-                    // Before the trial loads its own replica: a view the
-                    // cache will not keep is gone by then.
-                    kept = Some(self.views.kept(loads));
+                    // Only views the cache will keep outlive `prepare`.
+                    kept = Some(loads.kept());
                     prepared
                 })?;
         if let Some(defect) = defect {

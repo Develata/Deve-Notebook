@@ -382,3 +382,232 @@ fn kept_then_missed_commit() {
     assert_eq!(read(&mut e).text, "yxab!");
     assert_eq!(cold_text(&e), "yxab!");
 }
+const BRANCH: BranchId = BranchId([7; 16]);
+
+fn edit_in<'a>(branch: BranchId, base: &Frontier, n: u64, input: EditInput<'a>) -> RequestV1<'a> {
+    request(Command::DocEdit {
+        doc: doc(),
+        base: CommandBase {
+            branch,
+            base: base.clone(),
+            ..super::base(n)
+        },
+        merge: false,
+        input,
+    })
+}
+
+fn heads_in(e: &Engine, target: Target, branch: BranchId) -> Frontier {
+    e.test_reader()
+        .at_cut(|cut| cut.heads(target, branch))
+        .unwrap()
+}
+
+/// The text of `doc` on `branch` at the tip, by a trusted replay.
+fn cold_text_of(e: &Engine, doc: DocId, branch: BranchId) -> String {
+    e.test_reader()
+        .at_cut(|cut| {
+            let heads = cut.heads(Target::Doc(doc), branch)?;
+            Ok(cut.text_view(doc, &heads, branch)?.unwrap().0.text())
+        })
+        .unwrap()
+}
+
+/// The ID `r` builds as K's request `n`, from a copy of `db`.
+fn predict(db: &Db, n: u8, r: &RequestV1<'_>) -> OpId {
+    let twin = tempfile::tempdir().unwrap();
+    for entry in std::fs::read_dir(db.0.path()).unwrap() {
+        let entry = entry.unwrap();
+        std::fs::copy(entry.path(), twin.path().join(entry.file_name())).unwrap();
+    }
+    let twin = Db(twin);
+    let mut e = engine_at(&twin, 0);
+    success(&mut e, n, r, 1).inline_ops[0].id
+}
+
+/// Views alive outside the cache when the trial of `r` begins.
+fn held_at_trial(e: &mut Engine, n: u8, r: &RequestV1<'_>) -> Vec<usize> {
+    let seen = Rc::new(RefCell::new(vec![]));
+    let record = seen.clone();
+    with_point_observer(
+        move |point, _| {
+            if point == Point::TrialBegin {
+                record.borrow_mut().push(Engine::test_command_views_held());
+            }
+        },
+        || success(e, n, r, 1),
+    );
+    seen.take()
+}
+
+/// An edit on a branch loads that branch's tree and the text. Each fits the
+/// budget, both do not: only the first loaded, the tree, lives into the trial.
+#[test]
+fn kept_two_views_fit_together_or_the_first_alone() {
+    let (tree, text) = {
+        let (db, b) = seed_db("ab");
+        let mut e = engine_at(&db, UNBOUNDED);
+        let r = edit_in(BRANCH, &[b].into(), 610, list(&[(9, 0, "x")]));
+        failure(&mut e, 1, &r, Code::OutOfRange);
+        let charges = e.test_cache_charges();
+        let bytes = |scope| {
+            charges
+                .entries
+                .iter()
+                .find(|c| c.branch == BRANCH && c.scope == scope)
+                .and_then(|c| c.bytes)
+                .unwrap()
+        };
+        (bytes(Scope::Tree), bytes(Scope::Document(doc())))
+    };
+    for (budget, held, text_kept) in [(tree + text - 1, 1, false), (tree + text, 2, true)] {
+        let (db, b) = seed_db("ab");
+        let mut e = engine_at(&db, budget);
+        let r = edit_in(BRANCH, &[b].into(), 611, list(&[(9, 0, "x")]));
+        failure(&mut e, 1, &r, Code::OutOfRange);
+        assert!(
+            kept_heads(&e, BRANCH, Scope::Tree).is_some(),
+            "budget {budget}"
+        );
+        assert_eq!(
+            kept_heads(&e, BRANCH, Scope::Document(doc())).is_some(),
+            text_kept,
+            "budget {budget}"
+        );
+        let (db, b) = seed_db("ab");
+        let mut e = engine_at(&db, budget);
+        let r = edit_in(BRANCH, &[b].into(), 612, list(&[(0, 0, "x")]));
+        assert_eq!(held_at_trial(&mut e, 1, &r), [held], "budget {budget}");
+        assert_eq!(Engine::test_command_views_held(), 0);
+        assert_eq!(cold_text_of(&e, doc(), BRANCH), "xab");
+    }
+}
+
+/// A control that only reads the tree keeps it; the text it previews is
+/// changed by the preview and is not kept.
+#[test]
+fn kept_control_tree() {
+    let (db, b) = seed_db("ab");
+    let mut e = engine_at(&db, 0);
+    let first = edit_in(BRANCH, &[b].into(), 620, list(&[(0, 0, "x")]));
+    let got = success(&mut e, 1, &first, 1);
+    let tip = next(&e, &first, &got);
+    let mut e = {
+        e.close().unwrap();
+        engine_at(&db, UNBOUNDED)
+    };
+    let undo = request(Command::UndoIntent {
+        base: CommandBase {
+            branch: BRANCH,
+            base: tip,
+            ..base(621)
+        },
+        target_author: actor("P"),
+        target_intent: IntentId::from_u64(620),
+    });
+    let before = materializations(&e);
+    success(&mut e, 2, &undo, 1);
+    assert_eq!(
+        materializations(&e) - before,
+        2,
+        "the tree and the previewed text"
+    );
+    assert!(kept_heads(&e, BRANCH, Scope::Tree).is_some());
+    assert_eq!(kept_heads(&e, BRANCH, Scope::Document(doc())), None);
+    let before = materializations(&e);
+    let r = request(Command::DirCreate {
+        parent: NodeId::ROOT,
+        base: CommandBase {
+            branch: BRANCH,
+            ..base(622)
+        },
+        name: "after",
+    });
+    success(&mut e, 3, &r, 1);
+    assert_eq!(materializations(&e) - before, 0);
+    assert_eq!(cold_text_of(&e, doc(), BRANCH), "ab");
+}
+
+/// The edit's commit wakes an op of its own document and one of another.
+#[test]
+fn kept_commit_that_wakes_text_ops() {
+    let (db, b) = seed_db("ab");
+    let mut e = engine_at(&db, UNBOUNDED);
+    let created = success(&mut e, 1, &create("other.md"), 1).inline_ops[0].id;
+    let other = NodeId(created.0);
+    e.close().unwrap();
+    let r = edit(b, false, &[(0, 0, "x")]);
+    let predicted = predict(&db, 2, &r);
+    let same = peer(predicted, 41, ins(3, "!"));
+    let mut far = world().get("tX").op.clone();
+    far.target = Target::Doc(other);
+    far.parents = Frontier::root();
+    far.auth_deps = far
+        .auth_deps
+        .iter()
+        .copied()
+        .chain([created, predicted])
+        .collect();
+    far.intent = IntentId::from_u64(42);
+    far.payload = ins(0, "z");
+    let far = signed(&far, "D1");
+    let mut e = engine_at(&db, UNBOUNDED);
+    for frame in [&same, &far] {
+        assert!(!matches!(
+            deliver(&mut e, frame),
+            Response::New(State::Admitted)
+        ));
+    }
+    e.take_view_work();
+    let before = materializations(&e);
+    assert_eq!(success(&mut e, 2, &r, 1).inline_ops[0].id, predicted);
+    assert_eq!(materializations(&e) - before, 1);
+    for frame in [&same, &far] {
+        assert!(
+            e.test_reader()
+                .at_cut(|c| c.header(id(frame)))
+                .unwrap()
+                .is_some()
+        );
+    }
+    let work = e.take_view_work();
+    assert_eq!((work.loads, work.updates), (0, 1), "only the kept text");
+    assert_eq!(
+        kept_heads(&e, MAIN, Scope::Document(doc())),
+        Some(text_heads(&e))
+    );
+    assert_eq!(read(&mut e).text, "xab!");
+    assert_eq!(cold_text(&e), "xab!");
+    assert_eq!(cold_text_of(&e, other, MAIN), "z");
+}
+
+/// On a branch's text: a refusal keeps both views, a builder defect neither.
+#[test]
+fn kept_branch_text_refused_and_err() {
+    let (db, b) = seed_db("ab");
+    let mut e = engine_at(&db, UNBOUNDED);
+    let before = materializations(&e);
+    let r = edit_in(BRANCH, &[b].into(), 630, list(&[(9, 0, "x")]));
+    failure(&mut e, 1, &r, Code::OutOfRange);
+    assert_eq!(materializations(&e) - before, 2);
+    let text = heads_in(&e, Target::Doc(doc()), BRANCH);
+    assert_eq!(kept_heads(&e, BRANCH, Scope::Document(doc())), Some(text));
+    let before = materializations(&e);
+    let r = edit_in(BRANCH, &[b].into(), 631, list(&[(0, 0, "y")]));
+    success(&mut e, 2, &r, 1);
+    assert_eq!(materializations(&e) - before, 0);
+    assert_eq!(cold_text_of(&e, doc(), BRANCH), "yab");
+
+    let (db, b) = seed_db("ab");
+    let mut e = engine_at(&db, UNBOUNDED);
+    let session = e.open_session(key("K")).unwrap();
+    e.test_fail_next_diff_check();
+    let r = edit_in(BRANCH, &[b].into(), 632, EditInput::Whole("abc"));
+    assert!(matches!(
+        e.command(&session, [1; 16], &r),
+        Err(CommandError::BuilderDefect(_))
+    ));
+    assert_eq!(kept_heads(&e, BRANCH, Scope::Document(doc())), None);
+    assert_eq!(kept_heads(&e, BRANCH, Scope::Tree), None);
+    assert_eq!(Engine::test_command_views_held(), 0);
+}

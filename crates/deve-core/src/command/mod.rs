@@ -25,6 +25,7 @@ use deve_model::{
 };
 #[cfg(feature = "testkit")]
 pub(crate) use edit::{NORMALIZED, Normalized, arm_splices, clear_splices};
+use std::borrow::Cow;
 
 /// The device adds the op signature domain tag to the bare canonical body.
 pub trait DeviceSigner {
@@ -278,21 +279,21 @@ fn refuse(code: Code, detail: Detail) -> Decision<'static> {
 }
 
 impl<'cut> Context<'_, 'cut, '_> {
-    /// The current tree of `branch` at its `heads`, from the cache or loaded
-    /// for it. None when the cache keeps none: the caller loads its own.
-    fn current_tree(&self, branch: BranchId, heads: &Frontier) -> Result<Option<&'cut TreeView>> {
+    /// The current tree of `branch` at its R `heads`, kept for the cache if
+    /// it will keep it.
+    fn current_tree(&self, branch: BranchId, heads: &Frontier) -> Result<Cow<'cut, TreeView>> {
         self.views.command_tree(self.loads, branch, heads, || {
             tree::tree(self.cut, heads, branch)
         })
     }
 
-    /// The current text of `doc`, as [`Self::current_tree`].
+    /// The current text of `doc` at its R `heads`, as [`Self::current_tree`].
     fn current_text(
         &self,
         doc: DocId,
         branch: BranchId,
         heads: &Frontier,
-    ) -> Result<Option<&'cut TextView>> {
+    ) -> Result<Cow<'cut, TextView>> {
         self.views.command_text(self.loads, doc, branch, heads, || {
             self.cut
                 .text_view(doc, heads, branch)?

@@ -140,6 +140,9 @@ tests = [
   { binary = "deve-core::commands", test = "edit::kept::kept_view_then_delivery" },
   { binary = "deve-core::commands", test = "edit::kept::kept_commit_that_wakes_other_ops" },
   { binary = "deve-core::commands", test = "edit::kept::kept_branch_tree" },
+  { binary = "deve-core::commands", test = "edit::kept::kept_commit_that_wakes_text_ops" },
+  { binary = "deve-core::commands", test = "edit::kept::kept_control_tree" },
+  { binary = "deve-core::commands", test = "edit::kept::kept_branch_text_refused_and_err" },
 ]
 
 [[flows]]
