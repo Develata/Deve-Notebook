@@ -81,6 +81,7 @@ Dated research behind the re-architecture (ADR 0016–0020). Evidence, not live 
 | `2026-11-23-b3-fix-round-codex-review.md` | GPT-6.2 delta reviews of the B3 fix round (one new blocker, `control_edges` overflow, fixed; then PASS) |
 | `2026-11-22-loro-fuguemax-diff.md` | W5: Loro 1.18.0 against FugueMax on the shared fixtures and 4,500 random histories. Loro orders like plain Fugue, so ADR 0017's fallback condition is not met |
 | `2026-11-19-competitor-bench/` | Standalone crate (not a workspace member) behind the survey's comrak timings and plain-CommonMark degradation cases |
+| `2026-12-21-matrix-trim/` | Joint record on trimming the acceptance matrix (D86): two Codex rounds, Claude's position, and three items for the owner to sign |
 | `2026-12-21-math-coverage/` | Math coverage check: RaTeX 0.1.16 on 115 formulas against pdfLaTeX and KaTeX, the gaps, and how each could be closed |
 | `2026-11-crdt/` | CRDT / replicated-history survey: brief, synthesized report (`report.md`), GPT-6.2 independent report, five research notes, and a reproducible benchmark harness (`notes/crdtbench/`, standalone crate) |
 
