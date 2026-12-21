@@ -105,6 +105,9 @@ pub(super) fn summarize(out: &mut Value, scenario: &str, cases: &[Value]) -> Res
             out["cache_config"]["view_budget"] = cache["view_budget"].clone();
             out["latency"] = c["latency"].clone();
             out["phase_timings"] = c["phase_timings"].clone();
+            out["allocator_run_peak_scope"] = json!(
+                "The measured process alone. Corpus setup ran in another process, so this peak does not include it."
+            );
             out["cache_config"]["scope"] =
                 json!("Run configuration only. Product defaults are separate.");
             super::nv1::baseline(out, c)?;

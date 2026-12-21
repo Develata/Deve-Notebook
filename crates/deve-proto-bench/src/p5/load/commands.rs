@@ -2,10 +2,12 @@
 //! an earlier request before constructing the command that needs its ID.
 use super::{
     Completion, Recorder,
+    dispatch::Busy,
     offer::{self, Feedback, Pending},
     viewer::Viewers,
 };
 use crate::{
+    p2d::ns,
     p5::{fixture::MAIN, run},
     spike2::{
         ids::Writer,
@@ -24,7 +26,7 @@ use deve_model::{
 use serde::Serialize;
 use std::{
     sync::{Arc, Mutex, atomic::Ordering},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 #[derive(Default, Serialize)]
@@ -43,10 +45,12 @@ pub(super) struct Bases {
     multi_head: u64,
 }
 
+/// The client's last command that a successor can name as its base.
 struct Head {
     seq: u32,
     hot: usize,
-    id: OpId,
+    /// `None` if it was refused.
+    id: Option<OpId>,
     returned: Instant,
     corrected: Option<u32>,
 }
@@ -119,7 +123,7 @@ impl Client {
             },
             Action::Redo(seq) => {
                 let head = self.head(*seq, h)?;
-                let id = head.id;
+                let id = head.id.context("the redo's target was refused")?;
                 if head.returned > scheduled {
                     self.bases.redo_target_pending += 1;
                 }
@@ -145,16 +149,21 @@ pub(super) struct Host<'a> {
     pub repo: RepoId,
     pub hot: &'a [DocId],
     pub skip: bool,
+    /// A pause before each command, for the test of a slow writer.
+    pub slow: Option<Duration>,
+    pub busy: Busy,
 }
 
 impl Host<'_> {
     pub fn execute(&mut self, pending: Pending, rec: &mut impl Recorder) -> Result<()> {
+        if let Some(pause) = self.slow {
+            std::thread::sleep(pause);
+        }
         let start = Instant::now();
         let Pending {
             meta: m,
             mut draft,
             current,
-            seen,
             mut whole,
             mut build_ns,
         } = pending;
@@ -166,7 +175,13 @@ impl Host<'_> {
             c.bases.previous_pending += 1;
         }
         let live = self.sh.hot[h].lock().unwrap().current.clone();
-        let rebased = seen < c.feedback.lock().unwrap().refused;
+        // Only a base that names the refused command itself is lost. A
+        // rebased successor commits on the present heads, so the commands
+        // that chain on it have a real base again.
+        let rebased = match draft.base {
+            Base::Own(seq) => c.head(seq, h)?.id.is_none(),
+            _ => false,
+        };
         let mut corrected = None;
         let parents = if rebased {
             c.bases.rebased += 1;
@@ -177,7 +192,7 @@ impl Host<'_> {
                 Base::Own(seq) => {
                     let head = c.head(seq, h)?;
                     corrected = head.corrected;
-                    let id = head.id;
+                    let id = head.id.context("a refused base")?;
                     if head.returned > m.scheduled {
                         c.bases.own_pending += 1
                     } else {
@@ -220,6 +235,7 @@ impl Host<'_> {
             if whole.is_some() {
                 let (text, elapsed) = offer::build(&live, &draft.action, false);
                 build_ns += elapsed;
+                self.busy.redraft += elapsed;
                 whole = Some(text);
             }
         }
@@ -241,6 +257,8 @@ impl Host<'_> {
                 Instant::now(),
             )
         });
+        self.busy.prepare += ns(called - start);
+        self.busy.command += ns(returned - called);
         let answer = answer?;
         let CommandAnswer::Settled(CommandSettlement::Settled {
             settlement: Settlement::Receipt(r),
@@ -249,6 +267,14 @@ impl Host<'_> {
         else {
             bail!("client {i} request {}: {answer:?}", m.seq)
         };
+        // The viewer comes first. No check of the answer may delay it.
+        let mut finish = None;
+        if let Some(commit) = &commit {
+            finish =
+                self.viewers
+                    .apply(commit, Some(h), self.skip && m.class == Class::Keystroke)?;
+            self.busy.apply += ns(returned.elapsed());
+        }
         report.check_command()?;
         ensure!(
             r.digest == request.digest()
@@ -256,6 +282,10 @@ impl Host<'_> {
                 && r.key.creating_key == c.session.key()
                 && r.key.request_id == rid,
             "invalid receipt identity"
+        );
+        ensure!(
+            report.counts().observations_without_counts == 0,
+            "the shadow oracle ran inside the command"
         );
         let is_edit = !matches!(m.class, Class::Undo | Class::Redo);
         let stale = if is_edit {
@@ -267,7 +297,7 @@ impl Host<'_> {
         };
         c.bases.stale += u64::from(stale);
         check_diff(&report, whole.as_ref())?;
-        let (finish, refusal) = match r.state {
+        let refusal = match r.state {
             ReceiptState::Rejected { code, .. } => {
                 let Some(reason) = code.strip_prefix("BaseConflict:").filter(|s| !s.is_empty())
                 else {
@@ -281,12 +311,21 @@ impl Host<'_> {
                         && report.phase_ns(deve_core::Point::EventsBegin).is_none(),
                     "invalid BaseConflict receipt"
                 );
-                *c.feedback.lock().unwrap() = Feedback {
-                    refused: m.seq,
-                    corrected: None,
-                };
-                c.tip = None;
-                (None, Some(reason.to_owned()))
+                // No command chains on a long branch.
+                if m.class != Class::LongBranch {
+                    *c.feedback.lock().unwrap() = Feedback {
+                        refused: m.seq,
+                        corrected: None,
+                    };
+                    c.tip = Some(Head {
+                        seq: m.seq,
+                        hot: h,
+                        id: None,
+                        returned,
+                        corrected: None,
+                    });
+                }
+                Some(reason.to_owned())
             }
             ReceiptState::Committed => {
                 ensure!(
@@ -302,16 +341,14 @@ impl Host<'_> {
                         && commit.admissions[0].branch == MAIN,
                     "wrong command admission"
                 );
-                let finish = self
-                    .viewers
-                    .apply(&commit, Some(h), self.skip && m.class == Class::Keystroke)?
-                    .context("missing viewer")?;
+                let start = Instant::now();
                 self.viewers.publish(self.engine, self.sh, h)?;
+                self.busy.publish += ns(start.elapsed());
                 if m.class != Class::LongBranch {
                     c.tip = Some(Head {
                         seq: m.seq,
                         hot: h,
-                        id,
+                        id: Some(id),
                         returned,
                         corrected,
                     });
@@ -319,7 +356,7 @@ impl Host<'_> {
                         c.feedback.lock().unwrap().corrected = Some((m.seq, len));
                     }
                 }
-                (Some(finish), None)
+                None
             }
         };
         c.previous = Some(returned);

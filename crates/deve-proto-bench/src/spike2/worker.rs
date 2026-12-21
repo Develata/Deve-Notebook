@@ -395,7 +395,7 @@ pub(crate) fn reader(
     Ok(out)
 }
 
-fn text_budget() -> u64 {
+pub(crate) fn text_budget() -> u64 {
     #[cfg(feature = "metrics")]
     return super::production::TEXT_BUDGET;
     #[cfg(not(feature = "metrics"))]

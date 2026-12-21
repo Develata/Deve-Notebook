@@ -513,6 +513,10 @@ invisible Move, Undo and rollback. Tree export and the separate two-map
 control retain their own reports. Resident data counts in each window.
 `allocator_run_peak_including_setup` takes the maximum of the children's
 `allocator_run_peak_bytes`. It and `vmhwm.bytes` include setup and validation.
+In `nv1` and `keystroke` the corpus setup runs in another process, so the
+peak does not contain it, as `allocator_run_peak_scope` says.
+`shadow_oracle` is not a constant: the store has no getter, so the worker
+counts the oracle's walks in its measured calls. A run with one walk fails.
 `joint_peak` measures the failed trial with the preview live, by tree case.
 `phase_timings` and the replay entry in `diff_trace` use JSON Pointers
 into `cases` to avoid duplicating detailed reports.
@@ -700,8 +704,10 @@ it includes a slow generator. Engine call time excludes draft building.
 
 Merge is always off. A recorded `BaseConflict` has a durable receipt
 and no viewer completion. The client never retries it. It refreshes its
-view or continues on a queued successor. Each already queued command
-keeps its time, class and content and takes current heads at dispatch.
+view or continues on a queued successor. A queued command whose base is
+the refused command itself keeps its time, class and content and takes
+current heads at dispatch. Commands in other documents, and commands that
+chain on such a successor, keep their own bases.
 Insert positions clamp to length, deletes to the last start that fits.
 A queued whole draft is rebuilt on those heads before the engine call.
 Its client time includes both builds. The first successor starts the
@@ -773,10 +779,32 @@ agent samples or agent return times. Engine authorization,
 signing, testkit observation, refusal, rebasing and separate view memory
 change the workload. Smoke only exercises the path.
 
+#### Lag, writer time and harness memory
+
+`lag` splits every command of the run, refusals included, from its
+schedule to its return: schedule to wake, wake to send, send to writer,
+the writer's preparation and the engine call. The parts add up for each
+command and for the sums. `generators.*.max_send_delay_ns` is each
+generator's largest delay. `queues_high_water` and `depth_at_schedule_end`
+give the levels, and `drain` the time from the schedule's end to the last
+return. `writer` splits the writer's whole span into waiting, engine
+calls, peer slices and the harness's own work.
+
+A generator, the cold reader, the import streamer or a relay that fails
+stops the run at once. The error names the first reason, then the queue
+depths and the age of the oldest waiting command. No depth is a limit.
+The receipt checks and the event checks run after the viewer's time is
+taken.
+
+`harness_memory` gives the viewer ropes, the cold reader's cache and the
+whole drafts queued at their high water. `snapshots` and `recorder` give
+the other two parts. The process peak contains all of them. They are
+estimates and nothing is subtracted.
+
 #### Full-scale storage estimates
 
-On this 64-bit build 29,941 slots × 232 B plus 611,735 peer times × 8 B
-take 11,840,192 B. Refusals also retain their reason strings. A reusable
+On this 64-bit build 29,941 slots × 248 B plus 611,735 peer times × 8 B
+take 12,319,248 B. The lag table copies at most 48 B per key after the run. Refusals also retain their reason strings. A reusable
 sort buffer takes 239,528 B. The cold reader keeps 1,920 records
 separately.
 Frames, receipts, events and phase maps are released as the writer runs.
@@ -789,5 +817,6 @@ nodes per edit. Estimate warm text at 1.26 MB using 843,256 trace
 scalars × 1.05 B, six 35 KiB short texts, 61 warm blocks × 2,560 B
 and about 1,537 key bytes. Allow another 1.9 MB if warm text stops
 sharing with current versions (70% leaf occupancy plus internal nodes).
-This estimates about 2.7 MB extra. Bursts, splits, multi-run controls,
+This estimates about 2.7 MB extra. The eight live ropes come on top: P2d
+measured 31.6 MB of live heap for building them. Bursts, splits, multi-run controls,
 frontiers, queued flat drafts and allocator overhead can change the peak.

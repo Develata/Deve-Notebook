@@ -36,6 +36,10 @@ pub(in crate::p5) struct Row {
     pub scheduled: u64,
     pub hot: usize,
     pub latency: u64,
+    /// From the schedule to the generator's wake.
+    pub woke: u64,
+    /// From the wake to the send, with the draft's construction.
+    pub sent: u64,
     pub queue: u64,
     pub command: u64,
     pub returned: u64,
@@ -89,6 +93,8 @@ impl Records {
                 scheduled: step.scheduled_ns,
                 hot: usize::MAX,
                 latency: 0,
+                woke: 0,
+                sent: 0,
                 queue: 0,
                 command: 0,
                 returned: 0,
@@ -147,6 +153,8 @@ impl Recorder for Records {
             .into_iter()
             .filter_map(|p| c.report.phase_ns(p))
             .sum();
+        r.woke = ns(m.woke - m.scheduled);
+        r.sent = ns(m.sent - m.woke);
         r.queue = ns(c.start - m.sent);
         r.returned = ns(c.returned - m.scheduled);
         r.command = ns(c.returned - c.called);
@@ -220,6 +228,15 @@ impl Recorder for Records {
         let mut value =
             keystroke::summarize(&self.rows, warm, meta, out, &mut self.imports, &mut scratch)?;
         nv1::summarize(&self.rows, warm, &mut scratch, &mut value, self.nv1)?;
+        value["lag"] = nv1::lag(&self.rows, &mut scratch)?;
+        let end = clock.rel_ns(clock.end);
+        let past = |t: u64| t.saturating_sub(end);
+        let returned = rows().map(|r| r.scheduled + r.returned).max().unwrap_or(0);
+        let import = out.stream.iter().map(|s| s.completed_ns).max().unwrap_or(0);
+        value["drain"] = json!({"last_command_return_ns":returned,"last_import_completion_ns":import,
+            "request_past_window_ns":past(returned),"import_past_window_ns":past(import),
+            "all_completed_past_window_ns":past(returned.max(import)),
+            "note":"From the run's start. Past window is the drain after the schedule's end."});
         value["requests"] = json!(rows().count());
         value["clients"] = clients;
         value["recorder"] = json!({"row_bytes":size_of::<Row>(),"sample_bytes":bytes,"scratch_bytes":scratch.capacity()*8,

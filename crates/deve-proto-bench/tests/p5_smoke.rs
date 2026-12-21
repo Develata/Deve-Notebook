@@ -359,7 +359,7 @@ fn p5_a3_forced_cold_fails() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("warm replay/log read"));
 }
 
-fn reject_mutant(scenario: &str, mutant: &str, message: &str) {
+fn reject_mutant(scenario: &str, mutant: &str, message: &str) -> String {
     let path = std::env::temp_dir().join(format!("p5-{}-{mutant}.json", std::process::id()));
     assert!(!path.exists());
     let mut cmd = binary();
@@ -372,6 +372,7 @@ fn reject_mutant(scenario: &str, mutant: &str, message: &str) {
     assert_eq!(out.status.code(), Some(1), "{err}");
     assert!(err.contains(message), "{err}");
     assert!(!path.exists());
+    err.into_owned()
 }
 
 #[test]
@@ -913,6 +914,29 @@ fn p5_keystroke_smoke() {
 #[test]
 fn p5_keystroke_missing_viewer_fails() {
     reject_mutant("keystroke", "drop-viewer", "missing viewer completion");
+}
+
+#[test]
+fn p5_nv1_shadow_oracle_fails() {
+    reject_mutant(
+        "nv1",
+        "shadow-oracle",
+        "the shadow oracle ran inside the command",
+    );
+}
+
+/// The run stops when the first agent finds no snapshot, long before its
+/// schedule of 26 s ends, and says how far behind the writer was.
+#[test]
+fn p5_nv1_lost_history_stops_at_once() {
+    let start = std::time::Instant::now();
+    let err = reject_mutant(
+        "nv1",
+        "lose-history",
+        "agent 3: no published version at its staleness",
+    );
+    assert!(start.elapsed().as_secs() < 20, "{err}");
+    assert!(err.contains("oldest waiting command: "), "{err}");
 }
 
 #[test]

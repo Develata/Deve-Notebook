@@ -226,13 +226,28 @@ pub struct Level {
 impl Level {
     /// One more item.
     pub fn up(&self) {
-        let n = self.now.fetch_add(1, Ordering::SeqCst) + 1;
-        self.max.fetch_max(n, Ordering::SeqCst);
+        self.add(1);
     }
 
     /// One fewer.
     pub fn down(&self) {
-        self.now.fetch_sub(1, Ordering::SeqCst);
+        self.sub(1);
+    }
+
+    /// `n` more.
+    pub fn add(&self, n: u64) {
+        let now = self.now.fetch_add(n, Ordering::SeqCst) + n;
+        self.max.fetch_max(now, Ordering::SeqCst);
+    }
+
+    /// `n` fewer.
+    pub fn sub(&self, n: u64) {
+        self.now.fetch_sub(n, Ordering::SeqCst);
+    }
+
+    /// The present level.
+    pub fn now(&self) -> u64 {
+        self.now.load(Ordering::SeqCst)
     }
 
     /// The high-water mark.

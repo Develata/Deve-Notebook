@@ -13,15 +13,16 @@ use crate::{
             clock,
             writer::{Work, next_work},
         },
-        shared::{Class, Item, OpMeta, Queues},
+        shared::{Class, Item, Level, OpMeta, Queues, Shared},
         worker::{self, ColdRec, ColdSource},
         writer::{BULK_BYTES, BULK_SLICE, MAX_OPS, WriterGuard},
     },
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use deve_core::{Point, with_point_observer};
 use deve_ledger::{Response, State, store::DeliverySliceLimits};
 use deve_model::DocId;
+use serde_json::{Value, json};
 use std::{
     cell::Cell,
     collections::VecDeque,
@@ -41,10 +42,125 @@ impl Drop for Close<'_> {
     }
 }
 
+/// A thread that panics stops the run.
+struct Watch<'a>(&'a Shared, &'static str);
+impl Drop for Watch<'_> {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            self.0.fail(format!("{}: panicked", self.1));
+        }
+    }
+}
+
+/// Runs a thread's work and stops the run if it fails.
+fn watch<T>(sh: &Shared, name: &'static str, work: impl FnOnce() -> Result<T>) -> Result<T> {
+    let _panic = Watch(sh, name);
+    let result = work();
+    if let Err(e) = &result {
+        sh.fail(format!("{name}: {e:#}"));
+    }
+    result
+}
+
+/// Interactive channel, interactive queue, bulk channel, bulk queue. A
+/// channel's level counts a send blocked on it.
+type Depths = [u64; 4];
+fn depths(q: &Queue, sh: &Shared) -> Depths {
+    let (interactive, bulk) = q.with(|q| (q.interactive.len(), q.bulk.len()));
+    [
+        sh.interactive_chan.now(),
+        interactive as u64,
+        sh.bulk_chan.now(),
+        bulk as u64,
+    ]
+}
+
+/// How far the writer was behind, for the error of a failed run.
+fn behind(q: &Queue, sh: &Shared) -> String {
+    let [channel, queue, bulk_channel, bulk_queue] = depths(q, sh);
+    let now = Instant::now();
+    let oldest = q.with(|q| {
+        q.interactive.front().map(|p| {
+            format!(
+                "sent {:?} and scheduled {:?} before",
+                now - p.meta.sent,
+                now - p.meta.scheduled
+            )
+        })
+    });
+    format!(
+        "{:?} into the run, the writer had {queue} commands queued and {channel} in the channel, \
+         {bulk_queue} peer frames queued and {bulk_channel} in the channel; oldest waiting command: {}",
+        now - sh.clock.t0,
+        oldest.as_deref().unwrap_or("none")
+    )
+}
+
+/// Where the writer thread's time went. The harness's own parts are
+/// `prepare`, `apply` and `publish`.
+#[derive(Default)]
+pub(super) struct Busy {
+    /// Waiting for an item.
+    pub waiting: u64,
+    /// From taking a command to calling the engine: the base, the request
+    /// and any rebuilt draft.
+    pub prepare: u64,
+    /// The rebuilt drafts alone, inside `prepare`.
+    pub redraft: u64,
+    /// `Engine::command`.
+    pub command: u64,
+    /// `Engine::deliver_product_slice`.
+    pub peer: u64,
+    /// Draining the subscriptions and applying their deltas.
+    pub apply: u64,
+    /// Reading the heads and publishing a snapshot.
+    pub publish: u64,
+}
+
+pub(super) struct Lag {
+    /// The writer loop, from the run's start.
+    span: u64,
+    /// At the writer's first turn after the schedule's end, or at its exit.
+    at_end: Depths,
+    at_end_past: u64,
+    caps: Depths,
+    high: Depths,
+    pub drafts: u64,
+}
+
+impl Lag {
+    pub fn value(&self, b: &Busy) -> Result<Value> {
+        let harness = b.prepare + b.apply + b.publish;
+        let other = self
+            .span
+            .checked_sub(b.waiting + harness + b.command + b.peer)
+            .context("writer parts exceed its span")?;
+        let share = |ns: u64| ns as f64 / self.span as f64;
+        let [ic, iq, bc, bq] = self.high;
+        let [ic_cap, iq_cap, bc_cap, bq_cap] = self.caps;
+        let [ice, iqe, bce, bqe] = self.at_end;
+        Ok(json!({
+            "queues_high_water":{"interactive_channel":ic,"interactive_channel_cap":ic_cap,
+                "interactive_queue":iq,"interactive_queue_cap":iq_cap,"bulk_channel":bc,
+                "bulk_channel_cap":bc_cap,"bulk_queue":bq,"bulk_queue_cap":bq_cap,
+                "note":"High-water marks. A channel's level counts a send blocked on a full channel."},
+            "depth_at_schedule_end":{"interactive_channel":ice,"interactive_queue":iqe,
+                "bulk_channel":bce,"bulk_queue":bqe,"sampled_past_end_ns":self.at_end_past,
+                "note":"Read at the writer's first turn after the schedule's end, or at its exit if it was done before."},
+            "writer":{"span_ns":self.span,"waiting_ns":b.waiting,"engine_command_ns":b.command,
+                "peer_slice_ns":b.peer,"prepare_ns":b.prepare,"redraft_ns_in_prepare":b.redraft,
+                "apply_deltas_ns":b.apply,"publish_ns":b.publish,"other_ns":other,
+                "busy_share":1.0-share(b.waiting),"engine_command_share":share(b.command),
+                "peer_slice_share":share(b.peer),"harness_share":share(harness+other),
+                "note":"The span runs from the run's start to the writer's exit. Other is checks, recording and queue handling. Waiting and the parts add up to the span."}}))
+    }
+}
+
 pub(in crate::p5) struct Outcomes {
     pub stream: Vec<StreamRec>,
     pub cold: Vec<ColdRec>,
     pub generators: Vec<GenReport>,
+    pub(super) lag: Lag,
 }
 
 pub(super) struct Sources<'a> {
@@ -56,6 +172,8 @@ pub(super) struct Sources<'a> {
     pub path: &'a Path,
     pub cold: Vec<DocId>,
     pub reader: ColdSource,
+    /// Tiny queues, for the test of a slow writer.
+    pub small: bool,
 }
 
 pub(super) fn drive(
@@ -72,12 +190,20 @@ pub(super) fn drive(
         path,
         cold,
         reader,
+        small,
     } = sources;
     let sh = &ctx.shared;
-    let q = &Arc::new(Queue::new(4096, 8192));
+    let caps: Depths = if small {
+        [4, 4, 4096, 8192]
+    } else {
+        [4096, 4096, 4096, 8192]
+    };
+    let [ic, iq, bc, bq] = caps.map(|n| n as usize);
+    let q = &Arc::new(Queue::new(iq, bq));
     let (done, rx) = mpsc::channel();
-    let (tx, bulk) = mpsc::sync_channel(4096);
-    let (itx, interactive) = mpsc::sync_channel(4096);
+    let (tx, bulk) = mpsc::sync_channel(bc);
+    let (itx, interactive) = mpsc::sync_channel(ic);
+    let drafts = Arc::new(Level::default());
     let sections = meta
         .imports
         .iter()
@@ -94,20 +220,27 @@ pub(super) fn drive(
     let interval = Duration::from_millis(p.cold_open_ms);
     thread::scope(|scope| {
         let mut guard = WriterGuard::new(sh.clone(), q.clone());
-        let cold = scope.spawn(|| worker::reader(sh.clone(), reader, cold, interval, p.lru, 182));
+        let cold = scope.spawn(|| {
+            watch(sh, "cold reader", || {
+                worker::reader(sh.clone(), reader, cold, interval, p.lru, 182)
+            })
+        });
         let stream = scope.spawn(|| {
-            load::streamer(
-                sh.clone(),
-                path.join("imports.frames"),
-                sections,
-                at,
-                p.chunk_frames,
-                None,
-                tx,
-                rx,
-            )
+            watch(sh, "streamer", || {
+                load::streamer(
+                    sh.clone(),
+                    path.join("imports.frames"),
+                    sections,
+                    at,
+                    p.chunk_frames,
+                    None,
+                    tx,
+                    rx,
+                )
+            })
         });
         scope.spawn(move || {
+            let _panic = Watch(sh, "peer relay");
             let _close = Close(q, true);
             for msg in bulk {
                 let item = match msg {
@@ -134,6 +267,7 @@ pub(super) fn drive(
             }
         });
         scope.spawn(move || {
+            let _panic = Watch(sh, "command relay");
             let _close = Close(q, false);
             for item in interactive {
                 sh.interactive_chan.down();
@@ -149,10 +283,11 @@ pub(super) fn drive(
                 tx,
                 whole,
                 feedback: c.feedback.clone(),
-                seen: Cell::new(0),
+                drafts: drafts.clone(),
                 replace,
             };
             threads.push(scope.spawn(move || {
+                let _panic = Watch(sh, "generator");
                 if i < p.people {
                     load::person_to(ctx, i, i as u16, w, tx)
                 } else {
@@ -161,13 +296,27 @@ pub(super) fn drive(
             }));
         }
         drop(itx);
-        write(host, q, meta, done, rec)?;
-        let generators = threads
+        let (at_end, at_end_past) = match write(host, q, meta, done, &drafts, rec) {
+            Ok(end) => end,
+            Err(e) => {
+                let late = behind(q, sh);
+                sh.fail(format!("{e:#}"));
+                // The first failure stopped the run. A later error in this
+                // thread is its consequence.
+                let why = sh.failure.lock().unwrap().clone().expect("a reason");
+                return Err(e.context(late).context(why));
+            }
+        };
+        let span = ns(sh.clock.t0.elapsed());
+        let generators: Vec<_> = threads
             .into_iter()
             .map(|t| t.join().expect("generator panic"))
             .collect();
         let stream = stream.join().expect("streamer panic")?;
         let cold = cold.join().expect("reader panic")?;
+        if let Some(why) = sh.failure.lock().unwrap().clone() {
+            bail!(why);
+        }
         guard.returned = true;
         ensure!(
             cold.len() as u128
@@ -188,6 +337,19 @@ pub(super) fn drive(
             stream,
             cold,
             generators,
+            lag: Lag {
+                span,
+                at_end,
+                at_end_past,
+                caps,
+                high: [
+                    sh.interactive_chan.high_water(),
+                    q.with(|q| q.interactive_max) as u64,
+                    sh.bulk_chan.high_water(),
+                    q.with(|q| q.bulk_max) as u64,
+                ],
+                drafts: drafts.high_water(),
+            },
         })
     })
 }
@@ -197,8 +359,11 @@ fn write(
     q: &Queue,
     meta: &SetupMeta,
     done: mpsc::Sender<(usize, Instant)>,
+    drafts: &Level,
     rec: &mut impl Recorder,
-) -> Result<()> {
+) -> Result<(Depths, u64)> {
+    let sh = host.sh;
+    let mut at_end = None;
     let mut pending = VecDeque::new();
     let mut k = 0;
     let mut admitted = 0;
@@ -207,10 +372,28 @@ fn write(
         bytes: BULK_BYTES,
         time: BULK_SLICE,
     };
-    while !pending.is_empty() || q.wait() {
+    loop {
+        let start = Instant::now();
+        let more = !pending.is_empty() || q.wait();
+        host.busy.waiting += ns(start.elapsed());
+        if sh.is_failed() {
+            bail!("the run was stopped");
+        }
+        let past = Instant::now().saturating_duration_since(sh.clock.end);
+        if at_end.is_none() && (!more || !past.is_zero()) {
+            at_end = Some((depths(q, sh), ns(past)));
+        }
+        if !more {
+            break;
+        }
         match next_work(q, &mut pending) {
             Work::Idle => (),
-            Work::Entry(request) => host.execute(request, rec)?,
+            Work::Entry(request) => {
+                if let Some(whole) = &request.whole {
+                    drafts.sub(whole.text.len() as u64);
+                }
+                host.execute(request, rec)?;
+            }
             Work::ImportEnd(index) => {
                 ensure!(
                     index == k && admitted == meta.imports[k].frames,
@@ -224,6 +407,7 @@ fn write(
                 let frames: Vec<_> = pending.iter().map(|(f, _)| f.as_slice()).collect();
                 let end = Rc::new(Cell::new(None));
                 let sink = end.clone();
+                let start = Instant::now();
                 let slice = with_point_observer(
                     move |p, _| {
                         if p == Point::CommitEnd {
@@ -232,6 +416,7 @@ fn write(
                     },
                     || host.engine.deliver_product_slice(&frames, limits, &clock),
                 )?;
+                host.busy.peer += ns(start.elapsed());
                 let committed = end.get().context("missing peer commit")?;
                 let commit = slice.commit.context("missing peer commit info")?;
                 ensure!(
@@ -244,7 +429,9 @@ fn write(
                             .all(|r| *r == Response::New(State::Admitted)),
                     "refused or incomplete import"
                 );
+                let start = Instant::now();
                 host.viewers.apply(&commit, None, false)?;
+                host.busy.apply += ns(start.elapsed());
                 for (_, m) in pending.drain(..slice.consumed) {
                     ensure!(m.class == Class::Import(k), "wrong import");
                     rec.import(ns(committed - m.scheduled));
@@ -254,5 +441,5 @@ fn write(
         }
     }
     ensure!(k == meta.imports.len(), "missing import completion");
-    Ok(())
+    Ok(at_end.expect("sampled before the loop ends"))
 }

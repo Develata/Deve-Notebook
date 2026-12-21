@@ -113,6 +113,45 @@ fn timings<'a>(s: &mut Vec<u64>, rows: impl Iterator<Item = &'a Row> + Clone) ->
     Ok(v)
 }
 
+/// Every command of the run from its schedule to its return, in five parts
+/// that add up for each command.
+pub(super) fn lag(entries: &[Vec<Row>], s: &mut Vec<u64>) -> Result<Value> {
+    let mut v = json!({"scope":"Whole run, refusals included. Per command the five parts add up to scheduled_to_return, percentiles do not.",
+        "scheduled_to_woken":"The generator was late: its wait for the time, or a send before this one that blocked.",
+        "woken_to_sent":"The draft, and a wait for its own control to resolve.",
+        "sent_to_writer":"A send blocked on a full channel, the channel and the queue.",
+        "writer_prepare":"The base, the request and a rebased draft.",
+        "engine_command":"Engine::command."});
+    for class in CLASSES {
+        let rows: Vec<_> = entries
+            .iter()
+            .flatten()
+            .filter(|r| r.class == class)
+            .map(|r| {
+                let before = r.woke + r.sent + r.queue + r.command;
+                let prepare = r.returned.checked_sub(before).context("overlapping lag")?;
+                Ok([r.woke, r.sent, r.queue, prepare, r.command, r.returned])
+            })
+            .collect::<Result<_>>()?;
+        let mut out = json!({"count":rows.len()});
+        for (i, part) in [
+            "scheduled_to_woken",
+            "woken_to_sent",
+            "sent_to_writer",
+            "writer_prepare",
+            "engine_command",
+            "scheduled_to_return",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            out[part] = distribution(s, rows.iter().map(|r| r[i]));
+        }
+        v["classes"][group(class)] = out;
+    }
+    Ok(v)
+}
+
 fn counts<'a>(rows: impl Iterator<Item = &'a Row> + Clone) -> Value {
     let mut reasons = json!({});
     for reason in rows.clone().filter_map(|r| r.refusal.as_deref()) {

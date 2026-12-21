@@ -16,8 +16,13 @@ use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
     rc::Rc,
+    sync::atomic::{AtomicU64, Ordering},
     time::Instant,
 };
+
+/// Walks of the test kit's shadow oracle in this process's measured calls.
+/// The store has no getter for the setting, but every such walk counts.
+static SHADOW_WALKS: AtomicU64 = AtomicU64::new(0);
 
 // Exhaustive field list: adding a testkit counter must also update the receipt.
 // Use numeric accumulators only in callbacks, including the million-frame case.
@@ -342,6 +347,10 @@ fn observe<T>(command: bool, f: impl FnOnce() -> T) -> (T, Report) {
     let mut report = Rc::into_inner(report).unwrap().into_inner();
     assert!(report.stack.is_empty());
     report.segment(tail);
+    SHADOW_WALKS.fetch_add(
+        report.whole.counts.observations_without_counts,
+        Ordering::Relaxed,
+    );
     report.whole.calls = 1;
     report.whole.elapsed = elapsed;
     report.whole.transient = report.whole.peak.saturating_sub(heap::live_bytes());
@@ -433,10 +442,12 @@ fn child(scenario: &str, name: &str, args: &Args) -> Result<Value> {
         _ => unreachable!(),
     }
     .with_context(|| format!("{scenario}/{name}"))?;
+    let shadow = SHADOW_WALKS.load(Ordering::Relaxed) > 0;
+    ensure!(!shadow, "the shadow oracle ran inside a measured call");
     data["case"] = json!(name);
     data["pid"] = json!(std::process::id());
     data["cache"] = json!({"replica_budget":case.judge,"view_budget":case.view,"main_tree_exempt":true,
-        "redb_bytes":deve_ledger::store::Store::METRICS_REDB_CACHE_BYTES,"os_page_cache":"not dropped","shadow_oracle":false,
+        "redb_bytes":deve_ledger::store::Store::METRICS_REDB_CACHE_BYTES,"os_page_cache":"not dropped","shadow_oracle":shadow,
         "a3_counting":scenario=="a3"});
     data["allocator_run_peak_bytes"] = json!(heap::run_peak_bytes());
     if cfg!(target_os = "linux") {
@@ -580,7 +591,13 @@ pub fn run() -> Result<()> {
                 | (
                     "keystroke" | "nv1",
                     false,
-                    Some("drop-viewer" | "replace-block" | "extra-answer")
+                    Some(
+                        "drop-viewer"
+                            | "replace-block"
+                            | "extra-answer"
+                            | "shadow-oracle"
+                            | "lose-history"
+                    )
                 )
                 | ("diff", true, Some("cap-w" | "inflate-peak"))
         ),

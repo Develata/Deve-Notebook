@@ -19,7 +19,11 @@ struct Viewer {
     doc: DocId,
 }
 
-pub(super) struct Viewers(Vec<Viewer>);
+pub(super) struct Viewers {
+    all: Vec<Viewer>,
+    /// Live heap bytes added by building the ropes.
+    pub build_bytes: usize,
+}
 
 fn read(e: &mut Engine, doc: DocId) -> Result<String> {
     let page = e.view_get(
@@ -46,17 +50,21 @@ pub(super) fn heads(e: &Engine, doc: DocId) -> Result<Vec<OpId>> {
 
 impl Viewers {
     pub fn open(e: &mut Engine, hot: &[DocId]) -> Result<Self> {
-        let mut viewers = vec![];
+        let mut all = vec![];
+        let mut build_bytes = 0;
         for &doc in hot {
             let stream = e.subscribe(MAIN, Scope::Document(doc))?;
-            let text = Rope::from_str(&read(e, doc)?);
-            viewers.push(Viewer { stream, text, doc });
+            let flat = read(e, doc)?;
+            let live = crate::alloc_count::live_bytes();
+            let text = Rope::from_str(&flat);
+            build_bytes += crate::alloc_count::live_bytes() - live;
+            all.push(Viewer { stream, text, doc });
         }
-        Ok(Self(viewers))
+        Ok(Self { all, build_bytes })
     }
 
     pub fn seed(&self, sh: &Shared) {
-        for (v, hot) in self.0.iter().zip(&sh.hot) {
+        for (v, hot) in self.all.iter().zip(&sh.hot) {
             let mut hot = hot.lock().unwrap();
             let mut initial = hot.current.clone();
             initial.text = Some(v.text.clone());
@@ -65,11 +73,11 @@ impl Viewers {
     }
 
     pub fn len(&self, i: usize) -> Result<u32> {
-        Ok(self.0[i].text.len_chars().try_into()?)
+        Ok(self.all[i].text.len_chars().try_into()?)
     }
 
     pub fn check(&self, e: &mut Engine) -> Result<()> {
-        for v in &self.0 {
+        for v in &self.all {
             ensure!(
                 matches!(v.stream.try_recv(), Err(TryRecvError::Empty)),
                 "extra event or closed subscription"
@@ -89,22 +97,16 @@ impl Viewers {
         hot: Option<usize>,
         skip: bool,
     ) -> Result<Option<Instant>> {
-        let event = self.0[0]
+        let event = self.all[0]
             .stream
             .try_recv()
             .context("missing commit event")?;
-        for v in &self.0[1..] {
+        for v in &self.all[1..] {
             ensure!(
                 Arc::ptr_eq(&event, &v.stream.try_recv().context("missing event copy")?),
                 "subscriptions disagree"
             );
         }
-        ensure!(
-            !event.reset
-                && event.position == commit.position()
-                && event.admissions == commit.admissions,
-            "event differs from commit"
-        );
         let mut finish = None;
         let mut seen = 0u64;
         for change in &event.views {
@@ -112,7 +114,7 @@ impl Viewers {
                 continue;
             };
             let i = self
-                .0
+                .all
                 .iter()
                 .position(|v| v.doc == doc)
                 .context("unknown document event")?;
@@ -131,11 +133,10 @@ impl Viewers {
             if skip {
                 continue;
             }
-            let text = &mut self.0[i].text;
+            let text = &mut self.all[i].text;
             for edit in edits {
                 match edit {
-                    TextChange::Insert { pos, run, text: s } => {
-                        ensure!(s.chars().count() == run.len as usize, "wrong run length");
+                    TextChange::Insert { pos, text: s, .. } => {
                         text.try_insert(*pos as usize, s)?;
                     }
                     TextChange::Delete { pos, len } => {
@@ -145,9 +146,21 @@ impl Viewers {
                 }
             }
             finish = Some(Instant::now());
+            // The viewer is done. The rest checks the event.
+            for edit in edits {
+                if let TextChange::Insert { run, text, .. } = edit {
+                    ensure!(text.chars().count() == run.len as usize, "wrong run length");
+                }
+            }
         }
         ensure!(
-            seen.count_ones() as usize == self.0.len(),
+            !event.reset
+                && event.position == commit.position()
+                && event.admissions == commit.admissions,
+            "event differs from commit"
+        );
+        ensure!(
+            seen.count_ones() as usize == self.all.len(),
             "missing subscribed view"
         );
         ensure!(
@@ -158,11 +171,11 @@ impl Viewers {
     }
 
     pub fn publish(&self, e: &Engine, sh: &Shared, i: usize) -> Result<()> {
-        let frontier = Arc::new(heads(e, self.0[i].doc)?);
+        let frontier = Arc::new(heads(e, self.all[i].doc)?);
         let len = self.len(i)?;
         sh.hot[i].lock().unwrap().publish(
             Snapshot {
-                text: Some(self.0[i].text.clone()),
+                text: Some(self.all[i].text.clone()),
                 frontier,
                 len,
                 at: Instant::now(),

@@ -7,12 +7,11 @@ use crate::{
         load::{self, Action, Base, Ctx, Draft, GenReport},
         production::plan::Planned,
         rng::Rng,
-        shared::{Class, OpMeta, Snapshot},
+        shared::{Class, Level, OpMeta, Snapshot},
     },
 };
 use deve_model::{OpId, Payload};
 use std::{
-    cell::Cell,
     collections::BTreeSet,
     sync::{Arc, Mutex, mpsc::SyncSender},
     time::Instant,
@@ -33,9 +32,12 @@ pub(super) fn split(plan: &[Planned], clients: usize) -> Vec<BTreeSet<u32>> {
     whole
 }
 
+/// What a client learns after its send. Sequence 0 is no command.
 #[derive(Default)]
 pub(super) struct Feedback {
+    /// The last refused command that a successor could name as its base.
     pub refused: u32,
+    /// The last command whose length the writer corrected, and that length.
     pub corrected: Option<(u32, u32)>,
 }
 
@@ -43,7 +45,8 @@ pub(super) struct Sender {
     pub tx: SyncSender<Pending>,
     pub whole: BTreeSet<u32>,
     pub feedback: Arc<Mutex<Feedback>>,
-    pub seen: Cell<u32>,
+    /// Bytes of whole drafts sent and not yet taken by the writer.
+    pub drafts: Arc<Level>,
     pub replace: bool,
 }
 
@@ -56,7 +59,6 @@ pub(super) struct Pending {
     pub meta: OpMeta,
     pub draft: Draft<u32>,
     pub current: Arc<Vec<OpId>>,
-    pub seen: u32,
     pub whole: Option<Whole>,
     pub build_ns: u64,
 }
@@ -105,13 +107,12 @@ impl load::Sender for Sender {
     type Head = u32;
     const SIGNED: bool = false;
     fn refresh(&self, head: Option<u32>) -> bool {
-        let refused = self.feedback.lock().unwrap().refused;
-        self.seen.replace(refused) != refused && head.is_none_or(|seq| seq <= refused)
+        // Only the refused command's own successors lose their view. A
+        // successor that is already queued is the head by now, and the
+        // writer rebases it.
+        head.is_some_and(|seq| seq == self.feedback.lock().unwrap().refused)
     }
     fn corrected_len(&self, head: u32) -> Option<u32> {
-        if self.seen.get() == 0 {
-            return None;
-        }
         self.feedback
             .lock()
             .unwrap()
@@ -148,16 +149,24 @@ impl load::Sender for Sender {
             .clone();
         let meta = load::stamp(draft.scheduled, draft.woke, draft.seq, draft.class, r);
         ctx.shared.interactive_chan.up();
-        self.tx
-            .send(Pending {
-                meta,
-                draft,
-                current,
-                seen: self.seen.get(),
-                whole,
-                build_ns,
-            })
-            .ok()?;
+        if let Some(whole) = &whole {
+            self.drafts.add(whole.text.len() as u64);
+        }
+        let sent = self.tx.send(Pending {
+            meta,
+            draft,
+            current,
+            whole,
+            build_ns,
+        });
+        if sent.is_err() {
+            // Keeps the first reason: a run that already failed closes
+            // its channels too.
+            let why = format!("{}: the request channel is closed", r.label);
+            ctx.shared.fail(why.clone());
+            r.incomplete = Some(why);
+            return None;
+        }
         Some(meta.seq)
     }
 }

@@ -778,8 +778,13 @@ pub(crate) fn agent_to<S: Sender>(
                     // would hide the intended concurrency. The load is
                     // incomplete, and the agent stops.
                     r.snapshot_gaps += 1;
-                    r.incomplete =
-                        Some(format!("agent {i}: no published version at its staleness"));
+                    let why = format!("agent {i}: no published version at its staleness");
+                    if !S::SIGNED {
+                        // The engine run stops at once. The older back ends
+                        // finish their schedule and report the gap.
+                        sh.fail(why.clone());
+                    }
+                    r.incomplete = Some(why);
                     return r;
                 }
                 let class = ev.class();
@@ -1057,5 +1062,153 @@ fn signed_schedule_frames() {
     assert_eq!(
         crate::b3::sha256::hex(&frames),
         "e92db0897e43106b50888f1debd51738b5121c2bc947878c6dc025babf6a8c2f"
+    );
+}
+
+/// What the test above leaves out: a sync after a resolution, a move to
+/// another document, the wait after a control, and the counters.
+#[cfg(test)]
+#[test]
+fn signed_schedule_counters() {
+    use super::shared::{Clock, HotView};
+    use std::sync::{Mutex, mpsc};
+    let seed = 182;
+    let mut schedule = PersonSchedule {
+        n_hot: 2,
+        end: Duration::from_secs(600),
+        burst_keys: (60, 60),
+        undo_p: 0.5,
+        redo_p: 0.,
+    };
+    // Stop five keys after the first move, and run it all in the past.
+    let mut plan = person_plan(seed, 0, &schedule).into_iter();
+    plan.by_ref()
+        .find(|(_, e)| matches!(e, PersonEv::Burst { switch: true }))
+        .unwrap();
+    let last = plan
+        .filter(|(_, e)| matches!(e, PersonEv::Key { .. }))
+        .nth(4)
+        .unwrap();
+    schedule.end = last.0 + Duration::from_nanos(1);
+    let t0 = Instant::now() - schedule.end;
+    // The host resolves the first op that a sync follows, and each undo
+    // that the next key waits on. The rest stays unresolved, so no sync
+    // depends on the timing.
+    let mut sent = 0;
+    let mut undone = None;
+    let mut synced = None;
+    let mut waits = vec![];
+    for (_, e) in person_plan(seed, 0, &schedule) {
+        match e {
+            PersonEv::Sync if sent > 0 => synced = synced.or(Some(sent)),
+            PersonEv::Sync => {}
+            PersonEv::Burst { switch } => {
+                let undo = undone.take();
+                waits.extend(undo.filter(|_| !switch));
+            }
+            PersonEv::Key { .. } => sent += 1,
+            PersonEv::Undo { .. } | PersonEv::Redo { .. } => {
+                sent += 1;
+                undone = Some(sent);
+            }
+        }
+    }
+    let snapshot = |frontier, len| Snapshot {
+        #[cfg(feature = "engine")]
+        text: None,
+        at: t0,
+        frontier: Arc::new(vec![OpId::from_u64(frontier)]),
+        len,
+    };
+    let mut frames = Vec::new();
+    let mut counters = Vec::new();
+    for (i, end) in [schedule.end, Duration::from_secs(25)]
+        .into_iter()
+        .enumerate()
+    {
+        let shared = Arc::new(Shared {
+            clock: Clock {
+                t0,
+                warm_end: t0,
+                end: t0 + end,
+            },
+            hot: vec![
+                Mutex::new(HotView::new(snapshot(1, 100))),
+                Mutex::new(HotView::new(snapshot(2, 50))),
+            ],
+            resolved: vec![synced.unwrap().into()],
+            failed: false.into(),
+            failure: Mutex::default(),
+            interactive_chan: Default::default(),
+            bulk_chan: Default::default(),
+        });
+        let ctx = Ctx {
+            shared: shared.clone(),
+            repo: Repo::from_seed(seed),
+            hot: vec![deve_model::NodeId([2; 32]), deve_model::NodeId([4; 32])],
+            seed,
+            undo_p: schedule.undo_p,
+            redo_p: schedule.redo_p,
+            burst_keys: schedule.burst_keys,
+            long_branch_every: Duration::from_secs(5),
+        };
+        let writer = super::corpus::client(seed, "fixture", OpId::from_u64(3));
+        let (tx, rx) = mpsc::sync_channel(64);
+        let generator = std::thread::spawn(move || {
+            if i == 0 {
+                person(ctx, 0, 0, writer, tx)
+            } else {
+                agent(ctx, 0, 1, 0, writer, tx)
+            }
+        });
+        let mut n = 0;
+        for s in rx {
+            frames.extend(s.frame);
+            n += 1;
+            if i == 0 && waits.contains(&n) {
+                // The syncs before the wait must find the undo in flight.
+                std::thread::sleep(Duration::from_millis(500));
+                for (j, hot) in shared.hot.iter().enumerate() {
+                    let s = snapshot(10 * n + j as u64, 200 + n as u32);
+                    hot.lock().unwrap().publish(s, t0);
+                }
+                shared.resolved[0].store(n, Ordering::SeqCst);
+            }
+        }
+        let r = generator.join().unwrap();
+        assert_eq!(r.incomplete, None);
+        counters.push([
+            r.sent,
+            r.keystrokes,
+            r.keystrokes_in_window,
+            r.window_keys.len() as u64,
+            r.bursts,
+            r.undos,
+            r.redos,
+            r.syncs,
+            r.syncs_deferred,
+            r.switches,
+            r.cover_waits,
+            r.blocks,
+            r.edits,
+            r.long_branch,
+            r.stale_parents,
+            r.multi_head_parents,
+        ]);
+    }
+    let [person, agent] = counters[..] else {
+        unreachable!()
+    };
+    assert!(person[7] > 0 && person[8] > 0 && person[9] == 1);
+    assert!(person[10] > 0 && person[10] == waits.len() as u64);
+    assert!(agent[11] > 0 && agent[12] > 0 && agent[13] > 0);
+    assert_eq!(
+        person,
+        [308, 305, 305, 305, 6, 3, 0, 3, 589, 1, 2, 0, 0, 0, 303, 0]
+    );
+    assert_eq!(agent, [9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 3, 4, 3, 0]);
+    assert_eq!(
+        crate::b3::sha256::hex(&frames),
+        "ac8273e2923380b2fd89b0ddccbb7eff7be631b24f2684d9a84fedf712f64411"
     );
 }

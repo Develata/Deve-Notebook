@@ -81,6 +81,16 @@ pub(super) fn run(case: Case<'_>, dir: &Path, nv1: bool) -> Result<Value> {
     Ok(v)
 }
 
+fn cold_cache(loads: &[worker::ColdRec], documents: usize) -> u64 {
+    let mut charges: Vec<u64> = loads
+        .iter()
+        .map(|r| 600 * u64::from(r.ops) + 8 * r.chars + 4096)
+        .collect();
+    charges.sort_unstable_by(|a, b| b.cmp(a));
+    let largest: u64 = charges.iter().take(documents).sum();
+    largest.min(worker::text_budget())
+}
+
 fn drive<R: Recorder>(
     case: Case<'_>,
     dir: &Path,
@@ -89,7 +99,10 @@ fn drive<R: Recorder>(
     let (meta, cold) = production::read_worker_setup(&dir.join("ledger.redb"))?;
     let p = corpus::params(case.smoke, case.judge);
     let repo = Repo::from_seed(182);
-    let store = Store::open(dir, repo.id, production::options(case.judge), &clock)?;
+    let mut store = Store::open(dir, repo.id, production::options(case.judge), &clock)?;
+    // The test kit's old walk would run inside every trial. The first
+    // command checks that it did not.
+    store.set_shadow_oracle(case.mutant == Some("shadow-oracle"));
     for import in &meta.imports {
         ensure!(
             store.state(&OpId(parse_hex32(&import.doc)?))?.is_none(),
@@ -134,6 +147,12 @@ fn drive<R: Recorder>(
     let halves = offer::split(&production::plan::planned(&meta, &p), clients.len());
     let sh = worker::start(&p, initial, clients.len());
     viewers.seed(&sh);
+    if case.mutant == Some("lose-history") {
+        for hot in &sh.hot {
+            hot.lock().unwrap().history[0].at = sh.clock.end;
+        }
+    }
+    let slow = case.mutant == Some("slow-writer");
     let ctx = Ctx {
         shared: sh.clone(),
         repo: repo.clone(),
@@ -152,6 +171,8 @@ fn drive<R: Recorder>(
         repo: repo.id,
         hot: &hot,
         skip: case.mutant == Some("drop-viewer"),
+        slow: slow.then_some(Duration::from_millis(60)),
+        busy: Default::default(),
     };
     let sources = dispatch::Sources {
         ctx,
@@ -162,8 +183,10 @@ fn drive<R: Recorder>(
         path: dir,
         cold: cold.into_iter().map(NodeId).collect(),
         reader,
+        small: slow,
     };
     let out = dispatch::drive(&mut host, sources, &mut rec)?;
+    let busy = host.busy;
     viewers.check(&mut e)?;
     e.close()?;
     let mut bases = json!({});
@@ -173,12 +196,16 @@ fn drive<R: Recorder>(
                 && g.snapshot_gaps == 0
                 && g.cover_timeouts == 0
                 && g.sent == sh.resolved[i].load(Ordering::SeqCst),
-            "incomplete generator {}",
-            g.label
+            "incomplete generator {}: {}",
+            g.label,
+            g.incomplete
+                .as_deref()
+                .unwrap_or("sent and resolved differ")
         );
         bases[&g.label] = json!({"bases":clients[i].bases,"sent":g.sent,"syncs":g.syncs,
             "deferred":g.syncs_deferred,"control_cover_waits":g.cover_waits,"switches":g.switches,
-            "undo":g.undos,"redo":g.redos,"blocks":g.blocks,"long_branch":g.long_branch});
+            "undo":g.undos,"redo":g.redos,"blocks":g.blocks,"long_branch":g.long_branch,
+            "max_send_delay_ns":g.max_send_delay_ns});
     }
     let mut value = rec.finish(&meta, sh.clock, &out)?;
     value["generators"] = bases;
@@ -187,6 +214,19 @@ fn drive<R: Recorder>(
     value["snapshots"] = json!({"snapshot_bytes":size_of::<crate::spike2::shared::Snapshot>(),
         "rope_handle_bytes":size_of::<ropey::Rope>(), "history_seconds":crate::spike2::shared::HISTORY.as_secs(),
         "final_history_entries":sh.hot.iter().map(|h|h.lock().unwrap().history.len()).sum::<usize>()});
+    let lag = out.lag.value(&busy)?;
+    for key in ["queues_high_water", "depth_at_schedule_end", "writer"] {
+        value[key] = lag[key].clone();
+    }
+    value["harness_memory"] = json!({
+        "viewer_ropes":{"build_alloc_delta_bytes":viewers.build_bytes,
+            "chars_at_end":meta.hot.iter().enumerate().map(|(i,h)|Ok(json!([h.label,viewers.len(i)?]))).collect::<Result<Vec<_>>>()?,
+            "note":"Live heap bytes added by building the ropes at load. Later growth is in chars_at_end."},
+        "cold_reader_cache":{"documents":p.lru,"at_most_bytes":cold_cache(&out.cold,p.lru),
+            "note":"The charges, 600 per op, 8 per character and 4096, of as many of the largest loads as the cache holds, capped by its own budget."},
+        "queued_whole_drafts_high_water_bytes":out.lag.drafts,
+        "snapshots":"See snapshots.","recorder":"See recorder.",
+        "scope":"The process peak covers the whole process, these included. They are estimates and are not subtracted. Corpus setup ran in another process."});
     value["imports"] = json!(out.stream);
     value["viewers_checked"] = json!(hot.len());
     Ok(value)
