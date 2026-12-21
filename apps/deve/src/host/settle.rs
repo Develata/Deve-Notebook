@@ -44,11 +44,12 @@ impl Writer<'_> {
     // The same borrowed payload can come from write.finish in part 5.
     fn assembled(&mut self, key: RequestKey, repo: RepoId, digest: Digest, bytes: &[u8]) -> Answer {
         let mut frames = Vec::new();
-        // Engine::new uses EditLimits::default (no diff), as does the session decoder.
-        let request = match wire::decode_assembled(bytes, false, &mut frames) {
-            Ok(request) => request,
-            Err(e) => return Ok(Err(e)),
-        };
+        // The session decoder takes the same answer from the engine at start (G10).
+        let request =
+            match wire::decode_assembled(bytes, self.engine.accepts_whole_text(), &mut frames) {
+                Ok(request) => request,
+                Err(e) => return Ok(Err(e)),
+            };
         if request.repo != repo {
             return Ok(Err(Error::RepositoryMismatch(HostRepo { repo })));
         }
