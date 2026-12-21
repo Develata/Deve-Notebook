@@ -6,7 +6,9 @@
 
 ## 1. What the model holds
 
-**Ops.** An op is `(id, author, intent, branch, dag, parents, auth_deps, kind)`, with `dag` one of `Text(doc)`, `Tree` and `Repo`. The v1 kinds are `Insert`, `Delete`, `Move`, `Undo` and `Revert`. A candidate may add kinds (§5). The model has its own op type, a superset of v1, because `TextOp` and `TreeOp` are closed.
+**Ops.** An op is `(id, rules, author, intent, branch, dag, parents, auth_deps, kind)`, with `dag` one of `Text(doc)`, `Tree` and `Repo`. The v1 kinds are `Insert`, `Delete`, `Move`, `Undo` and `Revert`. A candidate may add kinds (§5). The model has its own op type, a superset of v1, because `TextOp` and `TreeOp` are closed. An op has `rules = 2` iff its kind is new or some dependency has `rules = 2`. So no v1 op depends on a receipt (D31).
+
+**Rights** are a fixed table; signers and grants are not modelled. `A` has `TEXT`, `TREE`, `UNDO_OWN` on proposals and nothing on `MAIN`. `P` and `Q` have every capability everywhere, `ADOPT` included. `D`, a second device, has `UNDO_ANY` on `MAIN` without `ADOPT`.
 
 **Versions.** `past(o)` is `o`'s causal past over both dependency sets, `replay_past(o)` the one over `parents` alone. A *version* `V` is a finite set of ops closed under both.
 
@@ -16,13 +18,13 @@
 |---|---|---|
 | Semantics | Pure functions of `V`: visibility `vis_V(p, b)`, `view(V, b)`, undo state, FugueMax order, text, tree by sorted replay | `vis`, extra kinds |
 | Admission | A judge per replica that takes ops one at a time and reads only `past(o)`: branch rule, undo validity, capabilities, version-monotonic dependencies (D31) | rules for the extra kinds |
-| Commands | Functions from a replica's local version `K` to ops: propose, decline, adopt, restore, undo the agent, undo the adoption, edit `MAIN` | yes |
+| Commands | Functions from a replica's local version `K` to ops: propose, decline, adopt, restore, merge in full, undo the agent, undo the adoption, edit `MAIN` | yes |
 
 **Reuse visibility** (candidates 1, 2 and 4): `vis_V(p, MAIN)` holds iff `branch(p) = MAIN`, or some receipt `R ∈ V` has `src(R) = branch(p)` and `p ∈ closure(F(R))`. For a proposal `b`, `vis_V(p, b)` holds iff `branch(p) = b` or `vis_V(p, MAIN)`.
 
-**Two replicas.** A state is `(S₁, S₂)`: two versions, one per replica. A step runs one command at a replica or delivers one op whose dependencies are present. Replica 1 hosts the agent `A` and a second reviewer `Q`. Replica 2 hosts the person and reviewer `P`.
+**Two replicas.** A state is `(S₁, S₂)`: two versions, one per replica. A step runs one command at a replica or delivers one op whose dependencies are present. Replica 1 hosts the agent `A`, a second reviewer `Q` and the device `D`. Replica 2 hosts the person and reviewer `P`.
 
-**Ghost labels.** Properties read them; semantics never do. Each inserted character has a content label. A copy or a retyped character made by a candidate's own command inherits the label of its source. Each op has a role: base, agent, review or person.
+**Ghost labels.** Properties read them; semantics never do. Each inserted character has a content label. A copy or a retyped character made by a candidate's own command inherits the label of its source. Each op has the role of the command that wrote it: base, agent (copies of agent ops included), review (declines, whatever their form), control (restore, merge, undo the agent) or person.
 
 ## 2. Agreement with v1
 
@@ -43,21 +45,26 @@ Inputs are the `testkit` generators with undo, plus every history of up to 3 eve
 |---|---|---|
 | **P1** Convergence | For all `V`, `b`: (a) `view(V, b)` is closed under own-DAG parents; (b) every causal delivery order of `V` gives the same verdicts, and the incrementally kept `MAIN` equals the definition; (c) two characters visible in both `V` and `V′` have the same order in both. | (a) a receipt that adopts only `F`; (b) a judge that reads the replica's whole set, so that "closed" depends on arrival; (c) order by timestamp |
 | **P2** At most once | For all `V` and labels `ℓ`, at most one character labelled `ℓ` is visible on `MAIN(V)`. *Hypothesis:* the agent writes a unit again only if the design offers no other way to bring it (Q1). | r1; a closing receipt with a rewrite |
-| **P3** Person's edits survive | For all `V` and every person's op `m` on `MAIN` that is not undone: (insert) a character of `m` is hidden only by a `MAIN` op, or by a proposal op approved by some `z` with `m ∈ past(z)`; (delete) no label `m` deleted is visible; (move) if a proposal move places `m`'s node instead, the op that approved it has `m` in its past. | r2 item 9; a restore that retypes text |
-| **P4** Undo restores the base | Let `U` be the ops of "undo the agent" issued at `K`. In `K ∪ U` no agent label is visible, and a base or person's label is visible iff no effective person's edit on `MAIN` hides it. In every `V ⊇ K ∪ U`, an agent label visible on `MAIN(K)` shows again only through an op with `U` in its past. | r1 (`ab23`), r2 (`PP` for `PPQQ`) |
+| **P3** Person's edits survive | For all `V` and every person's op `m` on `MAIN` that is not undone: (insert) a character of `m` is hidden only by a person's op, or by an op approved by some `z` with `m ∈ past(z)`; (delete) no label `m` deleted is visible; (move) if a proposal move places `m`'s node instead, the op that approved it has `m` in its past. | r2 item 9; a restore that retypes text |
+| **P4** Undo restores the base | Let `U` be the ops of "undo the agent" issued at `K`. In `K ∪ U` no agent label is visible, and a base or person's label is visible iff no effective op with the person's role hides it. In every `V ⊇ K ∪ U`, an agent label visible on `MAIN(K)` shows again only through an op with `U` in its past. | r1 (`ab23`), r2 (`PP` for `PPQQ`) |
 | **P5** Author and approver | For all `V` and every proposal effect on `MAIN(V)` (a character shown, a base character hidden, a node placed): the author is the source op's, and the approvers are the signers of the `z ∈ V` that hold `ADOPT` and have the effect in `shown(z)` but not in `MAIN(past(z))`. That set is non-empty. | "the approver is the receipt's author", on a restored part |
-| **P6** Nothing lost silently | For all `V`, each proposal op in `V` is exactly one of adopted, declined (by whom) or pending, as a function of `V`. If it is pending, `adopt` at `V` gives valid ops that adopt it and keep every earlier decline. A character in `shown(R)` that a decline concurrent with `R` hides is reported as *disputed*. | a closing receipt |
-| **P7** No unseen content | For every `z` signed at `K`: `MAIN(K ∪ {z}) = shown(z)`, so the signed bytes determine what the reviewer saw. A `MAIN` op concurrent with `z` that breaks an approved run or its neighbours is then detectable from `V`. | a receipt without the reviewed `MAIN` heads (`dogr`) |
+| **P6** Nothing lost silently | For all `V`, each proposal op in `V` is exactly one of adopted, declined (by whom) or pending, as a function of `V`. If it is pending, `adopt` at `V` gives valid ops that adopt it and keep every earlier decline. *Dispute:* if a review op concurrent with `R` hides in `MAIN(V)` a character of `shown(R)`, the detector fires. | a closing receipt; a detector that ignores other reviewers' declines |
+| **P7** No unseen content | For every `z` signed at `K`: `MAIN(K ∪ {z}) = shown(z)`, so the signed bytes determine what the reviewer saw. *Interference:* let `C` be the `MAIN` ops of `V` concurrent with `z`. If an approved run and its two neighbours in `shown(z)` are not contiguous in `MAIN(past(z) ∪ {z} ∪ C)`, the detector fires. | a receipt without the reviewed `MAIN` heads; a detector without the gap rule (misses `dogr`) |
 | **P8** Rights | (a) Each command passes with its stated capabilities and fails with every strict subset. (b) An op that first shows a proposal effect on `MAIN` needs `ADOPT`. | `Revert` of a decline with an undo right only |
 
-P7's detector, and P6's *disputed*, hold by definition once their inputs are in `V`. The model checks the inputs, not the definitions.
+The two detectors read ops, not resulting text, so P6 and P7 can fail:
+
+- **dispute** fires iff `V` holds a decline concurrent with `R` whose targets meet `closure(F(R))`;
+- **interference** fires iff some op of `C`, judged in `past(z)`, breaks S2 §2.2's run or gap rule for an approved hunk.
+
+P7's first half can fail only with minimal `auth_deps`: with full dependencies `K = past(z)`.
 
 ## 4. Controls r1 and r2
 
 Both are encoded from their §B.6 text (`bd9c99359`, `ffba41f8a`) and must fail as recorded:
 
 - **r1:** `ab23` after undoing the agent (P4); both `x2` and its rewrite `y1` visible (P2); `ab1123` or `ab2311` by ID order.
-- **r2:** items 3, 4 (`EmptyUndo`), 5, 8 (both choices hidden), 9 and the paragraph start (`ab3112`).
+- **r2:** items 3, 4 (`EmptyUndo`), 5, 8 (both choices hidden), 9 (at adoption, and by a late restore) and the paragraph start (`ab3112`). Item 11 is Q4, item 12 is P1(a), and item 13 is scenario 9 with P8.
 
 ## 5. Candidates
 
@@ -65,11 +72,17 @@ Both are encoded from their §B.6 text (`bd9c99359`, `ffba41f8a`) and must fail 
 |---|---|---|---|---|
 | **C1** audit | `Decline{ops}` on the proposal | `{src, F, reviewed MAIN heads}`; later ones extend; none closes | `Revert`, with `ADOPT` | receipt, `ADOPT`, decline |
 | **C2** ordinary edits | The reviewer's own `Delete`, `Insert`, `Move` | as C1 | `Undo` of the reviewer's intent | receipt, `ADOPT` |
-| **C3a** linked copies | None: what is not copied is declined | Writes `MAIN` ops, each linked to its source. An `Undo` of the source's intent covers the copy. | Copy it later | linked ops, `ADOPT`, a changed undo rule |
+| **C3a** linked copies | None: a part of `closure(F)` that is not copied is declined | `{src, F, reviewed MAIN heads}`, plus new `MAIN` ops, each linked to its source. An `Undo` of the source's intent covers the copy. | Copy it later | receipt, `ADOPT`, linked ops, a changed undo rule |
 | **C3b** one identity | as C3a | as C3a; copies of one source character count as one character | as C3a | as C3a, plus a changed visibility rule |
 | **C4** one intent per part | v1 `Undo` of that part's intent, on the proposal | as C1 | v1 `Revert`, with `ADOPT` | receipt, `ADOPT` |
 
 - **C4 is added** because it is simpler: the host gives each part of an agent's edit its own intent, and v1's control ops do the rest. The price is that one agent action spans several intents, so undoing it takes several `Undo`s.
+- **Merge in full,** at any local `K`, including one that holds a decline without its receipt:
+  - C1 and C4: `Revert` every live decline in `K`, on the proposal if the decline is not yet on `MAIN`; then a receipt, if anything is pending;
+  - C2: `Undo` the intents of the receipts in `K`, as in r2; then a receipt;
+  - C3: copy every part without a copy in `K`.
+- **C3's author.** The approver is `author` and signer of a copy, and the link gives the author to display. With the agent as `author`, the approver's key would need a grant to write as the agent, which is r1's authorization failure.
+- **P6 part 7.** Under C1, C2 and C4 a `MAIN` op can take a proposal op as parent. Under C3 it cannot.
 - **Splitting.** C1 and C4 need the host to split an edit into parts. The model runs every agent edit both split and as one op, since a foreign signer may never split. C1 also runs with declines that name character ranges.
 - **C3 keeps node identity:** a copied creating move places the source's `NodeId`. Otherwise adopting a new document would change its `DocId`.
 
@@ -102,9 +115,10 @@ Each runs on every candidate, over every pair of sync prefixes, with minimal `au
 | Release | spike 4's commands: 1 decline, no withdrawal | 6 | 1.6 × 10⁶ |
 | Release | everything but edits, with 2 restores | 6 | 2.7 × 10⁶ |
 
-- **Order.** Histories are enumerated by length, so the first failure is a smallest one. Each history checks only the versions that contain its newest op.
+- **Total.** Six seeds and five candidates give at most 2.5 × 10⁸ release histories. The default tiers, with r1, r2 as well, give 6.4 × 10⁵. A history has 3 to 4 states `(S₁, S₂)` on average.
+- **Order.** Histories are enumerated depth-first with increasing `n`, without a visited set, so memory stays small and the first failure is a smallest one. Independent steps are taken in one fixed order. Each history checks only the versions that contain its newest op.
 - **Dependencies.** In these tiers an op names everything its replica holds, so a replica knows a prefix of the other's chain. One more run at `n = 3` uses minimal `auth_deps` and every closed subset.
-- **Cap.** Each run panics above 4 times its estimate. Release runs use at most 4 threads. Running time is not measured yet; if a tier takes over 30 minutes, I lower `n` and say so.
+- **Cap.** Each run panics above 4 times its estimate. Release runs use at most 4 threads. Running time is not measured yet. I measure the default total first, against one minute; if a tier is too slow, I lower `n` and say so.
 
 **Not covered:** three or more writing replicas, more than one document in the search, longer edits, the undo horizon (Q4), byte encoding, performance, and sync itself. A pass is a proof within the bounds only.
 
