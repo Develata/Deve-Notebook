@@ -23,6 +23,9 @@ pub(crate) const PARTS: usize = 64;
 pub struct HostLimits {
     /// Exactly the values returned by hello.
     pub wire: Limits,
+    /// Whether the host's engine accepts whole-text edits. Defaults to false and
+    /// is not advertised in the hello limits.
+    pub whole_text: bool,
     /// Simultaneous reservations, including disconnected jobs.
     pub connections: u32,
     /// Total bytes for the host decode peak and all connection reservations.
@@ -58,6 +61,7 @@ impl Default for HostLimits {
                 snapshot_bytes: 32 * MIB,
                 read_deadline_ms: 30_000,
             },
+            whole_text: false,
             connections: 4,
             connection_bytes: 192 * MIB,
             calls: 8,

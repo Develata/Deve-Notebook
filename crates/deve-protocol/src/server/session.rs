@@ -395,7 +395,7 @@ impl<H: Host> Session<H> {
         self.wrote |= p.method.class().is_write();
         let options = json::Options {
             window_min_bytes: self.reservation.limits().wire.window_min_bytes,
-            whole_text: false,
+            whole_text: self.reservation.limits().whole_text,
         };
         let mut scratch = json::Scratch::default();
         let call = match p.decode(options, &mut scratch) {
