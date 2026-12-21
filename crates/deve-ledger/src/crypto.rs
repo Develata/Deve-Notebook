@@ -89,6 +89,8 @@ pub fn verify_op(
     signer: &SignerKey,
     signature: &[u8; SIGNATURE_LEN],
 ) -> Result<(), Error> {
+    #[cfg(all(feature = "testkit", feature = "store"))]
+    crate::store::HookCounts::record_verification();
     verify_ed25519(&tagged(TAG_OP_SIG, body), signer, signature)
 }
 

@@ -40,7 +40,10 @@ pub(crate) fn sha256(parts: &[&[u8]]) -> [u8; 32] {
 /// framing are not hashed (§A.4), so every valid signature of one body gives
 /// one `OpId`.
 pub fn op_id(body: &[u8]) -> OpId {
-    OpId(sha256(&[TAG_OP_ID, body]))
+    let id = OpId(sha256(&[TAG_OP_ID, body]));
+    #[cfg(all(feature = "testkit", feature = "store"))]
+    crate::store::HookCounts::record_hash(id);
+    id
 }
 
 /// The `RepoId` of the repository descriptor `(root_key, nonce)` (§B.2).

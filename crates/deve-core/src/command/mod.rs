@@ -344,6 +344,12 @@ impl FramePlan for Plan<'_> {
         }
     }
 
+    fn advance(&self, id: OpId) {
+        if let Recipe::Edit(edit) = &self.recipe {
+            edit.advance(id);
+        }
+    }
+
     fn sign(&mut self, _: usize, body: &[u8]) -> std::result::Result<[u8; 64], DeviceSignError> {
         self.signer.sign_op_body(body)
     }

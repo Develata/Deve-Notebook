@@ -193,6 +193,8 @@ impl WriteNodes for Writer<'_, '_> {
         }
         self.rows
             .put(self.index.tables().1, &id.to_be_bytes(), &w.finish())?;
+        #[cfg(feature = "testkit")]
+        crate::store::crash::count_hook(|c| c.trie_nodes += 1);
         Ok(id)
     }
 

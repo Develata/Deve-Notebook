@@ -522,7 +522,12 @@ impl Versions {
     }
 
     pub(super) fn stored(&self, body: &[u8]) -> Result<Decoded> {
-        self.stored_with(body, Decoder::checked)
+        let decoded = self.stored_with(body, Decoder::checked)?;
+        #[cfg(feature = "testkit")]
+        if matches!(decoded.op.payload, deve_model::Payload::Grant(_)) {
+            super::crash::count_hook(|c| c.stored_grants += 1);
+        }
+        Ok(decoded)
     }
 
     pub(super) fn stored_admitted(&self, body: &[u8]) -> Result<AdmittedRow> {

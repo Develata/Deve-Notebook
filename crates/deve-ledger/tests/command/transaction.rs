@@ -1064,6 +1064,135 @@ fn command_late_range_error_rolls_back_wakes_and_parent() {
 }
 
 #[test]
+fn command_rechecks_the_planned_id_before_signing() {
+    struct Changing<'a>(&'a World, Cell<bool>);
+    impl FramePlan for Changing<'_> {
+        fn frame_count(&self) -> usize {
+            1
+        }
+        fn body(&self, _: usize) -> Result<Op> {
+            let mut op = self.0.get("c0").op.clone();
+            if self.1.replace(true) {
+                op.intent = IntentId::from_u64(999);
+            }
+            Ok(op)
+        }
+        fn sign(&mut self, _: usize, _: &[u8]) -> std::result::Result<[u8; 64], DeviceSignError> {
+            panic!("a changed body must never be signed")
+        }
+    }
+    let world = World::build();
+    let (_db, mut store) = Database::create();
+    deliver(&mut store, &world, &["g1"]);
+    let result = store.settle_command(request("D1", 1), repo("R1"), [1; 32], CLOCK, |_| {
+        Ok(Prepared::Plan {
+            plan: Changing(&world, Cell::new(false)),
+            detail: Detail::None.into(),
+        })
+    });
+    assert!(matches!(
+        result,
+        Err(StoreError::StoreCorrupt("command plan changed body"))
+    ));
+}
+
+#[test]
+fn command_grant_reuse_is_local_to_the_trial_and_absent_for_signed_entries() {
+    use deve_ledger::store::with_hook_counts;
+    let world = World::build();
+    let ops = [world.get("c0"), world.get("t0")];
+    let (_db, mut store) = Database::create();
+    let (_other, mut control) = Database::create();
+    for s in [&mut store, &mut control] {
+        s.set_shadow_oracle(false);
+        deliver(s, &world, &["g1"]);
+    }
+    let (answer, trial) =
+        with_hook_counts(|| command(&mut store, 1, prepare_plan(&ops, &Cell::new(0))).unwrap());
+    let [a, b] = ops.map(frame);
+    let (single, delivery) = with_hook_counts(|| entry(&mut control, request("D1", 1), &[&a, &b]));
+    let receipt = command_receipt(answer);
+    assert_eq!(receipt.state, ReceiptState::Committed);
+    assert_eq!(receipt.inline_ops, committed(single).inline_ops);
+    assert_eq!(trial.stored_grants, 1);
+    assert_eq!(delivery.stored_grants, 2);
+    let (next, fresh) = with_hook_counts(|| {
+        command(
+            &mut store,
+            2,
+            prepare_plan(&[world.get("tX")], &Cell::new(0)),
+        )
+        .unwrap()
+    });
+    assert_eq!(command_receipt(next).state, ReceiptState::Committed);
+    assert_eq!(fresh.stored_grants, 1);
+}
+
+#[test]
+fn command_grant_is_read_again_after_restore_and_checked_for_corruption() {
+    let world = World::build();
+    let mut truncated = frame(world.get("g1"));
+    truncated.pop();
+    for (wire, reason) in [
+        (truncated, "kept frame"),
+        (frame(world.get("g2")), "kept OpId"),
+    ] {
+        let (_db, mut store) = Database::create();
+        store.set_shadow_oracle(false);
+        deliver(&mut store, &world, &["g1"]);
+        let frames = [world.get("c0"), world.get("t0")];
+        let calls = Cell::new(0);
+        let Prepared::Plan { mut plan, detail } = prepare_plan(&frames, &calls) else {
+            unreachable!()
+        };
+        plan.fail = Some((1, DeviceSignError::SignRefused));
+        assert_eq!(
+            command(&mut store, 1, Prepared::Plan { plan, detail }).unwrap(),
+            CommandSettlement::SignerFailed(DeviceSignError::SignRefused)
+        );
+        assert_eq!(store.state(&frames[0].id).unwrap(), None);
+        // Same handle, request, grant ID and plan. The synthetic preparation
+        // never reads the grant. Only stage 10 can detect this change.
+        store.test_write_log(Target::Repository, 0, &wire).unwrap();
+        let retry = command(&mut store, 1, prepare_plan(&frames, &calls));
+        assert!(
+            matches!(retry, Err(StoreError::StoreCorrupt(found)) if found == reason),
+            "{retry:?}"
+        );
+        assert_eq!(calls.get(), 3);
+    }
+}
+
+#[test]
+fn command_grant_is_keyed_and_revocation_is_checked_again() {
+    let world = World::build();
+    let (_db, mut store) = Database::create();
+    deliver(&mut store, &world, &["g1", "g2", "c0", "t0"]);
+    // Two distinct signers and grants in a synthetic plan.
+    let mixed = [world.get("tX"), world.get("k1")];
+    let got = command_receipt(command(&mut store, 1, prepare_plan(&mixed, &Cell::new(0))).unwrap());
+    assert_eq!(got.state, ReceiptState::Committed);
+    // First use of g2 succeeds, then the revocation enters the next op's past.
+    let mut first = world.get("k1").op.clone();
+    first.parents = [world.id("k1")].into();
+    first.auth_deps = Frontier::root();
+    let first = signed(first, "K");
+    let mut last = first.op.clone();
+    last.parents = [first.id].into();
+    last.auth_deps = [world.id("r1")].into();
+    let last = signed(last, "K");
+    let frames = [&first, world.get("r1"), &last];
+    verify_rejection(
+        command(&mut store, 2, prepare_plan(&frames, &Cell::new(0))).unwrap(),
+        Code::UnauthorizedRevoked.name(),
+        Some(Failing {
+            index: 2,
+            op: Some(last.id),
+        }),
+    );
+}
+
+#[test]
 fn command_signer_failure_second_frame_restores_live_state() {
     signer_failure(1, DeviceSignError::SignRefused);
 }
