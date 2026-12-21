@@ -24,10 +24,38 @@ pub(crate) type Normalized = Vec<(u32, u32, u32, u32, String)>;
 
 #[cfg(feature = "testkit")]
 thread_local! {
-    /// The last edit's splices after the diff and the slide. A refusal's
-    /// detail does not show them all.
+    /// The last edit's splices after the diff and the slide, recorded only
+    /// while armed. A refusal's detail does not show them all.
     pub(crate) static NORMALIZED: std::cell::RefCell<Option<Normalized>> =
         const { std::cell::RefCell::new(None) };
+    static SPLICES_ARMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Record the splices of every later edit on this thread, and clear the last.
+#[cfg(feature = "testkit")]
+pub(crate) fn arm_splices() {
+    SPLICES_ARMED.set(true);
+    NORMALIZED.set(None);
+}
+
+/// Count the hook; copy the splices only when armed. Unarmed, as in a timed
+/// run, it must not allocate: a copy would add up to a request's size to the
+/// peak and allocation time to every edit.
+#[cfg(feature = "testkit")]
+fn record_splices(edits: &[Change<'_>]) {
+    if !SPLICES_ARMED.get() {
+        #[cfg(test)]
+        let _check = tests::unarmed_allocates_nothing();
+        deve_ledger::store::HookCounts::record_splices();
+        return;
+    }
+    deve_ledger::store::HookCounts::record_splices();
+    NORMALIZED.set(Some(
+        edits
+            .iter()
+            .map(|e| (e.index, e.pos, e.width(), e.last, e.text.into()))
+            .collect(),
+    ));
 }
 
 struct Base<'a> {
@@ -187,12 +215,7 @@ impl<'a> Context<'a, '_, '_> {
             }
         };
         #[cfg(feature = "testkit")]
-        NORMALIZED.set(Some(
-            edits
-                .iter()
-                .map(|e| (e.index, e.pos, e.width(), e.last, e.text.into()))
-                .collect(),
-        ));
+        record_splices(&edits);
         let changes = if same || edits.is_empty() {
             Changes::clean(edits)
         } else {

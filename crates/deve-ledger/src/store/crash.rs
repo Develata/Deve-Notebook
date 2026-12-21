@@ -284,6 +284,8 @@ pub struct HookCounts {
     pub fault_check: u64,
     /// Diff invocation counter updates.
     pub diff_calls: u64,
+    /// Edit splice hooks, armed or not (`Engine::test_arm_splices`).
+    pub splices: u64,
     /// Queries counted by the kernel across all replicas on this thread.
     pub order_in_slot: u64,
     /// Full-order rebuilds counted by the kernel on this thread.
@@ -294,6 +296,11 @@ impl HookCounts {
     /// Record the core diff counter at its call site.
     pub fn record_diff() {
         count_hook(|counts| counts.diff_calls += 1);
+    }
+
+    /// Record the core edit splice hook at its call site.
+    pub fn record_splices() {
+        count_hook(|counts| counts.splices += 1);
     }
 }
 

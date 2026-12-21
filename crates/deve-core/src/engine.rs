@@ -304,9 +304,15 @@ impl Engine {
         self.skip_commit_info = true;
     }
 
+    /// Record the splices of later `doc.edit`s on this thread, for
+    /// [`Self::test_take_splices`]. Unarmed, edits only count the hook.
+    pub fn test_arm_splices(&mut self) {
+        crate::command::arm_splices();
+    }
+
     /// Take the splices the last `doc.edit` on this thread reached after the
     /// diff and the slide: index, position, length, last start, text. `None` if
-    /// it was refused before them.
+    /// it was refused before them, or if recording is not armed.
     pub fn test_take_splices(&mut self) -> Option<crate::command::Normalized> {
         crate::command::NORMALIZED.take()
     }

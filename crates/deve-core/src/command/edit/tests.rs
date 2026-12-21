@@ -1,4 +1,7 @@
 //! Private probes so neither failure injection nor diagnostics enlarge Engine.
+#[cfg(feature = "testkit")]
+#[path = "../../../../deve-ledger/tests/common/allocations.rs"]
+mod allocations;
 #[path = "../../../../deve-ledger/tests/common/mod.rs"]
 mod common;
 #[path = "../../../../deve-ledger/tests/support/mod.rs"]
@@ -21,6 +24,87 @@ thread_local! {
     pub(super) static BAD_LENGTH: Cell<bool> = const { Cell::new(false) };
     pub(super) static QUERIES: Cell<usize> = const { Cell::new(0) };
     static SIGNED: Cell<usize> = const { Cell::new(0) };
+    static UNARMED_CHECKS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// The unarmed splice hook's own extent must not allocate or free.
+#[cfg(feature = "testkit")]
+pub(super) fn unarmed_allocates_nothing() -> impl Drop {
+    struct Check(allocations::Counts);
+    impl Drop for Check {
+        fn drop(&mut self) {
+            if !std::thread::panicking() {
+                let after = allocations::snapshot();
+                assert_eq!(
+                    after.allocations, self.0.allocations,
+                    "unarmed hook allocated"
+                );
+                assert_eq!(after.frees, self.0.frees, "unarmed hook freed memory");
+            }
+        }
+    }
+    UNARMED_CHECKS.set(UNARMED_CHECKS.get() + 1);
+    Check(allocations::snapshot())
+}
+
+#[cfg(feature = "testkit")]
+fn edit_once(e: &mut Engine, doc: DocId, base: CommandBase) {
+    let r = RequestV1::command(
+        repo("R1"),
+        actor("P"),
+        Command::DocEdit {
+            doc,
+            base,
+            input: EditInput::Splices(vec![Splice {
+                pos: 1,
+                len: 0,
+                text: "x",
+            }]),
+            merge: false,
+        },
+    )
+    .unwrap();
+    let s = e.open_session(key("D2")).unwrap();
+    assert!(matches!(
+        e.command(&s, [1; 16], &r).unwrap(),
+        CommandAnswer::Settled(CommandSettlement::Settled {
+            commit: Some(_),
+            ..
+        })
+    ));
+}
+
+/// Unarmed, an edit counts the splice hook and copies nothing; armed, it
+/// records the splices for the test to take.
+#[cfg(feature = "testkit")]
+#[test]
+fn splice_hook_copies_only_when_armed() {
+    setup(vec![], |e, doc, base| {
+        let checks = UNARMED_CHECKS.get();
+        let ((), counts) = crate::with_hook_counts(|| edit_once(e, doc, base));
+        assert_eq!(counts.splices, 1);
+        assert_eq!(
+            UNARMED_CHECKS.get(),
+            checks + 1,
+            "the unarmed path ran its check"
+        );
+        assert_eq!(e.test_take_splices(), None, "unarmed edits record nothing");
+    });
+    setup(vec![], |e, doc, base| {
+        e.test_arm_splices();
+        let checks = UNARMED_CHECKS.get();
+        let ((), counts) = crate::with_hook_counts(|| edit_once(e, doc, base));
+        assert_eq!(counts.splices, 1);
+        assert_eq!(UNARMED_CHECKS.get(), checks, "armed edits skip the check");
+        let splices = e
+            .test_take_splices()
+            .expect("armed edits record their splices");
+        assert_eq!(splices.len(), 1);
+        assert_eq!(
+            (splices[0].1, splices[0].2, splices[0].4.as_str()),
+            (1, 0, "x")
+        );
+    });
 }
 
 struct Device;

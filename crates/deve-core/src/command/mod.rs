@@ -22,7 +22,7 @@ use deve_model::{
     SignerKey, Target,
 };
 #[cfg(feature = "testkit")]
-pub(crate) use edit::{NORMALIZED, Normalized};
+pub(crate) use edit::{NORMALIZED, Normalized, arm_splices};
 
 /// The device adds the op signature domain tag to the bare canonical body.
 pub trait DeviceSigner {
