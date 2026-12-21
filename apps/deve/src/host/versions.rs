@@ -113,7 +113,10 @@ impl Versions {
         })
     }
 
-    /// Register a standalone set. Input order and duplicates do not matter.
+    /// Register a standalone set. Input order and duplicates do not matter, so
+    /// this is no substitute for the check that `frontier.finish` makes: an
+    /// upload that is not strictly increasing is `InvalidParams` before it
+    /// reaches the registry.
     pub fn register(&mut self, ids: Box<[OpId]>) -> Result<Held, VersionError> {
         self.register_pinned(ids, &[])
     }
@@ -135,9 +138,8 @@ impl Versions {
         }
         let count = u32::try_from(ids.len()).map_err(|_| VersionError::TooWide)?;
         let fingerprint = fingerprint(&ids);
-        if let Some(i) = self.find(|e| e.held.fingerprint == fingerprint && e.ids == ids) {
-            self.touch(i);
-            return Ok(self.entry(i).held);
+        if let Some(held) = self.reuse(fingerprint, &ids) {
+            return Ok(held);
         }
 
         let bytes = size_of_val(&*ids);
@@ -188,6 +190,27 @@ impl Versions {
             }
         }
         false
+    }
+
+    /// The live set equal to `ids`, which must be strictly increasing, marked
+    /// most recent. It allocates nothing: a continuation that names its version
+    /// by heads finds the ref and fingerprint to carry on without a `Box`.
+    pub fn find_set(&mut self, ids: &[OpId]) -> Option<Held> {
+        self.reuse(fingerprint(ids), ids)
+    }
+
+    /// What a live ref names, marked most recent. A continuation compares its
+    /// token's version fingerprint with this one, at no hashing cost.
+    pub fn held(&mut self, fref: FrontierRef) -> Option<Held> {
+        let i = self.find(|e| e.held.fref == fref)?;
+        self.touch(i);
+        Some(self.entry(i).held)
+    }
+
+    fn reuse(&mut self, fingerprint: Digest, ids: &[OpId]) -> Option<Held> {
+        let i = self.find(|e| e.held.fingerprint == fingerprint && *e.ids == *ids)?;
+        self.touch(i);
+        Some(self.entry(i).held)
     }
 
     /// Resolve a ref and mark it most recent. None means FrontierRefExpired.
@@ -309,6 +332,94 @@ mod tests {
         assert_eq!(v.remaining, 0);
         assert_eq!(v.lookup(held.fref), Some([a, b].as_slice()));
         assert_eq!(v.register(Box::new([a, b])).unwrap(), held);
+    }
+
+    /// The refs from oldest to newest, walking the links both ways. The links
+    /// must agree with each other and hold exactly the live entries.
+    fn chain(v: &Versions) -> Vec<FrontierRef> {
+        let mut forward = Vec::new();
+        let mut at = v.oldest;
+        while let Some(i) = at {
+            assert!(forward.len() <= v.slots.len(), "cycle");
+            forward.push(v.entry(i).held.fref);
+            at = v.slots[i].newer;
+        }
+        let mut backward = Vec::new();
+        let mut at = v.newest;
+        while let Some(i) = at {
+            assert!(backward.len() <= v.slots.len(), "cycle");
+            backward.push(v.entry(i).held.fref);
+            at = v.slots[i].older;
+        }
+        backward.reverse();
+        assert_eq!(forward, backward);
+        let live = v.slots.iter().filter(|s| s.entry.is_some()).count();
+        assert_eq!(forward.len(), live);
+        forward
+    }
+
+    #[test]
+    fn the_lru_links_survive_head_tail_and_sole_evictions() {
+        // The only entry is both ends of the chain.
+        let mut v = cache(1, 10);
+        let a = v.register(ids(&[1])).unwrap();
+        assert_eq!(chain(&v), [a.fref]);
+        let b = v.register(ids(&[2])).unwrap();
+        assert_eq!(chain(&v), [b.fref]);
+        let c = v.register(ids(&[3])).unwrap();
+        assert_eq!(chain(&v), [c.fref]);
+        // The newest entry goes when the response pins every older one.
+        let mut v = cache(3, 100);
+        let a = v.register(ids(&[1])).unwrap();
+        let b = v.register(ids(&[2])).unwrap();
+        let c = v.register(ids(&[3])).unwrap();
+        assert_eq!(chain(&v), [a.fref, b.fref, c.fref]);
+        assert!(v.lookup(a.fref).is_some());
+        assert_eq!(chain(&v), [b.fref, c.fref, a.fref]);
+        let d = v.register_pinned(ids(&[4]), &[b.fref, c.fref]).unwrap();
+        assert_eq!(chain(&v), [b.fref, c.fref, d.fref]);
+        // Then the oldest, and the middle one.
+        let e = v.register_pinned(ids(&[5]), &[c.fref, d.fref]).unwrap();
+        assert_eq!(chain(&v), [c.fref, d.fref, e.fref]);
+        let f = v.register_pinned(ids(&[6]), &[c.fref, e.fref]).unwrap();
+        assert_eq!(chain(&v), [c.fref, e.fref, f.fref]);
+        assert_eq!(v.held(c.fref), Some(c));
+        assert_eq!(chain(&v), [e.fref, f.fref, c.fref]);
+    }
+
+    #[test]
+    fn a_set_has_strictly_increasing_unique_ids() {
+        let mut v = cache(4, 20);
+        let (a, b) = (OpId::from_u64(1), OpId::from_u64(2));
+        let plain = v.register(Box::new([a, b])).unwrap();
+        for dup in [
+            Box::new([a, a, b]) as Box<[OpId]>,
+            Box::new([a, b, b]),
+            Box::new([b, a, a, b]),
+        ] {
+            assert_eq!(v.register(dup), Ok(plain));
+        }
+        let one = v.register(Box::new([a, a])).unwrap();
+        assert_eq!(one.count, 1);
+        assert_eq!(v.lookup(one.fref), Some([a].as_slice()));
+        assert_eq!(one.fingerprint, fingerprint(&[a]));
+        assert_eq!(v.remaining, 20 * size_of::<OpId>() - 3 * size_of::<OpId>());
+    }
+
+    #[test]
+    fn a_ref_or_a_set_found_by_heads_is_made_recent() {
+        let mut v = cache(2, 10);
+        let a = v.register(ids(&[1])).unwrap();
+        let b = v.register(ids(&[2])).unwrap();
+        assert_eq!(v.held(a.fref), Some(a));
+        assert_eq!(chain(&v), [b.fref, a.fref]);
+        assert_eq!(v.find_set(&ids(&[2])), Some(b));
+        assert_eq!(chain(&v), [a.fref, b.fref]);
+        assert_eq!(v.find_set(&ids(&[3])), None);
+        assert_eq!(v.held([9; 16]), None);
+        assert_eq!(chain(&v), [a.fref, b.fref]);
+        v.register(ids(&[3])).unwrap();
+        assert_eq!(v.held(a.fref), None);
     }
 
     #[test]

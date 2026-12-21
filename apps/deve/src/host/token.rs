@@ -496,6 +496,44 @@ mod tests {
         assert_eq!(read(History(H, OP, 4, 0)).encode(), Err(Damaged));
     }
 
+    const SHAPES: [PageShape; 5] = [
+        PageShape::TreeList,
+        PageShape::TreeResolve,
+        PageShape::View,
+        PageShape::Anchor,
+        PageShape::History,
+    ];
+
+    #[test]
+    fn every_prefix_and_flip_is_damaged_under_every_decoder() {
+        let tokens = [
+            live(None).encode(),
+            ALIAS_PAGE.encode(),
+            read(TreeList("a".into(), NODE)).encode().unwrap(),
+            read(History(H, OP, 2, 1)).encode().unwrap(),
+        ];
+        for bytes in &tokens {
+            let all = |t: &[u8]| {
+                let mut found = vec![LiveCursor::decode(t).err(), AliasPage::decode(t).err()];
+                found.extend(SHAPES.map(|shape| ReadPage::decode(t, shape).err()));
+                found
+            };
+            // No decoder panics on a short input, and a short input is never
+            // taken for another kind: the length gate and the checksum come
+            // before the kind.
+            for end in 0..bytes.len() {
+                assert!(all(&bytes[..end]).iter().all(|e| *e == Some(Damaged)));
+            }
+            // One flipped bit is damage for the token's own decoder and for
+            // every other one: the checksum is judged before the kind.
+            for i in 0..bytes.len() {
+                let mut bad = bytes.clone();
+                bad[i] ^= 1;
+                assert!(all(&bad).iter().all(|e| *e == Some(Damaged)), "byte {i}");
+            }
+        }
+    }
+
     #[test]
     fn byte_length_and_utf8_for_names() {
         for name in ["a".to_owned(), "树".repeat(85)] {
