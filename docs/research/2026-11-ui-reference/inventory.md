@@ -172,7 +172,21 @@ Penpot 参考稿的文字版：每块界面有哪些控件、触发什么动作�
 
 **许可证**：winc 自 0.2.0 起为 GPL-3.0-or-later，本仓库是 MIT。只从 `v0.1.970`（提交 `b16b8282d8cbdbe6b7a2ec3e5e1d893231bf9fdf`，Apache-2.0）移植，不打开后来版本的对应源码照写。第一次移植时，在同一提交里随仓库附上 Apache-2.0 全文与 winc 的 NOTICE，改动过的文件注明已修改，并在模块头写明来源提交与路径。其余按 roadmap“旧代码复用”的规则：逐项移植、带测试，不整体搬运。winc 用 pulldown-cmark 和自己的渲染层，本仓库用 comrak 与 cosmic-text，所以能搬的主要是交互逻辑与测试用例，绘制和解析要重写。
 
-桌面栈仍按 ADR 0020；winc 的 UI 框架 CPUI 不在借鉴范围内。
+### 自绘外壳的设计参考【定 D88】
+
+桌面栈仍按 ADR 0020。CPUI 和其他自绘界面框架都不作依赖；只学设计，做到对应部分时可以读它们的实现。它们的组件和各自的布局、状态、动画绑在一起，所以不单拆组件来搬。
+
+| 什么时候看 | 看什么 | 位置 |
+|---|---|---|
+| 6a 组字接口与输入探针 | Windows、X11、Android、iOS 怎样把系统输入法接成同一套组字事件，以及它的测试情形 | CPUI `v0.4.3`：`crates/cpui/src/platform/windows/ime.rs`、`linux/xim.rs`、`android.rs`（配 `crates/cpui/android/java/`）、`apple/text_field.rs`；`crates/cpui/tests/integration/ime.rs` |
+| 6a，以及浏览器形态（O2） | iOS 的文本输入；canvas 界面在浏览器里怎样组字 | GPUI：`crates/gpui_platform_ios/src/ios/text_input.rs`、`crates/gpui_platform_web/src/ime_mirror.rs` |
+| 6b 外壳 | 弹出层、菜单、目录树、虚拟列表、提示的交互细节；焦点去向与读屏的测试 | CPUI `v0.4.3`：`crates/cpui/src/ui/`、`crates/cpui/tests/integration/`；组件目录 https://cpui.io/zh-cn/components/ |
+| 6b 外壳 | 可停靠面板、分栏的布局与拖动 | GPUI Kit：`crates/base/src/dock/` |
+
+- 版本（2026-12-21 查）：CPUI `v0.4.3`（`1ae45c625a4f63c00e7c4814a406711393dda7bc`）、GPUI `a923622dad256b17ee2b95f64d7d847f510754cd`、GPUI Kit `583d0e22bb34e6f215dc55a0c04407766da0ef38`，三者的源码都是 Apache-2.0。这里只核对了许可证与文件位置，还没有运行，也没有评估代码质量。
+- 与本仓库的差别：CPUI 是即时模式，用自己的文字引擎；Android 输入法靠 Java 源码，而 ADR 0020 的目标是不写 Java；浏览器不在它的支持范围内。
+- 其他好的自绘外壳同样可以参考，用到时先查许可证，再加进这张表。GPL 的不对着源码照写，包括 Zed 编辑器本体和 0.2.0 起的 winc。
+- 确实要移植某一段代码时，写进当时的工作项，并按上面 winc 那条附上许可证与 NOTICE、写明来源。
 
 ## 需要逐个画出的状态
 
