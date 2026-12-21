@@ -11,9 +11,10 @@ use crate::rules::{OpHeader, OpKind, Probes};
 use crate::{Decoded, Level, State, parse_frame};
 use deve_model::{ActorId, Frontier, Grant, NodeKind, Op, OpId, Payload};
 use redb::ReadableTable;
-use std::borrow::Borrow;
+use std::borrow::{Borrow, Cow};
 #[cfg(feature = "testkit")]
-use std::cell::{Cell, OnceCell};
+use std::cell::Cell;
+use std::cell::OnceCell;
 #[cfg(feature = "testkit")]
 use std::collections::HashSet;
 
@@ -31,7 +32,12 @@ pub(super) fn kept_body(value: &[u8]) -> Result<&[u8]> {
     Ok(frame.body)
 }
 
+// A product plan signs against one grant. Keep only that immutable payload,
+// never a membership, revocation or authorization result.
+pub(super) type GrantCache = OnceCell<(OpId, Grant)>;
+
 pub(super) struct Context<'a, T> {
+    grant: Option<&'a GrantCache>,
     rows: &'a Rows<T>,
     versions: &'a Versions,
     id: OpId,
@@ -49,6 +55,7 @@ pub(super) struct Context<'a, T> {
 impl<'a, T: ReadableTable<Key, Value>> Context<'a, T> {
     pub(super) fn new(rows: &'a Rows<T>, versions: &'a Versions, id: OpId, op: &'a Op) -> Self {
         Self {
+            grant: None,
             rows,
             versions,
             id,
@@ -62,6 +69,11 @@ impl<'a, T: ReadableTable<Key, Value>> Context<'a, T> {
             #[cfg(feature = "testkit")]
             replay: OnceCell::new(),
         }
+    }
+
+    pub(super) fn with_grant(mut self, grant: Option<&'a GrantCache>) -> Self {
+        self.grant = grant;
+        self
     }
 
     #[cfg(feature = "testkit")]
@@ -223,13 +235,21 @@ impl<T: ReadableTable<Key, Value>> Probes for Context<'_, T> {
     }
 
     fn grant(&self, id: &OpId) -> Result<Option<impl Borrow<Grant>>> {
+        if let Some((key, grant)) = self.grant.and_then(OnceCell::get)
+            && key == id
+        {
+            return Ok(Some(Cow::Borrowed(grant)));
+        }
         if !self.header(id)?.is_some_and(|h| h.kind == OpKind::Grant) {
             return Ok(None);
         }
-        match self.admitted(id)?.payload {
-            Payload::Grant(grant) => Ok(Some(grant)),
-            _ => Err(StoreError::StoreCorrupt("grant header")),
+        let Payload::Grant(grant) = self.admitted(id)?.payload else {
+            return Err(StoreError::StoreCorrupt("grant header"));
+        };
+        if let Some(cache) = self.grant.filter(|cache| cache.get().is_none()) {
+            return Ok(Some(Cow::Borrowed(&cache.get_or_init(|| (*id, grant)).1)));
         }
+        Ok(Some(Cow::Owned(grant)))
     }
 
     fn in_ledger_past(&self, op: &OpId, id: &OpId) -> Result<bool> {

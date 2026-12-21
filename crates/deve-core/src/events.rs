@@ -89,7 +89,8 @@ impl CommitEvent {
     pub(crate) fn from_commit(commit: &CommitInfo, views: Vec<ViewChanges>) -> Self {
         Self {
             position: commit.position(),
-            admissions: commit.admissions.clone(),
+            // Interest attaches admissions only if the event will be sent.
+            admissions: Vec::new(),
             reset: false,
             views,
         }
@@ -159,7 +160,12 @@ impl Interest {
         self.0.iter().map(|listener| listener.key).collect()
     }
 
-    pub(crate) fn publish(&mut self, event: CommitEvent) {
+    pub(crate) fn publish(&mut self, mut event: CommitEvent, commit: &CommitInfo) {
+        if self.0.is_empty() {
+            return;
+        }
+        // The command answer retains its Vec. All listeners share one copy.
+        event.admissions = commit.admissions.clone();
         let event = Arc::new(event);
         self.0
             .retain(|listener| listener.sender.send(event.clone()).is_ok());

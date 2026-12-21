@@ -194,6 +194,18 @@ impl Drop for Phase {
 /// without store-metrics.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct HookCounts {
+    /// Canonical op bodies encoded.
+    pub op_encodings: u64,
+    /// OpId hashes, including stored rows and replica replay.
+    pub op_id_hashes: u64,
+    /// Successfully decoded stored grants.
+    pub stored_grants: u64,
+    /// Command signatures returned by the device.
+    pub signatures: u64,
+    /// Calls to verify_op.
+    pub verifications: u64,
+    /// New nodes written across both reach indexes.
+    pub trie_nodes: u64,
     /// Original crash barrier calls.
     pub barriers: u64,
     /// Begin and End calls, counted separately.
@@ -291,6 +303,33 @@ pub struct HookCounts {
 }
 
 impl HookCounts {
+    pub(crate) fn record_encoding() {
+        count_hook(|c| c.op_encodings += 1);
+    }
+
+    pub(crate) fn record_verification() {
+        count_hook(|c| c.verifications += 1);
+    }
+
+    pub(crate) fn record_hash(id: deve_model::OpId) {
+        HOOKS.with_borrow_mut(|h| {
+            h.counts.op_id_hashes += 1;
+            if let Some(ids) = &mut h.hashed {
+                ids.push(id);
+            }
+        });
+    }
+
+    /// Also capture the actual IDs for a small workload, so hashes of
+    /// new bodies can be distinguished from grants and history replay.
+    pub fn with_op_ids<T>(run: impl FnOnce() -> T) -> (T, Vec<deve_model::OpId>) {
+        scoped(
+            |h| &mut h.hashed,
+            Some(Vec::new()),
+            || (run(), HOOKS.with_borrow_mut(|h| h.hashed.take().unwrap())),
+        )
+    }
+
     /// Record the core diff counter at its call site.
     pub fn record_diff() {
         count_hook(|counts| counts.diff_calls += 1);
@@ -326,6 +365,7 @@ struct Hooks {
     crash: CrashHooks,
     points: Option<Points>,
     counts: HookCounts,
+    hashed: Option<Vec<deve_model::OpId>>,
     kernel_snapshot: (u64, u64),
 }
 

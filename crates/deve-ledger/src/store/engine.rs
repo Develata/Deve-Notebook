@@ -7,7 +7,7 @@ use super::commits::{Commit, CommitInfo};
 use super::disk::{self, Key, OpRecord, Rows, Tab, Value, WriteRows};
 use super::hot::{Hot, ReturnedText, WorkingText};
 use super::lifecycle::Versions;
-use super::probes::{Context, decode_kept, dependencies, kept_body};
+use super::probes::{Context, GrantCache, decode_kept, dependencies, kept_body};
 use super::replay::IndexedReplayPast;
 use super::{Clock, DeliveryBudget, Limits, Result, StoreError};
 use crate::decode::AdmittedRow;
@@ -149,6 +149,16 @@ impl<'a, 'db> Engine<'a, 'db> {
         frame: Frame<'_>,
         clock: Clock<'_>,
     ) -> Result<(Option<OpId>, Response)> {
+        self.deliver_with_grant(wire, frame, clock, None)
+    }
+
+    pub(super) fn deliver_with_grant(
+        &mut self,
+        wire: &[u8],
+        frame: Frame<'_>,
+        clock: Clock<'_>,
+        grant: Option<&GrantCache>,
+    ) -> Result<(Option<OpId>, Response)> {
         let Decoded { id, op } = match self.settings.versions.incoming(frame.body) {
             Ok(decoded) => decoded,
             Err(e) if e.is_copy_refused() => return Ok((None, Response::CopyRefused(e))),
@@ -157,7 +167,7 @@ impl<'a, 'db> Engine<'a, 'db> {
         if let Err(e) = check_binding(&op, &self.settings.repo, &self.settings.root) {
             return Ok((Some(id), Response::Rejected(e)));
         }
-        let answer = self.deliver_bound(wire, frame, id, op, clock)?;
+        let answer = self.deliver_bound(wire, frame, id, op, clock, grant)?;
         Ok((Some(id), answer))
     }
 
@@ -168,6 +178,7 @@ impl<'a, 'db> Engine<'a, 'db> {
         id: OpId,
         op: Op,
         clock: Clock<'_>,
+        grant: Option<&GrantCache>,
     ) -> Result<Response> {
         if let Some(record) = self.rows.record(&id)? {
             let value = self.rows.frame(&id, &record)?;
@@ -202,7 +213,7 @@ impl<'a, 'db> Engine<'a, 'db> {
             received: clock(),
         };
         let stored_frame = bytes::value(wire);
-        let (state, level) = self.judge(id, &op)?;
+        let (state, level) = self.judge(id, &op, grant)?;
         record.state = state;
         if state == State::Admitted {
             self.admit(id, &op, &mut record, level, &stored_frame)?;
@@ -215,11 +226,16 @@ impl<'a, 'db> Engine<'a, 'db> {
         self.rows.put(Tab::Ops, &id.0, &record.encode())?;
         let mut queue = BTreeSet::new();
         self.wake(id, state, &mut queue)?;
-        self.settle(queue)?;
+        self.settle(queue, grant)?;
         Ok(Response::New(state))
     }
 
-    fn judge(&mut self, id: OpId, op: &Op) -> Result<(State, Option<Level>)> {
+    fn judge(
+        &mut self,
+        id: OpId,
+        op: &Op,
+        grant: Option<&GrantCache>,
+    ) -> Result<(State, Option<Level>)> {
         #[cfg(feature = "testkit")]
         let _phase = Point::JudgmentBegin.enter();
         #[cfg(feature = "testkit")]
@@ -240,7 +256,7 @@ impl<'a, 'db> Engine<'a, 'db> {
         } else {
             None
         };
-        let cx = Context::new(&self.rows, self.settings.versions, id, op);
+        let cx = Context::new(&self.rows, self.settings.versions, id, op).with_grant(grant);
         #[cfg(feature = "testkit")]
         let cx = cx.observed(observations);
         let level = match rules::before_apply(&cx, &id, op, &self.settings.root)? {
@@ -428,7 +444,7 @@ impl<'a, 'db> Engine<'a, 'db> {
         Ok(())
     }
 
-    fn settle(&mut self, mut queue: BTreeSet<OpId>) -> Result<()> {
+    fn settle(&mut self, mut queue: BTreeSet<OpId>, grant: Option<&GrantCache>) -> Result<()> {
         while let Some(id) = queue.pop_first() {
             #[cfg(feature = "testkit")]
             let woken = self.woken.remove(&id);
@@ -449,7 +465,7 @@ impl<'a, 'db> Engine<'a, 'db> {
                 return Err(StoreError::StoreCorrupt("pending OpId"));
             }
             let op = &decoded.op;
-            let (state, level) = self.judge(id, op)?;
+            let (state, level) = self.judge(id, op, grant)?;
             if state == record.state {
                 continue;
             }
@@ -492,7 +508,7 @@ impl<'a, 'db> Engine<'a, 'db> {
                 queue.insert(id);
             }
         }
-        self.settle(queue)
+        self.settle(queue, None)
     }
 
     pub(super) fn finish(

@@ -545,3 +545,86 @@ fn diff_boundaries_enclose_scalar_reads_and_buffer_lifetimes() {
         );
     }
 }
+
+#[test]
+fn command_write_work() {
+    use deve_ledger::store::HookCounts;
+    let three = &[(0, 0, "x"), (1, 0, "y"), (2, 0, "z")][..];
+    for (splices, q, resident, nodes) in [
+        (three, 3, false, 0),
+        (&three[..1], 1, false, 0),
+        // Replace siblings fork the chain.
+        (&[(1, 1, "z")], 2, false, 3),
+        (three, 3, true, 0),
+    ] {
+        let (db, b) = seed_db("abc");
+        let mut store = Store::open(
+            db.0.path(),
+            repo("R1"),
+            Options {
+                replica_budget: 1 << 22,
+                ..Options::default()
+            },
+            CLOCK,
+        )
+        .unwrap();
+        store.set_shadow_oracle(false);
+        let mut e = Engine::new(
+            store,
+            db.0.path(),
+            if resident { 1 << 22 } else { 0 },
+            Box::new(Signer("K")),
+            Box::new(|| Some(1000)),
+        )
+        .unwrap();
+        let session = e.open_session(key("K")).unwrap();
+        // Warm the judging replica independently of the core view.
+        let warm = request(Command::DocEdit {
+            doc: doc(),
+            base: at(b, 499),
+            merge: false,
+            input: list(&[(3, 0, "!")]),
+        });
+        let head = receipt(run_in(&mut e, &session, [1; 16], &warm)).inline_ops[0].id;
+        if resident {
+            assert_eq!(read(&mut e).text, "abc!");
+        }
+        assert_eq!(
+            e.test_cache_state(MAIN, Scope::Document(doc())).is_some(),
+            resident
+        );
+        let r = edit(head, false, splices);
+        let grant = id(&fixture("gH"));
+        let ((answer, hashed), c) =
+            with_hook_counts(|| HookCounts::with_op_ids(|| run_in(&mut e, &session, [2; 16], &r)));
+        let got = receipt(answer);
+        assert_eq!(got.state, ReceiptState::Committed);
+        assert_eq!(got.op_count, q);
+        let hashes = |id| hashed.iter().filter(|&&h| h == id).count() as u64;
+        assert_eq!(c.op_encodings, 3 * q);
+        assert_eq!((c.signatures, c.verifications, c.trie_nodes), (q, q, nodes));
+        // The cut selects one grant independently of the writer trial.
+        assert_eq!((c.stored_grants, hashes(grant)), (2, 2));
+        let per_op = 4 + u64::from(resident);
+        assert_eq!(got.inline_ops.len() as u64, q);
+        for op in &got.inline_ops {
+            assert!(op.new);
+            assert_eq!(hashes(op.id), per_op);
+        }
+        // Without a live view preparation replays the two historical rows.
+        let replay = u64::from(!resident);
+        assert_eq!((hashes(b), hashes(head)), (replay, replay));
+        assert_eq!(c.op_id_hashes, q * per_op + 2 + 2 * replay);
+    }
+}
+
+#[test]
+fn one_byte_insert_fits_the_initial_buffer() {
+    let mut op = world().get("tX").op.clone();
+    op.payload = ins(0, "x");
+    let before = allocations::snapshot();
+    let body = encode(&op);
+    let after = allocations::snapshot();
+    assert_eq!(body.len(), 246);
+    assert_eq!(after.allocations - before.allocations, 1);
+}

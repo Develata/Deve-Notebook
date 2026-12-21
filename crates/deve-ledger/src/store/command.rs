@@ -9,7 +9,7 @@ use super::commits::CommitInfo;
 use super::disk::{Tab, WriteRows};
 use super::engine::{Engine, Settings, TrialEffects};
 use super::lifecycle::Versions;
-use super::probes::{decode_kept, dependencies};
+use super::probes::{GrantCache, decode_kept, dependencies};
 use super::settlement::{request_lookup, settlement_answer};
 use super::{Clock, Result, Settlement, Store, StoreError, WriteOutcome, immediate, requests};
 use crate::{Hold, MAX_BODY_LEN, Response, State, encode, encode_frame, op_id, parse_frame};
@@ -36,6 +36,10 @@ pub trait FramePlan {
 
     /// Regenerate one body without signing it.
     fn body(&self, index: usize) -> Result<Op>;
+
+    /// Advance a streaming plan with the ID the writer computed for the
+    /// preceding body. Called before requesting the next body on either pass.
+    fn advance(&self, _id: OpId) {}
 
     /// Sign the supplied canonical body for this occurrence.
     fn sign(&mut self, index: usize, body: &[u8])
@@ -463,6 +467,7 @@ struct Failure {
 }
 
 struct Trial {
+    grant: GrantCache,
     occurrences: Vec<(OpId, Tag)>,
     rejection: Option<Failure>,
 }
@@ -489,10 +494,12 @@ impl Trial {
                 return Err(StoreError::StoreCorrupt("command plan body length"));
             }
             let id = op_id(&body);
+            plan.advance(id);
             earlier.insert(id);
             occurrences.push((id, Tag::Planned));
         }
         Ok(Self {
+            grant: GrantCache::new(),
             occurrences,
             rejection: None,
         })
@@ -509,6 +516,7 @@ impl Trial {
             if op_id(&body) != *id {
                 return Err(StoreError::StoreCorrupt("command plan changed body"));
             }
+            plan.advance(*id);
             #[cfg(feature = "testkit")]
             let sign = Point::SignBegin.enter();
             let signature = match plan.sign(index, &body) {
@@ -516,11 +524,14 @@ impl Trial {
                 Err(error) => return Ok(Some(error)),
             };
             #[cfg(feature = "testkit")]
+            super::crash::count_hook(|c| c.signatures += 1);
+            #[cfg(feature = "testkit")]
             drop(sign);
             let wire = encode_frame(&body, &signature);
             let parsed =
                 parse_frame(&wire).map_err(|_| StoreError::StoreCorrupt("command frame"))?;
-            let (_, response) = engine.deliver_framed(&wire, parsed, clock)?;
+            let (_, response) =
+                engine.deliver_with_grant(&wire, parsed, clock, Some(&self.grant))?;
             *tag = match response {
                 Response::New(State::Admitted) => Tag::New,
                 Response::Duplicate(State::Admitted) => Tag::Duplicate,

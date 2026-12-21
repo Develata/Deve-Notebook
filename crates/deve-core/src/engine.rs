@@ -87,7 +87,7 @@ impl Engine {
                 return Err(error);
             }
         };
-        self.views.interest.publish(events);
+        self.views.interest.publish(events, commit);
         Ok(())
     }
 
