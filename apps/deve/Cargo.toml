@@ -42,6 +42,7 @@ deve-ledger = { workspace = true, features = ["testkit"] }
 tokio = { workspace = true, features = ["test-util", "io-util"] }
 tempfile.workspace = true
 redb.workspace = true
+serde_json.workspace = true
 
 [[example]]
 name = "key_evidence"

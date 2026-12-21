@@ -1,6 +1,8 @@
 //! Shared store, product process and pipe fixtures.
 #[allow(dead_code)]
 pub mod host;
+#[allow(dead_code)]
+pub mod upload;
 
 use deve_app::{device::DeviceKey, endpoint::SocketName};
 use deve_ledger::{
