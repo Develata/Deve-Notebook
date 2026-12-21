@@ -419,6 +419,7 @@ impl<'a> Context<'a, '_, '_> {
             Achieved => None,
             Apply(change) => Some(change),
         };
+        drop(trees);
         let grant = match self.signing(base.branch, Caps::TREE)? {
             Selection::Continue(id) => id,
             Selection::Break(answer) => return Ok(answer),

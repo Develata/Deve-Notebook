@@ -122,6 +122,10 @@ pub(crate) fn contains(
     Ok(cut.contains_l(frontier, id)? == Some(true))
 }
 
+#[cfg(feature = "testkit")]
+#[path = "pre_d78.rs"]
+mod pre_d78;
+
 /// Stage 9 (WrongParentDag, BranchViolation) keeps each visible op's R
 /// parents on the same target and visible on the read branch. R edges are
 /// also L edges, so closure_L(F) contains those parents. Thus removing
@@ -135,6 +139,10 @@ pub(crate) fn replay_heads(
 ) -> deve_ledger::store::Result<Frontier> {
     if target == Target::Repository || frontier.is_empty() {
         return Ok(Frontier::root());
+    }
+    #[cfg(feature = "testkit")]
+    if cut.test_pre_d78() {
+        return pre_d78::replay_heads(cut, frontier, branch, target);
     }
     replay(cut, &mut cut.frontier_l(frontier), branch, target)
 }
@@ -182,6 +190,10 @@ fn scope_heads(
     let target_heads =
         |target, query: &mut Option<deve_ledger::store::ReadFrontier<'_>>| match query {
             Some(_) if frontier.is_some_and(Frontier::is_empty) => Ok(Frontier::root()),
+            #[cfg(feature = "testkit")]
+            Some(_) if cut.test_pre_d78() => {
+                pre_d78::replay_heads(cut, frontier.unwrap(), branch, target)
+            }
             Some(q) => replay(cut, q, branch, target),
             None => cut.heads(target, branch),
         };

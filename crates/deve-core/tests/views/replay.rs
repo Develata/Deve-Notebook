@@ -57,7 +57,7 @@ proptest! {
         // Equal-height siblings fan out from t0. Keep at least four concurrent
         // heads, with a unique tallest head and at least two shorter heights.
         let mut tips = Vec::new();
-        for depth in [1, 2].into_iter().chain(extra).chain([4]) {
+        for depth in [1, 2].into_iter().chain(extra.iter().copied()).chain([4]) {
             let mut tip = w.id("t0");
             for _ in 0..depth {
                 tip = insert(MAIN, [tip].into(), Frontier::root());
@@ -80,20 +80,15 @@ proptest! {
                     .test_reader()
                     .at_cut(|cut| decoded_heads(&cut, &frontier, branch, target))
                     .unwrap();
-                let actual = e.project_base(&frontier, branch, target).unwrap();
-                prop_assert_eq!(
-                    actual.parents, expected, "branch {:?}, frontier {:?}", branch, frontier
-                );
+                for bytes in [0, 320, usize::MAX] {
+                    e.test_set_frontier_budget(bytes);
+                    let actual = e.project_base(&frontier, branch, target).unwrap();
+                    prop_assert_eq!(
+                        &actual.parents, &expected, "branch {:?}, frontier {:?}", branch, frontier
+                    );
+                }
             }
         }
-    }
-}
-
-#[test]
-fn replay_budgets() {
-    for bytes in [0, 320, usize::MAX] {
-        deve_ledger::store::test_set_frontier_budget(bytes);
-        views_replay_heads_match_decoded_direct_parents();
     }
 }
 
@@ -127,6 +122,14 @@ fn parent_history_key_and_decode_counts() {
             );
         }
         e.test_delete_history(b).unwrap();
+        e.test_store().test_pre_d78(true);
+        assert_eq!(
+            e.project_base(&[c.id].into(), MAIN, target)
+                .unwrap()
+                .parents,
+            [c.id].into()
+        );
+        e.test_store().test_pre_d78(false);
         let (result, work) = with_hook_counts(|| e.project_base(&[c.id].into(), MAIN, target));
         assert!(
             matches!(
@@ -166,21 +169,9 @@ proptest! {
             let reader=e.test_reader();
             let intact=reader.at_cut(|cut|decoded_heads(&cut,&f,MAIN,target)).unwrap();
             e.test_delete_history(ids[missing%ids.len()]).unwrap();
-            // All surviving rows are explicit, visible members. Reproduce
-            // the former running-head removal by strict R ancestry.
-            let old:Frontier=reader.at_cut(|cut|{
-                let mut heads=Vec::new();
-                cut.visit_history(target,None,|_,id|{
-                    let mut next=Vec::new();
-                    for p in heads.drain(..) {
-                        if cut.covers_r(id,p)?!=Some(true){next.push(p);}
-                    }
-                    next.push(id);
-                    heads=next;
-                    Ok(true)
-                })?;
-                Ok(heads.into_iter().collect())
-            }).unwrap();
+            e.test_store().test_pre_d78(true);
+            let old=e.project_base(&f,MAIN,target).unwrap().parents;
+            e.test_store().test_pre_d78(false);
             match e.project_base(&f,MAIN,target) {
                 Ok(a)=>prop_assert!(a.parents==intact || a.parents==old),
                 Err(deve_core::ReadError::Store(deve_ledger::store::StoreError::StoreCorrupt(_)))=>{},

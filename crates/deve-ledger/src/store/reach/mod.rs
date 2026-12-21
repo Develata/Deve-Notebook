@@ -4,9 +4,10 @@
 mod disk;
 mod frontier;
 mod map;
-pub use frontier::FrontierQuery;
+pub(super) use frontier::FrontierQuery;
 #[cfg(feature = "testkit")]
-pub use map::test_set_frontier_budget;
+pub(super) use map::BUDGET;
+pub(super) use map::Pool;
 #[cfg(feature = "store-metrics")]
 pub(super) mod measurement;
 #[cfg(test)]

@@ -21,6 +21,8 @@ mod metrics;
 mod metrics_open;
 #[cfg(feature = "store-metrics")]
 mod metrics_rebuild;
+#[cfg(feature = "testkit")]
+mod pre_d78;
 mod probes;
 mod reach;
 mod reader;
@@ -64,13 +66,10 @@ pub use metrics::{
 pub use metrics_open::OpenProfile;
 #[cfg(feature = "store-metrics")]
 pub use metrics_rebuild::{AnswerDigest, MembershipSample, ReachAllocation};
-pub use reach::FrontierQuery;
+
 #[cfg(feature = "store-metrics")]
 pub use reach::measurement::MemoryIndex;
-/// L query on a committed cut.
-pub type ReadFrontier<'a> = FrontierQuery<'a, disk::ReadTable>;
-#[cfg(feature = "testkit")]
-pub use reach::test_set_frontier_budget;
+pub use reader::ReadFrontier;
 pub use reader::{ReadCut, Reader};
 #[cfg(feature = "testkit")]
 pub use reads::ReadView;
@@ -91,17 +90,20 @@ pub use view_replica::{TextView, TreeView, ViewReplayWork};
 /// Logical reads and work for one index query.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct QueryWork {
-    /// Target state reads from the primary table.
+    /// Target and probed member state reads from the primary table.
     pub primary_states: u64,
     /// Reachability op rows fetched.
     pub op_rows: u64,
     /// Trie nodes fetched.
     pub node_rows: u64,
     /// Member reach rows fetched for a frontier build (included in op_rows).
+    #[cfg(feature = "testkit")]
     pub map_op_rows: u64,
     /// Distinct trie nodes fetched for a frontier build (included in node_rows).
+    #[cfg(feature = "testkit")]
     pub map_node_rows: u64,
     /// Root fetches for the lazy threshold (included in node_rows).
+    #[cfg(feature = "testkit")]
     pub size_rows: u64,
     /// Revocation range rows fetched.
     pub revocation_rows: u64,

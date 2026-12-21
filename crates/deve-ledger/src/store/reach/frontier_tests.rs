@@ -19,7 +19,9 @@ impl Nodes for Count<'_> {
 }
 
 fn build<A: Aggregate>(m: &Memory, set: &[u32], budget: usize) -> (Option<A>, usize, usize) {
-    let Some(mut b) = Build::new(set.len(), budget) else {
+    let pool = map::Pool::default();
+    pool.set(budget);
+    let Some(mut b) = Build::new(set.len(), &pool) else {
         return (None, 0, 0);
     };
     for (i, &v) in set.iter().enumerate() {
@@ -28,7 +30,11 @@ fn build<A: Aggregate>(m: &Memory, set: &[u32], budget: usize) -> (Option<A>, us
         }
     }
     let count = Count(m, Cell::new(0));
-    (b.finish(&count).unwrap(), set.len(), count.1.get())
+    (
+        b.finish(&count).unwrap().map(|(a, _)| a),
+        set.len(),
+        count.1.get(),
+    )
 }
 
 fn cost(m: &Memory, ids: &[u32], expected: usize) {
@@ -168,7 +174,9 @@ fn repeated_edge_checks_bit_order() {
         ],
         ..Memory::default()
     };
-    let mut b = Build::<Inclusive>::new(2, 4096).unwrap();
+    let pool = map::Pool::default();
+    pool.set(4096);
+    let mut b = Build::<Inclusive>::new(2, &pool).unwrap();
     for root in [3, 2] {
         assert!(b.member(
             OpId::from_u64(root),

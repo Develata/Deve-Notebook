@@ -216,6 +216,8 @@ pub struct HookCounts {
     pub reach_rows: u64,
     /// Reach node reads by index queries.
     pub reach_nodes: u64,
+    /// Completed inclusive frontier maps.
+    pub frontier_builds: u64,
     /// Original crash barrier calls.
     pub barriers: u64,
     /// Begin and End calls, counted separately.

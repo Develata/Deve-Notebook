@@ -346,7 +346,7 @@ pub(in crate::store) fn measure_index_op(
 /// A single probe uses this adapter. Only its own row and node fetches
 /// contribute to the index-read counters.
 pub(in crate::store) struct Query<'a, T> {
-    rows: &'a Rows<T>,
+    pub(super) rows: &'a Rows<T>,
     index: Index,
     #[cfg(any(feature = "testkit", feature = "store-metrics"))]
     work: Option<Cell<QueryWork>>,
@@ -449,6 +449,27 @@ impl<'a, T: ReadableTable<Key, Value>> Query<'a, T> {
         self.work
             .as_ref()
             .map_or_else(QueryWork::default, Cell::take)
+    }
+
+    // Strict replay membership from 7a45b8a46.
+    #[cfg(feature = "testkit")]
+    pub(in crate::store) fn pre_d78_replay(&self, op: &Op, target: OpId) -> Result<bool> {
+        #[cfg(any(feature = "testkit", feature = "store-metrics"))]
+        self.count(|w| w.primary_states += 1);
+        if !self
+            .rows
+            .record(&target)?
+            .is_some_and(|r| r.state == State::Admitted)
+        {
+            return Err(StoreError::StoreCorrupt("replay candidate"));
+        }
+        let row = self.row(target)?;
+        if op.parents.contains(&target)
+            || (self.index == Index::L && op.auth_deps.contains(&target))
+        {
+            return Ok(true);
+        }
+        self.below_dependencies(op, row.chain, row.pos)
     }
 
     fn below_dependencies(&self, op: &Op, chain: u64, pos: u64) -> Result<bool> {

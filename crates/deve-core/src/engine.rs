@@ -265,9 +265,9 @@ impl Engine {
         self.edit_limits.body = bytes.min(deve_ledger::MAX_BODY_LEN);
     }
 
-    /// Set this test thread's frontier scratch limit and return the old value.
+    /// Set this engine's frontier scratch limit and return the old value.
     pub fn test_set_frontier_budget(&mut self, bytes: usize) -> usize {
-        deve_ledger::store::test_set_frontier_budget(bytes)
+        self.store.test_set_frontier_budget(bytes)
     }
 
     /// Lower the coverage probes after which a control walks its base.
@@ -329,6 +329,11 @@ impl Engine {
     /// Index reads made at the writer's cuts so far.
     pub fn test_command_reads(&self) -> deve_ledger::store::CommandReads {
         self.store.command_reads()
+    }
+
+    /// Access the underlying store for row-deletion fixtures.
+    pub fn test_store(&mut self) -> &mut Store {
+        &mut self.store
     }
 
     /// Remove one admitted history key for a corruption fixture.

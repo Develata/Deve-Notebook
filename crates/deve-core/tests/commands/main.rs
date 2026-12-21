@@ -7,6 +7,7 @@ mod bootstrap;
 mod common;
 mod control;
 mod decode;
+mod deletions;
 mod edit;
 mod session;
 mod settle;

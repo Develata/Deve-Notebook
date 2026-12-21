@@ -319,8 +319,54 @@ fn group_c_heads_branch_overlay_and_rejected_child() {
 
 #[test]
 fn signed_order_across_frontier_budgets() {
-    for bytes in [0, 256, usize::MAX] {
-        deve_ledger::store::test_set_frontier_budget(bytes);
-        group_c_unknown_and_damaged_rows_follow_probe_order();
-    }
+    let w = World::build();
+    let dir = Directory::new();
+    let mut db = store(&dir, Options::default());
+    setup(&mut db, &w);
+    admit(&mut db, w.get("t0"));
+    admit(&mut db, w.get("tX"));
+    let f: Frontier = [w.id("c0"), w.id("t0"), w.id("tX")].into();
+    let first = *f.iter().next().unwrap();
+    let last = *f.iter().nth(2).unwrap();
+    let root = rows(&db, 0)[&first].root.unwrap();
+    db.test_edit_raw_row("reach_L_op", &last.0, None).unwrap();
+    db.test_edit_raw_row("reach_L_node", &root.to_be_bytes(), None)
+        .unwrap();
+    db.reader()
+        .at_cut(|cut| {
+            for bytes in [0, 256, usize::MAX] {
+                cut.test_set_frontier_budget(bytes);
+                let mut query = cut.frontier_l(&f);
+                assert!(!query.contains(OpId([0x93; 32]))?.unwrap_or(false));
+                let work = query.work();
+                assert_eq!(
+                    (work.primary_states, work.op_rows, work.node_rows),
+                    (1, 0, 0)
+                );
+                assert_eq!(query.contains(first)?, Some(true));
+                assert_eq!(query.work().node_rows, 0);
+                assert!(matches!(
+                    query.contains(last),
+                    Err(StoreError::StoreCorrupt("reach_L_op"))
+                ));
+                // Three members allow two rows and the lookup's first fetch
+                // before even the size pass can start.
+                assert!(matches!(
+                    query.contains(w.id("g1")),
+                    Err(StoreError::StoreCorrupt("reach_L_node"))
+                ));
+                let work = query.work();
+                assert_eq!(
+                    (
+                        work.probes,
+                        work.node_rows,
+                        work.size_rows,
+                        work.map_node_rows
+                    ),
+                    (1, 1, 0, 0)
+                );
+            }
+            Ok(())
+        })
+        .unwrap();
 }

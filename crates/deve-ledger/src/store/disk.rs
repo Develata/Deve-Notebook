@@ -75,12 +75,17 @@ impl Tab {
     }
 }
 
-pub(super) struct Rows<T>(Vec<T>);
+pub(super) struct Rows<T> {
+    tables: Vec<T>,
+    pub(super) pool: super::reach::Pool,
+    #[cfg(feature = "testkit")]
+    pub(super) pre_d78: bool,
+}
 
 impl<T> Index<Tab> for Rows<T> {
     type Output = T;
     fn index(&self, tab: Tab) -> &T {
-        &self.0[tab as usize]
+        &self.tables[tab as usize]
     }
 }
 
@@ -100,7 +105,12 @@ impl ReadRows {
             .iter()
             .map(|t| t.open(txn))
             .collect::<Result<_>>()?;
-        Ok(Self(tables))
+        Ok(Self {
+            tables,
+            pool: Default::default(),
+            #[cfg(feature = "testkit")]
+            pre_d78: false,
+        })
     }
 }
 
@@ -110,11 +120,16 @@ impl<'a> WriteRows<'a> {
             .iter()
             .map(|t| Ok(txn.open_table(t.definition())?))
             .collect::<Result<_>>()?;
-        Ok(Self(tables))
+        Ok(Self {
+            tables,
+            pool: Default::default(),
+            #[cfg(feature = "testkit")]
+            pre_d78: false,
+        })
     }
 
     pub(super) fn put(&mut self, tab: Tab, key: &[u8], value: &[u8]) -> Result<()> {
-        self.0[tab as usize].insert(key, value)?;
+        self.tables[tab as usize].insert(key, value)?;
         #[cfg(all(test, feature = "testkit"))]
         super::tests::observation::put(tab);
         #[cfg(feature = "store-metrics")]
@@ -125,12 +140,12 @@ impl<'a> WriteRows<'a> {
     }
 
     pub(super) fn remove(&mut self, tab: Tab, key: &[u8]) -> Result<()> {
-        self.0[tab as usize].remove(key)?;
+        self.tables[tab as usize].remove(key)?;
         Ok(())
     }
 
     pub(super) fn clear(&mut self, tab: Tab) -> Result<()> {
-        self.0[tab as usize].retain(|_, _| false)?;
+        self.tables[tab as usize].retain(|_, _| false)?;
         Ok(())
     }
 
@@ -138,7 +153,7 @@ impl<'a> WriteRows<'a> {
         &mut self,
     ) -> (&WriteTable<'a>, &WriteTable<'a>, &mut WriteTable<'a>) {
         let [requests, chunks, claims] = self
-            .0
+            .tables
             .get_disjoint_mut([
                 Tab::Requests as usize,
                 Tab::Chunks as usize,

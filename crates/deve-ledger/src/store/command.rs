@@ -189,6 +189,8 @@ impl Store {
 
         engine.trial = Some(TrialEffects::default());
         engine.capture_commit_info();
+        #[cfg(feature = "testkit")]
+        self.db.configure(&mut engine.rows);
         let cut = CommandCut::new(&engine.rows, &self.versions, &self.command_reads);
         let result = prepare(cut)
             .and_then(|prepared| run_prepared(&mut engine, &self.versions, clock, prepared));

@@ -14,6 +14,8 @@ use redb::ReadableTable;
 pub(super) struct IndexedReplayPast<'a, T> {
     query: FrontierQuery<'a, T>,
     error: Option<StoreError>,
+    #[cfg(feature = "testkit")]
+    original: Option<(super::reach::Query<'a, T>, &'a Op)>,
 }
 
 impl<'a, T: ReadableTable<Key, Value>> IndexedReplayPast<'a, T> {
@@ -21,6 +23,10 @@ impl<'a, T: ReadableTable<Key, Value>> IndexedReplayPast<'a, T> {
         Self {
             query: FrontierQuery::new(rows, Index::R, &op.parents),
             error: None,
+            #[cfg(feature = "testkit")]
+            original: rows
+                .pre_d78
+                .then(|| (super::reach::Query::new(rows, Index::R), op)),
         }
     }
 
@@ -65,7 +71,10 @@ impl<T: ReadableTable<Key, Value>> ReplayPast for IndexedReplayPast<'_, T> {
         super::crash::barrier(Point::ReplayIndexBefore);
         #[cfg(feature = "testkit")]
         let answer = profile::query(|| {
-            let answer = self.query.replay(candidate);
+            let answer = match &self.original {
+                Some((q, op)) => q.pre_d78_replay(op, candidate),
+                None => self.query.replay(candidate),
+            };
             let counts = self.query.take_work();
             let work =
                 if testkit::counting_load() || testkit::counting_judgment() || profile::active() {

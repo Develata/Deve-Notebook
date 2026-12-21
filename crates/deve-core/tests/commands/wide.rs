@@ -131,11 +131,91 @@ fn recorded_join_and_lazy_threshold() {
     }
     let base: Frontier = heads.into_iter().collect();
     let edited: Frontier = edits.iter().copied().collect();
+    e.test_store().test_pre_d78(true);
+    e.test_reader()
+        .at_cut(|cut| {
+            use deve_ledger::store::with_hook_counts;
+            let single = [edits[0]].into();
+            let (small, c) = with_hook_counts(|| cut.text_view(NodeId(docs[0].0), &single, MAIN));
+            assert_eq!(small?.unwrap().0.text(), "xx");
+            assert_eq!(c.reach_rows + c.reach_nodes, 4);
+            let (wide, c) = with_hook_counts(|| {
+                for &doc in &docs {
+                    assert_eq!(
+                        cut.text_view(NodeId(doc.0), &edited, MAIN)?
+                            .unwrap()
+                            .0
+                            .text(),
+                        "xx"
+                    );
+                }
+                Ok::<_, deve_ledger::store::StoreError>(())
+            });
+            wide?;
+            println!(
+                "pre-D78 wide reads {} nodes {}",
+                c.reach_rows, c.reach_nodes
+            );
+            assert_eq!(c.reach_rows + c.reach_nodes, 11268);
+            Ok(())
+        })
+        .unwrap();
+    e.test_store().test_pre_d78(false);
     e.test_reader()
         .at_cut(|cut| {
             let work = cut.test_frontier(&base, false)?.work();
             assert_eq!((work.map_op_rows, work.map_node_rows), (61, 418));
             let single = [edits[0]].into();
+            use deve_ledger::store::with_hook_counts;
+            for budget in [0, usize::MAX] {
+                cut.test_set_frontier_budget(budget);
+                let (small, counts) =
+                    with_hook_counts(|| cut.text_view(NodeId(docs[0].0), &single, MAIN));
+                assert_eq!(small?.unwrap().0.text(), "xx");
+                assert_eq!(
+                    counts.reach_rows + counts.reach_nodes,
+                    4 + u64::from(budget != 0)
+                );
+                assert_eq!(counts.frontier_builds, 0);
+                println!(
+                    "single budget {budget} reads {} nodes {} builds {}",
+                    counts.reach_rows, counts.reach_nodes, counts.frontier_builds
+                );
+                for shared in [false, true] {
+                    let selection = cut.for_frontier_l(&edited);
+                    let load = |doc| {
+                        if shared {
+                            selection.text_view(doc, &edited, MAIN)
+                        } else {
+                            cut.text_view(doc, &edited, MAIN)
+                        }
+                    };
+                    let (result, counts) = with_hook_counts(|| {
+                        for &doc in &docs {
+                            let (text, _) = load(NodeId(doc.0))?.unwrap();
+                            assert_eq!(text.text(), "xx");
+                        }
+                        Ok::<_, deve_ledger::store::StoreError>(())
+                    });
+                    result?;
+                    let expected = match (budget, shared) {
+                        (0, _) => (7728, 0),
+                        (_, false) => (9558, 0),
+                        (_, true) => (7861, 1),
+                    };
+                    assert_eq!(
+                        (
+                            counts.reach_rows + counts.reach_nodes,
+                            counts.frontier_builds
+                        ),
+                        expected
+                    );
+                    println!(
+                        "shared {shared} budget {budget} reads {} nodes {} builds {}",
+                        counts.reach_rows, counts.reach_nodes, counts.frontier_builds
+                    );
+                }
+            }
             let mut q = cut.frontier_l(&single);
             for &d in &docs[..3] {
                 assert_eq!(q.contains(d)?, Some(true));

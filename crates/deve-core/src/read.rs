@@ -426,6 +426,7 @@ impl Engine {
                 let node = nodes.last().expect("nonzero page size");
                 (node.name.clone(), node.id)
             });
+            drop(cut);
             Ok(page(version, query, nodes, next))
         })
     }
@@ -479,6 +480,7 @@ impl Engine {
                 }
                 Ok((parent, node_kind))
             })??;
+            drop(cut);
             Ok((version, parent, node_kind))
         })
     }
@@ -540,6 +542,7 @@ impl Engine {
                     (SnapshotPage::Tree(nodes), next)
                 }
             };
+            drop(cut);
             Ok(page(version, query, items, next))
         })
     }
@@ -624,6 +627,7 @@ impl Engine {
                     visit((h, id), 0)
                 })?;
             }
+            drop(membership);
             Ok(page(version, query, items, next))
         })
     }
@@ -815,6 +819,7 @@ impl Engine {
                 };
                 items.push(Inclusion { id, state, visible });
             }
+            drop(membership);
             Ok((version, items))
         })
     }

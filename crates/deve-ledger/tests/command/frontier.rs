@@ -1,7 +1,18 @@
 use super::*;
-use deve_ledger::store::{ReadCut, test_set_frontier_budget, with_hook_counts};
+use deve_ledger::store::{ReadCut, with_hook_counts};
 use proptest::prelude::*;
 
+const TABLES: [&str; 9] = [
+    "ops",
+    "history_order",
+    "heads",
+    "heights",
+    "dag_log",
+    "reach_L_op",
+    "reach_R_op",
+    "reach_L_node",
+    "reach_R_node",
+];
 const LIMITS: [usize; 3] = [0, 4096, usize::MAX];
 
 fn admit(store: &mut Store, s: &Signed) {
@@ -64,7 +75,7 @@ fn check(store: &Store, w: &World, f: &Frontier, ids: &[OpId]) {
             let l = closure(&cut, f, false);
             let r = closure(&cut, f, true);
             for budget in LIMITS {
-                test_set_frontier_budget(budget);
+                cut.test_set_frontier_budget(budget);
                 let mut lazy = cut.frontier_l(f);
                 for (replay, expected) in [(false, &l), (true, &r)] {
                     let mut q = cut.test_frontier(f, replay)?;
@@ -180,7 +191,7 @@ fn wide_strict_l_and_r() {
     };
     let count = nodes(&store, &f, false);
     for budget in [0, 8192, usize::MAX] {
-        test_set_frontier_budget(budget);
+        store.test_set_frontier_budget(budget);
         store
             .reader()
             .at_cut(|cut| {
@@ -203,42 +214,82 @@ fn wide_strict_l_and_r() {
             })
             .unwrap();
     }
+    // The old wide R reduction only walks bodies. Only the map reads this root.
+    let key = root(&store, "reach_R_op", merge.id);
+    let (_, value) = store
+        .table_rows("reach_R_node")
+        .unwrap()
+        .into_iter()
+        .find(|(k, _)| k == &key)
+        .unwrap();
+    store.test_edit_raw_row("reach_R_node", &key, None).unwrap();
+    store
+        .settle_command(request("D1", 1), repo("R1"), [1; 32], CLOCK, |cut| {
+            cut.test_set_frontier_budget(0);
+            let (answer, work) = with_hook_counts(|| cut.maximal_r(&f));
+            assert_eq!(answer?, Some(want(2)));
+            assert_eq!(work.reach_nodes, 0);
+            cut.test_set_frontier_budget(usize::MAX);
+            let answer = cut.maximal_r(&f);
+            assert!(
+                matches!(answer, Err(StoreError::StoreCorrupt("reach_R_node"))),
+                "{answer:?}"
+            );
+            Ok(Prepared::<Plan<'_>>::Unrecorded(Code::ClockUnavailable))
+        })
+        .unwrap();
+    store
+        .test_edit_raw_row("reach_R_node", &key, Some(&value))
+        .unwrap();
     let mut rng = super::Rng::new(0xd78);
-    for table in [
-        "heights",
-        "reach_L_op",
-        "reach_R_op",
-        "reach_L_node",
-        "reach_R_node",
-    ] {
+    for table in TABLES {
         let rows = store.table_rows(table).unwrap();
         let (key, value) = &rows[rng.below(rows.len())];
         store.test_edit_raw_row(table, key, None).unwrap();
-        store
-            .settle_command(request("D1", 1), repo("R1"), [1; 32], CLOCK, |cut| {
-                test_set_frontier_budget(0);
-                let old_l = cut.maximal_l(&f);
-                let old_r = cut.maximal_r(&f);
-                let old_control = cut.control_membership_l(&level, 0)(w.id("t0"));
-                let old_member = cut.frontier_l(&level).contains(w.id("t0"));
-                for budget in [0, 8192, usize::MAX] {
-                    test_set_frontier_budget(budget);
-                    allowed(&Some(want(4)), &old_l, cut.maximal_l(&f));
-                    allowed(&Some(want(2)), &old_r, cut.maximal_r(&f));
-                    allowed(
-                        &true,
-                        &old_control,
-                        cut.control_membership_l(&level, 0)(w.id("t0")),
-                    );
-                    allowed(
-                        &Some(true),
-                        &old_member,
-                        cut.frontier_l(&level).contains(w.id("t0")),
-                    );
-                }
-                Ok(Prepared::<Plan<'_>>::Unrecorded(Code::ClockUnavailable))
-            })
-            .unwrap();
+        let mut old = None;
+        for original in [true, false] {
+            store.test_pre_d78(original);
+            store
+                .settle_command(request("D1", 1), repo("R1"), [1; 32], CLOCK, |cut| {
+                    let answers = || {
+                        let control = [0, 1, 65536].map(|limit| {
+                            let mut included = cut.control_membership_l(&level, limit);
+                            [w.id("t0"), w.id("g1"), merge.id]
+                                .map(&mut included)
+                                .into_iter()
+                                .collect::<Result<Vec<_>>>()
+                        });
+                        let r = cut.maximal_r(&f).and_then(|v| {
+                            v.ok_or(StoreError::StoreCorrupt("missing replay dependency"))
+                        });
+                        (
+                            cut.maximal_l(&f),
+                            r,
+                            control,
+                            cut.frontier_l(&level)
+                                .contains(w.id("t0"))
+                                .map(|a| a == Some(true)),
+                        )
+                    };
+                    if original {
+                        old = Some(answers());
+                    } else {
+                        let (old_l, old_r, old_control, old_member) = old.as_ref().unwrap();
+                        for budget in [0, 8192, usize::MAX] {
+                            cut.test_set_frontier_budget(budget);
+                            let (l, r, control, member) = answers();
+                            allowed(&Some(want(4)), old_l, l);
+                            allowed(&want(2), old_r, r);
+                            for (baseline, got) in old_control.iter().zip(control) {
+                                allowed(&vec![true, true, false], baseline, got);
+                            }
+                            allowed(&true, old_member, member);
+                        }
+                    }
+                    Ok(Prepared::<Plan<'_>>::Unrecorded(Code::ClockUnavailable))
+                })
+                .unwrap();
+        }
         store.test_edit_raw_row(table, key, Some(value)).unwrap();
     }
 }
@@ -287,7 +338,7 @@ fn empty_root_and_build_only_fault() {
         .reader()
         .at_cut(|cut| {
             let f = [t].into();
-            test_set_frontier_budget(0);
+            cut.test_set_frontier_budget(0);
             assert_eq!(
                 cut.text_view(node(&w, "c0"), &f, BranchId::MAIN)?
                     .unwrap()
@@ -296,7 +347,7 @@ fn empty_root_and_build_only_fault() {
                 "ab"
             );
             assert_eq!(cut.test_frontier(&f, false)?.contains(t)?, Some(true));
-            test_set_frontier_budget(usize::MAX);
+            cut.test_set_frontier_budget(usize::MAX);
             assert!(matches!(
                 cut.text_view(node(&w, "c0"), &f, BranchId::MAIN),
                 Err(StoreError::StoreCorrupt("reach_L_node"))
@@ -310,44 +361,226 @@ fn empty_root_and_build_only_fault() {
         .unwrap();
 }
 
+fn root(store: &Store, table: &str, id: OpId) -> Vec<u8> {
+    let (_, row) = store
+        .table_rows(table)
+        .unwrap()
+        .into_iter()
+        .find(|(k, _)| k == &id.0)
+        .unwrap();
+    assert_eq!(row[17], 1);
+    row[18..26].to_vec()
+}
+
+// The left leaf is g1. Only a lookup or traversal can reach it, never size().
+fn grant_leaf(store: &Store, head: OpId) -> Vec<u8> {
+    let key = root(store, "reach_L_op", head);
+    let (_, branch) = store
+        .table_rows("reach_L_node")
+        .unwrap()
+        .into_iter()
+        .find(|(k, _)| k == &key)
+        .unwrap();
+    assert_eq!(branch[1], 2);
+    branch[11..19].to_vec()
+}
+
+#[test]
+fn missing_member_state_is_required_for_probes_and_builds() {
+    let (_db, mut store) = Database::create();
+    let w = World::build();
+    deliver(&mut store, &w, &["g1", "c0", "t0"]);
+    let t = w.id("t0");
+    let f = [t].into();
+    store.test_edit_raw_row("ops", &t.0, None).unwrap();
+    store
+        .reader()
+        .at_cut(|cut| {
+            for budget in LIMITS {
+                cut.test_set_frontier_budget(budget);
+                let mut query = cut.frontier_l(&f);
+                assert_eq!(query.contains(OpId([255; 32]))?, None);
+                assert!(matches!(
+                    query.contains(t),
+                    Err(StoreError::StoreCorrupt(_))
+                ));
+                assert!(matches!(
+                    query.contains(w.id("c0")),
+                    Err(StoreError::StoreCorrupt(_))
+                ));
+            }
+            assert!(matches!(
+                cut.test_frontier(&f, false),
+                Err(StoreError::StoreCorrupt(_))
+            ));
+            Ok(())
+        })
+        .unwrap();
+}
+
 #[test]
 fn cut_probe_order() {
-    for budget in [0, 128, usize::MAX] {
-        test_set_frontier_budget(budget);
-        let (_db, mut store) = Database::create();
-        let w = World::build();
-        deliver(&mut store, &w, &["g1", "c0", "t0"]);
-        let c = w.id("c0");
-        let t = w.id("t0");
-        let (_, v) = store
-            .table_rows("reach_L_op")
-            .unwrap()
-            .into_iter()
-            .find(|(k, _)| k == &c.0)
-            .unwrap();
-        store.test_edit_raw_row("reach_L_op", &t.0, None).unwrap();
-        store
-            .test_edit_raw_row("reach_L_node", &v[18..26], None)
-            .unwrap();
-        store
-            .reader()
-            .at_cut(|cut| {
-                let f = [t].into();
+    let (_db, mut store) = Database::create();
+    let w = World::build();
+    deliver(&mut store, &w, &["g1", "c0", "t0", "tX"]);
+    let t = w.id("t0");
+    let x = w.id("tX");
+    let leaf = grant_leaf(&store, t);
+    store.test_edit_raw_row("reach_L_op", &x.0, None).unwrap();
+    store
+        .test_edit_raw_row("reach_L_node", &leaf, None)
+        .unwrap();
+    store
+        .reader()
+        .at_cut(|cut| {
+            for budget in [0, 128, usize::MAX] {
+                cut.test_set_frontier_budget(budget);
+                let f = [x].into();
                 let mut q = cut.frontier_l(&f);
                 assert_eq!(q.contains(OpId([255; 32]))?, None);
-                assert_eq!(q.work().op_rows, 0);
+                let work = q.work();
+                assert_eq!(
+                    (work.primary_states, work.op_rows, work.node_rows),
+                    (1, 0, 0)
+                );
                 assert!(matches!(
-                    q.contains(t),
+                    q.contains(x),
                     Err(StoreError::StoreCorrupt("reach_L_op"))
                 ));
+                let f = [t].into();
+                let mut q = cut.frontier_l(&f);
+                assert_eq!(q.contains(t)?, Some(true));
+                assert_eq!((q.work().op_rows, q.work().node_rows), (1, 0));
                 assert!(matches!(
-                    cut.frontier_l(&[c].into()).contains(w.id("g1")),
+                    q.contains(w.id("g1")),
                     Err(StoreError::StoreCorrupt("reach_L_node"))
                 ));
-                Ok(())
-            })
-            .unwrap();
+                let work = q.work();
+                assert_eq!(work.map_node_rows, 0);
+                assert_eq!(work.node_rows - work.size_rows, 2);
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn lazy_prepare_only_root_fault() {
+    let (_db, mut store) = Database::create();
+    let w = World::build();
+    deliver(&mut store, &w, &["g1", "c0", "t0", "tX"]);
+    let sibling = text_op(&w, "c0", insert(0, "x"), &[w.id("t0")], &[], 9111);
+    admit(&mut store, &sibling);
+    let f: Frontier = [w.id("tX"), sibling.id].into();
+    // The first member always proves t0. Only the remaining size pass
+    // in prepare reads the other member's root.
+    let other = *f.iter().nth(1).unwrap();
+    let key = root(&store, "reach_L_op", other);
+    store.test_edit_raw_row("reach_L_node", &key, None).unwrap();
+    store
+        .reader()
+        .at_cut(|cut| {
+            for budget in [0, usize::MAX] {
+                cut.test_set_frontier_budget(budget);
+                let mut q = cut.frontier_l(&f);
+                let answers = (0..8)
+                    .map(|_| q.contains(w.id("t0")))
+                    .collect::<Result<Vec<_>>>();
+                if budget == 0 {
+                    assert_eq!(answers?, vec![Some(true); 8]);
+                } else {
+                    assert!(
+                        matches!(answers, Err(StoreError::StoreCorrupt("reach_L_node"))),
+                        "{answers:?}"
+                    );
+                    assert_eq!((q.work().size_rows, q.work().map_node_rows), (2, 0));
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn lazy_build_only_node_fault() {
+    let (_db, mut store) = Database::create();
+    let w = World::build();
+    deliver(&mut store, &w, &["g1", "c0", "t0", "tX"]);
+    let head = w.id("tX");
+    let leaf = grant_leaf(&store, head);
+    store
+        .test_edit_raw_row("reach_L_node", &leaf, None)
+        .unwrap();
+    store
+        .reader()
+        .at_cut(|cut| {
+            for budget in [0, usize::MAX] {
+                cut.test_set_frontier_budget(budget);
+                let f = [head].into();
+                let mut q = cut.frontier_l(&f);
+                // Same-chain comparisons never probe a node.
+                let answer = (0..4)
+                    .map(|_| q.contains(w.id("t0")))
+                    .collect::<Result<Vec<_>>>();
+                if budget == 0 {
+                    assert_eq!(answer?, vec![Some(true); 4]);
+                    assert_eq!(q.work().node_rows, 0);
+                } else {
+                    assert!(
+                        matches!(answer, Err(StoreError::StoreCorrupt("reach_L_node"))),
+                        "{answer:?}"
+                    );
+                    assert_eq!(q.work().map_node_rows, 2);
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn nested_view_uses_command_pool() {
+    let (_db, mut store) = Database::create();
+    let w = World::build();
+    deliver(&mut store, &w, &["g1", "c0", "t0", "tX"]);
+    let mut head = w.id("tX");
+    for i in 0..6 {
+        let child = text_op(&w, "c0", insert(0, "x"), &[head], &[], 9050 + i);
+        admit(&mut store, &child);
+        head = child.id;
     }
+    let f = [head].into();
+    store
+        .settle_command(request("D1", 1), repo("R1"), [1; 32], CLOCK, |cut| {
+            let load = || {
+                cut.text_view(node(&w, "c0"), &f, BranchId::MAIN)
+                    .map(|v| v.unwrap().text().to_owned())
+            };
+            let (answer, alone) = with_hook_counts(load);
+            let want = answer?;
+            assert_eq!(alone.frontier_builds, 1);
+            let (live, limit, denied) = cut.test_frontier_pool();
+            assert_eq!((live, denied), (0, 0));
+            cut.test_set_frontier_budget(limit);
+            let mut outer = cut.frontier_l(&f);
+            for _ in 0..4 {
+                assert_eq!(outer.contains(w.id("t0"))?, Some(true));
+            }
+            let (held, peak, denied) = cut.test_frontier_pool();
+            assert!(held > 0 && peak <= limit && denied == 0);
+            let (inner, work) = with_hook_counts(load);
+            assert_eq!(inner?, want);
+            let (live, peak, denied) = cut.test_frontier_pool();
+            println!("limit={limit} held={held} peak={peak} denied={denied}");
+            assert_eq!(work.frontier_builds, 0);
+            assert!(denied > 0 && peak <= limit && live == held);
+            assert_eq!(outer.contains(w.id("c0"))?, Some(true));
+            drop(outer);
+            assert_eq!(cut.test_frontier_pool().0, 0);
+            assert_eq!(load()?, want);
+            Ok(Prepared::<Plan<'_>>::Unrecorded(Code::ClockUnavailable))
+        })
+        .unwrap();
 }
 
 fn allowed<T: std::fmt::Debug + Eq>(intact: &T, old: &Result<T>, actual: Result<T>) {
@@ -360,12 +593,15 @@ fn allowed<T: std::fmt::Debug + Eq>(intact: &T, old: &Result<T>, actual: Result<
 }
 
 fn answers(cut: &ReadCut<'_>, w: &World, f: &Frontier, ids: &[OpId], budget: usize) -> Answers {
-    test_set_frontier_budget(budget);
+    cut.test_set_frontier_budget(budget);
     let mut query = cut.frontier_l(f);
     let mut event = w.get("tX").op.clone();
     event.parents = f.clone();
     Answers {
-        membership: ids.iter().map(|&id| query.contains(id)).collect(),
+        membership: ids
+            .iter()
+            .map(|&id| query.contains(id).map(|v| v == Some(true)))
+            .collect(),
         replay: cut.test_replay(OpId([1; 32]), &event, ids),
         maxima: cut.maximal_l(f),
         text: cut
@@ -379,7 +615,7 @@ fn answers(cut: &ReadCut<'_>, w: &World, f: &Frontier, ids: &[OpId], budget: usi
 
 type Runs = Vec<(OpId, u32, u32)>;
 struct Answers {
-    membership: Result<Vec<Option<bool>>>,
+    membership: Result<Vec<bool>>,
     replay: Result<Vec<bool>>,
     maxima: Result<Option<Frontier>>,
     text: Result<Option<Runs>>,
@@ -400,6 +636,45 @@ impl Answers {
     }
 }
 
+fn original_answers(store: &Store, w: &World, f: &Frontier, ids: &[OpId]) -> Answers {
+    store.test_pre_d78(true);
+    let old = store
+        .reader()
+        .at_cut(|cut| Ok(answers(&cut, w, f, ids, usize::MAX)))
+        .unwrap();
+    store.test_pre_d78(false);
+    old
+}
+
+#[test]
+fn deletion_differential_probe_path() {
+    let (_db, mut store) = Database::create();
+    let w = World::build();
+    deliver(&mut store, &w, &["g1", "c0", "t0"]);
+    let f = [w.id("t0")].into();
+    let ids = [w.id("g1")];
+    let intact = original_answers(&store, &w, &f, &ids);
+    assert_eq!(intact.membership.as_ref().unwrap(), &[true]);
+    let leaf = grant_leaf(&store, w.id("t0"));
+    store
+        .test_edit_raw_row("reach_L_node", &leaf, None)
+        .unwrap();
+    let old = original_answers(&store, &w, &f, &ids);
+    assert!(matches!(
+        old.membership,
+        Err(StoreError::StoreCorrupt("reach_L_node"))
+    ));
+    store
+        .reader()
+        .at_cut(|cut| {
+            for budget in LIMITS {
+                intact.check(&old, answers(&cut, &w, &f, &ids, budget));
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(12))]
     #[test]
@@ -408,9 +683,9 @@ proptest! {
         let w=World::build();
         let (ids,f)=shuffled(&w,&mut store,&seed);
         check(&store,&w,&f,&ids);
-        let intact=store.reader().at_cut(|cut|{
-            let intact=answers(&cut,&w,&f,&ids,0);
-            for budget in [320,usize::MAX]{
+        let intact=original_answers(&store,&w,&f,&ids);
+        store.reader().at_cut(|cut|{
+            for budget in [0,320,usize::MAX]{
                 let got=answers(&cut,&w,&f,&ids,budget);
                 assert_eq!(got.membership.as_ref().unwrap(),intact.membership.as_ref().unwrap());
                 assert_eq!(got.replay.as_ref().unwrap(),intact.replay.as_ref().unwrap());
@@ -418,15 +693,15 @@ proptest! {
                 assert_eq!(got.text.as_ref().unwrap(),intact.text.as_ref().unwrap());
                 assert_eq!(got.tree.as_ref().unwrap(),intact.tree.as_ref().unwrap());
             }
-            Ok(intact)
+            Ok(())
         }).unwrap();
-        for table in ["ops","reach_L_op","reach_R_op","reach_L_node","reach_R_node","heights","dag_log"] {
+        for table in TABLES {
             let rows=store.table_rows(table).unwrap();
             if rows.is_empty(){continue;}
             let (key,value)=&rows[pick%rows.len()];
             store.test_edit_raw_row(table,key,None).unwrap();
+            let old=original_answers(&store,&w,&f,&ids);
             store.reader().at_cut(|cut|{
-                let old=answers(&cut,&w,&f,&ids,0);
                 for budget in [0,320,usize::MAX]{
                     intact.check(&old,answers(&cut,&w,&f,&ids,budget));
                 }

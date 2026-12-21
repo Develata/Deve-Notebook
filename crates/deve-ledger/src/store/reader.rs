@@ -4,7 +4,7 @@
 use super::Point;
 use super::disk::{ReadRows, Tab};
 use super::lifecycle::Versions;
-use super::reach::{Index, Query};
+use super::reach::{FrontierQuery, Index, Query};
 use super::stop::Stop;
 use super::{AdmittedHeader, Result, Store, StoreError, TextView, TreeView, ViewReplayWork};
 use deve_model::{BranchId, DocId, Frontier, Op, OpId, RepoId, Target};
@@ -14,6 +14,10 @@ use std::sync::{Arc, Condvar, Mutex, Weak};
 
 #[derive(Default)]
 struct Gate {
+    #[cfg(feature = "testkit")]
+    frontier: Mutex<Option<usize>>,
+    #[cfg(feature = "testkit")]
+    pre_d78: std::sync::atomic::AtomicBool,
     state: Mutex<Admission>,
     drained: Condvar,
 }
@@ -127,6 +131,46 @@ impl Drop for InFlight<'_> {
     }
 }
 
+#[cfg(feature = "testkit")]
+impl Store {
+    /// Select the 7a45b8a46 deletion oracle for subsequent fixture transactions.
+    pub fn test_pre_d78(&self, enabled: bool) {
+        self.db
+            .gate
+            .pre_d78
+            .store(enabled, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Seed subsequent reads and commands on this store with a test limit.
+    pub fn test_set_frontier_budget(&self, bytes: usize) -> usize {
+        self.db
+            .gate
+            .frontier
+            .lock()
+            .unwrap()
+            .replace(bytes)
+            .unwrap_or(super::reach::BUDGET)
+    }
+}
+
+#[cfg(feature = "testkit")]
+impl DatabaseOwner {
+    pub(super) fn configure(&self, rows: &mut super::disk::WriteRows<'_>) {
+        self.gate.configure(rows);
+    }
+}
+
+#[cfg(feature = "testkit")]
+impl Gate {
+    fn configure<T>(&self, rows: &mut super::disk::Rows<T>) {
+        rows.pre_d78 = self.pre_d78.load(std::sync::atomic::Ordering::Relaxed);
+        let pool = &rows.pool;
+        if let Some(limit) = *self.frontier.lock().unwrap() {
+            pool.set(limit);
+        }
+    }
+}
+
 impl Reader {
     fn admit(&self) -> Result<InFlight<'_>> {
         let mut state = self.gate.state.lock().expect("reader admission");
@@ -167,7 +211,16 @@ impl Reader {
     }
 
     pub(super) fn read<T>(&self, read: impl FnOnce(&ReadRows) -> Result<T>) -> Result<T> {
-        self.read_txn(|txn| read(&ReadRows::read(txn)?))
+        self.read_txn(|txn| {
+            let rows = ReadRows::read(txn)?;
+            #[cfg(feature = "testkit")]
+            let rows = {
+                let mut rows = rows;
+                self.gate.configure(&mut rows);
+                rows
+            };
+            read(&rows)
+        })
     }
 
     /// Whether any operation has been admitted.
@@ -213,7 +266,35 @@ pub struct ReadCut<'a> {
     versions: &'a Versions,
 }
 
+/// Reusable L membership on a committed snapshot.
+pub struct ReadFrontier<'a>(FrontierQuery<'a, super::disk::ReadTable>);
+
+impl ReadFrontier<'_> {
+    /// Inclusive membership. An unknown non-member has no admitted state.
+    pub fn contains(&mut self, id: OpId) -> Result<Option<bool>> {
+        self.0.contains(id)
+    }
+
+    /// Fetch counts for this query.
+    #[cfg(feature = "testkit")]
+    pub fn work(&self) -> super::QueryWork {
+        self.0.work()
+    }
+}
+
 impl ReadCut<'_> {
+    /// Whether this snapshot uses the 7a45b8a46 replay oracle.
+    #[cfg(feature = "testkit")]
+    pub fn test_pre_d78(&self) -> bool {
+        self.rows.pre_d78
+    }
+
+    /// Change the fixture limit between queries.
+    #[cfg(feature = "testkit")]
+    pub fn test_set_frontier_budget(&self, bytes: usize) {
+        self.rows.pool.set(bytes);
+    }
+
     /// An admitted op's header, if present.
     pub fn header(&self, id: OpId) -> Result<Option<AdmittedHeader>> {
         super::command_cut::admitted_header(self.rows, id)
@@ -249,7 +330,7 @@ impl ReadCut<'_> {
 
     /// Reuse one admitted frontier on this snapshot.
     pub fn frontier_l<'a>(&'a self, members: &'a Frontier) -> super::ReadFrontier<'a> {
-        super::FrontierQuery::new(self.rows, Index::L, members)
+        ReadFrontier(FrontierQuery::new(self.rows, Index::L, members))
     }
 
     /// Borrow this snapshot for a view selection whose callback takes
@@ -264,13 +345,21 @@ impl ReadCut<'_> {
 
     /// Probe a view's frontier, sharing work only for the bound input.
     pub fn contains_l(&self, members: &Frontier, id: OpId) -> Result<Option<bool>> {
+        self.with_query(members, |q| q.contains(id))
+    }
+
+    fn with_query<R>(
+        &self,
+        members: &Frontier,
+        use_query: impl FnOnce(&mut FrontierQuery<'_, super::disk::ReadTable>) -> R,
+    ) -> R {
         if let Some(selection) = &self.selection {
             let mut query = selection.lock().expect("frontier selection poisoned");
-            if query.bound_to(members) {
-                return query.contains(id);
+            if query.0.bound_to(members) {
+                return use_query(&mut query.0);
             }
         }
-        self.frontier_l(members).contains(id)
+        use_query(&mut self.frontier_l(members).0)
     }
 
     /// Force the eager path on a fixture for either index.
@@ -281,9 +370,9 @@ impl ReadCut<'_> {
         replay: bool,
     ) -> Result<super::ReadFrontier<'a>> {
         let index = if replay { Index::R } else { Index::L };
-        let mut q = super::FrontierQuery::new(self.rows, index, members);
+        let mut q = FrontierQuery::new(self.rows, index, members);
         q.eager()?;
-        Ok(q)
+        Ok(ReadFrontier(q))
     }
 
     /// Exercise the actual strict replay adapter, including its error settlement.
@@ -339,7 +428,9 @@ impl ReadCut<'_> {
         frontier: &Frontier,
         branch: BranchId,
     ) -> Result<Option<(TextView, ViewReplayWork)>> {
-        super::view_replica::load_text(self.rows, self.versions, doc, frontier, branch)
+        self.with_query(frontier, |query| {
+            super::view_replica::load_text(self.rows, self.versions, doc, query, branch)
+        })
     }
 
     /// A tree view and replay counts at an explicit Frontier.
@@ -348,7 +439,9 @@ impl ReadCut<'_> {
         frontier: &Frontier,
         branch: BranchId,
     ) -> Result<Option<(TreeView, ViewReplayWork)>> {
-        super::view_replica::load_tree(self.rows, self.versions, frontier, branch)
+        self.with_query(frontier, |query| {
+            super::view_replica::load_tree(self.rows, self.versions, query, branch)
+        })
     }
 
     /// Iterate a target's admitted history keys after the supplied exclusive

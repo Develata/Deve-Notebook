@@ -177,6 +177,18 @@ impl<'cut> CommandCut<'cut> {
         self.reads.get()
     }
 
+    /// Change the fixture limit between queries.
+    #[cfg(feature = "testkit")]
+    pub fn test_set_frontier_budget(&self, bytes: usize) {
+        self.rows.pool.set(bytes);
+    }
+
+    /// Live and peak reserved capacity in bytes, and denials.
+    #[cfg(feature = "testkit")]
+    pub fn test_frontier_pool(&self) -> (usize, usize, usize) {
+        self.rows.pool.stats()
+    }
+
     /// Materialize the document view at an admitted Frontier.
     pub fn text_view(
         &self,
@@ -185,27 +197,32 @@ impl<'cut> CommandCut<'cut> {
         branch: BranchId,
     ) -> Result<Option<TextView>> {
         self.count(|r| r.materializations += 1);
-        Ok(
-            view_replica::load_text(self.rows, self.versions, doc, frontier, branch)?.map(
-                |(view, work)| {
-                    self.count_view_work(work);
-                    view
-                },
-            ),
-        )
+        Ok(view_replica::load_text(
+            self.rows,
+            self.versions,
+            doc,
+            &mut FrontierQuery::new(self.rows, Index::L, frontier),
+            branch,
+        )?
+        .map(|(view, work)| {
+            self.count_view_work(work);
+            view
+        }))
     }
 
     /// Materialize the tree view at an admitted Frontier.
     pub fn tree_view(&self, frontier: &Frontier, branch: BranchId) -> Result<Option<TreeView>> {
         self.count(|r| r.materializations += 1);
-        Ok(
-            view_replica::load_tree(self.rows, self.versions, frontier, branch)?.map(
-                |(view, work)| {
-                    self.count_view_work(work);
-                    view
-                },
-            ),
-        )
+        Ok(view_replica::load_tree(
+            self.rows,
+            self.versions,
+            &mut FrontierQuery::new(self.rows, Index::L, frontier),
+            branch,
+        )?
+        .map(|(view, work)| {
+            self.count_view_work(work);
+            view
+        }))
     }
 
     fn count_view_work(&self, work: ViewReplayWork) {
@@ -315,6 +332,11 @@ impl<'cut> CommandCut<'cut> {
         mut probes: usize,
     ) -> impl FnMut(OpId) -> Result<bool> + 'a {
         let cut = self;
+        #[cfg(feature = "testkit")]
+        let mut original = self
+            .rows
+            .pre_d78
+            .then(|| super::pre_d78::membership(cut, base, probes));
         let mut query = FrontierQuery::new(self.rows, Index::L, base);
         let height = |id| {
             cut.height(id)?
@@ -325,8 +347,12 @@ impl<'cut> CommandCut<'cut> {
         let mut above = BinaryHeap::new();
         let mut seen = HashSet::new();
         move |id| {
+            #[cfg(feature = "testkit")]
+            if let Some(old) = &mut original {
+                return old(id);
+            }
             if base.contains(&id) {
-                return Ok(true);
+                return Ok(query.contains(id)? == Some(true));
             }
             let floor = height(id)?;
             if seen.is_empty() {
@@ -527,6 +553,13 @@ pub(super) fn maximal<T: ReadableTable<Key, Value>>(
     mut covers: impl FnMut(OpId, OpId) -> Result<bool>,
     replay: Option<&CommandCut<'_>>,
 ) -> Result<Option<Frontier>> {
+    #[cfg(feature = "testkit")]
+    if rows.pre_d78 {
+        if let Some(cut) = replay {
+            return super::pre_d78::reduce(cut, set.iter().copied().collect()).map(Some);
+        }
+        return super::pre_d78::maximal(rows, set, covers);
+    }
     for id in set.iter() {
         if !rows.is_admitted(id)? {
             return Ok(None);

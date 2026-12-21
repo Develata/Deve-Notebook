@@ -278,7 +278,13 @@ fn views_next_base_after_synthetic_cross_dag_undo_and_resend() {
 
 #[test]
 fn views_closure_crosses_invisible_dependencies() {
+    for bytes in [0, 256, usize::MAX] {
+        check_closure_crosses_invisible_dependencies(bytes);
+    }
+}
+fn check_closure_crosses_invisible_dependencies(bytes: usize) {
     let (_dir, mut e) = engine(0);
+    e.test_set_frontier_budget(bytes);
     let w = World::build();
     let mut through = main_after_hidden(&w).op;
     through.parents = Frontier::root();
@@ -376,7 +382,13 @@ fn views_closure_first_and_branch_theorem() {
 
 #[test]
 fn views_governance_anchor_versions_and_inclusion() {
+    for bytes in [0, 256, usize::MAX] {
+        check_governance_anchor_versions_and_inclusion(bytes);
+    }
+}
+fn check_governance_anchor_versions_and_inclusion(bytes: usize) {
     let (dir, mut e) = engine(0);
+    e.test_set_frontier_budget(bytes);
     let w = World::build();
     let before = e.repo_status().unwrap();
     assert_eq!(before.directory, dir.path().canonicalize().unwrap());
@@ -505,7 +517,13 @@ fn views_governance_anchor_versions_and_inclusion() {
 
 #[test]
 fn views_next_base_projections_and_scope_reuse() {
+    for bytes in [0, 256, usize::MAX] {
+        check_next_base_projections_and_scope_reuse(bytes);
+    }
+}
+fn check_next_base_projections_and_scope_reuse(bytes: usize) {
     let (_dir, mut e) = engine(0);
+    e.test_set_frontier_budget(bytes);
     let w = World::build();
     bootstrap(&mut e, &w);
     admit_names(&mut e, &w, &["c0", "t0", "m1", "tm"]);
@@ -597,7 +615,13 @@ fn views_next_base_projections_and_scope_reuse() {
 
 #[test]
 fn views_anchor_tip_ledger_maximality_and_fixed_pages() {
+    for bytes in [0, 256, usize::MAX] {
+        check_anchor_tip_ledger_maximality_and_fixed_pages(bytes);
+    }
+}
+fn check_anchor_tip_ledger_maximality_and_fixed_pages(bytes: usize) {
     let (_dir, mut e) = engine(0);
+    e.test_set_frontier_budget(bytes);
     let w = World::build();
     admit_names(&mut e, &w, &["g1", "AN3"]);
     let first = e.anchor_list(MAIN, &At::Tip, None, None, ALL).unwrap();
@@ -845,7 +869,13 @@ fn views_history_received_ms_local_across_fragments_and_clockless_admission() {
 
 #[test]
 fn views_history_positions_heights_and_rebuild() {
+    for bytes in [0, 256, usize::MAX] {
+        check_history_positions_heights_and_rebuild(bytes);
+    }
+}
+fn check_history_positions_heights_and_rebuild(bytes: usize) {
     let (_dir, mut e) = engine(0);
+    e.test_set_frontier_budget(bytes);
     let w = World::build();
     let names = ["g1", "c0", "t0", "tX", "g7", "e1"];
     admit_names(&mut e, &w, &names);
@@ -1130,13 +1160,48 @@ fn views_anchor_list_filters_foreign_cut_and_branch_version() {
 }
 
 #[test]
-fn read_frontier_budgets() {
-    for bytes in [0, 256, usize::MAX] {
-        deve_ledger::store::test_set_frontier_budget(bytes);
-        views_closure_crosses_invisible_dependencies();
-        views_governance_anchor_versions_and_inclusion();
-        views_next_base_projections_and_scope_reuse();
-        views_history_positions_heights_and_rebuild();
-        views_anchor_tip_ledger_maximality_and_fixed_pages();
+fn repository_page_at_anchor_missing_member_is_corrupt() {
+    let w = World::build();
+    for budget in [0, 256, usize::MAX] {
+        for isolate_direct in [false, true] {
+            let (_dir, mut e) = engine(0);
+            admit_names(&mut e, &w, &["g1", "g2", "c0", "t0", "k1", "AN3", "AN2"]);
+            let other = anchor(
+                &w,
+                3000,
+                branch("B"),
+                f(&w, ["AN3", "AN2"]),
+                Frontier::root(),
+            );
+            admit(&mut e, &[&other]);
+            e.test_set_frontier_budget(budget);
+            if isolate_direct {
+                // The unmodified history can discover a missing head when
+                // probing an earlier grant. Isolate the direct-member lookup
+                // as well, with AN3 the only remaining repository history key.
+                for id in [w.id("g1"), w.id("g2"), w.id("AN2"), other.id] {
+                    e.test_delete_history(id).unwrap();
+                }
+            }
+            let at = At::Anchor(other.id);
+            let page = e.anchor_list(MAIN, &at, None, None, ALL).unwrap();
+            assert_eq!(
+                page.items.iter().map(|item| item.id).collect::<Vec<_>>(),
+                [w.id("AN3")]
+            );
+            e.test_store()
+                .test_edit_raw_row("ops", &w.id("AN3").0, None)
+                .unwrap();
+            let answer = e.anchor_list(MAIN, &at, None, None, ALL);
+            assert!(
+                matches!(
+                    answer,
+                    Err(ReadError::Store(
+                        deve_ledger::store::StoreError::StoreCorrupt(_)
+                    ))
+                ),
+                "{answer:?}"
+            );
+        }
     }
 }

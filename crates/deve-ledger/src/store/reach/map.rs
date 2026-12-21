@@ -4,26 +4,99 @@ use super::{Result, Row, StoreError};
 use deve_model::{Frontier, OpId};
 use std::collections::HashMap;
 
-/// The budget is per query; the host runs one query at a time (every store read and write on its one engine thread). A later change that runs reads on several threads must share one pool.
-pub(super) const BUDGET: usize = 32 << 20;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
-#[cfg(feature = "testkit")]
-thread_local! {
-    static LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(BUDGET) };
+/// The budget is per read or command; every live query of one read or command draws on one pool.
+pub(in crate::store) const BUDGET: usize = 32 << 20;
+
+/// Owned by the transaction's Rows. Atomic reservations keep shared ReadCuts Sync.
+pub(in crate::store) struct Pool {
+    free: AtomicUsize,
+    #[cfg(any(test, feature = "testkit"))]
+    limit: AtomicUsize,
+    #[cfg(any(test, feature = "testkit"))]
+    peak: AtomicUsize,
+    #[cfg(any(test, feature = "testkit"))]
+    denied: AtomicUsize,
 }
 
-/// Override the frontier scratch budget for subsequent queries on this test thread.
-/// Returns the previous limit.
-#[cfg(feature = "testkit")]
-pub fn test_set_frontier_budget(bytes: usize) -> usize {
-    LIMIT.replace(bytes)
+impl Default for Pool {
+    fn default() -> Self {
+        Self {
+            free: AtomicUsize::new(BUDGET),
+            #[cfg(any(test, feature = "testkit"))]
+            limit: AtomicUsize::new(BUDGET),
+            #[cfg(any(test, feature = "testkit"))]
+            peak: AtomicUsize::new(0),
+            #[cfg(any(test, feature = "testkit"))]
+            denied: AtomicUsize::new(0),
+        }
+    }
 }
 
-pub(super) fn budget() -> usize {
+impl Pool {
+    pub(super) fn available(&self) -> usize {
+        self.free.load(Relaxed)
+    }
+
+    #[cfg(any(test, feature = "testkit"))]
+    pub(in crate::store) fn set(&self, bytes: usize) {
+        assert_eq!(self.available(), self.limit.load(Relaxed), "live map");
+        self.limit.store(bytes, Relaxed);
+        self.free.store(bytes, Relaxed);
+        self.peak.store(0, Relaxed);
+        self.denied.store(0, Relaxed);
+    }
+
     #[cfg(feature = "testkit")]
-    return LIMIT.get();
-    #[cfg(not(feature = "testkit"))]
-    BUDGET
+    pub(in crate::store) fn stats(&self) -> (usize, usize, usize) {
+        (
+            self.limit.load(Relaxed) - self.available(),
+            self.peak.load(Relaxed),
+            self.denied.load(Relaxed),
+        )
+    }
+}
+
+/// Keep the completed aggregate charged after roots and visited IDs drop.
+pub(super) struct Lease<'a> {
+    pool: &'a Pool,
+    bytes: usize,
+}
+
+impl<'a> Lease<'a> {
+    fn new(pool: &'a Pool) -> Self {
+        Self { pool, bytes: 0 }
+    }
+
+    fn claim(&mut self, bytes: usize) -> bool {
+        let taken = self
+            .pool
+            .free
+            .fetch_update(Relaxed, Relaxed, |free| free.checked_sub(bytes));
+        let Ok(_before) = taken else {
+            #[cfg(any(test, feature = "testkit"))]
+            self.pool.denied.fetch_add(1, Relaxed);
+            return false;
+        };
+        #[cfg(any(test, feature = "testkit"))]
+        self.pool
+            .peak
+            .fetch_max(self.pool.limit.load(Relaxed) - (_before - bytes), Relaxed);
+        self.bytes += bytes;
+        true
+    }
+
+    fn release(&mut self, bytes: usize) {
+        self.bytes -= bytes;
+        self.pool.free.fetch_add(bytes, Relaxed);
+    }
+}
+
+impl Drop for Lease<'_> {
+    fn drop(&mut self) {
+        self.release(self.bytes);
+    }
 }
 
 // Pinned std HashMap, inserts only. Capacity is 3, 7, then 7/8 of the
@@ -38,7 +111,7 @@ fn bytes<V>(buckets: usize) -> usize {
         .saturating_add(16)
 }
 
-fn reserve<V>(map: &mut HashMap<u64, V>, remaining: &mut usize) -> bool {
+fn reserve<V>(map: &mut HashMap<u64, V>, remaining: &mut Lease<'_>) -> bool {
     let cap = map.capacity();
     if map.len() < cap {
         return true;
@@ -46,12 +119,12 @@ fn reserve<V>(map: &mut HashMap<u64, V>, remaining: &mut usize) -> bool {
     let old = if cap == 0 { 0 } else { cap.next_power_of_two() };
     let next = (old * 2).max(4);
     // Both allocations are live while rehashing.
-    if bytes::<V>(next) > *remaining {
+    if !remaining.claim(bytes::<V>(next)) {
         return false;
     }
     map.reserve(1);
     debug_assert_eq!(map.capacity().next_power_of_two(), next);
-    *remaining -= bytes::<V>(next) - bytes::<V>(old);
+    remaining.release(bytes::<V>(old));
     true
 }
 
@@ -69,8 +142,8 @@ pub(super) fn node_limit(budget: usize) -> usize {
 }
 
 pub(super) trait Aggregate: Default {
-    fn own(&mut self, id: OpId, row: Row, left: &mut usize) -> bool;
-    fn literal(&mut self, chain: u64, pos: u64, left: &mut usize) -> bool;
+    fn own(&mut self, id: OpId, row: Row, left: &mut Lease<'_>) -> bool;
+    fn literal(&mut self, chain: u64, pos: u64, left: &mut Lease<'_>) -> bool;
 }
 
 #[derive(Default)]
@@ -83,10 +156,10 @@ impl Inclusive {
 }
 
 impl Aggregate for Inclusive {
-    fn own(&mut self, _: OpId, row: Row, left: &mut usize) -> bool {
+    fn own(&mut self, _: OpId, row: Row, left: &mut Lease<'_>) -> bool {
         self.literal(row.chain, row.pos, left)
     }
-    fn literal(&mut self, chain: u64, pos: u64, left: &mut usize) -> bool {
+    fn literal(&mut self, chain: u64, pos: u64, left: &mut Lease<'_>) -> bool {
         if let Some(old) = self.0.get_mut(&chain) {
             *old = (*old).max(pos);
         } else {
@@ -109,7 +182,7 @@ impl Maxima {
 }
 
 impl Aggregate for Maxima {
-    fn own(&mut self, id: OpId, row: Row, left: &mut usize) -> bool {
+    fn own(&mut self, id: OpId, row: Row, left: &mut Lease<'_>) -> bool {
         if let Some(old) = self.0.get_mut(&row.chain) {
             if row.pos > old.0 {
                 *old = (row.pos, Some(id));
@@ -122,7 +195,7 @@ impl Aggregate for Maxima {
         }
         true
     }
-    fn literal(&mut self, chain: u64, pos: u64, _: &mut usize) -> bool {
+    fn literal(&mut self, chain: u64, pos: u64, _: &mut Lease<'_>) -> bool {
         // Even a stale own-chain literal is strictly below its owner.
         // Equality therefore proves coverage by a different member.
         if let Some((own, id)) = self.0.get_mut(&chain)
@@ -134,21 +207,27 @@ impl Aggregate for Maxima {
     }
 }
 
-pub(super) struct Build<A> {
+pub(super) struct Build<'a, A> {
     roots: Vec<Id>,
     aggregate: A,
-    left: usize,
+
     // Minimum permitted incoming bound: zero for leaves, bit + 1 otherwise.
     visited: HashMap<Id, u8>,
+    scratch: Lease<'a>,
+    left: Lease<'a>,
 }
 
-impl<A: Aggregate> Build<A> {
-    pub(super) fn new(n: usize, budget: usize) -> Option<Self> {
-        let left = budget.checked_sub(n.checked_mul(size_of::<Id>())?)?;
+impl<'a, A: Aggregate> Build<'a, A> {
+    pub(super) fn new(n: usize, pool: &'a Pool) -> Option<Self> {
+        let mut scratch = Lease::new(pool);
+        if !scratch.claim(n.checked_mul(size_of::<Id>())?) {
+            return None;
+        }
         Some(Self {
             roots: Vec::with_capacity(n),
             aggregate: A::default(),
-            left,
+            left: Lease::new(pool),
+            scratch,
             visited: HashMap::new(),
         })
     }
@@ -160,13 +239,13 @@ impl<A: Aggregate> Build<A> {
         self.aggregate.own(id, row, &mut self.left)
     }
 
-    pub(super) fn finish(mut self, nodes: &impl Nodes) -> Result<Option<A>> {
+    pub(super) fn finish(mut self, nodes: &impl Nodes) -> Result<Option<(A, Lease<'a>)>> {
         while let Some(root) = self.roots.pop() {
             if !self.visit(nodes, root, 64)? {
                 return Ok(None);
             }
         }
-        Ok(Some(self.aggregate))
+        Ok(Some((self.aggregate, self.left)))
     }
 
     fn visit(&mut self, nodes: &impl Nodes, id: Id, above: u8) -> Result<bool> {
@@ -177,7 +256,7 @@ impl<A: Aggregate> Build<A> {
                 Err(StoreError::StoreCorrupt("reach trie bit order"))
             };
         }
-        if !reserve(&mut self.visited, &mut self.left) {
+        if !reserve(&mut self.visited, &mut self.scratch) {
             return Ok(false);
         }
         match nodes.node(id)? {
