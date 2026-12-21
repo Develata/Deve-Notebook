@@ -251,3 +251,9 @@ fn retained_delivery_bytes_match_a_scan_after_writes_and_reopen() {
     store.rebuild_derived().unwrap();
     check(&store, &[]);
 }
+
+#[cfg(feature = "testkit")]
+#[path = "../../tests/common/allocations.rs"]
+pub(super) mod allocations;
+#[cfg(feature = "testkit")]
+pub(super) mod observation;

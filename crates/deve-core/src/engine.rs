@@ -79,6 +79,8 @@ impl Engine {
             self.views.miss(commit);
             return Ok(());
         }
+        #[cfg(feature = "testkit")]
+        let _events = crate::Point::EventsBegin.enter();
         let events = match self.views.update(&self.reader, commit) {
             Ok(events) => events,
             Err(error) => {
@@ -89,7 +91,7 @@ impl Engine {
                 return Err(error);
             }
         };
-        self.views.interest.publish(events);
+        self.views.interest.publish(events, commit);
         Ok(())
     }
 
@@ -173,7 +175,11 @@ impl Engine {
         let RequestForm::Command(method) = &request.form else {
             return Err(CommandError::SignedEntry);
         };
-        if let Err(error) = command::fields(method.command(), self.edit_limits.diff.is_some()) {
+        #[cfg(feature = "testkit")]
+        if let deve_model::request::Command::DocEdit { .. } = method.command() {
+            command::clear_splices();
+        }
+        if let Err(error) = method.command().fields(self.edit_limits.diff.is_some()) {
             return Ok(CommandAnswer::FieldError(error));
         }
         let builder = command::Builder::for_method(method.command());
@@ -286,9 +292,24 @@ impl Engine {
         self.edit_limits.body = bytes.min(deve_ledger::MAX_BODY_LEN);
     }
 
+    /// Set this engine's frontier scratch limit and return the old value.
+    pub fn test_set_frontier_budget(&mut self, bytes: usize) -> usize {
+        self.store.test_set_frontier_budget(bytes)
+    }
+
     /// Lower the coverage probes after which a control walks its base.
     pub fn test_set_probe_bound(&mut self, probes: usize) {
         self.edit_limits.probes = probes;
+    }
+
+    /// Take and reset the store's A3 counters. Enable Options::a3_counting at open.
+    pub fn test_take_a3_counters(&self) -> deve_ledger::store::Counters {
+        self.store.take_a3_counters()
+    }
+
+    /// Snapshot the resident view charges without touching LRU order.
+    pub fn test_cache_charges(&self) -> crate::CacheCharges {
+        self.views.charges()
     }
 
     /// Replace the clock for subsequent commands.
@@ -319,9 +340,15 @@ impl Engine {
         self.skip_commit_info = true;
     }
 
+    /// Record the splices of later `doc.edit`s on this thread, for
+    /// [`Self::test_take_splices`]. Unarmed, edits only count the hook.
+    pub fn test_arm_splices(&mut self) {
+        crate::command::arm_splices();
+    }
+
     /// Take the splices the last `doc.edit` on this thread reached after the
     /// diff and the slide: index, position, length, last start, text. `None` if
-    /// it was refused before them.
+    /// it was refused before them, or if recording is not armed.
     pub fn test_take_splices(&mut self) -> Option<crate::command::Normalized> {
         crate::command::NORMALIZED.take()
     }
@@ -329,6 +356,22 @@ impl Engine {
     /// Index reads made at the writer's cuts so far.
     pub fn test_command_reads(&self) -> deve_ledger::store::CommandReads {
         self.store.command_reads()
+    }
+
+    /// Access the underlying store for row-deletion fixtures.
+    pub fn test_store(&mut self) -> &mut Store {
+        &mut self.store
+    }
+
+    /// Remove one admitted history key for a corruption fixture.
+    pub fn test_delete_history(&mut self, id: deve_model::OpId) -> Result<()> {
+        let (key, _) = self
+            .store
+            .table_rows("history_order")?
+            .into_iter()
+            .find(|(key, _)| key[41..] == id.0)
+            .expect("history fixture");
+        self.store.test_edit_raw_row("history_order", &key, None)
     }
 
     /// Exposes the store reader for comparison with trusted cold replay.

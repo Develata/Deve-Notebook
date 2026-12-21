@@ -24,7 +24,7 @@ fn check(cmd: Command<'_>, error: Option<FieldError>) {
 }
 
 fn tree(name: &str, valid: bool) {
-    let error = (!valid).then_some(FieldError::InvalidParams(Some(InvalidName)));
+    let error = (!valid).then_some(FieldError::InvalidParams(InvalidName));
     for cmd in [
         Command::DocCreate {
             parent: NodeId::ROOT,
@@ -86,20 +86,14 @@ fn negative_tree_anchor_alias_vectors() {
         assert!(RequestV1::decode_command(&raw).is_err(), "{name}");
     }
     for (names, reason) in [
-        (
-            &["X1", "X2"][..],
-            FieldError::InvalidParams(Some(ReservedNode)),
-        ),
+        (&["X1", "X2"][..], FieldError::InvalidParams(ReservedNode)),
         (
             &[
                 "X3", "X4", "X5", "X6", "X10", "X11", "X12", "X13", "X14", "X16",
             ],
-            FieldError::InvalidParams(Some(InvalidName)),
+            FieldError::InvalidParams(InvalidName),
         ),
-        (
-            &["X7", "X17"],
-            FieldError::InvalidParams(Some(MessageTooLong)),
-        ),
+        (&["X7", "X17"], FieldError::InvalidParams(MessageTooLong)),
         (&["X8"], FieldError::AliasReserved),
     ] {
         for &name in names {
@@ -121,7 +115,7 @@ fn splices_out_of_order() {
         let request::RequestForm::Command(c) = r.form else {
             unreachable!()
         };
-        check(c.into_command(), Some(FieldError::SplicesOutOfOrder));
+        check(c.into_command(), Some(FieldError::SplicesOutOfOrder(1)));
     }
     for (pos, len, next) in [(1, 2, 1), (2, 0, 1), (u32::MAX, 1, u32::MAX)] {
         check(
@@ -138,7 +132,7 @@ fn splices_out_of_order() {
                     },
                 ]),
             },
-            Some(FieldError::SplicesOutOfOrder),
+            Some(FieldError::SplicesOutOfOrder(1)),
         );
     }
 }
@@ -170,7 +164,7 @@ fn splices_out_of_order_on_a_used_key() {
         let answer = e.command(&session, k.request_id, &cmd(list)).unwrap();
         assert_eq!(
             answer,
-            CommandAnswer::FieldError(FieldError::SplicesOutOfOrder)
+            CommandAnswer::FieldError(FieldError::SplicesOutOfOrder(1))
         );
     }
     assert_eq!(
@@ -203,7 +197,7 @@ fn reserved_node() {
                 dst: NodeId::ROOT,
             },
         ] {
-            check(cmd, Some(FieldError::InvalidParams(Some(ReservedNode))));
+            check(cmd, Some(FieldError::InvalidParams(ReservedNode)));
         }
     }
 }
@@ -236,7 +230,7 @@ fn anchor_name_length() {
     for name in ["", &"é".repeat(128)] {
         check(
             anchor(name, ""),
-            Some(FieldError::InvalidParams(Some(InvalidName))),
+            Some(FieldError::InvalidParams(InvalidName)),
         );
     }
     check(anchor(&"界".repeat(85), ""), None);
@@ -249,7 +243,7 @@ fn message_too_long() {
     check(anchor("ok", &msg), None);
     check(
         anchor("ok", &(msg + "x")),
-        Some(FieldError::InvalidParams(Some(MessageTooLong))),
+        Some(FieldError::InvalidParams(MessageTooLong)),
     );
 }
 
@@ -282,11 +276,11 @@ fn field_priority() {
             base: base(1),
             name: "/",
         },
-        Some(FieldError::InvalidParams(Some(ReservedNode))),
+        Some(FieldError::InvalidParams(ReservedNode)),
     );
     check(
         anchor("", &"a".repeat(16385)),
-        Some(FieldError::InvalidParams(Some(InvalidName))),
+        Some(FieldError::InvalidParams(InvalidName)),
     );
 }
 
@@ -302,7 +296,7 @@ fn whole_before_v1() {
                     merge,
                     input: EditInput::Whole(draft),
                 },
-                Some(FieldError::InvalidParams(None)),
+                Some(FieldError::Unsupported),
             );
             assert_eq!(deve_core::diff::calls_on_this_thread(), diffs, "a diff ran");
         }
@@ -335,7 +329,7 @@ fn field_error_precedes_request_lookup() {
     let session = e.open_session(k.creating_key).unwrap();
     assert_eq!(
         e.command(&session, k.request_id, &r).unwrap(),
-        CommandAnswer::FieldError(FieldError::InvalidParams(Some(ReservedNode)))
+        CommandAnswer::FieldError(FieldError::InvalidParams(ReservedNode))
     );
     let e = db.reopen(e);
     assert_eq!(

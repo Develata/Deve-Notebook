@@ -63,7 +63,8 @@ impl Heads<'_> {
         broken: NodeId,
     ) -> Result<Decision<'static>> {
         let stale;
-        let before: &dyn Placements = if base::covers(cut, &self.known, &self.tree)? {
+        let before: &dyn Placements = if base::covers(&mut cut.frontier_l(&self.known), &self.tree)?
+        {
             current
         } else {
             stale = tree::tree(cut, &self.known, self.base.branch)?;

@@ -17,6 +17,8 @@ fn query_slot(
 ) {
     #[cfg(test)]
     super::tests::QUERIES.set(super::tests::QUERIES.get() + 1);
+    #[cfg(feature = "testkit")]
+    let _order = crate::Point::OrderInSlotBegin.enter();
     order.order_in_slot(left, right, out);
 }
 

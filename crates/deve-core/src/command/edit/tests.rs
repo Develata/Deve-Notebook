@@ -1,4 +1,7 @@
 //! Private probes so neither failure injection nor diagnostics enlarge Engine.
+#[cfg(feature = "testkit")]
+#[path = "../../../../deve-ledger/tests/common/allocations.rs"]
+mod allocations;
 #[path = "../../../../deve-ledger/tests/common/mod.rs"]
 mod common;
 #[path = "../../../../deve-ledger/tests/support/mod.rs"]
@@ -20,6 +23,227 @@ use support::{World, actor, key, repo, seed};
 thread_local! {
     pub(super) static QUERIES: Cell<usize> = const { Cell::new(0) };
     static SIGNED: Cell<usize> = const { Cell::new(0) };
+    #[cfg(feature = "testkit")]
+    static UNARMED_CHECKS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// The unarmed splice hook's own extent must not allocate or free.
+#[cfg(feature = "testkit")]
+pub(super) fn unarmed_allocates_nothing() -> impl Drop {
+    struct Check(allocations::Counts);
+    impl Drop for Check {
+        fn drop(&mut self) {
+            if !std::thread::panicking() {
+                let after = allocations::snapshot();
+                assert_eq!(
+                    after.allocations, self.0.allocations,
+                    "unarmed hook allocated"
+                );
+                assert_eq!(after.frees, self.0.frees, "unarmed hook freed memory");
+                UNARMED_CHECKS.set(UNARMED_CHECKS.get() + 1);
+            }
+        }
+    }
+    Check(allocations::snapshot())
+}
+
+#[cfg(feature = "testkit")]
+mod splice_hook {
+    use super::*;
+    use crate::FieldError;
+    use deve_ledger::store::{Receipt, ReceiptState};
+
+    fn edit(
+        e: &mut Engine,
+        doc: DocId,
+        base: &CommandBase,
+        id: u8,
+        splices: &[(u32, u32, &str)],
+        expected_calls: u64,
+    ) -> CommandAnswer {
+        let input = EditInput::Splices(
+            splices
+                .iter()
+                .map(|&(pos, len, text)| Splice { pos, len, text })
+                .collect(),
+        );
+        let request = RequestV1::command(
+            repo("R1"),
+            actor("P"),
+            Command::DocEdit {
+                doc,
+                base: base.clone(),
+                input,
+                merge: false,
+            },
+        )
+        .unwrap();
+        let session = e.open_session(key("D2")).unwrap();
+        let (answer, counts) =
+            crate::with_hook_counts(|| e.command(&session, [id; 16], &request).unwrap());
+        assert_eq!(counts.splices, expected_calls);
+        answer
+    }
+
+    fn receipt(answer: CommandAnswer) -> Receipt {
+        let CommandAnswer::Settled(CommandSettlement::Settled {
+            settlement: Settlement::Receipt(r),
+            ..
+        }) = answer
+        else {
+            panic!("expected a receipt, got {answer:?}");
+        };
+        r
+    }
+
+    fn rejected(answer: CommandAnswer, code: Code) {
+        assert_eq!(
+            receipt(answer).state,
+            ReceiptState::Rejected {
+                code: code.name().into(),
+                failing: None,
+            }
+        );
+    }
+
+    fn insert_x(e: &mut Engine, doc: DocId, base: &CommandBase) -> Receipt {
+        let answer = edit(e, doc, base, 1, &[(1, 0, "x")], 1);
+        assert!(matches!(
+            answer,
+            CommandAnswer::Settled(CommandSettlement::Settled {
+                commit: Some(_),
+                ..
+            })
+        ));
+        let r = receipt(answer);
+        assert_eq!(r.state, ReceiptState::Committed);
+        r
+    }
+
+    #[test]
+    fn copies_only_when_armed() {
+        setup(vec![], |e, doc, base| {
+            let checks = UNARMED_CHECKS.get();
+            insert_x(e, doc, &base);
+            assert_eq!(UNARMED_CHECKS.get(), checks + 1);
+            assert_eq!(e.test_take_splices(), None);
+        });
+        setup(vec![], |e, doc, base| {
+            e.test_arm_splices();
+            let checks = UNARMED_CHECKS.get();
+            insert_x(e, doc, &base);
+            assert_eq!(UNARMED_CHECKS.get(), checks);
+            assert_eq!(e.test_take_splices(), Some(vec![(0, 1, 0, 1, "x".into())]));
+        });
+    }
+
+    // Only the caller can measure work before the armed check and through
+    // the drop of all hook locals. A direct call must not claim that check.
+    #[test]
+    fn allocation_check_belongs_to_caller() {
+        let checks = UNARMED_CHECKS.get();
+        let ((), counts) = crate::with_hook_counts(|| record_splices(&[]));
+        assert_eq!(counts.splices, 1);
+        assert_eq!(UNARMED_CHECKS.get(), checks);
+    }
+
+    #[test]
+    fn failed_check_does_not_count() {
+        // Fail only the second assertion, after the allocation check passed.
+        let owned = std::hint::black_box(String::from("x"));
+        let checks = UNARMED_CHECKS.get();
+        let result = std::panic::catch_unwind(|| {
+            let _check = unarmed_allocates_nothing();
+            drop(owned);
+        });
+        assert!(result.is_err());
+        assert_eq!(UNARMED_CHECKS.get(), checks);
+    }
+
+    #[test]
+    fn early_refusals_clear_without_counting() {
+        let unknown = [OpId::from_u64(999)].into();
+        for (armed, frontier, pos, code) in [
+            (false, None, 9, Code::OutOfRange),
+            (true, None, 9, Code::OutOfRange),
+            (true, Some(unknown), 1, Code::UnknownBase),
+            (true, Some(Frontier::root()), 1, Code::NodeNotInBase),
+        ] {
+            setup(vec![], |e, doc, mut base| {
+                if armed {
+                    e.test_arm_splices();
+                    insert_x(e, doc, &base);
+                }
+                if let Some(f) = frontier {
+                    base.base = f;
+                }
+                rejected(edit(e, doc, &base, 2, &[(pos, 0, "y")], 0), code);
+                assert_eq!(e.test_take_splices(), None, "{code:?}, armed={armed}");
+            });
+        }
+    }
+
+    #[test]
+    fn field_error_clears_before_prepare() {
+        setup(vec![], |e, doc, base| {
+            e.test_arm_splices();
+            insert_x(e, doc, &base);
+            assert_eq!(
+                edit(e, doc, &base, 2, &[(2, 0, "y"), (1, 0, "z")], 0),
+                CommandAnswer::FieldError(FieldError::SplicesOutOfOrder(1))
+            );
+            assert_eq!(e.test_take_splices(), None);
+        });
+    }
+
+    #[test]
+    fn replay_clears_without_preparing_again() {
+        setup(vec![], |e, doc, base| {
+            e.test_arm_splices();
+            let first = insert_x(e, doc, &base);
+            assert_eq!(receipt(edit(e, doc, &base, 1, &[(1, 0, "x")], 0)), first);
+            assert_eq!(e.test_take_splices(), None);
+        });
+    }
+
+    #[test]
+    fn one_arm_records_each_edit_once() {
+        setup(vec![], |e, doc, base| {
+            e.test_arm_splices();
+            insert_x(e, doc, &base);
+            assert_eq!(e.test_take_splices(), Some(vec![(0, 1, 0, 1, "x".into())]));
+            assert_eq!(e.test_take_splices(), None);
+
+            let second = edit(e, doc, &base, 2, &[(3, 1, "雪"), (5, 0, "🦀")], 1);
+            assert_eq!(receipt(second).state, ReceiptState::Committed);
+            assert_eq!(
+                e.test_take_splices(),
+                Some(vec![(0, 3, 1, 3, "雪".into()), (1, 5, 0, 5, "🦀".into())])
+            );
+            assert_eq!(e.test_take_splices(), None);
+        });
+    }
+
+    #[test]
+    fn rearming_discards_pending_record() {
+        setup(vec![], |e, doc, base| {
+            e.test_arm_splices();
+            insert_x(e, doc, &base);
+            e.test_arm_splices();
+            assert_eq!(e.test_take_splices(), None);
+        });
+    }
+
+    #[test]
+    fn base_conflict_keeps_normalized_splices() {
+        setup(vec![], |e, doc, base| {
+            e.test_arm_splices();
+            insert_x(e, doc, &base);
+            let conflict = edit(e, doc, &base, 2, &[(1, 0, "文")], 1);
+            rejected(conflict, Code::BaseConflictGapBroken);
+            assert_eq!(e.test_take_splices(), Some(vec![(0, 1, 0, 1, "文".into())]));
+        });
+    }
 }
 
 struct Device;

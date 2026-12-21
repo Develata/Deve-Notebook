@@ -1,5 +1,7 @@
 //! Instrumented entries used by the spike 2 harness.
 
+#[cfg(feature = "testkit")]
+use super::Point;
 use super::disk::{ReadRows, Tab, heads_prefix};
 use super::{Clock, Result, Settlement, Store, StoreError, engine};
 use crate::Response;
@@ -320,10 +322,13 @@ impl Store {
 
     /// Returns a reader that shares committed read cuts and the handle's stop.
     pub fn metrics_reader(&self) -> MetricsReader {
-        MetricsReader(
-            self.db
-                .reader(self.repo, &self.stopped, &self.versions, "metrics_read"),
-        )
+        MetricsReader(self.db.reader(
+            self.repo,
+            &self.stopped,
+            &self.versions,
+            #[cfg(feature = "testkit")]
+            (Point::MetricsReadAdmission, Point::MetricsReadSnapshot),
+        ))
     }
 }
 

@@ -36,6 +36,8 @@ thread_local! {
 }
 
 pub(super) fn timed<T>(phase: fn(&mut OpenProfile) -> &mut Duration, run: impl FnOnce() -> T) -> T {
+    #[cfg(feature = "testkit")]
+    crate::store::crash::count_hook(|c| c.metrics_open_timed += 1);
     if PROFILE.with_borrow(Option::is_none) {
         return run();
     }
@@ -46,6 +48,8 @@ pub(super) fn timed<T>(phase: fn(&mut OpenProfile) -> &mut Duration, run: impl F
 }
 
 pub(super) fn configure(builder: &mut redb::Builder) {
+    #[cfg(feature = "testkit")]
+    crate::store::crash::count_hook(|c| c.metrics_open_configure += 1);
     if PROFILE.with_borrow(Option::is_some) {
         builder.set_repair_callback(|_| {
             PROFILE.with_borrow_mut(|o| o.as_mut().unwrap().repair_callbacks += 1)
@@ -54,6 +58,8 @@ pub(super) fn configure(builder: &mut redb::Builder) {
 }
 
 pub(super) fn primary_counts(ops: u64, dag_log: u64, pending: u64) {
+    #[cfg(feature = "testkit")]
+    crate::store::crash::count_hook(|c| c.metrics_open_primary_counts += 1);
     PROFILE.with_borrow_mut(|profile| {
         if let Some(p) = profile {
             p.primary_counts = [ops, dag_log, pending];

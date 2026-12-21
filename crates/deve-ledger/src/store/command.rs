@@ -1,13 +1,15 @@
 //! The command writer. The caller prepares a deterministic plan at the
 //! writer's cut. Only this module signs through that plan and runs the trial.
 
+#[cfg(feature = "testkit")]
+use super::Point;
 use super::codec::{CommandDetail, Detail, Failing, Form, ReceiptOp, RequestKey};
 use super::command_cut::{CommandCut, CommandReads};
 use super::commits::CommitInfo;
 use super::disk::{Tab, WriteRows};
 use super::engine::{Engine, Settings, TrialEffects};
 use super::lifecycle::Versions;
-use super::probes::{decode_kept, dependencies};
+use super::probes::{GrantCache, decode_kept, dependencies};
 use super::settlement::{request_lookup, settlement_answer};
 use super::{Clock, Result, Settlement, Store, StoreError, WriteOutcome, immediate, requests};
 use crate::{Hold, MAX_BODY_LEN, Response, State, encode, encode_frame, op_id, parse_frame};
@@ -34,6 +36,10 @@ pub trait FramePlan {
 
     /// Regenerate one body without signing it.
     fn body(&self, index: usize) -> Result<Op>;
+
+    /// Advance a streaming plan with the ID the writer computed for the
+    /// preceding body. Called before requesting the next body on either pass.
+    fn advance(&self, _id: OpId) {}
 
     /// Sign the supplied canonical body for this occurrence.
     fn sign(&mut self, index: usize, body: &[u8])
@@ -147,7 +153,7 @@ impl Store {
         let mut txn = immediate(&self.db)?;
         let savepoint = txn.ephemeral_savepoint()?;
         #[cfg(feature = "testkit")]
-        super::crash::barrier("savepoint", "after");
+        super::crash::barrier(Point::SavepointAfter);
         let settings = Settings {
             versions: &self.versions,
             repo: self.repo,
@@ -184,6 +190,8 @@ impl Store {
 
         engine.trial = Some(TrialEffects::default());
         engine.capture_commit_info();
+        #[cfg(feature = "testkit")]
+        self.db.configure(&mut engine.rows);
         let cut = CommandCut::new(&engine.rows, &self.versions, &self.command_reads);
         let result = prepare(cut)
             .and_then(|prepared| run_prepared(&mut engine, &self.versions, clock, prepared));
@@ -206,6 +214,8 @@ impl Store {
                     #[cfg(feature = "testkit")]
                     &mut self.settlement_fault,
                 )?;
+                #[cfg(feature = "testkit")]
+                let _info = Point::CommitInfoBegin.enter();
                 let (retained, replicas, info) = engine.finish_settlement(clock, retained)?;
                 (answer, retained, replicas, info)
             }
@@ -256,7 +266,7 @@ impl Store {
 
     fn publish_command_replicas(&mut self, replicas: super::hot::ReturnedText) {
         #[cfg(feature = "testkit")]
-        super::crash::barrier("command_hot", "publish");
+        super::crash::barrier(Point::CommandHotPublish);
         self.hot.publish(replicas);
     }
 }
@@ -284,6 +294,7 @@ pub fn with_command_parked<T>(id: OpId, run: impl FnOnce() -> T) -> T {
 
 #[cfg(feature = "testkit")]
 pub(super) fn forced_parked(id: OpId) -> bool {
+    crate::store::crash::count_hook(|c| c.forced_parked += 1);
     FORCE_PARKED.get() == Some(id)
 }
 
@@ -305,6 +316,8 @@ fn write_command(
     #[cfg(feature = "testkit")] fault: &mut super::testkit::Fault,
 ) -> Result<Settlement> {
     use requests::{StreamedCommand, StreamedState};
+    #[cfg(feature = "testkit")]
+    let _phase = Point::ReceiptBegin.enter();
     let header = match outcome {
         Terminal::Committed {
             occurrences,
@@ -428,6 +441,8 @@ fn run_prepared<'a, P: FramePlan>(
         }
         Prepared::Plan { mut plan, detail } => {
             let mut trial = Trial::preflight(&engine.rows, &plan)?;
+            #[cfg(feature = "testkit")]
+            let _phase = Point::TrialBegin.enter();
             if let Some(error) = trial.run(engine, &mut plan, clock)? {
                 return Ok(Judgment::SignerFailed(error));
             }
@@ -454,12 +469,15 @@ struct Failure {
 }
 
 struct Trial {
+    grant: GrantCache,
     occurrences: Vec<(OpId, Tag)>,
     rejection: Option<Failure>,
 }
 
 impl Trial {
     fn preflight(rows: &WriteRows<'_>, plan: &impl FramePlan) -> Result<Self> {
+        #[cfg(feature = "testkit")]
+        let _phase = Point::CommandPreflightBegin.enter();
         let count = plan.frame_count();
         if count == 0 || u32::try_from(count).is_err() {
             return Err(StoreError::StoreCorrupt("command plan frame count"));
@@ -478,10 +496,12 @@ impl Trial {
                 return Err(StoreError::StoreCorrupt("command plan body length"));
             }
             let id = op_id(&body);
+            plan.advance(id);
             earlier.insert(id);
             occurrences.push((id, Tag::Planned));
         }
         Ok(Self {
+            grant: GrantCache::new(),
             occurrences,
             rejection: None,
         })
@@ -498,14 +518,22 @@ impl Trial {
             if op_id(&body) != *id {
                 return Err(StoreError::StoreCorrupt("command plan changed body"));
             }
+            plan.advance(*id);
+            #[cfg(feature = "testkit")]
+            let sign = Point::SignBegin.enter();
             let signature = match plan.sign(index, &body) {
                 Ok(signature) => signature,
                 Err(error) => return Ok(Some(error)),
             };
+            #[cfg(feature = "testkit")]
+            super::crash::count_hook(|c| c.signatures += 1);
+            #[cfg(feature = "testkit")]
+            drop(sign);
             let wire = encode_frame(&body, &signature);
             let parsed =
                 parse_frame(&wire).map_err(|_| StoreError::StoreCorrupt("command frame"))?;
-            let (_, response) = engine.deliver_framed(&wire, parsed, clock)?;
+            let (_, response) =
+                engine.deliver_with_grant(&wire, parsed, clock, Some(&self.grant))?;
             *tag = match response {
                 Response::New(State::Admitted) => Tag::New,
                 Response::Duplicate(State::Admitted) => Tag::Duplicate,

@@ -6,7 +6,6 @@ use deve_ledger::store::{self, CommandSettlement, PageAnswer, Settlement, StoreE
 use deve_model::{
     OpId, RepoId,
     code::{Code, InvalidParamsReason},
-    request::{self, Command},
     wire::*,
 };
 
@@ -17,10 +16,10 @@ pub(super) fn invalid(field: &'static str, rule: ParamRule) -> Error<'static> {
     })
 }
 
-fn field_error(error: FieldError, cmd: &Command<'_>) -> Error<'static> {
+fn field_error(error: FieldError) -> Error<'static> {
     use InvalidParamsReason::*;
     match error {
-        FieldError::InvalidParams(Some(reason)) => {
+        FieldError::InvalidParams(reason) => {
             let field = match reason {
                 ReservedNode => "node",
                 InvalidName => "name",
@@ -28,30 +27,23 @@ fn field_error(error: FieldError, cmd: &Command<'_>) -> Error<'static> {
             };
             invalid(field, ParamRule::Field(reason))
         }
-        FieldError::InvalidParams(None) => invalid("input.whole", ParamRule::Unsupported),
+        FieldError::Unsupported => invalid("input.whole", ParamRule::Unsupported),
         FieldError::AliasReserved => Error::AliasReserved(Empty {}),
-        FieldError::SplicesOutOfOrder => {
-            // Core reports the class only. Recover the index with the model's check.
-            let Err(request::FieldError::SplicesOutOfOrder(index)) = cmd.fields(false) else {
-                unreachable!("model and engine agree on splice order")
-            };
-            Error::SplicesOutOfOrder(SpliceIndex {
-                index: index as u32,
-            })
-        }
+        FieldError::SplicesOutOfOrder(index) => Error::SplicesOutOfOrder(SpliceIndex {
+            index: index as u32,
+        }),
     }
 }
 
 pub(super) fn command(
     answer: Result<CommandAnswer, CommandError>,
-    cmd: &Command<'_>,
 ) -> store::Result<Result<Settlement, Error<'static>>> {
     use CommandSettlement::*;
     Ok(match answer {
         Err(CommandError::Store(e)) => return Err(e),
         Err(CommandError::SignedEntry) => unreachable!("decoded a command"),
         Err(CommandError::BuilderDefect(_)) => Err(Error::BuilderDefect(Empty {})),
-        Ok(CommandAnswer::FieldError(e)) => Err(field_error(e, cmd)),
+        Ok(CommandAnswer::FieldError(e)) => Err(field_error(e)),
         Ok(CommandAnswer::Settled(s)) => match s {
             Settled { settlement, .. } => Ok(settlement),
             Unrecorded(code) => Err(match code {
