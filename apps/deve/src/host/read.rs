@@ -1,0 +1,509 @@
+//! Reads on the engine thread: the versions the host has issued, the tokens it
+//! has encoded, and the mapping of core's refusals to the wire. Core owns
+//! every judgment of a position (N7); this module only turns a token into a
+//! typed position and the page's next position back into a token.
+use super::{
+    receipt::invalid,
+    token::{PagePosition, PageShape, ReadPage, TokenError},
+    versions::{HEADS_PER_PAGE, Held, VersionError, VersionLimits, Versions, fingerprint},
+};
+use deve_core::{At as CoreAt, Engine, GrantFragment, OpPosition, ReadError, Start};
+use deve_ledger::store::StoreError;
+use deve_model as m;
+use deve_model::{
+    Frontier, OpId,
+    wire::{self, Digest, Empty, Error, FrontierRef, ParamRule, Reply, Token},
+};
+use deve_protocol::parts::{Identity, Payload};
+use sha2::{Digest as _, Sha256};
+use std::{borrow::Cow, io, num::NonZeroUsize};
+
+/// A version of at most this many heads travels in the answer.
+const HEADS_IN_ANSWER: u32 = 64;
+
+/// Most units a page of each method asks for before the encoded answer is
+/// measured. An answer too large for the message is asked again with half the
+/// units, down to one, so a bound that is too generous costs time, not an
+/// answer. Units are elements or scalars, as in the wire document.
+#[derive(Clone, Copy, Debug)]
+pub struct PageUnits {
+    /// `identity.grants`.
+    pub grants: usize,
+}
+
+impl Default for PageUnits {
+    fn default() -> Self {
+        Self { grants: 256 }
+    }
+}
+
+/// What reads may hold and how much they ask for.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ReadLimits {
+    /// The registry of issued versions.
+    pub versions: VersionLimits,
+    /// Units a page asks for.
+    pub units: PageUnits,
+}
+
+/// A read, owned so that it can wait in the engine's queue.
+pub(super) enum Call {
+    ViewInclusion(wire::ViewInclusion),
+    IdentityGrants(wire::IdentityGrants),
+    FrontierHeads(wire::FrontierHeads),
+}
+
+/// Why a read has no answer.
+pub(super) enum Failure {
+    /// The client's input is refused. The connection goes on.
+    Refused(Error<'static>),
+    /// The store failed. The host stops.
+    Store(StoreError),
+}
+
+impl From<StoreError> for Failure {
+    fn from(error: StoreError) -> Self {
+        Self::Store(error)
+    }
+}
+
+impl From<Error<'static>> for Failure {
+    fn from(error: Error<'static>) -> Self {
+        Self::Refused(error)
+    }
+}
+
+impl From<VersionError> for Failure {
+    fn from(error: VersionError) -> Self {
+        match error {
+            VersionError::TooWide => Self::Refused(Error::ResourceExhaustedVersions(Empty {})),
+            // No name for a version can be drawn: nothing the client sent is
+            // wrong, and a host that cannot name anything cannot go on.
+            VersionError::Random => {
+                Self::Store(StoreError::Io(io::Error::other("frontier_ref randomness")))
+            }
+        }
+    }
+}
+
+fn token_error() -> Error<'static> {
+    invalid("page", ParamRule::Token)
+}
+
+/// The version a read named, before the store has judged it.
+enum Named {
+    Tip,
+    Anchor(OpId),
+    Set {
+        frontier: Frontier,
+        /// Set when a held ref named it.
+        held: Option<Held>,
+    },
+}
+
+/// Where a paged read begins.
+enum Begin {
+    First(CoreAt, Option<Held>),
+    Next {
+        frontier: Frontier,
+        held: Option<Held>,
+        position: Result<PagePosition, TokenError>,
+    },
+}
+
+/// Engine-thread state of the read side.
+pub(super) struct Reads {
+    versions: Versions,
+    units: PageUnits,
+}
+
+impl Reads {
+    pub fn new(limits: ReadLimits) -> Result<Self, VersionError> {
+        Ok(Self {
+            versions: Versions::new(limits.versions)?,
+            units: limits.units,
+        })
+    }
+
+    /// Answer one read asking for at most `1 / 2^shrink` of a page's units.
+    pub fn run(
+        &mut self,
+        engine: &Engine,
+        call: &Call,
+        shrink: u32,
+    ) -> Result<Reply<'static>, Failure> {
+        match call {
+            Call::ViewInclusion(c) => self.inclusion(engine, c),
+            Call::IdentityGrants(c) => self.grants(engine, c, self.units.grants, shrink),
+            Call::FrontierHeads(c) => self.heads(c),
+        }
+    }
+
+    /// Whether asking again with fewer units can help: the last attempt asked
+    /// for more than one.
+    pub fn can_shrink(&self, call: &Call, shrink: u32) -> bool {
+        match call {
+            Call::IdentityGrants(_) => (self.units.grants >> shrink) > 1,
+            Call::ViewInclusion(_) | Call::FrontierHeads(_) => false,
+        }
+    }
+
+    /// Register an uploaded Frontier. The assembly checked its size and its
+    /// parts, and holds the bytes unchecked.
+    pub fn register(&mut self, payload: &Payload) -> Result<Reply<'static>, Failure> {
+        let Identity::Frontier(claimed) = payload.identity() else {
+            unreachable!("a Frontier upload finishes as a Frontier");
+        };
+        let bytes = payload.bytes();
+        let computed: Digest = Sha256::digest(bytes).into();
+        if computed != claimed {
+            return Err(Error::DigestMismatch(wire::ComputedDigest { computed }).into());
+        }
+        let (count, ids) = bytes
+            .split_first_chunk::<4>()
+            .filter(|(_, ids)| ids.len() % 32 == 0)
+            .ok_or_else(|| invalid("total_bytes", ParamRule::Value))?;
+        if u32::from_be_bytes(*count) as usize != ids.len() / 32 {
+            return Err(invalid("heads", ParamRule::Mismatch).into());
+        }
+        let ids: Box<[OpId]> = ids
+            .chunks_exact(32)
+            .map(|id| OpId(id.try_into().expect("32 bytes")))
+            .collect();
+        if !ids.is_sorted_by(|a, b| a < b) {
+            return Err(invalid("heads", ParamRule::Order).into());
+        }
+        let held = self.versions.register(ids)?;
+        Ok(Reply::FrontierFinish(wire::FrontierFinishResult {
+            version: self.wire_version(held),
+        }))
+    }
+
+    fn heads(&mut self, call: &wire::FrontierHeads) -> Result<Reply<'static>, Failure> {
+        match self.versions.heads_page(call.frontier_ref, call.page) {
+            None => Err(Error::FrontierRefExpired(Empty {}).into()),
+            Some(Err(_)) => Err(invalid("page", ParamRule::NoSuchPage).into()),
+            Some(Ok(page)) => {
+                debug_assert!(page.len() <= HEADS_PER_PAGE);
+                Ok(Reply::FrontierHeads(wire::FrontierHeadsResult {
+                    heads: page.to_vec(),
+                }))
+            }
+        }
+    }
+
+    fn inclusion(
+        &mut self,
+        engine: &Engine,
+        call: &wire::ViewInclusion,
+    ) -> Result<Reply<'static>, Failure> {
+        let (at, held) = match self.name(&call.at, false)? {
+            Named::Tip => (CoreAt::Tip, None),
+            Named::Anchor(id) => (CoreAt::Anchor(id), None),
+            Named::Set { frontier, held } => (CoreAt::Frontier(frontier), held),
+        };
+        let (version, answers) = engine
+            .view_inclusion(call.branch, &at, &call.ops)
+            .map_err(|e| self.refusal(e))?;
+        let version = self.issue(held, Cow::Owned(version), &[])?;
+        let answers = answers
+            .into_iter()
+            .map(|a| wire::Inclusion {
+                state: match a.state {
+                    deve_core::InclusionState::Included => wire::InclusionState::Included,
+                    deve_core::InclusionState::CommittedAfter => {
+                        wire::InclusionState::CommittedAfter
+                    }
+                    deve_core::InclusionState::Unknown => wire::InclusionState::Unknown,
+                },
+                visible: a.visible,
+            })
+            .collect();
+        Ok(Reply::ViewInclusion(wire::ViewInclusionResult {
+            version,
+            answers,
+        }))
+    }
+
+    fn grants(
+        &mut self,
+        engine: &Engine,
+        call: &wire::IdentityGrants,
+        units: usize,
+        shrink: u32,
+    ) -> Result<Reply<'static>, Failure> {
+        let limit = NonZeroUsize::new((units >> shrink).max(1)).expect("at least one unit");
+        let mut query = Query::new("identity.grants");
+        query.optional(call.grantee.as_ref().map(|key| &key.0[..]));
+        let query = query.finish();
+        let begin = self.begin(&call.at, call.page.as_ref(), PageShape::History, query)?;
+        let (page, governance, held) = match &begin {
+            Begin::First(at, held) => {
+                let (page, governance) = engine
+                    .identity_grants_page(Start::At(at), call.grantee, limit)
+                    .map_err(|e| self.refusal(e))?;
+                (page, governance, *held)
+            }
+            Begin::Next {
+                frontier,
+                held,
+                position,
+            } => {
+                let position = match position {
+                    Ok(PagePosition::History(height, op, field, offset)) => OpPosition {
+                        key: (*height, *op),
+                        field: *field,
+                        offset: *offset as usize,
+                    },
+                    _ => return Err(self.malformed(engine, None, frontier)),
+                };
+                let (page, governance) = engine
+                    .identity_grants_page(Start::Continue(frontier, position), call.grantee, limit)
+                    .map_err(|e| self.refusal(e))?;
+                (page, governance, *held)
+            }
+        };
+        let held = self.issue_held(held, page.version, &[])?;
+        let next = match page.next {
+            None => None,
+            Some(OpPosition {
+                key: (height, op),
+                field,
+                offset,
+            }) => Some(wire::Bytes(
+                ReadPage {
+                    query,
+                    version: held.fingerprint,
+                    position: PagePosition::History(height, op, field, to_u32(offset)?),
+                }
+                .encode()
+                .map_err(|_| StoreError::StoreCorrupt("an unencodable position"))?,
+            )),
+        };
+        let rows = page.items.into_iter().map(grant_row).collect();
+        let version = self.wire_version(held);
+        let governance = self.issue(None, Cow::Owned(governance), &[held.fref])?;
+        Ok(Reply::IdentityGrants(wire::IdentityGrantsResult {
+            version,
+            governance,
+            rows,
+            next,
+        }))
+    }
+
+    /// Steps 2 to 4 of a read's own checks, and the start of the walk.
+    fn begin(
+        &mut self,
+        at: &wire::At,
+        page: Option<&Token>,
+        shape: PageShape,
+        query: Digest,
+    ) -> Result<Begin, Failure> {
+        let named = self.name(at, page.is_some())?;
+        let Some(token) = page else {
+            return Ok(match named {
+                Named::Tip => Begin::First(CoreAt::Tip, None),
+                Named::Anchor(id) => Begin::First(CoreAt::Anchor(id), None),
+                Named::Set { frontier, held } => Begin::First(CoreAt::Frontier(frontier), held),
+            });
+        };
+        let Named::Set { frontier, held } = named else {
+            unreachable!("a read with a page names its version by its heads");
+        };
+        let (token_query, token_version, position) =
+            ReadPage::split(&token.0, shape).map_err(|_| token_error())?;
+        let version = match held {
+            Some(held) => held.fingerprint,
+            None => {
+                let ids: Vec<OpId> = frontier.iter().copied().collect();
+                fingerprint(&ids)
+            }
+        };
+        if token_query != query || token_version != version {
+            return Err(token_error().into());
+        }
+        Ok(Begin::Next {
+            frontier,
+            held,
+            position,
+        })
+    }
+
+    /// Steps 2 and 3: the version a call names, which a held ref resolves.
+    fn name(&mut self, at: &wire::At, paged: bool) -> Result<Named, Failure> {
+        Ok(match at {
+            wire::At::Tip | wire::At::Anchor(_) if paged => {
+                return Err(invalid("at", ParamRule::Value).into());
+            }
+            wire::At::Tip => Named::Tip,
+            wire::At::Anchor(id) => Named::Anchor(*id),
+            wire::At::Frontier(frontier) => Named::Set {
+                frontier: frontier.clone(),
+                held: None,
+            },
+            wire::At::FrontierRef(fref) => {
+                let held = self
+                    .versions
+                    .held(*fref)
+                    .ok_or(Error::FrontierRefExpired(Empty {}))?;
+                let ids = self.versions.lookup(*fref).expect("a held ref resolves");
+                Named::Set {
+                    frontier: ids.iter().copied().collect(),
+                    held: Some(held),
+                }
+            }
+        })
+    }
+
+    /// A position that did not parse still has to meet the heads check first
+    /// (step 5), and then it is a damaged token (step 6).
+    fn malformed(
+        &mut self,
+        engine: &Engine,
+        branch: Option<m::BranchId>,
+        heads: &Frontier,
+    ) -> Failure {
+        match engine.require_heads(branch, heads) {
+            Ok(()) => token_error().into(),
+            Err(e) => self.refusal(e),
+        }
+    }
+
+    /// The wire form of a version this read returned.
+    fn issue(
+        &mut self,
+        held: Option<Held>,
+        version: Cow<'_, Frontier>,
+        pins: &[FrontierRef],
+    ) -> Result<wire::Version, Failure> {
+        let held = self.issue_held(held, version, pins)?;
+        Ok(self.wire_version(held))
+    }
+
+    /// A version borrowed from the call's own heads is the set the call's ref
+    /// already holds. Any other enters the registry, which finds an equal set
+    /// that is there already. `pins` are the refs this answer has named: they
+    /// must stay.
+    fn issue_held(
+        &mut self,
+        held: Option<Held>,
+        version: Cow<'_, Frontier>,
+        pins: &[FrontierRef],
+    ) -> Result<Held, Failure> {
+        if let (Some(held), Cow::Borrowed(_)) = (held, &version) {
+            return Ok(held);
+        }
+        let ids: Box<[OpId]> = version.iter().copied().collect();
+        Ok(self.versions.register_pinned(ids, pins)?)
+    }
+
+    fn wire_version(&mut self, held: Held) -> wire::Version {
+        let heads = (held.count <= HEADS_IN_ANSWER)
+            .then(|| self.versions.lookup(held.fref).map(<[OpId]>::to_vec))
+            .flatten();
+        wire::Version {
+            count: held.count,
+            fingerprint: held.fingerprint,
+            frontier_ref: held.fref,
+            heads,
+        }
+    }
+
+    /// Core's refusals, mapped. Only a storage failure stops the host.
+    fn refusal(&mut self, error: ReadError) -> Failure {
+        match error {
+            ReadError::Store(e) => Failure::Store(e),
+            ReadError::UnknownBase => Error::UnknownBase(Empty {}).into(),
+            ReadError::UnknownAnchor => Error::UnknownAnchor(Empty {}).into(),
+            ReadError::PageCursorInvalid => token_error().into(),
+            ReadError::FrontierUnknown => Error::PageCursorInvalidFrontierUnknown(Empty {}).into(),
+            ReadError::AliasesChanged => Error::PageCursorInvalidAliasesChanged(Empty {}).into(),
+            // Wired with the methods that raise them.
+            ReadError::AnchorBranchMismatch
+            | ReadError::InvalidPath { .. }
+            | ReadError::PathNotFound { .. }
+            | ReadError::PathNotADirectory { .. }
+            | ReadError::AmbiguousPath(_) => {
+                unreachable!("raised only by methods not yet served")
+            }
+        }
+    }
+}
+
+fn to_u32(n: usize) -> Result<u32, Failure> {
+    u32::try_from(n).map_err(|_| StoreError::StoreCorrupt("an offset past u32").into())
+}
+
+/// A fixed-layout digest of a call's arguments, without `at` and `page`: the
+/// method and each field, so that two methods never share a query even where
+/// their positions have the same shape. The tag is the token domain's.
+struct Query(Sha256);
+
+impl Query {
+    fn new(method: &str) -> Self {
+        let mut hash = Sha256::new();
+        hash.update(b"deve-notebook.token\0query\0");
+        hash.update([u8::try_from(method.len()).expect("a short method name")]);
+        hash.update(method.as_bytes());
+        Self(hash)
+    }
+
+    /// A field that may be absent: a flag, then its fixed-width bytes.
+    fn optional(&mut self, field: Option<&[u8]>) {
+        match field {
+            None => self.0.update([0]),
+            Some(bytes) => {
+                self.0.update([1]);
+                self.0.update(bytes);
+            }
+        }
+    }
+
+    fn finish(self) -> Digest {
+        self.0.finalize().into()
+    }
+}
+
+fn grant_row(fragment: GrantFragment) -> wire::GrantRow<'static> {
+    let GrantFragment { position, op, last } = fragment;
+    let payload = match op.payload {
+        m::Payload::Grant(g) => wire::GrantPayload::Grant(wire::Grant {
+            grantee: g.grantee,
+            authors: g
+                .authors
+                .into_iter()
+                .map(|a| wire::AuthorEntry {
+                    actor: a.actor,
+                    kind: a.kind,
+                    label: a.label.into(),
+                })
+                .collect(),
+            main: g.main,
+            proposals: match g.proposals {
+                m::ProposalScope::None => wire::ProposalScope::None,
+                m::ProposalScope::Any => wire::ProposalScope::Any,
+                m::ProposalScope::List(list) => {
+                    wire::ProposalScope::List(list.into_iter().collect())
+                }
+            },
+            caps: g.caps.0,
+            lease_term: g.lease_term,
+            enrolment: g.enrolment,
+            label: g.label.into(),
+        }),
+        m::Payload::Revocation(r) => wire::GrantPayload::Revocation(wire::Revocation {
+            grant: r.grant,
+            reason: r.reason,
+        }),
+        _ => unreachable!("a governance listing holds grants and revocations"),
+    };
+    wire::GrantRow {
+        op_id: position.key.1,
+        signer: op.signer,
+        intent: op.intent,
+        parents: op.parents,
+        auth_deps: op.auth_deps,
+        payload,
+        more: !last,
+    }
+}

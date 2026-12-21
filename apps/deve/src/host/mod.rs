@@ -4,6 +4,7 @@ mod boot;
 mod engine;
 pub mod log;
 mod missing;
+mod read;
 mod receipt;
 mod serve;
 mod settle;
@@ -19,6 +20,7 @@ use deve_ledger::{
 use deve_model::{RepoId, wire::StartFailure};
 use deve_protocol::limits::HostLimits;
 pub use missing::MissingLimits;
+pub use read::{PageUnits, ReadLimits};
 use std::{
     io::{self, Write},
     path::PathBuf,
@@ -58,6 +60,8 @@ pub struct Config {
     pub limits: HostLimits,
     /// Host-wide waiting judgments.
     pub missing: MissingLimits,
+    /// Issued versions and the size of a page.
+    pub reads: ReadLimits,
     /// Enable idle shutdown.
     pub spawned: bool,
     /// Continuous time without connections or work.
@@ -77,6 +81,7 @@ impl Config {
             descriptor: None,
             limits: HostLimits::default(),
             missing: MissingLimits::default(),
+            reads: ReadLimits::default(),
             spawned: false,
             idle: Duration::from_secs(600),
             drain: Duration::from_secs(5),

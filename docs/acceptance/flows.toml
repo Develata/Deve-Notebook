@@ -6202,9 +6202,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#5.6 Version references (D50)"
 quote = "a ref after a host restart gets `FrontierRefExpired`"
 covers = ["frontier_ref", "FrontierRefExpired"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_reads", test = "a_reference_is_gone_when_the_host_restarts" }]
 
 [[flows]]
 id = "ipc_frontier_volatile"
@@ -6216,9 +6217,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#5.6 Version references (D50)"
 quote = "a registration is never written to the store"
 covers = ["frontier_ref"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_reads", test = "registering_and_reading_through_a_reference_leaves_the_store_as_it_was" }, { binary = "deve::ipc_reads", test = "a_frontier_registers_without_a_trace_and_pages_its_heads" }]
 
 [[flows]]
 id = "ipc_resume_state_mismatch"

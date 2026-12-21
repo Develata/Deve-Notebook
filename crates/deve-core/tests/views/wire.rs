@@ -1051,6 +1051,19 @@ fn heads_before_position_on_every_versioned_door() {
             );
         }
     }
+    // The host judges a position that does not even parse by the same heads.
+    for (v, on_branch, on_governance) in [(&unknown, false, false), (&invisible, false, true)] {
+        let answer = |branch| e.require_heads(branch, v);
+        assert_eq!(answer(Some(MAIN)).is_ok(), on_branch);
+        assert_eq!(answer(None).is_ok(), on_governance);
+        if !on_branch {
+            assert!(matches!(
+                answer(Some(MAIN)),
+                Err(ReadError::FrontierUnknown)
+            ));
+        }
+    }
+    assert!(e.require_heads(Some(MAIN), &good).is_ok());
     assert!(matches!(
         e.tree_resolve_page(
             MAIN,

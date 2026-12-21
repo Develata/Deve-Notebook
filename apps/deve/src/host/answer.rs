@@ -3,7 +3,7 @@
 use super::{
     Point,
     engine::{Job, Queue},
-    write,
+    read, write,
 };
 use deve_model::{
     SignerKey,
@@ -69,18 +69,18 @@ impl Host for Connection {
             Call::RequestDetail(d) => Job::RequestDetail(self.conn, ticket, d),
             Call::RequestMissing(m) => Job::Missing(self.conn, ticket, m),
             Call::RepoStatus(_) => Job::Status(self.conn, ticket),
-            // Part 6.
+            Call::IdentityGrants(g) => Job::Read(self.conn, ticket, read::Call::IdentityGrants(g)),
+            Call::FrontierHeads(h) => Job::Read(self.conn, ticket, read::Call::FrontierHeads(h)),
+            Call::ViewInclusion(i) => Job::Read(self.conn, ticket, read::Call::ViewInclusion(i)),
+            // Part 6, not served yet.
             Call::TreeList(_)
             | Call::TreeResolve(_)
             | Call::ViewGet(_)
             | Call::ViewCheckout(_)
             | Call::HistoryList(_)
             | Call::AnchorList(_)
-            | Call::IdentityGrants(_)
             | Call::BranchAliasList(_)
-            | Call::BranchAliasResolve(_)
-            | Call::FrontierHeads(_)
-            | Call::ViewInclusion(_) => self.unimplemented(ticket),
+            | Call::BranchAliasResolve(_) => self.unimplemented(ticket),
             // Part 7.
             Call::StreamOpen(_)
             | Call::StreamResume(_)
@@ -91,8 +91,7 @@ impl Host for Connection {
     fn finish(&mut self, ticket: Ticket, payload: Payload) {
         self.submit(match payload.identity() {
             Identity::Write { .. } => write::finish(self.conn, ticket, self.queue.repo, payload),
-            // Part 6.
-            Identity::Frontier(_) => self.unimplemented(ticket),
+            Identity::Frontier(_) => Job::FrontierFinish(self.conn, ticket, payload),
         });
     }
     fn reply_free(&mut self) {

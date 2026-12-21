@@ -1,6 +1,11 @@
 //! A single producer of completions per connection. Control messages bypass
 //! the reply slot, so a slow reader cannot block its own ReplyFree or Closed.
-use super::{Config, Hooks, Point, missing::Missing, receipt, settle};
+use super::{
+    Config, Hooks, Point,
+    missing::Missing,
+    read::{self, Reads},
+    receipt, settle,
+};
 use deve_core::{Engine, Session};
 use deve_ledger::store::{
     StoreError,
@@ -56,6 +61,8 @@ pub(super) enum Job {
     RequestDetail(u64, Ticket, RequestDetail),
     Refuse(u64, Ticket, Error<'static>),
     Missing(u64, Ticket, RequestMissing),
+    Read(u64, Ticket, read::Call),
+    FrontierFinish(u64, Ticket, Payload),
     Write {
         conn: u64,
         ticket: Ticket,
@@ -122,6 +129,7 @@ impl Worker {
         let (tx, rx) = mpsc::channel();
         let (stop, stopped) = oneshot::channel();
         let limits = config.missing;
+        let reads = Reads::new(config.reads).map_err(io::Error::other)?;
         let queue = Queue {
             repo: config.repo,
             tx,
@@ -136,6 +144,7 @@ impl Worker {
                 let mut writer = Writer {
                     engine,
                     missing: Missing::new(limits),
+                    reads,
                     clock,
                     host,
                     rx,
@@ -208,6 +217,7 @@ impl Client {
 struct Writer {
     clock: HostClock,
     missing: Missing,
+    reads: Reads,
     engine: Engine,
     host: SignerKey,
     rx: mpsc::Receiver<Job>,
@@ -299,6 +309,8 @@ impl Writer {
             | Job::Bind(id, ..)
             | Job::Refuse(id, ..)
             | Job::Missing(id, ..)
+            | Job::Read(id, ..)
+            | Job::FrontierFinish(id, ..)
             | Job::Write { conn: id, .. } => {
                 self.client(id).jobs.push_back(job);
             }
@@ -345,6 +357,8 @@ impl Writer {
             | Job::RequestStatus(_, t, _)
             | Job::RequestDetail(_, t, _)
             | Job::Missing(_, t, _)
+            | Job::Read(_, t, _)
+            | Job::FrontierFinish(_, t, _)
             | Job::Write { ticket: t, .. }
             | Job::Open(_, t)
             | Job::Bind(_, t, _)
@@ -394,6 +408,37 @@ impl Writer {
                 let result = self.missing.page(key, page).map(Reply::RequestMissing);
                 return answer(t, result.as_ref());
             }
+            Job::Read(_, mut t, call) => {
+                let mut shrink = 0;
+                loop {
+                    match self.reads.run(&self.engine, &call, shrink) {
+                        Ok(reply) => match t.answer(Ok(&reply)) {
+                            Ok(answer) => return Completion::Answer(answer),
+                            Err(back) if self.reads.can_shrink(&call, shrink) => {
+                                t = back;
+                                shrink += 1;
+                            }
+                            // A one-unit page holds one row, and the wire document
+                            // bounds the widest row. Tests pin each method's widest.
+                            Err(back) => {
+                                break (
+                                    back,
+                                    StoreError::StoreCorrupt(
+                                        "a one-unit read page exceeds a message",
+                                    ),
+                                );
+                            }
+                        },
+                        Err(read::Failure::Refused(e)) => return answer(t, Err(&e)),
+                        Err(read::Failure::Store(e)) => break (t, e),
+                    }
+                }
+            }
+            Job::FrontierFinish(_, t, payload) => match self.reads.register(&payload) {
+                Ok(reply) => return answer(t, Ok(&reply)),
+                Err(read::Failure::Refused(e)) => return answer(t, Err(&e)),
+                Err(read::Failure::Store(e)) => (t, e),
+            },
             Job::Write {
                 ticket,
                 creating_key,

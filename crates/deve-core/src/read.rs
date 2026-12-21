@@ -500,6 +500,24 @@ impl Engine {
             .request_detail_page(key, digest, fingerprint, section, number)
     }
 
+    /// Whether every head is admitted, and visible on `branch` when one is
+    /// given: the check a continuation makes before it judges its position.
+    /// A position that cannot even be parsed still has to meet it first, and
+    /// a head that fails it is `FrontierUnknown`, as in every continuation.
+    pub fn require_heads(
+        &self,
+        branch: Option<BranchId>,
+        heads: &Frontier,
+    ) -> Result<(), ReadError> {
+        with_cut(&self.reader, |cut| {
+            version::check_frontier(&cut, heads, branch)
+        })
+        .map_err(|error| match error {
+            ReadError::UnknownBase => ReadError::FrontierUnknown,
+            other => other,
+        })
+    }
+
     /// Classifies IDs against the returned branch version, with admission at this cut.
     pub fn view_inclusion(
         &self,

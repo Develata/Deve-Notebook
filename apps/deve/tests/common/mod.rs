@@ -2,6 +2,8 @@
 #[allow(dead_code)]
 pub mod host;
 #[allow(dead_code)]
+pub mod pages;
+#[allow(dead_code)]
 pub mod upload;
 
 use deve_app::{device::DeviceKey, endpoint::SocketName};

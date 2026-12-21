@@ -219,50 +219,67 @@ impl ReadPage {
     /// Different methods can have identical position bytes. Decoding with
     /// the caller's shape never proves a query match.
     pub fn decode(bytes: &[u8], shape: PageShape) -> Result<Self, TokenError> {
-        use PagePosition::*;
+        let (query, version, position) = Self::split(bytes, shape)?;
+        Ok(Self {
+            query,
+            version,
+            position: position?,
+        })
+    }
+
+    /// The envelope and the two fingerprints, with the position left as it
+    /// parsed. The checksum has no key, so a position can be malformed in a
+    /// token that passes it. The wire document judges the heads before the
+    /// position, so a caller needs the fingerprints before it knows whether
+    /// the position is usable.
+    #[allow(clippy::type_complexity)]
+    pub fn split(
+        bytes: &[u8],
+        shape: PageShape,
+    ) -> Result<(Digest, Digest, Result<PagePosition, TokenError>), TokenError> {
         let mut b = open(bytes, READ)?;
         let query = take(&mut b)?;
         let version = take(&mut b)?;
         if take(&mut b)? != [ORDER] {
             return Err(Damaged);
         }
-        let position = match shape {
-            PageShape::TreeList => {
-                let [n] = take(&mut b)?;
-                if n == 0 || b.len() != usize::from(n) + 32 {
-                    return Err(Damaged);
-                }
-                let name = str::from_utf8(b.split_off(..usize::from(n)).ok_or(Damaged)?)
-                    .map_err(|_| Damaged)?;
-                TreeList(name.to_owned(), NodeId(take(&mut b)?))
-            }
-            PageShape::TreeResolve => {
-                TreeResolve(u32::from_be_bytes(take(&mut b)?), NodeId(take(&mut b)?))
-            }
-            PageShape::View => match take(&mut b)? {
-                [0] => ViewTree(NodeId(take(&mut b)?)),
-                [1] => ViewDoc(NodeId(take(&mut b)?), u32::from_be_bytes(take(&mut b)?)),
-                _ => return Err(Damaged),
-            },
-            PageShape::Anchor => Anchor(u64::from_be_bytes(take(&mut b)?), OpId(take(&mut b)?)),
-            PageShape::History => {
-                let h = u64::from_be_bytes(take(&mut b)?);
-                let op = OpId(take(&mut b)?);
-                let [field @ 0..=3] = take(&mut b)? else {
-                    return Err(Damaged);
-                };
-                History(h, op, field, u32::from_be_bytes(take(&mut b)?))
-            }
-        };
-        if !b.is_empty() {
-            return Err(Damaged);
-        }
-        Ok(Self {
-            query,
-            version,
-            position,
-        })
+        Ok((query, version, position(b, shape)))
     }
+}
+
+fn position(mut b: &[u8], shape: PageShape) -> Result<PagePosition, TokenError> {
+    use PagePosition::*;
+    let b = &mut b;
+    let position = match shape {
+        PageShape::TreeList => {
+            let [n] = take(b)?;
+            if n == 0 || b.len() != usize::from(n) + 32 {
+                return Err(Damaged);
+            }
+            let name = str::from_utf8(b.split_off(..usize::from(n)).ok_or(Damaged)?)
+                .map_err(|_| Damaged)?;
+            TreeList(name.to_owned(), NodeId(take(b)?))
+        }
+        PageShape::TreeResolve => TreeResolve(u32::from_be_bytes(take(b)?), NodeId(take(b)?)),
+        PageShape::View => match take(b)? {
+            [0] => ViewTree(NodeId(take(b)?)),
+            [1] => ViewDoc(NodeId(take(b)?), u32::from_be_bytes(take(b)?)),
+            _ => return Err(Damaged),
+        },
+        PageShape::Anchor => Anchor(u64::from_be_bytes(take(b)?), OpId(take(b)?)),
+        PageShape::History => {
+            let h = u64::from_be_bytes(take(b)?);
+            let op = OpId(take(b)?);
+            let [field @ 0..=3] = take(b)? else {
+                return Err(Damaged);
+            };
+            History(h, op, field, u32::from_be_bytes(take(b)?))
+        }
+    };
+    if !b.is_empty() {
+        return Err(Damaged);
+    }
+    Ok(position)
 }
 
 /// A continuation within a fingerprinted alias table.
