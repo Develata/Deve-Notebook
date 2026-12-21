@@ -4559,7 +4559,7 @@ due = "P5-7"
 spec = "docs/work/2-p5.md#Acceptance commands"
 quote = "rc=0; scripts/check-product-features.sh -p deve -p deve-proto-bench --features deve-proto-bench/engine || rc=$?; test \"$rc\" -eq 4"
 covers = ["deve-core"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
 packages = ["deve", "deve-proto-bench"]
@@ -4576,7 +4576,7 @@ due = "P5-7"
 spec = "docs/work/2-p5.md#Acceptance commands"
 quote = "cargo clippy --locked -p deve-proto-bench --all-targets --features engine -- -D warnings"
 covers = ["deve-proto-bench"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
 packages = ["deve-proto-bench"]
