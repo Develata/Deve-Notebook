@@ -949,3 +949,108 @@ fn ipc_server_build_host() {
     assert!(out.status.success(), "{out:?}");
     f.closed();
 }
+
+#[test]
+fn ipc_edit_builder_defect() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut peer, _) = host.client().await;
+        let created = committed(&mut peer, &Call::Command(create(&f))).await;
+        let op = created.ops[0].op;
+        let doc = NodeId(op.0);
+        let edit = command(
+            &f,
+            3,
+            Command::DocEdit {
+                doc,
+                base: CommandBase {
+                    branch: BranchId::MAIN,
+                    base: [op].into(),
+                    intent: IntentId([3; 16]),
+                },
+                merge: false,
+                input: EditInput::Whole("hello"),
+            },
+        );
+        let key = RequestKey {
+            creating_key: edit.creating_key,
+            request_id: edit.request_id,
+        };
+        let digest = edit.digest;
+        // The engine also returns Unsupported. A wrong digest distinguishes
+        // refusal during decoding from refusal after dispatch.
+        let mut wrong_digest = edit.clone();
+        wrong_digest.digest[0] ^= 1;
+        let call = Call::Command(edit);
+        for request in [&call, &Call::Command(wrong_digest)] {
+            refused(
+                &mut peer,
+                request,
+                Error::InvalidParams(InvalidParamsDetail {
+                    field: "input.whole".into(),
+                    rule: ParamRule::Unsupported,
+                }),
+            )
+            .await;
+        }
+        assert_eq!(
+            lookup(&mut peer, key.request_id, digest).await,
+            StatusOutcome::Unknown
+        );
+        drop(peer);
+        drop(host);
+        let store = f.open();
+        assert_eq!(
+            store.request_status(key, digest).unwrap(),
+            store::RequestStatus::Unknown
+        );
+        // Only the initial grant and doc.create.
+        assert_eq!(store.test_read().unwrap().ops().unwrap().len(), 2);
+        store.close().unwrap();
+
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let host = f.start_with(|_, env| {
+            env.tune_engine = Some(Box::new(move |engine| {
+                engine.test_set_diff_limits(deve_core::diff::DiffLimits::for_tests(10, 100));
+                engine.test_fail_next_diff_check();
+                assert!(tx.send(engine.test_reader()).is_ok());
+            }));
+        });
+        let reader = rx.await.unwrap();
+        let (mut peer, _) = host.client().await;
+        let tip = reader.live_tip(&[]).unwrap();
+        let unexpected = match peer.call(&call).await {
+            Ok(Response::Error(Error::BuilderDefect(Empty {}))) => None,
+            other => Some(format!("{other:?}")),
+        };
+        assert!(
+            matches!(
+                peer.call(&Call::RepoStatus(Empty {})).await,
+                Ok(Response::Result(Reply::RepoStatus(s))) if s.repo == f.repo
+            ),
+            "connection must stay open after a builder defect"
+        );
+        assert_eq!(unexpected, None, "expected BuilderDefect with empty detail");
+        assert_eq!(
+            lookup(&mut peer, key.request_id, digest).await,
+            StatusOutcome::Unknown
+        );
+        // Read the store directly while the same writer still holds its lock.
+        assert_eq!(
+            reader.request_status(key, digest).unwrap(),
+            store::RequestStatus::Unknown
+        );
+        assert_eq!(reader.live_tip(&[]).unwrap(), tip);
+        let receipt = committed(&mut peer, &call).await;
+        assert_eq!(
+            lookup(&mut peer, key.request_id, digest).await,
+            StatusOutcome::Receipt(receipt)
+        );
+        drop(peer);
+        drop(host);
+        let store = f.open();
+        assert_eq!(store.text(&doc).unwrap().as_deref(), Some("hello"));
+        store.close().unwrap();
+    });
+}

@@ -126,6 +126,7 @@ impl Hooks for () {
 
 type SignerWrapper =
     Box<dyn FnOnce(crate::device::DeviceKey) -> Box<dyn deve_core::DeviceSigner + Send> + Send>;
+type EngineTuner = Box<dyn FnOnce(&mut deve_core::Engine) + Send>;
 
 /// Runtime services, explicitly supplied even in tests.
 pub struct Env {
@@ -136,6 +137,9 @@ pub struct Env {
     /// For tests only, to inject signing failures after opening the real key.
     #[doc(hidden)]
     pub wrap_signer: Option<SignerWrapper>,
+    /// For tests only, to configure the engine before its worker starts.
+    #[doc(hidden)]
+    pub tune_engine: Option<EngineTuner>,
     /// Ledger startup policy.
     pub options: Options<'static>,
     /// Unix milliseconds, or None if unavailable.
@@ -164,6 +168,7 @@ impl Env {
         Ok(Self {
             challenge: |out| getrandom::getrandom(out).map_err(io::Error::other),
             wrap_signer: None,
+            tune_engine: None,
             options: Options::default(),
             clock: Box::new(|| {
                 SystemTime::now()
@@ -197,6 +202,7 @@ fn product_uses_fresh_challenges_and_the_device_itself() {
     (env.challenge)(&mut second).unwrap();
     assert_ne!(first, second);
     assert!(env.wrap_signer.is_none());
+    assert!(env.tune_engine.is_none());
 }
 
 /// The first startup refusal or a failure after publication.

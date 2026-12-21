@@ -80,7 +80,7 @@ fn store_failure(e: StoreError) -> StartFailure {
     })
 }
 
-pub(super) fn run(config: Config, env: Env, pipe: &mut Pipe) -> Result<(), RunError> {
+pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), RunError> {
     let start = Instant::now();
     let hooks = &env.hooks;
     hooks.reached(Point::Arguments);
@@ -89,8 +89,12 @@ pub(super) fn run(config: Config, env: Env, pipe: &mut Pipe) -> Result<(), RunEr
         None => endpoint::ensure_default().map_err(StartFailure::from)?,
     };
     let dir = endpoint::check(&runtime_dir, uid()).map_err(StartFailure::from)?;
-    let admission =
-        Admission::new(config.limits.clone()).map_err(|e| local_failure("Admission::new", e))?;
+    let admit = |config: &Config| {
+        Admission::new(config.limits.clone()).map_err(|e| local_failure("Admission::new", e))
+    };
+    // Reject invalid budgets before Opening. Only the engine can supply the
+    // whole-text setting for the admission shared by sessions.
+    admit(&config)?;
     let store_dir = config.store.canonicalize().map_err(|e| {
         if e.kind() == io::ErrorKind::NotFound {
             failure(Code::StoreMissing).into()
@@ -127,7 +131,7 @@ pub(super) fn run(config: Config, env: Env, pipe: &mut Pipe) -> Result<(), RunEr
     // No optional resident views until a method needs them.
     let clock: HostClock = env.clock.into();
     let command_clock = clock.clone();
-    let engine = Engine::new(
+    let mut engine = Engine::new(
         store,
         &store_dir,
         0,
@@ -138,6 +142,11 @@ pub(super) fn run(config: Config, env: Env, pipe: &mut Pipe) -> Result<(), RunEr
         Box::new(move || command_clock()),
     )
     .map_err(store_failure)?;
+    if let Some(tune) = env.tune_engine {
+        tune(&mut engine);
+    }
+    config.limits.whole_text = engine.accepts_whole_text();
+    let admission = admit(&config)?;
     hooks.reached(Point::EngineBuilt);
     let log = match Log::open(&dir, &name) {
         Ok(log) => log,
