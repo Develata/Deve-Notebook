@@ -102,8 +102,13 @@ pub(super) fn run(config: Config, env: Env, pipe: &mut Pipe) -> Result<(), RunEr
         SocketName::new(config.repo, &store_dir).map_err(|e| io_failure("SocketName::new", e))?;
     let path = endpoint::socket_path(dir.path(), &name).map_err(StartFailure::from)?;
     hooks.reached(Point::Device);
-    let device =
-        DeviceKey::open(&config.device_dir).map_err(|_| failure(Code::DeviceKeyUnavailable))?;
+    // The wire code stays one value. The variants of DeviceKeyError name only
+    // the kind of refusal and an OS error, never key bytes, so the cause that
+    // tells a missing file from a loose mode goes to the diagnostics.
+    let device = DeviceKey::open(&config.device_dir).map_err(|e| RunError::Start {
+        failure: failure(Code::DeviceKeyUnavailable),
+        cause: Some(format!("DeviceKey::open: {e}")),
+    })?;
     let host_key = device.public_key();
 
     pipe.send(PipeEvent::Opening);

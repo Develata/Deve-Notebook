@@ -187,8 +187,21 @@ fn cli_start_refused() {
         let before = inode();
         let (line, events) = failed(f.command(&["repo", "status"]));
         assert!(events.is_empty());
-        assert_eq!(line.lines().count(), 1);
+        // The device key's cause is local context, like a StoreIo step: the
+        // second line tells a missing key from a loose mode or a broken file.
+        let lines = if code == Code::DeviceKeyUnavailable {
+            2
+        } else {
+            1
+        };
+        assert_eq!(line.lines().count(), lines, "{line}");
         assert!(line.starts_with(code.name()), "{code:?} {line}");
+        if code == Code::DeviceKeyUnavailable {
+            assert!(
+                line.ends_with("\n  deve host: DeviceKey::open: device key I/O failed: No such file or directory (os error 2)\n"),
+                "{line}"
+            );
+        }
         if code == Code::SchemaUnsupported {
             assert!(line.contains("found=42"));
         }
@@ -263,8 +276,26 @@ fn ipc_signal_shutdown() {
         (libc::SIGTERM, true),
     ] {
         let f = Fixture::new();
-        stop(&f, ready(&f, Path::new(DEVE)), sig, connected);
+        stop(&f, ready(&f, deve()), sig, connected);
     }
+    // A second stop signal during the drain stays pending, since every thread
+    // blocks it and the waiter has gone. Restoring the mask must not deliver
+    // it, or the host exits by signal after a clean close. An open connection
+    // that does not read keeps the drain inside its deadline, so the window
+    // does not depend on timing.
+    let f = Fixture::new();
+    let mut host = ready(&f, deve());
+    let pid = host.child().id() as i32;
+    async_test(async {
+        let held = status(&f).await;
+        signal(pid, libc::SIGHUP);
+        until(Instant::now() + WAIT, || f.log().contains("\ndraining"));
+        signal(pid, libc::SIGTERM);
+        drop(held);
+    });
+    let output = host.output(Instant::now() + WAIT);
+    assert!(output.status.success(), "{output:?}");
+    f.closed();
 }
 
 #[test]
@@ -296,7 +327,7 @@ fn hung_up(pipe: &impl std::os::fd::AsRawFd) -> bool {
 #[test]
 fn spawned_survives_closed_stderr() {
     let f = Fixture::new();
-    let mut host = ready(&f, Path::new(DEVE));
+    let mut host = ready(&f, deve());
     let stderr = host.child().stderr.take().unwrap();
     // A nonblocking read at ready must see EOF, even with the host alive.
     let detached = hung_up(&stderr);
@@ -357,7 +388,8 @@ fn cli_spawn_race() {
                 "sh",
             ])
             .arg(f.base.path().join(i.to_string()))
-            .args([DEVE, "repo", "status"])
+            .arg(deve())
+            .args(["repo", "status"])
             .stdin(read.try_clone().unwrap());
             f.args(&mut cmd);
             // A CLI can get hello from the winner before its own child
@@ -421,7 +453,7 @@ fn cli_spawn_race() {
 
 #[test]
 fn entry_arguments() {
-    let out = Command::new(DEVE).arg("recover").output().unwrap();
+    let out = Command::new(deve()).arg("recover").output().unwrap();
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8(out.stderr).unwrap().contains("part 8"));
     let f = Fixture::new();

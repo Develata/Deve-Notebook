@@ -4,6 +4,7 @@ use std::{io, mem::MaybeUninit, os::unix::thread::JoinHandleExt, ptr, thread};
 use tokio::sync::oneshot;
 
 pub(super) struct Waiter {
+    set: libc::sigset_t,
     previous: libc::sigset_t,
     thread: Option<thread::JoinHandle<()>>,
 }
@@ -43,6 +44,7 @@ pub(super) fn start(stop: Stop) -> io::Result<(oneshot::Receiver<()>, Option<Wai
         (set, previous.assume_init())
     };
     let mut waiter = Waiter {
+        set,
         previous,
         thread: None,
     };
@@ -75,9 +77,30 @@ impl Drop for Waiter {
             }
             thread.join().expect("signal thread");
         }
-        // SAFETY: previous was saved on this same calling thread.
+        // A second stop signal that came while the host was draining is still
+        // pending, since every thread blocks it. Restoring the mask would
+        // deliver it with its default action and end a clean exit with a
+        // death by signal. Consume what is pending first.
+        // SAFETY: the sets are valid and live through the calls. sigwait on a
+        // set with a pending member returns at once, and previous was saved on
+        // this same calling thread.
         #[allow(unsafe_code)]
         unsafe {
+            loop {
+                let mut pending = MaybeUninit::uninit();
+                if libc::sigpending(pending.as_mut_ptr()) != 0 {
+                    break;
+                }
+                let pending = pending.assume_init();
+                if ![libc::SIGTERM, libc::SIGINT, libc::SIGHUP]
+                    .into_iter()
+                    .any(|signal| libc::sigismember(&pending, signal) == 1)
+                {
+                    break;
+                }
+                let mut signal = 0;
+                libc::sigwait(&self.set, &mut signal);
+            }
             libc::pthread_sigmask(libc::SIG_SETMASK, &self.previous, ptr::null_mut());
         }
     }

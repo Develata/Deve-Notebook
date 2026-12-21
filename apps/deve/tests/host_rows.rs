@@ -450,7 +450,7 @@ fn ipc_macos_socket_limit() {
         let path = f.run.join(&name);
         assert_eq!(path.as_os_str().len(), n + 33);
         if n == 70 {
-            let host = ready(&f, Path::new(DEVE));
+            let host = ready(&f, deve());
             assert!(path.symlink_metadata().unwrap().file_type().is_socket());
             async_test(async { drop(status(&f).await) });
             drop(host);
@@ -517,8 +517,8 @@ fn ipc_two_databases_one_repo_id() {
     assert_eq!(a.repo, b.repo);
     assert_ne!(a.socket(), b.socket());
     initialize(&a);
-    let _first = ready(&a, Path::new(DEVE));
-    let _second = ready(&b, Path::new(DEVE));
+    let _first = ready(&a, deve());
+    let _second = ready(&b, deve());
     async_test(async {
         drop(check_status(&a, RepoState::Initialized).await);
         drop(status(&b).await);
@@ -709,7 +709,7 @@ fn ipc_idle_exit() {
 #[ignore = "release only, about eleven minutes on the real clock"]
 fn ipc_idle_exit_real() {
     let f = Fixture::new();
-    let mut host = ready(&f, Path::new(DEVE));
+    let mut host = ready(&f, deve());
     let start = Instant::now();
     thread::sleep(Duration::from_secs(60));
     let mut disconnect = None;

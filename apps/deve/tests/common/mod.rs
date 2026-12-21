@@ -21,13 +21,33 @@ use std::{
     },
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
-    sync::mpsc,
+    sync::{OnceLock, mpsc},
     thread,
     time::{Duration, Instant},
 };
 use tokio::{net::UnixStream, runtime::Builder, time::timeout};
 
-pub const DEVE: &str = env!("CARGO_BIN_EXE_deve");
+const TEST_BUILD: &str = env!("CARGO_BIN_EXE_deve");
+
+/// The product's binary, built by its own invocation. Cargo unifies features
+/// across a test build, so the binary it makes for the tests may carry the
+/// ledger's `testkit`. Built once per test process, into a directory of its
+/// own under the target directory, where a later run finds it fresh.
+pub fn deve() -> &'static Path {
+    static BUILT: OnceLock<PathBuf> = OnceLock::new();
+    BUILT.get_or_init(|| {
+        // <target>/<profile>/deve
+        let target = Path::new(TEST_BUILD).ancestors().nth(2).unwrap();
+        let product = target.join("product");
+        let status = Command::new(env!("CARGO"))
+            .args(["build", "--locked", "-p", "deve"])
+            .env("CARGO_TARGET_DIR", &product)
+            .status()
+            .unwrap();
+        assert!(status.success(), "{status:?}");
+        product.join("debug/deve")
+    })
+}
 pub const WAIT: Duration = Duration::from_secs(12);
 
 pub fn mode(path: &Path, bits: u32) {
@@ -105,7 +125,7 @@ impl Fixture {
     }
 
     pub fn command(&self, args: &[&str]) -> Command {
-        let mut cmd = Command::new(DEVE);
+        let mut cmd = Command::new(deve());
         cmd.args(args);
         self.args(&mut cmd);
         cmd
