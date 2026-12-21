@@ -1,6 +1,6 @@
 # 联合记录：精简验收矩阵
 
-- 日期：2026-12-21。状态：**待所有者签字。** 动工时间按 D86：P6 完成之后。
+- 日期：2026-12-21。状态：**所有者已签三项（“Sign all three”），记为 D89。** 动工时间按 D86：P6 完成之后。
 - 依据：
   - Codex 独立研究 [codex-report.md](codex-report.md)（`gpt-6.3-astra`，max，只读），题目 [prompt.md](prompt.md)；
   - Claude 在读报告前写下的立场 [claude-positions.md](claude-positions.md)；
@@ -33,7 +33,7 @@
 
 第二轮的题目写明了 Claude 的理由，所以 Codex 在“清单”和 CI 两点上的意见不是盲评。第一轮是盲评。
 
-## 请所有者签的三项
+## 所有者签的三项（D89）
 
 1. **不删行、不合并行，也不引入第二种条目。** `quote` 与 `control` 照旧。冻结照 D86 执行。
 2. **去掉 `audience` 和 `phase` 两个字段，绑定测试的行省略 `mode`。**
