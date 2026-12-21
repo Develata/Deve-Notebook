@@ -38,18 +38,23 @@ pub(crate) fn arm_splices() {
     NORMALIZED.set(None);
 }
 
+/// Field errors and replays can return before the edit reaches preparation.
+#[cfg(feature = "testkit")]
+pub(crate) fn clear_splices() {
+    if SPLICES_ARMED.get() {
+        NORMALIZED.set(None);
+    }
+}
+
 /// Count the hook; copy the splices only when armed. Unarmed, as in a timed
 /// run, it must not allocate: a copy would add up to a request's size to the
 /// peak and allocation time to every edit.
 #[cfg(feature = "testkit")]
 fn record_splices(edits: &[Change<'_>]) {
+    deve_ledger::store::HookCounts::record_splices();
     if !SPLICES_ARMED.get() {
-        #[cfg(test)]
-        let _check = tests::unarmed_allocates_nothing();
-        deve_ledger::store::HookCounts::record_splices();
         return;
     }
-    deve_ledger::store::HookCounts::record_splices();
     NORMALIZED.set(Some(
         edits
             .iter()
@@ -215,7 +220,11 @@ impl<'a> Context<'a, '_, '_> {
             }
         };
         #[cfg(feature = "testkit")]
-        record_splices(&edits);
+        {
+            #[cfg(test)]
+            let _check = (!SPLICES_ARMED.get()).then(tests::unarmed_allocates_nothing);
+            record_splices(&edits);
+        }
         let changes = if same || edits.is_empty() {
             Changes::clean(edits)
         } else {

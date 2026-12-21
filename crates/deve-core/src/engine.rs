@@ -162,6 +162,10 @@ impl Engine {
         let RequestForm::Command(method) = &request.form else {
             return Err(CommandError::SignedEntry);
         };
+        #[cfg(feature = "testkit")]
+        if let deve_model::request::Command::DocEdit { .. } = method.command() {
+            command::clear_splices();
+        }
         if let Err(error) = method.command().fields(self.edit_limits.diff.is_some()) {
             return Ok(CommandAnswer::FieldError(error));
         }
