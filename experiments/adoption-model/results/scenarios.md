@@ -45,33 +45,31 @@ is the node that op 0 created, in the root.
 - **C1:** `PqqP` → `PP`. Fails P4(a), P5, P6(b)
 - **C1r:** `PqqP` → `PPQQ`
 - **C2, C4:** `PqqP` → `PPPPQQ`. Fails P2, P4(a), P5, P6(b)
-- **C3:** `PPqq` → `PPQQ`, interference
+- **C3:** `PPqq` → `PPQQ`
 
 ## one replacement, second half wanted, then merged
 
 - **C1:** `PqqP` → `qq` → `PP`. Fails P4(a), P5, P6(b)
 - **C1r:** `PqqP` → `ppqq` → `PPQQ`
 - **C2, C4:** `PqqP` → `ppqq` → `PPQQ`. Fails P5, P6(b)
-- **C3:** `PPqq` → `ppqq` → `PPQQ`, dispute, interference
+- **C3:** `PPqq` → `ppqq` → `PPQQ`, dispute
 
 ## split replacement, second half wanted
 
-- **C1, C1r, C4:** `PPqq` → `PPQQ`
+- **C1, C1r, C3, C4:** `PPqq` → `PPQQ`
 - **C2:** `PPqq` → `PPPPQQ`. Fails P2, P4(a), P5, P6(b)
-- **C3:** `PPqq` → `PPQQ`, interference
 
 ## split replacement, second half wanted, then merged
 
 - **C1, C1r, C4:** `PPqq` → `ppqq` → `PPQQ`
 - **C2:** `PPqq` → `ppqq` → `PPQQ`. Fails P5, P6(b)
-- **C3:** `PPqq` → `ppqq` → `PPQQ`, dispute, interference
+- **C3:** `PPqq` → `ppqq` → `PPQQ`, dispute
 
 ## two paragraphs by three, first wanted
 
 - **C1:** `ppQQ` → `QQ`. Fails P4(a), P5, P6(b)
-- **C1r:** `ppQQ` → `PPQQ`
+- **C1r, C3:** `ppQQ` → `PPQQ`
 - **C2, C4:** `ppQQ` → `PQQPQQ`. Fails P2, P4(a), P5, P6(b)
-- **C3:** `ppQQ` → `PPQQ`, interference
 
 ## two ops of one intent, second wanted
 
@@ -123,8 +121,7 @@ is the node that op 0 created, in the root.
 
 ## a concurrent rewrite
 
-- **C1, C1r, C2, C4:** `ab22` → `ab22` → `abzz` → `ab`
-- **C3:** `ab22` → `ab22` → `abzz` → `ab`, interference
+- **C1, C1r, C2, C3, C4:** `ab22` → `ab22` → `abzz` → `ab`
 
 ## a declined part proposed again
 
@@ -163,6 +160,10 @@ is the node that op 0 created, in the root.
 
 - **C1, C1r, C2, C3, C4:** `ab11` → `ab121` → `ab` → `ab2`, interference
 
+## an edit, then an adoption
+
+- **C1, C1r, C2, C3, C4:** `amb11`
+
 ## undo the agent, restore, redo
 
 - **C1, C1r, C2, C4:** `ab22` → `ab` → `ab` → `ab1122`, dispute. Fails P8(b)
@@ -184,6 +185,11 @@ is the node that op 0 created, in the root.
 ## undoing the agent's own delete
 
 - **C1, C1r, C2, C3, C4:** `ab` → `ab11`. Fails P8(b)
+
+## two adoptions, undone where one is known
+
+- **C1, C1r, C2, C4:** `ab11` → `ab11` → `ab` → `ab`, interference
+- **C3:** `ab11` → `ab11` → `ab` → `ab`, interference. Fails P2
 
 ## an agent's undo of a person's edit
 

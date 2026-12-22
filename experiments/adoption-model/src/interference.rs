@@ -2,7 +2,7 @@
 //! of an approving op did not see touch what they approved? It reads signed
 //! facts only.
 
-use crate::judge::Shown;
+use crate::judge::{Fault, Shown};
 use crate::op::{CharId, Dag, Ix, Kind, MAIN, Node, Set};
 use crate::review::Review;
 
@@ -70,6 +70,7 @@ pub fn alarms(review: &Review, z: Ix, v: Set) -> Vec<Alarm> {
         return Vec::new();
     }
     let h = review.h;
+    let may_scatter = h.has_fault(Fault::RunsMayScatter);
     let batch = review.batch(z);
     let w = beside(review, batch, v);
     let before = h.main(h.past(z) - batch);
@@ -84,7 +85,7 @@ pub fn alarms(review: &Review, z: Ix, v: Set) -> Vec<Alarm> {
         let hunks = hunks(old, new);
         if hunks
             .iter()
-            .any(|hunk| !fits(hunk, &current) || is_touched(review, z, w, dag, hunk))
+            .any(|hunk| !fits(hunk, &current, may_scatter) || is_touched(review, z, w, dag, hunk))
         {
             found.push(Alarm::Text(dag));
         }
@@ -96,9 +97,12 @@ pub fn alarms(review: &Review, z: Ix, v: Set) -> Vec<Alarm> {
 
 /// S2 §2.2's rule: a deleted run is still visible, consecutive and in order,
 /// and an insertion's neighbours are still adjacent.
-fn fits(hunk: &Hunk, current: &[CharId]) -> bool {
+fn fits(hunk: &Hunk, current: &[CharId], may_scatter: bool) -> bool {
     let place = |c: CharId| current.iter().position(|&o| o == c);
     if let Some(&first) = hunk.deleted.first() {
+        if may_scatter {
+            return hunk.deleted.iter().all(|&c| place(c).is_some());
+        }
         return place(first).is_some_and(|at| current[at..].starts_with(&hunk.deleted));
     }
     let after_left = match hunk.left {

@@ -2,6 +2,7 @@
 //! trip. The history is fine under the real rules, and exactly the named
 //! property fails under a wrong rule (`Fault`) or after a wrong command.
 
+use adoption_model::cases::CASES;
 use adoption_model::commands::{AGENT, P, Q, adopt, merge_in_full};
 use adoption_model::judge::{Fault, History};
 use adoption_model::op::{Adopts, Branch, Dag, Ix, Kind, MAIN, Node, Receipt, Set};
@@ -12,7 +13,7 @@ use adoption_model::scenarios::*;
 use adoption_model::trace::{Deps, Draft, Ids, Purpose, Role, Trace, Want};
 
 fn trace(fault: Option<Fault>) -> Trace {
-    let h = fault.map_or_else(|| History::new(roles), |f| History::broken(roles, f));
+    let h = fault.map_or_else(|| History::new(roles), |f| History::new(roles).broken(f));
     Trace::over(h, Deps::Full, Ids::Rising)
 }
 
@@ -236,4 +237,69 @@ fn a_closing_receipt_fails_p6a() {
     history(&mut t);
     let failed = check_all(&mut t, Design::R2);
     assert!(failed.contains_key(&P6Adopt), "{failed:#?}");
+}
+
+// ---- The detectors, and the rules that only candidates have ----
+
+/// In the scenario `name`, `property` holds for `designs`, and fails for
+/// each of them under `fault`.
+#[track_caller]
+fn trips_candidates(fault: Fault, name: &str, property: Property, designs: &[Design]) {
+    let case = CASES.iter().find(|c| c.name == name).expect("a scenario");
+    for &design in designs {
+        for ids in [Ids::Rising, Ids::Falling] {
+            let failing = |fault| {
+                let setting = Setting {
+                    fault,
+                    ..Setting::new(design, Deps::Minimal, ids)
+                };
+                check_all(&mut (case.run)(setting).t, design)
+            };
+            let sound = failing(None);
+            assert!(!sound.contains_key(&property), "{design:?}: {sound:#?}");
+            let broken = failing(Some(fault));
+            assert!(broken.contains_key(&property), "{design:?}: {broken:#?}");
+        }
+    }
+}
+
+/// P7(b): the detector must ask whether a replaced word is still in one
+/// piece (`dogr`).
+#[test]
+fn a_detector_of_visible_runs_only_fails_p7b() {
+    let name = "an edit inside a replaced word";
+    let designs = &Design::CANDIDATES;
+    trips_candidates(Fault::RunsMayScatter, name, P7Interference, designs);
+}
+
+/// P6(b): two reviewers refuse different parts, and nothing says so.
+#[test]
+fn a_detector_that_ignores_refusals_fails_p6b() {
+    let name = "r2 item 8: opposite choices";
+    let designs = &Design::CANDIDATES;
+    trips_candidates(Fault::RefusalsIgnored, name, P6Dispute, designs);
+}
+
+/// P7(a): a receipt must name the `MAIN` heads that its signer read.
+#[test]
+fn a_receipt_without_the_reviewed_heads_fails_p7a() {
+    let name = "an edit, then an adoption";
+    let designs = [Design::C1, Design::C1Ranges, Design::C2, Design::C4];
+    trips_candidates(Fault::HeadsUnnamed, name, P7Signed, &designs);
+}
+
+/// P4(b), C3: an undo must reach the copies that it did not know of.
+#[test]
+fn an_undo_that_stays_in_its_past_fails_p4b() {
+    let name = "two adoptions, undone where one is known";
+    let fault = Fault::UndoStaysInItsPast;
+    trips_candidates(fault, name, P4Later, &[Design::C3]);
+}
+
+/// P8(b): `D` holds undo rights only, and restores a declined part.
+#[test]
+fn a_restore_with_undo_rights_only_fails_p8b() {
+    let name = "D restores without ADOPT";
+    let designs = [Design::C1, Design::C1Ranges, Design::C2, Design::C4];
+    trips_candidates(Fault::RestoreWithoutAdopt, name, P8Unseen, &designs);
 }

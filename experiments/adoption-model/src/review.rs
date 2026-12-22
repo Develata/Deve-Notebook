@@ -363,6 +363,7 @@ impl Review<'_> {
         let deciding = self.deciding(p, v);
         let kept = deciding.iter().any(|z| self.keeps(z, p));
         let refused = deciding.iter().any(|z| self.refuses(z, p));
+        let refused = refused && !self.h.has_fault(Fault::RefusalsIgnored);
         kept && refused || !kept && self.acts(p, v)
     }
 }

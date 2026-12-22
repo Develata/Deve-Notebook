@@ -261,6 +261,10 @@ pub const CASES: &[Case] = &[
         name: "an undo beside an adoption",
         run: undo_beside,
     },
+    Case {
+        name: "an edit, then an adoption",
+        run: edit_then_adopt,
+    },
     // 8
     Case {
         name: "undo the agent, restore, redo",
@@ -281,6 +285,10 @@ pub const CASES: &[Case] = &[
     Case {
         name: "undoing the agent's own delete",
         run: undo_the_agents_delete,
+    },
+    Case {
+        name: "two adoptions, undone where one is known",
+        run: undo_one_of_two_adoptions,
     },
     // 9
     Case {
@@ -584,6 +592,15 @@ fn undo_beside(s: Setting) -> Scene {
     p.end()
 }
 
+/// `P` types `m`, then adopts. The receipt was signed over `amb`.
+fn edit_then_adopt(s: Setting) -> Scene {
+    let mut p = Play::new(s, "ab");
+    p.propose(p.all(), (B, DOC), vec![vec![Splice::One(insert(2, "11"))]]);
+    p.edit(P, p.t.base(), (MAIN, DOC), vec![insert(1, "m")]);
+    p.adopt(P, p.all(), &[]);
+    p.end()
+}
+
 // ---- 8. Undo, redo and restore ----
 
 fn undo_restore_redo(s: Setting) -> Scene {
@@ -635,6 +652,19 @@ fn merge_after_an_undo(s: Setting) -> Scene {
     p.adopt(P, p.all(), &refuse);
     p.undo_agent(Q, p.all());
     p.merge(P, p.all());
+    p.end()
+}
+
+/// `P` and `Q` adopt the same text. `D` knows only of `P`, and undoes the
+/// agent.
+fn undo_one_of_two_adoptions(s: Setting) -> Scene {
+    let mut p = Play::new(s, "ab");
+    p.propose(p.all(), (B, DOC), vec![vec![Splice::One(insert(2, "11"))]]);
+    let known = p.all();
+    let first = p.adopt(P, known, &[]);
+    p.adopt(Q, known, &[]);
+    p.undo_agent(D, known | first);
+    p.joined();
     p.end()
 }
 

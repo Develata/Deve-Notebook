@@ -16,7 +16,7 @@ struct Outcome {
 
 fn outcome(run: fn(Setting) -> Scene, design: Design, ids: Ids) -> Outcome {
     let deps = Deps::Minimal;
-    let mut scene = run(Setting { design, deps, ids });
+    let mut scene = run(Setting::new(design, deps, ids));
     let texts: Vec<String> = scene.texts.iter().map(|t| format!("`{t}`")).collect();
     let mut texts = texts.join(" → ");
     let (disputed, alarmed) = reports(&scene.t, design, scene.t.h.all());

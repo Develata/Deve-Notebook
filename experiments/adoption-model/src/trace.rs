@@ -5,7 +5,7 @@
 //! Only `properties.rs` may read ghosts. The judge, the status and the
 //! detectors take a `History`, which has none.
 
-use crate::judge::{History, Reject};
+use crate::judge::{Fault, History, Reject};
 use crate::op::{Actor, Adopts, Branch, CharId, Dag, Ix, Kind, Link, MAIN, Op, Piece, Set};
 use crate::rights::Rights;
 
@@ -226,6 +226,10 @@ impl Trace {
         self.parts.push(part);
     }
 
+    pub fn set_parts(&mut self, parts: Vec<Vec<Piece>>) {
+        self.parts = parts;
+    }
+
     pub fn parts(&self) -> &[Vec<Piece>] {
         &self.parts
     }
@@ -336,8 +340,11 @@ impl Trace {
             match receipt.adopts {
                 Adopts::Listed(set) => listed = set,
                 Adopts::Frontier(set) => {
-                    // The reviewed `MAIN` heads.
-                    named |= set | self.h.heads(self.h.view(known, MAIN));
+                    named |= set;
+                    if !self.h.has_fault(Fault::HeadsUnnamed) {
+                        // The reviewed `MAIN` heads.
+                        named |= self.h.heads(self.h.view(known, MAIN));
+                    }
                 }
             }
         }
@@ -417,6 +424,12 @@ impl Trace {
 
     pub fn same_command(&self, i: Ix, j: Ix) -> bool {
         self.ghosts[i].command == self.ghosts[j].command
+    }
+
+    /// The last op that the command of `w` wrote, if any.
+    pub fn previous(&self, w: &Writer) -> Set {
+        let own = self.h.all().filter(|i| self.ghosts[i].command == w.command);
+        own.iter().last().map_or(Set::EMPTY, Set::one)
     }
 
     /// The number of the command that wrote `i`.

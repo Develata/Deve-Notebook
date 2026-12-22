@@ -118,6 +118,17 @@ pub enum Fault {
     /// Who signed the receipt that adopted a piece approves whatever later
     /// happens to it.
     ReceiptAuthorApproves,
+    /// The interference detector asks only whether a deleted run is still
+    /// visible, not whether it is in one piece.
+    RunsMayScatter,
+    /// The dispute detector takes no notice of refusals.
+    RefusalsIgnored,
+    /// A receipt does not name the `MAIN` heads that its signer read.
+    HeadsUnnamed,
+    /// C3: an `Undo` covers copies in its past only.
+    UndoStaysInItsPast,
+    /// Restoring needs an undo right and no `ADOPT`.
+    RestoreWithoutAdopt,
 }
 
 /// Admitted ops, in creation order.
@@ -159,11 +170,11 @@ impl History {
         self.copies
     }
 
-    /// The same with one wrong rule.
-    pub fn broken(rights: Rights, fault: Fault) -> Self {
+    /// The same with a wrong rule.
+    pub fn broken(self, fault: Fault) -> Self {
         Self {
             fault: Some(fault),
-            ..Self::new(rights)
+            ..self
         }
     }
 
@@ -297,7 +308,7 @@ impl History {
     /// an op with its key that the undoer had seen.
     pub fn covers_in(&self, undo: Ix, s: Set) -> Set {
         let own = self.covers(undo) & s;
-        if !self.copies {
+        if !self.copies || self.has_fault(Fault::UndoStaysInItsPast) {
             return own;
         }
         let Kind::Undo { key } = self.op(undo).kind else {
@@ -351,6 +362,18 @@ impl History {
     // ---- Text (1a-semantics.md §2, 1b-undo.md §3) ----
 
     /// Characters compare by op ID, then offset.
+    /// Whether the judge compares the IDs of `x` and `y`: two inserts at one
+    /// place, or two moves with one Lamport value.
+    pub fn is_order_read(&self, x: Ix, y: Ix) -> bool {
+        let origin = |i: Ix| self.derived[i].origin.as_ref();
+        self.op(x).dag == self.op(y).dag
+            && match (&self.op(x).kind, &self.op(y).kind) {
+                (Kind::Insert { .. }, Kind::Insert { .. }) => origin(x) == origin(y),
+                (Kind::Move { .. }, Kind::Move { .. }) => self.lamport(x) == self.lamport(y),
+                _ => false,
+            }
+    }
+
     pub fn char_key(&self, c: CharId) -> (u64, usize) {
         (self.op(c.op).id, c.k)
     }

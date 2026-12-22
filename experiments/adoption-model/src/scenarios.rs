@@ -2,7 +2,7 @@
 //! how ops get their dependencies and IDs.
 
 use crate::commands::{A2, AGENT, D, P, Q, R, adopt, merge_in_full, undo_agent};
-use crate::judge::{History, Reject};
+use crate::judge::{Fault, History, Reject};
 use crate::op::{Actor, Branch, Dag, Ix, Kind, MAIN, Node, Piece, Set};
 use crate::review::Design;
 use crate::rights::Caps;
@@ -37,15 +37,27 @@ pub struct Setting {
     pub design: Design,
     pub deps: Deps,
     pub ids: Ids,
+    /// A wrong rule, for the tests of the checks.
+    pub fault: Option<Fault>,
 }
 
 impl Setting {
+    pub fn new(design: Design, deps: Deps, ids: Ids) -> Self {
+        let fault = None;
+        Self {
+            design,
+            deps,
+            ids,
+            fault,
+        }
+    }
+
     /// Both dependency modes and both ID orders.
     pub fn all(design: Design) -> Vec<Self> {
         let mut found = Vec::new();
         for deps in [Deps::Full, Deps::Minimal] {
             for ids in [Ids::Rising, Ids::Falling] {
-                found.push(Self { design, deps, ids });
+                found.push(Self::new(design, deps, ids));
             }
         }
         found
@@ -56,6 +68,10 @@ impl Setting {
             History::with_copies(roles)
         } else {
             History::new(roles)
+        };
+        let h = match self.fault {
+            Some(fault) => h.broken(fault),
+            None => h,
         };
         Trace::over(h, self.deps, self.ids)
     }

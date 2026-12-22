@@ -10,7 +10,7 @@ use crate::judge::{Shown, State, Tree};
 use crate::op::{Branch, CharId, Dag, Ix, Kind, MAIN, Node, Piece, Set};
 use crate::review::{Design, Review, Status};
 use crate::rights::Caps;
-use crate::trace::{Role, Trace, Want};
+use crate::trace::{Ids, Role, Trace, Want};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -105,13 +105,98 @@ pub fn check(t: &mut Trace, design: Design, v: Set) -> Vec<Failure> {
 
 /// The properties that fail at some version, with the first detail of each.
 pub fn check_all(t: &mut Trace, design: Design) -> BTreeMap<Property, String> {
+    let versions = t.versions();
+    check_at(t, design, &versions)
+}
+
+/// The same for the versions that hold an op of `new`. The others are
+/// versions of the history without `new`.
+pub fn check_new(t: &mut Trace, design: Design, new: Set) -> BTreeMap<Property, String> {
+    let mut versions = t.versions();
+    versions.retain(|v| v.meets(new));
+    check_at(t, design, &versions)
+}
+
+/// How often the detectors report, and how often nothing real is behind it.
+/// A false alarm is no failure (DESIGN.md §5.2).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Alarms {
+    /// Pairs of an approving op and a version.
+    pub interference: usize,
+    /// Of those: every approved change is whole.
+    pub false_interference: usize,
+    /// Pairs of a piece and a version.
+    pub disputes: usize,
+    /// Of those: the newest wants agree, and what they want is so.
+    pub false_disputes: usize,
+    /// Versions at which a person's move goes otherwise because of a review,
+    /// and only the interference report says so.
+    pub moves_reported: usize,
+}
+
+impl std::ops::AddAssign for Alarms {
+    fn add_assign(&mut self, o: Self) {
+        self.interference += o.interference;
+        self.false_interference += o.false_interference;
+        self.disputes += o.disputes;
+        self.false_disputes += o.false_disputes;
+        self.moves_reported += o.moves_reported;
+    }
+}
+
+impl std::fmt::Display for Alarms {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "interference reported {} times, {} of them false; disputes {}, {} of them false; \
+             {} times only a report tells that a person's move lost",
+            self.interference,
+            self.false_interference,
+            self.disputes,
+            self.false_disputes,
+            self.moves_reported
+        )
+    }
+}
+
+/// The reports at the versions that hold an op of `new`.
+pub fn alarms_new(t: &Trace, design: Design, new: Set) -> Alarms {
+    let mut sum = Alarms::default();
+    if !design.has_detectors() {
+        return sum;
+    }
+    for v in t.versions().into_iter().filter(|v| v.meets(new)) {
+        let now = Now::new(t, design, v);
+        for z in now.review.approving(v).iter() {
+            if !alarms(&now.review, z, v).is_empty() {
+                sum.interference += 1;
+                sum.false_interference += usize::from(now.broken_by_others(z).is_empty());
+            }
+        }
+        let wants = now.wants();
+        for (&p, &(kept, refused)) in &wants {
+            if now.review.disputed(p, v) {
+                sum.disputes += 1;
+                let is_so = now.is_as_wanted(p, kept, refused);
+                sum.false_disputes += usize::from(is_so);
+            }
+        }
+        sum.moves_reported += now.lost_moves().iter().filter(|(_, told)| *told).count();
+    }
+    sum
+}
+
+fn check_at(t: &mut Trace, design: Design, versions: &[Set]) -> BTreeMap<Property, String> {
+    // The probes of P6 write ops. They must not use up a script of IDs.
+    let ids = t.swap_ids(Ids::Rising);
     let mut found = BTreeMap::new();
-    for v in t.versions() {
+    for &v in versions {
         for failure in check(t, design, v) {
             let detail = format!("at {v:?}: {}", failure.detail);
             found.entry(failure.property).or_insert(detail);
         }
     }
+    t.swap_ids(ids);
     found
 }
 
@@ -285,6 +370,13 @@ impl<'a> Now<'a> {
     }
 
     fn p3_move(&self) -> Vec<String> {
+        let silent = self.lost_moves().into_iter().filter(|(_, told)| !told);
+        silent.map(|(what, _)| what).collect()
+    }
+
+    /// Persons' moves that a review overrides unseen, and whether
+    /// interference is reported on their nodes.
+    fn lost_moves(&self) -> Vec<(String, bool)> {
         let mut found = Vec::new();
         for m in self.persons().iter() {
             let Some(node) = self.t.h.child(m) else {
@@ -297,8 +389,9 @@ impl<'a> Now<'a> {
             let (with, without) = (self.main.tree.get(&node), without.get(&node));
             let approving = self.review.approving(self.v);
             let is_reported = |z| alarms(&self.review, z, self.v).contains(&Alarm::Node(node));
-            if with != without && !approving.iter().any(is_reported) {
-                found.push(format!("{m} left {node:?} at {without:?}, now {with:?}"));
+            if with != without {
+                let what = format!("{m} left {node:?} at {without:?}, now {with:?}");
+                found.push((what, approving.iter().any(is_reported)));
             }
         }
         found
@@ -424,7 +517,9 @@ impl<'a> Now<'a> {
 
     // ---- P6(b) ----
 
-    fn p6_dispute(&self) -> Vec<String> {
+    /// Per piece, whether the newest wants (`M'` of DESIGN.md §5.2) hold a
+    /// keep and a refusal.
+    fn wants(&self) -> BTreeMap<Piece, (bool, bool)> {
         let mut wants: BTreeMap<Piece, Set> = BTreeMap::new();
         for z in self.v.iter() {
             // With minimal dependencies, `v` may lack an op that was judged.
@@ -433,28 +528,39 @@ impl<'a> Now<'a> {
                 *deciding = deciding.with(z);
             }
         }
-        let mut found = Vec::new();
-        for (p, deciding) in wants {
-            let want = |z: Ix, w: Want| self.t.choice(z).contains(&(p, w));
+        let newest = |(p, deciding): (Piece, Set)| {
             let newest = self.t.h.heads(deciding);
-            let kept = newest.iter().any(|z| want(z, Want::Keep));
-            let refused = newest.iter().any(|z| want(z, Want::Refuse));
-            let acts = self.review.acts(p, self.v);
-            let agrees = match (kept, refused) {
-                (true, false) => acts || self.review.is_undone(p, self.v),
-                (false, true) => !acts,
-                _ => false,
-            };
-            if !agrees && !self.review.disputed(p, self.v) {
+            let want = |w: Want| newest.iter().any(|z| self.t.choice(z).contains(&(p, w)));
+            (p, (want(Want::Keep), want(Want::Refuse)))
+        };
+        wants.into_iter().map(newest).collect()
+    }
+
+    /// Whether the wants agree and `p` is as they say.
+    fn is_as_wanted(&self, p: Piece, kept: bool, refused: bool) -> bool {
+        let acts = self.review.acts(p, self.v);
+        match (kept, refused) {
+            (true, false) => acts || self.review.is_undone(p, self.v),
+            (false, true) => !acts,
+            _ => false,
+        }
+    }
+
+    fn p6_dispute(&self) -> Vec<String> {
+        let mut found = Vec::new();
+        for (p, (kept, refused)) in self.wants() {
+            if !self.is_as_wanted(p, kept, refused) && !self.review.disputed(p, self.v) {
                 let wanted = match (kept, refused) {
                     (true, true) => "both kept and refused",
                     (true, false) => "kept",
                     _ => "refused",
                 };
-                let is = if acts { "acts" } else { "does not act" };
-                found.push(format!(
-                    "{p:?} is {wanted} by {newest:?} and {is}, silently"
-                ));
+                let is = if self.review.acts(p, self.v) {
+                    "acts"
+                } else {
+                    "does not act"
+                };
+                found.push(format!("{p:?} is {wanted} and {is}, silently"));
             }
         }
         found
@@ -481,18 +587,24 @@ impl<'a> Now<'a> {
     fn p7_interference(&self) -> Vec<String> {
         let mut found = Vec::new();
         for z in self.review.approving(self.v).iter() {
-            let batch = self.review.batch(z);
-            let now = beside(&self.review, batch, self.v) | batch;
-            let shown = self.t.h.main(self.t.h.past_plus(z));
-            let before = self.t.h.main(self.t.h.past(z) - batch);
-            let now_shown = self.t.h.main(now);
-            let mut broken = broken_text(self.t, now, &before, &shown, &now_shown);
-            broken.extend(broken_nodes(&before.tree, &shown.tree, &now_shown.tree));
+            let broken = self.broken_by_others(z);
             if !broken.is_empty() && alarms(&self.review, z, self.v).is_empty() {
                 found.extend(broken.into_iter().map(|b| format!("{z}: {b}")));
             }
         }
         found
+    }
+
+    /// The approved changes of `z` that are broken in `W ∪ Z(z)`.
+    fn broken_by_others(&self, z: Ix) -> Vec<String> {
+        let batch = self.review.batch(z);
+        let now = beside(&self.review, batch, self.v) | batch;
+        let shown = self.t.h.main(self.t.h.past_plus(z));
+        let before = self.t.h.main(self.t.h.past(z) - batch);
+        let now_shown = self.t.h.main(now);
+        let mut broken = broken_text(self.t, now, &before, &shown, &now_shown);
+        broken.extend(broken_nodes(&before.tree, &shown.tree, &now_shown.tree));
+        broken
     }
 
     // ---- P8(b) ----

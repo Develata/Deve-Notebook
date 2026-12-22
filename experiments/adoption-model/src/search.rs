@@ -1,0 +1,590 @@
+//! The exhaustive search (DESIGN.md §7): every history of a seed and at most
+//! `n` commands at two replicas.
+//!
+//! Replica 0 hosts the agent, the reviewer `Q` and the device `D`. Replica 1
+//! hosts the person `P`, who also reviews. An op names everything that its
+//! replica holds.
+
+use crate::candidates::{decline, restore, undo_adoption, withdraw};
+use crate::commands::{AGENT, D, P, Q, adopt, merge_in_full, undo_agent};
+use crate::judge::Reject;
+use crate::op::{Actor, Branch, Dag, Ix, Kind, MAIN, Node, Piece, Set};
+use crate::review::Design;
+use crate::scenarios::{B, DOC, Setting, Splice, base_text, delete, insert, place, propose, write};
+use crate::trace::{Deps, Ids, Role, Trace};
+use std::collections::BTreeMap;
+
+// ---- Seeds ----
+
+/// A base and a proposal over it, which both replicas hold.
+pub struct Seed {
+    pub name: &'static str,
+    pub dag: Dag,
+    build: fn(&mut Trace, Design) -> Result<(), Reject>,
+}
+
+pub const SEEDS: &[Seed] = &[
+    Seed {
+        name: "two inserts",
+        dag: DOC,
+        build: |t, d| {
+            let parts = [insert(2, "1"), insert(3, "2")];
+            text(t, d, parts.map(|k| vec![Splice::One(k)]).to_vec())
+        },
+    },
+    Seed {
+        name: "one insert of two parts",
+        dag: DOC,
+        build: |t, d| {
+            text(t, d, vec![vec![Splice::One(insert(2, "12"))]])?;
+            cut(t, |p| p.k);
+            Ok(())
+        },
+    },
+    Seed {
+        name: "one delete of two parts",
+        dag: DOC,
+        build: |t, d| {
+            text(t, d, vec![vec![Splice::One(delete(0, 2))]])?;
+            cut(t, |p| p.k);
+            Ok(())
+        },
+    },
+    Seed {
+        name: "one replacement of two parts",
+        dag: DOC,
+        build: |t, d| {
+            text(t, d, vec![vec![Splice::Replace(0, 2, "12")]])?;
+            cut(t, |p| p.k);
+            Ok(())
+        },
+    },
+    Seed {
+        name: "a split replacement",
+        dag: DOC,
+        build: |t, d| {
+            let parts = vec![
+                vec![Splice::Replace(0, 1, "1")],
+                vec![Splice::Replace(1, 1, "2")],
+            ];
+            text(t, d, parts)
+        },
+    },
+    Seed {
+        name: "a delete and an insert in its place",
+        dag: DOC,
+        build: |t, d| {
+            let parts = [delete(1, 1), insert(1, "1")];
+            text(t, d, parts.map(|k| vec![Splice::One(k)]).to_vec())
+        },
+    },
+    Seed {
+        name: "one node moved twice",
+        dag: Dag::Tree,
+        build: |t, d| tree(t, d, |[_, q, r, n]| [(n, q, "n"), (n, r, "n")]),
+    },
+    Seed {
+        name: "a directory moved with a node in it",
+        dag: Dag::Tree,
+        build: |t, d| tree(t, d, |[p, q, _, n]| [(n, q, "n"), (q, p, "Q")]),
+    },
+];
+
+fn text(t: &mut Trace, design: Design, parts: Vec<Vec<Splice>>) -> Result<(), Reject> {
+    let known = t.h.all();
+    propose(t, design, known, (B, DOC), parts).map(|_| ())
+}
+
+/// Makes a part of the pieces with one `key`.
+fn cut(t: &mut Trace, key: fn(&Piece) -> usize) {
+    let mut parts: BTreeMap<usize, Vec<Piece>> = BTreeMap::new();
+    for p in t.parts().concat() {
+        parts.entry(key(&p)).or_default().push(p);
+    }
+    t.set_parts(parts.into_values().collect());
+}
+
+type Moves = fn([Node; 4]) -> [(Node, Node, &'static str); 2];
+
+/// Directories `P`, `Q`, `R` and a node `n` in `P`. The agent makes two
+/// moves.
+fn tree(t: &mut Trace, design: Design, moves: Moves) -> Result<(), Reject> {
+    let mut create = |parent: Node, name: &str| {
+        let known = t.h.all();
+        let kinds = vec![place(None, parent, name)];
+        let author = Actor(0);
+        write(t, author, known, MAIN, Dag::Tree, Role::Base, kinds).map(|ops| Node::Of(ops[0]))
+    };
+    let p = create(Node::Root, "P")?;
+    let q = create(Node::Root, "Q")?;
+    let r = create(Node::Root, "R")?;
+    let n = create(p, "n")?;
+    t.seal_base();
+    let parts = moves([p, q, r, n]);
+    let parts = parts.map(|(node, to, name)| vec![Splice::One(place(Some(node), to, name))]);
+    let known = t.h.all();
+    propose(t, design, known, (B, Dag::Tree), parts.to_vec()).map(|_| ())
+}
+
+impl Seed {
+    /// The history that the search starts from. `ids` says how later ops get
+    /// their IDs.
+    pub fn trace(&self, design: Design, ids: Ids) -> Trace {
+        let setting = Setting::new(design, Deps::Full, Ids::Rising);
+        let mut t = match self.dag {
+            Dag::Tree => setting.trace(),
+            _ => base_text(setting, "ab"),
+        };
+        (self.build)(&mut t, design).expect("a valid seed");
+        t.swap_ids(ids);
+        t
+    }
+}
+
+// ---- Commands ----
+
+/// How many commands of each kind a history may have.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Budget {
+    pub agent: usize,
+    pub withdraw: usize,
+    pub person: usize,
+    pub undo: usize,
+    pub decline: usize,
+    pub adopt: usize,
+    pub restore: usize,
+}
+
+pub const EVERYTHING: Budget = Budget {
+    agent: 1,
+    withdraw: 1,
+    person: 1,
+    undo: 1,
+    decline: 2,
+    adopt: 2,
+    restore: 1,
+};
+
+pub const SPIKE_4: Budget = Budget {
+    agent: 0,
+    withdraw: 0,
+    decline: 1,
+    ..EVERYTHING
+};
+
+pub const REVIEW: Budget = Budget {
+    agent: 0,
+    person: 0,
+    restore: 2,
+    ..EVERYTHING
+};
+
+/// An edit of one character or one node.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Edit {
+    Insert(usize),
+    Delete(usize),
+    Move(Node, Node),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Command {
+    Agent(Edit),
+    Withdraw,
+    Person(Edit),
+    UndoAgent,
+    /// What this receipt brought.
+    UndoAdoption(Ix),
+    /// One part, without a receipt.
+    Decline(usize),
+    Adopt,
+    /// Adopt without one part, in designs that cannot decline by itself.
+    AdoptBut(usize),
+    Merge,
+    /// One part: every decline of it, or only one's own.
+    Restore(usize, bool),
+}
+
+impl Command {
+    /// The kind, for grouping histories.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Agent(_) => "agent's edit",
+            Self::Withdraw => "withdraw",
+            Self::Person(_) => "person's edit",
+            Self::UndoAgent => "undo agent",
+            Self::UndoAdoption(_) => "undo adoption",
+            Self::Decline(_) => "decline",
+            Self::Adopt => "adopt",
+            Self::AdoptBut(_) => "adopt but one",
+            Self::Merge => "merge",
+            Self::Restore(..) => "restore",
+        }
+    }
+
+    fn spends(self, b: &mut Budget) -> Option<()> {
+        let spend = |n: &mut usize| {
+            *n = n.checked_sub(1)?;
+            Some(())
+        };
+        match self {
+            Self::Agent(_) => spend(&mut b.agent),
+            Self::Withdraw => spend(&mut b.withdraw),
+            Self::Person(_) => spend(&mut b.person),
+            Self::UndoAgent | Self::UndoAdoption(_) => spend(&mut b.undo),
+            Self::Decline(_) => spend(&mut b.decline),
+            Self::Adopt | Self::Merge => spend(&mut b.adopt),
+            Self::AdoptBut(_) => spend(&mut b.decline).and_then(|()| spend(&mut b.adopt)),
+            Self::Restore(..) => spend(&mut b.restore),
+        }
+    }
+}
+
+/// Whether the design has a decline that is a command by itself.
+fn declines_alone(design: Design) -> bool {
+    !matches!(design, Design::R1 | Design::R2 | Design::C3)
+}
+
+fn edits(t: &Trace, view: Set, dag: Dag) -> Vec<Edit> {
+    if dag == Dag::Tree {
+        let tree = t.h.tree(view);
+        let mut found = Vec::new();
+        for (&node, entry) in &tree {
+            let places = tree.keys().copied().chain([Node::Root, Node::Trash]);
+            let other = places.filter(|&to| to != node && to != entry.parent);
+            found.extend(other.map(|to| Edit::Move(node, to)));
+        }
+        return found;
+    }
+    let len = t.h.visible(view, dag).len();
+    let inserts = (0..=len).map(Edit::Insert);
+    inserts.chain((0..len).map(Edit::Delete)).collect()
+}
+
+/// The commands that `replica` can give when it holds `known`.
+fn commands(t: &Trace, design: Design, dag: Dag, replica: usize, known: Set) -> Vec<Command> {
+    let (main, proposal) = (t.h.view(known, MAIN), t.h.view(known, B));
+    let mut found = Vec::new();
+    if replica == 0 {
+        found.extend(edits(t, proposal, dag).into_iter().map(Command::Agent));
+        found.push(Command::Withdraw);
+    } else {
+        found.extend(edits(t, main, dag).into_iter().map(Command::Person));
+    }
+    found.push(Command::UndoAgent);
+    if design.has_detectors() {
+        let receipts = t.h.receipts(known).iter();
+        found.extend(receipts.map(Command::UndoAdoption));
+    }
+    let is_known = |part: &[Piece]| part.iter().all(|p| known.has(p.op));
+    let parts = t.parts().iter().enumerate();
+    let parts: Vec<usize> = parts.filter(|(_, p)| is_known(p)).map(|(i, _)| i).collect();
+    if declines_alone(design) {
+        found.extend(parts.iter().map(|&i| Command::Decline(i)));
+    } else {
+        found.extend(parts.iter().map(|&i| Command::AdoptBut(i)));
+    }
+    found.extend([Command::Adopt, Command::Merge]);
+    if design.has_detectors() {
+        for &i in &parts {
+            found.push(Command::Restore(i, false));
+            if declines_alone(design) {
+                found.push(Command::Restore(i, true));
+            }
+        }
+    }
+    found
+}
+
+fn edit(
+    t: &mut Trace,
+    design: Design,
+    known: Set,
+    dag: Dag,
+    who: Actor,
+    e: Edit,
+) -> Result<Set, Reject> {
+    let is_agent = who == AGENT;
+    let kind = match e {
+        Edit::Insert(pos) => insert(pos, if is_agent { "3" } else { "m" }),
+        Edit::Delete(pos) => delete(pos, 1),
+        Edit::Move(node, to) => {
+            let view = t.h.view(known, if is_agent { B } else { MAIN });
+            let name = t.h.tree(view)[&node].name.clone();
+            place(Some(node), to, &name)
+        }
+    };
+    let ops = if is_agent {
+        propose(t, design, known, (B, dag), vec![vec![Splice::One(kind)]])?
+    } else {
+        write(t, who, known, MAIN, dag, Role::Person, vec![kind])?
+    };
+    Ok(ops.into_iter().collect())
+}
+
+/// Runs `command` at `replica`, which holds `known`.
+fn run(
+    t: &mut Trace,
+    design: Design,
+    dag: Dag,
+    replica: usize,
+    known: Set,
+    command: Command,
+) -> Result<Set, Reject> {
+    let reviewer = [Q, P][replica];
+    let b: Branch = B;
+    match command {
+        Command::Agent(e) => edit(t, design, known, dag, AGENT, e),
+        Command::Person(e) => edit(t, design, known, dag, P, e),
+        Command::Withdraw => withdraw(t, AGENT, known, b),
+        Command::UndoAgent => undo_agent(t, [D, P][replica], known),
+        Command::UndoAdoption(z) => undo_adoption(t, [D, P][replica], known, z),
+        Command::Decline(i) => {
+            let part = t.parts()[i].clone();
+            decline(t, design, reviewer, known, b, &part)
+        }
+        Command::Adopt => adopt(t, design, reviewer, known, b, &[]),
+        Command::AdoptBut(i) => {
+            let part = t.parts()[i].clone();
+            adopt(t, design, reviewer, known, b, &part)
+        }
+        Command::Merge => merge_in_full(t, design, reviewer, known, b),
+        Command::Restore(i, own) => {
+            let part = t.parts()[i].clone();
+            restore(t, design, reviewer, known, b, &part, own)
+        }
+    }
+}
+
+// ---- The search ----
+
+/// A command of the history, and where it was given.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Step {
+    pub replica: usize,
+    pub command: Command,
+    /// The ops it wrote.
+    pub new: Set,
+}
+
+pub struct Search<'a> {
+    pub design: Design,
+    pub dag: Dag,
+    /// The search panics above this many histories.
+    pub cap: usize,
+    pub histories: usize,
+    /// Commands that the judge refused, with an example.
+    pub refused: BTreeMap<(&'static str, String), usize>,
+    /// Sees every history, seed excluded, when its last command is written.
+    pub visit: &'a mut dyn FnMut(&mut Trace, &[Step]),
+}
+
+impl Search<'_> {
+    fn count(&mut self) {
+        self.histories += 1;
+        let Self { histories, cap, .. } = self;
+        assert!(*histories <= *cap, "more than {cap} histories");
+    }
+
+    /// Runs `command` with every choice of IDs, and `then` on each result.
+    fn each_run(
+        &mut self,
+        t: &mut Trace,
+        steps: &mut Vec<Step>,
+        (replica, known): (usize, Set),
+        command: Command,
+        then: &mut dyn FnMut(&mut Self, &mut Trace, &mut Vec<Step>),
+    ) {
+        t.script = Default::default();
+        loop {
+            let mark = t.mark();
+            match run(t, self.design, self.dag, replica, known, command) {
+                Err(e) => {
+                    let key = (command.name(), format!("{e:?}"));
+                    *self.refused.entry(key).or_insert(0) += 1;
+                }
+                Ok(new) if new.is_empty() => {}
+                Ok(new) => {
+                    steps.push(Step {
+                        replica,
+                        command,
+                        new,
+                    });
+                    let script = std::mem::take(&mut t.script);
+                    then(self, t, steps);
+                    t.script = script;
+                    steps.pop();
+                }
+            }
+            t.roll_back(mark);
+            if !t.script.advance() {
+                return;
+            }
+        }
+    }
+
+    /// Every history that adds at most `n` commands within `budget`, once
+    /// each. `held[r]` is what replica `r` held at its last command.
+    pub fn reduced(
+        &mut self,
+        t: &mut Trace,
+        steps: &mut Vec<Step>,
+        held: [Set; 2],
+        budget: Budget,
+        n: usize,
+    ) {
+        if n == 0 {
+            return;
+        }
+        for replica in [0, 1] {
+            for known in t.versions() {
+                if !held[replica].within(known) {
+                    continue;
+                }
+                // Independent of the last command: the other order is the
+                // one that is searched.
+                if let (0, Some(last)) = (replica, steps.last())
+                    && last.replica == 1
+                    && !known.meets(last.new)
+                {
+                    continue;
+                }
+                for command in commands(t, self.design, self.dag, replica, known) {
+                    let mut left = budget;
+                    if command.spends(&mut left).is_none() {
+                        continue;
+                    }
+                    let at = (replica, known);
+                    self.each_run(t, steps, at, command, &mut |s, t, steps| {
+                        s.count();
+                        (s.visit)(t, steps);
+                        let mut held = held;
+                        held[replica] = known | steps.last().expect("a step").new;
+                        s.reduced(t, steps, held, left, n - 1);
+                    });
+                }
+            }
+        }
+    }
+
+    /// The same without any reduction: every order of steps, where a step
+    /// delivers one op or gives a command with everything that its replica
+    /// holds, and every ID rank (`Trace::all_ranks`).
+    pub fn unreduced(
+        &mut self,
+        t: &mut Trace,
+        steps: &mut Vec<Step>,
+        held: [Set; 2],
+        budget: Budget,
+        n: usize,
+    ) {
+        if n == 0 {
+            return;
+        }
+        for replica in [0, 1] {
+            let known = held[replica];
+            for i in (t.h.all() - known).iter() {
+                if t.h.past(i).within(known) {
+                    let mut held = held;
+                    held[replica] = known.with(i);
+                    self.unreduced(t, steps, held, budget, n);
+                }
+            }
+            for command in commands(t, self.design, self.dag, replica, known) {
+                let mut left = budget;
+                if command.spends(&mut left).is_none() {
+                    continue;
+                }
+                let at = (replica, known);
+                self.each_run(t, steps, at, command, &mut |s, t, steps| {
+                    s.count();
+                    (s.visit)(t, steps);
+                    let mut held = held;
+                    held[replica] = known | steps.last().expect("a step").new;
+                    s.unreduced(t, steps, held, left, n - 1);
+                });
+            }
+        }
+    }
+}
+
+// ---- Classes of histories (DESIGN.md §7.1) ----
+
+/// The history with `K(·)` and what each command meant, up to the order of
+/// independent steps and to ID changes that keep every order that the judge
+/// reads (`History::is_order_read`).
+pub fn class_of(t: &Trace, steps: &[Step]) -> String {
+    let h = &t.h;
+    let written = steps.iter().fold(Set::EMPTY, |s, step| s | step.new);
+    // Ops by replica, then by command, then as written.
+    let mut order: Vec<Ix> = (h.all() - written).iter().collect();
+    for replica in [0, 1] {
+        for step in steps.iter().filter(|s| s.replica == replica) {
+            order.extend(step.new.iter());
+        }
+    }
+    let place = |i: Ix| order.iter().position(|&o| o == i).expect("an op");
+    let set = |s: Set| -> Set { s.iter().map(place).collect() };
+    let node = |n: Node| match n {
+        Node::Of(i) => Node::Of(place(i)),
+        other => other,
+    };
+    // An intent is named by its first op.
+    let key = |k: crate::op::Key| {
+        let ops = h.all().filter(|i| h.op(i).key() == k);
+        ops.iter().map(place).min()
+    };
+    let mut name = String::new();
+    // The command says what its author meant.
+    for replica in [0, 1] {
+        for step in steps.iter().filter(|s| s.replica == replica) {
+            let command = match step.command {
+                Command::UndoAdoption(z) => Command::UndoAdoption(place(z)),
+                other => other,
+            };
+            name += &format!("{replica}{command:?};");
+        }
+    }
+    for &i in &order {
+        let op = h.op(i);
+        let kind = match &op.kind {
+            Kind::Insert { pos, text } => format!("I{pos}{text}"),
+            Kind::Delete { pos, len } => format!("D{pos},{len}"),
+            Kind::Move { child, parent, .. } => {
+                format!("M{:?}{:?}", child.map(node), node(*parent))
+            }
+            Kind::Undo { key: k } => format!("U{:?}", key(*k)),
+            Kind::Revert { targets } => format!("R{:?}", set(*targets)),
+            Kind::Decline { pieces } => {
+                let pieces: Vec<_> = pieces.iter().map(|p| (place(p.op), p.k)).collect();
+                format!("X{pieces:?}")
+            }
+            Kind::Receipt(r) => {
+                let adopts = match r.adopts {
+                    crate::op::Adopts::Listed(s) | crate::op::Adopts::Frontier(s) => set(s),
+                };
+                let pairs = r.generated.iter().map(|&(a, b)| (place(a), place(b)));
+                format!("A{adopts:?}{:?}", pairs.collect::<Vec<_>>())
+            }
+        };
+        let link = op.link.map(|l| (place(l.source), l.from));
+        let (parents, auth, read) = (set(op.parents), set(op.auth), set(t.read_by(i)));
+        name += &format!(
+            "{:?}{:?}{kind}{link:?}{parents:?}{auth:?}{read:?}{:?};",
+            op.author,
+            op.branch,
+            key(op.key())
+        );
+    }
+    for (a, &x) in order.iter().enumerate() {
+        for &y in &order[a + 1..] {
+            if !h.is_order_read(x, y) {
+                continue;
+            }
+            let concurrent = !h.replay_past(x).has(y) && !h.replay_past(y).has(x);
+            assert!(concurrent, "only concurrent ops are compared by ID");
+            name.push(if h.op(x).id < h.op(y).id { '<' } else { '>' });
+        }
+    }
+    name
+}

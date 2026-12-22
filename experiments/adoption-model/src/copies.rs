@@ -110,6 +110,13 @@ struct Range {
     len: usize,
 }
 
+/// The copies of one command form a chain.
+fn write_copy(t: &mut Trace, w: &mut Writer, mut draft: Draft) -> Result<(), Reject> {
+    draft.witnesses = t.previous(w);
+    t.write(w, draft)?;
+    Ok(())
+}
+
 /// Who copies something wants it.
 fn keep(op: Ix, offsets: impl Iterator<Item = usize>) -> Vec<(Piece, Want)> {
     offsets.map(|k| (Piece { op, k }, Want::Keep)).collect()
@@ -165,7 +172,7 @@ fn copy_text(
             draft.link = Some(link);
             draft.parents = Some(parents);
             draft.choice = keep(*op, offsets.iter().copied());
-            t.write(w, draft)?;
+            write_copy(t, w, draft)?;
             if let Some(&first) = inserts.next() {
                 write_insert(t, w, first, gap, Some(parents))?;
             }
@@ -207,8 +214,7 @@ fn write_insert(
     draft.link = Some(Link { source: op, from });
     draft.parents = parents;
     draft.choice = keep(op, from..from + len);
-    t.write(w, draft)?;
-    Ok(())
+    write_copy(t, w, draft)
 }
 
 /// Right after the nearest character to the left, in the proposal's full
@@ -268,6 +274,5 @@ fn copy_other(t: &mut Trace, w: &mut Writer, op: Ix) -> Result<(), Reject> {
         from: 0,
     });
     draft.choice = keep(op, 0..1);
-    t.write(w, draft)?;
-    Ok(())
+    write_copy(t, w, draft)
 }

@@ -1,7 +1,7 @@
 //! Capabilities (DESIGN.md §4). Signers and grants are not modelled: a
 //! `Rights` table says what each actor holds on each branch.
 
-use crate::judge::History;
+use crate::judge::{Fault, History};
 use crate::op::{Actor, Branch, Kind, MAIN, Op, Set};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -83,7 +83,7 @@ pub(crate) fn needs(h: &History, op: &Op, adopted: Set, covers: Set) -> Caps {
         Kind::Insert { .. } | Kind::Delete { .. } => Caps::TEXT,
         Kind::Move { .. } => Caps::TREE,
         Kind::Undo { .. } | Kind::Revert { .. } | Kind::Decline { .. } => {
-            let adopt = if restores(h, op, covers) {
+            let adopt = if restores(h, op, covers) && !h.has_fault(Fault::RestoreWithoutAdopt) {
                 Caps::ADOPT
             } else {
                 Caps::NONE
