@@ -197,12 +197,6 @@ impl Client {
         let at = At::Frontier(self.version.clone());
         match self.scope {
             Scope::Document(doc) => {
-                if self.text.is_empty() {
-                    // The version may predate the document.
-                    if e.view_get(self.branch, &at, self.scope, None, ALL).is_err() {
-                        return;
-                    }
-                }
                 let page = document(e, self.branch, &at, doc).1;
                 let expected: Vec<_> = char_ids(&page)
                     .into_iter()
@@ -341,6 +335,8 @@ impl Follow {
                 client.check_event(&events[&client.position.number], &read);
                 client.apply(&read);
                 client.check_state(engine);
+                let held = engine.test_cache_charges();
+                assert!(held.charged <= u128::from(held.budget), "{held:?}");
                 cuts.push((
                     client.branch,
                     client.scope,
@@ -349,6 +345,15 @@ impl Follow {
                 ));
             }
             assert_eq!(client.position, engine.delivery_position());
+            // A stream opened now stands where this one has got to.
+            let opened = engine.stream_open(client.branch, client.scope).unwrap();
+            assert_eq!(
+                opened,
+                (client.position, client.version.clone()),
+                "{:?} {:?}",
+                client.branch,
+                client.scope
+            );
         }
     }
 
@@ -485,6 +490,9 @@ fn streams_follow_every_fixture_commit() {
         assert!(changed > 20);
         scans.push(kept);
         assert!(follow(budget, &one_each, &[false, false, false, true], &[true], 3).0 > 20);
+        // From the end, ops wait and a later commit wakes them.
+        let reversed: Vec<_> = one_each.iter().rev().cloned().collect();
+        follow(budget, &reversed, &[true], &[false], 2);
         // An insert and what removes it, in one commit.
         let all = vec![(0..POOL.len()).collect()];
         follow(budget, &all, &[true], &[false, true], 2);
@@ -652,6 +660,7 @@ fn a_second_stream_at_a_position_reads_no_delivery_rows_again() {
     let position = client.position;
     e.take_view_work();
     let first = client.commit(&mut e, 2, &mut |_| {}).unwrap();
+    assert_eq!(e.take_view_work().scans, 1);
     client.position = position;
     assert_eq!(client.commit(&mut e, 2, &mut |_| {}).unwrap(), first);
     assert_eq!(e.take_view_work().scans, 0);
@@ -819,13 +828,86 @@ fn a_stream_replays_what_the_live_views_missed() {
 }
 
 #[test]
+fn an_offset_no_page_gave_is_refused_and_stops_nothing() {
+    let (_dir, mut e, mut client) = behind();
+    let past = [
+        StreamOffset {
+            change: 9,
+            scalars: 0,
+        },
+        StreamOffset {
+            change: 2,
+            scalars: 1,
+        },
+        StreamOffset {
+            change: 0,
+            scalars: 2,
+        },
+    ];
+    for offset in past {
+        let step = client.page(&mut e, offset, 9, &mut Read::default());
+        assert_eq!(step.unwrap(), StreamStep::BadOffset, "{offset:?}");
+    }
+    // The second commit's one change is a delete: it has no scalars to skip.
+    client.commit(&mut e, 9, &mut |_| {}).unwrap();
+    let inside = StreamOffset {
+        change: 0,
+        scalars: 1,
+    };
+    let step = client.page(&mut e, inside, 9, &mut Read::default());
+    assert_eq!(step.unwrap(), StreamStep::BadOffset);
+    assert!(e.test_reader().initialized().unwrap());
+    assert!(client.commit(&mut e, 9, &mut |_| {}).is_some());
+}
+
+#[test]
+fn a_long_insert_is_offered_in_bounded_pieces() {
+    let w = World::build();
+    let (_dir, mut e) = engine(u64::MAX);
+    bootstrap(&mut e, &w);
+    admit_names(&mut e, &w, &["c0"]);
+    let client = Client::open(&mut e, MAIN, Scope::Document(id(&w, "c0")));
+    let long: String = "abcdé".repeat(2_000);
+    let mut op = w.get("tX").op.clone();
+    op.parents = Frontier::root();
+    op.auth_deps = f(&w, ["c0"]);
+    op.payload = Payload::Insert {
+        pos: 0,
+        text: long.clone(),
+    };
+    admit(&mut e, &[&signed(op, "D1")]);
+    let mut pieces = Vec::new();
+    let step = e
+        .stream_page(
+            MAIN,
+            client.scope,
+            client.position,
+            StreamOffset::default(),
+            NO_LIMIT,
+            &mut |change| {
+                let StreamChange::Insert { pos, run, text } = change else {
+                    panic!("{change:?}")
+                };
+                assert_eq!((pos, text.chars().count()), (run.offset, run.len as usize));
+                pieces.push(text.to_owned());
+                Taken::All
+            },
+        )
+        .unwrap();
+    assert!(matches!(step, StreamStep::Commit { .. }), "{step:?}");
+    assert_eq!(pieces.len(), 3);
+    assert!(pieces.iter().all(|p| p.chars().count() <= 4096));
+    assert_eq!(pieces.concat(), long);
+}
+
+#[test]
 fn a_reopened_engine_opens_streams_at_its_log() {
-    let (directory, mut e, client) = behind();
+    let (directory, e, client) = behind();
     let tip = e.delivery_position();
     let version = e.stream_open(MAIN, client.scope).unwrap().1;
     e.close().unwrap();
     let store = Store::open(directory.path(), repo("R1"), Options::default(), CLOCK).unwrap();
-    let mut e = view_engine(store, directory.path(), 0).unwrap();
+    let e = view_engine(store, directory.path(), 0).unwrap();
     assert_eq!(
         e.delivery_position(),
         e.test_reader().live_tip(&[]).unwrap().position

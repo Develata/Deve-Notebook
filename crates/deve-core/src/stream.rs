@@ -34,11 +34,15 @@ pub struct StreamLimit {
     pub text_bytes: u64,
 }
 
+/// The most scalars of an insert offered at once, so that a page's work does
+/// not grow with the insert it stops inside.
+const OFFER: u32 = 4096;
+
 /// One change offered to a page. Positions are sequential: each counts after
 /// the changes before it.
 #[derive(Debug)]
 pub enum StreamChange<'a> {
-    /// What is left to take of a run of inserted or restored scalars.
+    /// The next piece of a run of inserted or restored scalars.
     Insert {
         /// Position in the text.
         pos: u32,
@@ -80,6 +84,8 @@ pub enum StreamStep {
     /// The commit after the position changes the scope more than the limit
     /// allows. Nothing was offered.
     TooLarge,
+    /// The offset names no place in the commit's list: no page gave it.
+    BadOffset,
     /// The page is full. The commit goes on from here.
     Part(StreamOffset),
     /// The commit is finished, or changes nothing in the scope. The stream now
@@ -266,56 +272,69 @@ fn emit(
     mut at: StreamOffset,
     sink: &mut dyn FnMut(StreamChange<'_>) -> Taken,
 ) -> Result<StreamStep> {
-    let bad = || StoreError::StoreCorrupt("stream offset");
     let total = step.changes.len();
     if at.change > total || (at.change == total && at.scalars != 0) {
-        return Err(bad());
+        return Ok(StreamStep::BadOffset);
     }
     while at.change < total {
-        let taken = match &step.changes {
-            Changes::Tree(list) => sink(StreamChange::Tree(&list[at.change])) == Taken::All,
+        let whole = match &step.changes {
+            Changes::Tree(_) => None,
             Changes::Text { runs, .. } => match runs[at.change] {
-                RunEdit::Delete { pos, len } => {
-                    sink(StreamChange::Delete { pos, len }) == Taken::All
-                }
+                RunEdit::Delete { .. } => None,
                 RunEdit::Insert {
                     pos,
                     op,
                     offset,
                     len,
-                } => {
-                    let left = len.checked_sub(at.scalars).filter(|&n| n > 0);
-                    let left = left.ok_or_else(bad)?;
-                    let view = view.ok_or_else(missing)?;
-                    let (author, chars) = view
-                        .text_of(op, offset + at.scalars, left)
-                        .ok_or_else(missing)?;
-                    let text: String = chars.collect();
-                    let run = TextRun {
-                        op,
-                        offset: offset + at.scalars,
-                        len: left,
-                        author,
-                    };
-                    let pos = pos + at.scalars;
-                    match sink(StreamChange::Insert {
-                        pos,
-                        run,
-                        text: &text,
-                    }) {
-                        Taken::All => true,
-                        Taken::Scalars(n) if n >= left => true,
-                        Taken::Scalars(n) => {
-                            at.scalars += n;
-                            false
-                        }
-                        Taken::Nothing => false,
-                    }
-                }
+                } => Some((pos, op, offset, len)),
             },
         };
-        if !taken {
-            return Ok(StreamStep::Part(at));
+        if let Some((pos, op, offset, len)) = whole {
+            if at.scalars >= len {
+                return Ok(StreamStep::BadOffset);
+            }
+            let piece = (len - at.scalars).min(OFFER);
+            let view = view.ok_or_else(missing)?;
+            let (author, chars) = view
+                .text_of(op, offset + at.scalars, piece)
+                .ok_or_else(missing)?;
+            let text: String = chars.collect();
+            let run = TextRun {
+                op,
+                offset: offset + at.scalars,
+                len: piece,
+                author,
+            };
+            let taken = match sink(StreamChange::Insert {
+                pos: pos + at.scalars,
+                run,
+                text: &text,
+            }) {
+                Taken::All => piece,
+                Taken::Scalars(n) => n.min(piece),
+                Taken::Nothing => 0,
+            };
+            at.scalars += taken;
+            if taken < piece {
+                return Ok(StreamStep::Part(at));
+            }
+            if at.scalars < len {
+                continue;
+            }
+        } else {
+            if at.scalars != 0 {
+                return Ok(StreamStep::BadOffset);
+            }
+            let change = match &step.changes {
+                Changes::Tree(list) => StreamChange::Tree(&list[at.change]),
+                Changes::Text { runs, .. } => match runs[at.change] {
+                    RunEdit::Delete { pos, len } => StreamChange::Delete { pos, len },
+                    RunEdit::Insert { .. } => return Err(missing()),
+                },
+            };
+            if sink(change) != Taken::All {
+                return Ok(StreamStep::Part(at));
+            }
         }
         at = StreamOffset {
             change: at.change + 1,
@@ -336,17 +355,27 @@ impl Engine {
     }
 
     /// N4: the cut a stream of `scope` opens at: the latest position and the
-    /// scope's version there.
+    /// scope's version there, the groups' heads read with it in one snapshot.
     pub fn stream_open(
-        &mut self,
+        &self,
         branch: BranchId,
         scope: Scope,
     ) -> Result<(DeliveryPosition, Frontier)> {
-        let at = self.reader.live_tip(&[])?.position;
-        match self.stream_resume(branch, scope, at)? {
-            Ok(version) => Ok((at, version)),
-            Err(_) => Err(StoreError::StoreCorrupt("delivery tip")),
+        let mut wanted = groups(branch, scope);
+        if branch != BranchId::MAIN {
+            wanted.extend(groups(BranchId::MAIN, scope));
         }
+        let cut = self.reader.live_tip(&wanted)?;
+        // Covering between admitted ops never changes: reducing later is exact.
+        let union: Frontier = cut
+            .heads
+            .iter()
+            .flat_map(|group| group.iter().copied())
+            .collect();
+        let version = self
+            .reader
+            .at_cut(|current| version::maximal(&current, &union))?;
+        Ok((cut.position, version))
     }
 
     /// The scope's version at a position a client resumes from, or why the
@@ -387,6 +416,23 @@ impl Engine {
         limit: StreamLimit,
         sink: &mut dyn FnMut(StreamChange<'_>) -> Taken,
     ) -> Result<StreamStep> {
+        let result = self.page(branch, scope, at, offset, limit, sink);
+        // Some of it is found outside a read, which would have stopped.
+        if let Err(error @ StoreError::StoreCorrupt(_)) = &result {
+            self.reader.stop_after_commit_error(error);
+        }
+        result
+    }
+
+    fn page(
+        &mut self,
+        branch: BranchId,
+        scope: Scope,
+        at: DeliveryPosition,
+        offset: StreamOffset,
+        limit: StreamLimit,
+        sink: &mut dyn FnMut(StreamChange<'_>) -> Taken,
+    ) -> Result<StreamStep> {
         // The log first: what the cache holds never outlives its position.
         match self.reader.live_cut(at, &[])? {
             Err(reason) => return Ok(StreamStep::Invalid(reason)),
@@ -403,30 +449,29 @@ impl Engine {
             };
         }
         let step = here.step.as_ref().expect("the step was built");
-        let outcome =
-            if step.changes.len() > limit.changes || step.changes.bytes() > limit.text_bytes {
-                StreamStep::TooLarge
-            } else {
-                let mut view = None;
-                if let (ViewTarget::Doc(_), false) = (key.0, step.changes.len() == 0) {
-                    // Any view of the document that holds the commit will do.
-                    let held = next.as_ref().and_then(|cut: &Cut| cut.view.as_ref());
-                    view = match held {
-                        Some(CutView::Text(view)) => Some(&**view),
-                        _ => self.views.stream_text(key, step.next.number),
-                    };
-                    if view.is_none() {
-                        let mut cut = next.take().unwrap_or_else(|| Cut::new(step.next));
-                        cut.view = Some(self.load_view(key, &step.heads)?);
-                        next = Some(cut);
-                        view = match next.as_ref().and_then(|cut| cut.view.as_ref()) {
-                            Some(CutView::Text(view)) => Some(&**view),
-                            _ => None,
-                        };
-                    }
-                }
-                emit(step, view, offset, sink)?
+        if step.changes.len() > limit.changes || step.changes.bytes() > limit.text_bytes {
+            // The stream ends here; what was built for it is not kept.
+            return Ok(StreamStep::TooLarge);
+        }
+        let mut view = None;
+        if let (ViewTarget::Doc(_), false) = (key.0, step.changes.len() == 0) {
+            // Any view of the document that holds the commit will do.
+            let held = next.as_ref().and_then(|cut: &Cut| cut.view.as_ref());
+            view = match held {
+                Some(CutView::Text(view)) => Some(&**view),
+                _ => self.views.stream_text(key, step.next.number),
             };
+            if view.is_none() {
+                let mut cut = next.take().unwrap_or_else(|| Cut::new(step.next));
+                cut.view = Some(self.load_view(key, &step.heads)?);
+                next = Some(cut);
+                view = match next.as_ref().and_then(|cut| cut.view.as_ref()) {
+                    Some(CutView::Text(view)) => Some(&**view),
+                    _ => None,
+                };
+            }
+        }
+        let outcome = emit(step, view, offset, sink)?;
         self.views.put_cut(key, here);
         if let Some(next) = next {
             self.views.put_cut(key, next);
