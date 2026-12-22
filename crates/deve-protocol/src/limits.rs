@@ -109,7 +109,10 @@ impl HostLimits {
     /// The old block a codec buffer holds beside its new one while it grows: at
     /// most W for the write buffer, M+2R for the read buffer and M for the
     /// collector. A buffer grows inside one poll, and every connection is polled
-    /// on the one I/O thread, so a host holds one such block at a time.
+    /// on the one I/O thread, so a host holds one such block at a time. An
+    /// answer's text, at most M, may still be alive beside the old write block
+    /// while the next is encoded: at the shipped M, M + W is within
+    /// [`DECODE_PEAK_BYTES`], which [`Self::host_bytes`] reserves at least.
     pub fn growth_bytes(&self) -> u64 {
         let read = u64::from(self.wire.message_bytes) + 2 * (16 * KIB + 14);
         self.write_buffer_bytes().max(read)

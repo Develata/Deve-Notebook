@@ -38,7 +38,8 @@ impl Stop {
     }
 }
 
-/// A single producer sends completions in order and Close last.
+/// Completions are sent in order and Close last. A host may answer `hello`
+/// from another task; one producer sends everything after that answer.
 pub enum Completion {
     /// Session created at hello.
     Opened(Ticket, Option<ActorId>),

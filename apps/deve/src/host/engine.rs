@@ -1,5 +1,6 @@
-//! A single producer of completions per connection. Control messages bypass
-//! the reply slot, so a slow reader cannot block its own ReplyFree or Closed.
+//! After `hello`, which the I/O thread answers, this thread is the only
+//! producer of a connection's completions. Control messages bypass the reply
+//! slot, so a slow reader cannot block its own ReplyFree or Closed.
 use super::{
     Config, Hooks, Point,
     log::{Event, Log},

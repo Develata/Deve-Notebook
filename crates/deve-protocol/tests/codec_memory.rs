@@ -145,8 +145,8 @@ impl AsyncRead for Trickle<'_> {
 }
 
 /// What one connection keeps between polls, the message in its hand included, is
-/// within its reservation, and what a poll adds to that is within the block
-/// reserved once.
+/// within its reservation, and no poll's peak passes that and the block reserved
+/// once.
 fn waiting(read: usize, case: &str, steps: &[Step], step: usize) {
     let mut input = Vec::new();
     for s in steps {

@@ -159,7 +159,18 @@ impl Db {
         })
     }
 
+    /// A connection that has said `hello` and been welcomed.
     async fn connect(&self, worker: &Worker, conn: u64) -> Peer {
+        let mut peer = self.dial(worker, conn).await;
+        assert!(matches!(
+            peer.call(&hello()).await,
+            Response::Result(Reply::Hello(_))
+        ));
+        peer
+    }
+
+    /// A connection that has not said `hello` yet.
+    async fn dial(&self, worker: &Worker, conn: u64) -> Peer {
         let (server_io, io) = tokio::io::duplex(128 << 10);
         let (tx, inbox) = server::channel();
         let reservation = Admission::new(self.config.limits.clone())
@@ -188,7 +199,7 @@ impl Db {
             host,
             inbox,
         ));
-        let mut peer = Peer {
+        Peer {
             client: client::Client::connect(
                 io,
                 &self.config.limits,
@@ -198,12 +209,7 @@ impl Db {
             .await
             .unwrap(),
             driver,
-        };
-        assert!(matches!(
-            peer.call(&hello()).await,
-            Response::Result(Reply::Hello(_))
-        ));
-        peer
+        }
     }
 }
 
@@ -650,6 +656,29 @@ impl Hooks for Events {
 }
 
 #[test]
+fn a_draining_host_does_not_answer_hello() {
+    run(async {
+        let db = Db::new();
+        let (events, mut reached) = tokio::sync::mpsc::unbounded_channel();
+        let worker = db.start(
+            db.engine(db.store()),
+            Arc::new(|| Some(1)),
+            Arc::new(Events(events)),
+        );
+        let mut late = db.dial(&worker, 1).await;
+        worker.queue.draining.set(true);
+        let ask = hello();
+        let answer = tokio::time::timeout(Duration::from_secs(1), late.call(&ask)).await;
+        assert!(answer.is_err(), "a draining host answered hello");
+        // The host has read the `hello` and dropped it.
+        assert!(std::iter::from_fn(|| reached.try_recv().ok()).any(|p| p == Point::Dropped));
+        late.disconnect().await;
+        worker.queue.wait_idle().await;
+        worker.shutdown().unwrap();
+    });
+}
+
+#[test]
 fn queued_write_survives_disconnect_and_drain() {
     run(async {
         let db = Db::new();
@@ -730,6 +759,15 @@ fn fatal_write_has_unknown_outcome_and_stops_the_queue() {
                 cause: ErrorCode::StoreIo
             }))
         ));
+        // A connection that comes after the stop is told so at `hello`.
+        let mut late = db.dial(&worker, 3).await;
+        assert!(matches!(
+            late.call(&hello()).await,
+            Response::Error(Error::StoreStopped(StopCause {
+                cause: ErrorCode::StoreIo
+            }))
+        ));
+        late.disconnect().await;
         a.disconnect().await;
         b.disconnect().await;
         worker.queue.wait_idle().await;
