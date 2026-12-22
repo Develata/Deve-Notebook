@@ -11,13 +11,9 @@ loss may leave on disk: any subset of the directory's changes since its last fsy
   other    another command's recovery; `request resend` does the same, and
            `request list --status` a prefix of it
 
-The lock is Q's flock, only ever tried. A process of r's own action holds it
-exclusively from its first look to its end. Every other one holds it shared.
-What a re-run does when the lock is refused:
-
-  shared holders only   another command is asking about r: stop (RequestInFlight)
-  an exclusive holder   r's own action is alive somewhere: r is in flight, and
-                        this command goes on as another action
+The lock is Q's flock, exclusive for everybody. A re-run waits for it. The others only
+try it, and leave r alone if it is refused. A process waits only while it holds no
+entry's lock, so there is no cycle.
 
 Kills between any two steps, lost connections, messages handled after their sender
 died, restores of the store, power losses, a damaged file. A restore stops the host,
@@ -25,8 +21,7 @@ so no message survives it. A file is whole once it was fsynced before its name.
 
 Checked in every state ("told" is the result given last):
   repeat    a re-run makes a second request although r has, or may have, an effect
-            in this history that the user was not told of. Not counted: two
-            processes of r's own action at once, which S2 1.8 names as the limit
+            in this history that the user was not told of
   late      r takes effect after a second request was made, though the user had
             been told that it did not commit
   lost      r was sent, nobody was told, and Q is gone
@@ -44,7 +39,6 @@ from multiprocessing import Pool
 
 Q, R, K = range(3)
 RECORD = {"R": R, "K": K}
-OWN = ("maker", "rerun", "abandon")
 
 
 def fresh(v):
@@ -141,32 +135,27 @@ def steps(s, bug, fail):
         def new_request():
             # r was never sent: this is no second one. The fsync of journal/ for the new
             # entry makes r's unlink durable before the new one is sent
-            untold = (eff and told not in "CA") or (sent and told == "-")
-            alive = any(p[0] in OWN and p[3] == "X" for p in holders)
-            if not hurt and untold and not alive:
+            if not hurt and (eff and told not in "CA" or sent and told == "-"):
                 fail("repeat", s)
-            end(second=sent and not alive, fs=sync(fs, Q))
+            end(second=sent, fs=sync(fs, Q))
 
         if pc == "link":
             go("send" if bug == "maker-no-fsync" else "sync", fs=setn(fs, Q, 1))
         elif pc == "sync":
             go("send", fs=sync(fs, Q))
         elif pc == "look":
-            want = "X" if kind in OWN and bug != "own-shared" or bug == "one-mode" else "S"
-            free = not holders if want == "X" else all(p[3] == "S" for p in holders)
+            free = not holders or bug == "no-lock"
             if not q:
                 new_request() if kind == "rerun" else end()
-            elif q == "D":
-                if kind == "abandon" and free:
-                    go("drop", "A", "X", told="A")
-                else:
+            elif not free:
+                if kind != "rerun":
                     end()
-            elif free:
-                go("ask" if bug == "taker-no-fsync" else "fj", None, want)
-            elif kind == "rerun" and any(p[3] == "X" for p in holders):
-                new_request()
+                elif bug == "rerun-goes-on" and all(p[0] != "maker" for p in holders):
+                    new_request()  # as it does beside a living maker, which it cannot tell
+            elif q == "D":
+                go("drop", "A", "X", told="A") if kind == "abandon" else end()
             else:
-                end()
+                go("ask" if bug == "taker-no-fsync" else "fj", None, "X")
         elif pc == "fj":
             go("ask", fs=sync(fs, Q))
         elif pc == "ask":
@@ -247,10 +236,11 @@ def stuck(seen, bug=None):
     return len(rests), bad
 
 
-# Model 2: two orphans A before B, and who may send what.
-def order(kinds, bug=None):
+# Model 2: two orphans A before B, and how far their order holds.
+def order(kinds, shared):
     """state: judgedA, judgedB, A there ("-" once passed by the rules), net, procs
 
+    With `shared`, other commands hold the lock shared, and work on one entry together.
     A may be passed when it gave no answer after three reconnections, when it is
     waiting, or while a process of its own action holds it."""
     s0 = (False, False, True, (), tuple((k, 0, "lock", "") for k in kinds))
@@ -286,7 +276,7 @@ def order(kinds, bug=None):
                 continue
             mk(i, (kind, x, "dead", ""))
             own = x == 0 and kind in ("rerun", "abandon")
-            mode = "X" if own or bug == "one-mode" else "S"
+            mode = "S" if shared and not own else "X"
             held = [p for j, p in enumerate(procs) if j != i and p[1] == x and p[3]]
             free = not held if mode == "X" else all(p[3] == "S" for p in held)
             if x == 2 or kind == "abandon" and x == 1:
@@ -296,8 +286,8 @@ def order(kinds, bug=None):
                     mk(i, (kind, 1, "lock", ""))
                 elif free:
                     mk(i, (kind, x, "ask", mode))
-                elif own:
-                    mk(i, (kind, x, "end", ""))
+                elif own and kind == "rerun":
+                    pass  # it waits
                 else:
                     passed = x == 0 and any(p[0] != "other" for p in held)
                     mk(i, (kind, x + 1, "lock", ""), there="-" if passed else there)
@@ -349,8 +339,10 @@ def main():
         (("maker", "other", "rerun", "abandon"), (1, 1, 0), False),
     ]
     controls = [
-        ("one-mode", mo, (0, 0, 0), False),
-        ("own-shared", mo, (1, 0, 0), False),
+        ("rerun-goes-on", mo, (0, 0, 0), False),
+        ("rerun-goes-on", ("maker", "rerun", "rerun"), (0, 0, 0), False),
+        ("rerun-goes-on", ("maker", "rerun", "abandon"), (0, 0, 0), False),
+        ("no-lock", mo, (1, 0, 0), False),
         ("maker-no-fsync", mr, (0, 1, 0), False),
         ("taker-no-fsync", mo, (0, 1, 0), False),
         ("other-consumes", mo, (0, 0, 0), False),
@@ -371,15 +363,16 @@ def main():
         for line, good in b:
             ok &= good
             print(line)
-    print("model 2, the order of two orphans:")
-    for kinds in (("other",) * 2, ("other",) * 3, ("other", "other", "abandon"),
-                  ("other", "other", "rerun")):
-        n, bad = order(kinds)
-        ok &= not bad
-        print(f"  {'+'.join(kinds):22} {n:7} states  out of order: {len(bad)}")
-    n, bad = order(("other", "other"), "one-mode")
-    ok &= bool(bad)
-    print(f"  wrong: one-mode        {n:7} states  out of order: {len(bad)}")
+    print("model 2, the order of two orphans (B is judged before A):")
+    one = ("other",)
+    n, bad = order(one, False)
+    ok &= not bad
+    print(f"  {'one recovery':24} {n:7} states  out of order: {len(bad)}")
+    for kinds in (one * 2, one * 3, one * 2 + ("abandon",), one * 2 + ("rerun",)):
+        (n, bad), (m, none) = order(kinds, False), order(kinds, True)
+        ok &= bool(bad) and not none  # the promise that is given up, and what would keep it
+        print(f"  {'+'.join(kinds):24} {n:7} states  out of order: {len(bad):4}   "
+              f"others shared: {m:7} states  {len(none)}")
     print("OK" if ok else "NOT OK")
     sys.exit(0 if ok else 1)
 
