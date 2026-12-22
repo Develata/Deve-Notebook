@@ -19,7 +19,7 @@ What the re-run could do instead:
 | tells the two cases apart by a shared and an exclusive mode | Closes the case above, but not the one of two re-runs. This session's first draft; its model had an exemption that hid the rest. |
 | **waits for the lock** | Closes both. Afterwards the entry is gone, or it is there and gives its result. |
 
-The cost: writes by one method to one document, from one user's machine, go one after another. The host has a single writer anyway. As signed, every write to the instance waited, on the recovery lock.
+The cost: writes by one method to one document, and creates in one directory, go one after another on one user's machine. The host has a single writer anyway. As signed, every write to the instance waited, on the recovery lock.
 
 **The reason it is simpler:** the unlink comes last, and every step before it can be repeated. A kill leaves the entry, or nothing to do.
 
@@ -28,7 +28,7 @@ The cost: writes by one method to one document, from one user's machine, go one 
 | Kinds of file for a request | entry, note, rejected record, conflict record, suffixes | entry, outcome; in `rejected/` both | entry; in `rejected/` one record |
 | Locks | recovery, journal, entry | entry, two modes | entry |
 | Rows of crash windows | 10 | 11 | 3 |
-| Length of S2 §1.8 | 3,452 words | 3,723 | 2,546 as proposed; 2,642 as adopted |
+| Length of S2 §1.8 | 3,452 words | 3,723 | 2,546 as proposed; 2,761 as adopted |
 
 In both new designs a temporary file is locked too, by the process that writes it.
 
@@ -80,17 +80,17 @@ In both new designs a temporary file is locked too, by the process that writes i
 | Model | Processes and budget | States | Broken |
 |---|---|---|---|
 | 1, one request | 10 runs of up to four processes; up to 2 restores, 2 power losses, 1 damaged file; two runs with a conflict | 5,402 to 40,960 | none; from every state at rest, undisturbed commands empty the journal |
-| 2, a `grant` and the revocation of its device | 6 runs of up to four processes: the grant, its re-run, `revoke device`, the same with `--new-action`, a resumed `--batch`, `resend` | 1,427 to 15,485 | none: once a revocation has said that nothing is left, the grant never takes effect; and a re-run of the grant makes no second one |
-| Wrong on purpose | 11 runs of 8 variants of model 1, 4 of 3 of model 2 | | each is caught |
+| 2, a `grant` and the revocation of its device | 6 runs of up to four processes: the grant, its re-run, `revoke device`, the same with `--new-action`, a resumed `--batch`, `resend`; one restore | 4,906 to 90,741 | none: once a revocation has said that nothing is left, the grant never takes effect; and a re-run of the grant makes no second one |
+| Wrong on purpose | 11 runs of 8 variants of model 1, 5 of 4 of model 2 | | each is caught |
 
 **Where the checks are switched off.** The first study's misses were checks that did not look, not steps that were missing, so here is every exemption:
 
 - once the entry was damaged: `repeat`, `lost`, `material`;
 - after `abandon` of a `waiting` or damaged entry: `repeat`, `late`, `lost`, since abandoning withdraws nothing;
 - `wrong`, once the store was restored after the answer;
-- in model 2, a grant whose entry was made after the revocation's final check: it is a concurrent one; and a second re-run of the grant, after the first was given the result.
+- in model 2, a grant whose entry was made after the revocation's final check: it is a concurrent one; a second re-run of the grant, after the first was given the result; and what a revocation promised, once the store was restored after it, since that takes the revocation back too.
 
-**Where they are blind.** Model 1 has one request, without a method or a target. Model 2 has one pair of actions, without a restore, a power loss or `abandon`. Everything else between two actions was tried on paper only, in the table below.
+**Where they are blind.** Model 1 has one request, without a method or a target. Model 2 has one pair of actions, without a power loss or `abandon`. Everything else between two actions was tried on paper only, in the table below.
 
 **What the models assume** is what the two-file study lists: a restore stops the host; an fsynced file is whole; the host judges a request once; `flock` behaves as its manual says.
 
@@ -127,7 +127,12 @@ As signed, step 2 sent the grant first and stopped, and the next `revoke device`
 | gives the result, removes the entry and stops with `RecoveredPending`, as for an entry of its own action | **A flaw.** The next run revokes the grant. Then the grant's own user, whose reply was lost, runs `grant` again as told to, finds nothing, and K has rights once more. The signed design had this too: a recovery before a write left no note. And between the two runs K has rights that the first of them gave it. |
 | **shows the result, leaves the entry, and goes on** | The cut comes after it, so the same run revokes the grant. The re-run of `grant` is given its result and stops. |
 
-If the entry stays open, the guard asks. A resumed `--batch` run has its cut already, so its final check lists the grant, or names an entry that did not settle.
+If the entry stays open, the guard asks. A resumed `--batch` run has its cut already, so its final check lists the grant.
+
+**Two more cases of the same gap,** which the rule has to cover:
+
+- **A restore** between the settled grant and the final check (the review's finding 5; now in model 2). The store no longer has the grant, and the entry could send it again. So the final check asks about each such entry anew, on the connection on which it then reads the cut.
+- **A grant made at another store path.** The notebook moves from A to B, K is revoked there, and the notebook moves back. So the rule counts every entry for the repository, and one that cannot be sent from here asks.
 
 ### Every other pair on one target
 
@@ -171,3 +176,21 @@ The proposal: once the rejection was told, remove the batch records and the cut 
 **It also closes a gap in the text as signed: a dead end after a batch run that succeeded.** All records went with one fsync, so a power loss could bring record 2 back and not record 1. That is `JournalCorrupt`, and no command removed it.
 
 **Still open, as signed:** a cut whose creating key is gone (`JournalKeyUnavailable`) cannot be ended by a command. `2-p7.md`, "Not in P7", has the way by hand.
+
+## The review
+
+One round by the Antigravity CLI (`gemini-helium-high`, read-only, 2026-12-23), on the text at `978b98ca8`, asked to look at two different actions first. It stopped once at its quota, before an answer, and was resumed. It named one blocker, four should-fixes and four smaller points. Each was checked against the files. **No one has reviewed the answers.**
+
+| # | Finding | Checked | Answer |
+|---|---|---|---|
+| 1, blocker | `2-p7.md` lets the seam's `status` ask the host before it holds the entry's lock, and dequeue on that answer. After a restore during the wait, a result is told that the store no longer holds, and the entry is gone. | Real, in `2-p7.md` only: S2 §1.8 asks with the lock held | The seam does the work of §1.8, under the lock |
+| 2 | A `waiting` batch whose entry was abandoned can never be sent again, though the text says it is prepared again | Real, by `batch.rs`; the same as signed | The sentence, and "Not in P7", with the way by hand |
+| 3 | `2-p7.md` does not say that a resumed `--batch` run settles a grant, nor what a run without `--batch` does with a cut file | Real; S2 §6.2 has the first | Both are said |
+| 4 | A head that cannot be read, and `seq` at the largest `u64`, have no rule | Real | Shown as `JournalCorrupt`; `seq` stays there |
+| 5 | A restore between the settled grant and the cut | Real, and now in the model | The final check asks again |
+| 6 | Where `revoked` appears; `list --status` and receipts; the exit code of `resend` for an entry in flight | Unclear, yes | Three half sentences |
+| 7 | `revoke device --at V` may name a cut from before the settled grant | Real; the final check lists it | Said |
+| 8 | A temporary file could get the random name of one that is being cleaned; two first `--batch` runs create the cut file at once | The first needs two equal 64-bit names: not changed. The second had no answer. | `RequestInFlight` |
+| 9 | The hex of an ID in `input`; two creates in one directory wait for each other | Real | Lowercase; the cost is named above |
+
+**Found beside it,** by the same reading: a rejected receipt lists no ops, so the record holds none; and the grant at another store path, above.

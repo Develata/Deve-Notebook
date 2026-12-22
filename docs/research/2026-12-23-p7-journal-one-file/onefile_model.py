@@ -244,39 +244,50 @@ def stuck(seen, bug=None):
 
 # Model 2: `grant` to K leaves an entry E, and `revoke device` K must not miss it.
 def pair(kinds, bug=None):
-    """state: grant at the host, E there, clean, told, net, procs
+    """state: grant at the host, E there, clean, told, net, procs, restores left
 
     grant at the host: N unknown, W waiting, R rejected, L live, X revoked
     clean: a revocation said that nothing of K is left, although E had existed by then
     told: the grant's own action was given its result
-    proc: (kind, pc, F holds the grant, lock, settled E itself)
+    proc: (kind, pc, flag, lock, settled E itself); the flag is "F holds the grant", and
+          in the final check "E was named", or None if there never was an E
       grant    makes E, sends it, is told, removes it
       regrant  the same command again: E's own action. Without E it is a new grant
       revoke   waits for E and works on it first, as resend does, and leaves it. If E
-               stays open: stop, since the guard asks. Else: cut, commit, final check
+               stays open: stop, since the guard asks. Else: cut, commit, final check:
+               ask about E again and name it without a receipt, then list what is live
       force    the same with --new-action: goes on past an open E
       resume   a `--batch` run whose cut is older than the grant: goes on past any E
       resend   asks, sends, leaves E
     Checked: `escaped`, the grant becomes live after `clean`; `repeat`, a regrant makes
     a new grant although E's had an effect that its own action was not told of.
-    Not here: a restore, a power loss, `abandon`, a grant whose entry comes after the
-    final check, several re-runs of the grant.
-    With the variant "consumes", a revocation tells E's result, removes E and stops."""
+    A restore stops the host, and takes back what the backup lacks; it voids `clean`,
+    since it can take back the revocation too.
+    Not here: a power loss, `abandon`, a grant whose entry comes after the final check.
+    Wrong on purpose: "consumes", a revocation tells E's result, removes E and stops;
+    "asks-once", the final check does not name an E that this run saw settled."""
     s0 = ("N", None, False, False, (), tuple((k, "link" if k == "grant" else "look", False, "", False)
-                                             for k in kinds))
+                                             for k in kinds), 1)
     seen, todo, bad = {s0}, deque([s0]), {}
 
     def step(s):
-        g, e, clean, told, net, procs = s
+        g, e, clean, told, net, procs, rest = s
         out = []
 
-        def mk(i=None, proc=None, g=g, e=e, clean=clean, told=told, net=net):
+        def mk(i=None, proc=None, g=g, e=e, clean=clean, told=told, net=net, procs=procs, rest=rest):
             q = list(procs)
             if i is not None:
                 q[i] = proc
-            if g == "L" and s[0] != "L" and s[2]:
+            if g == "L" and s[0] != "L" and clean:
                 bad.setdefault("escaped", s)
-            out.append((g, e, clean, told, net, tuple(q)))
+            out.append((g, e, clean, told, net, tuple(q), rest))
+
+        if rest:
+            # the connection is lost: ask again, and start the final check again
+            back = tuple((p[0], {"wait": "ask", "list": "final"}.get(p[1], p[1])) + p[2:]
+                         for p in procs)
+            for h in "NL" if g in "LX" else "N":
+                mk(g=h, clean=False, net=(), procs=back, rest=rest - 1)
 
         for i in sorted(set(net)):
             left = list(net)
@@ -326,11 +337,17 @@ def pair(kinds, bug=None):
             elif pc == "cut":
                 go("commit", f=g == "L" and kind != "resume")
             elif pc == "commit":
-                go("final", g="X" if f else g)
+                if f and g == "N":
+                    go("end")  # restored since the cut: the revocation waits for the grant
+                else:
+                    go("final", g="X" if f else g)
             elif pc == "final":
-                named = g == "L" or e and not own and bug not in ("ignores-grants", "names-no-entry")
-                # an entry that never was is a grant of later, which is none of this command's
-                go("end", clean=clean or not named and e is not None)
+                open_ = e and (not own if bug == "asks-once" else g in "NW")
+                go("list", f=None if e is None else
+                   bool(open_) and bug not in ("ignores-grants", "names-no-entry"))
+            elif pc == "list":
+                # None: an entry of later is a concurrent grant, none of this command's
+                go("end", clean=clean or f is False and g != "L")
         return out
 
     while todo:
@@ -344,7 +361,7 @@ def pair(kinds, bug=None):
         for h in "LR":
             cur = u
             for kind in ("revoke", "regrant"):
-                v = cur + ((), ((kind, "look", False, "", False),))
+                v = cur + ((), ((kind, "look", False, "", False),), 0)
                 while v[5][0][1] != "end":
                     nxt = [w for w in step(v) if w[5][0][1] not in ("dead", "open")]
                     v = [w for w in nxt if w[0] == h or not v[4]][0]
@@ -419,6 +436,7 @@ def main():
         print(f"  {'+'.join(kinds):28} {n:7} states  broken: {bad or 'none'}  stuck: {len(left)}")
     print("model 2, wrong on purpose:")
     for bug, kinds in (("consumes", ("grant", "revoke", "regrant")),
+                       ("asks-once", ("grant", "revoke", "resend")),
                        ("ignores-grants", ("grant", "revoke", "resend")),
                        ("names-no-entry", ("grant", "force", "resend")),
                        ("names-no-entry", ("grant", "resume", "resend"))):
