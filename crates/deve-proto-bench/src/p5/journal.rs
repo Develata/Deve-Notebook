@@ -31,10 +31,12 @@ impl Journal {
     pub fn create(output: &Path, head: &Value) -> Result<Self> {
         let path = journal_path(output);
         let file = File::create_new(&path).with_context(|| {
-            format!(
-                "{}: the cases of an unfinished run; move the file away to start again",
-                path.display()
-            )
+            let why = if path.exists() {
+                "holds the cases of an unfinished run; move it away to start again"
+            } else {
+                "cannot be created"
+            };
+            format!("{} {why}", path.display())
         })?;
         let mut journal = Self {
             file,
@@ -147,7 +149,7 @@ fn a_failed_case_keeps_the_finished_ones() -> Result<()> {
 
     // The next run does not write over them.
     let error = Journal::create(&output, &head).err().expect("refused");
-    assert!(error.to_string().contains("move the file away"));
+    assert!(error.to_string().contains("move it away"));
     assert_eq!(lines()?, kept);
     std::fs::remove_file(journal_path(&output))?;
 
