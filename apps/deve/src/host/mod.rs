@@ -19,7 +19,7 @@ mod write;
 
 use deve_ledger::{
     Descriptor,
-    store::{Options, StoreError},
+    store::{Options, Store, StoreError},
 };
 use deve_model::{RepoId, wire::StartFailure};
 use deve_protocol::limits::HostLimits;
@@ -27,7 +27,7 @@ pub use missing::MissingLimits;
 pub use read::{PageUnits, ReadLimits};
 use std::{
     io::{self, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant, SystemTime},
 };
@@ -302,6 +302,13 @@ impl From<StartFailure> for RunError {
             cause: None,
         }
     }
+}
+
+/// `deve recover` (`docs/work/2-p6.md`, H7): rebuild every derived table of a
+/// store no host holds, from its primary rows. The failure carries the code a
+/// start would give.
+pub fn recover(store: &Path, repo: RepoId) -> Result<(), StartFailure> {
+    Store::recover_derived(store, repo, Options::default()).map_err(boot::store_failure)
 }
 
 /// Run to completion on the calling thread, outside any async runtime.

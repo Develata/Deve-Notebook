@@ -89,7 +89,7 @@ fn io_failure(step: &str, e: io::Error) -> RunError {
     }
 }
 
-fn store_failure(e: StoreError) -> StartFailure {
+pub(super) fn store_failure(e: StoreError) -> StartFailure {
     use StoreError::*;
     failure(match e {
         StoreMissing => Code::StoreMissing,

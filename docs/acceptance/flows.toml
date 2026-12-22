@@ -7378,9 +7378,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#`deve recover` (H7)"
 quote = "it rebuilds every derived table from the primary rows, and changes no primary row"
 covers = ["H7", "recover", "DerivedMissing"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::cli_recover", test = "cli_recover_derived" }]
 
 [[flows]]
 id = "ipc_host_ready_measurement"
