@@ -15,19 +15,20 @@ use common::{
     recovery::{Unresolved, recover, recover_stream, relayed, resend, resumed, status},
     streams::{read_text, splice_call},
 };
-use deve_app::host::{self, Config, Env, Hooks, Point};
+use deve_app::host::{self, Config, Env, Hooks, Point, Stop};
 use deve_ledger::store::{CrashEvent, RequestStatus, with_crash_observer};
 use deve_model::{OpId, Payload, code::Code, request::RequestV1, wire::*};
 use std::{
     cell::Cell,
     env, fs,
     io::{self, BufRead, BufReader, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{self, Command as Process, Stdio},
     sync::{Arc, mpsc},
     thread,
     time::Duration,
 };
+use tokio::sync::oneshot;
 
 const CHILD: &str = "DEVE_KILL_HOST";
 const BARRIER: &str = "DEVE_KILL_AT";
@@ -97,6 +98,10 @@ fn killed_host_child() {
     let mut config = Config::new(dir.join("store"), repo, dir.join("device"));
     config.runtime_dir = Some(dir.join("run"));
     let mut env = Env::product().unwrap();
+    // Signals are for a process with no thread of its own yet; this one is
+    // only ever killed.
+    let (_running, stop) = oneshot::channel();
+    env.stop = Stop::Channel(stop);
     env.hooks = Arc::new(SaysReady);
     let armed = dir.join("arm");
     env.engine_scope = Some(Box::new(move |run| {
@@ -327,13 +332,17 @@ fn ipc_resend() {
             // What a new host shows before any resend: the status, the view
             // and the event stream.
             let host = f.start();
-            match found_by(&host, &write).await {
+            let first = found_by(&host, &write).await;
+            match &first {
                 StatusOutcome::Unknown => assert!(!durable),
                 StatusOutcome::Receipt(_) => assert!(durable),
                 other => panic!("{point:?}: {other:?}"),
             }
             assert_eq!(text(&mut peer(&host).await, &prepared).await, shown);
-            assert_eq!(resumed(&f, &prepared, usize::from(durable)).await, shown);
+            assert_eq!(
+                resumed(&f, &prepared, usize::from(durable)).await,
+                (shown.to_owned(), usize::from(durable))
+            );
             drop(host);
             // The closed store says the same.
             assert_eq!(op_count(&f) > before, durable, "{point:?}");
@@ -348,8 +357,12 @@ fn ipc_resend() {
             let (mut found, stream) = recover_stream(&f, &write, None, &prepared, 1)
                 .await
                 .unwrap();
-            assert_eq!(stream, EDITED);
+            assert_eq!(stream, (EDITED.to_owned(), 1));
+            assert_eq!(found.step.answer.is_none(), durable, "{point:?}");
             let settled = found.receipt().clone();
+            if let StatusOutcome::Receipt(first) = first {
+                assert_eq!(*first, settled);
+            }
             assert_eq!(settled.state, ReceiptState::Committed);
             assert!(settled.op_count > 1, "a command of several ops");
             assert_eq!(receipt(resend(&mut found.raw, &write).await), settled);
@@ -376,7 +389,8 @@ fn ipc_waiting_resend() {
             let durable = point != Lost::BeforeCommit;
             let write = Unresolved::call(f.key(), &claim);
             let host = f.start();
-            match found_by(&host, &write).await {
+            let first = found_by(&host, &write).await;
+            match &first {
                 StatusOutcome::Waiting => assert!(!durable),
                 StatusOutcome::Receipt(_) => assert!(durable),
                 other => panic!("{point:?}: {other:?}"),
@@ -391,16 +405,16 @@ fn ipc_waiting_resend() {
 
             let host = f.start();
             let mut found = recover(&f, &write, None).await.unwrap();
-            if durable {
-                assert!(matches!(found.status, StatusOutcome::Receipt(_)));
-            } else {
-                // Judged afresh: the claim alone held no receipt.
-                assert_eq!(found.status, StatusOutcome::Waiting);
-            }
+            // A claim alone holds no receipt: it is judged afresh.
+            assert_eq!(found.step.status.as_ref(), Some(&first));
+            assert_eq!(found.step.answer.is_none(), durable, "{point:?}");
             let settled = found.receipt().clone();
             assert_eq!(settled.state, ReceiptState::Committed);
             assert_eq!(settled.op_count, 2);
             assert!(settled.ops.iter().all(|entry| entry.new));
+            if let StatusOutcome::Receipt(first) = first {
+                assert_eq!(*first, settled);
+            }
             assert_eq!(receipt(resend(&mut found.raw, &write).await), settled);
             if let Some(original) = original {
                 assert_eq!(written(&original, &claim), settled);
@@ -461,7 +475,7 @@ async fn sweep(swept: Swept) {
             let read = text(&mut peer(&host).await, prepared).await;
             assert_eq!(read, shown, "{said}");
             let stream = resumed(&f, prepared, usize::from(whole)).await;
-            assert_eq!(stream, shown, "{said}");
+            assert_eq!(stream, (shown.to_owned(), usize::from(whole)), "{said}");
         }
         drop(host);
         // Then the closed store: the ops and the record agree.
@@ -530,13 +544,13 @@ fn ipc_rejected_resend() {
 
             let host = f.start();
             let mut found = recover(&f, &write, None).await.unwrap();
-            assert!(found.answer.is_none());
+            assert!(found.step.answer.is_none());
             let rejected = found.receipt().clone();
             assert!(matches!(
                 rejected.state,
                 ReceiptState::Rejected(Rejection {
                     code: Code::MalformedGrantee,
-                    ..
+                    failing: Some(FailingOp { index: 1, .. }),
                 })
             ));
             assert_eq!(receipt(resend(&mut found.raw, &write).await), rejected);
@@ -568,7 +582,7 @@ fn ipc_rejected_resend() {
 }
 
 /// A copy of a store no host holds.
-fn copy_store(from: &PathBuf, to: &PathBuf) {
+fn copy_store(from: &Path, to: &Path) {
     fs::create_dir(to).unwrap();
     for file in fs::read_dir(from).unwrap() {
         let file = file.unwrap();
@@ -622,7 +636,7 @@ fn ipc_restore_request_status() {
 
         // Unknown: no record, so the resend settles it, once.
         let mut found = recover(&f, &fresh_write, None).await.unwrap();
-        assert_eq!(found.status, StatusOutcome::Unknown);
+        assert_eq!(found.step.status, Some(StatusOutcome::Unknown));
         let settled = found.receipt().clone();
         assert_eq!(settled.state, ReceiptState::Committed);
         assert_eq!(receipt(resend(&mut found.raw, &fresh_write).await), settled);
@@ -630,7 +644,7 @@ fn ipc_restore_request_status() {
         // Terminal: the backup's receipt.
         let mut found = recover(&f, &terminal_write, None).await.unwrap();
         assert_eq!(*found.receipt(), *recorded_receipt);
-        assert!(found.answer.is_none());
+        assert!(found.step.answer.is_none());
         assert_eq!(
             receipt(resend(&mut found.raw, &terminal_write).await),
             *recorded_receipt
@@ -638,9 +652,9 @@ fn ipc_restore_request_status() {
         drop(found);
         // Waiting: the claim alone, its dependency gone with what came later.
         let found = recover(&f, &claim_write, None).await.unwrap();
-        assert_eq!(found.status, StatusOutcome::Waiting);
+        assert_eq!(found.step.status, Some(StatusOutcome::Waiting));
         assert!(matches!(
-            found.answer.unwrap().outcome,
+            found.step.answer.unwrap().outcome,
             WriteOutcome::Waiting(_)
         ));
         let mut raw = raw_to(&f).await;
@@ -649,12 +663,12 @@ fn ipc_restore_request_status() {
             WriteOutcome::Receipt(_)
         ));
         let found = recover(&f, &claim_write, None).await.unwrap();
-        assert_eq!(found.status, StatusOutcome::Waiting);
+        assert_eq!(found.step.status, Some(StatusOutcome::Waiting));
         assert_eq!(found.receipt().op_count, 2);
         drop((raw, found));
 
         assert_eq!(text(&mut peer(&host).await, &prepared).await, EDITED);
-        assert_eq!(resumed(&f, &prepared, 1).await, EDITED);
+        assert_eq!(resumed(&f, &prepared, 1).await.0, EDITED);
         drop(host);
         assert_eq!(op_count(&f), before + settled.op_count as usize + 1 + 2);
     });

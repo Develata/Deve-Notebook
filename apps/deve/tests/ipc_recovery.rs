@@ -7,15 +7,11 @@ mod common;
 use common::{
     Fixture,
     host::{Host, Raw, grant::grant, lookup, run, status, untouched},
+    recovery::large_rejection,
     upload::Wire,
 };
-use deve_ledger::{
-    State,
-    store::codec::{
-        self, Detail, Form, Outcome, Position, RequestKey, RequestRecord, TreePositions,
-    },
-};
-use deve_model::{NodeId, OpId, code::Code, request::RequestV1, wire::*};
+use deve_ledger::State;
+use deve_model::{OpId, code::Code, request::RequestV1, wire::*};
 use deve_protocol::client::{Client, Response};
 use std::fs;
 use tokio::net::UnixStream;
@@ -41,43 +37,6 @@ fn committed(wire: &Wire, answer: WriteAnswer) -> Box<Receipt> {
     assert_eq!(r.request_id, wire.id);
     assert_eq!(r.digest, wire.digest);
     r
-}
-
-// Signed-entry rejections have no detail. Seed a rejected command through
-// the ledger's record writer, as in large_rejected_detail_is_paged_from_zero.
-fn large_rejection(f: &Fixture) -> (RequestKey, Digest, Vec<u8>) {
-    let key = RequestKey {
-        creating_key: f.key(),
-        request_id: [3; 16],
-    };
-    let detail = Detail::TreePositions(
-        (1..=300)
-            .map(|i| TreePositions {
-                node: NodeId::from_u64(i),
-                base: None,
-                current: Some(Position {
-                    parent: NodeId::ROOT,
-                    name: "a".repeat(250),
-                }),
-            })
-            .collect(),
-    );
-    let (_, bytes) = codec::encode_detail(&detail).unwrap();
-    assert!(bytes.len() > 65_536);
-    let record = RequestRecord {
-        form: Form::Command,
-        digest: [3; 32],
-        outcome: Outcome::Rejected {
-            code: "NameExists".into(),
-            failing: None,
-            detail,
-        },
-        received: None,
-    };
-    let mut store = f.open();
-    store.write_test_record(key, &record).unwrap();
-    store.close().unwrap();
-    (key, record.digest, bytes)
 }
 
 fn cursor(r: &Receipt, section: u8, page: u64) -> RequestDetail {
@@ -181,7 +140,7 @@ fn ipc_receipt_pages() {
         let after = f.base.path().join("after");
         fs::copy(&ledger, &before).unwrap();
 
-        let (key, digest, bytes) = large_rejection(&f);
+        let (key, digest, bytes) = large_rejection(&f, f.key());
         let frame = grant(f.repo, f.key(), 2, [f.genesis()].into());
         let op = op_id(&frame);
         let wire = signed_entry(&f, &vec![frame.as_slice(); COPIES]);

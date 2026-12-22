@@ -9,7 +9,10 @@ use common::{
     Fixture,
     faults::op_count,
     host::{Host, Raw, grant::grant, result, run},
-    recovery::{Stopped, Unresolved, other_key, pages, rebound, recover, relayed, resend, signing},
+    recovery::{
+        Stopped, Unresolved, large_rejection, other_key, rebound, recover, relayed, resend, settle,
+        signing,
+    },
     streams::Watch,
     upload::Wire,
 };
@@ -135,7 +138,7 @@ fn ipc_rebind_recovery() {
         assert_eq!(found.outcome, StatusOutcome::RequestConflict);
 
         let mut found = recover(&f, &write, Some(&signing(&device))).await.unwrap();
-        assert!(found.answer.is_none(), "the write was durable");
+        assert!(found.step.answer.is_none(), "the write was durable");
         assert_eq!(*found.receipt(), original);
         assert_eq!(receipt(resend(&mut found.raw, &write).await), original);
         drop((found, host));
@@ -150,8 +153,9 @@ const OCCURRENCES: usize = 1025;
 fn ipc_rebind_detail() {
     run(async {
         let f = Fixture::initialized();
-        let host = f.start();
         let (device, key) = other_key(&f);
+        let long = large_rejection(&f, key);
+        let host = f.start();
         let (own_op, _) = own_record(&f, &host, 8).await;
 
         let frame = grant(f.repo, f.key(), 2, [f.genesis()].into());
@@ -169,15 +173,14 @@ fn ipc_rebind_detail() {
 
         let write = Unresolved::upload(&wire, width);
         let found = recover(&f, &write, Some(&signing(&device))).await.unwrap();
-        assert!(found.answer.is_none());
+        assert!(found.step.answer.is_none());
         assert_eq!(*found.receipt(), inline);
-        let ops = found.settled.unwrap().1;
+        let ops = found.step.settled.unwrap().ops;
         assert_eq!(ops.len(), OCCURRENCES);
         assert_eq!(ops[0], OpEntry { op, new: true });
         let repeat = OpEntry { op, new: false };
         assert!(ops[1..].iter().all(|entry| *entry == repeat));
         assert_ne!(op, own_op);
-        drop(found.raw);
 
         // The host key's record under the same ID is another request, on every
         // method that names it.
@@ -190,14 +193,34 @@ fn ipc_rebind_detail() {
         });
         assert!(unbound(&host, &detail).await.starts_with("RequestConflict"));
 
+        // A receipt whose detail has pages of its own, under the other key.
+        drop(found.raw);
+        let (long_key, long_digest, detail_bytes) = long;
+        let long_write = Unresolved {
+            creating_key: long_key.creating_key,
+            id: long_key.request_id,
+            digest: long_digest,
+            bytes: write.bytes,
+        };
+        let long = recover(&f, &long_write, Some(&signing(&device)))
+            .await
+            .unwrap();
+        assert!(long.step.answer.is_none());
+        assert!(long.receipt().detail.is_none());
+        assert_eq!(long.step.settled.unwrap().detail, detail_bytes);
+        drop(long.raw);
+
         // A receipt that no longer has the fingerprint the pages were asked
         // under: its pages are discarded and the status is asked again.
         let mut raw = bound(&f, &device, key).await;
         let mut stale = inline.clone();
         stale.fingerprint[0] ^= 1;
-        let (current, again) = pages(&mut raw, &write, stale).await;
-        assert_eq!(current, inline);
-        assert_eq!(again, ops);
+        let again = settle(&mut raw, &write, Some(stale)).await;
+        assert!(matches!(again.status, Some(StatusOutcome::Receipt(_))));
+        assert!(again.answer.is_none());
+        let again = again.settled.unwrap();
+        assert_eq!(again.receipt, inline);
+        assert_eq!(again.ops, ops);
         drop((raw, host));
     });
 }
@@ -260,8 +283,8 @@ fn ipc_rebind_missing() {
         // The recovery resends a waiting write and pages the fresh judgment.
         let write = Unresolved::upload(&wire, width);
         let found = recover(&f, &write, Some(&signing(&device))).await.unwrap();
-        assert_eq!(found.status, StatusOutcome::Waiting);
-        let WriteOutcome::Waiting(fresh) = found.answer.unwrap().outcome else {
+        assert_eq!(found.step.status, Some(StatusOutcome::Waiting));
+        let WriteOutcome::Waiting(fresh) = found.step.answer.unwrap().outcome else {
             panic!("the write still waits")
         };
         assert_ne!(fresh.judgment, first.judgment);
@@ -273,6 +296,10 @@ fn ipc_rebind_missing() {
                 Ok(expected.to_vec())
             );
         }
+        assert_eq!(
+            missing(&mut raw, &wire, first.judgment, 0).await,
+            Err("PageCursorInvalidWaitingExpired(Empty)".to_owned())
+        );
         drop((raw, host));
         // Nothing of the waiting write was admitted.
         assert_eq!(op_count(&f), 2);
