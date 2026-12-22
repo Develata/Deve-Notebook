@@ -235,7 +235,9 @@ impl Reader {
         branch: BranchId,
         mut feed: impl FnMut(&super::disk::ReadRows, Admission, &Op) -> Result<()>,
     ) -> Result<bool> {
-        let result = self.read(|rows| {
+        // A read like any other: after a durable commit, the caller stops
+        // the store on a failure (`stop_after_commit_error`).
+        self.read(|rows| {
             if !super::commits::position_available(rows, commit.position())? {
                 return Ok(false);
             }
@@ -267,13 +269,7 @@ impl Reader {
                 feed(rows, entry, &decoded.op)?;
             }
             Ok(true)
-        });
-        // This path runs after a durable commit. Preserve the original
-        // failure and stop even for an ordinary storage error.
-        if let Err(error) = &result {
-            self.stop_after_commit_error(error);
-        }
-        result
+        })
     }
 }
 
