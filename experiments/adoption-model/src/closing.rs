@@ -7,8 +7,9 @@
 //! were tried and are kept for comparison (`tests/closing_rules.rs`).
 
 use crate::judge::History;
-use crate::op::{CharId, Ix, Kind, MAIN, Piece, Set};
+use crate::op::{CharId, Dag, Ix, Kind, MAIN, Piece, Set};
 use crate::rights::Caps;
+use std::collections::BTreeSet;
 
 /// Whether a proposal wrote `i`, itself or through a copy.
 fn is_proposals(h: &History, i: Ix) -> bool {
@@ -26,23 +27,11 @@ fn approving(h: &History, o: Ix) -> Set {
 
 // ---- The uncover rule ----
 
-/// The text that the control op `o` on `MAIN` *uncovers*: the characters `c`
-/// that a proposal wrote, such that
-///
-/// 1. `MAIN` shows `c` at `past⁺(o)` and not at `past(o)`;
-/// 2. a proposal's `Delete` of `c` is undone at `past⁺(o)` and not declined;
-/// 3. `MAIN` shows `c` at `past⁺(z)` for no `z` in the past of `o` that
-///    needed `ADOPT`.
-///
-/// The rule: such an `o` needs `ADOPT`. Without 3, whoever may undo an
-/// adoption could not do so where it brought a delete of text that was
-/// adopted earlier.
-pub fn uncovered(h: &History, o: Ix) -> Vec<CharId> {
-    if !is_control_on_main(h, o) {
-        return Vec::new();
-    }
-    let dag = h.op(o).dag;
-    let view = h.view(h.past_plus(o), MAIN);
+/// The visible characters of proposals at `v` on `MAIN` that their proposal
+/// had deleted: a proposal's `Delete` of the character is undone at `v`, and
+/// that target is not declined.
+fn undeleted(h: &History, v: Set, dag: Dag) -> Vec<CharId> {
+    let view = h.view(v, MAIN);
     let state = h.state(view);
     let deletes = |d: Ix| is_proposals(h, d) && !h.targets(d).is_empty();
     let undone = h.in_dag(state.undone, dag).filter(deletes);
@@ -55,14 +44,36 @@ pub fn uncovered(h: &History, o: Ix) -> Vec<CharId> {
             k.is_some_and(|k| !h.is_declined(Piece { op: d, k }, state))
         })
     };
-    let shows = |v: Set, c: CharId| h.visible(h.view(v, MAIN), dag).contains(&c);
-    let approving = approving(h, o);
     let mut found = h.visible(view, dag);
+    found.retain(|&c| is_proposals(h, c.op) && is_deleted(c));
+    found
+}
+
+fn shows(h: &History, v: Set, c: CharId) -> bool {
+    h.visible(h.view(v, MAIN), h.op(c.op).dag).contains(&c)
+}
+
+/// The text that the control op `o` on `MAIN` *uncovers*: the characters `c`
+/// that a proposal wrote, such that
+///
+/// 1. `MAIN` shows `c` at `past⁺(o)`, and there a proposal's `Delete` of `c`
+///    is undone and not declined;
+/// 2. `MAIN` shows `c` neither at `past(o)` nor, for any `z` in the past of
+///    `o`, at `past(z)` or `past⁺(z)`.
+///
+/// So `o` is the first op to show `c`. The rule: such an `o` needs `ADOPT`.
+///
+/// `past(z)` and not the text that `z` was written on: the parents of a
+/// `Delete` can leave out what hides `c`, and then it names a character that
+/// `MAIN` never showed.
+pub fn uncovered(h: &History, o: Ix) -> Vec<CharId> {
+    if !is_control_on_main(h, o) {
+        return Vec::new();
+    }
+    let mut found = undeleted(h, h.past_plus(o), h.op(o).dag);
     found.retain(|&c| {
-        is_proposals(h, c.op)
-            && is_deleted(c)
-            && !shows(h.past(o), c)
-            && !approving.iter().any(|z| shows(h.past_plus(z), c))
+        let is_new = |z: Ix| !shows(h, h.past(z), c) && !shows(h, h.past_plus(z), c);
+        !shows(h, h.past(o), c) && h.past(o).iter().all(is_new)
     });
     found
 }
@@ -71,10 +82,23 @@ pub fn uncovers(h: &History, o: Ix) -> bool {
     !uncovered(h, o).is_empty()
 }
 
+/// The same asked about a version instead of an op: the text on `MAIN` at `v`
+/// that a proposal had deleted and that no op with `ADOPT` showed. No rule
+/// that reads the past of one op can keep this empty, because two ops that do
+/// not know each other can show it together. A client can report it.
+pub fn unapproved(h: &History, v: Set) -> Vec<CharId> {
+    let dags: BTreeSet<Dag> = v.iter().map(|i| h.op(i).dag).collect();
+    let texts = dags.into_iter().filter(|d| matches!(d, Dag::Text(_)));
+    let mut found: Vec<CharId> = texts.flat_map(|d| undeleted(h, v, d)).collect();
+    let approving = v.filter(|z| h.needs(z).covers(Caps::ADOPT));
+    found.retain(|&c| !approving.iter().any(|z| shows(h, h.past_plus(z), c)));
+    found
+}
+
 // ---- Tried and not taken ----
 
-/// The uncover rule without its second condition: a control op on `MAIN`
-/// brings up any proposal text that no op with `ADOPT` showed. It also stops
+/// The uncover rule without its deletes: a control op on `MAIN` brings up any
+/// proposal text that no op with `ADOPT` showed. It also stops
 /// a redo that shows what an approver restored under the undo.
 pub fn shows_unapproved(h: &History, o: Ix) -> bool {
     if !is_control_on_main(h, o) {
@@ -85,6 +109,36 @@ pub fn shows_unapproved(h: &History, o: Ix) -> bool {
     let old: Vec<CharId> = shown.chain(text(h.past(o))).collect();
     let mut new = text(h.past_plus(o)).into_iter();
     new.any(|c| is_proposals(h, c.op) && !old.contains(&c))
+}
+
+/// The uncover rule, read on the proposal's own ops: after `o` they no longer
+/// hide `c`, whatever else on `MAIN` does. It stops one of two cancellations
+/// side by side. It also stops the undo of an adoption in which the agent
+/// replaced a part while a reviewer declined it.
+pub fn frees(h: &History, o: Ix) -> bool {
+    if !is_control_on_main(h, o) {
+        return false;
+    }
+    // Without the declines, and without what `MAIN` deletes.
+    let own = |v: Set| -> Vec<CharId> {
+        let view = h.view(v, MAIN);
+        let state = h.state(view);
+        let live = h.in_dag(view, h.op(o).dag) - state.undone;
+        let deletes = |d: Ix| is_proposals(h, d) && !h.targets(d).is_empty();
+        let hidden = |c: CharId| {
+            let mut hiding = live.filter(deletes).iter();
+            hiding.any(|d| h.targets(d).contains(&c))
+        };
+        let inserts = live.filter(|i| is_proposals(h, i));
+        let chars = inserts.iter().flat_map(|i| h.chars(i));
+        chars.filter(|&c| !hidden(c)).collect()
+    };
+    let (old, view) = (own(h.past(o)), h.view(h.past_plus(o), MAIN));
+    let undone = h.state(view).undone;
+    let was_deleted = |c: CharId| undone.iter().any(|d| h.targets(d).contains(&c));
+    let is_new = |c: CharId| h.past(o).iter().all(|z| !shows(h, h.past_plus(z), c));
+    let mut now = own(h.past_plus(o)).into_iter();
+    now.any(|c| !old.contains(&c) && was_deleted(c) && is_new(c))
 }
 
 /// An `Undo` on `MAIN` of a proposal's `Delete` of proposal text that is

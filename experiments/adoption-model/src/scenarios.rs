@@ -1,7 +1,7 @@
 //! The recorded histories (DESIGN.md §6), as functions of the design and of
 //! how ops get their dependencies and IDs.
 
-use crate::commands::{A2, AGENT, D, P, Q, R, adopt, merge_in_full, undo_agent};
+use crate::commands::{A2, AGENT, D, E, P, Q, R, adopt, merge_in_full, undo_agent};
 use crate::judge::{Fault, History, Reject};
 use crate::op::{Actor, Branch, Dag, Ix, Kind, MAIN, Node, Piece, Set};
 use crate::review::Design;
@@ -27,6 +27,8 @@ pub fn roles(actor: Actor, branch: Branch) -> Caps {
         R => Caps::NONE,
         D if branch == MAIN => Caps::UNDO_ANY.and(Caps::UNDO_OWN),
         D => Caps::NONE,
+        E if branch == MAIN => Caps::TEXT.and(Caps::TREE).and(Caps::UNDO_OWN),
+        E => Caps::NONE,
         _ => Caps::ALL,
     }
 }

@@ -1,11 +1,12 @@
 //! What a search finds: per property and cause, how many histories fail and
 //! the shortest of them, and how often the detectors report nothing real.
 
-use crate::closing::uncovers;
+use crate::closing::{unapproved, uncovers};
+use crate::commands::{E, P};
 use crate::judge::Fault;
-use crate::op::{MAIN, Set};
+use crate::op::{Actor, MAIN, Set};
 use crate::properties::{
-    ASKED, Alarms, BETWEEN, Property, alarms_new, causes_new, reports, shows_unseen,
+    ASKED, Alarms, BETWEEN, Property, SHOWN, alarms_new, causes_new, reports, shows_unseen,
 };
 use crate::review::Design;
 use crate::rights::Caps;
@@ -24,6 +25,8 @@ pub struct Tier {
     /// Histories per seed, from `estimate.py`, which covers full
     /// dependencies only.
     pub estimate: Option<usize>,
+    /// Who edits `MAIN`.
+    pub editor: Actor,
 }
 
 /// The default tiers of DESIGN.md §7.
@@ -34,6 +37,7 @@ pub const DEFAULT: [Tier; 3] = [
         n: 2,
         deps: Deps::Full,
         estimate: Some(2_085),
+        editor: P,
     },
     Tier {
         name: "spike 4's commands",
@@ -41,6 +45,7 @@ pub const DEFAULT: [Tier; 3] = [
         n: 3,
         deps: Deps::Full,
         estimate: Some(14_275),
+        editor: P,
     },
     Tier {
         name: "spike 4's commands, minimal dependencies",
@@ -48,6 +53,7 @@ pub const DEFAULT: [Tier; 3] = [
         n: 3,
         deps: Deps::Minimal,
         estimate: None,
+        editor: P,
     },
 ];
 
@@ -64,6 +70,7 @@ pub const RELEASE: [Tier; 4] = [
         n: 4,
         deps: Deps::Full,
         estimate: Some(4_359_901),
+        editor: P,
     },
     Tier {
         name: "spike 4's commands",
@@ -71,6 +78,7 @@ pub const RELEASE: [Tier; 4] = [
         n: 5,
         deps: Deps::Full,
         estimate: Some(2_297_450),
+        editor: P,
     },
     Tier {
         name: "everything but edits, with 2 restores and 1 redo",
@@ -78,6 +86,7 @@ pub const RELEASE: [Tier; 4] = [
         n: 5,
         deps: Deps::Full,
         estimate: Some(1_950_292),
+        editor: P,
     },
     Tier {
         name: "undos of single intents",
@@ -85,8 +94,24 @@ pub const RELEASE: [Tier; 4] = [
         n: 5,
         deps: Deps::Full,
         estimate: Some(5_294_260),
+        editor: P,
     },
 ];
+
+/// What the other tiers lack: a person who holds no `ADOPT` undoes an edit
+/// of their own, and a reviewer refuses a control op on the proposal.
+pub const OWN: [Tier; 1] = [Tier {
+    name: "everything, with 1 undo of an own edit and 1 declined control op",
+    budget: Budget {
+        undo_own: 1,
+        decline_control: 1,
+        ..EVERYTHING
+    },
+    n: 4,
+    deps: Deps::Full,
+    estimate: Some(2_327_063),
+    editor: E,
+}];
 
 /// The uncover rule against P8(b), over the control ops on `MAIN` that need
 /// no `ADOPT`. Only text that no approver signed for counts as unseen.
@@ -117,9 +142,9 @@ impl Rule {
             op.is_control() && op.branch == MAIN && !t.h.needs(o).covers(Caps::ADOPT)
         };
         for o in new.filter(is_plain).iter() {
-            let is_signed_for = |c: &str| c.ends_with(ASKED) || c.ends_with(BETWEEN);
+            let is_other = |c: &str| [ASKED, BETWEEN, SHOWN].iter().any(|end| c.ends_with(end));
             let mut causes = shows_unseen(t, design, o).into_iter();
-            let is_unseen = causes.any(|c| c.starts_with("text") && !is_signed_for(&c));
+            let is_unseen = causes.any(|c| c.starts_with("text") && !is_other(&c));
             self.ops += 1;
             match (uncovers(&t.h, o), is_unseen) {
                 (true, true) => self.stopped += 1,
@@ -150,6 +175,9 @@ pub struct Findings {
     pub causes: BTreeMap<(Property, String), (usize, Example)>,
     pub alarms: Alarms,
     pub rule: Rule,
+    /// Histories whose `MAIN` shows text that a proposal had deleted and that
+    /// no op with `ADOPT` showed (`closing::unapproved`).
+    pub unapproved: usize,
     /// Per pair of commands: histories of these two, and of them those that
     /// report interference at the end, really and falsely.
     pub pairs: BTreeMap<[&'static str; 2], [usize; 3]>,
@@ -161,6 +189,7 @@ impl Findings {
         let new = steps.last().expect("a step").new;
         self.alarms += alarms_new(t, design, new);
         self.rule.look(t, design, new);
+        self.unapproved += usize::from(!unapproved(&t.h, t.h.all()).is_empty());
         if let [a, b] = steps {
             let mut pair = [a.command.name(), b.command.name()];
             pair.sort_unstable();
@@ -219,6 +248,7 @@ impl Findings {
         }
         self.alarms += other.alarms;
         self.rule += other.rule;
+        self.unapproved += other.unapproved;
         for (k, counts) in other.pairs {
             let sum = self.pairs.entry(k).or_default();
             for (sum, n) in sum.iter_mut().zip(counts) {
@@ -244,6 +274,7 @@ fn search(
     let mut search = Search {
         design,
         dag: seed.dag,
+        editor: tier.editor,
         cap,
         histories: 0,
         refused: BTreeMap::new(),
@@ -310,6 +341,88 @@ pub fn tiers(design: Design, tiers: &[Tier]) -> Findings {
     }
     sum
 }
+
+/// What the clause of the detector on ops that reach `MAIN` later changes:
+/// it reports an op that the signer knew on the proposal. Without the clause
+/// first, then with it.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Clause {
+    /// Histories per cause of P7(b), by their last command.
+    pub causes: BTreeMap<String, [usize; 2]>,
+    /// True and false reports of one approving op at one version.
+    pub real: [usize; 2],
+    pub wrong: [usize; 2],
+}
+
+const WITHOUT_AND_WITH: [Option<Fault>; 2] = [Some(Fault::KnownOpsUnnoticed), None];
+
+impl Clause {
+    fn look(&mut self, t: &mut Trace, design: Design, new: Set) {
+        for (i, fault) in WITHOUT_AND_WITH.into_iter().enumerate() {
+            let old = t.h.swap_fault(fault);
+            for v in t.versions().into_iter().filter(|v| v.meets(new)) {
+                for (is_reported, is_real) in reports(t, design, v) {
+                    let count = if is_real {
+                        &mut self.real
+                    } else {
+                        &mut self.wrong
+                    };
+                    count[i] += usize::from(is_reported);
+                }
+            }
+            for (property, cause) in causes_new(t, design, new).into_keys() {
+                if property == Property::P7Interference {
+                    self.causes.entry(cause).or_default()[i] += 1;
+                }
+            }
+            t.h.swap_fault(old);
+        }
+    }
+}
+
+/// `results/detector-clause.md`.
+pub fn clause_text(design: Design, tiers: &[Tier]) -> String {
+    let count = |seed: &'static Seed, tier: &Tier| {
+        let mut found = Clause::default();
+        let mut visit = |t: &mut Trace, steps: &[Step]| {
+            found.look(t, design, steps.last().expect("a step").new);
+        };
+        search(design, seed, tier, cap(design, tier), &mut visit);
+        found
+    };
+    let mut sum = Clause::default();
+    for found in on_every_seed(tiers, count) {
+        for i in [0, 1] {
+            sum.real[i] += found.real[i];
+            sum.wrong[i] += found.wrong[i];
+        }
+        for (cause, [a, b]) in found.causes {
+            let old = sum.causes.entry(cause).or_default();
+            *old = [old[0] + a, old[1] + b];
+        }
+    }
+    let mut out = CLAUSE_HEAD.replace("DESIGN", design.name());
+    for (cause, [a, b]) in &sum.causes {
+        out += &format!("| Histories, P7(b): {cause} | {a} | {b} |\n");
+    }
+    for (name, [a, b]) in [("True", sum.real), ("False", sum.wrong)] {
+        out += &format!("| {name} reports | {a} | {b} |\n");
+    }
+    out
+}
+
+const CLAUSE_HEAD: &str = "\
+# What one clause of the interference detector changes
+
+Generated by `cargo run --release --bin report -- clause`, over the release tiers of DESIGN.
+
+**The clause.** An op that touches what `z` approved is reported if it was not on `MAIN` at `past⁺(z)`. Without the clause it is reported only if `z` did not know it at all. The two differ where the signer knew the op on the proposal, and a later receipt brought it to `MAIN`.
+
+A report is one approving op at one version. It is *true* if P7(b)'s *broken* holds there.
+
+| | Without | With |
+|---|---:|---:|
+";
 
 /// The interference detector as it is, against the one that sets aside what
 /// the approving op itself adopts. Counts approving ops at versions.
@@ -438,15 +551,20 @@ pub fn text(design: Design, which: &str, found: &Findings) -> String {
         out += &format!("- refused {n} times: {command}, `{why}`\n");
     }
     out += &format!("- {}\n", found.alarms);
-    if which == "release" {
+    if which != "default" {
         let rule = found.rule;
         out += &format!(
-            "- of {} control ops on `MAIN` without `ADOPT`, {} show text that no approver signed \
-             for; the uncover rule names {} of them and {} others\n",
+            "- of {} control ops on `MAIN` without `ADOPT`, {} are the first to show text that no \
+             approver signed for; the uncover rule names {} of them and {} others\n",
             rule.ops,
             rule.stopped + rule.missed,
             rule.stopped,
             rule.others
+        );
+        out += &format!(
+            "- in {} histories `MAIN` ends with text that its proposal had deleted and that no op \
+             with `ADOPT` showed\n",
+            found.unapproved
         );
     }
     let reported = found.pairs.iter().filter(|(_, n)| n[1] + n[2] > 0);

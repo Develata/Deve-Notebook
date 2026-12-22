@@ -1,10 +1,11 @@
 //! Prints the results. With `default`, writes those of the default tiers to
-//! `results/default-*.md`, and with `release` those of the release tiers.
-//! With `alarms`, compares two interference detectors. With another word,
+//! `results/default-*.md`, and with `release` or `own` those of the release
+//! tiers.
+//! With `alarms` or `clause`, compares two interference detectors. With another word,
 //! prints the scenarios whose names contain it, in detail.
 
 use adoption_model::cases::CASES;
-use adoption_model::findings::{self, DEFAULT, RELEASE, Tier};
+use adoption_model::findings::{self, DEFAULT, OWN, RELEASE, Tier};
 use adoption_model::properties::check_all;
 use adoption_model::results;
 use adoption_model::review::Design;
@@ -21,6 +22,12 @@ fn main() {
         "default" => return tiers(&word, &DEFAULT, None),
         // One design and its control. DESIGN.md §7 says why only these.
         "release" => return tiers(&word, &RELEASE, Some([Design::C1Guarded, Design::C1Ranges])),
+        "own" => return tiers(&word, &OWN, Some([Design::C1Guarded, Design::C1Ranges])),
+        "clause" => {
+            let text = findings::clause_text(Design::C1Guarded, &RELEASE);
+            std::fs::write("results/detector-clause.md", text).expect("a file");
+            return;
+        }
         "alarms" => {
             let text = findings::alarms_text(&DEFAULT);
             std::fs::write("results/false-alarms.md", text).expect("a file");

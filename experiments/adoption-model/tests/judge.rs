@@ -68,16 +68,32 @@ fn a_decline_names_ops_of_its_own_proposal() {
     assert!(line.write(B, decline(x), None).is_ok());
 }
 
-/// C1: a declined `Undo` or `Revert` has no effect.
+/// C1: a `Decline` names parts of primary ops, each once and in order. A
+/// control op is refused by a v1 `Revert`.
 #[test]
-fn a_declined_undo_does_not_count() {
+fn a_decline_has_one_form() {
     let mut line = Line::new(History::new(everything));
-    let x = line.write(B, insert(2, "1"), None).expect("a proposal");
-    let key = line.h.op(x).key();
+    let x = line.write(B, insert(2, "12"), None).expect("a proposal");
+    let gone = line.write(B, delete(2, 1), None).expect("a proposal");
+    let key = line.h.op(gone).key();
     let undo = line.write(B, Kind::Undo { key }, None).expect("an undo");
-    assert_eq!(line.text(B), "ab");
-    line.write(B, decline(undo), None).expect("a decline");
-    assert_eq!(line.text(B), "ab1");
+    let piece = |op, k| Piece { op, k };
+    for pieces in [
+        vec![],
+        vec![piece(x, 2)],
+        vec![piece(gone, 1)],
+        vec![piece(undo, 0)],
+        vec![piece(x, 1), piece(x, 0)],
+        vec![piece(x, 0), piece(x, 0)],
+    ] {
+        let kind = Kind::Decline { pieces };
+        let refused = line.write(B, kind.clone(), None);
+        assert_eq!(refused, Err(Reject::InvalidDecline), "{kind:?}");
+    }
+    let pieces = vec![piece(x, 0), piece(x, 1), piece(gone, 0)];
+    assert!(line.write(B, Kind::Decline { pieces }, None).is_ok());
+    let targets = Set::one(undo);
+    assert!(line.write(B, Kind::Revert { targets }, None).is_ok());
 }
 
 /// C3: a copy says what its source says.

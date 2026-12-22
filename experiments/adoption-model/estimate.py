@@ -15,7 +15,7 @@ to an upper bound. Per seed, for a design whose review commands write no insert
 from collections import Counter
 
 SEED = ("agent+", "agent+")
-NONE = dict(undo_one=0, redo=0, redo_one=0)
+NONE = dict(undo_one=0, redo=0, redo_one=0, undo_own=0, decline_control=0)
 FULL = dict(NONE, agent=3, withdraw=1, undo=1, person=1, decline=2, adopt=2, restore=1)
 SPIKE = dict(FULL, agent=2, withdraw=0, decline=1)
 REVIEW = dict(FULL, agent=2, person=0, restore=2)
@@ -27,6 +27,7 @@ RELEASE = [
     ("everything but edits, 2 restores, 1 redo", dict(REVIEW, redo=1), 5),
     ("undos of single intents", UNDOS, 5),
 ]
+OWN = [("everything, 1 own undo, 1 declined control op", dict(FULL, undo_own=1, decline_control=1), 4)]
 SEEDS, CANDIDATES, CONTROLS = 8, 6, 2
 
 
@@ -49,6 +50,9 @@ def commands(replica, known, ranks):
         yield "decline", parts
         yield "adopt", 2 if declines else 1  # keep the declines, or merge in full
         yield "undo_one", parts
+    if replica == 2:
+        yield "undo_own", sum(role(c) == "person" for c in known)
+    yield "decline_control", known.count("withdraw") + declines  # not one's own: an upper bound
     if known.count("undo") + known.count("undo_one"):
         yield "redo", 1
         yield "redo_one", 2 * known.count("undo") + known.count("undo_one")  # one per `Undo`
@@ -104,7 +108,7 @@ def unreduced(budget, n):
 
 
 if __name__ == "__main__":
-    for title, tiers, designs in (("default", DEFAULT, CANDIDATES + CONTROLS), ("release", RELEASE, 2)):
+    for title, tiers, designs in (("default", DEFAULT, CANDIDATES + CONTROLS), ("release", RELEASE, 2), ("own", OWN, 2)):
         counts = [reduced(budget, n)[-1] for _, budget, n in tiers]
         for (name, _, n), count in zip(tiers, counts):
             print(f"{title}: {name}, n = {n}: {count} histories")

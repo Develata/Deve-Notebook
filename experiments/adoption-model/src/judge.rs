@@ -33,7 +33,8 @@ pub enum Reject {
     InvalidReceipt,
     /// A listed set that lacks a parent or a creating move (r1, r2).
     NotClosed,
-    /// C1: a decline of nothing, or of what is not on its own proposal.
+    /// C1: a decline of nothing, of a control op, of what is not in its op or
+    /// not on its own proposal, or one that is not in ascending order.
     InvalidDecline,
     /// C3: a copy that differs from its source.
     InvalidCopy,
@@ -89,8 +90,7 @@ pub type Tree = BTreeMap<Node, Entry>;
 /// The undo state of a set of ops.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct State {
-    /// The control ops that no effective `Revert` lists and no effective
-    /// `Decline` names.
+    /// The control ops that no effective `Revert` lists.
     pub effective: Set,
     /// The primary ops that an effective `Undo` covers.
     pub undone: Set,
@@ -136,6 +136,12 @@ pub enum Fault {
     /// approving op itself adopts, also where they adopted it too. Tried
     /// against false alarms (DESIGN.md §8).
     OwnOpsSetAside,
+    /// The interference detector takes no notice of an op that the signer
+    /// knew on the proposal and that reached `MAIN` later (DESIGN.md §8).
+    KnownOpsUnnoticed,
+    /// C1: a `Decline` may name a control op and then cancels it, as this
+    /// format first had it. A v1 `Revert` on the proposal does the same.
+    DeclinesOfControlOps,
 }
 
 /// Admitted ops, in creation order.
@@ -196,8 +202,8 @@ impl History {
         }
     }
 
-    /// Changes the wrong rule, for a check that compares two of them on one
-    /// history. Only for a fault that no admission reads.
+    /// Changes the wrong rule, for a check that compares two of them. Only for
+    /// a fault that the admission of no op so far has read.
     pub fn swap_fault(&mut self, fault: Option<Fault>) -> Option<Fault> {
         std::mem::replace(&mut self.fault, fault)
     }
@@ -361,7 +367,6 @@ impl History {
                 let join = |s, t| s | self.reach(t);
                 targets.iter().fold(Set::EMPTY, join)
             }
-            Kind::Decline { pieces } => pieces.iter().map(|p| p.op).collect(),
             _ => Set::EMPTY,
         }
     }
@@ -376,7 +381,10 @@ impl History {
             effective = effective.with(c);
             match &self.op(c).kind {
                 Kind::Revert { targets } => cancelled |= *targets,
-                Kind::Decline { pieces } => cancelled |= pieces.iter().map(|p| p.op).collect(),
+                Kind::Decline { pieces } if self.has_fault(Fault::DeclinesOfControlOps) => {
+                    cancelled |= pieces.iter().map(|p| p.op).collect();
+                }
+                Kind::Decline { .. } => {}
                 _ => undone |= self.covers_in(c, s),
             }
         }
@@ -699,6 +707,16 @@ impl History {
         (self.rights)(actor, branch)
     }
 
+    /// How many pieces the op `i` has: the characters of an insert, the
+    /// targets of a delete, and one otherwise.
+    pub fn size(&self, i: Ix) -> usize {
+        match &self.op(i).kind {
+            Kind::Insert { text, .. } => text.chars().count(),
+            Kind::Delete { .. } => self.targets(i).len(),
+            _ => 1,
+        }
+    }
+
     /// The proposal that a receipt adopts from.
     pub fn source(&self, i: Ix) -> Option<Branch> {
         match &self.op(i).kind {
@@ -778,10 +796,18 @@ impl History {
                 }
             }
             Kind::Decline { pieces } => {
+                let any_kind = self.has_fault(Fault::DeclinesOfControlOps);
                 let valid = |p: &Piece| {
-                    replay_past.has(p.op) && self.op(p.op).branch == op.branch && op.branch != MAIN
+                    replay_past.has(p.op)
+                        && self.op(p.op).branch == op.branch
+                        && (any_kind || self.op(p.op).is_primary())
+                        && p.k < self.size(p.op)
                 };
-                if pieces.is_empty() || !pieces.iter().all(valid) {
+                if op.branch == MAIN
+                    || pieces.is_empty()
+                    || !pieces.iter().all(valid)
+                    || !pieces.is_sorted_by(|a, b| a < b)
+                {
                     return Err(Reject::InvalidDecline);
                 }
             }

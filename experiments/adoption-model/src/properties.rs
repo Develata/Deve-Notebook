@@ -215,6 +215,9 @@ pub fn shows_unseen(t: &Trace, design: Design, o: Ix) -> Vec<String> {
 /// content, although no command of theirs left it on `MAIN`.
 pub const ASKED: &str = ", restored by an approver under an undo";
 pub const BETWEEN: &str = ", shown only between two ops of an approver's command";
+/// The end of the causes of P8(b) where no approver signed for the text, but
+/// `MAIN` had shown it before: two ops that did not know each other did.
+pub const SHOWN: &str = ", which MAIN had shown before";
 
 /// Per approving op of `v`: whether interference is reported for it at `v`,
 /// and whether others broke what it approved.
@@ -738,7 +741,14 @@ impl<'a> Now<'a> {
                 let seen = |s: &Shown| labels(self.t, s).contains_key(label);
                 if from_proposal && !old.contains_key(label) && !approved.iter().any(seen) {
                     let what = format!("{o} shows {:?} without ADOPT", self.t.h.value(*label));
-                    let cause = format!("text of {}{}", self.shown_by(*label), excuse(&seen));
+                    let mut why = excuse(&seen);
+                    let shown_at = |v: Set| seen(&self.t.h.main(v));
+                    let is_shown =
+                        |z| shown_at(self.t.h.past(z)) || shown_at(self.t.h.past_plus(z));
+                    if why.is_empty() && past.iter().any(is_shown) {
+                        why = SHOWN;
+                    }
+                    let cause = format!("text of {}{why}", self.shown_by(*label));
                     found.push((cause, what));
                 }
             }

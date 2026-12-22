@@ -2,8 +2,9 @@
 //! `n` commands at two replicas.
 //!
 //! Replica 0 hosts the agent, the reviewer `Q` and the device `D`. Replica 1
-//! hosts the person `P`, who also reviews. An op names everything that its
-//! replica holds.
+//! hosts the person `P`, who also reviews. In the tiers where a person undoes
+//! an edit of their own, `E` makes the edits there. An op names everything
+//! that its replica holds.
 
 use crate::candidates::{decline, redo, restore, undo, undo_adoption, withdraw};
 use crate::commands::{AGENT, D, P, Q, adopt, merge_in_full, undo_agent};
@@ -90,6 +91,30 @@ pub const SEEDS: &[Seed] = &[
     },
 ];
 
+/// `MAIN` shows `1` of the agent's `12`, and no op showed it: `Q` declined
+/// it, the agent deleted it, and `P` cancelled the decline while `D` undid
+/// the delete. Not among `SEEDS`: no tier gets there in so few commands.
+pub const FREED: Seed = Seed {
+    name: "a part that two cancellations freed",
+    dag: DOC,
+    build: |t, design| {
+        text(t, design, vec![vec![Splice::One(insert(2, "12"))]])?;
+        let of_agent = t.h.all() - t.base();
+        let first = Piece {
+            op: of_agent.iter().next().expect("the insert"),
+            k: 0,
+        };
+        text(t, design, vec![vec![Splice::One(delete(2, 1))]])?;
+        let gone = t.h.all() - t.base() - of_agent;
+        let known = t.h.all();
+        adopt(t, design, Q, known, B, &[first])?;
+        let known = t.h.all();
+        restore(t, design, P, known, B, &[first], false)?;
+        undo(t, D, known, gone)?;
+        Ok(())
+    },
+};
+
 fn text(t: &mut Trace, design: Design, parts: Vec<Vec<Splice>>) -> Result<(), Reject> {
     let known = t.h.all();
     propose(t, design, known, (B, DOC), parts).map(|_| ())
@@ -158,6 +183,11 @@ pub struct Budget {
     pub undo_one: usize,
     pub redo: usize,
     pub redo_one: usize,
+    /// A person's undo of an edit of their own, and a reviewer's refusal of a
+    /// control op on the proposal. Only the tiers of `findings::OWN` have
+    /// them.
+    pub undo_own: usize,
+    pub decline_control: usize,
 }
 
 pub const EVERYTHING: Budget = Budget {
@@ -171,6 +201,8 @@ pub const EVERYTHING: Budget = Budget {
     undo_one: 0,
     redo: 0,
     redo_one: 0,
+    undo_own: 0,
+    decline_control: 0,
 };
 
 pub const SPIKE_4: Budget = Budget {
@@ -221,8 +253,12 @@ pub enum Command {
     Redo,
     /// Cancels this one of them.
     RedoOne(Ix),
+    /// The person's intent of this op of theirs.
+    UndoOwn(Ix),
     /// One part, without a receipt.
     Decline(usize),
+    /// This control op of someone else on the proposal.
+    DeclineControl(Ix),
     Adopt,
     /// Adopt without one part, in designs that cannot decline by itself.
     AdoptBut(usize),
@@ -243,7 +279,9 @@ impl Command {
             Self::UndoOne(_) => "undo one intent",
             Self::Redo => "redo",
             Self::RedoOne(_) => "redo one undo",
+            Self::UndoOwn(_) => "undo own edit",
             Self::Decline(_) => "decline",
+            Self::DeclineControl(_) => "decline a control op",
             Self::Adopt => "adopt",
             Self::AdoptBut(_) => "adopt but one",
             Self::Merge => "merge",
@@ -264,7 +302,9 @@ impl Command {
             Self::UndoOne(_) => spend(&mut b.undo_one),
             Self::Redo => spend(&mut b.redo),
             Self::RedoOne(_) => spend(&mut b.redo_one),
+            Self::UndoOwn(_) => spend(&mut b.undo_own),
             Self::Decline(_) => spend(&mut b.decline),
+            Self::DeclineControl(_) => spend(&mut b.decline_control),
             Self::Adopt | Self::Merge => spend(&mut b.adopt),
             Self::AdoptBut(_) => spend(&mut b.decline).and_then(|()| spend(&mut b.adopt)),
             Self::Restore(..) => spend(&mut b.restore),
@@ -306,8 +346,31 @@ fn agents_undos(t: &Trace, known: Set) -> Set {
     })
 }
 
+/// The edits of `editor` on `MAIN` that are not undone.
+fn own_edits(t: &Trace, editor: Actor, known: Set) -> Set {
+    let view = t.h.view(known, MAIN);
+    let edits = view.filter(|i| t.h.op(i).author == editor && t.role(i) == Role::Person);
+    edits - t.h.state(view).undone
+}
+
+/// The effective control ops on the proposal that someone else than
+/// `reviewer` wrote.
+fn others_controls(t: &Trace, reviewer: Actor, known: Set) -> Set {
+    t.h.state(t.h.view(known, B)).effective.filter(|c| {
+        let op = t.h.op(c);
+        op.branch == B && op.author != reviewer
+    })
+}
+
 /// The commands that `replica` can give when it holds `known`.
-fn commands(t: &Trace, design: Design, dag: Dag, replica: usize, known: Set) -> Vec<Command> {
+fn commands(
+    t: &Trace,
+    design: Design,
+    dag: Dag,
+    editor: Actor,
+    replica: usize,
+    known: Set,
+) -> Vec<Command> {
     let (main, proposal) = (t.h.view(known, MAIN), t.h.view(known, B));
     let mut found = Vec::new();
     if replica == 0 {
@@ -315,7 +378,10 @@ fn commands(t: &Trace, design: Design, dag: Dag, replica: usize, known: Set) -> 
         found.push(Command::Withdraw);
     } else {
         found.extend(edits(t, main, dag).into_iter().map(Command::Person));
+        found.extend(own_edits(t, editor, known).iter().map(Command::UndoOwn));
     }
+    let controls = others_controls(t, REVIEWER[replica], known);
+    found.extend(controls.iter().map(Command::DeclineControl));
     found.push(Command::UndoAgent);
     if design.has_detectors() {
         let receipts = t.h.receipts(known).iter();
@@ -376,20 +442,25 @@ fn edit(
     Ok(ops.into_iter().collect())
 }
 
+/// Who reviews at each replica.
+const REVIEWER: [Actor; 2] = [Q, P];
+
 /// Runs `command` at `replica`, which holds `known`.
 fn run(
     t: &mut Trace,
     design: Design,
     dag: Dag,
+    editor: Actor,
     replica: usize,
     known: Set,
     command: Command,
 ) -> Result<Set, Reject> {
-    let reviewer = [Q, P][replica];
+    let reviewer = REVIEWER[replica];
     let b: Branch = B;
     match command {
         Command::Agent(e) => edit(t, design, known, dag, AGENT, e),
-        Command::Person(e) => edit(t, design, known, dag, P, e),
+        Command::Person(e) => edit(t, design, known, dag, editor, e),
+        Command::UndoOwn(i) => undo(t, editor, known, Set::one(i)),
         Command::Withdraw => withdraw(t, AGENT, known, b),
         Command::UndoAgent => undo_agent(t, [D, P][replica], known),
         Command::UndoAdoption(z) => undo_adoption(t, [D, P][replica], known, z),
@@ -402,6 +473,9 @@ fn run(
         Command::Decline(i) => {
             let part = t.parts()[i].clone();
             decline(t, design, reviewer, known, b, &part)
+        }
+        Command::DeclineControl(op) => {
+            decline(t, design, reviewer, known, b, &[Piece { op, k: 0 }])
         }
         Command::Adopt => adopt(t, design, reviewer, known, b, &[]),
         Command::AdoptBut(i) => {
@@ -430,6 +504,8 @@ pub struct Step {
 pub struct Search<'a> {
     pub design: Design,
     pub dag: Dag,
+    /// Who edits `MAIN` at replica 1: `P`, or `E`.
+    pub editor: Actor,
     /// The search panics above this many histories.
     pub cap: usize,
     pub histories: usize,
@@ -458,7 +534,8 @@ impl Search<'_> {
         t.script = Default::default();
         loop {
             let mark = t.mark();
-            match run(t, self.design, self.dag, replica, known, command) {
+            let (design, dag, editor) = (self.design, self.dag, self.editor);
+            match run(t, design, dag, editor, replica, known, command) {
                 Err(e) => {
                     let key = (command.name(), format!("{e:?}"));
                     *self.refused.entry(key).or_insert(0) += 1;
@@ -509,7 +586,8 @@ impl Search<'_> {
                 {
                     continue;
                 }
-                for command in commands(t, self.design, self.dag, replica, known) {
+                let (design, dag, editor) = (self.design, self.dag, self.editor);
+                for command in commands(t, design, dag, editor, replica, known) {
                     let mut left = budget;
                     if command.spends(&mut left).is_none() {
                         continue;
@@ -550,7 +628,8 @@ impl Search<'_> {
                     self.unreduced(t, steps, held, budget, n);
                 }
             }
-            for command in commands(t, self.design, self.dag, replica, known) {
+            let (design, dag, editor) = (self.design, self.dag, self.editor);
+            for command in commands(t, design, dag, editor, replica, known) {
                 let mut left = budget;
                 if command.spends(&mut left).is_none() {
                     continue;
@@ -602,6 +681,8 @@ pub fn class_of(t: &Trace, steps: &[Step]) -> String {
                 Command::UndoAdoption(z) => Command::UndoAdoption(place(z)),
                 Command::UndoOne(i) => Command::UndoOne(place(i)),
                 Command::RedoOne(u) => Command::RedoOne(place(u)),
+                Command::UndoOwn(i) => Command::UndoOwn(place(i)),
+                Command::DeclineControl(c) => Command::DeclineControl(place(c)),
                 other => other,
             };
             name += &format!("{replica}{command:?};");

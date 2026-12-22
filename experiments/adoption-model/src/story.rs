@@ -1,6 +1,6 @@
 //! A history in words, one line per command, for the results.
 
-use crate::commands::{A2, AGENT, D, P, Q, R};
+use crate::commands::{A2, AGENT, D, E, P, Q, R};
 use crate::interference::alarms;
 use crate::op::{Actor, Adopts, Branch, CharId, Dag, Ix, Kind, MAIN, Node, Set};
 use crate::review::Design;
@@ -14,6 +14,7 @@ pub fn actor(who: Actor) -> &'static str {
         Q => "Q",
         D => "D",
         R => "R",
+        E => "E",
         _ => "base",
     }
 }

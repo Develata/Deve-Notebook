@@ -135,9 +135,14 @@ fn is_touched(review: &Review, z: Ix, w: Set, dag: Dag, hunk: &Hunk) -> bool {
         approved.filter(|o| deletes(o) || inserts(o) || h.op(o).is_control() && new.has(o));
     let view = h.view(w | batch, MAIN);
     let state = h.state(view);
+    let known = if h.has_fault(Fault::KnownOpsUnnoticed) {
+        h.past(z)
+    } else {
+        approved
+    };
     let new_to_z = h.in_dag(view, dag).filter(|o| {
         w.has(o)
-            && !approved.has(o)
+            && !known.has(o)
             && !state.undone.has(o)
             && (!h.op(o).is_control() || state.effective.has(o))
     });

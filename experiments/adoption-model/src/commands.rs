@@ -23,6 +23,8 @@ pub const D: Actor = Actor(4);
 pub const A2: Actor = Actor(5);
 /// A reviewer who holds `ADOPT` and nothing else.
 pub const R: Actor = Actor(6);
+/// Someone who edits `MAIN` and may undo their own edits, and nothing else.
+pub const E: Actor = Actor(7);
 
 impl Trace {
     pub fn review(&self, design: Design) -> Review<'_> {

@@ -79,12 +79,7 @@ pub struct Review<'a> {
 
 impl Review<'_> {
     pub fn pieces(&self, op: Ix) -> impl Iterator<Item = Piece> + use<> {
-        let n = match &self.h.op(op).kind {
-            Kind::Insert { text, .. } => text.chars().count(),
-            Kind::Delete { .. } => self.h.targets(op).len(),
-            _ => 1,
-        };
-        (0..n).map(move |k| Piece { op, k })
+        (0..self.h.size(op)).map(move |k| Piece { op, k })
     }
 
     // ---- Declines (DESIGN.md §3) ----
@@ -95,11 +90,19 @@ impl Review<'_> {
             Design::R1 | Design::C3 => false,
             Design::C1 | Design::C1Ranges | Design::C1Guarded => match &self.h.op(d).kind {
                 Kind::Decline { pieces } => pieces.contains(&p),
+                Kind::Revert { targets } => targets.has(p.op) && self.is_others(d, p.op),
                 _ => false,
             },
             Design::R2 | Design::C2 => self.edit_declines(d, p),
             Design::C4 => self.undo_declines(d, p) || self.edit_declines(d, p),
         }
+    }
+
+    /// Whether `d` stands on a proposal where someone else wrote `i`. C1
+    /// refuses a control op by a v1 `Revert` that lists it there.
+    fn is_others(&self, d: Ix, i: Ix) -> bool {
+        let (d, i) = (self.h.op(d), self.h.op(i));
+        d.branch != MAIN && d.branch == i.branch && d.author != i.author
     }
 
     /// C2's form: a delete or a move, on the proposal, of what someone else
@@ -296,12 +299,15 @@ impl Review<'_> {
     }
 
     /// Whether the control op `o` was signed to hide `p`: an `Undo` that
-    /// covers it, a `Decline`, or a `Revert` of something that shows it.
+    /// covers it, a `Decline`, or a `Revert` of it or of something that shows
+    /// it.
     fn hides(&self, o: Ix, p: Piece) -> bool {
         match &self.h.op(o).kind {
             Kind::Undo { .. } => self.h.covers(o).has(p.op),
             Kind::Decline { pieces } => pieces.contains(&p),
-            Kind::Revert { targets } => targets.iter().any(|t| self.shows(t, p)),
+            Kind::Revert { targets } => {
+                targets.has(p.op) || targets.iter().any(|t| self.shows(t, p))
+            }
             _ => false,
         }
     }
@@ -312,6 +318,8 @@ impl Review<'_> {
         match &self.h.op(o).kind {
             Kind::Undo { .. } => self.h.covers(o).iter().any(|d| self.declines(d, p)),
             Kind::Revert { targets } => targets.iter().any(|t| self.hides(t, p)),
+            // Only in the form that `Fault::DeclinesOfControlOps` admits.
+            Kind::Decline { pieces } => pieces.iter().any(|q| self.hides(q.op, p)),
             _ => false,
         }
     }

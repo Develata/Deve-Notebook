@@ -6,7 +6,7 @@ use crate::commands::{
     agents, choice, decline_by_edits, delete_runs, keys_of, proposal, receipt, write_undos,
 };
 use crate::copies;
-use crate::judge::Reject;
+use crate::judge::{Fault, Reject};
 use crate::op::{Actor, Adopts, Branch, CharId, Dag, Ix, Kind, MAIN, Piece, Set};
 use crate::review::{Design, Status};
 use crate::trace::{Draft, Purpose, Role, Trace, Want, Writer};
@@ -161,8 +161,13 @@ pub(crate) fn merge_in_full(
         return copies::merge_in_full(t, w, source);
     }
     let review = t.review(design);
+    // A `Revert` on the proposal stays: it can be a reviewer's refusal of an
+    // `Undo`, and as well a second author's redo of it.
     let seen = agents(t, proposal(t, w.known, source));
-    let all: Vec<Piece> = seen.iter().flat_map(|i| review.pieces(i)).collect();
+    let (all, controls): (Vec<Piece>, Vec<Piece>) = seen
+        .iter()
+        .flat_map(|i| review.pieces(i))
+        .partition(|p| t.h.op(p.op).is_primary());
     let mut on_source = live_declines(t, w, design, source, &all, Pick::All);
     on_source.retain(|(at, _), _| *at == source);
     // The receipt lies between the two. It takes along the cancellations on
@@ -174,8 +179,9 @@ pub(crate) fn merge_in_full(
     let view = t.h.view(w.known, source);
     let still_declined = |p: &Piece| review.is_declined_in(*p, view);
     let later: Vec<Piece> = all.iter().copied().filter(still_declined).collect();
+    let refused: Vec<Piece> = controls.into_iter().filter(still_declined).collect();
     let intent = w.intent;
-    sign_receipt(t, w, design, source, &[], &later)?;
+    sign_receipt(t, w, design, source, &refused, &later)?;
     w.intent = intent;
     let on_main = live_declines(t, w, design, source, &all, Pick::All);
     cancel(t, w, on_main)
@@ -271,7 +277,7 @@ fn write_declines(
     Ok(())
 }
 
-/// One `Decline` per graph.
+/// Per graph, one `Decline`, and one v1 `Revert` for the control ops.
 fn write_decline_ops(
     t: &mut Trace,
     w: &mut Writer,
@@ -282,11 +288,21 @@ fn write_decline_ops(
     for p in refuse {
         by_dag.entry(t.h.op(p.op).dag).or_default().push(*p);
     }
-    for (dag, pieces) in by_dag {
-        t.write(
-            w,
-            Draft::new(source, dag, Role::Review, Kind::Decline { pieces }),
-        )?;
+    for (dag, mut pieces) in by_dag {
+        pieces.sort_unstable();
+        let is_named = |t: &Trace, p: &Piece| {
+            t.h.op(p.op).is_primary() || t.h.has_fault(Fault::DeclinesOfControlOps)
+        };
+        let targets = pieces.iter().filter(|p| !is_named(t, p)).map(|p| p.op);
+        let targets: Set = targets.collect();
+        pieces.retain(|p| is_named(t, p));
+        let kinds = [
+            (!pieces.is_empty()).then_some(Kind::Decline { pieces }),
+            (!targets.is_empty()).then_some(Kind::Revert { targets }),
+        ];
+        for kind in kinds.into_iter().flatten() {
+            t.write(w, Draft::new(source, dag, Role::Review, kind))?;
+        }
     }
     Ok(())
 }

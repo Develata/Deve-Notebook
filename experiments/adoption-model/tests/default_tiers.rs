@@ -3,6 +3,7 @@
 mod deliveries;
 mod kernels;
 
+use adoption_model::commands::P;
 use adoption_model::findings::{DEFAULT, text, tiers};
 use adoption_model::op::Set;
 use adoption_model::review::Design;
@@ -58,6 +59,7 @@ fn kernels_agree(design: Design, deps: Deps, budget: Budget, n: usize) -> (usize
         let mut search = Search {
             design,
             dag: seed.dag,
+            editor: P,
             cap: 10_000_000,
             histories: 0,
             refused: BTreeMap::new(),

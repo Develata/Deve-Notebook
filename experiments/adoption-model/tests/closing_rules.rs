@@ -9,12 +9,13 @@
 use adoption_model::closing::{
     frees_a_skipped_move, shows_unapproved, uncovers, uncovers_a_place, undoes_a_delete,
 };
+use adoption_model::commands::{E, P};
 use adoption_model::judge::History;
 use adoption_model::op::{Dag, Ix, Set};
-use adoption_model::properties::{ASKED, BETWEEN, shows_unseen};
+use adoption_model::properties::{ASKED, BETWEEN, SHOWN, shows_unseen};
 use adoption_model::review::Design;
 use adoption_model::rights::Caps;
-use adoption_model::search::{Budget, SEEDS, Search, Seed, Step};
+use adoption_model::search::{Budget, EVERYTHING, FREED, SEEDS, Search, Seed, Step};
 use adoption_model::trace::{Deps, Ids, Trace};
 use std::collections::BTreeMap;
 
@@ -29,6 +30,8 @@ const NOTHING: Budget = Budget {
     undo_one: 0,
     redo: 0,
     redo_one: 0,
+    undo_own: 0,
+    decline_control: 0,
 };
 
 /// One adoption, with everything that an undo right alone can do afterwards.
@@ -87,17 +90,20 @@ enum Kind {
     Asked,
     /// Shown between two ops of an approver's command.
     Between,
+    /// `MAIN` had shown it before.
+    Shown,
     Fine,
 }
 
 fn kind(t: &Trace, design: Design, o: Ix) -> Kind {
     let causes = shows_unseen(t, design, o);
-    let is_signed_for = |c: &String| c.ends_with(ASKED) || c.ends_with(BETWEEN);
+    let other = |c: &String| [ASKED, BETWEEN, SHOWN].iter().any(|end| c.ends_with(end));
     match causes.first() {
         None => Kind::Fine,
-        _ if !causes.iter().all(is_signed_for) => Kind::Unseen,
+        _ if !causes.iter().all(other) => Kind::Unseen,
         Some(c) if c.ends_with(ASKED) => Kind::Asked,
-        Some(_) => Kind::Between,
+        Some(c) if c.ends_with(BETWEEN) => Kind::Between,
+        Some(_) => Kind::Shown,
     }
 }
 
@@ -134,6 +140,7 @@ fn count(design: Design, seed: &Seed, budget: Budget, n: usize, rule: Rule) -> C
     let mut search = Search {
         design,
         dag: seed.dag,
+        editor: P,
         cap: 1_000_000,
         histories: 0,
         refused: BTreeMap::new(),
@@ -146,8 +153,9 @@ fn count(design: Design, seed: &Seed, budget: Budget, n: usize, rule: Rule) -> C
 
 fn is_exact(found: &Count) {
     let [_, missed] = found.all(Kind::Unseen);
-    let others = [Kind::Asked, Kind::Between, Kind::Fine].map(|k| found.all(k)[0]);
-    assert_eq!((missed, others), (0, [0; 3]), "{found:?}");
+    let others = [Kind::Asked, Kind::Between, Kind::Shown, Kind::Fine];
+    let others = others.map(|k| found.all(k)[0]);
+    assert_eq!((missed, others), (0, [0; 4]), "{found:?}");
 }
 
 /// The uncover rule, on every text seed and every design without it.
@@ -196,12 +204,60 @@ fn a_rule_for_undos_alone_is_not_exact() {
     assert!(found.all(Kind::Fine)[0] > 0, "{found:?}");
 }
 
+/// `MAIN` shows `1` although no op showed it (`FREED`). Whoever edits there
+/// may take back their own edits, and undo what they see. Asked only what ops
+/// with `ADOPT` showed, the rule refused the undo of one's own `Delete` of
+/// `1`.
+#[test]
+fn nobody_is_kept_from_undoing_their_own_edit() {
+    let runs = [
+        (Design::C1Ranges, Deps::Full, 3),
+        (Design::C1Guarded, Deps::Full, 3),
+        (Design::C1Guarded, Deps::Minimal, 2),
+    ];
+    for (design, deps, n) in runs {
+        let mut t = FREED.trace(design, deps, Ids::Scripted);
+        let held: [Set; 2] = [t.h.all(); 2];
+        let mut own = [0, 0];
+        let mut visit = |t: &mut Trace, steps: &[Step]| {
+            let last = steps.last().expect("a step");
+            if last.command.name() == "undo own edit" {
+                for o in last.new.iter() {
+                    assert_ne!(kind(t, design, o), Kind::Unseen);
+                    own[usize::from(kind(t, design, o) == Kind::Shown)] += 1;
+                }
+            }
+        };
+        let mut search = Search {
+            design,
+            dag: FREED.dag,
+            editor: E,
+            cap: 1_000_000,
+            histories: 0,
+            refused: BTreeMap::new(),
+            visit: &mut visit,
+        };
+        let budget = Budget {
+            undo_own: 1,
+            ..EVERYTHING
+        };
+        search.reduced(&mut t, &mut Vec::new(), held, budget, n);
+        let refused = search.refused.keys().map(|(command, _)| *command);
+        assert!(refused.clone().all(|c| c != "undo own edit"), "{design:?}");
+        println!(
+            "{design:?}, {deps:?}: {} histories, {own:?}",
+            search.histories
+        );
+        assert!(own[1] > 0);
+    }
+}
+
 /// The other gap: the agent is undone, a declined part is restored under the
 /// undo, and the redo shows it. An approver signed that restore in every such
 /// history, so in C1 the uncover rule leaves it alone. (In C2 the decline is
 /// a `Delete` and the restore undoes it, so there the rule does name it.)
-/// Without its second condition the rule stops these redos too, and nothing
-/// else. In C3 the restore is a new copy, which the undo does not cover, so
+/// Without the deletes in its first condition the rule stops these redos
+/// too, and here nothing else. In C3 the restore is a new copy, which the undo does not cover, so
 /// it shows the part itself.
 #[test]
 fn what_a_redo_shows_was_asked_for() {

@@ -1,6 +1,7 @@
 //! The check of DESIGN.md §7.1: the search with its reductions finds the same
 //! failures in the same classes of histories as the search without them.
 
+use adoption_model::commands::P;
 use adoption_model::op::{Dag, Set};
 use adoption_model::properties::{Property, check_all, check_new};
 use adoption_model::review::Design;
@@ -23,6 +24,7 @@ fn search<'a>(
     Search {
         design,
         dag: seed.dag,
+        editor: P,
         cap: CAP,
         histories: 0,
         refused: Default::default(),
@@ -186,6 +188,27 @@ fn undos_of_single_intents() {
     for seed in SEEDS {
         agree(Design::C1Guarded, Deps::Full, seed, UNDOS, 2);
     }
+}
+
+/// The two commands that only the added tier has.
+#[test]
+#[ignore = "a minute; run in release"]
+fn undos_of_own_edits_and_refused_control_ops() {
+    let added = Budget {
+        undo_own: 1,
+        decline_control: 1,
+        ..EVERYTHING
+    };
+    for seed in SEEDS {
+        agree(Design::C1Guarded, Deps::Full, seed, added, 2);
+    }
+    let fewer = Budget {
+        agent: 0,
+        decline: 0,
+        restore: 0,
+        ..added
+    };
+    agree(Design::C1Guarded, Deps::Full, &SEEDS[2], fewer, 3);
 }
 
 /// The smallest text seeds, so that the default run checks something, also

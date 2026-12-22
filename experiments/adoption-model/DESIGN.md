@@ -67,7 +67,7 @@ On v1 histories, after every event, `visible()`, `undone()` and `control()` equa
 
 **What counts as a decline.** An op `d` on a proposal branch `b` whose target is on `b` and was written by someone else:
 
-- C1: a `Decline`;
+- C1: a `Decline`, which names primary ops or ranges of them. A control op is refused by a v1 `Revert` that lists it;
 - C2: a `Delete` that targets a character of another author's insert on `b`, or a `Move` of a node that another author has moved on `b`. It refuses every such move in `replay_past(d)`, since it replaces the entry they gave;
 - C4: an `Undo` with `target_author ≠ author(d)`, or C2's form.
 
@@ -111,6 +111,7 @@ Signers and grants are not modelled. The actors hold:
 - `A`: `TEXT`, `TREE`, `UNDO_OWN` on proposals. `A₂`, an agent used only in scenario 9: the same, plus `UNDO_ANY` on proposals.
 - `P`, `Q`: everything everywhere.
 - `D`: `UNDO_OWN` and `UNDO_ANY` on `MAIN`.
+- `E`: `TEXT`, `TREE` and `UNDO_OWN` on `MAIN`. `E` takes the place of `P` as the person who edits in the added tier of §7, since nothing refuses `P`.
 
 Minimal capabilities per command, where `b` is the proposal and `EDIT` is `TEXT` or `TREE`, by the op's DAG:
 
@@ -237,8 +238,9 @@ Command histories per seed and candidate, from [`estimate.py`](estimate.py). It 
 | Release | spike 4's | 5 | 2.3 × 10⁶ |
 | Release | everything but edits, with 2 restores and 1 redo | 5 | 2.0 × 10⁶ |
 | Release | undos of single intents: 1 decline, 2 undos of one intent, 1 redo of one undo; no withdrawal, person's edit or undo of all | 5 | 5.3 × 10⁶ |
+| Added | the default tier's "everything", with 1 undo of a person's own edit and 1 refusal of a control op on the proposal | 4 | 2.3 × 10⁶ |
 
-**What ran.** The default tiers on all six designs and both controls, with eight seeds. The release tiers on `C1ru` and on `C1r`, which has no uncover rule and serves as its control. A failure in a small bound is final, so more histories could tell nothing new about C1, C2, C3 and C4.
+**What ran.** The default tiers on all six designs and both controls, with eight seeds. The release tiers and the added one on `C1ru` and on `C1r`, which has no uncover rule and serves as its control. A failure in a small bound is final, so more histories could tell nothing new about C1, C2, C3 and C4.
 
 **What the count covers.** It fits C1 and C4's main path, where a review command writes no insert. C2's retyping, C3's copies, C4's fallback and r1's generated ops are inserts, and each takes an ID rank too, so those designs have more histories.
 
@@ -257,11 +259,13 @@ The search lists histories, not executions. *Candidate proof* that this loses no
 5. **Pairs.** For P1(c), compare the full FugueMax order, hidden characters included, of each such version with that of `H`, and that of `H ∖ c` with that of `H`. By induction every version agrees with the order of `H`, so any two agree. For P4, each version that contains an op of `c` is checked against every undo command in `H`.
 6. **P1(b) is not used above.** For the model's own judge, it is enough that delivering a maximal op `t` to the state of `V ∖ {t}` gives the state of `V`, for every such `t`. Every order follows by induction, since the whole state is compared. `EgWalkerText` keeps internal state that depends on the order, so it is run in every delivery order, in the default tiers and the scenarios only, for the histories that v1 can express. That is all of them for r1, r2, C1, C2 and C4. A decline of a range (C1r, C1ru) and an `Undo` that covers copies (C3) have no v1 equal. For C3 the run stops at `n = 2`.
 
-**Check of the argument.** The default tier at `n = 2` for every seed, and one seed at `n = 3`, also run without reductions: every step order with explicit deliveries, every ID rank, every version and every pair. That is about 5.5 × 10⁴ and 5.0 × 10⁶ states per seed and candidate. For C1ru the tier of single undos runs so too: every seed at `n = 2`, and one at `n = 4` without declines. Both runs must give the same set of pairs (property, history class). A class is `H` with `K(·)`, up to step order and to ID changes that keep every order the judge reads: between two inserts with equal origins, and between two moves of equal Lamport value.
+**Check of the argument.** The default tier at `n = 2` for every seed, and one seed at `n = 3`, also run without reductions: every step order with explicit deliveries, every ID rank, every version and every pair. That is about 5.5 × 10⁴ and 5.0 × 10⁶ states per seed and candidate. For C1ru the tier of single undos runs so too: every seed at `n = 2`, and one at `n = 4` without declines. So does the added tier: every seed at `n = 2`, and one at `n = 3` without late edits, declines and restores. The two kinds of run must give the same set of pairs (property, history class). A class is `H` with `K(·)`, up to step order and to ID changes that keep every order the judge reads: between two inserts with equal origins, and between two moves of equal Lamport value.
 
 ### 7.2 Not covered
 
 - **Only the scenarios reach:** two proposal branches; a document in a declined directory; three actors mutually out of step; rights other than `D` undoing the agent; typo fixes, repeated proposals and `A₂`; unequal paragraph counts. The default tiers do not reach spike 4 in full. The release tiers do.
+- **Minimal dependencies** run in the default tiers only. In the release tiers P7(a) and the witnesses are not tested.
+- **`Q` and `D` share a replica with the agent,** so in no tier does either miss an op of the agent that its own replica holds.
 - **Nothing here covers:** the undo horizon, which is derived per command as the list of ops that must still be unfrozen; byte encoding, performance and sync itself; three or more writing replicas in the search; edits longer than one character after the seed.
 - A pass is a proof within the bounds only.
 
@@ -281,7 +285,11 @@ Each change holds for every candidate and both controls, wherever they have the 
 | The ghost choice of a restore covers a part only if no decline of it is left on `MAIN`. A decline that is only on the proposal does not count. | `Q` restored its own decline on `MAIN` beside a decline of `P` that no receipt had adopted yet, and no wish was recorded (32 histories of C1r at `n − 1`). | `541e49220` |
 | Who uncovers text (C1ru) wants all that the op brings back, not only what was hidden. | `P` redoes the insert of `12` under an undone delete of `1`. That approves `1` and `2`, and only `1` counted as wanted (P5, 144 histories in the release tiers). | `0a76c6544` |
 | *Merge in full* signs its receipt before it cancels declines on `MAIN`. The receipt records no wish for a part that is still declined there. C1, C1r, C1ru, C2, C4. | §8.1, cause 5: C1ru showed unapproved text in 36 histories and an unseen place in 236, now 0 and 84. In the default tiers one count moved: C1, P6(b) *kept, and it does not act*, 1,936 to 1,952. | `0a76c6544` |
-| Interference detector, *text hunk*: the op need only be new on `MAIN` to `z`, not concurrent with `z`. | `P` declines `1` on the proposal; `Q`, who knows that, restores `1` on `MAIN`; `P`'s receipt then brings the decline to `MAIN`. `Q`'s text broke without a report (967 histories of C1ru in the release tiers, two causes). The change reports them, with 112 more false reports among 5 million. | `0a76c6544` |
+| Interference detector, *text hunk*: the op need only be new on `MAIN` to `z`, not concurrent with `z` ([both side by side](results/detector-clause.md)). | `P` declines `1` on the proposal; `Q`, who knows that, restores `1` on `MAIN`; `P`'s receipt then brings the decline to `MAIN`. `Q`'s text broke without a report (967 histories of C1ru in the release tiers, two causes). The change reports them. Measured alone, without the row above, it leaves 1,313 fewer histories unreported over four causes, with 112 more false reports among 5 million. | `0a76c6544` |
+| P8(b): a cause of its own, *which `MAIN` had shown before*, for text that no approver signed for and that is shown at `past(z)` or `past⁺(z)` for some `z` in the past of `o`. It still counts as a failure. The comparison of the uncover rule with P8(b) leaves it out: it asks for the op that shows the text *first*. | The next row: whoever undoes their own `Delete` of such text shows it again. In C1r's release tiers 720 of 29,672 histories move to the new cause. | `19639152d` |
+| Condition 3 of the uncover rule: *no op in the past of `o` had shown `c`*, whatever its rights. It was: *no op that needed `ADOPT`*. C1ru only. | The review of the study. Two cancellations side by side show `1`, and no op with `ADOPT` did. A person who deletes `1` was then refused the undo of their own `Delete` (`tests/closing_rules.rs`). No count of a tier changed: none gets there in so few commands. | `19639152d` |
+| A `Decline` names parts of primary ops, each once, in order and inside its op. It could name a control op too, and then cancelled it. C1, C1r, C1ru. | The review of the study. A v1 `Revert` on the proposal does the same (below). No tier had such a command, so no recorded count changed. | `19639152d` |
+| *Merge in full* leaves a `Revert` of a control op on the proposal as it is. C1, C1r, C1ru. | The same change: by its kind, such a `Revert` can be a refusal and as well a second author's redo. | `19639152d` |
 | The ghost choice of a receipt says *refuse* for a part that an earlier edit by hand refused: a character typed again (r2, C2, C4), or text deleted (C1). | "Decline, then adopt" recorded *keep* for a part that the reviewer had just refused, because no signed fact ties the edit to the part. P5 and P6(b) therefore passed in C1, C2 and C4 where the reviewer's wish was lost. | `d13819eb0` |
 
 **Definitions that the text left open,** settled in `cd0fe871b` and `cbf8905f5` with the controls and the scenarios, before the default tiers first ran:
@@ -307,17 +315,28 @@ Each change holds for every candidate and both controls, wherever they have the 
 
 1. `MAIN` shows `c` at `past⁺(o)` and not at `past(o)`;
 2. a proposal's `Delete` of `c` is undone at `past⁺(o)`, and that target of it is not declined;
-3. `MAIN` shows `c` at `past⁺(z)` for no `z ∈ past(o)` that needed `ADOPT`.
+3. `MAIN` shows `c` neither at `past(z)` nor at `past⁺(z)` for any `z ∈ past(o)`.
 
-An op that uncovers a character needs `ADOPT`. Its author is an approver of what it brings back.
+An op that uncovers a character needs `ADOPT`. Its author is an approver of what it brings back. With 1, condition 3 says that `o` is the first op to show `c`.
 
-- **Against P8(b).** Over the control ops on `MAIN` that need no `ADOPT`, the rule names every one that shows proposal text that no approver signed for, and no other. This holds in every tier it ran in (`tests/closing_rules.rs`, `results/release-C1r.md`).
+- **Against P8(b).** Over the control ops on `MAIN` that need no `ADOPT`, the rule names every one that is the first to show proposal text that no approver signed for, and no other. This holds in every tier it ran in (`tests/closing_rules.rs`, `results/release-C1r.md`).
+- **`past(z)` counts,** because two ops that do not know each other can show `c` together, and the next op may be a `Delete` of it. Then neither `past⁺` shows `c`.
+- **A `Delete` on `MAIN` that names `c` proves nothing.** The review's repair was to exempt what such a `Delete` names, since it could only name what `MAIN` showed. It can name more: its author picks its parents, and can leave out the agent's `Delete`. Then undoing both deletes in a row would show text that `MAIN` never showed (`a_delete_of_hidden_text_does_not_count_as_shown`).
 - **`Undo` alone is not enough.** After the insert and the delete are both undone, the redo of the insert shows the deleted text too.
 - **Condition 3 asks what was shown,** not what was adopted: an adopted character can be declined, and nobody saw it then.
-- **Without condition 2** the rule also stops a redo that shows what an approver restored under the undo, and nothing else.
+- **Without condition 2** the rule also stops a redo that shows what an approver restored under the undo, and nothing else. (Run on one seed, *two inserts*, in the two tiers of `tests/closing_rules.rs`.)
+- **It is no security boundary.** `D` holds an undo right and no `ADOPT`. It signs `w = Undo(insert)`, `u = Undo(delete)` after it, and `v = Revert(w)` that leaves `u` out. Each is admitted, and together they show the deleted text (`an_undo_right_alone_can_fork_past_the_rule`). The same comes about unintended, if `v` is signed by a peer that has only `w` (§8.1, cause 3). *Derived:* so does every rule that reads only the past of one op, and that lets an undo right undo the agent and take that back. What a rule cannot refuse, a client can report: `closing::unapproved` reads signed facts and names such text in a version. In the release tiers it names some in 48,020 histories of C1r and in 828 of C1ru.
 - **For places** no rule as simple was found. The counterpart for a later move of the same node misses a move that was skipped as a cycle, and takes effect when another node's move is undone. A rule that names those too also stops "undo the agent" for someone with an undo right alone.
 
-**Tried and not taken:** a detector with fewer false reports, [`results/false-alarms.md`](results/false-alarms.md).
+**A refusal of a control op** (`tests/control_refusals.rs`). The two forms, `Decline` and v1 `Revert`, ran in lockstep on C1r and C1ru: all eight seeds at `n = 3` and one at `n = 4`, with two such refusals, two declines, two adoptions, a restore, an undo and a withdrawal. In 245,000 histories, 26,000 of them with such a refusal, readings, undo state, rights, status, approvers, disputes and failures agree at every version. This takes one rule in the review layer: a `Revert` on the proposal of a control op that *someone else* wrote is a refusal. The forms differ in two ways.
+
+- **Who wrote the op.** If two authors work on one proposal and one redoes what the other undid, that reads as a refusal. So *merge in full* leaves both alone, and whoever wants the undo after all cancels the `Revert` by name.
+- **The right.** `edge` follows a `Revert`, and did not follow a `Decline`. With `Decline`, someone could take along the refusal of their own `Undo` of `MAIN` with `UNDO_OWN`. With `Revert` that needs `UNDO_ANY`, as in v1.
+
+**Tried and not taken**
+
+- A detector with fewer false reports, [`results/false-alarms.md`](results/false-alarms.md).
+- The uncover rule read on the proposal's own ops, without declines and without what `MAIN` deletes (`closing::frees`). It stops one of two cancellations side by side. It also refuses to undo an adoption in which the agent replaced a part while a reviewer declined it, where nothing would show. The fork above passes it too.
 
 ### 8.1 What the release tiers found in C1ru
 
@@ -325,8 +344,9 @@ None of this is closed by a rule. `tests/release_causes.rs` holds causes 1 to 5 
 
 1. **An undo hides what is decided under it.** While the agent is undone, a receipt can bring a decline, or a `Revert` a restore. `MAIN` shows neither to its signer. Both take effect at the redo. P6(b) *kept, and it does not act*, and *both kept and refused, and it does not act*; P8(b) *restored by an approver under an undo*. In the second, the dispute is reported once the redo shows the part.
 2. **An approval that knows a dispute settles it,** also one about another part: from then on the newest approving op shows the part. P6(b) *both kept and refused, and it acts*.
-3. **Two cancellations side by side.** One actor undoes the agent's delete of `1`, another cancels the decline of `1`. Each alone leaves `1` hidden. P7(b) *other text directly beside the new text of an insertion*. The uncover rule reads one op's past, so it cannot see this, nor can P8(b).
+3. **Two ops side by side** that show the agent's deleted `1` only together (828 histories). One actor undoes the delete, another cancels the decline of `1` (396; in 48 of them P7(b) fails too: *other text directly beside the new text of an insertion*). Or one actor undoes the agent, the insert first, and a peer that has only that half redoes it (432). Neither op shows `1` at its past, so neither the uncover rule nor P8(b) sees it.
 4. **Half of "undo the agent".** It is one `Undo` per intent. A peer that has only the first can redo it. P4(b).
-5. **A restore before its receipt** shows text that the whole command does not show, and condition 3 of the uncover rule then takes it as seen. With the receipt first it never shows, and *merge in full* now writes that order.
-6. **Places** that an undo of one move sets free: P8(b), and P3 where that move then wins over a person's.
+5. **A restore before its receipt** shows text that the whole command does not show, and the uncover rule then takes it as seen. With the receipt first it never shows, and *merge in full* now writes that order.
+6. **Places** that an undo of one move sets free: P8(b), and P3 where that move then wins over a person's. In the added tier a person's undo of their *own* move does it too: the move had closed a cycle with the agent's.
 7. **An insertion that touches a replaced run** is one change with it for the detector, which then asks only for the run. S2 §2.2 would judge it as a splice of its own. P7(b) *the new text of a replacement is not whole*.
+8. **Half of *merge in full*** (added tier). `P` declines on the proposal again what `Q` had restored there. `Q` merges: the receipt brings `P`'s op, and a `Revert` on `MAIN` cancels it. A peer that has only the receipt sees the part hidden, and nothing reports it. P6(b) *kept, and it does not act*.
