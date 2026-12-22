@@ -23,7 +23,7 @@ Each finding was checked against the files before it was taken.
 | **S4.** `view.get` for a draft under the journal lock; `grant`'s draft missing | True: `entries.rs` returns a draft for all three | Both stated |
 | **S5.** Codes, exit codes and the part of `cli_local_refusals` | True, all five | `PeerMismatch`, `HostIo` and `EntryNotFound` added; `KeyFileIo` for `device/`; the form of an entry's ID; the exit codes of the `request` commands; the row's text names only what part 6 has |
 | **S6.** Six wrong names, types and counts | True, all six | Corrected. A path is stored in one spelling, which is now part of O7. |
-| **Nice to have 1 to 9** | True | Taken. For 4, the abandoned batch follows P4b's rule for a record without frames. For 5, one observation row. |
+| **Nice to have 1 to 9** | True | Taken. For 4, the abandoned batch follows P4b's rule for a record without frames. For 5, one observation row. 6, no card before `InitLedgerNotEmpty`, went out again after round 2 (N2). |
 | **To verify 1** | The commits exist; `main` is `6703390e1`; P6 parts 8 and 9 and D89 are not on it | None |
 | **To verify 2** | True: the refusals are plain `io::Error`s today | Part 6 gives them a variant |
 | **To verify 3** | What the reviewer did not cover | None |
