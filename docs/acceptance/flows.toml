@@ -5163,9 +5163,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#2.5 Tree commands"
 quote = "a stale move never undoes a concurrent rename."
 covers = ["tree.rename", "tree.move"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_flows", test = "a_move_from_a_stale_base_keeps_a_concurrent_rename" }]
 
 [[flows]]
 id = "ipc_trash_restore"
@@ -5177,9 +5178,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#2.5 Tree commands"
 quote = "A move by ID out of `TRASH` into a placed directory."
 covers = ["tree.delete", "tree.restore"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_flows", test = "a_deleted_document_is_restored_by_id_into_another_directory" }]
 
 [[flows]]
 id = "ipc_edit_round_trip"
@@ -5191,9 +5193,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#§6 The command catalog (D48; Q1)"
 quote = "`redo.ops(B, targets: set<OpId>)` names the `Undo`s it cancels"
 covers = ["doc.edit", "undo.intent", "redo.ops"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_flows", test = "an_edit_its_undo_and_its_redo_keep_the_characters_and_their_author" }]
 
 [[flows]]
 id = "ipc_anchor_candidates"
@@ -5250,9 +5253,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#Errata after D52"
 quote = "An `unknown` may become `committed_after` after a later commit."
 covers = ["entry.submit", "view.inclusion"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_flows", test = "a_signed_edit_goes_from_unknown_to_included" }]
 
 [[flows]]
 id = "ipc_abort_write"
@@ -5279,9 +5283,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#5.6 Version references (D50)"
 quote = "`frontier.finish(upload_id)` and `frontier.abort(upload_id)`"
 covers = ["frontier.begin", "frontier.part", "frontier.abort", "frontier.finish", "frontier.heads"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_frontier", test = "an_aborted_registration_is_gone_and_a_whole_one_reads_the_set" }]
 
 [[flows]]
 id = "ipc_stream_install"
@@ -6193,9 +6198,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#5.6 Version references (D50)"
 quote = "a registration of 524,287 heads is read back exactly"
 covers = ["frontier_ref"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_frontier", test = "a_set_of_the_most_heads_is_registered_and_read_back" }]
 
 [[flows]]
 id = "ipc_frontier_too_wide"
@@ -6565,9 +6571,10 @@ due = "P6"
 spec = "docs/work/2-p5.md#Not in P5"
 quote = "the registration bound on a next base (G19)"
 covers = ["G19", "frontier_ref", "next_base"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_frontier", test = "a_next_base_beyond_the_registration_bound_is_read_by_the_hosts_reference" }, { binary = "deve::ipc_reads", test = "a_frontier_whose_length_is_no_count_of_heads_is_refused_at_begin" }]
 
 [[flows]]
 id = "ipc_strict_json"
