@@ -330,6 +330,10 @@ impl Diagnostics {
     }
 }
 
+/// How long a host that reported its failure is given to exit. It exits at
+/// once; one still running after this is left to run.
+const REAP: Duration = Duration::from_secs(1);
+
 struct Attempt {
     process: process::Child,
     exit: Option<ExitStatus>,
@@ -350,6 +354,13 @@ impl Attempt {
         while child.exit.is_none() {
             sleep(Duration::from_millis(10)).await;
             child.exit = child.process.try_wait()?;
+        }
+        Ok(())
+    }
+
+    async fn exited(&mut self) -> io::Result<()> {
+        while self.process.try_wait()?.is_none() {
+            sleep(Duration::from_millis(10)).await;
         }
         Ok(())
     }
@@ -480,6 +491,12 @@ pub async fn start(config: Config, mut env: Env) -> Result<Connection, StartErro
             Decision::Done => return Ok(connected.expect("checked hello")),
             Decision::Final(error) => return Err(StartError::Final(error)),
             Decision::Failed(failure) => {
+                // A caller that stays must keep no zombie of the host it
+                // started. What it wrote on the way out is still read.
+                if let Some(child) = child.as_mut() {
+                    let until = deadline.min(Instant::now() + REAP);
+                    let _ = timeout_at(until, diagnostics.watch(child.exited())).await;
+                }
                 return Err(StartError::Failed {
                     failure,
                     diagnostic: diagnostics.finish(),
