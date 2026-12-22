@@ -243,8 +243,8 @@ def stuck(seen, bug=None):
 
 
 # Model 2: `grant` to K leaves an entry E, and `revoke device` K must not miss it.
-def pair(kinds, bug=None):
-    """state: grant at the host, E there, clean, told, net, procs, restores left
+def pair(kinds, bug=None, moves=0):
+    """state: grant at the host, E there, clean, told, net, procs, restores left, place
 
     grant at the host: N unknown, W waiting, R rejected, L live, X revoked
     clean: a revocation said that nothing of K is left, although E had existed by then
@@ -263,25 +263,34 @@ def pair(kinds, bug=None):
     a new grant although E's had an effect that its own action was not told of.
     A restore stops the host, and takes back what the backup lacks; it voids `clean`,
     since it can take back the revocation too.
-    Not here: a power loss, `abandon`, a grant whose entry comes after the final check.
+    With `moves`, the store is moved to another path, where E cannot be sent, and back:
+    place 0, 1, 2. A move ends the commands that run. E is made at place 0.
+    Not here: a power loss, `abandon`, a grant whose entry comes after the final check,
+    and a re-run of the grant at the other path, which finds nothing there, as signed.
     Wrong on purpose: "consumes", a revocation tells E's result, removes E and stops;
-    "asks-once", the final check does not name an E that this run saw settled."""
+    "asks-once", the final check does not name an E that this run saw settled;
+    "instance-only", a revocation does not look at an E made at another path."""
     s0 = ("N", None, False, False, (), tuple((k, "link" if k == "grant" else "look", False, "", False)
-                                             for k in kinds), 1)
+                                             for k in kinds), 1, 0)
     seen, todo, bad = {s0}, deque([s0]), {}
 
     def step(s):
-        g, e, clean, told, net, procs, rest = s
+        g, e, clean, told, net, procs, rest, place = s
+        away = place == 1
         out = []
 
-        def mk(i=None, proc=None, g=g, e=e, clean=clean, told=told, net=net, procs=procs, rest=rest):
+        def mk(i=None, proc=None, g=g, e=e, clean=clean, told=told, net=net, procs=procs, rest=rest,
+               place=place):
             q = list(procs)
             if i is not None:
                 q[i] = proc
             if g == "L" and s[0] != "L" and clean:
                 bad.setdefault("escaped", s)
-            out.append((g, e, clean, told, net, tuple(q), rest))
+            out.append((g, e, clean, told, net, tuple(q), rest, place))
 
+        if place < moves:
+            mk(net=(), place=place + 1, procs=tuple(
+                p if p[1] in ("link", "look", "end") else (p[0], "dead", False, "", False) for p in procs))
         if rest:
             # the connection is lost: ask again, and start the final check again
             back = tuple((p[0], {"wait": "ask", "list": "final"}.get(p[1], p[1])) + p[2:]
@@ -307,9 +316,12 @@ def pair(kinds, bug=None):
             free = not any(p[3] for j, p in enumerate(procs) if j != i)
             rev = kind in ("revoke", "force", "resume")
             if pc == "link":
-                go("send", lk="X", e=True)
+                if not place:
+                    go("send", lk="X", e=True)
             elif pc == "look":
-                if not e or rev and bug == "ignores-grants":
+                if away and not rev:
+                    go("end")
+                elif not e or rev and (bug == "ignores-grants" or away and bug == "instance-only"):
                     if kind == "regrant" and e is False and g in "LX" and not told:
                         bad.setdefault("repeat", s)
                     go("cut" if rev else "end")
@@ -318,7 +330,7 @@ def pair(kinds, bug=None):
                 elif kind == "resend":
                     go("end")
             elif pc == "ask":
-                go("got" if g in "RLX" else "send")
+                go("open" if away else "got" if g in "RLX" else "send")
             elif pc == "send":
                 go("wait", net=tuple(sorted(net + (i,))))
             elif pc == "got":
@@ -342,7 +354,8 @@ def pair(kinds, bug=None):
                 else:
                     go("final", g="X" if f else g)
             elif pc == "final":
-                open_ = e and (not own if bug == "asks-once" else g in "NW")
+                open_ = e and (not own if bug == "asks-once" else
+                               bug != "instance-only" if away else g in "NW")
                 go("list", f=None if e is None else
                    bool(open_) and bug not in ("ignores-grants", "names-no-entry"))
             elif pc == "list":
@@ -355,13 +368,13 @@ def pair(kinds, bug=None):
             if u not in seen:
                 seen.add(u)
                 todo.append(u)
-    rests = {u[:4] for u in seen if not u[4] and all(p[1] in ("dead", "end") for p in u[5])}
+    rests = {u[:4] for u in seen if not u[4] and u[7] != 1 and all(p[1] in ("dead", "end") for p in u[5])}
     left = []
     for u in rests:  # undisturbed, on every answer: a revocation, then the grant's own action
         for h in "LR":
             cur = u
             for kind in ("revoke", "regrant"):
-                v = cur + ((), ((kind, "look", False, "", False),), 0)
+                v = cur + ((), ((kind, "look", False, "", False),), 0, moves)
                 while v[5][0][1] != "end":
                     nxt = [w for w in step(v) if w[5][0][1] not in ("dead", "open")]
                     v = [w for w in nxt if w[0] == h or not v[4]][0]
@@ -434,7 +447,14 @@ def main():
         n, bad, left = pair(kinds)
         ok &= not bad and not left
         print(f"  {'+'.join(kinds):28} {n:7} states  broken: {bad or 'none'}  stuck: {len(left)}")
+    for kinds in (("grant", "revoke", "resend"), ("grant", "force", "resend"), ("grant", "revoke", "regrant")):
+        n, bad, left = pair(kinds, moves=2)
+        ok &= not bad and not left
+        print(f"  {'+'.join(kinds):28} {n:7} states  broken: {bad or 'none'}  stuck: {len(left)}, moved there and back")
     print("model 2, wrong on purpose:")
+    n, bad, _ = pair(("grant", "revoke", "resend"), "instance-only", 2)
+    ok &= bool(bad)
+    print(f"  {'instance-only':16} {'grant+revoke+resend':28} {n:7} states  caught by {bad or 'NOTHING'}")
     for bug, kinds in (("consumes", ("grant", "revoke", "regrant")),
                        ("asks-once", ("grant", "revoke", "resend")),
                        ("ignores-grants", ("grant", "revoke", "resend")),

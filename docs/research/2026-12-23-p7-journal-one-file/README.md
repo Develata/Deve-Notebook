@@ -80,8 +80,8 @@ In both new designs a temporary file is locked too, by the process that writes i
 | Model | Processes and budget | States | Broken |
 |---|---|---|---|
 | 1, one request | 10 runs of up to four processes; up to 2 restores, 2 power losses, 1 damaged file; two runs with a conflict | 5,402 to 40,960 | none; from every state at rest, undisturbed commands empty the journal |
-| 2, a `grant` and the revocation of its device | 6 runs of up to four processes: the grant, its re-run, `revoke device`, the same with `--new-action`, a resumed `--batch`, `resend`; one restore | 4,906 to 90,741 | none: once a revocation has said that nothing is left, the grant never takes effect; and a re-run of the grant makes no second one |
-| Wrong on purpose | 11 runs of 8 variants of model 1, 5 of 4 of model 2 | | each is caught |
+| 2, a `grant` and the revocation of its device | 9 runs of up to four processes: the grant, its re-run, `revoke device`, the same with `--new-action`, a resumed `--batch`, `resend`; one restore; in three of them the store is moved to another path and back | 4,906 to 90,741 | none: once a revocation has said that nothing is left, the grant never takes effect; and a re-run of the grant makes no second one |
+| Wrong on purpose | 11 runs of 8 variants of model 1, 6 of 5 of model 2 | | each is caught |
 
 **Where the checks are switched off.** The first study's misses were checks that did not look, not steps that were missing, so here is every exemption:
 
@@ -90,7 +90,7 @@ In both new designs a temporary file is locked too, by the process that writes i
 - `wrong`, once the store was restored after the answer;
 - in model 2, a grant whose entry was made after the revocation's final check: it is a concurrent one; a second re-run of the grant, after the first was given the result; and what a revocation promised, once the store was restored after it, since that takes the revocation back too. **This one hides a cost, seen by taking it out:** the grant's entry is still there, so after a restore to before both, `resend` brings the grant back and nothing brings the revocation back. As signed, the entry was gone by then. S2 names it.
 
-**Where they are blind.** Model 1 has one request, without a method or a target. Model 2 has one pair of actions, without a power loss or `abandon`. Everything else between two actions was tried on paper only, in the table below.
+**Where they are blind.** Model 1 has one request, without a method or a target. Model 2 has one pair of actions, without a power loss or `abandon`, and without a re-run of the grant at the other path, which finds nothing there, as signed. Everything else between two actions was tried on paper only, in the table below.
 
 **What the models assume** is what the two-file study lists: a restore stops the host; an fsynced file is whole; the host judges a request once; `flock` behaves as its manual says.
 
