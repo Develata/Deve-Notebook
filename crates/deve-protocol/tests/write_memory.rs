@@ -34,8 +34,8 @@ fn write_storage() {
                 .unwrap()
                 .unwrap();
             *slot = (PEAK.load(Relaxed) - start, LIVE.load(Relaxed) - start);
-            assert!(slot.0 as u64 <= limits.write_buffer_bytes() + limits.write_growth_bytes());
-            assert!(slot.1 as u64 <= limits.write_growth_bytes());
+            assert!(slot.0 as u64 <= limits.write_kept_bytes() + limits.growth_bytes());
+            assert!(slot.1 as u64 <= limits.write_kept_bytes());
         }
         assert_eq!(samples[2].1, samples[1].1);
         assert_eq!(samples[3].1, samples[1].1);

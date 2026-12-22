@@ -1,5 +1,5 @@
 //! Only the I/O thread admits calls. Their last owner may be another thread.
-use crate::limits::{DECODE_PEAK_BYTES, HostLimits};
+use crate::limits::HostLimits;
 use deve_model::wire::Method;
 use std::sync::{
     Arc, Weak,
@@ -29,16 +29,16 @@ fn take(counter: &AtomicU64, amount: u64) -> bool {
 }
 
 impl Admission {
-    /// Reserve the decode peak at startup. All connections share one I/O
-    /// thread, so the remaining bytes buy equal slots up to the count limit.
-    /// A host that decodes on more than one thread must reserve one peak for each.
+    /// Reserve [HostLimits::host_bytes] at startup. All connections share one
+    /// I/O thread, so the remaining bytes buy equal slots up to the count limit.
+    /// A host with more than one I/O thread must reserve that for each.
     pub fn new(limits: HostLimits) -> Result<Self, InvalidLimits> {
         if !limits.valid() {
             return Err(InvalidLimits);
         }
         let remaining = limits
             .connection_bytes
-            .checked_sub(DECODE_PEAK_BYTES)
+            .checked_sub(limits.host_bytes())
             .ok_or(InvalidLimits)?;
         let slots = (remaining / limits.reservation_bytes()).min(limits.connections.into());
         Ok(Self {

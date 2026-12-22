@@ -8,8 +8,14 @@ mod counting;
 use counting::{LIVE, PEAK};
 use deve_protocol::limits::HostLimits;
 use futures_util::SinkExt;
-use std::sync::atomic::Ordering::Relaxed;
+use std::{
+    io,
+    pin::Pin,
+    sync::atomic::Ordering::Relaxed,
+    task::{Context, Poll},
+};
 use support::*;
+use tokio::io::{AsyncRead, ReadBuf};
 use tokio_tungstenite::{
     WebSocketStream,
     tungstenite::{Error, Message, protocol::Role},
@@ -75,12 +81,13 @@ fn probe(read: usize, case: &str, steps: &[Step]) {
         }
         let peak = PEAK.load(Relaxed) - before;
         let retained = live();
+        let limits = HostLimits::default();
         samples.push((i, peak, retained));
         // One read allocation and one fragment collector. Each held
         // message may additionally pin an entire previous allocation.
         let extra = held.len() * (2 * MAX + 128 * 1024);
         assert!(
-            peak <= HostLimits::default().inbound_bytes() as usize + extra,
+            peak <= (limits.inbound_bytes() + limits.growth_bytes()) as usize + extra,
             "{case}[{i}] {peak}"
         );
         let collector = if s.size > MAX && s.fragment < s.size {
@@ -111,8 +118,103 @@ fn probe(read: usize, case: &str, steps: &[Step]) {
     assert_eq!(end, 0);
 }
 
+/// Gives the codec `step` bytes a poll, so that it waits mid-message.
+struct Trickle<'a> {
+    data: &'a [u8],
+    step: usize,
+    ready: bool,
+}
+
+impl AsyncRead for Trickle<'_> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        if !std::mem::replace(&mut self.ready, false) {
+            self.ready = true;
+            cx.waker().wake_by_ref();
+            return Poll::Pending;
+        }
+        let n = self.step.min(self.data.len()).min(buf.remaining());
+        let (now, later) = self.data.split_at(n);
+        buf.put_slice(now);
+        self.data = later;
+        Poll::Ready(Ok(()))
+    }
+}
+
+/// What one connection keeps between polls, the message in its hand included, is
+/// within its reservation, and what a poll adds to that is within the block
+/// reserved once.
+fn waiting(read: usize, case: &str, steps: &[Step], step: usize) {
+    let mut input = Vec::new();
+    for s in steps {
+        for offset in (0..s.size).step_by(s.fragment) {
+            let n = s.fragment.min(s.size - offset);
+            frame(&mut input, offset == 0, offset + n == s.size, n);
+        }
+    }
+    let limits = HostLimits::default();
+    let before = LIVE.load(Relaxed);
+    let io = Trickle {
+        data: &input,
+        step,
+        ready: false,
+    };
+    let mut ws = WebSocketStream::from_raw_socket(
+        tokio::io::join(io, tokio::io::sink()),
+        Role::Server,
+        Some(config(read)),
+    )
+    .now_or_never()
+    .unwrap();
+    let mut cx = Context::from_waker(futures_util::task::noop_waker_ref());
+    let (mut kept, mut peak) = (0, 0);
+    for s in steps {
+        // A poll takes at least one byte of the input, or says it waits.
+        let mut polls = 2 * input.len() + 2;
+        loop {
+            polls = polls.checked_sub(1).expect("the codec stopped reading");
+            PEAK.store(LIVE.load(Relaxed), Relaxed);
+            let next = ws.next().poll_unpin(&mut cx);
+            peak = peak.max(PEAK.load(Relaxed) - before);
+            match next {
+                Poll::Pending => kept = kept.max(LIVE.load(Relaxed) - before),
+                Poll::Ready(Some(Ok(Message::Text(text)))) => {
+                    assert_eq!(text.len(), s.size);
+                    // In hand while the host decodes it.
+                    kept = kept.max(LIVE.load(Relaxed) - before);
+                    break;
+                }
+                Poll::Ready(other) => panic!("{other:?}"),
+            }
+        }
+    }
+    drop(ws);
+    // Before printing: captured output is an allocation too.
+    assert_eq!(LIVE.load(Relaxed), before);
+    eprintln!("{read} {case} step={step} kept={kept} peak={peak}");
+    assert!(kept as u64 <= limits.inbound_bytes(), "{case} {kept}");
+    assert!(
+        peak as u64 <= limits.inbound_bytes() + limits.growth_bytes(),
+        "{case} {peak}"
+    );
+}
+
 #[test]
 fn inbound_storage() {
+    for read in [16384, 4096] {
+        for step in [1448, 16384] {
+            let big = whole(MAX);
+            waiting(read, "whole", &[big, big], step);
+            for fragment in [MAX - 1, MAX / 2 + 1, 65536] {
+                let cut = Step { fragment, ..big };
+                waiting(read, "fragments", &[cut, cut], step);
+                waiting(read, "warm fragments", &[whole(MAX - 65536), cut], step);
+            }
+        }
+    }
     for read in [16384, 4096] {
         let big = whole(MAX);
         let small = whole(32);
