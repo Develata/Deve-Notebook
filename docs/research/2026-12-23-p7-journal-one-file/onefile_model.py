@@ -8,8 +8,9 @@ loss may leave on disk: any subset of the directory's changes since its last fsy
   maker    publishes Q, sends it, and is r's own action
   rerun    the same command again after the maker is gone: r's own action
   abandon  r's own action too
-  other    another command's recovery; `request resend` does the same, and
-           `request list --status` a prefix of it
+  resend   `request resend`: asks, sends, shows the result and leaves Q.
+           `request list --status` does a prefix of it. A write of another action
+           only shows that Q is there, so it has no steps here
 
 The lock is Q's flock, exclusive for everybody. A re-run waits for it. The others only
 try it, and leave r alone if it is refused. A process waits only while it holds no
@@ -170,9 +171,9 @@ def steps(s, bug, fail):
         elif pc == "send":
             go("wait", net=tuple(sorted(net + (i,))), sent=True)
         elif pc == "got":
-            if ans in "NWK" or kind == "other" and bug != "other-consumes":
-                end()  # another command shows a line, and leaves Q
-            elif kind == "other":
+            if ans in "NWK" or kind == "resend" and bug != "resend-consumes":
+                end()  # resend shows the result, and leaves Q
+            elif kind == "resend":
                 go("drop")
             else:
                 go("record" if ans == "R" and bug != "no-record" else
@@ -183,6 +184,8 @@ def steps(s, bug, fail):
         elif pc == "rsync":
             go("tell", fs=sync(fs, R, K))
         elif pc == "tell":
+            if bug != "drops-first":
+                end()  # the reader is gone: nobody is told, and Q stays
             if host != ans and host != "N":  # N: restored since
                 fail("wrong", s)
             go("end" if bug == "drops-first" else "drop", told=ans,
@@ -222,7 +225,8 @@ def stuck(seen, bug=None):
                     break
                 t = cur + (((kind, "look", None, ""),),)
                 while True:
-                    nxt = [u for u in steps(t, bug, lambda *a: None) if u[11][0][1] != "dead"]
+                    nxt = [u for u in steps(t, bug, lambda *a: None) if u[11][0][1] != "dead"
+                           and not (t[11][0][1] == "tell" and u[11][0][1] == "end")]
                     if t[5]:
                         nxt = [u for u in nxt if u[0] == h and u[11][0][1] == "got"]
                     if not nxt:
@@ -289,7 +293,7 @@ def order(kinds, shared):
                 elif own and kind == "rerun":
                     pass  # it waits
                 else:
-                    passed = x == 0 and any(p[0] != "other" for p in held)
+                    passed = x == 0 and any(p[0] != "resend" for p in held)
                     mk(i, (kind, x + 1, "lock", ""), there="-" if passed else there)
             elif pc == "ask":
                 if judged[x] and own:
@@ -325,7 +329,7 @@ def control(case):
 
 
 def main():
-    mr, mo, ma = ("maker", "rerun"), ("maker", "other", "rerun"), ("maker", "other", "abandon")
+    mr, mo, ma = ("maker", "rerun"), ("maker", "resend", "rerun"), ("maker", "resend", "abandon")
     runs = [
         (mr, (2, 2, 1), False),
         (("maker", "abandon"), (2, 2, 1), False),
@@ -335,8 +339,8 @@ def main():
         (("maker", "rerun", "abandon"), (2, 2, 0), False),
         (ma, (1, 1, 1), True),
         (("maker", "rerun", "abandon"), (1, 1, 1), True),
-        (("maker", "other", "other", "rerun"), (1, 1, 0), False),
-        (("maker", "other", "rerun", "abandon"), (1, 1, 0), False),
+        (("maker", "resend", "resend", "rerun"), (1, 1, 0), False),
+        (("maker", "resend", "rerun", "abandon"), (1, 1, 0), False),
     ]
     controls = [
         ("rerun-goes-on", mo, (0, 0, 0), False),
@@ -345,7 +349,7 @@ def main():
         ("no-lock", mo, (1, 0, 0), False),
         ("maker-no-fsync", mr, (0, 1, 0), False),
         ("taker-no-fsync", mo, (0, 1, 0), False),
-        ("other-consumes", mo, (0, 0, 0), False),
+        ("resend-consumes", mo, (0, 0, 0), False),
         ("drops-first", mr, (0, 0, 0), False),
         ("no-record", mr, (0, 0, 0), False),
         ("record-no-fsync", mr, (0, 1, 0), False),
@@ -364,7 +368,7 @@ def main():
             ok &= good
             print(line)
     print("model 2, the order of two orphans (B is judged before A):")
-    one = ("other",)
+    one = ("resend",)
     n, bad = order(one, False)
     ok &= not bad
     print(f"  {'one recovery':24} {n:7} states  out of order: {len(bad)}")

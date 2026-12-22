@@ -76,12 +76,12 @@ In both new designs a temporary file is locked too, by the process that writes i
 
 ## The models
 
-- **[`onefile.py`](onefile.py),** by the orchestrating session: one request, one exclusive lock, a power loss, a restore. Up to 86,114 states. A re-run that meets a held lock ends there without a check, so the case above does not show.
+- **[`onefile.py`](onefile.py),** by the orchestrating session: one request, one exclusive lock, a power loss, a restore. Up to 85,916 states. Its first version let a re-run that meets a held lock end there without a check, so the case above did not show; this one waits, and has a variant that skips.
 - **[`onefile_model.py`](onefile_model.py),** by the P7 session. Run it with `python3 onefile_model.py`; it takes about a second and exits with 0.
 
 | Model | Processes and budget | States | Broken |
 |---|---|---|---|
-| 1, one request | 10 runs of up to four processes; up to 2 restores, 2 power losses, 1 damaged file; two runs with a conflict | 4,221 to 34,308 | none; from every state at rest, undisturbed commands empty the journal |
+| 1, one request | 10 runs of up to four processes; up to 2 restores, 2 power losses, 1 damaged file; two runs with a conflict | 5,402 to 40,960 | none; from every state at rest, undisturbed commands empty the journal |
 | 2, two orphans | three processes at most | 13,444 at most | one recovery keeps the order; two do not, as said above; with a shared mode they do |
 | Wrong on purpose | 11 runs of 8 variants | | each is caught |
 
@@ -94,6 +94,59 @@ In both new designs a temporary file is locked too, by the process that writes i
 **What the models assume** is what the two-file study lists: a restore stops the host; an fsynced file is whole; the host judges a request once; `flock` behaves as its manual says.
 
 **What they do not cover:** the integrity checks and the inode check, on which tests with real files are due; temporary files, whose rule is unchanged and has its model in the first study; `--batch`; pages; `seq`.
+
+## A command handles only its own action
+
+After the adoption (2026-12-23), the orchestrating session proposed one step more: no recovery before a write. A write works only on an entry of its own action, shows a line for every other one, and goes on. `request resend` sends others. Tried here on paper, and in model 1 where one request is enough: `resend` is its other process.
+
+| Case | Result |
+|---|---|
+| The maker's reply is lost, another agent writes | The entry stays, with one line. The next run of the action is given the result. |
+| Two re-runs at once; `resend --all` beside a re-run | The re-run waits, then is given the result, or finds nothing after the first was. In the model. |
+| A re-run after a restore | The host answers `unknown`, the entry goes out again, one effect. In the model. |
+| The reader is gone when the result is printed | Nobody is told, the entry stays, and the waiting re-run is given it. In the model since this step. |
+| P6's cases moved by D62, with a changed path or input file | The same command line matches by its input, and `resend` needs no match. All four hold. |
+| `init` | It has no entry and shows no lines. Unchanged. |
+| An agent under `--json` that sees only the notice | Enough, if the notice carries the ID, the method, the target or input and the time, and comes **also when the command itself fails.** After a lost `doc create`, a `doc edit` of that path fails with a missing path, and the notice is the reason. |
+| Another command whose base is older than the forgotten request | The host judges the late request by its own base, as it does any concurrent write |
+| **`grant` to K, never sent; then `revoke device` K** | **A gap,** below |
+
+**The gap.** A signed entry has no base that could have become stale.
+
+1. The owner runs `grant` for device K. The process dies after the entry is durable and before it is sent.
+2. The owner runs `revoke device` K. The host does not know the grant, so the cut `F` does not hold it. The revocation commits, and the final check lists nothing outside `F`.
+3. Later `request resend --all` sends the grant. It is valid: grants outside the cut "have their own life" (S2 §6.2). K can write again, after its revocation.
+
+As signed, step 2 sent the grant first and stopped with `RecoveredPending`, and the next `revoke device` covered it. **The signed design has the gap too, if the grant was `waiting`:** a waiting entry does not stop a write, and a later one sends it again by itself.
+
+**A rule that closes both:** for `revoke device` K, an entry that is a `grant` to K counts as its own action. If the grant commits, the command stops with `RecoveredPending`, and its next run covers it. If the grant stays open, the guard asks, and `abandon` ends it. With `--batch`, a first run does the same. A resumed run has its cut already, so it sends the grant, goes on, and its final check lists the grant outside `F`, or names the entry if it is still open.
+
+**Other pairs of methods,** by the command table of `2-p7.md`: every host-signed command but the alias ones carries a base, `doc create` and `dir create` included, and a late revocation names the grants it revokes. An alias command carries only the value it expects. So a `branch put X --new` that was never sent can still create `X` after a `branch remove X` that found nothing. That is a visible name, put right by one command, and no rule is proposed for it.
+
+**This was found on paper.** Model 1 has one request, without a method or a target. It cannot show a case between two actions, and its "broken: none" says nothing about them.
+
+**Two smaller points for the text:**
+
+- `resend` leaves the entry, so its line comes back with every write. Its result has to name `abandon`, or a reader runs `resend` again and again.
+- The wait has no bound of its own. A suspended command holds up every write of its method to that document, where the signed design passed it. A default bound as for a starting host, 30 s, and then `RequestInFlight`, would do.
+
+**Not needed any more:** the whole entry's checksum at each write. `seq` is then read from the entry's head, unchecked. A damaged one can only misplace an entry in `resend --all`.
+
+## A rejected batch that ends its action
+
+The proposal: once the rejection was told, remove the batch records and the cut file, the cut file last. Checked against S2 §6.2, `2-p7.md` and `apps/deve/src/entries/batch.rs`, by reading.
+
+- **Grants that committed batches of the ended action revoked** are no problem: a new cut takes only grants without an admitted revocation, and its first revocation chains on the new heads.
+- **The order leaves a third state.** After the rejected batch's record is gone and before the cut file is, the next run finds a cut whose batches are all committed. `prepare` then signs a new batch at the old `F`, though the user was told that the action had ended.
+
+| Order | A kill in the middle | Cost |
+|---|---|---|
+| As proposed: the records from the highest down, the cut file last | The old cut with its committed batches. The next run goes on at the old `F`. That is valid, but not one of the two states; grants made after `F` are only listed. | An fsync after each record (next item) |
+| The cut file first, with an fsync, then the records | Exactly two states: the unlink of the cut file ends the action | One field in `.cut-<k>`, which D100 signed (O7): the checksum of its cut file. The next action's files have the same names, so without it old records would pass for its own. The next run removes them before it publishes one. |
+
+**A gap in the signed text, whatever is chosen: a dead end after a batch run that succeeded.** All records go with one fsync, so a power loss may bring record 2 back and not record 1. That is `JournalCorrupt`, and no command removes it. An fsync after each unlink closes it, and so does the cut file going first.
+
+**Still open, as signed:** a cut whose creating key is gone (`JournalKeyUnavailable`) cannot be ended either.
 
 ## Recommendation
 

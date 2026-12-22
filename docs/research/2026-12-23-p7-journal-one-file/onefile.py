@@ -89,7 +89,14 @@ def steps(s, restores, losses, bug, fail, calm=False):
                 if not any(p[1] != "start" for p in s.procs):
                     add(proc(i, "sync", q=1, lock=i))
             elif s.q and s.lock is not None and bug != "no-lock":
-                add(proc(i, "end"))  # in flight: left alone
+                if kind != "rerun":
+                    add(proc(i, "end"))  # held: left alone
+                elif bug == "skips-held":
+                    # It takes the entry for somebody's live request and makes its own.
+                    if s.sent and not s.told and s.procs[s.lock][0] != "maker":
+                        fail("repeat", s)
+                    add(proc(i, "end"))
+                # Otherwise it waits: no step of its own until the lock is free.
             elif s.q:
                 add(proc(i, "sync", lock=i if s.lock is None else s.lock))
             else:
@@ -181,7 +188,7 @@ def main():
         for name, s in bad.items():
             print("     ", name, s)
     print("wrong on purpose:")
-    for bug in ("drops-first", "no-record", "record-unsynced", "sends-first", "other-consumes", "no-lock"):
+    for bug in ("drops-first", "no-record", "record-unsynced", "sends-first", "other-consumes", "skips-held", "no-lock"):
         found = set()
         for kinds in (("maker", "other", "rerun"), ("maker", "abandon", "rerun")):
             found |= set(run(kinds, 1, 1, bug)[1])
