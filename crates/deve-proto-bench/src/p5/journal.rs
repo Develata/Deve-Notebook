@@ -49,10 +49,15 @@ impl Journal {
     }
 
     fn line(&mut self, value: &Value) -> Result<()> {
-        let written = writeln!(self.file, "{value}").and_then(|()| self.file.sync_data());
+        // In one write: formatted into the file, a case is thousands of them.
+        let line = format!("{value}\n");
+        let written = self
+            .file
+            .write_all(line.as_bytes())
+            .and_then(|()| self.file.sync_data());
         if written.is_err() {
             // A full disk must not lose what was just measured.
-            eprintln!("{value}");
+            eprint!("{line}");
         }
         written.with_context(|| format!("writing {}", self.path.display()))
     }
