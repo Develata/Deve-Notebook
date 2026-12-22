@@ -8,7 +8,7 @@ use common::{
     Fixture, Running, WAIT,
     faults::*,
     host::{Host, Raw, hello, lookup, raw_to, run},
-    reads::{Peer, committed},
+    reads::{Peer, committed, refused},
     streams::*,
 };
 use deve_app::host::{self, Config, Env, Hooks, Point};
@@ -155,17 +155,14 @@ fn ipc_commit_error_resume() {
             let f = Fixture::initialized();
             let prepared = prepare(&f).await;
             let call = prepared.write(&f, "new ");
+            let scope = prepared.scope();
             let host = commit_failing(&f, error);
             fails(&host, &call, Error::StoreIo(unknown()), "StoreIo").await;
             let _ = stopped_by(host);
 
             let host = f.start();
             let mut back = peer(&host).await;
-            let call_resume = resume(
-                prepared.scope(),
-                prepared.cursor.clone(),
-                prepared.fingerprint,
-            );
+            let call_resume = resume(scope.clone(), prepared.cursor.clone(), prepared.fingerprint);
             subscribe(&mut back, &call_resume).await;
             if error == CommitError::Refused {
                 // Nothing was committed: nothing comes until the resend.
@@ -176,6 +173,18 @@ fn ipc_commit_error_resume() {
             held.apply(&installable(&mut back).await.content);
             assert_eq!(held.string(), "new base");
             quiet(&mut back).await;
+            drop(host);
+
+            // Replay is unavailable once the delivery log is numbered anew:
+            // the old cursor is refused, and a new stream's snapshot holds what
+            // was committed.
+            Store::recover_derived(&f.store, f.repo, Default::default()).unwrap();
+            let host = f.start();
+            let old = resume(scope.clone(), prepared.cursor, prepared.fingerprint);
+            let generation = Error::CursorInvalidNewGeneration(Empty {});
+            refused(&mut peer(&host).await, &old, generation).await;
+            let fresh = Follower::open(peer(&host).await, scope).await;
+            assert_eq!(fresh.held.string(), "new base");
         }
     });
 }
