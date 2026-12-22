@@ -22,10 +22,13 @@ pub struct Percentiles {
 /// Nearest-rank percentile summary, or `None` for no samples. Sorts a copy,
 /// so the caller's order (event order) is kept.
 pub fn percentiles(samples: &[u64]) -> Option<Percentiles> {
-    if samples.is_empty() {
+    summarize(&mut samples.to_vec())
+}
+
+pub(crate) fn summarize(s: &mut [u64]) -> Option<Percentiles> {
+    if s.is_empty() {
         return None;
     }
-    let mut s = samples.to_vec();
     s.sort_unstable();
     let rank = |p: u64| {
         // Nearest rank: the smallest value with at least p% of samples at

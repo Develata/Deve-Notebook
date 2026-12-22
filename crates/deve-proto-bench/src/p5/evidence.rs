@@ -84,7 +84,7 @@ pub(super) fn summarize(out: &mut Value, scenario: &str, cases: &[Value]) -> Res
             out["allocator_peak"] = json!(max);
         }
     }
-    if matches!(scenario, "peaks" | "diff") {
+    if matches!(scenario, "peaks" | "diff" | "keystroke" | "nv1") {
         let source = if cfg!(target_os = "macos") {
             "ru_maxrss"
         } else {
@@ -99,6 +99,38 @@ pub(super) fn summarize(out: &mut Value, scenario: &str, cases: &[Value]) -> Res
 
     let trials = cases.len() as u64;
     let (description, unit, samples) = match scenario {
+        "keystroke" | "nv1" => {
+            let c = &cases[0];
+            out["cache_config"]["judging_budget"] = cache["replica_budget"].clone();
+            out["cache_config"]["view_budget"] = cache["view_budget"].clone();
+            out["latency"] = c["latency"].clone();
+            out["phase_timings"] = c["phase_timings"].clone();
+            out["allocator_run_peak_scope"] = json!(
+                "The measured process alone. Corpus setup ran in another process, so this peak does not include it."
+            );
+            out["cache_config"]["scope"] =
+                json!("Run configuration only. Product defaults are separate.");
+            super::nv1::baseline(out, c)?;
+            for field in ["counts", "refusals", "diff", "staleness"] {
+                out[field] = c[field].clone();
+            }
+            if scenario == "nv1" {
+                out["phase_scope"] = c["phase_scope"].clone();
+                (
+                    "Spike 2 scheduled to command return and engine call alone",
+                    "committed stale window command",
+                    c["samples"].as_u64().context("missing stale count")?,
+                )
+            } else {
+                out["references"] =
+                    json!({"p95_ns":16_000_000,"memory_bytes":600_000_000,"binding":false});
+                (
+                    "Spike 2 from scheduled keystroke to viewer update",
+                    "window keystroke",
+                    c["samples"].as_u64().context("missing key count")?,
+                )
+            }
+        }
         "a3" => {
             let appends = a3(out, cases);
             (

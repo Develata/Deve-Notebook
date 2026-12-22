@@ -179,11 +179,13 @@ fn views_tree_resolve_and_list_directory_children() {
     assert_list_pages(&mut e, &version, &nodes, parent);
     assert!(matches!(
         e.tree_resolve(MAIN, &At::Tip, NodeId::ROOT, &["dir", "missing"]),
-        Err(ReadError::PathNotFound)
+        Err(ReadError::PathNotFound { version: v, parent: p, component: 1 })
+            if v == version && p == parent
     ));
     assert!(matches!(
         e.tree_resolve(MAIN, &At::Tip, NodeId::ROOT, &["dir", "child", "other"]),
-        Err(ReadError::PathNotADirectory)
+        Err(ReadError::PathNotADirectory { version: v, parent: p, component: 2 })
+            if v == version && p == nodes[1].id
     ));
 }
 
@@ -246,23 +248,26 @@ fn views_tree_resolve_errors_and_trash() {
     let (_dir, mut e) = engine(0);
     let w = World::build();
     let (version, nodes) = tree_fixture(&mut e, &w);
-    for bad in ["", ".", "..", "x/y", "x\0y"] {
+    let unknown = At::Anchor(w.id("AN3"));
+    for bad in ["", ".", "..", "x/y", "x\0y", &"é".repeat(128)] {
         assert!(matches!(
-            e.tree_resolve(MAIN, &At::Tip, NodeId::ROOT, &[bad]),
-            Err(ReadError::InvalidPath)
+            e.tree_resolve(MAIN, &unknown, NodeId::ROOT, &["missing", bad, ".."]),
+            Err(ReadError::InvalidPath { component: 1 })
         ));
     }
     assert!(matches!(
         e.tree_resolve(MAIN, &At::Tip, nodes[0].id, &[]),
-        Err(ReadError::InvalidPath)
+        Err(ReadError::InvalidPath { component: 0 })
     ));
     assert!(matches!(
         e.tree_resolve(MAIN, &At::Tip, NodeId::ROOT, &["gone"]),
-        Err(ReadError::PathNotFound)
+        Err(ReadError::PathNotFound { version: v, parent: NodeId::ROOT, component: 0 })
+            if v == version
     ));
     assert!(matches!(
         e.tree_resolve(MAIN, &At::Tip, NodeId::ROOT, &["Z", "child"]),
-        Err(ReadError::PathNotADirectory)
+        Err(ReadError::PathNotADirectory { version: v, parent, component: 1 })
+            if v == version && parent == nodes[3].id
     ));
     assert_eq!(
         e.tree_resolve(MAIN, &At::Tip, NodeId::TRASH, &["gone"])
@@ -460,10 +465,12 @@ fn views_history_tip_append_and_rebuild_to_end() {
     let baseline = sizes.map(|size| {
         let mut cursor = None;
         let mut pages = Vec::new();
+        let mut guard = Pages::new(MOST_PAGES);
         loop {
             let page = e
                 .history_list(MAIN, &At::Tip, doc, filter, cursor.as_ref(), size)
                 .unwrap();
+            guard.follow(page.next.as_ref());
             assert_eq!(page.version, version);
             cursor = page.next.clone();
             pages.push(page);

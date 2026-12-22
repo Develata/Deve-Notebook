@@ -160,6 +160,7 @@ points! {
     phases {
         CommandPreflightBegin => CommandPreflightEnd,
         TrialBegin => TrialEnd,
+        AuthorizationBegin => AuthorizationEnd,
         SignBegin => SignEnd,
         JudgmentBegin => JudgmentEnd,
         IndexAdmissionBegin => IndexAdmissionEnd,
@@ -200,6 +201,8 @@ pub struct HookCounts {
     pub op_id_hashes: u64,
     /// Successfully decoded stored grants.
     pub stored_grants: u64,
+    /// Request header lookups, including misses.
+    pub request_lookups: u64,
     /// Command signatures returned by the device.
     pub signatures: u64,
     /// Calls to verify_op.

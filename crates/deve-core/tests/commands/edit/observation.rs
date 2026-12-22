@@ -65,6 +65,8 @@ fn command_points_bracket_judgments_admissions_and_publication() {
         },
     );
     let expected = [
+        (AuthorizationBegin, 1),
+        (AuthorizationEnd, 1),
         (CommandPreflightBegin, 1),
         (CommandPreflightEnd, 1),
         (TrialBegin, 1),

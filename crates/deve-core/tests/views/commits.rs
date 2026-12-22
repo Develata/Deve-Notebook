@@ -10,6 +10,37 @@ use proptest::prelude::*;
 use std::collections::BTreeMap;
 
 #[test]
+fn anchor_check_time_is_for_the_last_settlement() {
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Instant;
+
+    fn tick() -> Instant {
+        static START: OnceLock<Instant> = OnceLock::new();
+        static MS: AtomicU64 = AtomicU64::new(0);
+        *START.get_or_init(Instant::now) + Duration::from_millis(MS.fetch_add(7, Ordering::Relaxed))
+    }
+
+    let w = World::build();
+    let (_dir, mut e) = engine(0);
+    bootstrap(&mut e, &w);
+    assert_eq!(e.anchor_check_time(), None);
+    e.time_anchor_checks(tick);
+    for (n, name, expected) in [(1, "AN3", Some(Duration::from_millis(7))), (2, "c0", None)] {
+        let bytes = frame(w.get(name));
+        let inputs = [bytes.as_slice()];
+        let digest = RequestV1::signed_entry(repo("R1"), &inputs)
+            .unwrap()
+            .digest();
+        receipt(
+            e.settle_entry(request(n), repo("R1"), digest, &inputs, CLOCK)
+                .unwrap(),
+        );
+        assert_eq!(e.anchor_check_time(), expected);
+    }
+}
+
+#[test]
 fn views_no_visible_tree_change_advances_version() {
     let w = World::build();
     let (_dir, mut e) = engine(u64::MAX);

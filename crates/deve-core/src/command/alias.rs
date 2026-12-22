@@ -14,6 +14,8 @@ impl<'a> Context<'a, '_, '_> {
         if current != expected {
             return Ok(refuse(Code::AliasChanged, Detail::None));
         }
+        #[cfg(feature = "testkit")]
+        let authorization = crate::Point::AuthorizationBegin.enter();
         let grants = self.cut.grants(self.call.session.key)?;
         for branch in current
             .into_iter()
@@ -23,6 +25,8 @@ impl<'a> Context<'a, '_, '_> {
                 return Ok(answer);
             }
         }
+        #[cfg(feature = "testkit")]
+        drop(authorization);
         Ok(Prepared::Alias(match to {
             Some(branch) => AliasChange::Put {
                 name: name.into(),

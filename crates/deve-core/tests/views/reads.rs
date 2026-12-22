@@ -445,7 +445,7 @@ fn check_governance_anchor_versions_and_inclusion(bytes: usize) {
     assert!(anchors.items.is_empty());
     assert!(matches!(
         e.view_get(MAIN, &other, Scope::Tree, None, ALL),
-        Err(ReadError::AnchorBranchMismatch)
+        Err(ReadError::AnchorBranchMismatch(branch)) if branch != MAIN
     ));
     assert!(matches!(
         e.view_get(MAIN, &At::Anchor(w.id("t0")), Scope::Tree, None, ALL),
@@ -884,6 +884,7 @@ fn check_history_positions_heights_and_rebuild(bytes: usize) {
         let limit = NonZeroUsize::new(size).unwrap();
         let mut cursor = None;
         let mut pages = Vec::new();
+        let mut guard = Pages::new(MOST_PAGES);
         loop {
             let page = e
                 .history_list(
@@ -895,6 +896,7 @@ fn check_history_positions_heights_and_rebuild(bytes: usize) {
                     limit,
                 )
                 .unwrap();
+            guard.follow(page.next.as_ref());
             assert_eq!(page.version, f(&w, ["e1"]));
             cursor = page.next.clone();
             pages.push(page);

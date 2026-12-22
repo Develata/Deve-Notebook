@@ -3,7 +3,7 @@
 pub mod grant;
 use grant::{AUTHOR, grant};
 
-use super::{Fixture, WAIT, async_test};
+use super::{Fixture, WAIT, async_test_within};
 use deve_app::{
     device::{DeviceKey, KeyStore},
     host::{self, Config, Env, Hooks, Point, Stop},
@@ -31,6 +31,7 @@ use std::{
     process::Command as Process,
     sync::{Arc, mpsc},
     thread,
+    time::Duration,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -41,15 +42,23 @@ use tokio::{
 // host::run requires a private umask. Re-enter this test alone, like host.rs,
 // without changing the mask of concurrent tests or adding a product switch.
 pub fn run(test: impl Future<Output = ()>) {
+    run_within(super::DEADLINE, test);
+}
+
+/// `run` for a heavy case, which names its own limit and is `#[ignore]`d.
+pub fn run_within(limit: Duration, test: impl Future<Output = ()>) {
     const CHILD: &str = "deve-ipc-test";
     if env::args_os().next().as_deref() == Some(CHILD.as_ref()) {
-        return async_test(test);
+        return async_test_within(limit, test);
     }
     let current = thread::current();
     let mut command = Process::new(env::current_exe().unwrap());
-    command
-        .arg0(CHILD)
-        .args(["--exact", current.name().unwrap(), "--nocapture"]);
+    command.arg0(CHILD).args([
+        "--exact",
+        current.name().unwrap(),
+        "--nocapture",
+        "--include-ignored",
+    ]);
     // SAFETY: umask is async-signal-safe and only runs in the child before exec.
     #[allow(unsafe_code)]
     unsafe {
@@ -138,6 +147,15 @@ impl Fixture {
     }
 
     pub fn start_with(&self, configure: impl FnOnce(&mut Config, &mut Env)) -> Host<'_> {
+        self.start_within(WAIT, configure)
+    }
+
+    /// `start_with` for a store whose open takes longer than `WAIT`.
+    pub fn start_within(
+        &self,
+        wait: Duration,
+        configure: impl FnOnce(&mut Config, &mut Env),
+    ) -> Host<'_> {
         let mut config = Config::new(self.store.clone(), self.repo, self.device.clone());
         config.runtime_dir = Some(self.run.clone());
         let mut env = Env::product().unwrap();
@@ -154,7 +172,7 @@ impl Fixture {
             stop: Some(stop),
             worker: Some(worker),
         };
-        ready.recv_timeout(WAIT).expect("host readiness");
+        ready.recv_timeout(wait).expect("host readiness");
         host
     }
 }

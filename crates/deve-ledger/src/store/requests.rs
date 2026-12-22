@@ -223,6 +223,8 @@ pub(super) fn lookup(
     requests: &impl ReadableTable<Key, Value>,
     key: RequestKey,
 ) -> Result<Option<Header>> {
+    #[cfg(feature = "testkit")]
+    super::crash::count_hook(|counts| counts.request_lookups += 1);
     requests
         .get(key.bytes().as_slice())?
         .map(|value| codec::read_header(value.value()))

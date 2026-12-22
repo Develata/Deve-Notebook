@@ -102,20 +102,20 @@ pub(in crate::spike2) fn run_writer(
     clippy::large_enum_variant,
     reason = "One stack value per turn, with no allocation per request"
 )]
-pub(super) enum Work {
-    Entry(Submit),
+pub(crate) enum Work<I> {
+    Entry(I),
     MorePeer,
     ImportEnd(usize),
     Idle,
 }
 
-pub(super) fn next_work(queues: &Queues, pending: &mut VecDeque<(Vec<u8>, OpMeta)>) -> Work {
+pub(crate) fn next_work<I>(
+    queues: &Queues<I>,
+    pending: &mut VecDeque<(Vec<u8>, OpMeta)>,
+) -> Work<I> {
     queues.with(|q| {
         if let Some(item) = q.interactive.pop_front() {
-            let Item::Entry(submit) = item else {
-                unreachable!("production interactive queue")
-            };
-            return Work::Entry(submit);
+            return Work::Entry(item);
         }
         if pending.is_empty()
             && let Some(Item::ImportEnd(k)) = q.bulk.front()
@@ -168,7 +168,10 @@ pub(super) fn write_load(
         }
         match next_work(&cx.queues, &mut pending) {
             Work::Idle => {}
-            Work::Entry(entry) => {
+            Work::Entry(item) => {
+                let Item::Entry(entry) = item else {
+                    unreachable!("production interactive queue")
+                };
                 #[cfg(test)]
                 if drop_request == Some(request_id(seed, entry.meta.client, entry.meta.seq)) {
                     continue;
@@ -376,6 +379,8 @@ fn interactive(
         let heads = store.heads(Target::Doc(*doc), BranchId::MAIN)?;
         cx.shared.hot[i].lock().expect("hot view").publish(
             Snapshot {
+                #[cfg(feature = "engine")]
+                text: None,
                 at: Instant::now(),
                 frontier: Arc::new(heads),
                 len: ropes[i].len_chars().try_into()?,

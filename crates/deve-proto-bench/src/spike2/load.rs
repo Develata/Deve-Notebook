@@ -149,17 +149,17 @@ pub struct GenReport {
 }
 
 /// A client's view of one document (module docs, "Views").
-struct View {
+struct View<H> {
     synced: Arc<Vec<OpId>>,
     synced_len: u32,
     /// The client's causal head since the sync: its last own op, with the
     /// length of the version it ends, or `None` for the length after a
     /// control op (unknown without a kernel). `None` when there is no own op
     /// since the sync.
-    head: Option<(OpId, Option<u32>)>,
+    head: Option<(H, Option<u32>)>,
 }
 
-impl View {
+impl<H: Copy> View<H> {
     fn of(s: &Snapshot) -> Self {
         Self {
             synced: s.frontier.clone(),
@@ -169,10 +169,10 @@ impl View {
     }
 
     /// The parents that keep the client's causal head.
-    fn parents(&self) -> Frontier {
+    fn parents(&self) -> Base<H> {
         match self.head {
-            Some((id, _)) => [id].into_iter().collect(),
-            None => self.synced.iter().copied().collect(),
+            Some((id, _)) => Base::Own(id),
+            None => Base::Published(self.synced.clone()),
         }
     }
 
@@ -194,39 +194,44 @@ fn keystroke_char(rng: &mut Rng) -> String {
     super::corpus::gen_char(rng).to_string()
 }
 
-/// Counts the concurrency an op carries (B6 review 10): parents that are
-/// not the host's current frontier (a stale view), and parents that merge
-/// several heads.
-fn note_parents(sh: &Shared, h: usize, parents: &Frontier, r: &mut GenReport) {
-    if parents.len() > 1 {
-        r.multi_head_parents += 1;
-    }
-    let current = sh.hot[h].lock().expect("hot view").current.frontier.clone();
-    if !parents.iter().eq(current.iter()) {
-        r.stale_parents += 1;
-    }
+// A signed sender knows the head immediately. An engine sender can
+// refer to an earlier request in the same FIFO until its receipt arrives.
+pub(crate) enum Base<H> {
+    Own(H),
+    Published(Arc<Vec<OpId>>),
+    Block(Snapshot),
 }
 
-/// Sends `frame`, stamped with `scheduled`. Returns `false` if the verifier
-/// is gone.
-#[allow(clippy::too_many_arguments)]
-fn send(
-    tx: &SyncSender<Submit>,
-    sh: &Shared,
+pub(crate) enum Action<H> {
+    Op(Payload),
+    Redo(H),
+}
+
+pub(crate) struct Draft<H> {
+    pub hot: usize,
+    pub intent: deve_model::IntentId,
+    pub base: Base<H>,
+    pub action: Action<H>,
+    pub class: Class,
+    pub scheduled: Instant,
+    pub woke: Instant,
+    pub seq: u32,
+}
+
+pub(crate) fn stamp(
+    scheduled: Instant,
     woke: Instant,
-    client: u16,
     seq: u32,
     class: Class,
-    scheduled: Instant,
-    signed: ids::Signed,
     r: &mut GenReport,
-) -> bool {
+) -> OpMeta {
+    let client = r.client;
     let now = Instant::now();
     r.sent += 1;
     r.max_send_delay_ns = r
         .max_send_delay_ns
         .max(now.saturating_duration_since(scheduled).as_nanos() as u64);
-    let meta = OpMeta {
+    OpMeta {
         client,
         seq,
         class,
@@ -234,23 +239,80 @@ fn send(
         woke,
         sent: now,
         verified: now,
-    };
-    // Counted before the send, so a send blocked on a full channel shows in
-    // the level.
-    sh.interactive_chan.up();
-    tx.send(Submit {
-        frame: signed.frame,
-        #[cfg(feature = "metrics")]
-        id: signed.id,
-        #[cfg(feature = "metrics")]
-        target: signed.op.target,
-        #[cfg(feature = "metrics")]
-        signer: signed.op.signer,
-        #[cfg(feature = "metrics")]
-        following: Vec::new(),
-        meta,
-    })
-    .is_ok()
+    }
+}
+
+pub(crate) trait Sender {
+    type Head: Copy;
+    const SIGNED: bool;
+    // Observe feedback before a draw. Queued successors keep their head.
+    fn refresh(&self, _head: Option<Self::Head>) -> bool {
+        false
+    }
+    fn corrected_len(&self, _head: Self::Head) -> Option<u32> {
+        None
+    }
+    fn submit(
+        &self,
+        ctx: &Ctx,
+        w: &Writer,
+        draft: Draft<Self::Head>,
+        r: &mut GenReport,
+    ) -> Option<Self::Head>;
+}
+
+impl Sender for SyncSender<Submit> {
+    type Head = OpId;
+    const SIGNED: bool = true;
+    fn submit(&self, ctx: &Ctx, w: &Writer, draft: Draft<OpId>, r: &mut GenReport) -> Option<OpId> {
+        let sh = &ctx.shared;
+        let parents: Frontier = match &draft.base {
+            Base::Published(ids) => ids.iter().copied().collect(),
+            Base::Block(s) => s.frontier.iter().copied().collect(),
+            Base::Own(id) => [*id].into(),
+        };
+        if parents.len() > 1 {
+            r.multi_head_parents += 1;
+        }
+        let current = sh.hot[draft.hot]
+            .lock()
+            .expect("hot view")
+            .current
+            .frontier
+            .clone();
+        if !parents.iter().eq(current.iter()) {
+            r.stale_parents += 1;
+        }
+        let Draft {
+            hot,
+            intent,
+            action,
+            ..
+        } = draft;
+        let payload = match action {
+            Action::Op(op) => op,
+            Action::Redo(id) => Payload::Revert { targets: vec![id] },
+        };
+        let signed = w.text(&ctx.repo, ctx.hot[hot], intent, parents, payload);
+        let meta = stamp(draft.scheduled, draft.woke, draft.seq, draft.class, r);
+        // Counted before the send, so a send blocked on a full channel shows in
+        // the level.
+        sh.interactive_chan.up();
+        self.send(Submit {
+            frame: signed.frame,
+            #[cfg(feature = "metrics")]
+            id: signed.id,
+            #[cfg(feature = "metrics")]
+            target: signed.op.target,
+            #[cfg(feature = "metrics")]
+            signer: signed.op.signer,
+            #[cfg(feature = "metrics")]
+            following: Vec::new(),
+            meta,
+        })
+        .ok()?;
+        Some(signed.id)
+    }
 }
 
 /// One event of a person's schedule.
@@ -383,6 +445,10 @@ pub fn person_plan(seed: u64, i: usize, p: &PersonSchedule) -> Vec<(Duration, Pe
 /// and syncs to the host's version, which then covers its head; the op
 /// keeps its scheduled time, so the wait counts as latency.
 pub fn person(ctx: Ctx, i: usize, client: u16, w: Writer, tx: SyncSender<Submit>) -> GenReport {
+    person_to(ctx, i, client, w, tx)
+}
+
+pub(crate) fn person_to<S: Sender>(ctx: Ctx, i: usize, client: u16, w: Writer, tx: S) -> GenReport {
     let sh = &ctx.shared;
     let clock = sh.clock;
     let plan = person_plan(
@@ -406,13 +472,22 @@ pub fn person(ctx: Ctx, i: usize, client: u16, w: Writer, tx: SyncSender<Submit>
     let mut doc = rc.index(n_hot);
     let current = |doc: usize| sh.hot[doc].lock().expect("hot view").current.clone();
     let mut view = View::of(&current(doc));
+    let refresh = |view: &mut View<S::Head>, doc| {
+        if tx.refresh(view.head.map(|(id, _)| id)) {
+            *view = View::of(&current(doc));
+        } else if let Some((id, Some(len))) = &mut view.head
+            && let Some(corrected) = tx.corrected_len(*id)
+        {
+            *len = corrected;
+        }
+    };
     let mut sent = 0u64;
     let mut seq = 0u32;
     let mut cursor: u32 = 0;
     // Set at each burst's start, which precedes its keystrokes; no draw
     // here, so the content stream starts with the first burst's intent.
     let mut intent = deve_model::IntentId([0; 16]);
-    let mut undo_of: Option<OpId> = None;
+    let mut undo_of: Option<S::Head> = None;
     let resolved = |sent: u64| sh.resolved[client as usize].load(Ordering::SeqCst) == sent;
     for (off, ev) in plan {
         let t = clock.t0 + off;
@@ -447,12 +522,15 @@ pub fn person(ctx: Ctx, i: usize, client: u16, w: Writer, tx: SyncSender<Submit>
                 // generator fails to make is still counted as planned.
                 if clock.in_window(t) {
                     r.keystrokes_in_window += 1;
-                    r.window_keys.push((seq + 1, doc as u16));
+                    if S::SIGNED {
+                        r.window_keys.push((seq + 1, doc as u16));
+                    }
                 }
                 if !sh.sleep_until(t) {
                     return r;
                 }
                 let woke = Instant::now();
+                refresh(&mut view, doc);
                 if view.len().is_none() {
                     // Wait for the host's version to cover the head (above).
                     r.cover_waits += 1;
@@ -461,7 +539,7 @@ pub fn person(ctx: Ctx, i: usize, client: u16, w: Writer, tx: SyncSender<Submit>
                         if sh.is_failed() {
                             return r;
                         }
-                        if Instant::now() > give_up {
+                        if S::SIGNED && Instant::now() > give_up {
                             // Dropping the head would make a keystroke
                             // concurrent with the person's own ops: the load
                             // is incomplete, and the person stops.
@@ -498,59 +576,68 @@ pub fn person(ctx: Ctx, i: usize, client: u16, w: Writer, tx: SyncSender<Submit>
                         len + 1,
                     )
                 };
-                note_parents(sh, doc, &parents, &mut r);
-                let s = w.text(&ctx.repo, ctx.hot[doc], intent, parents, payload);
-                view.head = Some((s.id, Some(new_len)));
                 sent += 1;
                 seq += 1;
                 r.keystrokes += 1;
-                if !send(&tx, sh, woke, client, seq, Class::Keystroke, t, s, &mut r) {
+                let draft = Draft {
+                    hot: doc,
+                    intent,
+                    base: parents,
+                    action: Action::Op(payload),
+                    class: Class::Keystroke,
+                    scheduled: t,
+                    woke,
+                    seq,
+                };
+                let Some(head) = tx.submit(&ctx, &w, draft, &mut r) else {
                     return r;
-                }
+                };
+                view.head = Some((head, Some(new_len)));
             }
             PersonEv::Undo { .. } | PersonEv::Redo { .. } => {
                 if !sh.sleep_until(t) {
                     return r;
                 }
                 let woke = Instant::now();
+                refresh(&mut view, doc);
                 // The burst's ops are all in the past of the head: the head
                 // is its last keystroke, or a later sync that covers it.
                 let parents = view.parents();
                 let (payload, class) = match (ev, undo_of) {
-                    (PersonEv::Redo { .. }, Some(u)) => {
-                        (Payload::Revert { targets: vec![u] }, Class::Redo)
-                    }
+                    (PersonEv::Redo { .. }, Some(u)) => (Action::Redo(u), Class::Redo),
                     (PersonEv::Redo { .. }, None) => continue,
                     _ => (
-                        Payload::Undo {
+                        Action::Op(Payload::Undo {
                             target: IntentKey {
                                 author: w.author,
                                 intent,
                             },
-                        },
+                        }),
                         Class::Undo,
                     ),
                 };
-                note_parents(sh, doc, &parents, &mut r);
-                let s = w.text(
-                    &ctx.repo,
-                    ctx.hot[doc],
-                    ids::intent(&mut rc),
-                    parents,
-                    payload,
-                );
-                view.head = Some((s.id, None));
+                sent += 1;
+                seq += 1;
+                let draft = Draft {
+                    hot: doc,
+                    intent: ids::intent(&mut rc),
+                    base: parents,
+                    action: payload,
+                    class,
+                    scheduled: t,
+                    woke,
+                    seq,
+                };
+                let Some(head) = tx.submit(&ctx, &w, draft, &mut r) else {
+                    return r;
+                };
+                view.head = Some((head, None));
                 if class == Class::Undo {
-                    undo_of = Some(s.id);
+                    undo_of = Some(head);
                     r.undos += 1;
                 } else {
                     undo_of = None;
                     r.redos += 1;
-                }
-                sent += 1;
-                seq += 1;
-                if !send(&tx, sh, woke, client, seq, class, t, s, &mut r) {
-                    return r;
                 }
             }
         }
@@ -631,6 +718,17 @@ pub fn agent(
     w: Writer,
     tx: SyncSender<Submit>,
 ) -> GenReport {
+    agent_to(ctx, i, n_agents, client, w, tx)
+}
+
+pub(crate) fn agent_to<S: Sender>(
+    ctx: Ctx,
+    i: usize,
+    n_agents: usize,
+    client: u16,
+    w: Writer,
+    tx: S,
+) -> GenReport {
     let sh = &ctx.shared;
     let clock = sh.clock;
     let mut rc = Rng::derive(ctx.seed, &format!("run-agent-{i}-content"));
@@ -640,8 +738,7 @@ pub fn agent(
         ..GenReport::default()
     };
     let h = i % ctx.hot.len();
-    let d = ctx.hot[h];
-    let mut tip: Option<(OpId, u32)> = None;
+    let mut tip: Option<(S::Head, u32)> = None;
     for (seq, (offset, ev)) in agent_plan(
         ctx.seed,
         i,
@@ -658,6 +755,13 @@ pub fn agent(
             return r;
         }
         let woke = Instant::now();
+        if tx.refresh(tip.map(|(id, _)| id)) {
+            tip = None;
+        } else if let Some((id, len)) = &mut tip
+            && let Some(corrected) = tx.corrected_len(*id)
+        {
+            *len = corrected;
+        }
         let (parents, len, class) = match ev {
             AgentEv::Block | AgentEv::Long => {
                 let (snap, gap) = {
@@ -674,26 +778,24 @@ pub fn agent(
                     // would hide the intended concurrency. The load is
                     // incomplete, and the agent stops.
                     r.snapshot_gaps += 1;
-                    r.incomplete =
-                        Some(format!("agent {i}: no published version at its staleness"));
+                    let why = format!("agent {i}: no published version at its staleness");
+                    if !S::SIGNED {
+                        // The engine run stops at once. The older back ends
+                        // finish their schedule and report the gap.
+                        sh.fail(why.clone());
+                    }
+                    r.incomplete = Some(why);
                     return r;
                 }
                 let class = ev.class();
-                (
-                    snap.frontier.iter().copied().collect::<Frontier>(),
-                    snap.len,
-                    class,
-                )
+                let len = snap.len;
+                (Base::Block(snap), len, class)
             }
             AgentEv::Edit => match tip {
-                Some((id, len)) => ([id].into_iter().collect(), len, Class::AgentEdit),
+                Some((id, len)) => (Base::Own(id), len, Class::AgentEdit),
                 None => {
                     let c = sh.hot[h].lock().expect("hot view").current.clone();
-                    (
-                        c.frontier.iter().copied().collect(),
-                        c.len,
-                        Class::AgentEdit,
-                    )
+                    (Base::Published(c.frontier), c.len, Class::AgentEdit)
                 }
             },
         };
@@ -718,21 +820,29 @@ pub fn agent(
                 (Payload::Insert { pos, text }, len + k)
             }
         };
-        note_parents(sh, h, &parents, &mut r);
-        let s = w.text(&ctx.repo, d, ids::intent(&mut rc), parents, payload);
+        let draft = Draft {
+            hot: h,
+            intent: ids::intent(&mut rc),
+            base: parents,
+            action: Action::Op(payload),
+            class,
+            scheduled: t,
+            woke,
+            seq: seq as u32 + 1,
+        };
+        let Some(head) = tx.submit(&ctx, &w, draft, &mut r) else {
+            return r;
+        };
         match class {
             Class::LongBranch => r.long_branch += 1,
             Class::AgentBlock => {
                 r.blocks += 1;
-                tip = Some((s.id, new_len));
+                tip = Some((head, new_len));
             }
             _ => {
                 r.edits += 1;
-                tip = Some((s.id, new_len));
+                tip = Some((head, new_len));
             }
-        }
-        if !send(&tx, sh, woke, client, seq as u32 + 1, class, t, s, &mut r) {
-            return r;
         }
     }
     r
@@ -883,4 +993,222 @@ pub fn streamer(
         });
     }
     Ok(out)
+}
+
+#[cfg(test)]
+#[test]
+fn signed_schedule_frames() {
+    use super::shared::{Clock, HotView};
+    use std::sync::{Mutex, mpsc};
+    // Fixed publication and no acknowledgements. Stop at the first redo
+    // so there is no post-control sync. Run both schedules in the past.
+    let seed = 182;
+    let t0 = Instant::now() - Duration::from_secs(60);
+    let schedule = PersonSchedule {
+        n_hot: 1,
+        end: Duration::from_secs(60),
+        burst_keys: (20, 20),
+        undo_p: 1.,
+        redo_p: 1.,
+    };
+    let end = person_plan(seed, 0, &schedule)
+        .into_iter()
+        .find(|(_, e)| matches!(e, PersonEv::Redo { .. }))
+        .unwrap()
+        .0
+        + Duration::from_nanos(1);
+    let mut frames = Vec::new();
+    for (i, duration) in [end, Duration::from_secs(25)].into_iter().enumerate() {
+        let shared = Arc::new(Shared {
+            clock: Clock {
+                t0,
+                warm_end: t0,
+                end: t0 + duration,
+            },
+            hot: vec![Mutex::new(HotView::new(Snapshot {
+                #[cfg(feature = "engine")]
+                text: None,
+                at: t0,
+                frontier: Arc::new(vec![OpId::from_u64(1)]),
+                len: 100,
+            }))],
+            resolved: vec![0.into()],
+            failed: false.into(),
+            failure: Mutex::default(),
+            interactive_chan: Default::default(),
+            bulk_chan: Default::default(),
+        });
+        let ctx = Ctx {
+            shared,
+            repo: Repo::from_seed(seed),
+            hot: vec![deve_model::NodeId([2; 32])],
+            seed,
+            undo_p: 1.,
+            redo_p: 1.,
+            burst_keys: schedule.burst_keys,
+            long_branch_every: Duration::from_secs(5),
+        };
+        let writer = super::corpus::client(seed, "fixture", OpId::from_u64(3));
+        let (tx, rx) = mpsc::sync_channel(64);
+        if i == 0 {
+            assert_eq!(person(ctx, 0, 0, writer, tx).redos, 1);
+        } else {
+            assert!(agent(ctx, 0, 1, 0, writer, tx).blocks > 0);
+        }
+        for s in rx {
+            frames.extend(s.frame);
+        }
+    }
+    assert_eq!(
+        crate::b3::sha256::hex(&frames),
+        "e92db0897e43106b50888f1debd51738b5121c2bc947878c6dc025babf6a8c2f"
+    );
+}
+
+/// What the test above leaves out: a sync after a resolution, a move to
+/// another document, the wait after a control, and the counters.
+#[cfg(test)]
+#[test]
+fn signed_schedule_counters() {
+    use super::shared::{Clock, HotView};
+    use std::sync::{Mutex, mpsc};
+    let seed = 182;
+    let mut schedule = PersonSchedule {
+        n_hot: 2,
+        end: Duration::from_secs(600),
+        burst_keys: (60, 60),
+        undo_p: 0.5,
+        redo_p: 0.,
+    };
+    // Stop five keys after the first move, and run it all in the past.
+    let mut plan = person_plan(seed, 0, &schedule).into_iter();
+    plan.by_ref()
+        .find(|(_, e)| matches!(e, PersonEv::Burst { switch: true }))
+        .unwrap();
+    let last = plan
+        .filter(|(_, e)| matches!(e, PersonEv::Key { .. }))
+        .nth(4)
+        .unwrap();
+    schedule.end = last.0 + Duration::from_nanos(1);
+    let t0 = Instant::now() - schedule.end;
+    // The host resolves the first op that a sync follows, and each undo
+    // that the next key waits on. The rest stays unresolved, so no sync
+    // depends on the timing.
+    let mut sent = 0;
+    let mut undone = None;
+    let mut synced = None;
+    let mut waits = vec![];
+    for (_, e) in person_plan(seed, 0, &schedule) {
+        match e {
+            PersonEv::Sync if sent > 0 => synced = synced.or(Some(sent)),
+            PersonEv::Sync => {}
+            PersonEv::Burst { switch } => {
+                let undo = undone.take();
+                waits.extend(undo.filter(|_| !switch));
+            }
+            PersonEv::Key { .. } => sent += 1,
+            PersonEv::Undo { .. } | PersonEv::Redo { .. } => {
+                sent += 1;
+                undone = Some(sent);
+            }
+        }
+    }
+    let snapshot = |frontier, len| Snapshot {
+        #[cfg(feature = "engine")]
+        text: None,
+        at: t0,
+        frontier: Arc::new(vec![OpId::from_u64(frontier)]),
+        len,
+    };
+    let mut frames = Vec::new();
+    let mut counters = Vec::new();
+    for (i, end) in [schedule.end, Duration::from_secs(25)]
+        .into_iter()
+        .enumerate()
+    {
+        let shared = Arc::new(Shared {
+            clock: Clock {
+                t0,
+                warm_end: t0,
+                end: t0 + end,
+            },
+            hot: vec![
+                Mutex::new(HotView::new(snapshot(1, 100))),
+                Mutex::new(HotView::new(snapshot(2, 50))),
+            ],
+            resolved: vec![synced.unwrap().into()],
+            failed: false.into(),
+            failure: Mutex::default(),
+            interactive_chan: Default::default(),
+            bulk_chan: Default::default(),
+        });
+        let ctx = Ctx {
+            shared: shared.clone(),
+            repo: Repo::from_seed(seed),
+            hot: vec![deve_model::NodeId([2; 32]), deve_model::NodeId([4; 32])],
+            seed,
+            undo_p: schedule.undo_p,
+            redo_p: schedule.redo_p,
+            burst_keys: schedule.burst_keys,
+            long_branch_every: Duration::from_secs(5),
+        };
+        let writer = super::corpus::client(seed, "fixture", OpId::from_u64(3));
+        let (tx, rx) = mpsc::sync_channel(64);
+        let generator = std::thread::spawn(move || {
+            if i == 0 {
+                person(ctx, 0, 0, writer, tx)
+            } else {
+                agent(ctx, 0, 1, 0, writer, tx)
+            }
+        });
+        let mut n = 0;
+        for s in rx {
+            frames.extend(s.frame);
+            n += 1;
+            if i == 0 && waits.contains(&n) {
+                // The syncs before the wait must find the undo in flight.
+                std::thread::sleep(Duration::from_millis(500));
+                for (j, hot) in shared.hot.iter().enumerate() {
+                    let s = snapshot(10 * n + j as u64, 200 + n as u32);
+                    hot.lock().unwrap().publish(s, t0);
+                }
+                shared.resolved[0].store(n, Ordering::SeqCst);
+            }
+        }
+        let r = generator.join().unwrap();
+        assert_eq!(r.incomplete, None);
+        counters.push([
+            r.sent,
+            r.keystrokes,
+            r.keystrokes_in_window,
+            r.window_keys.len() as u64,
+            r.bursts,
+            r.undos,
+            r.redos,
+            r.syncs,
+            r.syncs_deferred,
+            r.switches,
+            r.cover_waits,
+            r.blocks,
+            r.edits,
+            r.long_branch,
+            r.stale_parents,
+            r.multi_head_parents,
+        ]);
+    }
+    let [person, agent] = counters[..] else {
+        unreachable!()
+    };
+    assert!(person[7] > 0 && person[8] > 0 && person[9] == 1);
+    assert!(person[10] > 0 && person[10] == waits.len() as u64);
+    assert!(agent[11] > 0 && agent[12] > 0 && agent[13] > 0);
+    assert_eq!(
+        person,
+        [308, 305, 305, 305, 6, 3, 0, 3, 589, 1, 2, 0, 0, 0, 303, 0]
+    );
+    assert_eq!(agent, [9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 3, 4, 3, 0]);
+    assert_eq!(
+        crate::b3::sha256::hex(&frames),
+        "ac8273e2923380b2fd89b0ddccbb7eff7be631b24f2684d9a84fedf712f64411"
+    );
 }

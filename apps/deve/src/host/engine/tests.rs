@@ -106,7 +106,8 @@ impl Db {
     }
 
     fn start(&self, engine: Engine, clock: HostClock, hooks: Arc<dyn Hooks>) -> Worker {
-        Worker::start(engine, self.context.host_key, &self.config, clock, hooks).unwrap()
+        let host = self.context.host_key;
+        Worker::start(engine, host, &self.config, clock, hooks, None).unwrap()
     }
 
     fn worker(&self) -> Worker {
@@ -230,6 +231,15 @@ impl Peer {
     }
 }
 
+/// A next base is the whole set as a version, its few heads with it.
+fn assert_version(base: Option<NextBase>, expected: &Frontier) {
+    let Some(NextBase::Version(version)) = base else {
+        panic!("{base:?}")
+    };
+    assert_eq!(version.count as usize, expected.len());
+    assert_eq!(version.heads, Some(expected.iter().copied().collect()));
+}
+
 fn committed(w: &WriteAnswer) -> &Receipt {
     let WriteOutcome::Receipt(r) = &w.outcome else {
         panic!("{w:?}")
@@ -314,11 +324,8 @@ fn writes_resend_and_next_base() {
         worker.shutdown().unwrap();
         let engine = db.engine(db.store());
         let ids = committed(&write).ops.iter().map(|op| op.op);
-        let count = engine.next_base(&create, ids).unwrap().unwrap().len() as u64;
-        assert_eq!(
-            write.next_base,
-            Some(NextBase::Unavailable(Unavailable { count }))
-        );
+        let expected = engine.next_base(&create, ids).unwrap().unwrap();
+        assert_version(write.next_base, &expected);
         engine.close().unwrap();
     });
 }
@@ -708,11 +715,10 @@ fn next_base_includes_every_op_page() {
         name: "doc",
         base: base(5),
     };
-    let count = engine.next_base(&cmd, heads).unwrap().unwrap().len() as u64;
-    assert_eq!(count, 3);
-    assert_eq!(
-        settle::next_base(&engine, &cmd, &r).unwrap(),
-        NextBase::Unavailable(Unavailable { count })
-    );
+    let expected = engine.next_base(&cmd, heads).unwrap().unwrap();
+    assert_eq!(expected.len(), 3);
+    let mut reads = Reads::new(db.config.reads).unwrap();
+    let base = settle::next_base(&engine, &mut reads, &cmd, &r).unwrap();
+    assert_version(Some(base), &expected);
     engine.close().unwrap();
 }

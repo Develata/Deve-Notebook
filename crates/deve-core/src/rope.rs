@@ -121,8 +121,9 @@ impl Viewer {
         false
     }
 
-    pub(crate) fn page(&self, start: usize, limit: usize) -> (DocumentPage, Option<usize>) {
+    pub(crate) fn page(&self, start: usize, limit: usize) -> Option<(DocumentPage, Option<usize>)> {
         let end = start.saturating_add(limit).min(self.text.len_chars());
+        let slice = self.text.get_slice(start..end)?;
         let mut runs = Vec::new();
         let mut pos = 0;
         for &run in &self.runs {
@@ -141,8 +142,8 @@ impl Viewer {
             }
             pos = run_end;
         }
-        let text = self.text.slice(start..end).to_string();
+        let text = slice.to_string();
         let next = (end < self.text.len_chars()).then_some(end);
-        (DocumentPage { text, runs }, next)
+        Some((DocumentPage { text, runs }, next))
     }
 }

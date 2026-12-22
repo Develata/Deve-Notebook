@@ -4,26 +4,40 @@ mod boot;
 mod engine;
 pub mod log;
 mod missing;
+mod read;
 mod receipt;
 mod serve;
 mod settle;
 mod signals;
+mod token;
+mod versions;
 mod write;
 
-use deve_ledger::store::{Options, StoreError};
+use deve_ledger::{
+    Descriptor,
+    store::{Options, StoreError},
+};
 use deve_model::{RepoId, wire::StartFailure};
 use deve_protocol::limits::HostLimits;
 pub use missing::MissingLimits;
+pub use read::{PageUnits, ReadLimits};
 use std::{
     io::{self, Write},
     path::PathBuf,
     sync::Arc,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
+};
+pub use token::{
+    ALIAS_PAGE_BYTES, AliasPage, LIVE_CURSOR_BYTES, LiveCursor, MAX_READ_PAGE_BYTES, PagePosition,
+    PageShape, ReadPage, TokenError,
 };
 use tokio::{
     net::UnixStream,
     runtime::{Builder, Runtime},
     sync::oneshot,
+};
+pub use versions::{
+    HEADS_PER_PAGE, Held, NoSuchPage, VersionError, VersionLimits, Versions, fingerprint,
 };
 
 /// Inputs fixed for one host lifetime.
@@ -37,10 +51,17 @@ pub struct Config {
     pub device_dir: PathBuf,
     /// Only the account default may be created.
     pub runtime_dir: Option<PathBuf>,
+    /// The repository's public descriptor (B2): the root's *public* key and the
+    /// nonce, never a secret. Only `init` supplies it. With it the host creates
+    /// the store when none exists (S1 §1), with the same pin check as an open;
+    /// without it the host only opens one.
+    pub descriptor: Option<Descriptor>,
     /// Admission and transport bounds.
     pub limits: HostLimits,
     /// Host-wide waiting judgments.
     pub missing: MissingLimits,
+    /// Issued versions and the size of a page.
+    pub reads: ReadLimits,
     /// Enable idle shutdown.
     pub spawned: bool,
     /// Continuous time without connections or work.
@@ -57,8 +78,10 @@ impl Config {
             repo,
             device_dir,
             runtime_dir: None,
+            descriptor: None,
             limits: HostLimits::default(),
             missing: MissingLimits::default(),
+            reads: ReadLimits::default(),
             spawned: false,
             idle: Duration::from_secs(600),
             drain: Duration::from_secs(5),
@@ -158,6 +181,8 @@ pub struct Env {
     pub options: Options<'static>,
     /// Unix milliseconds, or None if unavailable.
     pub clock: Box<dyn Fn() -> Option<u64> + Send + Sync>,
+    /// Times the anchor checks for the log's report (S1 §11).
+    pub anchor_clock: fn() -> Instant,
     /// Optional JSON-lines startup reports.
     pub pipe: Option<Box<dyn Write + Send>>,
     /// Best-effort local startup diagnostics, never sent over the wire.
@@ -195,6 +220,7 @@ impl Env {
                     .try_into()
                     .ok()
             }),
+            anchor_clock: Instant::now,
             pipe: None,
             diagnostics: Box::new(io::stderr()),
             stop: Stop::Signals,
