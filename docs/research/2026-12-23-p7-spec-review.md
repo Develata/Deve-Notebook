@@ -1,12 +1,12 @@
 # Review of the P7 spec
 
-Two rounds by the Antigravity CLI (`gemini-helium-high`, read-only, D94) on [`docs/work/2-p7.md`](../work/2-p7.md), 2026-12-23. The reviewer had the draft, the signed contracts, r5's text of the recovery of a rejected first genesis and the code, and no verdict of the author. It could read files and nothing else: no build, no test, no `git`.
+Three rounds by the Antigravity CLI (`gemini-helium-high`, read-only, D94) on [`docs/work/2-p7.md`](../work/2-p7.md), 2026-12-23. The reviewer had the draft, the signed contracts, r5's text of the recovery of a rejected first genesis and the code, and no verdict of the author. It could read files and nothing else: no build, no test, no `git`.
 
 | Round | On | Scope | Result |
 |---|---|---|---|
 | 1 | `df3aed896` | The whole draft | 3 blockers, 6 should-fix, 9 nice-to-have, 3 to verify |
 | 2 | `c260156d5` | Only the fixes of the three blockers | **Blocked:** B2 and B3 closed, B1 open; 3 new blockers, all in B1's fix, 6 should-fix, 1 nice-to-have |
-| — | the commit after `6c853f157` | O6 and what follows from it | **Not reviewed** |
+| 3 | `8e311fbe9` | The change from `c260156d5`: `init` out of the journal (O6), and what round 2's findings changed | **PASS / no blocker:** 5 should-fix, 5 nice-to-have |
 
 ## What became of round 1
 
@@ -28,13 +28,13 @@ Each finding was checked against the files before it was taken.
 | **To verify 2** | True: the refusals are plain `io::Error`s today | Part 6 gives them a variant |
 | **To verify 3** | What the reviewer did not cover | None |
 
-After round 1 the orchestrating session, which read the draft too, asked for three changes: part 0 split so that the journal can start early (O1), the reason and size of `undo`'s default base (O3), and the owner's items in two groups. They are in the text of round 2, and round 2 did not review them.
+After round 1 the orchestrating session, which read the draft too, asked for three changes: part 0 split so that the journal can start early (O1), the reason and size of `undo`'s default base (O3), and the owner's items in two groups. They are in the text of round 2. Round 2 did not review them, and round 3 did not either.
 
 ## Round 2: blocked, then answered by removal
 
 B2 and B3 are closed with remarks. **B1 stayed open,** with three new blockers in its fix. By the rule for this item, a second round with blockers ends the loop. The findings were checked, and a first repair was written down at `6c853f157` and not applied.
 
-**The orchestrating session then named the cause:** `init`'s first request was stored twice, in `init.request` and again as a journal entry. It asked for the second copy to go. The spec now does that (O6): `init` does not use the journal, and the recovery of a rejected genesis has no hand-over. **Nobody has reviewed this change.** A third round needs the owner's word.
+**The orchestrating session then named the cause:** `init`'s first request was stored twice, in `init.request` and again as a journal entry. It asked for the second copy to go. The spec now does that (O6): `init` does not use the journal, and the recovery of a rejected genesis has no hand-over. The owner agreed to that and to a third round for it (2026-12-23).
 
 | Finding | Checked | Answer |
 |---|---|---|
@@ -52,6 +52,19 @@ B2 and B3 are closed with remarks. **B1 stayed open,** with three new blockers i
 The changes of round 1 to B1 and to the hand-over half of B3 are gone with the second copy. What stays of B1 is the second status after the card, for a request that a killed `init` had already sent.
 
 **Dropped as well:** `request abandon --unknown`. Its main reason was the entry of an `init` that had lost to another configuration, which no longer exists. The cases left need two rare things together, or a defect ("Not in P7"). D51 stays as it is.
+
+## Round 3: no blocker
+
+The reviewer had the difference, the two earlier reports, the signed texts it touches and the code. It was asked above all for a state in which `init` loses or repeats an effect or reports the wrong code. **It found none,** and no other part of the spec that still relies on a journal entry of `init`. By the rule for this item the should-fixes are taken and there is no fourth round, so **the edits below are not reviewed.**
+
+| Finding | Checked | Change |
+|---|---|---|
+| **S1.** `Journaled::status` dequeues without the checks, its errors and its lock's extent are not stated, and it publishes no note without an erratum | True but for the note: S2 §1.8 names the three commands that publish one, and a batch is not among them | Both calls make all of *take*'s checks; a failure is `JournalCorrupt` and the entry stays; the recovery lock is released once the entry's is held; a failed print is exit 3. No erratum for the note. |
+| **S2.** Some `--json` results still hold receipts, against the new rule | True, and also for `grant` and `revoke grant` | One rule: a terminal receipt is a `settled` line and nowhere else, for `init` and `--recover-rejected` too. The results lose theirs. |
+| **S3.** S2 §1.7 rule 2 does not hold whole; two lists of signed texts differ; after the chain advances no command shows the old error | True. Keeping the bytes for good meets the rule's first half only. | Rule 2 is listed as an exception under O6, with §1.12. The loss is stated in full. `--recover-rejected` prints the receipt before it publishes, and stops if it cannot. |
+| **S4.** What stays `unknown` for ever is not listed whole; "blocks no other write" is too strong; removing a batch's entry by hand drops nothing | True | All stated in "Not in P7" |
+| **S5.** `init` needs more than two changes | True: today's steps create and publish, so `--recover-rejected` cannot reuse them as they are | Said in "The pieces" and "Not verified" |
+| **Nice to have 1 to 5** | True, but for one detail of 2: `root_file::open`, which only reads, takes no lock beside the root file | Taken: the exit when the print fails, the lock files named, one check for both status answers, the repository among the record's fields, the CLI's own text for `NotInitialized` |
 
 Headings in the reports are one level lower than in the originals; nothing else is changed.
 
@@ -333,3 +346,103 @@ Headings in the reports are one level lower than in the originals; nothing else 
 - 未编译、未运行任何测试、未执行 `git`（按 brief 限制，只读取工作区和 brief 目录文件）。
 - 未核验 `docs/work/2-p7.md` 引用但不在本次清单内的其它文件（如 `2-p6-wire.md`、`docs/guide/identity-recovery.md`、P6 part 8/9 未合并代码）。
 - 未修改任何文件。
+
+## Round 3, verbatim
+
+**结论：`PASS / no blocker`（0 项 `BLOCKER`，5 项 `SHOULD_FIX`，5 项 `NICE_TO_HAVE`，1 项 `NEEDS_VERIFICATION`）。**
+
+把 `init` 的首次请求移出 CLI `journal/`（O6）之后，第二轮审查的三项阻塞（N1–N3）已从根源上消除：`Opener::open` 不再无差别运行写前恢复，`init.rs:321` 的二次 `canonicalize` 检查不再被绕过，`init.rs:626` 的 `SubmitError::JournalCorrupt => InitRecordCorrupt` 也不再由 `init` 路径触发；锁序无环。按五个审查问题逐一构造杀进程、竞态、丢回包、双配置、换密钥、损坏记录与关闭标准输出场景，未发现 `init` 丢效果、重复效果或误报导致状态损坏的阻塞性缺陷。
+
+但本次 diff 及其直接影响范围内仍有 **5 项 `SHOULD_FIX`**，主要集中在：`Journaled::status` 缺少完整性校验与错误/note 契约、O6 对 S2 §1.7 rule 2 与 errata 清单的遗漏、`result` 表与 `{"settled": …}` 行之间的直接矛盾，以及删除 `request abandon --unknown` 后的几处不严密表述。
+
+---
+
+### 五个核心问题结论速览
+
+1. **`init` 是否会丢效果、重复效果或报错误码：** 未发现 `BLOCKER`。`init.request` + 恢复记录链 + 卡片后二次 `request.status` + 宿主 row 4c（`InitLedgerNotEmpty` / `NotInitialized`）闭合了所有状态转换；仅剩卡片后二次 `status` 对非匹配回执的细节（见 N3）及 `--recover-rejected` 发布后关闭 stdout 导致旧回执不可再读（见 S3、N1）。
+2. **规格其余部分是否仍依赖 `init` 的 journal 条目：** 无逻辑依赖残留，但 `2-p7.md:393, 395, 397` 与 `2-p7.md:402` 及 `2-p7.md:175` 的 `--json` 契约直接冲突（见 S2），且 `2-p7.md:63, 709` 漏记了 `--recover-rejected` 步骤 1–2 的只读改动（见 S5）。
+3. **O6 是否完整：** **不完整。** `2-p7.md:265` 声称“S2 §1.7 rule 2 holds”与 `docs/work/2-s2.md:282` 的后半句不符；`2-p7.md:674, 680` 漏列 `S2 §1.7` 与新增的 `Journaled::status` 例外，且两处清单不一致；损失表未列出 `--recover-rejected` 前进后旧拒绝回执无法再经 CLI 查看（见 S3）。D51 与 `docs/guide/identity-recovery.md` 均未被违背。
+4. **`grant`、`revoke` 与批次的 seam 及锁：** **无死锁**（`.cut` 锁只 `try` 不等待，`unlock.lock` 解密后即释放，仅存在 recovery lock → journal lock 单向嵌套），但 `Journaled::status` / `settle` 与 S2 §1.8 及 `entries/batch.rs` 存在契约缺口（见 S1）。
+5. **删除 `request abandon --unknown` 的说明是否属实：** 主干属实（`AuthorNotBound`、`BuilderDefect`、row 1 确实无记录且停留 `unknown`），但漏了 `SignRefused`/`DeviceKeyUnavailable`（W12）与暂态 `ClockUnavailable`（row 8a），“blocks no other write” 忽略了重跑护栏 `NeedsConfirmation`，且手删批次 `.req` 并不会终止该批次（见 S4）。
+
+---
+
+### SHOULD_FIX
+
+#### S1 — `Journaled::status` 与 `Journaled::settle` 缺少完整性校验、错误/O5 行为与 S2 §1.8 errata
+- **位置与证据：**
+  - `docs/work/2-p7.md:68-72, 310, 680`
+  - `docs/work/2-s2.md:349, 353`
+  - `apps/deve/src/entries/batch.rs:197, 202-212, 323`
+  - `apps/deve/src/identity_store.rs:79-87, 130-143`
+- **失败机制：**
+  1. **损坏或错配 `.req` 可能被 `Journaled::status` 静默删除：** 在 `revoke device --batch` 续跑中，若 step 3（恢复）因 `Q_k.req` 校验和损坏或 `repo`/`instance`/`digest` 不匹配而报 `JournalCorrupt` 并跳过该条目，随后的 `batch::prepare` 会调 `store.status(key, batch.digest)`（`entries/batch.rs:197`）。宿主返回终局回执 `committed` 后，`2-p7.md:70` 只说“dequeues the entry if it can take it without waiting”，**未要求**执行 S2 §1.8 *take* 的完整性校验及与 `status` 参数的 `repo`/`instance`/`digest` 比对（对比 `2-p7.md:69` 对 `settle` 明确写了“with all of *take*'s checks”）。若不校验，该损坏/错配条目会被静默 unlink。
+  2. **错误与 O5 退出码未定义：** `2-p7.md:70` 未说明 `Journaled::status` 遇到 `JournalCorrupt`、`StateIo` 或 stdout 关闭（O5 要求 exit 3 并保留条目）时如何通过 `SeamError`（`identity_store.rs:79-87`）返回；`2-p7.md:69` 也未说明 `settle` 比对已有 `.req` 的 `digest` 不一致时返回 `JournalCorrupt`。
+  3. **S2 §1.8 *dequeue* 第 3 步新增了未入 errata 的例外：** `2-s2.md:353` 规定仅“写前恢复”跳过 `.done` completion note，`2-p7.md:70` 新增了 `Journaled::status` 也跳过 note，但 `2-p7.md:680` 的 errata 未列此条。
+  4. **锁持有边界措辞不全：** `2-p7.md:71` 要求两者在 recovery lock 下 *take* 已有条目，未明写 *take* 后即释放 recovery lock（不跨网络调用持有）；`2-p7.md:310` 的例外句只写了“a recovery”，漏了 `Journaled::settle`/`status`（及 `request resend`/`list --status`/`abandon`）。
+- **影响：** 实现者在批次续跑遇损坏条目、stdout 关闭或锁并发时会产生不一致甚至静默删除证据的行为。
+- **最小修复：** 在 `2-p7.md:69-71` 明确：(a) `Journaled::status` 出队前必须通过 *take* 的全部校验并比对 `repo`/`instance`/`digest`，不符报 `JournalCorrupt`、stdout 失败按 O5 返回 exit 3；(b) `settle` 已有 `.req` 的 `digest` 不符报 `JournalCorrupt`；(c) 两者在 *take* 返回后立即释放 recovery lock（仅保留 entry lock），同步补入 `2-p7.md:310`；(d) 在 `2-p7.md:680` 补记 `Journaled::status` 不发布 `.done` note 的 §1.8 errata。
+
+#### S2 — `result` 表（`2-p7.md:393, 395, 397`）与 `2-p7.md:402` 及 `{"settled": …}` 定义（`2-p7.md:175`）直接矛盾
+- **位置与证据：**
+  - `docs/work/2-p7.md:175, 188, 393, 395, 397, 402`
+- **失败机制：**
+  1. 本次 diff 新增 `2-p7.md:402`：“A receipt is in its `settled` line only, not repeated here, so no receipt is held to the end.”
+  2. 同一个表里：`393`（`init`）仍含 `receipt`；本次 diff 修改的 `395`（`init --recover-rejected`）**新加了** `rejected`（旧请求回执）；`397`（`revoke device`）仍含 `batches[].receipt`。
+  3. 同时 `2-p7.md:175` 将 `{"settled": …}` 定义为“Each terminal receipt, before its entry leaves the journal”，但 O6 下 `init` 与 `init --recover-rejected` 都不进 journal，实现者无法判断它们是否应输出 `{"settled": …}`，还是只在 `outcome.result` 输出回执。
+  4. `2-p7.md:188` 无条件声称“a longer detail is whole in the rejected record”，未注明 O6 下 `init` 和 `init --recover-rejected` 没有 rejected record。
+- **影响：** `init`、`init --recover-rejected` 和 `revoke device` 的 `--json` 输出格式不自洽；`revoke device` 若把各批次 `receipt` 放入 `outcome.result`，会违反 `2-p7.md:402` 并迫使 CLI 缓存所有回执到命令结束。
+- **最小修复：** `revoke device` 的 `batches[]` 去掉 `receipt`（只在先前的 `{"settled": …}` 行输出）；明确 `init` 与 `init --recover-rejected` 因无 journal 条目，回执放在 `outcome.result`（或显式放宽 `2-p7.md:175` 允许非 journal 命令也输出 `{"settled": …}` 并统一改写 `393, 395, 402`）；在 `2-p7.md:188` 注明 `init` 的 O6 例外。
+
+#### S3 — O6 对 `S2 §1.7 rule 2` 的表述不准确，且 errata 清单与损失表有遗漏
+- **位置与证据：**
+  - `docs/work/2-p7.md:265, 425, 674, 680`
+  - `docs/work/2-s2.md:282`（§1.7 rule 2）
+  - `docs/work/2-s2.md:361`（§1.8：`init` shows completion notes and leaves them）
+- **失败机制：**
+  1. `2-p7.md:265` 写“The material stays in `init.request`, which is never removed, **so S2 §1.7 rule 2 holds.**” 但 `2-s2.md:282` 的全文是：“The client keeps the request's canonical bytes until a terminal receipt that matches ..., **and, for a `rejected` receipt, until its rejected record, with the detail as the receipt gives it, is durable.**” 只保留 `init.request` 仅满足“不丢弃请求字节”的前半句；一旦商店随后丢失，客户端没有任何拒绝错误码与 detail 的持久化记录。`2-p7.md:674` 与 `680` 均未把 `S2 §1.7` 列为受影响/待发 errata 的已签文本。
+  2. `2-p7.md:674` 漏列了 `§1.12`（`2-p7.md:680` 列了）。
+  3. **未列出的损失：** `init --recover-rejected` 在步骤 5 先发布 `init.recovery.(n + 1)` 再打印旧拒绝回执（`2-p7.md:425`）。此后 `init` 只结算活动请求、`--recover-rejected` 对 `unknown` 活动请求报 `InitNotRejected`，**若步骤 5 时 stdout 关闭或用户事后回查，CLI 不再提供任何命令重新打印被替代记录的拒绝回执**（虽仍在宿主库中且 `init.request` / `init.recovery.n` 仍在盘上，但有别于保留 `.rej` 的旧设计）。
+  4. `2-p7.md:259` 规定 `init` 不显示其他命令的 completion note（偏离 `2-s2.md:361`“Every other command shows it and leaves it, `init` included”），宜在 `2-p7.md:680` 明确点出该句。
+- **影响：** 签署 O6 的 owner 可能误以为 S2 §1.7 rule 2 完整成立、以及误以为旧拒绝回执总能再经 CLI 打印。
+- **最小修复：** 修改 `2-p7.md:265`，不再声称 S2 §1.7 rule 2 完整成立，并在 `2-p7.md:674` 与 `680` 同时补上 `S2 §1.7`（rule 2 的 `init` 例外）与 `§1.12`；在 `2-p7.md:265` / `674` 补充“恢复链推进后，旧拒绝回执不再能通过 CLI 重打，且步骤 5 遇 stdout 关闭时会错过这一次打印”。
+
+#### S4 — 删除 `request abandon --unknown` 的说明（`2-p7.md:693`）存在遗漏与过强断言
+- **位置与证据：**
+  - `docs/work/2-p7.md:399, 693`
+  - `docs/work/2-s2.md:168, 396-402, 1521`
+- **失败机制：**
+  1. **遗漏两类同样无记录、保持 `unknown` 的拒绝：** `SignRefused` / `DeviceKeyUnavailable`（`2-s2.md:1521`, W12：命令试运行回滚后签名失败，返回无记录 `-32000`），以及环境暂态的 `ClockUnavailable`（`2-s2.md:168`, row 8a：在时钟恢复前每次重发都保持 `unknown`）。
+  2. **“blocks no other write” 表述过强：** 根据重跑护栏（`2-s2.md:396-402`），只要该卡住条目的 `method` 与 `target` 或 `input` 匹配新命令，脚本/非交互 `--json` 调用会一直被 `NeedsConfirmation`（exit 1）拦住，每次都必须传 `--new-action`（典型场景：设备被撤销产生 `AuthorNotBound`，重新授权后编辑同一文档）。
+  3. **“`request list` names its file, which the user can remove” 不准确：** `2-p7.md:399` 的 `request list --json` 字段为 `creating_key`、`request_id` 等，未定义文件名/路径字段；且若卡住的条目属于 `revoke device --batch`，手删 `.req` 会留下 `.cut` 和 `.cut-<k>`，下次 `--batch` 会把它当成无帧 `unknown` 批次重建，而非真正清除该操作。
+  4. 末句“A flag for it can be added later without changing anything here”忽略了以后加回仍需修改 D51、S2 §1.8 与 `.rej` 的 `kind` 枚举（尽管对 P7 其余部分向后兼容）。
+- **影响：** 文档误导用户和后续维护者对卡死 `unknown` 条目影响面与处置步骤的判断。
+- **最小修复：** 在 `2-p7.md:693` 补注 `SignRefused`/`DeviceKeyUnavailable`（及暂态 `ClockUnavailable`），把“blocks no other write”收窄为“除了同方法同目标/输入触发 `NeedsConfirmation`（需 `--new-action`）外不阻断其它写”，为 `request list` 说明文件名构成（`<creating_key>-<request_id>.req`）并注明批次 `.req` 例外，末句改为“不破坏本规范，仅扩展 D51/S2 §1.8”。
+
+#### S5 — `2-p7.md:63, 709` 仍声称 `init` 只需两处改动，遗漏 `--recover-rejected` 的只读检查改动
+- **位置与证据：**
+  - `docs/work/2-p7.md:63, 421-422, 709`
+  - `apps/deve/src/init.rs:375-379, 433-439`
+- **失败机制：** `2-p7.md:63` 与 `709` 都称 `init` 的改动只有“the chain, and a second status after the card”。但 `2-p7.md:421-422` 要求 `init --recover-rejected` 在无配置目录时不创建目录/锁文件（`init.rs:375-379` 当前会先 `open_or_create_private` + `.init.lock`），且步骤 2 只读检查、缺失 `repo.descriptor` 时在内存中派生而不调用 `publish(&dir, c"repo.descriptor", ...)`（`init.rs:433-439` 当前无条件发布 `repo.pin` 和 `repo.descriptor`）。
+- **影响：** 低估 `init.rs` 在 part 7 中的改动面，实现时容易沿用 `run()` 的写副作用路径。
+- **最小修复：** 同步更新 `2-p7.md:63` 和 `709`，补上 `--recover-rejected` 步骤 1–2 的只读模式改动。
+
+---
+
+### NICE_TO_HAVE
+
+1. **`init --recover-rejected` 步骤 5 遇 stdout 关闭时的退出码未明写：** `2-p7.md:202` 说“`init` never exits with 3”，`2-p7.md:204` 说三个 `request` 命令在回执无法打印时 exit 3，未明确 `init --recover-rejected` 步骤 5 发布 `init.recovery.(n+1)` 后打印失败时的退出码（若 exit 1，需接受“已推进但未打出旧回执”）。
+2. **`2-p7.md:427` 的锁文件范围略窄：** `init --recover-rejected` 步骤 2 调用 `root_file::open_or_create_for_init`（`apps/deve/src/root_file.rs:212-233`）与 `UnlockLock::acquire`（`apps/deve/src/unlock.rs:25`）时，除了配置目录的 `.init.lock`，还会在 **root 文件所在目录**创建/打开锁文件并按 `LeftoverTemps::Remove` 清理临时文件，且在 `~/.deve/` 下创建 `unlock.lock`（必要时含 `~/.deve/` 目录）。
+3. **卡片后二次 `request.status` 须保留非匹配回执校验（`2-p7.md:382`）：** `apps/deve/src/init.rs:531-534` 的 `!entry.matches(r) => RequestConflict` 检查在 `run()` 而非 `finish_first()` 中；实现卡片后的二次 `request.status` 时应复用同一校验函数，避免非匹配 `Committed` 回执被返回为 `Settlement::Receipt(r)` 而非 `RequestConflict`。
+4. **`2-p7.md:257` 枚举 `init.request` 字段时漏了 `repo`：** `apps/deve/src/init/record.rs:54-63` 实际包含 `version, repo, instance, creating_key, request_id, digest, request, checksum`（且不含 journal 的 `seq, method, target, input, created`）。
+5. **`2-p7.md:266` 提到 `NotInitialized` 的文本会指名 `init`：** `apps/deve/src/host/receipt.rs:159` 下发的 wire error 是 `Error::NotInitialized(Empty {})`（无 detail），宜注明“指名 `init`”由 CLI 面向人的错误文本补充。
+
+---
+
+### NEEDS_VERIFICATION
+
+- **未覆盖范围：**
+  - 严格限定于 `changes.diff` 及其直接影响范围；未重审 `docs/work/2-p7.md` 中未改动章节（如 checkout、drafts、参数编码、P6/D89 依赖等）。
+  - 环境为只读无构建模式，未执行 `cargo`、`git` 或任何测试；也未核对 `docs/research/2026-12-23-p7-spec-review.md` 与 `2-p7.md` 中引用的外部文档或 commit 哈希（如 `6703390e1`、`f1c9d44b8`）。
+  - 未逐行检查 `apps/deve/src/device.rs` 与 `apps/deve/src/host/` 除 `InitLedgerNotEmpty`/`NotInitialized`/`RequestConflict` 检索命中的行之外的其余实现。
+  - 未修改任何文件。
