@@ -5,6 +5,7 @@ mod record;
 use crate::{
     device::{DeviceKey, DeviceKeyError, KeyStore},
     drill::Verified,
+    identity_ipc::HostError,
     identity_store::{Direct, Entry, IdentityStore, Opener, SeamError, SubmitError},
     key_file::{Directory, LeftoverTemps, parent_directory},
     paper_card::PaperCard,
@@ -179,12 +180,16 @@ pub enum InitError {
     /// A storage error occurred.
     #[error(transparent)]
     Store(#[from] StoreError),
+    /// The host gave no answer.
+    #[error(transparent)]
+    Host(#[from] HostError),
 }
 
 impl From<SeamError> for InitError {
     fn from(error: SeamError) -> Self {
         match error {
             SeamError::Store(error) => InitError::Store(error),
+            SeamError::Host(error) => InitError::Host(error),
         }
     }
 }
@@ -563,6 +568,7 @@ fn finish_first(
         SubmitError::InitLedgerNotEmpty => InitError::InitLedgerNotEmpty,
         SubmitError::JournalCorrupt => InitError::InitRecordCorrupt,
         SubmitError::Store(e) => e.into(),
+        SubmitError::Host(e) => e.into(),
     })?;
     match outcome {
         Settlement::Receipt(r) if r.state == ReceiptState::Committed && entry.matches(&r) => Ok(r),

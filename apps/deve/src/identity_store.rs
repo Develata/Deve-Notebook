@@ -4,6 +4,7 @@
 //! The seam is synchronous. [`Opener`] says how a repository is reached, and
 //! [`IdentityStore`] is the handle that answers.
 
+use crate::identity_ipc::HostError;
 use deve_ledger::Descriptor;
 use deve_ledger::store::{
     Clock, Options, Receipt, RequestStatus, Settlement, Store, StoreError,
@@ -80,6 +81,9 @@ pub enum SeamError {
     /// The store failed the operation.
     #[error(transparent)]
     Store(#[from] StoreError),
+    /// The host gave no answer.
+    #[error(transparent)]
+    Host(#[from] HostError),
 }
 
 /// A cut that could not be read.
@@ -133,6 +137,9 @@ pub enum SubmitError {
     /// A store operation failed.
     #[error(transparent)]
     Store(#[from] StoreError),
+    /// The host gave no answer.
+    #[error(transparent)]
+    Host(#[from] HostError),
 }
 
 /// How a repository is reached. `init` opens it only after the files beside it

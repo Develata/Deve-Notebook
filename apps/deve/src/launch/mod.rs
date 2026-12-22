@@ -2,6 +2,11 @@
 //! child reports to the pure decision table.
 
 #[cfg(unix)]
+mod command;
+#[cfg(unix)]
+pub use command::{host_command, repo_to_hex};
+
+#[cfg(unix)]
 mod run;
 #[cfg(unix)]
 pub use run::{Config, Env, StartError, start};

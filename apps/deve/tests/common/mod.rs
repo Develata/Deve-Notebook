@@ -6,6 +6,9 @@ pub mod pages;
 /// Helpers of the read suites.
 #[allow(dead_code)]
 pub mod reads;
+/// Hosts that a test can end.
+#[allow(dead_code)]
+pub mod spawned;
 #[allow(dead_code)]
 pub mod upload;
 
