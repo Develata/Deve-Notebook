@@ -5,7 +5,7 @@ use crate::commands::{AGENT, D, P, Q, adopt, merge_in_full, undo_agent};
 use crate::judge::Reject;
 use crate::op::{Actor, Branch, Dag, Ix, Kind, MAIN, Node, Set};
 use crate::review::{Design, Piece};
-use crate::rights::everything;
+use crate::rights::Caps;
 use crate::trace::{Deps, Draft, Ids, Purpose, Role, Trace, Writer};
 
 /// A document that is there from the start.
@@ -14,6 +14,18 @@ pub const DOC: Dag = Dag::Text(None);
 pub const B: Branch = Branch(1);
 /// Who wrote the base.
 const BASE: Actor = Actor(0);
+
+/// Who may do what (DESIGN.md §4). The base is written before the roles
+/// matter.
+pub fn roles(actor: Actor, branch: Branch) -> Caps {
+    match actor {
+        AGENT if branch == MAIN => Caps::NONE,
+        AGENT => Caps::TEXT.and(Caps::TREE).and(Caps::UNDO_OWN),
+        D if branch == MAIN => Caps::UNDO_ANY.and(Caps::UNDO_OWN),
+        D => Caps::NONE,
+        _ => Caps::ALL,
+    }
+}
 
 /// How a run fills what the scenarios leave open.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -36,7 +48,7 @@ impl Setting {
     }
 
     fn trace(self) -> Trace {
-        Trace::new(everything, self.deps, self.ids)
+        Trace::new(roles, self.deps, self.ids)
     }
 }
 
@@ -208,8 +220,9 @@ pub fn pure_reuse(setting: Setting) -> Result<Scene, Reject> {
     Ok(Scene { t, texts })
 }
 
-/// r2 item 5: `P` adopts the second paragraph only. A second device has the
-/// decline but not the receipt, and merges in full. Then it gets the rest.
+/// r2 item 5: `P` adopts the second paragraph only. On a second device, `Q`
+/// has the decline but not the receipt, and merges in full. Then the device
+/// gets the rest.
 pub fn decline_without_receipt(setting: Setting) -> Result<Scene, Reject> {
     let design = setting.design;
     let (mut t, x) = proposed(setting, "ab", vec![insert(2, "11"), insert(4, "22")]);
@@ -217,7 +230,7 @@ pub fn decline_without_receipt(setting: Setting) -> Result<Scene, Reject> {
     let known = t.h.all();
     let review = adopt(&mut t, design, P, known, B, &refuse)?;
     let prefix = known | review.filter(|i| !t.h.op(i).is_receipt());
-    let merge = merge_in_full(&mut t, design, D, prefix, B)?;
+    let merge = merge_in_full(&mut t, design, Q, prefix, B)?;
     let texts = vec![reading(&t, prefix | merge), reading(&t, t.h.all())];
     Ok(Scene { t, texts })
 }

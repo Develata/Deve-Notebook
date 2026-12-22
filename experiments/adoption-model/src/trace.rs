@@ -155,9 +155,13 @@ impl Trace {
 
     pub fn write(&mut self, w: &mut Writer, draft: Draft) -> Result<Ix, Reject> {
         let seen = self.h.view(w.known, draft.branch);
-        let parents = draft.parents.unwrap_or_else(|| match draft.dag {
-            Dag::Repo => Set::EMPTY,
-            dag => self.h.replay_heads(self.h.in_dag(seen, dag)),
+        let parents = draft.parents.unwrap_or_else(|| {
+            // A receipt follows every Repository op its author holds.
+            let held = match draft.dag {
+                Dag::Repo => w.known,
+                _ => seen,
+            };
+            self.h.replay_heads(self.h.in_dag(held, draft.dag))
         });
         let auth = match self.deps {
             Deps::Full => self.h.heads(w.known),

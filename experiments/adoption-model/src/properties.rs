@@ -385,10 +385,7 @@ impl<'a> Now<'a> {
             let refused = newest.iter().any(|z| want(z, Want::Refuse));
             let acts = self.review.acts(p, self.v);
             let agrees = match (kept, refused) {
-                (true, false) => {
-                    let pending = self.review.status(p, self.v) == Status::Pending;
-                    acts || pending || self.is_undone(p)
-                }
+                (true, false) => acts || self.is_undone(p),
                 (false, true) => !acts,
                 _ => false,
             };

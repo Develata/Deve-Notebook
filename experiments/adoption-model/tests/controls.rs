@@ -39,9 +39,9 @@ fn fails(name: &str, t: &mut Trace, setting: Setting, expected: &[&[Property]]) 
 }
 
 /// What minimal dependencies add for r1. Its receipt does not name the
-/// `MAIN` heads that the reviewer read. So a peer can have the receipt
-/// without them, and an older receipt can look concurrent. The same holds
-/// for r2, but no recorded history shows it.
+/// `MAIN` heads that the reviewer read, so a peer can have the receipt
+/// without the person's edit that it was signed over. The same holds for
+/// r2, but no recorded history shows it.
 fn if_minimal(setting: Setting, found: &'static [Property]) -> &'static [Property] {
     match setting.deps {
         Deps::Full => &[],
@@ -108,9 +108,11 @@ fn r1_leaves_the_agents_text_and_orders_by_chance() {
             Ids::Falling => "ab2311",
         };
         assert_eq!(scene.texts, ["ab22", "ab23", by_chance, "ab23"], "{s:?}");
-        let order: &[Property] = match s.ids {
-            Ids::Rising => &[],
-            Ids::Falling => &[P9ProposalOrder],
+        let (order, unseen): (&[Property], &[Property]) = match s.ids {
+            Ids::Rising => (&[], &[P7Signed]),
+            // Here `11` comes right after the character that the person
+            // changed, so the unseen edit also breaks the adopted text.
+            Ids::Falling => (&[P9ProposalOrder], &[P7Signed, P7Interference]),
         };
         let expected = [
             &[P4Base, P4Later][..],
@@ -118,7 +120,7 @@ fn r1_leaves_the_agents_text_and_orders_by_chance() {
             // r1 review, item 14: a peer can get the generated op before
             // the receipt that says where it comes from.
             &[P8Unseen],
-            if_minimal(s, &[P6Dispute, P7Signed, P7Interference]),
+            if_minimal(s, unseen),
         ];
         fails("spike 4", &mut scene.t, s, &expected);
     }
@@ -136,11 +138,8 @@ fn r1_shows_a_part_and_its_rewrite() {
         // Undoing the agent does not reach the rewrite.
         let texts = ["hello big there", both, "hello there"];
         assert_eq!(scene.texts, texts, "{s:?}");
-        let expected = [
-            &[P2Once, P4Base, P4Later, P8Unseen][..],
-            if_minimal(s, &[P7Signed, P7Interference]),
-        ];
-        fails("mixed", &mut scene.t, s, &expected);
+        let expected = [P2Once, P4Base, P4Later, P8Unseen];
+        fails("mixed", &mut scene.t, s, &[&expected]);
     }
 }
 
