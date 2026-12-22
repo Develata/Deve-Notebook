@@ -56,8 +56,10 @@ MUTANTS = {
     "reverts-uncover-nothing": ("src/closing.rs", "    if !is_control_on_main(h, o) {\n        return Vec::new();\n    }\n    let dag", "    if !is_control_on_main(h, o) || !matches!(h.op(o).kind, Kind::Undo { .. }) {\n        return Vec::new();\n    }\n    let dag", "closing_rules"),
     "shown-before-counts-as-new": ("src/closing.rs", "&& !approving.iter().any(|z| shows(h.past_plus(z), c))", "&& !approving.is_empty()", "closing_rules"),
     "adopted-counts-as-shown": ("src/closing.rs", "&& !approving.iter().any(|z| shows(h.past_plus(z), c))", "&& !approving.iter().any(|z| h.op(z).is_receipt() && h.adopted(z).has(c.op) && !h.adopted(z).meets(undone))", "closing_rules"),
-    "any-new-text-is-uncovered": ("src/closing.rs", "            && is_deleted(c)\n", "            && (is_deleted(c) || true)\n", "closing_rules"),
+    "any-new-text-is-uncovered": ("src/closing.rs", "    if undone.is_empty() {\n        return Vec::new();\n    }\n    let is_deleted = |c: CharId| {\n        undone", "    let is_deleted = |c: CharId| {\n        c.k < 99 || undone", "closing_rules"),
     "who-uncovers-approves-nothing": ("src/review.rs", "|| self.h.uncovers(z).iter().any(uncovers)", "|| self.h.uncovers(z).iter().any(|c| uncovers(c) && c.k > 99)", "rights"),
+    "who-uncovers-wants-only-that": ("src/trace.rs", "review.releases(i, p) && review.keeps(i, p)", "self.h.uncovers(i).iter().any(|c| (c.op, c.k) == (p.op, p.k))", "release_causes"),
+    "restores-come-before-the-receipt": ("src/candidates.rs", "    on_source.retain(|(at, _), _| *at == source);\n", "", "release_causes"),
     "adopting-reopens-declines": ("src/candidates.rs", "is_refused(p, on_main) && !is_refused(p, on_source)", "is_refused(p, on_main) && !is_refused(p, on_source) && p.k > 99", "candidates"),
     # Linked copies (C3).
     "copies-beside-their-sources": ("src/judge.rs", "op.branch == MAIN && follows(p)", "op.branch == MAIN && (follows(p) || true)", "candidates"),
@@ -76,6 +78,7 @@ MUTANTS = {
     "concurrent-undos-unnoticed": ("src/interference.rs", "Kind::Undo { .. } => h.covers_in(o, view).meets(behind),", "Kind::Undo { .. } => false,", "candidates"),
     "concurrent-deletes-unnoticed": ("src/interference.rs", "Kind::Delete { .. } => h.targets(o).iter().any(|c| hunk.inserted.contains(c)),", "Kind::Delete { .. } => false,", "default_tiers"),
     "moved-parents-unnoticed": ("src/interference.rs", "moved |= others.tree.get(&at) != Some(old);", "moved |= others.tree.get(&at).is_none();", "default_tiers"),
+    "known-declines-unnoticed": ("src/interference.rs", "&& !approved.has(o)\n", "&& !h.past(z).has(o)\n", "release_causes"),
     "woken-moves-unnoticed": ("src/interference.rs", "found.extend(changed.map(|(&n, _)| Alarm::Node(n)));", "drop(changed);", "default_tiers"),
     # The search.
     "the-skip-ignores-what-was-read": ("src/search.rs", "&& last.replica == 1\n                    && !known.meets(last.new)", "&& last.replica == 1", "reductions"),

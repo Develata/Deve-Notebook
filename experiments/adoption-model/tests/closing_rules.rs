@@ -213,7 +213,10 @@ fn what_a_redo_shows_was_asked_for() {
         assert_eq!((named == 0, missed), (design == Design::C3, 0));
         assert_eq!(shorter.all(Kind::Fine)[0], 0);
         if matches!(design, Design::C1 | Design::C1Ranges) {
-            is_exact(&count(uncovers));
+            let found = count(uncovers);
+            is_exact(&found);
+            let [named, missed] = found.all(Kind::Asked);
+            assert!(named == 0 && missed > 0, "{found:?}");
         }
     }
     let found = count(

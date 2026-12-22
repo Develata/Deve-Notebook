@@ -153,3 +153,37 @@ fn half_an_undo_of_the_agent_can_be_redone() {
     let again = redo(&mut t, P, known | half, half).unwrap();
     assert_eq!(reading(&t, known | undone | again), "ab12");
 }
+
+/// `Q` restores `1` on `MAIN`, and knows that `P` declined it too, on the
+/// proposal. `P`'s receipt then brings that decline to `MAIN`. It is not
+/// concurrent with the restore, but new there: `Q` gets a report.
+#[test]
+fn a_known_decline_that_reaches_main_later_is_reported() {
+    let (mut t, known) = twelve();
+    let by_q = known | adopt(&mut t, DESIGN, Q, known, B, &[first()]).unwrap();
+    let by_p = known | decline(&mut t, DESIGN, P, known, B, &[first()]).unwrap();
+    let restored = restore(&mut t, DESIGN, Q, by_q | by_p, B, &[first()], true).unwrap();
+    let shown = by_q | by_p | restored;
+    assert_eq!(reading(&t, shown), "ab12");
+    let all = shown | adopt(&mut t, DESIGN, P, by_p, B, &[]).unwrap();
+    assert_eq!(reading(&t, all), "ab2");
+    let review = t.review(DESIGN);
+    let on_main = restored.filter(|i| t.h.op(i).branch == MAIN);
+    let restore = on_main.iter().next().unwrap();
+    assert!(!alarms(&review, restore, all).is_empty());
+}
+
+/// Whoever uncovers `1` by redoing the insert of `12` wants `2` back too.
+#[test]
+fn a_redo_that_uncovers_wants_all_it_brings_back() {
+    let (mut t, known) = twelve();
+    let known = known.with(delete_first(&mut t, known));
+    let known = known | adopt(&mut t, DESIGN, Q, known, B, &[]).unwrap();
+    let undone = undo_agent(&mut t, D, known).unwrap();
+    let known = known | undone;
+    let of_insert = |u: Ix| t.h.covers(u).has(ONE);
+    let of_insert = undone.filter(of_insert);
+    let known = known | redo(&mut t, P, known, of_insert).unwrap();
+    assert_eq!(reading(&t, known), "ab12");
+    assert!(check_all(&mut t, DESIGN).is_empty());
+}
