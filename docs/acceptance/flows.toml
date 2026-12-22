@@ -3821,7 +3821,7 @@ state = "required"
 mode = "automated"
 lane = "pr"
 features = ["deve-core/testkit"]
-control = { spec = "docs/work/2-p5.md#The oracle (Claude) and the tests", quote = "a query that ignores hidden characters (the success pair's receipts become equal)" }
+control = { spec = "docs/work/2-p5.md#The oracle (Claude) and the tests", quote = "a new character beside a hidden one that gives no gap (the success pair)" }
 tests = [
   { binary = "deve-core::commands", test = "edit::detail::merge_hidden_receipts" },
 ]
