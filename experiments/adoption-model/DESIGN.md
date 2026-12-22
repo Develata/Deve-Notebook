@@ -272,7 +272,7 @@ Each change holds for every candidate and both controls, wherever they have the 
 |---|---|---|
 | P3 (move): what `m`'s author already had on `MAIN` is not in `X_m`. | The agent moves `n` to `Q`, then to `R`; `Q` adopts; `P`, who has seen that, moves the directory `P` into `n`. Without the adoption, `P`'s move is a cycle, so P3 failed although nothing surprised `P` (360 histories in C1). | `a7a227c17` |
 | P8(b): a placement counts as a proposal's only if the op that gives the node its entry is a proposal's op or a copy. The text said so; the model did not. | Undoing the agent puts `n` back where the base had it, and that counted as an unseen placement (2,432 histories in C1). | `a7a227c17` |
-| Restore in C3 copies only pieces whose status is `declined`, as in the other designs. | `restore` copied pieces that already had a copy, or were pending. Nearly all of C3's P2 histories came from that command. | `d13819eb0` |
+| Restore in C3 copies only pieces whose status is `declined`, as in the other designs. | `restore` copied pieces that already had a copy, or were pending. So one character could show three times (427,138 histories). It no longer does; two concurrent adoptions still show it twice. | `d13819eb0` |
 | The ghost choice of a receipt says *refuse* for a part that an earlier edit by hand refused: a character typed again (r2, C2, C4), or text deleted (C1). | "Decline, then adopt" recorded *keep* for a part that the reviewer had just refused, because no signed fact ties the edit to the part. P5 and P6(b) therefore passed in C1, C2 and C4 where the reviewer's wish was lost. | `d13819eb0` |
 
 **Definitions that the text left open,** settled in `cd0fe871b` and `cbf8905f5` with the controls and the scenarios, before the default tiers first ran:
