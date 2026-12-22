@@ -1,0 +1,423 @@
+//! Subscriptions of one connection: numbering, credit, acknowledgements and
+//! what each stream asks the host for next. No content passes through here but
+//! the one push that is about to go.
+//!
+//! A paused stream holds its scope, its cursor, its counters and the sizes of
+//! what is not yet acknowledged (S2 §5.4). A push that does not fit the credit
+//! is dropped and only its size is kept, so the host reads it again later.
+use crate::limits::HostLimits;
+use deve_model::{
+    BranchId,
+    json::{Encode, Outgoing},
+    wire::*,
+};
+use std::collections::VecDeque;
+
+/// A place in the delivery log, as a live cursor names it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Position {
+    /// Numbering generation.
+    pub generation: [u8; 16],
+    /// Last applied commit.
+    pub number: u64,
+    /// Fingerprint of that prefix.
+    pub prefix: [u8; 32],
+}
+
+/// Where the content of a snapshot goes on.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SnapshotNext {
+    /// Nothing sent yet.
+    Start,
+    /// The tree, from this node.
+    Tree(deve_model::NodeId),
+    /// A document's text, from this scalar.
+    Doc(deve_model::DocId, u64),
+    /// All content sent.
+    End,
+}
+
+/// The next push of a stream, as bounded state.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Cursor {
+    /// `snapshot.begin`, which takes the cut.
+    Open,
+    /// A `snapshot.part` or the `snapshot.end` at this cut.
+    Snapshot {
+        /// The cut.
+        at: Position,
+        /// What is left of it.
+        next: SnapshotNext,
+        /// Parts sent.
+        part: u32,
+        /// Staged size so far.
+        staged: u64,
+    },
+    /// The commit after `at`.
+    Live {
+        /// The last commit installed or being sent.
+        at: Position,
+        /// Next change of the commit after it.
+        change: u64,
+        /// Scalars of that change already sent.
+        scalars: u32,
+        /// Parts of that commit sent.
+        part: u32,
+        /// Its staged size so far.
+        staged: u64,
+    },
+    /// The `commit.end` of the commit whose parts were sent.
+    CommitEnd {
+        /// The position after that commit.
+        next: Position,
+        /// Parts sent.
+        parts: u32,
+        /// Staged size so far.
+        staged: u64,
+    },
+}
+
+/// One push the host is asked to build.
+#[derive(Clone, Copy, Debug)]
+pub struct Pull {
+    /// Which subscription.
+    pub subscription: u32,
+    /// Its branch.
+    pub branch: BranchId,
+    /// Its scope: the tree or one document.
+    pub scope: StreamScope,
+    /// What to build.
+    pub cursor: Cursor,
+    /// The number the push will carry.
+    pub message: u64,
+    /// The most bytes it may take: a message, or the window if smaller.
+    pub room: usize,
+}
+
+/// The scopes a stream may have.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StreamScope {
+    /// The tree.
+    Tree,
+    /// One document.
+    Doc(deve_model::DocId),
+}
+
+impl StreamScope {
+    fn of(scope: &Scope) -> Option<Self> {
+        match scope {
+            Scope::Tree => Some(Self::Tree),
+            Scope::Doc(doc) => Some(Self::Doc(*doc)),
+            Scope::Docs(_) | Scope::Repository => None,
+        }
+    }
+}
+
+/// What the host found for a [Pull].
+#[derive(Debug)]
+pub enum Page {
+    /// A push, encoded, and where the stream stands once it is sent.
+    Push {
+        /// The whole message.
+        text: String,
+        /// The next cursor.
+        next: Cursor,
+        /// The commit this push installs, for `snapshot.end` and `commit.end`.
+        installs: Option<u64>,
+    },
+    /// The stream stands at the last commit, this one.
+    Tip(u64),
+    /// The stream ends with this `stream.reset`.
+    Reset {
+        /// A code whose "Carried as" has `reset`.
+        code: ErrorCode,
+        /// `snapshot_bytes`, with `SnapshotTooLarge`.
+        limit: Option<u64>,
+    },
+}
+
+/// A sent push the client has not acknowledged.
+struct Sent {
+    message: u64,
+    bytes: u32,
+    installs: Option<u64>,
+}
+
+struct Stream {
+    id: u32,
+    branch: BranchId,
+    scope: StreamScope,
+    window: u32,
+    sent: u64,
+    consumed: u64,
+    unacked: VecDeque<Sent>,
+    in_flight: u64,
+    /// The commits this subscription can have installed, up to `consumed`.
+    installed: Option<(u64, u64)>,
+    cursor: Cursor,
+    /// Credit needed before asking again: the size of a push that did not fit.
+    need: u64,
+    /// The last commit's number when the stream was last found there.
+    caught_up: Option<u64>,
+}
+
+impl Stream {
+    fn credit(&self) -> u64 {
+        u64::from(self.window).saturating_sub(self.in_flight)
+    }
+    fn snapshotting(&self) -> bool {
+        matches!(self.cursor, Cursor::Open | Cursor::Snapshot { .. })
+    }
+}
+
+/// The subscriptions of one connection.
+#[derive(Default)]
+pub(super) struct Streams {
+    list: Vec<Stream>,
+    /// The last number handed out.
+    last: u32,
+    /// The stream whose page the host is building.
+    pulling: Option<u32>,
+    /// The one push waiting for the transport, and whose it is.
+    out: Option<(u32, String)>,
+    /// The stream holding the one snapshot slot.
+    snapshot: Option<u32>,
+    /// Where the round robin goes on.
+    turn: usize,
+    /// The last commit's number, as last told.
+    tip: u64,
+}
+
+impl Streams {
+    pub(super) fn tip(&mut self, number: u64) {
+        self.tip = self.tip.max(number);
+    }
+
+    /// Limits of `stream.open` and `stream.resume`; the granted window.
+    pub(super) fn admit(&self, limits: &HostLimits, window: u32) -> Result<u32, Error<'static>> {
+        let window = window.min(limits.window_max_bytes);
+        let total: u64 = self.list.iter().map(|s| u64::from(s.window)).sum();
+        if self.last == u32::MAX
+            || self.list.len() >= limits.subscriptions as usize
+            || total + u64::from(window) > limits.window_total_bytes
+        {
+            return Err(Error::ResourceExhaustedSubscriptions(Empty {}));
+        }
+        Ok(window)
+    }
+
+    /// Add an admitted subscription. `from` is the position a resume starts at.
+    pub(super) fn add(
+        &mut self,
+        branch: BranchId,
+        scope: &Scope,
+        window: u32,
+        from: Option<Position>,
+    ) -> u32 {
+        self.last += 1;
+        self.list.push(Stream {
+            id: self.last,
+            branch,
+            scope: StreamScope::of(scope).expect("the codec refuses a wide scope"),
+            window,
+            sent: 0,
+            consumed: 0,
+            unacked: VecDeque::new(),
+            in_flight: 0,
+            installed: from.map(|at| (at.number, at.number)),
+            cursor: match from {
+                None => Cursor::Open,
+                Some(at) => Cursor::Live {
+                    at,
+                    change: 0,
+                    scalars: 0,
+                    part: 0,
+                    staged: 0,
+                },
+            },
+            need: 1,
+            caught_up: None,
+        });
+        self.last
+    }
+
+    fn position(&self, id: u32) -> Option<usize> {
+        self.list.iter().position(|s| s.id == id)
+    }
+
+    /// A number this connection never had is refused; an ended one is not.
+    fn get(&self, id: u32) -> Result<(), Error<'static>> {
+        if id == 0 || id > self.last {
+            return Err(Error::InvalidParams(InvalidParamsDetail {
+                field: "subscription".into(),
+                rule: ParamRule::Value,
+            }));
+        }
+        Ok(())
+    }
+
+    /// `stream.ack`. `applied` reads the commit a cursor names, when it is a
+    /// live cursor of the given branch and scope. The checks are in the order
+    /// of the wire document: sent, token, installable.
+    pub(super) fn ack(
+        &mut self,
+        id: u32,
+        consumed: u64,
+        applied: Option<impl FnOnce(BranchId, StreamScope) -> Option<u64>>,
+    ) -> Result<(), Error<'static>> {
+        self.get(id)?;
+        let Some(i) = self.position(id) else {
+            return Ok(());
+        };
+        let s = &mut self.list[i];
+        let ahead = || Error::InvalidAck(LastSent { sent: s.sent });
+        if consumed > s.sent {
+            return Err(ahead());
+        }
+        let consumed = consumed.max(s.consumed);
+        if let Some(read) = applied {
+            let n = read(s.branch, s.scope).ok_or_else(|| {
+                Error::InvalidParams(InvalidParamsDetail {
+                    field: "applied_cursor".into(),
+                    rule: ParamRule::Token,
+                })
+            })?;
+            let mut range = s.installed;
+            for sent in s.unacked.iter().take_while(|u| u.message <= consumed) {
+                if let Some(m) = sent.installs {
+                    range = Some(range.map_or((m, m), |(low, _)| (low, m)));
+                }
+            }
+            if !range.is_some_and(|(low, high)| (low..=high).contains(&n)) {
+                return Err(ahead());
+            }
+        }
+        s.consumed = consumed;
+        while s.unacked.front().is_some_and(|u| u.message <= consumed) {
+            let sent = s.unacked.pop_front().expect("checked front");
+            s.in_flight -= u64::from(sent.bytes);
+            if let Some(m) = sent.installs {
+                s.installed = Some(s.installed.map_or((m, m), |(low, _)| (low, m)));
+            }
+        }
+        Ok(())
+    }
+
+    /// `stream.close`: drop what is still queued and forget the subscription.
+    pub(super) fn close(&mut self, id: u32) -> Result<(), Error<'static>> {
+        self.get(id)?;
+        if self.out.as_ref().is_some_and(|(owner, _)| *owner == id) {
+            self.out = None;
+        }
+        self.end(id);
+        Ok(())
+    }
+
+    fn end(&mut self, id: u32) {
+        if let Some(i) = self.position(id) {
+            self.list.remove(i);
+        }
+        if self.snapshot == Some(id) {
+            self.snapshot = None;
+        }
+    }
+
+    /// The next page to ask for, if the last one has been dealt with and a
+    /// stream has credit and something to send.
+    pub(super) fn next_pull(&mut self, limits: &HostLimits) -> Option<Pull> {
+        if self.pulling.is_some() || self.out.is_some() {
+            return None;
+        }
+        // The slot goes to the earliest subscription that waits for it.
+        if self.snapshot.is_none() {
+            self.snapshot = self.list.iter().find(|s| s.snapshotting()).map(|s| s.id);
+        }
+        let count = self.list.len();
+        for offset in 0..count {
+            let i = (self.turn + offset) % count;
+            let s = &self.list[i];
+            let waits_for_slot = s.snapshotting() && self.snapshot != Some(s.id);
+            let caught_up = s.caught_up.is_some_and(|n| n >= self.tip);
+            if waits_for_slot || caught_up || s.credit() < s.need {
+                continue;
+            }
+            self.turn = i + 1;
+            self.pulling = Some(s.id);
+            return Some(Pull {
+                subscription: s.id,
+                branch: s.branch,
+                scope: s.scope,
+                cursor: s.cursor,
+                message: s.sent + 1,
+                room: (limits.wire.message_bytes.min(s.window)) as usize,
+            });
+        }
+        None
+    }
+
+    /// Take the host's page. The subscription may have ended meanwhile.
+    pub(super) fn page(&mut self, id: u32, page: Page, limits: &HostLimits) {
+        if self.pulling == Some(id) {
+            self.pulling = None;
+        }
+        let Some(i) = self.position(id) else {
+            return;
+        };
+        let s = &mut self.list[i];
+        match page {
+            Page::Tip(number) => s.caught_up = Some(number),
+            Page::Reset { code, limit } => self.reset(id, code, limit),
+            Page::Push {
+                text,
+                next,
+                installs,
+            } => {
+                let bytes = text.len() as u64;
+                if bytes > u64::from(s.window.min(limits.wire.message_bytes)) {
+                    // No window this host grants by default is that small: the
+                    // push can never go, so the stream cannot go on.
+                    self.reset(id, ErrorCode::CursorInvalidEvicted, None);
+                } else if bytes > s.credit() {
+                    s.need = bytes;
+                } else {
+                    s.sent += 1;
+                    s.in_flight += bytes;
+                    s.unacked.push_back(Sent {
+                        message: s.sent,
+                        bytes: text.len() as u32,
+                        installs,
+                    });
+                    let done = !matches!(next, Cursor::Open | Cursor::Snapshot { .. });
+                    s.cursor = next;
+                    s.need = 1;
+                    s.caught_up = None;
+                    if done && self.snapshot == Some(id) {
+                        self.snapshot = None;
+                    }
+                    self.out = Some((id, text));
+                }
+            }
+        }
+    }
+
+    /// The last push of a subscription. It needs no credit.
+    fn reset(&mut self, id: u32, code: ErrorCode, limit: Option<u64>) {
+        let Some(i) = self.position(id) else {
+            return;
+        };
+        let push = Push::StreamReset(StreamReset {
+            subscription: id,
+            message: self.list[i].sent + 1,
+            code,
+            detail: SnapshotLimit { limit },
+        });
+        let text = Outgoing::Push(&push).to_json();
+        self.end(id);
+        self.out = Some((id, text));
+    }
+
+    /// Hand the waiting push to the transport.
+    pub(super) fn take(&mut self) -> Option<String> {
+        self.out.take().map(|(_, text)| text)
+    }
+}

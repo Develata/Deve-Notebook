@@ -56,6 +56,8 @@ pub(super) enum Event {
     CloseFailed,
     StoreFailed,
     PublishFailed,
+    /// The host could not build a stream's push: a defect. The stream is reset.
+    Stream(&'static str),
     /// The anchor checks of one settlement took long (S1 §11): their total.
     AnchorCheck {
         request: RequestId,
@@ -114,6 +116,7 @@ impl Log {
             CloseFailed => sink.line(format_args!("close_failed")),
             StoreFailed => sink.line(format_args!("store_failed")),
             PublishFailed => sink.line(format_args!("publish_failed")),
+            Stream(what) => sink.line(format_args!("stream_defect {what}")),
             AnchorCheck { request, total } => sink.line(format_args!(
                 "anchor_check request={} total_ms={}",
                 Hex(&request),

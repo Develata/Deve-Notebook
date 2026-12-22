@@ -74,6 +74,17 @@ impl Host for Capture {
     fn finish(&mut self, _: Ticket, _: Payload) {
         unreachable!()
     }
+    fn pull(&mut self, _: deve_protocol::server::Pull) {
+        unreachable!()
+    }
+    fn applied(
+        &mut self,
+        _: &deve_model::wire::Token,
+        _: deve_model::BranchId,
+        _: deve_protocol::server::StreamScope,
+    ) -> Option<u64> {
+        unreachable!()
+    }
     fn reply_free(&mut self) {}
     fn closed(&mut self) {}
 }

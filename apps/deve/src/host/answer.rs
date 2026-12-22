@@ -3,27 +3,27 @@
 use super::{
     Point,
     engine::{Job, Queue},
-    read, write,
+    read,
+    stream::Binding,
+    write,
 };
 use deve_model::{
-    SignerKey,
+    BranchId, SignerKey,
     session::TAG_LOCAL_SESSION,
-    wire::{Call, Empty, Error, Signature},
+    wire::{Call, Signature, Token},
 };
 use deve_protocol::{
     parts::{Identity, Payload},
-    server::{Host, Ticket},
+    server::{Host, Pull, StreamScope, Ticket},
 };
 
 pub(super) struct Connection {
     pub conn: u64,
     pub queue: Queue,
     pub closed: bool,
+    pub binding: Binding,
 }
 impl Connection {
-    fn unimplemented(&self, ticket: Ticket) -> Job {
-        Job::Refuse(self.conn, ticket, Error::MethodNotFound(Empty {}))
-    }
     fn submit(&self, job: Job) {
         if self.queue.draining.get() {
             self.queue.hooks.reached(Point::Dropped);
@@ -83,12 +83,17 @@ impl Host for Connection {
                 let call = read::Call::owned(call).expect("a read method");
                 Job::Read(self.conn, ticket, call)
             }
-            // Part 7.
-            Call::StreamOpen(_)
-            | Call::StreamResume(_)
-            | Call::StreamAck(_)
-            | Call::StreamClose(_) => self.unimplemented(ticket),
+            Call::StreamResume(s) => Job::Resume(self.conn, ticket, s),
+            Call::StreamOpen(_) | Call::StreamAck(_) | Call::StreamClose(_) => {
+                unreachable!("the session keeps the streams")
+            }
         });
+    }
+    fn pull(&mut self, pull: Pull) {
+        self.submit(Job::Pull(self.conn, pull));
+    }
+    fn applied(&mut self, cursor: &Token, branch: BranchId, scope: StreamScope) -> Option<u64> {
+        self.binding.applied(cursor, branch, scope)
     }
     fn finish(&mut self, ticket: Ticket, payload: Payload) {
         self.submit(match payload.identity() {

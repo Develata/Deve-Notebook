@@ -319,7 +319,7 @@ fn fatal_outcome() {
             });
             let r = Outgoing::Error(Some("2"), &e).to_json();
             assert_eq!(
-                matches!(s.receive(&r), Ok(Response::Error(_))),
+                matches!(s.receive(&r), Ok(Some(Response::Error(_)))),
                 has == settling
             );
             assert!(s.closed());

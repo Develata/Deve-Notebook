@@ -1,8 +1,13 @@
 //! Synchronous transitions. All times are driver-supplied monotonic milliseconds.
-use super::{Reservation, Ticket, admission::Flights, assembly::Assembler};
+use super::{
+    Reservation, Ticket,
+    admission::Flights,
+    assembly::Assembler,
+    streams::{Page, Position, Pull, StreamScope, Streams},
+};
 use crate::parts::{Identity, Payload};
 use deve_model::{
-    ActorId, RepoId, SignerKey,
+    ActorId, BranchId, RepoId, SignerKey,
     json::{self, Encode, Outgoing, Refusal},
     session::proof_message,
     wire::*,
@@ -46,8 +51,17 @@ pub trait Host {
     /// Return the ticket via Session::bound after switching the engine session.
     /// For the host key keep the session opened at hello, opening no new one.
     fn bind(&mut self, ticket: Ticket, key: SignerKey);
-    /// Includes stream controls until part 7.
+    /// Every call the session does not answer itself; of the streams only
+    /// `stream.resume`, which is answered with
+    /// [Completion::Resumed](super::Completion::Resumed).
     fn call(&mut self, ticket: Ticket, text: &str, call: Call<'_>);
+    /// Build one push of a stream and return it in
+    /// [Completion::Page](super::Completion::Page). At most one is
+    /// outstanding on a connection.
+    fn pull(&mut self, pull: Pull);
+    /// The commit a live cursor names, when it is one of this instance,
+    /// repository, generation, branch and scope. It asks nothing of the engine.
+    fn applied(&mut self, cursor: &Token, branch: BranchId, scope: StreamScope) -> Option<u64>;
     /// Check these bytes on the engine thread.
     fn finish(&mut self, ticket: Ticket, payload: Payload);
     /// The transport took the host's answer. Another may now be encoded and sent.
@@ -94,6 +108,18 @@ pub enum SessionError {
     /// Inconsistent injected configuration.
     #[error("hello result exceeds the message budget")]
     HelloSize,
+}
+
+/// What the engine found a `stream.resume` to continue from.
+pub struct Resumed {
+    /// The call's branch.
+    pub branch: BranchId,
+    /// The call's scope.
+    pub scope: Scope,
+    /// The call's window.
+    pub window_bytes: u32,
+    /// The cursor's position, verified.
+    pub from: Position,
 }
 
 /// Encoded job response. The ticket remains live through transport handoff.
@@ -151,6 +177,7 @@ pub struct Session<H: Host> {
     remote: Option<Answer>,
     close: Option<ErrorCode>,
     reservation: Reservation,
+    streams: Streams,
 }
 
 impl<H: Host> Session<H> {
@@ -180,6 +207,7 @@ impl<H: Host> Session<H> {
             remote: None,
             close: None,
             reservation,
+            streams: Streams::default(),
         };
         let largest = s.hello(Some(ActorId([0; 32])), Bytes(vec![]));
         // Include the longest ID, optional author and padded base64 instance.
@@ -240,7 +268,70 @@ impl<H: Host> Session<H> {
         if self.phase != Phase::Closed {
             self.phase = Phase::Closed;
             self.assembly = Assembler::default();
+            self.streams = Streams::default();
             self.host.closed();
+        }
+    }
+    /// The last commit's number, as the engine published it.
+    pub fn tip(&mut self, number: u64) {
+        self.streams.tip(number);
+        self.pump();
+    }
+    /// Take the next push of a stream. Ask after both replies, so that the
+    /// answer to `stream.open` or `stream.resume` precedes its first push.
+    pub fn take_push(&mut self) -> Option<String> {
+        let push = self.streams.take();
+        if push.is_some() {
+            self.pump();
+        }
+        push
+    }
+    /// The engine's push, or what else it found. A page of a subscription that
+    /// has ended is dropped.
+    pub fn page(&mut self, subscription: u32, page: Page) {
+        if self.phase != Phase::Closed {
+            self.streams
+                .page(subscription, page, self.reservation.limits());
+            self.pump();
+        }
+        self.host.reply_free();
+    }
+    /// The engine's judgment of a `stream.resume`; the subscription's limits
+    /// are applied here, after the cursor's checks.
+    pub fn resumed(
+        &mut self,
+        t: Ticket,
+        result: Result<Resumed, Box<Error<'static>>>,
+    ) -> Result<(), SessionError> {
+        if self.phase == Phase::Closed {
+            drop(t);
+            self.host.reply_free();
+            return Ok(());
+        }
+        let result = result.map_err(|e| *e).and_then(|r| {
+            let window = self
+                .streams
+                .admit(self.reservation.limits(), r.window_bytes)?;
+            let id = self.streams.add(r.branch, &r.scope, window, Some(r.from));
+            Ok(Reply::StreamResume(Subscription {
+                subscription: id,
+                window_bytes: window,
+            }))
+        });
+        let answer = t
+            .answer(result.as_ref())
+            .ok()
+            .ok_or(SessionError::Unexpected)?;
+        self.reply(answer).map_err(|_| SessionError::Unexpected)?;
+        self.pump();
+        Ok(())
+    }
+    fn pump(&mut self) {
+        if !self.halted
+            && matches!(self.phase, Phase::Ready | Phase::Binding(_))
+            && let Some(pull) = self.streams.next_pull(self.reservation.limits())
+        {
+            self.host.pull(pull);
         }
     }
     fn stop(&mut self, code: ErrorCode) {
@@ -450,6 +541,29 @@ impl<H: Host> Session<H> {
                 }
                 Err(e) => Err(e),
             },
+            Call::StreamOpen(o) => self
+                .streams
+                .admit(self.reservation.limits(), o.window_bytes)
+                .map(|window| {
+                    Reply::StreamOpen(Subscription {
+                        subscription: self.streams.add(o.branch, &o.scope, window, None),
+                        window_bytes: window,
+                    })
+                }),
+            Call::StreamAck(a) => {
+                let host = &mut self.host;
+                let applied = a
+                    .applied_cursor
+                    .as_ref()
+                    .map(|cursor| move |branch, scope| host.applied(cursor, branch, scope));
+                self.streams
+                    .ack(a.subscription, a.consumed_message, applied)
+                    .map(|()| Reply::StreamAck(Empty {}))
+            }
+            Call::StreamClose(c) => self
+                .streams
+                .close(c.subscription)
+                .map(|()| Reply::StreamClose(Empty {})),
             Call::WriteBegin(b) => self
                 .check_key(b.creating_key)
                 .and_then(|()| {
@@ -522,6 +636,7 @@ impl<H: Host> Session<H> {
             Ok(r) => self.success(t, r),
             Err(e) => self.refuse(Some(t), e),
         }
+        self.pump();
     }
     fn finish(&mut self, t: Ticket, id: u32, identity: Option<Identity>) {
         match self.assembly.finish(id, identity) {

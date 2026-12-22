@@ -9,6 +9,9 @@ pub mod reads;
 /// Hosts that a test can end.
 #[allow(dead_code)]
 pub mod spawned;
+/// What the stream suites share.
+#[allow(dead_code)]
+pub mod streams;
 #[allow(dead_code)]
 pub mod upload;
 

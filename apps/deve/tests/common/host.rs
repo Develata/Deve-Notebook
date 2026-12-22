@@ -94,16 +94,23 @@ impl Fixture {
 
     pub fn initialized() -> Self {
         let f = Self::new();
-        let mut store = f.open();
+        f.grant_in(f.open());
+        f
+    }
+
+    /// Grant this device its author in `store`, and close it.
+    pub fn grant_in(&self, mut store: Store) {
         let key = codec::RequestKey {
-            creating_key: f.key(),
+            creating_key: self.key(),
             request_id: [1; 16],
         };
-        let frame = grant(f.repo, key.creating_key, 1, Frontier::root());
+        let frame = grant(self.repo, key.creating_key, 1, Frontier::root());
         let frames = [frame.as_slice()];
-        let digest = RequestV1::signed_entry(f.repo, &frames).unwrap().digest();
+        let digest = RequestV1::signed_entry(self.repo, &frames)
+            .unwrap()
+            .digest();
         let result = store
-            .settle_entry(key, f.repo, digest, &frames, &|| Some(1))
+            .settle_entry(key, self.repo, digest, &frames, &|| Some(1))
             .unwrap();
         let Settlement::Receipt(receipt) = result else {
             panic!("{result:?}")
@@ -111,7 +118,6 @@ impl Fixture {
         assert_eq!(receipt.state, codec::ReceiptState::Committed);
         assert_eq!(receipt.op_count, 1);
         store.close().unwrap();
-        f
     }
 
     pub fn genesis(&self) -> OpId {

@@ -34,6 +34,12 @@ pub struct HostLimits {
     pub calls: u32,
     /// Sum of original message lengths on one connection.
     pub call_bytes: u64,
+    /// Streams a connection may have open. Provisional until part 9.
+    pub subscriptions: u32,
+    /// The window a stream is granted at most. Provisional until part 9.
+    pub window_max_bytes: u32,
+    /// Sum of the windows of a connection's streams. Provisional until part 9.
+    pub window_total_bytes: u64,
     /// Provisional codec read chunk, at most 16 KiB.
     pub read_buffer_bytes: usize,
     /// Provisional upgrade deadline on either end.
@@ -66,6 +72,9 @@ impl Default for HostLimits {
             connection_bytes: 192 * MIB,
             calls: 8,
             call_bytes: 4 * MIB,
+            subscriptions: 8,
+            window_max_bytes: 4 * MIB as u32,
+            window_total_bytes: 8 * MIB,
             read_buffer_bytes: 16 * 1024,
             handshake_ms: 5_000,
             hello_ms: 10_000,
@@ -110,12 +119,17 @@ impl HostLimits {
         let assembly_overhead = size_of::<crate::server::assembly::Assembler>() as u64;
         // Includes the identity and a simultaneous small session answer.
         let session = 64 * KIB;
+        // The one push waiting for the transport, and what is remembered of
+        // pushes not yet acknowledged: none is under 128 bytes and each takes
+        // 32. The streams themselves fit in the session's allowance.
+        let streams = message.saturating_add(self.window_total_bytes / 4);
         calls.saturating_add(
             handshake
                 + self.inbound_bytes()
                 + self.write_buffer_bytes()
                 + self.write_growth_bytes()
                 + encoded_reply
+                + streams
                 + assembly_overhead
                 + session,
         )

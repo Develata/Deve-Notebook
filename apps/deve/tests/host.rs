@@ -279,9 +279,9 @@ fn hello_status_refusal_and_bind() {
             };
             assert_eq!(status.state, RepoState::Uninitialized);
             assert_eq!(status.readable_versions, [1]);
-            let unbuilt = Call::StreamClose(StreamClose { subscription: 1 });
-            let answer = client.call(&unbuilt).await.unwrap();
-            assert!(matches!(answer, Response::Error(Error::MethodNotFound(_))));
+            let refused = Call::StreamClose(StreamClose { subscription: 1 });
+            let answer = client.call(&refused).await.unwrap();
+            assert!(matches!(answer, Response::Error(Error::InvalidParams(_))));
             let bind = client
                 .bind(key.public_key(), |m| Some(sign(key, m)))
                 .await

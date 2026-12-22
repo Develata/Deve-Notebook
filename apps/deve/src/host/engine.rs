@@ -6,6 +6,7 @@ use super::{
     missing::Missing,
     read::{self, Reads},
     receipt, settle,
+    stream::{Binding, Streams},
 };
 use deve_core::{Engine, Session};
 use deve_ledger::store::{
@@ -15,8 +16,9 @@ use deve_ledger::store::{
 use deve_model::{RepoId, SignerKey, wire::*};
 use deve_protocol::{
     parts::Payload,
-    server::{CodecGuard, Completion, SendError, Sender, Stop, Ticket},
+    server::{CodecGuard, Completion, Pull, SendError, Sender, Stop, Ticket},
 };
+use sha2::{Digest as _, Sha256};
 use std::{
     cell::Cell,
     collections::VecDeque,
@@ -30,7 +32,7 @@ use std::{
     },
     thread,
 };
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::{Notify, oneshot, watch};
 
 pub(super) type HostClock = Arc<dyn Fn() -> Option<u64> + Send + Sync>;
 
@@ -64,6 +66,9 @@ pub(super) enum Job {
     Missing(u64, Ticket, RequestMissing),
     Read(u64, Ticket, read::Call),
     FrontierFinish(u64, Ticket, Payload),
+    Resume(u64, Ticket, StreamResume),
+    /// One push of a stream. It has no call behind it.
+    Pull(u64, Pull),
     Write {
         conn: u64,
         ticket: Ticket,
@@ -116,6 +121,9 @@ impl Queue {
 pub(super) struct Worker {
     pub queue: Queue,
     pub stopped: oneshot::Receiver<()>,
+    pub binding: Binding,
+    /// The last commit's number, which wakes streams that have caught up.
+    pub tip: watch::Receiver<u64>,
     thread: thread::JoinHandle<Result<(), StoreError>>,
 }
 
@@ -124,6 +132,7 @@ impl Worker {
         engine: Engine,
         host: SignerKey,
         config: &Config,
+        instance: &[u8],
         clock: HostClock,
         hooks: Arc<dyn Hooks>,
         log: Option<Log>,
@@ -132,6 +141,15 @@ impl Worker {
         let (stop, stopped) = oneshot::channel();
         let limits = config.missing;
         let reads = Reads::new(config.reads).map_err(io::Error::other)?;
+        let position = engine.delivery_position();
+        let binding = Binding {
+            instance_hash: Sha256::digest(instance).into(),
+            repo: config.repo,
+            generation: position.generation,
+        };
+        let (tip, seen) = watch::channel(position.number);
+        let snapshot_bytes = config.limits.wire.snapshot_bytes;
+        let units = config.reads.units.view;
         let queue = Queue {
             repo: config.repo,
             tx,
@@ -147,6 +165,10 @@ impl Worker {
                     engine,
                     missing: Missing::new(limits),
                     reads,
+                    binding,
+                    tip,
+                    snapshot_bytes,
+                    units,
                     clock,
                     host,
                     log,
@@ -166,6 +188,8 @@ impl Worker {
         Ok(Self {
             queue,
             stopped,
+            binding,
+            tip: seen,
             thread,
         })
     }
@@ -197,9 +221,13 @@ impl Client {
 
     fn send(&mut self, completion: Completion, hooks: &dyn Hooks) {
         let point = match &completion {
-            Completion::Answer(_) => {
+            Completion::Answer(_) | Completion::Resumed(..) => {
                 self.busy = true;
                 Point::Answer(self.conn)
+            }
+            Completion::Page(..) => {
+                self.busy = true;
+                Point::Page(self.conn)
             }
             Completion::Halt => Point::Halt(self.conn),
             Completion::Close(_) => {
@@ -222,6 +250,10 @@ struct Writer {
     clock: HostClock,
     missing: Missing,
     reads: Reads,
+    binding: Binding,
+    tip: watch::Sender<u64>,
+    snapshot_bytes: u64,
+    units: usize,
     engine: Engine,
     host: SignerKey,
     rx: mpsc::Receiver<Job>,
@@ -249,6 +281,9 @@ impl Writer {
                 let job = client.jobs.pop_front().unwrap();
                 let reply = self.perform(&mut client, job);
                 self.ring.push_back(client);
+                let tip = self.engine.delivery_position().number;
+                self.tip
+                    .send_if_modified(|seen| std::mem::replace(seen, tip) != tip);
                 // A stop or disconnect may have arrived during the store call.
                 // Observe it before handing the answer to the driver.
                 let id = self.ring.back().unwrap().conn;
@@ -257,7 +292,9 @@ impl Writer {
                         return;
                     }
                 }
-                if !self.client(id).closed {
+                if let Some(reply) = reply
+                    && !self.client(id).closed
+                {
                     let hooks = self.hooks.clone();
                     self.client(id).send(reply, &*hooks);
                 }
@@ -315,6 +352,8 @@ impl Writer {
             | Job::Missing(id, ..)
             | Job::Read(id, ..)
             | Job::FrontierFinish(id, ..)
+            | Job::Resume(id, ..)
+            | Job::Pull(id, _)
             | Job::Write { conn: id, .. } => {
                 self.client(id).jobs.push_back(job);
             }
@@ -354,7 +393,40 @@ impl Writer {
         }
     }
 
-    fn perform(&mut self, c: &mut Client, job: Job) -> Completion {
+    fn streams(&mut self) -> Streams<'_> {
+        Streams {
+            engine: &mut self.engine,
+            reads: &mut self.reads,
+            binding: &self.binding,
+            snapshot_bytes: self.snapshot_bytes,
+            units: self.units,
+            log: self.log.as_ref(),
+        }
+    }
+
+    fn fail(&mut self, error: StoreError) {
+        self.failure = Some(error);
+        let _ = self.stop.take().unwrap().send(());
+    }
+
+    /// One job. `None`: a pull whose store failed, which no call waits for.
+    fn perform(&mut self, c: &mut Client, job: Job) -> Option<Completion> {
+        if let Job::Pull(_, pull) = job {
+            if self.failure.is_some() {
+                return None;
+            }
+            return match self.streams().page(&pull) {
+                Ok(page) => Some(Completion::Page(pull.subscription, page)),
+                Err(error) => {
+                    self.fail(error);
+                    None
+                }
+            };
+        }
+        Some(self.call(c, job))
+    }
+
+    fn call(&mut self, c: &mut Client, job: Job) -> Completion {
         let write = matches!(job, Job::Write { .. });
         let (ticket, error) = match job {
             Job::Refuse(_, t, _)
@@ -363,6 +435,7 @@ impl Writer {
             | Job::Missing(_, t, _)
             | Job::Read(_, t, _)
             | Job::FrontierFinish(_, t, _)
+            | Job::Resume(_, t, _)
             | Job::Write { ticket: t, .. }
             | Job::Open(_, t)
             | Job::Bind(_, t, _)
@@ -442,6 +515,10 @@ impl Writer {
                 Err(read::Failure::Refused(e)) => return answer(t, Err(&e)),
                 Err(read::Failure::Store(e)) => (t, e),
             },
+            Job::Resume(_, t, call) => match self.streams().resume(&call) {
+                Ok(result) => return Completion::Resumed(t, result),
+                Err(e) => (t, e),
+            },
             Job::Write {
                 ticket,
                 creating_key,
@@ -518,8 +595,7 @@ impl Writer {
             }
             _ => unreachable!("control in work queue"),
         };
-        self.failure = Some(error);
-        let _ = self.stop.take().unwrap().send(());
+        self.fail(error);
         let detail = FatalDetail {
             outcome: write.then_some(FatalOutcome::Unknown),
         };

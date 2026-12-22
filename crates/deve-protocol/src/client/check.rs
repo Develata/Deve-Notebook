@@ -316,7 +316,7 @@ impl Expected {
 fn progress<T>(items: &[T], next: &Option<Token>) -> bool {
     next.is_none() || !items.is_empty()
 }
-fn version(v: &Version) -> bool {
+pub(super) fn version(v: &Version) -> bool {
     (v.count <= 64) == v.heads.is_some()
         && v.heads.as_ref().is_none_or(|heads| {
             heads.len() == v.count as usize

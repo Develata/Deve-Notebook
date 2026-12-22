@@ -1,4 +1,5 @@
-//! One call at a time. The response borrows the last text until the next call.
+//! One call at a time; pushes that arrive meanwhile are staged. The response
+//! borrows the last text until the next call.
 use super::*;
 use crate::{
     parts::UploadPlan,
@@ -51,12 +52,66 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     async fn round(&mut self, payload: String) -> Result<Response<'_>, Failure> {
         let mut socket = self.socket.take().ok_or(Failure::State)?;
         self.text = None;
-        let text = socket.exchange(payload).await?;
-        let response = self.session.receive(self.text.insert(text))?;
+        let mut text = socket.exchange(payload).await?;
+        while self.session.staged(&text)? {
+            text = socket.message().await?;
+        }
+        let response = self
+            .session
+            .receive(self.text.insert(text))?
+            .ok_or(Failure::Protocol)?;
         if !self.session.closed() {
             self.socket = Some(socket);
         }
         Ok(response)
+    }
+
+    /// The next snapshot, commit or reset. Credit for staged parts is returned
+    /// on the way; an end's credit comes back with [Client::installed].
+    ///
+    /// Cancelling may leave an acknowledgement in flight, and then the socket
+    /// is abandoned; while only waiting for a push nothing is lost.
+    pub async fn next_event(&mut self) -> Result<Event, Failure> {
+        loop {
+            if let Some(event) = self.session.event() {
+                return Ok(event);
+            }
+            if let Some((subscription, consumed_message)) = self.session.streams.owed() {
+                let ack = Call::StreamAck(StreamAck {
+                    subscription,
+                    consumed_message,
+                    applied_cursor: None,
+                });
+                if let Response::Error(_) = self.call(&ack).await? {
+                    self.socket = None;
+                    return Err(Failure::Protocol);
+                }
+                self.session
+                    .streams
+                    .acked(subscription, consumed_message, false);
+                continue;
+            }
+            let socket = self.socket.as_mut().ok_or(Failure::State)?;
+            let text = socket.message().await?;
+            // With no call outstanding only a push is in order.
+            if !matches!(self.session.staged(&text), Ok(true)) {
+                self.socket = None;
+                return Err(Failure::Protocol);
+            }
+        }
+    }
+
+    /// Acknowledge a snapshot or commit as installed.
+    pub async fn installed(&mut self, done: &Installable) -> Result<Response<'_>, Failure> {
+        self.session
+            .streams
+            .acked(done.subscription, done.message, true);
+        let ack = Call::StreamAck(StreamAck {
+            subscription: done.subscription,
+            consumed_message: done.message,
+            applied_cursor: Some(done.cursor.clone()),
+        });
+        self.call(&ack).await
     }
 
     /// Send begin, every missing part, and finish. Return the first

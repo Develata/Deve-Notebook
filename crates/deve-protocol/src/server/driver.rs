@@ -1,14 +1,16 @@
 //! One future owns the reservation, codec and synchronous session.
-use super::{Answer, Context, Host, Input, Phase, Reservation, Session, SessionError, Ticket};
+use super::{
+    Answer, Context, Host, Input, Page, Phase, Reservation, Resumed, Session, SessionError, Ticket,
+};
 use crate::{
     limits::HostLimits,
     transport::{self, Event, Socket, ms},
 };
-use deve_model::{ActorId, wire::ErrorCode};
+use deve_model::{ActorId, wire::Error, wire::ErrorCode};
 use std::{future::poll_fn, task::Poll, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
-    sync::mpsc,
+    sync::{mpsc, watch},
     time::Instant,
 };
 
@@ -44,6 +46,10 @@ pub enum Completion {
     Bound(Ticket),
     /// One outstanding until Host::reply_free, including a suspended call's error.
     Answer(Answer),
+    /// A `stream.resume` judged. It counts as the one outstanding answer.
+    Resumed(Ticket, Result<Resumed, Box<Error<'static>>>),
+    /// A stream's push. It counts as the one outstanding answer.
+    Page(u32, Page),
     /// Stop input but continue accepting answers.
     Halt,
     /// Drain both slots, then send Close.
@@ -53,14 +59,31 @@ pub enum Completion {
 /// Engine end of the bounded completion channel.
 pub struct Sender(mpsc::Sender<Completion>);
 /// I/O end, consumed by [serve].
-pub struct Inbox(mpsc::Receiver<Completion>);
+pub struct Inbox {
+    completions: mpsc::Receiver<Completion>,
+    tip: Option<watch::Receiver<u64>>,
+}
+
+impl Inbox {
+    /// The last commit's number, which wakes streams that have caught up.
+    pub fn with_tip(mut self, tip: watch::Receiver<u64>) -> Self {
+        self.tip = Some(tip);
+        self
+    }
+}
 
 /// At most one suspended call (reads stop), one answer (until reply_free),
 /// one halt and one close can coexist, even before the first receiver poll.
 /// This includes a bind queued behind an ordinary call.
 pub fn channel() -> (Sender, Inbox) {
     let (tx, rx) = mpsc::channel(4);
-    (Sender(tx), Inbox(rx))
+    (
+        Sender(tx),
+        Inbox {
+            completions: rx,
+            tip: None,
+        },
+    )
 }
 
 impl Sender {
@@ -96,6 +119,12 @@ pub enum DriverError {
     Session(#[from] SessionError),
 }
 
+async fn changed(mut tip: watch::Receiver<u64>) -> Option<(u64, watch::Receiver<u64>)> {
+    tip.changed().await.ok()?;
+    let number = *tip.borrow_and_update();
+    Some((number, tip))
+}
+
 /// Write the fixed HTTP 503 without polling the reader. Use on failed admission.
 pub async fn reject(
     io: impl AsyncWrite + Unpin,
@@ -119,7 +148,11 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin, H: Host>(
     let _guard = reservation.codec_guard();
     let limits = reservation.limits().clone();
     let mut session = Session::new(reservation, context, host)?;
-    let mut rx = inbox.0;
+    let mut rx = inbox.completions;
+    let mut tip = inbox.tip.map(|mut rx| {
+        session.tip(*rx.borrow_and_update());
+        Box::pin(changed(rx))
+    });
     let mut socket = Socket::upgrade(io, &limits, true).await?;
     let start = Instant::now();
     let mut hello = Some(start + ms(limits.hello_ms));
@@ -133,6 +166,14 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin, H: Host>(
         if hello.is_some_and(|end| now >= end) {
             return Poll::Ready(Err(transport::Error::Timeout("hello").into()));
         }
+        while let Some(next) = tip.as_mut()
+            && let Poll::Ready(result) = next.as_mut().poll(cx)
+        {
+            tip = result.map(|(number, rx)| {
+                session.tip(number);
+                Box::pin(changed(rx))
+            });
+        }
         // Consume pending control messages before allowing another read.
         while !sent_close && close.is_none() && session.phase() != Phase::Closed {
             match rx.poll_recv(cx) {
@@ -144,6 +185,8 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin, H: Host>(
                     Completion::Answer(a) => {
                         session.reply(a).map_err(|_| SessionError::Unexpected)?
                     }
+                    Completion::Resumed(t, result) => session.resumed(t, result)?,
+                    Completion::Page(subscription, page) => session.page(subscription, page),
                     Completion::Halt => {
                         session.halt();
                         hello = None;
@@ -163,7 +206,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin, H: Host>(
             if sent_close {
                 return Poll::Ready(Ok(()));
             }
-            if let Some(text) = session.take_reply() {
+            if let Some(text) = session.take_reply().or_else(|| session.take_push()) {
                 socket.text(text)?;
                 progress = true;
             } else if let Some((code, reason)) = close.take().or_else(|| {

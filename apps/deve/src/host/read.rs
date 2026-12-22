@@ -500,6 +500,11 @@ impl Reads {
         }
     }
 
+    /// The wire form of a version a stream sends.
+    pub fn version(&mut self, version: &Frontier) -> Result<wire::Version, Failure> {
+        self.issue(None, Cow::Owned(version.clone()), &[])
+    }
+
     /// The wire form of a version this read returned.
     fn issue(
         &mut self,
@@ -607,7 +612,7 @@ fn op_position(position: &PagePosition) -> Option<OpPosition> {
     }
 }
 
-fn node_row(node: deve_core::Node) -> wire::Node<'static> {
+pub(super) fn node_row(node: deve_core::Node) -> wire::Node<'static> {
     wire::Node {
         id: node.id,
         parent: node.parent,

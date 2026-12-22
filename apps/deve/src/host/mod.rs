@@ -9,6 +9,7 @@ mod receipt;
 mod serve;
 mod settle;
 mod signals;
+mod stream;
 mod token;
 mod versions;
 mod write;
@@ -40,6 +41,9 @@ pub use versions::{
     HEADS_PER_PAGE, Held, NoSuchPage, VersionError, VersionLimits, Versions, fingerprint,
 };
 
+/// Provisional until part 9, which sets it from a measurement.
+const VIEW_BYTES_PROVISIONAL: u64 = 8 << 20;
+
 /// Inputs fixed for one host lifetime.
 #[derive(Clone)]
 pub struct Config {
@@ -62,6 +66,9 @@ pub struct Config {
     pub missing: MissingLimits,
     /// Issued versions and the size of a page.
     pub reads: ReadLimits,
+    /// Bytes of views the engine may keep between calls. Without them every
+    /// page of a stream replays its document.
+    pub view_budget: u64,
     /// Enable idle shutdown.
     pub spawned: bool,
     /// Continuous time without connections or work.
@@ -82,6 +89,7 @@ impl Config {
             limits: HostLimits::default(),
             missing: MissingLimits::default(),
             reads: ReadLimits::default(),
+            view_budget: VIEW_BYTES_PROVISIONAL,
             spawned: false,
             idle: Duration::from_secs(600),
             drain: Duration::from_secs(5),
@@ -130,6 +138,7 @@ pub enum Point {
     Dropped,
     Halt(u64),
     Answer(u64),
+    Page(u64),
     Bound(u64),
     Close(u64),
 }

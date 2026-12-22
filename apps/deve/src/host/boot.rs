@@ -3,6 +3,7 @@ use super::{
     engine::{HostClock, Worker},
     log::{Event, Log},
     serve, signals,
+    stream::MIN_WINDOW_BYTES,
 };
 use crate::{
     device::{DeviceKey, KeyStore},
@@ -65,6 +66,15 @@ fn check_limits(limits: &HostLimits) -> Result<(), RunError> {
             format_args!(
                 "message_bytes {} is below the {MIN_MESSAGE_BYTES} a receipt needs",
                 limits.wire.message_bytes
+            ),
+        ));
+    }
+    let window = limits.wire.window_min_bytes.min(limits.window_max_bytes);
+    if window < MIN_WINDOW_BYTES {
+        return Err(local_failure(
+            "limits",
+            format_args!(
+                "a window of {window} bytes is below the {MIN_WINDOW_BYTES} one push needs"
             ),
         ));
     }
@@ -172,7 +182,6 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
         challenge: Bytes32([0; 32]),
     };
     let (stop, _waiter) = signals::start(env.stop).map_err(|e| io_failure("signals::start", e))?;
-    // No optional resident views until a method needs them.
     let clock: HostClock = env.clock.into();
     let command_clock = clock.clone();
     #[cfg(feature = "testkit")]
@@ -185,7 +194,7 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
     let mut engine = Engine::new(
         store,
         &store_dir,
-        0,
+        config.view_budget,
         signer,
         Box::new(move || command_clock()),
     )
@@ -207,8 +216,17 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
         }
     };
     let reports = Some(log.clone());
-    let mut worker = Worker::start(engine, host_key, &config, clock, hooks.clone(), reports)
-        .map_err(|e| io_failure("Worker::start", e))?;
+    let instance = &context.instance.0;
+    let mut worker = Worker::start(
+        engine,
+        host_key,
+        &config,
+        instance,
+        clock,
+        hooks.clone(),
+        reports,
+    )
+    .map_err(|e| io_failure("Worker::start", e))?;
     let remove = |meta: Option<&std::fs::Metadata>| match meta {
         Some(meta) => endpoint::remove_if_same(&path, meta.dev(), meta.ino()),
         None => Ok(false),
