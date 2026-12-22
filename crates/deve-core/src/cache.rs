@@ -1,7 +1,7 @@
 //! Current and immutable branch replicas share one byte-budgeted LRU.
 
 use crate::events::{CommitEvent, Interest, RunEdits, ViewChanges, ViewDelta, tree_changes};
-use crate::read::{DocumentPage, Scope, document_page};
+use crate::read::{DocumentPage, ReadError, Scope, document_page};
 use crate::rope::Viewer;
 use crate::version::{self, ViewTarget};
 use deve_ledger::store::{
@@ -26,6 +26,22 @@ enum CacheKey {
 }
 
 use CacheKey::{Fixed, Live};
+
+/// Borrow the page's frontier for ledger queries. Only historical cache
+/// entries need to own it, and all entries from one page share one copy.
+pub(crate) struct ViewVersion<'a> {
+    frontier: &'a Frontier,
+    fixed: OnceCell<Arc<Frontier>>,
+}
+
+impl<'a> ViewVersion<'a> {
+    pub(crate) fn new(frontier: &'a Frontier) -> Self {
+        Self {
+            frontier,
+            fixed: OnceCell::new(),
+        }
+    }
+}
 
 enum Replica {
     Text(Box<TextView>, Option<Viewer>),
@@ -455,10 +471,11 @@ impl Views {
     fn read<T>(
         &mut self,
         cut: &ReadCut<'_>,
-        frontier: &Frontier,
+        version: &ViewVersion<'_>,
         key: Key,
         extract: impl FnOnce(&Replica) -> T,
     ) -> Result<T> {
+        let frontier = version.frontier;
         let heads = cut.heads(key.0.target(), key.1)?;
         // A read cut comes from this engine's writer prefix. Its closure is
         // a subset of that prefix. Covering all current R heads therefore
@@ -487,7 +504,8 @@ impl Views {
                 &self.load(cut, key, frontier, Frontier::root())?.replica,
             ));
         } else {
-            Fixed(key, Arc::new(frontier.clone()))
+            let shared = version.fixed.get_or_init(|| Arc::new(frontier.clone()));
+            Fixed(key, Arc::clone(shared))
         };
         // The fixed key itself proves the replica. Only live replicas
         // consume commits, and they all share the same applied prefix.
@@ -516,13 +534,13 @@ impl Views {
     pub(crate) fn document(
         &mut self,
         cut: &ReadCut<'_>,
-        frontier: &Frontier,
+        version: &ViewVersion<'_>,
         branch: BranchId,
         doc: DocId,
         start: usize,
         limit: usize,
-    ) -> Result<(DocumentPage, Option<usize>)> {
-        self.read(cut, frontier, (ViewTarget::Doc(doc), branch), |replica| {
+    ) -> std::result::Result<(DocumentPage, Option<usize>), ReadError> {
+        self.read(cut, version, (ViewTarget::Doc(doc), branch), |replica| {
             let Replica::Text(view, viewer) = replica else {
                 unreachable!("text entry")
             };
@@ -530,7 +548,8 @@ impl Views {
                 Some(viewer) => viewer.page(start, limit),
                 None => document_page(view, start, limit),
             }
-        })
+        })?
+        .ok_or(ReadError::PageCursorInvalid)
     }
 
     /// Borrow only with both the live prefix and the writer's R heads proven.
@@ -559,11 +578,11 @@ impl Views {
     pub(crate) fn tree<T>(
         &mut self,
         cut: &ReadCut<'_>,
-        frontier: &Frontier,
+        version: &ViewVersion<'_>,
         branch: BranchId,
         extract: impl FnOnce(&TreeView) -> T,
     ) -> Result<T> {
-        self.read(cut, frontier, (ViewTarget::Tree, branch), |replica| {
+        self.read(cut, version, (ViewTarget::Tree, branch), |replica| {
             let Replica::Tree(view) = replica else {
                 unreachable!("tree entry")
             };

@@ -2,13 +2,12 @@
 
 pub mod batch;
 use crate::{
-    identity_store::{Entry, IdentityStore},
+    identity_store::{CutError, Entry, IdentityStore, SeamError},
     root_signer::{CheckedBody, RootSignError, RootSigner},
 };
 use deve_ledger::store::{
-    StoreError,
     codec::{Detail, RequestKey},
-    identity::{Cut, Grants, IdentityError},
+    identity::{Cut, Grants},
 };
 use deve_model::{
     Frontier, Grant, IntentId, OpId, RepoId, Revocation, RevocationReason, SignerKey,
@@ -59,10 +58,10 @@ pub enum EntryError {
     Sign(#[from] RootSignError),
     /// The cut could not be read.
     #[error(transparent)]
-    Read(#[from] IdentityError),
+    Read(#[from] CutError),
     /// The store could not answer.
     #[error(transparent)]
-    Store(#[from] StoreError),
+    Store(#[from] SeamError),
     /// Invalid request structure.
     #[error(transparent)]
     Request(#[from] RequestError),

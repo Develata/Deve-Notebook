@@ -15,6 +15,7 @@ use deve_model::{
     request::{RequestForm, RequestV1},
 };
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// Repository identity, local instance and readable formats.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -126,6 +127,17 @@ impl Engine {
         let slice = self.store.deliver_product_slice(frames, limits, clock)?;
         self.after_commit(slice.commit.as_ref())?;
         Ok(slice)
+    }
+
+    /// Enables timing of anchor frontier checks on this engine. Off by default.
+    pub fn time_anchor_checks(&mut self, now: fn() -> Instant) {
+        self.store.time_anchor_checks(now);
+    }
+
+    /// Total check time in the last settlement, including wake-ups and rolled-back
+    /// trials. Returns None if timing is disabled or no check ran.
+    pub fn anchor_check_time(&self) -> Option<Duration> {
+        self.store.anchor_check_time()
     }
 
     /// Settles a signed entry.

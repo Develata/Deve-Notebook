@@ -5,7 +5,8 @@ mod record;
 use crate::{
     device::{DeviceKey, DeviceKeyError, KeyStore},
     drill::Verified,
-    identity_store::{Entry, IdentityStore, SubmitError},
+    identity_ipc::{HostError, HostPlace},
+    identity_store::{Entry, IdentityStore, Opener, SeamError, SubmitError},
     key_file::{Directory, LeftoverTemps, parent_directory},
     paper_card::PaperCard,
     root_file::{self, InitRootError, Passphrase, UnlockOptions},
@@ -14,8 +15,8 @@ use crate::{
 use deve_ledger::{
     Descriptor, key_is_valid,
     store::{
-        Clock, Options, Receipt, ReceiptState, RequestStatus, Settlement, Store, StoreError,
-        codec::RequestKey, identity::AuthorRead,
+        Clock, Receipt, ReceiptState, RequestStatus, Settlement, StoreError, codec::RequestKey,
+        identity::AuthorRead,
     },
 };
 use deve_model::{
@@ -29,6 +30,7 @@ use std::{
     io::{self, Read, Write},
     os::unix::{ffi::OsStrExt, fs::DirBuilderExt},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 // A realpath, the largest legal request and the record's fixed-size fields.
@@ -82,8 +84,30 @@ pub struct ChangedDevice {
     pub actor: ActorId,
     /// Verified grant operation.
     pub grant: OpId,
-    /// Status in the original namespace.
-    pub status: RequestStatus,
+    /// Whether that grant is admitted (P6, O4: the request's status is the
+    /// old key's to read). `None` when there is no device key, or no host
+    /// could be reached or could answer: the cause is not kept, and adopt
+    /// mode meets it again and reports it.
+    pub admitted: Option<bool>,
+}
+
+/// What an adopt found of the owner's old first-grant record (P6, O4).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OldRecord {
+    /// This configuration has no `init.request`.
+    Absent,
+    /// It has one that passes structure but fails the full check; the adoption
+    /// goes on without it.
+    Unreadable,
+    /// It passes the full check.
+    Verified {
+        /// The owner's person.
+        actor: ActorId,
+        /// The first grant's operation ID.
+        grant: OpId,
+        /// Whether that grant is admitted.
+        admitted: bool,
+    },
 }
 
 /// Completion of the selected mode.
@@ -110,6 +134,8 @@ pub enum Initialized {
         device: SignerKey,
         /// Current author read for this device.
         author: AuthorRead,
+        /// The old record's state, from the check made before the store.
+        old_record: OldRecord,
     },
 }
 
@@ -158,6 +184,18 @@ pub enum InitError {
     /// A storage error occurred.
     #[error(transparent)]
     Store(#[from] StoreError),
+    /// The host gave no answer.
+    #[error(transparent)]
+    Host(#[from] HostError),
+}
+
+impl From<SeamError> for InitError {
+    fn from(error: SeamError) -> Self {
+        match error {
+            SeamError::Store(error) => InitError::Store(error),
+            SeamError::Host(error) => InitError::Host(error),
+        }
+    }
 }
 
 fn checkpoint(_stage: &str) {
@@ -235,15 +273,12 @@ fn read_descriptor(bytes: &[u8]) -> Result<Descriptor, InitError> {
     })
 }
 
-fn open_existing<S: IdentityStore>(
-    path: &Path,
-    pin: RepoId,
-    opts: Options<'_>,
-    clock: Clock<'_>,
-) -> Result<S, InitError> {
-    S::open(path, pin, opts, clock).map_err(|e| match e {
-        StoreError::StoreMissing => InitError::LedgerLost,
-        StoreError::Io(io) if io.kind() == io::ErrorKind::NotFound => InitError::LedgerLost,
+fn open_existing<O: Opener>(opener: O, path: &Path, pin: RepoId) -> Result<O::Store, InitError> {
+    opener.open(path, pin).map_err(|e| match e {
+        SeamError::Store(StoreError::StoreMissing) => InitError::LedgerLost,
+        SeamError::Store(StoreError::Io(io)) if io.kind() == io::ErrorKind::NotFound => {
+            InitError::LedgerLost
+        }
         other => other.into(),
     })
 }
@@ -258,26 +293,31 @@ fn realpath(path: &Path) -> Result<PathBuf, InitError> {
     })
 }
 
-fn open_store<S: IdentityStore>(
+/// The store path, which must be the one the record names.
+fn recorded_instance(store: &Path, record: &Record) -> Result<PathBuf, InitError> {
+    let instance = realpath(store)?;
+    if instance.as_os_str().as_bytes() != record.instance {
+        return Err(InitError::InitInstanceMismatch);
+    }
+    Ok(instance)
+}
+
+fn open_store<O: Opener>(
+    opener: O,
     places: &Locations<'_>,
     record: Option<&Record>,
     adopt: bool,
     desc: Descriptor,
     pin: RepoId,
-    opts: Options<'_>,
-    clock: Clock<'_>,
-) -> Result<(S, PathBuf), InitError> {
+) -> Result<(O::Store, PathBuf), InitError> {
     if adopt {
         let instance = realpath(places.store)?;
-        return Ok((open_existing(places.store, pin, opts, clock)?, instance));
+        return Ok((open_existing(opener, places.store, pin)?, instance));
     }
     if let Some(record) = record {
-        let instance = realpath(places.store)?;
-        if instance.as_os_str().as_bytes() != record.instance {
-            return Err(InitError::InitInstanceMismatch);
-        }
+        let instance = recorded_instance(places.store, record)?;
         checkpoint("instance-checked");
-        let store: S = open_existing(places.store, pin, opts, clock)?;
+        let store = open_existing(opener, places.store, pin)?;
         if fs::canonicalize(places.store).ok().as_deref() != Some(instance.as_path()) {
             store.close()?;
             return Err(InitError::InitInstanceMismatch);
@@ -291,29 +331,45 @@ fn open_store<S: IdentityStore>(
     checkpoint("store-directory");
     File::open(parent_directory(places.store))?.sync_all()?;
     let instance = realpath(places.store)?;
-    let store = S::create(&instance, &desc, pin, opts, clock)?;
+    let store = opener.create(&instance, &desc, pin)?;
     checkpoint("store-open");
     Ok((store, instance))
 }
 
-/// Create or adopt using the production Store-backed seam.
+/// How `init` reaches the repository's host, and starts one when none answers.
+pub struct Launch<'a> {
+    /// The `deve` executable to start.
+    pub exe: &'a Path,
+    /// `None` uses the account's default.
+    pub runtime_dir: Option<&'a Path>,
+    /// The total time to reach a host.
+    pub deadline: Duration,
+}
+
+/// Create or adopt through the repository's host. This process holds no store.
 pub fn init(
     places: &Locations<'_>,
     mode: Mode<'_>,
     passphrase: Passphrase,
     unlock: UnlockOptions,
-    options: Options<'_>,
-    clock: Clock<'_>,
+    launch: Launch<'_>,
 ) -> Result<Initialized, InitError> {
-    run::<Store>(places, mode, passphrase, unlock, options, clock)
+    let host = HostPlace {
+        exe: launch.exe.to_owned(),
+        device_dir: places.device.to_owned(),
+        runtime_dir: launch.runtime_dir.map(Path::to_owned),
+        deadline: launch.deadline,
+    };
+    // The host stamps what it admits, so the seam's clock is not read.
+    run(host, places, mode, passphrase, unlock, &|| None)
 }
 
-pub(crate) fn run<S: IdentityStore>(
+pub(crate) fn run<O: Opener>(
+    opener: O,
     places: &Locations<'_>,
     mode: Mode<'_>,
     passphrase: Passphrase,
     unlock: UnlockOptions,
-    options: Options<'_>,
     clock: Clock<'_>,
 ) -> Result<Initialized, InitError> {
     let dir = Directory::open_or_create_private(places.config)?;
@@ -381,22 +437,66 @@ pub(crate) fn run<S: IdentityStore>(
         c"repo.descriptor",
         &[descriptor.root_key.0.as_slice(), &descriptor.nonce].concat(),
     )?;
-    let (mut store, instance) = open_store::<S>(
-        places,
-        record.as_ref(),
-        adopt,
-        descriptor,
-        repo,
-        options,
-        clock,
-    )?;
+    // The record's full check needs only the pin and the descriptor, so it
+    // runs before any store is reached, in both modes: with the device key
+    // missing no host can open the store, and the verified identifiers could
+    // otherwise never be reported (P6, "init and the identity commands").
+    // Create stops on a record that fails it. Adopt never does (P4b step 6,
+    // P6 O4): the answer then says that the old record could not be read.
+    // `Some(None)`: an adopt found a record that fails it.
+    let verified = match record.as_ref().map(|r| r.verified(repo, descriptor)) {
+        Some(Err(error)) if !adopt => return Err(error),
+        found => found.map(Result::ok),
+    };
+    // Another key's request cannot be read from a host, so a record under a
+    // missing or another key is answered here, with what a host can tell.
+    if let Some(record) = record.as_ref().filter(|_| !adopt)
+        && key != Some(record.entry.key().creating_key)
+    {
+        let (actor, grant) = verified.flatten().expect("create checked the record");
+        recorded_instance(places.store, record)?;
+        // Without the key no host is started.
+        let admitted = match key {
+            None => None,
+            Some(_) => match open_store(opener, places, Some(record), false, descriptor, repo) {
+                Ok((store, _)) => {
+                    let admitted = store.grant_admitted(grant).ok();
+                    // The report matters more than how the handle closed.
+                    let _ = store.close();
+                    admitted
+                }
+                Err(error @ (InitError::LedgerLost | InitError::InitInstanceMismatch)) => {
+                    return Err(error);
+                }
+                // No host can run.
+                Err(_) => None,
+            },
+        };
+        return Err(InitError::InitDeviceChanged(Box::new(ChangedDevice {
+            actor,
+            grant,
+            admitted,
+        })));
+    }
+    let (mut store, instance) =
+        open_store(opener, places, record.as_ref(), adopt, descriptor, repo)?;
     let result = (|| match mode {
         Mode::Adopt(_) => {
             let device = key.expect("adopt opened a device key");
+            let old_record = match verified {
+                None => OldRecord::Absent,
+                Some(None) => OldRecord::Unreadable,
+                Some(Some((actor, grant))) => OldRecord::Verified {
+                    actor,
+                    grant,
+                    admitted: store.grant_admitted(grant)?,
+                },
+            };
             Ok(Initialized::Adopted {
                 repo,
                 device,
                 author: store.author(device)?,
+                old_record,
             })
         }
         Mode::Create {
@@ -421,20 +521,17 @@ pub(crate) fn run<S: IdentityStore>(
                 record
             };
             checkpoint("record-published");
-            let (actor, grant) = record.verified(repo, descriptor)?;
+            let (actor, grant) = match verified.flatten() {
+                Some(ids) => ids,
+                // The record was made just now.
+                None => record.verified(repo, descriptor)?,
+            };
             let entry = &record.entry;
             let status = store.status(entry.key(), entry.digest())?;
             if let RequestStatus::Receipt(r) = &status
                 && !entry.matches(r)
             {
                 return Err(InitError::Settlement(Box::new(Settlement::RequestConflict)));
-            }
-            if key != Some(entry.key().creating_key) {
-                return Err(InitError::InitDeviceChanged(Box::new(ChangedDevice {
-                    actor,
-                    grant,
-                    status,
-                })));
             }
             let receipt = finish_first(&dir, &mut store, &root, presenter, entry, status, clock)?;
             checkpoint("settled");
@@ -528,6 +625,7 @@ fn finish_first(
         SubmitError::InitLedgerNotEmpty => InitError::InitLedgerNotEmpty,
         SubmitError::JournalCorrupt => InitError::InitRecordCorrupt,
         SubmitError::Store(e) => e.into(),
+        SubmitError::Host(e) => e.into(),
     })?;
     match outcome {
         Settlement::Receipt(r) if r.state == ReceiptState::Committed && entry.matches(&r) => Ok(r),

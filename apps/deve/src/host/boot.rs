@@ -140,8 +140,29 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
 
     pipe.send(PipeEvent::Opening);
     hooks.reached(Point::Opening);
-    let store =
-        Store::open(&store_dir, config.repo, env.options, &*env.clock).map_err(store_failure)?;
+    // Only `init` hands the host a descriptor, and only then may it publish a
+    // store. `create` checks the descriptor against the pin only when it
+    // publishes, and opens an existing store exactly as `open` does, so the
+    // binding is checked here first: a descriptor of another repository is
+    // refused whether or not a store exists.
+    let store = match &config.descriptor {
+        Some(descriptor)
+            if deve_ledger::repo_id(&descriptor.root_key, &descriptor.nonce) != config.repo =>
+        {
+            Err(StoreError::Descriptor(
+                deve_ledger::LedgerError::DescriptorMismatch,
+            ))
+        }
+        Some(descriptor) => Store::create(
+            &store_dir,
+            descriptor,
+            config.repo,
+            env.options,
+            &*env.clock,
+        ),
+        None => Store::open(&store_dir, config.repo, env.options, &*env.clock),
+    }
+    .map_err(store_failure)?;
     hooks.reached(Point::StoreOpened);
     let context = Context {
         repo: config.repo,
@@ -161,8 +182,6 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
     };
     #[cfg(not(feature = "testkit"))]
     let signer: Box<dyn deve_core::DeviceSigner + Send> = Box::new(device);
-    // Only `Env::tune_engine`, behind `testkit`, needs it mutable here.
-    #[cfg_attr(not(feature = "testkit"), allow(unused_mut))]
     let mut engine = Engine::new(
         store,
         &store_dir,
@@ -171,6 +190,8 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
         Box::new(move || command_clock()),
     )
     .map_err(store_failure)?;
+    // For the log's anchor report: two clock reads per check.
+    engine.time_anchor_checks(env.anchor_clock);
     #[cfg(feature = "testkit")]
     if let Some(tune) = env.tune_engine {
         tune(&mut engine);
@@ -185,7 +206,8 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
             return Err(StartFailure::from(Refusal::io(&path.with_extension("log"), e)).into());
         }
     };
-    let mut worker = Worker::start(engine, host_key, &config, clock, hooks.clone())
+    let reports = Some(log.clone());
+    let mut worker = Worker::start(engine, host_key, &config, clock, hooks.clone(), reports)
         .map_err(|e| io_failure("Worker::start", e))?;
     let remove = |meta: Option<&std::fs::Metadata>| match meta {
         Some(meta) => endpoint::remove_if_same(&path, meta.dev(), meta.ino()),

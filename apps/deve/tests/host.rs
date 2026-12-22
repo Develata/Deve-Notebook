@@ -797,6 +797,67 @@ impl Hooks for ChangeMode {
         }
     }
 }
+/// `init` hands the host the public descriptor: with it the host publishes a
+/// store that is not there yet, and only when it hashes to the pin (S1 §1).
+#[test]
+fn descriptor_creates_the_store_only_when_it_matches_the_pin() {
+    if !private() {
+        return;
+    }
+    let (dir, cfg) = fixture();
+    let mut fresh = cfg.clone();
+    fresh.store = dir.path().join("fresh");
+    fs::create_dir(&fresh.store).unwrap();
+    fs::set_permissions(&fresh.store, fs::Permissions::from_mode(0o700)).unwrap();
+    let ledger = fresh.store.join("ledger.redb");
+    let right = Descriptor {
+        root_key: deve_ledger::public_key(&[9; 32]),
+        nonce: [2; 16],
+    };
+    // No descriptor: an empty directory is a missing store, and stays empty.
+    failure(&fresh, Env::product().unwrap(), Code::StoreMissing, true);
+    assert!(!ledger.exists());
+    // A descriptor that does not hash to the pin creates nothing.
+    for wrong in [
+        Descriptor {
+            nonce: [3; 16],
+            ..right
+        },
+        Descriptor {
+            root_key: deve_ledger::public_key(&[8; 32]),
+            ..right
+        },
+    ] {
+        let mut bad = fresh.clone();
+        bad.descriptor = Some(wrong);
+        failure(&bad, Env::product().unwrap(), Code::StoreCorrupt, true);
+        assert!(!ledger.exists());
+    }
+    // The matching one publishes the store and serves it.
+    let mut good = fresh.clone();
+    good.descriptor = Some(right);
+    let run = Running::start(&good, Env::product().unwrap(), &[]);
+    run.until(Point::Ready);
+    run.finish();
+    assert!(ledger.exists());
+    open(&fresh).unwrap().close().unwrap();
+    // On a store that exists the same descriptor only opens it.
+    let run = Running::start(&good, Env::product().unwrap(), &[]);
+    run.until(Point::Ready);
+    run.finish();
+    // A descriptor of another repository is refused whether or not a store
+    // exists, and the existing store is left as it is.
+    let before = fs::read(&ledger).unwrap();
+    let mut stranger = fresh.clone();
+    stranger.descriptor = Some(Descriptor {
+        nonce: [3; 16],
+        ..right
+    });
+    failure(&stranger, Env::product().unwrap(), Code::StoreCorrupt, true);
+    assert_eq!(fs::read(&ledger).unwrap(), before);
+    open(&fresh).unwrap().close().unwrap();
+}
+
 #[test]
 fn recheck_before_publish() {
     if !private() {

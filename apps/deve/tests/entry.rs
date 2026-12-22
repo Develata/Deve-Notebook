@@ -6,7 +6,7 @@ use common::{
     host::{server_binary, signal},
     *,
 };
-use deve_ledger::store::Options;
+use deve_ledger::{Descriptor, store::Options};
 use deve_model::{code::Code, wire::*};
 use std::{
     fs, io,
@@ -400,6 +400,55 @@ fn spawned_survives_closed_stderr() {
     assert!(f.log().contains("connected id=1"));
     stop(&f, host, libc::SIGTERM, true);
     assert!(detached, "fd 2 still points at the launcher's pipe");
+}
+
+fn failed_code(reports: &[PipeEvent]) -> Code {
+    let Some(PipeEvent::Failed(failure)) = reports.last() else {
+        panic!("no failure report: {reports:?}")
+    };
+    failure.code
+}
+
+/// `--descriptor` is the public descriptor only `init` supplies: with it the
+/// product host publishes a missing store; without it, or with one that does
+/// not hash to the pin, nothing is created.
+#[test]
+fn cli_host_descriptor_creates_the_store() {
+    use deve_app::launch::descriptor_to_hex;
+    let ledger = |f: &Fixture| f.store.join("ledger.redb");
+    let f = Fixture::empty();
+    let hex = descriptor_to_hex(&descriptor());
+    assert_eq!(hex.len(), 96);
+    // No descriptor: a directory with no store is missing one.
+    let (_, reports) = failed(f.command(&["host", "--spawned"]));
+    assert_eq!(failed_code(&reports), Code::StoreMissing);
+    assert!(!ledger(&f).exists());
+    // A descriptor of the wrong shape never reaches the host.
+    for bad in [&hex[..95], "zz", ""] {
+        let out = f
+            .command(&["host", "--spawned", "--descriptor", bad])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty(), "{out:?}");
+    }
+    // A well-formed one that does not hash to the pin is refused, creating nothing.
+    let other = Descriptor {
+        nonce: [3; 16],
+        ..descriptor()
+    };
+    let (_, reports) = failed(f.command(&[
+        "host",
+        "--spawned",
+        "--descriptor",
+        &descriptor_to_hex(&other),
+    ]));
+    assert_eq!(failed_code(&reports), Code::StoreCorrupt);
+    assert!(!ledger(&f).exists());
+    // The right one publishes the store and serves it.
+    let host = ready_command(&f, f.command(&["host", "--spawned", "--descriptor", &hex]));
+    assert!(ledger(&f).exists());
+    stop(&f, host, libc::SIGTERM, false);
 }
 
 #[test]

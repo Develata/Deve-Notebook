@@ -1,6 +1,12 @@
 //! A single producer of completions per connection. Control messages bypass
 //! the reply slot, so a slow reader cannot block its own ReplyFree or Closed.
-use super::{Config, Hooks, Point, missing::Missing, receipt, settle};
+use super::{
+    Config, Hooks, Point,
+    log::Log,
+    missing::Missing,
+    read::{self, Reads},
+    receipt, settle,
+};
 use deve_core::{Engine, Session};
 use deve_ledger::store::{
     StoreError,
@@ -56,6 +62,8 @@ pub(super) enum Job {
     RequestDetail(u64, Ticket, RequestDetail),
     Refuse(u64, Ticket, Error<'static>),
     Missing(u64, Ticket, RequestMissing),
+    Read(u64, Ticket, read::Call),
+    FrontierFinish(u64, Ticket, Payload),
     Write {
         conn: u64,
         ticket: Ticket,
@@ -118,10 +126,12 @@ impl Worker {
         config: &Config,
         clock: HostClock,
         hooks: Arc<dyn Hooks>,
+        log: Option<Log>,
     ) -> io::Result<Self> {
         let (tx, rx) = mpsc::channel();
         let (stop, stopped) = oneshot::channel();
         let limits = config.missing;
+        let reads = Reads::new(config.reads).map_err(io::Error::other)?;
         let queue = Queue {
             repo: config.repo,
             tx,
@@ -136,8 +146,10 @@ impl Worker {
                 let mut writer = Writer {
                     engine,
                     missing: Missing::new(limits),
+                    reads,
                     clock,
                     host,
+                    log,
                     rx,
                     ring: VecDeque::new(),
                     activity,
@@ -206,8 +218,10 @@ impl Client {
 }
 
 struct Writer {
+    log: Option<Log>,
     clock: HostClock,
     missing: Missing,
+    reads: Reads,
     engine: Engine,
     host: SignerKey,
     rx: mpsc::Receiver<Job>,
@@ -299,6 +313,8 @@ impl Writer {
             | Job::Bind(id, ..)
             | Job::Refuse(id, ..)
             | Job::Missing(id, ..)
+            | Job::Read(id, ..)
+            | Job::FrontierFinish(id, ..)
             | Job::Write { conn: id, .. } => {
                 self.client(id).jobs.push_back(job);
             }
@@ -345,6 +361,8 @@ impl Writer {
             | Job::RequestStatus(_, t, _)
             | Job::RequestDetail(_, t, _)
             | Job::Missing(_, t, _)
+            | Job::Read(_, t, _)
+            | Job::FrontierFinish(_, t, _)
             | Job::Write { ticket: t, .. }
             | Job::Open(_, t)
             | Job::Bind(_, t, _)
@@ -394,6 +412,36 @@ impl Writer {
                 let result = self.missing.page(key, page).map(Reply::RequestMissing);
                 return answer(t, result.as_ref());
             }
+            Job::Read(_, mut t, call) => {
+                let mut shrink = 0;
+                loop {
+                    let outcome = self.reads.run(&mut self.engine, &call, shrink);
+                    let sent = match outcome {
+                        Ok(reply) => t.answer(Ok(&reply)),
+                        Err(read::Failure::Refused(e)) => t.answer(Err(&e)),
+                        Err(read::Failure::Store(e)) => break (t, e),
+                    };
+                    match sent {
+                        Ok(answer) => return Completion::Answer(answer),
+                        // Asked again for half as much: a refusal can be too large
+                        // as well, with the candidates of an ambiguous path.
+                        Err(back) if self.reads.can_shrink(&call, shrink) => {
+                            t = back;
+                            shrink += 1;
+                        }
+                        // One unit, and the answer still does not fit beside its
+                        // versions: the wire document's last word on a read.
+                        Err(back) => {
+                            return answer(back, Err(&Error::ResourceExhaustedVersions(Empty {})));
+                        }
+                    }
+                }
+            }
+            Job::FrontierFinish(_, t, payload) => match self.reads.register(&payload) {
+                Ok(reply) => return answer(t, Ok(&reply)),
+                Err(read::Failure::Refused(e)) => return answer(t, Err(&e)),
+                Err(read::Failure::Store(e)) => (t, e),
+            },
             Job::Write {
                 ticket,
                 creating_key,
@@ -413,8 +461,10 @@ impl Writer {
                 let mut writer = settle::Writer {
                     engine: &mut self.engine,
                     missing: &mut self.missing,
+                    reads: &mut self.reads,
                     clock: &*self.clock,
                     session: c.session.as_ref().expect("hello before write"),
+                    log: self.log.as_ref(),
                 };
                 let key = RequestKey {
                     creating_key,

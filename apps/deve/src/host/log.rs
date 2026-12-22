@@ -3,12 +3,14 @@ use crate::{
     endpoint::{CheckedDirectory, SocketName},
     key_file::uid,
 };
+use deve_model::wire::RequestId;
 use std::{
     ffi::CString,
     fs::{File, Permissions},
     io::{self, Seek, Write},
     os::unix::fs::{MetadataExt, PermissionsExt},
     sync::{Arc, Mutex, OnceLock, Weak},
+    time::Duration,
 };
 
 const BOUND: usize = 256 * 1024;
@@ -16,6 +18,7 @@ struct Sink {
     file: File,
     bytes: usize,
 }
+#[derive(Clone)]
 pub(super) struct Log(Arc<Mutex<Sink>>);
 
 // Only the entry installs a hook, for one host per process. Independent
@@ -53,6 +56,19 @@ pub(super) enum Event {
     CloseFailed,
     StoreFailed,
     PublishFailed,
+    /// The anchor checks of one settlement took long (S1 §11): their total.
+    AnchorCheck {
+        request: RequestId,
+        total: Duration,
+    },
+}
+
+struct Hex<'a>(&'a [u8]);
+
+impl std::fmt::Display for Hex<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
+    }
 }
 
 impl Log {
@@ -98,6 +114,11 @@ impl Log {
             CloseFailed => sink.line(format_args!("close_failed")),
             StoreFailed => sink.line(format_args!("store_failed")),
             PublishFailed => sink.line(format_args!("publish_failed")),
+            AnchorCheck { request, total } => sink.line(format_args!(
+                "anchor_check request={} total_ms={}",
+                Hex(&request),
+                total.as_millis()
+            )),
         };
     }
 }

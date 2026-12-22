@@ -3,6 +3,7 @@
 use crate::ReadError;
 use deve_ledger::store::{AdmittedHeader, AdmittedKind, ReadCut, StoreError};
 use deve_model::{BranchId, Frontier, NodeId, NodeKind, Op, OpId, Payload, Target};
+use std::borrow::Cow;
 
 /// A version selector. The connection resolves frontier references before calling core.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -94,23 +95,23 @@ fn anchor_frontier(
         return Err(ReadError::UnknownAnchor);
     };
     if branch.is_some_and(|b| b != op.branch) {
-        return Err(ReadError::AnchorBranchMismatch);
+        return Err(ReadError::AnchorBranchMismatch(op.branch));
     }
     Ok(anchor.frontier)
 }
 
-pub(crate) fn repository_version(
+pub(crate) fn repository_version<'v>(
     cut: &ReadCut<'_>,
-    at: &At,
+    at: &'v At,
     governance_only: bool,
-) -> Result<Frontier, ReadError> {
+) -> Result<Cow<'v, Frontier>, ReadError> {
     match at {
-        At::Tip => Ok(repository_heads(cut, None, governance_only)?),
+        At::Tip => Ok(Cow::Owned(repository_heads(cut, None, governance_only)?)),
         At::Frontier(f) => {
             check_frontier(cut, f, None)?;
-            Ok(f.clone())
+            Ok(Cow::Borrowed(f))
         }
-        At::Anchor(id) => anchor_frontier(cut, *id, None),
+        At::Anchor(id) => anchor_frontier(cut, *id, None).map(Cow::Owned),
     }
 }
 
@@ -170,19 +171,35 @@ fn replay(
     Ok(heads.into_iter().collect())
 }
 
+/// Visit visible creations, including documents no longer placed in the tree.
+/// The caller tests membership in its version using the page's shared query.
+pub(crate) fn visit_documents(
+    cut: &ReadCut<'_>,
+    branch: BranchId,
+    mut visit: impl FnMut(NodeId) -> deve_ledger::store::Result<()>,
+) -> deve_ledger::store::Result<()> {
+    cut.visit_history(Target::Tree, None, |_, id| {
+        let h = header(cut, id)?;
+        if h.creates == Some(NodeKind::Doc) && visible_header(&h, branch) {
+            visit(NodeId(id.0))?;
+        }
+        Ok(true)
+    })
+}
+
 pub(crate) fn branch_tip(
     cut: &ReadCut<'_>,
     branch: BranchId,
-    doc: Option<NodeId>,
+    docs: impl IntoIterator<Item = NodeId>,
     all: bool,
 ) -> deve_ledger::store::Result<Frontier> {
-    scope_heads(cut, branch, doc, all, None)
+    scope_heads(cut, branch, docs, all, None)
 }
 
 fn scope_heads(
     cut: &ReadCut<'_>,
     branch: BranchId,
-    doc: Option<NodeId>,
+    docs: impl IntoIterator<Item = NodeId>,
     all: bool,
     frontier: Option<&Frontier>,
 ) -> deve_ledger::store::Result<Frontier> {
@@ -198,30 +215,23 @@ fn scope_heads(
             None => cut.heads(target, branch),
         };
     let tree = target_heads(Target::Tree, &mut query)?;
-    if !all && doc.is_none() {
+    let mut docs = docs.into_iter().peekable();
+    if !all && docs.peek().is_none() {
         return Ok(tree);
     }
     let mut heads: Vec<_> = tree.iter().copied().collect();
-    if let Some(doc) = doc {
+    for doc in docs {
         heads.extend(target_heads(Target::Doc(doc), &mut query)?.iter().copied());
     }
     if all {
-        cut.visit_history(Target::Tree, None, |_, id| {
-            let header = header(cut, id)?;
-            if header.creates == Some(NodeKind::Doc)
-                && visible_header(&header, branch)
-                && match &mut query {
-                    Some(q) => q.contains(id)? == Some(true),
-                    None => true,
-                }
+        visit_documents(cut, branch, |doc| {
+            if let Some(q) = &mut query
+                && q.contains(OpId(doc.0))? != Some(true)
             {
-                heads.extend(
-                    target_heads(Target::Doc(NodeId(id.0)), &mut query)?
-                        .iter()
-                        .copied(),
-                );
+                return Ok(());
             }
-            Ok(true)
+            heads.extend(target_heads(Target::Doc(doc), &mut query)?.iter().copied());
+            Ok(())
         })?;
     }
     maximal(cut, &heads.into_iter().collect())
@@ -231,18 +241,18 @@ pub(crate) fn branch_version(
     cut: &ReadCut<'_>,
     at: &At,
     branch: BranchId,
-    doc: Option<NodeId>,
+    docs: impl IntoIterator<Item = NodeId>,
     all: bool,
 ) -> Result<Frontier, ReadError> {
     match at {
-        At::Tip => Ok(branch_tip(cut, branch, doc, all)?),
+        At::Tip => Ok(branch_tip(cut, branch, docs, all)?),
         At::Frontier(f) => {
             check_frontier(cut, f, Some(branch))?;
-            Ok(scope_heads(cut, branch, doc, all, Some(f))?)
+            Ok(scope_heads(cut, branch, docs, all, Some(f))?)
         }
         At::Anchor(id) => {
             let f = anchor_frontier(cut, *id, Some(branch))?;
-            Ok(scope_heads(cut, branch, doc, all, Some(&f))?)
+            Ok(scope_heads(cut, branch, docs, all, Some(&f))?)
         }
     }
 }

@@ -209,6 +209,11 @@ fn entry() {
             report(PipeEvent::Failed(failure(Code::SchemaUnsupported)));
             println!("bad json");
         }
+        // Takes a moment to exit after its report, as a host may.
+        "lingers" => {
+            report(PipeEvent::Failed(failure(Code::StoreIo)));
+            thread::sleep(ms(100));
+        }
         "locked" | "locked_full" => {
             report(PipeEvent::Failed(failure(Code::StoreLocked)));
             if role == "locked_full" {
@@ -652,6 +657,21 @@ fn failure_during_a_stalled_upgrade() {
     assert_eq!(error, failure(Code::SchemaUnsupported));
     assert_eq!(count.get(), 1);
     assert!(start.elapsed() < ms(1800));
+}
+
+#[test]
+fn a_host_that_refused_is_reaped() {
+    let (dir, cfg) = fixture();
+    let (env, count) = script(dir.path(), &["lingers"]);
+    let Err(StartError::Failed { failure: error, .. }) =
+        runtime().block_on(launch::start(cfg, env))
+    else {
+        panic!("missing child failure")
+    };
+    assert_eq!(error, failure(Code::StoreIo));
+    assert_eq!(count.get(), 1);
+    // No zombie: there is no child left to wait for.
+    reaped(dir.path(), 1);
 }
 
 #[test]

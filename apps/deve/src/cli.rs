@@ -14,7 +14,7 @@ use std::{
         unix::ffi::{OsStrExt, OsStringExt},
     },
     path::PathBuf,
-    process::{self, ExitCode},
+    process::ExitCode,
     sync::Arc,
     time::Duration,
 };
@@ -28,15 +28,6 @@ fn pin(text: &str) -> Result<RepoId, &'static str> {
         *byte = u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap();
     }
     Ok(RepoId(bytes))
-}
-
-fn hex(repo: RepoId) -> String {
-    use std::fmt::Write;
-    let mut text = String::with_capacity(64);
-    for byte in repo.0 {
-        write!(text, "{byte:02x}").unwrap();
-    }
-    text
 }
 
 fn target(name: &'static str) -> Command {
@@ -80,12 +71,24 @@ fn parse() -> Action {
         .subcommand_required(true)
         .disable_help_subcommand(true)
         .subcommand(
-            target("host").about("Serve a local store").arg(
-                Arg::new("spawned")
-                    .long("spawned")
-                    .action(ArgAction::SetTrue)
-                    .help("Report startup on stdout and exit when idle"),
-            ),
+            target("host")
+                .about("Serve a local store")
+                .arg(
+                    Arg::new("spawned")
+                        .long("spawned")
+                        .action(ArgAction::SetTrue)
+                        .help("Report startup on stdout and exit when idle"),
+                )
+                .arg(
+                    Arg::new("descriptor")
+                        .long("descriptor")
+                        .value_name("HEX")
+                        .value_parser(launch::descriptor_from_hex)
+                        .help(
+                            "Create the store if none exists: the repository's public \
+                             descriptor (root public key and nonce), 96 hex digits",
+                        ),
+                ),
         )
         .subcommand(
             Command::new("repo").subcommand_required(true).subcommand(
@@ -106,6 +109,9 @@ fn parse() -> Action {
         ("host", args) => {
             let mut cfg = config(args);
             cfg.spawned = args.get_flag("spawned");
+            cfg.descriptor = args
+                .get_one::<deve_ledger::Descriptor>("descriptor")
+                .copied();
             Action::Host(cfg)
         }
         ("repo", args) => {
@@ -239,19 +245,7 @@ fn status(cfg: host::Config, deadline: Duration) -> Result<(), String> {
     let mut config = launch::Config::new(cfg.repo, Bytes(instance), uid, deadline);
     config.runtime_dir = cfg.runtime_dir.clone();
     let env = launch::Env {
-        child: Box::new(move || {
-            let mut cmd = process::Command::new(&exe);
-            cmd.args(["host", "--spawned", "--store"])
-                .arg(&cfg.store)
-                .arg("--repo")
-                .arg(hex(cfg.repo))
-                .arg("--device-dir")
-                .arg(&cfg.device_dir);
-            if let Some(dir) = &cfg.runtime_dir {
-                cmd.arg("--runtime-dir").arg(dir);
-            }
-            cmd
-        }),
+        child: Box::new(move || launch::host_command(&exe, &cfg)),
     };
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -276,7 +270,7 @@ fn status(cfg: host::Config, deadline: Duration) -> Result<(), String> {
             writeln!(
                 io::stdout(),
                 "repo: {}\ninstance: {}\nstate: {state}\nreadable_versions: {:?}",
-                hex(status.repo),
+                launch::repo_to_hex(status.repo),
                 path.replace('\n', "\\n").replace('\r', "\\r"),
                 status.readable_versions
             )
