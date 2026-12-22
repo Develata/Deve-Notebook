@@ -467,6 +467,23 @@ impl History {
         id
     }
 
+    /// The capabilities that the op `i` needs on its branch.
+    pub fn needs(&self, i: Ix) -> Caps {
+        rights::needs(self, self.op(i), self.adopted(i), self.covers(i))
+    }
+
+    pub fn held(&self, actor: Actor, branch: Branch) -> Caps {
+        (self.rights)(actor, branch)
+    }
+
+    /// The proposal that a receipt adopts from.
+    pub fn source(&self, i: Ix) -> Option<Branch> {
+        match &self.op(i).kind {
+            Kind::Receipt(receipt) => Some(receipt.source),
+            _ => None,
+        }
+    }
+
     /// Removes the newest op.
     pub fn pop(&mut self) {
         let op = self.ops.pop().expect("an op to remove");

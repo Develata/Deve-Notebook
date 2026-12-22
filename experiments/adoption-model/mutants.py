@@ -30,15 +30,30 @@ MUTANTS = {
     "reverts-decided-last": ("src/judge.rs", "for c in s.iter().rev() {", "for c in s.iter() {", "agreement"),
     "undo-covers-concurrent-ops": ("src/judge.rs", "self.keyed(replay_past, *key)", "self.keyed(self.all(), *key)", "agreement"),
     "undo-covers-control-ops": ("src/judge.rs", "s.filter(|o| self.op(o).is_primary() && self.op(o).key() == key)", "s.filter(|o| self.op(o).key() == key)", "agreement"),
+    "undo-covers-what-the-replica-holds": ("src/judge.rs", "_ => undone |= self.covers(c),", "Kind::Undo { key } => undone |= self.keyed(s, *key),\n                _ => {}", "agreement"),
     # Tree.
     "moves-by-id-only": ("src/judge.rs", "(self.derived[i].lamport, self.op(i).id)", "self.op(i).id", "agreement"),
     "cycles-allowed": ("src/judge.rs", "if !is_within(&tree, *parent, node) {", "if *parent != node {", "agreement"),
     "nodes-known-from-anywhere": ("src/judge.rs", "check_move(self, *child, *parent, replay_past)?", "check_move(self, *child, *parent, self.all())?", "agreement"),
+    # Receipts and views.
+    "receipts-need-no-closure": ("src/judge.rs", "if set.iter().all(closed) {", "if set.iter().all(closed) || !set.is_empty() {", "controls"),
+    "receipts-adopt-the-past": ("src/judge.rs", "Ok(set)\n", "Ok(self.closure(set).filter(on_source))\n", "controls"),
+    "adoption-needs-no-undo-level": ("src/rights.rs", "Caps::ADOPT.and(highest_edge(h, op.author, reaching))", "Caps::ADOPT.and(highest_edge(h, op.author, reaching - reaching))", "controls"),
+    # Status and detectors.
+    "declined-without-a-receipt": ("src/review.rs", "if !adopted {", "if !adopted && self.live_declines(p, v).is_empty() {", "controls"),
+    "controls-report-disputes": ("src/review.rs", "Self::R1 | Self::R2 => false,", "Self::R1 => false,\n            Self::R2 => true,", "controls"),
+    # Properties.
+    "p3-counts-every-reviewer-as-a-witness": ("src/properties.rs", "approving.filter(|z| self.t.h.past(z).has(m))", "approving.filter(|z| z != m)", "controls"),
+    "p4-ignores-how-often": ("src/properties.rs", "if times != usize::from(!hidden) {", "if (times > 0) == hidden {", "controls"),
+    "p4-ignores-copies": ("src/properties.rs", "self.t.h.op(i).is_primary() && self.t.role(i) == Role::Agent;", "self.t.h.op(i).is_primary() && self.t.h.op(i).author == AGENT;", "controls"),
+    "p7-compares-the-signed-op-with-itself": ("src/properties.rs", "signed.filter(|&z| self.main != self.t.h.main(self.t.h.past_plus(z)))", "signed.filter(|&z| self.t.h.main(self.t.h.past_plus(z)) != self.t.h.main(self.t.h.past(z).with(z)))", "controls"),
+    "p9-counts-copies-on-main": ("src/properties.rs", "order.retain(|c| self.t.h.op(c.op).branch == branch);", "order.retain(|c| self.v.has(c.op) && self.t.h.op(c.op).branch.0 <= branch.0);", "controls"),
 }
 
 
-def run(name, target):
-    file, old, new, test = MUTANTS[name]
+def run(file, old, new, test, target):
+    """The tests that fail once `old` is `new`. With `old == new`, the
+    baseline."""
     with tempfile.TemporaryDirectory() as tmp:
         copy = pathlib.Path(tmp) / "adoption-model"
         shutil.copytree(HERE, copy, ignore=shutil.ignore_patterns("target", "__pycache__"))
@@ -46,28 +61,34 @@ def run(name, target):
         manifest.write_text(manifest.read_text().replace("../../crates", str(CRATES)))
         path = copy / file
         source = path.read_text()
-        assert source.count(old) == 1, f"{name}: the text to replace occurs {source.count(old)} times"
+        assert source.count(old) == 1, f"{old!r} occurs {source.count(old)} times in {file}"
         path.write_text(source.replace(old, new))
         command = ["cargo", "test", "--locked", "--offline", "--test", test, "--target-dir", str(target), "--", "--test-threads=4"]
         try:
             done = subprocess.run(command, cwd=copy, capture_output=True, text=True, timeout=300)
         except subprocess.TimeoutExpired:
-            return "caught: no end within 300 s"
+            return ["no end within 300 s"]
     if "could not compile" in done.stderr:
-        sys.exit(f"{name} does not compile:\n{done.stderr[-3000:]}")
-    failed = re.findall(r"^test (\S+) \.\.\. FAILED", done.stdout, re.M)
-    return f"caught by {', '.join(sorted(failed))}" if failed else "NOT CAUGHT"
+        sys.exit(f"{new!r} does not compile:\n{done.stderr[-3000:]}")
+    if done.returncode == 0:
+        return []
+    return sorted(re.findall(r"^test (\S+) \.\.\. FAILED", done.stdout, re.M)) or ["no test ran"]
 
 
 def main():
     names = sys.argv[1:] or list(MUTANTS)
     # Kept between runs, inside the ignored target directory.
     target = HERE / "target" / "mutants"
+    # A mutant is caught only by a test that passes without it.
+    for test in sorted({MUTANTS[name][3] for name in names}):
+        failed = run("src/lib.rs", "pub mod judge;", "pub mod judge;", test, target)
+        if failed:
+            sys.exit(f"{test} fails without a mutant: {', '.join(failed)}")
     missed = 0
     for name in names:
-        verdict = run(name, target)
-        missed += verdict == "NOT CAUGHT"
-        print(f"{name}: {verdict}", flush=True)
+        failed = run(*MUTANTS[name], target)
+        missed += not failed
+        print(f"{name}: {'caught by ' + ', '.join(failed) if failed else 'NOT CAUGHT'}", flush=True)
     sys.exit(f"{missed} of {len(names)} mutants were not caught" if missed else 0)
 
 

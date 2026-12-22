@@ -1,0 +1,238 @@
+//! What signed facts say about a review: status, approvers and the dispute
+//! detector (DESIGN.md §5.1). Nothing here reads a ghost.
+
+use crate::judge::History;
+use crate::op::{Actor, Ix, Kind, MAIN, Set};
+use crate::rights;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub enum Design {
+    /// Control: approver-generated ops with a source map (`bd9c99359`).
+    R1,
+    /// Control: reuse only, with decline edits under the receipt's intent
+    /// (`ffba41f8a`).
+    R2,
+}
+
+impl Design {
+    /// r1 and r2 name no detector. A dispute there is silent.
+    pub fn has_detectors(self) -> bool {
+        match self {
+            Self::R1 | Self::R2 => false,
+        }
+    }
+}
+
+/// The smallest thing a reviewer can decide on: one character of an insert,
+/// one target of a delete, a move, or a control op.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct Piece {
+    pub op: Ix,
+    pub k: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Status {
+    Pending,
+    Declined(Vec<Actor>),
+    Adopted,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Approvers {
+    pub who: Vec<Actor>,
+    /// No single approving op showed the piece as it is now.
+    pub joint: bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct Review<'a> {
+    pub h: &'a History,
+    pub design: Design,
+}
+
+impl Review<'_> {
+    pub fn pieces(&self, op: Ix) -> impl Iterator<Item = Piece> + use<> {
+        let n = match &self.h.op(op).kind {
+            Kind::Insert { text, .. } => text.chars().count(),
+            Kind::Delete { .. } => self.h.targets(op).len(),
+            _ => 1,
+        };
+        (0..n).map(move |k| Piece { op, k })
+    }
+
+    /// Whether the op `d` declines `p`, whatever its state.
+    fn declines(&self, d: Ix, p: Piece) -> bool {
+        match self.design {
+            Design::R1 => false,
+            Design::R2 => {
+                self.h.refused_by(d).has(p.op)
+                    && match &self.h.op(d).kind {
+                        Kind::Delete { .. } => {
+                            let targets = self.h.targets(d);
+                            targets.iter().any(|c| (c.op, c.k) == (p.op, p.k))
+                        }
+                        _ => true,
+                    }
+            }
+        }
+    }
+
+    /// The live declines of `p` in `view`.
+    fn live_declines(&self, p: Piece, view: Set) -> Set {
+        let declines = view.filter(|d| self.declines(d, p));
+        if declines.is_empty() {
+            return declines;
+        }
+        let state = self.h.state(view);
+        declines
+            .filter(|d| state.effective.has(d) || self.h.op(d).is_primary() && !state.undone.has(d))
+    }
+
+    /// Whether a live decline in `view` refuses `p`.
+    pub fn is_declined_in(&self, p: Piece, view: Set) -> bool {
+        !self.live_declines(p, view).is_empty()
+    }
+
+    /// The generated ops of `v` that stand for the op `source`.
+    pub fn stand_ins(&self, source: Ix, v: Set) -> Set {
+        let mut found = Set::EMPTY;
+        for r in self.h.receipts(v).iter() {
+            if let Kind::Receipt(receipt) = &self.h.op(r).kind {
+                let of = receipt.generated.iter().filter(|(_, s)| *s == source);
+                found |= of.map(|(op, _)| *op).collect();
+            }
+        }
+        found
+    }
+
+    /// Whether `p` has its effect on `MAIN` at `v`.
+    pub fn acts(&self, p: Piece, v: Set) -> bool {
+        let view = self.h.view(v, MAIN);
+        let state = self.h.state(view);
+        let in_force = |o: Ix| {
+            view.has(o)
+                && if self.h.op(o).is_control() {
+                    state.effective.has(o)
+                } else {
+                    !state.undone.has(o)
+                }
+        };
+        in_force(p.op) && self.live_declines(p, view).is_empty()
+            || self.stand_ins(p.op, v).iter().any(in_force)
+    }
+
+    pub fn status(&self, p: Piece, v: Set) -> Status {
+        let mut receipts = self.h.receipts(v).iter();
+        let adopted = receipts.any(|r| self.h.adopted(r).has(p.op));
+        if !adopted {
+            return if self.stand_ins(p.op, v).is_empty() {
+                Status::Pending
+            } else {
+                Status::Adopted
+            };
+        }
+        let live = self.live_declines(p, self.h.view(v, MAIN));
+        if live.is_empty() {
+            Status::Adopted
+        } else {
+            Status::Declined(self.authors(live))
+        }
+    }
+
+    fn authors(&self, ops: Set) -> Vec<Actor> {
+        let mut who: Vec<Actor> = ops.iter().map(|i| self.h.op(i).author).collect();
+        who.sort_unstable();
+        who.dedup();
+        who
+    }
+
+    /// The approving ops of `v`: receipts, and what the `ADOPT` rule names.
+    pub fn approving(&self, v: Set) -> Set {
+        v.filter(|z| {
+            let op = self.h.op(z);
+            op.is_receipt() || op.is_control() && rights::restores(self.h, op, self.covers(z))
+        })
+    }
+
+    fn covers(&self, z: Ix) -> Set {
+        match self.h.op(z).kind {
+            Kind::Undo { .. } => self.h.covers(z),
+            _ => Set::EMPTY,
+        }
+    }
+
+    pub fn keeps(&self, z: Ix, p: Piece) -> bool {
+        self.acts(p, self.h.past_plus(z))
+    }
+
+    pub fn refuses(&self, z: Ix, p: Piece) -> bool {
+        matches!(self.status(p, self.h.past_plus(z)), Status::Declined(_))
+    }
+
+    /// Whether the control op `o` was signed to hide `p`: an `Undo` that
+    /// covers it, or a `Revert` of something that shows it.
+    fn hides(&self, o: Ix, p: Piece) -> bool {
+        match &self.h.op(o).kind {
+            Kind::Undo { .. } => self.h.covers(o).has(p.op),
+            Kind::Revert { targets } => targets.iter().any(|t| self.shows(t, p)),
+            _ => false,
+        }
+    }
+
+    /// Whether the control op `o` cancels something that hides `p`: a
+    /// `Revert` of it, or an `Undo` of a decline edit.
+    fn shows(&self, o: Ix, p: Piece) -> bool {
+        match &self.h.op(o).kind {
+            Kind::Undo { .. } => self.h.covers(o).iter().any(|d| self.declines(d, p)),
+            Kind::Revert { targets } => targets.iter().any(|t| self.hides(t, p)),
+            _ => false,
+        }
+    }
+
+    /// Whether the approving op `z` *releases* `p`.
+    pub fn releases(&self, z: Ix, p: Piece) -> bool {
+        let new = match &self.h.op(z).kind {
+            Kind::Receipt(receipt) => {
+                let rewrites = |&(_, source): &(Ix, Ix)| source == p.op;
+                if receipt.generated.iter().any(rewrites) {
+                    return true;
+                }
+                self.h.adopted(z) - self.h.view(self.h.past(z), MAIN)
+            }
+            _ => Set::one(z),
+        };
+        new.has(p.op) || new.iter().any(|o| self.shows(o, p))
+    }
+
+    /// The approvers of a piece that acts at `v`.
+    pub fn approvers(&self, p: Piece, v: Set) -> Approvers {
+        let approving = self.approving(v);
+        let releasing = approving.filter(|z| self.releases(z, p));
+        let refused_later = |z: Ix| {
+            let later = approving.filter(|o| self.h.past(o).has(z));
+            later.iter().any(|o| self.refuses(o, p))
+        };
+        let single = releasing.filter(|z| self.keeps(z, p) && !refused_later(z));
+        let joint = single.is_empty();
+        let who = self.authors(if joint { releasing } else { single });
+        Approvers { who, joint }
+    }
+
+    /// `M(p, v)`: the newest approving ops that decide on `p`.
+    pub fn deciding(&self, p: Piece, v: Set) -> Set {
+        let decides = |z| self.keeps(z, p) || self.refuses(z, p);
+        self.h.heads(self.approving(v).filter(decides))
+    }
+
+    /// The dispute detector.
+    pub fn disputed(&self, p: Piece, v: Set) -> bool {
+        if !self.design.has_detectors() {
+            return false;
+        }
+        let deciding = self.deciding(p, v);
+        let kept = deciding.iter().any(|z| self.keeps(z, p));
+        let refused = deciding.iter().any(|z| self.refuses(z, p));
+        kept && refused || !kept && self.acts(p, v)
+    }
+}
