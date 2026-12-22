@@ -1,6 +1,6 @@
 # Partial adoption: what an executable model says about six designs
 
-Status: **a recommendation for the owner, not a decision and not a spec.** Written by Claude on 2026-12-22 for steps 1 and 2 of [`docs/work/adoption.md`](../../work/adoption.md). The model is [`experiments/adoption-model`](../../../experiments/adoption-model/). Its [`DESIGN.md`](../../../experiments/adoption-model/DESIGN.md) defines every term, property (P1 to P9) and command used here, and §8 there lists each change to a definition. Two reviews of that note are beside this file: [r1](design-review-agy-r1.md), [r2](design-review-agy-r2.md). No one has reviewed the results yet.
+Status: **a recommendation for the owner, not a decision and not a spec.** Written by Claude on 2026-12-22 for steps 1 and 2 of [`docs/work/adoption.md`](../../work/adoption.md). The model is [`experiments/adoption-model`](../../../experiments/adoption-model/). Its [`DESIGN.md`](../../../experiments/adoption-model/DESIGN.md) defines the terms, properties (P1 to P9) and commands used here; its §8 lists every change to a definition. That note was reviewed twice: [r1](design-review-agy-r1.md), [r2](design-review-agy-r2.md). No one has reviewed the results yet.
 
 *Run* means exhaustive within the bounds below. *Derived* means argued, not run.
 
@@ -56,7 +56,7 @@ Histories of the default tiers that fail for this cause ([results](../../../expe
 | **And it outlives an undo of the agent:** then `a` instead of `ab` in C1, `aab` in C2 and C4 (P2, P3, P4, P9) | 176 | – | – | 288 | – | 176 |
 | **A move refused by moving back stays** after the agent is undone (P4) | – | – | – | 16 | – | – |
 | **Two adoptions make two copies.** Agent writes `12`; two people adopt `2`: `ab22` (P2, P3, P9) | – | – | – | – | 1,842,566 | – |
-| **A copy is another op.** Text that a person had deleted already: its delete finds nothing to copy, and stays open (P6) | – | – | – | – | 45,154 | – |
+| **A copy is another op.** A person had deleted the text already: the agent's delete finds nothing to copy, and stays open (P6). Three more of this kind are in [`default-C3.md`](../../../experiments/adoption-model/results/default-C3.md) (P3, P6, P7) | – | – | – | – | 45,154 | – |
 | **An undo right shows text no one approved.** Agent writes `11`, deletes it; adopt; undo the delete: `ab11` (P8) | S | S, R | – | S | S | S |
 | **One action is several undos,** and a peer has some of them (P4, P8) | ? | R | R | ? | ? | 32 |
 | **A place no one saw,** after one of two moves is undone (P8) | ? | R | R | ? | ? | ? |
@@ -70,21 +70,24 @@ Every cause left in the release tiers, with its number of histories.
 
 - **Decided under an undo, seen at the redo.**
   - Decline `1` of `12`, adopt, undo the agent, restore `1` (`ADOPT`), redo with an undo right: `ab12` (2,160; places 1,552). This needs no rule: someone with `ADOPT` signed the restore, and only the undo still hid it. Rule 3 without its condition on deletes would stop these redos too, and nothing else. Then a person would need an approver to redo their own undo.
-  - The mirror image (16,320): `P` has adopted `12`. While the agent is undone, `P` signs a receipt that brings `Q`'s decline of `1`. `MAIN` shows `P` no change, and `ab2` after the redo. A client must list what a receipt declines, not only what changes on screen.
+  - The mirror image (16,320): `P` has adopted `12`. While the agent is undone, `P` signs a receipt that brings `Q`'s decline of `1`. `MAIN` shows `P` no change, and `ab2` after the redo. (The model takes it that a signer has no wish about text an undo hides.) A client must list what a receipt declines, not only what changes on screen.
   - A dispute about text that is undone is reported only at the redo (1,366).
 - **Places** (73,670, and 84 that showed only inside one command). The agent moves `n` into `Q`, then `Q` into `n`. The second move closes a cycle and is skipped. Undo the first, and `Q` moves into `n`, which no one saw. In 432 histories a person's concurrent move is affected too. A counterpart of rule 3 catches later moves of the *same* node, and misses this. Naming this too would refuse *undo the agent* to someone with an undo right alone.
 - **Two cancellations side by side** (48). The agent's `1` is deleted by the agent and declined by `Q`. `P` cancels the decline, `D` undoes the delete, neither knowing of the other. Each alone shows `ab2`, both together `ab12`, unreported. No rule that reads one op's past can see it.
 - **A dispute counts as settled by any later approval that knows it,** also one about another part (406). Clients should show open disputes before signing.
-- **Half of *undo the agent*** can be redone by a peer that has only that half (528), as in v1.
+- **Half of *undo the agent*** can be redone by a peer that has only that half (528), as under v1 (*derived*).
 - **Beside a replacement.** S2 §2.2, which the owner signed for stale edits, lets text typed just outside a replaced run stand, and does not ask for its neighbours. P7(b) is stricter. The design follows S2, and P7(b) stays as it was: 1,400 and 112 default histories, 143,155 and 12,831 in the release tiers. In 351 more, an insertion touches the replaced run (`3m12`). There S2 would object and the detector does not, since it sees one change.
 
-**False alarms.** When two people adopt the same proposal side by side, 72 of 96 histories report interference, always falsely. One refinement brings that to 0 and more than halves all false reports, but loses 204 of 5,708 true ones ([numbers](../../../experiments/adoption-model/results/false-alarms.md)). The detector is no part of the format, so this stays open.
+**The interference detector** is no part of the format.
+
+- *False alarms stay open.* When two people adopt the same proposal side by side, 72 of 96 histories report interference, always falsely. One refinement brings that to 0 and more than halves all false reports, but loses 204 of 5,708 true ones ([numbers](../../../experiments/adoption-model/results/false-alarms.md)). It is not taken.
+- *One gap is closed.* The detector now also looks at ops that the signer knew on the proposal, but that reached `MAIN` later. That reports 967 more broken histories in the release tiers, for 112 more false reports in 5 million.
 
 ## Undo horizon and size (*derived*)
 
 **Horizon.** Under D30, a `Revert` acts only on ops above the horizon it knows. Once the horizon passes a declined op, the part can never be restored, and *merge in full* fails with `InvalidRevert` or restores only some parts. A new `Decline` of such an op has no effect either. C1, C2 and C4 share this; C3 copies anew. A question for [`epochs-v2.md`](../../work/epochs-v2.md): may the horizon pass a proposal that still has pending or declined pieces? If not, an abandoned proposal needs a way to be closed.
 
-**Size.** A receipt takes `197 + 32 × (|parents| + |auth_deps| + |frontier| + |reviewed|)` bytes, from the envelope as S2 §2.2 counts it. Its size grows with the documents touched, not with the ops: about 360 bytes for one document. r2's list met the 1 MiB bound at 32,768 ops. The model puts all `MAIN` heads into `reviewed`; those of the tree and the touched documents should do. A `Decline` takes 40 bytes per range, and may be split, since `MAIN` shows none of it before the receipt.
+**Size.** A receipt takes `197 + 32 × (|parents| + |auth_deps| + |frontier| + |reviewed|)` bytes. (S2 §2.2 counts 213 for an `Insert`. Less its 9 bytes of payload and the 32 of its `DocId`, plus 25 for the kind, `source` and two set lengths.) It grows with the documents touched, not with the ops: about 360 bytes for one document. r2's list met the 1 MiB bound at 32,768 ops. The model puts all `MAIN` heads into `reviewed`; those of the tree and the touched documents should do. A `Decline` takes 40 bytes per range, and may be split, since `MAIN` shows none of it before the receipt.
 
 ## What this rests on
 

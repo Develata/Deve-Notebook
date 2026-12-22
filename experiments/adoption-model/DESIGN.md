@@ -290,7 +290,7 @@ Each change holds for every candidate and both controls, wherever they have the 
 - **P8(b):** `shown(z)` is taken after the last op of a command, and the command of `o` itself has shown nothing.
 - **`X_m` for a copy** (C3), linked control ops included: some approving op saw both `m` and the copy, and left the copy standing.
 - **"Undo the agent"** also covers the agent's declined and already undone ops on `MAIN`.
-- **A ghost choice** covers no part that its author has withdrawn.
+- **A ghost choice** covers no part that its author has withdrawn, nor one that an undo on `MAIN` hides: the signer does not see it. This note used to name the first case only; the model had both from the start. The 16,320 histories of §8.1, cause 1, rest on it: `P`'s receipt under the undo records no wish about `1`.
 - **`is undone` in C3:** a piece without a copy counts as undone if it is withdrawn on the proposal, or undoes what was not copied.
 - **P1(a) in C3:** a copy of the creating move serves for the move.
 - **Declines in C1.** A `Decline` names whole ops. For a finer wish the reviewer deletes the refused text of an insert, and declines a delete whole and then deletes the wanted rest again. A second column, `C1r`, declines ranges.
