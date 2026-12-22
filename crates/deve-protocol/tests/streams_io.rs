@@ -370,6 +370,16 @@ fn a_version_without_heads_holds_credit_until_it_is_installed() {
             held.push(commit);
         }
         still(&mut client).await;
+        // An ack built by hand may name an older cursor than what it consumes:
+        // it lifts no hold.
+        let by_hand = Call::StreamAck(StreamAck {
+            subscription: 1,
+            consumed_message: held[1].message,
+            applied_cursor: Some(held[0].cursor.clone()),
+        });
+        let reply = client.call(&by_hand).await.unwrap();
+        assert!(matches!(reply, Response::Result(Reply::StreamAck(_))));
+        still(&mut client).await;
         // Installing commit 3 frees only up to the end of commit 4, which also
         // waits for its heads.
         install(&mut client, &held[0]).await;
