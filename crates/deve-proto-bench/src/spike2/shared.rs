@@ -51,6 +51,9 @@ pub struct OpMeta {
 /// materializing: its frontier and visible length at time `at`.
 #[derive(Clone, Debug)]
 pub struct Snapshot {
+    /// Shared viewer text for whole drafts in the engine workload only.
+    #[cfg(feature = "engine")]
+    pub text: Option<ropey::Rope>,
     /// When it was published.
     pub at: Instant,
     /// The frontier.
@@ -223,13 +226,28 @@ pub struct Level {
 impl Level {
     /// One more item.
     pub fn up(&self) {
-        let n = self.now.fetch_add(1, Ordering::SeqCst) + 1;
-        self.max.fetch_max(n, Ordering::SeqCst);
+        self.add(1);
     }
 
     /// One fewer.
     pub fn down(&self) {
-        self.now.fetch_sub(1, Ordering::SeqCst);
+        self.sub(1);
+    }
+
+    /// `n` more.
+    pub fn add(&self, n: u64) {
+        let now = self.now.fetch_add(n, Ordering::SeqCst) + n;
+        self.max.fetch_max(now, Ordering::SeqCst);
+    }
+
+    /// `n` fewer.
+    pub fn sub(&self, n: u64) {
+        self.now.fetch_sub(n, Ordering::SeqCst);
+    }
+
+    /// The present level.
+    pub fn now(&self) -> u64 {
+        self.now.load(Ordering::SeqCst)
     }
 
     /// The high-water mark.
@@ -260,8 +278,8 @@ pub enum Item {
 /// verifier, which blocks its channel's producers, so a slow writer shows as
 /// generator lateness, which counts against the host (open loop), and the
 /// import streamer is throttled instead of buffering a trace.
-pub struct Queues {
-    inner: Mutex<QInner>,
+pub struct Queues<I = Item> {
+    inner: Mutex<QInner<I>>,
     /// Signalled when an item arrives or a producer closes.
     ready: Condvar,
     /// Signalled when bulk space frees.
@@ -271,9 +289,9 @@ pub struct Queues {
 }
 
 /// The queues' contents.
-pub struct QInner {
+pub struct QInner<I = Item> {
     /// Interactive ops (people and agents).
-    pub interactive: VecDeque<Item>,
+    pub interactive: VecDeque<I>,
     /// Bulk items (imports).
     pub bulk: VecDeque<Item>,
     /// The interactive producer is done.
@@ -286,7 +304,7 @@ pub struct QInner {
     pub bulk_max: usize,
 }
 
-impl Queues {
+impl<I> Queues<I> {
     /// Empty queues with capacities of `interactive_cap` and `bulk_cap`
     /// items.
     pub fn new(interactive_cap: usize, bulk_cap: usize) -> Self {
@@ -308,17 +326,23 @@ impl Queues {
 
     /// Appends an interactive item, waiting while the queue is full.
     /// Returns `false` if `shared` failed meanwhile.
-    pub fn push_interactive(&self, item: Item, shared: &Shared) -> bool {
-        self.push(item, false, shared)
+    pub fn push_interactive(&self, item: I, shared: &Shared) -> bool {
+        self.push(false, shared, |q| {
+            q.interactive.push_back(item);
+            q.interactive_max = q.interactive_max.max(q.interactive.len());
+        })
     }
 
     /// Appends a bulk item, waiting while the queue is full. Returns `false`
     /// if `shared` failed meanwhile.
     pub fn push_bulk(&self, item: Item, shared: &Shared) -> bool {
-        self.push(item, true, shared)
+        self.push(true, shared, |q| {
+            q.bulk.push_back(item);
+            q.bulk_max = q.bulk_max.max(q.bulk.len());
+        })
     }
 
-    fn push(&self, item: Item, bulk: bool, shared: &Shared) -> bool {
+    fn push(&self, bulk: bool, shared: &Shared, put: impl FnOnce(&mut QInner<I>)) -> bool {
         let cap = if bulk {
             self.bulk_cap
         } else {
@@ -345,13 +369,7 @@ impl Queues {
                 .expect("queue lock")
                 .0;
         }
-        if bulk {
-            q.bulk.push_back(item);
-            q.bulk_max = q.bulk_max.max(q.bulk.len());
-        } else {
-            q.interactive.push_back(item);
-            q.interactive_max = q.interactive_max.max(q.interactive.len());
-        }
+        put(&mut q);
         drop(q);
         self.ready.notify_one();
         true
@@ -377,7 +395,7 @@ impl Queues {
     }
 
     /// Runs `f` on the locked contents.
-    pub fn with<R>(&self, f: impl FnOnce(&mut QInner) -> R) -> R {
+    pub fn with<R>(&self, f: impl FnOnce(&mut QInner<I>) -> R) -> R {
         let r = f(&mut self.inner.lock().expect("queue lock"));
         self.space.notify_all();
         r
@@ -407,6 +425,8 @@ mod tests {
 
     fn snap(t0: Instant, s: u64) -> Snapshot {
         Snapshot {
+            #[cfg(feature = "engine")]
+            text: None,
             at: t0 + Duration::from_secs(s),
             frontier: Arc::new(Vec::new()),
             len: s as u32,

@@ -2,6 +2,14 @@
 #[allow(dead_code)]
 pub mod host;
 #[allow(dead_code)]
+pub mod pages;
+/// Helpers of the read suites.
+#[allow(dead_code)]
+pub mod reads;
+/// Hosts that a test can end.
+#[allow(dead_code)]
+pub mod spawned;
+#[allow(dead_code)]
 pub mod upload;
 
 use deve_app::{device::DeviceKey, endpoint::SocketName};
@@ -361,12 +369,17 @@ pub fn lines(stdout: std::process::ChildStdout) -> mpsc::Receiver<String> {
 }
 
 pub fn async_test(task: impl Future<Output = ()>) {
+    async_test_within(DEADLINE, task);
+}
+
+/// A heavy case names its own limit.
+pub fn async_test_within(limit: Duration, task: impl Future<Output = ()>) {
     Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap()
         .block_on(async {
-            timeout(DEADLINE, task).await.expect("IPC deadline");
+            timeout(limit, task).await.expect("IPC deadline");
         });
 }
 

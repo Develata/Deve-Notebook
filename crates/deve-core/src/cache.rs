@@ -1,14 +1,17 @@
 //! Current and immutable branch replicas share one byte-budgeted LRU.
 
 use crate::events::{CommitEvent, Interest, RunEdits, ViewChanges, ViewDelta, tree_changes};
-use crate::read::{DocumentPage, Scope, document_page};
+use crate::read::{DocumentPage, ReadError, Scope, document_page};
 use crate::rope::Viewer;
+use crate::stream::{Cut, CutView};
 use crate::version::{self, ViewTarget};
 use deve_ledger::store::{
     CommitInfo, DeliveryPosition, ReadCut, Reader, Result, StoreError, TextView, TreeView,
     ViewReplayWork,
 };
 use deve_model::{BranchId, DocId, Frontier, NodeKind, OpId};
+use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -16,18 +19,37 @@ type Key = (ViewTarget, BranchId);
 const MAIN_TREE: Key = (ViewTarget::Tree, BranchId::MAIN);
 
 // Keep live keys contiguous by target. Only the current MAIN tree is exempt.
-// The two indexes share a single copy of each immutable version.
+// The two indexes share a single copy of each immutable version. `Cut` is what
+// streams keep of a scope at a delivery position (`stream.rs`).
 #[derive(Clone, Eq, Ord, PartialEq, PartialOrd)]
 enum CacheKey {
     Live(Key),
     Fixed(Key, Arc<Frontier>),
+    Cut(Key, u64),
 }
 
-use CacheKey::{Fixed, Live};
+use CacheKey::{Cut as At, Fixed, Live};
+
+/// Borrow the page's frontier for ledger queries. Only historical cache
+/// entries need to own it, and all entries from one page share one copy.
+pub(crate) struct ViewVersion<'a> {
+    frontier: &'a Frontier,
+    fixed: OnceCell<Arc<Frontier>>,
+}
+
+impl<'a> ViewVersion<'a> {
+    pub(crate) fn new(frontier: &'a Frontier) -> Self {
+        Self {
+            frontier,
+            fixed: OnceCell::new(),
+        }
+    }
+}
 
 enum Replica {
     Text(Box<TextView>, Option<Viewer>),
     Tree(Box<TreeView>),
+    Cut(Box<Cut>),
 }
 
 struct Entry {
@@ -41,6 +63,7 @@ impl Entry {
     fn charge(&self) -> Option<u64> {
         match &self.replica {
             Replica::Tree(view) => view.charge(),
+            Replica::Cut(cut) => cut.charge(),
             Replica::Text(view, viewer) => view
                 .charge()?
                 .checked_add(viewer.as_ref().map_or(0, Viewer::charge)),
@@ -63,6 +86,75 @@ impl Entry {
     }
 }
 
+#[cfg(feature = "testkit")]
+thread_local! {
+    static HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Command views alive outside the cache on this thread.
+#[cfg(feature = "testkit")]
+pub(crate) fn held() -> usize {
+    HELD.get()
+}
+
+/// Marks a view a command loaded, until the cache takes it or it is dropped.
+struct Held(());
+
+impl Held {
+    fn new() -> Self {
+        #[cfg(feature = "testkit")]
+        HELD.set(HELD.get() + 1);
+        Self(())
+    }
+}
+
+#[cfg(feature = "testkit")]
+impl Drop for Held {
+    fn drop(&mut self) {
+        HELD.set(HELD.get() - 1);
+    }
+}
+
+/// A view a command loaded and the cache will keep: decided when it loaded.
+struct Slot {
+    key: Key,
+    entry: Entry,
+    charge: u64,
+    held: Held,
+}
+
+/// The current views one command loads for the cache: one tree and one
+/// document at most, which fit the budget together.
+#[derive(Default)]
+pub(crate) struct Loads {
+    tree: OnceCell<Slot>,
+    text: OnceCell<Slot>,
+}
+
+impl Loads {
+    fn charged(&self) -> u64 {
+        [&self.tree, &self.text]
+            .into_iter()
+            .filter_map(|slot| slot.get())
+            .map(|slot| slot.charge)
+            .sum()
+    }
+
+    /// The views to store once the command has settled.
+    pub(crate) fn kept(self) -> Kept {
+        Kept(
+            [self.tree, self.text]
+                .into_iter()
+                .filter_map(OnceCell::into_inner)
+                .map(|slot| (slot.key, slot.entry, slot.held))
+                .collect(),
+        )
+    }
+}
+
+/// The loaded views the cache will keep after the command settles.
+pub(crate) struct Kept(Vec<(Key, Entry, Held)>);
+
 /// View-cache work counted independently of the ledger's judging cache.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ViewWork {
@@ -78,6 +170,8 @@ pub struct ViewWork {
     pub membership: u64,
     /// Entry updates that consumed an admission commit.
     pub updates: u64,
+    /// Times a stream's heads were read from the delivery rows.
+    pub scans: u64,
 }
 
 /// One resident view. Only the live MAIN tree is exempt from the LRU budget.
@@ -88,8 +182,10 @@ pub struct CacheCharge {
     pub branch: BranchId,
     /// Tree or document.
     pub scope: Scope,
-    /// The immutable key for a fixed view, or None for a live view.
+    /// The immutable key for a fixed view, or None otherwise.
     pub fixed: Option<Frontier>,
+    /// The delivery position of a stream's entry, or None for a view.
+    pub position: Option<u64>,
     /// Estimated bytes, including the viewer and fixed key where present.
     /// Only the exempt MAIN tree may exceed the charge representation.
     pub bytes: Option<u64>,
@@ -145,10 +241,206 @@ impl Views {
         Ok(views)
     }
 
+    /// What a slot holding `entry` charges, if the cache would keep it beside
+    /// `others` bytes of views this command already keeps. It sets the
+    /// entry's viewer as a read would.
+    fn fits(&self, key: Key, entry: &mut Entry, others: u64) -> Option<u64> {
+        if self.applied != self.tip || !entry.set_interest(self.interest.has(key), self.budget) {
+            return None;
+        }
+        if key == MAIN_TREE {
+            return Some(0);
+        }
+        self.charge(&Live(key), entry)
+            .filter(|&charge| charge.checked_add(others).is_some_and(|t| t <= self.budget))
+    }
+
+    /// Puts a view just loaded at `heads` into an empty `slot` if the cache
+    /// will keep it; otherwise hands it back, for the command to own.
+    fn place<'v>(
+        &self,
+        loads: &Loads,
+        slot: &'v OnceCell<Slot>,
+        key: Key,
+        heads: &Frontier,
+        replica: Replica,
+    ) -> std::result::Result<&'v Replica, Replica> {
+        if slot.get().is_some() {
+            return Err(replica);
+        }
+        let mut entry = Entry {
+            replica,
+            heads: heads.clone(),
+            used: 0,
+            charge: None,
+        };
+        match self.fits(key, &mut entry, loads.charged()) {
+            Some(charge) => Ok(&slot
+                .get_or_init(|| Slot {
+                    key,
+                    entry,
+                    charge,
+                    held: Held::new(),
+                })
+                .entry
+                .replica),
+            None => Err(entry.replica),
+        }
+    }
+
+    /// The current tree of `branch` at its R `heads`: the cache's, this
+    /// command's slot, or loaded now. A view loaded now stays in its slot
+    /// only if the cache will keep it; otherwise the command owns it.
+    pub(crate) fn command_tree<'v>(
+        &'v self,
+        loads: &'v Loads,
+        branch: BranchId,
+        heads: &Frontier,
+        load: impl FnOnce() -> Result<TreeView>,
+    ) -> Result<Cow<'v, TreeView>> {
+        let key = (ViewTarget::Tree, branch);
+        if let Some(view) = self.current_tree(branch, heads) {
+            return Ok(Cow::Borrowed(view));
+        }
+        if let Some(slot) = loads.tree.get()
+            && slot.key == key
+            && slot.entry.heads == *heads
+            && let Replica::Tree(view) = &slot.entry.replica
+        {
+            return Ok(Cow::Borrowed(view));
+        }
+        let replica = Replica::Tree(Box::new(load()?));
+        Ok(match self.place(loads, &loads.tree, key, heads, replica) {
+            Ok(Replica::Tree(view)) => Cow::Borrowed(view),
+            Err(Replica::Tree(view)) => Cow::Owned(*view),
+            _ => unreachable!("tree slot"),
+        })
+    }
+
+    /// The current text of `doc`, as [`Self::command_tree`].
+    pub(crate) fn command_text<'v>(
+        &'v self,
+        loads: &'v Loads,
+        doc: DocId,
+        branch: BranchId,
+        heads: &Frontier,
+        load: impl FnOnce() -> Result<TextView>,
+    ) -> Result<Cow<'v, TextView>> {
+        let key = (ViewTarget::Doc(doc), branch);
+        if let Some(view) = self.current_text(doc, branch, heads) {
+            return Ok(Cow::Borrowed(view));
+        }
+        if let Some(slot) = loads.text.get()
+            && slot.key == key
+            && slot.entry.heads == *heads
+            && let Replica::Text(view, _) = &slot.entry.replica
+        {
+            return Ok(Cow::Borrowed(view));
+        }
+        let replica = Replica::Text(Box::new(load()?), None);
+        Ok(match self.place(loads, &loads.text, key, heads, replica) {
+            Ok(Replica::Text(view, _)) => Cow::Borrowed(view),
+            Err(Replica::Text(view, _)) => Cow::Owned(*view),
+            _ => unreachable!("text slot"),
+        })
+    }
+
+    /// Stores the views a settled command kept, as a read stores a load.
+    pub(crate) fn keep(&mut self, kept: Kept) {
+        if self.applied != self.tip {
+            return;
+        }
+        for (key, mut entry, _held) in kept.0 {
+            self.use_id += 1;
+            entry.used = self.use_id;
+            self.remove(&Live(key));
+            self.insert(Live(key), entry);
+        }
+        self.trim();
+    }
+
+    /// The position of the last commit the views are updated for.
+    pub(crate) fn tip(&self) -> DeliveryPosition {
+        self.tip
+    }
+
+    /// Takes what is kept of `key` at `position`.
+    pub(crate) fn take_cut(&mut self, key: Key, position: DeliveryPosition) -> Option<Cut> {
+        match self.remove(&At(key, position.number))?.replica {
+            Replica::Cut(cut) if cut.position == position => Some(*cut),
+            _ => None,
+        }
+    }
+
+    /// Keeps `cut`, with what is already kept of its position, if it fits.
+    pub(crate) fn put_cut(&mut self, key: Key, mut cut: Cut) {
+        if let Some(held) = self.take_cut(key, cut.position) {
+            cut.fill(held);
+        }
+        self.use_id += 1;
+        let cache_key = At(key, cut.position.number);
+        let entry = Entry {
+            replica: Replica::Cut(Box::new(cut)),
+            heads: Frontier::root(),
+            used: self.use_id,
+            charge: None,
+        };
+        self.insert(cache_key, entry);
+        self.trim();
+    }
+
+    /// A stream's view of a document at commit `number` or later: it holds
+    /// every op admitted up to there.
+    pub(crate) fn stream_text(&self, key: Key, number: u64) -> Option<&TextView> {
+        let mut streams = self.entries.range(At(key, number)..=At(key, u64::MAX));
+        streams.find_map(|(_, entry)| match &entry.replica {
+            Replica::Cut(cut) => match &cut.view {
+                Some(CutView::Text(view)) => Some(&**view),
+                _ => None,
+            },
+            _ => None,
+        })
+    }
+
+    /// A stream's view of `key` at `heads`, counted as a load.
+    pub(crate) fn load_cut(
+        &mut self,
+        cut: &ReadCut<'_>,
+        key: Key,
+        heads: &Frontier,
+    ) -> Result<CutView> {
+        Ok(
+            match self.load(cut, key, heads, Frontier::root())?.replica {
+                Replica::Text(view, _) => CutView::Text(view),
+                Replica::Tree(view) => CutView::Tree(view),
+                Replica::Cut(_) => unreachable!("loaded views are replicas"),
+            },
+        )
+    }
+
+    /// A stream's heads were read from the delivery rows.
+    pub(crate) fn count_scan(&mut self) {
+        self.work.scans = self.work.scans.saturating_add(1);
+    }
+
+    #[cfg(feature = "testkit")]
+    pub(crate) fn evict_cuts(&mut self) {
+        let streams: Vec<_> = self
+            .entries
+            .keys()
+            .filter(|key| matches!(key, At(..)))
+            .cloned()
+            .collect();
+        for key in streams {
+            self.remove(&key);
+        }
+    }
+
     pub(crate) fn take_work(&mut self) -> ViewWork {
         std::mem::take(&mut self.work)
     }
 
+    #[cfg(feature = "testkit")]
     pub(crate) fn subscribe(&mut self, branch: BranchId, scope: Scope) -> crate::Subscription {
         let subscription = self.interest.subscribe(branch, scope);
         let key = (scope.target(), branch);
@@ -231,17 +523,24 @@ impl Views {
         Some(entry)
     }
 
+    /// What `insert` charges for `entry` under `key`, if it keeps it.
+    fn charge(&self, key: &CacheKey, entry: &Entry) -> Option<u64> {
+        if self.budget == 0 {
+            return None;
+        }
+        entry
+            .charge()?
+            .checked_add(match key {
+                Live(_) | At(..) => 0,
+                Fixed(_, f) => (f.len() * size_of::<OpId>()) as u64,
+            })
+            .filter(|&charge| charge <= self.budget)
+    }
+
     fn insert(&mut self, key: CacheKey, mut entry: Entry) {
         if key == Live(MAIN_TREE) {
             self.main = Some(entry);
-        } else if self.budget != 0
-            && let Some(charge) = entry.charge()
-            && let Some(charge) = charge.checked_add(match &key {
-                Live(_) => 0,
-                Fixed(_, f) => (f.len() * size_of::<OpId>()) as u64,
-            })
-            && charge <= self.budget
-        {
+        } else if let Some(charge) = self.charge(&key, &entry) {
             entry.charge = Some(charge);
             self.bytes += u128::from(charge);
             self.by_use.insert((entry.used, key.clone()));
@@ -259,10 +558,11 @@ impl Views {
     fn read<T>(
         &mut self,
         cut: &ReadCut<'_>,
-        frontier: &Frontier,
+        version: &ViewVersion<'_>,
         key: Key,
         extract: impl FnOnce(&Replica) -> T,
     ) -> Result<T> {
+        let frontier = version.frontier;
         let heads = cut.heads(key.0.target(), key.1)?;
         // A read cut comes from this engine's writer prefix. Its closure is
         // a subset of that prefix. Covering all current R heads therefore
@@ -291,7 +591,8 @@ impl Views {
                 &self.load(cut, key, frontier, Frontier::root())?.replica,
             ));
         } else {
-            Fixed(key, Arc::new(frontier.clone()))
+            let shared = version.fixed.get_or_init(|| Arc::new(frontier.clone()));
+            Fixed(key, Arc::clone(shared))
         };
         // The fixed key itself proves the replica. Only live replicas
         // consume commits, and they all share the same applied prefix.
@@ -320,13 +621,13 @@ impl Views {
     pub(crate) fn document(
         &mut self,
         cut: &ReadCut<'_>,
-        frontier: &Frontier,
+        version: &ViewVersion<'_>,
         branch: BranchId,
         doc: DocId,
         start: usize,
         limit: usize,
-    ) -> Result<(DocumentPage, Option<usize>)> {
-        self.read(cut, frontier, (ViewTarget::Doc(doc), branch), |replica| {
+    ) -> std::result::Result<(DocumentPage, Option<usize>), ReadError> {
+        self.read(cut, version, (ViewTarget::Doc(doc), branch), |replica| {
             let Replica::Text(view, viewer) = replica else {
                 unreachable!("text entry")
             };
@@ -334,7 +635,8 @@ impl Views {
                 Some(viewer) => viewer.page(start, limit),
                 None => document_page(view, start, limit),
             }
-        })
+        })?
+        .ok_or(ReadError::PageCursorInvalid)
     }
 
     /// Borrow only with both the live prefix and the writer's R heads proven.
@@ -363,11 +665,11 @@ impl Views {
     pub(crate) fn tree<T>(
         &mut self,
         cut: &ReadCut<'_>,
-        frontier: &Frontier,
+        version: &ViewVersion<'_>,
         branch: BranchId,
         extract: impl FnOnce(&TreeView) -> T,
     ) -> Result<T> {
-        self.read(cut, frontier, (ViewTarget::Tree, branch), |replica| {
+        self.read(cut, version, (ViewTarget::Tree, branch), |replica| {
             let Replica::Tree(view) = replica else {
                 unreachable!("tree entry")
             };
@@ -491,6 +793,7 @@ impl Views {
                         }
                         ViewDelta::Tree(reader.at_cut(|cut| tree_changes(&cut, old, view.nodes()))?)
                     }
+                    Replica::Cut(_) => unreachable!("only replicas are live"),
                 };
                 self.work.updates = self.work.updates.saturating_add(1);
                 entry.heads = heads;
@@ -534,13 +837,15 @@ impl Views {
                 branch: BranchId::MAIN,
                 scope: Scope::Tree,
                 fixed: None,
+                position: None,
                 bytes,
             });
         }
         for (key, entry) in &self.entries {
-            let (&(target, branch), fixed) = match key {
-                Live(key) => (key, None),
-                Fixed(key, frontier) => (key, Some(frontier.as_ref().clone())),
+            let (&(target, branch), fixed, position) = match key {
+                Live(key) => (key, None, None),
+                Fixed(key, frontier) => (key, Some(frontier.as_ref().clone()), None),
+                At(key, number) => (key, None, Some(*number)),
             };
             entries.push(CacheCharge {
                 branch,
@@ -549,6 +854,7 @@ impl Views {
                     ViewTarget::Doc(doc) => Scope::Document(doc),
                 },
                 fixed,
+                position,
                 bytes: entry.charge,
             });
         }

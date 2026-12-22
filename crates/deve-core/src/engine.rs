@@ -1,7 +1,9 @@
 //! The repository's single writer and its product read handle.
 
-use crate::cache::{ViewWork, Views};
-use crate::{CommandAnswer, CommandError, DeviceSigner, Scope, Session, Subscription, command};
+use crate::cache::{Loads, ViewWork, Views};
+use crate::{CommandAnswer, CommandError, DeviceSigner, Session, command};
+#[cfg(feature = "testkit")]
+use crate::{Scope, Subscription};
 use deve_ledger::store::codec::RequestKey;
 use deve_ledger::store::{
     Clock, CommandSettlement, CommitInfo, DeliverySlice, DeliverySliceLimits, Reader, Result,
@@ -9,12 +11,15 @@ use deve_ledger::store::{
 };
 #[cfg(feature = "testkit")]
 use deve_ledger::store::{CommandCut, FramePlan, Prepared};
-use deve_model::{BranchId, RepoId};
+#[cfg(feature = "testkit")]
+use deve_model::BranchId;
+use deve_model::RepoId;
 use deve_model::{
     SignerKey,
     request::{RequestForm, RequestV1},
 };
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// Repository identity, local instance and readable formats.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -95,7 +100,9 @@ impl Engine {
         Ok(())
     }
 
-    /// Subscribes to future commit boundaries and changes of the given view.
+    /// Testkit: subscribes to future commit boundaries and changes of the given
+    /// view. The product pulls them with [`Engine::stream_page`].
+    #[cfg(feature = "testkit")]
     pub fn subscribe(&mut self, branch: BranchId, scope: Scope) -> Result<Subscription> {
         self.reader.initialized()?;
         Ok(self.views.subscribe(branch, scope))
@@ -126,6 +133,17 @@ impl Engine {
         let slice = self.store.deliver_product_slice(frames, limits, clock)?;
         self.after_commit(slice.commit.as_ref())?;
         Ok(slice)
+    }
+
+    /// Enables timing of anchor frontier checks on this engine. Off by default.
+    pub fn time_anchor_checks(&mut self, now: fn() -> Instant) {
+        self.store.time_anchor_checks(now);
+    }
+
+    /// Total check time in the last settlement, including wake-ups and rolled-back
+    /// trials. Returns None if timing is disabled or no check ran.
+    pub fn anchor_check_time(&self) -> Option<Duration> {
+        self.store.anchor_check_time()
     }
 
     /// Settles a signed entry.
@@ -189,12 +207,15 @@ impl Engine {
             request_id,
         };
         let mut defect = None;
+        let mut kept = None;
         let settlement =
             self.store
                 .settle_command(key, request.repo, request.digest(), &|| now, |cut| {
-                    builder.prepare(
+                    let loads = Loads::default();
+                    let prepared = builder.prepare(
                         &cut,
                         &self.views,
+                        &loads,
                         command::Call {
                             limits: self.edit_limits,
                             #[cfg(feature = "testkit")]
@@ -206,10 +227,18 @@ impl Engine {
                             now,
                         },
                         &mut defect,
-                    )
+                    );
+                    // Only views the cache will keep outlive `prepare`.
+                    kept = Some(loads.kept());
+                    prepared
                 })?;
         if let Some(defect) = defect {
             return Err(CommandError::BuilderDefect(defect.0));
+        }
+        // Every answer that reaches here changed nothing before this
+        // commit, whose update then advances the views kept at its cut.
+        if let Some(kept) = kept {
+            self.views.keep(kept);
         }
         Ok(CommandAnswer::Settled(self.finish_command(settlement)?))
     }
@@ -351,6 +380,12 @@ impl Engine {
     /// it was refused before them, or if recording is not armed.
     pub fn test_take_splices(&mut self) -> Option<crate::command::Normalized> {
         crate::command::NORMALIZED.take()
+    }
+
+    /// Views that commands on this thread loaded and that are still alive
+    /// outside the view cache.
+    pub fn test_command_views_held() -> usize {
+        crate::cache::held()
     }
 
     /// Index reads made at the writer's cuts so far.

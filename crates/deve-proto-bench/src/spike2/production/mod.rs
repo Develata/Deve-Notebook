@@ -1,17 +1,18 @@
 //! P2d-3a's production-store adapter for the B6 workload.
 
 pub(super) mod calibrate;
-mod plan;
+pub(crate) mod plan;
 mod report;
 pub(super) mod saturate;
 mod setup;
 #[cfg(test)]
 mod tests;
 mod throughput;
-mod writer;
+pub(crate) mod writer;
 pub(super) use plan::plan_digest;
 pub(super) use report::collect;
-pub(super) use setup::{SetupLedger, check_inputs, directory, read_setup, read_worker_setup};
+pub(super) use setup::{SetupLedger, directory};
+pub(crate) use setup::{check_inputs, read_setup, read_worker_setup};
 pub(super) use writer::{RunEvidence, run_writer};
 
 use deve_ledger::store::Options;
@@ -19,14 +20,14 @@ use deve_ledger::store::Options;
 const DB_NAME: &str = "ledger.redb";
 const SETUP_REPLICA_BYTES: u64 = 512 << 20;
 
-pub(super) fn options(replica_budget: u64) -> Options<'static> {
+pub(crate) fn options(replica_budget: u64) -> Options<'static> {
     Options {
         replica_budget,
         ..Options::default()
     }
 }
 
-pub(super) fn clock() -> Option<u64> {
+pub(crate) fn clock() -> Option<u64> {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()

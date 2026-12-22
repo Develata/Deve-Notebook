@@ -23,6 +23,8 @@ pub mod entries;
 #[cfg(unix)]
 pub mod host;
 #[cfg(unix)]
+pub mod identity_ipc;
+#[cfg(unix)]
 pub mod identity_store;
 #[cfg(all(test, feature = "owner", unix))]
 mod identity_tests;

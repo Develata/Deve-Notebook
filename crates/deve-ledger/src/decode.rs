@@ -95,7 +95,7 @@ pub(crate) fn rules_prefix(body: &[u8]) -> Result<u16, Error> {
 
 /// Stage 3, steps 1–5, on a body whose prefix stage 2 accepted.
 fn stage3(body: &[u8]) -> Result<Decoded, Error> {
-    let op = parse(body)?;
+    let op = parse(body, key_is_valid)?;
     let id = op_id(body);
     #[cfg(all(feature = "store", feature = "testkit"))]
     crate::store::stored_row_predicate();
@@ -104,9 +104,13 @@ fn stage3(body: &[u8]) -> Result<Decoded, Error> {
 }
 
 /// Decode an admitted row after dispatch to the rules-1 grammar.
+/// `signer_is_valid` answers §A.5 check 1 for the row's signer.
 #[cfg(feature = "store")]
-pub(crate) fn parse_admitted(body: &[u8]) -> Result<AdmittedRow, Error> {
-    let op = parse(body)?;
+pub(crate) fn parse_admitted(
+    body: &[u8],
+    signer_is_valid: impl FnOnce(&SignerKey) -> bool,
+) -> Result<AdmittedRow, Error> {
+    let op = parse(body, signer_is_valid)?;
     Ok(AdmittedRow {
         op,
         id: op_id(body),
@@ -122,7 +126,7 @@ pub(crate) struct AdmittedRow {
 
 /// Stage 3, steps 1 and 2: the size bound, then every field in byte order,
 /// then no leftover bytes. The predicates of steps 3–5 are not run here.
-fn parse(body: &[u8]) -> Result<Op, Error> {
+fn parse(body: &[u8], signer_is_valid: impl FnOnce(&SignerKey) -> bool) -> Result<Op, Error> {
     if body.len() > MAX_BODY_LEN {
         return Err(Malformed::Size.into());
     }
@@ -131,7 +135,7 @@ fn parse(body: &[u8]) -> Result<Op, Error> {
     let repo = RepoId(r.array(Malformed::Repo)?);
     let target = parse_target(&mut r)?;
     let branch = BranchId(r.array(Malformed::Branch)?);
-    let signer = parse_key(&mut r, Malformed::Signer)?;
+    let signer = checked_key(&mut r, Malformed::Signer, signer_is_valid)?;
     let author = ActorId(r.array(Malformed::Author)?);
     let grant = r.option(Malformed::Grant)?.map(OpId);
     let intent = IntentId(r.array(Malformed::Intent)?);
@@ -165,8 +169,16 @@ fn parse_target(r: &mut Reader<'_>) -> Result<Target, Error> {
 
 /// A `SignerKey` that passes §A.5 check 1 at its position in the body.
 pub(crate) fn parse_key(r: &mut Reader<'_>, field: Malformed) -> Result<SignerKey, Error> {
+    checked_key(r, field, key_is_valid)
+}
+
+fn checked_key(
+    r: &mut Reader<'_>,
+    field: Malformed,
+    is_valid: impl FnOnce(&SignerKey) -> bool,
+) -> Result<SignerKey, Error> {
     let key = SignerKey(r.array(field)?);
-    if key_is_valid(&key) {
+    if is_valid(&key) {
         Ok(key)
     } else {
         Err(field.into())

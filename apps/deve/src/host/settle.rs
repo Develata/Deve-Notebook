@@ -1,5 +1,10 @@
 //! Decode one owned request at the writer's turn and resolve its answer.
-use super::{missing::Missing, receipt};
+use super::{
+    log::{Event, Log},
+    missing::Missing,
+    read::Reads,
+    receipt,
+};
 use deve_core::{Engine, ReadError, Session};
 use deve_ledger::store::{
     self, Clock, PageAnswer, Settlement, StoreError,
@@ -10,17 +15,33 @@ use deve_model::{
     request::{Command, RequestForm, RequestV1, request_digest},
     wire::{self, *},
 };
+use std::time::Duration;
 
 type Answer = store::Result<Result<WriteAnswer, Error<'static>>>;
+
+/// A settlement whose anchor checks take longer than this is logged (S1 §11).
+const ANCHOR_REPORT: Duration = Duration::from_secs(2);
 
 pub(super) struct Writer<'a> {
     pub engine: &'a mut Engine,
     pub missing: &'a mut Missing,
+    pub reads: &'a mut Reads,
     pub clock: Clock<'a>,
     pub session: &'a Session,
+    pub log: Option<&'a Log>,
 }
 
 impl Writer<'_> {
+    /// Call it straight after a settlement: the time is the last one's.
+    fn report_anchor_checks(&self, request: RequestId) {
+        if let Some(log) = self.log
+            && let Some(total) = self.engine.anchor_check_time()
+            && total > ANCHOR_REPORT
+        {
+            log.event(Event::AnchorCheck { request, total });
+        }
+    }
+
     pub fn write(
         &mut self,
         key: RequestKey,
@@ -74,6 +95,7 @@ impl Writer<'_> {
         let settlement = self
             .engine
             .settle_entry(key, pin, digest, &frames, self.clock)?;
+        self.report_anchor_checks(key.request_id);
         if let Settlement::Waiting { missing } = settlement {
             let waiting = self.missing.remember(key, digest, missing)?;
             return Ok(Ok(WriteAnswer {
@@ -94,6 +116,7 @@ impl Writer<'_> {
             Ok(s) => s,
             Err(e) => return Ok(Err(e)),
         };
+        self.report_anchor_checks(key.request_id);
         self.terminal(key, request.repo, settlement, Some(cmd))
     }
 
@@ -114,7 +137,7 @@ impl Writer<'_> {
                     Command::BranchAliasPut { .. } | Command::BranchAliasRemove { .. }
                 )
             {
-                base = Some(next_base(self.engine, cmd, r)?);
+                base = Some(next_base(self.engine, self.reads, cmd, r)?);
             }
         }
         receipt::terminal(settlement, repo, base)
@@ -123,6 +146,7 @@ impl Writer<'_> {
 
 pub(super) fn next_base(
     engine: &Engine,
+    reads: &mut Reads,
     cmd: &Command<'_>,
     r: &store::Receipt,
 ) -> store::Result<NextBase> {
@@ -149,8 +173,9 @@ pub(super) fn next_base(
             ));
         }
     };
-    // The frontier cache budget is zero until part 6 replaces Unavailable with Version.
-    Ok(NextBase::Unavailable(Unavailable {
-        count: frontier.len() as u64,
-    }))
+    let count = frontier.len() as u64;
+    Ok(match reads.next_base(frontier)? {
+        Some(version) => NextBase::Version(version),
+        None => NextBase::Unavailable(Unavailable { count }),
+    })
 }

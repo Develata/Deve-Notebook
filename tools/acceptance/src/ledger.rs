@@ -87,7 +87,6 @@ impl Record {
                 (None, Some(_)) => true,
                 _ => false,
             }
-            && self.report.is_file()
             && self.unix_ns > 0)
     }
 }
@@ -166,6 +165,15 @@ impl Ledger {
         if let Ok(mut record) = serde_json::from_slice::<Record>(&data)
             && record.matches(id, fp, source)?
         {
+            // The worktree that held the report can be gone. Nothing vouches
+            // for the pass any more, so the row runs again (D95).
+            match fs::metadata(&record.report) {
+                Ok(found) if found.is_file() => {}
+                Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                    return Ok(Lookup::Missing);
+                }
+                _ => return Ok(Lookup::Invalid),
+            }
             if let Some(expected) = record.command_sha256 {
                 let Ok(bytes) = fs::read(&record.report) else {
                     return Ok(Lookup::Invalid);

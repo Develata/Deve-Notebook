@@ -192,6 +192,8 @@ fn writer_context(t0: Instant, doc: NodeId, heads: Vec<OpId>, len: u32) -> Write
             end: t0 + Duration::from_secs(40),
         },
         hot: vec![Mutex::new(HotView::new(Snapshot {
+            #[cfg(feature = "engine")]
+            text: None,
             at: t0,
             frontier: Arc::new(heads),
             len,
@@ -534,7 +536,7 @@ fn p2d3_import_slice_refills_after_a_time_cut_until_the_next_slice_limit() {
     let t = Instant::now();
     let cx = writer_context(t, NodeId::ROOT, vec![], 0);
     let check = |frame_bytes, limit: usize| {
-        let queues = Queues::new(1, limit + 3);
+        let queues = Queues::<Item>::new(1, limit + 3);
         for seq in 0..=limit + 1 {
             let meta = OpMeta {
                 client: u16::MAX,

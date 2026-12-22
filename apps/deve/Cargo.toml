@@ -50,6 +50,7 @@ errno.workspace = true
 deve_app = { package = "deve", path = ".", default-features = false, features = ["testkit"] }
 deve-core = { workspace = true, features = ["testkit"] }
 deve-ledger = { workspace = true, features = ["testkit"] }
+deve-model = { workspace = true, features = ["testkit"] }
 tokio = { workspace = true, features = ["test-util", "io-util"] }
 tempfile.workspace = true
 redb.workspace = true

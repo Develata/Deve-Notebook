@@ -300,6 +300,12 @@ fn every_prefix_matches_both_models() {
             assert_eq!(fresh.heads(), expected, "reopened seed {seed} at {at:?}");
             counts.reopened += 1;
 
+            // Read again from the rows: the proof the commit itself returned.
+            assert_eq!(
+                reader.delivery_commit(at).unwrap().unwrap().as_ref(),
+                next,
+                "seed {seed} at {at:?}"
+            );
             let step = reader.advance_delivery(&mut state).unwrap().unwrap();
             let resumed = reader.advance_delivery(&mut fresh).unwrap().unwrap();
             assert_eq!(fresh.position(), state.position());
@@ -358,6 +364,7 @@ fn every_prefix_matches_both_models() {
 fn invalid(reader: &Reader, at: DeliveryPosition, reason: LiveCutInvalid) {
     assert_eq!(reader.live_cut(at, &[]).unwrap().err(), Some(reason));
     assert_eq!(reader.delivery_heads(at, &[]).unwrap().err(), Some(reason));
+    assert_eq!(reader.delivery_commit(at).unwrap().err(), Some(reason));
 }
 
 #[test]
@@ -567,4 +574,23 @@ fn missing_later_admission_preserves_position_and_heads() {
     ));
     assert_eq!(state.position(), at);
     assert_eq!(state.heads(), old);
+    // A read that found corruption stopped the store.
+    assert!(matches!(
+        reader.delivery_commit(at),
+        Err(StoreError::StoreStopped)
+    ));
+}
+
+#[test]
+fn a_commit_read_back_needs_its_records() {
+    let w = World::build();
+    let (_dir, mut store) = create(DeliveryBudget::default());
+    let reader = store.reader();
+    let at = deliver(&mut store, &[w.get("g1"), w.get("c0")]).position();
+    deliver(&mut store, &[w.get("t0"), w.get("tX")]);
+    store.test_edit_raw_row("ops", &w.id("tX").0, None).unwrap();
+    assert!(matches!(
+        reader.delivery_commit(at),
+        Err(StoreError::StoreCorrupt("delivery admission"))
+    ));
 }

@@ -89,15 +89,17 @@ fn finish_settles_a_command_with_next_base() {
 }
 
 #[test]
-fn finish_a_frontier_is_not_implemented_yet() {
+fn finish_a_frontier_registers_it() {
     run(async {
         let db = Db::new();
         let worker = db.worker();
         let mut peer = db.connect(&worker, 1).await;
         let plan = UploadPlan::frontier(&Frontier::root()).unwrap();
+        // The empty set is a set: a version of no heads, named like any other.
         assert!(matches!(
             peer.client.upload(&plan).await.unwrap(),
-            Response::Error(Error::MethodNotFound(_))
+            Response::Result(Reply::FrontierFinish(r))
+                if r.version.count == 0 && r.version.heads == Some(vec![])
         ));
         assert!(matches!(
             peer.call(&Call::RepoStatus(Empty {})).await,
@@ -122,8 +124,10 @@ fn finish_checks_decode_then_digest_then_repository() {
     let mut writer = settle::Writer {
         engine: &mut engine,
         missing: &mut Missing::new(db.config.missing),
+        reads: &mut Reads::new(db.config.reads).unwrap(),
         clock: &|| Some(1),
         session: &session,
+        log: None,
     };
     let mut refuse = |bytes: &[u8], digest, expected| {
         let result = writer

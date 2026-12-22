@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Serialize, Deserialize)]
-pub(in crate::spike2) struct SetupFiles {
+pub(crate) struct SetupFiles {
     pub meta: SetupMeta,
     pub cold: Vec<[u8; 32]>,
     pub cold_sizes: Vec<(u64, u64)>,
@@ -40,7 +40,7 @@ pub(in crate::spike2) fn directory(db: &Path) -> Result<&Path> {
         .unwrap_or(Path::new(".")))
 }
 
-pub(in crate::spike2) fn check_inputs(db: &Path, setup: &SetupFiles) -> Result<()> {
+pub(crate) fn check_inputs(db: &Path, setup: &SetupFiles) -> Result<()> {
     let directory = directory(db)?;
     let db_sha = sha256_file(db)?;
     let frames_sha = sha256_file(&directory.join("ledger-setup.frames"))?;
@@ -59,13 +59,13 @@ pub(in crate::spike2) fn check_inputs(db: &Path, setup: &SetupFiles) -> Result<(
     Ok(())
 }
 
-pub(in crate::spike2) fn read_setup(db: &Path) -> Result<SetupFiles> {
+pub(crate) fn read_setup(db: &Path) -> Result<SetupFiles> {
     read_setup_file(db)
 }
 
 /// The worker needs the corpus metadata and cold IDs. Oracle text is read
 /// by the reporter, so skip those JSON values in the measured process.
-pub(in crate::spike2) fn read_worker_setup(db: &Path) -> Result<(SetupMeta, Vec<[u8; 32]>)> {
+pub(crate) fn read_worker_setup(db: &Path) -> Result<(SetupMeta, Vec<[u8; 32]>)> {
     #[derive(Deserialize)]
     struct RunInputs {
         meta: SetupMeta,

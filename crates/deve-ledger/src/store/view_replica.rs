@@ -8,7 +8,7 @@ use super::probes::kept_body;
 use super::reach::{FrontierQuery, Index};
 use super::replay::IndexedReplayPast;
 use super::{Admission, CommitInfo, Limits, Reader, Result, StoreError};
-use crate::State;
+use crate::{State, key_is_valid};
 use deve_crdt::ReplayError;
 use deve_crdt::text::{ChangeSink, EgWalkerText, FullOrder};
 use deve_crdt::tree::{MoveTree, TreeEntry, TreeReplica};
@@ -235,7 +235,9 @@ impl Reader {
         branch: BranchId,
         mut feed: impl FnMut(&super::disk::ReadRows, Admission, &Op) -> Result<()>,
     ) -> Result<bool> {
-        let result = self.read(|rows| {
+        // A read like any other: after a durable commit, the caller stops
+        // the store on a failure (`stop_after_commit_error`).
+        self.read(|rows| {
             if !super::commits::position_available(rows, commit.position())? {
                 return Ok(false);
             }
@@ -255,7 +257,9 @@ impl Reader {
                     return Err(StoreError::StoreCorrupt("view update header"));
                 }
                 let wire = rows.frame(&entry.id, &record)?;
-                let decoded = self.versions.stored_admitted(kept_body(wire.value())?)?;
+                let decoded = self
+                    .versions
+                    .stored_admitted(kept_body(wire.value())?, key_is_valid)?;
                 if decoded.id != entry.id
                     || decoded.op.target != target
                     || decoded.op.branch != entry.branch
@@ -265,13 +269,7 @@ impl Reader {
                 feed(rows, entry, &decoded.op)?;
             }
             Ok(true)
-        });
-        // This path runs after a durable commit. Preserve the original
-        // failure and stop even for an ordinary storage error.
-        if let Err(error) = &result {
-            self.stop_after_commit_error(error);
-        }
-        result
+        })
     }
 }
 

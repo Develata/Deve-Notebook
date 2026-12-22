@@ -1,5 +1,8 @@
 //! Product reads using short, fixed-cut ledger snapshots.
 
+mod fields;
+mod listings;
+mod tree;
 use crate::version;
 use crate::{At, Engine, Projection};
 use deve_ledger::store::codec::{RequestKey, Section};
@@ -7,9 +10,15 @@ use deve_ledger::store::{PageAnswer, ReadCut, RequestStatus, StoreError, TextVie
 use deve_model::request::Command;
 use deve_model::{
     ActorId, Anchor, BranchId, DocId, Frontier, IntentId, NodeId, NodeKind, Op, OpId, Payload,
-    SignerKey, Target, alias_fingerprint,
+    SignerKey, Target,
 };
-use std::collections::BinaryHeap;
+pub use listings::{
+    AliasFragment, AliasPosition, AliasStart, AliasWirePage, GrantFragment, OpPosition,
+};
+use std::borrow::Cow;
+use std::ops::Bound;
+pub use tree::{Resolution, ResolvePosition, TreePosition, check_components};
+
 use std::num::NonZeroUsize;
 
 /// A product read failure.
@@ -24,18 +33,35 @@ pub enum ReadError {
     /// The ID does not name an admitted anchor.
     #[error("UnknownAnchor")]
     UnknownAnchor,
-    /// The anchor belongs to another branch.
+    /// The anchor belongs to another branch, the one it carries.
     #[error("AnchorBranchMismatch")]
-    AnchorBranchMismatch,
+    AnchorBranchMismatch(BranchId),
     /// The supplied raw path component or root is invalid.
     #[error("InvalidPath")]
-    InvalidPath,
+    InvalidPath {
+        /// First invalid component, starting at zero. Zero for an invalid root.
+        component: usize,
+    },
     /// No node has the requested name under the parent.
     #[error("PathNotFound")]
-    PathNotFound,
+    PathNotFound {
+        /// Tree version used for the lookup.
+        version: Frontier,
+        /// Directory reached before the failed lookup.
+        parent: NodeId,
+        /// Zero-based index of the missing name.
+        component: usize,
+    },
     /// The path descends into a document.
     #[error("PathNotADirectory")]
-    PathNotADirectory,
+    PathNotADirectory {
+        /// Tree version used for the lookup.
+        version: Frontier,
+        /// Document reached before the failed descent.
+        parent: NodeId,
+        /// Zero-based index of the name looked up under the document.
+        component: usize,
+    },
     /// Several nodes match the same component.
     #[error("AmbiguousPath")]
     AmbiguousPath(Box<AmbiguousPath>),
@@ -85,7 +111,8 @@ impl Scope {
     }
 }
 
-/// A placed node, with its immutable kind.
+/// A placed node. Its tree.list start is `(name.clone(), id)`, and its
+/// snapshot start is `WidePosition::Tree { next: id }`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Node {
     /// Node identity.
@@ -147,6 +174,81 @@ pub struct Page<T, P> {
     pub items: T,
     /// Continuation, present if there are more items.
     pub next: Option<PageCursor<P>>,
+}
+
+/// First page or inclusive resume. Aliases use `()` and a table fingerprint
+/// in place of the version selector and Frontier.
+#[derive(Clone, Copy, Debug)]
+pub enum Start<'v, P, V = Frontier, A = At> {
+    /// Select the version in this cut.
+    At(&'v A),
+    /// Borrow the exact version and judge the next item in this cut.
+    Continue(&'v V, P),
+}
+
+/// A page with no query state or serialized token.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WirePage<'v, T, P, V: Clone = Frontier> {
+    /// Selected version, borrowed on continuation.
+    pub version: Cow<'v, V>,
+    /// Rows or fragments in listing order.
+    pub items: T,
+    /// First item not yet sent.
+    pub next: Option<P>,
+}
+
+// Only the local adapters can supply an exclusive lower bound.
+pub(crate) enum Input<'v, P> {
+    First(&'v At),
+    Fixed(&'v Frontier, Bound<P>),
+}
+
+impl<'v, P> From<Start<'v, P>> for Input<'v, P> {
+    fn from(start: Start<'v, P>) -> Self {
+        match start {
+            Start::At(at) => Self::First(at),
+            Start::Continue(f, p) => Self::Fixed(f, Bound::Included(p)),
+        }
+    }
+}
+
+impl<'v, P> Input<'v, P> {
+    fn local<Q>(
+        at: &'v At,
+        cursor: Option<&'v PageCursor<Q>>,
+        query: &Query,
+        lower: impl FnOnce(&Q) -> Bound<P>,
+    ) -> Result<Self, ReadError> {
+        match cursor {
+            None => Ok(Self::First(at)),
+            Some(c) if &c.query == query => Ok(Self::Fixed(&c.version, lower(&c.position))),
+            _ => Err(ReadError::PageCursorInvalid),
+        }
+    }
+
+    pub(crate) fn resolve(
+        self,
+        cut: &ReadCut<'_>,
+        branch: Option<BranchId>,
+        first: impl FnOnce(&'v At) -> Result<Cow<'v, Frontier>, ReadError>,
+    ) -> Result<(Cow<'v, Frontier>, Bound<P>), ReadError> {
+        match self {
+            Self::First(at) => Ok((first(at)?, Bound::Unbounded)),
+            Self::Fixed(f, lower) => {
+                version::check_frontier(cut, f, branch).map_err(|e| match e {
+                    ReadError::UnknownBase => ReadError::FrontierUnknown,
+                    other => other,
+                })?;
+                Ok((Cow::Borrowed(f), lower))
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Units {
+    Local,
+    Wire,
 }
 
 /// An in-process continuation at a position in a fixed read.
@@ -212,12 +314,12 @@ pub struct HistoryPosition {
 
 /// One history row or fragment of its variable-length payload.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct HistoryFragment {
+pub struct HistoryFragment<P = HistoryPosition> {
     /// Operation and the starting offset of this fragment.
-    pub position: HistoryPosition,
+    pub position: P,
     /// Host-local receive time, repeated on each fragment, absent without a clock.
     pub received_ms_local: Option<u64>,
-    /// The envelope and payload, with the insertion or revert payload sliced.
+    /// Slices of the op. Wire pages also slice parents and auth_deps.
     pub op: Op,
     /// Whether this fragment completes the row.
     pub last: bool,
@@ -226,6 +328,8 @@ pub struct HistoryFragment {
 /// One matching anchor.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AnchorRow {
+    /// Start of this row in ledger order, including its real height.
+    pub position: (u64, OpId),
     /// Anchor ID.
     pub id: OpId,
     /// Anchor's name, message and Frontier.
@@ -277,28 +381,6 @@ pub(crate) fn with_cut<T>(
     })?
 }
 
-fn page_version<P>(
-    cut: &ReadCut<'_>,
-    cursor: Option<&PageCursor<P>>,
-    query: &Query,
-    first: impl FnOnce() -> Result<Frontier, ReadError>,
-) -> Result<Frontier, ReadError> {
-    let Some(cursor) = cursor else { return first() };
-    if cursor.query != *query {
-        return Err(ReadError::PageCursorInvalid);
-    }
-    cursor_version(cut, cursor)
-}
-
-fn cursor_version<P>(cut: &ReadCut<'_>, cursor: &PageCursor<P>) -> Result<Frontier, ReadError> {
-    for &id in cursor.version.iter() {
-        if cut.header(id)?.is_none() {
-            return Err(ReadError::FrontierUnknown);
-        }
-    }
-    Ok(cursor.version.clone())
-}
-
 fn page<T, P>(version: Frontier, query: Query, items: T, next: Option<P>) -> Page<T, P> {
     let next = next.map(|position| PageCursor {
         version: version.clone(),
@@ -318,7 +400,7 @@ fn kind(cut: &ReadCut<'_>, id: NodeId) -> deve_ledger::store::Result<NodeKind> {
         .ok_or(StoreError::StoreCorrupt("missing node kind"))
 }
 
-fn tree_node(
+pub(crate) fn tree_node(
     cut: &ReadCut<'_>,
     id: NodeId,
     parent: NodeId,
@@ -336,7 +418,7 @@ pub(crate) fn document_page(
     view: &TextView,
     start: usize,
     limit: usize,
-) -> (DocumentPage, Option<usize>) {
+) -> Option<(DocumentPage, Option<usize>)> {
     let mut skip = start;
     let mut left = limit;
     let mut content = DocumentPage {
@@ -349,7 +431,7 @@ pub(crate) fn document_page(
             continue;
         }
         if left == 0 {
-            return (content, Some(start + limit));
+            return Some((content, Some(start + limit)));
         }
         let end = offset + len;
         let count = (len - skip as u32).min(left.try_into().unwrap_or(u32::MAX));
@@ -372,389 +454,13 @@ pub(crate) fn document_page(
         skip = 0;
         left -= count as usize;
         if offset + count < end {
-            return (content, Some(start + limit));
+            return Some((content, Some(start + limit)));
         }
     }
-    (content, None)
+    (skip == 0).then_some((content, None))
 }
 
 impl Engine {
-    /// Lists direct children of a node in raw name and ID order.
-    pub fn tree_list(
-        &mut self,
-        branch: BranchId,
-        at: &At,
-        parent: NodeId,
-        cursor: Option<&PageCursor<(String, NodeId)>>,
-        limit: NonZeroUsize,
-    ) -> Result<TreePage, ReadError> {
-        let query = Query::Tree(branch, parent);
-        with_cut(&self.reader, |cut| {
-            let version = page_version(&cut, cursor, &query, || {
-                version::branch_version(&cut, at, branch, None, false)
-            })?;
-            let cut = cut.for_frontier_l(&version);
-            let after = cursor.map(|c| (c.position.0.as_str(), c.position.1));
-            let (nodes, more) = self.views.tree(&cut, &version, branch, |tree| {
-                // ID order differs from listing order. Keep just the smallest
-                // page of (name, ID) keys after the cursor, largest key on top.
-                let mut keys = BinaryHeap::new();
-                let mut more = false;
-                for (id, entry) in tree.iter() {
-                    let key = (entry.name.as_str(), id);
-                    if entry.parent != parent || after.is_some_and(|pos| key <= pos) {
-                        continue;
-                    }
-                    if keys.len() < limit.get() {
-                        keys.push(key);
-                    } else {
-                        more = true;
-                        let mut largest = keys.peek_mut().expect("nonzero page size");
-                        if key < *largest {
-                            *largest = key;
-                        }
-                    }
-                }
-                let nodes = keys
-                    .into_sorted_vec()
-                    .into_iter()
-                    .map(|(name, id)| tree_node(&cut, id, parent, name))
-                    .collect::<deve_ledger::store::Result<Vec<_>>>()?;
-                Ok::<_, ReadError>((nodes, more))
-            })??;
-            let next = more.then(|| {
-                let node = nodes.last().expect("nonzero page size");
-                (node.name.clone(), node.id)
-            });
-            drop(cut);
-            Ok(page(version, query, nodes, next))
-        })
-    }
-
-    /// Resolves raw path components from ROOT or TRASH at one tree cut.
-    pub fn tree_resolve(
-        &mut self,
-        branch: BranchId,
-        at: &At,
-        root: NodeId,
-        components: &[&str],
-    ) -> Result<(Frontier, NodeId, NodeKind), ReadError> {
-        if !root.is_reserved()
-            || components.iter().any(|name| {
-                name.is_empty()
-                    || name.len() > deve_ledger::MAX_NAME_LEN
-                    || matches!(*name, "." | "..")
-                    || name.contains(['/', '\0'])
-            })
-        {
-            return Err(ReadError::InvalidPath);
-        }
-        with_cut(&self.reader, |cut| {
-            let version = version::branch_version(&cut, at, branch, None, false)?;
-            let cut = cut.for_frontier_l(&version);
-            let (parent, node_kind) = self.views.tree(&cut, &version, branch, |tree| {
-                let (mut parent, mut node_kind) = (root, NodeKind::Dir);
-                for (component, &name) in components.iter().enumerate() {
-                    if node_kind != NodeKind::Dir {
-                        return Err(ReadError::PathNotADirectory);
-                    }
-                    let candidates = tree
-                        .iter()
-                        .filter(|(_, entry)| entry.parent == parent && entry.name == name)
-                        .map(|(id, _)| Ok((id, kind(&cut, id)?)))
-                        .collect::<deve_ledger::store::Result<Vec<_>>>()?;
-                    match candidates.as_slice() {
-                        [] => return Err(ReadError::PathNotFound),
-                        &[(id, kind)] => (parent, node_kind) = (id, kind),
-                        _ => {
-                            return Err(ReadError::AmbiguousPath(Box::new(AmbiguousPath {
-                                branch,
-                                version: version.clone(),
-                                parent,
-                                component,
-                                name: name.to_owned(),
-                                candidates,
-                            })));
-                        }
-                    }
-                }
-                Ok((parent, node_kind))
-            })??;
-            drop(cut);
-            Ok((version, parent, node_kind))
-        })
-    }
-
-    /// Reads a document or tree snapshot, carrying its first page's version.
-    pub fn view_get(
-        &mut self,
-        branch: BranchId,
-        at: &At,
-        scope: Scope,
-        cursor: Option<&PageCursor<SnapshotPosition>>,
-        limit: NonZeroUsize,
-    ) -> Result<Page<SnapshotPage, SnapshotPosition>, ReadError> {
-        let query = Query::Snapshot(branch, scope);
-        with_cut(&self.reader, |cut| {
-            let doc = match scope {
-                Scope::Document(doc) => Some(doc),
-                Scope::Tree => None,
-            };
-            let version = page_version(&cut, cursor, &query, || {
-                version::branch_version(&cut, at, branch, doc, false)
-            })?;
-            let cut = cut.for_frontier_l(&version);
-            let (items, next) = match scope {
-                Scope::Document(doc) => {
-                    let start = match cursor.map(|c| c.position) {
-                        Some(SnapshotPosition::Scalar(pos)) => pos,
-                        None => 0,
-                        _ => return Err(ReadError::PageCursorInvalid),
-                    };
-                    let (content, next) =
-                        self.views
-                            .document(&cut, &version, branch, doc, start, limit.get())?;
-                    (
-                        SnapshotPage::Document(content),
-                        next.map(SnapshotPosition::Scalar),
-                    )
-                }
-                Scope::Tree => {
-                    let after = match cursor.map(|c| c.position) {
-                        Some(SnapshotPosition::Node(id)) => Some(id),
-                        None => None,
-                        _ => return Err(ReadError::PageCursorInvalid),
-                    };
-                    let (nodes, more) = self.views.tree(&cut, &version, branch, |tree| {
-                        let mut entries = tree
-                            .iter()
-                            .skip_while(|(id, _)| after.is_some_and(|pos| *id <= pos));
-                        let nodes = entries
-                            .by_ref()
-                            .take(limit.get())
-                            .map(|(id, entry)| tree_node(&cut, id, entry.parent, &entry.name))
-                            .collect::<deve_ledger::store::Result<Vec<_>>>()?;
-                        Ok::<_, ReadError>((nodes, entries.next().is_some()))
-                    })??;
-                    let next = more.then(|| {
-                        SnapshotPosition::Node(nodes.last().expect("nonzero page size").id)
-                    });
-                    (SnapshotPage::Tree(nodes), next)
-                }
-            };
-            drop(cut);
-            Ok(page(version, query, items, next))
-        })
-    }
-
-    /// Exports raw UTF-8 document slices or ordered tree records at a fixed version.
-    pub fn view_checkout(
-        &mut self,
-        branch: BranchId,
-        at: &At,
-        scope: Scope,
-        cursor: Option<&PageCursor<SnapshotPosition>>,
-        limit: NonZeroUsize,
-    ) -> Result<Page<SnapshotPage, SnapshotPosition>, ReadError> {
-        self.view_get(branch, at, scope, cursor, limit)
-    }
-
-    /// Lists text history at a fixed version. The page size counts inserted
-    /// scalars, revert targets, and one unit for each other operation.
-    pub fn history_list(
-        &self,
-        branch: BranchId,
-        at: &At,
-        doc: DocId,
-        filter: HistoryFilter,
-        cursor: Option<&PageCursor<HistoryPosition>>,
-        limit: NonZeroUsize,
-    ) -> Result<Page<Vec<HistoryFragment>, HistoryPosition>, ReadError> {
-        let query = Query::History(branch, doc, filter);
-        with_cut(&self.reader, |cut| {
-            let version = page_version(&cut, cursor, &query, || {
-                version::branch_version(&cut, at, branch, Some(doc), false)
-            })?;
-            let mut items = Vec::new();
-            let mut next = None;
-            let mut left = limit.get();
-            let position = cursor.map(|c| c.position);
-            let mut membership = cut.frontier_l(&version);
-            let mut visit = |key: (u64, OpId), offset| {
-                let id = key.1;
-                if membership.contains(id)? != Some(true) {
-                    return Ok(true);
-                }
-                let mut op = version::op(&cut, id)?;
-                if !deve_ledger::visible(&op, branch)
-                    || !filter.matches(&op)
-                    || !matches!(
-                        op.payload,
-                        Payload::Insert { .. }
-                            | Payload::Delete { .. }
-                            | Payload::Undo { .. }
-                            | Payload::Revert { .. }
-                    )
-                {
-                    return Ok(true);
-                }
-                if left == 0 {
-                    next = Some(HistoryPosition { key, offset });
-                    return Ok(false);
-                }
-                let (used, last) = slice_history(&mut op.payload, offset, left);
-                items.push(HistoryFragment {
-                    position: HistoryPosition { key, offset },
-                    received_ms_local: cut.received(id)?,
-                    op,
-                    last,
-                });
-                left -= used;
-                if !last {
-                    next = Some(HistoryPosition {
-                        key,
-                        offset: offset + used,
-                    });
-                }
-                Ok(last)
-            };
-            let proceed = match position {
-                Some(pos) => visit(pos.key, pos.offset)?,
-                None => true,
-            };
-            if proceed {
-                cut.visit_history(Target::Doc(doc), position.map(|p| p.key), |h, id| {
-                    visit((h, id), 0)
-                })?;
-            }
-            drop(membership);
-            Ok(page(version, query, items, next))
-        })
-    }
-
-    /// Lists anchors at a repository cut, filtered by their branch and name.
-    pub fn anchor_list(
-        &self,
-        branch: BranchId,
-        at: &At,
-        name: Option<&str>,
-        cursor: Option<&PageCursor<(u64, OpId)>>,
-        limit: NonZeroUsize,
-    ) -> Result<Page<Vec<AnchorRow>, (u64, OpId)>, ReadError> {
-        let query = Query::Anchors(branch, name.map(str::to_owned));
-        with_cut(&self.reader, |cut| {
-            let version = page_version(&cut, cursor, &query, || {
-                version::repository_version(&cut, at, false)
-            })?;
-            let (items, next) = repository_page(&cut, &version, cursor, limit, |id, op| {
-                if let Payload::Anchor(anchor) = op.payload
-                    && op.branch == branch
-                    && name.is_none_or(|name| name == anchor.name)
-                {
-                    return Ok(Some(AnchorRow { id, anchor }));
-                }
-                Ok(None)
-            })?;
-            Ok(page(version, query, items, next))
-        })
-    }
-
-    /// Lists grants and revocations and returns the cut's governance heads separately.
-    pub fn identity_grants(
-        &self,
-        at: &At,
-        grantee: Option<SignerKey>,
-        cursor: Option<&PageCursor<(u64, OpId)>>,
-        limit: NonZeroUsize,
-    ) -> Result<GrantsPage, ReadError> {
-        with_cut(&self.reader, |cut| {
-            let (version, governance) = match cursor {
-                Some(c) => {
-                    let Query::Grants(key, heads) = &c.query else {
-                        return Err(ReadError::PageCursorInvalid);
-                    };
-                    if *key != grantee {
-                        return Err(ReadError::PageCursorInvalid);
-                    }
-                    (cursor_version(&cut, c)?, heads.clone())
-                }
-                None => {
-                    let version = version::repository_version(&cut, at, true)?;
-                    let heads = match at {
-                        At::Tip => version.clone(),
-                        _ => version::repository_heads(&cut, Some(&version), true)?,
-                    };
-                    (version, heads)
-                }
-            };
-            let (items, next) = repository_page(&cut, &version, cursor, limit, |id, op| {
-                let matches = match &op.payload {
-                    Payload::Grant(grant) => grantee.is_none_or(|key| key == grant.grantee),
-                    Payload::Revocation(revoke) => match grantee {
-                        None => true,
-                        Some(key) => {
-                            matches!(version::op(&cut, revoke.grant)?.payload, Payload::Grant(grant) if grant.grantee == key)
-                        }
-                    },
-                    _ => false,
-                };
-                Ok(matches.then_some(GrantRow { id, op }))
-            })?;
-            let next = next.map(|position| PageCursor {
-                version: version.clone(),
-                query: Query::Grants(grantee, governance.clone()),
-                position,
-            });
-            Ok((
-                Page {
-                    version,
-                    items,
-                    next,
-                },
-                governance,
-            ))
-        })
-    }
-
-    /// Lists host-local alias bindings in bare UTF-8 key order. Each page
-    /// recomputes the whole table's fingerprint, including implicit `main`.
-    pub fn branch_alias_list(
-        &self,
-        cursor: Option<&AliasCursor>,
-        limit: NonZeroUsize,
-    ) -> Result<AliasPage, ReadError> {
-        with_cut(&self.reader, |cut| {
-            let mut rows = Vec::new();
-            cut.visit_aliases(|name, branch| {
-                if name == "main" {
-                    check_main_alias(branch)?;
-                    return Ok(true);
-                }
-                rows.push((name.to_owned(), branch));
-                Ok(true)
-            })?;
-            let main = rows.partition_point(|(name, _)| name.as_str() < "main");
-            rows.insert(main, ("main".to_owned(), BranchId::MAIN));
-            let fingerprint = alias_fingerprint(rows.iter().map(|(name, id)| (name.as_str(), *id)))
-                .ok_or(StoreError::StoreCorrupt("invalid alias table"))?;
-            let start = if let Some(cursor) = cursor {
-                if cursor.fingerprint != fingerprint {
-                    return Err(ReadError::AliasesChanged);
-                }
-                cursor.position
-            } else {
-                0
-            };
-            let end = start.saturating_add(limit.get()).min(rows.len());
-            let next = (end < rows.len()).then_some(AliasCursor {
-                fingerprint,
-                position: end,
-            });
-            let items = rows.into_iter().take(end).skip(start).collect();
-            Ok((items, next))
-        })
-    }
-
     /// Looks up a bare local alias. The reserved main branch is implicit.
     pub fn branch_alias_resolve(&self, name: &str) -> Result<Option<BranchId>, ReadError> {
         with_cut(&self.reader, |cut| {
@@ -792,6 +498,24 @@ impl Engine {
     ) -> deve_ledger::store::Result<PageAnswer> {
         self.reader
             .request_detail_page(key, digest, fingerprint, section, number)
+    }
+
+    /// Whether every head is admitted, and visible on `branch` when one is
+    /// given: the check a continuation makes before it judges its position.
+    /// A position that cannot even be parsed still has to meet it first, and
+    /// a head that fails it is `FrontierUnknown`, as in every continuation.
+    pub fn require_heads(
+        &self,
+        branch: Option<BranchId>,
+        heads: &Frontier,
+    ) -> Result<(), ReadError> {
+        with_cut(&self.reader, |cut| {
+            version::check_frontier(&cut, heads, branch)
+        })
+        .map_err(|error| match error {
+            ReadError::UnknownBase => ReadError::FrontierUnknown,
+            other => other,
+        })
     }
 
     /// Classifies IDs against the returned branch version, with admission at this cut.
@@ -880,65 +604,54 @@ fn check_main_alias(branch: BranchId) -> deve_ledger::store::Result<()> {
     Ok(())
 }
 
-fn slice_history(payload: &mut Payload, offset: usize, limit: usize) -> (usize, bool) {
-    match payload {
-        Payload::Insert { text, .. } => {
-            let start = text
-                .char_indices()
-                .nth(offset)
-                .map_or(text.len(), |(i, _)| i);
-            let mut indices = text[start..].char_indices();
-            let end = indices.nth(limit).map(|(i, _)| start + i);
-            let used = if end.is_some() {
-                limit
-            } else {
-                text[start..].chars().count()
-            };
-            let last = end.is_none();
-            text.truncate(end.unwrap_or(text.len()));
-            text.drain(..start);
-            (used, last)
-        }
-        Payload::Revert { targets } => {
-            let used = limit.min(targets.len() - offset);
-            let last = offset + used == targets.len();
-            targets.truncate(offset + used);
-            targets.drain(..offset);
-            (used, last)
-        }
-        _ => (1, true),
-    }
-}
-
-type RepositoryPage<T> = (Vec<T>, Option<(u64, OpId)>);
-
-fn repository_page<T>(
-    cut: &ReadCut<'_>,
-    version: &Frontier,
-    cursor: Option<&PageCursor<(u64, OpId)>>,
-    limit: NonZeroUsize,
-    mut select: impl FnMut(OpId, Op) -> deve_ledger::store::Result<Option<T>>,
-) -> deve_ledger::store::Result<RepositoryPage<T>> {
-    let mut items = Vec::new();
-    let mut last = None;
-    let mut next = None;
-    let mut membership = cut.frontier_l(version);
-    cut.visit_history(
-        Target::Repository,
-        cursor.map(|cursor| cursor.position),
-        |h, id| {
-            if membership.contains(id)? == Some(true)
-                && let Some(item) = select(id, version::op(cut, id)?)?
-            {
-                if items.len() == limit.get() {
-                    next = last;
-                    return Ok(false);
-                }
-                items.push(item);
-                last = Some((h, id));
+impl Engine {
+    /// Reads a document or tree snapshot with a private query-bound cursor.
+    pub fn view_get(
+        &mut self,
+        branch: BranchId,
+        at: &At,
+        scope: Scope,
+        cursor: Option<&PageCursor<SnapshotPosition>>,
+        limit: NonZeroUsize,
+    ) -> Result<Page<SnapshotPage, SnapshotPosition>, ReadError> {
+        use crate::{WidePart, WidePosition};
+        use Bound::{Excluded, Included};
+        let query = Query::Snapshot(branch, scope);
+        let input = Input::local(at, cursor, &query, |p| match (scope, *p) {
+            (Scope::Tree, SnapshotPosition::Node(next)) => Excluded(WidePosition::Tree { next }),
+            (Scope::Document(doc), SnapshotPosition::Scalar(offset)) => {
+                Included(WidePosition::Doc { doc, offset })
             }
-            Ok(true)
-        },
-    )?;
-    Ok((items, next))
+            _ => unreachable!("private cursor bound to scope"),
+        })?;
+        let mut result = self.snapshot(branch, input, scope.into(), limit)?;
+        let (items, next) = match result.items.pop().expect("one part per single scope") {
+            WidePart::Tree(nodes) => {
+                let next = result
+                    .next
+                    .map(|_| SnapshotPosition::Node(nodes.last().expect("nonempty tree").id));
+                (SnapshotPage::Tree(nodes), next)
+            }
+            WidePart::Doc { content, .. } => {
+                let next = result.next.map(|p| match p {
+                    WidePosition::Doc { offset, .. } => SnapshotPosition::Scalar(offset),
+                    _ => unreachable!("document continuation"),
+                });
+                (SnapshotPage::Document(content), next)
+            }
+        };
+        Ok(page(result.version.into_owned(), query, items, next))
+    }
+
+    /// Exports raw UTF-8 document slices or ordered tree records at a fixed version.
+    pub fn view_checkout(
+        &mut self,
+        branch: BranchId,
+        at: &At,
+        scope: Scope,
+        cursor: Option<&PageCursor<SnapshotPosition>>,
+        limit: NonZeroUsize,
+    ) -> Result<Page<SnapshotPage, SnapshotPosition>, ReadError> {
+        self.view_get(branch, at, scope, cursor, limit)
+    }
 }

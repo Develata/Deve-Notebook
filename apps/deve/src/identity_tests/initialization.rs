@@ -1,11 +1,8 @@
 use super::*;
-use crate::identity_store::SubmitError;
-use crate::init::CardRefused;
+use crate::identity_store::{CutError, Direct, Opener, SeamCut, SeamError, SubmitError};
+use crate::init::{CardRefused, OldRecord};
 use crate::test_support::{self, Process};
-use deve_ledger::store::{
-    StoreError,
-    identity::{AuthorRead, IdentityCut, IdentityError},
-};
+use deve_ledger::store::{StoreError, identity::AuthorRead};
 use redb::{
     Database, ReadableDatabase, ReadableTable, TableDefinition, TableHandle, TypeName, Value,
 };
@@ -69,36 +66,40 @@ impl Recording {
 }
 
 thread_local! {pub(super) static BATCH_HANDOFF:RefCell<Option<Entry>>=const{RefCell::new(None)};}
+/// Opens as the product's direct opener does, and records what is sent.
+struct RecordingOpener<'a>(Direct<'a>);
+
+impl Opener for RecordingOpener<'_> {
+    type Store = Recording;
+    fn create(self, p: &Path, d: &Descriptor, r: RepoId) -> Result<Recording, SeamError> {
+        self.0.create(p, d, r).map(Recording::new)
+    }
+    fn open(self, p: &Path, r: RepoId) -> Result<Recording, SeamError> {
+        self.0.open(p, r).map(Recording::new)
+    }
+}
+
 impl IdentityStore for Recording {
-    fn open(p: &Path, r: RepoId, o: Options<'_>, c: Clock<'_>) -> Result<Self, StoreError> {
-        Store::open(p, r, o, c).map(Self::new)
-    }
-    fn create(
-        p: &Path,
-        d: &Descriptor,
-        r: RepoId,
-        o: Options<'_>,
-        c: Clock<'_>,
-    ) -> Result<Self, StoreError> {
-        Store::create(p, d, r, o, c).map(Self::new)
-    }
-    fn close(self) -> Result<(), StoreError> {
-        self.store.close()
+    fn close(self) -> Result<(), SeamError> {
+        IdentityStore::close(self.store)
     }
     fn repo(&self) -> RepoId {
         self.store.repo()
     }
-    fn empty(&self) -> Result<bool, StoreError> {
-        self.store.empty()
+    fn empty(&self) -> Result<bool, SeamError> {
+        IdentityStore::empty(&self.store)
     }
-    fn author(&self, k: SignerKey) -> Result<AuthorRead, StoreError> {
-        self.store.identity_author(k)
+    fn author(&self, k: SignerKey) -> Result<AuthorRead, SeamError> {
+        self.store.author(k)
     }
-    fn cut(&self, c: &Cut, g: Grants) -> Result<IdentityCut, IdentityError> {
-        self.store.identity_cut(c, g)
+    fn grant_admitted(&self, grant: OpId) -> Result<bool, SeamError> {
+        self.store.grant_admitted(grant)
     }
-    fn status(&self, k: RequestKey, d: [u8; 32]) -> Result<RequestStatus, StoreError> {
-        self.store.request_status(k, d)
+    fn cut(&self, c: &Cut, g: Grants) -> Result<SeamCut, CutError> {
+        self.store.cut(c, g)
+    }
+    fn status(&self, k: RequestKey, d: [u8; 32]) -> Result<RequestStatus, SeamError> {
+        self.store.status(k, d)
     }
     fn settle(&mut self, entry: &Entry, clock: Clock<'_>) -> Result<Settlement, SubmitError> {
         self.sends += 1;
@@ -166,7 +167,11 @@ fn trace_create(
         },
         ..Options::default()
     };
-    let out = crate::init::run::<Recording>(
+    let out = crate::init::run(
+        RecordingOpener(Direct {
+            options,
+            clock: NOW,
+        }),
         &p.places(),
         Mode::Create {
             person: None,
@@ -175,7 +180,6 @@ fn trace_create(
         },
         pass(),
         UnlockOptions::Standard,
-        options,
         NOW,
     );
     (out, TRACE.take().unwrap(), signatures() - before)
@@ -378,12 +382,15 @@ fn pre_p2b_store_is_refused_and_left_logically_untouched() {
     let before = snapshot();
     let signed = signatures();
     TRACE.set(Some(Trace::default()));
-    let out = crate::init::run::<Recording>(
+    let out = crate::init::run(
+        RecordingOpener(Direct {
+            options: Options::default(),
+            clock: NOW,
+        }),
         &p.places(),
         Mode::Adopt(p.pin()),
         pass(),
         UnlockOptions::Standard,
-        Options::default(),
         NOW,
     );
     let trace = TRACE.take().unwrap();
@@ -713,6 +720,70 @@ fn revocation_never_regrants_with_or_without_a_record() {
         assert_eq!(s.identity_author(who(2)).unwrap().has_grant, !revoke);
     }
 }
+/// The record's full check runs before any store is reached, in both modes.
+/// Create stops on a record that fails it, so that failure outranks a lost
+/// ledger; adopt never does, with the ledger healthy or lost (P6, "init and
+/// the identity commands"; P4b step 6).
+#[test]
+fn failed_record_check_stops_create_and_never_adopt() {
+    fixtures(2, 1);
+    let tmp = TempDir::new().unwrap();
+    let mut p = Paths::new(tmp.path());
+    created(p.create().unwrap());
+    let record_path = p.config.join("init.request");
+    let entry = super::recovery::record_entry(&p.record());
+    let mut op = deve_ledger::decode_frame(&entry.frames()[0]).unwrap().0.op;
+    let Payload::Grant(grant) = &mut op.payload else {
+        unreachable!()
+    };
+    grant.lease_term = 123;
+    let damaged = Entry::new(p.pin(), entry.key(), vec![frame(&op, 1)]).unwrap();
+    let bytes = record_bytes(&p.store, &damaged, None);
+    fs::write(&record_path, &bytes).unwrap();
+    // With the ledger present the damaged record is the answer already.
+    assert!(matches!(p.create(), Err(InitError::InitRecordCorrupt)));
+    // It also outranks a wrong instance, and nothing is made there.
+    let stay = p.store.clone();
+    p.store = tmp.path().join("alternative");
+    fs::create_dir(&p.store).unwrap();
+    assert!(matches!(p.create(), Err(InitError::InitRecordCorrupt)));
+    assert_eq!(fs::read_dir(&p.store).unwrap().count(), 0);
+    p.store = stay;
+    fs::rename(p.store.join("ledger.redb"), tmp.path().join("ledger-away")).unwrap();
+    assert!(matches!(p.create(), Err(InitError::InitRecordCorrupt)));
+    // Adopt reads the store by the pin alone: a lost ledger is the old
+    // `LedgerLost`, and no ledger is made.
+    assert!(matches!(
+        p.run(Mode::Adopt(p.pin())),
+        Err(InitError::LedgerLost)
+    ));
+    assert_eq!(p.record(), bytes);
+    assert!(!p.store.join("ledger.redb").exists());
+    // With the ledger back, adopt goes on although the record fails its full
+    // check, and returns the device's author read as it always did.
+    fs::rename(tmp.path().join("ledger-away"), p.store.join("ledger.redb")).unwrap();
+    let Initialized::Adopted {
+        author, old_record, ..
+    } = p.run(Mode::Adopt(p.pin())).unwrap()
+    else {
+        panic!("adopt")
+    };
+    assert_eq!(old_record, OldRecord::Unreadable);
+    assert!(author.has_grant);
+    assert!(author.author.is_some());
+    assert_eq!(p.record(), bytes);
+    // A record that is not even structurally sound still stops both modes.
+    let mut broken = bytes.clone();
+    let last = broken.len() - 1;
+    broken[last] ^= 1;
+    fs::write(&record_path, &broken).unwrap();
+    assert!(matches!(p.create(), Err(InitError::InitRecordCorrupt)));
+    assert!(matches!(
+        p.run(Mode::Adopt(p.pin())),
+        Err(InitError::InitRecordCorrupt)
+    ));
+}
+
 #[test]
 fn record_requires_original_ledger_and_verified_device() {
     fixtures(2, 1);
@@ -744,9 +815,10 @@ fn record_requires_original_ledger_and_verified_device() {
         let Err(InitError::InitDeviceChanged(info)) = out else {
             panic!("changed device {out:?}")
         };
+        // Another key's host tells that the grant is in; no key starts none.
         assert_eq!(
-            (info.actor, info.grant, info.status),
-            (a, g, RequestStatus::Receipt(r.clone()))
+            (info.actor, info.grant, info.admitted),
+            (a, g, (!missing).then_some(true))
         );
         assert_eq!((n, t.sends.len()), (0, 0));
         assert_eq!(p.dev.join("device.key").exists(), !missing);
@@ -932,13 +1004,29 @@ fn adopt_checks_the_independent_pin_and_never_creates_a_ledger_or_root() {
     fixtures(2, 1);
     let tmp = TempDir::new().unwrap();
     let p = Paths::new(tmp.path());
-    created(p.create().unwrap());
+    let (person, grant, _) = created(p.create().unwrap());
+    // With its own record, which passes the full check, adopt reports it.
+    let Initialized::Adopted { old_record, .. } = p.run(Mode::Adopt(p.pin())).unwrap() else {
+        panic!("adopt")
+    };
+    assert_eq!(
+        old_record,
+        OldRecord::Verified {
+            actor: person,
+            grant,
+            admitted: true
+        }
+    );
     let mut another = Paths::new(tmp.path());
     another.config = tmp.path().join("recovered-config");
     let before = signatures();
-    let Initialized::Adopted { author, .. } = another.run(Mode::Adopt(p.pin())).unwrap() else {
+    let Initialized::Adopted {
+        author, old_record, ..
+    } = another.run(Mode::Adopt(p.pin())).unwrap()
+    else {
         panic!("adopt")
     };
+    assert_eq!(old_record, OldRecord::Absent);
     assert!(author.has_grant);
     assert!(author.author.is_some());
     assert_eq!(before, signatures());

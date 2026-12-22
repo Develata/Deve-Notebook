@@ -6,8 +6,11 @@ mod common;
 mod pages;
 mod reads;
 mod replay;
+mod streams;
 #[path = "../../../deve-ledger/tests/support/mod.rs"]
 mod support;
+mod wide;
+mod wire;
 
 use deve_core::{At, DocumentPage, Engine, Scope, SnapshotPage};
 use deve_ledger::store::codec::{Detail, RequestKey};
@@ -24,6 +27,62 @@ use support::{Signed, World, branch, key, repo, seed};
 const MAIN: BranchId = BranchId::MAIN;
 const CLOCK: deve_ledger::store::Clock<'static> = &|| Some(100);
 const ALL: NonZeroUsize = NonZeroUsize::MAX;
+
+/// No fixture lists more pages than this, so a loop past it is a runaway.
+const MOST_PAGES: usize = 4096;
+
+/// Stops a loop that reads pages until the listing ends. A continuation that
+/// asks for a place it has asked for before, or for more places than the
+/// fixture has, fails on the spot. Without it a cursor that does not advance
+/// collects the same page for ever and fills the machine's memory.
+struct Pages<P> {
+    asked: Vec<P>,
+    most: usize,
+}
+
+impl<P: Clone + std::fmt::Debug + PartialEq> Pages<P> {
+    /// `most` is the number of places the fixture can have, with room to spare.
+    fn new(most: usize) -> Self {
+        Self {
+            asked: Vec::new(),
+            most,
+        }
+    }
+
+    /// Record where the page just read says the next one starts.
+    #[track_caller]
+    fn follow(&mut self, next: Option<&P>) {
+        let Some(next) = next else { return };
+        assert!(
+            !self.asked.contains(next),
+            "the cursor does not advance: {next:?} was asked for before"
+        );
+        self.asked.push(next.clone());
+        assert!(
+            self.asked.len() <= self.most,
+            "more than {} pages in a listing that cannot have them",
+            self.most
+        );
+    }
+}
+
+#[test]
+#[should_panic(expected = "does not advance")]
+fn a_cursor_that_repeats_stops_the_loop() {
+    let mut pages = Pages::new(10);
+    for next in [1, 2, 1] {
+        pages.follow(Some(&next));
+    }
+}
+
+#[test]
+#[should_panic(expected = "more than 2 pages")]
+fn a_listing_with_too_many_pages_stops_the_loop() {
+    let mut pages = Pages::new(2);
+    for next in [1, 2, 3] {
+        pages.follow(Some(&next));
+    }
+}
 
 fn descriptor() -> Descriptor {
     Descriptor {
