@@ -20,7 +20,7 @@ mod trusted {
         text_history, text_undo_history, tree_history, tree_undo_history,
     };
     use deve_crdt::text::{EgWalkerText, TextReplica};
-    use deve_crdt::tree::{MoveTree, TreeReplica};
+    use deve_crdt::tree::{MoveTree, TreeLoad, TreeReplica};
     use deve_crdt::{LogCorrupt, ReplayError};
     use deve_model::{NodeId, OpId, TextEvent, TextOp, TreeEvent, TreeOp};
     use std::sync::mpsc;
@@ -137,14 +137,17 @@ mod trusted {
     }
 
     fn tree_entry_last(events: &[TreeEvent], past: &mut WrongPast) -> Result<(), LogCorrupt> {
-        let mut r = MoveTree::default();
+        // The load answers every event as the replica does.
+        let (mut r, mut load) = (MoveTree::default(), TreeLoad::default());
         let (last, init) = events.split_last().unwrap();
         for e in init {
             past.exact.add_tree(e);
             r.apply_admitted(e, past).unwrap();
+            load.apply_admitted(e, past).unwrap();
         }
         past.exact.add_tree(last);
         let r = r.apply_admitted(last, past);
+        assert_eq!(load.apply_admitted(last, past), r, "TreeLoad");
         if let Err(e) = r {
             assert_eq!(e.event, last.id, "LogCorrupt names the replayed event");
         }

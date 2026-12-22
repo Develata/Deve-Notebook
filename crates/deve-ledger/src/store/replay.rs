@@ -13,6 +13,8 @@ use redb::ReadableTable;
 
 pub(super) struct IndexedReplayPast<'a, T> {
     query: FrontierQuery<'a, T>,
+    /// Questions answered with `true`.
+    inside: u64,
     error: Option<StoreError>,
     #[cfg(feature = "testkit")]
     original: Option<(super::reach::Query<'a, T>, &'a Op)>,
@@ -22,12 +24,20 @@ impl<'a, T: ReadableTable<Key, Value>> IndexedReplayPast<'a, T> {
     pub(super) fn new(rows: &'a Rows<T>, op: &'a Op) -> Self {
         Self {
             query: FrontierQuery::new(rows, Index::R, &op.parents),
+            inside: 0,
             error: None,
             #[cfg(feature = "testkit")]
             original: rows
                 .pre_d78
                 .then(|| (super::reach::Query::new(rows, Index::R), op)),
         }
+    }
+
+    /// How many of the ops asked about are in the event's past. After a tree
+    /// event was applied: the moves its `Undo` covers, or its `Revert`'s
+    /// targets.
+    pub(super) fn inside(&self) -> u64 {
+        self.inside
     }
 
     pub(super) fn finish(
@@ -87,6 +97,7 @@ impl<T: ReadableTable<Key, Value>> ReplayPast for IndexedReplayPast<'_, T> {
         });
         #[cfg(not(feature = "testkit"))]
         let answer = self.query.replay(candidate);
+        self.inside += u64::from(matches!(answer, Ok(true)));
         answer.map_err(|error| {
             // The kernel propagates the failed lookup. Preserve its store
             // error, including redb failures and P2b's missing-row reason.

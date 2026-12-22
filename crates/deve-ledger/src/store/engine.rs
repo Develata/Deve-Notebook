@@ -17,9 +17,9 @@ use crate::{Decoded, Frame, Hold, Level, Response, State, check_binding, parse_f
 use deve_crdt::text::EgWalkerText;
 #[cfg(feature = "testkit")]
 use deve_crdt::text::TextReplica;
-use deve_crdt::tree::MoveTree;
 #[cfg(feature = "testkit")]
 use deve_crdt::tree::TreeReplica;
+use deve_crdt::tree::{MoveTree, TreeLoad};
 use deve_crdt::{LogCorrupt, ReplayError};
 use deve_model::{
     DocId, Op, OpId, Payload, RepoId, SignerKey, Target, TextEvent, TextOp, TreeEvent, TreeOp,
@@ -832,19 +832,20 @@ pub(super) fn load_tree<T: ReadableTable<Key, Value>>(
     versions: &Versions,
     target: Target,
 ) -> Result<MoveTree> {
-    let mut tree = MoveTree::default();
+    let mut load = TreeLoad::default();
     let loaded = log(rows, versions, target, |d| {
         let event = tree_event(d.id, &d.op)?;
         let mut past = IndexedReplayPast::new(rows, &d.op);
         #[cfg(feature = "testkit")]
         super::testkit::trusted_replay();
-        let applied = tree.apply_admitted(&event, &mut past);
+        let applied = load.apply_admitted(&event, &mut past);
         past.finish(applied, "tree replay")
     });
     #[cfg(feature = "testkit")]
-    super::testkit::kernel_load_counters(tree.replay_counters());
+    super::testkit::kernel_load_counters(load.replay_counters());
     loaded?;
-    Ok(tree)
+    load.finish()
+        .map_err(|_| StoreError::StoreCorrupt("tree replay"))
 }
 
 pub(super) fn load_text<T: ReadableTable<Key, Value>>(

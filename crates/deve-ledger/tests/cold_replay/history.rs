@@ -176,10 +176,8 @@ fn cold_load(n: usize) {
     assert_eq!(c.replay_past_index_reads, 6);
     println!("D {n} tree counters={c:?}");
     assert_eq!(store.test_tree(), &tree);
-    assert_eq!(
-        store.test_tree().replayed_entries(),
-        tree.replayed_entries()
-    );
+    // One placement per move: all but the Undo and the two Reverts.
+    assert_eq!(store.test_tree().replayed_entries(), n as u64 - 3);
 
     let doc = node(&world, "c0");
     let loaded = store.test_load_text(doc).unwrap();
@@ -218,6 +216,59 @@ fn cold_load(n: usize) {
     admit(&mut store, &next_text);
     compare_text(&store.test_load_text(doc).unwrap(), &text);
     store.test_check_hot().unwrap();
+}
+
+/// An open redoes no move, on histories whose live replay redoes many: each
+/// move is placed once, undone ones included.
+#[test]
+fn trusted_open_places_each_move_once() {
+    const N: usize = 300;
+    let world = World::build();
+    let initial = world.get("c0").clone();
+    let make = |parents: &[OpId], payload, intent| tree_op(&world, parents, payload, intent);
+    let dir = |i: usize| new_dir(format!("directory-{i}"));
+
+    let mut concurrent = vec![initial.clone()];
+    concurrent.extend((1..N).map(|i| make(&[initial.id], dir(i), 1000 + i as u64)));
+
+    let mut undone = vec![initial.clone()];
+    for i in 1..N {
+        let head = undone[i - 1].id;
+        undone.push(make(&[head], dir(i), 1000 + i as u64));
+    }
+    for i in 1..=50 {
+        let (author, intent) = (undone[i].op.author, undone[i].op.intent);
+        let target = IntentKey { author, intent };
+        let head = undone.last().unwrap().id;
+        undone.push(make(&[head], Payload::Undo { target }, 5000 + i as u64));
+    }
+    let mut reverted = undone.clone();
+    for i in 0..50 {
+        let (head, targets) = (reverted.last().unwrap().id, vec![undone[N + i].id]);
+        reverted.push(make(&[head], Payload::Revert { targets }, 6000 + i as u64));
+    }
+
+    for (name, history, bits) in [
+        ("concurrent", concurrent, 0),
+        ("undone", undone, 50),
+        ("reverted", reverted, 0),
+    ] {
+        let dir = Directory::new();
+        let mut store = create(&dir, Options::default());
+        admit(&mut store, world.get("g1"));
+        ingest(&mut store, &history);
+        store.close().unwrap();
+        let mut live = MoveTree::default();
+        for frame in &history {
+            live.apply(&tree_event(frame)).unwrap();
+        }
+        assert!(live.replayed_entries() > 10 * N as u64, "{name}");
+        assert_eq!(live.undone().len(), bits, "{name}");
+
+        let store = open(&dir, Options::default());
+        assert_eq!(store.test_tree(), &live, "{name}");
+        assert_eq!(store.test_tree().replayed_entries(), N as u64, "{name}");
+    }
 }
 
 #[test]
