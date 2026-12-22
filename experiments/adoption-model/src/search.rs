@@ -5,7 +5,7 @@
 //! hosts the person `P`, who also reviews. An op names everything that its
 //! replica holds.
 
-use crate::candidates::{decline, restore, undo_adoption, withdraw};
+use crate::candidates::{decline, redo, restore, undo, undo_adoption, withdraw};
 use crate::commands::{AGENT, D, P, Q, adopt, merge_in_full, undo_agent};
 use crate::judge::Reject;
 use crate::op::{Actor, Branch, Dag, Ix, Kind, MAIN, Node, Piece, Set};
@@ -129,8 +129,8 @@ fn tree(t: &mut Trace, design: Design, moves: Moves) -> Result<(), Reject> {
 impl Seed {
     /// The history that the search starts from. `ids` says how later ops get
     /// their IDs.
-    pub fn trace(&self, design: Design, ids: Ids) -> Trace {
-        let setting = Setting::new(design, Deps::Full, Ids::Rising);
+    pub fn trace(&self, design: Design, deps: Deps, ids: Ids) -> Trace {
+        let setting = Setting::new(design, deps, Ids::Rising);
         let mut t = match self.dag {
             Dag::Tree => setting.trace(),
             _ => base_text(setting, "ab"),
@@ -153,6 +153,10 @@ pub struct Budget {
     pub decline: usize,
     pub adopt: usize,
     pub restore: usize,
+    /// Undos of one intent of the agent, and redos. The tiers of DESIGN.md
+    /// §7 have none.
+    pub undo_one: usize,
+    pub redo: usize,
 }
 
 pub const EVERYTHING: Budget = Budget {
@@ -163,6 +167,8 @@ pub const EVERYTHING: Budget = Budget {
     decline: 2,
     adopt: 2,
     restore: 1,
+    undo_one: 0,
+    redo: 0,
 };
 
 pub const SPIKE_4: Budget = Budget {
@@ -195,6 +201,10 @@ pub enum Command {
     UndoAgent,
     /// What this receipt brought.
     UndoAdoption(Ix),
+    /// The intent of this op of the agent.
+    UndoOne(Ix),
+    /// Cancels every effective `Undo` on `MAIN` of the agent's ops.
+    Redo,
     /// One part, without a receipt.
     Decline(usize),
     Adopt,
@@ -214,6 +224,8 @@ impl Command {
             Self::Person(_) => "person's edit",
             Self::UndoAgent => "undo agent",
             Self::UndoAdoption(_) => "undo adoption",
+            Self::UndoOne(_) => "undo one intent",
+            Self::Redo => "redo",
             Self::Decline(_) => "decline",
             Self::Adopt => "adopt",
             Self::AdoptBut(_) => "adopt but one",
@@ -232,6 +244,8 @@ impl Command {
             Self::Withdraw => spend(&mut b.withdraw),
             Self::Person(_) => spend(&mut b.person),
             Self::UndoAgent | Self::UndoAdoption(_) => spend(&mut b.undo),
+            Self::UndoOne(_) => spend(&mut b.undo_one),
+            Self::Redo => spend(&mut b.redo),
             Self::Decline(_) => spend(&mut b.decline),
             Self::Adopt | Self::Merge => spend(&mut b.adopt),
             Self::AdoptBut(_) => spend(&mut b.decline).and_then(|()| spend(&mut b.adopt)),
@@ -276,6 +290,14 @@ fn commands(t: &Trace, design: Design, dag: Dag, replica: usize, known: Set) -> 
         let receipts = t.h.receipts(known).iter();
         found.extend(receipts.map(Command::UndoAdoption));
     }
+    found.push(Command::Redo);
+    let agents = proposal.filter(|i| t.h.op(i).author == AGENT && t.h.op(i).is_primary());
+    let is_first = |i: Ix| {
+        !agents
+            .iter()
+            .any(|o| o < i && t.h.op(o).key() == t.h.op(i).key())
+    };
+    found.extend(agents.filter(is_first).iter().map(Command::UndoOne));
     let is_known = |part: &[Piece]| part.iter().all(|p| known.has(p.op));
     let parts = t.parts().iter().enumerate();
     let parts: Vec<usize> = parts.filter(|(_, p)| is_known(p)).map(|(i, _)| i).collect();
@@ -339,6 +361,20 @@ fn run(
         Command::Withdraw => withdraw(t, AGENT, known, b),
         Command::UndoAgent => undo_agent(t, [D, P][replica], known),
         Command::UndoAdoption(z) => undo_adoption(t, [D, P][replica], known, z),
+        Command::UndoOne(i) => undo(t, [D, P][replica], known, Set::one(i)),
+        Command::Redo => {
+            let view = t.h.view(known, MAIN);
+            // An `Undo` can also be C2's restore, which stays.
+            let on_main = |u: Ix| {
+                let op = t.h.op(u);
+                let is_agents = |i: Ix| t.role(i) == Role::Agent;
+                matches!(op.kind, Kind::Undo { .. })
+                    && op.branch == MAIN
+                    && t.h.covers(u).iter().any(is_agents)
+            };
+            let undos = t.h.state(view).effective.filter(on_main);
+            redo(t, [D, P][replica], known, undos)
+        }
         Command::Decline(i) => {
             let part = t.parts()[i].clone();
             decline(t, design, reviewer, known, b, &part)
@@ -540,6 +576,7 @@ pub fn class_of(t: &Trace, steps: &[Step]) -> String {
         for step in steps.iter().filter(|s| s.replica == replica) {
             let command = match step.command {
                 Command::UndoAdoption(z) => Command::UndoAdoption(place(z)),
+                Command::UndoOne(i) => Command::UndoOne(place(i)),
                 other => other,
             };
             name += &format!("{replica}{command:?};");

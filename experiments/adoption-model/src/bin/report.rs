@@ -37,29 +37,18 @@ fn main() {
     }
 }
 
-/// At most four designs at a time.
+/// All designs, or those that the arguments after `default` name.
 fn default_tiers() {
-    let designs = [Design::R1, Design::R2]
+    let named: Vec<String> = std::env::args().skip(2).collect();
+    let all = [Design::R1, Design::R2]
         .into_iter()
         .chain(Design::CANDIDATES);
-    let left = std::sync::Mutex::new(designs);
-    let threads = std::env::args()
-        .nth(2)
-        .map_or(4, |n| n.parse().expect("a number"));
-    std::thread::scope(|s| {
-        for _ in 0..threads {
-            s.spawn(|| {
-                loop {
-                    let Some(design) = left.lock().expect("no panic").next() else {
-                        return;
-                    };
-                    let start = std::time::Instant::now();
-                    let found = findings::default_tiers(design);
-                    let path = format!("results/default-{}.md", design.name());
-                    std::fs::write(&path, findings::text(design, &found)).expect("a file");
-                    println!("{path}: {:?}, {:?}", start.elapsed(), found.histories);
-                }
-            });
-        }
-    });
+    let is_wanted = |d: &Design| named.is_empty() || named.iter().any(|n| n == d.name());
+    for design in all.filter(is_wanted) {
+        let start = std::time::Instant::now();
+        let found = findings::default_tiers(design);
+        let path = format!("results/default-{}.md", design.name());
+        std::fs::write(&path, findings::text(design, &found)).expect("a file");
+        println!("{path}: {:.1?}, {:?}", start.elapsed(), found.histories);
+    }
 }

@@ -5,6 +5,7 @@
 
 pub mod candidates;
 pub mod cases;
+pub mod closing;
 pub mod commands;
 mod copies;
 pub mod findings;

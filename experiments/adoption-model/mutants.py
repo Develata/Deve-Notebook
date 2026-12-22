@@ -26,28 +26,60 @@ MUTANTS = {
     "left-siblings-descend": ("src/judge.rs", "found.sort_by_key(|&c| self.char_key(c)),", "found.sort_by_key(|&c| Reverse(self.char_key(c))),", "agreement"),
     "tombstones-ignored": ("src/judge.rs", "let full = self.full_order(version, dag);\n        let left", "let full = visible.clone();\n        let left", "agreement"),
     # Undo.
-    "undone-deletes-still-hide": ("src/judge.rs", "self.deletes_of(c, active).is_empty()", "self.deletes_of(c, s).is_empty()", "agreement"),
+    "undone-deletes-still-hide": ("src/judge.rs", "self.deletes_of(c, active, state).is_empty()", "self.deletes_of(c, s, state).is_empty()", "agreement"),
     "reverts-decided-last": ("src/judge.rs", "for c in s.iter().rev() {", "for c in s.iter() {", "agreement"),
-    "undo-covers-concurrent-ops": ("src/judge.rs", "self.keyed(replay_past, *key)", "self.keyed(self.all(), *key)", "agreement"),
+    "undo-covers-concurrent-ops": ("src/judge.rs", "derived.covers = self.keyed(replay_past, *key)", "derived.covers = self.keyed(self.all(), *key)", "agreement"),
     "undo-covers-control-ops": ("src/judge.rs", "s.filter(|o| self.op(o).is_primary() && self.op(o).key() == key)", "s.filter(|o| self.op(o).key() == key)", "agreement"),
-    "undo-covers-what-the-replica-holds": ("src/judge.rs", "_ => undone |= self.covers(c),", "Kind::Undo { key } => undone |= self.keyed(s, *key),\n                _ => {}", "agreement"),
+    "undo-covers-what-the-replica-holds": ("src/judge.rs", "_ => undone |= self.covers_in(c, s),", "Kind::Undo { key } => undone |= self.keyed(s, *key),\n                _ => {}", "agreement"),
     # Tree.
     "moves-by-id-only": ("src/judge.rs", "moves.sort_by_key(|&i| (self.derived[i].lamport, self.op(i).id));", "moves.sort_by_key(|&i| self.op(i).id);", "agreement"),
     "cycles-allowed": ("src/judge.rs", "if !is_within(&tree, *parent, node) {", "if *parent != node {", "agreement"),
-    "nodes-known-from-anywhere": ("src/judge.rs", "check_move(self, *child, *parent, replay_past)?", "check_move(self, *child, *parent, self.all())?", "agreement"),
+    "nodes-known-from-anywhere": ("src/judge.rs", "check_move(self, *child, *parent, replay_past, op.link)?", "check_move(self, *child, *parent, self.all(), op.link)?", "agreement"),
     # Receipts and views.
     "receipts-need-no-closure": ("src/judge.rs", "if set.iter().all(closed) {", "if set.iter().all(closed) || !set.is_empty() {", "controls"),
     "receipts-adopt-the-past": ("src/judge.rs", "Ok(set)\n", "Ok(self.closure(set).filter(on_source))\n", "controls"),
-    "adoption-needs-no-undo-level": ("src/rights.rs", "Caps::ADOPT.and(highest_edge(h, op.author, reaching))", "Caps::ADOPT.and(highest_edge(h, op.author, reaching - reaching))", "controls"),
+    "adoption-needs-no-undo-level": ("src/rights.rs", "Kind::Receipt(receipt) => Caps::ADOPT.and(reaching(adopted, receipt.source)),", "Kind::Receipt(_) => Caps::ADOPT,", "rights"),
     # Status and detectors.
-    "declined-without-a-receipt": ("src/review.rs", "if !adopted {", "if !adopted && self.live_declines(p, v).is_empty() {", "controls"),
-    "controls-report-disputes": ("src/review.rs", "Self::R1 | Self::R2 => false,", "Self::R1 => false,\n            Self::R2 => true,", "controls"),
+    "declined-without-a-receipt": ("src/review.rs", "if adopting.is_empty() {", "if adopting.is_empty() && self.live_declines(p, v).is_empty() {", "controls"),
+    "controls-report-disputes": ("src/review.rs", "!matches!(self, Self::R1 | Self::R2)", "!matches!(self, Self::R1)", "controls"),
+    "receipts-newly-adopt-everything": ("src/review.rs", "self.h.adopted(z) - self.h.view(self.h.past(z), MAIN)", "self.h.adopted(z)", "candidates"),
+    "an-old-choice-counts": ("src/review.rs", "self.h.heads(self.approving(v).filter(decides))", "self.approving(v).filter(decides)", "candidates"),
+    # `Decline` (C1).
+    "declined-text-shows": ("src/judge.rs", "!self.is_declined(Piece { op: c.op, k: c.k }, state)\n                && self", "self", "candidates"),
+    "declined-moves-place": ("src/judge.rs", "moves.filter(|i| !declined(i))", "moves.filter(|i| !declined(i) || true)", "candidates"),
+    "declined-deletes-hide": ("src/judge.rs", "k.is_some_and(|k| !self.is_declined(Piece { op: d, k }, state))", "k.is_some()", "candidates"),
+    "declined-undos-count": ("src/judge.rs", "Kind::Decline { pieces } => cancelled |= pieces.iter().map(|p| p.op).collect(),", "Kind::Decline { .. } => {}", "judge"),
+    "declines-name-anything": ("src/judge.rs", "replay_past.has(p.op) && self.op(p.op).branch == op.branch && op.branch != MAIN", "replay_past.has(p.op)", "judge"),
+    # Linked copies (C3).
+    "copies-beside-their-sources": ("src/judge.rs", "op.branch == MAIN && follows(p)", "op.branch == MAIN && (follows(p) || true)", "candidates"),
+    "copies-of-other-text": ("src/judge.rs", "rest.starts_with(text.as_str())", "rest.len() >= text.len()", "judge"),
+    "copies-of-other-deletes": ("src/judge.rs", ".all(|&c| wanted.contains(&c) || wanted.contains(&self.origin_of(c)))", ".any(|&c| wanted.contains(&c) || wanted.contains(&self.origin_of(c)))", "judge"),
+    "undos-cover-later-copies": ("src/judge.rs", "&& !self.past(o).has(undo)", "&& self.has_copies()", "candidates"),
+    "copies-in-any-order": ("src/copies.rs", "draft.witnesses = t.previous(w);", "", "candidates"),
+    "copies-at-the-end": ("src/copies.rs", "found.next().map_or(0, |p| p + 1)", "found.next().map_or(0, |_| visible.len())", "candidates"),
+    "a-single-copied-delete-uses-its-left-gap": ("src/copies.rs", "if len > 1 || !is_left_gap_clean(t, *op, &visible, pos) {", "if len > 1 {", "candidates"),
+    # Rights.
+    "own-undos-need-undo-any": ("src/rights.rs", "Kind::Undo { key } if key.author == op.author => Caps::UNDO_OWN,", "Kind::Undo { key } if key.author == op.author => Caps::UNDO_ANY,", "rights"),
+    "copies-need-no-adopt": ("src/rights.rs", "return Caps::ADOPT.and(reaching(Set::one(link.source), source));", "return reaching(Set::one(link.source), source);", "rights"),
+    # The interference detector.
+    "alarms-see-later-ops": ("src/interference.rs", "v.filter(|o| !review.h.past_plus(o).meets(batch))", "v - batch", "candidates"),
+    "insertions-need-one-neighbour": ("src/interference.rs", "after_left.is_some() && after_left == right", "after_left.is_some()", "candidates"),
+    "concurrent-undos-unnoticed": ("src/interference.rs", "Kind::Undo { .. } => h.covers_in(o, view).meets(behind),", "Kind::Undo { .. } => false,", "candidates"),
+    "concurrent-deletes-unnoticed": ("src/interference.rs", "Kind::Delete { .. } => h.targets(o).iter().any(|c| hunk.inserted.contains(c)),", "Kind::Delete { .. } => false,", "candidates"),
+    "moved-parents-unnoticed": ("src/interference.rs", "moved |= others.tree.get(&at) != Some(old);", "moved |= others.tree.get(&at).is_none();", "default_tiers"),
+    "woken-moves-unnoticed": ("src/interference.rs", "found.extend(changed.map(|(&n, _)| Alarm::Node(n)));", "drop(changed);", "default_tiers"),
+    # The search.
+    "the-skip-ignores-what-was-read": ("src/search.rs", "&& last.replica == 1\n                    && !known.meets(last.new)", "&& last.replica == 1", "reductions"),
+    "one-id-order": ("src/trace.rs", "if taken + 1 < of {", "if taken + 1 < of.min(1) {", "reductions"),
+    "a-replica-forgets": ("src/search.rs", "if !held[replica].within(known) {", "if !held[replica].within(known) && n > 9 {", "reductions"),
     # Properties.
     "p3-counts-every-reviewer-as-a-witness": ("src/properties.rs", "approving.filter(|z| self.t.h.past(z).has(m))", "approving.filter(|z| z != m)", "controls"),
     "p4-ignores-how-often": ("src/properties.rs", "if times != usize::from(!hidden) {", "if (times > 0) == hidden {", "controls"),
     "p4-ignores-copies": ("src/properties.rs", "self.t.h.op(i).is_primary() && self.t.role(i) == Role::Agent;", "self.t.h.op(i).is_primary() && self.t.h.op(i).author == AGENT;", "controls"),
     "p7-compares-the-signed-op-with-itself": ("src/properties.rs", "signed.filter(|&z| self.main != self.t.h.main(self.t.h.past_plus(z)))", "signed.filter(|&z| self.t.h.main(self.t.h.past_plus(z)) != self.t.h.main(self.t.h.past(z).with(z)))", "controls"),
     "p9-counts-copies-on-main": ("src/properties.rs", "order.retain(|c| self.t.h.op(c.op).branch == branch);", "order.retain(|c| self.v.has(c.op) && self.t.h.op(c.op).branch.0 <= branch.0);", "controls"),
+    "p3-blames-what-the-mover-had-seen": ("src/properties.rs", "self.unseen_with(m) - had;", "self.unseen_with(m) - (had - had);", "default_tiers"),
+    "p8-blames-the-base": ("src/properties.rs", "self.t.h.op(by).branch != MAIN || self.t.h.op(by).link.is_some();", "self.t.h.op(by).id > 0;", "default_tiers"),
 }
 
 
@@ -65,9 +97,9 @@ def run(file, old, new, test, target):
         path.write_text(source.replace(old, new))
         command = ["cargo", "test", "--locked", "--offline", "--test", test, "--target-dir", str(target), "--", "--test-threads=4"]
         try:
-            done = subprocess.run(command, cwd=copy, capture_output=True, text=True, timeout=300)
+            done = subprocess.run(command, cwd=copy, capture_output=True, text=True, timeout=600)
         except subprocess.TimeoutExpired:
-            return ["no end within 300 s"]
+            return ["no end within 600 s"]
     if "could not compile" in done.stderr:
         sys.exit(f"{new!r} does not compile:\n{done.stderr[-3000:]}")
     if done.returncode == 0:

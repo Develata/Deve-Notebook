@@ -5,7 +5,7 @@ use adoption_model::op::{Dag, Set};
 use adoption_model::properties::{Property, check_all, check_new};
 use adoption_model::review::Design;
 use adoption_model::search::{Budget, EVERYTHING, SEEDS, SPIKE_4, Search, Seed, Step, class_of};
-use adoption_model::trace::{Ids, Trace};
+use adoption_model::trace::{Deps, Ids, Trace};
 use std::collections::{BTreeSet, HashMap};
 
 type Classes = HashMap<String, BTreeSet<Property>>;
@@ -38,9 +38,15 @@ fn add(classes: &mut Classes, class: String, found: BTreeSet<Property>, steps: &
 
 /// Per class, the properties that fail at some version. A version without
 /// the last command's ops was checked with an earlier history of the path.
-fn with_reductions(design: Design, seed: &Seed, budget: Budget, n: usize) -> (Classes, usize) {
+fn with_reductions(
+    design: Design,
+    deps: Deps,
+    seed: &Seed,
+    budget: Budget,
+    n: usize,
+) -> (Classes, usize) {
     let mut classes = Classes::new();
-    let mut t = seed.trace(design, Ids::Scripted);
+    let mut t = seed.trace(design, deps, Ids::Scripted);
     let held = [t.h.all(); 2];
     let at_seed: BTreeSet<Property> = check_all(&mut t, design).into_keys().collect();
     let mut failing = vec![at_seed];
@@ -59,9 +65,15 @@ fn with_reductions(design: Design, seed: &Seed, budget: Budget, n: usize) -> (Cl
 }
 
 /// The same from every order of steps, every ID rank and every version.
-fn without_reductions(design: Design, seed: &Seed, budget: Budget, n: usize) -> (Classes, usize) {
+fn without_reductions(
+    design: Design,
+    deps: Deps,
+    seed: &Seed,
+    budget: Budget,
+    n: usize,
+) -> (Classes, usize) {
     let mut classes = Classes::new();
-    let mut t = seed.trace(design, Ids::Scripted);
+    let mut t = seed.trace(design, deps, Ids::Scripted);
     t.all_ranks = true;
     let held: [Set; 2] = [t.h.all(); 2];
     let mut visit = |t: &mut Trace, steps: &[Step]| {
@@ -74,12 +86,12 @@ fn without_reductions(design: Design, seed: &Seed, budget: Budget, n: usize) -> 
     (classes, histories)
 }
 
-fn agree(design: Design, seed: &Seed, budget: Budget, n: usize) {
-    let (reduced, few) = with_reductions(design, seed, budget, n);
-    let (all, many) = without_reductions(design, seed, budget, n);
+fn agree(design: Design, deps: Deps, seed: &Seed, budget: Budget, n: usize) {
+    let (reduced, few) = with_reductions(design, deps, seed, budget, n);
+    let (all, many) = without_reductions(design, deps, seed, budget, n);
     let failing = all.values().filter(|f| !f.is_empty()).count();
     println!(
-        "{design:?}, {}, n = {n}: {few} histories for {many}, {} classes, {failing} fail",
+        "{design:?}, {deps:?}, {}, n = {n}: {few} histories for {many}, {} classes, {failing} fail",
         seed.name,
         all.len()
     );
@@ -94,13 +106,13 @@ fn agree(design: Design, seed: &Seed, budget: Budget, n: usize) {
 
 fn on_text(design: Design, n: usize) {
     for seed in SEEDS.iter().filter(|s| s.dag != Dag::Tree) {
-        agree(design, seed, EVERYTHING, n);
+        agree(design, Deps::Full, seed, EVERYTHING, n);
     }
 }
 
 fn on_trees(design: Design, n: usize) {
     for seed in SEEDS.iter().filter(|s| s.dag == Dag::Tree) {
-        agree(design, seed, EVERYTHING, n);
+        agree(design, Deps::Full, seed, EVERYTHING, n);
     }
 }
 
@@ -137,7 +149,7 @@ macro_rules! two_and_three_commands {
             #[test]
             #[ignore = "minutes; run in release"]
             fn three_commands() {
-                agree(Design::$design, &SEEDS[$three], SPIKE_4, 3);
+                agree(Design::$design, Deps::Full, &SEEDS[$three], SPIKE_4, 3);
             }
         }
     )*};
@@ -155,16 +167,19 @@ two_and_three_commands! {
     c4: C4, 0;
 }
 
-/// The smallest text seeds, so that the default run checks something.
+/// The smallest text seeds, so that the default run checks something, also
+/// with minimal dependencies.
 #[test]
 fn two_commands_on_a_small_seed() {
     for design in [Design::R1, Design::R2]
         .into_iter()
         .chain(Design::CANDIDATES)
     {
-        agree(design, &SEEDS[2], EVERYTHING, 2);
-        if design != Design::C3 {
-            agree(design, &SEEDS[5], EVERYTHING, 2);
+        for deps in [Deps::Full, Deps::Minimal] {
+            agree(design, deps, &SEEDS[2], EVERYTHING, 2);
+            if design != Design::C3 {
+                agree(design, deps, &SEEDS[5], EVERYTHING, 2);
+            }
         }
     }
 }

@@ -361,7 +361,6 @@ impl History {
 
     // ---- Text (1a-semantics.md §2, 1b-undo.md §3) ----
 
-    /// Characters compare by op ID, then offset.
     /// Whether the judge compares the IDs of `x` and `y`: two inserts at one
     /// place, or two moves with one Lamport value.
     pub fn is_order_read(&self, x: Ix, y: Ix) -> bool {
@@ -374,6 +373,7 @@ impl History {
             }
     }
 
+    /// Characters compare by op ID, then offset.
     pub fn char_key(&self, c: CharId) -> (u64, usize) {
         (self.op(c.op).id, c.k)
     }
@@ -543,12 +543,22 @@ impl History {
 
     /// The sorted replay of the moves of `s` that are not undone in `s`.
     pub fn tree(&self, s: Set) -> Tree {
+        self.replay(s).0
+    }
+
+    /// The op of the view `s` that gives `node` its entry.
+    pub fn placed_by(&self, s: Set, node: Node) -> Option<Ix> {
+        self.replay(s).1.get(&node).copied()
+    }
+
+    fn replay(&self, s: Set) -> (Tree, BTreeMap<Node, Ix>) {
         let state = self.state(s);
         let moves = (s - state.undone).filter(|i| self.child(i).is_some());
         let declined = |op| self.is_declined(Piece { op, k: 0 }, state);
         let mut moves: Vec<Ix> = moves.filter(|i| !declined(i)).iter().collect();
         moves.sort_by_key(|&i| (self.derived[i].lamport, self.op(i).id));
         let mut tree = Tree::new();
+        let mut by = BTreeMap::new();
         for i in moves {
             let Kind::Move { parent, name, .. } = &self.op(i).kind else {
                 unreachable!("only moves have a child")
@@ -558,9 +568,10 @@ impl History {
             if !is_within(&tree, *parent, node) {
                 let (parent, name) = (*parent, name.clone());
                 tree.insert(node, Entry { parent, name });
+                by.insert(node, i);
             }
         }
-        tree
+        (tree, by)
     }
 
     // ---- What a version shows ----

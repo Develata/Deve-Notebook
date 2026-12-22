@@ -71,15 +71,23 @@ impl Property {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Failure {
     pub property: Property,
+    pub cause: String,
     pub detail: String,
 }
+
+/// What went wrong, in words that do not depend on positions or on op
+/// numbers, and the detail. Failures with one cause are counted together.
+type Causes = Vec<(String, String)>;
 
 /// Every failure of the history `t` at the version `v`.
 pub fn check(t: &mut Trace, design: Design, v: Set) -> Vec<Failure> {
     let mut found = Vec::new();
-    let mut add = |property, details: Vec<String>| {
-        let failures = details.into_iter();
-        found.extend(failures.map(|detail| Failure { property, detail }));
+    let mut add = |property, causes: Causes| {
+        found.extend(causes.into_iter().map(|(cause, detail)| Failure {
+            property,
+            cause,
+            detail,
+        }));
     };
     let now = Now::new(t, design, v);
     add(Property::P1Closed, now.p1_closed());
@@ -106,15 +114,26 @@ pub fn check(t: &mut Trace, design: Design, v: Set) -> Vec<Failure> {
 /// The properties that fail at some version, with the first detail of each.
 pub fn check_all(t: &mut Trace, design: Design) -> BTreeMap<Property, String> {
     let versions = t.versions();
-    check_at(t, design, &versions)
+    let found = causes_at(t, design, &versions).into_iter();
+    found
+        .map(|((property, _), detail)| (property, detail))
+        .collect()
 }
 
 /// The same for the versions that hold an op of `new`. The others are
 /// versions of the history without `new`.
 pub fn check_new(t: &mut Trace, design: Design, new: Set) -> BTreeMap<Property, String> {
+    let found = causes_new(t, design, new).into_iter();
+    found
+        .map(|((property, _), detail)| (property, detail))
+        .collect()
+}
+
+/// The same by property and cause.
+pub fn causes_new(t: &mut Trace, design: Design, new: Set) -> BTreeMap<(Property, String), String> {
     let mut versions = t.versions();
     versions.retain(|v| v.meets(new));
-    check_at(t, design, &versions)
+    causes_at(t, design, &versions)
 }
 
 /// How often the detectors report, and how often nothing real is behind it.
@@ -181,19 +200,41 @@ pub fn alarms_new(t: &Trace, design: Design, new: Set) -> Alarms {
                 sum.false_disputes += usize::from(is_so);
             }
         }
-        sum.moves_reported += now.lost_moves().iter().filter(|(_, told)| *told).count();
+        sum.moves_reported += now.lost_moves().iter().filter(|(.., told)| *told).count();
     }
     sum
 }
 
-fn check_at(t: &mut Trace, design: Design, versions: &[Set]) -> BTreeMap<Property, String> {
+/// Whether `o` alone breaks P8(b).
+pub fn shows_unseen(t: &Trace, design: Design, o: Ix) -> bool {
+    !Now::new(t, design, t.h.past_plus(o)).p8_unseen().is_empty()
+}
+
+/// Whether interference is reported at `v` for an approving op whose change
+/// is broken, and for one whose change is whole.
+pub fn interference_at(t: &Trace, design: Design, v: Set) -> (bool, bool) {
+    let now = Now::new(t, design, v);
+    let approving = now.review.approving(v).iter();
+    let reported = approving.filter(|&z| !alarms(&now.review, z, v).is_empty());
+    let (whole, broken): (Vec<Ix>, Vec<Ix>) =
+        reported.partition(|&z| now.broken_by_others(z).is_empty());
+    (!broken.is_empty(), !whole.is_empty())
+}
+
+fn causes_at(
+    t: &mut Trace,
+    design: Design,
+    versions: &[Set],
+) -> BTreeMap<(Property, String), String> {
     // The probes of P6 write ops. They must not use up a script of IDs.
     let ids = t.swap_ids(Ids::Rising);
     let mut found = BTreeMap::new();
     for &v in versions {
         for failure in check(t, design, v) {
             let detail = format!("at {v:?}: {}", failure.detail);
-            found.entry(failure.property).or_insert(detail);
+            found
+                .entry((failure.property, failure.cause))
+                .or_insert(detail);
         }
     }
     t.swap_ids(ids);
@@ -229,6 +270,27 @@ impl<'a> Now<'a> {
             labels: labels(t, &main),
             main,
         }
+    }
+
+    /// What kind of op `i` is, for the name of a cause.
+    fn kind(&self, i: Ix) -> &'static str {
+        match self.t.role(i) {
+            _ if self.t.h.op(i).link.is_some() => "a copy",
+            Role::Base => "the base",
+            Role::Agent => "the agent",
+            Role::Review => "a review edit",
+            Role::Control => "a control op",
+            Role::Person => "a person",
+        }
+    }
+
+    /// The kinds of the visible characters with this label, sorted.
+    fn shown_by(&self, label: CharId) -> String {
+        let chars = self.main.text.values().flatten();
+        let with_it = chars.filter(|c| self.t.label(**c) == label);
+        let mut kinds: Vec<_> = with_it.map(|c| self.kind(c.op)).collect();
+        kinds.sort_unstable();
+        kinds.join(" and ")
     }
 
     fn is_human(&self, i: Ix) -> bool {
@@ -283,7 +345,7 @@ impl<'a> Now<'a> {
 
     // ---- P1 ----
 
-    fn p1_closed(&self) -> Vec<String> {
+    fn p1_closed(&self) -> Causes {
         let mut found = Vec::new();
         for branch in self.t.proposals().into_iter().chain([MAIN]) {
             let view = self.t.h.view(self.v, branch);
@@ -292,18 +354,20 @@ impl<'a> Now<'a> {
                 let created = self.t.h.creating_move(i).filter(|m| !is_there(m));
                 let needs = self.t.h.op(i).parents | created;
                 if !needs.within(view) {
-                    found.push(format!("{branch:?} shows {i} without {:?}", needs - view));
+                    let what = format!("{branch:?} shows {i} without {:?}", needs - view);
+                    found.push(("a view is not closed".into(), what));
                 }
             }
         }
         found
     }
 
-    fn p1_order(&self) -> Vec<String> {
+    fn p1_order(&self) -> Causes {
         let mut found = Vec::new();
         for &dag in self.main.text.keys() {
             if self.t.h.order_by_definition(self.v, dag) != self.t.h.full_order(self.v, dag) {
-                found.push(format!("{dag:?} orders its characters differently later"));
+                let what = format!("{dag:?} orders its characters differently later");
+                found.push(("the order changes".into(), what));
             }
         }
         found
@@ -311,7 +375,7 @@ impl<'a> Now<'a> {
 
     // ---- P2 ----
 
-    fn p2_once(&self) -> Vec<String> {
+    fn p2_once(&self) -> Causes {
         let twice = self.labels.iter().filter(|(_, n)| **n > 1);
         twice
             .map(|(&label, n)| {
@@ -319,11 +383,9 @@ impl<'a> Now<'a> {
                 let roles: Vec<String> = carriers
                     .map(|i| format!("{i} ({:?})", self.t.role(i)))
                     .collect();
-                format!(
-                    "{:?} {n} times, by {}",
-                    self.t.h.value(label),
-                    roles.join(", ")
-                )
+                let (value, roles) = (self.t.h.value(label), roles.join(", "));
+                let what = format!("{value:?} {n} times, by {roles}");
+                (format!("text of {}", self.shown_by(label)), what)
             })
             .collect()
     }
@@ -336,21 +398,22 @@ impl<'a> Now<'a> {
 
     // ---- P3 ----
 
-    fn p3_insert(&self) -> Vec<String> {
+    fn p3_insert(&self) -> Causes {
         let mut found = Vec::new();
         for m in self.persons().iter() {
             let unseen = self.unseen_with(m);
             for c in self.t.h.chars(m) {
                 let hiding = self.t.h.deletes_of(c, self.view - self.undone, self.state);
                 for d in (hiding & unseen).iter().filter(|&d| !self.is_human(d)) {
-                    found.push(format!("{:?} of {m} is hidden by {d}", self.t.h.value(c)));
+                    let what = format!("{:?} of {m} is hidden by {d}", self.t.h.value(c));
+                    found.push((format!("hidden by {}", self.kind(d)), what));
                 }
             }
         }
         found
     }
 
-    fn p3_delete(&self) -> Vec<String> {
+    fn p3_delete(&self) -> Causes {
         let mut found = Vec::new();
         for m in self.persons().iter() {
             let seers = self.approving_after(m);
@@ -361,28 +424,30 @@ impl<'a> Now<'a> {
                     labels(self.t, &shown).contains_key(&label)
                 };
                 if self.labels.contains_key(&label) && !seers.iter().any(shown_by) {
-                    let value = self.t.h.value(c);
-                    found.push(format!("{value:?}, which {m} deleted, is back"));
+                    let what = format!("{:?}, which {m} deleted, is back", self.t.h.value(c));
+                    found.push((format!("back as text of {}", self.shown_by(label)), what));
                 }
             }
         }
         found
     }
 
-    fn p3_move(&self) -> Vec<String> {
-        let silent = self.lost_moves().into_iter().filter(|(_, told)| !told);
-        silent.map(|(what, _)| what).collect()
+    fn p3_move(&self) -> Causes {
+        let silent = self.lost_moves().into_iter().filter(|(.., told)| !told);
+        silent.map(|(cause, what, _)| (cause, what)).collect()
     }
 
     /// Persons' moves that a review overrides unseen, and whether
     /// interference is reported on their nodes.
-    fn lost_moves(&self) -> Vec<(String, bool)> {
+    fn lost_moves(&self) -> Vec<(String, String, bool)> {
         let mut found = Vec::new();
         for m in self.persons().iter() {
             let Some(node) = self.t.h.child(m) else {
                 continue;
             };
-            let unseen = self.unseen_with(m);
+            // What `m`'s author had on `MAIN` is no surprise.
+            let had = self.t.h.view(self.t.h.past(m), MAIN);
+            let unseen = self.unseen_with(m) - had;
             // An undo must not go with the ops it covers, or it would count
             // as a change of its own.
             let without = self.t.h.tree(self.view - unseen);
@@ -391,7 +456,11 @@ impl<'a> Now<'a> {
             let is_reported = |z| alarms(&self.review, z, self.v).contains(&Alarm::Node(node));
             if with != without {
                 let what = format!("{m} left {node:?} at {without:?}, now {with:?}");
-                found.push((what, approving.iter().any(is_reported)));
+                let by = self.t.h.placed_by(self.view, node);
+                let cause = by.map_or("the node is gone".into(), |i| {
+                    format!("the node is where {} puts it", self.kind(i))
+                });
+                found.push((cause, what, approving.iter().any(is_reported)));
             }
         }
         found
@@ -399,7 +468,7 @@ impl<'a> Now<'a> {
 
     // ---- P4 ----
 
-    fn p4_base(&self) -> Vec<String> {
+    fn p4_base(&self) -> Causes {
         let mut found = Vec::new();
         for (known, undo) in self.t.undos_of_agent() {
             if self.v != known | undo {
@@ -407,7 +476,8 @@ impl<'a> Now<'a> {
             }
             let agents = self.agents_ops_on_main(known);
             for i in (agents - self.undone).iter() {
-                found.push(format!("the agent's op {i} is not undone"));
+                let what = format!("the agent's op {i} is not undone");
+                found.push(("an op of the agent is left".into(), what));
             }
             // Each character of a human op is visible once, unless a human
             // op hides it.
@@ -425,14 +495,20 @@ impl<'a> Now<'a> {
                 let times = self.labels.get(&label).copied().unwrap_or(0);
                 if times != usize::from(!hidden) {
                     let value = self.t.h.value(c);
-                    found.push(format!("{value:?} of {} is visible {times} times", c.op));
+                    let cause = match times {
+                        0 => format!("text of {} is not back", self.kind(c.op)),
+                        _ => format!("text of {} is back", self.shown_by(label)),
+                    };
+                    let what = format!("{value:?} of {} is visible {times} times", c.op);
+                    found.push((cause, what));
                 }
             }
             // The human ops alone give the tree.
             let alone = self.t.h.tree(human);
             for node in alone.keys() {
                 if self.main.tree.get(node) != alone.get(node) {
-                    found.push(format!("{node:?} is at {:?}", self.main.tree.get(node)));
+                    let what = format!("{node:?} is at {:?}", self.main.tree.get(node));
+                    found.push(("a node is not back".into(), what));
                 }
             }
         }
@@ -445,7 +521,7 @@ impl<'a> Now<'a> {
         self.t.h.view(known, MAIN).filter(agents)
     }
 
-    fn p4_later(&self) -> Vec<String> {
+    fn p4_later(&self) -> Causes {
         let mut found = Vec::new();
         for (known, undo) in self.t.undos_of_agent() {
             if !(known | undo).within(self.v) {
@@ -472,8 +548,8 @@ impl<'a> Now<'a> {
                             )
                 };
                 if !after.iter().any(brings_back) {
-                    let value = self.t.h.value(label);
-                    found.push(format!("{value:?} outlived the undo {undo:?}"));
+                    let what = format!("{:?} outlived the undo {undo:?}", self.t.h.value(label));
+                    found.push((format!("text of {} is there", self.shown_by(label)), what));
                 }
             }
         }
@@ -482,7 +558,7 @@ impl<'a> Now<'a> {
 
     // ---- P5 ----
 
-    fn p5_approver(&self) -> Vec<String> {
+    fn p5_approver(&self) -> Causes {
         let mut found = Vec::new();
         for p in self.agents_pieces() {
             if !self.review.acts(p, self.v) {
@@ -491,7 +567,8 @@ impl<'a> Now<'a> {
             let approvers = self.review.approvers(p, self.v);
             let may = |&who| self.t.h.held(who, MAIN).covers(Caps::ADOPT);
             if approvers.who.is_empty() || !approvers.who.iter().all(may) {
-                found.push(format!("{p:?} acts by {approvers:?}"));
+                let what = format!("{p:?} acts by {approvers:?}");
+                found.push(("no approver with ADOPT".into(), what));
             }
             // An approver of the piece as it is wanted it, at least once.
             let kept_by = |who| {
@@ -501,7 +578,8 @@ impl<'a> Now<'a> {
             };
             for who in approvers.who.iter().filter(|_| !approvers.joint) {
                 if !kept_by(*who) {
-                    found.push(format!("{who:?} approves {p:?} without keeping it"));
+                    let what = format!("{who:?} approves {p:?} without keeping it");
+                    found.push(("an approver who refused the piece".into(), what));
                 }
             }
         }
@@ -509,7 +587,8 @@ impl<'a> Now<'a> {
             let branch = self.t.h.op(i).branch;
             let mut receipts = self.t.h.receipts(self.v).iter();
             if branch != MAIN && !receipts.any(|r| self.t.h.source(r) == Some(branch)) {
-                found.push(format!("{i} is on MAIN without a receipt from {branch:?}"));
+                let what = format!("{i} is on MAIN without a receipt from {branch:?}");
+                found.push(("no receipt".into(), what));
             }
         }
         found
@@ -546,7 +625,7 @@ impl<'a> Now<'a> {
         }
     }
 
-    fn p6_dispute(&self) -> Vec<String> {
+    fn p6_dispute(&self) -> Causes {
         let mut found = Vec::new();
         for (p, (kept, refused)) in self.wants() {
             if !self.is_as_wanted(p, kept, refused) && !self.review.disputed(p, self.v) {
@@ -560,7 +639,8 @@ impl<'a> Now<'a> {
                 } else {
                     "does not act"
                 };
-                found.push(format!("{p:?} is {wanted} and {is}, silently"));
+                let cause = format!("{wanted}, and it {is}");
+                found.push((cause, format!("{p:?} is {wanted} and {is}, silently")));
             }
         }
         found
@@ -569,12 +649,15 @@ impl<'a> Now<'a> {
     // ---- P7 ----
 
     /// Only at the version where the command ran.
-    fn p7_signed(&self) -> Vec<String> {
+    fn p7_signed(&self) -> Causes {
         let approving = self.review.approving(self.v).iter();
         let signed = approving.filter(|&z| self.v == self.t.read_by(z) | self.signed_with(z));
         let differs = signed.filter(|&z| self.main != self.t.h.main(self.t.h.past_plus(z)));
         differs
-            .map(|z| format!("{z} was signed over {}", self.text()))
+            .map(|z| {
+                let what = format!("{z} was signed over {}", self.text());
+                ("another text was signed".into(), what)
+            })
             .collect()
     }
 
@@ -584,19 +667,20 @@ impl<'a> Now<'a> {
         own.filter(|o| self.t.same_command(o, z))
     }
 
-    fn p7_interference(&self) -> Vec<String> {
+    fn p7_interference(&self) -> Causes {
         let mut found = Vec::new();
         for z in self.review.approving(self.v).iter() {
             let broken = self.broken_by_others(z);
             if !broken.is_empty() && alarms(&self.review, z, self.v).is_empty() {
-                found.extend(broken.into_iter().map(|b| format!("{z}: {b}")));
+                let of_z = |(cause, what)| (cause, format!("{z}: {what}"));
+                found.extend(broken.into_iter().map(of_z));
             }
         }
         found
     }
 
     /// The approved changes of `z` that are broken in `W ∪ Z(z)`.
-    fn broken_by_others(&self, z: Ix) -> Vec<String> {
+    fn broken_by_others(&self, z: Ix) -> Causes {
         let batch = self.review.batch(z);
         let now = beside(&self.review, batch, self.v) | batch;
         let shown = self.t.h.main(self.t.h.past_plus(z));
@@ -610,7 +694,7 @@ impl<'a> Now<'a> {
     // ---- P8(b) ----
 
     /// For the newest op of `v`, if there is one.
-    fn p8_unseen(&self) -> Vec<String> {
+    fn p8_unseen(&self) -> Causes {
         let newest = self.v.iter().filter(|&o| self.v == self.t.h.past_plus(o));
         let mut found = Vec::new();
         for o in newest {
@@ -633,20 +717,19 @@ impl<'a> Now<'a> {
                 let from_proposal = self.t.h.op(label.op).branch != MAIN;
                 let seen = |s: &Shown| labels(self.t, s).contains_key(label);
                 if from_proposal && !old.contains_key(label) && !approved.iter().any(seen) {
-                    let value = self.t.h.value(*label);
-                    found.push(format!("{o} shows {value:?} without ADOPT"));
+                    let what = format!("{o} shows {:?} without ADOPT", self.t.h.value(*label));
+                    found.push((format!("text of {}", self.shown_by(*label)), what));
                 }
             }
             for (node, entry) in &self.main.tree {
-                let placed = self.view.filter(|i| self.t.h.child(i) == Some(*node));
-                let of_proposal =
-                    |i| self.t.h.op(i).branch != MAIN || self.t.h.op(i).link.is_some();
-                let by_proposal = placed.iter().any(of_proposal);
+                let by = self.t.h.placed_by(self.view, *node).expect("a node");
+                let by_proposal = self.t.h.op(by).branch != MAIN || self.t.h.op(by).link.is_some();
                 let is_new =
                     self.t.role(o) == Role::Control && before.tree.get(node) != Some(entry);
                 let seen = |s: &Shown| s.tree.get(node) == Some(entry);
                 if by_proposal && is_new && !approved.iter().any(seen) {
-                    found.push(format!("{o} puts {node:?} at {entry:?} without ADOPT"));
+                    let what = format!("{o} puts {node:?} at {entry:?} without ADOPT");
+                    found.push((format!("a place that {} gave", self.kind(by)), what));
                 }
             }
         }
@@ -655,7 +738,7 @@ impl<'a> Now<'a> {
 
     // ---- P9 ----
 
-    fn p9_proposal_order(&self) -> Vec<String> {
+    fn p9_proposal_order(&self) -> Causes {
         let mut found = Vec::new();
         for branch in self.t.proposals() {
             for (dag, chars) in &self.main.text {
@@ -670,8 +753,10 @@ impl<'a> Now<'a> {
                 };
                 let places: Vec<(usize, CharId)> = chars.iter().filter_map(place).collect();
                 for pair in places.windows(2).filter(|pair| pair[0].0 > pair[1].0) {
-                    let (a, b) = (self.t.h.value(pair[0].1), self.t.h.value(pair[1].1));
-                    found.push(format!("{a:?} is before {b:?} in {}", self.text()));
+                    let [a, b] = [pair[0].1, pair[1].1];
+                    let cause = format!("{} before {}", self.shown_by(a), self.shown_by(b));
+                    let (a, b) = (self.t.h.value(a), self.t.h.value(b));
+                    found.push((cause, format!("{a:?} is before {b:?} in {}", self.text())));
                 }
             }
         }
@@ -707,14 +792,17 @@ fn labels(t: &Trace, shown: &Shown) -> BTreeMap<CharId, usize> {
 // ---- P6(a) and (c): commands that must work at every version ----
 
 /// Runs `adopt` with nothing refused, looks at the result and takes it back.
-fn p6_adopt(t: &mut Trace, design: Design, v: Set, source: Branch) -> Vec<String> {
+fn p6_adopt(t: &mut Trace, design: Design, v: Set, source: Branch) -> Causes {
     let before = statuses(t, design, v, source);
     if !before.values().any(|s| *s == Status::Pending) {
         return Vec::new();
     }
     let mark = t.mark();
     let found = match adopt(t, design, P, v, source, &[]) {
-        Err(e) => vec![format!("adopt is refused: {e:?}")],
+        Err(e) => vec![(
+            format!("refused as {e:?}"),
+            format!("adopt is refused: {e:?}"),
+        )],
         Ok(new) => {
             let after = statuses(t, design, v | new, source);
             let wrong = before.iter().filter(|(p, old)| {
@@ -723,7 +811,10 @@ fn p6_adopt(t: &mut Trace, design: Design, v: Set, source: Branch) -> Vec<String
                     || matches!(old, Status::Declined(_)) && !matches!(new, Status::Declined(_))
             });
             wrong
-                .map(|(p, old)| format!("{p:?} was {old:?}, is {:?} after adopt", after[p]))
+                .map(|(p, old)| {
+                    let what = format!("{p:?} was {old:?}, is {:?} after adopt", after[p]);
+                    ("a piece keeps the wrong status".into(), what)
+                })
                 .collect()
         }
     };
@@ -732,13 +823,16 @@ fn p6_adopt(t: &mut Trace, design: Design, v: Set, source: Branch) -> Vec<String
 }
 
 /// The same for `merge in full`: afterwards every piece acts or is undone.
-fn p6_merge(t: &mut Trace, design: Design, v: Set, source: Branch) -> Vec<String> {
+fn p6_merge(t: &mut Trace, design: Design, v: Set, source: Branch) -> Causes {
     if statuses(t, design, v, source).is_empty() {
         return Vec::new();
     }
     let mark = t.mark();
     let found = match merge_in_full(t, design, P, v, source) {
-        Err(e) => vec![format!("merge in full is refused: {e:?}")],
+        Err(e) => vec![(
+            format!("refused as {e:?}"),
+            format!("merge in full is refused: {e:?}"),
+        )],
         Ok(new) => {
             let now = Now::new(t, design, v | new);
             let pieces = now.agents_pieces().into_iter();
@@ -746,7 +840,16 @@ fn p6_merge(t: &mut Trace, design: Design, v: Set, source: Branch) -> Vec<String
             let missing = on_source
                 .filter(|&p| !now.review.acts(p, now.v) && !now.review.is_undone(p, now.v));
             missing
-                .map(|p| format!("{p:?} does not act after a merge in full: {}", now.text()))
+                .map(|p| {
+                    let kind = match t.h.op(p.op).kind {
+                        Kind::Insert { .. } => "an insert",
+                        Kind::Delete { .. } => "a delete",
+                        Kind::Move { .. } => "a move",
+                        _ => "a control op",
+                    };
+                    let what = format!("{p:?} does not act after a merge in full: {}", now.text());
+                    (format!("{kind} does not act"), what)
+                })
                 .collect()
         }
     };
@@ -785,7 +888,7 @@ fn runs(
     found
 }
 
-fn broken_text(t: &Trace, v: Set, before: &Shown, shown: &Shown, now: &Shown) -> Vec<String> {
+fn broken_text(t: &Trace, v: Set, before: &Shown, shown: &Shown, now: &Shown) -> Causes {
     let mut found = Vec::new();
     let none = Vec::new();
     let docs: BTreeSet<&Dag> = shown.text.keys().collect();
@@ -794,6 +897,14 @@ fn broken_text(t: &Trace, v: Set, before: &Shown, shown: &Shown, now: &Shown) ->
         let approved = &shown.text[dag];
         let current = now.text.get(dag).unwrap_or(&none);
         for (left, run, right) in runs(approved, |c| !old.contains(c)) {
+            let is_run_whole = {
+                let at = current.iter().position(|c| *c == run[0]);
+                at.is_some_and(|at| current[at..].starts_with(&run))
+            };
+            // Where the run went in: do its neighbours touch in `old`?
+            let place = |c: CharId| old.iter().position(|&o| o == c);
+            let after_left = left.map_or(Some(0), |c| place(c).map(|at| at + 1));
+            let is_replacement = after_left != right.map_or(Some(old.len()), place);
             let whole: Vec<CharId> = left.into_iter().chain(run).chain(right).collect();
             let at = whole
                 .first()
@@ -804,8 +915,22 @@ fn broken_text(t: &Trace, v: Set, before: &Shown, shown: &Shown, now: &Shown) ->
                     && (right.is_some() || at + whole.len() == current.len())
             });
             if !intact {
+                let of = if is_replacement {
+                    "a replacement"
+                } else {
+                    "an insertion"
+                };
+                let is_there = |c: Option<CharId>| c.is_none_or(|c| current.contains(&c));
+                let cause = if !is_run_whole {
+                    format!("the new text of {of} is not whole")
+                } else if is_there(left) && is_there(right) {
+                    format!("other text directly beside the new text of {of}")
+                } else {
+                    format!("a neighbour of {of} is gone")
+                };
                 let (want, is) = (t.h.string(&whole), t.h.string(current));
-                found.push(format!("inserted {want:?} is not whole in {is:?}"));
+                let what = format!("inserted {want:?} is not whole in {is:?}");
+                found.push((cause, what));
             }
         }
         let full = t.h.full_order(t.h.view(v, MAIN), *dag);
@@ -818,14 +943,15 @@ fn broken_text(t: &Trace, v: Set, before: &Shown, shown: &Shown, now: &Shown) ->
             let stray: Vec<CharId> = stray.copied().collect();
             if !stray.is_empty() {
                 let (gone, left) = (t.h.string(&run), t.h.string(&stray));
-                found.push(format!("deleted {gone:?} leaves {left:?}"));
+                let what = format!("deleted {gone:?} leaves {left:?}");
+                found.push(("text is left where a run was deleted".into(), what));
             }
         }
     }
     found
 }
 
-fn broken_nodes(before: &Tree, shown: &Tree, now: &Tree) -> Vec<String> {
+fn broken_nodes(before: &Tree, shown: &Tree, now: &Tree) -> Causes {
     let mut found = Vec::new();
     for (node, entry) in shown {
         if before.get(node) == Some(entry) {
@@ -835,7 +961,8 @@ fn broken_nodes(before: &Tree, shown: &Tree, now: &Tree) -> Vec<String> {
         let mut at = *node;
         while let Some(approved) = shown.get(&at) {
             if now.get(&at) != Some(approved) {
-                found.push(format!("{at:?} above {node:?} is at {:?}", now.get(&at)));
+                let what = format!("{at:?} above {node:?} is at {:?}", now.get(&at));
+                found.push(("a placed node is elsewhere".into(), what));
             }
             at = approved.parent;
         }
@@ -843,6 +970,12 @@ fn broken_nodes(before: &Tree, shown: &Tree, now: &Tree) -> Vec<String> {
     let gone = before
         .keys()
         .filter(|n| !shown.contains_key(n) && now.contains_key(n));
-    found.extend(gone.map(|n: &Node| format!("{n:?} is placed again")));
+    let what = |n: &Node| {
+        (
+            "a node is there again".into(),
+            format!("{n:?} is placed again"),
+        )
+    };
+    found.extend(gone.map(what));
     found
 }
