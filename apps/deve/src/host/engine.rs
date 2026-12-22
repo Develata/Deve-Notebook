@@ -118,9 +118,20 @@ impl Queue {
     }
 }
 
+/// What the engine thread is given besides the engine.
+pub(super) struct Services {
+    pub clock: HostClock,
+    pub hooks: Arc<dyn Hooks>,
+    pub log: Option<Log>,
+    /// For tests only: what `Env::engine_scope` holds.
+    #[cfg(feature = "testkit")]
+    pub scope: Option<super::EngineScope>,
+}
+
 pub(super) struct Worker {
     pub queue: Queue,
-    pub stopped: oneshot::Receiver<()>,
+    /// Carries the code of the cause that stops the host.
+    pub stopped: oneshot::Receiver<&'static str>,
     pub binding: Binding,
     /// The last commit's number, which wakes streams that have caught up.
     pub tip: watch::Receiver<u64>,
@@ -133,10 +144,15 @@ impl Worker {
         host: SignerKey,
         config: &Config,
         instance: &[u8],
-        clock: HostClock,
-        hooks: Arc<dyn Hooks>,
-        log: Option<Log>,
+        services: Services,
     ) -> io::Result<Self> {
+        let Services {
+            clock,
+            hooks,
+            log,
+            #[cfg(feature = "testkit")]
+            scope,
+        } = services;
         let (tx, rx) = mpsc::channel();
         let (stop, stopped) = oneshot::channel();
         let limits = config.missing;
@@ -181,6 +197,12 @@ impl Worker {
                     drain: None,
                     closing: false,
                 };
+                #[cfg(feature = "testkit")]
+                match scope {
+                    Some(scope) => scope(&mut || writer.run()),
+                    None => writer.run(),
+                }
+                #[cfg(not(feature = "testkit"))]
                 writer.run();
                 let result = writer.engine.close();
                 result.and(writer.failure.map_or(Ok(()), Err))
@@ -260,7 +282,7 @@ struct Writer {
     ring: VecDeque<Client>,
     activity: Arc<Activity>,
     hooks: Arc<dyn Hooks>,
-    stop: Option<oneshot::Sender<()>>,
+    stop: Option<oneshot::Sender<&'static str>>,
     failure: Option<StoreError>,
     drain: Option<oneshot::Sender<()>>,
     closing: bool,
@@ -406,7 +428,7 @@ impl Writer {
 
     fn fail(&mut self, error: StoreError) {
         self.failure = Some(error);
-        let _ = self.stop.take().unwrap().send(());
+        let _ = self.stop.take().unwrap().send(self.cause().name());
     }
 
     /// One job. `None`: a pull whose store failed, which no call waits for.
@@ -607,13 +629,18 @@ impl Writer {
         answer(ticket, Err(&error))
     }
 
+    /// The code of the first cause, once there is one.
+    fn cause(&self) -> ErrorCode {
+        match self.reason() {
+            Stop::StoreCorrupt => ErrorCode::StoreCorrupt,
+            Stop::CounterOverflow => ErrorCode::CounterOverflow,
+            _ => ErrorCode::StoreIo,
+        }
+    }
+
     fn stopped(&self) -> Error<'static> {
         Error::StoreStopped(StopCause {
-            cause: match self.reason() {
-                Stop::StoreCorrupt => ErrorCode::StoreCorrupt,
-                Stop::CounterOverflow => ErrorCode::CounterOverflow,
-                _ => ErrorCode::StoreIo,
-            },
+            cause: self.cause(),
         })
     }
 }

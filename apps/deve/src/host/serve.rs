@@ -88,8 +88,8 @@ impl Server<'_> {
                 if Pin::new(&mut self.stop).poll(cx).is_ready() {
                     return Poll::Ready(Wake::Stop);
                 }
-                if Pin::new(&mut self.worker.stopped).poll(cx).is_ready() {
-                    self.log.event(Event::StoreFailed);
+                if let Poll::Ready(cause) = Pin::new(&mut self.worker.stopped).poll(cx) {
+                    self.log.event(Event::StoreFailed(cause.unwrap_or("?")));
                     return Poll::Ready(Wake::Stop);
                 }
                 if !empty && let Poll::Ready(Some(done)) = tasks.poll_join_next(cx) {

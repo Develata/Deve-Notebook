@@ -165,6 +165,10 @@ type SignerWrapper =
 #[cfg(feature = "testkit")]
 type EngineTuner = Box<dyn FnOnce(&mut deve_core::Engine) + Send>;
 
+/// Runs what it is given on the engine thread, once.
+#[cfg(feature = "testkit")]
+type EngineScope = Box<dyn FnOnce(&mut dyn FnMut()) + Send>;
+
 /// The challenge of each connection: fresh bytes from the OS. A fixed one
 /// would allow replay of a session proof on a later connection to the same
 /// repository. The product has nothing that replaces it.
@@ -189,6 +193,11 @@ pub struct Env {
     #[cfg(feature = "testkit")]
     #[doc(hidden)]
     pub tune_engine: Option<EngineTuner>,
+    /// For tests only, behind `testkit`, to run the engine thread's loop
+    /// inside the ledger's thread-local faults and observers.
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub engine_scope: Option<EngineScope>,
     /// Ledger startup policy.
     pub options: Options<'static>,
     /// Unix milliseconds, or None if unavailable.
@@ -223,6 +232,8 @@ impl Env {
             wrap_signer: None,
             #[cfg(feature = "testkit")]
             tune_engine: None,
+            #[cfg(feature = "testkit")]
+            engine_scope: None,
             options: Options::default(),
             clock: Box::new(|| {
                 SystemTime::now()
@@ -259,6 +270,7 @@ fn product_uses_fresh_challenges_and_the_device_itself() {
     assert_ne!(first, second);
     assert!(env.wrap_signer.is_none());
     assert!(env.tune_engine.is_none());
+    assert!(env.engine_scope.is_none());
 }
 
 /// The first startup refusal or a failure after publication.

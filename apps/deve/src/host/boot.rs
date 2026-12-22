@@ -1,6 +1,6 @@
 use super::{
     Config, Env, Point, RunError,
-    engine::{HostClock, Worker},
+    engine::{HostClock, Services, Worker},
     log::{Event, Log},
     serve, signals,
     stream::MIN_WINDOW_BYTES,
@@ -218,16 +218,15 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
     };
     let reports = Some(log.clone());
     let instance = &context.instance.0;
-    let mut worker = Worker::start(
-        engine,
-        host_key,
-        &config,
-        instance,
+    let services = Services {
         clock,
-        hooks.clone(),
-        reports,
-    )
-    .map_err(|e| io_failure("Worker::start", e))?;
+        hooks: hooks.clone(),
+        log: reports,
+        #[cfg(feature = "testkit")]
+        scope: env.engine_scope,
+    };
+    let mut worker = Worker::start(engine, host_key, &config, instance, services)
+        .map_err(|e| io_failure("Worker::start", e))?;
     let remove = |meta: Option<&std::fs::Metadata>| match meta {
         Some(meta) => endpoint::remove_if_same(&path, meta.dev(), meta.ino()),
         None => Ok(false),
