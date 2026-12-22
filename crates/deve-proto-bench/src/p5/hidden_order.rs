@@ -33,7 +33,8 @@ pub(super) fn run(case: Case) -> Result<Value> {
     let (history, slot) = rest.split_once('-').unwrap();
     let (history, slot) = (history.parse::<usize>()?, slot.parse::<usize>()?);
     let mut s = Setup::new(case, false)?;
-    // X2 with a long prefix. A linear history leaves the walker cleared.
+    // X2 with a long prefix. A linear history keeps a critical prefix
+    // inside B (`tail`).
     let prefix = history - 2 - slot.div_ceil(1 << 19) - usize::from(whole);
     s.history(prefix)?;
     let b = s.text(ins(prefix, "abcde"))?;

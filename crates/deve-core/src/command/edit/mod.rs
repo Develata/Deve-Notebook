@@ -212,6 +212,8 @@ impl<'a> Context<'a, '_, '_> {
             && l.iter()
                 .any(|r| matches!(r, DiffRun::Lost { first: None, .. }))
         {
+            // The unnamed list goes before the named one is built.
+            drop(list.take());
             list = Some(now.diff_since_named(&parents)?);
         }
         let before = Base {

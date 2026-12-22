@@ -2604,13 +2604,13 @@ tests = [
 
 [[flows]]
 id = "library_hidden_order_runs"
-outcome = "The list since a stale base expands to the reference interpreter's order and visibility, restricted to the characters visible in either version, for every base picked in random histories and delivery orders, and a slot of a million hidden characters in three runs is listed as three."
+outcome = "The list since a stale base expands to the reference interpreter's order and visibility, restricted to the characters visible in either version, for every base picked in random histories and delivery orders, and a slot of a million characters, one new and the rest hidden, is listed as three runs."
 surface = "library"
 audience = "agent"
 phase = "2"
 due = "P5-6"
 spec = "docs/work/2-p5.md#The order since a stale base (owner item 6: S1 as signed)"
-quote = "a slot of 8 hidden characters and one of a million each list as three runs"
+quote = "a slot of 8 characters and one of a million, one new and the rest hidden, each list as three runs between the common ends"
 covers = ["deve-crdt"]
 state = "required"
 mode = "automated"
