@@ -5338,7 +5338,7 @@ tests = [{ binary = "deve::ipc_resume", test = "ipc_stream_version_reset" }]
 
 [[flows]]
 id = "ipc_hello"
-outcome = "Given a client on the matching local endpoint, upgrading with deve.v1 and exchanging hello establishes the negotiation required to send requests."
+outcome = "Given a client on the matching local endpoint, upgrading with deve.v1 and exchanging hello establishes the negotiation required to send requests, and a new connection is answered while the engine is occupied with another."
 surface = "ipc"
 audience = "both"
 phase = "2"
