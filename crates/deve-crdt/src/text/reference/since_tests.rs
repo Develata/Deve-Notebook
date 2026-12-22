@@ -606,8 +606,10 @@ fn since_histories() {
                     targets: vec![OpId::from_u64(5)],
                 },
             ),
+            insert(7, &[6], 0, "q"),
         ],
-        &[&[2], &[3], &[4], &[5], &[1], &[2, 4]],
+        // `[6]` holds the revert in B, the others leave it in C \ B.
+        &[&[2], &[3], &[4], &[5], &[6], &[1], &[2, 4]],
     );
     // `C` without one middle op, and heads that are not reduced.
     history(
@@ -708,6 +710,30 @@ fn visible_runs_in_ranges() {
     let len = r.visible_len();
     assert_eq!(len, 9);
     assert_eq!(r.visible_runs_in(0..len).collect::<Vec<_>>(), all);
+    for range in [0..u32::MAX, u32::MAX..u32::MAX, u32::MAX..0] {
+        let want = if range.start == 0 {
+            all.clone()
+        } else {
+            vec![]
+        };
+        assert_eq!(
+            r.visible_runs_in(range.clone()).collect::<Vec<_>>(),
+            want,
+            "{range:?}"
+        );
+    }
+    let empty = EgWalkerText::with_node_capacity(true, 3);
+    assert_eq!(empty.visible_len(), 0);
+    for range in [
+        0..0,
+        0..1,
+        1..0,
+        0..u32::MAX,
+        u32::MAX..u32::MAX,
+        u32::MAX..0,
+    ] {
+        assert_eq!(empty.visible_runs_in(range.clone()).count(), 0, "{range:?}");
+    }
     let c = ids(r.visible_runs());
     for lo in 0..=len + 1 {
         for hi in 0..=len + 1 {

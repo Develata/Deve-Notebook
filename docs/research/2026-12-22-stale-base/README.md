@@ -94,7 +94,7 @@ Notation: the applied ops are numbered `0..v`; `prefix(k)` is the first `k`; a p
 
 `diff_since_named` also lowers `k` in step 1 until `k ≤ low(d)` for every delete `d` in `C \ B`, where `low(d)` is the kernel's lower bound on the insert index of `d`'s targets. `admissible(at, low)` already takes such a bound.
 
-The empty prefix always passes, so there is always an answer and no fallback path. A head the replica does not hold, an op of `B` that is not in `C`, or a base character that is visible in `C` alone means that the caller's proof or the replica is wrong: that is `LogCorrupt`, not a reason to try something else. It names the head or op that did not fit, or the smallest head if the contradiction shows only in the walk.
+The empty prefix always passes, so there is always an answer and no fallback path. A head the replica does not hold, an op of `B` that is not in `C`, or a base character that is visible in `C` alone means that the caller's proof or the replica is wrong: that is `LogCorrupt`, not a reason to try something else. It names the head the replica does not hold; any other contradiction names the smallest head, or if `heads` is empty the smallest head of `C` (the zero op ID on an empty replica).
 
 ### Why it is right
 

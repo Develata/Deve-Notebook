@@ -77,8 +77,9 @@
 //! On a sound replica the call succeeds for every set of applied heads.
 //! A head the replica does not hold is `LogCorrupt` naming that head. Any
 //! other failure, of the rebuild, the move or the walk, means the replica
-//! is broken; it names the smallest head, or the smallest head of the
-//! applied version if `heads` is empty.
+//! is broken; it names the smallest of `heads`. If `heads` is empty, it
+//! names the smallest head of the applied version, and on an empty replica
+//! the zero `OpId`.
 //!
 //! # Cost
 //!
