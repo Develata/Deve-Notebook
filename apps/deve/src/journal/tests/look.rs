@@ -165,7 +165,7 @@ fn a_damaged_entry() {
     let setup = Setup::new();
     let journal = setup.root.path("journal");
     setup.leave(&edit(), id(1), command());
-    // A head that is cut short, and two names of entries that lead to no file.
+    // A head that is cut short, one that is no file, and one that is a link.
     fs::write(journal.join(format!("{}.req", id(2))), [0, 1, 0]).unwrap();
     fs::create_dir(journal.join(format!("{}.req", id(3)))).unwrap();
     let link = journal.join(format!("{}.req", id(4)));
@@ -187,21 +187,18 @@ fn a_damaged_entry() {
         .iter()
         .map(|entry| (entry.id.0.request_id[0], entry.head.is_some()))
         .collect();
-    assert_eq!(seen, [(1, true), (2, false)]);
+    assert_eq!(seen, [(1, true), (2, false), (3, false), (4, false)]);
+    for n in 1..=4 {
+        assert_eq!(setup.journal().in_flight(id(n)).unwrap(), Some(false));
+    }
     let mut unknown: Vec<_> = look
         .unknown
         .iter()
         .map(|name| name.to_str().unwrap())
         .collect();
     unknown.sort_unstable();
-    let names = [
-        format!("{}.req", id(3)),
-        format!("{}.req", id(4)),
-        format!("{}-{hex}.rej", id(5)),
-        "note.txt".to_owned(),
-        "x.req".to_owned(),
-    ];
-    assert_eq!(unknown, names);
+    let record = format!("{}-{hex}.rej", id(5));
+    assert_eq!(unknown, [&record[..], "note.txt", "x.req"]);
     // None of them keeps another command from its write.
     setup.leave(&edit(), id(6), command());
 }

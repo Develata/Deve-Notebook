@@ -173,21 +173,17 @@ impl<'r> Journal<'r> {
         for file in self.names()? {
             match Name::parse(&file) {
                 Some(Name::Entry(id)) => {
-                    match read_head(&self.entries, &file) {
-                        Ok(Some(head)) => look.entries.push(Listed {
-                            id,
-                            head: Some(head),
-                        }),
-                        Ok(None) => {}
+                    let head = match read_head(&self.entries, &file) {
+                        Ok(None) => continue,
+                        Ok(head) => head,
                         // A damaged one does not keep other commands from their work.
-                        Err(ReadError::Corrupt) => look.entries.push(Listed { id, head: None }),
-                        // A link or a directory is no entry, whatever its name.
-                        Err(ReadError::Io(error)) if no_file(&error) => look.unknown.push(file),
+                        Err(ReadError::Corrupt) => None,
                         // It may be an entry of the same action, so nobody can go on.
                         Err(ReadError::Io(error)) => {
                             return Err(self.failed(&Name::Entry(id))(error));
                         }
-                    }
+                    };
+                    look.entries.push(Listed { id, head });
                 }
                 Some(Name::Cut(_) | Name::Batch(..)) => {}
                 Some(Name::Record(..)) | None => {
@@ -208,7 +204,12 @@ impl<'r> Journal<'r> {
     /// Whether another process works on this entry, or `None` if there is none.
     pub fn in_flight(&self, id: EntryId) -> Result<Option<bool>, StateError> {
         let name = Name::Entry(id);
-        let found = files::open_to_lock(&self.entries, &name.file()).and_then(|file| {
+        let opened = match files::open_to_lock(&self.entries, &name.file()) {
+            // Nobody works on a link or a directory.
+            Err(error) if no_file(&error) => return Ok(Some(false)),
+            opened => opened,
+        };
+        let found = opened.and_then(|file| {
             let Some(file) = file else { return Ok(None) };
             if !files::try_lock(&file)? {
                 return Ok(Some(true));
@@ -277,18 +278,21 @@ impl<'r> Journal<'r> {
 }
 
 fn read_head(directory: &Directory, name: &CStr) -> Result<Option<Head>, ReadError> {
-    let Some(file) = files::open(directory, name)? else {
-        return Ok(None);
+    let file = match files::open(directory, name) {
+        Ok(Some(file)) => file,
+        Ok(None) => return Ok(None),
+        Err(error) if no_file(&error) => return Err(ReadError::Corrupt),
+        Err(error) => return Err(error.into()),
     };
     let metadata = file.metadata()?;
     if !metadata.is_file() {
-        return Err(io::Error::from_raw_os_error(libc::EISDIR).into());
+        return Err(ReadError::Corrupt);
     }
     let mut fields = Fields::new(BufReader::new(&*file), metadata.len());
     Head::read(&mut fields).map(Some)
 }
 
-/// Whether opening a name failed because it leads to no regular file.
+/// Whether opening a name failed because it is a link or a directory.
 fn no_file(error: &io::Error) -> bool {
     matches!(error.raw_os_error(), Some(libc::ELOOP | libc::EISDIR))
 }
