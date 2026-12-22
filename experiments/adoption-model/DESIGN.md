@@ -1,6 +1,6 @@
 # Partial adoption: design of the executable model
 
-- **Status:** phase A design note, revision 3, 2026-12-22. It answers two Antigravity reviews. It was fixed before the model was written; what the model found is in the study, not here.
+- **Status:** phase A design note, revision 3, 2026-12-22. It answers two Antigravity reviews and was fixed before the model was written. §8 lists every change since, with the result that prompted it. What the model found is in the study, not here.
 - **For:** steps 1 and 2 of the method in [`docs/work/adoption.md`](../../docs/work/adoption.md).
 - **Scope:** the model compares candidate designs. It does not choose one, and it is not a spec.
 - **Labels:** *candidate proof* marks an argument that nobody has checked independently. *Derived* marks a result not run.
@@ -122,8 +122,10 @@ Minimal capabilities per command, where `b` is the proposal and `EDIT` is `TEXT`
 | Adopt | `MAIN`: `ADOPT` and `E` | same | same | same |
 | Restore, decline on `MAIN` | `MAIN`: `ADOPT`, `UNDO_ANY` | `MAIN`: `ADOPT`, with `UNDO_OWN` for one's own decline, else `UNDO_ANY` | `MAIN`: `ADOPT` | as C1; fallback as C2 |
 | Restore, decline only on `b` | `b`: `UNDO_ANY` | `b`: `UNDO_OWN` or `UNDO_ANY`, likewise | not applicable | as C1; fallback as C2 |
-| Undo the agent, undo an adoption, redo either | `MAIN`: `UNDO_ANY` | same | same | same |
+| Undo the agent, undo an adoption, redo either | `MAIN`: `UNDO_ANY`; see below | same | same | same |
 | Person's edit | `MAIN`: `EDIT` | same | same | same |
+
+**Undoing an adoption that brought a decline edit** (C2, the fallback of C4, and C1's edits by hand) also needs `ADOPT`, by the `ADOPT` rule of §3: its `Undo` covers that edit. In C3 the approver undoes their own adoption with `UNDO_OWN`.
 
 `E` is the highest `edge(signer, c)` (undo spec V3) over the adopted control ops `c` that reach an op outside `src(R)`, and nothing if there is none. Merging in full needs the union of its restores and its receipt.
 
@@ -183,8 +185,8 @@ An approving `z` *keeps* `p` if `p` acts at `past⁺(z)`, and *refuses* it if `s
 |---|---|---|
 | **P1** Convergence | (a) The closure theorem holds. (b) Every causal delivery order of `V` gives the same verdicts, and the incremental state equals the definition: `MAIN`, `undone()`, `control()`. (c) Two characters, by `CharId`, have the same order in the full FugueMax order, hidden characters included, of every version that holds both. | (a) `closure` over `parents` only, with a document created on `b`; (b) a judge that reads the replica's whole set; (c) order by timestamp |
 | **P2** At most once | Each label is visible at most once on `MAIN(V)`. Every violation is recorded with its cause: proposed again, concurrent copies, retyped, or rewritten because the design left no other way. | r1; a closing receipt |
-| **P3** Person's edits survive | Let `m` be an effective person's op on `MAIN`, and `X_m` the proposal ops and copies on `MAIN` that no `z ∈ V` with `m ∈ past(z)` releases or keeps. (insert) Characters of `m` are hidden only by base or person's ops, or by ops outside `X_m`. (delete) A label that `m` deleted is visible only if some `z ∈ V` with `m ∈ past(z)` has it in `shown(z)`. (move) `m`'s node has the same entry in the tree of `V` and in that tree replayed without `X_m`, or interference fires on that node for some `z ∈ V`. This covers review moves and cycle skips. | (insert) positions read in the receiver's text; (delete) a restore that retypes; (move) r2 item 9 |
-| **P4** Undo restores the base | Let `U` be the ops of "undo the agent" issued at `K`, and `N` the agent's primary ops in `view(K, MAIN)`, declined ones included. (a) At `K ∪ U` every op of `N` is undone, a base or person's label is visible exactly once if no effective base or person's op hides it and not at all otherwise, and the tree is that of the effective base and person's moves alone. (b) At every `V ⊇ K ∪ U`, a label of `N` is visible only if some `o ∈ V` that restores, reverts or adopts it has `U ⊆ past(o)`. | r1 (`ab23`); r2 (`PP` for `PPQQ`); C3 with `Undo` limited to its past |
+| **P3** Person's edits survive | Let `m` be an effective person's op on `MAIN`, and `X_m` the proposal ops and copies on `MAIN` that no `z ∈ V` with `m ∈ past(z)` releases or keeps. (insert) Characters of `m` are hidden only by base or person's ops, or by ops outside `X_m`. (delete) A label that `m` deleted is visible only if some `z ∈ V` with `m ∈ past(z)` has it in `shown(z)`. (move) `m`'s node has the same entry in the tree of `V` and in that tree replayed without the ops of `X_m` that `m`'s author did not have on `MAIN`, or interference fires on that node for some `z ∈ V`. This covers review moves and cycle skips. | (insert) positions read in the receiver's text; (delete) a restore that retypes; (move) r2 item 9 |
+| **P4** Undo restores the base | Let `U` be the ops of "undo the agent" issued at `K`, and `N` the agent's primary ops in `view(K, MAIN)`, declined ones included. (a) At `K ∪ U` every op of `N` is undone, a base or person's label is visible exactly once if no effective base or person's op hides it and not at all otherwise, and the tree is that of the effective base and person's moves alone. (b) At every `V ⊇ K ∪ U`, a label of `N` is visible only if some `o ∈ V` that restores, reverts or adopts it has `U ⊆ past(o)`. | r1 (`ab23`); C1 with declines of whole ops (`QQ` for `PPQQ`); C3 with `Undo` limited to its past |
 | **P5** Author and approver | Each acting piece has its source's author and a non-empty approver set, and every approver holds `ADOPT` and, unless *joint*, kept the piece by its ghost choice in some approving op. A proposal op is on `MAIN` only through a receipt whose `src` is its branch. In C3, only through a copy linked to it. | the receipt's author as the approver of a restored part; a receipt without the branch filter, with an op of `B` that has an op of `C` in its past |
 | **P6** Nothing lost silently | (a) If `p` is pending at `V`, `adopt` at `V` gives admitted ops after which it is not, and every declined piece stays declined. (b) Let `M′(p, V)` be `M(p, V)` taken with the reviewers' ghost choices. If all of `M′` keep `p`, then `p` acts at `V` or is undone. If all refuse it, then `p` does not act, or the dispute detector fires. If they differ, the detector fires. (c) If `V` holds a piece of the proposal, `merge in full` at `V` gives admitted ops after which every piece of it in `V` acts or is undone. | (a) a closing receipt; (b) a detector that ignores other reviewers' declines; (c) r2 items 4 and 5 |
 | **P7** No unseen content | (a) For `z` signed at `K`: `MAIN(K ∪ Z(z)) = shown(z)`. (b) If a hunk of `shown(z)` is broken in `MAIN(W ∪ Z(z))`, interference fires for `z`. *Broken:* an inserted run and its two neighbours are not contiguous; one of a deleted run is visible, or a character that `z` did not show lies between its ends; a placed node, or an ancestor, has another entry. | (a) a receipt without the reviewed `MAIN` heads; (b) a detector that asks only that the run is visible, not consecutive (misses `dogr`) |
@@ -223,7 +225,7 @@ A *part* is a paragraph. A replacement splits only when both sides have the same
 
 ## 7. Exhaustive search
 
-**Bounds.** Base text `ab`. Six seeds: two chained inserts; one insert, one delete and one replacement for two parts; a split replacement; a delete with a dependent insert. Then `n` commands at either replica. Edits touch one character, at every valid position. The tree search has the same tiers and caps, over directories `P`, `Q`, `R` and a node `n`.
+**Bounds.** Base text `ab`. Six seeds: two chained inserts; one insert, one delete and one replacement for two parts; a split replacement; a delete with a dependent insert. Two seeds for the tree, over directories `P`, `Q`, `R` and a node `n`: `n` moved twice; `n` moved into a directory that then moves. Then `n` commands at either replica. Edits touch one character, at every valid position.
 
 Command histories per seed and candidate, from [`estimate.py`](estimate.py). It assumes two parts and every command enabled:
 
@@ -239,7 +241,7 @@ Command histories per seed and candidate, from [`estimate.py`](estimate.py). It 
 
 **Caps.** A run panics above 4 times its estimate for C1 and C4's main path, and above 10⁷ histories per seed and tier for the rest. Time is not measured yet. I measure the default total first, against one minute, and lower `n` for a design that is too slow or meets its cap. The results state the `n` each design reached. There is no visited set, so memory stays small.
 
-**Dependencies.** In these tiers an op names everything its replica holds. One more run at `n = 3` uses minimal `auth_deps` and lets a replica hold any closed subset. It records `K(c)` explicitly, since the past of a command no longer gives it.
+**Dependencies.** In these tiers an op names everything its replica holds. One more run of spike 4's commands at `n = 3` uses minimal `auth_deps` and lets a replica hold any closed subset. It records `K(c)` explicitly, since the past of a command no longer gives it.
 
 ### 7.1 Reductions
 
@@ -252,10 +254,38 @@ The search lists histories, not executions. *Candidate proof* that this loses no
 5. **Pairs.** For P1(c), compare the full FugueMax order, hidden characters included, of each such version with that of `H`, and that of `H ∖ c` with that of `H`. By induction every version agrees with the order of `H`, so any two agree. For P4, each version that contains an op of `c` is checked against every undo command in `H`.
 6. **P1(b) is not used above.** For the model's own judge, it is enough that delivering a maximal op `t` to the state of `V ∖ {t}` gives the state of `V`, for every such `t`. Every order follows by induction, since the whole state is compared. `EgWalkerText` keeps internal state that depends on the order, so it is run in every delivery order, in the default tiers and the scenarios only.
 
-**Check of the argument.** The default tier at `n = 2` for every seed, and one seed at `n = 3`, also run without reductions: every step order with explicit deliveries, every ID rank, every version and every pair. That is about 5.5 × 10⁴ and 5.0 × 10⁶ states per seed and candidate. Both runs must give the same set of pairs (property, history class). A class is `H` with `K(·)`, up to step order and to ID changes that keep the order of `replay_past`-concurrent inserts and of concurrent moves.
+**Check of the argument.** The default tier at `n = 2` for every seed, and one seed at `n = 3`, also run without reductions: every step order with explicit deliveries, every ID rank, every version and every pair. That is about 5.5 × 10⁴ and 5.0 × 10⁶ states per seed and candidate. Both runs must give the same set of pairs (property, history class). A class is `H` with `K(·)`, up to step order and to ID changes that keep every order the judge reads: between two inserts with equal origins, and between two moves of equal Lamport value.
 
 ### 7.2 Not covered
 
 - **Only the scenarios reach:** two proposal branches; a document in a declined directory; three actors mutually out of step; rights other than `D` undoing the agent; typo fixes, repeated proposals and `A₂`; unequal paragraph counts. The default tiers do not reach spike 4 in full. The release tiers do.
 - **Nothing here covers:** the undo horizon, which is derived per command as the list of ops that must still be unfrozen; byte encoding, performance and sync itself; three or more writing replicas in the search; edits longer than one character after the seed.
 - A pass is a proof within the bounds only.
+
+## 8. Changes since revision 3
+
+Each change holds for every candidate and both controls, wherever they have the thing it speaks of. *Before* names the commit whose recorded results still use the old definition.
+
+**Corrections that a result prompted.** None of them changed the list of failing properties of r1 or r2 in `tests/controls.rs`.
+
+| Change | Prompted by | Before |
+|---|---|---|
+| P3 (move): what `m`'s author already had on `MAIN` is not in `X_m`. | The agent moves `n` to `Q`, then to `R`; `Q` adopts; `P`, who has seen that, moves the directory `P` into `n`. Without the adoption, `P`'s move is a cycle, so P3 failed although nothing surprised `P` (360 histories in C1). | `a7a227c17` |
+| P8(b): a placement counts as a proposal's only if the op that gives the node its entry is a proposal's op or a copy. The text said so; the model did not. | Undoing the agent puts `n` back where the base had it, and that counted as an unseen placement (2,432 histories in C1). | `a7a227c17` |
+| Restore in C3 copies only pieces whose status is `declined`, as in the other designs. | `restore` copied pieces that already had a copy, or were pending. Nearly all of C3's P2 histories came from that command. | `d13819eb0` |
+| The ghost choice of a receipt says *refuse* for a part that an earlier edit by hand refused: a character typed again (r2, C2, C4), or text deleted (C1). | "Decline, then adopt" recorded *keep* for a part that the reviewer had just refused, because no signed fact ties the edit to the part. P5 and P6(b) therefore passed in C1, C2 and C4 where the reviewer's wish was lost. | `d13819eb0` |
+
+**Definitions that the text left open,** settled in `cd0fe871b` and `cbf8905f5` with the controls and the scenarios, before the default tiers first ran:
+
+- **P5:** an approver who is not *joint* kept the piece by a ghost choice at least once.
+- **P8(b):** `shown(z)` is taken after the last op of a command, and the command of `o` itself has shown nothing.
+- **`X_m` for a copy** (C3), linked control ops included: some approving op saw both `m` and the copy, and left the copy standing.
+- **"Undo the agent"** also covers the agent's declined and already undone ops on `MAIN`.
+- **A ghost choice** covers no part that its author has withdrawn.
+- **`is undone` in C3:** a piece without a copy counts as undone if it is withdrawn on the proposal, or undoes what was not copied.
+- **P1(a) in C3:** a copy of the creating move serves for the move.
+- **Declines in C1.** A `Decline` names whole ops. For a finer wish the reviewer deletes the refused text of an insert, and declines a delete whole and then deletes the wanted rest again. A second column, `C1r`, declines ranges.
+- **Restore** by name also finds such edits by hand, since the reviewer sees the text. Merge in full does not, since it is a command over signed facts.
+- **C4 beside its fallback:** an intent that is refused whole is undone. Every other refused piece is declined by C2's edits.
+
+**Bounds.** Two tree seeds were added. C3 runs the same tiers at the same `n`, but its copies take ID ranks, so it has 5 times as many histories in the first tier and about 35 times as many in the other two. Its run takes minutes and is `#[ignore]`d.

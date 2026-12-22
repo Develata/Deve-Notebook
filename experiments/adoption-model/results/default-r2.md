@@ -122,7 +122,7 @@ All of it shows `ab`. at {0, 1, 2, 3, 4, 5}: 'a' of 0 is visible 1 times.
 
 ## P5: an approver who refused the piece
 
-10311 histories. The shortest (one delete of two parts): adopt but one.
+11197 histories. The shortest (one delete of two parts): adopt but one.
 
     agent: o1 = Delete(0, 2) of "ab" on b
     Q: o2 = Insert(0, "a") on b; o3 = Receipt(b, {o1, o2}) on MAIN
@@ -158,7 +158,7 @@ All of it shows `ab12`. at {0, 1, 2}: merge in full is refused: EmptyUndo.
 
 ## P6(b): both kept and refused, and it acts
 
-5114 histories. The shortest (one delete of two parts): adopt but one, adopt.
+4160 histories. The shortest (one delete of two parts): adopt but one, adopt.
 
     agent: o1 = Delete(0, 2) of "ab" on b
     Q: o2 = Insert(0, "a") on b; o3 = Receipt(b, {o1, o2}) on MAIN
@@ -168,7 +168,7 @@ All of it shows `a`. at {0, 1, 2, 3, 4}: Piece { op: 1, k: 0 } is both kept and 
 
 ## P6(b): both kept and refused, and it does not act
 
-11386 histories. The shortest (one insert of two parts): adopt but one, adopt.
+11274 histories. The shortest (one insert of two parts): adopt but one, adopt.
 
     agent: o1 = Insert(2, "12") on b
     Q: o2 = Delete(2, 1) of "1" on b; o3 = Receipt(b, {o1, o2}) on MAIN
@@ -188,7 +188,7 @@ All of it shows `ab2`. at {0, 1, 2, 4}: Piece { op: 1, k: 0 } is kept and does n
 
 ## P6(b): refused, and it acts
 
-8965 histories. The shortest (one delete of two parts): adopt but one.
+11557 histories. The shortest (one delete of two parts): adopt but one.
 
     agent: o1 = Delete(0, 2) of "ab" on b
     Q: o2 = Insert(0, "a") on b; o3 = Receipt(b, {o1, o2}) on MAIN

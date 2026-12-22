@@ -8,7 +8,7 @@ use crate::commands::{
 use crate::copies;
 use crate::judge::Reject;
 use crate::op::{Actor, Adopts, Branch, CharId, Dag, Ix, Kind, MAIN, Piece, Set};
-use crate::review::Design;
+use crate::review::{Design, Status};
 use crate::trace::{Draft, Purpose, Role, Trace, Want, Writer};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -40,7 +40,11 @@ pub fn restore(
 ) -> Result<Set, Reject> {
     t.command(reviewer, known, Purpose::Other, |t, w| {
         if design == Design::C3 {
-            return copies::copy(t, w, source, pieces);
+            // As in the other designs, only what is declined comes back.
+            let review = t.review(design);
+            let is_declined = |p: &Piece| matches!(review.status(*p, w.known), Status::Declined(_));
+            let declined: Vec<Piece> = pieces.iter().copied().filter(is_declined).collect();
+            return copies::copy(t, w, source, &declined);
         }
         let pick = if own { Pick::Own } else { Pick::Named };
         cancel_declines(t, w, design, source, pieces, pick)
@@ -120,8 +124,9 @@ pub(crate) fn adopt(
     let views = [t.h.view(w.known, source), t.h.view(w.known, MAIN)];
     let seen = agents(t, proposal(t, w.known, source));
     let pieces = seen.iter().flat_map(|i| review.pieces(i));
-    let is_refused =
-        |p: &Piece| refuse.contains(p) || views.iter().any(|&view| review.is_declined_in(*p, view));
+    let is_refused = |p: &Piece| {
+        refuse.contains(p) || views.iter().any(|&view| is_refused_in(t, design, *p, view))
+    };
     let refused: Vec<Piece> = pieces.filter(is_refused).collect();
     write_declines(t, w, design, source, refuse)?;
     sign_receipt(t, w, design, source, &refused)
@@ -301,6 +306,21 @@ fn by_hand(t: &Trace, p: Piece, view: Set) -> Set {
             && (t.h.targets(i).iter().any(is_of_p)
                 || target.is_some_and(|l| t.h.chars(i).any(|c| t.label(c) == l)))
     })
+}
+
+/// Whether a reviewer who reads `view` sees that `p` was refused. Signed
+/// facts miss a retyped character, and in C1 they also name the wanted rest
+/// of a delete, which the reviewer deletes again.
+pub(crate) fn is_refused_in(t: &Trace, design: Design, p: Piece, view: Set) -> bool {
+    let undone = t.h.state(view).undone;
+    let is_deleted_again = t.h.targets(p.op).get(p.k).is_some_and(|c| {
+        let mut edits = (view - undone)
+            .iter()
+            .filter(|&i| t.role(i) == Role::Review);
+        edits.any(|i| t.h.targets(i).contains(c))
+    });
+    let is_declined = t.review(design).is_declined_in(p, view);
+    (is_declined || !by_hand(t, p, view).is_empty()) && !is_deleted_again
 }
 
 /// Cancels live declines, on `MAIN` if they are there already and otherwise

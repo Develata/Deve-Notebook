@@ -146,7 +146,7 @@ is the node that op 0 created, in the root.
 ## the same after a receipt that showed the part
 
 - **C1, C1r, C2, C4:** `ab1122` → `ab1122` → `ab1122` → `ab22` → `ab22` → `ab22` → `ab1122`, dispute
-- **C3:** `ab1122` → `ab1122` → `ab1122` → `ab111122` → `ab111122` → `ab11111122`, interference. Fails P2
+- **C3:** `ab1122` → `ab1122` → `ab1122` → `ab1122` → `ab1122` → `ab1122`
 
 ## an edit inside a replaced word
 

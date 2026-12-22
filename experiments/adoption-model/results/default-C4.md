@@ -49,6 +49,37 @@ All of it shows `a`. at {0, 1, 2, 3, 4}: 'a', which 4 deleted, is back.
 
 All of it shows `aab`. at {0, 1, 2, 3, 4}: 'a' of 0 is visible 2 times.
 
+## P5: an approver who refused the piece
+
+1472 histories. The shortest (one delete of two parts): decline, adopt.
+
+    agent: o1 = Delete(0, 2) of "ab" on b
+    Q: o2 = Insert(0, "a") on b
+    Q: o3 = Receipt(b, up to {o2}) on MAIN
+
+All of it shows `a`. at {0, 1, 2, 3}: Actor(3) approves Piece { op: 1, k: 0 } without keeping it.
+
+## P6(b): both kept and refused, and it acts
+
+104 histories. The shortest (one delete of two parts): decline, adopt, adopt.
+
+    agent: o1 = Delete(0, 2) of "ab" on b
+    Q: o2 = Insert(0, "a") on b
+    Q: o3 = Receipt(b, up to {o2}) on MAIN
+    P (has not seen {o2, o3}): o4 = Receipt(b, up to {o1}) on MAIN
+
+All of it shows `a`. at {0, 1, 2, 3, 4}: Piece { op: 1, k: 0 } is both kept and refused and acts, silently.
+
+## P6(b): refused, and it acts
+
+1620 histories. The shortest (one delete of two parts): decline, adopt.
+
+    agent: o1 = Delete(0, 2) of "ab" on b
+    Q: o2 = Insert(0, "a") on b
+    Q: o3 = Receipt(b, up to {o2}) on MAIN
+
+All of it shows `a`. at {0, 1, 2, 3}: Piece { op: 1, k: 0 } is refused and acts, silently.
+
 ## P7(b): a neighbour of a replacement is gone
 
 100 histories. The shortest (a delete and an insert in its place): adopt, person's edit.

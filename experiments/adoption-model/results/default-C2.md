@@ -62,25 +62,34 @@ All of it shows `aab`. at {0, 1, 2, 3, 4}: 'a' of 0 is visible 2 times.
 
 ## P5: an approver who refused the piece
 
-96 histories. The shortest (one node moved twice): decline, adopt, restore.
+3074 histories. The shortest (one delete of two parts): decline, adopt.
 
-    agent: o4 = Move(n3 to n1/n) on b; o5 = Move(n3 to n2/n) on b
-    Q: o6 = Move(n3 to n0/n) on b
-    Q: o7 = Receipt(b, up to {o6}) on MAIN
-    Q: o8 = Undo(Q, intent 6) of {o6} on MAIN
+    agent: o1 = Delete(0, 2) of "ab" on b
+    Q: o2 = Insert(0, "a") on b
+    Q: o3 = Receipt(b, up to {o2}) on MAIN
 
-All of it shows `n0@root n1@root n2@root n3@n2`. at {0, 1, 2, 3, 4, 5, 6, 7, 8}: Actor(3) approves Piece { op: 5, k: 0 } without keeping it.
+All of it shows `a`. at {0, 1, 2, 3}: Actor(3) approves Piece { op: 1, k: 0 } without keeping it.
+
+## P6(b): both kept and refused, and it acts
+
+188 histories. The shortest (one delete of two parts): decline, adopt, adopt.
+
+    agent: o1 = Delete(0, 2) of "ab" on b
+    Q: o2 = Insert(0, "a") on b
+    Q: o3 = Receipt(b, up to {o2}) on MAIN
+    P (has not seen {o2, o3}): o4 = Receipt(b, up to {o1}) on MAIN
+
+All of it shows `a`. at {0, 1, 2, 3, 4}: Piece { op: 1, k: 0 } is both kept and refused and acts, silently.
 
 ## P6(b): refused, and it acts
 
-96 histories. The shortest (one node moved twice): decline, adopt, restore.
+3342 histories. The shortest (one delete of two parts): decline, adopt.
 
-    agent: o4 = Move(n3 to n1/n) on b; o5 = Move(n3 to n2/n) on b
-    Q: o6 = Move(n3 to n0/n) on b
-    Q: o7 = Receipt(b, up to {o6}) on MAIN
-    Q: o8 = Undo(Q, intent 6) of {o6} on MAIN
+    agent: o1 = Delete(0, 2) of "ab" on b
+    Q: o2 = Insert(0, "a") on b
+    Q: o3 = Receipt(b, up to {o2}) on MAIN
 
-All of it shows `n0@root n1@root n2@root n3@n2`. at {0, 1, 2, 3, 4, 5, 6, 7, 8}: Piece { op: 5, k: 0 } is refused and acts, silently.
+All of it shows `a`. at {0, 1, 2, 3}: Piece { op: 1, k: 0 } is refused and acts, silently.
 
 ## P7(b): a neighbour of a replacement is gone
 

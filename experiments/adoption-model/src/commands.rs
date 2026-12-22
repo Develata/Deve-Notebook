@@ -3,6 +3,7 @@
 //! and writes all of its ops or none.
 
 use crate::candidates;
+use crate::candidates::is_refused_in;
 use crate::judge::{Entry, Reject, position};
 use crate::op::{
     Actor, Adopts, Branch, CharId, Dag, Ix, Key, Kind, MAIN, Node, Piece, Receipt, Set,
@@ -217,8 +218,7 @@ fn r2_adopt(t: &mut Trace, w: &mut Writer, source: Branch, refuse: &[Piece]) -> 
     // Step 3: the receipt.
     let adopted = proposal(t, w.known, source);
     let view = t.h.view(w.known, source);
-    let review = t.review(Design::R2);
-    let refused = |p: Piece| refuse.contains(&p) || review.is_declined_in(p, view);
+    let refused = |p: Piece| refuse.contains(&p) || is_refused_in(t, Design::R2, p, view);
     let choice = choice(t, Design::R2, w.known, source, &refused);
     receipt(t, w, source, Adopts::Listed(adopted), Vec::new(), choice)?;
     Ok(())
