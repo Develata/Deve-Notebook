@@ -69,12 +69,13 @@ fn check_limits(limits: &HostLimits) -> Result<(), RunError> {
             ),
         ));
     }
-    let window = limits.wire.window_min_bytes.min(limits.window_max_bytes);
-    if window < MIN_WINDOW_BYTES {
+    let (least, most) = (limits.wire.window_min_bytes, limits.window_max_bytes);
+    if least < MIN_WINDOW_BYTES || most < least {
         return Err(local_failure(
             "limits",
             format_args!(
-                "a window of {window} bytes is below the {MIN_WINDOW_BYTES} one push needs"
+                "windows of {least} to {most} bytes: the least must be at least the \
+                 {MIN_WINDOW_BYTES} one push needs and no more than the most"
             ),
         ));
     }

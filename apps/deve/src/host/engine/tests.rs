@@ -1,10 +1,9 @@
 //! Real worker and protocol driver over in-memory byte streams.
 mod finish;
-#[path = "../../../tests/common/grant.rs"]
-mod grant;
 mod requests;
 
 use super::*;
+use crate::host::test_grant as grant;
 use crate::{
     device::{DeviceKey, Domain, KeyStore},
     host::{MissingLimits, answer::Connection},

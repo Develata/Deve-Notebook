@@ -1,7 +1,7 @@
 //! The server driver and the client over a duplex: a made-up host answers each
 //! pull with a real push, so the client's staging and credit are under test.
 use deve_model::{
-    ActorId, BranchId, DocId, OpId, RepoId, SignerKey,
+    ActorId, BranchId, DocId, NodeId, NodeKind, OpId, RepoId, SignerKey,
     json::{Encode, Outgoing},
     wire::*,
 };
@@ -86,6 +86,8 @@ struct Made {
     parts: u32,
     /// The versions of commits over this number list no heads.
     wide_after: u64,
+    /// What each part of a commit inserts.
+    text: String,
 }
 
 impl Made {
@@ -154,7 +156,7 @@ impl Made {
             Cursor::Live {
                 at, part, staged, ..
             } => {
-                let push = insert(subscription, message, part, "c");
+                let push = insert(subscription, message, part, &self.text);
                 let after = Position {
                     number: at.number + 1,
                     ..at
@@ -233,6 +235,14 @@ async fn connected(
     parts: u32,
     wide_after: u64,
 ) -> (Client<tokio::io::DuplexStream>, watch::Sender<u64>) {
+    connected_with(parts, wide_after, "c".into()).await
+}
+
+async fn connected_with(
+    parts: u32,
+    wide_after: u64,
+    text: String,
+) -> (Client<tokio::io::DuplexStream>, watch::Sender<u64>) {
     let limits = HostLimits::default();
     let (near, far) = tokio::io::duplex(64 * 1024);
     let admission = Admission::new(limits.clone()).unwrap();
@@ -243,6 +253,7 @@ async fn connected(
         tip: seen.clone(),
         parts,
         wide_after,
+        text,
     };
     let context = Context {
         repo: REPO,
@@ -341,7 +352,72 @@ fn a_snapshot_and_each_commit_come_whole_and_in_order() {
 }
 
 #[test]
-fn credit_for_parts_returns_while_an_end_waits_to_be_installed() {
+fn a_version_without_heads_holds_credit_until_it_is_installed() {
+    run(async {
+        // Commits of one part each, two of which fill the window. Versions of
+        // commit 3 and later list no heads.
+        let (mut client, tip) = connected_with(1, 2, "x".repeat(900 << 10)).await;
+        client.call(&open()).await.unwrap();
+        let snapshot = installable(&mut client).await;
+        install(&mut client, &snapshot).await;
+        tip.send(10).unwrap();
+        // Credit for parts comes back, up to the end of commit 3: two more
+        // commits arrive past it, and no third.
+        let mut held = Vec::new();
+        for number in 2u8..=5 {
+            let commit = installable(&mut client).await;
+            assert_eq!(commit.cursor.0[0], number);
+            held.push(commit);
+        }
+        still(&mut client).await;
+        // Installing commit 3 frees only up to the end of commit 4, which also
+        // waits for its heads.
+        install(&mut client, &held[0]).await;
+        install(&mut client, &held[1]).await;
+        assert_eq!(installable(&mut client).await.cursor.0[0], 6);
+        still(&mut client).await;
+    });
+}
+
+/// Nothing more for a while.
+async fn still(client: &mut Client<tokio::io::DuplexStream>) {
+    let waited = time::timeout(Duration::from_secs(1), client.next_event()).await;
+    assert!(waited.is_err(), "another event");
+}
+
+#[test]
+fn a_part_is_never_empty_and_is_of_its_streams_kind() {
+    let node = SnapshotContent::Tree(vec![Node {
+        id: NodeId([1; 32]),
+        parent: NodeId::ROOT,
+        name: "n".into(),
+        kind: NodeKind::Dir,
+    }]);
+    let empty = SnapshotContent::Text(TextSlice {
+        text: "".into(),
+        runs: Vec::new(),
+    });
+    // The stream is of a document.
+    for content in [node, empty] {
+        let mut s = subscribed();
+        let begin = Push::SnapshotBegin(SnapshotBegin {
+            subscription: 1,
+            message: 1,
+            version: version(1, false),
+        });
+        feed(&mut s, &begin).unwrap();
+        let part = Push::SnapshotPart(SnapshotPart {
+            subscription: 1,
+            message: 2,
+            part: 0,
+            content,
+        });
+        assert!(feed(&mut s, &part).is_err() && s.closed());
+    }
+}
+
+#[test]
+fn installing_in_order_is_accepted_when_heads_are_not_listed() {
     run(async {
         // Versions of commit 3 and later list no heads.
         let (mut client, tip) = connected(1, 2).await;

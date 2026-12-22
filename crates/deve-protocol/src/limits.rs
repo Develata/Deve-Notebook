@@ -121,8 +121,11 @@ impl HostLimits {
         let session = 64 * KIB;
         // The one push waiting for the transport, and what is remembered of
         // pushes not yet acknowledged: none is under 128 bytes and each takes
-        // 32. The streams themselves fit in the session's allowance.
-        let streams = message.saturating_add(self.window_total_bytes / 4);
+        // 8, under 24 with spare capacity and while a queue grows. A
+        // subscription's own record is under 256.
+        let streams = message
+            .saturating_add(self.window_total_bytes / 4)
+            .saturating_add(256 * u64::from(self.subscriptions));
         calls.saturating_add(
             handshake
                 + self.inbound_bytes()

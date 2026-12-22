@@ -136,11 +136,12 @@ pub enum Page {
     },
 }
 
-/// A sent push the client has not acknowledged.
+/// A sent push the client has not acknowledged. Its number follows from its
+/// place: they are sent in order and leave from the front.
 struct Sent {
-    message: u64,
     bytes: u32,
-    installs: Option<u64>,
+    /// A `snapshot.end` or `commit.end`.
+    installs: bool,
 }
 
 struct Stream {
@@ -154,6 +155,9 @@ struct Stream {
     in_flight: u64,
     /// The commits this subscription can have installed, up to `consumed`.
     installed: Option<(u64, u64)>,
+    /// The commit the first unacknowledged end installs; ends follow commit
+    /// by commit.
+    next_install: Option<u64>,
     cursor: Cursor,
     /// Credit needed before asking again: the size of a push that did not fit.
     need: u64,
@@ -167,6 +171,14 @@ impl Stream {
     }
     fn snapshotting(&self) -> bool {
         matches!(self.cursor, Cursor::Open | Cursor::Snapshot { .. })
+    }
+    /// The message number of the oldest unacknowledged push.
+    fn unacked_from(&self) -> u64 {
+        self.sent - self.unacked.len() as u64 + 1
+    }
+    fn install(&mut self, commit: u64) {
+        let low = self.installed.map_or(commit, |(low, _)| low);
+        self.installed = Some((low, commit));
     }
 }
 
@@ -225,6 +237,7 @@ impl Streams {
             unacked: VecDeque::new(),
             in_flight: 0,
             installed: from.map(|at| (at.number, at.number)),
+            next_install: from.map(|at| at.number + 1),
             cursor: match from {
                 None => Cursor::Open,
                 Some(at) => Cursor::Live {
@@ -283,21 +296,29 @@ impl Streams {
                 })
             })?;
             let mut range = s.installed;
-            for sent in s.unacked.iter().take_while(|u| u.message <= consumed) {
-                if let Some(m) = sent.installs {
-                    range = Some(range.map_or((m, m), |(low, _)| (low, m)));
-                }
+            let ends = (s.unacked_from()..)
+                .zip(&s.unacked)
+                .take_while(|(message, _)| *message <= consumed)
+                .filter(|(_, sent)| sent.installs)
+                .count() as u64;
+            if let Some(commit) = s.next_install
+                && ends > 0
+            {
+                let last = commit + ends - 1;
+                range = Some((range.map_or(commit, |(low, _)| low), last));
             }
             if !range.is_some_and(|(low, high)| (low..=high).contains(&n)) {
                 return Err(ahead());
             }
         }
         s.consumed = consumed;
-        while s.unacked.front().is_some_and(|u| u.message <= consumed) {
-            let sent = s.unacked.pop_front().expect("checked front");
+        while !s.unacked.is_empty() && s.unacked_from() <= consumed {
+            let sent = s.unacked.pop_front().expect("not empty");
             s.in_flight -= u64::from(sent.bytes);
-            if let Some(m) = sent.installs {
-                s.installed = Some(s.installed.map_or((m, m), |(low, _)| (low, m)));
+            if sent.installs {
+                let commit = s.next_install.expect("set when the first end was sent");
+                s.next_install = Some(commit + 1);
+                s.install(commit);
             }
         }
         Ok(())
@@ -383,10 +404,12 @@ impl Streams {
                     s.sent += 1;
                     s.in_flight += bytes;
                     s.unacked.push_back(Sent {
-                        message: s.sent,
                         bytes: text.len() as u32,
-                        installs,
+                        installs: installs.is_some(),
                     });
+                    if let Some(commit) = installs {
+                        s.next_install.get_or_insert(commit);
+                    }
                     let done = !matches!(next, Cursor::Open | Cursor::Snapshot { .. });
                     s.cursor = next;
                     s.need = 1;

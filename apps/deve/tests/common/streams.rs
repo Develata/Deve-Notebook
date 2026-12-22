@@ -500,32 +500,50 @@ impl HeldText {
             Content::Snapshot(parts) => {
                 self.scalars.clear();
                 for part in parts {
-                    let SnapshotContent::Text(slice) = part else {
-                        panic!("a document's snapshot holds text")
-                    };
-                    let mut chars = slice.text.chars();
-                    for run in &slice.runs {
-                        let piece: String = chars.by_ref().take(run.len as usize).collect();
-                        let end = self.scalars.len();
-                        self.put(end, &piece, run.op, run.offset, run.author);
-                    }
+                    self.snapshot_part(part);
                 }
             }
             Content::Commit(parts) => {
                 for part in parts {
-                    let ChangeContent::Text(changes) = part else {
-                        panic!("a document's commit holds text")
-                    };
-                    for change in changes {
-                        match change {
-                            TextChange::Insert(i) => {
-                                self.put(i.pos as usize, &i.text, i.op, i.offset, i.author)
-                            }
-                            TextChange::Delete(d) => {
-                                self.scalars.drain(d.pos as usize..(d.pos + d.len) as usize);
-                            }
-                        }
-                    }
+                    self.changes(part);
+                }
+            }
+        }
+    }
+
+    /// The content of one push, applied as it comes.
+    pub fn push(&mut self, push: &Push<'_>) {
+        match push {
+            Push::SnapshotBegin(_) => self.scalars.clear(),
+            Push::SnapshotPart(p) => self.snapshot_part(&p.content),
+            Push::StreamPart(p) => self.changes(&p.content),
+            _ => {}
+        }
+    }
+
+    fn snapshot_part(&mut self, part: &SnapshotContent<'_>) {
+        let SnapshotContent::Text(slice) = part else {
+            panic!("a document's snapshot holds text")
+        };
+        let mut chars = slice.text.chars();
+        for run in &slice.runs {
+            let piece: String = chars.by_ref().take(run.len as usize).collect();
+            let end = self.scalars.len();
+            self.put(end, &piece, run.op, run.offset, run.author);
+        }
+    }
+
+    fn changes(&mut self, part: &ChangeContent<'_>) {
+        let ChangeContent::Text(changes) = part else {
+            panic!("a document's commit holds text")
+        };
+        for change in changes {
+            match change {
+                TextChange::Insert(i) => {
+                    self.put(i.pos as usize, &i.text, i.op, i.offset, i.author)
+                }
+                TextChange::Delete(d) => {
+                    self.scalars.drain(d.pos as usize..(d.pos + d.len) as usize);
                 }
             }
         }

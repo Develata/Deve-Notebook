@@ -643,7 +643,7 @@ fn ipc_subscription_limits() {
         });
         let mut sub = peer(&host).await;
         let first = subscribe(&mut sub, &open(Scope::Tree, WINDOW)).await;
-        subscribe(&mut sub, &open(Scope::Tree, WINDOW)).await;
+        let second = subscribe(&mut sub, &open(Scope::Tree, WINDOW)).await;
         let third = open(Scope::Tree, WINDOW);
         refused(&mut sub, &third, by_total.clone()).await;
         let (mut other, _) = host.client().await;
@@ -652,6 +652,22 @@ fn ipc_subscription_limits() {
         let fingerprint = held.version.fingerprint;
         let call = resume(Scope::Tree, held.cursor, fingerprint);
         refused(&mut sub, &call, by_total).await;
+        // Those open go on.
+        for _ in 0..2 {
+            let snapshot = installable(&mut sub).await;
+            install(&mut sub, &snapshot).await;
+        }
+        let (mut writer, _) = host.client().await;
+        let kind = NodeKind::Dir;
+        make(&f, &mut writer, 301, kind, NodeId::ROOT, "e", &[]).await;
+        let mut got = Vec::new();
+        for _ in 0..2 {
+            let commit = installable(&mut sub).await;
+            got.push(commit.subscription);
+            install(&mut sub, &commit).await;
+        }
+        got.sort();
+        assert_eq!(got, [first, second]);
         accepted(&mut sub, &close(first)).await;
         subscribe(&mut sub, &third).await;
     });

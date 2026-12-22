@@ -56,10 +56,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         while self.session.staged(&text)? {
             text = socket.message().await?;
         }
-        let response = self
-            .session
-            .receive(self.text.insert(text))?
-            .ok_or(Failure::Protocol)?;
+        let response = self.session.reply(self.text.insert(text))?;
         if !self.session.closed() {
             self.socket = Some(socket);
         }
@@ -67,7 +64,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     }
 
     /// The next snapshot, commit or reset. Credit for staged parts is returned
-    /// on the way; an end's credit comes back with [Client::installed].
+    /// on the way, and with it that of the ends before them; the last end's
+    /// comes back with [Client::installed].
     ///
     /// Cancelling may leave an acknowledgement in flight, and then the socket
     /// is abandoned; while only waiting for a push nothing is lost.
@@ -86,15 +84,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
                     self.socket = None;
                     return Err(Failure::Protocol);
                 }
-                self.session
-                    .streams
-                    .acked(subscription, consumed_message, false);
                 continue;
             }
             let socket = self.socket.as_mut().ok_or(Failure::State)?;
             let text = socket.message().await?;
             // With no call outstanding only a push is in order.
             if !matches!(self.session.staged(&text), Ok(true)) {
+                self.session.closed = true;
                 self.socket = None;
                 return Err(Failure::Protocol);
             }
@@ -103,9 +99,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
 
     /// Acknowledge a snapshot or commit as installed.
     pub async fn installed(&mut self, done: &Installable) -> Result<Response<'_>, Failure> {
-        self.session
-            .streams
-            .acked(done.subscription, done.message, true);
         let ack = Call::StreamAck(StreamAck {
             subscription: done.subscription,
             consumed_message: done.message,

@@ -63,6 +63,10 @@ struct Pending {
     check: check::Expected,
     /// The subscription a `stream.close` names.
     closes: Option<u32>,
+    /// The scope a `stream.open` or `stream.resume` names is the tree.
+    tree: bool,
+    /// A `stream.ack`: its subscription, message, and whether it installs.
+    acks: Option<(u32, u64, bool)>,
 }
 
 /// Client protocol state independent of a clock or transport.
@@ -157,6 +161,19 @@ impl Session {
                 Call::StreamClose(c) => Some(c.subscription),
                 _ => None,
             },
+            tree: match call {
+                Call::StreamOpen(o) => o.scope == Scope::Tree,
+                Call::StreamResume(r) => r.scope == Scope::Tree,
+                _ => false,
+            },
+            acks: match call {
+                Call::StreamAck(a) => Some((
+                    a.subscription,
+                    a.consumed_message,
+                    a.applied_cursor.is_some(),
+                )),
+                _ => None,
+            },
         });
         self.bind_allowed &= !method.class().is_write() && method != Method::SessionBind;
         Ok(payload)
@@ -168,7 +185,11 @@ impl Session {
         if self.staged(text)? {
             return Ok(None);
         }
-        let result = self.accept(text).map(Some);
+        self.reply(text).map(Some)
+    }
+    /// A message that `staged` found to be no push.
+    fn reply<'a>(&mut self, text: &'a str) -> Result<Response<'a>, Failure> {
+        let result = self.accept(text);
         if result.is_err() {
             self.closed = true;
         }
@@ -236,8 +257,16 @@ impl Session {
                     Reply::RepoStatus(s) if s.repo != self.repo || s.instance != self.instance => {
                         return Err(Failure::Identity);
                     }
-                    Reply::StreamOpen(s) => self.streams.add(s.subscription, true)?,
-                    Reply::StreamResume(s) => self.streams.add(s.subscription, false)?,
+                    Reply::StreamOpen(s) => {
+                        self.streams.add(s.subscription, true, pending.tree)?;
+                    }
+                    Reply::StreamResume(s) => {
+                        self.streams.add(s.subscription, false, pending.tree)?;
+                    }
+                    Reply::StreamAck(_) => {
+                        let (id, message, installed) = pending.acks.ok_or(Failure::Protocol)?;
+                        self.streams.acked(id, message, installed);
+                    }
                     Reply::StreamClose(_) => self
                         .streams
                         .remove(pending.closes.ok_or(Failure::Protocol)?),

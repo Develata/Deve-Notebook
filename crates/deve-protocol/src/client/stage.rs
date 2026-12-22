@@ -56,6 +56,8 @@ enum Building {
 }
 
 struct Stage {
+    /// The scope is the tree, not a document.
+    tree: bool,
     message: u64,
     /// `snapshot.begin` is still to come.
     opening: bool,
@@ -64,8 +66,9 @@ struct Stage {
     /// The last part staged, whose credit is owed.
     part: u64,
     acked: u64,
-    /// The end of the first uninstalled version without heads.
-    wide: Option<u64>,
+    /// The ends of the uninstalled versions that came without heads. Credit
+    /// goes no further than the first of them.
+    wide: VecDeque<u64>,
 }
 
 #[derive(Default)]
@@ -77,19 +80,20 @@ pub(super) struct Streams {
 
 impl Streams {
     /// A subscription the host just granted.
-    pub(super) fn add(&mut self, id: u32, snapshot: bool) -> Result<(), Failure> {
+    pub(super) fn add(&mut self, id: u32, snapshot: bool, tree: bool) -> Result<(), Failure> {
         if id <= self.last {
             return Err(Failure::Protocol);
         }
         self.last = id;
         let stage = Stage {
+            tree,
             message: 0,
             opening: snapshot,
             building: None,
             staged: 0,
             part: 0,
             acked: 0,
-            wide: None,
+            wide: VecDeque::new(),
         };
         self.open.insert(id, stage);
         Ok(())
@@ -111,18 +115,18 @@ impl Streams {
     /// The next part credit to give back: subscription and message.
     pub(super) fn owed(&self) -> Option<(u32, u64)> {
         self.open.iter().find_map(|(&id, s)| {
-            let upto = s.wide.map_or(s.part, |w| s.part.min(w));
+            let upto = s.wide.front().map_or(s.part, |&w| s.part.min(w));
             (upto > s.acked).then_some((id, upto))
         })
     }
 
-    /// An acknowledgement up to `message` was sent. `installed` lifts the hold
-    /// of a version without heads.
+    /// The host took an acknowledgement up to `message`. `installed` lifts
+    /// the holds of the versions without heads up to there.
     pub(super) fn acked(&mut self, id: u32, message: u64, installed: bool) {
         if let Some(s) = self.open.get_mut(&id) {
             s.acked = s.acked.max(message);
-            if installed && s.wide.is_some_and(|w| w <= message) {
-                s.wide = None;
+            while installed && s.wide.front().is_some_and(|&w| w <= message) {
+                s.wide.pop_front();
             }
         }
     }
@@ -163,7 +167,7 @@ impl Streams {
                 if p.part as usize != parts.len() {
                     return Err(Failure::Protocol);
                 }
-                parts.push(snapshot_content(p.content)?);
+                parts.push(snapshot_content(p.content, s.tree)?);
                 s.part = message;
                 None
             }
@@ -194,7 +198,7 @@ impl Streams {
                 if p.part as usize != parts.len() {
                     return Err(Failure::Protocol);
                 }
-                parts.push(change_content(p.content)?);
+                parts.push(change_content(p.content, s.tree)?);
                 s.part = message;
                 None
             }
@@ -215,7 +219,7 @@ impl Streams {
         if let Some((version, cursor, content)) = done {
             s.staged = 0;
             if version.heads.is_none() {
-                s.wide.get_or_insert(message);
+                s.wide.push_back(message);
             }
             self.events.push_back(Event::Installable(Installable {
                 subscription: id,
@@ -257,7 +261,18 @@ fn scalars(text: &str) -> u64 {
     text.chars().count() as u64
 }
 
-fn snapshot_content(content: SnapshotContent<'_>) -> Result<SnapshotContent<'static>, Failure> {
+/// A part has content, of the stream's kind.
+fn snapshot_content(
+    content: SnapshotContent<'_>,
+    tree: bool,
+) -> Result<SnapshotContent<'static>, Failure> {
+    let fits = match &content {
+        SnapshotContent::Tree(nodes) => tree && !nodes.is_empty(),
+        SnapshotContent::Text(t) => !tree && !t.text.is_empty(),
+    };
+    if !fits {
+        return Err(Failure::Protocol);
+    }
     Ok(match content {
         SnapshotContent::Tree(nodes) => SnapshotContent::Tree(exact(nodes, |n| Node {
             id: n.id,
@@ -277,7 +292,17 @@ fn snapshot_content(content: SnapshotContent<'_>) -> Result<SnapshotContent<'sta
     })
 }
 
-fn change_content(content: ChangeContent<'_>) -> Result<ChangeContent<'static>, Failure> {
+fn change_content(
+    content: ChangeContent<'_>,
+    tree: bool,
+) -> Result<ChangeContent<'static>, Failure> {
+    let fits = match &content {
+        ChangeContent::Text(changes) => !tree && !changes.is_empty(),
+        ChangeContent::Tree(changes) => tree && !changes.is_empty(),
+    };
+    if !fits {
+        return Err(Failure::Protocol);
+    }
     let place = |p: Placement<'_>| Placement {
         parent: p.parent,
         name: text(p.name),

@@ -389,7 +389,7 @@ fn ipc_stream_multipart_window() {
         held.apply(&commit.content);
         assert_eq!(held.scalars.len(), SCALARS);
         let whole = held.scalars.iter().enumerate();
-        let mut wrong = whole.filter(|(i, s)| (s.0, s.1, s.2) != ('\0', op, *i as u32));
+        let mut wrong = whole.filter(|(i, s)| **s != ('\0', op, *i as u32, AUTHOR));
         assert_eq!(wrong.next(), None);
         // One commit, so one cursor: acknowledged once, and nothing follows.
         install(&mut sub, &commit).await;
@@ -488,6 +488,9 @@ fn ipc_ack_range() {
             panic!("{end:?}")
         };
         // A cursor of this stream's scope at a commit it was never sent.
+        let early = ack(id, message - 1, Some(snapshot.cursor.clone()));
+        raw.call("early", &early).await;
+        invalid_ack(&mut raw, "early").await;
         let ahead = moved(&snapshot.cursor, 7);
         raw.call("ahead", &ack(id, message, Some(ahead))).await;
         invalid_ack(&mut raw, "ahead").await;
@@ -504,6 +507,11 @@ fn ipc_ack_range() {
             panic!("{commit:?}")
         };
         let (read, version) = scene.read(At::Tip).await;
+        let mut held = HeldText::default();
+        for pushed in pushes.iter().chain(&commit) {
+            held.push(&pushed.push());
+        }
+        assert_eq!(held, read);
         assert!(read.string().starts_with("then aaaa"));
         assert_eq!(done.version.fingerprint, version.fingerprint);
     });

@@ -10,6 +10,9 @@ mod serve;
 mod settle;
 mod signals;
 mod stream;
+#[cfg(test)]
+#[path = "../../tests/common/grant.rs"]
+mod test_grant;
 mod token;
 mod versions;
 mod write;

@@ -1,12 +1,9 @@
 //! The bounds a stream's splitting rests on, measured from the encoder, and
 //! the host's answer to its own defect.
-#[path = "../../../tests/common/grant.rs"]
-mod grant;
-
 use super::*;
 use crate::{
     device::{DeviceKey, KeyStore},
-    host::{ReadLimits, log::Log},
+    host::{ReadLimits, log::Log, test_grant as grant},
 };
 use deve_core::TextRun;
 use deve_core::{Node, TreeChange as Placed};

@@ -5317,7 +5317,7 @@ covers = ["stream.open", "stream.close"]
 state = "required"
 mode = "automated"
 lane = "linux+macos"
-tests = [{ binary = "deve::ipc_streams", test = "ipc_close_snapshot" }]
+tests = [{ binary = "deve::ipc_streams", test = "ipc_close_snapshot" }, { binary = "deve-protocol::protocol", test = "streams::close_drops_the_queued_push_and_a_late_page" }]
 
 [[flows]]
 id = "ipc_stream_version_reset"
@@ -5640,7 +5640,6 @@ state = "required"
 mode = "automated"
 lane = "linux+macos"
 
-# deve-core's in-process subscription channels are unbounded until P6.
 tests = [{ binary = "deve::ipc_streams", test = "ipc_subscription_credit" }]
 [[flows]]
 id = "ipc_subscriber_queue_bound"
