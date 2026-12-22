@@ -1,0 +1,342 @@
+//! The work on one entry, on real files and with a host made of files.
+
+use super::super::{
+    EntryId, Reply, Status, Want,
+    fixtures::{REPO, Setup, command, edit, id, signed},
+    format::Hex,
+    step::{After, Answer, End, Open, Role, Unsendable},
+};
+use deve_model::request::request_digest;
+use sha2::{Digest, Sha256};
+use std::{fs, time::Instant};
+
+const ALL: [Role; 6] = [
+    Role::Same,
+    Role::SameAsks,
+    Role::Revocation,
+    Role::Resend,
+    Role::List,
+    Role::Abandon,
+];
+
+fn entry_name(id: EntryId) -> String {
+    format!("{id}.req")
+}
+
+fn sent(id: EntryId, request: &[u8]) -> String {
+    format!("{id} {}", Hex(&request_digest(request)))
+}
+
+#[test]
+fn a_maker_that_is_not_disturbed_leaves_nothing() {
+    let setup = Setup::new();
+    assert_eq!(
+        setup.make(&edit(), id(1), command()),
+        End::Dequeued(Answer::Committed)
+    );
+    assert_eq!(setup.given(), ["Committed"]);
+    assert_eq!(setup.host.sends(), [sent(id(1), &command())]);
+    assert_eq!(setup.files("journal"), [""; 0]);
+    assert_eq!(setup.files("rejected"), [""; 0]);
+}
+
+#[test]
+fn a_restored_store_settles_again() {
+    for judged in [Answer::Committed, Answer::Rejected] {
+        let mut setup = Setup::new();
+        // It committed, but its reader was gone.
+        setup.host.reads = false;
+        let end = setup.make(&edit(), id(1), command());
+        assert_eq!(end, End::Open(Open::NotGiven));
+        assert_eq!(After::of(end), After::NotGiven);
+        assert_eq!(setup.files("journal"), [entry_name(id(1))]);
+        setup.host.holds(id(1), Answer::Unknown);
+        setup.host.judges(judged);
+        setup.host.reads = true;
+        assert_eq!(setup.work(id(1), Role::Same), End::Dequeued(judged));
+        assert_eq!(setup.given(), [format!("{judged:?}")]);
+        // The same bytes went out again, under the same ID.
+        let expected = sent(id(1), &command());
+        assert_eq!(setup.host.sends(), [expected.clone(), expected]);
+        assert_eq!(setup.files("journal"), [""; 0]);
+        assert_eq!(
+            setup.files("rejected").len(),
+            usize::from(judged == Answer::Rejected)
+        );
+    }
+}
+
+#[test]
+fn resend_keeps_the_entry() {
+    for judged in [Answer::Committed, Answer::Rejected] {
+        let setup = Setup::new();
+        setup.host.judges(judged);
+        setup.leave(&edit(), id(1), command());
+        for role in [Role::Resend, Role::Revocation, Role::List, Role::Resend] {
+            assert_eq!(setup.work(id(1), role), End::Settled(judged));
+            assert_eq!(After::of(End::Settled(judged)), After::GoOn);
+            assert_eq!(setup.files("journal"), [entry_name(id(1))]);
+            assert_eq!(setup.files("rejected"), [""; 0], "not theirs to record");
+        }
+        // The entry waited for its own action, which is given the result, once.
+        assert_eq!(setup.given(), [""; 0]);
+        assert_eq!(setup.work(id(1), Role::Same), End::Dequeued(judged));
+        assert_eq!(setup.work(id(1), Role::Same), End::Gone);
+        assert_eq!(setup.given(), [format!("{judged:?}")]);
+        assert_eq!(setup.host.sends().len(), 1);
+    }
+}
+
+#[test]
+fn who_only_asks_never_sends() {
+    for role in [Role::List, Role::SameAsks, Role::Abandon] {
+        let setup = Setup::new();
+        setup.leave(&edit(), id(1), command());
+        let unknown = End::Open(Open::Host(Answer::Unknown));
+        assert_eq!(setup.work(id(1), role), unknown);
+        assert_eq!(setup.host.sends(), [""; 0]);
+        assert_eq!(setup.files("journal"), [entry_name(id(1))]);
+    }
+}
+
+#[test]
+fn an_unsettled_send_leaves_the_entry() {
+    for answer in [Answer::Waiting, Answer::Refused] {
+        let setup = Setup::new();
+        setup.host.judges(answer);
+        let stays = End::Open(Open::Host(answer));
+        assert_eq!(setup.make(&edit(), id(1), command()), stays);
+        assert_eq!(After::of(stays), After::Confirm);
+        // It is sent again each time, so a claim is judged anew.
+        assert_eq!(setup.work(id(1), Role::Same), stays);
+        assert_eq!(setup.work(id(1), Role::Resend), stays);
+        assert_eq!(setup.host.sends().len(), 3);
+        assert_eq!(setup.given(), [""; 0]);
+        assert_eq!(setup.files("journal"), [entry_name(id(1))]);
+    }
+}
+
+#[test]
+fn a_lost_reply_is_asked_for_three_times() {
+    let setup = Setup::new();
+    setup.host.loses.set(3);
+    let end = setup.make(&edit(), id(1), command());
+    assert_eq!(end, End::Dequeued(Answer::Committed));
+    assert_eq!(setup.host.sends().len(), 1, "the status answered");
+
+    setup.host.loses.set(4);
+    let end = setup.make(&edit(), id(2), command());
+    assert_eq!(end, End::Open(Open::Unanswered));
+    assert_eq!(setup.host.sends().len(), 2);
+    // Abandoning needs an answer too.
+    setup.host.loses.set(4);
+    assert_eq!(setup.work(id(2), Role::Abandon), end);
+    assert_eq!(setup.files("journal"), [entry_name(id(2))]);
+    let end = setup.work(id(2), Role::Same);
+    assert_eq!(end, End::Dequeued(Answer::Committed));
+    assert_eq!(setup.host.effects().len(), 2);
+}
+
+#[test]
+fn an_entry_that_cannot_be_sent() {
+    fn corrupt(setup: &mut Setup) {
+        let path = setup.root.path("journal").join(entry_name(id(1)));
+        let mut bytes = fs::read(&path).unwrap();
+        // In the request, which the head does not show.
+        let at = bytes.len() - 40;
+        bytes[at] ^= 1;
+        fs::write(path, bytes).unwrap();
+    }
+    type Change = fn(&mut Setup);
+    let cases: [(Change, Unsendable); 3] = [
+        (corrupt, Unsendable::Corrupt),
+        (
+            |setup| setup.host.instance = b"/moved".to_vec(),
+            Unsendable::Instance,
+        ),
+        (|setup| setup.host.keys.clear(), Unsendable::Key),
+    ];
+    for (change, why) in cases {
+        for judged in [None, Some(Answer::Committed)] {
+            let mut setup = Setup::new();
+            setup.leave(&edit(), id(1), command());
+            if let Some(answer) = judged {
+                setup.host.holds(id(1), answer);
+            }
+            change(&mut setup);
+            for role in ALL {
+                let end = setup.work(id(1), role);
+                if role == Role::Abandon {
+                    assert_eq!(end, End::Removed, "{why:?}");
+                    assert_eq!(setup.files("journal"), [""; 0]);
+                } else {
+                    assert_eq!(end, End::Open(Open::Unsendable(why)), "{role:?}");
+                    assert_eq!(After::of(end), After::Confirm);
+                    assert_eq!(setup.files("journal"), [entry_name(id(1))]);
+                }
+            }
+            assert_eq!(setup.host.sends(), [""; 0]);
+            assert_eq!(setup.given(), [""; 0]);
+        }
+    }
+}
+
+#[test]
+fn abandon() {
+    let setup = Setup::new();
+    let end_of = |answer| {
+        setup.leave(&edit(), id(1), command());
+        setup.host.holds(id(1), answer);
+        setup.work(id(1), Role::Abandon)
+    };
+    assert_eq!(end_of(Answer::Waiting), End::Removed);
+    assert_eq!(setup.given(), [""; 0]);
+    let mut given = Vec::new();
+    for answer in [Answer::Committed, Answer::Rejected, Answer::Conflict] {
+        assert_eq!(end_of(answer), End::Dequeued(answer));
+        assert_eq!(setup.files("journal"), [""; 0]);
+        given.push(format!("{answer:?}"));
+        assert_eq!(setup.given(), given);
+    }
+    assert_eq!(
+        setup.files("rejected").len(),
+        2,
+        "but for the committed one"
+    );
+    assert_eq!(setup.host.sends(), [""; 0]);
+    assert_eq!(setup.work(id(1), Role::Abandon), End::Gone);
+}
+
+/// The bytes of a rejected record, put together by hand from P7's table.
+fn record(entry: &[u8], outcome: &[u8]) -> (String, Vec<u8>) {
+    let mut bytes = vec![0, 1];
+    bytes.extend((entry.len() as u32).to_be_bytes());
+    bytes.extend(entry);
+    bytes.extend(outcome);
+    let checksum = Sha256::digest(&bytes);
+    bytes.extend(checksum);
+    (format!("{}-{}.rej", id(1), Hex(&checksum)), bytes)
+}
+
+fn rejected(setup: &Setup) -> Vec<u8> {
+    let rejection = setup.host.rejection();
+    let mut outcome = vec![1];
+    outcome.extend(rejection.fingerprint);
+    outcome.extend((rejection.code.len() as u32).to_be_bytes());
+    outcome.extend(rejection.code.as_bytes());
+    // The failing op's index, and no ID.
+    outcome.extend([1, 0, 0, 0, 3, 0]);
+    outcome.extend(rejection.detail_tag.to_be_bytes());
+    outcome.extend(rejection.detail_bytes.to_be_bytes());
+    outcome.extend(setup.host.detail());
+    outcome
+}
+
+#[test]
+fn a_record_holds_every_page() {
+    for inline in [false, true] {
+        let mut setup = Setup::new();
+        setup.host.inline = inline;
+        setup.host.judges(Answer::Rejected);
+        setup.leave(&edit(), id(1), command());
+        let path = setup.root.path("journal").join(entry_name(id(1)));
+        let entry = fs::read(path).unwrap();
+        // Its reader is gone the first time, so the record is there before the entry goes.
+        setup.host.reads = false;
+        assert_eq!(setup.work(id(1), Role::Same), End::Open(Open::NotGiven));
+        let (name, bytes) = record(&entry, &rejected(&setup));
+        assert_eq!(setup.files("rejected"), [&name[..]]);
+        let path = setup.root.path("rejected").join(&name);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert_eq!(setup.files("journal"), [entry_name(id(1))]);
+        // A damaged one is replaced.
+        fs::write(&path, b"damaged").unwrap();
+        setup.host.reads = true;
+        let end = setup.work(id(1), Role::Same);
+        assert_eq!(end, End::Dequeued(Answer::Rejected));
+        assert_eq!(setup.files("rejected"), [name]);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+}
+
+/// A page that is not the one asked for is no answer, and a lost page starts again.
+#[test]
+fn a_record_is_not_made_of_other_pages() {
+    let setup = Setup::new();
+    setup.host.judges(Answer::Rejected);
+    setup.leave(&edit(), id(1), command());
+    let mut journal = setup.journal();
+    let mut work = journal.work(id(1), Role::Same, Instant::now());
+    let ask = |work: &mut super::super::Work<'_>| {
+        assert!(matches!(work.run().unwrap(), Want::Status(_)));
+        let rejection = setup.host.rejection();
+        work.reply(Reply::Status(Status::Rejected(rejection)))
+            .unwrap();
+        assert!(matches!(work.run().unwrap(), Want::Page { number: 0, .. }));
+    };
+    let pages = setup.host.detail();
+    let pages: Vec<_> = pages.chunks(65_536).map(<[u8]>::to_vec).collect();
+    ask(&mut work);
+    // The last page is shorter than the first.
+    work.reply(Reply::Page(pages[2].clone())).unwrap();
+    assert_eq!(setup.files("rejected"), [""; 0]);
+    ask(&mut work);
+    work.reply(Reply::Page(pages[0].clone())).unwrap();
+    assert!(matches!(work.run().unwrap(), Want::Page { number: 1, .. }));
+    work.reply(Reply::Lost).unwrap();
+    ask(&mut work);
+    for page in &pages {
+        work.reply(Reply::Page(page.clone())).unwrap();
+    }
+    assert!(matches!(work.run().unwrap(), Want::Give(Answer::Rejected)));
+    drop(work);
+    let entry = setup.root.path("journal").join(entry_name(id(1)));
+    let (name, bytes) = record(&fs::read(entry).unwrap(), &rejected(&setup));
+    assert_eq!(setup.files("rejected"), [&name[..]]);
+    let record = setup.root.path("rejected").join(name);
+    assert_eq!(fs::read(record).unwrap(), bytes);
+}
+
+#[test]
+fn records_of_one_request() {
+    let mut setup = Setup::new();
+    let abandoned = |setup: &Setup, request: Vec<u8>, answer| {
+        setup.leave(&edit(), id(1), request);
+        let path = setup.root.path("journal").join(entry_name(id(1)));
+        let entry = fs::read(path).unwrap();
+        setup.host.holds(id(1), answer);
+        for role in ALL {
+            if answer == Answer::Conflict && role != Role::Abandon {
+                // Everybody else only reports it.
+                let end = setup.work(id(1), role);
+                assert_eq!(end, End::Open(Open::Host(answer)), "{role:?}");
+            }
+        }
+        let end = setup.work(id(1), Role::Abandon);
+        assert_eq!(end, End::Dequeued(answer));
+        entry
+    };
+    let mut names = Vec::new();
+    // Two requests with one ID, and the second judged twice with different receipts.
+    for request in [command(), signed()] {
+        let entry = abandoned(&setup, request, Answer::Conflict);
+        names.push(record(&entry, &[2]).0);
+    }
+    for fingerprint in [1, 2] {
+        setup.host.fingerprint = fingerprint;
+        let entry = abandoned(&setup, signed(), Answer::Rejected);
+        names.push(record(&entry, &rejected(&setup)).0);
+    }
+    names.sort();
+    assert_eq!(setup.files("rejected"), names);
+}
+
+#[test]
+#[should_panic(expected = "not this repository's request")]
+fn a_request_to_another_repository_gets_no_entry() {
+    let setup = Setup::new();
+    let mut action = edit();
+    action.repo.0[0] ^= 1;
+    assert_ne!(action.repo, REPO);
+    let _ = setup.journal().publish(&action, id(1).0, None, command());
+}

@@ -1,0 +1,139 @@
+//! Two processes at one entry. `flock` belongs to an open file, so a second one in this
+//! process stands for another's.
+
+use super::super::{
+    fixtures::{Setup, command, edit, id},
+    step::{After, Answer, End, Role},
+};
+use crate::test_support::{Process, observed, wait_until, worker};
+use std::{fs, fs::File, path::PathBuf, time::Duration};
+
+const TRIES: [Role; 3] = [Role::Resend, Role::List, Role::Abandon];
+const WAITS: [Role; 3] = [Role::Same, Role::SameAsks, Role::Revocation];
+
+fn path(setup: &Setup) -> PathBuf {
+    setup.root.path("journal").join(format!("{}.req", id(1)))
+}
+
+fn left(setup: &Setup) -> File {
+    setup.leave(&edit(), id(1), command());
+    let holder = File::open(path(setup)).unwrap();
+    holder.lock().unwrap();
+    holder
+}
+
+#[test]
+fn a_held_entry_is_left_alone() {
+    let setup = Setup::new();
+    let holder = left(&setup);
+    for role in TRIES.into_iter().chain(WAITS) {
+        // Whoever waits has no time left.
+        assert_eq!(setup.work(id(1), role), End::InFlight, "{role:?}");
+    }
+    assert_eq!(After::of(End::InFlight), After::InFlight);
+    assert_eq!(setup.journal().in_flight(id(1)).unwrap(), Some(true));
+    assert_eq!(setup.host.sends(), [""; 0]);
+    drop(holder);
+    assert_eq!(setup.journal().in_flight(id(1)).unwrap(), Some(false));
+    assert_eq!(setup.journal().in_flight(id(2)).unwrap(), None);
+    assert_eq!(
+        setup.work(id(1), Role::Resend),
+        End::Settled(Answer::Committed)
+    );
+}
+
+/// Run `role` with a long time to wait, and do `other` when it finds the lock held.
+fn waits(setup: &Setup, role: Role, other: impl FnOnce() + 'static) -> End {
+    let mut other = Some(other);
+    let act = move |stage: &str| {
+        if stage == "blocked"
+            && let Some(other) = other.take()
+        {
+            other();
+        }
+    };
+    observed(act, || {
+        setup.work_until(id(1), role, Duration::from_secs(3600))
+    })
+}
+
+#[test]
+fn a_command_of_the_same_action_waits() {
+    for role in WAITS {
+        // The holder gives up, or dies.
+        let setup = Setup::new();
+        setup.host.holds(id(1), Answer::Committed);
+        let holder = left(&setup);
+        let end = waits(&setup, role, move || drop(holder));
+        let expected = match role {
+            Role::Revocation => End::Settled(Answer::Committed),
+            _ => End::Dequeued(Answer::Committed),
+        };
+        assert_eq!(end, expected);
+
+        // The holder gives the result, and the entry is gone.
+        let setup = Setup::new();
+        let holder = left(&setup);
+        let entry = path(&setup);
+        let finish = move || {
+            fs::remove_file(entry).unwrap();
+            drop(holder);
+        };
+        assert_eq!(waits(&setup, role, finish), End::Gone, "{role:?}");
+        assert_eq!(After::of(End::Gone), After::GoOn);
+        assert_eq!(setup.host.sends(), [""; 0]);
+        assert_eq!(setup.given(), [""; 0]);
+    }
+}
+
+#[test]
+fn an_entry_that_goes_between_its_opening_and_its_lock_is_gone() {
+    for role in TRIES.into_iter().chain(WAITS) {
+        for replaced in [false, true] {
+            let setup = Setup::new();
+            setup.leave(&edit(), id(1), command());
+            let entry = path(&setup);
+            let finish = move |stage: &str| {
+                if stage == "Open" {
+                    let bytes = fs::read(&entry).unwrap();
+                    fs::remove_file(&entry).unwrap();
+                    if replaced {
+                        fs::write(&entry, bytes).unwrap();
+                    }
+                }
+            };
+            let end = observed(finish, || setup.work(id(1), role));
+            assert_eq!(end, End::Gone, "{role:?}");
+            assert_eq!(setup.host.sends(), [""; 0]);
+            assert_eq!(path(&setup).exists(), replaced);
+        }
+    }
+}
+
+/// With real processes: a re-run waits for the maker, which then dies.
+#[test]
+fn a_re_run_takes_over_from_a_maker_that_dies() {
+    if let Some((scratch, slot)) = worker() {
+        let setup = Setup::at(&scratch);
+        let end = match &slot[..] {
+            "maker" => setup.make(&edit(), id(1), command()),
+            _ => setup.work_until(id(1), Role::Same, Duration::from_secs(30)),
+        };
+        assert_eq!(end, End::Dequeued(Answer::Committed));
+        return;
+    }
+    let setup = Setup::new();
+    let test = "journal::tests::locks::a_re_run_takes_over_from_a_maker_that_dies";
+    // It has sent the request, and has the answer.
+    let mut maker = Process::spawn(test, &setup.path, "maker", "Send", "");
+    wait_until(|| setup.path.join("maker.Send").exists());
+    assert_eq!(setup.journal().in_flight(id(1)).unwrap(), Some(true));
+    let mut rerun = Process::spawn(test, &setup.path, "rerun", "", "");
+    wait_until(|| setup.path.join("rerun.blocked").exists());
+    assert_eq!(setup.given(), [""; 0]);
+    maker.kill();
+    rerun.wait_success();
+    assert_eq!(setup.given(), ["Committed"]);
+    assert_eq!(setup.host.sends().len(), 1);
+    assert_eq!(setup.files("journal"), [""; 0]);
+}
