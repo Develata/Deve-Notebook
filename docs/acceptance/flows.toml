@@ -4873,9 +4873,10 @@ due = "P6"
 spec = "docs/work/2-p6-wire.md#Method `stream.ack`"
 quote = "`applied_cursor` whose `n` this subscription cannot have installed is `InvalidAck`."
 covers = ["InvalidAck"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_streams", test = "ipc_ack_range" }]
 
 [[flows]]
 id = "ipc_read_io_stop"
@@ -5298,9 +5299,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#The live stream (part 7)"
 quote = "The cursor moves at `commit.end` or `snapshot.end`, when the client has installed the whole."
 covers = ["stream.open", "snapshot.begin", "snapshot.part", "snapshot.end", "stream.part", "commit.end"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_streams", test = "ipc_stream_install" }, { binary = "deve::ipc_streams", test = "ipc_stream_install_tree" }]
 
 [[flows]]
 id = "ipc_close_snapshot"
@@ -5312,9 +5314,10 @@ due = "P6"
 spec = "docs/work/2-p6-wire.md#Streams"
 quote = "The answer to `stream.close` comes after its last one: what was still queued is dropped."
 covers = ["stream.open", "stream.close"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_streams", test = "ipc_close_snapshot" }]
 
 [[flows]]
 id = "ipc_stream_version_reset"
@@ -5326,9 +5329,10 @@ due = "P6"
 spec = "docs/work/2-p6-wire.md#Streams"
 quote = "`ResourceExhausted:Versions`: a version it must send cannot be held."
 covers = ["stream.reset", "ResourceExhausted:Versions"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_resume", test = "ipc_stream_version_reset" }]
 
 [[flows]]
 id = "ipc_hello"
@@ -5632,11 +5636,12 @@ due = "P6"
 spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
 quote = "a slow subscriber stops at its credit window"
 covers = ["subscription-credit"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
 
 # deve-core's in-process subscription channels are unbounded until P6.
+tests = [{ binary = "deve::ipc_streams", test = "ipc_subscription_credit" }]
 [[flows]]
 id = "ipc_subscriber_queue_bound"
 outcome = "A paused subscriber or one that never reads holds bounded memory, with no unbounded event queue in the engine or the host."
@@ -5647,9 +5652,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#5.4 Credit and acknowledgements"
 quote = "It holds no hot replica and no unbounded queue, and never blocks the cache's eviction."
 covers = ["subscription-backpressure", "H4"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "pr"
+tests = [{ binary = "deve::ipc_streams", test = "ipc_subscriber_queue_bound" }]
 
 [[flows]]
 id = "ipc_slow_subscriber_transactions"
@@ -5661,9 +5667,10 @@ due = "P6"
 spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
 quote = "a slow subscriber does not hold a read transaction"
 covers = ["subscription-backpressure"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_streams", test = "ipc_slow_subscriber_transactions" }]
 
 [[flows]]
 id = "ipc_version_refusal"
@@ -5767,9 +5774,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#5.4 Credit and acknowledgements"
 quote = "one after the cut, before the first page"
 covers = ["snapshot-subscription"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_streams", test = "ipc_snapshot_handover" }]
 
 [[flows]]
 id = "ipc_resume_applied_cursor"
@@ -5781,9 +5789,10 @@ due = "P6"
 spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
 quote = "a resume after a disconnect from the last applied position"
 covers = ["stream.resume"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_resume", test = "ipc_resume_applied_cursor" }]
 
 [[flows]]
 id = "ipc_invalid_cursor_snapshot"
@@ -5795,9 +5804,10 @@ due = "P6"
 spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
 quote = "an invalid cursor leading to a new snapshot"
 covers = ["stream.resume"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_resume", test = "ipc_invalid_cursor_snapshot" }]
 
 [[flows]]
 id = "ipc_rejected_resend"
@@ -5855,7 +5865,7 @@ covers = ["frontier_ref", "fixed-cut"]
 state = "required"
 mode = "automated"
 lane = "linux+macos"
-tests = [{ binary = "deve::ipc_listings", test = "every_read_at_a_fixed_cut_gives_a_reference_that_keeps_naming_it" }, { binary = "deve::ipc_reads", test = "two_nodes_of_one_name_make_an_ambiguous_path_that_pages_by_its_candidates" }]
+tests = [{ binary = "deve::ipc_listings", test = "every_read_at_a_fixed_cut_gives_a_reference_that_keeps_naming_it" }, { binary = "deve::ipc_reads", test = "two_nodes_of_one_name_make_an_ambiguous_path_that_pages_by_its_candidates" }, { binary = "deve::ipc_streams", test = "ipc_stream_install" }]
 
 [[flows]]
 id = "ipc_frontier_reference"
@@ -6170,9 +6180,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#5.1 The live stream"
 quote = "**A restore to an old backup** that reuses `n` fails on the prefix fingerprint"
 covers = ["stream.resume"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_resume", test = "ipc_restore_reused_number" }]
 
 [[flows]]
 id = "ipc_delivery_budget_reset"
@@ -6184,9 +6195,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#5.1 The live stream"
 quote = "A cursor before it then gets `CursorInvalid{Evicted}`"
 covers = ["stream.resume", "CursorInvalid:Evicted"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_resume", test = "ipc_delivery_budget_reset" }]
 
 [[flows]]
 id = "ipc_frontier_exact_limit"
@@ -6258,9 +6270,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#5.6 Version references (D50)"
 quote = "a resume whose fingerprint does not match the cursor gets `CursorInvalid{StateMismatch}`"
 covers = ["stream.resume", "CursorInvalid:StateMismatch"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_resume", test = "ipc_resume_state_mismatch" }]
 
 [[flows]]
 id = "ipc_alias_page_changed"
@@ -6515,9 +6528,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#5.4 Credit and acknowledgements"
 quote = "a commit inserted before the cut"
 covers = ["snapshot-subscription"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_streams", test = "ipc_snapshot_before_cut" }]
 
 [[flows]]
 id = "ipc_snapshot_before_ack"
@@ -6529,9 +6543,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#5.4 Credit and acknowledgements"
 quote = "one after the last part, before the ack"
 covers = ["snapshot-subscription"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_streams", test = "ipc_snapshot_before_ack" }]
 
 [[flows]]
 id = "ipc_stream_kill_before_send"
@@ -6543,9 +6558,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#5.4 Credit and acknowledgements"
 quote = "the host killed after a commit, before sending a byte"
 covers = ["stream.resume", "A1"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_resume", test = "ipc_stream_kill_before_send" }]
 
 [[flows]]
 id = "ipc_stream_multipart_window"
@@ -6557,9 +6573,10 @@ due = "P6"
 spec = "docs/work/2-s2.md#5.4 Credit and acknowledgements"
 quote = "Under a 2 MiB window it goes as three parts, and the cursor moves once"
 covers = ["stream.credit"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_streams", test = "ipc_stream_multipart_window" }]
 
 [[flows]]
 id = "ipc_next_base_registration_bound"
@@ -7095,9 +7112,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#Versions, pages and tokens (parts 6 and 7)"
 quote = "`stream.open` and `stream.resume` on a wide scope are refused in Phase 2 with `InvalidParams`."
 covers = ["O3", "stream.open"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_resume", test = "ipc_wide_scope_stream_refused" }]
 
 [[flows]]
 id = "ipc_token_damaged"
@@ -7109,9 +7127,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#Versions, pages and tokens (parts 6 and 7)"
 quote = "a damaged token, or one of another kind, query or version, is `InvalidParams` naming the field"
 covers = ["H3", "tokens"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_resume", test = "ipc_token_damaged" }]
 
 [[flows]]
 id = "ipc_anchor_check_report"
@@ -7168,9 +7187,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#The host's side"
 quote = "A raise is durable and in the delivery cache, so a cursor sees it"
 covers = ["H5", "stream.resume"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_resume", test = "ipc_resume_across_raise" }]
 
 [[flows]]
 id = "ipc_snapshot_too_large"
@@ -7182,9 +7202,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#Limits"
 quote = "`SnapshotTooLarge` for a snapshot, a reset for a commit"
 covers = ["S2-5.3", "SnapshotTooLarge"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_resume", test = "ipc_snapshot_too_large" }]
 
 [[flows]]
 id = "ipc_ack_behind_calls"
@@ -7196,9 +7217,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#Limits"
 quote = "so the calls drain by themselves and the `stream.ack` behind them is then read"
 covers = ["S2-5.4", "stream.ack"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_streams", test = "ipc_ack_behind_calls" }]
 
 [[flows]]
 id = "ipc_subscription_limits"
@@ -7210,9 +7232,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#Limits"
 quote = "Refuse `stream.open` or `stream.resume` with `ResourceExhausted:Subscriptions` before adding the stream."
 covers = ["O10", "stream.open", "ResourceExhausted:Subscriptions"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_resume", test = "ipc_subscription_limits" }]
 
 [[flows]]
 id = "ipc_view_update_failure"

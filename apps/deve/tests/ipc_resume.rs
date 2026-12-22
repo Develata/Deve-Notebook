@@ -645,7 +645,13 @@ fn ipc_subscription_limits() {
         let first = subscribe(&mut sub, &open(Scope::Tree, WINDOW)).await;
         subscribe(&mut sub, &open(Scope::Tree, WINDOW)).await;
         let third = open(Scope::Tree, WINDOW);
-        refused(&mut sub, &third, by_total).await;
+        refused(&mut sub, &third, by_total.clone()).await;
+        let (mut other, _) = host.client().await;
+        subscribe(&mut other, &open(Scope::Tree, WINDOW)).await;
+        let held = installable(&mut other).await;
+        let fingerprint = held.version.fingerprint;
+        let call = resume(Scope::Tree, held.cursor, fingerprint);
+        refused(&mut sub, &call, by_total).await;
         accepted(&mut sub, &close(first)).await;
         subscribe(&mut sub, &third).await;
     });
