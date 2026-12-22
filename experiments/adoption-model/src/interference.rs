@@ -121,8 +121,9 @@ fn fits(hunk: &Hunk, current: &[CharId], may_scatter: bool) -> bool {
     after_left.is_some() && after_left == right
 }
 
-/// Whether an effective op of `MAIN` that is concurrent with `z` targets,
-/// covers or cancels an op behind the hunk.
+/// Whether an effective op of `MAIN` that was not there for `z` targets,
+/// covers or cancels an op behind the hunk. The signer of `z` may have known
+/// it on the proposal, where it had no effect on `MAIN` yet.
 fn is_touched(review: &Review, z: Ix, w: Set, dag: Dag, hunk: &Hunk) -> bool {
     let h = review.h;
     let batch = review.batch(z);
@@ -134,14 +135,13 @@ fn is_touched(review: &Review, z: Ix, w: Set, dag: Dag, hunk: &Hunk) -> bool {
         approved.filter(|o| deletes(o) || inserts(o) || h.op(o).is_control() && new.has(o));
     let view = h.view(w | batch, MAIN);
     let state = h.state(view);
-    let concurrent = h.in_dag(view, dag).filter(|o| {
+    let new_to_z = h.in_dag(view, dag).filter(|o| {
         w.has(o)
-            && !h.past(z).has(o)
-            && !h.past(o).has(z)
+            && !approved.has(o)
             && !state.undone.has(o)
             && (!h.op(o).is_control() || state.effective.has(o))
     });
-    concurrent.iter().any(|o| match &h.op(o).kind {
+    new_to_z.iter().any(|o| match &h.op(o).kind {
         Kind::Delete { .. } => h.targets(o).iter().any(|c| hunk.inserted.contains(c)),
         Kind::Undo { .. } => h.covers_in(o, view).meets(behind),
         Kind::Revert { targets } => targets.meets(behind),

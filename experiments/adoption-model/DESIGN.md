@@ -1,6 +1,6 @@
 # Partial adoption: design of the executable model
 
-- **Status:** phase A design note, revision 3, 2026-12-22. It answers two Antigravity reviews and was fixed before the model was written. §8 lists every change since, with the result that prompted it. What the model found is in the study, not here.
+- **Status:** phase A design note, revision 3, 2026-12-22. It answers two Antigravity reviews and was fixed before the model was written. §8 lists every change since, with the result that prompted it. What the model found is in [the study](../../docs/research/2026-12-22-adoption-model/README.md). Only §8.1 has some of it here, since two of the changes came from there.
 - **For:** steps 1 and 2 of the method in [`docs/work/adoption.md`](../../docs/work/adoption.md).
 - **Scope:** the model compares candidate designs. It does not choose one, and it is not a spec.
 - **Labels:** *candidate proof* marks an argument that nobody has checked independently. *Derived* marks a result not run.
@@ -177,7 +177,7 @@ An approving `z` *keeps* `p` if `p` acts at `past⁺(z)`, and *refuses* it if `s
 - *Insertion:* its two neighbours in `before(z)` are no longer both visible and adjacent.
 - *Placed node:* its entry, or the entry of its new parent or of one of that parent's ancestors, is not as in `before(z)`.
 - *Tree after the adoption:* in `MAIN(W ∪ Z(z))`, a node that `z` places does not have its entry of `shown(z)`, or any other node does not have its entry of `MAIN(W)`. The first half covers a concurrent move that wins over the adopted one. The second covers a move that was skipped as a cycle and takes effect only because of the adoption.
-- *Text hunk:* an effective op of `view(W ∪ Z(z), MAIN)` that is concurrent with `z` targets, covers or cancels an op behind the hunk.
+- *Text hunk:* an effective op of `view(W ∪ Z(z), MAIN)` that was not on `MAIN` at `past⁺(z)` targets, covers or cancels an op behind the hunk.
 
 ### 5.2 The properties
 
@@ -225,7 +225,7 @@ A *part* is a paragraph. A replacement splits only when both sides have the same
 
 ## 7. Exhaustive search
 
-**Bounds.** Base text `ab`. Six seeds: two chained inserts; one insert, one delete and one replacement for two parts; a split replacement; a delete with a dependent insert. Two seeds for the tree, over directories `P`, `Q`, `R` and a node `n`: `n` moved twice; `n` moved into a directory that then moves. Then `n` commands at either replica. Edits touch one character, at every valid position.
+**Bounds.** Base text `ab`. Six seeds for text: two chained inserts; one insert, one delete and one replacement for two parts; a split replacement; a delete with a dependent insert. Two seeds for the tree, over directories `P`, `Q`, `R` and a node `n`: `n` moved twice; `n` moved into a directory that then moves. Then `n` commands at either replica. Edits touch one character, at every valid position.
 
 Command histories per seed and candidate, from [`estimate.py`](estimate.py). It assumes two parts and every command enabled:
 
@@ -233,13 +233,16 @@ Command histories per seed and candidate, from [`estimate.py`](estimate.py). It 
 |---|---|---|---|
 | Default | everything: 1 late agent edit, 1 withdrawal, 1 person's edit, 1 undo, 2 declines, 2 adoptions, 1 restore | 2 | 2.1 × 10³ |
 | Default | spike 4's: no late edit or withdrawal, 1 decline | 3 | 1.4 × 10⁴ |
-| Release | everything | 4 | 1.9 × 10⁶ |
+| Release | everything, with 1 undo of one intent and 2 redos | 4 | 4.4 × 10⁶ |
 | Release | spike 4's | 5 | 2.3 × 10⁶ |
-| Release | everything but edits, with 2 restores | 5 | 1.6 × 10⁶ |
+| Release | everything but edits, with 2 restores and 1 redo | 5 | 2.0 × 10⁶ |
+| Release | undos of single intents: 1 decline, 2 undos of one intent, 1 redo of one undo; no withdrawal, person's edit or undo of all | 5 | 5.3 × 10⁶ |
 
-**What the count covers.** It fits C1 and C4's main path, where a review command writes no insert. C2's retyping, C3's copies, C4's fallback and r1's generated ops are inserts, and each takes an ID rank too, so those designs have more histories. I have no estimate for them. At the count above, six seeds and four candidates give 1.4 × 10⁸ release histories for text, and the default tiers with r1 and r2 give 5.9 × 10⁵. Both are lower figures for the whole suite.
+**What ran.** The default tiers on all six designs and both controls, with eight seeds. The release tiers on `C1ru` and on `C1r`, which has no uncover rule and serves as its control. A failure in a small bound is final, so more histories could tell nothing new about C1, C2, C3 and C4.
 
-**Caps.** A run panics above 4 times its estimate for C1 and C4's main path, and above 10⁷ histories per seed and tier for the rest. Time is not measured yet. I measure the default total first, against one minute, and lower `n` for a design that is too slow or meets its cap. The results state the `n` each design reached. There is no visited set, so memory stays small.
+**What the count covers.** It fits C1 and C4's main path, where a review command writes no insert. C2's retyping, C3's copies, C4's fallback and r1's generated ops are inserts, and each takes an ID rank too, so those designs have more histories.
+
+**Caps.** A release run panics above 4 times its estimate. The other tiers panic above 4 times their estimate for C1 and C4's main path, and above 10⁷ histories per seed and tier for the rest. There is no visited set, so memory stays small.
 
 **Dependencies.** In these tiers an op names everything its replica holds. One more run of spike 4's commands at `n = 3` uses minimal `auth_deps` and lets a replica hold any closed subset. It records `K(c)` explicitly, since the past of a command no longer gives it.
 
@@ -252,9 +255,9 @@ The search lists histories, not executions. *Candidate proof* that this loses no
 3. **IDs do not depend on step order.** A new op takes a rank among the IDs that exist. Inserting at every rank yields every total order, whatever the creation order. IDs are compared only between sibling inserts and between moves of equal Lamport value. Both pairs are concurrent: such moves by definition of the Lamport value; siblings in the sense of `replay_past`, because FugueMax makes an insert the right child of its left neighbour only if that has no right child in its replay past, and otherwise the left child of the next character, which then has no left child there. So a rank relative to the concurrent inserts or moves suffices.
 4. **Every version is checked.** Let `c` be the last command of `H`. A version without ops of `c` lies in `H ∖ c`, which is also in bounds and was checked earlier. So for one-version properties, `H` checks each version that contains an op of `c`, including those with only some of them. This covers every state after a delivery, whether or not a replica stops there.
 5. **Pairs.** For P1(c), compare the full FugueMax order, hidden characters included, of each such version with that of `H`, and that of `H ∖ c` with that of `H`. By induction every version agrees with the order of `H`, so any two agree. For P4, each version that contains an op of `c` is checked against every undo command in `H`.
-6. **P1(b) is not used above.** For the model's own judge, it is enough that delivering a maximal op `t` to the state of `V ∖ {t}` gives the state of `V`, for every such `t`. Every order follows by induction, since the whole state is compared. `EgWalkerText` keeps internal state that depends on the order, so it is run in every delivery order, in the default tiers and the scenarios only, for the histories that v1 can express. That is all of them for r1, r2, C1, C2 and C4. A decline of a range (C1r) and an `Undo` that covers copies (C3) have no v1 equal. For C3 the run stops at `n = 2`.
+6. **P1(b) is not used above.** For the model's own judge, it is enough that delivering a maximal op `t` to the state of `V ∖ {t}` gives the state of `V`, for every such `t`. Every order follows by induction, since the whole state is compared. `EgWalkerText` keeps internal state that depends on the order, so it is run in every delivery order, in the default tiers and the scenarios only, for the histories that v1 can express. That is all of them for r1, r2, C1, C2 and C4. A decline of a range (C1r, C1ru) and an `Undo` that covers copies (C3) have no v1 equal. For C3 the run stops at `n = 2`.
 
-**Check of the argument.** The default tier at `n = 2` for every seed, and one seed at `n = 3`, also run without reductions: every step order with explicit deliveries, every ID rank, every version and every pair. That is about 5.5 × 10⁴ and 5.0 × 10⁶ states per seed and candidate. Both runs must give the same set of pairs (property, history class). A class is `H` with `K(·)`, up to step order and to ID changes that keep every order the judge reads: between two inserts with equal origins, and between two moves of equal Lamport value.
+**Check of the argument.** The default tier at `n = 2` for every seed, and one seed at `n = 3`, also run without reductions: every step order with explicit deliveries, every ID rank, every version and every pair. That is about 5.5 × 10⁴ and 5.0 × 10⁶ states per seed and candidate. For C1ru the tier of single undos runs so too: every seed at `n = 2`, and one at `n = 4` without declines. Both runs must give the same set of pairs (property, history class). A class is `H` with `K(·)`, up to step order and to ID changes that keep every order the judge reads: between two inserts with equal origins, and between two moves of equal Lamport value.
 
 ### 7.2 Not covered
 
@@ -273,6 +276,12 @@ Each change holds for every candidate and both controls, wherever they have the 
 | P3 (move): what `m`'s author already had on `MAIN` is not in `X_m`. | The agent moves `n` to `Q`, then to `R`; `Q` adopts; `P`, who has seen that, moves the directory `P` into `n`. Without the adoption, `P`'s move is a cycle, so P3 failed although nothing surprised `P` (360 histories in C1). | `a7a227c17` |
 | P8(b): a placement counts as a proposal's only if the op that gives the node its entry is a proposal's op or a copy. The text said so; the model did not. | Undoing the agent puts `n` back where the base had it, and that counted as an unseen placement (2,432 histories in C1). | `a7a227c17` |
 | Restore in C3 copies only pieces whose status is `declined`, as in the other designs. | `restore` copied pieces that already had a copy, or were pending. So one character could show three times (427,138 histories). It no longer does; two concurrent adoptions still show it twice. | `d13819eb0` |
+| `adopt` keeps what `MAIN` declines declined: it writes the decline again if someone cancelled it on the proposal. All designs but C3, and r2. | P6(a), as written, asks this. `Q` declines `1`, adopts; `P`, who has not seen the receipt, cancels the decline on the proposal; `Q` adopts what is new, and `1` appears (3,364 histories of C1r in the release tiers at `n − 1`). | `541e49220` |
+| P3 (move): a person's move that placed nothing where it was signed, and places nothing now, has lost nothing. | A move that closed a cycle for its own author counted as lost (70 histories of C1r at `n − 1`; r1 936 instead of 896, r2 1,696 instead of 1,648, C3 1,620 instead of 864 in the default tiers). | `541e49220` |
+| The ghost choice of a restore covers a part only if no decline of it is left on `MAIN`. A decline that is only on the proposal does not count. | `Q` restored its own decline on `MAIN` beside a decline of `P` that no receipt had adopted yet, and no wish was recorded (32 histories of C1r at `n − 1`). | `541e49220` |
+| Who uncovers text (C1ru) wants all that the op brings back, not only what was hidden. | `P` redoes the insert of `12` under an undone delete of `1`. That approves `1` and `2`, and only `1` counted as wanted (P5, 144 histories in the release tiers). | `0a76c6544` |
+| *Merge in full* signs its receipt before it cancels declines on `MAIN`. The receipt records no wish for a part that is still declined there. C1, C1r, C1ru, C2, C4. | §8.1, cause 5: C1ru showed unapproved text in 36 histories and an unseen place in 236, now 0 and 84. In the default tiers one count moved: C1, P6(b) *kept, and it does not act*, 1,936 to 1,952. | `0a76c6544` |
+| Interference detector, *text hunk*: the op need only be new on `MAIN` to `z`, not concurrent with `z`. | `P` declines `1` on the proposal; `Q`, who knows that, restores `1` on `MAIN`; `P`'s receipt then brings the decline to `MAIN`. `Q`'s text broke without a report (967 histories of C1ru in the release tiers, two causes). The change reports them, with 112 more false reports among 5 million. | `0a76c6544` |
 | The ghost choice of a receipt says *refuse* for a part that an earlier edit by hand refused: a character typed again (r2, C2, C4), or text deleted (C1). | "Decline, then adopt" recorded *keep* for a part that the reviewer had just refused, because no signed fact ties the edit to the part. P5 and P6(b) therefore passed in C1, C2 and C4 where the reviewer's wish was lost. | `d13819eb0` |
 
 **Definitions that the text left open,** settled in `cd0fe871b` and `cbf8905f5` with the controls and the scenarios, before the default tiers first ran:
@@ -289,3 +298,35 @@ Each change holds for every candidate and both controls, wherever they have the 
 - **C4 beside its fallback:** an intent that is refused whole is undone. Every other refused piece is declined by C2's edits.
 
 **Bounds.** Two tree seeds were added. C3 runs the same tiers at the same `n`, but its copies take ID ranks, so it has 5 times as many histories in the first tier and about 35 times as many in the other two. Its run takes minutes and is `#[ignore]`d.
+
+**More bounds.** The release tiers of §7 gained undos and redos of single intents, a second redo, and a fourth tier. The text says there which designs they run on.
+
+**One cause split in three.** P8(b) now says who had asked for the content. Plain: nobody. *Restored by an approver under an undo:* an op with `ADOPT` brought it back while an undo still hid it. *Shown only between two ops of an approver's command:* an op with `ADOPT` showed it, and the rest of its command hid it again.
+
+**A new variant, `C1ru`.** C1r with the *uncover rule*. A control op `o` on `MAIN` *uncovers* a character `c` that a proposal wrote iff
+
+1. `MAIN` shows `c` at `past⁺(o)` and not at `past(o)`;
+2. a proposal's `Delete` of `c` is undone at `past⁺(o)`, and that target of it is not declined;
+3. `MAIN` shows `c` at `past⁺(z)` for no `z ∈ past(o)` that needed `ADOPT`.
+
+An op that uncovers a character needs `ADOPT`. Its author is an approver of what it brings back.
+
+- **Against P8(b).** Over the control ops on `MAIN` that need no `ADOPT`, the rule names every one that shows proposal text that no approver signed for, and no other. This holds in every tier it ran in (`tests/closing_rules.rs`, `results/release-C1r.md`).
+- **`Undo` alone is not enough.** After the insert and the delete are both undone, the redo of the insert shows the deleted text too.
+- **Condition 3 asks what was shown,** not what was adopted: an adopted character can be declined, and nobody saw it then.
+- **Without condition 2** the rule also stops a redo that shows what an approver restored under the undo, and nothing else.
+- **For places** no rule as simple was found. The counterpart for a later move of the same node misses a move that was skipped as a cycle, and takes effect when another node's move is undone. A rule that names those too also stops "undo the agent" for someone with an undo right alone.
+
+**Tried and not taken:** a detector with fewer false reports, [`results/false-alarms.md`](results/false-alarms.md).
+
+### 8.1 What the release tiers found in C1ru
+
+None of this is closed by a rule. `tests/release_causes.rs` holds causes 1 to 5 by hand, `results/release-C1ru.md` the shortest history of each.
+
+1. **An undo hides what is decided under it.** While the agent is undone, a receipt can bring a decline, or a `Revert` a restore. `MAIN` shows neither to its signer. Both take effect at the redo. P6(b) *kept, and it does not act*, and *both kept and refused, and it does not act*; P8(b) *restored by an approver under an undo*. In the second, the dispute is reported once the redo shows the part.
+2. **An approval that knows a dispute settles it,** also one about another part: from then on the newest approving op shows the part. P6(b) *both kept and refused, and it acts*.
+3. **Two cancellations side by side.** One actor undoes the agent's delete of `1`, another cancels the decline of `1`. Each alone leaves `1` hidden. P7(b) *other text directly beside the new text of an insertion*. The uncover rule reads one op's past, so it cannot see this, nor can P8(b).
+4. **Half of "undo the agent".** It is one `Undo` per intent. A peer that has only the first can redo it. P4(b).
+5. **A restore before its receipt** shows text that the whole command does not show, and condition 3 of the uncover rule then takes it as seen. With the receipt first it never shows, and *merge in full* now writes that order.
+6. **Places** that an undo of one move sets free: P8(b), and P3 where that move then wins over a person's.
+7. **An insertion that touches a replaced run** is one change with it for the detector, which then asks only for the run. S2 §2.2 would judge it as a splice of its own. P7(b) *the new text of a replacement is not whole*.

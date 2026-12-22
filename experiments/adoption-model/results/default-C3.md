@@ -42,7 +42,7 @@ All of it shows `ab12`. at {0, 1, 2, 4, 5, 6, 7}: '2', which 7 deleted, is back.
 
 ## P3 move: the node is where a copy puts it
 
-1620 histories. The shortest (one node moved twice): adopt, person's edit.
+864 histories. The shortest (one node moved twice): adopt, person's edit.
 
     agent: o4 = Move(n3 to n1/n) on b; o5 = Move(n3 to n2/n) on b
     Q: o6 = Move(n3 to n1/n) copying o4 on MAIN; o7 = Move(n3 to n2/n) copying o5 on MAIN; o8 = Receipt(b, up to {o5}) on MAIN

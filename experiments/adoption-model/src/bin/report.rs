@@ -22,13 +22,8 @@ fn main() {
         // One design and its control. DESIGN.md §7 says why only these.
         "release" => return tiers(&word, &RELEASE, Some([Design::C1Guarded, Design::C1Ranges])),
         "alarms" => {
-            for design in Design::CANDIDATES.into_iter().filter(|d| *d != Design::C3) {
-                println!(
-                    "{}: {:?}",
-                    design.name(),
-                    findings::refinement(design, &DEFAULT)
-                );
-            }
+            let text = findings::alarms_text(&DEFAULT);
+            std::fs::write("results/false-alarms.md", text).expect("a file");
             return;
         }
         _ => {}

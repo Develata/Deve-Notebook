@@ -47,7 +47,8 @@ pub fn restore(
             return copies::copy(t, w, source, &declined);
         }
         let pick = if own { Pick::Own } else { Pick::Named };
-        cancel_declines(t, w, design, source, pieces, pick)
+        let found = live_declines(t, w, design, source, pieces, pick);
+        cancel(t, w, found)
     })
 }
 
@@ -147,7 +148,7 @@ pub(crate) fn adopt(
     let again = reopened(t, design, w.known, source);
     declines.extend(again.into_iter().filter(|p| !refuse.contains(p)));
     write_declines(t, w, design, source, &declines)?;
-    sign_receipt(t, w, design, source, &refused)
+    sign_receipt(t, w, design, source, &refused, &[])
 }
 
 pub(crate) fn merge_in_full(
@@ -162,18 +163,34 @@ pub(crate) fn merge_in_full(
     let review = t.review(design);
     let seen = agents(t, proposal(t, w.known, source));
     let all: Vec<Piece> = seen.iter().flat_map(|i| review.pieces(i)).collect();
-    cancel_declines(t, w, design, source, &all, Pick::All)?;
-    sign_receipt(t, w, design, source, &[])
+    let mut on_source = live_declines(t, w, design, source, &all, Pick::All);
+    on_source.retain(|(at, _), _| *at == source);
+    // The receipt lies between the two. It takes along the cancellations on
+    // the proposal, others' included. And no decline on `MAIN` goes before
+    // the receipt is there: in between, `MAIN` would show text that the
+    // command as a whole does not show.
+    cancel(t, w, on_source)?;
+    let review = t.review(design);
+    let view = t.h.view(w.known, source);
+    let still_declined = |p: &Piece| review.is_declined_in(*p, view);
+    let later: Vec<Piece> = all.iter().copied().filter(still_declined).collect();
+    let intent = w.intent;
+    sign_receipt(t, w, design, source, &[], &later)?;
+    w.intent = intent;
+    let on_main = live_declines(t, w, design, source, &all, Pick::All);
+    cancel(t, w, on_main)
 }
 
 /// A receipt for everything on the proposal, if something there is pending.
-/// `refused` is what the reviewer does not want.
+/// `refused` is what the reviewer does not want. On `later` a following op of
+/// the command decides.
 fn sign_receipt(
     t: &mut Trace,
     w: &mut Writer,
     design: Design,
     source: Branch,
     refused: &[Piece],
+    later: &[Piece],
 ) -> Result<(), Reject> {
     let on_source = proposal(t, w.known, source);
     if on_source.within(t.h.view(w.known, MAIN)) {
@@ -181,7 +198,8 @@ fn sign_receipt(
     }
     // The receipt is no part of a decline, nor of a restore.
     w.intent = t.fresh_intent();
-    let choice = choice(t, design, w.known, source, &|p| refused.contains(&p));
+    let mut choice = choice(t, design, w.known, source, &|p| refused.contains(&p));
+    choice.retain(|(p, _)| !later.contains(p));
     let frontier = Adopts::Frontier(t.h.heads(on_source));
     receipt(t, w, source, frontier, Vec::new(), choice)?;
     Ok(())
@@ -341,21 +359,23 @@ pub(crate) fn is_refused_in(t: &Trace, design: Design, p: Piece, view: Set) -> b
     (is_declined || !by_hand(t, p, view).is_empty()) && !is_deleted_again
 }
 
-/// Cancels live declines, on `MAIN` if they are there already and otherwise
-/// on the proposal.
-fn cancel_declines(
-    t: &mut Trace,
-    w: &mut Writer,
+/// Per branch and graph: the declines to cancel, and what that restores.
+type Declines = BTreeMap<(Branch, Dag), (Set, Vec<Piece>)>;
+
+/// The live declines of `pieces`, on `MAIN` if they are there already and
+/// otherwise on the proposal.
+fn live_declines(
+    t: &Trace,
+    w: &Writer,
     design: Design,
     source: Branch,
     pieces: &[Piece],
     pick: Pick,
-) -> Result<(), Reject> {
+) -> Declines {
     let main = t.h.view(w.known, MAIN);
     let branch = t.h.view(w.known, source);
     let review = t.review(design);
-    // Per branch and graph: the declines to cancel, and what that restores.
-    let mut found: BTreeMap<(Branch, Dag), (Set, Vec<Piece>)> = BTreeMap::new();
+    let mut found = Declines::new();
     for &p in pieces {
         let mut live = review.live_declines(p, main) | (review.live_declines(p, branch) - main);
         if pick != Pick::All {
@@ -374,6 +394,10 @@ fn cancel_declines(
             }
         }
     }
+    found
+}
+
+fn cancel(t: &mut Trace, w: &mut Writer, found: Declines) -> Result<(), Reject> {
     for ((at, dag), (declines, restored)) in found {
         let keep = |on_main: bool| -> Vec<(Piece, Want)> {
             let pieces = restored.iter().filter(|_| on_main);

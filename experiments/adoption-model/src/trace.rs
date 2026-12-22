@@ -7,6 +7,7 @@
 
 use crate::judge::{Fault, History, Reject};
 use crate::op::{Actor, Adopts, Branch, CharId, Dag, Ix, Kind, Link, MAIN, Op, Piece, Set};
+use crate::review::Design;
 use crate::rights::Rights;
 
 /// Why an op exists, by the command that wrote it.
@@ -306,11 +307,8 @@ impl Trace {
             assert_eq!(draft.labels.len(), self.h.chars(i).count());
             draft.labels
         };
-        // Who brings hidden text back onto `MAIN` wants it there.
-        let piece = |c: &CharId| Piece { op: c.op, k: c.k };
-        let uncovered = self.h.uncovers(i).iter().map(piece);
         let mut choice = draft.choice;
-        choice.extend(uncovered.map(|p| (p, Want::Keep)));
+        choice.extend(self.brought_back(i).map(|p| (p, Want::Keep)));
         self.ghosts.push(Ghost {
             command: w.command,
             role: draft.role,
@@ -319,6 +317,19 @@ impl Trace {
         });
         w.known |= self.h.past_plus(i);
         Ok(i)
+    }
+
+    /// Who brings hidden proposal text back onto `MAIN` wants there all that
+    /// the op brings back.
+    fn brought_back(&self, i: Ix) -> impl Iterator<Item = Piece> + use<'_> {
+        let review = self.review(Design::C1Guarded);
+        let ops = if self.h.uncovers(i).is_empty() {
+            Set::EMPTY
+        } else {
+            self.h.view(self.h.past(i), MAIN)
+        };
+        let pieces = ops.iter().flat_map(move |o| review.pieces(o));
+        pieces.filter(move |&p| review.releases(i, p) && review.keeps(i, p))
     }
 
     /// The fewest dependencies with which the branch rules admit the op:

@@ -1,0 +1,155 @@
+//! What the release tiers found in C1ru, each cause by hand in one history.
+//! None of them is closed by a rule. The study states them as limits, or as
+//! what a client must do.
+
+use adoption_model::candidates::{decline, redo, restore, undo};
+use adoption_model::commands::{D, P, Q, adopt, merge_in_full, undo_agent};
+use adoption_model::interference::alarms;
+use adoption_model::judge::Reject;
+use adoption_model::op::{Adopts, Dag, Ix, Kind, MAIN, Piece, Receipt, Set};
+use adoption_model::properties::{Property, check_all, shows_unseen};
+use adoption_model::review::Design;
+use adoption_model::scenarios::{
+    B, DOC, Setting, Splice, delete, insert, propose, proposed, reading,
+};
+use adoption_model::trace::{Deps, Draft, Ids, Purpose, Role, Trace};
+
+const DESIGN: Design = Design::C1Guarded;
+const ONE: usize = 1;
+
+/// `ab`, and one insert of `12` on the proposal. The insert is op 1.
+fn twelve() -> (Trace, Set) {
+    let setting = Setting::new(DESIGN, Deps::Full, Ids::Rising);
+    let (t, ops) = proposed(setting, "ab", vec![insert(2, "12")]);
+    assert_eq!(ops, [ONE]);
+    let known = t.h.all();
+    (t, known)
+}
+
+/// `1` of the agent's `12`.
+fn first() -> Piece {
+    Piece { op: ONE, k: 0 }
+}
+
+/// The agent deletes its `1` in an intent of its own.
+fn delete_first(t: &mut Trace, known: Set) -> Ix {
+    let part = vec![vec![Splice::One(delete(2, 1))]];
+    propose(t, DESIGN, known, (B, DOC), part).expect("a delete")[0]
+}
+
+/// The agent is undone, `Q` restores `1` under the undo, and `P` adopts the
+/// decline of it beside that. Nothing shows, and no dispute is reported. The
+/// redo shows `1`, and then the dispute is.
+#[test]
+fn a_dispute_under_an_undo_is_reported_by_the_redo() {
+    let (mut t, known) = twelve();
+    let declined = known | decline(&mut t, DESIGN, Q, known, B, &[first()]).unwrap();
+    let by_q = declined | adopt(&mut t, DESIGN, Q, declined, B, &[]).unwrap();
+    let undone = undo_agent(&mut t, D, by_q).unwrap();
+    let by_q = by_q | undone;
+    let by_q = by_q | restore(&mut t, DESIGN, Q, by_q, B, &[first()], false).unwrap();
+    let by_p = declined | adopt(&mut t, DESIGN, P, declined, B, &[]).unwrap();
+    let all = by_q | by_p;
+    assert_eq!(reading(&t, all), "ab");
+    assert!(!t.review(DESIGN).disputed(first(), all));
+    let all = all | redo(&mut t, D, all, undone).unwrap();
+    assert_eq!(reading(&t, all), "ab12");
+    assert!(t.review(DESIGN).disputed(first(), all));
+}
+
+/// While the agent is undone, `P` adopts a decline that `Q` left on the
+/// proposal. `MAIN` cannot show `P` what it does. After the redo `1` is gone,
+/// and only the decline's author says why.
+#[test]
+fn a_decline_adopted_under_an_undo_shows_at_the_redo() {
+    let (mut t, known) = twelve();
+    let declined = known | decline(&mut t, DESIGN, Q, known, B, &[first()]).unwrap();
+    let by_p = known | adopt(&mut t, DESIGN, P, known, B, &[]).unwrap();
+    assert_eq!(reading(&t, by_p), "ab12");
+    let undone = undo_agent(&mut t, D, by_p).unwrap();
+    let known = by_p | undone | declined;
+    let known = known | adopt(&mut t, DESIGN, P, known, B, &[]).unwrap();
+    assert_eq!(reading(&t, known), "ab");
+    let known = known | redo(&mut t, D, known, undone).unwrap();
+    assert_eq!(reading(&t, known), "ab2");
+    assert!(!t.review(DESIGN).disputed(first(), known));
+    assert!(check_all(&mut t, DESIGN).contains_key(&Property::P6Dispute));
+}
+
+/// `1` is deleted by the agent and declined by `P`, who had not seen the
+/// delete. `Q` merges in full: signs a receipt for the delete, and cancels the
+/// decline on `MAIN`. `1` never shows, and `D` may not bring it back. Had `Q`
+/// cancelled the decline first, `1` would have shown between the two ops, for
+/// no one, and `D` might bring it back with an undo right.
+#[test]
+fn the_receipt_comes_before_a_restore() {
+    let (mut t, known) = twelve();
+    let by_p = known | adopt(&mut t, DESIGN, P, known, B, &[first()]).unwrap();
+    let is_decline = |i: &Ix| matches!(t.h.op(*i).kind, Kind::Decline { .. });
+    let decline = by_p.iter().find(is_decline).unwrap();
+    let gone = delete_first(&mut t, known);
+    let known = by_p.with(gone);
+    let mark = t.mark();
+
+    let merged = known | merge_in_full(&mut t, DESIGN, Q, known, B).unwrap();
+    assert_eq!(reading(&t, merged), "ab2");
+    let back = undo(&mut t, D, merged, Set::one(gone));
+    assert_eq!(back, Err(Reject::Unauthorized));
+
+    t.roll_back(mark);
+    let mut w = t.begin(Q, known, Purpose::Other);
+    let targets = Set::one(decline);
+    let revert = Draft::new(MAIN, DOC, Role::Control, Kind::Revert { targets });
+    let revert = t.write(&mut w, revert).unwrap();
+    assert_eq!(reading(&t, known.with(revert)), "ab12");
+    let receipt = Kind::Receipt(Receipt {
+        source: B,
+        adopts: Adopts::Frontier(Set::one(gone)),
+        generated: Vec::new(),
+    });
+    let receipt = Draft::new(MAIN, Dag::Repo, Role::Control, receipt);
+    let merged = known.with(revert).with(t.write(&mut w, receipt).unwrap());
+    assert_eq!(reading(&t, merged), "ab2");
+    let back = undo(&mut t, D, merged, Set::one(gone)).unwrap();
+    assert_eq!(reading(&t, merged | back), "ab12");
+    let back = back.iter().next().unwrap();
+    assert_eq!(shows_unseen(&t, DESIGN, back).len(), 1);
+}
+
+/// `1` is deleted by the agent and declined by `Q`. `P` cancels the decline
+/// and `D` undoes the delete, neither knowing of the other. Each leaves `1`
+/// hidden, both together show it, and nothing reports that.
+#[test]
+fn two_cancellations_side_by_side_show_what_neither_did() {
+    let (mut t, known) = twelve();
+    let gone = delete_first(&mut t, known);
+    let known = known.with(gone);
+    let known = known | adopt(&mut t, DESIGN, Q, known, B, &[first()]).unwrap();
+    assert_eq!(reading(&t, known), "ab2");
+    let by_p = restore(&mut t, DESIGN, P, known, B, &[first()], false).unwrap();
+    let by_d = undo(&mut t, D, known, Set::one(gone)).unwrap();
+    assert_eq!(reading(&t, known | by_p), "ab2");
+    assert_eq!(reading(&t, known | by_d), "ab2");
+    let all = known | by_p | by_d;
+    assert_eq!(reading(&t, all), "ab12");
+    let review = t.review(DESIGN);
+    let approving = review.approving(all);
+    assert!(approving.iter().all(|z| alarms(&review, z, all).is_empty()));
+}
+
+/// "Undo the agent" writes one `Undo` per intent. A peer that has the first
+/// of two redoes what it sees. The rest of the undo then stands alone.
+#[test]
+fn half_an_undo_of_the_agent_can_be_redone() {
+    let (mut t, known) = twelve();
+    let late = vec![vec![Splice::One(insert(0, "3"))]];
+    let late = propose(&mut t, DESIGN, known, (B, DOC), late).unwrap()[0];
+    let known = known.with(late);
+    let known = known | adopt(&mut t, DESIGN, Q, known, B, &[]).unwrap();
+    assert_eq!(reading(&t, known), "3ab12");
+    let undone = undo_agent(&mut t, D, known).unwrap();
+    assert_eq!(reading(&t, known | undone), "ab");
+    let half = Set::one(undone.iter().next().unwrap());
+    let again = redo(&mut t, P, known | half, half).unwrap();
+    assert_eq!(reading(&t, known | undone | again), "ab12");
+}

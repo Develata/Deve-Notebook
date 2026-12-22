@@ -61,7 +61,7 @@ All of it shows `a`. at {0, 1, 2, 3, 4, 5}: Piece { op: 1, k: 1 } is both kept a
 
 ## P6(b): kept, and it does not act
 
-1936 histories. The shortest (one delete of two parts): decline, adopt.
+1952 histories. The shortest (one delete of two parts): decline, adopt.
 
     agent: o1 = Delete(0, 2) of "ab" on b
     Q: o2 = Decline(o1.0, o1.1) on b; o3 = Delete(1, 1) of "b" on b

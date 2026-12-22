@@ -79,7 +79,11 @@ fn the_v1_kernels_agree_on_every_pair_of_commands() {
         let (checked, all) = kernels_agree(design, Deps::Full, EVERYTHING, 2);
         assert_eq!(checked, all);
     }
-    for (design, n) in [(Design::C1Ranges, 2), (Design::C3, 1)] {
+    for (design, n) in [
+        (Design::C1Ranges, 2),
+        (Design::C1Guarded, 2),
+        (Design::C3, 1),
+    ] {
         let (checked, _) = kernels_agree(design, Deps::Full, EVERYTHING, n);
         assert!(checked > 0);
     }
@@ -94,8 +98,10 @@ fn the_v1_kernels_agree_on_the_default_tiers() {
             let (checked, all) = kernels_agree(design, deps, SPIKE_4, 3);
             assert_eq!(checked, all);
         }
-        let (checked, _) = kernels_agree(Design::C1Ranges, deps, SPIKE_4, 3);
-        assert!(checked > 0);
+        for design in [Design::C1Ranges, Design::C1Guarded] {
+            let (checked, _) = kernels_agree(design, deps, SPIKE_4, 3);
+            assert!(checked > 0);
+        }
         let (checked, _) = kernels_agree(Design::C3, deps, EVERYTHING, 2);
         assert!(checked > 0);
     }
