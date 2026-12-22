@@ -13,6 +13,7 @@ mod common;
 
 use common::{
     Fixture, WAIT,
+    faults::unknown,
     host::{
         Host, Raw, command, command_as,
         grant::{AUTHOR, grant, grant_op, signed},
@@ -65,7 +66,8 @@ const MOST: usize = 4096;
 struct Seen {
     methods: BTreeSet<&'static str>,
     pushes: BTreeSet<&'static str>,
-    codes: BTreeSet<&'static str>,
+    /// Each code with how it came: `error`, `reset` or `close`.
+    codes: BTreeSet<(&'static str, &'static str)>,
     forms: BTreeSet<String>,
 }
 
@@ -82,7 +84,9 @@ fn forms(at: &str, value: &Value, into: &mut BTreeSet<String>) {
         Value::Object(map) => {
             for (key, inner) in map {
                 let path = format!("{at}.{key}");
-                if let ("kind" | "state" | "outcome", Value::String(tag)) = (key.as_str(), inner) {
+                if let ("kind" | "state" | "outcome" | "proposals" | "reason", Value::String(tag)) =
+                    (key.as_str(), inner)
+                {
                     into.insert(format!("{path}={tag}"));
                 }
                 forms(&path, inner, into);
@@ -110,14 +114,14 @@ fn record(text: &str, method: Option<Method>) {
             Outgoing::Result(&answer.id, &reply).to_json()
         }
         Incoming::Error(id, error) => {
-            seen.codes.insert(error.code().name());
+            seen.codes.insert((error.code().name(), "error"));
             Outgoing::Error(id.as_deref(), error).to_json()
         }
         Incoming::Push(push) => {
             seen.pushes.insert(push.name());
             forms(push.name(), &value["params"], &mut seen.forms);
             if let Push::StreamReset(reset) = push {
-                seen.codes.insert(reset.code.name());
+                seen.codes.insert((reset.code.name(), "reset"));
             }
             Outgoing::Push(push).to_json()
         }
@@ -226,7 +230,7 @@ impl Conn {
     async fn closed(&mut self, close: u16, reason: &str) {
         self.raw.close(close, reason).await;
         if let Some(code) = ErrorCode::from_name(reason) {
-            SEEN.lock().unwrap().codes.insert(code.name());
+            SEEN.lock().unwrap().codes.insert((code.name(), "close"));
         }
     }
 
@@ -277,6 +281,21 @@ fn code_of(text: &str) -> &'static str {
         Ok(Incoming::Error(_, error)) => error.code().name(),
         _ => panic!("expected an error: {text}"),
     }
+}
+
+fn reset_code(text: &str) -> &'static str {
+    match json::incoming(text) {
+        Ok(Incoming::Push(Push::StreamReset(reset))) => reset.code.name(),
+        _ => panic!("expected a reset: {text}"),
+    }
+}
+
+/// The error that `text` answers with, detail and all.
+fn assert_error(text: &str, expected: Error<'_>) {
+    let Ok(Incoming::Error(_, error)) = json::incoming(text) else {
+        panic!("expected {expected:?}: {text}")
+    };
+    assert_eq!(error, expected, "{text}");
 }
 
 fn reply(text: &str, method: Method) -> Reply<'_> {
@@ -715,6 +734,20 @@ async fn entries(f: &Fixture, c: &mut Conn) {
         reason: RevocationReason::Revoked,
     });
     c.write(&submit(f, 41, &signed(&revoke))).await;
+
+    let mut leased = kinds_grant(f, 46, &[genesis]);
+    let Payload::Grant(grant_) = &mut leased.payload else {
+        unreachable!("a grant")
+    };
+    grant_.proposals = ProposalScope::None;
+    let frame = signed(&leased);
+    c.write(&submit(f, 46, &frame)).await;
+    let mut expired = grant_op(f.repo, f.key(), 47, [op_of(&frame)].into());
+    expired.payload = Payload::Revocation(Revocation {
+        grant: op_of(&frame),
+        reason: RevocationReason::LeaseExpired,
+    });
+    c.write(&submit(f, 47, &signed(&expired))).await;
 
     let empty = submit(f, 42, &[]);
     c.write(&empty).await;
@@ -1212,6 +1245,8 @@ async fn unavailable_base() {
     let typed = c
         .commit(&splices(&f, 3, node(a), a, &[(0, 0, "abc")]))
         .await;
+    let mut reader = Conn::open(&host).await;
+    subscribe(&mut reader, &open(Scope::Doc(node(a)), WINDOW)).await;
     // The shared table's shape: an edit on one head that replaces a character
     // commits two ops, and both are heads of its next base.
     let answer = c
@@ -1220,6 +1255,9 @@ async fn unavailable_base() {
     let next = answer.next_base;
     assert_eq!(next, Some(NextBase::Unavailable(Unavailable { count: 2 })));
     assert!(matches!(&answer.outcome, WriteOutcome::Receipt(r) if r.op_count == 2));
+    // A stream cannot name that version either, and ends.
+    let reset = reader.push_to("stream.reset").await;
+    assert_eq!(reset_code(&reset), "ResourceExhausted:Versions");
 }
 
 /// Two nodes of one name, which only an entry can make.
@@ -1511,7 +1549,8 @@ async fn stream_limits() {
     writer
         .commit(&splice_call(&f, 4, node(doc), typed, &spans))
         .await;
-    c.push_to("stream.reset").await;
+    let reset = c.push_to("stream.reset").await;
+    assert_eq!(reset_code(&reset), "CursorInvalid:Evicted");
     let mut other = Conn::open(&host).await;
     other
         .refused(
@@ -1525,7 +1564,8 @@ async fn stream_limits() {
     let host = f.start_with(|config, _| config.limits.wire.snapshot_bytes = 1200);
     let mut c = Conn::open(&host).await;
     subscribe(&mut c, &open(Scope::Doc(node(doc)), WINDOW)).await;
-    c.push_to("stream.reset").await;
+    let reset = c.push_to("stream.reset").await;
+    assert_eq!(reset_code(&reset), "SnapshotTooLarge");
     drop(c);
     drop(host);
 
@@ -1594,10 +1634,11 @@ async fn overflow() {
     release.send(()).unwrap();
     held.answer(&asked).await;
     let text = a.answer(&first).await;
-    assert_eq!(code_of(&text), "CounterOverflow");
+    assert_error(&text, Error::CounterOverflow(unknown()));
     a.closed(1011, "CounterOverflow").await;
     let text = b.answer(&second).await;
-    assert_eq!(code_of(&text), "StoreStopped");
+    let cause = ErrorCode::CounterOverflow;
+    assert_error(&text, Error::StoreStopped(StopCause { cause }));
     b.closed(1011, "CounterOverflow").await;
     assert!(host.exit().is_err());
 }
@@ -1608,8 +1649,9 @@ async fn corrupt() {
     break_derived(&f, "heights");
     let host = f.start();
     let mut c = Conn::open(&host).await;
-    c.refused(&view_get(Scope::Doc(doc), At::Tip, None), "StoreCorrupt")
-        .await;
+    let id = c.send(&view_get(Scope::Doc(doc), At::Tip, None)).await;
+    let fatal = Error::StoreCorrupt(FatalDetail { outcome: None });
+    assert_error(&c.answer(&id).await, fatal);
     c.closed(1011, "StoreCorrupt").await;
     assert!(host.exit().is_err());
 }
@@ -1631,8 +1673,9 @@ async fn io_failure() {
         }));
     });
     let mut c = Conn::open(&host).await;
-    c.refused(&resume(Scope::Doc(doc), at, fingerprint), "StoreIo")
-        .await;
+    let id = c.send(&resume(Scope::Doc(doc), at, fingerprint)).await;
+    let fatal = Error::StoreIo(FatalDetail { outcome: None });
+    assert_error(&c.answer(&id).await, fatal);
     c.closed(1011, "StoreIo").await;
     assert!(host.exit().is_err());
 }
@@ -1647,14 +1690,20 @@ fn headings(kind: &str) -> BTreeSet<&'static str> {
         .collect()
 }
 
-fn codes() -> BTreeSet<&'static str> {
+/// Each code of the signed table with each way it is carried.
+fn codes() -> BTreeSet<(&'static str, &'static str)> {
     WIRE.split_once("| Code | Carried as |")
         .unwrap()
         .1
         .lines()
         .skip(2)
         .take_while(|row| row.starts_with("| `"))
-        .map(|row| row.split('|').nth(1).unwrap().trim().trim_matches('`'))
+        .flat_map(|row| {
+            let mut cells = row.split('|').skip(1).map(str::trim);
+            let name = cells.next().unwrap().trim_matches('`');
+            let carried = cells.next().unwrap().split(", ");
+            carried.map(move |how| (name, how))
+        })
         .collect()
 }
 
@@ -1699,24 +1748,25 @@ fn check() {
     assert_eq!(pushes.len(), 6);
     assert_eq!(absent(&pushes, &seen.pushes), [""; 0], "pushes");
 
-    let codes = codes();
-    assert_eq!(codes.len(), 61);
-    assert_eq!(
-        absent(&seen.codes, &codes),
-        [""; 0],
-        "codes not in the table"
+    let table = codes();
+    let names: BTreeSet<_> = table.iter().map(|c| c.0).collect();
+    assert_eq!(names.len(), 61);
+    let strange: Vec<_> = seen.codes.difference(&table).collect();
+    assert!(
+        strange.is_empty(),
+        "not carried so by the table: {strange:?}"
     );
     let never: BTreeSet<_> = NEVER.iter().map(|n| n.0).collect();
-    assert_eq!(absent(&never, &codes), [""; 0], "listed, and no code");
-    let missing: Vec<_> = absent(&codes, &seen.codes)
-        .into_iter()
-        .filter(|c| !never.contains(c))
+    assert_eq!(absent(&never, &names), [""; 0], "listed, and no code");
+    let missing: Vec<_> = table
+        .difference(&seen.codes)
+        .filter(|c| !never.contains(c.0))
         .collect();
-    assert_eq!(missing, [""; 0], "codes no scenario reaches");
-    assert_eq!(
-        never.intersection(&seen.codes).collect::<Vec<_>>(),
-        [&""; 0],
-        "listed as never produced, and produced"
+    assert!(missing.is_empty(), "codes no scenario reaches: {missing:?}");
+    let produced: Vec<_> = seen.codes.iter().filter(|c| never.contains(c.0)).collect();
+    assert!(
+        produced.is_empty(),
+        "listed as never produced, and produced: {produced:?}"
     );
 
     let need = shared_forms();

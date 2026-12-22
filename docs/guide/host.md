@@ -18,11 +18,11 @@ deve host --store <dir> --repo <hex> --device-dir <dir>
 
 Both take `--runtime-dir <dir>`, a private directory for the socket and the log. The default is `.deve/run` under your account's home directory.
 
-`StoreLocked` means that a host already holds the store.
+`StoreLocked` means that a host, or a running `deve recover`, already holds the store.
 
 ## Stopping
 
-There is no stop command. A host that a command started stops by itself after ten minutes without a client. To stop any host now, send its process `SIGTERM` (Ctrl-C for one in the foreground). It answers what it has accepted and exits 0. To find the process:
+There is no stop command. A host that a command started stops by itself after ten minutes without a client. To stop any host now, send its process `SIGTERM` (Ctrl-C for one in the foreground). It finishes the writes it has accepted and exits 0; a client that reads too slowly may miss an answer and asks again. To find the process:
 
 ```bash
 pgrep -fl "deve host"
@@ -35,7 +35,7 @@ The host has stopped when its socket is gone and the last line of its log begins
 A store that fails under a running host stops it with `StoreCorrupt`, `StoreIo` or `CounterOverflow`: every connection is closed with that code and the process exits 1. The log then holds `store_failed cause=<code>`, then `close_failed` if closing the store failed too, and no `closed` line. A write that got no answer may or may not be in the store: the client asks for it again under the same request ID.
 
 - After `StoreIo`, look at the disk, then start again.
-- After `StoreCorrupt`, start again once. If the same code returns, rebuild the derived tables or restore a backup, as below.
+- After `StoreCorrupt`, copy the store directory first, since opening a store can rewrite its header, then start again once. If the same code returns, rebuild the derived tables or restore a backup, as below.
 
 ## When the host does not start
 
@@ -52,7 +52,7 @@ A store holds primary data, the signed operations and the receipts, and tables d
 
 1. Stop the host.
 2. Copy the store directory. Opening a store can rewrite its header.
-3. Run:
+3. Check the path and the `RepoId`, since the command opens the store for writing, and run:
 
 ```bash
 deve recover --store <dir> --repo <hex>
