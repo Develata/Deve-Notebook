@@ -700,6 +700,8 @@ fn since_unknown_head_names_it() {
 }
 
 #[test]
+// Reversed ranges are among the inputs under test.
+#[allow(clippy::reversed_empty_ranges)]
 fn visible_runs_in_ranges() {
     let mut r = EgWalkerText::with_node_capacity(true, 3);
     r.apply(&insert(1, &[], 0, "abcdef")).unwrap();
