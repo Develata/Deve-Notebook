@@ -149,6 +149,8 @@ pub(super) struct Host<'a> {
     pub repo: RepoId,
     pub hot: &'a [DocId],
     pub skip: bool,
+    /// The next keystroke names a version the store does not have, once.
+    pub lose: bool,
     /// A pause before each command, for the test of a slow writer.
     pub slow: Option<Duration>,
     pub busy: Busy,
@@ -183,7 +185,7 @@ impl Host<'_> {
             _ => false,
         };
         let mut corrected = None;
-        let parents = if rebased {
+        let mut parents = if rebased {
             c.bases.rebased += 1;
             corrected = Some(live.len);
             live.frontier.iter().copied().collect()
@@ -212,6 +214,9 @@ impl Host<'_> {
                 }
             }
         };
+        if m.class == Class::Keystroke && std::mem::take(&mut self.lose) {
+            parents = [OpId([7; 32])].into();
+        }
         // These bases are document heads or one own op. Each is contained.
         // No send-time estimate for an invalidated predecessor.
         let guessed = !rebased && !parents.iter().eq(current.iter());

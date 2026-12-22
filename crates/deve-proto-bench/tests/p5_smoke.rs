@@ -385,6 +385,11 @@ fn reject_mutant(scenario: &str, mutant: &str, message: &str) -> String {
     let failed = |c: &&Value| c["failure"].is_string();
     let (bad, good): (Vec<_>, Vec<_>) = kept[1..].iter().partition(failed);
     assert!(!bad.is_empty() && good.iter().all(|c| c["result"]["case"] == c["case"]));
+    if mutant == "unknown-base" {
+        // Measured and kept, and a failure all the same.
+        assert_eq!(bad[0]["result"]["findings"][0]["code"], "UnknownBase");
+        assert_eq!(bad[0]["result"]["requests"], 205);
+    }
     if !matches!(scenario, "nv1" | "keystroke") {
         assert!(!good.is_empty(), "no case ran after the failure");
     }
@@ -1062,6 +1067,12 @@ fn p5_keystroke_smoke() {
 #[test]
 fn p5_keystroke_missing_viewer_fails() {
     reject_mutant("keystroke", "drop-viewer", "missing viewer completion");
+}
+
+/// A refusal that is no conflict fails the run (D90) at its end, with its times.
+#[test]
+fn p5_nv1_finding_fails() {
+    reject_mutant("nv1", "unknown-base", "spike2: 1 findings");
 }
 
 #[test]

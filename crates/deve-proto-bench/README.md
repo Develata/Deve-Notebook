@@ -808,9 +808,11 @@ crates/deve-proto-bench/run-p5-container.sh remove "$DIR"
   diagnostic load of 60 s and 3 minutes. It tries the path and is no evidence.
 - **What still differs from P2d's run:** the measured process works on a copy of the
   corpus, made inside the same container, so the copy's page cache starts in the
-  run's cgroup, and the launcher stays in it. The kernel can reclaim it. `cgroup.txt` keeps `memory.peak` and
-  `memory.events` beside `VmHWM`, which is the measured process alone. There is no
-  saturation run before it, and the views have 184 MiB that P2d did not have.
+  run's cgroup, and the launcher stays in it. The kernel can reclaim the cache.
+  `cgroup` in the case has the cgroup's counters at the load's start and end, which
+  tells the copy's share from the load's, and `cgroup.txt` those at the end. `VmHWM`
+  is the measured process alone. There is no saturation run before it, and the views
+  have 184 MiB that P2d did not have.
 
 #### Stale commands and comparisons
 

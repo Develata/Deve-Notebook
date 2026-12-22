@@ -105,6 +105,7 @@ fn refused_burst_and_queued_successor() -> Result<()> {
             repo: fixture.repo.id,
             hot: &hot,
             skip: false,
+            lose: false,
             slow: None,
             busy: Default::default(),
         };

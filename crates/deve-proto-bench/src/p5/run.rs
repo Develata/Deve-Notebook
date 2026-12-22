@@ -670,6 +670,7 @@ pub fn run() -> Result<()> {
                             | "shadow-oracle"
                             | "lose-history"
                             | "panic-generator"
+                            | "unknown-base"
                     )
                 )
                 | ("diff", true, Some("cap-w" | "inflate-peak"))
