@@ -32,7 +32,7 @@
 //!
 //! What is excused, each because no order of steps could do better:
 //!
-//! 1. Once the entry was damaged, `repeat`, `lost` and `material`: nobody can send it.
+//! 1. At rest, the truth about a damaged entry: it can only be abandoned.
 //! 2. An abandoned request counts as told in `repeat` and `late`: abandoning withdraws
 //!    nothing, and says so.
 //! 3. `wrong`, when the store was restored since the answer.
@@ -412,7 +412,7 @@ impl World {
     /// The promises that the step from here to `next` breaks.
     fn breaks(&self, next: &World) -> impl Iterator<Item = &'static str> {
         let knew = matches!(next.told, Told::Result(Answer::Committed) | Told::Abandoned);
-        let gone = next.names[ENTRY].now == File::Absent && !next.hurt;
+        let gone = next.names[ENTRY].now == File::Absent;
         let record = match next.told {
             Told::Result(Answer::Rejected) => next.names[REJECTION].now,
             Told::Result(Answer::Conflict) => next.names[CONFLICT].now,
@@ -718,7 +718,7 @@ impl World {
                     Told::Result(answer) => answer != Answer::Committed && self.host.committed(),
                     Told::Abandoned => false,
                 };
-                if untold && !self.hurt {
+                if untold {
                     broken.entry("repeat").or_insert(*self);
                 }
                 // If the first was never sent, this is no second one. Its own entry is
