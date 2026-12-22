@@ -10,7 +10,7 @@ use crate::diff::{self, BaseText};
 pub(in crate::command) use build::Build;
 use compare::Changes;
 use deve_ledger::store::{
-    Prepared, Result, StoreError, TextView,
+    DiffRun, Prepared, Result, TextView,
     codec::{Conflict, Detail},
 };
 use deve_model::{
@@ -29,6 +29,43 @@ thread_local! {
     pub(crate) static NORMALIZED: std::cell::RefCell<Option<Normalized>> =
         const { std::cell::RefCell::new(None) };
     static SPLICES_ARMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Which comparison a stale edit runs, for the test kit's side-by-side
+/// check before the old one goes (D93, step 2).
+#[cfg(feature = "testkit")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Comparison {
+    /// The list from C's replica.
+    Since,
+    /// B's view by replay, and the hidden-order query.
+    Old,
+    /// The list's answer, after checking it against the old comparison.
+    Both,
+}
+
+#[cfg(feature = "testkit")]
+thread_local! {
+    static COMPARISON: std::cell::Cell<Comparison> = const { std::cell::Cell::new(Comparison::Since) };
+}
+
+/// In `Both`, the old comparison's work stays out of the counts and points
+/// the tests read: it is not the edit's.
+#[cfg(feature = "testkit")]
+fn quietly<T>(mode: Comparison, run: impl FnOnce() -> T) -> T {
+    if mode != Comparison::Both {
+        return run();
+    }
+    deve_ledger::store::with_point_observer(
+        |_, _| {},
+        || deve_ledger::store::with_hook_counts(run).0,
+    )
+}
+
+/// Set the comparison of every later edit on this thread.
+#[cfg(feature = "testkit")]
+pub(crate) fn set_comparison(c: Comparison) {
+    COMPARISON.set(c);
 }
 
 /// Record the splices of every later edit on this thread, and clear the last.
@@ -63,8 +100,11 @@ fn record_splices(edits: &[Change<'_>]) {
     ));
 }
 
+/// B's text: a view of it, or C's view with the list (every `Lost` run
+/// named).
 struct Base<'a> {
     text: &'a TextView,
+    list: Option<&'a [DiffRun]>,
     len: u32,
 }
 
@@ -73,8 +113,13 @@ impl BaseText for Base<'_> {
         self.len
     }
     fn scalars_from(&self, start: u32) -> impl Iterator<Item = char> + '_ {
-        self.text
-            .visible_runs()
+        let (view, since) = match self.list {
+            None => (Some(self.text.visible_runs()), None),
+            Some(list) => (None, Some(compare::b_chars(self.text, list, 0, self.len))),
+        };
+        view.into_iter()
+            .flatten()
+            .chain(since.into_iter().flatten())
             .flat_map(|(id, offset, len)| {
                 self.text
                     .text_of(id, offset, len)
@@ -176,23 +221,61 @@ impl<'a> Context<'a, '_, '_> {
             return heads.refusal(cut, current, Code::NodeNotInBase, doc);
         }
         let same = base::covers(&mut query, &heads.text)?;
-        // Only a stale edit needs this query again for parent descent.
-        let descent = (!same).then_some(query);
-        let load = |frontier| {
-            cut.text_view(doc, frontier, branch)?
-                .ok_or(StoreError::StoreCorrupt("missing edit view"))
-        };
-        // A base that covers the current heads reads the current text. The
-        // base's view of a stale edit is never kept.
-        let text = if same {
-            self.current_text(doc, branch, &heads.text)?
+        let now = self.current_text(doc, branch, &heads.text)?;
+        let now = &*now;
+        // A stale edit reads B from C's replica (D93): B's own text heads,
+        // which are also the new ops' parents, and the list between them
+        // and C.
+        let (parents, mut list) = if same {
+            drop(query);
+            (heads.text.clone(), None)
         } else {
-            std::borrow::Cow::Owned(load(&heads.known)?)
+            let parents =
+                base::parents(cut, &heads.text, |id| Ok(query.contains(id)? == Some(true)))?;
+            drop(query);
+            let list = now.diff_since(&parents)?;
+            (parents, Some(list))
         };
-        let text = &*text;
+        #[cfg(feature = "testkit")]
+        let mode = COMPARISON.get();
+        // The old way: B's view by replay, never kept.
+        #[cfg(feature = "testkit")]
+        let old = match mode {
+            Comparison::Old | Comparison::Both if !same => Some(quietly(mode, || {
+                cut.text_view(doc, &heads.known, branch)?.ok_or(
+                    deve_ledger::store::StoreError::StoreCorrupt("missing edit view"),
+                )
+            })?),
+            _ => None,
+        };
+        let b_len = |list: &[DiffRun]| {
+            let lens = list.iter().map(|run| match *run {
+                DiffRun::Same { len } | DiffRun::Lost { len, .. } => len,
+                DiffRun::New { .. } => 0,
+            });
+            lens.fold(0u32, u32::saturating_add)
+        };
+        // A whole text reads B's characters, so it needs every name.
+        if matches!(input, EditInput::Whole(_))
+            && let Some(l) = &list
+            && l.iter()
+                .any(|r| matches!(r, DiffRun::Lost { first: None, .. }))
+        {
+            list = Some(now.diff_since_named(&parents)?);
+        }
         let before = Base {
-            text,
-            len: text.visible_runs().map(|(_, _, len)| len).sum(),
+            text: now,
+            len: list.as_deref().map_or(now.visible_len(), b_len),
+            list: list.as_deref(),
+        };
+        #[cfg(feature = "testkit")]
+        let before = match (&old, mode) {
+            (Some(text), Comparison::Old) => Base {
+                text,
+                list: None,
+                len: text.visible_runs().map(|(_, _, len)| len).sum(),
+            },
+            _ => before,
         };
         if let EditInput::Splices(list) = input
             && list
@@ -228,13 +311,33 @@ impl<'a> Context<'a, '_, '_> {
             let _check = (!SPLICES_ARMED.get()).then(tests::unarmed_allocates_nothing);
             record_splices(&edits);
         }
-        let changes = if same || edits.is_empty() {
-            Changes::clean(edits)
-        } else {
-            let now = self.current_text(doc, branch, &heads.text)?;
-            Changes::compare(edits, text, &now, merge)?
+        let changes = match &list {
+            Some(list) if !edits.is_empty() => Changes::since(edits, list, merge)?,
+            _ => Changes::clean(edits),
         };
+        #[cfg(feature = "testkit")]
+        let (mut changes, old) = match old {
+            Some(old) if !changes.edits.is_empty() => {
+                let edits = changes.edits.to_vec();
+                let old = quietly(mode, || Changes::compare(edits, &old, now, merge))?;
+                (changes, Some(old))
+            }
+            _ => (changes, None),
+        };
+        #[cfg(not(feature = "testkit"))]
+        let mut changes = changes;
         if let Some(code) = changes.refusal() {
+            if let Some(list) = &list {
+                changes.name(now, list, || now.diff_since_named(&parents))?;
+            }
+            #[cfg(feature = "testkit")]
+            if let Some(old) = old {
+                if mode == Comparison::Old {
+                    changes = old;
+                } else {
+                    changes.assert_same(&old);
+                }
+            }
             let fields = heads.conflict(
                 cut,
                 Conflict::Ranges {
@@ -247,6 +350,14 @@ impl<'a> Context<'a, '_, '_> {
                 detail: changes.conflict(fields),
             });
         }
+        #[cfg(feature = "testkit")]
+        if let Some(old) = old {
+            if mode == Comparison::Old {
+                changes = old;
+            } else {
+                changes.assert_same(&old);
+            }
+        }
         let grant = match self.signing(branch, Caps::TEXT)? {
             Selection::Continue(id) => id,
             Selection::Break(answer) => return Ok(answer),
@@ -254,11 +365,6 @@ impl<'a> Context<'a, '_, '_> {
         if changes.edits.is_empty() {
             return Ok(Prepared::AlreadyAchieved);
         }
-        let parents = if let Some(mut query) = descent {
-            base::parents(cut, &heads.text, |id| Ok(query.contains(id)? == Some(true)))?
-        } else {
-            heads.text
-        };
         Build::prepare(&self, doc, base, grant, parents, changes)
     }
 }

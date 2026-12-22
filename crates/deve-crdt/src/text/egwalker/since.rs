@@ -142,7 +142,22 @@ pub(in crate::text) struct SinceBase {
     pub(in crate::text) pos: usize,
 }
 
+#[cfg(feature = "testkit")]
+thread_local! {
+    /// Calls of the unnamed and the named form on this thread.
+    static SINCE_CALLS: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
+}
+
 impl EgWalkerText {
+    /// Cumulative calls of [`Self::diff_since`] and
+    /// [`Self::diff_since_named`] on the current thread, across all
+    /// replicas. Compare around a command to observe its calls.
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn diff_since_calls() -> (u64, u64) {
+        SINCE_CALLS.with(std::cell::Cell::get)
+    }
+
     /// The runs, in document order, between the version whose text heads
     /// are `heads` and the applied one (module docs). A `Lost` run is named
     /// when its characters were inserted at or after the base the kernel
@@ -173,6 +188,11 @@ impl EgWalkerText {
     }
 
     fn since(&self, heads: &Frontier, named: bool) -> Result<Vec<DiffRun>, LogCorrupt> {
+        #[cfg(feature = "testkit")]
+        SINCE_CALLS.with(|c| {
+            let (n, m) = c.get();
+            c.set(if named { (n, m + 1) } else { (n + 1, m) })
+        });
         let base = self.since_base(heads, named)?;
         self.since_walk(heads, &base.heads, base.pos, named)
     }

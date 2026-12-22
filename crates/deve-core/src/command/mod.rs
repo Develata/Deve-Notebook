@@ -24,7 +24,9 @@ use deve_model::{
     SignerKey, Target,
 };
 #[cfg(feature = "testkit")]
-pub(crate) use edit::{NORMALIZED, Normalized, arm_splices, clear_splices};
+pub(crate) use edit::{
+    Comparison, NORMALIZED, Normalized, arm_splices, clear_splices, set_comparison,
+};
 use std::borrow::Cow;
 
 /// The device adds the op signature domain tag to the bare canonical body.

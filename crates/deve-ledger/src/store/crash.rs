@@ -319,6 +319,10 @@ pub struct HookCounts {
     pub order_in_slot: u64,
     /// Full-order rebuilds counted by the kernel on this thread.
     pub full_order_rebuilds: u64,
+    /// Calls of the kernel's `diff_since` on this thread.
+    pub diff_since: u64,
+    /// Calls of the kernel's `diff_since_named` on this thread.
+    pub diff_since_named: u64,
 }
 
 impl HookCounts {
@@ -399,7 +403,7 @@ struct Hooks {
     points: Option<Points>,
     counts: HookCounts,
     hashed: Option<Vec<deve_model::OpId>>,
-    kernel_snapshot: (u64, u64),
+    kernel_snapshot: (u64, u64, u64, u64),
 }
 
 #[derive(Default)]
@@ -456,13 +460,18 @@ pub fn with_point_observer<T>(
 // (including unwind) and take. Inner work never leaks into the restored scope.
 fn counts_slot(hooks: &mut Hooks) -> &mut HookCounts {
     use deve_crdt::text::EgWalkerText;
+    let (since, named) = EgWalkerText::diff_since_calls();
     let now = (
         EgWalkerText::order_in_slot_calls(),
         EgWalkerText::full_order_rebuilds(),
+        since,
+        named,
     );
     let previous = std::mem::replace(&mut hooks.kernel_snapshot, now);
     hooks.counts.order_in_slot += now.0 - previous.0;
     hooks.counts.full_order_rebuilds += now.1 - previous.1;
+    hooks.counts.diff_since += now.2 - previous.2;
+    hooks.counts.diff_since_named += now.3 - previous.3;
     &mut hooks.counts
 }
 

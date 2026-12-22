@@ -308,6 +308,7 @@ fn setup(changes: Vec<Payload>, run: impl FnOnce(&mut Engine, DocId, CommandBase
         diff::DiffLimits::for_tests(10, 100),
     )
     .unwrap();
+    engine.test_comparison(false, true);
     run(
         &mut engine,
         NodeId(w.id("c0").0),
@@ -468,6 +469,8 @@ fn slot_trigger_zero_and_shared_once() {
             )
             .unwrap();
             let s = e.open_session(key("D2")).unwrap();
+            // The old query runs only in the old comparison (D93, step 2).
+            e.test_comparison(true, false);
             QUERIES.set(0);
             let answer = e.command(&s, [1; 16], &r).unwrap();
             let CommandAnswer::Settled(CommandSettlement::Settled {

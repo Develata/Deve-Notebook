@@ -143,6 +143,9 @@ struct Case {
     next_request: u64,
     /// The engine's body limit, as [`Self::limit_bodies`] set it.
     body_limit: usize,
+    /// Each command's answer, signed bodies and status, for comparing two
+    /// runs of one scenario.
+    answers: Vec<String>,
 }
 
 impl Case {
@@ -177,6 +180,7 @@ impl Case {
             DiffLimits::for_tests(d_max, w_max),
         )
         .unwrap();
+        engine.test_comparison(false, true);
         let inputs = [frames[0].as_slice()];
         let digest = RequestV1::signed_entry(repo("R1"), &inputs)
             .unwrap()
@@ -208,6 +212,7 @@ impl Case {
             next_intent: 1,
             next_request: 1,
             body_limit: 1 << 20,
+            answers: Vec::new(),
         };
         for frame in &frames[1..] {
             case.admit(frame);
@@ -422,6 +427,18 @@ impl Case {
             .unwrap();
         let signed: Vec<_> = std::mem::take(&mut *self.log.0.lock().unwrap());
         let status = self.engine.request_status(key, request.digest()).unwrap();
+        let bodies: Vec<_> = signed.iter().map(|(body, _)| body).collect();
+        // A store's generation, and the commit fingerprint built on it,
+        // differ between two runs of one scenario.
+        let shown = match &answer {
+            CommandAnswer::Settled(CommandSettlement::Settled { settlement, commit }) => {
+                let commit = commit.as_ref().map(|c| (c.number, &c.admissions));
+                format!("{settlement:?} {commit:?}")
+            }
+            other => format!("{other:?}"),
+        };
+        self.answers
+            .push(format!("{shown}\n{bodies:?}\n{status:?}"));
         let CommandAnswer::Settled(answer) = answer else {
             panic!("{what}: field error {answer:?}")
         };

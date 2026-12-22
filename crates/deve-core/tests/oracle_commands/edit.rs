@@ -285,14 +285,20 @@ fn random_input(rng: &mut SplitMix64, len: usize, text: &str) -> DraftInput {
     DraftInput::Splices(list)
 }
 
+/// One scenario; returns every command's answer. `old` runs the old
+/// comparison (B by replay) instead of checking it beside the list.
 fn edit_scenario(
     seed_value: u64,
     seen: &mut BTreeMap<String, usize>,
     facets: &mut BTreeMap<&'static str, usize>,
-) {
+    old: bool,
+) -> Vec<String> {
     let mut rng = SplitMix64(0xed17_0000 + seed_value);
     let (d_max, w_max) = *rng.pick(&[(64, 10_000), (2, 10_000), (64, 6)]);
     let mut case = Case::with_limits(&[fixture("g1")], d_max, w_max);
+    if old {
+        case.engine.test_comparison(true, false);
+    }
     case.admit(&fixture("g4"));
     // One session, held open across the grants' revocations.
     let mut grants = Vec::new();
@@ -406,14 +412,46 @@ fn edit_scenario(
         let author = held.author.unwrap_or(actor("P"));
         let now_ms = *rng.pick(&[None, Some(0), Some(0), Some(0), Some(60_000)]);
         let intent = case.intent();
-        let (decision, label) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            case.edit_in(held, author, &draft, intent, limits, now_ms)
-        }))
-        .unwrap_or_else(|e| {
-            eprintln!("edit seed {seed_value}, step {step}");
-            std::panic::resume_unwind(e)
-        });
+        let ((decision, label), counts) =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                deve_core::with_hook_counts(|| {
+                    case.edit_in(held, author, &draft, intent, limits, now_ms)
+                })
+            }))
+            .unwrap_or_else(|e| {
+                eprintln!("edit seed {seed_value}, step {step}");
+                std::panic::resume_unwind(e)
+            });
         let mut reached = |f| *facets.entry(f).or_default() += 1;
+        // D93: only a refusal or a whole text may ask for names.
+        let whole = matches!(draft.input, DraftInput::Whole(_));
+        if counts.diff_since > 0 {
+            reached("a stale edit");
+            match &decision {
+                Decision::Plan(..) if whole => reached("a stale whole text committed"),
+                Decision::Plan(_, Detail::Overlaps(_)) => reached("a stale --merge with overlaps"),
+                Decision::Plan(..) => reached("stale splices committed"),
+                Decision::Refused(..) => reached("a stale edit refused"),
+                _ => {}
+            }
+            if on != BranchId::MAIN {
+                reached("a stale edit on the proposal");
+            }
+            let other = |id: &OpId| {
+                let target = case.world.ops.get(id).map(|op| op.target);
+                target.is_some_and(|t| t != Target::Tree && t != Target::Doc(doc))
+            };
+            if draft.base.iter().any(other) {
+                reached("a stale base with another document's op");
+            }
+        }
+        if counts.diff_since_named > 0 {
+            match &decision {
+                Decision::Refused(..) => reached("names for a refusal"),
+                _ if whole => reached("names for a whole text"),
+                _ => panic!("seed {seed_value}, step {step}: names for {decision:?}"),
+            }
+        }
         match &decision {
             Decision::Plan(ops, detail) => {
                 if matches!(detail, Detail::Overlaps(_)) {
@@ -464,6 +502,7 @@ fn edit_scenario(
         case.check_text(BranchId::MAIN, doc);
         case.check_text(branch("B"), doc);
     }
+    std::mem::take(&mut case.answers)
 }
 
 /// The oracle's interpreter against the engine's views on denser histories
@@ -698,7 +737,7 @@ fn right_siblings_by_right_origin() {
 fn edit_against_oracle() {
     let (mut seen, mut facets) = (BTreeMap::new(), BTreeMap::new());
     for seed_value in 0..64 {
-        edit_scenario(seed_value, &mut seen, &mut facets);
+        edit_scenario(seed_value, &mut seen, &mut facets, false);
     }
     eprintln!("{seen:#?}\n{facets:#?}");
     for f in [
@@ -735,6 +774,39 @@ fn edit_against_oracle() {
         "BaseNotRepresentable",
     ] {
         assert!(seen.contains_key(code), "{code} never reached");
+    }
+}
+
+/// D93, step 2: on every scenario of [`edit_against_oracle`], the list
+/// from C's replica gives the old comparison's answers, receipts, signed
+/// ops and statuses, byte for byte; a committed edit sent as splices,
+/// `--merge` included, never asks for names.
+#[test]
+fn edit_old_and_new_side_by_side() {
+    let mut facets = BTreeMap::new();
+    let mut commands = 0;
+    for seed_value in 0..64 {
+        let old = edit_scenario(seed_value, &mut BTreeMap::new(), &mut BTreeMap::new(), true);
+        let new = edit_scenario(seed_value, &mut BTreeMap::new(), &mut facets, false);
+        assert_eq!(old.len(), new.len(), "seed {seed_value}");
+        for (i, (a, b)) in old.iter().zip(&new).enumerate() {
+            assert!(a == b, "seed {seed_value}, command {i}:\n{a}\n{b}");
+        }
+        commands += new.len();
+    }
+    eprintln!("{commands} commands\n{facets:#?}");
+    for f in [
+        "a stale edit",
+        "stale splices committed",
+        "a stale whole text committed",
+        "a stale --merge with overlaps",
+        "a stale edit refused",
+        "a stale edit on the proposal",
+        "a stale base with another document's op",
+        "names for a refusal",
+        "names for a whole text",
+    ] {
+        assert!(facets.contains_key(f), "{f} never reached");
     }
 }
 

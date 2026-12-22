@@ -93,6 +93,8 @@ counters! {
     admission_copies,
     order_in_slot,
     full_order_rebuilds,
+    diff_since,
+    diff_since_named,
 }
 fn boundary(p: Point) -> Option<(Point, bool)> {
     use Point::*;

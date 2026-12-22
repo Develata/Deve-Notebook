@@ -136,6 +136,8 @@ fn diff_points_follow_search_backtrack_and_fallback() {
 #[test]
 fn hidden_order_points_wrap_the_slot_query() {
     let (_db, mut e, b) = setup("abcde");
+    // The old query runs only in the old comparison (D93, step 2).
+    e.test_comparison(true, false);
     admit(&mut e, &peer(b, 30, del(2, 1)));
     admit(&mut e, &peer(b, 31, ins(2, "X")));
     let points = trace_checked(
@@ -429,6 +431,7 @@ fn warm_append_a3_and_live_fixed_cache_charges() {
         Box::new(|| Some(1000)),
     )
     .unwrap();
+    e.test_comparison(false, true);
     let head = success(&mut e, 1, &edit(b, false, &[(3, 0, "x")]), 1).inline_ops[0].id;
     e.test_take_a3_counters();
     success(&mut e, 2, &edit(head, false, &[(4, 0, "y")]), 1);
@@ -577,6 +580,7 @@ fn command_write_work() {
             Box::new(|| Some(1000)),
         )
         .unwrap();
+        e.test_comparison(false, true);
         let session = e.open_session(key("K")).unwrap();
         // Warm the judging replica independently of the core view.
         let warm = request(Command::DocEdit {

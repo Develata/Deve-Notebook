@@ -43,7 +43,7 @@ fn whole(head: OpId, merge: bool, text: &str) -> RequestV1<'_> {
     })
 }
 fn diff_engine(db: &Db, work: u64) -> Engine {
-    Engine::with_diff_limits(
+    let mut e = Engine::with_diff_limits(
         db.open(),
         db.0.path(),
         0,
@@ -51,7 +51,9 @@ fn diff_engine(db: &Db, work: u64) -> Engine {
         Box::new(|| Some(1000)),
         DiffLimits::for_tests(100, work),
     )
-    .unwrap()
+    .unwrap();
+    e.test_comparison(false, true);
+    e
 }
 fn read_at(e: &mut Engine, at: At) -> DocumentPage {
     let page = e

@@ -178,14 +178,17 @@ impl Db {
         Store::open(self.0.path(), repo("R1"), Options::default(), CLOCK).unwrap()
     }
     fn engine(&self) -> Engine {
-        Engine::new(
+        let mut e = Engine::new(
             self.open(),
             self.0.path(),
             0,
             Box::new(Signer("K")),
             Box::new(|| Some(1000)),
         )
-        .unwrap()
+        .unwrap();
+        // Every stale edit also runs the old comparison (D93, step 2).
+        e.test_comparison(false, true);
+        e
     }
     fn reopen(&self, e: Engine) -> Engine {
         e.close().unwrap();

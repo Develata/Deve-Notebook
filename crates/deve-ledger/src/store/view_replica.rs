@@ -10,7 +10,7 @@ use super::replay::IndexedReplayPast;
 use super::{Admission, CommitInfo, Limits, Reader, Result, StoreError};
 use crate::{State, key_is_valid};
 use deve_crdt::ReplayError;
-use deve_crdt::text::{ChangeSink, EgWalkerText, FullOrder};
+use deve_crdt::text::{ChangeSink, DiffRun, EgWalkerText, FullOrder};
 use deve_crdt::tree::{MoveTree, TreeEntry, TreeReplica};
 use deve_model::{ActorId, BranchId, DocId, Frontier, NodeId, Op, OpId, Target};
 use redb::ReadableTable;
@@ -55,6 +55,37 @@ impl TextView {
         len: u32,
     ) -> Option<(ActorId, impl Iterator<Item = char> + '_)> {
         self.replica.text_of(id, offset, len)
+    }
+
+    /// Number of visible characters, in constant time.
+    pub fn visible_len(&self) -> u32 {
+        self.replica.visible_len()
+    }
+
+    /// The visible runs of the positions in `range`, as
+    /// [`Self::visible_runs`] splits them; cut at the end.
+    pub fn visible_runs_in(
+        &self,
+        range: std::ops::Range<u32>,
+    ) -> impl Iterator<Item = (OpId, u32, u32)> + '_ {
+        self.replica.visible_runs_in(range)
+    }
+
+    /// The runs, in document order, between the version whose text heads
+    /// are `heads` and this one (`EgWalkerText::diff_since`). A head this
+    /// view does not hold, or a broken replica, is `StoreCorrupt`.
+    pub fn diff_since(&self, heads: &Frontier) -> Result<Vec<DiffRun>> {
+        self.replica
+            .diff_since(heads)
+            .map_err(|_| StoreError::StoreCorrupt("text since"))
+    }
+
+    /// As [`Self::diff_since`], with every `Lost` run named
+    /// (`EgWalkerText::diff_since_named`).
+    pub fn diff_since_named(&self, heads: &Frontier) -> Result<Vec<DiffRun>> {
+        self.replica
+            .diff_since_named(heads)
+            .map_err(|_| StoreError::StoreCorrupt("text since"))
     }
 
     /// A reusable view of the full order, including hidden characters.
