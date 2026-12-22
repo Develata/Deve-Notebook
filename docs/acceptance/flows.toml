@@ -6966,9 +6966,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#`init` and the identity commands (part 6, H8)"
 quote = "the answer carries the verified `ActorId`, the grant's `OpId`, and whether that grant is admitted, from `view.inclusion`"
 covers = ["O4", "init"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_init", test = "a_changed_device_is_told_what_a_host_can_tell" }, { binary = "deve::ipc_init", test = "a_grant_that_was_never_sent_is_reported_as_not_admitted" }]
 
 [[flows]]
 id = "ipc_adopt_author"
@@ -6980,9 +6981,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#`init` and the identity commands (part 6, H8)"
 quote = "Match revocations by grant ID across pages before deciding."
 covers = ["N9", "identity.grants"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_identity", test = "the_seam_reads_the_ledgers_own_cuts_and_authors_however_the_rows_are_cut" }, { binary = "deve::ipc_init", test = "adopt_reports_the_old_record_only_as_far_as_it_can_be_read" }]
 
 [[flows]]
 id = "ipc_next_base_reply"

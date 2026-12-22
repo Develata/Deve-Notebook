@@ -19,7 +19,7 @@ use deve_app::{
     },
     root_file::UnlockOptions,
 };
-use deve_ledger::store::{Options, Store, codec::RequestKey};
+use deve_ledger::store::{Options, Store, codec::RequestKey, identity::AuthorRead};
 use deve_model::{ActorId, OpId, RepoId, request::record_checksum};
 use std::{
     fs,
@@ -112,15 +112,20 @@ fn changed(out: Result<Initialized, InitError>) -> (ActorId, OpId, Option<bool>)
     (info.actor, info.grant, info.admitted)
 }
 
-fn adopted(out: Result<Initialized, InitError>) -> (bool, OldRecord) {
+fn adopted(out: Result<Initialized, InitError>) -> (AuthorRead, OldRecord) {
     let Ok(Initialized::Adopted {
         author, old_record, ..
     }) = out
     else {
         panic!("{out:?}")
     };
-    (author.has_grant, old_record)
+    (author, old_record)
 }
+
+const NO_GRANT: AuthorRead = AuthorRead {
+    has_grant: false,
+    author: None,
+};
 
 /// A record that is sound in structure and fails the full check: its grant is
 /// signed by a key that is not the repository's root.
@@ -178,18 +183,22 @@ fn a_changed_device_is_told_what_a_host_can_tell() {
         assert!(m.spawner.pids().is_empty());
         assert!(!m.device.exists());
 
-        // Another store path than the record names is refused before any host.
-        m.device = m.f.base.path().join("device-b");
+        // Another store path than the record names is refused before any host,
+        // with another key and with none.
         let stay = std::mem::replace(&mut m.f.store, m.f.base.path().join("elsewhere"));
         fs::create_dir(&m.f.store).unwrap();
-        let out = m.create();
-        assert!(
-            matches!(out, Err(InitError::InitInstanceMismatch)),
-            "{out:?}"
-        );
+        for device in ["device-b", "device-none"] {
+            m.device = m.f.base.path().join(device);
+            let out = m.create();
+            assert!(
+                matches!(out, Err(InitError::InitInstanceMismatch)),
+                "{out:?}"
+            );
+        }
         assert_eq!(fs::read_dir(&m.f.store).unwrap().count(), 0);
         assert!(m.spawner.pids().is_empty());
         m.f.store = stay;
+        m.device = m.f.base.path().join("device-b");
 
         // The store is held, so no host can run.
         let held = Store::open(&m.f.store, m.pin(), Options::default(), &|| Some(2)).unwrap();
@@ -217,6 +226,13 @@ fn a_changed_device_is_told_what_a_host_can_tell() {
         let out = m.create();
         assert!(matches!(out, Err(InitError::LedgerLost)), "{out:?}");
         assert!(!m.f.store.join("ledger.redb").exists());
+
+        // Without a key nothing opens the store, so the loss is not seen and
+        // the identifiers are still told.
+        let started = m.spawner.pids().len();
+        m.device = m.f.base.path().join("device-none");
+        assert_eq!(changed(m.create()), (actor, grant, None));
+        assert_eq!(m.spawner.pids().len(), started);
     });
 }
 
@@ -228,8 +244,8 @@ fn a_grant_that_was_never_sent_is_reported_as_not_admitted() {
         m.device = m.f.base.path().join("device-b");
         DeviceKey::open_or_create(&m.device).unwrap();
         assert_eq!(changed(m.create()).2, Some(false));
-        let (has_grant, old) = adopted(m.init(Mode::Adopt(m.pin())));
-        assert!(!has_grant);
+        let (author, old) = adopted(m.init(Mode::Adopt(m.pin())));
+        assert_eq!(author, NO_GRANT);
         assert!(
             matches!(
                 old,
@@ -249,26 +265,32 @@ fn adopt_reports_the_old_record_only_as_far_as_it_can_be_read() {
         let mut m = Machine::new();
         let (actor, grant) = created(m.create());
         let pin = m.pin();
-        // A restored machine: adopt makes its key.
-        m.device = m.f.base.path().join("device-b");
         let admitted = OldRecord::Verified {
             actor,
             grant,
             admitted: true,
         };
-        assert_eq!(adopted(m.init(Mode::Adopt(pin))), (false, admitted));
+        // The machine that created it: its own author comes back.
+        let own = AuthorRead {
+            has_grant: true,
+            author: Some(actor),
+        };
+        assert_eq!(adopted(m.init(Mode::Adopt(pin))), (own, admitted));
+        // A restored machine: adopt makes its key.
+        m.device = m.f.base.path().join("device-b");
+        assert_eq!(adopted(m.init(Mode::Adopt(pin))), (NO_GRANT, admitted));
         assert!(m.device.join("device.key").exists());
 
         let record = m.config.join("init.request");
         fs::write(&record, forged_record(&m.f.store, pin)).unwrap();
         assert_eq!(
             adopted(m.init(Mode::Adopt(pin))),
-            (false, OldRecord::Unreadable)
+            (NO_GRANT, OldRecord::Unreadable)
         );
         fs::remove_file(&record).unwrap();
         assert_eq!(
             adopted(m.init(Mode::Adopt(pin))),
-            (false, OldRecord::Absent)
+            (NO_GRANT, OldRecord::Absent)
         );
         assert!(!record.exists());
     });

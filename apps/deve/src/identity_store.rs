@@ -194,7 +194,8 @@ pub trait IdentityStore: Sized {
     fn cut(&self, at: &Cut, grants: Grants) -> Result<SeamCut, CutError>;
     /// Default author binding at tip.
     fn author(&self, key: SignerKey) -> Result<AuthorRead, SeamError>;
-    /// Whether the grant is admitted at the tip. A revoked one still is.
+    /// Whether the grant is admitted at the tip; a revoked one still is. The
+    /// ID must be a grant's: the two sides differ on any other operation.
     fn grant_admitted(&self, grant: OpId) -> Result<bool, SeamError>;
     /// Conditional settlement of any entry, including a raw resend.
     fn settle(&mut self, entry: &Entry, clock: Clock<'_>) -> Result<Settlement, SubmitError>;

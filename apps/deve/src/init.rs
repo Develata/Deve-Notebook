@@ -456,14 +456,17 @@ pub(crate) fn run<O: Opener>(
         // Without the key no host is started.
         let admitted = match key {
             None => None,
-            Some(_) => match open_existing(opener, places.store, repo) {
-                Ok(store) => {
+            Some(_) => match open_store(opener, places, Some(record), false, descriptor, repo) {
+                Ok((store, _)) => {
                     let admitted = store.grant_admitted(grant).ok();
                     // The report matters more than how the handle closed.
                     let _ = store.close();
                     admitted
                 }
-                Err(InitError::LedgerLost) => return Err(InitError::LedgerLost),
+                Err(error @ (InitError::LedgerLost | InitError::InitInstanceMismatch)) => {
+                    return Err(error);
+                }
+                // No host can run.
                 Err(_) => None,
             },
         };
