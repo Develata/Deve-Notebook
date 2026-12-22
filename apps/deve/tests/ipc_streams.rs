@@ -491,7 +491,7 @@ fn ipc_ack_range() {
         let early = ack(id, message - 1, Some(snapshot.cursor.clone()));
         raw.call("early", &early).await;
         invalid_ack(&mut raw, "early").await;
-        let ahead = moved(&snapshot.cursor, 7);
+        let ahead = moved(&snapshot.cursor, 1);
         raw.call("ahead", &ack(id, message, Some(ahead))).await;
         invalid_ack(&mut raw, "ahead").await;
         raw.call(
