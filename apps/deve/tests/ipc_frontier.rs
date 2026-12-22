@@ -172,11 +172,20 @@ fn a_set_of_the_most_heads_is_registered_and_read_back() {
 fn a_next_base_beyond_the_registration_bound_is_read_by_the_hosts_reference() {
     run(async {
         let f = Fixture::initialized();
-        // A bound of two heads; the product's is 524,287 by the same rule,
-        // `(request_bytes - 4) / 32`.
-        let host = f.start_with(|config, _| config.limits.wire.request_bytes = 4 + 32 * 2);
+        // A bound of 128 heads; the product's is 524,287 by the same rule,
+        // `(request_bytes - 4) / 32`. Over 64, no answer carries the heads.
+        let host = f.start_with(|config, _| config.limits.wire.request_bytes = 4 + 32 * 128);
         let (mut c, _) = host.client().await;
-        let (docs, _, heads) = three_heads(&f, &mut c).await;
+        // 129 documents, each typed into on its own creation: 129 concurrent
+        // heads.
+        let (mut docs, mut heads) = (Vec::new(), Vec::new());
+        for n in 1..=129 {
+            let name = String::leak(format!("d{n}"));
+            let doc = make(&f, &mut c, n, NodeKind::Doc, NodeId::ROOT, name, &[]).await;
+            heads.push(splice(&f, &mut c, 1000 + n, node(doc), doc, (0, 0), "x").await);
+            docs.push(doc);
+        }
+        heads.sort_unstable();
         let set: Frontier = heads.iter().copied().collect();
         // An anchor's next base is its base.
         let anchor = Command::AnchorCreate {
@@ -189,7 +198,7 @@ fn a_next_base_beyond_the_registration_bound_is_read_by_the_hosts_reference() {
             message: "",
         };
         let answer = c
-            .call(&Call::Command(command(&f, 7, anchor)))
+            .call(&Call::Command(command(&f, 200, anchor)))
             .await
             .unwrap();
         let Response::Result(Reply::Command(WriteAnswer {
@@ -199,22 +208,20 @@ fn a_next_base_beyond_the_registration_bound_is_read_by_the_hosts_reference() {
         else {
             panic!("expected a version, got {answer:?}")
         };
-        assert_eq!(version.count, 3);
+        assert_eq!((version.count, version.heads), (129, None));
         // A client with no reference must register the set: refused as it
         // begins.
         let (mut raw, _) = host.connected().await;
         let begin = Call::FrontierBegin(FrontierBegin {
             digest: [9; 32],
-            total_bytes: 4 + 32 * 3,
+            total_bytes: 4 + 32 * 129,
             part_count: 1,
         });
         raw.call("w", &begin).await;
-        raw.error(Some("w"), Error::FrontierTooWide(HeadLimit { limit: 2 }))
+        raw.error(Some("w"), Error::FrontierTooWide(HeadLimit { limit: 128 }))
             .await;
-        assert_eq!(heads_of(&mut c, version.frontier_ref, 3).await, heads);
+        assert_eq!(heads_of(&mut c, version.frontier_ref, 129).await, heads);
         let at = At::FrontierRef(version.frontier_ref);
-        let mut read = texts(&mut c, at, &docs).await;
-        read.sort_unstable();
-        assert_eq!(read, ["one", "three", "two"]);
+        assert_eq!(texts(&mut c, at, &docs).await, vec!["x"; 129]);
     });
 }
