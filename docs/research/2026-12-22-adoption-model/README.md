@@ -94,7 +94,7 @@ Every cause left in the release tiers of `C1ru`, with its number of histories. C
 
 **The report of unapproved text** (question 4) is no part of the format either. It names a proposal's character `c` at a version `V` iff `MAIN` shows `c` at `V`; a `Delete` of `c` on the proposal is undone at `V`, and does not have that target declined; and no op `z ∈ V` on `MAIN` clears `c`. `z` clears `c` iff
 
-- its signer held `ADOPT` on `MAIN`, by the grant that `z` names;
+- its signer held `ADOPT` on `MAIN` (the model gives rights to actors and has no grants; *derived:* an engine reads this from the grant that `z` names);
 - `MAIN` shows `c` right after `z`; and
 - `MAIN` does not show `c` at `past(z)`, or `z` *releases* `c`: a receipt that brings a restore of `c`, or an op that cancels what hid `c`.
 

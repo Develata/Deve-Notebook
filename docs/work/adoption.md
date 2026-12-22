@@ -50,7 +50,7 @@ The design is `C1r` of the study, with the choices of D96. The study states the 
 - **The undo horizon:** whether a `Decline` of an op below it is invalid or does nothing. For [epochs-v2.md](epochs-v2.md): whether the horizon may pass a proposal that still has pending or declined pieces.
 - **What is no admission rule** but the engine's or a client's duty:
   - the order of the ops in *merge in full*, *adopt* and *undo the agent*;
-  - the check for `ADOPT` before an undo, and the report of unapproved text (D96, item 4);
+  - the check for `ADOPT` before an undo, and the report of unapproved text (D96, item 4), with the signed fact that says whether an op's signer held `ADOPT`: the model has no grants;
   - showing what a receipt declines, a declined part before it is restored, and open disputes before a signature.
 
 ## Input: what failed, and why
