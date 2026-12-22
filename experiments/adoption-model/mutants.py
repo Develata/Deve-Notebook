@@ -3,11 +3,13 @@
 
 A test that cannot fail shows nothing. Every mutant here is a wrong reading of
 a rule, and some test must fail on it. Works on a copy of the package in a
-temporary directory; the package itself is never changed.
+temporary directory; the package itself is never changed. The build goes with
+the run: only what is printed stays, so save it.
 
 Usage: mutants.py [name...]
 """
 
+import os
 import pathlib
 import re
 import shutil
@@ -121,8 +123,10 @@ def run(file, old, new, test, target):
         assert source.count(old) == 1, f"{old!r} occurs {source.count(old)} times in {file}"
         path.write_text(source.replace(old, new))
         command = ["cargo", "test", "--locked", "--offline", "--test", test, "--target-dir", str(target), "--", "--test-threads=4"]
+        # Incremental builds would keep every mutant's object files.
+        env = {**os.environ, "CARGO_INCREMENTAL": "0"}
         try:
-            done = subprocess.run(command, cwd=copy, capture_output=True, text=True, timeout=600)
+            done = subprocess.run(command, cwd=copy, env=env, capture_output=True, text=True, timeout=600)
         except subprocess.TimeoutExpired:
             return ["no end within 600 s"]
     if "could not compile" in done.stderr:
@@ -132,10 +136,8 @@ def run(file, old, new, test, target):
     return sorted(re.findall(r"^test (\S+) \.\.\. FAILED", done.stdout, re.M)) or ["no test ran"]
 
 
-def main():
+def main(target):
     names = sys.argv[1:] or list(MUTANTS)
-    # Kept between runs, inside the ignored target directory.
-    target = HERE / "target" / "mutants"
     # A mutant is caught only by a test that passes without it.
     for test in sorted({MUTANTS[name][3] for name in names}):
         failed = run("src/lib.rs", "pub mod judge;", "pub mod judge;", test, target)
@@ -150,4 +152,5 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    with tempfile.TemporaryDirectory(prefix="mutants-") as build:
+        main(build)
