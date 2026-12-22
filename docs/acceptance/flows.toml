@@ -5081,7 +5081,7 @@ tests = [
 
 [[flows]]
 id = "store_open_refusals"
-outcome = "Following one store from an absent database through creation and successive opens, ordinary open reports StoreMissing before creation, PinMismatch for the wrong repository and SchemaUnsupported with the found version for an unsupported schema."
+outcome = "Following one store from an absent database through creation and successive opens, ordinary open and recovery report StoreMissing before creation and leave an empty directory empty; ordinary open reports PinMismatch for the wrong repository and SchemaUnsupported with the found version for an unsupported schema."
 surface = "library"
 audience = "both"
 phase = "2"

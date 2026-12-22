@@ -62,15 +62,18 @@ fn open_refusals_and_create_cleanup() {
     let path = &directory.0;
     let pin = repo("R1");
     let options = Options::default();
+    // A directory with no store and no lock is left as it was.
     assert!(matches!(
         Store::open(path, pin, options, NO_TIME),
         Err(StoreError::StoreMissing)
     ));
-    let files: Vec<_> = fs::read_dir(path)
-        .unwrap()
-        .map(|f| f.unwrap().file_name())
-        .collect();
-    assert_eq!(files, [".ledger.redb.lock"]);
+    assert!(matches!(
+        Store::recover_derived(path, pin, options),
+        Err(StoreError::StoreMissing)
+    ));
+    assert_eq!(fs::read_dir(path).unwrap().count(), 0);
+    // A creator that stopped before publishing leaves its lock.
+    fs::write(path.join(".ledger.redb.lock"), []).unwrap();
 
     let leftover = path.join(".ledger.redb.0123456789abcdef.tmp");
     let unrelated = path.join(".ledger.redb.0123456789abcdeg.tmp");
