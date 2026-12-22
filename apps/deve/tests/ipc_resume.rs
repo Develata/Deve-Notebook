@@ -645,6 +645,8 @@ fn ipc_subscription_limits() {
         let first = subscribe(&mut sub, &open(Scope::Tree, WINDOW)).await;
         let second = subscribe(&mut sub, &open(Scope::Tree, WINDOW)).await;
         let third = open(Scope::Tree, WINDOW);
+        // Two of the eight streams allowed: only the windows together refuse
+        // this open, and the resume below.
         refused(&mut sub, &third, by_total.clone()).await;
         let (mut other, _) = host.client().await;
         subscribe(&mut other, &open(Scope::Tree, WINDOW)).await;
