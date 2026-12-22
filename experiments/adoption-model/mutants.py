@@ -42,7 +42,7 @@ MUTANTS = {
     # Status and detectors.
     "declined-without-a-receipt": ("src/review.rs", "if adopting.is_empty() {", "if adopting.is_empty() && self.live_declines(p, v).is_empty() {", "controls"),
     "controls-report-disputes": ("src/review.rs", "!matches!(self, Self::R1 | Self::R2)", "!matches!(self, Self::R1)", "controls"),
-    "receipts-newly-adopt-everything": ("src/review.rs", "self.h.adopted(z) - self.h.view(self.h.past(z), MAIN)", "self.h.adopted(z)", "candidates"),
+    "receipts-newly-adopt-everything": ("src/review.rs", "self.h.adopted(z) - self.h.view(self.h.past(z), MAIN)", "self.h.adopted(z)", "rights"),
     "an-old-choice-counts": ("src/review.rs", "self.h.heads(self.approving(v).filter(decides))", "self.approving(v).filter(decides)", "candidates"),
     # `Decline` (C1).
     "declined-text-shows": ("src/judge.rs", "!self.is_declined(Piece { op: c.op, k: c.k }, state)\n                && self", "self", "candidates"),
@@ -65,7 +65,7 @@ MUTANTS = {
     "alarms-see-later-ops": ("src/interference.rs", "v.filter(|o| !review.h.past_plus(o).meets(batch))", "v - batch", "candidates"),
     "insertions-need-one-neighbour": ("src/interference.rs", "after_left.is_some() && after_left == right", "after_left.is_some()", "candidates"),
     "concurrent-undos-unnoticed": ("src/interference.rs", "Kind::Undo { .. } => h.covers_in(o, view).meets(behind),", "Kind::Undo { .. } => false,", "candidates"),
-    "concurrent-deletes-unnoticed": ("src/interference.rs", "Kind::Delete { .. } => h.targets(o).iter().any(|c| hunk.inserted.contains(c)),", "Kind::Delete { .. } => false,", "candidates"),
+    "concurrent-deletes-unnoticed": ("src/interference.rs", "Kind::Delete { .. } => h.targets(o).iter().any(|c| hunk.inserted.contains(c)),", "Kind::Delete { .. } => false,", "default_tiers"),
     "moved-parents-unnoticed": ("src/interference.rs", "moved |= others.tree.get(&at) != Some(old);", "moved |= others.tree.get(&at).is_none();", "default_tiers"),
     "woken-moves-unnoticed": ("src/interference.rs", "found.extend(changed.map(|(&n, _)| Alarm::Node(n)));", "drop(changed);", "default_tiers"),
     # The search.

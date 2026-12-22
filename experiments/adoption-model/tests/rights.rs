@@ -204,3 +204,22 @@ fn the_undo_right_alone_undoes() {
         assert_eq!(restored, Err(Reject::Unauthorized), "{design:?}");
     }
 }
+
+/// A later receipt extends the frontier. Its signer approves what it adds,
+/// and not what was on `MAIN` before (DESIGN.md §5.1).
+#[test]
+fn a_later_receipt_approves_only_what_it_adds() {
+    for design in Design::CANDIDATES {
+        let (mut t, proposed) = proposal(design);
+        let first = part(&t, proposed, 0)[0];
+        let adopted = proposed | adopt(&mut t, design, Q, proposed, B, &[]).expect("a receipt");
+        let late = vec![vec![Splice::One(insert(4, "3"))]];
+        let late = propose(&mut t, design, adopted, (B, DOC), late).expect("a late op");
+        let known = adopted | late.iter().copied().collect();
+        let known = known | adopt(&mut t, design, P, known, B, &[]).expect("a receipt");
+        let review = t.review(design);
+        let who = |p: Piece| Vec::from_iter(review.approvers(p, known).who);
+        assert_eq!(who(first), [Q], "{design:?}");
+        assert_eq!(who(Piece { op: late[0], k: 0 }), [P], "{design:?}");
+    }
+}
