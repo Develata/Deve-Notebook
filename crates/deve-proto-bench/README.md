@@ -634,10 +634,11 @@ into `cases` to avoid duplicating detailed reports.
   hidden target, and times the list since the base (D93): the `Since`
   phase, and apart the `SinceNamed` phase when a refusal needs names.
   Each command must make one list call; a `--merge` commit makes no named
-  call. In the linear history (`rebuild`) the list rebuilds from the base's
-  critical prefix, so a refusal asks for names. The concurrent root
-  (`resident`, two heads) leaves only the empty prefix, so the list rebuilds
-  the whole history, names every run, and a refusal asks for no names.
+  call. The cases are named by what the list does. In `tail` (a linear
+  history) it rebuilds from a critical prefix inside the base, so a refusal
+  asks for names. In `whole` a concurrent root leaves only the empty
+  prefix, so the list rebuilds the whole history, names every run, and a
+  refusal asks for no names.
 - `tables` measures a synthetic signed history, validates answer digests
   across the rebuild, and reports redb table statistics, a single signed
   append’s writes and rebuild writes.

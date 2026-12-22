@@ -187,7 +187,7 @@ pub(super) fn summarize(out: &mut Value, scenario: &str, cases: &[Value]) -> Res
                 json!({"refusal":times(&c["refusal"]), "merge":times(&c["merge"])})
             });
             (
-                "Refusal (diff_since_named) and merge (diff_since) with one hidden target, resident and rebuilt walkers",
+                "Refusal and merge with one hidden target; the list from the empty prefix (whole) or from one inside the base (tail)",
                 "list since the base",
                 // Each child asserts one list in each of its two commands.
                 2 * trials,

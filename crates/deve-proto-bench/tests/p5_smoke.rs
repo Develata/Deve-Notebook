@@ -674,8 +674,8 @@ fn p5_hidden_order_smoke() {
     let v = smoke("hidden_order", &[], None);
     assert_eq!(v["samples"], 16);
     assert_eq!(v["cases"].as_array().unwrap().len(), 8);
-    assert_eq!(case(&v, "resident-8-1")["walker"], "resident");
-    assert_eq!(case(&v, "rebuild-8-1")["walker"], "rebuild");
+    assert_eq!(case(&v, "whole-8-1")["list"], "whole");
+    assert_eq!(case(&v, "tail-8-1")["list"], "tail");
     for c in v["cases"].as_array().unwrap() {
         let timings = &v["timings"][c["case"].as_str().unwrap()];
         for mode in ["merge", "refusal"] {
@@ -689,10 +689,10 @@ fn p5_hidden_order_smoke() {
         assert!(timings["merge"]["named_ns"].is_null());
         assert_eq!(c["merge"]["whole"]["hooks"]["diff_since_named"], 0);
         // The named form's time stands on its own in a refusal that needs
-        // names. In the resident case `diff_since` already rebuilds from the
-        // empty prefix and names every run; a `--merge` commit has none (D93).
+        // names. In `whole` `diff_since` already rebuilds from the empty
+        // prefix and names every run; a `--merge` commit has none (D93).
         let named = &c["refusal"]["phases"]["SinceNamed"];
-        if c["walker"] == "resident" {
+        if c["list"] == "whole" {
             assert!(named.is_null());
             assert_eq!(c["refusal"]["whole"]["hooks"]["diff_since_named"], 0);
             continue;
