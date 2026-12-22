@@ -158,6 +158,7 @@ impl Server<'_> {
                     let conn = next;
                     let (tx, inbox) = server::channel();
                     let inbox = inbox.with_tip(self.worker.tip.clone());
+                    let opening = Some(tx.clone());
                     queue.send(Job::Register {
                         conn,
                         tx,
@@ -168,6 +169,8 @@ impl Server<'_> {
                         queue: queue.clone(),
                         closed: false,
                         binding: self.worker.binding,
+                        hello: self.worker.hello.clone(),
+                        opening,
                     };
                     self.log.event(Event::Connected(conn));
                     tasks.spawn_local(async move {

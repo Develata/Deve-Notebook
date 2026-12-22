@@ -208,6 +208,7 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
     }
     config.limits.whole_text = engine.accepts_whole_text();
     let admission = admit(&config)?;
+    let session = engine.open_session(host_key).map_err(store_failure)?;
     hooks.reached(Point::EngineBuilt);
     let log = match Log::open(&dir, &name) {
         Ok(log) => log,
@@ -225,7 +226,7 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
         #[cfg(feature = "testkit")]
         scope: env.engine_scope,
     };
-    let mut worker = Worker::start(engine, host_key, &config, instance, services)
+    let mut worker = Worker::start(engine, session, host_key, &config, instance, services)
         .map_err(|e| io_failure("Worker::start", e))?;
     let remove = |meta: Option<&std::fs::Metadata>| match meta {
         Some(meta) => endpoint::remove_if_same(&path, meta.dev(), meta.ino()),

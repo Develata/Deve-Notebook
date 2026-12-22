@@ -57,7 +57,8 @@ pub(super) enum Job {
         tx: Sender,
         guard: CodecGuard,
     },
-    Open(u64, Ticket),
+    /// The session `hello` was answered with, which the connection keeps.
+    Open(u64, Session),
     Bind(u64, Ticket, SignerKey),
     Status(u64, Ticket),
     RequestStatus(u64, Ticket, RequestStatus),
@@ -128,6 +129,9 @@ pub(super) struct Services {
     pub scope: Option<super::EngineScope>,
 }
 
+/// What `hello` is answered with.
+pub(super) type Opening = Result<Session, ErrorCode>;
+
 pub(super) struct Worker {
     pub queue: Queue,
     /// Carries the code of the cause that stops the host.
@@ -135,12 +139,18 @@ pub(super) struct Worker {
     pub binding: Binding,
     /// The last commit's number, which wakes streams that have caught up.
     pub tip: watch::Receiver<u64>,
+    /// The host key's session as of the last commit, or why the store stopped.
+    /// `hello` is answered from it without the engine's thread, which a write
+    /// may hold for minutes.
+    pub hello: watch::Receiver<Opening>,
     thread: thread::JoinHandle<Result<(), StoreError>>,
 }
 
 impl Worker {
+    /// `session` is the host key's, as `engine` opens it now.
     pub fn start(
         engine: Engine,
+        session: Session,
         host: SignerKey,
         config: &Config,
         instance: &[u8],
@@ -164,6 +174,7 @@ impl Worker {
             generation: position.generation,
         };
         let (tip, seen) = watch::channel(position.number);
+        let (opening, hello) = watch::channel(Ok(session));
         let snapshot_bytes = config.limits.wire.snapshot_bytes;
         let units = config.reads.units.view;
         let queue = Queue {
@@ -183,6 +194,7 @@ impl Worker {
                     reads,
                     binding,
                     tip,
+                    opening,
                     snapshot_bytes,
                     units,
                     clock,
@@ -218,6 +230,7 @@ impl Worker {
             stopped,
             binding,
             tip: seen,
+            hello,
             thread,
         })
     }
@@ -263,7 +276,7 @@ impl Client {
                 Point::Close(self.conn)
             }
             Completion::Bound(_) => Point::Bound(self.conn),
-            Completion::Opened(..) => Point::SessionOpened,
+            Completion::Opened(..) => unreachable!("hello is answered on the I/O thread"),
         };
         match self.tx.send(completion) {
             Ok(()) => hooks.reached(point),
@@ -280,6 +293,7 @@ struct Writer {
     reads: Reads,
     binding: Binding,
     tip: watch::Sender<u64>,
+    opening: watch::Sender<Opening>,
     snapshot_bytes: u64,
     units: usize,
     engine: Engine,
@@ -309,9 +323,7 @@ impl Writer {
                 let job = client.jobs.pop_front().unwrap();
                 let reply = self.perform(&mut client, job);
                 self.ring.push_back(client);
-                let tip = self.engine.delivery_position().number;
-                self.tip
-                    .send_if_modified(|seen| std::mem::replace(seen, tip) != tip);
+                self.publish();
                 // A stop or disconnect may have arrived during the store call.
                 // Observe it before handing the answer to the driver.
                 let id = self.ring.back().unwrap().conn;
@@ -331,6 +343,24 @@ impl Writer {
             let Ok(job) = self.rx.recv() else { return };
             if !self.receive(job) {
                 return;
+            }
+        }
+    }
+
+    /// After a commit: wake the streams, and read the host key's session
+    /// again, since only a commit changes its grants. It happens before the
+    /// job's answer, so a client that has the answer finds the new session.
+    fn publish(&mut self) {
+        let tip = self.engine.delivery_position().number;
+        let committed = self
+            .tip
+            .send_if_modified(|seen| std::mem::replace(seen, tip) != tip);
+        if committed && self.failure.is_none() {
+            match self.engine.open_session(self.host) {
+                Ok(session) => {
+                    let _ = self.opening.send_replace(Ok(session));
+                }
+                Err(error) => self.fail(error),
             }
         }
     }
@@ -371,8 +401,12 @@ impl Writer {
                 }
             }
             Job::Shutdown => return false,
-            Job::Open(id, _)
-            | Job::Status(id, _)
+            // No job of this connection can be ahead of it.
+            Job::Open(id, session) => {
+                self.client(id).session = Some(session);
+                self.hooks.reached(Point::SessionOpened);
+            }
+            Job::Status(id, _)
             | Job::RequestStatus(id, ..)
             | Job::RequestDetail(id, ..)
             | Job::Bind(id, ..)
@@ -434,6 +468,7 @@ impl Writer {
 
     fn fail(&mut self, error: StoreError) {
         self.failure = Some(error);
+        let _ = self.opening.send_replace(Err(self.cause()));
         let _ = self.stop.take().unwrap().send(self.cause().name());
     }
 
@@ -465,7 +500,6 @@ impl Writer {
             | Job::FrontierFinish(_, t, _)
             | Job::Resume(_, t, _)
             | Job::Write { ticket: t, .. }
-            | Job::Open(_, t)
             | Job::Bind(_, t, _)
             | Job::Status(_, t)
                 if self.failure.is_some() =>
@@ -580,13 +614,6 @@ impl Writer {
                     Err(e) => (ticket, e),
                 }
             }
-            Job::Open(_, t) => match self.engine.open_session(self.host) {
-                Ok(session) => {
-                    c.session = Some(session);
-                    return Completion::Opened(t, session.author());
-                }
-                Err(e) => (t, e),
-            },
             Job::Bind(_, t, key) => {
                 if key == self.host {
                     return Completion::Bound(t);
@@ -651,7 +678,7 @@ impl Writer {
     }
 }
 
-fn answer(ticket: Ticket, reply: Result<&Reply<'_>, &Error<'_>>) -> Completion {
+pub(super) fn answer(ticket: Ticket, reply: Result<&Reply<'_>, &Error<'_>>) -> Completion {
     // All three write replies encode identically. Check the variant before JSON erases it.
     #[cfg(test)]
     if let (Some(Method::WriteFinish), Ok(result)) = (ticket.method(), reply) {
