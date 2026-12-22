@@ -5859,9 +5859,10 @@ due = "P6"
 spec = "docs/work/2.md#Decisions needed (owner)"
 quote = "one shared table of wire examples is checked by both adapters"
 covers = ["S2", "JSON"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_wire", test = "ipc_wire_examples" }]
 
 [[flows]]
 id = "ipc_frontier_ref_issued"
