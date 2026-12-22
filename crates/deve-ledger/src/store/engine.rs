@@ -10,6 +10,7 @@ use super::lifecycle::Versions;
 use super::probes::{Context, GrantCache, decode_kept, dependencies, kept_body};
 use super::replay::IndexedReplayPast;
 use super::{Clock, DeliveryBudget, Limits, Result, StoreError};
+use crate::crypto::AcceptedKeys;
 use crate::decode::AdmittedRow;
 use crate::rules::{self, kernel_rejection};
 use crate::{Decoded, Frame, Hold, Level, Response, State, check_binding, parse_frame, verify_op};
@@ -777,10 +778,12 @@ pub(super) fn log<T: ReadableTable<Key, Value>>(
     replay: impl FnMut(AdmittedRow) -> Result<()>,
 ) -> Result<()> {
     let scan = || {
+        // One log's memory: no other scan sees a key this one accepted.
+        let mut signers = AcceptedKeys::default();
         scan_log(
             rows,
             target,
-            |value| versions.stored_admitted(kept_body(value)?),
+            |value| versions.stored_admitted(kept_body(value)?, |key| signers.accept(key)),
             replay,
         )
     };

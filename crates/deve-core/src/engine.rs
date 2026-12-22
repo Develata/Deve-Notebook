@@ -1,6 +1,6 @@
 //! The repository's single writer and its product read handle.
 
-use crate::cache::{ViewWork, Views};
+use crate::cache::{Loads, ViewWork, Views};
 use crate::{CommandAnswer, CommandError, DeviceSigner, Scope, Session, Subscription, command};
 use deve_ledger::store::codec::RequestKey;
 use deve_ledger::store::{
@@ -201,12 +201,15 @@ impl Engine {
             request_id,
         };
         let mut defect = None;
+        let mut kept = None;
         let settlement =
             self.store
                 .settle_command(key, request.repo, request.digest(), &|| now, |cut| {
-                    builder.prepare(
+                    let loads = Loads::default();
+                    let prepared = builder.prepare(
                         &cut,
                         &self.views,
+                        &loads,
                         command::Call {
                             limits: self.edit_limits,
                             #[cfg(feature = "testkit")]
@@ -218,10 +221,18 @@ impl Engine {
                             now,
                         },
                         &mut defect,
-                    )
+                    );
+                    // Only views the cache will keep outlive `prepare`.
+                    kept = Some(loads.kept());
+                    prepared
                 })?;
         if let Some(defect) = defect {
             return Err(CommandError::BuilderDefect(defect.0));
+        }
+        // Every answer that reaches here changed nothing before this
+        // commit, whose update then advances the views kept at its cut.
+        if let Some(kept) = kept {
+            self.views.keep(kept);
         }
         Ok(CommandAnswer::Settled(self.finish_command(settlement)?))
     }
@@ -363,6 +374,12 @@ impl Engine {
     /// it was refused before them, or if recording is not armed.
     pub fn test_take_splices(&mut self) -> Option<crate::command::Normalized> {
         crate::command::NORMALIZED.take()
+    }
+
+    /// Views that commands on this thread loaded and that are still alive
+    /// outside the view cache.
+    pub fn test_command_views_held() -> usize {
+        crate::cache::held()
     }
 
     /// Index reads made at the writer's cuts so far.

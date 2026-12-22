@@ -36,6 +36,7 @@ counters! {
     stored_grants,
     signatures,
     verifications,
+    key_checks,
     trie_nodes,
     read_bodies,
     parent_heights,

@@ -174,6 +174,7 @@ impl<'a> Context<'a, '_, '_> {
         };
         let warm = self.views.current_tree(base.branch, heads);
         let mut private;
+        let read_only;
         let old;
         let before: &dyn tree::Placements;
         let mut after = None;
@@ -193,13 +194,9 @@ impl<'a> Context<'a, '_, '_> {
                 after = Some(&private);
             }
         } else {
-            before = match warm {
-                Some(t) => t,
-                None => {
-                    private = tree::tree(cut, heads, base.branch)?;
-                    &private
-                }
-            };
+            // Read only, so the cache may keep it.
+            read_only = self.current_tree(base.branch, heads)?;
+            before = &*read_only;
         }
 
         let mut old_paths = HashMap::new();

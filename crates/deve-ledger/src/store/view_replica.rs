@@ -8,7 +8,7 @@ use super::probes::kept_body;
 use super::reach::{FrontierQuery, Index};
 use super::replay::IndexedReplayPast;
 use super::{Admission, CommitInfo, Limits, Reader, Result, StoreError};
-use crate::State;
+use crate::{State, key_is_valid};
 use deve_crdt::ReplayError;
 use deve_crdt::text::{ChangeSink, EgWalkerText, FullOrder};
 use deve_crdt::tree::{MoveTree, TreeEntry, TreeReplica};
@@ -255,7 +255,9 @@ impl Reader {
                     return Err(StoreError::StoreCorrupt("view update header"));
                 }
                 let wire = rows.frame(&entry.id, &record)?;
-                let decoded = self.versions.stored_admitted(kept_body(wire.value())?)?;
+                let decoded = self
+                    .versions
+                    .stored_admitted(kept_body(wire.value())?, key_is_valid)?;
                 if decoded.id != entry.id
                     || decoded.op.target != target
                     || decoded.op.branch != entry.branch
