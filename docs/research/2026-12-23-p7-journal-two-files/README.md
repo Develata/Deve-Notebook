@@ -36,6 +36,14 @@ The third rule was found by the model, not on paper. The fourth was found by the
 - the host judges one request once and answers a second copy with the recorded receipt (S2 §4.3, row `ipc_multipart_race`);
 - `flock` behaves as its manual says.
 
+**Where the checks are switched off,** which the Rust test must not take over unseen:
+
+- once the entry was damaged: `lost`, `material` and `repeat`, since a damaged entry can never be sent;
+- once an outcome was damaged: `half`, for the rest of the run;
+- after `abandon` of a `waiting` or damaged entry: `lost`, `repeat` and `late`, since abandoning withdraws nothing. `gave-up` checks what it may remove.
+
+**Open: the replacement of a damaged file in `rejected/`.** The text gives no method, the model does it by an unlink and a link without an fsync between, and `half` is off there. The Rust test has to settle it.
+
 **What they do not cover:**
 
 - a restore between two orphans: the order is not promised across one (S2 §1.8);
@@ -67,7 +75,7 @@ The third rule was found by the model, not on paper. The fourth was found by the
 ## What a user notices
 
 1. **A result waits for its own action.** Another command that settles an old request still stops and shows it, but no longer consumes it. Until the action is run again, or `request abandon ID`, each write shows one line, and the request's text stays in the private directory, at most 16 MiB.
-2. **A rejected request leaves two files** in `rejected/`, no longer one.
+2. **A rejected request leaves two files** in `rejected/`, no longer one. After a restore there can be more: a second outcome beside the entry, if the request was rejected again with another receipt; or an outcome alone, if the move was cut short and the request committed after the restore.
 3. **`request abandon` also clears a settled request,** after giving its result.
 4. **Nobody waits for another command's recovery.** Before, a suspended CLI could hold up every write to that notebook.
 
@@ -110,7 +118,7 @@ Two rounds by the Antigravity CLI (`gemini-helium-high`, read-only, D94), 2026-1
 
 | # | Finding | What became of it |
 |---|---|---|
-| 1, blocker | The older pair in `rejected/` is unlinked without an fsync between the two files, so a power loss can leave its entry without its outcome | Real, and the replacing itself was wrong: ADR 0024 says that a record stays until the user disposes of it. Now nothing there is replaced. A request has one entry, named by its digest, and one outcome for each judgment, whose name holds its checksum. The model checks that an entry there always has an outcome. No request of the present history was lost in the case. |
+| 1, blocker | The older pair in `rejected/` is unlinked without an fsync between the two files, so a power loss can leave its entry without its outcome | Real, and the replacing itself was wrong: ADR 0024 says that a record stays until the user disposes of it. Now no whole file there is replaced. A request has one entry, named by its digest, and one outcome for each judgment, whose name holds its checksum. The model checks that an entry there always has an outcome. No request of the present history was lost in the case. |
 | 2 | A damaged entry that was filed already: the table and the model differ, and the name to look for is not said | Taken in both |
 | 3 | The promise of the order is wider than what holds | Taken: the text names when an entry is passed, and the model has `abandon` holding the lock |
 | 4 | A batch that is refused a lock may leave the entry open, not settled | Taken |
