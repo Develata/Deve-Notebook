@@ -97,11 +97,15 @@ fn check(entry: bool, answer: Result<WriteAnswer, Error<'static>>) {
                 Reply::Command(a)
             };
             let text = Outgoing::Result("2", &r).to_json();
-            assert!(matches!(client.receive(&text).unwrap(), Response::Result(got) if got == r));
+            assert!(
+                matches!(client.receive(&text).unwrap(), Some(Response::Result(got)) if got == r)
+            );
         }
         Err(error) => {
             let text = Outgoing::Error(Some("2"), &error).to_json();
-            assert!(matches!(client.receive(&text).unwrap(), Response::Error(got) if got == error));
+            assert!(
+                matches!(client.receive(&text).unwrap(), Some(Response::Error(got)) if got == error)
+            );
         }
     }
     assert!(!client.closed());

@@ -1,0 +1,641 @@
+//! The server driver and the client over a duplex: a made-up host answers each
+//! pull with a real push, so the client's staging and credit are under test.
+use deve_model::{
+    ActorId, BranchId, DocId, NodeId, NodeKind, OpId, RepoId, SignerKey,
+    json::{Encode, Outgoing},
+    wire::*,
+};
+use deve_protocol::{
+    client::{Client, Content, Event, Failure, Installable, Response, Session},
+    limits::HostLimits,
+    server::*,
+};
+use std::{borrow::Cow, future::Future, time::Duration};
+use tokio::{sync::watch, time};
+
+fn run(test: impl Future<Output = ()>) {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .unwrap()
+        .block_on(test)
+}
+
+const REPO: RepoId = RepoId([9; 32]);
+const HOST: SignerKey = SignerKey([1; 32]);
+const BRANCH: BranchId = BranchId([0; 16]);
+const AUTHOR: ActorId = ActorId([4; 32]);
+const DOC: DocId = deve_model::NodeId([6; 32]);
+
+fn instance() -> Bytes {
+    Bytes(vec![0xff])
+}
+
+/// A version of one head, or of 65, whose heads are not listed.
+fn version(head: u8, wide: bool) -> Version {
+    let id = OpId([head; 32]);
+    let mut bytes = 1u32.to_be_bytes().to_vec();
+    bytes.extend(id.0);
+    Version {
+        count: if wide { 65 } else { 1 },
+        fingerprint: deve_model::request::record_checksum(&bytes),
+        frontier_ref: [head; 16],
+        heads: (!wide).then(|| vec![id]),
+    }
+}
+
+fn insert(subscription: u32, message: u64, part: u32, text: &str) -> Push<'static> {
+    Push::StreamPart(StreamPart {
+        subscription,
+        message,
+        part,
+        content: ChangeContent::Text(vec![TextChange::Insert(InsertChange {
+            pos: 0,
+            op: OpId([5; 32]),
+            offset: 0,
+            len: text.chars().count() as u32,
+            author: AUTHOR,
+            text: Cow::Owned(text.to_string()),
+        })]),
+    })
+}
+
+fn snapshot_text(subscription: u32, message: u64, text: &str) -> Push<'static> {
+    Push::SnapshotPart(SnapshotPart {
+        subscription,
+        message,
+        part: 0,
+        content: SnapshotContent::Text(TextSlice {
+            text: Cow::Owned(text.to_string()),
+            runs: vec![Run {
+                op: OpId([5; 32]),
+                offset: 0,
+                len: text.chars().count() as u32,
+                author: AUTHOR,
+            }],
+        }),
+    })
+}
+
+/// The host: a snapshot at commit 1, then one insert per commit, in `parts`
+/// parts, up to what the watch says.
+struct Made {
+    tx: Sender,
+    tip: watch::Receiver<u64>,
+    parts: u32,
+    /// The versions of commits over this number list no heads.
+    wide_after: u64,
+    /// What each part of a commit inserts.
+    text: String,
+}
+
+impl Made {
+    fn answer(&self, completion: Completion) {
+        self.tx.send(completion).unwrap();
+    }
+    fn page(&self, pull: Pull) -> Page {
+        let (subscription, message) = (pull.subscription, pull.message);
+        let installs = |at: Position| Some(at.number);
+        let encoded = |push: &Push<'_>| Outgoing::Push(push).to_json();
+        let made = |push: Push<'_>, next, installs| Page::Push {
+            text: encoded(&push),
+            next,
+            installs,
+        };
+        match pull.cursor {
+            Cursor::Open => {
+                let push = Push::SnapshotBegin(SnapshotBegin {
+                    subscription,
+                    message,
+                    version: version(1, false),
+                });
+                let at = Position {
+                    generation: [0; 16],
+                    number: 1,
+                    prefix: [0; 32],
+                };
+                let staged = push.staged_bytes();
+                let next = Cursor::Snapshot {
+                    at,
+                    next: SnapshotNext::Start,
+                    part: 0,
+                    staged,
+                };
+                made(push, next, None)
+            }
+            Cursor::Snapshot {
+                at,
+                next: SnapshotNext::Start,
+                staged,
+                ..
+            } => {
+                let push = snapshot_text(subscription, message, "ab");
+                let next = Cursor::Snapshot {
+                    at,
+                    next: SnapshotNext::End,
+                    part: 1,
+                    staged: staged + push.staged_bytes(),
+                };
+                made(push, next, None)
+            }
+            Cursor::Snapshot {
+                at, part, staged, ..
+            } => {
+                let push = Push::SnapshotEnd(SnapshotEnd {
+                    subscription,
+                    message,
+                    parts: part,
+                    bytes: staged,
+                    cursor: Bytes(vec![at.number as u8]),
+                    fingerprint: version(1, false).fingerprint,
+                });
+                made(push, live(at), installs(at))
+            }
+            Cursor::Live { at, .. } if at.number >= *self.tip.borrow() => Page::Tip(at.number),
+            Cursor::Live {
+                at, part, staged, ..
+            } => {
+                let push = insert(subscription, message, part, &self.text);
+                let after = Position {
+                    number: at.number + 1,
+                    ..at
+                };
+                let staged = staged + push.staged_bytes();
+                let next = if part + 1 < self.parts {
+                    Cursor::Live {
+                        at,
+                        change: u64::from(part) + 1,
+                        scalars: 0,
+                        part: part + 1,
+                        staged,
+                    }
+                } else {
+                    Cursor::CommitEnd {
+                        next: after,
+                        parts: part + 1,
+                        staged,
+                    }
+                };
+                made(push, next, None)
+            }
+            Cursor::CommitEnd { next, parts, .. } => {
+                let push = Push::CommitEnd(CommitEnd {
+                    subscription,
+                    message,
+                    parts,
+                    cursor: Bytes(vec![next.number as u8]),
+                    version: version(next.number as u8, next.number > self.wide_after),
+                });
+                made(push, live(next), installs(next))
+            }
+        }
+    }
+}
+
+fn live(at: Position) -> Cursor {
+    Cursor::Live {
+        at,
+        change: 0,
+        scalars: 0,
+        part: 0,
+        staged: 0,
+    }
+}
+
+impl Host for Made {
+    fn verify(&mut self, _: SignerKey, _: &[u8; 99], _: &Signature) -> bool {
+        false
+    }
+    fn open(&mut self, t: Ticket) {
+        self.answer(Completion::Opened(t, Some(AUTHOR)));
+    }
+    fn bind(&mut self, _: Ticket, _: SignerKey) {
+        unreachable!("no session is switched")
+    }
+    fn call(&mut self, _: Ticket, _: &str, _: Call<'_>) {
+        unreachable!("only the session's own calls are made")
+    }
+    fn pull(&mut self, pull: Pull) {
+        let subscription = pull.subscription;
+        let page = self.page(pull);
+        self.answer(Completion::Page(subscription, page));
+    }
+    fn applied(&mut self, cursor: &Token, _: BranchId, _: StreamScope) -> Option<u64> {
+        cursor.0.first().copied().map(u64::from)
+    }
+    fn finish(&mut self, _: Ticket, _: deve_protocol::parts::Payload) {
+        unreachable!("nothing is uploaded")
+    }
+    fn reply_free(&mut self) {}
+    fn closed(&mut self) {}
+}
+
+async fn connected(
+    parts: u32,
+    wide_after: u64,
+) -> (Client<tokio::io::DuplexStream>, watch::Sender<u64>) {
+    connected_with(parts, wide_after, "c".into()).await
+}
+
+async fn connected_with(
+    parts: u32,
+    wide_after: u64,
+    text: String,
+) -> (Client<tokio::io::DuplexStream>, watch::Sender<u64>) {
+    let limits = HostLimits::default();
+    let (near, far) = tokio::io::duplex(64 * 1024);
+    let admission = Admission::new(limits.clone()).unwrap();
+    let (tx, rx) = channel();
+    let (tip, seen) = watch::channel(1);
+    let host = Made {
+        tx,
+        tip: seen.clone(),
+        parts,
+        wide_after,
+        text,
+    };
+    let context = Context {
+        repo: REPO,
+        instance: instance(),
+        host_key: HOST,
+        root_key: SignerKey([2; 32]),
+        challenge: Bytes32([7; 32]),
+    };
+    let reservation = admission.reserve().unwrap();
+    tokio::spawn(serve(far, reservation, context, host, rx.with_tip(seen)));
+    let mut client = Client::connect(near, &limits, REPO, instance())
+        .await
+        .unwrap();
+    let hello = Call::Hello(Hello {
+        version: 1,
+        client: ClientInfo {
+            name: "t".into(),
+            version: "1".into(),
+        },
+        required_capabilities: Default::default(),
+    });
+    assert!(matches!(
+        client.call(&hello).await.unwrap(),
+        Response::Result(Reply::Hello(_))
+    ));
+    (client, tip)
+}
+
+fn open() -> Call<'static> {
+    Call::StreamOpen(StreamOpen {
+        branch: BRANCH,
+        scope: Scope::Doc(DOC),
+        window_bytes: 2 << 20,
+    })
+}
+
+async fn event(client: &mut Client<tokio::io::DuplexStream>) -> Event {
+    time::timeout(Duration::from_secs(5), client.next_event())
+        .await
+        .expect("an event")
+        .unwrap()
+}
+
+async fn installable(client: &mut Client<tokio::io::DuplexStream>) -> Installable {
+    match event(client).await {
+        Event::Installable(i) => i,
+        other => panic!("{other:?}"),
+    }
+}
+
+async fn install(client: &mut Client<tokio::io::DuplexStream>, done: &Installable) {
+    let reply = client.installed(done).await.unwrap();
+    assert!(
+        matches!(reply, Response::Result(Reply::StreamAck(_))),
+        "{reply:?}"
+    );
+}
+
+async fn quiet(client: &mut Client<tokio::io::DuplexStream>) {
+    let waited = time::timeout(Duration::from_secs(5), client.next_event()).await;
+    assert!(waited.is_err(), "{waited:?}");
+}
+
+#[test]
+fn a_snapshot_and_each_commit_come_whole_and_in_order() {
+    run(async {
+        let (mut client, tip) = connected(3, u64::MAX).await;
+        client.call(&open()).await.unwrap();
+        let snapshot = installable(&mut client).await;
+        assert_eq!((snapshot.subscription, snapshot.message), (1, 3));
+        assert_eq!(snapshot.version, version(1, false));
+        let Content::Snapshot(parts) = &snapshot.content else {
+            panic!("{snapshot:?}")
+        };
+        assert!(matches!(&parts[..], [SnapshotContent::Text(t)] if t.text == "ab"));
+        install(&mut client, &snapshot).await;
+        quiet(&mut client).await;
+        tip.send(3).unwrap();
+        for (number, message) in [(2u8, 7), (3, 11)] {
+            let commit = installable(&mut client).await;
+            assert_eq!((commit.message, commit.cursor.0[0]), (message, number));
+            let Content::Commit(parts) = &commit.content else {
+                panic!("{commit:?}")
+            };
+            assert_eq!(parts.len(), 3);
+            install(&mut client, &commit).await;
+        }
+        // Nothing comes after the close.
+        let close = Call::StreamClose(StreamClose { subscription: 1 });
+        client.call(&close).await.unwrap();
+        tip.send(4).unwrap();
+        quiet(&mut client).await;
+        client.call(&open()).await.unwrap();
+        assert_eq!(installable(&mut client).await.subscription, 2);
+    });
+}
+
+#[test]
+fn a_version_without_heads_holds_credit_until_it_is_installed() {
+    run(async {
+        // Commits of one part each, two of which fill the window. Versions of
+        // commit 3 and later list no heads.
+        let (mut client, tip) = connected_with(1, 2, "x".repeat(900 << 10)).await;
+        client.call(&open()).await.unwrap();
+        let snapshot = installable(&mut client).await;
+        install(&mut client, &snapshot).await;
+        tip.send(10).unwrap();
+        // Credit for parts comes back, up to the end of commit 3: two more
+        // commits arrive past it, and no third.
+        let mut held = Vec::new();
+        for number in 2u8..=5 {
+            let commit = installable(&mut client).await;
+            assert_eq!(commit.cursor.0[0], number);
+            held.push(commit);
+        }
+        still(&mut client).await;
+        // An ack built by hand may name an older cursor than what it consumes:
+        // it lifts no hold.
+        let by_hand = Call::StreamAck(StreamAck {
+            subscription: 1,
+            consumed_message: held[1].message,
+            applied_cursor: Some(held[0].cursor.clone()),
+        });
+        let reply = client.call(&by_hand).await.unwrap();
+        assert!(matches!(reply, Response::Result(Reply::StreamAck(_))));
+        still(&mut client).await;
+        // Installing commit 3 frees only up to the end of commit 4, which also
+        // waits for its heads.
+        install(&mut client, &held[0]).await;
+        still(&mut client).await;
+        install(&mut client, &held[1]).await;
+        assert_eq!(installable(&mut client).await.cursor.0[0], 6);
+        still(&mut client).await;
+        install(&mut client, &held[2]).await;
+        assert_eq!(installable(&mut client).await.cursor.0[0], 7);
+        still(&mut client).await;
+    });
+}
+
+/// Nothing more for a while.
+async fn still(client: &mut Client<tokio::io::DuplexStream>) {
+    let waited = time::timeout(Duration::from_secs(1), client.next_event()).await;
+    assert!(waited.is_err(), "another event");
+}
+
+#[test]
+fn a_part_is_never_empty_and_is_of_its_streams_kind() {
+    let node = SnapshotContent::Tree(vec![Node {
+        id: NodeId([1; 32]),
+        parent: NodeId::ROOT,
+        name: "n".into(),
+        kind: NodeKind::Dir,
+    }]);
+    let empty = SnapshotContent::Text(TextSlice {
+        text: "".into(),
+        runs: Vec::new(),
+    });
+    // The stream is of a document.
+    for content in [node, empty] {
+        let mut s = subscribed();
+        let begin = Push::SnapshotBegin(SnapshotBegin {
+            subscription: 1,
+            message: 1,
+            version: version(1, false),
+        });
+        feed(&mut s, &begin).unwrap();
+        let part = Push::SnapshotPart(SnapshotPart {
+            subscription: 1,
+            message: 2,
+            part: 0,
+            content,
+        });
+        assert!(feed(&mut s, &part).is_err() && s.closed());
+    }
+    // The same of a commit's part.
+    let tree = ChangeContent::Tree(vec![TreeChange {
+        id: NodeId([1; 32]),
+        kind: NodeKind::Dir,
+        before: None,
+        after: Some(Placement {
+            parent: NodeId::ROOT,
+            name: "n".into(),
+        }),
+    }]);
+    for content in [tree, ChangeContent::Text(Vec::new())] {
+        let mut s = subscribed();
+        let begin = Push::SnapshotBegin(SnapshotBegin {
+            subscription: 1,
+            message: 1,
+            version: version(1, false),
+        });
+        feed(&mut s, &begin).unwrap();
+        let end = Push::SnapshotEnd(SnapshotEnd {
+            subscription: 1,
+            message: 2,
+            parts: 0,
+            bytes: begin.staged_bytes(),
+            cursor: Bytes(vec![1]),
+            fingerprint: version(1, false).fingerprint,
+        });
+        feed(&mut s, &end).unwrap();
+        let part = Push::StreamPart(StreamPart {
+            subscription: 1,
+            message: 3,
+            part: 0,
+            content,
+        });
+        assert!(feed(&mut s, &part).is_err() && s.closed());
+    }
+}
+
+#[test]
+fn installing_in_order_is_accepted_when_heads_are_not_listed() {
+    run(async {
+        // Versions of commit 3 and later list no heads.
+        let (mut client, tip) = connected(1, 2).await;
+        client.call(&open()).await.unwrap();
+        let snapshot = installable(&mut client).await;
+        // Not installed yet, and the next commits still arrive.
+        tip.send(4).unwrap();
+        let second = installable(&mut client).await;
+        let third = installable(&mut client).await;
+        assert_eq!(third.version, version(3, true));
+        let fourth = installable(&mut client).await;
+        // Installing in order is accepted: each cursor is still installable.
+        for done in [&snapshot, &second, &third, &fourth] {
+            install(&mut client, done).await;
+        }
+    });
+}
+
+/// A client session that has opened subscription 1.
+fn subscribed() -> Session {
+    let mut s = Session::new(REPO, instance());
+    let hello = Call::Hello(Hello {
+        version: 1,
+        client: ClientInfo {
+            name: "t".into(),
+            version: "1".into(),
+        },
+        required_capabilities: Default::default(),
+    });
+    s.start(&hello).unwrap();
+    let greeting = Reply::Hello(HelloResult {
+        repo: REPO,
+        instance: instance(),
+        host_key: HOST,
+        author: None,
+        challenge: Bytes32([7; 32]),
+        version: 1,
+        capabilities: Default::default(),
+        limits: HostLimits::default().wire,
+    });
+    s.receive(&Outgoing::Result("1", &greeting).to_json())
+        .unwrap();
+    s.start(&open()).unwrap();
+    let granted = Reply::StreamOpen(Subscription {
+        subscription: 1,
+        window_bytes: 2 << 20,
+    });
+    s.receive(&Outgoing::Result("2", &granted).to_json())
+        .unwrap();
+    s
+}
+
+fn feed(s: &mut Session, push: &Push<'_>) -> Result<(), Failure> {
+    s.receive(&Outgoing::Push(push).to_json())
+        .map(|reply| assert!(reply.is_none()))
+}
+
+#[test]
+fn a_push_that_disagrees_with_what_was_staged_closes_the_session() {
+    let begin = || {
+        Push::SnapshotBegin(SnapshotBegin {
+            subscription: 1,
+            message: 1,
+            version: version(1, false),
+        })
+    };
+    let part = || snapshot_text(1, 2, "ab");
+    let bytes = begin().staged_bytes() + part().staged_bytes();
+    let end = |parts, bytes, fingerprint| {
+        Push::SnapshotEnd(SnapshotEnd {
+            subscription: 1,
+            message: 3,
+            parts,
+            bytes,
+            cursor: Bytes(vec![1]),
+            fingerprint,
+        })
+    };
+    let good = version(1, false).fingerprint;
+
+    let mut s = subscribed();
+    for push in [begin(), part(), end(1, bytes, good)] {
+        feed(&mut s, &push).unwrap();
+    }
+    assert!(matches!(s.event(), Some(Event::Installable(_))));
+
+    for (parts, staged, fingerprint) in
+        [(2, bytes, good), (1, bytes + 1, good), (1, bytes, [0; 32])]
+    {
+        let mut s = subscribed();
+        feed(&mut s, &begin()).unwrap();
+        feed(&mut s, &part()).unwrap();
+        assert!(feed(&mut s, &end(parts, staged, fingerprint)).is_err());
+        assert!(s.closed());
+        assert!(s.event().is_none());
+    }
+
+    let other = |push: Push<'static>| {
+        let mut s = subscribed();
+        feed(&mut s, &begin()).unwrap();
+        assert!(feed(&mut s, &push).is_err(), "{push:?}");
+        assert!(s.closed());
+    };
+    other(snapshot_text(1, 3, "ab")); // a message skipped
+    other(snapshot_text(2, 2, "ab")); // no such subscription
+    other(insert(1, 2, 0, "c")); // a commit inside a snapshot
+    let Push::SnapshotPart(mut later) = part() else {
+        unreachable!()
+    };
+    later.part = 1;
+    other(Push::SnapshotPart(later));
+    let Push::SnapshotPart(mut short) = part() else {
+        unreachable!()
+    };
+    let SnapshotContent::Text(text) = &mut short.content else {
+        unreachable!()
+    };
+    text.runs[0].len = 1;
+    other(Push::SnapshotPart(short));
+}
+
+#[test]
+fn a_staged_size_over_the_limit_closes_the_session() {
+    let mut s = subscribed();
+    let begin = Push::SnapshotBegin(SnapshotBegin {
+        subscription: 1,
+        message: 1,
+        version: version(1, false),
+    });
+    feed(&mut s, &begin).unwrap();
+    // Parts of a quarter of the limit each: the staging is cut off, not grown.
+    let quarter = "x".repeat(HostLimits::default().wire.snapshot_bytes as usize / 64);
+    let mut refused = false;
+    for message in 2..100 {
+        let Push::SnapshotPart(mut part) = snapshot_text(1, message, &quarter) else {
+            unreachable!()
+        };
+        part.part = (message - 2) as u32;
+        if feed(&mut s, &Push::SnapshotPart(part)).is_err() {
+            refused = true;
+            break;
+        }
+    }
+    assert!(refused && s.closed());
+}
+
+#[test]
+fn a_reset_drops_what_was_staged() {
+    let mut s = subscribed();
+    let begin = Push::SnapshotBegin(SnapshotBegin {
+        subscription: 1,
+        message: 1,
+        version: version(1, false),
+    });
+    feed(&mut s, &begin).unwrap();
+    let reset = Push::StreamReset(StreamReset {
+        subscription: 1,
+        message: 2,
+        code: ErrorCode::SnapshotTooLarge,
+        detail: SnapshotLimit { limit: Some(77) },
+    });
+    feed(&mut s, &reset).unwrap();
+    assert_eq!(
+        s.event(),
+        Some(Event::Reset {
+            subscription: 1,
+            code: ErrorCode::SnapshotTooLarge,
+            limit: Some(77),
+        })
+    );
+    assert!(feed(&mut s, &snapshot_text(1, 3, "ab")).is_err());
+}

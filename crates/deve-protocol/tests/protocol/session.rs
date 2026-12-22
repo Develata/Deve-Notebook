@@ -450,7 +450,7 @@ fn slots_and_ids() {
     assert_eq!(s.host_mut().free, 1);
     error(reply(&mut s), "ParseError");
     assert!(s.reply(b).is_ok());
-    send(&mut s, &msg("a", "stream.close", json!({"subscription":1})));
+    send(&mut s, &msg("a", "repo.status", json!({})));
     assert_eq!(s.host_mut().jobs.pop().unwrap().id(), "a");
     assert_eq!(reply(&mut s)["id"], "b");
     assert_eq!(s.host_mut().free, 2);

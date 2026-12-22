@@ -3,6 +3,7 @@ use super::{
     engine::{HostClock, Worker},
     log::{Event, Log},
     serve, signals,
+    stream::MIN_WINDOW_BYTES,
 };
 use crate::{
     device::{DeviceKey, KeyStore},
@@ -65,6 +66,16 @@ fn check_limits(limits: &HostLimits) -> Result<(), RunError> {
             format_args!(
                 "message_bytes {} is below the {MIN_MESSAGE_BYTES} a receipt needs",
                 limits.wire.message_bytes
+            ),
+        ));
+    }
+    let (least, most) = (limits.wire.window_min_bytes, limits.window_max_bytes);
+    if least < MIN_WINDOW_BYTES || most < least {
+        return Err(local_failure(
+            "limits",
+            format_args!(
+                "windows of {least} to {most} bytes: the least must be at least the \
+                 {MIN_WINDOW_BYTES} one push needs and no more than the most"
             ),
         ));
     }
@@ -172,7 +183,6 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
         challenge: Bytes32([0; 32]),
     };
     let (stop, _waiter) = signals::start(env.stop).map_err(|e| io_failure("signals::start", e))?;
-    // No optional resident views until a method needs them.
     let clock: HostClock = env.clock.into();
     let command_clock = clock.clone();
     #[cfg(feature = "testkit")]
@@ -185,7 +195,7 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
     let mut engine = Engine::new(
         store,
         &store_dir,
-        0,
+        config.view_budget,
         signer,
         Box::new(move || command_clock()),
     )
@@ -207,8 +217,17 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
         }
     };
     let reports = Some(log.clone());
-    let mut worker = Worker::start(engine, host_key, &config, clock, hooks.clone(), reports)
-        .map_err(|e| io_failure("Worker::start", e))?;
+    let instance = &context.instance.0;
+    let mut worker = Worker::start(
+        engine,
+        host_key,
+        &config,
+        instance,
+        clock,
+        hooks.clone(),
+        reports,
+    )
+    .map_err(|e| io_failure("Worker::start", e))?;
     let remove = |meta: Option<&std::fs::Metadata>| match meta {
         Some(meta) => endpoint::remove_if_same(&path, meta.dev(), meta.ino()),
         None => Ok(false),
@@ -323,6 +342,29 @@ mod tests {
         };
         assert_eq!(report, failure(Code::StoreIo));
         assert!(cause.starts_with("limits: message_bytes"), "{cause}");
+    }
+
+    #[test]
+    fn windows_must_hold_one_push_and_be_ordered() {
+        let with = |least, most| {
+            let mut limits = HostLimits::default();
+            limits.wire.window_min_bytes = least;
+            limits.window_max_bytes = most;
+            check_limits(&limits)
+        };
+        assert!(with(MIN_WINDOW_BYTES, MIN_WINDOW_BYTES).is_ok());
+        for (least, most) in [
+            (MIN_WINDOW_BYTES - 1, MIN_WINDOW_BYTES),
+            (MIN_WINDOW_BYTES + 1, MIN_WINDOW_BYTES),
+        ] {
+            let Err(RunError::Start {
+                cause: Some(cause), ..
+            }) = with(least, most)
+            else {
+                panic!("windows of {least} to {most} bytes were accepted")
+            };
+            assert!(cause.starts_with("limits: windows"), "{cause}");
+        }
     }
 
     #[test]

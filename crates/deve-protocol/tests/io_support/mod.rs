@@ -54,6 +54,17 @@ impl Host for Fake {
     fn finish(&mut self, t: Ticket, p: Payload) {
         self.0.try_send(Job::Finish(t, p)).unwrap();
     }
+    fn pull(&mut self, _: deve_protocol::server::Pull) {
+        unreachable!("these tests open no stream");
+    }
+    fn applied(
+        &mut self,
+        _: &deve_model::wire::Token,
+        _: deve_model::BranchId,
+        _: deve_protocol::server::StreamScope,
+    ) -> Option<u64> {
+        None
+    }
     fn reply_free(&mut self) {
         self.0.try_send(Job::Free).unwrap();
     }

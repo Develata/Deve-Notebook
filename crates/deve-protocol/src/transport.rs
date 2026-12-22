@@ -250,6 +250,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
     pub async fn exchange(&mut self, request: String) -> Result<Text, Error> {
         self.text(request)?;
         self.drained().await?;
+        self.message().await
+    }
+    /// The next text message. Cancelling loses nothing.
+    pub async fn message(&mut self) -> Result<Text, Error> {
         loop {
             let event = std::future::poll_fn(|cx| {
                 self.check()?;

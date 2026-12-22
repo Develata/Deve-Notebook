@@ -1,10 +1,9 @@
 //! Real worker and protocol driver over in-memory byte streams.
 mod finish;
-#[path = "../../../tests/common/grant.rs"]
-mod grant;
 mod requests;
 
 use super::*;
+use crate::host::test_grant as grant;
 use crate::{
     device::{DeviceKey, Domain, KeyStore},
     host::{MissingLimits, answer::Connection},
@@ -107,7 +106,8 @@ impl Db {
 
     fn start(&self, engine: Engine, clock: HostClock, hooks: Arc<dyn Hooks>) -> Worker {
         let host = self.context.host_key;
-        Worker::start(engine, host, &self.config, clock, hooks, None).unwrap()
+        let instance = &self.context.instance.0;
+        Worker::start(engine, host, &self.config, instance, clock, hooks, None).unwrap()
     }
 
     fn worker(&self) -> Worker {
@@ -168,6 +168,7 @@ impl Db {
             conn,
             queue,
             closed: false,
+            binding: worker.binding,
         };
         let driver = tokio::task::spawn_local(server::serve(
             server_io,
@@ -403,6 +404,11 @@ fn arrival_order_before_lookup() {
         conn: 1,
         queue,
         closed: false,
+        binding: Binding {
+            instance_hash: [0; 32],
+            repo: db.config.repo,
+            generation: [0; 16],
+        },
     };
     let reservation = Admission::new(Default::default())
         .unwrap()

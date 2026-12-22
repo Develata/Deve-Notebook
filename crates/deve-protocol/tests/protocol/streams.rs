@@ -1,0 +1,351 @@
+//! Subscriptions as the session alone keeps them: the host's pages are made up,
+//! so only numbering, credit, acknowledgements and order are under test.
+use super::*;
+use deve_model::BranchId;
+
+fn streams(subscriptions: u32, window_total_bytes: u64) -> S {
+    let limits = HostLimits {
+        subscriptions,
+        window_max_bytes: 2048,
+        window_total_bytes,
+        ..limits()
+    };
+    ready(&Admission::new(limits).unwrap())
+}
+fn opening(window: u32) -> Value {
+    json!({"branch":"00".repeat(16),"scope":"tree","window_bytes":window})
+}
+fn open(s: &mut S, window: u32) -> Value {
+    local(s, "stream.open", opening(window))["result"].clone()
+}
+fn pulls(s: &mut S) -> Vec<Pull> {
+    std::mem::take(&mut s.host_mut().pulls)
+}
+fn pulled(s: &mut S) -> Pull {
+    let mut pulls = pulls(s);
+    assert_eq!(pulls.len(), 1, "{pulls:?}");
+    pulls.remove(0)
+}
+fn at(number: u64) -> Position {
+    Position {
+        generation: [1; 16],
+        number,
+        prefix: [2; 32],
+    }
+}
+fn snapshot(number: u64) -> Cursor {
+    Cursor::Snapshot {
+        at: at(number),
+        next: SnapshotNext::End,
+        part: 0,
+        staged: 0,
+    }
+}
+fn live(number: u64) -> Cursor {
+    Cursor::Live {
+        at: at(number),
+        change: 0,
+        scalars: 0,
+        part: 0,
+        staged: 0,
+    }
+}
+/// The host's page: `len` bytes, after which the stream stands at `next`.
+fn give(s: &mut S, id: u32, len: usize, next: Cursor, installs: Option<u64>) {
+    let text = "x".repeat(len);
+    s.page(
+        id,
+        Page::Push {
+            text,
+            next,
+            installs,
+        },
+    );
+}
+fn sent(s: &mut S) -> usize {
+    s.take_push().expect("a push").len()
+}
+fn pushed(s: &mut S) -> Value {
+    serde_json::from_str(&s.take_push().expect("a push")).unwrap()
+}
+fn ack(s: &mut S, id: u32, consumed: u64, cursor: Option<u8>) -> Value {
+    let mut params = json!({"subscription":id,"consumed_message":consumed.to_string()});
+    if let Some(n) = cursor {
+        params["applied_cursor"] = serde_json::from_str(&Bytes(vec![n]).to_json()).unwrap();
+    }
+    local(s, "stream.ack", params)
+}
+fn close(s: &mut S, id: u32) -> Value {
+    local(s, "stream.close", json!({"subscription":id}))
+}
+fn ok(v: Value) {
+    assert_eq!(v["result"], json!({}), "{v}");
+}
+
+#[test]
+fn a_subscription_takes_a_slot_and_its_window_from_the_total() {
+    let mut s = streams(2, 3000);
+    // A window over the host's maximum is lowered to it.
+    assert_eq!(
+        open(&mut s, 5000),
+        json!({"subscription":1,"window_bytes":2048})
+    );
+    let first = pulled(&mut s);
+    assert_eq!(
+        (first.cursor, first.message, first.room),
+        (Cursor::Open, 1, 1024)
+    );
+    // It is not lowered to what is left of the total.
+    refused(
+        &mut s,
+        "stream.open",
+        opening(1024),
+        "ResourceExhausted:Subscriptions",
+    );
+    ok(close(&mut s, 1));
+    assert_eq!(open(&mut s, 1024)["subscription"], 2);
+    assert_eq!(open(&mut s, 1500)["subscription"], 3);
+    ok(close(&mut s, 3));
+    assert_eq!(open(&mut s, 1024)["subscription"], 4);
+    refused(
+        &mut s,
+        "stream.open",
+        opening(1024),
+        "ResourceExhausted:Subscriptions",
+    );
+    let detail = refused(&mut s, "stream.open", opening(1023), "InvalidParams");
+    assert_eq!(detail, json!({"field":"window_bytes","rule":"Value"}));
+    for method in ["stream.ack", "stream.close"] {
+        for id in [0, 5] {
+            let mut params = json!({"subscription":id});
+            if method == "stream.ack" {
+                params["consumed_message"] = json!("0");
+            }
+            let detail = refused(&mut s, method, params, "InvalidParams");
+            assert_eq!(detail, json!({"field":"subscription","rule":"Value"}));
+        }
+    }
+    // An ended subscription is not an unknown one.
+    ok(close(&mut s, 3));
+    ok(ack(&mut s, 3, 9, Some(9)));
+}
+
+#[test]
+fn a_page_is_asked_for_once_and_sent_only_within_the_credit() {
+    let mut s = streams(2, 4096);
+    open(&mut s, 1500);
+    assert_eq!(pulled(&mut s).message, 1);
+    // Nothing more is asked while that page is being built.
+    ok(ack(&mut s, 1, 0, None));
+    assert!(pulls(&mut s).is_empty());
+    give(&mut s, 1, 1000, snapshot(4), None);
+    assert_eq!(s.host_mut().free, 1);
+    // Nor while it waits for the transport.
+    assert!(pulls(&mut s).is_empty());
+    assert_eq!(sent(&mut s), 1000);
+    let second = pulled(&mut s);
+    assert_eq!((second.message, second.cursor), (2, snapshot(4)));
+    // 500 bytes of credit remain: the page is dropped, and asked for again only
+    // once it fits.
+    give(&mut s, 1, 600, live(4), Some(4));
+    assert!(s.take_push().is_none());
+    assert!(pulls(&mut s).is_empty());
+    let detail = error(ack(&mut s, 1, 2, None), "InvalidAck");
+    assert_eq!(detail, json!({"sent":"1"}));
+    ok(ack(&mut s, 1, 1, None));
+    let again = pulled(&mut s);
+    assert_eq!((again.message, again.cursor), (2, snapshot(4)));
+    give(&mut s, 1, 600, live(4), Some(4));
+    assert_eq!(sent(&mut s), 600);
+    // A lower acknowledgement adds nothing and is no error.
+    ok(ack(&mut s, 1, 0, None));
+}
+
+#[test]
+fn a_window_that_is_full_asks_for_no_page() {
+    let mut s = streams(1, 4096);
+    open(&mut s, 1024);
+    pulled(&mut s);
+    give(&mut s, 1, 1024, live(4), Some(4));
+    assert_eq!(sent(&mut s), 1024);
+    assert!(pulls(&mut s).is_empty());
+    s.tip(9);
+    assert!(pulls(&mut s).is_empty());
+    ok(ack(&mut s, 1, 1, None));
+    assert_eq!(pulled(&mut s).cursor, live(4));
+}
+
+/// `reservation_bytes` counts the records of unacknowledged pushes by this.
+#[test]
+fn no_push_that_waits_for_an_ack_is_under_128_bytes() {
+    let smallest = Push::StreamPart(StreamPart {
+        subscription: 1,
+        message: 1,
+        part: 0,
+        content: ChangeContent::Text(vec![TextChange::Delete(DeletePayload { pos: 0, len: 1 })]),
+    });
+    assert!(Outgoing::Push(&smallest).to_json().len() >= 128);
+}
+
+#[test]
+fn an_applied_cursor_must_be_one_the_client_can_have_installed() {
+    let mut s = streams(1, 4096);
+    s.host_mut().live = [6, 7, 8, 9, 10]
+        .map(|n| (Bytes(vec![n]), u64::from(n)))
+        .to_vec();
+    open(&mut s, 2048);
+    pulled(&mut s);
+    give(&mut s, 1, 100, snapshot(7), None);
+    sent(&mut s);
+    pulled(&mut s);
+    give(&mut s, 1, 100, live(7), Some(7));
+    sent(&mut s);
+    // `snapshot.end` is not consumed yet.
+    error(ack(&mut s, 1, 1, Some(7)), "InvalidAck");
+    // A cursor that is no live one of this stream comes before the range.
+    let detail = error(ack(&mut s, 1, 1, Some(5)), "InvalidParams");
+    assert_eq!(detail, json!({"field":"applied_cursor","rule":"Token"}));
+    error(ack(&mut s, 1, 2, Some(6)), "InvalidAck");
+    ok(ack(&mut s, 1, 2, Some(7)));
+    error(ack(&mut s, 1, 2, Some(8)), "InvalidAck");
+    pulled(&mut s);
+    give(&mut s, 1, 100, live(8), Some(8));
+    sent(&mut s);
+    ok(ack(&mut s, 1, 3, Some(8)));
+    // An older cursor of the range adds nothing.
+    ok(ack(&mut s, 1, 3, Some(7)));
+    error(ack(&mut s, 1, 3, Some(9)), "InvalidAck");
+    // One ack over two ends makes both commits installable.
+    for commit in [9, 10] {
+        pulled(&mut s);
+        give(&mut s, 1, 100, live(commit), Some(commit));
+        sent(&mut s);
+    }
+    error(ack(&mut s, 1, 4, Some(10)), "InvalidAck");
+    ok(ack(&mut s, 1, 5, Some(10)));
+    ok(ack(&mut s, 1, 5, Some(9)));
+    error(ack(&mut s, 1, 5, Some(6)), "InvalidAck");
+}
+
+#[test]
+fn one_snapshot_runs_at_a_time_and_live_streams_take_turns() {
+    let mut s = streams(4, 8192);
+    open(&mut s, 2048);
+    assert_eq!(open(&mut s, 2048)["subscription"], 2);
+    assert_eq!(open(&mut s, 2048)["subscription"], 3);
+    // Only the first snapshot is asked for.
+    assert_eq!(pulled(&mut s).subscription, 1);
+    give(&mut s, 1, 10, snapshot(4), None);
+    sent(&mut s);
+    assert_eq!(pulled(&mut s).subscription, 1);
+    // A waiting one closes without a push.
+    ok(close(&mut s, 2));
+    give(&mut s, 1, 10, live(4), Some(4));
+    sent(&mut s);
+    // The slot goes on to the third; it and the first take turns.
+    let mut turns = Vec::new();
+    for _ in 0..4 {
+        let pull = pulled(&mut s);
+        turns.push(pull.subscription);
+        let next = if pull.subscription == 3 {
+            snapshot(4)
+        } else {
+            live(4)
+        };
+        give(&mut s, pull.subscription, 10, next, None);
+        sent(&mut s);
+    }
+    assert_eq!(turns, [3, 1, 3, 1]);
+}
+
+#[test]
+fn a_reset_needs_no_credit_and_ends_the_subscription() {
+    let mut s = streams(4, 8192);
+    open(&mut s, 1024);
+    pulled(&mut s);
+    s.page(
+        1,
+        Page::Reset {
+            code: ErrorCode::SnapshotTooLarge,
+            limit: Some(77),
+        },
+    );
+    let reset = pushed(&mut s);
+    assert_eq!(reset["method"], "stream.reset");
+    assert_eq!(
+        reset["params"],
+        json!({"subscription":1,"message":"1","code":"SnapshotTooLarge","detail":{"limit":"77"}})
+    );
+    ok(ack(&mut s, 1, 1, None));
+    ok(close(&mut s, 1));
+    assert!(pulls(&mut s).is_empty());
+    // A page no window of this subscription could take ends it too.
+    open(&mut s, 1500);
+    pulled(&mut s);
+    give(&mut s, 2, 1025, live(4), Some(4));
+    let reset = pushed(&mut s);
+    assert_eq!(reset["params"]["code"], "CursorInvalid:Evicted");
+    assert_eq!(reset["params"]["message"], "1");
+}
+
+#[test]
+fn close_drops_the_queued_push_and_a_late_page() {
+    let mut s = streams(4, 8192);
+    open(&mut s, 2048);
+    pulled(&mut s);
+    give(&mut s, 1, 10, snapshot(4), None);
+    ok(close(&mut s, 1));
+    assert!(s.take_push().is_none());
+    open(&mut s, 2048);
+    assert_eq!(pulled(&mut s).subscription, 2);
+    ok(close(&mut s, 2));
+    let free = s.host_mut().free;
+    give(&mut s, 2, 10, snapshot(4), None);
+    // The page's slot is returned all the same.
+    assert_eq!(s.host_mut().free, free + 1);
+    assert!(s.take_push().is_none());
+    assert!(pulls(&mut s).is_empty());
+}
+
+#[test]
+fn a_resume_is_judged_by_the_host_and_then_waits_for_the_log() {
+    let mut s = streams(1, 8192);
+    let resume = json!({
+        "branch":"00".repeat(16),"scope":"tree","cursor":serde_json::from_str::<Value>(&Bytes(vec![1]).to_json()).unwrap(),
+        "frontier_fingerprint":"00".repeat(32),"window_bytes":1500,
+    });
+    let judged = |number| {
+        Ok(Resumed {
+            branch: BranchId([0; 16]),
+            scope: Scope::Tree,
+            window_bytes: 1500,
+            from: at(number),
+        })
+    };
+    let ask = |s: &mut S| {
+        send(s, &msg("r", "stream.resume", resume.clone()));
+        let job = s.host_mut().jobs.pop();
+        job.unwrap_or_else(|| panic!("the host judges it: {:?}", s.take_reply()))
+    };
+    let t = ask(&mut s);
+    s.resumed(t, Err(Box::new(Error::CursorInvalidAheadOfHead(Empty {}))))
+        .unwrap();
+    error(reply(&mut s), "CursorInvalid:AheadOfHead");
+    let t = ask(&mut s);
+    s.resumed(t, judged(3)).unwrap();
+    assert_eq!(
+        reply(&mut s)["result"],
+        json!({"subscription":1,"window_bytes":1500})
+    );
+    assert_eq!(pulled(&mut s).cursor, live(3));
+    s.page(1, Page::Tip(3));
+    assert!(pulls(&mut s).is_empty());
+    s.tip(3);
+    assert!(pulls(&mut s).is_empty());
+    s.tip(4);
+    assert_eq!(pulled(&mut s).cursor, live(3));
+    // The limit is checked after the cursor.
+    let t = ask(&mut s);
+    s.resumed(t, judged(3)).unwrap();
+    error(reply(&mut s), "ResourceExhausted:Subscriptions");
+}

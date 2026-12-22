@@ -1,7 +1,9 @@
-//! One outstanding call, without stream staging. Invalid input is terminal.
+//! One outstanding call, and the streams' staging. Invalid input is terminal.
 mod check;
 mod driver;
+mod stage;
 pub use driver::Client;
+pub use stage::{Content, Event, Installable};
 
 use crate::limits::HostLimits;
 use deve_model::{
@@ -59,6 +61,15 @@ struct Pending {
     id: String,
     method: Method,
     check: check::Expected,
+    /// The subscription a `stream.close` names.
+    closes: Option<u32>,
+    /// The scope a `stream.open` or `stream.resume` names is the tree.
+    tree: bool,
+    /// A `stream.ack`: its subscription and message.
+    acks: Option<(u32, u64)>,
+    /// The end that this `stream.ack` installs, when `Client::installed`
+    /// sent it.
+    installs: Option<u64>,
 }
 
 /// Client protocol state independent of a clock or transport.
@@ -71,6 +82,7 @@ pub struct Session {
     pending: Option<Pending>,
     closed: bool,
     bind_allowed: bool,
+    streams: stage::Streams,
 }
 
 impl Session {
@@ -85,7 +97,12 @@ impl Session {
             pending: None,
             closed: false,
             bind_allowed: true,
+            streams: stage::Streams::default(),
         }
+    }
+    /// The next snapshot, commit or reset that is complete.
+    pub fn event(&mut self) -> Option<Event> {
+        self.streams.event()
     }
     /// Limits negotiated by hello.
     pub fn limits(&self) -> Option<&Limits> {
@@ -99,6 +116,13 @@ impl Session {
     /// Whether further calls are forbidden.
     pub fn closed(&self) -> bool {
         self.closed
+    }
+
+    /// The outstanding `stream.ack` installs the end `message`.
+    fn installing(&mut self, message: u64) {
+        if let Some(pending) = &mut self.pending {
+            pending.installs = Some(message);
+        }
     }
 
     /// Encode a single call. Use bind for proofs and the upload helpers
@@ -143,24 +167,62 @@ impl Session {
             id,
             method,
             check: check::Expected::from_call(call, original),
+            closes: match call {
+                Call::StreamClose(c) => Some(c.subscription),
+                _ => None,
+            },
+            tree: match call {
+                Call::StreamOpen(o) => o.scope == Scope::Tree,
+                Call::StreamResume(r) => r.scope == Scope::Tree,
+                _ => false,
+            },
+            acks: match call {
+                Call::StreamAck(a) => Some((a.subscription, a.consumed_message)),
+                _ => None,
+            },
+            installs: None,
         });
         self.bind_allowed &= !method.class().is_write() && method != Method::SessionBind;
         Ok(payload)
     }
-    /// Consume the only outstanding ID. Any unaddressed or invalid reply
-    /// permanently closes the session, including a push before part 7.
-    pub fn receive<'a>(&mut self, text: &'a str) -> Result<Response<'a>, Failure> {
+    /// Consume one message: the reply to the outstanding ID, or a push, which
+    /// is staged and gives `None`. Anything else, a push of no subscription or
+    /// one that disagrees with what was staged closes the session for good.
+    pub fn receive<'a>(&mut self, text: &'a str) -> Result<Option<Response<'a>>, Failure> {
+        if self.staged(text)? {
+            return Ok(None);
+        }
+        self.reply(text).map(Some)
+    }
+    /// A message that `staged` found to be no push.
+    fn reply<'a>(&mut self, text: &'a str) -> Result<Response<'a>, Failure> {
         let result = self.accept(text);
         if result.is_err() {
             self.closed = true;
         }
         result
     }
-    fn accept<'a>(&mut self, text: &'a str) -> Result<Response<'a>, Failure> {
-        let pending = self.pending.take().ok_or(Failure::Protocol)?;
-        if text.len() > self.message_limit() {
+    /// Stage `text` if it is a push, so that it is parsed only once.
+    fn staged(&mut self, text: &str) -> Result<bool, Failure> {
+        let staged = self.stage_push(text);
+        if staged.is_err() {
+            self.closed = true;
+        }
+        staged
+    }
+    fn stage_push(&mut self, text: &str) -> Result<bool, Failure> {
+        if self.closed || text.len() > self.message_limit() {
             return Err(Failure::Protocol);
         }
+        let Incoming::Push(push) = json::incoming(text).map_err(|_| Failure::Protocol)? else {
+            return Ok(false);
+        };
+        let limit = self.limits().ok_or(Failure::Protocol)?.snapshot_bytes;
+        self.streams.push(push, limit)?;
+        Ok(true)
+    }
+    fn accept<'a>(&mut self, text: &'a str) -> Result<Response<'a>, Failure> {
+        let pending = self.pending.take().ok_or(Failure::Protocol)?;
         match json::incoming(text).map_err(|_| Failure::Protocol)? {
             Incoming::Result(r) if r.id == pending.id => {
                 let reply = r.decode(pending.method).map_err(|_| Failure::Protocol)?;
@@ -202,6 +264,19 @@ impl Session {
                     Reply::RepoStatus(s) if s.repo != self.repo || s.instance != self.instance => {
                         return Err(Failure::Identity);
                     }
+                    Reply::StreamOpen(s) => {
+                        self.streams.add(s.subscription, true, pending.tree)?;
+                    }
+                    Reply::StreamResume(s) => {
+                        self.streams.add(s.subscription, false, pending.tree)?;
+                    }
+                    Reply::StreamAck(_) => {
+                        let (id, message) = pending.acks.ok_or(Failure::Protocol)?;
+                        self.streams.acked(id, message, pending.installs);
+                    }
+                    Reply::StreamClose(_) => self
+                        .streams
+                        .remove(pending.closes.ok_or(Failure::Protocol)?),
                     _ => {}
                 }
                 if !pending.check.reply(

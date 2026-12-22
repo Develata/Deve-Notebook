@@ -35,6 +35,10 @@ pub fn committed(response: Response<'_>) -> OpId {
         | Response::Result(Reply::EntrySubmit(WriteAnswer {
             outcome: WriteOutcome::Receipt(r),
             ..
+        }))
+        | Response::Result(Reply::WriteFinish(WriteAnswer {
+            outcome: WriteOutcome::Receipt(r),
+            ..
         })) => {
             assert_eq!(r.state, ReceiptState::Committed);
             r.ops[0].op

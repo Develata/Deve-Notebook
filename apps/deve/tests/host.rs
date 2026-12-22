@@ -11,13 +11,14 @@ use deve_ledger::{
     store::{LockFault, Options, Store, StoreError, with_repair_observer},
 };
 use deve_model::{
+    BranchId,
     code::Code,
     json::{self, Encode, Outgoing},
     session::proof_message,
     wire::*,
 };
 use deve_protocol::{
-    client::{Client, Response},
+    client::{Client, Event, Response},
     limits::HostLimits,
 };
 use std::{
@@ -279,9 +280,28 @@ fn hello_status_refusal_and_bind() {
             };
             assert_eq!(status.state, RepoState::Uninitialized);
             assert_eq!(status.readable_versions, [1]);
-            let unbuilt = Call::StreamClose(StreamClose { subscription: 1 });
-            let answer = client.call(&unbuilt).await.unwrap();
-            assert!(matches!(answer, Response::Error(Error::MethodNotFound(_))));
+            let tree = Call::ViewGet(ViewGet {
+                branch: BranchId::MAIN,
+                at: At::Tip,
+                scope: Scope::Tree,
+                page: None,
+            });
+            let answer = client.call(&tree).await.unwrap();
+            assert!(matches!(answer, Response::Result(Reply::ViewGet(_))));
+            let refused = Call::StreamClose(StreamClose { subscription: 1 });
+            let answer = client.call(&refused).await.unwrap();
+            assert!(matches!(answer, Response::Error(Error::InvalidParams(_))));
+            // Streams ask for no more than a read: no bind, no genesis.
+            let open = Call::StreamOpen(StreamOpen {
+                branch: BranchId::MAIN,
+                scope: Scope::Tree,
+                window_bytes: MESSAGE_BYTES as u32,
+            });
+            let answer = client.call(&open).await.unwrap();
+            assert!(matches!(answer, Response::Result(Reply::StreamOpen(_))));
+            let end = tokio::time::timeout(Duration::from_secs(12), client.next_event());
+            let event = end.await.expect("the snapshot").unwrap();
+            assert!(matches!(event, Event::Installable(_)), "{event:?}");
             let bind = client
                 .bind(key.public_key(), |m| Some(sign(key, m)))
                 .await

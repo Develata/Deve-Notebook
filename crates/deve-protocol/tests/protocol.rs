@@ -13,6 +13,8 @@ use serde_json::{Value, json};
 
 #[path = "protocol/session.rs"]
 mod session;
+#[path = "protocol/streams.rs"]
+mod streams;
 #[path = "protocol/uploads.rs"]
 mod uploads;
 
@@ -31,6 +33,9 @@ struct Fake {
     payloads: Vec<Payload>,
     free: usize,
     closed: usize,
+    pulls: Vec<Pull>,
+    /// Cursors that are live ones of the subscription asked about.
+    live: Vec<(Token, u64)>,
 }
 
 impl Host for Fake {
@@ -54,6 +59,12 @@ impl Host for Fake {
     fn finish(&mut self, t: Ticket, p: Payload) {
         self.jobs.push(t);
         self.payloads.push(p);
+    }
+    fn pull(&mut self, pull: Pull) {
+        self.pulls.push(pull);
+    }
+    fn applied(&mut self, cursor: &Token, _: deve_model::BranchId, _: StreamScope) -> Option<u64> {
+        self.live.iter().find(|(c, _)| c == cursor).map(|&(_, n)| n)
     }
     fn reply_free(&mut self) {
         self.free += 1;
