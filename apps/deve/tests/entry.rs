@@ -543,7 +543,11 @@ fn cli_spawn_race() {
 fn entry_arguments() {
     let out = Command::new(deve()).arg("recover").output().unwrap();
     assert_eq!(out.status.code(), Some(2));
-    assert!(String::from_utf8(out.stderr).unwrap().contains("--store <DIR>"));
+    assert!(
+        String::from_utf8(out.stderr)
+            .unwrap()
+            .contains("--store <DIR>")
+    );
     let f = Fixture::new();
     let out = f
         .command(&["repo", "status"])

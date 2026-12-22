@@ -13,7 +13,7 @@ use common::{
 };
 use deve_app::host::Point;
 use deve_ledger::store::{
-    RequestStatus, Store, StoreError, ViewUpdateFault, ViewUpdatePoint,
+    RequestStatus, StoreError, ViewUpdateFault, ViewUpdatePoint,
     codec::{RequestKey, Section},
     with_view_update_fault,
 };
