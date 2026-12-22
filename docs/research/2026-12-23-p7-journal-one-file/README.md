@@ -1,6 +1,6 @@
 # The journal as one file
 
-The second check behind D101 (2026-12-23). The [two-file study](../2026-12-23-p7-journal-two-files/) held in the end, but it took six more rules, a second kind of file in `journal/` and four corrections. The orchestrating session then proposed to drop the outcome file: it is a second copy of something the host is the authority for. The draft contract is [S2 §1.8](../../work/2-s2.md). **It has had no review.**
+The second check behind D101 (2026-12-23). The [two-file study](../2026-12-23-p7-journal-two-files/) held in the end, but it took six more rules, a second kind of file in `journal/` and four corrections. The orchestrating session then proposed to drop the outcome file: it is a second copy of something the host is the authority for. The owner adopted it ("Adopt it"), with one step more: [a command handles only its own action](#a-command-handles-only-its-own-action). The contract is [S2 §1.8](../../work/2-s2.md).
 
 ## Result
 
@@ -28,7 +28,7 @@ The cost: writes by one method to one document, from one user's machine, go one 
 | Kinds of file for a request | entry, note, rejected record, conflict record, suffixes | entry, outcome; in `rejected/` both | entry; in `rejected/` one record |
 | Locks | recovery, journal, entry | entry, two modes | entry |
 | Rows of crash windows | 10 | 11 | 3 |
-| Length of S2 §1.8 | 3,452 words | 3,723 | 2,546 |
+| Length of S2 §1.8 | 3,452 words | 3,723 | 2,546 as proposed; 2,564 as adopted |
 
 In both new designs a temporary file is locked too, by the process that writes it.
 
@@ -50,11 +50,11 @@ In both new designs a temporary file is locked too, by the process that writes i
 | Kill between any two steps | The entry is there, or the matter is ended |
 | Power loss | An entry is fsynced, and its directory, before anything is sent. An unlink that is lost gives the result once more. A new request's own fsync makes older unlinks durable before it is sent. |
 | A restore at each step | The host is asked in the new history each time. A result given just before the restore stays given, as in every design. |
-| A damaged entry | Never sent, reported. Only `abandon` removes it, as D51 has it. A re-run cannot recognize its own action in it, so the effect can repeat: the same as signed for an entry without a note. |
+| A damaged entry | Never sent, reported. Only `abandon` removes it, as D51 has it. If the damage is in the head, a re-run may not recognize its own action, and the effect can repeat: the same as signed for an entry without a note. |
 | A damaged rejected record | Replaced by the same bytes, in one step. The step that the two-file study left open is closed. |
 | Names in `rejected/` | Key, request ID and the record's own checksum. Two digests under one ID, a conflict, and two judgments across a restore all differ in content, so in name. |
 | D51: `waiting`, never sendable, `RequestConflict` | As signed, each under the lock from the first look |
-| `--batch` | Unchanged. The run asks by the recorded request IDs, so it does not depend on what is left in `journal/`. |
+| `--batch` | The run asks by the recorded request IDs, so it does not depend on what is left in `journal/`. How an action ends has [a section of its own](#a-rejected-batch-that-ends-its-action). |
 | Drafts | Made from the rejected record, by the entry's own action. Unchanged otherwise. |
 | `request list` | Shows entries as signed. The outcome needs `--status`, so a host. |
 | Two agents on one journal | Neither consumes the other's result, but for the limit below |
@@ -62,34 +62,35 @@ In both new designs a temporary file is locked too, by the process that writes i
 
 ## What becomes smaller
 
-**For the owner to decide:**
+**As proposed, with a recovery before each write.** The adopted text has none, so points 1 to 3 no longer apply to a write.
 
-1. **Two recoveries at once may send two orphans in either order.** Two such entries exist together only if two commands were in flight when the machine or the host died, if the first got no answer or is `waiting`, or after a restore. Each carries its own base. The worst case is after a restore: two edits, the second based on the first, are both sent again; out of order the second is rejected, since a command never waits for its base (S2 §1.5). Its text is kept, in the record and the draft. *Not verified:* whether it commits in order, which needs the host to build the first one's ops with the same IDs. **A shared mode for other commands would keep the order,** for one more rule.
-2. **An entry whose result waits costs something at each write** to its instance, until its own action or `abandon`: one line, one status call with an answer of at most 256 KiB, and reading and hashing the entry, at most 16 MiB. Nothing bounds how many wait. With two files the reading was the same, without the call.
-3. **Another command stops only if it sent the old request itself and that committed just now.** Signed, any old receipt stops it once. With one file "once" cannot be remembered, so an entry settled earlier gives a line and no stop. What could go wrong is small: `doc edit` always names its base, and the other commands resolve theirs after the recovery.
-4. **An unread result is gone if the host can no longer be asked:** the device key was changed, or the store was moved or lost. `abandon` then removes the entry without a result. Signed, the first command that saw it printed it, and kept the record of a rejection. With two files it was kept whole.
-5. **`request list` without a host** shows no outcome.
-
-**Better than both:** after a restore, any write brings back every request whose result was not given yet.
+1. **Two recoveries at once may send two orphans in either order.** Each carries its own base, and out of order the second is rejected, its text kept. Now only two `resend --all` at once can do it.
+2. **An entry whose result waits costs something at each write:** a status call, and reading up to 16 MiB. Now one line, from the entry's head.
+3. **Another command stops only if it sent the old request itself.** Now it never does.
+4. **An unread result is gone if the host can no longer be asked:** the device key was changed, or the store was moved or lost. `abandon` then removes the entry without a result. **This one stays,** and S2 names it.
+5. **`request list` without a host** shows no outcome. It stays too.
 
 **The same in all three designs,** and worth knowing: another agent's write to the same target by the same method counts as the re-run. It is given the first agent's result, and the first agent's own re-run then finds nothing and repeats the effect.
 
 ## The models
 
 - **[`onefile.py`](onefile.py),** by the orchestrating session: one request, one exclusive lock, a power loss, a restore. Up to 85,916 states. Its first version let a re-run that meets a held lock end there without a check, so the case above did not show; this one waits, and has a variant that skips.
-- **[`onefile_model.py`](onefile_model.py),** by the P7 session. Run it with `python3 onefile_model.py`; it takes about a second and exits with 0.
+- **[`onefile_model.py`](onefile_model.py),** by the P7 session, of the adopted text. Run it with `python3 onefile_model.py`; it takes a few seconds and exits with 0.
 
 | Model | Processes and budget | States | Broken |
 |---|---|---|---|
 | 1, one request | 10 runs of up to four processes; up to 2 restores, 2 power losses, 1 damaged file; two runs with a conflict | 5,402 to 40,960 | none; from every state at rest, undisturbed commands empty the journal |
-| 2, two orphans | three processes at most | 13,444 at most | one recovery keeps the order; two do not, as said above; with a shared mode they do |
-| Wrong on purpose | 11 runs of 8 variants | | each is caught |
+| 2, a `grant` and the revocation of its device | 4 runs of up to four processes: the grant, `revoke device`, the same with `--new-action`, a resumed `--batch`, `resend` | 1,274 to 12,100 | none: once a revocation has said that nothing is left, the grant never takes effect |
+| Wrong on purpose | 11 runs of 8 variants of model 1, 3 of 2 of model 2 | | each is caught |
 
 **Where the checks are switched off.** The first study's misses were checks that did not look, not steps that were missing, so here is every exemption:
 
 - once the entry was damaged: `repeat`, `lost`, `material`;
 - after `abandon` of a `waiting` or damaged entry: `repeat`, `late`, `lost`, since abandoning withdraws nothing;
-- `wrong`, once the store was restored after the answer.
+- `wrong`, once the store was restored after the answer;
+- in model 2, a grant whose entry was made after the revocation's final check: it is a concurrent one.
+
+**Where they are blind.** Model 1 has one request, without a method or a target. Model 2 has one pair of actions, without a restore, a power loss or `abandon`. Everything else between two actions was tried on paper only, in the table below.
 
 **What the models assume** is what the two-file study lists: a restore stops the host; an fsynced file is whole; the host judges a request once; `flock` behaves as its manual says.
 
@@ -115,20 +116,39 @@ After the adoption (2026-12-23), the orchestrating session proposed one step mor
 
 1. The owner runs `grant` for device K. The process dies after the entry is durable and before it is sent.
 2. The owner runs `revoke device` K. The host does not know the grant, so the cut `F` does not hold it. The revocation commits, and the final check lists nothing outside `F`.
-3. Later `request resend --all` sends the grant. It is valid: grants outside the cut "have their own life" (S2 §6.2). K can write again, after its revocation.
+3. Later `request resend --all` sends the grant. It is valid. K can write again, after its revocation.
 
-As signed, step 2 sent the grant first and stopped with `RecoveredPending`, and the next `revoke device` covered it. **The signed design has the gap too, if the grant was `waiting`:** a waiting entry does not stop a write, and a later one sends it again by itself.
+As signed, step 2 sent the grant first and stopped, and the next `revoke device` covered it. The signed design has the gap too, if the grant was `waiting`.
 
-**A rule that closes both:** for `revoke device` K, an entry that is a `grant` to K counts as its own action. If the grant commits, the command stops with `RecoveredPending`, and its next run covers it. If the grant stays open, the guard asks, and `abandon` ends it. With `--batch`, a first run does the same. A resumed run has its cut already, so it sends the grant, goes on, and its final check lists the grant outside `F`, or names the entry if it is still open.
+**The rule, adopted: `revoke device` K counts every `grant` to K as its own action.** A revocation must first settle what could still add to the thing it revokes. A resumed `--batch` run has its cut already, so it goes on, and its final check lists the grant or names its entry. Model 2 has this rule.
 
-**Other pairs of methods,** by the command table of `2-p7.md`: every host-signed command but the alias ones carries a base, `doc create` and `dir create` included, and a late revocation names the grants it revokes. An alias command carries only the value it expects. So a `branch put X --new` that was never sent can still create `X` after a `branch remove X` that found nothing. That is a visible name, put right by one command, and no rule is proposed for it.
+### Every other pair on one target
 
-**This was found on paper.** Model 1 has one request, without a method or a target. It cannot show a case between two actions, and its "broken: none" says nothing about them.
+Which later command could an older one undo or contradict, when it takes effect only then? By S2 §2.2 to §2.5 and §6, and the command table of `2-p7.md`:
+
+| Later command, done | Older one, sent only now | What happens | Rule |
+|---|---|---|---|
+| `revoke device` K | `grant` to K | K has rights again, unseen | **the rule above** |
+| `revoke grant` G, to K | another `grant` to K | K has the rights of the other one. The command revokes G and says nothing of K, and its line names the entry. | none |
+| `grant` to K | `revoke device` K or `revoke grant` | It names its grants, so the new one stays | — |
+| `grant` to K | another `grant` to K | The same action: settled first | — |
+| `branch remove` X, which found nothing | `branch put` X `--new` | X exists. An alias command has no base, only the value it expects. | none; one command puts it right |
+| `branch put` X | `branch put` or `remove` X with an older `expected` | `AliasChanged` | — |
+| `tree delete` n, already in `TRASH` | `tree restore` n | n is back | none: visible, and the later command said "already achieved" |
+| `tree restore` n, refused since n is not in `TRASH` | `tree delete` n | n is in `TRASH` | none: visible, and `restore` was refused |
+| `doc edit` of d | `tree delete` d | d is in `TRASH` with the edit in it, as after any concurrent delete. A directory that gained something is refused (`DescendantsChanged`). | none: `restore` brings it back |
+| `tree rename`, `move` or `delete` n | an older `rename` or `move` of n | `NodeChanged` or `NodeNotPlaced`, or both fields change, as designed | — |
+| `tree delete` of n or its parent | `doc edit`, `doc create`, `rename`, `move` | `BaseConflict` or `NodeNotPlaced` | — |
+| A path that does not exist, reported | `doc create` of it | It exists. The line named the entry. | none |
+| `doc edit` | an older `doc edit`, `undo` or `redo` | Judged by its own base: merged, or `BaseConflict` | — |
+| `redo` of an `undo` | that `undo` | Impossible: `redo` names the `undo`'s ID, which only its receipt gives | — |
+
+**What sets the first row apart:** the later command succeeds, promises an end, and nothing visible shows that it did not come. In the other rows without a rule, it was refused, said that there was nothing to do, or the effect is in plain sight.
 
 **Two smaller points for the text:**
 
-- `resend` leaves the entry, so its line comes back with every write. Its result has to name `abandon`, or a reader runs `resend` again and again.
-- The wait has no bound of its own. A suspended command holds up every write of its method to that document, where the signed design passed it. A default bound as for a starting host, 30 s, and then `RequestInFlight`, would do.
+- `resend` leaves the entry, so its line comes back with every write. Its result names `abandon`, or a reader would run `resend` again and again.
+- The wait has a bound: 30 s, or `--deadline-ms`, and then `RequestInFlight`. Without one, a suspended command would hold up every write of its method to that document, where the signed design passed it.
 
 **Not needed any more:** the whole entry's checksum at each write. `seq` is then read from the entry's head, unchecked. A damaged one can only misplace an entry in `resend --all`.
 
@@ -139,15 +159,8 @@ The proposal: once the rejection was told, remove the batch records and the cut 
 - **Grants that committed batches of the ended action revoked** are no problem: a new cut takes only grants without an admitted revocation, and its first revocation chains on the new heads.
 - **The order leaves a third state.** After the rejected batch's record is gone and before the cut file is, the next run finds a cut whose batches are all committed. `prepare` then signs a new batch at the old `F`, though the user was told that the action had ended.
 
-| Order | A kill in the middle | Cost |
-|---|---|---|
-| As proposed: the records from the highest down, the cut file last | The old cut with its committed batches. The next run goes on at the old `F`. That is valid, but not one of the two states; grants made after `F` are only listed. | An fsync after each record (next item) |
-| The cut file first, with an fsync, then the records | Exactly two states: the unlink of the cut file ends the action | One field in `.cut-<k>`, which D100 signed (O7): the checksum of its cut file. The next action's files have the same names, so without it old records would pass for its own. The next run removes them before it publishes one. |
+**Adopted: the cut file goes first,** with an fsync, then the records. That leaves exactly two states, since the unlink of the cut file ends the action. The next action's files would have the same names, and old records would pass for its own. So a record's name holds the checksum of its cut file, which differs for each action by its random intent. A reader tells a leftover by its name, and no field is added.
 
-**A gap in the signed text, whatever is chosen: a dead end after a batch run that succeeded.** All records go with one fsync, so a power loss may bring record 2 back and not record 1. That is `JournalCorrupt`, and no command removes it. An fsync after each unlink closes it, and so does the cut file going first.
+**It also closes a gap in the text as signed: a dead end after a batch run that succeeded.** All records went with one fsync, so a power loss could bring record 2 back and not record 1. That is `JournalCorrupt`, and no command removed it.
 
-**Still open, as signed:** a cut whose creating key is gone (`JournalKeyUnavailable`) cannot be ended either.
-
-## Recommendation
-
-One file, one lock, with the wait. It needs a review before any code: both rounds on the two-file text found blockers that its model had not shown.
+**Still open, as signed:** a cut whose creating key is gone (`JournalKeyUnavailable`) cannot be ended by a command. `2-p7.md`, "Not in P7", has the way by hand.

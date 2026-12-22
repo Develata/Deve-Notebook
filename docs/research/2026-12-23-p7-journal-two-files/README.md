@@ -1,6 +1,8 @@
 # The journal as two files
 
-The check behind D101 (2026-12-23). S2 §1.8 had an entry, a completion note, a rejected record, three locks and four invariants. The proposal of the orchestrating session: a request has at most two files, the request and its outcome, and its state is which of them exist. The contract is [S2 §1.8](../../work/2-s2.md); this is the evidence.
+**Superseded before it reached `main`:** D101 is now [one file](../2026-12-23-p7-journal-one-file/) for each request. This study stays as evidence.
+
+The first check behind D101 (2026-12-23). S2 §1.8 had an entry, a completion note, a rejected record, three locks and four invariants. The proposal of the orchestrating session: a request has at most two files, the request and its outcome, and its state is which of them exist. The contract is [S2 §1.8](../../work/2-s2.md); this is the evidence.
 
 ## Result
 

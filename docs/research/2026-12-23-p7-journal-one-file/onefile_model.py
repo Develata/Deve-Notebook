@@ -32,6 +32,8 @@ Checked in every state ("told" is the result given last):
 Then, from every state at rest, one undisturbed re-run, or abandon where the answer
 is not terminal, empties journal/ and tells what the store holds.
 Switched off once Q was damaged: repeat, lost, material, since it can never be sent.
+
+Model 2, two actions: `grant` to a device K, and `revoke device` K (below).
 """
 import sys
 from collections import deque
@@ -240,75 +242,105 @@ def stuck(seen, bug=None):
     return len(rests), bad
 
 
-# Model 2: two orphans A before B, and how far their order holds.
-def order(kinds, shared):
-    """state: judgedA, judgedB, A there ("-" once passed by the rules), net, procs
+# Model 2: `grant` to K leaves an entry E, and `revoke device` K must not miss it.
+def pair(kinds, bug=None):
+    """state: grant at the host, E there, clean, net, procs
 
-    With `shared`, other commands hold the lock shared, and work on one entry together.
-    A may be passed when it gave no answer after three reconnections, when it is
-    waiting, or while a process of its own action holds it."""
-    s0 = (False, False, True, (), tuple((k, 0, "lock", "") for k in kinds))
+    grant at the host: N unknown, W waiting, R rejected, L live, X revoked
+    clean: a revocation said that nothing of K is left, although E had existed by then
+    proc: (kind, pc, F holds the grant, lock)
+      grant   makes E, sends it, is told, removes it
+      revoke  works on E first. If that ended it: tell, stop. If E stays open: stop,
+              since the guard asks. Else: cut, commit, final check
+      force   the same with --new-action: goes on past an open E
+      resume  a `--batch` run whose cut is older than the grant: never stops for E
+      resend  asks, sends, leaves E
+    Checked: after `clean`, the grant never becomes live. Not here: a restore, a
+    power loss, `abandon`, a grant whose entry comes after the final check."""
+    s0 = ("N", None, False, (), tuple((k, "link" if k == "grant" else "look", False, "")
+                                      for k in kinds))
     seen, todo, bad = {s0}, deque([s0]), []
-    while todo:
-        s = todo.popleft()
-        judged, there, net, procs = [s[0], s[1]], s[2], s[3], s[4]
 
-        def mk(i, proc, judged=judged, there=there, net=net):
-            p = list(procs)
+    def step(s):
+        g, e, clean, net, procs = s
+        out = []
+
+        def mk(i=None, proc=None, g=g, e=e, clean=clean, net=net):
+            q = list(procs)
             if i is not None:
-                p[i] = proc
-            t = (judged[0], judged[1], there, net, tuple(p))
-            if t not in seen:
-                seen.add(t)
-                todo.append(t)
-
-        for m in sorted(set(net)):
-            i, x = m
-            left = list(net)
-            left.remove(m)
-            if x == 1 and not judged[0] and not judged[1] and there is True:
+                q[i] = proc
+            if g == "L" and s[0] != "L" and s[2]:
                 bad.append(s)
-            j = list(judged)
-            j[x] = True
-            kind, item, pc, lk = procs[i]
-            if pc == "wait" and item == x:
-                mk(i, (kind, x, "ask", lk), judged=j, net=tuple(left))
-            else:
-                mk(None, None, judged=j, net=tuple(left))
-        for i, (kind, x, pc, lk) in enumerate(procs):
+            out.append((g, e, clean, net, tuple(q)))
+
+        for i in sorted(set(net)):
+            left = list(net)
+            left.remove(i)
+            for h in {"N": "LRWN", "W": "LRW"}.get(g, g):
+                kind, pc, f, lk = procs[i]
+                if pc == "wait":
+                    mk(i, (kind, "got", f, lk), g=h, net=tuple(left))
+                    mk(i, (kind, "open", f, lk), g=h, net=tuple(left))  # no answer
+                else:
+                    mk(g=h, net=tuple(left))
+        for i, (kind, pc, f, lk) in enumerate(procs):
             if pc in ("dead", "end"):
                 continue
-            mk(i, (kind, x, "dead", ""))
-            own = x == 0 and kind in ("rerun", "abandon")
-            mode = "S" if shared and not own else "X"
-            held = [p for j, p in enumerate(procs) if j != i and p[1] == x and p[3]]
-            free = not held if mode == "X" else all(p[3] == "S" for p in held)
-            if x == 2 or kind == "abandon" and x == 1:
-                mk(i, (kind, x, "end", ""))
-            elif pc == "lock":
-                if x == 0 and not there:
-                    mk(i, (kind, 1, "lock", ""))
+            mk(i, (kind, "dead", False, ""))
+            go = lambda pc, f=f, lk=lk, **kw: mk(i, (kind, pc, f, lk), **kw)
+            free = not any(p[3] for j, p in enumerate(procs) if j != i)
+            rev = kind in ("revoke", "force", "resume")
+            if pc == "link":
+                go("send", lk="X", e=True)
+            elif pc == "look":
+                if not e or rev and bug == "ignores-grants":
+                    go("cut" if rev else "end")
                 elif free:
-                    mk(i, (kind, x, "ask", mode))
-                elif own and kind == "rerun":
-                    pass  # it waits
-                else:
-                    passed = x == 0 and any(p[0] != "resend" for p in held)
-                    mk(i, (kind, x + 1, "lock", ""), there="-" if passed else there)
+                    go("ask", lk="X")
+                elif not rev:
+                    go("end")
             elif pc == "ask":
-                if judged[x] and own:
-                    mk(i, (kind, x + 1, "lock", ""), there=False)
-                elif judged[x]:
-                    mk(i, (kind, x + 1, "lock", ""))
-                elif kind == "abandon":
-                    mk(i, (kind, x, "end", ""))                # unknown: refused
-                    mk(i, (kind, x, "end", ""), there=False)   # a waiting claim
-                else:
-                    mk(i, (kind, x, "send", lk))
-                    mk(i, (kind, x + 1, "lock", ""), there=there and "-" if x == 0 else there)
+                go("got" if g in "RLX" else "send")
             elif pc == "send":
-                mk(i, (kind, x, "wait", lk), net=tuple(sorted(net + ((i, x),))))
-    return len(seen), bad
+                go("wait", net=tuple(sorted(net + (i,))))
+            elif pc == "got":
+                if g not in "RLX":
+                    go("open")
+                elif kind == "resend":
+                    go("end", lk="")
+                else:
+                    go("cut" if kind == "resume" else "end", lk="", e=False)
+            elif pc == "open":
+                go("cut" if kind in ("force", "resume") else "end", lk="")
+            elif pc == "cut":
+                go("commit", f=g == "L" and kind != "resume")
+            elif pc == "commit":
+                go("final", g="X" if f else g)
+            elif pc == "final":
+                named = g == "L" or e and bug not in ("ignores-grants", "names-no-entry")
+                # an entry that never was is a grant of later, which is none of this command's
+                go("end", clean=clean or not named and e is not None)
+        return out
+
+    while todo:
+        for u in step(todo.popleft()):
+            if u not in seen:
+                seen.add(u)
+                todo.append(u)
+    rests = {u[:3] for u in seen if not u[3] and all(p[1] in ("dead", "end") for p in u[4])}
+    left = []
+    for u in rests:  # undisturbed, on every answer: two runs end every right of K
+        for h in "LR":
+            cur = u
+            for _ in range(2):
+                v = cur + ((), (("revoke", "look", False, ""),))
+                while v[4][0][1] != "end":
+                    nxt = [w for w in step(v) if w[4][0][1] not in ("dead", "open")]
+                    v = [w for w in nxt if w[0] == h or not v[3]][0]
+                cur = v[:3]
+            if cur[0] == "L" or cur[1]:
+                left.append((u, h, cur))
+    return len(seen), bad, left
 
 
 def run(case):
@@ -367,16 +399,18 @@ def main():
         for line, good in b:
             ok &= good
             print(line)
-    print("model 2, the order of two orphans (B is judged before A):")
-    one = ("resend",)
-    n, bad = order(one, False)
-    ok &= not bad
-    print(f"  {'one recovery':24} {n:7} states  out of order: {len(bad)}")
-    for kinds in (one * 2, one * 3, one * 2 + ("abandon",), one * 2 + ("rerun",)):
-        (n, bad), (m, none) = order(kinds, False), order(kinds, True)
-        ok &= bool(bad) and not none  # the promise that is given up, and what would keep it
-        print(f"  {'+'.join(kinds):24} {n:7} states  out of order: {len(bad):4}   "
-              f"others shared: {m:7} states  {len(none)}")
+    print("model 2, a grant and the revocation of its device:")
+    for kinds in (("grant", "revoke", "revoke", "resend"), ("grant", "force", "resend"),
+                  ("grant", "force", "revoke", "resend"), ("grant", "resume", "revoke", "resend")):
+        n, bad, left = pair(kinds)
+        ok &= not bad and not left
+        print(f"  {'+'.join(kinds):28} {n:7} states  escaped: {len(bad)}  stuck: {len(left)}")
+    for bug, kinds in (("ignores-grants", ("grant", "revoke", "resend")),
+                       ("names-no-entry", ("grant", "force", "resend")),
+                       ("names-no-entry", ("grant", "resume", "resend"))):
+        n, bad, _ = pair(kinds, bug)
+        ok &= bool(bad)
+        print(f"  {bug:16} {'+'.join(kinds):28} {n:7} states  escaped: {len(bad)}")
     print("OK" if ok else "NOT OK")
     sys.exit(0 if ok else 1)
 

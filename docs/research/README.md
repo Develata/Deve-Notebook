@@ -87,8 +87,8 @@ Dated research behind the re-architecture (ADR 0016–0020). Evidence, not live 
 | `2026-12-22-architecture-audit/` | Architecture audit by Claude: 11 findings, led by the format needs with no version, partial adoption, attachments and local agent identity; two reviews, a scratch model of adoption, and store sizes. Proposals, nothing decided |
 | `2026-12-22-adoption-model/` | Partial adoption: six designs compared in an executable model (`experiments/adoption-model`), the design that the owner took as the basis for the spec (D96) with what the format would gain, its limits, and the five choices. With the Antigravity reviews: two of the design note, two of the study |
 | `2026-12-22-p6-part6-study/` | Design study before P6 part 6 (reads, versions, tokens, the identity seam): Codex on five questions, the positions written before it, what was withdrawn, and the two items the owner decided (D91) |
-| `2026-12-23-p7-journal-one-file/` | D101: the check of the journal as one file, against the signed design and the two files. What becomes smaller, and the models. |
-| `2026-12-23-p7-journal-two-files/` | D101: the check of the journal as two files. The cases, what a user would notice, and two exhaustive models in Python with their controls. The review of the changed text. |
+| `2026-12-23-p7-journal-one-file/` | D101: the journal as one file, against the signed design and the two files. A command that handles only its own action, with the table of every pair of commands on one target; how a batch action ends; the models. |
+| `2026-12-23-p7-journal-two-files/` | D101, superseded by the one-file journal: the check of the journal as two files. The cases, what a user would notice, and two exhaustive models in Python with their controls. The review of the changed text. |
 | `2026-12-21-math-coverage/` | Math coverage check: RaTeX 0.1.16 on 115 formulas against pdfLaTeX and KaTeX, the gaps, and how each could be closed |
 | `2026-11-crdt/` | CRDT / replicated-history survey: brief, synthesized report (`report.md`), GPT-6.2 independent report, five research notes, and a reproducible benchmark harness (`notes/crdtbench/`, standalone crate) |
 
