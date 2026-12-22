@@ -1258,7 +1258,7 @@ fn heavy_ignored_test_requires_release_and_can_be_skipped() {
 }
 
 #[test]
-fn missing_evidence_is_invalid_and_only_abandoned_reports_are_pruned() {
+fn missing_evidence_is_no_record_and_only_abandoned_reports_are_pruned() {
     let f = Fixture::new("reports");
     let one = ["check", "--row", "first"];
     f.run(&one, true, false);
@@ -1279,10 +1279,11 @@ fn missing_evidence_is_invalid_and_only_abandoned_reports_are_pruned() {
     assert_eq!(hit["rows"][0]["status"], "REUSED PASS");
     assert!(xml.is_file() && active.is_dir());
     drop(owner);
+    // The record of a lost report counts for nothing: the row runs again (D95).
     fs::rename(xml, f.0.join("saved-report")).unwrap();
-    let invalid = f.run(&one, false, false);
-    assert_eq!(invalid["rows"][0]["invalid_record"], true);
-    assert_eq!(invalid["rows"][0]["status"], "RAN PASS");
+    let lost = f.run(&one, true, false);
+    assert_eq!(lost["rows"][0]["invalid_record"], false);
+    assert_eq!(lost["rows"][0]["status"], "RAN PASS");
     assert!(!active.exists());
     f.run(&["check", "--row", "first", "--no-reuse"], true, false);
     assert!(!dir.exists());

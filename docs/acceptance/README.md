@@ -460,10 +460,12 @@ newest eight records per row and the newest eight marked, completed report
 directories per target plus those referenced by retained records.
 An unreferenced, incomplete report directory older than this check is
 pruned once no running check holds its ownership lock.
-A different environment is a miss. A malformed or inconsistent record,
-including one whose cited report or command artifact is missing, is
-`INVALID`. The row runs and the finding keeps the command red. Replace it
-with a successful `--no-reuse` run.
+A different environment is a miss, and so is a record whose cited report or
+command artifact no longer exists, for example because its worktree was
+removed (D95): the row runs again. A malformed or inconsistent record,
+including one whose command artifact holds something else, is `INVALID`. The
+row runs and the finding keeps the command red. Replace it with a successful
+`--no-reuse` run.
 
 ### Phase exit and limits
 
