@@ -49,7 +49,7 @@ D1 to D31 are in order. From D32 on the newest comes first. D13 stands last.
   - **A rejected batch ends its action.** The cut file goes first, and the records' names hold its checksum. This also closes a gap in the signed text, a dead end after a power loss.
   - **A detail has one length** in the rejected record.
   - *The costs:* a forgotten request waits until somebody acts. A result nobody read is lost once the device key has changed or the store is gone.
-  - *Added by the check of the second point* (agreed with the orchestrating session, reported to the owner): `revoke device` K first settles every `grant` to K in the journal, since one that was never sent would take effect after the revocation; the wait for a held entry ends after 30 s with `RequestInFlight`.
+  - *Added by the check of the second point* (agreed with the orchestrating session, reported to the owner): `revoke device` K first settles every `grant` to K in the journal, and leaves its entry to the grant's own action, since one that was never sent would take effect after the revocation; the wait for a held entry ends after 30 s with `RequestInFlight`.
   - *Amends* O4, O5 and O7 of D100, and S2 §1.12's choice 6. D51's cases and the wire stay.
 - D100 P7, the command line, signed as recommended (owner, 2026-12-23; "Sign all"; `docs/work/2-p7.md`, three reviews in `2026-12-23-p7-spec-review.md`).
   - **O1** Order: the errata, then `state` and `journal` as a library beside P6's part 9; the rows after D89; the rest after P6.

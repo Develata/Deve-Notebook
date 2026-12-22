@@ -28,7 +28,7 @@ The cost: writes by one method to one document, from one user's machine, go one 
 | Kinds of file for a request | entry, note, rejected record, conflict record, suffixes | entry, outcome; in `rejected/` both | entry; in `rejected/` one record |
 | Locks | recovery, journal, entry | entry, two modes | entry |
 | Rows of crash windows | 10 | 11 | 3 |
-| Length of S2 §1.8 | 3,452 words | 3,723 | 2,546 as proposed; 2,564 as adopted |
+| Length of S2 §1.8 | 3,452 words | 3,723 | 2,546 as proposed; 2,642 as adopted |
 
 In both new designs a temporary file is locked too, by the process that writes it.
 
@@ -80,15 +80,15 @@ In both new designs a temporary file is locked too, by the process that writes i
 | Model | Processes and budget | States | Broken |
 |---|---|---|---|
 | 1, one request | 10 runs of up to four processes; up to 2 restores, 2 power losses, 1 damaged file; two runs with a conflict | 5,402 to 40,960 | none; from every state at rest, undisturbed commands empty the journal |
-| 2, a `grant` and the revocation of its device | 4 runs of up to four processes: the grant, `revoke device`, the same with `--new-action`, a resumed `--batch`, `resend` | 1,274 to 12,100 | none: once a revocation has said that nothing is left, the grant never takes effect |
-| Wrong on purpose | 11 runs of 8 variants of model 1, 3 of 2 of model 2 | | each is caught |
+| 2, a `grant` and the revocation of its device | 6 runs of up to four processes: the grant, its re-run, `revoke device`, the same with `--new-action`, a resumed `--batch`, `resend` | 1,427 to 15,485 | none: once a revocation has said that nothing is left, the grant never takes effect; and a re-run of the grant makes no second one |
+| Wrong on purpose | 11 runs of 8 variants of model 1, 4 of 3 of model 2 | | each is caught |
 
 **Where the checks are switched off.** The first study's misses were checks that did not look, not steps that were missing, so here is every exemption:
 
 - once the entry was damaged: `repeat`, `lost`, `material`;
 - after `abandon` of a `waiting` or damaged entry: `repeat`, `late`, `lost`, since abandoning withdraws nothing;
 - `wrong`, once the store was restored after the answer;
-- in model 2, a grant whose entry was made after the revocation's final check: it is a concurrent one.
+- in model 2, a grant whose entry was made after the revocation's final check: it is a concurrent one; and a second re-run of the grant, after the first was given the result.
 
 **Where they are blind.** Model 1 has one request, without a method or a target. Model 2 has one pair of actions, without a restore, a power loss or `abandon`. Everything else between two actions was tried on paper only, in the table below.
 
@@ -120,7 +120,14 @@ After the adoption (2026-12-23), the orchestrating session proposed one step mor
 
 As signed, step 2 sent the grant first and stopped, and the next `revoke device` covered it. The signed design has the gap too, if the grant was `waiting`.
 
-**The rule, adopted: `revoke device` K counts every `grant` to K as its own action.** A revocation must first settle what could still add to the thing it revokes. A resumed `--batch` run has its cut already, so it goes on, and its final check lists the grant or names its entry. Model 2 has this rule.
+**The rule: `revoke device` K first settles every `grant` to K.** A revocation must first settle what could still add to the thing it revokes. Two forms of it were tried in model 2:
+
+| `revoke device` K, at a `grant` to K that settled | Result |
+|---|---|
+| gives the result, removes the entry and stops with `RecoveredPending`, as for an entry of its own action | **A flaw.** The next run revokes the grant. Then the grant's own user, whose reply was lost, runs `grant` again as told to, finds nothing, and K has rights once more. The signed design had this too: a recovery before a write left no note. And between the two runs K has rights that the first of them gave it. |
+| **shows the result, leaves the entry, and goes on** | The cut comes after it, so the same run revokes the grant. The re-run of `grant` is given its result and stops. |
+
+If the entry stays open, the guard asks. A resumed `--batch` run has its cut already, so its final check lists the grant, or names an entry that did not settle.
 
 ### Every other pair on one target
 
