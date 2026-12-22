@@ -25,7 +25,7 @@ use std::{
     io::{self, Write},
     path::PathBuf,
     sync::Arc,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 pub use token::{
     ALIAS_PAGE_BYTES, AliasPage, LIVE_CURSOR_BYTES, LiveCursor, MAX_READ_PAGE_BYTES, PagePosition,
@@ -181,6 +181,8 @@ pub struct Env {
     pub options: Options<'static>,
     /// Unix milliseconds, or None if unavailable.
     pub clock: Box<dyn Fn() -> Option<u64> + Send + Sync>,
+    /// Times the anchor checks for the log's report (S1 §11).
+    pub anchor_clock: fn() -> Instant,
     /// Optional JSON-lines startup reports.
     pub pipe: Option<Box<dyn Write + Send>>,
     /// Best-effort local startup diagnostics, never sent over the wire.
@@ -218,6 +220,7 @@ impl Env {
                     .try_into()
                     .ok()
             }),
+            anchor_clock: Instant::now,
             pipe: None,
             diagnostics: Box::new(io::stderr()),
             stop: Stop::Signals,

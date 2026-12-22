@@ -182,8 +182,6 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
     };
     #[cfg(not(feature = "testkit"))]
     let signer: Box<dyn deve_core::DeviceSigner + Send> = Box::new(device);
-    // Only `Env::tune_engine`, behind `testkit`, needs it mutable here.
-    #[cfg_attr(not(feature = "testkit"), allow(unused_mut))]
     let mut engine = Engine::new(
         store,
         &store_dir,
@@ -192,6 +190,8 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
         Box::new(move || command_clock()),
     )
     .map_err(store_failure)?;
+    // For the log's anchor report: two clock reads per check.
+    engine.time_anchor_checks(env.anchor_clock);
     #[cfg(feature = "testkit")]
     if let Some(tune) = env.tune_engine {
         tune(&mut engine);
@@ -206,7 +206,8 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
             return Err(StartFailure::from(Refusal::io(&path.with_extension("log"), e)).into());
         }
     };
-    let mut worker = Worker::start(engine, host_key, &config, clock, hooks.clone())
+    let reports = Some(log.clone());
+    let mut worker = Worker::start(engine, host_key, &config, clock, hooks.clone(), reports)
         .map_err(|e| io_failure("Worker::start", e))?;
     let remove = |meta: Option<&std::fs::Metadata>| match meta {
         Some(meta) => endpoint::remove_if_same(&path, meta.dev(), meta.ino()),

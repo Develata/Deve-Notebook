@@ -2,6 +2,7 @@
 //! the reply slot, so a slow reader cannot block its own ReplyFree or Closed.
 use super::{
     Config, Hooks, Point,
+    log::Log,
     missing::Missing,
     read::{self, Reads},
     receipt, settle,
@@ -125,6 +126,7 @@ impl Worker {
         config: &Config,
         clock: HostClock,
         hooks: Arc<dyn Hooks>,
+        log: Option<Log>,
     ) -> io::Result<Self> {
         let (tx, rx) = mpsc::channel();
         let (stop, stopped) = oneshot::channel();
@@ -147,6 +149,7 @@ impl Worker {
                     reads,
                     clock,
                     host,
+                    log,
                     rx,
                     ring: VecDeque::new(),
                     activity,
@@ -215,6 +218,7 @@ impl Client {
 }
 
 struct Writer {
+    log: Option<Log>,
     clock: HostClock,
     missing: Missing,
     reads: Reads,
@@ -457,8 +461,10 @@ impl Writer {
                 let mut writer = settle::Writer {
                     engine: &mut self.engine,
                     missing: &mut self.missing,
+                    reads: &mut self.reads,
                     clock: &*self.clock,
                     session: c.session.as_ref().expect("hello before write"),
+                    log: self.log.as_ref(),
                 };
                 let key = RequestKey {
                     creating_key,

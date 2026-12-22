@@ -6996,9 +6996,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#Versions, pages and tokens (parts 6 and 7)"
 quote = "Except for alias commands, a `committed` command's answer carries `next_base` on both first send and resend."
 covers = ["O5", "next-base"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_settle", test = "every_command_but_an_alias_answers_a_next_base_that_the_next_one_commits_on" }]
 
 [[flows]]
 id = "ipc_next_base_unavailable"
@@ -7010,9 +7011,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#Versions, pages and tokens (parts 6 and 7)"
 quote = "Once a commit is durable, width alone can never withhold its receipt"
 covers = ["O5", "next-base", "G19"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_settle", test = "a_next_base_too_wide_to_hold_still_brings_its_receipt" }]
 
 [[flows]]
 id = "ipc_ambiguous_path_pages"
@@ -7098,9 +7100,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#The host's side"
 quote = "An anchor check that takes over 2 seconds is logged with its request ID and duration, and the request goes on (S1 §11)."
 covers = ["H10", "N2", "Q-S1-4"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_settle", test = "an_anchor_check_over_two_seconds_is_logged_and_the_request_settles" }]
 
 [[flows]]
 id = "ipc_frontier_invalid_length"

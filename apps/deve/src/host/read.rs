@@ -15,7 +15,7 @@ use super::{
     versions::{HEADS_PER_PAGE, Held, VersionError, VersionLimits, Versions, fingerprint},
 };
 use deve_core::{At as CoreAt, Engine, GrantFragment, OpPosition, ReadError, Start};
-use deve_ledger::store::StoreError;
+use deve_ledger::store::{self, StoreError};
 use deve_model as m;
 use deve_model::{
     Frontier, OpId,
@@ -143,11 +143,13 @@ impl From<VersionError> for Failure {
             VersionError::TooWide => Self::Refused(Error::ResourceExhaustedVersions(Empty {})),
             // No name for a version can be drawn: nothing the client sent is
             // wrong, and a host that cannot name anything cannot go on.
-            VersionError::Random => {
-                Self::Store(StoreError::Io(io::Error::other("frontier_ref randomness")))
-            }
+            VersionError::Random => Self::Store(unnamed()),
         }
     }
+}
+
+fn unnamed() -> StoreError {
+    StoreError::Io(io::Error::other("frontier_ref randomness"))
 }
 
 fn token_error() -> Error<'static> {
@@ -488,6 +490,17 @@ impl Reads {
     }
 
     /// The wire form of a version this read returned.
+    /// The version of a command's next base. `None`: the set is too wide to
+    /// hold, which withholds the base and never the receipt (P6, O5). A set
+    /// that is held keeps its reference, so a resend names it again.
+    pub fn next_base(&mut self, frontier: Frontier) -> store::Result<Option<wire::Version>> {
+        match self.versions.register(frontier.iter().copied().collect()) {
+            Ok(held) => Ok(Some(self.wire_version(held))),
+            Err(VersionError::TooWide) => Ok(None),
+            Err(VersionError::Random) => Err(unnamed()),
+        }
+    }
+
     fn issue(
         &mut self,
         held: Option<Held>,

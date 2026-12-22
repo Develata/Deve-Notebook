@@ -124,8 +124,10 @@ fn finish_checks_decode_then_digest_then_repository() {
     let mut writer = settle::Writer {
         engine: &mut engine,
         missing: &mut Missing::new(db.config.missing),
+        reads: &mut Reads::new(db.config.reads).unwrap(),
         clock: &|| Some(1),
         session: &session,
+        log: None,
     };
     let mut refuse = |bytes: &[u8], digest, expected| {
         let result = writer
