@@ -32,7 +32,7 @@ MUTANTS = {
     "undo-covers-control-ops": ("src/judge.rs", "s.filter(|o| self.op(o).is_primary() && self.op(o).key() == key)", "s.filter(|o| self.op(o).key() == key)", "agreement"),
     "undo-covers-what-the-replica-holds": ("src/judge.rs", "_ => undone |= self.covers(c),", "Kind::Undo { key } => undone |= self.keyed(s, *key),\n                _ => {}", "agreement"),
     # Tree.
-    "moves-by-id-only": ("src/judge.rs", "(self.derived[i].lamport, self.op(i).id)", "self.op(i).id", "agreement"),
+    "moves-by-id-only": ("src/judge.rs", "moves.sort_by_key(|&i| (self.derived[i].lamport, self.op(i).id));", "moves.sort_by_key(|&i| self.op(i).id);", "agreement"),
     "cycles-allowed": ("src/judge.rs", "if !is_within(&tree, *parent, node) {", "if *parent != node {", "agreement"),
     "nodes-known-from-anywhere": ("src/judge.rs", "check_move(self, *child, *parent, replay_past)?", "check_move(self, *child, *parent, self.all())?", "agreement"),
     # Receipts and views.

@@ -293,14 +293,10 @@ fn r1_adopt(t: &mut Trace, w: &mut Writer, source: Branch, refuse: &[Piece]) -> 
     }
     let choice = choice(t, seen, t.h.view(w.known, source), &|p| refuse.contains(&p));
     if !reused.is_empty() {
-        receipt(
-            t,
-            w,
-            source,
-            Adopts::Listed(reused),
-            Vec::new(),
-            choice.clone(),
-        )?;
+        // The first receipt says nothing yet about what is written again.
+        let mut first = choice.clone();
+        first.retain(|(p, _)| reused.has(p.op));
+        receipt(t, w, source, Adopts::Listed(reused), Vec::new(), first)?;
     }
     // The rest of what is wanted is written again on `MAIN`.
     let mut generated = Vec::new();

@@ -95,6 +95,25 @@ pub struct Shown {
     pub tree: Tree,
 }
 
+/// A wrong rule, for tests only. Each stands for a mistake that a property
+/// must notice (`tests/tripwires.rs`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Fault {
+    /// A frontier receipt adopts the closure over own-DAG parents only.
+    ClosureOverParents,
+    /// A frontier receipt adopts from every proposal in its past.
+    NoBranchFilter,
+    /// The first receipt closes its proposal: later ones adopt nothing.
+    ClosingReceipts,
+    /// Inserts are replayed by timestamp, at positions in the text so far.
+    OrderByTimestamp,
+    /// A delete reads its positions in the text that the receiver holds.
+    ReceiverPositions,
+    /// Who signed the receipt that adopted a piece approves whatever later
+    /// happens to it.
+    ReceiptAuthorApproves,
+}
+
 /// Admitted ops, in creation order.
 #[derive(Clone)]
 pub struct History {
@@ -105,6 +124,7 @@ pub struct History {
     /// the tests compare it with `order_by_definition`.
     order: BTreeMap<Dag, Vec<CharId>>,
     rights: Rights,
+    fault: Option<Fault>,
 }
 
 impl History {
@@ -114,7 +134,20 @@ impl History {
             derived: Vec::new(),
             order: BTreeMap::new(),
             rights,
+            fault: None,
         }
+    }
+
+    /// The same with one wrong rule.
+    pub fn broken(rights: Rights, fault: Fault) -> Self {
+        Self {
+            fault: Some(fault),
+            ..Self::new(rights)
+        }
+    }
+
+    pub(crate) fn has_fault(&self, fault: Fault) -> bool {
+        self.fault == Some(fault)
     }
 
     pub fn len(&self) -> usize {
@@ -281,12 +314,28 @@ impl History {
     /// The right origins of an insert are older than it, so the list of the
     /// inserts before it is enough to compare them.
     pub fn order_by_definition(&self, s: Set, dag: Dag) -> Vec<CharId> {
+        if self.has_fault(Fault::OrderByTimestamp) {
+            return self.order_by_timestamp(s, dag);
+        }
         let mut nodes = Vec::new();
         let mut list = Vec::new();
         for i in self.in_dag(s, dag).iter() {
             if matches!(self.op(i).kind, Kind::Insert { .. }) {
                 nodes.extend(self.chars(i));
                 list = self.traverse(&nodes, &list);
+            }
+        }
+        list
+    }
+
+    fn order_by_timestamp(&self, s: Set, dag: Dag) -> Vec<CharId> {
+        let mut inserts: Vec<Ix> = self.in_dag(s, dag).iter().collect();
+        inserts.sort_by_key(|&i| (self.derived[i].lamport, self.op(i).id));
+        let mut list = Vec::new();
+        for i in inserts {
+            if let Kind::Insert { pos, .. } = self.op(i).kind {
+                let at = pos.min(list.len());
+                list.splice(at..at, self.chars(i));
             }
         }
         list
@@ -525,7 +574,12 @@ impl History {
                 if *len == 0 {
                     return Err(Reject::EmptyOperation);
                 }
-                let visible = self.visible(replay_past, op.dag);
+                let read = if self.has_fault(Fault::ReceiverPositions) {
+                    self.view(self.all(), op.branch)
+                } else {
+                    replay_past
+                };
+                let visible = self.visible(read, op.dag);
                 let run = visible.get(*pos..pos + len).ok_or(Reject::OutOfRange)?;
                 derived.targets = run.to_vec();
             }
@@ -615,7 +669,18 @@ impl History {
         {
             return Err(Reject::InvalidReceipt);
         }
+        let earlier = self.receipts(past);
+        if self.has_fault(Fault::ClosingReceipts) && !earlier.is_empty() {
+            return Ok(Set::EMPTY);
+        }
         match receipt.adopts {
+            Adopts::Frontier(frontier) if self.has_fault(Fault::ClosureOverParents) => {
+                Ok(self.replay_closure(frontier).filter(on_source))
+            }
+            Adopts::Frontier(frontier) if self.has_fault(Fault::NoBranchFilter) => {
+                let proposed = |a: Ix| self.op(a).branch != MAIN && self.op(a).dag != Dag::Repo;
+                Ok(self.closure(frontier).filter(proposed))
+            }
             Adopts::Frontier(frontier) => Ok(self.closure(frontier).filter(on_source)),
             Adopts::Listed(set) => {
                 let present = self.view(past, MAIN) | set;

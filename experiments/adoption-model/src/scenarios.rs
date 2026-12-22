@@ -6,7 +6,7 @@ use crate::judge::Reject;
 use crate::op::{Actor, Branch, Dag, Ix, Kind, MAIN, Node, Set};
 use crate::review::{Design, Piece};
 use crate::rights::Caps;
-use crate::trace::{Deps, Draft, Ids, Purpose, Role, Trace, Writer};
+use crate::trace::{Deps, Draft, Ids, Purpose, Role, Trace, Want, Writer};
 
 /// A document that is there from the start.
 pub const DOC: Dag = Dag::Text(None);
@@ -167,16 +167,20 @@ pub fn r1_mixed(setting: Setting) -> Result<Scene, Reject> {
         vec![insert(5, " big"), insert(9, " world")],
     );
     let mut texts = Vec::new();
+    // The approver keeps what a receipt lists or maps.
     let receipt = |t: &mut Trace, w: &mut Writer, listed: Set, generated: Vec<(Ix, Ix)>| {
+        let sources: Set = generated.iter().map(|&(_, source)| source).collect();
+        let kept = (listed | sources).iter();
+        let pieces = kept.flat_map(|i| whole(t, setting.design, i));
+        let choice = pieces.map(|p| (p, Want::Keep)).collect();
         let body = Receipt {
             source: B,
             adopts: Adopts::Listed(listed),
             generated,
         };
-        t.write(
-            w,
-            Draft::new(MAIN, Dag::Repo, Role::Control, Kind::Receipt(body)),
-        )
+        let mut draft = Draft::new(MAIN, Dag::Repo, Role::Control, Kind::Receipt(body));
+        draft.choice = choice;
+        t.write(w, draft)
     };
     let mut w = t.begin(P, t.h.all(), Purpose::Other);
     receipt(&mut t, &mut w, Set::one(x[0]), Vec::new())?;

@@ -202,9 +202,9 @@ fn r2_retypes_a_character_that_should_have_stayed() {
         let end = t.h.visible(t.h.view(t.h.all(), MAIN), DOC);
         let retyped = end.iter().filter(|c| t.h.author(**c) == P).count();
         assert_eq!(retyped, 1, "one b has a new identity and a new author");
-        // P6(b) has the same cause: the delete is refused, and no edit on
-        // the proposal can stop it.
-        let expected = [P2Once, P4Base, P6Dispute];
+        // P5 and P6(b) have the same cause: the delete is refused, no edit
+        // on the proposal can stop it, and its refuser counts as approver.
+        let expected = [P2Once, P4Base, P5Approver, P6Dispute];
         fails("item 3", &mut scene.t, s, &[&expected]);
     }
 }

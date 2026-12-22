@@ -122,8 +122,14 @@ impl Draft {
 
 impl Trace {
     pub fn new(rights: Rights, deps: Deps, ids: Ids) -> Self {
+        Self::over(History::new(rights), deps, ids)
+    }
+
+    /// Starts from an empty history.
+    pub fn over(h: History, deps: Deps, ids: Ids) -> Self {
+        assert!(h.is_empty());
         Self {
-            h: History::new(rights),
+            h,
             ghosts: Vec::new(),
             commands: Vec::new(),
             deps,

@@ -1,7 +1,7 @@
 //! What signed facts say about a review: status, approvers and the dispute
 //! detector (DESIGN.md §5.1). Nothing here reads a ghost.
 
-use crate::judge::History;
+use crate::judge::{Fault, History};
 use crate::op::{Actor, Ix, Kind, MAIN, Set};
 use crate::rights;
 
@@ -207,6 +207,11 @@ impl Review<'_> {
 
     /// The approvers of a piece that acts at `v`.
     pub fn approvers(&self, p: Piece, v: Set) -> Approvers {
+        if self.h.has_fault(Fault::ReceiptAuthorApproves) {
+            let adopting = self.h.receipts(v).filter(|r| self.h.adopted(r).has(p.op));
+            let who = self.authors(adopting);
+            return Approvers { who, joint: false };
+        }
         let approving = self.approving(v);
         let releasing = approving.filter(|z| self.releases(z, p));
         let refused_later = |z: Ix| {

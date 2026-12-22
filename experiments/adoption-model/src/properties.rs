@@ -355,6 +355,17 @@ impl<'a> Now<'a> {
             if approvers.who.is_empty() || !approvers.who.iter().all(may) {
                 found.push(format!("{p:?} acts by {approvers:?}"));
             }
+            // An approver of the piece as it is wanted it, at least once.
+            let kept_by = |who| {
+                let own = self.v.filter(|z| self.t.h.op(z).author == who);
+                own.iter()
+                    .any(|z| self.t.choice(z).contains(&(p, Want::Keep)))
+            };
+            for who in approvers.who.iter().filter(|_| !approvers.joint) {
+                if !kept_by(*who) {
+                    found.push(format!("{who:?} approves {p:?} without keeping it"));
+                }
+            }
         }
         for i in self.view.iter() {
             let branch = self.t.h.op(i).branch;
