@@ -28,7 +28,7 @@ The cost: writes by one method to one document, and creates in one directory, go
 | Kinds of file for a request | entry, note, rejected record, conflict record, suffixes | entry, outcome; in `rejected/` both | entry; in `rejected/` one record |
 | Locks | recovery, journal, entry | entry, two modes | entry |
 | Rows of crash windows | 10 | 11 | 3 |
-| Length of S2 §1.8 | 3,452 words | 3,723 | 2,546 as proposed; 2,787 as adopted |
+| Length of S2 §1.8 | 3,452 words | 3,723 | 2,546 as proposed; 2,799 as adopted |
 
 In both new designs a temporary file is locked too, by the process that writes it.
 
@@ -179,7 +179,7 @@ The proposal: once the rejection was told, remove the batch records and the cut 
 
 ## The review
 
-One round by the Antigravity CLI (`gemini-helium-high`, read-only, 2026-12-23), on the text at `978b98ca8`, asked to look at two different actions first. It stopped once at its quota, before an answer, and was resumed. It named one blocker, four should-fixes and four smaller points. Each was checked against the files. **No one has reviewed the answers.**
+**Round 1,** by the Antigravity CLI (`gemini-helium-high`, read-only, 2026-12-23), on the text at `978b98ca8`, asked to look at two different actions first. It stopped once at its quota, before an answer, and was resumed. It named one blocker, four should-fixes and four smaller points. Each was checked against the files.
 
 | # | Finding | Checked | Answer |
 |---|---|---|---|
@@ -194,3 +194,5 @@ One round by the Antigravity CLI (`gemini-helium-high`, read-only, 2026-12-23), 
 | 9 | The hex of an ID in `input`; two creates in one directory wait for each other | Real | Lowercase; the cost is named above |
 
 **Found beside it,** by the same reading: a rejected receipt lists no ops, so the record holds none; and the grant at another store path, above.
+
+**Round 2,** the same model, read-only and narrow: only the answers, `978b98ca8..86a603984`, the grant at another store path and the record without ops among them. **No blocker.** Eight of the nine answers closed their point; the third brought a sentence that `batch.rs` does not bear out. Five should-fixes and three smaller points, all checked and all taken: that sentence; which entries the final check asks about, how often it starts again and what it says when it cannot finish; the scope of the first look; that a resumed `--batch` run does not ask; the digest in the seam's `status`; and three words. **No one has reviewed these last edits.**
