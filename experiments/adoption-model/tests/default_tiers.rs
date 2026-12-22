@@ -6,7 +6,7 @@ mod kernels;
 use adoption_model::findings::{default_tiers, text};
 use adoption_model::op::Set;
 use adoption_model::review::Design;
-use adoption_model::search::{EVERYTHING, SEEDS, Search, Step};
+use adoption_model::search::{Budget, EVERYTHING, SEEDS, SPIKE_4, Search, Step};
 use adoption_model::trace::{Deps, Ids, Trace};
 use deliveries::every_delivery_agrees;
 use std::collections::BTreeMap;
@@ -42,10 +42,10 @@ fn the_tiers_of_c3_end_as_recorded() {
 
 /// P1(b): in every causal delivery order, for every history of `n` commands.
 /// Returns how many histories v1 can express, and how many there are.
-fn kernels_agree(design: Design, n: usize) -> (usize, usize) {
+fn kernels_agree(design: Design, deps: Deps, budget: Budget, n: usize) -> (usize, usize) {
     let (mut checked, mut all) = (0, 0);
     for seed in SEEDS {
-        let mut t = seed.trace(design, Deps::Full, Ids::Scripted);
+        let mut t = seed.trace(design, deps, Ids::Scripted);
         let held: [Set; 2] = [t.h.all(); 2];
         let mut visit = |t: &mut Trace, _: &[Step]| {
             checked += usize::from(every_delivery_agrees(&t.h).is_some());
@@ -59,26 +59,40 @@ fn kernels_agree(design: Design, n: usize) -> (usize, usize) {
             refused: BTreeMap::new(),
             visit: &mut visit,
         };
-        search.reduced(&mut t, &mut Vec::new(), held, EVERYTHING, n);
+        search.reduced(&mut t, &mut Vec::new(), held, budget, n);
     }
-    println!("{design:?}, n = {n}: {checked} of {all} histories");
+    println!("{design:?}, {deps:?}, n = {n}: {checked} of {all} histories");
     (checked, all)
 }
 
+/// C1 with declines of ranges and C3 are apart: v1 has nothing for a decline
+/// of a range, nor for an undo that covers copies.
+const IN_V1: [Design; 5] = [Design::R1, Design::R2, Design::C1, Design::C2, Design::C4];
+
 #[test]
-fn the_v1_kernels_agree_on_the_default_tier() {
-    for design in [
-        Design::R1,
-        Design::R2,
-        Design::C1,
-        Design::C2,
-        Design::C4,
-        Design::C1Ranges,
-    ] {
-        let (checked, all) = kernels_agree(design, 2);
-        // v1 has nothing for a decline of a range.
-        assert!(checked == all || design == Design::C1Ranges && checked > 0);
+fn the_v1_kernels_agree_on_every_pair_of_commands() {
+    for design in IN_V1 {
+        let (checked, all) = kernels_agree(design, Deps::Full, EVERYTHING, 2);
+        assert_eq!(checked, all);
     }
-    let (checked, _) = kernels_agree(Design::C3, 1);
-    assert!(checked > 0);
+    for (design, n) in [(Design::C1Ranges, 2), (Design::C3, 1)] {
+        let (checked, _) = kernels_agree(design, Deps::Full, EVERYTHING, n);
+        assert!(checked > 0);
+    }
+}
+
+/// The other two tiers, and C3 at `n = 2`.
+#[test]
+#[ignore = "run in release"]
+fn the_v1_kernels_agree_on_the_default_tiers() {
+    for deps in [Deps::Full, Deps::Minimal] {
+        for design in IN_V1 {
+            let (checked, all) = kernels_agree(design, deps, SPIKE_4, 3);
+            assert_eq!(checked, all);
+        }
+        let (checked, _) = kernels_agree(Design::C1Ranges, deps, SPIKE_4, 3);
+        assert!(checked > 0);
+        let (checked, _) = kernels_agree(Design::C3, deps, EVERYTHING, 2);
+        assert!(checked > 0);
+    }
 }
