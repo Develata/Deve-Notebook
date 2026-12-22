@@ -5,6 +5,7 @@ use super::super::{
     fixtures::{Setup, command, edit, entry, id, target},
     step::Role,
 };
+use crate::state::StateError;
 use deve_model::RepoId;
 use std::fs;
 
@@ -110,7 +111,7 @@ fn a_revocation_finds_grants_of_every_store_path() {
 #[test]
 fn creation_order() {
     let setup = Setup::new();
-    let mut journal = setup.journal();
+    let journal = setup.journal();
     // Two made at once got the same number. The names decide, whoever reads.
     for (number, seq) in [(5, 3), (4, 3), (9, 1)] {
         let mut entry = entry(seq, command());
@@ -130,9 +131,6 @@ fn creation_order() {
     };
     assert_eq!(order(&journal), [9, 4, 5]);
     // The next one comes after all of them, whatever its name.
-    let mut work = journal.publish(&edit(), id(1).0, None, command()).unwrap();
-    setup.host.serve(&mut work, &setup.path.join("unused"));
-    drop(work);
     setup.leave(&edit(), id(1), command());
     assert_eq!(order(&journal), [9, 4, 5, 1]);
     assert_eq!(
@@ -167,7 +165,7 @@ fn a_damaged_entry() {
     let setup = Setup::new();
     let journal = setup.root.path("journal");
     setup.leave(&edit(), id(1), command());
-    // A head that is cut short, one that is no file, and one that is a link.
+    // A head that is cut short, and two names of entries that lead to no file.
     fs::write(journal.join(format!("{}.req", id(2))), [0, 1, 0]).unwrap();
     fs::create_dir(journal.join(format!("{}.req", id(3)))).unwrap();
     let link = journal.join(format!("{}.req", id(4)));
@@ -189,17 +187,44 @@ fn a_damaged_entry() {
         .iter()
         .map(|entry| (entry.id.0.request_id[0], entry.head.is_some()))
         .collect();
-    assert_eq!(seen, [(1, true), (2, false), (3, false), (4, false)]);
+    assert_eq!(seen, [(1, true), (2, false)]);
     let mut unknown: Vec<_> = look
         .unknown
         .iter()
         .map(|name| name.to_str().unwrap())
         .collect();
     unknown.sort_unstable();
-    let record = format!("{}-{hex}.rej", id(5));
-    assert_eq!(unknown, [&record[..], "note.txt", "x.req"]);
+    let names = [
+        format!("{}.req", id(3)),
+        format!("{}.req", id(4)),
+        format!("{}-{hex}.rej", id(5)),
+        "note.txt".to_owned(),
+        "x.req".to_owned(),
+    ];
+    assert_eq!(unknown, names);
     // None of them keeps another command from its write.
     setup.leave(&edit(), id(6), command());
+}
+
+/// It may be an entry of the same action, so a command that cannot read it does not go on.
+#[test]
+fn an_entry_that_the_system_does_not_give_stops_the_look() {
+    use std::os::unix::fs::PermissionsExt;
+    let setup = Setup::new();
+    setup.leave(&edit(), id(1), command());
+    let path = setup.root.path("journal").join(format!("{}.req", id(1)));
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    let mut journal = setup.journal();
+    for error in [
+        journal.look().map(drop).unwrap_err(),
+        journal
+            .publish(&edit(), id(2).0, None, command())
+            .map(drop)
+            .unwrap_err(),
+    ] {
+        assert!(matches!(error, StateError::Io { path: at, .. } if at == path));
+    }
+    assert_eq!(setup.files("journal").len(), 1);
 }
 
 #[test]

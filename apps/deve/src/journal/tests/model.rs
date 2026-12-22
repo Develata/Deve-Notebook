@@ -10,7 +10,8 @@
 //! - a lost connection, and a message that is handled after its sender lost it or died;
 //! - each judgment of the host, a refusal that it does not record included;
 //! - a reader who is gone;
-//! - a restore of the store, which stops the host, so that no message survives it;
+//! - a restore of the store to before the request, to its claim, or to its effect before a
+//!   revocation. It stops the host, so that no message survives it;
 //! - a power loss, after which each name has any value it had since the directory's last
 //!   fsync. A file is whole once it was fsynced before its name;
 //! - a damaged file;
@@ -35,9 +36,10 @@
 //! 1. At rest, the truth about a damaged entry: it can only be abandoned.
 //! 2. An abandoned request counts as told in `repeat` and `late`: abandoning withdraws
 //!    nothing, and says so.
-//! 3. `wrong`, when the store was restored since the answer.
+//! 3. `wrong`, when the store was restored after the command had this answer.
 //! 4. `escaped`, when the store was restored since: it can take back the revocation too.
 //! 5. A re-run at another store path finds nothing there, as S2 §1.8 has it ("The limits").
+//! 6. `material`, when the record was damaged after it was made.
 
 use super::super::{
     Action, GRANT, Head, REVOKE_DEVICE, TargetKind,
@@ -192,6 +194,8 @@ enum At {
         locks: bool,
         /// It sent the entry, and waits for the answer.
         waits: bool,
+        /// The store was restored since it had its answer.
+        stale: bool,
         /// In the final check: whether there had been an entry when that began.
         check: Option<bool>,
     },
@@ -230,6 +234,8 @@ const fn budget(restores: u8, losses: u8, damages: u8) -> Budget {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 struct World {
     host: Host,
+    /// It had a claim at some time, so a backup can have it.
+    claimed: bool,
     /// The entry had its name at some time, and its bytes were sent.
     made: bool,
     sent: bool,
@@ -317,6 +323,7 @@ impl Model {
                 state: State::new(kind.0).with_reconnections(1),
                 locks: kind.0 == Role::Maker,
                 waits: false,
+                stale: false,
                 check: None,
             },
         }
@@ -330,6 +337,7 @@ fn explore(model: &Model, kinds: &[Kind], host: Host, budget: Budget) -> Explore
     };
     let mut first = World {
         host,
+        claimed: false,
         made: false,
         sent: false,
         told: Told::Nothing,
@@ -419,15 +427,7 @@ impl World {
             _ => File::Whole,
         };
         let takes_effect = next.host.committed() && !self.host.committed();
-        // Only a result that was given just now: a later judgment may differ after a restore.
-        let wrong = match next.told {
-            Told::Result(answer) if next.told != self.told => {
-                next.host != Host::Nothing && next.host.answer() != answer
-            }
-            _ => false,
-        };
         [
-            ("wrong", wrong),
             ("late", takes_effect && next.second && !knew),
             ("lost", gone && next.sent && next.told == Told::Nothing),
             ("material", gone && record == File::Absent),
@@ -449,10 +449,16 @@ impl World {
             for i in 0..4 {
                 next.loses_the_connection(model, i, broken);
             }
+            // Whether it had a claim matters only to the next restore.
+            next.claimed &= next.budget.restores > 0;
             next.host = Host::Nothing;
             out.push(next);
             if self.host.committed() {
                 next.host = LIVE;
+                out.push(next);
+            }
+            if self.claimed {
+                next.host = Host::Claim;
                 out.push(next);
             }
         }
@@ -514,6 +520,7 @@ impl World {
         let mut next = *self;
         next.net[i] -= 1;
         next.host = judgment;
+        next.claimed |= judgment == Host::Claim && self.budget.restores > 0;
         if let At::Work {
             waits: true, locks, ..
         } = next.processes[i].at
@@ -540,8 +547,15 @@ impl World {
                 state,
                 locks,
                 waits,
+                stale,
                 check,
             } => {
+                if let Step::Give(answer) = state.step()
+                    && answer != self.host.answer()
+                    && !stale
+                {
+                    broken.entry("wrong").or_insert(*self);
+                }
                 let mut to = |next: &World, event, locks| {
                     let mut next = *next;
                     next.moves_on(model, i, event, locks, broken);
@@ -601,6 +615,7 @@ impl World {
                             state,
                             locks,
                             waits: true,
+                            stale,
                             check,
                         };
                         out.push(next);
@@ -677,11 +692,18 @@ impl World {
     ) {
         let Process {
             kind,
-            at: At::Work { state, check, .. },
+            at:
+                At::Work {
+                    state,
+                    stale,
+                    check,
+                    ..
+                },
         } = self.processes[i]
         else {
             unreachable!()
         };
+        let stale = stale && !matches!(event, Event::Host(_));
         let state = model.next(state, event);
         if state.step() == Step::End(End::Gone) && check.is_some() && !model.trusts_absence {
             // An unlink that is not durable is no absence: after a power loss the entry
@@ -693,24 +715,25 @@ impl World {
                 existed,
                 named: !matches!(end, End::Gone | End::Settled(_)),
             },
-            (Step::End(end), then, _) => self.goes_on(then, After::of(end), broken),
+            (Step::End(end), then, _) => self.goes_on(then, end, broken),
             _ => At::Work {
                 state,
                 locks,
                 waits: false,
+                stale,
                 check,
             },
         };
     }
 
     /// What a command does after its look.
-    fn goes_on(&mut self, then: Then, after: After, broken: &mut Broken) -> At {
+    fn goes_on(&mut self, then: Then, end: End, broken: &mut Broken) -> At {
         let stand = match then {
             Then::Revokes(StandTag::NewAction) => Stand::NewAction,
             Then::Revokes(StandTag::Resumed) => Stand::Resumed,
             _ => Stand::Asks,
         };
-        match (then, after.under(stand)) {
+        match (then, After::all([end], stand)) {
             (Then::Revokes(_), After::GoOn) => At::Cut,
             (Then::Writes, After::GoOn) => {
                 let untold = match self.told {
@@ -740,6 +763,15 @@ impl World {
             At::Work { state, locks, .. } if state.step() == Step::Send => {
                 self.moves_on(model, i, Event::Lost, locks, broken);
             }
+            At::Work { state, .. } => {
+                let answered = matches!(
+                    state.step(),
+                    Step::Record(_) | Step::SyncRecords(_) | Step::Give(_)
+                );
+                if let At::Work { stale, .. } = &mut self.processes[i].at {
+                    *stale = answered;
+                }
+            }
             _ => {}
         }
     }
@@ -752,6 +784,7 @@ impl World {
             && !self.away;
         rest.then(|| World {
             budget: budget(0, 0, 0),
+            claimed: false,
             processes: [Process {
                 kind: MAKER,
                 at: At::Gone,
@@ -813,6 +846,7 @@ impl Process {
             state,
             locks,
             waits,
+            stale,
             ..
         } = model.start(LIST).at
         else {
@@ -822,6 +856,7 @@ impl Process {
             state,
             locks,
             waits,
+            stale,
             check: Some(made),
         };
     }
@@ -856,8 +891,8 @@ fn one_request() {
 #[test]
 fn four_processes_at_one_request() {
     let new = Host::Nothing;
-    holds(&[MAKER, RESEND, RERUN, RERUN], new, budget(1, 0, 0));
-    holds(&[MAKER, RESEND, RERUN, ABANDON], new, budget(1, 0, 0));
+    holds(&[MAKER, RESEND, RERUN, RERUN], new, budget(1, 1, 0));
+    holds(&[MAKER, RESEND, RERUN, ABANDON], new, budget(1, 1, 0));
 }
 
 #[test]

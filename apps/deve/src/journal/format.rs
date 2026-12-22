@@ -305,6 +305,14 @@ impl Entry {
         Ok(out.finish()?.0)
     }
 
+    /// The length of what [`write`](Self::write) writes.
+    pub(super) fn length(&self) -> io::Result<usize> {
+        let mut head = Hashed::new(Vec::new());
+        self.head.write(&mut head)?;
+        let (head_and_checksum, _) = head.finish()?;
+        Ok(head_and_checksum.len() + 4 + self.request.len())
+    }
+
     /// Read a file of `length` bytes that is named for `key`, with every check of
     /// integrity (S2 §1.8, "The checks").
     pub(super) fn read(from: impl Read, length: u64, key: RequestKey) -> Result<Self, ReadError> {
@@ -537,6 +545,7 @@ mod tests {
             let entry = entry(u64::MAX, request);
             let bytes = bytes(&entry);
             assert_eq!(read(&bytes, entry.head.key).unwrap(), entry);
+            assert_eq!(entry.length().unwrap(), bytes.len());
             let head = Head::read(&mut Fields::new(&bytes[..], bytes.len() as u64)).unwrap();
             assert_eq!(head, entry.head);
         }

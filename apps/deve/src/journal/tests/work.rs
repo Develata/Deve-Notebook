@@ -4,7 +4,7 @@ use super::super::{
     EntryId, Reply, Status, Want,
     fixtures::{REPO, Setup, command, edit, id, signed},
     format::Hex,
-    step::{After, Answer, End, Open, Role, Unsendable},
+    step::{After, Answer, End, Open, Role, Stand, Unsendable},
 };
 use deve_model::request::request_digest;
 use sha2::{Digest, Sha256};
@@ -48,7 +48,7 @@ fn a_restored_store_settles_again() {
         setup.host.reads = false;
         let end = setup.make(&edit(), id(1), command());
         assert_eq!(end, End::Open(Open::NotGiven));
-        assert_eq!(After::of(end), After::NotGiven);
+        assert_eq!(After::all([end], Stand::Asks), After::NotGiven);
         assert_eq!(setup.files("journal"), [entry_name(id(1))]);
         setup.host.holds(id(1), Answer::Unknown);
         setup.host.judges(judged);
@@ -74,7 +74,7 @@ fn resend_keeps_the_entry() {
         setup.leave(&edit(), id(1), command());
         for role in [Role::Resend, Role::Revocation, Role::List, Role::Resend] {
             assert_eq!(setup.work(id(1), role), End::Settled(judged));
-            assert_eq!(After::of(End::Settled(judged)), After::GoOn);
+            assert_eq!(After::all([End::Settled(judged)], Stand::Asks), After::GoOn);
             assert_eq!(setup.files("journal"), [entry_name(id(1))]);
             assert_eq!(setup.files("rejected"), [""; 0], "not theirs to record");
         }
@@ -106,7 +106,7 @@ fn an_unsettled_send_leaves_the_entry() {
         setup.host.judges(answer);
         let stays = End::Open(Open::Host(answer));
         assert_eq!(setup.make(&edit(), id(1), command()), stays);
-        assert_eq!(After::of(stays), After::Confirm);
+        assert_eq!(After::all([stays], Stand::Asks), After::Confirm);
         // It is sent again each time, so a claim is judged anew.
         assert_eq!(setup.work(id(1), Role::Same), stays);
         assert_eq!(setup.work(id(1), Role::Resend), stays);
@@ -171,7 +171,7 @@ fn an_entry_that_cannot_be_sent() {
                     assert_eq!(setup.files("journal"), [""; 0]);
                 } else {
                     assert_eq!(end, End::Open(Open::Unsendable(why)), "{role:?}");
-                    assert_eq!(After::of(end), After::Confirm);
+                    assert_eq!(After::all([end], Stand::Asks), After::Confirm);
                     assert_eq!(setup.files("journal"), [entry_name(id(1))]);
                 }
             }
@@ -257,6 +257,26 @@ fn a_record_holds_every_page() {
         assert_eq!(setup.files("rejected"), [name]);
         assert_eq!(fs::read(&path).unwrap(), bytes);
     }
+}
+
+/// What was checked is what is kept, also when the file is damaged while the host judges.
+#[test]
+fn a_record_is_made_of_what_was_checked() {
+    let mut setup = Setup::new();
+    setup.host.inline = true;
+    setup.leave(&edit(), id(1), command());
+    let path = setup.root.path("journal").join(entry_name(id(1)));
+    let entry = fs::read(&path).unwrap();
+    let mut journal = setup.journal();
+    let mut work = journal.work(id(1), Role::Same, Instant::now());
+    assert!(matches!(work.run().unwrap(), Want::Status(_)));
+    fs::write(&path, b"damaged").unwrap();
+    let status = Status::Rejected(setup.host.rejection());
+    work.reply(Reply::Status(status)).unwrap();
+    assert!(matches!(work.run().unwrap(), Want::Give(Answer::Rejected)));
+    let (name, bytes) = record(&entry, &rejected(&setup));
+    let path = setup.root.path("rejected").join(name);
+    assert_eq!(fs::read(path).unwrap(), bytes);
 }
 
 /// A page that is not the one asked for is no answer, and a lost page starts again.

@@ -25,7 +25,10 @@ pub(crate) fn parent_directory(path: &Path) -> &Path {
 
 /// Make a directory's own name durable.
 pub(crate) fn sync_parent(path: &Path) -> io::Result<()> {
-    File::open(parent_directory(path))?.sync_all()?;
+    let parent = File::open(parent_directory(path))?;
+    parent.sync_all()?;
+    #[cfg(test)]
+    crate::test_support::synced(&parent, Some(Directory(parent.try_clone()?).names()?));
     #[cfg(test)]
     crate::test_support::checkpoint("parent-synced");
     Ok(())
@@ -155,6 +158,8 @@ impl Directory {
 
     pub(crate) fn sync(&self) -> io::Result<()> {
         self.0.sync_all()?;
+        #[cfg(test)]
+        crate::test_support::synced(&self.0, Some(self.names()?));
         #[cfg(test)]
         crate::test_support::checkpoint("directory-synced");
         Ok(())

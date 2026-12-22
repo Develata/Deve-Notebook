@@ -227,7 +227,8 @@ impl Journal<'_> {
         let action = action(repo, instance, device);
         let name = Name::Cut(action);
         let path = || self.path(&name);
-        let opened = files::open(&self.entries, &name.file()).map_err(self.failed(&name))?;
+        let opened =
+            files::open_to_lock(&self.entries, &name.file()).map_err(self.failed(&name))?;
         let Some(file) = opened else {
             return Ok(None);
         };
@@ -322,7 +323,8 @@ impl CutRun {
         journal.sync()?;
         #[cfg(test)]
         checkpoint("cut-gone");
-        self.remove_batches(journal, |_| true)
+        // By now another run may have begun a new action, whose records these are not.
+        self.remove_batches(journal, |cut| cut == self.checksum)
     }
 
     /// The names of the action's batch records that `which` picks by their cut.
@@ -379,7 +381,9 @@ mod tests {
         format::Hex,
     };
     use super::*;
-    use crate::test_support::{killed_at_every_checkpoint, worker};
+    use crate::test_support::{
+        self, forget_synced_names, is_durably_gone, killed_at_every_checkpoint, observed, worker,
+    };
     use std::{fs, path::Path};
 
     const DEVICE: SignerKey = SignerKey([8; 32]);
@@ -409,6 +413,11 @@ mod tests {
 
     fn resume(journal: &Journal<'_>) -> Result<Option<CutRun>, CutError> {
         journal.resume_cut(REPO, STORE, DEVICE, REASON)
+    }
+
+    fn is_durable(setup: &Setup, name: &str, wrote: bool) -> bool {
+        let path = setup.root.path("journal").join(name);
+        test_support::is_durable(&setup.path, &path, wrote)
     }
 
     fn cut_name(cut: &Cut) -> String {
@@ -496,6 +505,61 @@ mod tests {
         run.end(&journal).unwrap();
         assert_eq!(setup.files("journal"), [""; 0]);
         assert!(resume(&journal).unwrap().is_none());
+    }
+
+    /// Each file is durable before its action goes on, and the cut file's end before the
+    /// first record goes.
+    #[test]
+    fn every_step_of_an_action_is_durable() {
+        let setup = Setup::new();
+        let journal = setup.journal();
+        let mut run = journal.begin_cut(cut()).unwrap();
+        assert!(is_durable(&setup, &cut_name(&cut()), true));
+        run.record(&journal, batch(1)).unwrap();
+        let record = setup.files("journal")[0].clone();
+        assert!(record.ends_with(".cut-1") && is_durable(&setup, &record, true));
+        drop(run);
+
+        forget_synced_names();
+        let root = crate::state::StateRoot::open(&setup.path.join("root")).unwrap();
+        let journal = Journal::open(&root).unwrap();
+        let run = resume(&journal).unwrap().unwrap();
+        assert!(is_durable(&setup, &cut_name(&cut()), false), "resumed");
+        let path = setup.root.path("journal").join(cut_name(&cut()));
+        let ends = move |stage: &str| {
+            if stage == "batch-removed" {
+                assert!(is_durably_gone(&path));
+            }
+        };
+        observed(ends, || run.end(&journal)).unwrap();
+        assert_eq!(setup.files("journal"), [""; 0]);
+    }
+
+    /// Once the cut file is gone, a new action of the device can begin beside its end.
+    #[test]
+    fn an_ending_action_leaves_the_next_one_alone() {
+        for at in ["cut-removed", "cut-gone"] {
+            let setup = Setup::new();
+            let journal = setup.journal();
+            let mut run = journal.begin_cut(cut()).unwrap();
+            run.record(&journal, batch(1)).unwrap();
+            let next = Cut {
+                intent: IntentId([6; 16]),
+                ..cut()
+            };
+            let (scratch, new) = (setup.path.clone(), next.clone());
+            let begins = move |stage: &str| {
+                if stage == at {
+                    let setup = Setup::at(&scratch);
+                    let journal = setup.journal();
+                    let mut run = journal.begin_cut(new.clone()).unwrap();
+                    run.record(&journal, batch(3)).unwrap();
+                }
+            };
+            observed(begins, || run.end(&journal)).unwrap();
+            let run = resume(&journal).unwrap().unwrap();
+            assert_eq!((run.cut(), run.batches()), (&next, &[batch(3)][..]), "{at}");
+        }
     }
 
     #[test]

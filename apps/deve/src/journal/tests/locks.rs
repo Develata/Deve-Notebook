@@ -3,7 +3,7 @@
 
 use super::super::{
     fixtures::{Setup, command, edit, id},
-    step::{After, Answer, End, Role},
+    step::{After, Answer, End, Role, Stand},
 };
 use crate::test_support::{Process, observed, wait_until, worker};
 use std::{fs, fs::File, path::PathBuf, time::Duration};
@@ -30,7 +30,7 @@ fn a_held_entry_is_left_alone() {
         // Whoever waits has no time left.
         assert_eq!(setup.work(id(1), role), End::InFlight, "{role:?}");
     }
-    assert_eq!(After::of(End::InFlight), After::InFlight);
+    assert_eq!(After::all([End::InFlight], Stand::Asks), After::InFlight);
     assert_eq!(setup.journal().in_flight(id(1)).unwrap(), Some(true));
     assert_eq!(setup.host.sends(), [""; 0]);
     holder.unlock().unwrap();
@@ -80,7 +80,7 @@ fn a_command_of_the_same_action_waits() {
             holder.unlock().unwrap();
         };
         assert_eq!(waits(&setup, role, finish), End::Gone, "{role:?}");
-        assert_eq!(After::of(End::Gone), After::GoOn);
+        assert_eq!(After::all([End::Gone], Stand::Asks), After::GoOn);
         assert_eq!(setup.host.sends(), [""; 0]);
         assert_eq!(setup.given(), [""; 0]);
     }

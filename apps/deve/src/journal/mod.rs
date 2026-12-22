@@ -30,9 +30,9 @@ use deve_model::{RepoId, request::request_digest};
 use format::{CONFLICT, Fields, Hashed, Name, ReadError};
 use std::{
     cell::OnceCell,
-    ffi::CString,
+    ffi::{CStr, CString},
     fs::File,
-    io::{self, BufReader, BufWriter, Read, Seek, Write},
+    io::{self, BufReader, BufWriter, Seek, Write},
     path::PathBuf,
     time::Instant,
 };
@@ -173,14 +173,21 @@ impl<'r> Journal<'r> {
         for file in self.names()? {
             match Name::parse(&file) {
                 Some(Name::Entry(id)) => {
-                    // Whatever is wrong with one entry is no reason for a command that
-                    // leaves it alone to fail.
-                    let head = match files::open(&self.entries, &file) {
-                        Ok(None) => continue,
-                        Ok(Some(file)) => read_head(&file).ok(),
-                        Err(_) => None,
-                    };
-                    look.entries.push(Listed { id, head });
+                    match read_head(&self.entries, &file) {
+                        Ok(Some(head)) => look.entries.push(Listed {
+                            id,
+                            head: Some(head),
+                        }),
+                        Ok(None) => {}
+                        // A damaged one does not keep other commands from their work.
+                        Err(ReadError::Corrupt) => look.entries.push(Listed { id, head: None }),
+                        // A link or a directory is no entry, whatever its name.
+                        Err(ReadError::Io(error)) if no_file(&error) => look.unknown.push(file),
+                        // It may be an entry of the same action, so nobody can go on.
+                        Err(ReadError::Io(error)) => {
+                            return Err(self.failed(&Name::Entry(id))(error));
+                        }
+                    }
                 }
                 Some(Name::Cut(_) | Name::Batch(..)) => {}
                 Some(Name::Record(..)) | None => {
@@ -201,7 +208,7 @@ impl<'r> Journal<'r> {
     /// Whether another process works on this entry, or `None` if there is none.
     pub fn in_flight(&self, id: EntryId) -> Result<Option<bool>, StateError> {
         let name = Name::Entry(id);
-        let found = files::open(&self.entries, &name.file()).and_then(|file| {
+        let found = files::open_to_lock(&self.entries, &name.file()).and_then(|file| {
             let Some(file) = file else { return Ok(None) };
             if !files::try_lock(&file)? {
                 return Ok(Some(true));
@@ -269,12 +276,21 @@ impl<'r> Journal<'r> {
     }
 }
 
-fn read_head(file: &File) -> Result<Head, ReadError> {
+fn read_head(directory: &Directory, name: &CStr) -> Result<Option<Head>, ReadError> {
+    let Some(file) = files::open(directory, name)? else {
+        return Ok(None);
+    };
     let metadata = file.metadata()?;
     if !metadata.is_file() {
-        return Err(ReadError::Corrupt);
+        return Err(io::Error::from_raw_os_error(libc::EISDIR).into());
     }
-    Head::read(&mut Fields::new(BufReader::new(file), metadata.len()))
+    let mut fields = Fields::new(BufReader::new(&*file), metadata.len());
+    Head::read(&mut fields).map(Some)
+}
+
+/// Whether opening a name failed because it leads to no regular file.
+fn no_file(error: &io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(libc::ELOOP | libc::EISDIR))
 }
 
 /// What the work needs from its caller.
@@ -457,7 +473,7 @@ impl<'j> Work<'j> {
                 Event::Done
             }
             Step::Open => {
-                self.file = files::open(&journal.entries, &name.file()).map_err(failed)?;
+                self.file = files::open_to_lock(&journal.entries, &name.file()).map_err(failed)?;
                 match self.file {
                     Some(_) => Event::Done,
                     None => Event::Absent,
@@ -519,14 +535,11 @@ impl<'j> Work<'j> {
         let begin = || -> io::Result<_> {
             let mut out = Hashed::new(BufWriter::new(Publication::create(directory)?));
             out.version()?;
-            // The entry as it was.
-            let mut entry = self.file();
-            let length = entry.metadata()?.len();
-            out.length(usize::try_from(length).map_err(io::Error::other)?)?;
-            entry.rewind()?;
-            if io::copy(&mut entry.take(length), &mut out)? != length {
-                return Err(io::ErrorKind::UnexpectedEof.into());
-            }
+            // The entry as it was when it was checked, or made. Its encoding is the only
+            // one, so these are the file's bytes, but for damage that came later.
+            let entry = self.entry.as_ref().expect("checked");
+            out.length(entry.length()?)?;
+            entry.write(&mut out)?;
             let mut left = 0;
             if answer == Answer::Conflict {
                 out.write_all(&CONFLICT)?;

@@ -6,7 +6,10 @@ use super::{
     format::Hex,
     step::{Answer, End, Role, Unsendable},
 };
-use crate::state::StateRoot;
+use crate::{
+    state::StateRoot,
+    test_support::{forget_synced_names, is_durable, is_durably_gone},
+};
 use deve_ledger::store::codec::{DETAIL_PAGE_BYTES, RequestKey};
 use deve_model::{
     ActorId, BranchId, Frontier, IntentId, NodeId, RepoId, SignerKey,
@@ -236,37 +239,10 @@ impl Host {
         }
     }
 
-    /// Answer what the work wants until it ends. Results are printed to `given`.
-    pub(super) fn serve(&self, work: &mut Work<'_>, given: &Path) -> End {
-        // Every way through the work is far shorter than this.
-        for _ in 0..100 {
-            let reply = match work.run().unwrap() {
-                Want::Status(entry) => match self.session(entry) {
-                    Ok(()) => self.reply(self.ask(entry)),
-                    Err(why) => Reply::Unsendable(why),
-                },
-                Want::Send(entry) => match self.session(entry) {
-                    Ok(()) => self.reply(self.send(entry)),
-                    Err(why) => Reply::Unsendable(why),
-                },
-                Want::Page {
-                    rejection, number, ..
-                } => {
-                    assert_eq!(rejection, &self.rejection());
-                    let detail = self.detail();
-                    let mut pages = detail.chunks(DETAIL_PAGE_BYTES);
-                    Reply::Page(pages.nth(number as usize).unwrap().to_vec())
-                }
-                Want::Give(_) if !self.reads => Reply::NotGiven,
-                Want::Give(answer) => {
-                    append(given, &format!("{answer:?}"));
-                    Reply::Given
-                }
-                Want::End(end) => return end,
-            };
-            work.reply(reply).unwrap();
-        }
-        panic!("the work does not end");
+    fn page(&self, number: u64) -> Reply {
+        let detail = self.detail();
+        let mut pages = detail.chunks(DETAIL_PAGE_BYTES);
+        Reply::Page(pages.nth(number as usize).unwrap().to_vec())
     }
 }
 
@@ -338,7 +314,57 @@ impl Setup {
     pub(super) fn make(&self, action: &Action, id: EntryId, request: Vec<u8>) -> End {
         let mut journal = self.journal();
         let mut work = journal.publish(action, id.0, None, request).unwrap();
-        self.host.serve(&mut work, &self.path.join("given"))
+        self.serve(&mut work, id, true)
+    }
+
+    /// Answer what the work wants until it ends. Before each send, each result and the end
+    /// it checks what a power loss at that moment would leave. `made`: this thread wrote
+    /// the entry.
+    fn serve(&self, work: &mut Work<'_>, id: EntryId, made: bool) -> End {
+        let entry_path = self.root.path("journal").join(format!("{id}.req"));
+        // Every way through the work is far shorter than this.
+        for _ in 0..100 {
+            let reply = match work.run().unwrap() {
+                Want::Status(entry) => match self.host.session(entry) {
+                    Ok(()) => self.host.reply(self.host.ask(entry)),
+                    Err(why) => Reply::Unsendable(why),
+                },
+                Want::Send(entry) => match self.host.session(entry) {
+                    Ok(()) => {
+                        assert!(is_durable(&self.path, &entry_path, made), "sent too early");
+                        self.host.reply(self.host.send(entry))
+                    }
+                    Err(why) => Reply::Unsendable(why),
+                },
+                Want::Page {
+                    rejection, number, ..
+                } => {
+                    assert_eq!(rejection, &self.host.rejection());
+                    self.host.page(number)
+                }
+                Want::Give(answer) => {
+                    let durable = self.files("rejected").iter().any(|name| {
+                        let record = self.root.path("rejected").join(name);
+                        name.starts_with(&id.to_string()) && is_durable(&self.path, &record, true)
+                    });
+                    assert!(durable || answer == Answer::Committed, "given too early");
+                    if self.host.reads {
+                        append(&self.path.join("given"), &format!("{answer:?}"));
+                        Reply::Given
+                    } else {
+                        Reply::NotGiven
+                    }
+                }
+                Want::End(end) => {
+                    if matches!(end, End::Dequeued(_) | End::Removed) {
+                        assert!(is_durably_gone(&entry_path), "it may come back");
+                    }
+                    return end;
+                }
+            };
+            work.reply(reply).unwrap();
+        }
+        panic!("the work does not end");
     }
 
     /// Leave an entry that was never sent, as a maker does that dies before its send.
@@ -354,8 +380,11 @@ impl Setup {
     }
 
     pub(super) fn work_until(&self, id: EntryId, role: Role, wait: Duration) -> End {
-        let mut journal = self.journal();
+        // Another process than the maker's. It knows of no fsync but its own.
+        forget_synced_names();
+        let root = StateRoot::open(&self.path.join("root")).unwrap();
+        let mut journal = Journal::open(&root).unwrap();
         let mut work = journal.work(id, role, Instant::now() + wait);
-        self.host.serve(&mut work, &self.path.join("given"))
+        self.serve(&mut work, id, false)
     }
 }

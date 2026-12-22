@@ -1,8 +1,10 @@
 //! Deterministic synchronization for the multiprocess filesystem tests.
 
 use std::cell::{Cell, RefCell};
-use std::ffi::CStr;
+use std::collections::HashMap;
+use std::ffi::{CStr, CString};
 use std::fs::{self, File};
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::rc::Rc;
@@ -77,12 +79,75 @@ pub(crate) fn traced(body: impl FnOnce()) -> Vec<String> {
     stages.take()
 }
 
-pub(crate) fn checkpoint(stage: &str) {
-    OBSERVER.with_borrow_mut(|observer| {
-        if let Some(observer) = observer {
-            observer(stage);
+/// What an fsync covered: the names in a directory, or a file's bytes.
+enum Durable {
+    Names(Vec<CString>),
+    Bytes(Vec<u8>),
+}
+
+thread_local! {
+    /// By device and inode, what this thread's last fsync covered.
+    static DURABLE: RefCell<HashMap<(u64, u64), Durable>> = RefCell::default();
+}
+
+fn inode(metadata: &fs::Metadata) -> (u64, u64) {
+    (metadata.dev(), metadata.ino())
+}
+
+/// `file` was just fsynced. For a directory, `names` is what it holds.
+pub(crate) fn synced(file: &File, names: Option<Vec<CString>>) {
+    let metadata = file.metadata().unwrap();
+    let durable = match names {
+        Some(names) => Durable::Names(names),
+        None => {
+            let mut bytes = vec![0; usize::try_from(metadata.len()).unwrap()];
+            file.read_exact_at(&mut bytes, 0).unwrap();
+            Durable::Bytes(bytes)
         }
+    };
+    DURABLE.with_borrow_mut(|all| all.insert(inode(&metadata), durable));
+}
+
+/// Forget what was fsynced in directories, as a new process knows nothing of it.
+pub(crate) fn forget_synced_names() {
+    DURABLE.with_borrow_mut(|all| all.retain(|_, durable| matches!(durable, Durable::Bytes(_))));
+}
+
+/// Whether this thread's fsyncs cover this name in its directory.
+fn name_is_durable(path: &Path) -> bool {
+    let directory = inode(&path.parent().unwrap().metadata().unwrap());
+    let name = path.file_name().unwrap().as_encoded_bytes();
+    DURABLE.with_borrow(|all| match all.get(&directory) {
+        Some(Durable::Names(names)) => names.iter().any(|durable| durable.to_bytes() == name),
+        _ => false,
+    })
+}
+
+/// Whether a power loss now would leave `path` as it is: every name on the way to it from
+/// `scratch`, and its bytes, if this thread wrote them.
+pub(crate) fn is_durable(scratch: &Path, path: &Path, wrote: bool) -> bool {
+    let mut names = path.ancestors().take_while(|path| *path != scratch);
+    let file = inode(&path.metadata().unwrap());
+    let bytes = DURABLE.with_borrow(|all| match all.get(&file) {
+        Some(Durable::Bytes(bytes)) => *bytes == fs::read(path).unwrap(),
+        _ => !wrote,
     });
+    bytes && names.all(name_is_durable)
+}
+
+/// Whether a power loss now would leave `path` gone.
+pub(crate) fn is_durably_gone(path: &Path) -> bool {
+    let directory = inode(&path.parent().unwrap().metadata().unwrap());
+    let known = DURABLE.with_borrow(|all| all.contains_key(&directory));
+    known && !path.exists() && !name_is_durable(path)
+}
+
+pub(crate) fn checkpoint(stage: &str) {
+    // The observer may pass checkpoints of its own. Those are not observed.
+    if let Some(mut observer) = OBSERVER.take() {
+        observer(stage);
+        OBSERVER.set(Some(observer));
+    }
     #[cfg(feature = "owner")]
     if stage == "generating" {
         ROOT_DRAWS.set(

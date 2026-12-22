@@ -2,7 +2,7 @@
 
 use crate::key_file::{Directory, is_temp_name};
 #[cfg(test)]
-use crate::test_support::checkpoint;
+use crate::test_support::{checkpoint, synced};
 use std::{
     ffi::{CStr, CString},
     fs::{File, Permissions, TryLockError},
@@ -63,7 +63,17 @@ pub(super) fn wait_lock(file: &File, deadline: Instant) -> io::Result<bool> {
 
 /// Open a file for reading, or `None` if there is no such name. It may be anything.
 pub(super) fn open(directory: &Directory, name: &CStr) -> io::Result<Option<Opened>> {
-    match directory.open_read(name) {
+    found(directory.open_read(name))
+}
+
+/// The same for a file whose exclusive lock is to be taken. Over NFS, Linux gives that
+/// only to a descriptor that can write (`flock(2)`).
+pub(super) fn open_to_lock(directory: &Directory, name: &CStr) -> io::Result<Option<Opened>> {
+    found(directory.open_at(name, libc::O_RDWR | libc::O_NONBLOCK))
+}
+
+fn found(opened: io::Result<File>) -> io::Result<Option<Opened>> {
+    match opened {
         Ok(file) => Ok(Some(Opened(file))),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
@@ -146,6 +156,8 @@ impl<'d> Publication<'d> {
     pub(crate) fn sync(&mut self) -> io::Result<()> {
         self.file().sync_all()?;
         #[cfg(test)]
+        synced(self.file(), None);
+        #[cfg(test)]
         checkpoint("temp-synced");
         Ok(())
     }
@@ -156,7 +168,7 @@ impl<'d> Publication<'d> {
         self.directory.link(self.temp(), name)?;
         #[cfg(test)]
         checkpoint("linked");
-        self.directory.unlink(self.temp())?;
+        unlink(self.directory, self.temp())?;
         self.temp = None;
         Ok(Opened(
             self.file.take().expect("open until it has its name"),

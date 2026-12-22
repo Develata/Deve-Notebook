@@ -254,8 +254,7 @@ impl State {
     }
 }
 
-/// What a command does after it worked on an entry before its write. Over several
-/// entries the greatest counts.
+/// What a command does after it worked on its entries, before its write.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum After {
     /// It goes on.
@@ -284,8 +283,15 @@ pub enum Stand {
 }
 
 impl After {
-    /// What one entry alone means for the command.
-    pub fn of(end: End) -> Self {
+    /// What the command does after these. Each entry counts under the command's stand, and
+    /// the greatest decides.
+    pub fn all(ends: impl IntoIterator<Item = End>, stand: Stand) -> Self {
+        let each = ends.into_iter().map(|end| Self::of(end).under(stand));
+        each.max().unwrap_or(Self::GoOn)
+    }
+
+    /// What one entry alone means for a command that asks.
+    fn of(end: End) -> Self {
         match end {
             End::Gone | End::Settled(_) | End::Removed => Self::GoOn,
             End::InFlight => Self::InFlight,
@@ -295,9 +301,7 @@ impl After {
         }
     }
 
-    /// The same under the command's stand.
-    #[must_use]
-    pub fn under(self, stand: Stand) -> Self {
+    fn under(self, stand: Stand) -> Self {
         match (self, stand) {
             (Self::Confirm, Stand::NewAction | Stand::Resumed)
             | (Self::Recovered, Stand::Resumed) => Self::GoOn,
@@ -328,13 +332,7 @@ mod tests {
     #[test]
     fn after_the_look() {
         use Answer::*;
-        let after = |ends: &[End], stand| {
-            ends.iter()
-                .map(|&end| After::of(end))
-                .max()
-                .unwrap_or(After::GoOn)
-                .under(stand)
-        };
+        let after = |ends: &[End], stand| After::all(ends.iter().copied(), stand);
         let stays = [
             Open::Host(Unknown),
             Open::Host(Waiting),
@@ -354,6 +352,11 @@ mod tests {
             );
             // Neither a held entry nor a result that was not given can be waved through.
             assert_eq!(after(&[End::InFlight], stand), After::InFlight);
+            let held = after(&[End::Dequeued(Committed), End::InFlight], stand);
+            match stand {
+                Stand::Resumed => assert_eq!(held, After::InFlight, "though it goes on"),
+                _ => assert_eq!(held, After::Recovered),
+            }
             let not_given = [End::Dequeued(Committed), End::Open(Open::NotGiven)];
             assert_eq!(after(&not_given, stand), After::NotGiven);
         }
