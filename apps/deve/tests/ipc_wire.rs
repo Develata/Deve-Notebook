@@ -1212,24 +1212,14 @@ async fn unavailable_base() {
     let typed = c
         .commit(&splices(&f, 3, node(a), a, &[(0, 0, "abc")]))
         .await;
-    // Two edits from one version, apart, leave two heads. An edit on both that
-    // changes nothing is committed with no op, and its next base is its base.
-    let x = c
-        .commit(&splices(&f, 4, node(a), typed, &[(0, 0, "x")]))
+    // The shared table's shape: an edit on one head that replaces a character
+    // commits two ops, and both are heads of its next base.
+    let answer = c
+        .write(&splices(&f, 4, node(a), typed, &[(1, 1, "\u{1f642}")]))
         .await;
-    let y = c
-        .commit(&splices(&f, 5, node(a), typed, &[(3, 0, "y")]))
-        .await;
-    let mut both = [x, y];
-    both.sort_unstable();
-    let nothing = Command::DocEdit {
-        doc: node(a),
-        base: base(6, &both),
-        merge: false,
-        input: EditInput::Splices(Vec::new()),
-    };
-    let next = c.write(&cmd(&f, 6, nothing)).await.next_base;
-    assert!(matches!(next, Some(NextBase::Unavailable(_))), "{next:?}");
+    let next = answer.next_base;
+    assert_eq!(next, Some(NextBase::Unavailable(Unavailable { count: 2 })));
+    assert!(matches!(&answer.outcome, WriteOutcome::Receipt(r) if r.op_count == 2));
 }
 
 /// Two nodes of one name, which only an entry can make.
