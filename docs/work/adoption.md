@@ -2,6 +2,7 @@
 
 - **Phase:** before the spike 4 gate of roadmap Phase 4.
 - **Decision:** D33 (owner, 2026-11-24). `AdoptionReceipt` (payload tag `0x13`) is reserved and invalid under rules v1. Adoption, partial adoption included, arrives with a later rules version. Whether that is the same version as the epoch protocol of [epochs-v2.md](epochs-v2.md) is open.
+- **Status:** steps 1 and 2 of the method are done. The owner approved the design as the basis for the spec (D96, 2026-12-22). Next is step 3.
 - **Docs it updates:**
   - this file;
   - architecture §6 and the concept table, if the design changes what they say;
@@ -20,16 +21,37 @@ The goal is to bring proposal ops onto the main line (ADR 0018), including parti
 
 At the end, content appears once, the person's change stays, and the original author and the approver are distinguishable.
 
+All six designs of the study pass this, so D96 adds five scenarios, on the same two stores:
+
+1. The reviewer refuses half of *one* insert, of *one* delete and of *one* replacement. Then the proposal is merged in full, and the agent is undone.
+2. The person edits at the start of the kept paragraph too. After the merge in full, their text stays with what stood before it (`ab3112`).
+3. A device receives the decline without its receipt.
+4. Two reviewers make opposite choices. Neither part shows, the dispute is reported, and a restore brings each part back.
+5. Someone without `ADOPT` tries to restore a part, and every peer refuses the op. They try to undo the agent's own delete, and the engine refuses to sign.
+
 ## Method
 
 Two designs went through B5 and each produced new classes of blocker. Like the epoch protocol, adoption therefore starts from a model, not prose:
 
-1. **A model with replay.**
+1. **A model with replay.** *Done:* [`experiments/adoption-model`](../../experiments/adoption-model/), with its own judge, since `ReferenceText` cannot express a declined part. On v1 histories the judge is checked against `ReferenceText` and `MoveTree`. The [study](../research/2026-12-22-adoption-model/README.md) compares six designs.
    - It is built on `ReferenceText` and `MoveTree`, which provide the undo semantics.
    - It covers branch views and receipts.
    - It explores bounded histories exhaustively: every arrival order on two replicas, including sync prefixes.
-2. **The scenarios that broke the earlier designs**, as the model's minimum suite (below).
-3. **Then the spec**, the new kind and its rules version, a cross-model review, and owner sign-off.
+2. **The scenarios that broke the earlier designs**, as the model's minimum suite (below). *Done,* in the same model.
+3. **Then the spec**, the new kinds and their rules version, a cross-model review, and owner sign-off.
+
+## What the spec has to settle
+
+The design is `C1r` of the study, with the choices of D96. The study states the fields, validity and rights of both kinds. It leaves open:
+
+- **The format:** the tag of `Decline`, the bytes of both kinds, the rules version, the `ADOPT` bit, the order of `OpId`s in a set, error codes and stages.
+- **`reviewed`:** what else it may hold besides heads of `MAIN` that the signer saw.
+- **Witnesses:** which receipt an op names if several adopted its parent, and whether it must list one that it reaches through another parent.
+- **The undo horizon:** whether a `Decline` of an op below it is invalid or does nothing. For [epochs-v2.md](epochs-v2.md): whether the horizon may pass a proposal that still has pending or declined pieces.
+- **What is no admission rule** but the engine's or a client's duty:
+  - the order of the ops in *merge in full*, *adopt* and *undo the agent*;
+  - the check for `ADOPT` before an undo, and the report of unapproved text (D96, item 4), with the signed fact that says whether an op's signer held `ADOPT`: the model has no grants;
+  - showing what a receipt declines, a declined part before it is restored, and open disputes before a signature.
 
 ## Input: what failed, and why
 
