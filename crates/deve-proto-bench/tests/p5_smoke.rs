@@ -926,16 +926,34 @@ fn p5_nv1_shadow_oracle_fails() {
 }
 
 /// The run stops when the first agent finds no snapshot, long before its
-/// schedule of 26 s ends, and says how far behind the writer was.
+/// schedule of 26 s ends, and says how far behind the writer was. The time
+/// is the run's own, from its error: setup runs in another process first.
 #[test]
 fn p5_nv1_lost_history_stops_at_once() {
-    let start = std::time::Instant::now();
     let err = reject_mutant(
         "nv1",
         "lose-history",
         "agent 3: no published version at its staleness",
     );
-    assert!(start.elapsed().as_secs() < 20, "{err}");
+    let at = err
+        .split(" into the run")
+        .next()
+        .and_then(|s| s.rsplit(' ').next())
+        .unwrap_or_default();
+    // `Duration`'s debug form: whole seconds read "s" with no smaller unit.
+    let secs = at
+        .strip_suffix('s')
+        .filter(|n| !n.ends_with(['m', 'µ', 'n']));
+    let secs = secs.map_or(Ok(0.0), str::parse::<f64>);
+    assert!(at.ends_with('s') && secs.is_ok_and(|s| s < 20.0), "{err}");
+    assert!(err.contains("oldest waiting command: "), "{err}");
+}
+
+/// A thread that panics stops the run with its reason and the writer's
+/// lag, not with the panic's own exit code.
+#[test]
+fn p5_nv1_panicked_generator_fails() {
+    let err = reject_mutant("nv1", "panic-generator", "generator: panicked");
     assert!(err.contains("oldest waiting command: "), "{err}");
 }
 

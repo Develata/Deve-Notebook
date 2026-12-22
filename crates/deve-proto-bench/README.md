@@ -659,7 +659,11 @@ Bursts have 12–20 keys and always end in undo and redo if time allows.
 Each smoke cache gets 96 MiB. Both scenarios support the same controls.
 `--mutant drop-viewer` skips a key update, `--mutant replace-block` adds a
 deletion to a whole draft and `--mutant extra-answer` double counts an
-answer. Each must fail before writing the file.
+answer. `--mutant shadow-oracle` turns the store's shadow oracle on,
+`--mutant lose-history` dates each hot document's first version at the
+window's end, so an agent finds no version at its staleness, and
+`--mutant panic-generator` makes a generator panic. Each must fail before
+writing the file.
 
 For full observations, first run the P2d setup in a fresh directory
 with the pinned traces. Both judging and views get 184 MiB each

@@ -52,6 +52,12 @@ impl Drop for Watch<'_> {
     }
 }
 
+/// A thread's own result. A panic is already the run's failure, recorded by
+/// its [`Watch`]; joining it here keeps `thread::scope` from unwinding.
+fn joined<T>(t: thread::ScopedJoinHandle<'_, T>) -> Option<T> {
+    t.join().ok()
+}
+
 /// Runs a thread's work and stops the run if it fails.
 fn watch<T>(sh: &Shared, name: &'static str, work: impl FnOnce() -> Result<T>) -> Result<T> {
     let _panic = Watch(sh, name);
@@ -174,6 +180,8 @@ pub(super) struct Sources<'a> {
     pub reader: ColdSource,
     /// Tiny queues, for the test of a slow writer.
     pub small: bool,
+    /// The first generator panics, for the test of a failed thread.
+    pub panic: bool,
 }
 
 pub(super) fn drive(
@@ -191,6 +199,7 @@ pub(super) fn drive(
         cold,
         reader,
         small,
+        panic,
     } = sources;
     let sh = &ctx.shared;
     let caps: Depths = if small {
@@ -239,7 +248,7 @@ pub(super) fn drive(
                 )
             })
         });
-        scope.spawn(move || {
+        let peer_relay = scope.spawn(move || {
             let _panic = Watch(sh, "peer relay");
             let _close = Close(q, true);
             for msg in bulk {
@@ -266,7 +275,7 @@ pub(super) fn drive(
                 }
             }
         });
-        scope.spawn(move || {
+        let command_relay = scope.spawn(move || {
             let _panic = Watch(sh, "command relay");
             let _close = Close(q, false);
             for item in interactive {
@@ -288,6 +297,7 @@ pub(super) fn drive(
             };
             threads.push(scope.spawn(move || {
                 let _panic = Watch(sh, "generator");
+                assert!(!(panic && i == 0), "mutant panic-generator");
                 if i < p.people {
                     load::person_to(ctx, i, i as u16, w, tx)
                 } else {
@@ -301,6 +311,13 @@ pub(super) fn drive(
             Err(e) => {
                 let late = behind(q, sh);
                 sh.fail(format!("{e:#}"));
+                // Wake every queue so that every thread ends, then join them.
+                drop(guard);
+                for t in threads {
+                    joined(t);
+                }
+                let _ = (joined(stream), joined(cold));
+                let _ = (joined(peer_relay), joined(command_relay));
                 // The first failure stopped the run. A later error in this
                 // thread is its consequence.
                 let why = sh.failure.lock().unwrap().clone().expect("a reason");
@@ -308,15 +325,19 @@ pub(super) fn drive(
             }
         };
         let span = ns(sh.clock.t0.elapsed());
-        let generators: Vec<_> = threads
-            .into_iter()
-            .map(|t| t.join().expect("generator panic"))
-            .collect();
-        let stream = stream.join().expect("streamer panic")?;
-        let cold = cold.join().expect("reader panic")?;
+        let generators: Vec<_> = threads.into_iter().map(joined).collect();
+        let (stream, cold) = (joined(stream), joined(cold));
+        let _ = (joined(peer_relay), joined(command_relay));
+        // A thread that failed or panicked recorded the first reason.
         if let Some(why) = sh.failure.lock().unwrap().clone() {
-            bail!(why);
+            bail!("{why}; {}", behind(q, sh));
         }
+        let generators: Vec<_> = generators
+            .into_iter()
+            .collect::<Option<_>>()
+            .context("a generator panicked")?;
+        let stream = stream.context("the streamer panicked")??;
+        let cold = cold.context("the cold reader panicked")??;
         guard.returned = true;
         ensure!(
             cold.len() as u128

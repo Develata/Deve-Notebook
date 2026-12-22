@@ -184,6 +184,7 @@ fn drive<R: Recorder>(
         cold: cold.into_iter().map(NodeId).collect(),
         reader,
         small: slow,
+        panic: case.mutant == Some("panic-generator"),
     };
     let out = dispatch::drive(&mut host, sources, &mut rec)?;
     let busy = host.busy;
