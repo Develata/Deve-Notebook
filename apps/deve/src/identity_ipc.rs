@@ -366,7 +366,6 @@ async fn missing(
     waiting: &wire::Waiting,
 ) -> Result<Vec<OpId>, HostError> {
     let mut missing = Vec::new();
-    // Each page holds at least one ID, so this ends.
     let mut page = 0;
     while missing.len() < waiting.count as usize {
         let call = Call::RequestMissing(wire::RequestMissing {
@@ -376,7 +375,13 @@ async fn missing(
             page,
         });
         match client.call(&call).await? {
-            Response::Result(Reply::RequestMissing(answer)) => missing.extend(answer.missing),
+            // So the loop ends, whatever the host answers.
+            Response::Result(Reply::RequestMissing(answer)) if !answer.missing.is_empty() => {
+                missing.extend(answer.missing);
+            }
+            Response::Result(Reply::RequestMissing(_)) => {
+                return Err(HostError::Protocol("a page of missing ops with none"));
+            }
             other => return Err(unexpected(other)),
         }
         page += 1;

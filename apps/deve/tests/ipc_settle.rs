@@ -9,11 +9,14 @@ use common::{
     host::{command, grant::AUTHOR, run},
     reads::{Peer, committed, make, node},
 };
-use deve_app::{device::DeviceKey, host::VersionLimits};
+use deve_app::{
+    device::DeviceKey,
+    host::{VersionLimits, fingerprint},
+};
 use deve_core::DeviceSigner;
 use deve_model::{
     Anchor, BranchId, Frontier, IntentId, NodeId, NodeKind, Op, OpId, Payload, Target,
-    request::{Command, CommandBase, EditInput, Splice},
+    request::{Command, CommandBase, EditInput, RequestV1, Splice},
     wire::*,
 };
 use deve_protocol::client::Response;
@@ -66,6 +69,7 @@ async fn version(f: &Fixture, peer: &mut Peer, n: u8, cmd: Command<'static>) -> 
     };
     let heads = version.heads.expect("few heads come with the version");
     assert_eq!(version.count as usize, heads.len());
+    assert_eq!(version.fingerprint, fingerprint(&heads));
     (receipt.ops[0].op, heads)
 }
 
@@ -309,7 +313,7 @@ fn ticking() -> Instant {
 }
 
 /// An anchor over `at` that the device signed itself, as a whole op.
-fn signed_anchor(f: &Fixture, at: &[OpId]) -> Vec<u8> {
+fn signed_anchor(f: &Fixture, at: &[OpId], name: &str) -> Vec<u8> {
     let key = DeviceKey::open(&f.device).unwrap();
     let frontier: Frontier = at.iter().copied().collect();
     let op = Op {
@@ -324,7 +328,7 @@ fn signed_anchor(f: &Fixture, at: &[OpId]) -> Vec<u8> {
         parents: Frontier::root(),
         auth_deps: frontier.clone(),
         payload: Payload::Anchor(Anchor {
-            name: "signed".into(),
+            name: name.into(),
             message: "".into(),
             frontier,
         }),
@@ -377,7 +381,7 @@ fn an_anchor_check_over_two_seconds_is_logged_and_the_request_settles() {
         settle(&mut c, &slow).await;
         assert_eq!(reports(), std::slice::from_ref(&expected));
         // A signed entry is timed the same way.
-        let call = Call::EntrySubmit(f.entry(90, &signed_anchor(&f, &at)));
+        let call = Call::EntrySubmit(f.entry(90, &signed_anchor(&f, &at, "signed")));
         committed(c.call(&call).await.unwrap());
         let signed = format!("anchor_check request={} total_ms=3000", "5a".repeat(16));
         assert_eq!(reports(), [expected.clone(), signed.clone()]);
@@ -386,6 +390,16 @@ fn an_anchor_check_over_two_seconds_is_logged_and_the_request_settles() {
         let ticks = TICKS.load(Ordering::SeqCst);
         settle(&mut c, &anchor(3, "quick", &at)).await;
         assert!(TICKS.load(Ordering::SeqCst) > ticks, "the check was timed");
-        assert_eq!(reports(), [expected, signed]);
+        assert_eq!(reports(), [expected.clone(), signed.clone()]);
+        // It is the total of a settlement that counts: one entry of two
+        // anchors, each check of two seconds.
+        let frames = ["one", "two"].map(|name| signed_anchor(&f, &at, name));
+        let refs = [frames[0].as_slice(), frames[1].as_slice()];
+        let mut both = f.entry(91, refs[0]);
+        both.digest = RequestV1::signed_entry(f.repo, &refs).unwrap().digest();
+        both.frames = Frames::new(refs).unwrap();
+        committed(c.call(&Call::EntrySubmit(both)).await.unwrap());
+        let total = format!("anchor_check request={} total_ms=4000", "5b".repeat(16));
+        assert_eq!(reports(), [expected, signed, total]);
     });
 }

@@ -489,7 +489,6 @@ impl Reads {
         }
     }
 
-    /// The wire form of a version this read returned.
     /// The version of a command's next base. `None`: the set is too wide to
     /// hold, which withholds the base and never the receipt (P6, O5). A set
     /// that is held keeps its reference, so a resend names it again.
@@ -501,6 +500,7 @@ impl Reads {
         }
     }
 
+    /// The wire form of a version this read returned.
     fn issue(
         &mut self,
         held: Option<Held>,

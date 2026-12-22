@@ -4,13 +4,14 @@
 #[allow(dead_code)]
 mod common;
 use common::{
-    Fixture, deve,
+    Fixture, Running, deve,
     host::{
         grant::{grant_op, signed},
         run,
     },
     private,
     spawned::Spawner,
+    until,
 };
 use deve_app::{
     device::{DeviceKey, KeyStore},
@@ -38,7 +39,7 @@ use std::{
         process::ExitStatusExt,
     },
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
     thread,
     time::{Duration, Instant},
 };
@@ -375,18 +376,21 @@ fn killing_proxy(socket: &Path, upstream: PathBuf, host: u32, mark: &'static str
     let listener = UnixListener::bind(socket).unwrap();
     let socket = socket.to_owned();
     thread::spawn(move || {
-        for client in listener.incoming() {
+        // Ends at the marked answer: nothing is left accepting.
+        'clients: for client in listener.incoming() {
             let mut client = client.unwrap();
             let mut server = UnixStream::connect(&upstream).unwrap();
             let mut calls = client.try_clone().unwrap();
             let mut requests = server.try_clone().unwrap();
             thread::spawn(move || std::io::copy(&mut calls, &mut requests));
             let mut chunk = [0; 1 << 16];
+            // The end of what came before, for a mark that two reads share.
+            let mut seen = Vec::new();
             loop {
                 let read = server.read(&mut chunk).unwrap_or(0);
-                let marked = chunk[..read]
-                    .windows(mark.len())
-                    .any(|w| w == mark.as_bytes());
+                seen.extend_from_slice(&chunk[..read]);
+                let marked = seen.windows(mark.len()).any(|w| w == mark.as_bytes());
+                seen.drain(..seen.len().saturating_sub(mark.len() - 1));
                 if marked {
                     // SAFETY: the test's own child, not yet reaped.
                     #[allow(unsafe_code)]
@@ -395,10 +399,13 @@ fn killing_proxy(socket: &Path, upstream: PathBuf, host: u32, mark: &'static str
                     }
                     fs::remove_file(&socket).unwrap();
                 }
-                if read == 0 || (marked && !pass) || client.write_all(&chunk[..read]).is_err() {
-                    break;
-                }
+                let passed =
+                    read > 0 && !(marked && !pass) && client.write_all(&chunk[..read]).is_ok();
                 if marked {
+                    let _ = client.shutdown(Shutdown::Both);
+                    break 'clients;
+                }
+                if !passed {
                     break;
                 }
             }
@@ -418,7 +425,8 @@ fn a_host_killed_during_the_first_request_leaves_it_to_settle_once() {
             m.seal_root();
             let upstream = m.f.base.path().join("upstream");
             private(&upstream);
-            let mut host = Command::new(deve())
+            let mut command = Command::new(deve());
+            command
                 .arg("host")
                 .arg("--store")
                 .arg(&m.f.store)
@@ -427,24 +435,22 @@ fn a_host_killed_during_the_first_request_leaves_it_to_settle_once() {
                 .arg("--device-dir")
                 .arg(&m.device)
                 .arg("--runtime-dir")
-                .arg(&upstream)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .unwrap();
+                .arg(&upstream);
+            // Killed and reaped however this case ends.
+            let mut host = Running::spawn(command);
             let listening = upstream.join(m.f.socket().file_name().unwrap());
-            let started = Instant::now();
-            while UnixStream::connect(&listening).is_err() {
-                assert!(started.elapsed() < Duration::from_secs(30), "no host");
-                thread::sleep(Duration::from_millis(10));
-            }
-            killing_proxy(&m.f.socket(), listening, host.id(), mark, pass);
+            until(Instant::now() + Duration::from_secs(30), || {
+                let gone = host.child().try_wait().unwrap();
+                assert_eq!(gone, None, "{mark}: the host ended");
+                UnixStream::connect(&listening).is_ok()
+            });
+            killing_proxy(&m.f.socket(), listening, host.child().id(), mark, pass);
             let out = m.create();
             assert!(
                 matches!(out, Err(InitError::Host(HostError::Connection(_)))),
                 "{mark}: {out:?}"
             );
-            assert_eq!(host.wait().unwrap().signal(), Some(libc::SIGKILL));
+            assert_eq!(host.child().wait().unwrap().signal(), Some(libc::SIGKILL));
             assert!(m.spawner.pids().is_empty(), "{mark}: no second host yet");
             // Durable exactly when the answer was the one withheld.
             let key = KeyStore::public_key(&DeviceKey::open(&m.device).unwrap());
