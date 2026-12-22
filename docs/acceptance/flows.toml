@@ -6924,9 +6924,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#`init` and the identity commands (part 6, H8)"
 quote = "The seam of P4b (`IdentityStore`) gains an implementation over IPC, and the product uses only that one."
 covers = ["H8", "init"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_init", test = "create_against_a_running_host_commits_the_first_grant_once" }]
 
 [[flows]]
 id = "ipc_init_host_restart"
@@ -6938,9 +6939,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#Parts"
 quote = "`ipc_init_host_restart`"
 covers = ["H8", "init"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_init", test = "a_host_killed_during_the_first_request_leaves_it_to_settle_once" }]
 
 [[flows]]
 id = "ipc_init_two_configurations"
@@ -6952,9 +6954,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#Parts"
 quote = "Part 6 sends A's frozen entry with a raw client (D62)."
 covers = ["H8", "init", "InitLedgerNotEmpty"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_init", test = "a_frozen_entry_sent_after_another_configuration_initialized_settles_nothing" }]
 
 [[flows]]
 id = "ipc_init_device_changed"

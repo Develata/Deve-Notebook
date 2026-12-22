@@ -4,27 +4,43 @@
 #[allow(dead_code)]
 mod common;
 use common::{
-    Fixture,
+    Fixture, deve,
     host::{
         grant::{grant_op, signed},
         run,
     },
+    private,
     spawned::Spawner,
 };
 use deve_app::{
-    device::DeviceKey,
+    device::{DeviceKey, KeyStore},
+    identity_ipc::HostError,
     identity_store::Entry,
     init::{
         self, CardRefused, InitError, Initialized, Launch, Locations, Mode, OldRecord, Presented,
     },
-    root_file::UnlockOptions,
+    root_file::{self, UnlockOptions},
+    root_payload::RootPayload,
 };
 use deve_ledger::store::{Options, Store, codec::RequestKey, identity::AuthorRead};
-use deve_model::{ActorId, OpId, RepoId, request::record_checksum};
+use deve_model::{
+    ActorId, OpId, RepoId, SignerKey,
+    request::record_checksum,
+    wire::{self, *},
+};
+use deve_protocol::client::{Client, Response};
 use std::{
     fs,
+    io::{Read, Write},
+    net::Shutdown,
+    os::unix::{
+        net::{UnixListener, UnixStream},
+        process::ExitStatusExt,
+    },
     path::{Path, PathBuf},
-    time::Duration,
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
 };
 
 /// One machine's configuration around a repository's store. Hosts are ended
@@ -47,6 +63,14 @@ impl Machine {
             root: f.base.path().join("root.age"),
             f,
         }
+    }
+
+    /// The root file of the fixture's own repository, so that its hosts serve
+    /// the store `init` makes.
+    fn seal_root(&self) {
+        let payload = RootPayload::from_seed(&[9; 32], [2; 16]);
+        let passphrase = "public-ipc-init-test".to_owned().into();
+        root_file::seal(&self.root, &payload.encode(), passphrase).unwrap();
     }
 
     fn init_within(&self, mode: Mode<'_>, deadline: Duration) -> Result<Initialized, InitError> {
@@ -309,5 +333,204 @@ fn adopt_reports_the_old_record_only_as_far_as_it_can_be_read() {
             (NO_GRANT, OldRecord::Absent)
         );
         assert!(!record.exists());
+    });
+}
+
+/// The grants of the repository, as its host lists them.
+async fn grant_rows(client: &mut Client<tokio::net::UnixStream>) -> Vec<OpId> {
+    let call = Call::IdentityGrants(IdentityGrants {
+        at: At::Tip,
+        grantee: None,
+        page: None,
+    });
+    match client.call(&call).await.unwrap() {
+        Response::Result(Reply::IdentityGrants(answer)) => {
+            assert_eq!(answer.next, None);
+            answer.rows.iter().map(|row| row.op_id).collect()
+        }
+        other => panic!("expected grants, got {other:?}"),
+    }
+}
+
+#[test]
+fn create_against_a_running_host_commits_the_first_grant_once() {
+    run(async {
+        let m = Machine::new();
+        m.f.create(Options::default());
+        m.seal_root();
+        let host = m.f.start();
+        let (actor, grant) = created(m.create());
+        assert!(m.spawner.pids().is_empty(), "the running host served it");
+        assert_eq!(created(m.create()), (actor, grant));
+        let (mut c, hello) = host.client().await;
+        assert_eq!(hello.author, Some(actor));
+        assert_eq!(grant_rows(&mut c).await, [grant]);
+    });
+}
+
+/// Stands at the repository's socket in front of the host at `upstream`, and
+/// kills that host at its first answer that holds `mark`: after passing the
+/// answer on, or instead of it.
+fn killing_proxy(socket: &Path, upstream: PathBuf, host: u32, mark: &'static str, pass: bool) {
+    let listener = UnixListener::bind(socket).unwrap();
+    let socket = socket.to_owned();
+    thread::spawn(move || {
+        for client in listener.incoming() {
+            let mut client = client.unwrap();
+            let mut server = UnixStream::connect(&upstream).unwrap();
+            let mut calls = client.try_clone().unwrap();
+            let mut requests = server.try_clone().unwrap();
+            thread::spawn(move || std::io::copy(&mut calls, &mut requests));
+            let mut chunk = [0; 1 << 16];
+            loop {
+                let read = server.read(&mut chunk).unwrap_or(0);
+                let marked = chunk[..read]
+                    .windows(mark.len())
+                    .any(|w| w == mark.as_bytes());
+                if marked {
+                    // SAFETY: the test's own child, not yet reaped.
+                    #[allow(unsafe_code)]
+                    unsafe {
+                        libc::kill(host.try_into().unwrap(), libc::SIGKILL);
+                    }
+                    fs::remove_file(&socket).unwrap();
+                }
+                if read == 0 || (marked && !pass) || client.write_all(&chunk[..read]).is_err() {
+                    break;
+                }
+                if marked {
+                    break;
+                }
+            }
+            let _ = client.shutdown(Shutdown::Both);
+        }
+    });
+}
+
+#[test]
+fn a_host_killed_during_the_first_request_leaves_it_to_settle_once() {
+    run(async {
+        // Killed with the request durable and its answer lost, and killed
+        // once it has said it knows of none, so that none arrives.
+        for (mark, pass) in [("\"committed\"", false), ("\"unknown\"", true)] {
+            let m = Machine::new();
+            m.f.create(Options::default());
+            m.seal_root();
+            let upstream = m.f.base.path().join("upstream");
+            private(&upstream);
+            let mut host = Command::new(deve())
+                .arg("host")
+                .arg("--store")
+                .arg(&m.f.store)
+                .arg("--repo")
+                .arg(m.f.pin())
+                .arg("--device-dir")
+                .arg(&m.device)
+                .arg("--runtime-dir")
+                .arg(&upstream)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let listening = upstream.join(m.f.socket().file_name().unwrap());
+            let started = Instant::now();
+            while UnixStream::connect(&listening).is_err() {
+                assert!(started.elapsed() < Duration::from_secs(30), "no host");
+                thread::sleep(Duration::from_millis(10));
+            }
+            killing_proxy(&m.f.socket(), listening, host.id(), mark, pass);
+            let out = m.create();
+            assert!(
+                matches!(out, Err(InitError::Host(HostError::Connection(_)))),
+                "{mark}: {out:?}"
+            );
+            assert_eq!(host.wait().unwrap().signal(), Some(libc::SIGKILL));
+            assert!(m.spawner.pids().is_empty(), "{mark}: no second host yet");
+            // Durable exactly when the answer was the one withheld.
+            let key = KeyStore::public_key(&DeviceKey::open(&m.device).unwrap());
+            let store = m.f.open();
+            assert_eq!(
+                store.identity_author(key).unwrap().has_grant,
+                !pass,
+                "{mark}"
+            );
+            store.close().unwrap();
+            let frozen = fs::read(m.config.join("init.request")).unwrap();
+
+            let (actor, grant) = created(m.create());
+            assert_eq!(m.spawner.pids().len(), 1, "a new host");
+            // The frozen request, unsigned a second time.
+            assert_eq!(fs::read(m.config.join("init.request")).unwrap(), frozen);
+            m.spawner.end();
+            let host = m.f.start();
+            let (mut c, hello) = host.client().await;
+            assert_eq!(hello.author, Some(actor));
+            assert_eq!(grant_rows(&mut c).await, [grant]);
+        }
+    });
+}
+
+/// The entry frozen in an `init.request`, as a client would submit it.
+fn frozen_entry(record: &[u8]) -> EntrySubmit {
+    // Version, pin, instance, key, request, digest, entry, checksum.
+    let mut rest = &record[2..];
+    let mut take = |n: usize| {
+        let (head, tail) = rest.split_at(n);
+        rest = tail;
+        head
+    };
+    let length = |b: &[u8]| u32::from_be_bytes(b.try_into().unwrap()) as usize;
+    let repo = RepoId(take(32).try_into().unwrap());
+    let instance = length(take(4));
+    take(instance);
+    let creating_key = SignerKey(take(32).try_into().unwrap());
+    let request_id = take(16).try_into().unwrap();
+    let digest = take(32).try_into().unwrap();
+    let entry = length(take(4));
+    let bytes = take(entry);
+    let mut frames = Vec::new();
+    wire::decode_assembled(bytes, false, &mut frames).unwrap();
+    EntrySubmit {
+        repo,
+        creating_key,
+        request_id,
+        digest,
+        frames: Frames::new(frames).unwrap(),
+    }
+}
+
+#[test]
+fn a_frozen_entry_sent_after_another_configuration_initialized_settles_nothing() {
+    run(async {
+        let mut m = Machine::new();
+        m.seal_root();
+        // A freezes its request and never sends it.
+        m.create_refusing_the_card();
+        let frozen = frozen_entry(&fs::read(m.config.join("init.request")).unwrap());
+        let first = m.device.clone();
+        m.spawner.end();
+        // B initializes the store.
+        m.config = m.f.base.path().join("config-b");
+        m.device = m.f.base.path().join("device-b");
+        let (_, grant) = created(m.create());
+        m.spawner.end();
+        // A's entry is under A's key: a host of A's takes it as its own.
+        let host = m.f.start_with(|config, _| config.device_dir = first);
+        let (mut c, _) = host.client().await;
+        let status = Call::RequestStatus(RequestStatus {
+            request_id: frozen.request_id,
+            digest: frozen.digest,
+        });
+        match c.call(&Call::EntrySubmit(frozen)).await.unwrap() {
+            Response::Error(error) => assert_eq!(error, Error::InitLedgerNotEmpty(Empty {})),
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        match c.call(&status).await.unwrap() {
+            Response::Result(Reply::RequestStatus(answer)) => {
+                assert_eq!(answer.outcome, StatusOutcome::Unknown);
+            }
+            other => panic!("expected a status, got {other:?}"),
+        }
+        assert_eq!(grant_rows(&mut c).await, [grant]);
     });
 }
