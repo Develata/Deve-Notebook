@@ -477,9 +477,15 @@ DEVE_BUILD_COMMIT=$(git rev-parse HEAD) cargo run --locked --release \
   tables --seed 182 --smoke --out /tmp/p5-tables-smoke.json
 ```
 
-Use `a3`, `charge`, `peaks`, `diff`, `hidden_order`, `tables`, `keystroke` or `nv1`. The launcher
-checks the embedded build SHA, runs one child at a time, and writes the
-combined JSON only after all cases succeed. Each store is generated in a
+Use `a3`, `charge`, `peaks`, `diff`, `hidden_order`, `tables`, `keystroke`, `nv1` or
+`v1-rerun`. The launcher checks the embedded build SHA, runs one child at a time, and
+writes the combined JSON only after all cases succeed.
+
+While it runs, `<output>.cases.jsonl` holds one line for the run's identity and one
+for each case, written when the case ends: its result, or its error. A failed case
+does not stop the others. If one failed, the launcher exits 1, writes no output and
+leaves that file, with everything that finished. A new run at the same output
+refuses to start until the file is moved away. On success the output replaces it. Each store is generated in a
 fresh temporary directory. A process peak includes setup and observation
 overhead. The allocator reports bytes, Linux reports `VmHWM` in bytes and
 Darwin reports `ru_maxrss` in bytes. Each child uses the production redb
@@ -495,6 +501,7 @@ Default paths use the workspace root and the embedded `DEVE_BUILD_COMMIT`.
 | Full `diff --grid` | `target/acceptance/{source_sha}/p5/diff-grid.json` |
 | Smoke scenario | `target/p5-smoke/{source_sha}/<scenario>.json` |
 | `diff --grid --smoke` | `target/p5-smoke/{source_sha}/diff-grid.json` |
+| `nv1` or `keystroke` with `--rehearse` | `target/p5-smoke/{source_sha}/<scenario>.json` |
 
 `--out` overrides the default. Smoke runs reject destinations under
 `target/acceptance`. A smoke verdict covers only the small workload.
@@ -521,9 +528,10 @@ counts the oracle's walks in its measured calls. A run with one walk fails.
 `phase_timings` and the replay entry in `diff_trace` use JSON Pointers
 into `cases` to avoid duplicating detailed reports.
 
-- `a3 --pin` includes candidate six-element rows in judging, command and
-  view order, each with scan then feed totals. Only cold and stale rows
-  are candidates. The pin table is empty pending the merged-source run.
+- `a3` compares its log rows with six counts, scan then feed for the judging
+  replica, the command and the read. They were derived before any run; the
+  derivation is beside them in `a3.rs`. A full case reads the table, a smoke the
+  formula. `--mutant wrong-pin` adds one to a stale count and must fail.
   The stale path retains one saved B and deliberately misses a publication
   before checking the live proof and reloading the tip. Only the tip read
   is timed in `reads`. The saved B read still counts toward view hits and
@@ -558,18 +566,18 @@ into `cases` to avoid duplicating detailed reports.
   scratch space. The extra admission-record reads on public reach queries
   are inferred from the checks for distinct IDs. The public API supplies
   no direct counter for those record reads.
-- `diff` defaults to the middle candidate (3,000 and 10,000,000) plus two
-  forced fallbacks. `--grid` sweeps all nine pairs of D in {1000, 3000, 10000}
+- `diff` takes its pair as `--d-max` and `--w-max`, one of the grid's nine, and has
+  no default. It adds two forced fallbacks. `--grid` sweeps all nine pairs of D in {1000, 3000, 10000}
   and W in {10⁶, 10⁷, 10⁸}. Smoke grid uses D in {16, 48, 160} and W in
   {100, 1000, 10000}, running `joint`, `shifted` and `probes` for each pair.
   The engine discards the search trace. Its trace fields come from a
   separate call to the same diff on identical strings before store setup.
   Command phases come from the real stale whole-draft edit with C extended
-  by one trailing character. The trace case reads JSON from `traces/` in the
-  working directory or, if absent, this crate. It hashes the original bytes,
-  replays converted events and compares consecutive changed transaction
-  snapshots (first three transactions per file in smoke). Without traces
-  the share is null.
+  by one trailing character. The trace case replays converted events and
+  compares consecutive changed transaction snapshots. A full run needs the eight
+  files of `traces.sha256`, in this crate's `traces/` or in `--traces DIR`. It
+  checks them before the first case and fails if one is missing or differs. A
+  smoke replays the first three transactions of `tests/fixtures/sequential.json`.
 
   The grid-only `shifted` case transforms `a^n` into `b^k a^n c^k` with
   k = 128 (smoke 4) and n = ⌈W_max/k⌉ + k. Neither end trims. The length
@@ -654,6 +662,20 @@ from the first observed point through Commit End. `BuildAndLookup` starts
 at SavepointAfter and stops at preflight, refusal restore or receipt.
 `TreeRebuild` spans RestoreAfter to RestoreTreeInstall.
 
+### The rerun at the signed limits
+
+`v1-rerun` runs the diff's tests, the differential against the oracle, the Python
+reference and the plain `diff` scenario on one commit, and writes `v1-rerun.json`. It
+requires each test by name, since Cargo exits 0 when a filter matches nothing. A full
+run also needs a clean checkout at the binary's commit.
+
+It takes no pair: `SIGNED` in `v1_rerun.rs` is the only source, and it is empty until
+the constants commit sets `DiffLimits::V1`. That commit has to give the type an
+accessor for its two fields, set `SIGNED` from it, and add the tests of
+`engine_diff_constants` to the list, which the smoke compares with the matrix. A
+smoke takes `--d-max` and `--w-max`, says `signed: false`, and leaves out the two
+steps that take a minute each.
+
 ### Spike 2 through the engine
 
 Run `keystroke --seed 182 --smoke` or `nv1 --seed 182 --smoke` with the same build command as above.
@@ -711,6 +733,13 @@ block into that exact base before offering the request. Draft time includes coun
 for trace validation. The open-loop clock still starts at the scheduled time, so
 it includes a slow generator. Engine call time excludes draft building.
 
+Any other recorded refusal fails the run, as D90 says, but at its end: it is kept
+as a finding with its code, class, client and time, and the client goes on as after
+a conflict. The case's result, with its `findings`, stays in the `.cases.jsonl`
+file; there is no output. Everything without a recorded refusal (a field error, an
+unrecorded answer, an engine error) stops the load at once, and so does a redo
+whose undo was refused, which has no target. The full plan has no redo.
+
 Merge is always off. A recorded `BaseConflict` has a durable receipt
 and no viewer completion. The client never retries it. It refreshes its
 view or continues on a queued successor. A queued command whose base is
@@ -721,8 +750,7 @@ Insert positions clamp to length, deletes to the last start that fits.
 A queued whole draft is rebuilt on those heads before the engine call.
 Its client time includes both builds. The first successor starts the
 new chain. Undo targets the same intent and affects surviving commits.
-If all members were refused, the engine answers `EmptyUndo` and the run
-fails, as it does on any other non-conflict refusal or error. Redo needs
+If all members were refused, the engine answers `EmptyUndo`, a finding. Redo needs
 a real undo receipt. Every planned slot must be filled once and every
 client must have offered = committed + refused.
 
@@ -749,6 +777,34 @@ eligibility, maximal grants, tie-breaking and refusal details. For aliases
 it covers one grant read and both applicable branch checks after CAS.
 Session binding, control target discovery and witness construction are
 outside this interval.
+
+#### In P2d's container
+
+`run-p5-container.sh` runs `nv1` or `keystroke` where P2d's official run was: a fresh
+clone at the commit, a named ext4 volume, setup in a process of its own, then
+768,000,000 bytes, no swap and CPUs 0 and 1. It needs Docker Desktop and `jq`.
+
+```sh
+crates/deve-proto-bench/run-p5-container.sh prepare . "$COMMIT" crates/deve-proto-bench/traces "$DIR"
+crates/deve-proto-bench/run-p5-container.sh run "$DIR" nv1 rehearsal
+P2D_AC_POWER=yes P2D_NO_POWER_AUTOMATION=yes \
+  crates/deve-proto-bench/run-p5-container.sh run "$DIR" nv1 full
+crates/deve-proto-bench/run-p5-container.sh remove "$DIR"
+```
+
+- `prepare` times nothing, so it can be done before the quiet window. The image's
+  build checks the commit and the traces. The corpus comes from the `metrics`
+  build, as P2d's did, and `p5` from the `engine` build.
+- `full` runs P2d's host preflight first. Each run's results, a failed run's too, are
+  copied to a new directory under `DIR`. A full one that passed is also copied to
+  `target/acceptance/<commit>/p5/`, never over an existing file.
+- `rehearsal` is `--rehearse`: the real corpus, all its digest checks, and P2d's
+  diagnostic load of 60 s and 3 minutes. It tries the path and is no evidence.
+- **What still differs from P2d's run:** the measured process works on a copy of the
+  corpus, made inside the same container, so the copy's page cache starts in the
+  run's cgroup. The kernel can reclaim it. `cgroup.txt` keeps `memory.peak` and
+  `memory.events` beside `VmHWM`, which is the measured process alone. There is no
+  saturation run before it, and the views have 184 MiB that P2d did not have.
 
 #### Stale commands and comparisons
 

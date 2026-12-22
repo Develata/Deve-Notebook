@@ -2,7 +2,7 @@
 use super::super::fixture::Directory;
 use crate::spike2::{
     corpus::{self, SetupParams},
-    harness::{RunParams, input_checks},
+    harness::{RunParams, default_import_at, input_checks},
     production,
 };
 use crate::{args::Args, b3::sha256};
@@ -21,9 +21,15 @@ const FILES: [&str; 4] = [
     "imports.frames",
 ];
 
-pub(super) fn params(smoke: bool, judge: u64) -> RunParams {
+/// A rehearsal is P2d's diagnostic load: 60 s of warm-up and 3 minutes.
+pub(super) fn params(smoke: bool, rehearse: bool, judge: u64) -> RunParams {
     let mut p = RunParams::plan(5);
     p.replica_budget = judge;
+    if rehearse {
+        p.warmup_secs = 60.;
+        p.minutes = 3.;
+        p.import_at_s = default_import_at(180., 5);
+    }
     if smoke {
         p.warmup_secs = 2.;
         p.minutes = 0.4;
@@ -135,8 +141,13 @@ fn stage(exe: &Path, args: &Args) -> Result<(Directory, Value)> {
             && meta.imports.len() == expected.imports.len(),
         "wrong spike 2 corpus"
     );
-    let (digest, requests) = production::plan::plan_digest(meta, &params(smoke, 0))?;
+    let (digest, requests) = production::plan::plan_digest(meta, &params(smoke, false, 0))?;
     info["request_plan"] = json!({"sha256":digest,"requests":requests});
+    if args.switch("rehearse") {
+        // The full plan is checked below all the same.
+        let (digest, requests) = production::plan::plan_digest(meta, &params(false, true, 0))?;
+        info["request_plan"] = json!({"sha256":digest,"requests":requests});
+    }
     let mut total = 0;
     for name in FILES {
         let path = dir.join(name);

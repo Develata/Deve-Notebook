@@ -26,7 +26,7 @@ use std::{
 enum Queued {
     /// Its successor, and the undo of both.
     Successor,
-    /// The undo of the refused key alone.
+    /// The undo of the refused key alone, and a key after it.
     Undo,
     /// Keys in another document.
     Elsewhere,
@@ -41,8 +41,9 @@ fn refused_burst_and_queued_successor() -> Result<()> {
             judge: 96 << 20,
             view: 96 << 20,
             mutant: None,
-            grid: false,
-            pin: false,
+            limits: None,
+            traces: std::path::Path::new(""),
+            rehearse: false,
         };
         let mut setup = Setup::new(case, false)?;
         let old = setup.string("abcde")?;
@@ -61,7 +62,7 @@ fn refused_burst_and_queued_successor() -> Result<()> {
         let mut clients = [Client::open(&mut fixture.e, fixture.writer.clone())?];
         let mut viewers = viewer::Viewers::open(&mut fixture.e, &hot)?;
         let sh = worker::start(
-            &corpus::params(true, case.judge),
+            &corpus::params(true, false, case.judge),
             vec![(vec![now], 4), (vec![there], 2)],
             1,
         );
@@ -109,7 +110,9 @@ fn refused_burst_and_queued_successor() -> Result<()> {
             Queued::Successor => {
                 schedule.extend([key(Base::Own(1), 5, "Z"), (Class::Undo, Base::Own(2), undo)])
             }
-            Queued::Undo => schedule.push((Class::Undo, Base::Own(1), undo)),
+            Queued::Undo => {
+                schedule.extend([(Class::Undo, Base::Own(1), undo), key(Base::Own(2), 0, "N")])
+            }
             Queued::Elsewhere => schedule.extend([
                 key(Base::Published(vec![there].into()), 1, "P"),
                 key(Base::Own(2), 2, "Q"),
@@ -179,8 +182,22 @@ fn refused_burst_and_queued_successor() -> Result<()> {
             continue;
         }
         if queued == Queued::Undo {
-            let error = host.execute(rx.recv()?, &mut rec).unwrap_err();
-            assert!(error.to_string().contains("EmptyUndo"), "{error}");
+            assert!(rec.findings.is_empty(), "a conflict is an answer");
+            host.execute(rx.recv()?, &mut rec)?;
+            let row = &rec.rows[0][1];
+            assert_eq!(row.refusal.as_deref(), Some("EmptyUndo"));
+            assert!(row.command > 0 && row.latency == 0);
+            assert_eq!(rec.findings.len(), 1);
+            assert_eq!(rec.findings[0]["code"], "EmptyUndo");
+            assert_eq!(rec.findings[0]["class"], "undo");
+            assert_eq!(text(), "abde");
+            // The next key names the refused undo and is rebased.
+            assert!(sender.refresh(Some(2)));
+            host.execute(rx.recv()?, &mut rec)?;
+            assert!(rec.rows[0][2].rebased && rec.rows[0][2].refusal.is_none());
+            assert_eq!((text(), rec.answers[0]), ("Nabde".into(), (1, 2)));
+            assert_eq!(rec.findings.len(), 1);
+            viewers.check(&mut fixture.e)?;
             continue;
         }
         host.execute(rx.recv()?, &mut rec)?;
@@ -219,8 +236,9 @@ fn slow_writer_shows_its_lag() -> Result<()> {
         judge: 96 << 20,
         view: 96 << 20,
         mutant: Some("slow-writer"),
-        grid: false,
-        pin: false,
+        limits: None,
+        traces: std::path::Path::new(""),
+        rehearse: false,
     };
     let v = super::super::run(case, &dir, true)?;
     let n = |v: &Value| v.as_u64().context("a number");
@@ -231,7 +249,7 @@ fn slow_writer_shows_its_lag() -> Result<()> {
     let end = &v["depth_at_schedule_end"];
     assert!(n(&end["interactive_queue"])? <= 4, "{end}");
     let drain = &v["drain"];
-    let p = corpus::params(true, 0);
+    let p = corpus::params(true, false, 0);
     let window = Duration::from_secs_f64(p.warmup_secs + 60. * p.minutes);
     assert_eq!(
         n(&drain["request_past_window_ns"])?,

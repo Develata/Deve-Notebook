@@ -39,6 +39,8 @@ pub(super) struct Completion {
     pub returned: Instant,
     pub finish: Option<Instant>,
     pub refusal: Option<String>,
+    /// A refusal that fails the run (D90).
+    pub finding: bool,
     pub whole: bool,
     pub build_ns: u64,
     pub rebased: bool,
@@ -97,7 +99,7 @@ fn drive<R: Recorder>(
     init: impl FnOnce(&SetupMeta, &crate::spike2::harness::RunParams) -> Result<R>,
 ) -> Result<Value> {
     let (meta, cold) = production::read_worker_setup(&dir.join("ledger.redb"))?;
-    let p = corpus::params(case.smoke, case.judge);
+    let p = corpus::params(case.smoke, case.rehearse, case.judge);
     let repo = Repo::from_seed(182);
     let mut store = Store::open(dir, repo.id, production::options(case.judge), &clock)?;
     // The test kit's old walk would run inside every trial. The first

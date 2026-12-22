@@ -297,19 +297,21 @@ impl Host<'_> {
         };
         c.bases.stale += u64::from(stale);
         check_diff(&report, whole.as_ref())?;
+        let mut finding = false;
         let refusal = match r.state {
             ReceiptState::Rejected { code, .. } => {
-                let Some(reason) = code.strip_prefix("BaseConflict:").filter(|s| !s.is_empty())
-                else {
-                    bail!("client {i} request {} {:?}: {code}", m.seq, m.class)
-                };
+                // D90: a `BaseConflict` is an answer, and any other refusal
+                // fails the run. It fails at the end, as a finding: the
+                // load goes on as after a conflict, so its times are kept.
+                let conflict = code.strip_prefix("BaseConflict:").filter(|s| !s.is_empty());
+                finding = conflict.is_none();
                 ensure!(
                     commit.is_none()
                         && r.op_count == 0
                         && r.inline_ops.is_empty()
-                        && r.detail_tag == 0x10
+                        && (finding || r.detail_tag == 0x10)
                         && report.phase_ns(deve_core::Point::EventsBegin).is_none(),
-                    "invalid BaseConflict receipt"
+                    "invalid receipt of {code}"
                 );
                 // No command chains on a long branch.
                 if m.class != Class::LongBranch {
@@ -325,7 +327,7 @@ impl Host<'_> {
                         corrected: None,
                     });
                 }
-                Some(reason.to_owned())
+                Some(conflict.unwrap_or(&code).to_owned())
             }
             ReceiptState::Committed => {
                 ensure!(
@@ -369,6 +371,7 @@ impl Host<'_> {
             returned,
             finish,
             refusal,
+            finding,
             whole: whole.is_some(),
             build_ns,
             rebased,

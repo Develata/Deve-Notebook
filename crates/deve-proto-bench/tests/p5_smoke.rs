@@ -1,7 +1,7 @@
 //! Only the small scale. Every success passes through the actual launcher.
 #![cfg(feature = "engine")]
 use deve_proto_bench::{
-    p5::{artifact_path, parse_maxrss},
+    p5::{artifact_path, journal_path, parse_maxrss},
     spike2::sample::parse_proc_memory,
 };
 use serde_json::Value;
@@ -69,7 +69,9 @@ with open(sys.argv[2], "rb") as binary:
     digest = hashlib.file_digest(binary, "sha256").hexdigest()
 print(json.dumps({"sha256": digest, "contracts": {
     row["id"]: row["external"] for row in rows if row.get("due") == "P5-7" and "external" in row
-}}))
+}, "diff_tests": sorted({f"{t['binary']} {t['test']}" for row in rows
+    if row["id"].startswith("engine_diff_") or row["id"] == "diff_v1_tests"
+    for t in row.get("tests", [])})}))
 "#,
             )
             .arg(root.join("docs/acceptance/flows.toml"))
@@ -235,11 +237,8 @@ fn check_contract(scenario: &str, stem: &str, v: &mut Value) {
     }
 }
 
-fn smoke(scenario: &str, extra: &[&str], cwd: Option<&Path>) -> Value {
+fn smoke(scenario: &str, extra: &[&str]) -> Value {
     let mut cmd = binary();
-    if let Some(dir) = cwd {
-        cmd.current_dir(dir);
-    }
     let path = std::env::temp_dir().join(format!(
         "p5-smoke-{}-{scenario}-{}.json",
         std::process::id(),
@@ -257,6 +256,7 @@ fn smoke(scenario: &str, extra: &[&str], cwd: Option<&Path>) -> Value {
         String::from_utf8_lossy(&output.stderr)
     );
     let mut v: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert!(!journal_path(&path).exists(), "the output holds every case");
     std::fs::remove_file(path).unwrap();
     let stem = if extra.contains(&"--grid") {
         "diff-grid"
@@ -305,7 +305,7 @@ fn case<'a>(v: &'a Value, name: &str) -> &'a Value {
 
 #[test]
 fn p5_a3_smoke_and_pins() {
-    let v = smoke("a3", &["--pin"], None);
+    let v = smoke("a3", &[]);
     assert_eq!(v["verdict"], "PASS");
     assert_eq!(v["history_sizes"], serde_json::json!([3, 5, 8]));
     assert_eq!(v["samples"], 27);
@@ -324,6 +324,7 @@ fn p5_a3_smoke_and_pins() {
                 assert_eq!(c["hot_hits"], n);
                 assert_eq!(c["view_hits"], n);
                 assert_eq!(c["trusted_replay"], 0);
+                assert_eq!(c["pin"], serde_json::json!([0u8; 6].to_vec()));
             }
             "cold" => {
                 assert_eq!(c["judge_rows"], c["trusted_replay"]);
@@ -372,6 +373,21 @@ fn reject_mutant(scenario: &str, mutant: &str, message: &str) -> String {
     assert_eq!(out.status.code(), Some(1), "{err}");
     assert!(err.contains(message), "{err}");
     assert!(!path.exists());
+    // The failure and every case that finished are kept beside it.
+    let kept = std::fs::read_to_string(journal_path(&path)).unwrap();
+    std::fs::remove_file(journal_path(&path)).unwrap();
+    let kept: Vec<Value> = kept
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(kept[0]["scenario"], scenario);
+    assert_eq!(kept[0]["source_sha"].as_str().unwrap().len(), 40);
+    let failed = |c: &&Value| c["failure"].is_string();
+    let (bad, good): (Vec<_>, Vec<_>) = kept[1..].iter().partition(failed);
+    assert!(!bad.is_empty() && good.iter().all(|c| c["result"]["case"] == c["case"]));
+    if !matches!(scenario, "nv1" | "keystroke") {
+        assert!(!good.is_empty(), "no case ran after the failure");
+    }
     err.into_owned()
 }
 
@@ -390,6 +406,11 @@ fn p5_a3_one_cold_load_fails_stale_count() {
 }
 
 #[test]
+fn p5_a3_wrong_pin_fails() {
+    reject_mutant("a3", "wrong-pin", "pinned [");
+}
+
+#[test]
 fn p5_diff_grid_rejects_short_search() {
     reject_mutant(
         "diff",
@@ -405,7 +426,7 @@ fn p5_diff_grid_rejects_inflated_peak() {
 
 #[test]
 fn p5_charge_smoke() {
-    let v = smoke("charge", &[], None);
+    let v = smoke("charge", &[]);
     assert_eq!(
         v["cache_charges"]["branches-3"]["views"],
         case(&v, "branches-3")["views"]
@@ -451,7 +472,7 @@ fn p5_charge_smoke() {
 }
 #[test]
 fn p5_peaks_smoke() {
-    let v = smoke("peaks", &[], None);
+    let v = smoke("peaks", &[]);
     let repeated = case(&v, "repeated_missing");
     assert_eq!(repeated["missing_source"], "paged");
     assert!(repeated["receipt"]["pages"].as_u64().unwrap() > 1);
@@ -516,7 +537,8 @@ fn check_diff_evidence(v: &Value) {
 
 #[test]
 fn p5_diff_smoke() {
-    let v = smoke("diff", &[], None);
+    let v = smoke("diff", &["--d-max", "3000", "--w-max", "10000000"]);
+    assert_eq!(v["candidates"].as_array().unwrap().len(), 1);
     check_diff_evidence(&v);
     let c = case(&v, "sparse-3000-10000000");
     for name in [
@@ -538,27 +560,125 @@ fn p5_diff_smoke() {
         case(&v, "forced_w-3000-10000000")["trace"]["reason"],
         "WMax"
     );
-    if v["inputs_sha256"].as_object().unwrap().is_empty() {
-        assert_eq!(case(&v, "traces")["status"], "no traces");
+}
+
+/// The rerun's file has its row's fields, and its list of tests is the matrix's.
+#[test]
+fn p5_v1_rerun_smoke() {
+    let out = std::env::temp_dir().join(format!("p5-v1-{}.json", std::process::id()));
+    let run = |args: &[&str]| {
+        let mut cmd = binary();
+        cmd.args(["v1-rerun", "--seed", "182", "--out"]).arg(&out);
+        cmd.args(args).output().unwrap()
+    };
+    // No evidence before the pair is signed, whatever the arguments.
+    let pair = ["--d-max", "10000", "--w-max", "10000000"];
+    for (args, message) in [
+        (&[][..], "DiffLimits::V1 is not set yet"),
+        (&pair, "a rerun takes the signed pair"),
+        (&["--smoke"], "needs --d-max and --w-max"),
+    ] {
+        let run = run(args);
+        let err = String::from_utf8_lossy(&run.stderr);
+        assert!(!run.status.success() && err.contains(message), "{err}");
+        assert!(!out.exists() && !journal_path(&out).exists());
     }
+    let done = run(&[&["--smoke"], &pair[..]].concat());
+    let err = String::from_utf8_lossy(&done.stderr);
+    assert!(done.status.success(), "{err}");
+    let v: Value = serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
+    std::fs::remove_file(&out).unwrap();
+    assert!(!journal_path(&out).exists());
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .unwrap();
+    let expected = expectations(root);
+    let contract = &expected["contracts"]["engine_diff_v1_rerun"];
+    check_fields(contract["fields"].as_array().unwrap(), &v).unwrap();
+    assert_eq!(
+        contract["artifact"],
+        "target/acceptance/{source_sha}/p5/v1-rerun.json"
+    );
+    assert_eq!(
+        (&v["verdict"], &v["scale"]),
+        (&"PASS".into(), &"smoke".into())
+    );
+    assert_eq!(
+        v["limits"],
+        serde_json::json!({"D_max":10_000, "W_max":10_000_000, "signed":false})
+    );
+    assert_eq!(v["scenario_evidence"]["candidates"][0]["D_max"], 10_000);
+    assert_eq!(v["commands"].as_array().unwrap().len(), 5);
+    let mut ran: BTreeSet<String> = BTreeSet::new();
+    let suites = v["test_results"]["suites"].as_object().unwrap();
+    let oracle = "oracle_commands".to_owned();
+    for (binary, suite) in suites.iter().chain([(&oracle, &v["oracle_results"])]) {
+        for (name, outcome) in suite["tests"].as_object().unwrap() {
+            assert_eq!(outcome, "ok");
+            ran.insert(format!("deve-core::{binary} {name}"));
+        }
+    }
+    let left_out = v["test_results"]["left_out"].as_array().unwrap();
+    for name in left_out
+        .iter()
+        .filter(|n| n.as_str().unwrap().contains("::"))
+    {
+        ran.insert(format!(
+            "deve-core::oracle_commands {}",
+            name.as_str().unwrap()
+        ));
+    }
+    let rows: BTreeSet<String> = expected["diff_tests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t.as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(ran, rows);
+}
+
+/// No pair is assumed, and a full run without the traces stops before its first
+/// case.
+#[test]
+fn p5_diff_needs_its_pair_and_traces() {
+    let dir = std::env::temp_dir().join(format!("p5-no-traces-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let out = dir.join("out.json");
+    let empty = dir.to_str().unwrap();
+    let pair = ["--d-max", "10000", "--w-max", "10000000"];
+    let traces = [&pair[..], &["--traces", empty]].concat();
+    for (args, message) in [
+        (&[][..], "diff needs --d-max and --w-max, or --grid"),
+        (&["--d-max", "10000"], "diff needs --d-max and --w-max"),
+        (
+            &["--d-max", "10000", "--w-max", "7"],
+            "not a pair of the grid",
+        ),
+        (&[&["--grid"], &pair[..]].concat(), "are for diff"),
+        (&traces, "no trace "),
+        (&["--grid", "--traces", empty], "no trace "),
+    ] {
+        let run = binary()
+            .args(["diff", "--seed", "182", "--out"])
+            .arg(&out)
+            .args(args)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&run.stderr);
+        assert!(!run.status.success() && err.contains(message), "{err}");
+        assert!(!out.exists() && !journal_path(&out).exists());
+    }
+    std::fs::remove_dir(dir).unwrap();
 }
 #[test]
 fn p5_diff_grid_and_trace_hash() {
-    let dir = std::env::temp_dir().join(format!("p5-test-traces-{}", std::process::id()));
-    std::fs::create_dir(&dir).unwrap();
-    std::fs::create_dir(dir.join("traces")).unwrap();
-    let bytes = include_bytes!("fixtures/sequential.json");
-    let path = dir.join("traces/s.json");
-    std::fs::write(&path, bytes).unwrap();
-    let v = smoke("diff", &["--grid"], Some(&dir));
+    let v = smoke("diff", &["--grid"]);
     assert_eq!(
-        v["inputs_sha256"]["s.json"],
-        deve_proto_bench::b3::sha256::hex(bytes)
+        v["inputs_sha256"]["sequential.json"],
+        deve_proto_bench::b3::sha256::hex(include_bytes!("fixtures/sequential.json"))
     );
-    assert_eq!(std::fs::read(&path).unwrap(), bytes);
-    std::fs::remove_file(path).unwrap();
-    std::fs::remove_dir(dir.join("traces")).unwrap();
-    std::fs::remove_dir(dir).unwrap();
     check_diff_evidence(&v);
     assert_eq!(v["candidates"].as_array().unwrap().len(), 9);
     assert_eq!(v["samples"], 27 + 9 * 3);
@@ -671,7 +791,7 @@ fn p5_diff_grid_and_trace_hash() {
 }
 #[test]
 fn p5_hidden_order_smoke() {
-    let v = smoke("hidden_order", &[], None);
+    let v = smoke("hidden_order", &[]);
     assert_eq!(v["samples"], 16);
     assert_eq!(v["cases"].as_array().unwrap().len(), 8);
     assert_eq!(case(&v, "whole-8-1")["list"], "whole");
@@ -706,7 +826,7 @@ fn p5_hidden_order_smoke() {
 }
 #[test]
 fn p5_tables_smoke() {
-    let v = smoke("tables", &[], None);
+    let v = smoke("tables", &[]);
     let c = case(&v, "rebuild");
     assert_eq!(v["table_bytes"], c["derived_bytes"]);
     assert_eq!(
@@ -775,7 +895,7 @@ fn check_load(v: &Value) {
 
 #[test]
 fn p5_nv1_smoke() {
-    let v = smoke("nv1", &[], None);
+    let v = smoke("nv1", &[]);
     check_load(&v);
     let mut n = 0;
     for name in [
@@ -842,7 +962,7 @@ fn p5_nv1_extra_answer_fails() {
 
 #[test]
 fn p5_keystroke_smoke() {
-    let v = smoke("keystroke", &[], None);
+    let v = smoke("keystroke", &[]);
     check_load(&v);
     let c = case(&v, "spike2");
     assert_eq!(v["latency"], c["latency"]);
@@ -977,6 +1097,7 @@ fn load_flags() {
             ("--merge-policy", "unknown flag"),
             ("--judging-budget", "smoke budgets are fixed"),
             ("--view-budget", "smoke budgets are fixed"),
+            ("--d-max", "are for diff"),
         ] {
             let out = binary()
                 .args([scenario, "--smoke", "--seed", "182", flag, "0"])
