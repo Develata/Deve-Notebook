@@ -63,7 +63,8 @@ pub enum StreamChange<'a> {
 }
 
 /// What a page took of the change offered to it. Anything but all of it ends
-/// the page; a page that can take nothing of its first change never advances.
+/// the page, and as many scalars as were offered is all of it. A page that can
+/// take nothing of its first change never advances.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Taken {
     /// All of it.
@@ -133,6 +134,21 @@ impl Changes {
         match self {
             Self::Text { bytes, .. } => *bytes,
             Self::Tree(_) => 0,
+        }
+    }
+
+    /// Whether a page can have left off at `at`: at the start, or inside the
+    /// list, with scalars taken only of an insert that has more.
+    fn holds(&self, at: StreamOffset) -> bool {
+        if at.change >= self.len() {
+            return at == StreamOffset::default();
+        }
+        match self {
+            Self::Text { runs, .. } => match runs[at.change] {
+                RunEdit::Insert { len, .. } => at.scalars < len,
+                RunEdit::Delete { .. } => at.scalars == 0,
+            },
+            Self::Tree(_) => at.scalars == 0,
         }
     }
 
@@ -265,76 +281,58 @@ fn text_bytes(view: &TextView, runs: &[RunEdit]) -> Result<u64> {
     Ok(bytes)
 }
 
-/// Offers the changes of `step` from `at` until the page is full.
+/// Offers the changes of `step` until the page is full, from an offset its
+/// list holds.
 fn emit(
     step: &Step,
     view: Option<&TextView>,
     mut at: StreamOffset,
     sink: &mut dyn FnMut(StreamChange<'_>) -> Taken,
 ) -> Result<StreamStep> {
-    let total = step.changes.len();
-    if at.change > total || (at.change == total && at.scalars != 0) {
-        return Ok(StreamStep::BadOffset);
-    }
-    while at.change < total {
-        let whole = match &step.changes {
-            Changes::Tree(_) => None,
+    while at.change < step.changes.len() {
+        let taken = match &step.changes {
+            Changes::Tree(list) => sink(StreamChange::Tree(&list[at.change])) == Taken::All,
             Changes::Text { runs, .. } => match runs[at.change] {
-                RunEdit::Delete { .. } => None,
+                RunEdit::Delete { pos, len } => {
+                    sink(StreamChange::Delete { pos, len }) == Taken::All
+                }
                 RunEdit::Insert {
                     pos,
                     op,
                     offset,
                     len,
-                } => Some((pos, op, offset, len)),
+                } => {
+                    let piece = (len - at.scalars).min(OFFER);
+                    let view = view.ok_or_else(missing)?;
+                    let (author, chars) = view
+                        .text_of(op, offset + at.scalars, piece)
+                        .ok_or_else(missing)?;
+                    let text: String = chars.collect();
+                    let run = TextRun {
+                        op,
+                        offset: offset + at.scalars,
+                        len: piece,
+                        author,
+                    };
+                    let taken = match sink(StreamChange::Insert {
+                        pos: pos + at.scalars,
+                        run,
+                        text: &text,
+                    }) {
+                        Taken::All => piece,
+                        Taken::Scalars(n) => n.min(piece),
+                        Taken::Nothing => 0,
+                    };
+                    at.scalars += taken;
+                    if taken == piece && at.scalars < len {
+                        continue;
+                    }
+                    taken == piece
+                }
             },
         };
-        if let Some((pos, op, offset, len)) = whole {
-            if at.scalars >= len {
-                return Ok(StreamStep::BadOffset);
-            }
-            let piece = (len - at.scalars).min(OFFER);
-            let view = view.ok_or_else(missing)?;
-            let (author, chars) = view
-                .text_of(op, offset + at.scalars, piece)
-                .ok_or_else(missing)?;
-            let text: String = chars.collect();
-            let run = TextRun {
-                op,
-                offset: offset + at.scalars,
-                len: piece,
-                author,
-            };
-            let taken = match sink(StreamChange::Insert {
-                pos: pos + at.scalars,
-                run,
-                text: &text,
-            }) {
-                Taken::All => piece,
-                Taken::Scalars(n) => n.min(piece),
-                Taken::Nothing => 0,
-            };
-            at.scalars += taken;
-            if taken < piece {
-                return Ok(StreamStep::Part(at));
-            }
-            if at.scalars < len {
-                continue;
-            }
-        } else {
-            if at.scalars != 0 {
-                return Ok(StreamStep::BadOffset);
-            }
-            let change = match &step.changes {
-                Changes::Tree(list) => StreamChange::Tree(&list[at.change]),
-                Changes::Text { runs, .. } => match runs[at.change] {
-                    RunEdit::Delete { pos, len } => StreamChange::Delete { pos, len },
-                    RunEdit::Insert { .. } => return Err(missing()),
-                },
-            };
-            if sink(change) != Taken::All {
-                return Ok(StreamStep::Part(at));
-            }
+        if !taken {
+            return Ok(StreamStep::Part(at));
         }
         at = StreamOffset {
             change: at.change + 1,
@@ -453,25 +451,29 @@ impl Engine {
             // The stream ends here; what was built for it is not kept.
             return Ok(StreamStep::TooLarge);
         }
-        let mut view = None;
-        if let (ViewTarget::Doc(_), false) = (key.0, step.changes.len() == 0) {
-            // Any view of the document that holds the commit will do.
-            let held = next.as_ref().and_then(|cut: &Cut| cut.view.as_ref());
-            view = match held {
-                Some(CutView::Text(view)) => Some(&**view),
-                _ => self.views.stream_text(key, step.next.number),
-            };
-            if view.is_none() {
-                let mut cut = next.take().unwrap_or_else(|| Cut::new(step.next));
-                cut.view = Some(self.load_view(key, &step.heads)?);
-                next = Some(cut);
-                view = match next.as_ref().and_then(|cut| cut.view.as_ref()) {
+        let outcome = if !step.changes.holds(offset) {
+            StreamStep::BadOffset
+        } else {
+            let mut view = None;
+            if let (ViewTarget::Doc(_), false) = (key.0, step.changes.len() == 0) {
+                // Any view of the document that holds the commit will do.
+                let held = next.as_ref().and_then(|cut: &Cut| cut.view.as_ref());
+                view = match held {
                     Some(CutView::Text(view)) => Some(&**view),
-                    _ => None,
+                    _ => self.views.stream_text(key, step.next.number),
                 };
+                if view.is_none() {
+                    let mut cut = next.take().unwrap_or_else(|| Cut::new(step.next));
+                    cut.view = Some(self.load_view(key, &step.heads)?);
+                    next = Some(cut);
+                    view = match next.as_ref().and_then(|cut| cut.view.as_ref()) {
+                        Some(CutView::Text(view)) => Some(&**view),
+                        _ => None,
+                    };
+                }
             }
-        }
-        let outcome = emit(step, view, offset, sink)?;
+            emit(step, view, offset, sink)?
+        };
         self.views.put_cut(key, here);
         if let Some(next) = next {
             self.views.put_cut(key, next);

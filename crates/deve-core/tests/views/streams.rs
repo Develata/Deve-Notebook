@@ -724,6 +724,11 @@ fn a_page_offers_nothing_over_its_limit_and_stays_put() {
             )
             .unwrap();
         assert_eq!(step, StreamStep::TooLarge);
+        let kept = e.test_cache_charges().entries;
+        assert!(
+            kept.iter().all(|entry| entry.position.is_none()),
+            "{kept:?}"
+        );
     }
     let start = StreamOffset::default();
     let step = client.page(&mut e, start, 0, &mut Read::default()).unwrap();
@@ -837,6 +842,10 @@ fn an_offset_no_page_gave_is_refused_and_stops_nothing() {
         },
         StreamOffset {
             change: 2,
+            scalars: 0,
+        },
+        StreamOffset {
+            change: 2,
             scalars: 1,
         },
         StreamOffset {
@@ -844,18 +853,24 @@ fn an_offset_no_page_gave_is_refused_and_stops_nothing() {
             scalars: 2,
         },
     ];
+    // The first refusal builds the commit's list; the others replay nothing.
+    client
+        .page(&mut e, past[0], 9, &mut Read::default())
+        .unwrap();
+    e.take_view_work();
     for offset in past {
         let step = client.page(&mut e, offset, 9, &mut Read::default());
         assert_eq!(step.unwrap(), StreamStep::BadOffset, "{offset:?}");
     }
-    // The second commit's one change is a delete: it has no scalars to skip.
+    assert_eq!(e.take_view_work().loads, 0);
+    // The second commit's one change is a delete: it has no scalars to skip,
+    // and it is the last.
     client.commit(&mut e, 9, &mut |_| {}).unwrap();
-    let inside = StreamOffset {
-        change: 0,
-        scalars: 1,
-    };
-    let step = client.page(&mut e, inside, 9, &mut Read::default());
-    assert_eq!(step.unwrap(), StreamStep::BadOffset);
+    for (change, scalars) in [(0, 1), (1, 0)] {
+        let offset = StreamOffset { change, scalars };
+        let step = client.page(&mut e, offset, 9, &mut Read::default());
+        assert_eq!(step.unwrap(), StreamStep::BadOffset, "{offset:?}");
+    }
     assert!(e.test_reader().initialized().unwrap());
     assert!(client.commit(&mut e, 9, &mut |_| {}).is_some());
 }
@@ -898,6 +913,18 @@ fn a_long_insert_is_offered_in_bounded_pieces() {
     assert_eq!(pieces.len(), 3);
     assert!(pieces.iter().all(|p| p.chars().count() <= 4096));
     assert_eq!(pieces.concat(), long);
+    let mut client = client;
+    let at = client.position;
+    for size in [1_000, 4_096, 5_000] {
+        client.position = at;
+        let read = client
+            .commit(&mut e, size, &mut |e| e.evict_stream_cuts())
+            .unwrap();
+        let [TextChange::Insert { text, .. }] = &read.text[..] else {
+            panic!("{size}: {:?}", read.text.len())
+        };
+        assert_eq!(text, &long, "{size}");
+    }
 }
 
 #[test]
