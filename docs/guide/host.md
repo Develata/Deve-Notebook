@@ -1,0 +1,78 @@
+# Running a repository's host
+
+One host process serves one store directory. It runs on the same machine as its clients and listens on a local socket. `<hex>` below is the repository's `RepoId`, 64 hex digits.
+
+## Starting
+
+A command that needs the host starts one when none runs:
+
+```bash
+deve repo status --store <dir> --repo <hex> --device-dir <dir>
+```
+
+To run a host in the foreground instead:
+
+```bash
+deve host --store <dir> --repo <hex> --device-dir <dir>
+```
+
+Both take `--runtime-dir <dir>`, a private directory for the socket and the log. The default is `.deve/run` under your account's home directory.
+
+`StoreLocked` means that a host already holds the store.
+
+## Stopping
+
+There is no stop command. A host that a command started stops by itself after ten minutes without a client. To stop any host now, send its process `SIGTERM` (Ctrl-C for one in the foreground). It answers what it has accepted and exits 0. To find the process:
+
+```bash
+pgrep -fl "deve host"
+```
+
+The host has stopped when its socket is gone and the last line of its log begins with `closed`. The log lies in the runtime directory, under the socket's name with `.log`. **The next start empties it,** so copy it first if you want to keep it.
+
+## When the host stops on its own
+
+A store that fails under a running host stops it with `StoreCorrupt`, `StoreIo` or `CounterOverflow`: every connection is closed with that code and the process exits 1. The log then holds `store_failed cause=<code>`, then `close_failed` if closing the store failed too, and no `closed` line. A write that got no answer may or may not be in the store: the client asks for it again under the same request ID.
+
+- After `StoreIo`, look at the disk, then start again.
+- After `StoreCorrupt`, start again once. If the same code returns, rebuild the derived tables or restore a backup, as below.
+
+## When the host does not start
+
+The command prints the code and exits 1. After `StoreCorrupt` or `DerivedMissing` it adds what to do, for example:
+
+```text
+DerivedMissing
+copy the store directory, then run `deve recover --store '/path/to/store' --repo <hex>`
+```
+
+## Rebuilding the derived tables
+
+A store holds primary data, the signed operations and the receipts, and tables derived from it. `deve recover` rebuilds every derived table and changes no primary row.
+
+1. Stop the host.
+2. Copy the store directory. Opening a store can rewrite its header.
+3. Run:
+
+```bash
+deve recover --store <dir> --repo <hex>
+```
+
+It exits 0 after a rebuild and 1 with a code otherwise, `StoreLocked` while a host runs.
+
+**A success does not prove that the primary tables are whole.** A damaged row that the rebuild does not read, such as a page of a receipt, is found only when it is read. If the same error returns, restore a backup.
+
+## Backing up
+
+A backup is a copy of the whole store directory, taken while no host runs: stop the host, copy, and run no `deve` command on the store until the copy is done. A copy taken under a running host is not consistent.
+
+## Restoring a backup
+
+1. Stop the host.
+2. Move the damaged store directory aside. Do not delete it.
+3. Put the copy at the same path. The host knows a store by its real path.
+4. Start the host.
+
+**What came after the backup is gone.** The restored store numbers its commits from where the copy stood, so the numbers of the lost writes are used again. A client that resumes a stream is told that its position no longer matches and takes a new snapshot. How repositories that sync with each other deal with reused numbers is Phase 3's question.
+
+To recover the repository's identity as well, see [Recovering a repository identity](identity-recovery.md).
