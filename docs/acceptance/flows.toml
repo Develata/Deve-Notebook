@@ -5911,13 +5911,13 @@ tests = [{ binary = "deve::ipc_writes", test = "ipc_request_missing_expiry" }]
 
 [[flows]]
 id = "ipc_buffer_idle_measurement"
-outcome = "Running both Q7 buffer profiles on WebSocket 0.30.0 records idle resident memory per connection for each profile."
+outcome = "Running Q7's buffer profile on WebSocket 0.30.0 records idle resident memory per connection."
 surface = "ipc"
 audience = "both"
 phase = "2"
 due = "P6"
 spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
-quote = "Q7's two buffer profiles on 0.30.0: idle memory per connection"
+quote = "Q7's buffer profile on 0.30.0 (one since D102): idle memory per connection"
 covers = ["Q7"]
 kind = "observation"
 state = "planned"
@@ -5927,7 +5927,7 @@ external = { artifact = "target/acceptance/{source_sha}/p6/{os}/ipc_buffer_idle_
 
 [[flows]]
 id = "ipc_buffer_latency_measurement"
-outcome = "Running both Q7 buffer profiles during a bulk transfer records the small-command p99 for each profile."
+outcome = "Running Q7's buffer profile during a bulk transfer records the small-command p99."
 surface = "ipc"
 audience = "both"
 phase = "2"
