@@ -10,7 +10,9 @@ there covers them. Kills, lost connections, messages handled after their sender
 died, restores of the store, power losses, damaged files.
 
 A restore stops the host, so no message survives it. A file is whole once it was
-fsynced before its link.
+fsynced before its link. In rejected/, Q is 1 when it is the same file as in
+journal/, and "o" when an earlier history of the store left it there: the same
+request, filed then and published again since.
 
 The lock is the entry's flock: X for the maker and for whoever gives a result or
 removes, S for whoever settles an orphan. Nobody waits.
@@ -20,10 +22,11 @@ Checked in every state ("told" is the result given last):
             effect in this history that the user was not told of
   late      r takes effect after a second request was made, though the user had
             been told that it did not commit
-  filed     r takes effect while it is filed as rejected
+  filed     r takes effect after this entry was filed as rejected
   lost      r was sent, nobody was told, and Q is gone
-  material  a rejection was told, and neither the pair in rejected/ nor Q in
-            journal/ is there
+  material  a rejection was told, and neither Q with that outcome in rejected/ nor
+            Q in journal/ is there
+  gave-up   abandon removes a request that is not waiting
 Then: from every state at rest, one undisturbed re-run (or abandon, for an answer
 that is not terminal) empties journal/, and what it tells is what the store holds.
 """
@@ -54,9 +57,9 @@ def sync(fs, names):
 
 # state: host, eff, sent, told, second, net, fs, restores, losses, damages, qbad, procs
 # proc: (kind, pc, answer, lock)
-def initial(kinds, budget, conflict):
+def initial(kinds, budget, conflict, old=False):
     rest, loss, dmg = budget
-    fs = tuple(fresh(0) for _ in range(4))
+    fs = (fresh(0), fresh(0)) + ((fresh("o"), fresh("R")) if old else (fresh(0), fresh(0)))
     return ("K" if conflict else "N", 0, False, "-", False, (), fs, rest, loss, dmg, False,
             tuple((k, "m-link" if k == "maker" else "look", None, "X" if k == "maker" else "")
                   for k in kinds))
@@ -77,12 +80,12 @@ def steps(s, bug, fail):
         f = d["fs"]
         if d["eff"] > eff and d["second"] and d["told"] not in "CA":
             fail("late", s)
-        if d["eff"] > eff and d["told"] == "R" and f[RQ][0]:
+        if d["eff"] > eff and d["told"] == "R" and f[RQ][0] == 1:
             fail("filed", s)
         if d["sent"] and d["told"] == "-" and not f[JQ][0] and not d["qbad"]:
             fail("lost", s)
-        if d["told"] in ("R", "K") and not (f[RQ][0] and f[RO][0]) and not f[JQ][0] \
-                and not d["qbad"]:
+        if d["told"] in ("R", "K") and not (f[RQ][0] and f[RO][0] in (d["told"], "D")) \
+                and not f[JQ][0] and not d["qbad"]:
             fail("material", s)
         out.append((d["host"], d["eff"], d["sent"], d["told"], d["second"], d["net"], f,
                     d["rest"], d["loss"], d["dmg"], d["qbad"], d["procs"]))
@@ -111,14 +114,16 @@ def steps(s, bug, fail):
         for n in (JQ, JO):
             if vis[n] and vis[n] != "D":
                 m = list(fs)
+                # one file under two names, but for an older one in rejected/
+                hurt = lambda v: "D" if v and v != "o" else v
                 for k in ((JQ, RQ) if n == JQ else (JO, RO)):
-                    m[k] = ("D" if fs[k][0] else 0, frozenset("D" if v else 0 for v in fs[k][1]))
+                    m[k] = (hurt(fs[k][0]), frozenset(hurt(v) for v in fs[k][1]))
                 mk(fs=tuple(m), dmg=dmg - 1, qbad=qbad or n == JQ)
     for i in sorted(set(net)):
         left = list(net)
         left.remove(i)
         left = tuple(left)
-        for h, e in {"N": [("C", 1), ("R", 0), ("W", 0)], "W": [("C", 1), ("R", 0), ("W", 0)],
+        for h, e in {"N": [("C", 1), ("R", 0), ("W", 0), ("N", 0)], "W": [("C", 1), ("R", 0), ("W", 0)],
                      "C": [("C", 0)], "R": [("R", 0)], "K": [("K", 0)]}[host]:
             kind, pc, _, lk = procs[i]
             base = dict(host=h, eff=eff + e, net=left)
@@ -153,19 +158,26 @@ def steps(s, bug, fail):
                     end()
             elif vis[JQ] == "D":
                 if kind == "abandon" and not others(i, "SX"):
-                    go("l-uq", vis[JO], "X", told="A")
+                    go("d-fj", vis[JO] if vis[JO] in ("C", "R", "K") else "A", "X")
                 else:
                     end()
             elif others(i, "X"):
                 end()
             else:
                 go("state" if bug == "taker-no-fsync" else "fj", None, "S")
+        elif pc == "d-fj":
+            # it can never be sent: its outcome is given as it was recorded
+            f = sync(fs, (JQ, JO))
+            if ans == "A":
+                go("l-uq", fs=f, told="A")
+            else:
+                go("tell", fs=f)
         elif pc == "fj":
             go("state", fs=sync(fs, (JQ, JO)))
         elif pc == "state":
             if not vis[JQ] or vis[JQ] == "D":
                 end()
-            elif vis[RQ] and bug != "pair-ignored":
+            elif vis[RQ] == 1 and bug != "pair-ignored":
                 if others(i, "SX"):
                     end()
                 else:
@@ -187,11 +199,8 @@ def steps(s, bug, fail):
             else:
                 go("send", fs=f)
         elif pc == "got":
-            if ans in "WK":
-                if kind == "abandon":
-                    go("ab-x" if ans == "W" else "pub")
-                else:
-                    end()
+            if ans in "NWK":  # N: a refusal that the host does not record
+                end()
             elif kind == "other" or ans == "R" or vis[JO] not in (0, ans):
                 go("pub")
             else:
@@ -211,7 +220,7 @@ def steps(s, bug, fail):
                 go("tell")  # the maker has held it all along
             elif others(i, "SX"):
                 end()
-            elif not vis[JQ] or vis[RQ] or vis[JO] not in ((0, "C") if ans == "C" else (ans,)):
+            elif not vis[JQ] or vis[RQ] == 1 or vis[JO] not in ((0, "C") if ans == "C" else (ans,)):
                 go("look", None, "")  # someone settled it again meanwhile
             else:
                 go("tell" if bug in ("one-confirm", "tells-unconfirmed")
@@ -223,17 +232,23 @@ def steps(s, bug, fail):
             else:
                 go("look", None, "")
         elif pc == "tell":
-            go("l-ro" if ans in "RK" else "l-xo", told=ans)
+            go("l-cq" if ans in "RK" else "l-uq", told=ans)
         elif pc == "ab-x":
             if others(i, "SX"):
                 end()
-            elif vis[JQ] != 1 or vis[JO] or vis[RQ]:
-                end()
+            elif vis[JQ] != 1 or vis[JO] or vis[RQ] == 1:
+                go("look", None, "")
+            elif host == "W" or bug == "abandon-asks-once":
+                if host != "W":
+                    fail("gave-up", s)
+                go("l-uq", "A", "X", told="A")
             else:
-                go("l-xo", "A", "X", told="A")
-        elif pc == "l-xo":
-            # an outcome left alone in rejected/ by a move that was cut short
-            go("l-uq", fs=setn(fs, RO, 0) if vis[RO] else fs)
+                go("look", None, "")
+        elif pc == "l-cq":
+            # an older pair of this request makes room, its entry first
+            go("l-co", fs=setn(fs, RQ, 0) if vis[RQ] else fs)
+        elif pc == "l-co":
+            go("l-ro", fs=setn(fs, RO, 0) if vis[RO] else fs)
         elif pc == "l-ro":
             go("l-rq" if bug == "one-fsync-pair" else "l-fo", fs=setn(fs, RO, vis[JO] or ans))
         elif pc == "l-fo":
@@ -255,8 +270,8 @@ def steps(s, bug, fail):
     return out
 
 
-def explore(kinds, budget, conflict=False, bug=None):
-    s0 = initial(kinds, budget, conflict)
+def explore(kinds, budget, conflict=False, bug=None, old=False):
+    s0 = initial(kinds, budget, conflict, old)
     seen, todo, bad = {s0}, deque([s0]), {}
     fail = lambda name, s: bad.setdefault(name, s)
     while todo:
@@ -287,8 +302,8 @@ def stuck(seen, bug=None):
                     if not nxt:
                         break
                     t = nxt[0]
-                if kind == "rerun" and not r[6][RQ][0] and not t[6][JQ][0] and r[6][JQ][0] == 1 \
-                        and t[3] != t[0]:
+                if cur[6][RQ][0] != 1 and not t[6][JQ][0] and cur[6][JQ][0] == 1 \
+                        and t[3] != t[0] and (t[3], t[0]) != ("A", "W"):
                     bad.append(("misinformed", r, h, t))
                 cur = t[:11]
             if cur[6][JQ][0] or cur[6][JO][0]:
@@ -298,7 +313,10 @@ def stuck(seen, bug=None):
 
 # Model 2: two orphans A before B, and who may send what.
 def order(kinds, bug=None):
-    """state: judgedA, judgedB, presentA, net, procs (kind, item, pc, lock)"""
+    """state: judgedA, judgedB, presentA, net, procs (kind, item, pc, lock)
+
+    presentA is "-" once a process went on without an answer for A: the order is
+    promised only among entries that get one."""
     s0 = (False, False, True, (), tuple((k, 0, "lock", "") for k in kinds))
     seen, todo, bad = {s0}, deque([s0]), []
     while todo:
@@ -316,7 +334,7 @@ def order(kinds, bug=None):
             i, x = m
             left = list(net)
             left.remove(m)
-            if x == 1 and not judged[1] and not judged[0] and present:
+            if x == 1 and not judged[1] and not judged[0] and present is True:
                 bad.append(s)
             j = list(judged)
             j[x] = True
@@ -351,7 +369,7 @@ def order(kinds, bug=None):
                        else (kind, x + 1, "lock", ""))
                 else:
                     mk(i, (kind, x, "send", lk))
-                    mk(i, (kind, x, "end", ""))         # no answer: the scan ends
+                    mk(i, (kind, x + 1, "lock", ""), present=present and "-" if x == 0 else present)
             elif pc == "send":
                 mk(i, (kind, x, "wait", lk), net=tuple(sorted(net + ((i, x),))))
             elif pc == "give":
@@ -427,13 +445,16 @@ def main():
         (("maker", "rerun", "rerun"), (2, 1, 1), False),
         (("maker", "rerun", "abandon"), (2, 2, 0), False),
         (("maker", "other", "rerun", "abandon"), (1, 1, 0), False),
+        (("maker", "rerun", "abandon"), (1, 1, 0), "old"),
+        (("maker", "other", "rerun"), (1, 1, 1), "old"),
     ]
     for kinds, budget, conflict in runs:
         t = time.time()
-        seen, bad = explore(kinds, budget, conflict)
+        seen, bad = explore(kinds, budget, conflict is True, None, conflict == "old")
         n, left = stuck(seen)
         ok &= not bad and not left
-        print(f"  {'+'.join(kinds):27} {budget} {'conflict' if conflict else '        '} "
+        print(f"  {'+'.join(kinds):27} {budget} "
+              f"{'conflict' if conflict is True else 'old pair' if conflict else '        '} "
               f"{len(seen):8} states  broken: {sorted(bad) or 'none'}  "
               f"stuck: {len(left)} of {n}  {time.time() - t:.0f} s", flush=True)
         for name, s in list(bad.items())[:3]:
@@ -450,6 +471,7 @@ def main():
         ("tells-under-shared", ("maker", "rerun", "rerun"), (1, 0, 0)),
         ("one-fsync-pair", ("maker", "rerun", "abandon"), (1, 1, 0)),
         ("pair-ignored", ("maker", "rerun", "rerun"), (1, 1, 0)),
+        ("abandon-asks-once", ("maker", "other", "abandon"), (0, 0, 0)),
     ]:
         seen, bad = explore(kinds, budget, False, bug)
         found = sorted(bad) + (["at rest"] if stuck(seen, bug)[1] else [])

@@ -4,29 +4,30 @@ The check behind D101 (2026-12-23). S2 §1.8 had an entry, a completion note, a 
 
 ## Result
 
-**The idea holds: no case loses or repeats an effect. It needed five rules that the proposal did not have.** Each came from a case that broke without it.
+**The idea holds: in the cases below, no request is lost and no effect is repeated. It needed six rules that the proposal did not have.** Each came from a case that broke without it.
 
 | Rule | What breaks without it | Control |
 |---|---|---|
 | The entry's lock has two modes: exclusive for its maker, shared for whoever settles an orphan | Two recoveries: the first holds entry A and has not sent it; the second takes A for in flight, skips it, and sends B first | `exclusive` |
 | `abandon` asks the status under the shared lock, and takes the exclusive one only to remove | A recovery passes A while `abandon` holds it, and the answer is `unknown`, so A stays and goes after B | `abandon-asks-exclusive` |
 | A result is given under the exclusive lock, after asking the host once more | The store is restored between the receipt and the lock, another process sends the request again and dies; the user is told "rejected", and then the request commits | `one-confirm`, `tells-under-shared` |
+| `abandon` asks once more under the exclusive lock before it removes a `waiting` entry | Another process sends the entry in between, the host rejects or commits it, and the entry goes with neither its result nor its record | `abandon-asks-once` |
 | A settled result is given only after the host has confirmed it | After a restore, the user is told of a commit that the store does not hold, and the request is gone | `tells-unconfirmed` |
 | Both files are durable in `rejected/` before the entry goes, the outcome before the entry; a temporary file is locked, and its name is checked after the lock | A power loss leaves a rejected request without its outcome; a cleaner removes the file of a living publisher | `pair-no-fsync`, `one-fsync-pair`, `no-lock`, `no-check` |
 
-The third rule was found by the model, not on paper.
+The third rule was found by the model, not on paper. The fourth was found by the reviewer: the first version of the model did not check what `abandon` removes.
 
 ## The models
 
 - **[`twofacts.py`](twofacts.py),** by the orchestrating session: one request, up to three processes, one lock, kills, lost replies, messages handled after their sender died, one restore. At most 3,340 states with the lock.
-- **[`journal_model.py`](journal_model.py),** by the P7 session, has what the first leaves out: power loss, damaged files, the move to `rejected/`, `abandon` and `RequestConflict`, two requests in order, temporary files, a host asked again. Run it with `python3 journal_model.py`; it takes about 15 s and exits with 0.
+- **[`journal_model.py`](journal_model.py),** by the P7 session, has what the first leaves out: power loss, damaged files, the move to `rejected/`, an older pair there, `abandon` and `RequestConflict`, two requests in order, temporary files, a host asked again. Run it with `python3 journal_model.py`; it takes about 15 s and exits with 0.
 
 | Model | Processes and budget | States | Broken |
 |---|---|---|---|
-| 1, one request | 13 runs of up to four processes: the maker, another command's recovery, a re-run, `abandon`; up to 2 restores, 2 power losses, 1 damaged file; two of the runs with a conflicting record | 4,029 to 270,001 | none; from every state at rest, undisturbed commands empty the journal |
-| 2, two orphans | three processes at most: recoveries, a re-run, `abandon` | 6,147 at most | none out of order |
+| 1, one request | 15 runs of up to four processes: the maker, another command's recovery, a re-run, `abandon`; up to 2 restores, 2 power losses, 1 damaged file; two of the runs with a conflicting record, two with an older pair in `rejected/` | 4,092 to 302,709 | none; from every state at rest, undisturbed commands empty the journal |
+| 2, two orphans | three processes at most: recoveries, a re-run, `abandon` | 16,298 at most | none out of order, among entries that get an answer |
 | 3, temporary files | one publisher, two cleaners | 59 | none |
-| Wrong on purpose | 12 variants | | each is caught |
+| Wrong on purpose | 13 variants | | each is caught |
 
 **What the models assume:**
 
@@ -35,7 +36,14 @@ The third rule was found by the model, not on paper.
 - the host judges one request once and answers a second copy with the recorded receipt (S2 §4.3, row `ipc_multipart_race`);
 - `flock` behaves as its manual says.
 
-**What they do not cover:** `--batch`, whose files and rules D101 leaves alone; the pages of a receipt, since an outcome gets its name only when it is whole; the creation order's numbers. For those the argument is short: an entry that is there when another one's making begins has been read, so the later one gets a larger number; equal numbers come only from two that overlapped, and the file name decides those the same way for every reader.
+**What they do not cover:**
+
+- a restore between two orphans: the order is not promised across one (S2 §1.8);
+- the check of the name after a lock on an entry, the first creation of the two directories, the integrity checks: they are for the tests on real files;
+- an entry that cannot be sent for its key or its instance: its steps are those of a damaged entry;
+- `--batch`, whose files and rules D101 leaves alone;
+- the pages of a receipt, since an outcome gets its name only when it is whole;
+- the creation order's numbers. The argument is short: an entry that is there when another one's making begins has been read, so the later one gets a larger number; equal numbers come only from two that overlapped, and the file name decides those the same way for every reader.
 
 ## The cases asked for
 
@@ -47,8 +55,10 @@ The third rule was found by the model, not on paper.
 | A damaged entry | Never sent. With a good outcome, the result can still be shown and `abandon` keeps the pair. A re-run does not recognize its own action, since the method and the target are in the entry only. | The note had a copy of them. A file damaged after it settled is a little worse off. |
 | A damaged outcome | Reported, and replaced by the next receipt | Simpler: the damaged file was kept beside a new one |
 | `abandon`; `RequestConflict` | D51's cases are the same. A conflict is an outcome that only `abandon` writes. | Simpler |
+| Two requests under one ID, with different digests | The names in `rejected/` hold the digest, so each has its own pair | Same |
+| The same request, judged once more after a restore and rejected again | The newer pair replaces the older. Its material is the same; the older judgment is gone. | A second record with a suffix kept both judgments |
 | Batches | `.cut` and `.cut-<k>` stay as signed. The progress comes from the host's status for each recorded batch. | Same |
-| Two requests and their order | Kept, by the two modes of the lock | Same, and nobody waits |
+| Two requests and their order | Kept, by the two modes of the lock. After a restore, a settled entry waits for its own action, so a later one may be judged first. | Same, and nobody waits. After a restore, a settled entry was gone from the journal and never came back by itself. |
 | A receipt whose pages cannot be fetched after the outcome was begun | The temporary file is dropped, the entry stays open | Same. The pages now go straight to disk; before, they had to be held in memory. |
 | Leftover temporary files without the journal lock | The file's own lock tells a living publisher from a dead one | New rule, instead of a lock for the whole directory |
 | An outcome of an action that nobody runs again | It stays, and each write shows one line that names `deve request abandon ID`, which gives the result and clears it | A small note stayed for ever, and no command removed it |
@@ -77,4 +87,21 @@ One gap was in the text, and D101 states the answer: an entry in flight does not
 - **Maildir** keeps one uniquely named file for each message, writes it in `tmp`, and reads a message's state from where its file is, with "no locks" ([maildir](https://cr.yp.to/proto/maildir.html)).
 - **rustc's incremental cache** uses a file lock as the sign of life of its writer, shared for readers and exclusive for collectors. It has the same gap between creating a file and locking it, and covers it by the file's age ([rustc_incremental](https://doc.rust-lang.org/nightly/nightly-rustc/rustc_incremental/persist/fs/index.html)). The check of the name after the lock does not depend on time.
 
+## The review
 
+By the Antigravity CLI (`gemini-helium-high`, read-only, D94), 2026-12-23. The reviewer had S2 §1.8 before and after, the change, this record and the code, and no verdict of the author beyond this record's own text. It could read files and nothing else.
+
+**Round 1, on `2073ee5a7`: 3 blockers, 6 should-fix, 1 group of nice-to-have.** Every blocker was checked against the text and is real.
+
+| # | Finding | What became of it |
+|---|---|---|
+| 1, blocker | `abandon` removes a `waiting` entry without asking again under the exclusive lock. The model hid it. | Taken: it asks twice. The model checks it, with a control. |
+| 2, blocker | Without the digest in the names of `rejected/`, a second request under one ID can never be abandoned (D51) | Taken: the digest is in the names |
+| 3, blocker | A `link` cannot replace the outcome of an interrupted move, and two sentences disagree on what then happens | Taken: older files of the same request are unlinked first, the entry before the outcome. Two runs of the model start with such a pair. |
+| 4 | The order of two orphans has exceptions that the text does not name, and the model stops a scan where the text goes on | Taken: the text says what the order covers, and the model goes on |
+| 5 | "The one whose outcome got the name" has no answer when two replace a file; a dropped file skips the fsync | Taken: whoever found the entry open and got its answer stops. The fsync comes in every case. |
+| 6 | An entry that can never be sent, with an outcome: text and model differ | Taken: one path, as recorded, on to *dequeue* |
+| 7 | An outcome alone in `rejected/` is removed without a check or an fsync | Taken by dropping the step: it stays |
+| 8 | `2-p7.md`: O5's steps, `status` of a batch, `list --status` | The first two taken. `list --status` was consistent: its receipts are `settled` lines, and `entries` holds none. |
+| 9 | Properties of the model too weak | Taken where the model has the state; the rest is listed above as not covered |
+| 10 | Wording | Taken: which row counts, what "the same receipt" is, the name after the exclusive lock. Not taken: longer quotes for four new rows, since a quote is an anchor. |
