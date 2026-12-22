@@ -373,8 +373,12 @@ fn a_version_without_heads_holds_credit_until_it_is_installed() {
         // Installing commit 3 frees only up to the end of commit 4, which also
         // waits for its heads.
         install(&mut client, &held[0]).await;
+        still(&mut client).await;
         install(&mut client, &held[1]).await;
         assert_eq!(installable(&mut client).await.cursor.0[0], 6);
+        still(&mut client).await;
+        install(&mut client, &held[2]).await;
+        assert_eq!(installable(&mut client).await.cursor.0[0], 7);
         still(&mut client).await;
     });
 }
@@ -409,6 +413,41 @@ fn a_part_is_never_empty_and_is_of_its_streams_kind() {
         let part = Push::SnapshotPart(SnapshotPart {
             subscription: 1,
             message: 2,
+            part: 0,
+            content,
+        });
+        assert!(feed(&mut s, &part).is_err() && s.closed());
+    }
+    // The same of a commit's part.
+    let tree = ChangeContent::Tree(vec![TreeChange {
+        id: NodeId([1; 32]),
+        kind: NodeKind::Dir,
+        before: None,
+        after: Some(Placement {
+            parent: NodeId::ROOT,
+            name: "n".into(),
+        }),
+    }]);
+    for content in [tree, ChangeContent::Text(Vec::new())] {
+        let mut s = subscribed();
+        let begin = Push::SnapshotBegin(SnapshotBegin {
+            subscription: 1,
+            message: 1,
+            version: version(1, false),
+        });
+        feed(&mut s, &begin).unwrap();
+        let end = Push::SnapshotEnd(SnapshotEnd {
+            subscription: 1,
+            message: 2,
+            parts: 0,
+            bytes: begin.staged_bytes(),
+            cursor: Bytes(vec![1]),
+            fingerprint: version(1, false).fingerprint,
+        });
+        feed(&mut s, &end).unwrap();
+        let part = Push::StreamPart(StreamPart {
+            subscription: 1,
+            message: 3,
             part: 0,
             content,
         });

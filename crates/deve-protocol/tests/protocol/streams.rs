@@ -178,7 +178,7 @@ fn a_window_that_is_full_asks_for_no_page() {
 #[test]
 fn an_applied_cursor_must_be_one_the_client_can_have_installed() {
     let mut s = streams(1, 4096);
-    s.host_mut().live = [6, 7, 8, 9]
+    s.host_mut().live = [6, 7, 8, 9, 10]
         .map(|n| (Bytes(vec![n]), u64::from(n)))
         .to_vec();
     open(&mut s, 2048);
@@ -203,6 +203,16 @@ fn an_applied_cursor_must_be_one_the_client_can_have_installed() {
     // An older cursor of the range adds nothing.
     ok(ack(&mut s, 1, 3, Some(7)));
     error(ack(&mut s, 1, 3, Some(9)), "InvalidAck");
+    // One ack over two ends makes both commits installable.
+    for commit in [9, 10] {
+        pulled(&mut s);
+        give(&mut s, 1, 100, live(commit), Some(commit));
+        sent(&mut s);
+    }
+    error(ack(&mut s, 1, 4, Some(10)), "InvalidAck");
+    ok(ack(&mut s, 1, 5, Some(10)));
+    ok(ack(&mut s, 1, 5, Some(9)));
+    error(ack(&mut s, 1, 5, Some(6)), "InvalidAck");
 }
 
 #[test]

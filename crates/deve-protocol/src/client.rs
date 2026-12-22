@@ -65,8 +65,11 @@ struct Pending {
     closes: Option<u32>,
     /// The scope a `stream.open` or `stream.resume` names is the tree.
     tree: bool,
-    /// A `stream.ack`: its subscription, message, and whether it installs.
-    acks: Option<(u32, u64, bool)>,
+    /// A `stream.ack`: its subscription and message.
+    acks: Option<(u32, u64)>,
+    /// The end that this `stream.ack` installs, when `Client::installed`
+    /// sent it.
+    installs: Option<u64>,
 }
 
 /// Client protocol state independent of a clock or transport.
@@ -113,6 +116,13 @@ impl Session {
     /// Whether further calls are forbidden.
     pub fn closed(&self) -> bool {
         self.closed
+    }
+
+    /// The outstanding `stream.ack` installs the end `message`.
+    fn installing(&mut self, message: u64) {
+        if let Some(pending) = &mut self.pending {
+            pending.installs = Some(message);
+        }
     }
 
     /// Encode a single call. Use bind for proofs and the upload helpers
@@ -167,13 +177,10 @@ impl Session {
                 _ => false,
             },
             acks: match call {
-                Call::StreamAck(a) => Some((
-                    a.subscription,
-                    a.consumed_message,
-                    a.applied_cursor.is_some(),
-                )),
+                Call::StreamAck(a) => Some((a.subscription, a.consumed_message)),
                 _ => None,
             },
+            installs: None,
         });
         self.bind_allowed &= !method.class().is_write() && method != Method::SessionBind;
         Ok(payload)
@@ -264,8 +271,8 @@ impl Session {
                         self.streams.add(s.subscription, false, pending.tree)?;
                     }
                     Reply::StreamAck(_) => {
-                        let (id, message, installed) = pending.acks.ok_or(Failure::Protocol)?;
-                        self.streams.acked(id, message, installed);
+                        let (id, message) = pending.acks.ok_or(Failure::Protocol)?;
+                        self.streams.acked(id, message, pending.installs);
                     }
                     Reply::StreamClose(_) => self
                         .streams

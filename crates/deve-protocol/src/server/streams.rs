@@ -182,6 +182,10 @@ impl Stream {
     }
 }
 
+// What `HostLimits::reservation_bytes` counts for a subscription.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<Sent>() == 8 && size_of::<Stream>() <= 320);
+
 /// The subscriptions of one connection.
 #[derive(Default)]
 pub(super) struct Streams {

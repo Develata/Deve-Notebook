@@ -104,7 +104,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
             consumed_message: done.message,
             applied_cursor: Some(done.cursor.clone()),
         });
-        self.call(&ack).await
+        let payload = self.session.start(&ack)?;
+        self.session.installing(done.message);
+        self.round(payload).await
     }
 
     /// Send begin, every missing part, and finish. Return the first

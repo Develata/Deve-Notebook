@@ -120,12 +120,12 @@ impl Streams {
         })
     }
 
-    /// The host took an acknowledgement up to `message`. `installed` lifts
-    /// the holds of the versions without heads up to there.
-    pub(super) fn acked(&mut self, id: u32, message: u64, installed: bool) {
+    /// The host took an acknowledgement up to `message`. `installed` is an
+    /// end now installed: the holds up to it are lifted.
+    pub(super) fn acked(&mut self, id: u32, message: u64, installed: Option<u64>) {
         if let Some(s) = self.open.get_mut(&id) {
             s.acked = s.acked.max(message);
-            while installed && s.wide.front().is_some_and(|&w| w <= message) {
+            while installed.is_some_and(|end| s.wide.front().is_some_and(|&w| w <= end)) {
                 s.wide.pop_front();
             }
         }
