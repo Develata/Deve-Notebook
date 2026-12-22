@@ -178,6 +178,27 @@ pub async fn drain(raw: &mut Raw) -> Vec<Pushed> {
     pushes
 }
 
+/// At least one push, and those that follow it without a pause.
+pub async fn burst(raw: &mut Raw) -> Vec<Pushed> {
+    let mut pushes = vec![push(raw).await];
+    pushes.extend(drain(raw).await);
+    pushes
+}
+
+/// The pushes up to and with the first `name`.
+pub async fn until_push(raw: &mut Raw, name: &str) -> Vec<Pushed> {
+    let mut pushes = Vec::new();
+    loop {
+        assert!(pushes.len() < MOST_PUSHES, "a runaway");
+        let next = push(raw).await;
+        let done = next.name == name;
+        pushes.push(next);
+        if done {
+            return pushes;
+        }
+    }
+}
+
 /// Open a stream on a raw connection.
 pub async fn raw_open(raw: &mut Raw, id: &str, scope: Scope, window: u32) -> u32 {
     raw.call(id, &open(scope, window)).await;

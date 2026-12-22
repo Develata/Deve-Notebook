@@ -504,7 +504,7 @@ fn ipc_resume_across_raise() {
 async fn measure_snapshot(host: &Host<'_>, doc: Scope) -> (u64, Token, Digest) {
     let (mut raw, _) = host.connected().await;
     raw_open(&mut raw, "open", doc, WINDOW).await;
-    let pushes = drain(&mut raw).await;
+    let pushes = until_push(&mut raw, "snapshot.end").await;
     let Push::SnapshotEnd(end) = pushes.last().unwrap().push() else {
         panic!("{pushes:?}")
     };
@@ -529,8 +529,7 @@ fn ipc_snapshot_too_large() {
             let call = resume(scene.scope(), cursor.clone(), fingerprint);
             raw.call("resume", &call).await;
             answer(&mut raw, "resume").await;
-            let pushes = drain(&mut raw).await;
-            assert_eq!(pushes.last().unwrap().name, "commit.end");
+            let pushes = until_push(&mut raw, "commit.end").await;
             let commit: u64 = pushes.iter().map(|p| p.staged).sum();
             let (snapshot, ..) = measure_snapshot(&host, scene.scope()).await;
             (commit, snapshot, scene.doc, cursor, fingerprint)
@@ -545,6 +544,14 @@ fn ipc_snapshot_too_large() {
         }
         {
             let host = f.start_with(limited(commit - 1));
+            let mut under = peer(&host).await;
+            let id = subscribe(&mut under, &replay()).await;
+            let evicted = ErrorCode::CursorInvalidEvicted;
+            assert_eq!(reset(&mut under).await, (id, evicted, None));
+        }
+        // Text over the limit is refused by the engine, before a part is built.
+        {
+            let host = f.start_with(limited(9_000));
             let mut under = peer(&host).await;
             let id = subscribe(&mut under, &replay()).await;
             let evicted = ErrorCode::CursorInvalidEvicted;
@@ -652,7 +659,7 @@ fn ipc_wide_scope_stream_refused() {
         let mut scene = scene(&f, &host).await;
         let (mut raw, _) = host.connected().await;
         let tree = raw_open(&mut raw, "open", Scope::Tree, WINDOW).await;
-        drain(&mut raw).await;
+        until_push(&mut raw, "snapshot.end").await;
         let follower = follow(&host, scene.scope()).await;
         let unsupported = invalid("scope", ParamRule::Unsupported);
         for (i, scope) in [Scope::Repository, Scope::Docs(vec![scene.doc])]
@@ -680,8 +687,7 @@ fn ipc_wide_scope_stream_refused() {
             &[],
         )
         .await;
-        let pushes = drain(&mut raw).await;
-        assert_eq!(pushes.last().unwrap().name, "commit.end");
+        let pushes = until_push(&mut raw, "commit.end").await;
         assert!(pushes.iter().all(|p| p.subscription == tree));
     });
 }
@@ -747,6 +753,17 @@ fn ipc_token_damaged() {
             refused(&mut peer, &call, token.clone()).await;
         }
         let other = view(scene.scope(), at.clone(), Some(page.clone()));
+        refused(&mut peer, &other, token.clone()).await;
+        // A third node moves the tree to another version.
+        let kind = NodeKind::Dir;
+        make(&f, &mut scene.peer, 301, kind, NodeId::ROOT, "d", &[]).await;
+        let response = peer.call(&view(Scope::Tree, At::Tip, None)).await.unwrap();
+        let Response::Result(Reply::ViewGet(moved)) = response else {
+            panic!("{response:?}")
+        };
+        let moved = At::FrontierRef(moved.version.frontier_ref);
+        assert_ne!(moved, at);
+        let other = view(Scope::Tree, moved, Some(page.clone()));
         refused(&mut peer, &other, token).await;
         // Each undamaged one still works.
         accepted(&mut peer, &view(Scope::Tree, at, Some(page))).await;

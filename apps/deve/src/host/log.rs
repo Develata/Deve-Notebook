@@ -74,6 +74,14 @@ impl std::fmt::Display for Hex<'_> {
 }
 
 impl Log {
+    /// A log in an unnamed file, and a handle that reads it.
+    #[cfg(test)]
+    pub(super) fn scratch() -> (Self, File) {
+        let file = tempfile::tempfile().unwrap();
+        let reader = file.try_clone().unwrap();
+        (Self(Arc::new(Mutex::new(Sink { file, bytes: 0 }))), reader)
+    }
+
     pub(super) fn open(dir: &CheckedDirectory, name: &SocketName) -> io::Result<Self> {
         let name = CString::new(format!("{}.log", name.as_str())).unwrap();
         // Directory::open_at adds O_NOFOLLOW and O_CLOEXEC and uses 0600.

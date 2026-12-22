@@ -44,6 +44,8 @@ async fn assert_installed(
     assert_eq!(*held, read);
     assert_eq!(done.version.fingerprint, version.fingerprint);
     assert_eq!(done.version.heads, version.heads);
+    let by_ref = At::FrontierRef(done.version.frontier_ref);
+    assert_eq!(*held, scene.read(by_ref).await.0);
 }
 
 fn parts(content: &Content) -> usize {
@@ -146,7 +148,7 @@ fn ipc_subscription_credit() {
         let mut rounds = 0;
         loop {
             // With no credit returned, what arrives is at most one window.
-            let pushes = drain(&mut raw).await;
+            let pushes = burst(&mut raw).await;
             assert!(!pushes.is_empty(), "round {rounds}");
             let sent = wire_bytes(&pushes);
             assert!(sent <= SMALL as usize, "round {rounds}: {sent}");
@@ -192,19 +194,20 @@ fn ipc_subscriber_queue_bound() {
         assert!((2..40).contains(&first), "{first}");
         // Nothing was lost: reading on gets every commit once.
         let (mut commits, mut rounds) = (0, 0);
-        loop {
-            let pushes = drain(&mut raw).await;
+        while commits < 60 {
+            let pushes = burst(&mut raw).await;
             let sent = wire_bytes(&pushes);
             assert!(sent <= SMALL as usize, "{sent}");
-            let Some(last) = pushes.last() else { break };
             commits += pushes.iter().filter(|p| p.name == "commit.end").count();
-            raw.call("ack", &ack(id, last.message, None)).await;
+            let last = pushes.last().unwrap().message;
+            raw.call("ack", &ack(id, last, None)).await;
             let (_, before) = answer(&mut raw, "ack").await;
             assert!(before.is_empty(), "{before:?}");
             rounds += 1;
-            assert!(rounds < 64, "a runaway");
+            assert!(rounds < 64, "a runaway: {commits} commits");
         }
         assert_eq!(commits, 60);
+        assert!(drain(&mut raw).await.is_empty());
     });
 }
 
@@ -231,7 +234,7 @@ fn ipc_slow_subscriber_transactions() {
         for _ in 0..10 {
             scene.prepend(&"y".repeat(1000)).await;
         }
-        let stalled = drain(&mut raw).await;
+        let stalled = burst(&mut raw).await;
         let delivered = stalled.iter().filter(|p| p.name == "commit.end").count();
         assert!((1..10).contains(&delivered), "{delivered}");
         assert!(stalled.iter().all(|p| p.name != "stream.reset"));
@@ -246,7 +249,7 @@ fn ipc_slow_subscriber_transactions() {
         raw.call("ack", &ack(id, stalled.last().unwrap().message, None))
             .await;
         let (_, mut after) = answer(&mut raw, "ack").await;
-        after.extend(drain(&mut raw).await);
+        after.extend(burst(&mut raw).await);
         let reset = after.last().expect("the reset");
         let Push::StreamReset(r) = reset.push() else {
             panic!("{reset:?}")
@@ -269,7 +272,8 @@ fn ipc_snapshot_handover() {
         let release = watch.hold(Point::Page(0));
         subscribe(&mut sub, &open(scene.scope(), SMALL)).await;
         watch.until(Point::Page(0), 1).await;
-        let queued = watch.count(Point::Queued);
+        // The stream's next pull is queued; what comes after it is the write.
+        let queued = watch.settled(Point::Queued).await;
         let mark = watch.log().len();
         let (op, ()) = both(scene.prepend("after "), async {
             watch.until(Point::Queued, queued + 1).await;
@@ -426,7 +430,7 @@ fn ipc_close_snapshot() {
         let (reply, before) = answer(&mut raw, "close").await;
         common::host::result(&reply, "close", Method::StreamClose);
         assert!(before.iter().all(|p| p.subscription == large));
-        let second = drain(&mut raw).await;
+        let second = until_push(&mut raw, "snapshot.end").await;
         assert!(second.iter().all(|p| p.subscription == small), "{second:?}");
         assert_eq!(second.first().unwrap().name, "snapshot.begin");
         let Push::SnapshotEnd(end) = second.last().unwrap().push() else {
@@ -461,7 +465,7 @@ fn ipc_ack_range() {
         scene.prepend(&"a".repeat(40_000)).await;
         let (mut raw, _) = host.connected().await;
         let id = raw_open(&mut raw, "open", scene.scope(), SMALL).await;
-        let mut pushes = drain(&mut raw).await;
+        let mut pushes = burst(&mut raw).await;
         let sent = pushes.last().unwrap().message;
         // An unsent message is not consumed: no credit returns.
         raw.call("unsent", &ack(id, sent + 1, None)).await;
@@ -474,7 +478,7 @@ fn ipc_ack_range() {
             raw.call("ack", &ack(id, last, None)).await;
             let (_, before) = answer(&mut raw, "ack").await;
             assert!(before.is_empty());
-            pushes.extend(drain(&mut raw).await);
+            pushes.extend(burst(&mut raw).await);
             rounds += 1;
             assert!(rounds < 64, "a runaway");
         }
@@ -495,7 +499,7 @@ fn ipc_ack_range() {
         let (text, _) = answer(&mut raw, "installed").await;
         common::host::result(&text, "installed", Method::StreamAck);
         scene.prepend("then ").await;
-        let commit = drain(&mut raw).await;
+        let commit = until_push(&mut raw, "commit.end").await;
         let Push::CommitEnd(done) = commit.last().unwrap().push() else {
             panic!("{commit:?}")
         };
@@ -534,7 +538,7 @@ fn ipc_ack_behind_calls() {
         scene.prepend(&"a".repeat(40_000)).await;
         let (mut raw, _) = host.connected().await;
         let id = raw_open(&mut raw, "open", scene.scope(), SMALL).await;
-        let pushes = drain(&mut raw).await;
+        let pushes = burst(&mut raw).await;
         let last = pushes.last().unwrap().message;
         // The engine stops, so that every call slot stays taken.
         let release = watch.hold(Point::Answer(0));
@@ -564,6 +568,9 @@ fn ipc_ack_behind_calls() {
                 ));
                 answers += 1;
                 pushes.extend(before);
+            }
+            if pushes.is_empty() {
+                pushes.push(push(&mut raw).await);
             }
             pushes.extend(drain(&mut raw).await);
             pushes

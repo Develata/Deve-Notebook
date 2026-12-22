@@ -1,7 +1,22 @@
-//! The bounds a stream's splitting rests on, measured from the encoder.
+//! The bounds a stream's splitting rests on, measured from the encoder, and
+//! the host's answer to its own defect.
+#[path = "../../../tests/common/grant.rs"]
+mod grant;
+
 use super::*;
+use crate::{
+    device::{DeviceKey, KeyStore},
+    host::{ReadLimits, log::Log},
+};
 use deve_core::TextRun;
+use deve_core::{Node, TreeChange as Placed};
+use deve_ledger::{
+    Descriptor,
+    store::{Options, Store, codec},
+};
+use deve_model::request::RequestV1;
 use deve_model::{ActorId, NodeId, NodeKind};
+use std::io::{Read, Seek};
 
 const WIDEST: u32 = u32::MAX;
 const ID: [u8; 32] = [0xff; 32];
@@ -234,4 +249,129 @@ fn a_change_that_does_not_fit_is_left_whole_for_the_next_part() {
         assert_eq!(taken, fit);
         assert_eq!(changes(&part.finish().expect("a deletion")).len(), fit);
     }
+}
+
+#[test]
+fn a_fresh_part_at_the_smallest_window_takes_every_kind_of_change() {
+    let widest = |scope| Pull {
+        subscription: WIDEST,
+        branch: BranchId([0xff; 16]),
+        scope,
+        cursor: Cursor::Open,
+        message: u64::MAX,
+        room: MIN_WINDOW_BYTES as usize,
+    };
+    let node = Node {
+        id: NodeId(ID),
+        parent: NodeId(ID),
+        name: name().into_owned(),
+        kind: NodeKind::Dir,
+    };
+    let change = Placed {
+        id: NodeId(ID),
+        before: Some(node.clone()),
+        after: Some(node),
+    };
+    let mut tree = Part::new(&widest(StreamScope::Tree), WIDEST);
+    assert_eq!(tree.take(StreamChange::Tree(&change)), Taken::All);
+    let doc = widest(StreamScope::Doc(NodeId(ID)));
+    let delete = StreamChange::Delete {
+        pos: u32::MAX,
+        len: u32::MAX,
+    };
+    assert_eq!(Part::new(&doc, WIDEST).take(delete), Taken::All);
+    let text = "\u{1}".repeat(4096);
+    let insert = StreamChange::Insert {
+        pos: u32::MAX,
+        run: TextRun {
+            op: OpId(ID),
+            offset: u32::MAX,
+            len: u32::MAX,
+            author: ActorId(ID),
+        },
+        text: &text,
+    };
+    let taken = Part::new(&doc, WIDEST).take(insert);
+    assert!(matches!(taken, Taken::Scalars(n) if n > 1000), "{taken:?}");
+}
+
+#[test]
+fn an_offset_core_did_not_give_resets_one_stream_and_logs_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = dir.path().join("keys");
+    let host = DeviceKey::open_or_create(&keys).unwrap().public_key();
+    let descriptor = Descriptor {
+        root_key: deve_ledger::public_key(&[9; 32]),
+        nonce: [2; 16],
+    };
+    let repo = deve_ledger::repo_id(&descriptor.root_key, &descriptor.nonce);
+    let clock = &|| Some(1);
+    Store::create(dir.path(), &descriptor, repo, Options::default(), clock)
+        .unwrap()
+        .close()
+        .unwrap();
+    let store = || Store::open(dir.path(), repo, Options::default(), clock).unwrap();
+    let engine = |store| {
+        let key = Box::new(DeviceKey::open(&keys).unwrap());
+        Engine::new(store, dir.path(), 0, key, Box::new(|| Some(1))).unwrap()
+    };
+    let first = engine(store());
+    let before = first.delivery_position();
+    first.close().unwrap();
+    // One commit after it, which changes nothing in the tree.
+    let mut writing = store();
+    let frame = grant::grant(repo, host, 1, Frontier::root());
+    let frames = [frame.as_slice()];
+    let key = codec::RequestKey {
+        creating_key: host,
+        request_id: [1; 16],
+    };
+    let digest = RequestV1::signed_entry(repo, &frames).unwrap().digest();
+    writing
+        .settle_entry(key, repo, digest, &frames, clock)
+        .unwrap();
+    writing.close().unwrap();
+    let mut engine = engine(store());
+    let mut reads = Reads::new(ReadLimits::default()).unwrap();
+    let binding = Binding {
+        instance_hash: ID,
+        repo,
+        generation: before.generation,
+    };
+    let (log, mut lines) = Log::scratch();
+    let mut streams = Streams {
+        engine: &mut engine,
+        reads: &mut reads,
+        binding: &binding,
+        snapshot_bytes: 32 << 20,
+        units: 100,
+        log: Some(&log),
+    };
+    let live = |change| Pull {
+        subscription: 1,
+        branch: BranchId::MAIN,
+        scope: StreamScope::Tree,
+        cursor: Cursor::Live {
+            at: position(before),
+            change,
+            scalars: 0,
+            part: 0,
+            staged: 0,
+        },
+        message: 1,
+        room: 1 << 20,
+    };
+    let reset = streams.page(&live(7)).unwrap();
+    let evicted = ErrorCode::CursorInvalidEvicted;
+    assert!(matches!(reset, Page::Reset { code, limit: None } if code == evicted));
+    // The next pull, of any stream, is served.
+    let served = streams.page(&live(0)).unwrap();
+    assert!(matches!(served, Page::Push { .. }));
+    let mut written = String::new();
+    lines.rewind().unwrap();
+    lines.read_to_string(&mut written).unwrap();
+    assert!(
+        written.contains("stream_defect an offset core did not give"),
+        "{written}"
+    );
 }
