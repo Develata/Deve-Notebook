@@ -1,0 +1,22 @@
+[workspace]
+
+[package]
+name = "adoption-model"
+description = "Executable model of partial adoption: compares candidate designs. Not part of the product."
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# The model has no dependencies. The kernels it is compared with are
+# test-only.
+[dev-dependencies]
+deve-crdt = { path = "../../crates/deve-crdt", features = ["testkit"] }
+deve-model = { path = "../../crates/deve-model" }
+
+# The searches are the point of the tests, so they are optimized. Overflow
+# checks and debug assertions stay on.
+[profile.dev]
+opt-level = 2
+
+[lints.rust]
+unsafe_code = "forbid"

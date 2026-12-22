@@ -1,0 +1,659 @@
+//! The definition: what a version of a history shows, and which ops are
+//! admitted. Everything here is a function of a set of ops and of data
+//! fixed by an op's own past. No arrival order appears.
+//!
+//! Sources: `docs/work/1a-semantics.md` (text order, tree),
+//! `docs/work/1b-undo.md` (undo, validity), `docs/work/1b-b5.md` §B.3
+//! (views), DESIGN.md §1 (receipts).
+
+use crate::op::{
+    Actor, Adopts, Branch, CharId, Dag, Ix, Key, Kind, MAIN, MAX_OPS, Node, Op, Receipt, Set,
+};
+use crate::rights::{self, Caps, Rights};
+use std::cmp::Reverse;
+use std::collections::BTreeMap;
+
+/// Why an op is refused. Judged on the op's own past alone.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Reject {
+    EmptyOperation,
+    OutOfRange,
+    EmptyUndo,
+    InvalidRevert,
+    ReservedNode,
+    UnknownNode,
+    /// A parent of another graph.
+    WrongParentDag,
+    /// A parent that is not visible on the op's branch.
+    BranchViolation,
+    UnknownDocument,
+    /// A receipt that names an op outside its past or its source branch.
+    InvalidReceipt,
+    /// A listed set that lacks a parent or a creating move (r1, r2).
+    NotClosed,
+    Unauthorized,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Side {
+    Left,
+    Right,
+}
+
+/// Where a character hangs in the FugueMax tree. `parent: None` is the
+/// root, and `right: None` is the end of the document.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Origin {
+    parent: Option<CharId>,
+    side: Side,
+    right: Option<CharId>,
+}
+
+/// What an op's own past fixes about it, computed once.
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct Derived {
+    /// The causal past over both dependency sets, without the op.
+    past: Set,
+    /// The same over own-DAG parents only.
+    replay_past: Set,
+    /// `1 +` the largest Lamport value among the own-DAG parents.
+    lamport: u32,
+    /// Insert: the origin of the first character.
+    origin: Option<Origin>,
+    /// Delete: the characters it targets.
+    targets: Vec<CharId>,
+    /// Undo: the primary ops it covers.
+    covers: Set,
+    /// Receipt: the ops it makes visible on `MAIN`.
+    adopted: Set,
+    /// Control op: its undo level.
+    level: Caps,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Entry {
+    pub parent: Node,
+    pub name: String,
+}
+
+pub type Tree = BTreeMap<Node, Entry>;
+
+/// The undo state of a set of ops.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct State {
+    /// The control ops that no effective `Revert` lists.
+    pub effective: Set,
+    /// The primary ops that an effective `Undo` covers.
+    pub undone: Set,
+}
+
+/// What a set of ops shows.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Shown {
+    /// Per document, the visible characters in order.
+    pub text: BTreeMap<Dag, Vec<CharId>>,
+    pub tree: Tree,
+}
+
+/// Admitted ops, in creation order.
+#[derive(Clone)]
+pub struct History {
+    ops: Vec<Op>,
+    derived: Vec<Derived>,
+    /// Every character of the history, per document, in FugueMax order. The
+    /// order of a version is this list restricted to it. That is P1(c), so
+    /// the tests compare it with `order_by_definition`.
+    order: BTreeMap<Dag, Vec<CharId>>,
+    rights: Rights,
+}
+
+impl History {
+    pub fn new(rights: Rights) -> Self {
+        Self {
+            ops: Vec::new(),
+            derived: Vec::new(),
+            order: BTreeMap::new(),
+            rights,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.ops.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.ops.is_empty()
+    }
+
+    /// Every op.
+    pub fn all(&self) -> Set {
+        Set::first(self.len())
+    }
+
+    pub fn op(&self, i: Ix) -> &Op {
+        &self.ops[i]
+    }
+
+    pub fn past(&self, i: Ix) -> Set {
+        self.derived[i].past
+    }
+
+    /// `past(i) ∪ {i}`.
+    pub fn past_plus(&self, i: Ix) -> Set {
+        self.past(i).with(i)
+    }
+
+    pub fn replay_past(&self, i: Ix) -> Set {
+        self.derived[i].replay_past
+    }
+
+    pub fn closure(&self, frontier: Set) -> Set {
+        let join = |s, i| s | self.past_plus(i);
+        frontier.iter().fold(Set::EMPTY, join)
+    }
+
+    fn replay_closure(&self, frontier: Set) -> Set {
+        let join = |s, i| s | self.replay_past(i).with(i);
+        frontier.iter().fold(Set::EMPTY, join)
+    }
+
+    /// The ops of `s` that are in no other op's past in `s`.
+    pub fn heads(&self, s: Set) -> Set {
+        s.iter().fold(s, |heads, i| heads - self.past(i))
+    }
+
+    /// The same, over own-DAG parents.
+    pub fn replay_heads(&self, s: Set) -> Set {
+        s.iter().fold(s, |heads, i| heads - self.replay_past(i))
+    }
+
+    pub fn is_version(&self, s: Set) -> bool {
+        s.iter().all(|i| self.past(i).within(s))
+    }
+
+    /// `rules(o) = 2` iff its kind is new or a dependency has `rules = 2`.
+    pub fn is_rules_2(&self, i: Ix) -> bool {
+        self.past_plus(i).iter().any(|o| self.op(o).is_receipt())
+    }
+
+    // ---- Views (DESIGN.md §1.2) ----
+
+    pub fn adopted(&self, receipt: Ix) -> Set {
+        self.derived[receipt].adopted
+    }
+
+    pub fn receipts(&self, v: Set) -> Set {
+        v.filter(|i| self.op(i).is_receipt())
+    }
+
+    pub fn view(&self, v: Set, branch: Branch) -> Set {
+        let join = |s, r| s | self.adopted(r);
+        let adopted = self.receipts(v).iter().fold(Set::EMPTY, join);
+        v.filter(|p| {
+            let op = self.op(p);
+            op.dag != Dag::Repo && (op.branch == MAIN || op.branch == branch || adopted.has(p))
+        })
+    }
+
+    pub fn in_dag(&self, s: Set, dag: Dag) -> Set {
+        s.filter(|i| self.op(i).dag == dag)
+    }
+
+    // ---- Undo (1b-undo.md §2) ----
+
+    pub fn covers(&self, undo: Ix) -> Set {
+        self.derived[undo].covers
+    }
+
+    pub fn level(&self, control: Ix) -> Caps {
+        self.derived[control].level
+    }
+
+    /// The primary ops a control op can affect: what an `Undo` covers, or
+    /// the union over a `Revert`'s targets.
+    pub fn reach(&self, control: Ix) -> Set {
+        match &self.op(control).kind {
+            Kind::Undo { .. } => self.covers(control),
+            Kind::Revert { targets } => {
+                let join = |s, t| s | self.reach(t);
+                targets.iter().fold(Set::EMPTY, join)
+            }
+            _ => Set::EMPTY,
+        }
+    }
+
+    pub fn state(&self, s: Set) -> State {
+        let (mut effective, mut cancelled, mut undone) = (Set::EMPTY, Set::EMPTY, Set::EMPTY);
+        // Newest first, so every `Revert` is decided before its targets.
+        for c in s.iter().rev() {
+            if !self.op(c).is_control() || cancelled.has(c) {
+                continue;
+            }
+            effective = effective.with(c);
+            match &self.op(c).kind {
+                Kind::Revert { targets } => cancelled |= *targets,
+                _ => undone |= self.covers(c),
+            }
+        }
+        State { effective, undone }
+    }
+
+    // ---- Text (1a-semantics.md §2, 1b-undo.md §3) ----
+
+    /// Characters compare by op ID, then offset.
+    pub fn char_key(&self, c: CharId) -> (u64, usize) {
+        (self.op(c.op).id, c.k)
+    }
+
+    pub fn value(&self, c: CharId) -> char {
+        let mut chars = self.op(c.op).text().chars();
+        chars.nth(c.k).expect("a character of the insert")
+    }
+
+    pub fn author(&self, c: CharId) -> Actor {
+        self.op(c.op).author
+    }
+
+    pub fn targets(&self, delete: Ix) -> &[CharId] {
+        &self.derived[delete].targets
+    }
+
+    fn origin(&self, c: CharId) -> Origin {
+        let first = self.derived[c.op].origin.expect("an insert");
+        match c.k.checked_sub(1) {
+            None => first,
+            Some(k) => Origin {
+                parent: Some(CharId { op: c.op, k }),
+                side: Side::Right,
+                right: first.right,
+            },
+        }
+    }
+
+    pub fn chars(&self, insert: Ix) -> impl Iterator<Item = CharId> + use<> {
+        let len = self.op(insert).text().chars().count();
+        (0..len).map(move |k| CharId { op: insert, k })
+    }
+
+    /// The FugueMax traversal of the inserts of `s` in document `dag`,
+    /// hidden characters included: left children, the node, right children.
+    ///
+    /// The right origins of an insert are older than it, so the list of the
+    /// inserts before it is enough to compare them.
+    pub fn order_by_definition(&self, s: Set, dag: Dag) -> Vec<CharId> {
+        let mut nodes = Vec::new();
+        let mut list = Vec::new();
+        for i in self.in_dag(s, dag).iter() {
+            if matches!(self.op(i).kind, Kind::Insert { .. }) {
+                nodes.extend(self.chars(i));
+                list = self.traverse(&nodes, &list);
+            }
+        }
+        list
+    }
+
+    /// Left siblings ascend by character ID. Right siblings go by right
+    /// origin, the last one in the list first, then by character ID.
+    fn siblings(
+        &self,
+        nodes: &[CharId],
+        older: &[CharId],
+        parent: Option<CharId>,
+        side: Side,
+    ) -> Vec<CharId> {
+        let place = |right: Option<CharId>| match right {
+            None => usize::MAX,
+            Some(c) => position(older, c),
+        };
+        let child = |&c: &CharId| {
+            let origin = self.origin(c);
+            origin.parent == parent && origin.side == side
+        };
+        let mut found: Vec<CharId> = nodes.iter().copied().filter(child).collect();
+        match side {
+            Side::Left => found.sort_by_key(|&c| self.char_key(c)),
+            Side::Right => {
+                found.sort_by_key(|&c| (Reverse(place(self.origin(c).right)), self.char_key(c)));
+            }
+        }
+        found
+    }
+
+    fn traverse(&self, nodes: &[CharId], older: &[CharId]) -> Vec<CharId> {
+        enum Step {
+            Expand(CharId),
+            List(CharId),
+        }
+        // A stack, so a sibling group is pushed last to first.
+        let mut stack = Vec::new();
+        let expand = |stack: &mut Vec<Step>, parent, side| {
+            let siblings = self.siblings(nodes, older, parent, side);
+            stack.extend(siblings.into_iter().rev().map(Step::Expand));
+        };
+        let mut out = Vec::with_capacity(nodes.len());
+        expand(&mut stack, None, Side::Right);
+        while let Some(step) = stack.pop() {
+            match step {
+                Step::List(c) => out.push(c),
+                Step::Expand(c) => {
+                    expand(&mut stack, Some(c), Side::Right);
+                    stack.push(Step::List(c));
+                    expand(&mut stack, Some(c), Side::Left);
+                }
+            }
+        }
+        out
+    }
+
+    /// Every character of the inserts of `s` in `dag`, hidden ones included.
+    pub fn full_order(&self, s: Set, dag: Dag) -> Vec<CharId> {
+        let order = self.order.get(&dag).map_or(&[][..], Vec::as_slice);
+        order.iter().copied().filter(|c| s.has(c.op)).collect()
+    }
+
+    /// The visible characters of `s` in `dag`: the insert is not undone, and
+    /// no active delete targets the character.
+    pub fn visible(&self, s: Set, dag: Dag) -> Vec<CharId> {
+        let active = s - self.state(s).undone;
+        let mut order = self.full_order(active, dag);
+        order.retain(|&c| self.deletes_of(c, active).is_empty());
+        order
+    }
+
+    /// The deletes of `s` that target `c`.
+    pub fn deletes_of(&self, c: CharId, s: Set) -> Set {
+        s.filter(|d| self.targets(d).contains(&c))
+    }
+
+    // ---- File tree (1a-semantics.md §3, 1b-undo.md §4) ----
+
+    /// The node that the move `i` places.
+    pub fn child(&self, i: Ix) -> Option<Node> {
+        match &self.op(i).kind {
+            Kind::Move { child, .. } => Some(child.unwrap_or(Node::Of(i))),
+            _ => None,
+        }
+    }
+
+    /// The sorted replay of the moves of `s` that are not undone in `s`.
+    pub fn tree(&self, s: Set) -> Tree {
+        let active = s - self.state(s).undone;
+        let mut moves: Vec<Ix> = active.filter(|i| self.child(i).is_some()).iter().collect();
+        moves.sort_by_key(|&i| (self.derived[i].lamport, self.op(i).id));
+        let mut tree = Tree::new();
+        for i in moves {
+            let Kind::Move { parent, name, .. } = &self.op(i).kind else {
+                unreachable!("only moves have a child")
+            };
+            let node = self.child(i).expect("a move");
+            // A self-move or a cycle is skipped.
+            if !is_within(&tree, *parent, node) {
+                let (parent, name) = (*parent, name.clone());
+                tree.insert(node, Entry { parent, name });
+            }
+        }
+        tree
+    }
+
+    // ---- What a version shows ----
+
+    /// What the ops of `s` show together, `s` being a view.
+    pub fn shown(&self, s: Set) -> Shown {
+        let docs = self.order.keys();
+        Shown {
+            text: docs.map(|&d| (d, self.visible(s, d))).collect(),
+            tree: self.tree(s),
+        }
+    }
+
+    /// `MAIN(v)`.
+    pub fn main(&self, v: Set) -> Shown {
+        self.shown(self.view(v, MAIN))
+    }
+
+    /// The visible text, for scripts and messages.
+    pub fn string(&self, chars: &[CharId]) -> String {
+        chars.iter().map(|&c| self.value(c)).collect()
+    }
+
+    // ---- Decline edits (DESIGN.md §3) ----
+
+    /// The ops of which the edit `d` refuses at least a part. `d` is a
+    /// decline edit iff this is not empty: a delete, on a proposal, of text
+    /// that someone else wrote there, or a move, on a proposal, of a node
+    /// that someone else moved there.
+    pub fn refused_by(&self, d: Ix) -> Set {
+        let op = self.op(d);
+        if op.branch == MAIN {
+            return Set::EMPTY;
+        }
+        let touched: Set = match &op.kind {
+            Kind::Delete { .. } => self.targets(d).iter().map(|c| c.op).collect(),
+            Kind::Move { .. } => {
+                let same_node = |t| self.child(t) == self.child(d);
+                self.replay_past(d).filter(same_node)
+            }
+            _ => Set::EMPTY,
+        };
+        touched.filter(|t| self.op(t).branch == op.branch && self.op(t).author != op.author)
+    }
+
+    // ---- Admission ----
+
+    /// Admits `op`, or says why not. Reads the op and its past only.
+    pub fn push(&mut self, op: Op) -> Result<Ix, Reject> {
+        assert!(self.len() < MAX_OPS, "a history has at most {MAX_OPS} ops");
+        assert!(self.ops.iter().all(|o| o.id != op.id), "op IDs are unique");
+        let derived = self.judge(&op)?;
+        let (i, dag) = (self.len(), op.dag);
+        let inserts = derived.origin.is_some();
+        self.ops.push(op);
+        self.derived.push(derived);
+        if inserts {
+            let order = self.order_by_definition(self.all(), dag);
+            self.order.insert(dag, order);
+        }
+        Ok(i)
+    }
+
+    /// An unused ID with exactly `rank` of the history's IDs below it.
+    pub fn id_at(&self, rank: usize) -> u64 {
+        let mut ids: Vec<u64> = self.ops.iter().map(|o| o.id).collect();
+        ids.sort_unstable();
+        let below = rank.checked_sub(1).map_or(0, |r| ids[r]);
+        let above = ids.get(rank).copied().unwrap_or(1 << 62);
+        let id = below + (above - below) / 2;
+        assert!(below < id && id < above, "no ID left between two others");
+        id
+    }
+
+    /// Removes the newest op.
+    pub fn pop(&mut self) {
+        let op = self.ops.pop().expect("an op to remove");
+        self.derived.pop();
+        let i = self.len();
+        if let Some(order) = self.order.get_mut(&op.dag) {
+            order.retain(|c| c.op != i);
+            if order.is_empty() {
+                self.order.remove(&op.dag);
+            }
+        }
+    }
+
+    fn judge(&self, op: &Op) -> Result<Derived, Reject> {
+        let deps = op.parents | op.auth;
+        assert!(deps.within(self.all()), "a dependency comes before the op");
+        let past = self.closure(deps);
+        let replay_past = self.replay_closure(op.parents);
+        self.check_branch(op, past)?;
+        let lamports = op.parents.iter().map(|p| self.derived[p].lamport);
+        let mut derived = Derived {
+            past,
+            replay_past,
+            lamport: 1 + lamports.max().unwrap_or(0),
+            origin: None,
+            targets: Vec::new(),
+            covers: Set::EMPTY,
+            adopted: Set::EMPTY,
+            level: rights::level(self, op),
+        };
+        match &op.kind {
+            Kind::Insert { pos, text } => {
+                if text.is_empty() {
+                    return Err(Reject::EmptyOperation);
+                }
+                derived.origin = Some(self.insert_origin(replay_past, op.dag, *pos)?);
+            }
+            Kind::Delete { pos, len } => {
+                if *len == 0 {
+                    return Err(Reject::EmptyOperation);
+                }
+                let visible = self.visible(replay_past, op.dag);
+                let run = visible.get(*pos..pos + len).ok_or(Reject::OutOfRange)?;
+                derived.targets = run.to_vec();
+            }
+            Kind::Move { child, parent, .. } => check_move(self, *child, *parent, replay_past)?,
+            Kind::Undo { key } => {
+                derived.covers = self.keyed(replay_past, *key);
+                if derived.covers.is_empty() {
+                    return Err(Reject::EmptyUndo);
+                }
+            }
+            Kind::Revert { targets } => {
+                let valid = |t| replay_past.has(t) && self.op(t).is_control();
+                if targets.is_empty() || !targets.iter().all(valid) {
+                    return Err(Reject::InvalidRevert);
+                }
+            }
+            Kind::Receipt(receipt) => derived.adopted = self.check_receipt(receipt, past)?,
+        }
+        let needs = rights::needs(self, op, derived.adopted, derived.covers);
+        if !(self.rights)(op.author, op.branch).covers(needs) {
+            return Err(Reject::Unauthorized);
+        }
+        Ok(derived)
+    }
+
+    /// The primary ops of `s` with intent key `key`.
+    pub fn keyed(&self, s: Set, key: Key) -> Set {
+        s.filter(|o| self.op(o).is_primary() && self.op(o).key() == key)
+    }
+
+    /// B5 §B.3, rules 1 to 3.
+    fn check_branch(&self, op: &Op, past: Set) -> Result<(), Reject> {
+        if op.parents.iter().any(|p| self.op(p).dag != op.dag) {
+            return Err(Reject::WrongParentDag);
+        }
+        if op.dag == Dag::Repo {
+            return Ok(());
+        }
+        let view = self.view(past, op.branch);
+        if !op.parents.within(view) {
+            return Err(Reject::BranchViolation);
+        }
+        match op.dag {
+            Dag::Text(Some(created)) if !view.has(created) => Err(Reject::UnknownDocument),
+            _ => Ok(()),
+        }
+    }
+
+    /// Where the first character of an insert at `pos` hangs, read at the
+    /// version its parents name.
+    fn insert_origin(&self, version: Set, dag: Dag, pos: usize) -> Result<Origin, Reject> {
+        let visible = self.visible(version, dag);
+        if pos > visible.len() {
+            return Err(Reject::OutOfRange);
+        }
+        let full = self.full_order(version, dag);
+        let left = pos.checked_sub(1).map(|p| visible[p]);
+        let next = left.map_or(0, |l| 1 + position(&full, l));
+        let right = full.get(next).copied();
+        let has_right_child = full.iter().any(|&c| {
+            let origin = self.origin(c);
+            origin.parent == left && origin.side == Side::Right
+        });
+        let (parent, side) = if has_right_child {
+            (right, Side::Left)
+        } else {
+            (left, Side::Right)
+        };
+        Ok(Origin {
+            parent,
+            side,
+            right,
+        })
+    }
+
+    /// The ops a receipt adopts, after its own rules.
+    fn check_receipt(&self, receipt: &Receipt, past: Set) -> Result<Set, Reject> {
+        let on_source = |a: Ix| self.op(a).branch == receipt.source && self.op(a).dag != Dag::Repo;
+        let (Adopts::Listed(named) | Adopts::Frontier(named)) = receipt.adopts;
+        let maps = |&(op, source): &(Ix, Ix)| {
+            past.has(op) && past.has(source) && self.op(op).branch == MAIN && on_source(source)
+        };
+        if receipt.source == MAIN
+            || !named.within(past)
+            || !named.iter().all(on_source)
+            || !receipt.generated.iter().all(maps)
+        {
+            return Err(Reject::InvalidReceipt);
+        }
+        match receipt.adopts {
+            Adopts::Frontier(frontier) => Ok(self.closure(frontier).filter(on_source)),
+            Adopts::Listed(set) => {
+                let present = self.view(past, MAIN) | set;
+                let closed = |a| (self.op(a).parents | self.creating_move(a)).within(present);
+                if set.iter().all(closed) {
+                    Ok(set)
+                } else {
+                    Err(Reject::NotClosed)
+                }
+            }
+        }
+    }
+
+    /// The move that created the document of the text op `i`, if the
+    /// history holds it.
+    pub fn creating_move(&self, i: Ix) -> Set {
+        match self.op(i).dag {
+            Dag::Text(Some(m)) => Set::one(m),
+            _ => Set::EMPTY,
+        }
+    }
+}
+
+/// Undo spec V4: the child and the parent are created in the op's own past.
+fn check_move(
+    h: &History,
+    child: Option<Node>,
+    parent: Node,
+    replay_past: Set,
+) -> Result<(), Reject> {
+    let known = |node: Node| match node {
+        Node::Root | Node::Trash => true,
+        Node::Of(i) => replay_past.has(i) && matches!(h.op(i).kind, Kind::Move { child: None, .. }),
+    };
+    match child {
+        Some(Node::Root | Node::Trash) => Err(Reject::ReservedNode),
+        Some(node) if !known(node) => Err(Reject::UnknownNode),
+        _ if !known(parent) => Err(Reject::UnknownNode),
+        _ => Ok(()),
+    }
+}
+
+/// Whether `node` is `from` or an ancestor of it.
+fn is_within(tree: &Tree, from: Node, node: Node) -> bool {
+    let mut at = Some(from);
+    while let Some(n) = at {
+        if n == node {
+            return true;
+        }
+        at = tree.get(&n).map(|e| e.parent);
+    }
+    false
+}
+
+pub(crate) fn position(list: &[CharId], c: CharId) -> usize {
+    let found = list.iter().position(|&o| o == c);
+    found.expect("the list holds the character")
+}
