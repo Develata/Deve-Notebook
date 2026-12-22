@@ -245,7 +245,7 @@ fn ipc_corruption_stop() {
         assert_eq!(recorded(&f, &write), RequestStatus::Unknown);
 
         // The documented path: rebuild the derived tables, start, read again.
-        Store::recover_derived(&f.store, f.repo, Default::default()).unwrap();
+        deve_app::host::recover(&f.store, f.repo).unwrap();
         let host = f.start();
         let mut back = peer(&host).await;
         let (read, again) = read_text(&mut back, prepared.doc, At::Tip).await;

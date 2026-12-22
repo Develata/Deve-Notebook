@@ -227,6 +227,23 @@ fn cli_recover_derived() {
     common::until(end, || host.child().try_wait().unwrap().is_some());
     assert_eq!(host.output(end).status.code(), Some(1));
 
+    // A damaged primary row that the rebuild reads stops it, with that code.
+    let f = fixture();
+    written(&f, &entry(&f));
+    edit_store(&f, |txn| {
+        let mut ops = txn
+            .open_table(TableDefinition::<&[u8], &[u8]>::new("ops"))
+            .unwrap();
+        let (key, mut value) = {
+            let (key, value) = ops.first().unwrap().unwrap();
+            (key.value().to_vec(), value.value().to_vec())
+        };
+        let middle = value.len() / 2;
+        value[middle] ^= 1;
+        ops.insert(key.as_slice(), value.as_slice()).unwrap();
+    });
+    refused_recovery(recover(&f), "StoreCorrupt");
+
     // A running host holds the store, and a directory without one has none.
     let f = fixture();
     let host = ready(&f, deve());
