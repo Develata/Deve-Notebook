@@ -1,6 +1,6 @@
 use super::{
     Config, Env, Point, RunError,
-    engine::{HostClock, Worker},
+    engine::{HostClock, Services, Worker},
     log::{Event, Log},
     serve, signals,
     stream::MIN_WINDOW_BYTES,
@@ -89,7 +89,7 @@ fn io_failure(step: &str, e: io::Error) -> RunError {
     }
 }
 
-fn store_failure(e: StoreError) -> StartFailure {
+pub(super) fn store_failure(e: StoreError) -> StartFailure {
     use StoreError::*;
     failure(match e {
         StoreMissing => Code::StoreMissing,
@@ -218,16 +218,15 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
     };
     let reports = Some(log.clone());
     let instance = &context.instance.0;
-    let mut worker = Worker::start(
-        engine,
-        host_key,
-        &config,
-        instance,
+    let services = Services {
         clock,
-        hooks.clone(),
-        reports,
-    )
-    .map_err(|e| io_failure("Worker::start", e))?;
+        hooks: hooks.clone(),
+        log: reports,
+        #[cfg(feature = "testkit")]
+        scope: env.engine_scope,
+    };
+    let mut worker = Worker::start(engine, host_key, &config, instance, services)
+        .map_err(|e| io_failure("Worker::start", e))?;
     let remove = |meta: Option<&std::fs::Metadata>| match meta {
         Some(meta) => endpoint::remove_if_same(&path, meta.dev(), meta.ino()),
         None => Ok(false),
@@ -265,9 +264,7 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
         Ok(pair) => pair,
         Err(e) => {
             log.event(Event::PublishFailed);
-            if worker.shutdown().is_err() {
-                log.event(Event::CloseFailed);
-            }
+            let _ = worker.shutdown();
             return Err(StartFailure::from(e).into());
         }
     };
@@ -276,9 +273,7 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
     if let Err(error) = hooks.before_ready() {
         drop(listener);
         let _ = remove(meta.as_ref());
-        if worker.shutdown().is_err() {
-            log.event(Event::CloseFailed);
-        }
+        let _ = worker.shutdown();
         return Err(io_failure("before ready", error));
     }
     let server = serve::Server {
@@ -309,9 +304,7 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
         hooks.reached(Point::SocketRemoved);
     }
     let closed = worker.shutdown();
-    if closed.is_err() {
-        log.event(Event::CloseFailed);
-    } else {
+    if closed.is_ok() {
         log.event(Event::Closed(start.elapsed().as_millis()));
     }
     hooks.reached(Point::Closed);

@@ -240,6 +240,39 @@ pub fn small_windows(config: &mut Config, _: &mut Env) {
     config.limits.wire.window_min_bytes = SMALL;
 }
 
+/// Request `n`: replace each span of `doc` with its text, based on `head`.
+pub fn splice_call(
+    f: &Fixture,
+    n: u16,
+    doc: NodeId,
+    head: OpId,
+    splices: &[(u32, u32, &str)],
+) -> Call<'static> {
+    let mut id = [0; 16];
+    id[..2].copy_from_slice(&n.to_be_bytes());
+    let splices = splices
+        .iter()
+        .map(|&(pos, len, text)| Splice {
+            pos,
+            len,
+            text: String::leak(text.to_owned()),
+        })
+        .collect();
+    let edit = Command::DocEdit {
+        doc,
+        base: CommandBase {
+            branch: BranchId::MAIN,
+            base: [head].into(),
+            intent: IntentId(id),
+        },
+        merge: false,
+        input: EditInput::Splices(splices),
+    };
+    let mut call = command(f, 0, edit);
+    call.request_id = id;
+    Call::Command(call)
+}
+
 /// One document and the connection that writes it.
 pub struct Scene<'f> {
     pub f: &'f Fixture,
@@ -271,29 +304,7 @@ impl<'f> Scene<'f> {
     /// The command that replaces each span with its text.
     pub fn splices(&mut self, splices: &[(u32, u32, &str)]) -> Call<'static> {
         self.n += 1;
-        let mut id = [0; 16];
-        id[..2].copy_from_slice(&self.n.to_be_bytes());
-        let splices = splices
-            .iter()
-            .map(|&(pos, len, text)| Splice {
-                pos,
-                len,
-                text: String::leak(text.to_owned()),
-            })
-            .collect();
-        let edit = Command::DocEdit {
-            doc: self.doc,
-            base: CommandBase {
-                branch: BranchId::MAIN,
-                base: [self.head].into(),
-                intent: IntentId(id),
-            },
-            merge: false,
-            input: EditInput::Splices(splices),
-        };
-        let mut call = command(self.f, 0, edit);
-        call.request_id = id;
-        Call::Command(call)
+        splice_call(self.f, self.n, self.doc, self.head, splices)
     }
 
     pub async fn splice_all(&mut self, splices: &[(u32, u32, &str)]) -> OpId {

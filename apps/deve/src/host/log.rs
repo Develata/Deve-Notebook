@@ -54,7 +54,8 @@ pub(super) enum Event {
     Draining,
     Closed(u128),
     CloseFailed,
-    StoreFailed,
+    /// The store stops the host: the first cause's code.
+    StoreFailed(&'static str),
     PublishFailed,
     /// The host could not build a stream's push: a defect. The stream is reset.
     Stream(&'static str),
@@ -122,7 +123,7 @@ impl Log {
             Draining => sink.line(format_args!("draining")),
             Closed(ms) => sink.line(format_args!("closed ms={ms}")),
             CloseFailed => sink.line(format_args!("close_failed")),
-            StoreFailed => sink.line(format_args!("store_failed")),
+            StoreFailed(cause) => sink.line(format_args!("store_failed cause={cause}")),
             PublishFailed => sink.line(format_args!("publish_failed")),
             Stream(what) => sink.line(format_args!("stream_defect {what}")),
             AnchorCheck { request, total } => sink.line(format_args!(
