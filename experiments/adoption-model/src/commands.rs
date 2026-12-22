@@ -2,9 +2,12 @@
 //! undo the agent (DESIGN.md §3). Each command reads one version, `known`,
 //! and writes all of its ops or none.
 
+use crate::candidates;
 use crate::judge::{Entry, Reject, position};
-use crate::op::{Actor, Adopts, Branch, CharId, Dag, Ix, Key, Kind, MAIN, Node, Receipt, Set};
-use crate::review::{Design, Piece, Review};
+use crate::op::{
+    Actor, Adopts, Branch, CharId, Dag, Ix, Key, Kind, MAIN, Node, Piece, Receipt, Set,
+};
+use crate::review::{Design, Review};
 use crate::trace::{Draft, Purpose, Role, Trace, Want, Writer};
 use std::collections::BTreeSet;
 
@@ -15,10 +18,29 @@ pub const P: Actor = Actor(2);
 pub const Q: Actor = Actor(3);
 /// The person's second device.
 pub const D: Actor = Actor(4);
+/// An agent that may undo what others wrote, on proposals.
+pub const A2: Actor = Actor(5);
+/// A reviewer who holds `ADOPT` and nothing else.
+pub const R: Actor = Actor(6);
 
 impl Trace {
     pub fn review(&self, design: Design) -> Review<'_> {
         Review { h: &self.h, design }
+    }
+
+    /// Runs `body` as one command and returns the ops it wrote.
+    pub(crate) fn command(
+        &mut self,
+        author: Actor,
+        known: Set,
+        purpose: Purpose,
+        body: impl FnOnce(&mut Self, &mut Writer) -> Result<(), Reject>,
+    ) -> Result<Set, Reject> {
+        self.atomically(|t| {
+            let mut w = t.begin(author, known, purpose);
+            body(t, &mut w)?;
+            Ok(w.known - known)
+        })
     }
 }
 
@@ -32,13 +54,10 @@ pub fn adopt(
     source: Branch,
     refuse: &[Piece],
 ) -> Result<Set, Reject> {
-    t.atomically(|t| {
-        let mut w = t.begin(reviewer, known, Purpose::Other);
-        match design {
-            Design::R1 => r1_adopt(t, &mut w, source, refuse)?,
-            Design::R2 => r2_adopt(t, &mut w, source, refuse)?,
-        }
-        Ok(w.known - known)
+    t.command(reviewer, known, Purpose::Other, |t, w| match design {
+        Design::R1 => r1_adopt(t, w, source, refuse),
+        Design::R2 => r2_adopt(t, w, source, refuse),
+        _ => candidates::adopt(t, w, design, source, refuse),
     })
 }
 
@@ -50,47 +69,35 @@ pub fn merge_in_full(
     known: Set,
     source: Branch,
 ) -> Result<Set, Reject> {
-    t.atomically(|t| {
-        let mut w = t.begin(reviewer, known, Purpose::Other);
-        match design {
-            // The r1 walk's step 3 adopts what is not on `MAIN` yet. Its
-            // text gives no other rule.
-            Design::R1 => r1_adopt(t, &mut w, source, &[])?,
-            Design::R2 => r2_merge(t, &mut w, source)?,
-        }
-        Ok(w.known - known)
+    t.command(reviewer, known, Purpose::Other, |t, w| match design {
+        // The r1 walk's step 3 adopts what is not on `MAIN` yet. Its text
+        // gives no other rule.
+        Design::R1 => r1_adopt(t, w, source, &[]),
+        Design::R2 => r2_merge(t, w, source),
+        _ => candidates::merge_in_full(t, w, design, source),
     })
 }
 
-/// Undoes, on `MAIN`, every op of the agent that `MAIN` holds: one `Undo`
-/// per graph and intent, as one request.
+/// Undoes, on `MAIN`, every op of the agent that `MAIN` holds, declined ones
+/// and copies included: one `Undo` per graph and intent, as one request.
 pub fn undo_agent(t: &mut Trace, actor: Actor, known: Set) -> Result<Set, Reject> {
-    t.atomically(|t| {
-        let mut w = t.begin(actor, known, Purpose::UndoAgent);
-        let view = t.h.view(known, MAIN);
-        let active = view - t.h.state(view).undone;
-        let by_agent = |i: Ix| t.h.op(i).is_primary() && t.h.op(i).author == AGENT;
-        let ops = active.filter(by_agent);
-        let keys: BTreeSet<(Dag, Key)> = ops
-            .iter()
-            .map(|i| (t.h.op(i).dag, t.h.op(i).key()))
-            .collect();
-        for (dag, key) in keys {
-            let undo = Kind::Undo { key };
-            t.write(&mut w, Draft::new(MAIN, dag, Role::Control, undo))?;
-        }
-        Ok(w.known - known)
+    t.command(actor, known, Purpose::UndoAgent, |t, w| {
+        let origin = |i: Ix| t.h.op(i).link.map_or(i, |l| l.source);
+        let on_main = t.h.view(known, MAIN).filter(|i| t.h.op(i).is_primary());
+        let origins: Set = on_main.iter().map(origin).collect();
+        let keys = keys_of(t, agents(t, origins));
+        write_undos(t, w, MAIN, keys)
     })
 }
 
 // ---- Shared steps ----
 
 /// The text and tree ops of `known` that were written on `source`.
-fn proposal(t: &Trace, known: Set, source: Branch) -> Set {
+pub(crate) fn proposal(t: &Trace, known: Set, source: Branch) -> Set {
     known.filter(|i| t.h.op(i).branch == source && t.h.op(i).dag != Dag::Repo)
 }
 
-fn agents(t: &Trace, ops: Set) -> Set {
+pub(crate) fn agents(t: &Trace, ops: Set) -> Set {
     ops.filter(|i| t.h.op(i).author == AGENT)
 }
 
@@ -99,8 +106,27 @@ fn docs(t: &Trace, ops: Set) -> BTreeSet<Dag> {
     dags.filter(|d| matches!(d, Dag::Text(_))).collect()
 }
 
+/// The graph and key of each op.
+pub(crate) fn keys_of(t: &Trace, ops: Set) -> BTreeSet<(Dag, Key)> {
+    let ops = ops.iter().map(|i| t.h.op(i));
+    ops.map(|op| (op.dag, op.key())).collect()
+}
+
+pub(crate) fn write_undos(
+    t: &mut Trace,
+    w: &mut Writer,
+    branch: Branch,
+    keys: BTreeSet<(Dag, Key)>,
+) -> Result<(), Reject> {
+    for (dag, key) in keys {
+        let undo = Kind::Undo { key };
+        t.write(w, Draft::new(branch, dag, Role::Control, undo))?;
+    }
+    Ok(())
+}
+
 /// Deletes the visible characters that `chosen` picks, one delete per run.
-fn delete_runs(
+pub(crate) fn delete_runs(
     t: &mut Trace,
     w: &mut Writer,
     branch: Branch,
@@ -145,7 +171,7 @@ fn entry_before(t: &Trace, m: Ix) -> Entry {
     })
 }
 
-fn receipt(
+pub(crate) fn receipt(
     t: &mut Trace,
     w: &mut Writer,
     source: Branch,
@@ -163,13 +189,21 @@ fn receipt(
     t.write(w, draft)
 }
 
-/// What the reviewer wants of the agent's ops `seen`. Withdrawn parts are
-/// left out: there is nothing to decide on.
-fn choice(t: &Trace, seen: Set, view: Set, refused: &dyn Fn(Piece) -> bool) -> Vec<(Piece, Want)> {
-    let undone = t.h.state(view).undone;
-    let review = t.review(Design::R1); // Only its pieces are used.
-    let pieces = (seen - undone).iter().flat_map(|i| review.pieces(i));
+/// What the reviewer wants of the agent's ops on `source`. Withdrawn parts
+/// are left out: there is nothing to decide on.
+pub(crate) fn choice(
+    t: &Trace,
+    design: Design,
+    known: Set,
+    source: Branch,
+    refused: &dyn Fn(Piece) -> bool,
+) -> Vec<(Piece, Want)> {
+    let review = t.review(design);
+    let seen = agents(t, proposal(t, known, source));
+    let view = t.h.view(known, source);
+    let pieces = seen.iter().flat_map(|i| review.pieces(i));
     pieces
+        .filter(|&p| !review.is_withdrawn(p, view))
         .map(|p| (p, if refused(p) { Want::Refuse } else { Want::Keep }))
         .collect()
 }
@@ -177,10 +211,29 @@ fn choice(t: &Trace, seen: Set, view: Set, refused: &dyn Fn(Piece) -> bool) -> V
 // ---- r2 (`ffba41f8a`, §B.6) ----
 
 fn r2_adopt(t: &mut Trace, w: &mut Writer, source: Branch, refuse: &[Piece]) -> Result<(), Reject> {
-    let seen = agents(t, proposal(t, w.known, source));
     // Step 2: the edits, under the receipt's intent, that hide the parts
     // not adopted.
-    for dag in docs(t, seen) {
+    decline_by_edits(t, w, source, refuse)?;
+    // Step 3: the receipt.
+    let adopted = proposal(t, w.known, source);
+    let view = t.h.view(w.known, source);
+    let review = t.review(Design::R2);
+    let refused = |p: Piece| refuse.contains(&p) || review.is_declined_in(p, view);
+    let choice = choice(t, Design::R2, w.known, source, &refused);
+    receipt(t, w, source, Adopts::Listed(adopted), Vec::new(), choice)?;
+    Ok(())
+}
+
+/// Declines `refuse` by ordinary edits on the proposal, under the intent of
+/// `w`: refused text is deleted, deleted text typed again, a moved node
+/// moved back. Used by r2, C2 and C4.
+pub(crate) fn decline_by_edits(
+    t: &mut Trace,
+    w: &mut Writer,
+    source: Branch,
+    refuse: &[Piece],
+) -> Result<(), Reject> {
+    for dag in docs(t, refuse.iter().map(|p| p.op).collect()) {
         let refused = |c: CharId| refuse.contains(&Piece { op: c.op, k: c.k });
         delete_runs(t, w, source, dag, Role::Review, &refused)?;
         // No edit brings a deleted character back, so it is typed again.
@@ -205,13 +258,6 @@ fn r2_adopt(t: &mut Trace, w: &mut Writer, source: Branch, refuse: &[Piece]) -> 
             t.write(w, Draft::new(source, Dag::Tree, Role::Review, back))?;
         }
     }
-    // Step 3: the receipt.
-    let adopted = proposal(t, w.known, source);
-    let view = t.h.view(w.known, source);
-    let review = t.review(Design::R2);
-    let refused = |p: Piece| refuse.contains(&p) || review.is_declined_in(p, view);
-    let choice = choice(t, seen, view, &refused);
-    receipt(t, w, source, Adopts::Listed(adopted), Vec::new(), choice)?;
     Ok(())
 }
 
@@ -241,10 +287,7 @@ fn retype(
 }
 
 fn r2_merge(t: &mut Trace, w: &mut Writer, source: Branch) -> Result<(), Reject> {
-    let keep_all = |t: &Trace, w: &Writer| {
-        let seen = agents(t, proposal(t, w.known, source));
-        choice(t, seen, t.h.view(w.known, source), &|_| false)
-    };
+    let keep_all = |t: &Trace, w: &Writer| choice(t, Design::R2, w.known, source, &|_| false);
     // 1. "undo, on MAIN, the intent of every receipt from b in view"
     for r in t.h.receipts(w.known).iter() {
         if !matches!(&t.h.op(r).kind, Kind::Receipt(body) if body.source == source) {
@@ -278,7 +321,6 @@ fn r2_merge(t: &mut Trace, w: &mut Writer, source: Branch) -> Result<(), Reject>
 fn r1_adopt(t: &mut Trace, w: &mut Writer, source: Branch, refuse: &[Piece]) -> Result<(), Reject> {
     let review = t.review(Design::R1);
     let on_main = t.h.view(w.known, MAIN);
-    let seen = agents(t, proposal(t, w.known, source));
     let open = (proposal(t, w.known, source) - on_main)
         .filter(|i| review.stand_ins(i, w.known).is_empty());
     let kept = |i: Ix| review.pieces(i).all(|p| !refuse.contains(&p));
@@ -291,7 +333,7 @@ fn r1_adopt(t: &mut Trace, w: &mut Writer, source: Branch, refuse: &[Piece]) -> 
             reused = reused.with(i);
         }
     }
-    let choice = choice(t, seen, t.h.view(w.known, source), &|p| refuse.contains(&p));
+    let choice = choice(t, Design::R1, w.known, source, &|p| refuse.contains(&p));
     if !reused.is_empty() {
         // The first receipt says nothing yet about what is written again.
         let mut first = choice.clone();

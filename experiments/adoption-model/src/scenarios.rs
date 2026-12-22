@@ -1,10 +1,10 @@
 //! The recorded histories (DESIGN.md §6), as functions of the design and of
 //! how ops get their dependencies and IDs.
 
-use crate::commands::{AGENT, D, P, Q, adopt, merge_in_full, undo_agent};
-use crate::judge::Reject;
-use crate::op::{Actor, Branch, Dag, Ix, Kind, MAIN, Node, Set};
-use crate::review::{Design, Piece};
+use crate::commands::{A2, AGENT, D, P, Q, R, adopt, merge_in_full, undo_agent};
+use crate::judge::{History, Reject};
+use crate::op::{Actor, Branch, Dag, Ix, Kind, MAIN, Node, Piece, Set};
+use crate::review::Design;
 use crate::rights::Caps;
 use crate::trace::{Deps, Draft, Ids, Purpose, Role, Trace, Want, Writer};
 
@@ -21,6 +21,10 @@ pub fn roles(actor: Actor, branch: Branch) -> Caps {
     match actor {
         AGENT if branch == MAIN => Caps::NONE,
         AGENT => Caps::TEXT.and(Caps::TREE).and(Caps::UNDO_OWN),
+        A2 if branch == MAIN => Caps::NONE,
+        A2 => Caps::TEXT.and(Caps::TREE).and(Caps::UNDO_ANY),
+        R if branch == MAIN => Caps::ADOPT,
+        R => Caps::NONE,
         D if branch == MAIN => Caps::UNDO_ANY.and(Caps::UNDO_OWN),
         D => Caps::NONE,
         _ => Caps::ALL,
@@ -47,8 +51,13 @@ impl Setting {
         found
     }
 
-    fn trace(self) -> Trace {
-        Trace::new(roles, self.deps, self.ids)
+    pub(crate) fn trace(self) -> Trace {
+        let h = if self.design == Design::C3 {
+            History::with_copies(roles)
+        } else {
+            History::new(roles)
+        };
+        Trace::over(h, self.deps, self.ids)
     }
 }
 
@@ -99,7 +108,7 @@ pub fn write(
     })
 }
 
-fn base_text(setting: Setting, text: &str) -> Trace {
+pub(crate) fn base_text(setting: Setting, text: &str) -> Trace {
     let mut t = setting.trace();
     if !text.is_empty() {
         let kinds = vec![insert(0, text)];
@@ -109,12 +118,63 @@ fn base_text(setting: Setting, text: &str) -> Trace {
     t
 }
 
-/// A proposal over `text`, written in one intent, with full knowledge.
+/// One edit of an agent's draft.
+#[derive(Clone, Debug)]
+pub enum Splice {
+    One(Kind),
+    /// `Delete(pos, len)` and the new text inside the run, with the same
+    /// parents (S2 §2.2).
+    Replace(usize, usize, &'static str),
+}
+
+/// The agent writes on `branch` with one intent, or in C4 with one per part.
+/// Each element of `parts` becomes one part.
+pub fn propose(
+    t: &mut Trace,
+    design: Design,
+    known: Set,
+    (branch, dag): (Branch, Dag),
+    parts: Vec<Vec<Splice>>,
+) -> Result<Vec<Ix>, Reject> {
+    t.atomically(|t| {
+        let mut w = t.begin(AGENT, known, Purpose::Other);
+        let mut ops = Vec::new();
+        for part in parts {
+            if design == Design::C4 {
+                w.intent = t.fresh_intent();
+            }
+            let from = ops.len();
+            for splice in part {
+                let draft = |kind| Draft::new(branch, dag, Role::Agent, kind);
+                match splice {
+                    Splice::One(kind) => ops.push(t.write(&mut w, draft(kind))?),
+                    Splice::Replace(pos, len, text) => {
+                        let view = t.h.view(w.known, branch);
+                        let parents = t.h.replay_heads(t.h.in_dag(view, dag));
+                        let gap = if len > 1 { pos + 1 } else { pos };
+                        for kind in [delete(pos, len), insert(gap, text)] {
+                            let mut draft = draft(kind);
+                            draft.parents = Some(parents);
+                            ops.push(t.write(&mut w, draft)?);
+                        }
+                    }
+                }
+            }
+            let pieces = ops[from..].iter().flat_map(|&i| whole(t, design, i));
+            let pieces = pieces.collect();
+            t.add_part(pieces);
+        }
+        Ok(ops)
+    })
+}
+
+/// A proposal over `text`, one part per op, with full knowledge.
 pub fn proposed(setting: Setting, text: &str, kinds: Vec<Kind>) -> (Trace, Vec<Ix>) {
     let mut t = base_text(setting, text);
     let known = t.h.all();
-    let ops = write(&mut t, AGENT, known, B, DOC, Role::Agent, kinds).expect("a proposal");
-    (t, ops)
+    let parts = kinds.into_iter().map(|kind| vec![Splice::One(kind)]);
+    let ops = propose(&mut t, setting.design, known, (B, DOC), parts.collect());
+    (t, ops.expect("a proposal"))
 }
 
 /// Every piece of `op`.
@@ -281,8 +341,9 @@ pub fn declined_move(setting: Setting) -> Result<(Scene, Nodes), Reject> {
     let k = create(&mut t, Node::Root, "k")?;
     t.seal_base();
     let base = t.h.all();
-    let moves = vec![place(Some(n), q, "n"), place(Some(k), q, "k")];
-    let m = write(&mut t, AGENT, base, B, Dag::Tree, Role::Agent, moves)?;
+    let moves = [place(Some(n), q, "n"), place(Some(k), q, "k")];
+    let parts = moves.map(|m| vec![Splice::One(m)]).to_vec();
+    let m = propose(&mut t, design, base, (B, Dag::Tree), parts)?;
     let seen = t.h.all();
     let kinds = vec![place(Some(n), r, "n")];
     write(&mut t, P, base, MAIN, Dag::Tree, Role::Person, kinds)?;

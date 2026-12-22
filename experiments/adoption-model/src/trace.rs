@@ -6,8 +6,7 @@
 //! detectors take a `History`, which has none.
 
 use crate::judge::{History, Reject};
-use crate::op::{Actor, Adopts, Branch, CharId, Dag, Ix, Kind, MAIN, Op, Set};
-use crate::review::Piece;
+use crate::op::{Actor, Adopts, Branch, CharId, Dag, Ix, Kind, Link, MAIN, Op, Piece, Set};
 use crate::rights::Rights;
 
 /// Why an op exists, by the command that wrote it.
@@ -67,6 +66,39 @@ pub enum Deps {
 pub enum Ids {
     Rising,
     Falling,
+    /// As `Trace::script` says. The search runs a command once per script.
+    Scripted,
+}
+
+/// The choices of one run of a command: `(taken, of how many)`.
+#[derive(Clone, Debug, Default)]
+pub struct Script {
+    choices: Vec<(usize, usize)>,
+    next: usize,
+}
+
+impl Script {
+    fn choose(&mut self, of: usize) -> usize {
+        if self.next == self.choices.len() {
+            self.choices.push((0, of));
+        }
+        let (taken, n) = self.choices[self.next];
+        assert_eq!(n, of, "a command makes the same choices when it runs again");
+        self.next += 1;
+        taken
+    }
+
+    /// Moves to the next script. `false` after the last one.
+    pub fn advance(&mut self) -> bool {
+        self.next = 0;
+        while let Some((taken, of)) = self.choices.pop() {
+            if taken + 1 < of {
+                self.choices.push((taken + 1, of));
+                return true;
+            }
+        }
+        false
+    }
 }
 
 #[derive(Clone)]
@@ -76,8 +108,16 @@ pub struct Trace {
     commands: Vec<Command>,
     deps: Deps,
     ids: Ids,
+    pub script: Script,
+    /// Whether a scripted ID is chosen among every older op of the graph,
+    /// and not only among the concurrent ones (DESIGN.md §7.1, point 3).
+    pub all_ranks: bool,
     /// Ops that every replica holds from the start.
     base: Set,
+    /// How many intents exist.
+    intents: u32,
+    /// What a reviewer decides on as one part: a paragraph, or a move.
+    parts: Vec<Vec<Piece>>,
 }
 
 /// A command being written: `known` grows with its own ops.
@@ -85,7 +125,17 @@ pub struct Trace {
 pub struct Writer {
     pub author: Actor,
     pub known: Set,
+    pub intent: u32,
     command: usize,
+}
+
+/// A place to roll back to.
+#[derive(Clone, Copy, Debug)]
+pub struct Mark {
+    ops: usize,
+    commands: usize,
+    intents: u32,
+    parts: usize,
 }
 
 /// An op to be written. The writer adds the author, the intent, the parents
@@ -103,6 +153,8 @@ pub struct Draft {
     /// Dependencies to name beyond those that the admission rules need.
     pub witnesses: Set,
     pub choice: Vec<(Piece, Want)>,
+    /// C3: what the op copies.
+    pub link: Option<Link>,
 }
 
 impl Draft {
@@ -116,6 +168,7 @@ impl Draft {
             parents: None,
             witnesses: Set::EMPTY,
             choice: Vec::new(),
+            link: None,
         }
     }
 }
@@ -134,7 +187,11 @@ impl Trace {
             commands: Vec::new(),
             deps,
             ids,
+            script: Script::default(),
+            all_ranks: false,
             base: Set::EMPTY,
+            intents: 0,
+            parts: Vec::new(),
         }
     }
 
@@ -155,7 +212,57 @@ impl Trace {
         Writer {
             author,
             known,
+            intent: self.fresh_intent(),
             command: self.commands.len() - 1,
+        }
+    }
+
+    pub fn fresh_intent(&mut self) -> u32 {
+        self.intents += 1;
+        self.intents - 1
+    }
+
+    pub fn add_part(&mut self, part: Vec<Piece>) {
+        self.parts.push(part);
+    }
+
+    pub fn parts(&self) -> &[Vec<Piece>] {
+        &self.parts
+    }
+
+    /// How IDs are chosen, which a check may change and restore.
+    pub fn swap_ids(&mut self, ids: Ids) -> Ids {
+        std::mem::replace(&mut self.ids, ids)
+    }
+
+    /// The global rank for the ID of an op with these parents. Only inserts
+    /// of one document and moves of one Lamport value are ever compared by
+    /// ID, and only concurrent ones.
+    fn scripted_rank(&mut self, draft: &Draft, parents: Set) -> usize {
+        let before = self.h.replay_closure(parents);
+        let compared = |i: Ix| {
+            let op = self.h.op(i);
+            let same = match (&draft.kind, &op.kind) {
+                (Kind::Insert { .. }, Kind::Insert { .. }) => true,
+                (Kind::Move { .. }, Kind::Move { .. }) => {
+                    self.all_ranks || self.h.lamport(i) == self.h.next_lamport(parents)
+                }
+                _ => false,
+            };
+            same && op.dag == draft.dag && (self.all_ranks || !before.has(i))
+        };
+        let rank = |i: Ix| {
+            self.h
+                .all()
+                .filter(|o| self.h.op(o).id < self.h.op(i).id)
+                .len()
+        };
+        let mut ranks: Vec<usize> = self.h.all().filter(compared).iter().map(rank).collect();
+        ranks.sort_unstable();
+        // Below all of them, or right above one.
+        match self.script.choose(ranks.len() + 1) {
+            0 => ranks.first().copied().unwrap_or(self.h.len()),
+            c => ranks[c - 1] + 1,
         }
     }
 
@@ -176,16 +283,18 @@ impl Trace {
         let rank = match self.ids {
             Ids::Rising => self.h.len(),
             Ids::Falling => 0,
+            Ids::Scripted => self.scripted_rank(&draft, parents),
         };
         let i = self.h.push(Op {
             id: self.h.id_at(rank),
             author: w.author,
-            intent: u32::try_from(w.command).expect("few commands"),
+            intent: w.intent,
             branch: draft.branch,
             dag: draft.dag,
             parents,
             auth: auth - parents,
             kind: draft.kind,
+            link: draft.link,
         })?;
         let labels = if draft.labels.is_empty() {
             self.h.chars(i).collect()
@@ -208,7 +317,14 @@ impl Trace {
     /// must be on the op's branch and is there only through adoption. Those
     /// are its parents and, for a listed set, what the set rests on.
     fn witnesses(&self, known: Set, draft: &Draft, parents: Set) -> Set {
+        let on_branch = self.h.view(known, draft.branch);
         let created = match draft.dag {
+            // In C3 a copy of the creating move does as well.
+            Dag::Text(Some(m)) if !on_branch.has(m) => {
+                let mut view = on_branch.iter();
+                let copy = view.find(|&o| self.h.op(o).link.is_some_and(|l| l.source == m));
+                Set::one(copy.unwrap_or(m))
+            }
             Dag::Text(Some(m)) => Set::one(m),
             _ => Set::EMPTY,
         };
@@ -219,8 +335,14 @@ impl Trace {
             named = mapped.collect();
             match receipt.adopts {
                 Adopts::Listed(set) => listed = set,
-                Adopts::Frontier(set) => named |= set,
+                Adopts::Frontier(set) => {
+                    // The reviewed `MAIN` heads.
+                    named |= set | self.h.heads(self.h.view(known, MAIN));
+                }
             }
+        }
+        if let Some(link) = draft.link {
+            named = named.with(link.source);
         }
         let rests_on = |s: Set, i| s | self.h.op(i).parents | self.h.creating_move(i);
         let outside = listed.iter().fold(Set::EMPTY, rests_on) - listed;
@@ -254,17 +376,24 @@ impl Trace {
         done
     }
 
-    pub fn mark(&self) -> (usize, usize) {
-        (self.h.len(), self.commands.len())
+    pub fn mark(&self) -> Mark {
+        Mark {
+            ops: self.h.len(),
+            commands: self.commands.len(),
+            intents: self.intents,
+            parts: self.parts.len(),
+        }
     }
 
     /// Forgets everything written since `mark`.
-    pub fn roll_back(&mut self, (ops, commands): (usize, usize)) {
-        while self.h.len() > ops {
+    pub fn roll_back(&mut self, mark: Mark) {
+        while self.h.len() > mark.ops {
             self.h.pop();
         }
-        self.ghosts.truncate(ops);
-        self.commands.truncate(commands);
+        self.ghosts.truncate(mark.ops);
+        self.commands.truncate(mark.commands);
+        self.intents = mark.intents;
+        self.parts.truncate(mark.parts);
     }
 
     // ---- Ghosts ----
@@ -288,6 +417,11 @@ impl Trace {
 
     pub fn same_command(&self, i: Ix, j: Ix) -> bool {
         self.ghosts[i].command == self.ghosts[j].command
+    }
+
+    /// The number of the command that wrote `i`.
+    pub fn command_of(&self, i: Ix) -> usize {
+        self.ghosts[i].command
     }
 
     /// `(K, U)` for every "undo the agent" command.

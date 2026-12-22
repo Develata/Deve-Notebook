@@ -5,9 +5,10 @@
 //! (`tests/controls.rs`), not a check here. P8(a) is a table of commands.
 
 use crate::commands::{AGENT, P, adopt, merge_in_full};
-use crate::judge::{Shown, Tree};
-use crate::op::{Branch, CharId, Dag, Ix, MAIN, Node, Set};
-use crate::review::{Design, Piece, Review, Status};
+use crate::interference::{Alarm, alarms, beside};
+use crate::judge::{Shown, State, Tree};
+use crate::op::{Branch, CharId, Dag, Ix, Kind, MAIN, Node, Piece, Set};
+use crate::review::{Design, Review, Status};
 use crate::rights::Caps;
 use crate::trace::{Role, Trace, Want};
 use std::collections::{BTreeMap, BTreeSet};
@@ -41,6 +42,30 @@ pub enum Property {
     /// Only `ADOPT` shows a proposal's unseen content.
     P8Unseen,
     P9ProposalOrder,
+}
+
+impl Property {
+    /// As in DESIGN.md §5.2.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::P1Closed => "P1(a)",
+            Self::P1Order => "P1(c)",
+            Self::P2Once => "P2",
+            Self::P3Insert => "P3 insert",
+            Self::P3Delete => "P3 delete",
+            Self::P3Move => "P3 move",
+            Self::P4Base => "P4(a)",
+            Self::P4Later => "P4(b)",
+            Self::P5Approver => "P5",
+            Self::P6Adopt => "P6(a)",
+            Self::P6Dispute => "P6(b)",
+            Self::P6Merge => "P6(c)",
+            Self::P7Signed => "P7(a)",
+            Self::P7Interference => "P7(b)",
+            Self::P8Unseen => "P8(b)",
+            Self::P9ProposalOrder => "P9",
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -97,6 +122,7 @@ struct Now<'a> {
     v: Set,
     /// `view(v, MAIN)`.
     view: Set,
+    state: State,
     /// The primary ops that are undone in `view`.
     undone: Set,
     main: Shown,
@@ -113,6 +139,7 @@ impl<'a> Now<'a> {
             review: t.review(design),
             v,
             view,
+            state: t.h.state(view),
             undone: t.h.state(view).undone,
             labels: labels(t, &main),
             main,
@@ -126,7 +153,9 @@ impl<'a> Now<'a> {
     /// Whether the op is on `MAIN` because of a review: a proposal's op, or
     /// a copy.
     fn is_adopted(&self, i: Ix) -> bool {
-        self.t.h.op(i).branch != MAIN || matches!(self.t.role(i), Role::Agent | Role::Review)
+        self.t.h.op(i).branch != MAIN
+            || self.t.h.op(i).link.is_some()
+            || matches!(self.t.role(i), Role::Agent | Role::Review)
     }
 
     /// The person's effective primary ops on `MAIN`.
@@ -146,8 +175,16 @@ impl<'a> Now<'a> {
     fn unseen_with(&self, m: Ix) -> Set {
         let seers = self.approving_after(m);
         let decided = |z: Ix, p: Piece| self.review.releases(z, p) || self.review.keeps(z, p);
+        let copied = |z: Ix, x: Ix| {
+            let seen = self.t.h.past_plus(z);
+            let state = self.t.h.state(self.t.h.view(seen, MAIN));
+            seen.has(x) && !state.undone.has(x)
+        };
         let ops = self.view.filter(|x| self.is_adopted(x));
         ops.filter(|x| {
+            if self.t.h.op(x).link.is_some() {
+                return !seers.iter().any(|z| copied(z, x));
+            }
             let mut pieces = self.review.pieces(x);
             !pieces.any(|p| seers.iter().any(|z| decided(z, p)))
         })
@@ -166,7 +203,9 @@ impl<'a> Now<'a> {
         for branch in self.t.proposals().into_iter().chain([MAIN]) {
             let view = self.t.h.view(self.v, branch);
             for i in view.iter() {
-                let needs = self.t.h.op(i).parents | self.t.h.creating_move(i);
+                let is_there = |m| self.t.h.creates(view, m);
+                let created = self.t.h.creating_move(i).filter(|m| !is_there(m));
+                let needs = self.t.h.op(i).parents | created;
                 if !needs.within(view) {
                     found.push(format!("{branch:?} shows {i} without {:?}", needs - view));
                 }
@@ -217,7 +256,7 @@ impl<'a> Now<'a> {
         for m in self.persons().iter() {
             let unseen = self.unseen_with(m);
             for c in self.t.h.chars(m) {
-                let hiding = self.t.h.deletes_of(c, self.view - self.undone);
+                let hiding = self.t.h.deletes_of(c, self.view - self.undone, self.state);
                 for d in (hiding & unseen).iter().filter(|&d| !self.is_human(d)) {
                     found.push(format!("{:?} of {m} is hidden by {d}", self.t.h.value(c)));
                 }
@@ -256,7 +295,9 @@ impl<'a> Now<'a> {
             // as a change of its own.
             let without = self.t.h.tree(self.view - unseen);
             let (with, without) = (self.main.tree.get(&node), without.get(&node));
-            if with != without {
+            let approving = self.review.approving(self.v);
+            let is_reported = |z| alarms(&self.review, z, self.v).contains(&Alarm::Node(node));
+            if with != without && !approving.iter().any(is_reported) {
                 found.push(format!("{m} left {node:?} at {without:?}, now {with:?}"));
             }
         }
@@ -285,7 +326,8 @@ impl<'a> Now<'a> {
                 .iter()
                 .flat_map(|i| self.t.h.chars(i))
             {
-                let hidden = !human.has(c.op) || !self.t.h.deletes_of(c, human).is_empty();
+                let hidden =
+                    !human.has(c.op) || !self.t.h.deletes_of(c, human, self.state).is_empty();
                 let label = self.t.label(c);
                 let times = self.labels.get(&label).copied().unwrap_or(0);
                 if times != usize::from(!hidden) {
@@ -331,7 +373,10 @@ impl<'a> Now<'a> {
                     carriers.has(o)
                         || self.t.h.adopted(o).meets(carriers)
                         || self.t.h.reach(o).meets(carriers)
-                            && !matches!(self.t.h.op(o).kind, crate::op::Kind::Undo { .. })
+                            && !matches!(
+                                self.t.h.op(o).kind,
+                                Kind::Undo { .. } | Kind::Decline { .. }
+                            )
                 };
                 if !after.iter().any(brings_back) {
                     let value = self.t.h.value(label);
@@ -396,7 +441,7 @@ impl<'a> Now<'a> {
             let refused = newest.iter().any(|z| want(z, Want::Refuse));
             let acts = self.review.acts(p, self.v);
             let agrees = match (kept, refused) {
-                (true, false) => acts || self.is_undone(p),
+                (true, false) => acts || self.review.is_undone(p, self.v),
                 (false, true) => !acts,
                 _ => false,
             };
@@ -413,16 +458,6 @@ impl<'a> Now<'a> {
             }
         }
         found
-    }
-
-    /// Whether a withdrawal or an undo explains why `p` does not act.
-    fn is_undone(&self, p: Piece) -> bool {
-        let mut stands = self.review.stand_ins(p.op, self.v).with(p.op) & self.view;
-        if self.t.h.op(p.op).is_control() {
-            stands = stands - self.t.h.state(self.view).effective;
-            return !stands.is_empty();
-        }
-        !stands.is_empty() && stands.within(self.undone)
     }
 
     // ---- P7 ----
@@ -446,15 +481,14 @@ impl<'a> Now<'a> {
     fn p7_interference(&self) -> Vec<String> {
         let mut found = Vec::new();
         for z in self.review.approving(self.v).iter() {
-            let after = |o: Ix| self.t.h.past_plus(o).has(z);
-            let others = self.v.filter(|o| !after(o));
-            let now = self.t.h.main(others.with(z));
+            let batch = self.review.batch(z);
+            let now = beside(&self.review, batch, self.v) | batch;
             let shown = self.t.h.main(self.t.h.past_plus(z));
-            let before = self.t.h.main(self.t.h.past(z));
-            let mut broken = broken_text(self.t, others.with(z), &before, &shown, &now);
-            broken.extend(broken_nodes(&before.tree, &shown.tree, &now.tree));
-            // r1 and r2 have no interference detector.
-            if !self.review.design.has_detectors() {
+            let before = self.t.h.main(self.t.h.past(z) - batch);
+            let now_shown = self.t.h.main(now);
+            let mut broken = broken_text(self.t, now, &before, &shown, &now_shown);
+            broken.extend(broken_nodes(&before.tree, &shown.tree, &now_shown.tree));
+            if !broken.is_empty() && alarms(&self.review, z, self.v).is_empty() {
                 found.extend(broken.into_iter().map(|b| format!("{z}: {b}")));
             }
         }
@@ -472,7 +506,12 @@ impl<'a> Now<'a> {
             if self.t.h.op(o).branch != MAIN || self.t.h.needs(o).covers(Caps::ADOPT) {
                 continue;
             }
-            let approving = self.review.approving(self.t.h.past(o));
+            // What a command shows is what it leaves, not what lies between
+            // two of its ops. The command of `o` itself has shown nothing.
+            let past = self.t.h.past(o);
+            let is_last = |z: Ix| !past.iter().any(|l| l > z && self.t.same_command(l, z));
+            let approving = self.review.approving(past);
+            let approving = approving.filter(|z| is_last(z) && !self.t.same_command(z, o));
             let approved: Vec<Shown> = approving
                 .iter()
                 .map(|z| self.t.h.main(self.t.h.past_plus(z)))
@@ -488,7 +527,9 @@ impl<'a> Now<'a> {
             }
             for (node, entry) in &self.main.tree {
                 let placed = self.view.filter(|i| self.t.h.child(i) == Some(*node));
-                let by_proposal = placed.iter().any(|i| self.t.h.op(i).branch != MAIN);
+                let of_proposal =
+                    |i| self.t.h.op(i).branch != MAIN || self.t.h.op(i).link.is_some();
+                let by_proposal = placed.iter().any(of_proposal);
                 let is_new =
                     self.t.role(o) == Role::Control && before.tree.get(node) != Some(entry);
                 let seen = |s: &Shown| s.tree.get(node) == Some(entry);
@@ -590,7 +631,8 @@ fn p6_merge(t: &mut Trace, design: Design, v: Set, source: Branch) -> Vec<String
             let now = Now::new(t, design, v | new);
             let pieces = now.agents_pieces().into_iter();
             let on_source = pieces.filter(|p| t.h.op(p.op).branch == source);
-            let missing = on_source.filter(|&p| !now.review.acts(p, now.v) && !now.is_undone(p));
+            let missing = on_source
+                .filter(|&p| !now.review.acts(p, now.v) && !now.review.is_undone(p, now.v));
             missing
                 .map(|p| format!("{p:?} does not act after a merge in full: {}", now.text()))
                 .collect()

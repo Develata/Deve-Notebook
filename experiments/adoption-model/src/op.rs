@@ -123,6 +123,14 @@ pub struct CharId {
     pub k: usize,
 }
 
+/// The smallest thing a reviewer can decide on: one character of an insert,
+/// one target of a delete, a move, or a control op.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct Piece {
+    pub op: Ix,
+    pub k: usize,
+}
+
 /// A tree node: reserved, or named by the move that created it.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum Node {
@@ -164,6 +172,10 @@ pub enum Kind {
     Revert {
         targets: Set,
     },
+    /// C1: cancels these pieces wherever it is visible.
+    Decline {
+        pieces: Vec<Piece>,
+    },
     // Repository ops.
     Receipt(Receipt),
 }
@@ -184,6 +196,14 @@ pub enum Adopts {
     Frontier(Set),
 }
 
+/// C3: which proposal op an op on `MAIN` copies.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Link {
+    pub source: Ix,
+    /// Insert: the offset in the source's text at which the copy starts.
+    pub from: usize,
+}
+
 /// One signed op, without its derived data.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Op {
@@ -199,6 +219,7 @@ pub struct Op {
     /// Dependencies that never order replay.
     pub auth: Set,
     pub kind: Kind,
+    pub link: Option<Link>,
 }
 
 impl Op {
@@ -217,7 +238,10 @@ impl Op {
     }
 
     pub fn is_control(&self) -> bool {
-        matches!(self.kind, Kind::Undo { .. } | Kind::Revert { .. })
+        matches!(
+            self.kind,
+            Kind::Undo { .. } | Kind::Revert { .. } | Kind::Decline { .. }
+        )
     }
 
     pub fn is_receipt(&self) -> bool {

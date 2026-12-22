@@ -6,30 +6,26 @@
 //! The list of failing properties is exact. A failure that no review
 //! recorded is listed with its cause.
 
+mod deliveries;
 mod kernels;
 
 use adoption_model::commands::{AGENT, D, P, Q, adopt, merge_in_full};
 use adoption_model::judge::Reject;
-use adoption_model::op::{Actor, Adopts, Branch, Dag, Kind, MAIN, Node, Receipt, Set};
+use adoption_model::op::{Actor, Adopts, Branch, Dag, Kind, MAIN, Node, Piece, Receipt, Set};
 use adoption_model::properties::Property::{self, *};
 use adoption_model::properties::{check, check_all};
-use adoption_model::review::{Design, Piece, Status};
+use adoption_model::review::{Design, Status};
 use adoption_model::rights::Caps;
 use adoption_model::scenarios::*;
 use adoption_model::trace::{Deps, Draft, Ids, Purpose, Role, Trace};
-use deve_crdt::text::{EgWalkerText, TextReplica};
-use deve_crdt::tree::{MoveTree, TreeReplica};
-use kernels::{same_text, same_tree, text_event, tree_event};
-use std::collections::{BTreeMap, BTreeSet};
-
-/// The most ops that one history may deliver to the kernels.
-const DELIVERIES: usize = 200_000;
+use deliveries::every_delivery_agrees;
+use std::collections::BTreeSet;
 
 /// Exactly the properties `expected` fail, at some version, and `MAIN`
 /// equals the kernels in every delivery order.
 #[track_caller]
 fn fails(name: &str, t: &mut Trace, setting: Setting, expected: &[&[Property]]) {
-    let delivered = every_delivery_agrees(t);
+    let delivered = every_delivery_agrees(&t.h).expect("v1 ops and receipts only");
     let versions = t.versions().len();
     println!("{name}, {setting:?}: {versions} versions, {delivered} deliveries");
     let found = check_all(t, setting.design);
@@ -49,53 +45,6 @@ fn if_minimal(setting: Setting, found: &'static [Property]) -> &'static [Propert
     }
 }
 
-// ---- P1(b): convergence, against the v1 kernels ----
-
-#[derive(Clone, Default)]
-struct Replica {
-    arrived: Set,
-    /// What `MAIN` shows, applied to one kernel per graph.
-    text: BTreeMap<Dag, EgWalkerText>,
-    tree: MoveTree,
-}
-
-/// In every causal delivery order: after each op, the kernels that got the
-/// ops as `MAIN` came to show them equal the definition at that version.
-fn every_delivery_agrees(t: &Trace) -> usize {
-    let mut budget = DELIVERIES;
-    deliver(t, &Replica::default(), &mut budget);
-    DELIVERIES - budget
-}
-
-fn deliver(t: &Trace, at: &Replica, budget: &mut usize) {
-    let h = &t.h;
-    let ready = |&i: &usize| !at.arrived.has(i) && h.past(i).within(at.arrived);
-    for i in h.all().iter().filter(ready) {
-        *budget = budget.checked_sub(1).expect("too many delivery orders");
-        let mut next = at.clone();
-        next.arrived = at.arrived.with(i);
-        let view = h.view(next.arrived, MAIN);
-        for o in (view - h.view(at.arrived, MAIN)).iter() {
-            match h.op(o).dag {
-                Dag::Tree => {
-                    let event = tree_event(h, h.op(o));
-                    next.tree.apply(&event).expect("a replayable view");
-                }
-                dag => {
-                    let event = text_event(h, h.op(o));
-                    let doc = next.text.entry(dag).or_default();
-                    doc.apply(&event).expect("a replayable view");
-                }
-            }
-        }
-        for (&dag, doc) in &next.text {
-            same_text(h, h.in_dag(view, dag), dag, doc);
-        }
-        same_tree(h, h.in_dag(view, Dag::Tree), &next.tree);
-        deliver(t, &next, budget);
-    }
-}
-
 // ---- r1 (`bd9c99359`) ----
 
 /// The r1 column of r2's walk, and "undoing the agent leaves its text".
@@ -105,14 +54,14 @@ fn r1_leaves_the_agents_text_and_orders_by_chance() {
         let mut scene = spike_4(s, Edit::End).expect("r1 can run spike 4");
         let by_chance = match s.ids {
             Ids::Rising => "ab1123",
-            Ids::Falling => "ab2311",
+            _ => "ab2311",
         };
         assert_eq!(scene.texts, ["ab22", "ab23", by_chance, "ab23"], "{s:?}");
         let (order, unseen): (&[Property], &[Property]) = match s.ids {
             Ids::Rising => (&[], &[P7Signed]),
             // Here `11` comes right after the character that the person
             // changed, so the unseen edit also breaks the adopted text.
-            Ids::Falling => (&[P9ProposalOrder], &[P7Signed, P7Interference]),
+            _ => (&[P9ProposalOrder], &[P7Signed, P7Interference]),
         };
         let expected = [
             &[P4Base, P4Later][..],
@@ -133,7 +82,7 @@ fn r1_shows_a_part_and_its_rewrite() {
         let mut scene = r1_mixed(s).expect("the receipts are valid");
         let both = match s.ids {
             Ids::Rising => "hello big world there",
-            Ids::Falling => "hello big there world",
+            _ => "hello big there world",
         };
         // Undoing the agent does not reach the rewrite.
         let texts = ["hello big there", both, "hello there"];

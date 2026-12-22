@@ -7,7 +7,8 @@
 //! (views), DESIGN.md §1 (receipts).
 
 use crate::op::{
-    Actor, Adopts, Branch, CharId, Dag, Ix, Key, Kind, MAIN, MAX_OPS, Node, Op, Receipt, Set,
+    Actor, Adopts, Branch, CharId, Dag, Ix, Key, Kind, Link, MAIN, MAX_OPS, Node, Op, Piece,
+    Receipt, Set,
 };
 use crate::rights::{self, Caps, Rights};
 use std::cmp::Reverse;
@@ -31,6 +32,10 @@ pub enum Reject {
     InvalidReceipt,
     /// A listed set that lacks a parent or a creating move (r1, r2).
     NotClosed,
+    /// C1: a decline of nothing, or of what is not on its own proposal.
+    InvalidDecline,
+    /// C3: a copy that differs from its source.
+    InvalidCopy,
     Unauthorized,
 }
 
@@ -81,7 +86,8 @@ pub type Tree = BTreeMap<Node, Entry>;
 /// The undo state of a set of ops.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct State {
-    /// The control ops that no effective `Revert` lists.
+    /// The control ops that no effective `Revert` lists and no effective
+    /// `Decline` names.
     pub effective: Set,
     /// The primary ops that an effective `Undo` covers.
     pub undone: Set,
@@ -124,6 +130,8 @@ pub struct History {
     /// the tests compare it with `order_by_definition`.
     order: BTreeMap<Dag, Vec<CharId>>,
     rights: Rights,
+    /// C3: `MAIN` shows copies, and a receipt makes nothing visible.
+    copies: bool,
     fault: Option<Fault>,
 }
 
@@ -134,8 +142,21 @@ impl History {
             derived: Vec::new(),
             order: BTreeMap::new(),
             rights,
+            copies: false,
             fault: None,
         }
+    }
+
+    /// The same under C3's rules (DESIGN.md §3.1).
+    pub fn with_copies(rights: Rights) -> Self {
+        Self {
+            copies: true,
+            ..Self::new(rights)
+        }
+    }
+
+    pub fn has_copies(&self) -> bool {
+        self.copies
     }
 
     /// The same with one wrong rule.
@@ -185,7 +206,16 @@ impl History {
         frontier.iter().fold(Set::EMPTY, join)
     }
 
-    fn replay_closure(&self, frontier: Set) -> Set {
+    pub fn lamport(&self, i: Ix) -> u32 {
+        self.derived[i].lamport
+    }
+
+    /// The Lamport value of an op with these own-DAG parents.
+    pub fn next_lamport(&self, parents: Set) -> u32 {
+        1 + parents.iter().map(|p| self.lamport(p)).max().unwrap_or(0)
+    }
+
+    pub fn replay_closure(&self, frontier: Set) -> Set {
         let join = |s, i| s | self.replay_past(i).with(i);
         frontier.iter().fold(Set::EMPTY, join)
     }
@@ -206,7 +236,11 @@ impl History {
 
     /// `rules(o) = 2` iff its kind is new or a dependency has `rules = 2`.
     pub fn is_rules_2(&self, i: Ix) -> bool {
-        self.past_plus(i).iter().any(|o| self.op(o).is_receipt())
+        let is_new = |o: Ix| {
+            let op = self.op(o);
+            op.is_receipt() || op.link.is_some() || matches!(op.kind, Kind::Decline { .. })
+        };
+        self.past_plus(i).iter().any(is_new)
     }
 
     // ---- Views (DESIGN.md §1.2) ----
@@ -220,12 +254,33 @@ impl History {
     }
 
     pub fn view(&self, v: Set, branch: Branch) -> Set {
+        if self.copies {
+            // A proposal stops following `MAIN` where a part of it is copied.
+            let follows = |p| {
+                !self
+                    .replay_past(p)
+                    .with(p)
+                    .iter()
+                    .any(|o| self.copies_from(o, branch))
+            };
+            return v.filter(|p| {
+                let op = self.op(p);
+                op.dag != Dag::Repo && (op.branch == branch || op.branch == MAIN && follows(p))
+            });
+        }
         let join = |s, r| s | self.adopted(r);
         let adopted = self.receipts(v).iter().fold(Set::EMPTY, join);
         v.filter(|p| {
             let op = self.op(p);
             op.dag != Dag::Repo && (op.branch == MAIN || op.branch == branch || adopted.has(p))
         })
+    }
+
+    /// Whether `o` is a copy of an op on `branch`.
+    fn copies_from(&self, o: Ix, branch: Branch) -> bool {
+        self.op(o)
+            .link
+            .is_some_and(|l| self.op(l.source).branch == branch)
     }
 
     pub fn in_dag(&self, s: Set, dag: Dag) -> Set {
@@ -236,6 +291,26 @@ impl History {
 
     pub fn covers(&self, undo: Ix) -> Set {
         self.derived[undo].covers
+    }
+
+    /// What `undo` covers in `s`. In C3 also every concurrent copy in `s` of
+    /// an op with its key that the undoer had seen.
+    pub fn covers_in(&self, undo: Ix, s: Set) -> Set {
+        let own = self.covers(undo) & s;
+        if !self.copies {
+            return own;
+        }
+        let Kind::Undo { key } = self.op(undo).kind else {
+            return own;
+        };
+        let copied = |o: Ix| {
+            self.op(o).dag == self.op(undo).dag
+                && !self.past(o).has(undo)
+                && self.op(o).link.is_some_and(|l| {
+                    self.op(l.source).key() == key && self.past(undo).has(l.source)
+                })
+        };
+        own | s.filter(|o| self.op(o).is_primary() && copied(o))
     }
 
     pub fn level(&self, control: Ix) -> Caps {
@@ -251,6 +326,7 @@ impl History {
                 let join = |s, t| s | self.reach(t);
                 targets.iter().fold(Set::EMPTY, join)
             }
+            Kind::Decline { pieces } => pieces.iter().map(|p| p.op).collect(),
             _ => Set::EMPTY,
         }
     }
@@ -265,7 +341,8 @@ impl History {
             effective = effective.with(c);
             match &self.op(c).kind {
                 Kind::Revert { targets } => cancelled |= *targets,
-                _ => undone |= self.covers(c),
+                Kind::Decline { pieces } => cancelled |= pieces.iter().map(|p| p.op).collect(),
+                _ => undone |= self.covers_in(c, s),
             }
         }
         State { effective, undone }
@@ -400,18 +477,35 @@ impl History {
         order.iter().copied().filter(|c| s.has(c.op)).collect()
     }
 
-    /// The visible characters of `s` in `dag`: the insert is not undone, and
-    /// no active delete targets the character.
+    /// The visible characters of `s` in `dag`: the insert is not undone, the
+    /// character is not declined, and no delete in force targets it.
     pub fn visible(&self, s: Set, dag: Dag) -> Vec<CharId> {
-        let active = s - self.state(s).undone;
+        let state = self.state(s);
+        let active = s - state.undone;
         let mut order = self.full_order(active, dag);
-        order.retain(|&c| self.deletes_of(c, active).is_empty());
+        order.retain(|&c| {
+            !self.is_declined(Piece { op: c.op, k: c.k }, state)
+                && self.deletes_of(c, active, state).is_empty()
+        });
         order
     }
 
-    /// The deletes of `s` that target `c`.
-    pub fn deletes_of(&self, c: CharId, s: Set) -> Set {
-        s.filter(|d| self.targets(d).contains(&c))
+    /// The deletes of `active` that target `c`, unless `state` declines that
+    /// target.
+    pub fn deletes_of(&self, c: CharId, active: Set, state: State) -> Set {
+        active.filter(|d| {
+            let mut targets = self.targets(d).iter();
+            let k = targets.position(|&target| target == c);
+            k.is_some_and(|k| !self.is_declined(Piece { op: d, k }, state))
+        })
+    }
+
+    /// C1: whether an effective `Decline` names `p`.
+    pub fn is_declined(&self, p: Piece, state: State) -> bool {
+        state.effective.iter().any(|d| match &self.op(d).kind {
+            Kind::Decline { pieces } => pieces.contains(&p),
+            _ => false,
+        })
     }
 
     // ---- File tree (1a-semantics.md §3, 1b-undo.md §4) ----
@@ -426,8 +520,10 @@ impl History {
 
     /// The sorted replay of the moves of `s` that are not undone in `s`.
     pub fn tree(&self, s: Set) -> Tree {
-        let active = s - self.state(s).undone;
-        let mut moves: Vec<Ix> = active.filter(|i| self.child(i).is_some()).iter().collect();
+        let state = self.state(s);
+        let moves = (s - state.undone).filter(|i| self.child(i).is_some());
+        let declined = |op| self.is_declined(Piece { op, k: 0 }, state);
+        let mut moves: Vec<Ix> = moves.filter(|i| !declined(i)).iter().collect();
         moves.sort_by_key(|&i| (self.derived[i].lamport, self.op(i).id));
         let mut tree = Tree::new();
         for i in moves {
@@ -552,11 +648,10 @@ impl History {
         let past = self.closure(deps);
         let replay_past = self.replay_closure(op.parents);
         self.check_branch(op, past)?;
-        let lamports = op.parents.iter().map(|p| self.derived[p].lamport);
         let mut derived = Derived {
             past,
             replay_past,
-            lamport: 1 + lamports.max().unwrap_or(0),
+            lamport: self.next_lamport(op.parents),
             origin: None,
             targets: Vec::new(),
             covers: Set::EMPTY,
@@ -583,9 +678,16 @@ impl History {
                 let run = visible.get(*pos..pos + len).ok_or(Reject::OutOfRange)?;
                 derived.targets = run.to_vec();
             }
-            Kind::Move { child, parent, .. } => check_move(self, *child, *parent, replay_past)?,
+            Kind::Move { child, parent, .. } => {
+                check_move(self, *child, *parent, replay_past, op.link)?;
+            }
             Kind::Undo { key } => {
-                derived.covers = self.keyed(replay_past, *key);
+                // In C3 also the copies of ops with this key.
+                let copied = |o: Ix| {
+                    let link = self.op(o).link;
+                    self.op(o).is_primary() && link.is_some_and(|l| self.op(l.source).key() == *key)
+                };
+                derived.covers = self.keyed(replay_past, *key) | replay_past.filter(copied);
                 if derived.covers.is_empty() {
                     return Err(Reject::EmptyUndo);
                 }
@@ -596,7 +698,20 @@ impl History {
                     return Err(Reject::InvalidRevert);
                 }
             }
+            Kind::Decline { pieces } => {
+                let valid = |p: &Piece| {
+                    replay_past.has(p.op) && self.op(p.op).branch == op.branch && op.branch != MAIN
+                };
+                if pieces.is_empty() || !pieces.iter().all(valid) {
+                    return Err(Reject::InvalidDecline);
+                }
+            }
             Kind::Receipt(receipt) => derived.adopted = self.check_receipt(receipt, past)?,
+        }
+        if let Some(link) = op.link
+            && !self.is_true_copy(op, link, past, &derived.targets)
+        {
+            return Err(Reject::InvalidCopy);
         }
         let needs = rights::needs(self, op, derived.adopted, derived.covers);
         if !(self.rights)(op.author, op.branch).covers(needs) {
@@ -623,8 +738,67 @@ impl History {
             return Err(Reject::BranchViolation);
         }
         match op.dag {
-            Dag::Text(Some(created)) if !view.has(created) => Err(Reject::UnknownDocument),
+            Dag::Text(Some(created)) if !self.creates(view, created) => {
+                Err(Reject::UnknownDocument)
+            }
             _ => Ok(()),
+        }
+    }
+
+    /// Whether `s` holds the creating move `m`, or a copy of it.
+    pub fn creates(&self, s: Set, m: Ix) -> bool {
+        s.has(m)
+            || s.iter()
+                .any(|o| self.op(o).link.is_some_and(|l| l.source == m))
+    }
+
+    /// C3's rules for a copy: it does what its source does, on `MAIN`.
+    fn is_true_copy(&self, op: &Op, link: Link, past: Set, targets: &[CharId]) -> bool {
+        if !self.copies || op.branch != MAIN || !past.has(link.source) {
+            return false;
+        }
+        let source = self.op(link.source);
+        if source.branch == MAIN || source.dag != op.dag {
+            return false;
+        }
+        match (&op.kind, &source.kind) {
+            (Kind::Insert { text, .. }, Kind::Insert { text: whole, .. }) => {
+                let rest: String = whole.chars().skip(link.from).collect();
+                rest.starts_with(text.as_str())
+            }
+            (Kind::Delete { .. }, Kind::Delete { .. }) => {
+                let wanted = self.targets(link.source);
+                targets
+                    .iter()
+                    .all(|&c| wanted.contains(&c) || wanted.contains(&self.origin_of(c)))
+            }
+            (
+                Kind::Move {
+                    child,
+                    parent,
+                    name,
+                },
+                Kind::Move {
+                    parent: p, name: n, ..
+                },
+            ) => *child == self.child(link.source) && parent == p && name == n,
+            (Kind::Undo { key }, Kind::Undo { key: k }) => key == k,
+            (Kind::Revert { targets }, Kind::Revert { targets: of }) => {
+                let copied = |t| self.op(t).link.is_some_and(|l| of.has(l.source));
+                targets.iter().all(copied)
+            }
+            _ => false,
+        }
+    }
+
+    /// The character that `c` is a copy of, or `c` itself.
+    pub fn origin_of(&self, c: CharId) -> CharId {
+        match self.op(c.op).link {
+            Some(Link { source, from }) => CharId {
+                op: source,
+                k: from + c.k,
+            },
+            None => c,
         }
     }
 
@@ -710,14 +884,19 @@ fn check_move(
     child: Option<Node>,
     parent: Node,
     replay_past: Set,
+    link: Option<Link>,
 ) -> Result<(), Reject> {
     let known = |node: Node| match node {
         Node::Root | Node::Trash => true,
-        Node::Of(i) => replay_past.has(i) && matches!(h.op(i).kind, Kind::Move { child: None, .. }),
+        Node::Of(i) => {
+            h.creates(replay_past, i) && matches!(h.op(i).kind, Kind::Move { child: None, .. })
+        }
     };
+    // C3: a copied creating move names the node that its source created.
+    let copied = |node| link.is_some_and(|l| node == Node::Of(l.source));
     match child {
         Some(Node::Root | Node::Trash) => Err(Reject::ReservedNode),
-        Some(node) if !known(node) => Err(Reject::UnknownNode),
+        Some(node) if !known(node) && !copied(node) => Err(Reject::UnknownNode),
         _ if !known(parent) => Err(Reject::UnknownNode),
         _ => Ok(()),
     }

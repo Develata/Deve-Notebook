@@ -76,6 +76,7 @@ fn op(id: OpId, key: IntentKey, dag: Dag, parents: Set, kind: Kind) -> Op {
         parents,
         auth: Set::EMPTY,
         kind,
+        link: None,
     }
 }
 
@@ -322,6 +323,7 @@ fn extend(
                     parents,
                     auth: Set::EMPTY,
                     kind: kind.clone(),
+                    link: None,
                 };
                 if visit(h, op) {
                     extend(h, n, dag, count, visit);
@@ -426,6 +428,7 @@ fn every_pair_of_moves_over_two_directories_agrees() {
             parents: h.replay_heads(h.all()),
             auth: Set::EMPTY,
             kind,
+            link: None,
         })
         .expect("a directory");
     }

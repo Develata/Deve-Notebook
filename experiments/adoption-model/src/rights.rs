@@ -50,6 +50,7 @@ pub(crate) fn level(h: &History, op: &Op) -> Caps {
         Kind::Undo { key } if key.author == op.author => Caps::UNDO_OWN,
         Kind::Undo { .. } => Caps::UNDO_ANY,
         Kind::Revert { targets } => highest_edge(h, op.author, *targets),
+        Kind::Decline { .. } => Caps::UNDO_ANY,
         _ => Caps::NONE,
     }
 }
@@ -67,10 +68,21 @@ fn highest_edge(h: &History, author: Actor, targets: Set) -> Caps {
 
 /// What `op` needs on its own branch.
 pub(crate) fn needs(h: &History, op: &Op, adopted: Set, covers: Set) -> Caps {
+    // `E` of DESIGN.md §4: the level of the adopted control ops that reach
+    // outside the proposal.
+    let reaching = |adopted: Set, source: Branch| {
+        let outside = |c| h.reach(c).iter().any(|o| h.op(o).branch != source);
+        let controls = adopted.filter(|c| h.op(c).is_control() && outside(c));
+        highest_edge(h, op.author, controls)
+    };
+    if let Some(link) = op.link {
+        let source = h.op(link.source).branch;
+        return Caps::ADOPT.and(reaching(Set::one(link.source), source));
+    }
     match &op.kind {
         Kind::Insert { .. } | Kind::Delete { .. } => Caps::TEXT,
         Kind::Move { .. } => Caps::TREE,
-        Kind::Undo { .. } | Kind::Revert { .. } => {
+        Kind::Undo { .. } | Kind::Revert { .. } | Kind::Decline { .. } => {
             let adopt = if restores(h, op, covers) {
                 Caps::ADOPT
             } else {
@@ -78,14 +90,7 @@ pub(crate) fn needs(h: &History, op: &Op, adopted: Set, covers: Set) -> Caps {
             };
             level(h, op).and(adopt)
         }
-        // `E` of DESIGN.md §4: adopted control ops that reach outside the
-        // source branch.
-        Kind::Receipt(receipt) => {
-            let reaching = adopted.filter(|c| {
-                h.op(c).is_control() && h.reach(c).iter().any(|o| h.op(o).branch != receipt.source)
-            });
-            Caps::ADOPT.and(highest_edge(h, op.author, reaching))
-        }
+        Kind::Receipt(receipt) => Caps::ADOPT.and(reaching(adopted, receipt.source)),
     }
 }
 
