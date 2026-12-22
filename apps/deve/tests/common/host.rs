@@ -204,12 +204,27 @@ pub struct Host<'a> {
     worker: Option<thread::JoinHandle<Result<(), host::RunError>>>,
 }
 
+impl Host<'_> {
+    /// Waits for a host that stops by itself, and gives what `host::run` did.
+    pub fn exit(mut self) -> Result<(), host::RunError> {
+        let end = std::time::Instant::now() + super::WAIT;
+        while !self.worker.as_ref().expect("a host").is_finished() {
+            assert!(std::time::Instant::now() < end, "the host did not exit");
+            thread::sleep(Duration::from_millis(10));
+        }
+        self.worker.take().unwrap().join().unwrap()
+    }
+}
+
 impl Drop for Host<'_> {
     fn drop(&mut self) {
+        let Some(worker) = self.worker.take() else {
+            return;
+        };
         let _ = self.stop.take().unwrap().send(());
-        let joined = self.worker.take().unwrap().join();
+        // A test that already fails does not wait for a host that may hang.
         if !thread::panicking() {
-            joined.unwrap().unwrap();
+            worker.join().unwrap().unwrap();
         }
     }
 }
@@ -361,19 +376,7 @@ impl Host<'_> {
     }
 
     pub async fn raw(&self) -> Raw {
-        let f = self.fixture;
-        let mut io = self.stream().await;
-        // Use the protocol's upgrade. Take over before the first call because
-        // Client checks outgoing calls and discards the peer's Close reason.
-        drop(
-            Client::connect(&mut io, &self.limits, f.repo, f.instance())
-                .await
-                .unwrap(),
-        );
-        Raw {
-            io,
-            max: self.limits.wire.message_bytes as usize,
-        }
+        upgraded(self.fixture, &self.limits).await
     }
 
     pub async fn connected(&self) -> (Raw, HelloResult) {
@@ -386,6 +389,32 @@ impl Host<'_> {
 pub struct Raw {
     io: UnixStream,
     max: usize,
+}
+
+async fn upgraded(f: &Fixture, limits: &HostLimits) -> Raw {
+    over(UnixStream::connect(f.socket()).await.unwrap(), f, limits).await
+}
+
+/// A connection over `io`, which reaches the host of `f`, before `hello`.
+pub async fn over(mut io: UnixStream, f: &Fixture, limits: &HostLimits) -> Raw {
+    // Use the protocol's upgrade. Take over before the first call because
+    // Client checks outgoing calls and discards the peer's Close reason.
+    drop(
+        Client::connect(&mut io, limits, f.repo, f.instance())
+            .await
+            .unwrap(),
+    );
+    Raw {
+        io,
+        max: limits.wire.message_bytes as usize,
+    }
+}
+
+/// A connection, past `hello`, to a host of `f` that runs elsewhere.
+pub async fn raw_to(f: &Fixture) -> Raw {
+    let mut raw = upgraded(f, &HostLimits::default()).await;
+    raw.hello().await;
+    raw
 }
 
 impl Raw {
@@ -446,7 +475,14 @@ impl Raw {
         self.send(&Outgoing::Call(id, call).to_json()).await;
     }
 
+    /// The next whole frame's payload, which must come in time.
     async fn receive(&mut self, opcode: u8) -> Vec<u8> {
+        tokio::time::timeout(super::WAIT, self.frame_of(opcode))
+            .await
+            .expect("a frame in time")
+    }
+
+    async fn frame_of(&mut self, opcode: u8) -> Vec<u8> {
         assert_eq!(
             self.io.read_u8().await.unwrap(),
             0x80 | opcode,
@@ -479,6 +515,31 @@ impl Raw {
             Err(e) if e.kind() == io::ErrorKind::ConnectionReset => {}
             other => panic!("expected the connection to be closed, got {other:?}"),
         }
+    }
+
+    /// Reads until the host's end of the connection is gone, and gives what
+    /// came. A dropped connection ends with no Close frame.
+    pub async fn rest(&mut self) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        match tokio::time::timeout(super::WAIT, self.io.read_to_end(&mut bytes))
+            .await
+            .expect("the connection ends")
+        {
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::ConnectionReset => {}
+            Err(e) => panic!("{e}"),
+        }
+        bytes
+    }
+
+    /// The next `n` bytes, so that a test can stop inside a frame.
+    pub async fn bytes(&mut self, n: usize) -> Vec<u8> {
+        let mut bytes = vec![0; n];
+        tokio::time::timeout(super::WAIT, self.io.read_exact(&mut bytes))
+            .await
+            .expect("bytes in time")
+            .unwrap();
+        bytes
     }
 
     pub async fn error(&mut self, id: Option<&str>, expected: Error<'_>) {

@@ -2,6 +2,7 @@ use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use deve_app::{endpoint, host, launch};
 use deve_model::{
     RepoId,
+    code::Code,
     wire::{Bytes, Call, Empty, EndpointReason, Reply, RepoState, StartFailure},
 };
 use deve_protocol::client::Response;
@@ -13,7 +14,7 @@ use std::{
         fd::AsRawFd,
         unix::ffi::{OsStrExt, OsStringExt},
     },
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::ExitCode,
     sync::Arc,
     time::Duration,
@@ -30,22 +31,27 @@ fn pin(text: &str) -> Result<RepoId, &'static str> {
     Ok(RepoId(bytes))
 }
 
+fn dir(key: &'static str) -> Arg {
+    Arg::new(key)
+        .long(key)
+        .value_name("DIR")
+        .value_parser(value_parser!(PathBuf))
+}
+
+/// A command on one store of one repository.
+fn on_store(name: &'static str) -> Command {
+    Command::new(name).arg(dir("store").required(true)).arg(
+        Arg::new("repo")
+            .long("repo")
+            .value_name("HEX")
+            .value_parser(pin)
+            .required(true),
+    )
+}
+
+/// A command that runs or contacts the store's host.
 fn target(name: &'static str) -> Command {
-    let dir = |key: &'static str| {
-        Arg::new(key)
-            .long(key)
-            .value_name("DIR")
-            .value_parser(value_parser!(PathBuf))
-    };
-    Command::new(name)
-        .arg(dir("store").required(true))
-        .arg(
-            Arg::new("repo")
-                .long("repo")
-                .value_name("HEX")
-                .value_parser(pin)
-                .required(true),
-        )
+    on_store(name)
         .arg(dir("device-dir").required(true))
         .arg(dir("runtime-dir"))
 }
@@ -53,7 +59,7 @@ fn target(name: &'static str) -> Command {
 enum Action {
     Host(host::Config),
     Status(host::Config, Duration),
-    Recover,
+    Recover(PathBuf, RepoId),
 }
 
 fn config(args: &ArgMatches) -> host::Config {
@@ -103,7 +109,9 @@ fn parse() -> Action {
                     ),
             ),
         )
-        .subcommand(Command::new("recover").about("Reserved for part 8"))
+        .subcommand(
+            on_store("recover").about("Rebuild the derived tables of a store no host holds"),
+        )
         .get_matches();
     match args.subcommand().unwrap() {
         ("host", args) => {
@@ -121,7 +129,10 @@ fn parse() -> Action {
                 Duration::from_millis(*args.get_one::<u64>("deadline-ms").unwrap()),
             )
         }
-        ("recover", _) => Action::Recover,
+        ("recover", args) => Action::Recover(
+            args.get_one::<PathBuf>("store").unwrap().clone(),
+            *args.get_one::<RepoId>("repo").unwrap(),
+        ),
         _ => unreachable!(),
     }
 }
@@ -130,20 +141,63 @@ pub fn run() -> ExitCode {
     let result = match parse() {
         Action::Host(cfg) => serve(cfg),
         Action::Status(cfg, deadline) => status(cfg, deadline),
-        Action::Recover => {
-            let _ = writeln!(io::stderr(), "deve recover is built in part 8");
-            return ExitCode::from(2);
-        }
+        Action::Recover(store, repo) => recover(&store, repo),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
+        Err(mut message) => {
             if !message.is_empty() {
-                let _ = writeln!(io::stderr(), "{message}");
+                message.push(b'\n');
+                let _ = io::stderr().write_all(&message);
             }
             ExitCode::FAILURE
         }
     }
+}
+
+/// What a failed command says on stderr. Bytes, so that a path in it stays
+/// the path.
+type Said = Vec<u8>;
+
+/// A start the store itself refused also says what to do, the copy first
+/// (`docs/work/2-p6.md`, the client's recovery).
+fn advised(line: String, code: Code, store: &Path, repo: RepoId) -> Said {
+    let mut said = line.into_bytes();
+    if matches!(code, Code::StoreCorrupt | Code::DerivedMissing) {
+        let store = store.canonicalize().unwrap_or_else(|_| store.to_owned());
+        said.extend_from_slice(b"\ncopy the store directory, then run `deve recover --store ");
+        quote(&mut said, store.as_os_str().as_bytes());
+        said.extend_from_slice(format!(" --repo {}`", launch::repo_to_hex(repo)).as_bytes());
+    }
+    said
+}
+
+/// One word of a POSIX shell.
+fn quote(out: &mut Vec<u8>, word: &[u8]) {
+    out.push(b'\'');
+    for &byte in word {
+        match byte {
+            b'\'' => out.extend_from_slice(b"'\\''"),
+            byte => out.push(byte),
+        }
+    }
+    out.push(b'\'');
+}
+
+fn recover(store: &Path, repo: RepoId) -> Result<(), Said> {
+    // Before anything is opened: an open can rewrite the header.
+    let _ = writeln!(
+        io::stderr(),
+        "Copy the store directory first: opening a store can rewrite its header."
+    );
+    host::recover(store, repo).map_err(|failure| format!("deve recover: {}", refusal(failure)))?;
+    writeln!(
+        io::stdout(),
+        "recovered: every derived table was rebuilt from the primary rows. This does not \
+         prove the primary tables are whole: a damaged row the rebuild does not read is found \
+         only when it is read. If the same error returns, restore a backup."
+    )
+    .map_err(|e| e.to_string().into_bytes())
 }
 
 struct Spawned;
@@ -165,18 +219,27 @@ impl host::Hooks for Spawned {
     }
 }
 
-fn serve(cfg: host::Config) -> Result<(), String> {
+fn serve(cfg: host::Config) -> Result<(), Said> {
     let mut env = host::Env::product().map_err(|e| format!("deve host: runtime: {e}"))?;
     let spawned = cfg.spawned;
     if spawned {
         env.pipe = Some(Box::new(io::stdout()));
         env.hooks = Arc::new(Spawned);
     }
+    let (store, repo) = (cfg.store.clone(), cfg.repo);
     host::run(cfg, env).map_err(|error| match error {
         // Already reported through the pipe or the local diagnostic writer.
-        host::RunError::Start { cause, .. } if spawned || cause.is_some() => String::new(),
-        host::RunError::Start { failure, .. } => format!("deve host: {}", refusal(failure)),
-        other => format!("deve host: {other}"),
+        host::RunError::Start { cause, .. } if spawned || cause.is_some() => Said::new(),
+        host::RunError::Start { failure, .. } => {
+            let code = failure.code;
+            advised(
+                format!("deve host: {}", refusal(failure)),
+                code,
+                &store,
+                repo,
+            )
+        }
+        other => format!("deve host: {other}").into_bytes(),
     })
 }
 
@@ -210,29 +273,34 @@ fn refusal(error: StartFailure) -> String {
     line
 }
 
-fn start_error(error: launch::StartError) -> String {
+fn start_error(error: launch::StartError, store: &Path, repo: RepoId) -> Said {
     use launch::StartError::*;
-    let (mut line, diagnostic) = match error {
+    let (mut said, diagnostic) = match error {
         Failed {
             failure,
             diagnostic,
-        } => (refusal(failure), diagnostic),
-        HostDied { status, diagnostic } => (format!("HostDied: {status}"), diagnostic),
-        HostStartTimeout { reason, diagnostic } => {
-            (format!("HostStartTimeout: {reason:?}"), diagnostic)
+        } => {
+            let code = failure.code;
+            (advised(refusal(failure), code, store, repo), diagnostic)
         }
-        other => return other.to_string(),
+        HostDied { status, diagnostic } => (format!("HostDied: {status}").into_bytes(), diagnostic),
+        HostStartTimeout { reason, diagnostic } => (
+            format!("HostStartTimeout: {reason:?}").into_bytes(),
+            diagnostic,
+        ),
+        other => return other.to_string().into_bytes(),
     };
     if let Some(text) = diagnostic {
         for part in text.lines() {
-            line.push_str("\n  ");
-            line.push_str(part);
+            said.extend_from_slice(b"\n  ");
+            said.extend_from_slice(part.as_bytes());
         }
     }
-    line
+    said
 }
 
-fn status(cfg: host::Config, deadline: Duration) -> Result<(), String> {
+fn status(cfg: host::Config, deadline: Duration) -> Result<(), Said> {
+    let (store, repo) = (cfg.store.clone(), cfg.repo);
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let instance = cfg
         .store
@@ -252,14 +320,16 @@ fn status(cfg: host::Config, deadline: Duration) -> Result<(), String> {
         .build()
         .map_err(|e| e.to_string())?
         .block_on(async {
-            let mut client = launch::start(config, env).await.map_err(start_error)?;
+            let mut client = launch::start(config, env)
+                .await
+                .map_err(|error| start_error(error, &store, repo))?;
             let reply = client
                 .call(&Call::RepoStatus(Empty {}))
                 .await
                 .map_err(|e| e.to_string())?;
             let status = match reply {
                 Response::Result(Reply::RepoStatus(s)) => s,
-                Response::Error(e) => return Err(e.to_string()),
+                Response::Error(e) => return Err(e.to_string().into()),
                 _ => return Err("unexpected repo.status reply".into()),
             };
             let state = match status.state {
@@ -274,6 +344,6 @@ fn status(cfg: host::Config, deadline: Duration) -> Result<(), String> {
                 path.replace('\n', "\\n").replace('\r', "\\r"),
                 status.readable_versions
             )
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string().into())
         })
 }

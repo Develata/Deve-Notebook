@@ -4717,9 +4717,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#Failures (part 8)"
 quote = "the error's own class, `StoreCorrupt`, `CounterOverflow` or `StoreIo`"
 covers = ["CounterOverflow", "entry.submit"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_fatal", test = "ipc_counter_overflow_stop" }]
 
 [[flows]]
 id = "cli_start_refused"
@@ -4888,9 +4889,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#Failures (part 8)"
 quote = "Any other storage error of a read | `StoreIo` (**O5**)"
 covers = ["StoreIo", "StoreStopped"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_fatal", test = "ipc_read_io_stop" }]
 
 # P6 — Ledger and store refusals
 
@@ -5375,9 +5377,10 @@ due = "P6"
 spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
 quote = "the host reports it to its clients, stops serving writes and exits"
 covers = ["C30"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_fatal", test = "ipc_corruption_stop" }]
 
 [[flows]]
 id = "ipc_stale_socket"
@@ -5404,9 +5407,10 @@ due = "P6"
 spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
 quote = "After the commit, the resend gets the original receipt, and there is one effect."
 covers = ["A1", "G25"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_kills", test = "ipc_resend" }]
 
 [[flows]]
 id = "ipc_waiting_resend"
@@ -5418,9 +5422,10 @@ due = "P6"
 spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
 quote = "Before the commit, the claim remains, and the resend is judged afresh."
 covers = ["A1", "G25"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_kills", test = "ipc_waiting_resend" }]
 
 [[flows]]
 id = "ipc_commit_atomicity"
@@ -5432,9 +5437,10 @@ due = "P6"
 spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
 quote = "**Inside the commit call:** either the old state or the whole new transaction remains."
 covers = ["A1", "G25"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_kills", test = "ipc_commit_atomicity" }]
 
 [[flows]]
 id = "ipc_restore_request_status"
@@ -5446,9 +5452,10 @@ due = "P6"
 spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
 quote = "**A restore** answers by what the backup holds: `unknown` with no record"
 covers = ["A1", "request.status"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_kills", test = "ipc_restore_request_status" }]
 
 [[flows]]
 id = "ipc_commit_error_no_receipt"
@@ -5460,9 +5467,10 @@ due = "P6"
 spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
 quote = "the old host sends no terminal receipt and no event for that request"
 covers = ["A1", "host-stop"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_commit_errors", test = "ipc_commit_error_no_receipt" }]
 
 [[flows]]
 id = "ipc_commit_error_no_event"
@@ -5474,9 +5482,10 @@ due = "P6"
 spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
 quote = "the old host sends no terminal receipt and no event for that request"
 covers = ["A1", "host-stop"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_commit_errors", test = "ipc_commit_error_no_event" }]
 
 [[flows]]
 id = "ipc_commit_error_resend"
@@ -5488,9 +5497,10 @@ due = "P6"
 spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
 quote = "a resend of the original request gives exactly one effect: through a raw IPC client in P6, and through the real CLI's journal in P7"
 covers = ["A1", "D62", "host-stop"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_commit_errors", test = "ipc_commit_error_resend" }]
 
 [[flows]]
 id = "ipc_commit_error_resume"
@@ -5502,9 +5512,10 @@ due = "P6"
 spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
 quote = "a subscriber resuming from its old cursor gets every committed event"
 covers = ["A1", "stream.resume"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_commit_errors", test = "ipc_commit_error_resume" }]
 
 [[flows]]
 id = "ipc_largest_legal_op"
@@ -5818,9 +5829,10 @@ due = "P6"
 spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
 quote = "a `rejected` receipt, a kill after it is recorded, then a resend and a dependent request"
 covers = ["A1", "G25"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_kills", test = "ipc_rejected_resend" }]
 
 [[flows]]
 id = "cli_spawn_race"
@@ -5847,9 +5859,10 @@ due = "P6"
 spec = "docs/work/2.md#Decisions needed (owner)"
 quote = "one shared table of wire examples is checked by both adapters"
 covers = ["S2", "JSON"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_wire", test = "ipc_wire_examples" }]
 
 [[flows]]
 id = "ipc_frontier_ref_issued"
@@ -7246,9 +7259,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#Failures (part 8)"
 quote = "The commit is durable, then a view update fails"
 covers = ["D67", "fatal"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_commit_errors", test = "ipc_view_update_failure" }]
 
 [[flows]]
 id = "ipc_engine_panic"
@@ -7260,9 +7274,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#Failures (part 8)"
 quote = "An unwinding thread would drop the store, and that drop closes redb"
 covers = ["fatal"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_commit_errors", test = "ipc_engine_panic" }]
 
 [[flows]]
 id = "ipc_fatal_idle_subscriber"
@@ -7274,9 +7289,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#Failures (part 8)"
 quote = "Then flush a Close with the cause's code as its reason, even for an idle subscription."
 covers = ["C30", "fatal"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_fatal", test = "ipc_fatal_idle_subscriber" }]
 
 [[flows]]
 id = "ipc_fatal_blocked_subscriber"
@@ -7288,9 +7304,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#Failures (part 8)"
 quote = "Drop the transport on failure or at the deadline, even if answers or the Close remain unsent."
 covers = ["C30", "fatal"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_fatal", test = "ipc_fatal_blocked_subscriber" }]
 
 [[flows]]
 id = "ipc_rebind_recovery"
@@ -7302,9 +7319,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#Failures (part 8)"
 quote = "If it differs from `hello.host_key`, bind it with the new challenge first."
 covers = ["S2-1.2", "session.bind"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_rebind", test = "ipc_rebind_recovery" }]
 
 [[flows]]
 id = "ipc_rebind_detail"
@@ -7316,9 +7334,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#Tests and evidence"
 quote = "Disconnect after the inline page of a 1,025-occurrence receipt and, separately, between missing pages."
 covers = ["request.detail", "session.bind"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_rebind", test = "ipc_rebind_detail" }]
 
 [[flows]]
 id = "ipc_rebind_missing"
@@ -7330,9 +7349,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#Tests and evidence"
 quote = "check that the receipt's pages go on, that the old judgment still answers while the host lives, and that a resend gives a fresh one"
 covers = ["request.missing", "session.bind"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_rebind", test = "ipc_rebind_missing" }]
 
 [[flows]]
 id = "ipc_next_base_corrupt_page"
@@ -7344,9 +7364,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#Versions, pages and tokens (parts 6 and 7)"
 quote = "A resend that finds a damaged required ops page stops with `StoreCorrupt` and no receipt"
 covers = ["next-base", "fatal", "StoreCorrupt"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_fatal", test = "ipc_next_base_corrupt_page" }]
 
 [[flows]]
 id = "cli_recover_derived"
@@ -7358,9 +7379,10 @@ due = "P6"
 spec = "docs/work/2-p6.md#`deve recover` (H7)"
 quote = "it rebuilds every derived table from the primary rows, and changes no primary row"
 covers = ["H7", "recover", "DerivedMissing"]
-state = "planned"
+state = "required"
 mode = "automated"
 lane = "linux+macos"
+tests = [{ binary = "deve::cli_recover", test = "cli_recover_derived" }]
 
 [[flows]]
 id = "ipc_host_ready_measurement"

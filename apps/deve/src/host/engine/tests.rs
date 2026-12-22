@@ -107,7 +107,14 @@ impl Db {
     fn start(&self, engine: Engine, clock: HostClock, hooks: Arc<dyn Hooks>) -> Worker {
         let host = self.context.host_key;
         let instance = &self.context.instance.0;
-        Worker::start(engine, host, &self.config, instance, clock, hooks, None).unwrap()
+        let services = Services {
+            clock,
+            hooks,
+            log: None,
+            #[cfg(feature = "testkit")]
+            scope: None,
+        };
+        Worker::start(engine, host, &self.config, instance, services).unwrap()
     }
 
     fn worker(&self) -> Worker {

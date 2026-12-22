@@ -1,4 +1,7 @@
 //! Shared store, product process and pipe fixtures.
+/// Hosts that a fault stops.
+#[allow(dead_code)]
+pub mod faults;
 #[allow(dead_code)]
 pub mod host;
 #[allow(dead_code)]
@@ -6,6 +9,9 @@ pub mod pages;
 /// Helpers of the read suites.
 #[allow(dead_code)]
 pub mod reads;
+/// A client's recovery after a lost reply.
+#[allow(dead_code)]
+pub mod recovery;
 /// Hosts that a test can end.
 #[allow(dead_code)]
 pub mod spawned;
